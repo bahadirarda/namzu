@@ -1,5 +1,6 @@
 import { clockText, isLimitFailure, limitResetAt } from './limits.js'
 import { pathsOverlap } from './paths.js'
+import { HAD_FINISHED, PERSON_WRITES, WAS_CUT_OFF } from './person.js'
 
 /**
  * Which threads run now, which wait, and for what. A thread waits for exactly three things and no
@@ -644,6 +645,88 @@ export class ThreadScheduler {
 				? { ok: false as const, error: entry.result ?? 'The message could not be delivered.' }
 				: { ok: true as const }
 		})
+	}
+
+	/**
+	 * The person writes to a thread whose conversation is open: whether it may take the message. A
+	 * finished, paused or interrupted one counts as working from here, before its turn starts, so
+	 * that turn's end is read as the end of new work; `restore` takes that back when the message was
+	 * not delivered.
+	 */
+	admitPerson(name: string): Promise<SchedulerDone<{ readonly restore: () => void }>> {
+		return this.serial(async () => {
+			const entry = this.entries.get(name)
+			if (!entry) return { ok: false as const, error: 'This thread is no longer listed.' }
+			const refusal = await this.personRefusal(entry)
+			if (refusal !== undefined) return { ok: false as const, error: refusal }
+			if (entry.status === 'running') return { ok: true as const, restore: () => {} }
+			const before = { status: entry.status, updatedAt: entry.updatedAt }
+			entry.status = 'running'
+			this.touch(entry)
+			this.persist()
+			return {
+				ok: true as const,
+				restore: () => {
+					if (entry.status !== 'running') return
+					entry.status = before.status
+					entry.updatedAt = before.updatedAt
+					this.persist()
+				},
+			}
+		})
+	}
+
+	/**
+	 * The person writes to a thread whose conversation is closed (a restart ended it): the thread
+	 * carries on with their words, and what it last reported.
+	 */
+	personMessage(name: string, text: string): Promise<SchedulerDone> {
+		return this.serial(async () => {
+			const entry = this.entries.get(name)
+			if (!entry) return { ok: false as const, error: 'This thread is no longer listed.' }
+			const refusal =
+				(await this.personRefusal(entry)) ??
+				(entry.worktree && entry.status === 'done'
+					? 'This thread worked in its own copy of the folder, which is closed now. Ask the project chat to start a new thread.'
+					: undefined)
+			if (refusal !== undefined) return { ok: false as const, error: refusal }
+			const report = entry.status === 'done' ? entry.result?.trim() : undefined
+			const words = [
+				entry.status === 'done' ? HAD_FINISHED : WAS_CUT_OFF,
+				...(report ? [`Your last report was:\n${report}`] : []),
+				`${PERSON_WRITES}${text}`,
+			].join('\n\n')
+			await this.carryOn(entry, words)
+			this.persist()
+			return this.failed(entry)
+				? { ok: false as const, error: entry.result ?? 'The message could not be delivered.' }
+				: { ok: true as const }
+		})
+	}
+
+	/** Why the person's words cannot reach a thread now, in words for them; absent when they can. */
+	private async personRefusal(entry: ThreadEntry): Promise<string | undefined> {
+		if (entry.status === 'stopped' || entry.status === 'failed')
+			return `This thread ${entry.status === 'failed' ? 'failed' : 'was stopped'} and takes no more messages. Ask the project chat to start a new one.`
+		if (entry.status === 'queued' || (entry.status === 'paused' && entry.launched !== true))
+			return 'This thread has not started yet. You can write to it once it works.'
+		if (entry.status === 'waiting-limit')
+			return 'This thread is waiting for the provider’s limit. You can write to it once it carries on.'
+		if (entry.status === 'paused' && (this.expectedCancels.get(entry.name) ?? 0) > 0)
+			return 'This thread is still stopping. Try again in a moment.'
+		if (entry.status === 'done' && !entry.worktree) {
+			// Its files may have been given to a later thread since it finished.
+			const holder = this.all().find(
+				(other) =>
+					other.name !== entry.name &&
+					HOLDING.has(other.status) &&
+					!other.worktree &&
+					pathsOverlap(entry.paths, other.paths),
+			)
+			if (holder && !(await this.ports.isGit()))
+				return `“${holder.title}” is changing the same files now. Send this once it has finished.`
+		}
+		return undefined
 	}
 
 	/** Continue a thread that was paused, interrupted or stopped on a limit. */

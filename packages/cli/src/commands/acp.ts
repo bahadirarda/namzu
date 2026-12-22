@@ -496,6 +496,8 @@ type AcpLiveSession = Pick<
 	| 'directories'
 	| 'stopThreadNamed'
 	| 'setThreadPaused'
+	| 'threadViewId'
+	| 'messageThread'
 	| 'messageSubagent'
 	| 'onSubagentMessage'
 	| 'onSubagentCompletion'
@@ -3663,6 +3665,34 @@ export function createCliAcpRuntime(
 			}),
 	}
 
+	const openThreadsOf = async (
+		sessionId: string,
+		cwd: string,
+		mode?: PermissionMode,
+	): Promise<boolean> => {
+		if (closed) throw new Error('The connection is closed.')
+		if (computerSessions.has(sessionId)) return false
+		const record =
+			records.get(sessionId) ?? (await ensureSession(sessionId, cwd, new AbortController().signal))
+		if (mode) {
+			assertModeAllowed(record, mode)
+			record.lastMode = mode
+		}
+		const current = () => record.liveMode?.mode ?? record.lastMode ?? 'prompt'
+		return (
+			(await record.session.openThreads?.({
+				permissionMode: current(),
+				currentPermissionMode: current,
+				// No reply is running: only a thread's own question can reach the person.
+				onPermission: async (request) =>
+					threadAskOf(sessionId, record, request)?.() ?? {
+						kind: 'reject' as const,
+						feedback: NOBODY_ASKED_FEEDBACK,
+					},
+			})) ?? false
+		)
+	}
+
 	return {
 		gateway,
 		repeatFailedPrompt: (request) => prompts.run(request, true),
@@ -4858,30 +4888,7 @@ export function createCliAcpRuntime(
 			}))
 			return [...children, ...unopened]
 		},
-		openThreads: async (sessionId, cwd, mode) => {
-			if (closed) throw new Error('The connection is closed.')
-			if (computerSessions.has(sessionId)) return false
-			const record =
-				records.get(sessionId) ??
-				(await ensureSession(sessionId, cwd, new AbortController().signal))
-			if (mode) {
-				assertModeAllowed(record, mode)
-				record.lastMode = mode
-			}
-			const current = () => record.liveMode?.mode ?? record.lastMode ?? 'prompt'
-			return (
-				(await record.session.openThreads?.({
-					permissionMode: current(),
-					currentPermissionMode: current,
-					// No reply is running: only a thread's own question can reach the person.
-					onPermission: async (request) =>
-						threadAskOf(sessionId, record, request)?.() ?? {
-							kind: 'reject' as const,
-							feedback: NOBODY_ASKED_FEEDBACK,
-						},
-				})) ?? false
-			)
-		},
+		openThreads: openThreadsOf,
 		setThreadPaused: async (sessionId, childSessionId, paused) => {
 			const session = records.get(sessionId)?.session
 			if (childSessionId.startsWith(THREAD_ONLY_PREFIX))
@@ -4923,6 +4930,41 @@ export function createCliAcpRuntime(
 			const child = session?.subagents
 				?.getSnapshot()
 				.find((row) => row.sessionId === childSessionId)
+			// A thread of a project is addressed as itself: it may be asked for approvals in the
+			// project chat, and after a restart it has no conversation until the message makes one.
+			const thread = !record?.threadsApart
+				? undefined
+				: childSessionId.startsWith(THREAD_ONLY_PREFIX)
+					? childSessionId.slice(THREAD_ONLY_PREFIX.length)
+					: child
+						? session?.threadFields?.(child.viewId)?.threadName
+						: savedThreadEntriesOf(sessionId)?.entries.find(
+								(entry) => entry.sessionId === childSessionId,
+							)?.name
+			if (record && thread !== undefined) {
+				await openThreadsOf(sessionId, record.cwd)
+				const current = () => record.liveMode?.mode ?? record.lastMode ?? 'prompt'
+				const viewId = child?.viewId ?? record.session.threadViewId?.(thread)
+				if (viewId === undefined) {
+					if (!record.session.messageThread)
+						throw new Error('This thread cannot take a message here.')
+					await record.session.messageThread(thread, message)
+					return { kind: 'started' as const }
+				}
+				if (!record.session.messageSubagent)
+					throw new Error('This thread cannot take a message here.')
+				const receipt = await record.session.messageSubagent(viewId, message, {
+					signal: new AbortController().signal,
+					permissionMode: current(),
+					currentPermissionMode: current,
+					onPermission: async (request) =>
+						threadAskOf(sessionId, record, request)?.() ?? {
+							kind: 'reject' as const,
+							feedback: NOBODY_ASKED_FEEDBACK,
+						},
+				})
+				return { kind: receipt.kind }
+			}
 			if (!record || !session?.messageSubagent || !child)
 				throw new Error('This agent is not part of the open conversation.')
 			if (child.replayed)

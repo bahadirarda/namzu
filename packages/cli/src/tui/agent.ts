@@ -2311,6 +2311,10 @@ export interface AgentSession {
 	readonly stopThreadNamed?: (name: string) => boolean
 	/** Pause or resume one project thread. False when the child is not a thread or cannot change. */
 	readonly setThreadPaused?: (viewId: string, paused: boolean) => Promise<boolean>
+	/** The conversation a thread of this name works in, while it has one in this process. */
+	readonly threadViewId?: (name: string) => string | undefined
+	/** The person writes to a thread with no conversation here; open the threads first. */
+	readonly messageThread?: (name: string, text: string) => Promise<void>
 	/**
 	 * Let this project chat's threads start before any thread tool has run in this process. `opts`
 	 * says under which permission mode their asks are decided until the chat next replies.
@@ -8924,6 +8928,11 @@ export async function createAgentSession(
 					stopThreadNamed: (name: string) => subagentRuntime?.stopThreadNamed?.(name) ?? false,
 					setThreadPaused: async (viewId: string, paused: boolean) =>
 						(await subagentRuntime?.setThreadPaused?.(viewId, paused)) ?? false,
+					threadViewId: (name: string) => subagentRuntime?.threadViewId?.(name),
+					messageThread: async (name: string, text: string) => {
+						if (!subagentRuntime?.messageThread) throw new Error('Delegation is unavailable.')
+						await subagentRuntime.messageThread(name, text)
+					},
 					openThreads: (opts?: SendOptions) =>
 						operations.promise(undefined, async (signal) => {
 							const runtime = subagentRuntime

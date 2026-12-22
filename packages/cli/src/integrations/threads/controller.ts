@@ -146,6 +146,8 @@ export interface ThreadRowFields {
 	readonly thread: true
 	/** What the thread tools call it: how a host finds the row of a thread a call started. */
 	readonly threadName: string
+	/** The person's message would reach it: it works, or it finished or was held and can carry on. */
+	readonly takesMessages: boolean
 	readonly needsYou?: boolean
 	/** The question or wait, in words. */
 	readonly ask?: string
@@ -213,9 +215,18 @@ export function threadOnlyRow(entry: ThreadEntry, view: ThreadView): ThreadOnlyR
 export function threadRowFields(entry: ThreadEntry, view: ThreadView): ThreadRowFields {
 	const limited =
 		view.state === 'waiting-limit' || (view.state === 'queued' && entry.waitReason === 'limit')
+	// A thread in a checkout of its own cannot go on once its work there has ended.
+	const takesMessages =
+		view.state === 'working' ||
+		view.state === 'needs-you' ||
+		((view.state === 'done' ||
+			view.state === 'interrupted' ||
+			(view.state === 'paused' && entry.launched === true)) &&
+			!entry.worktree)
 	return {
 		thread: true,
 		threadName: entry.name,
+		takesMessages,
 		...(view.state === 'needs-you' ? { needsYou: true } : {}),
 		...(view.note !== undefined ? { ask: view.note } : {}),
 		// An interrupted thread waits for the same Resume a held one does.

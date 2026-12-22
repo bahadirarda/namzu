@@ -19,6 +19,8 @@ export interface ThreadRow {
 	id: string
 	/** What the thread tools call it; absent with an engine that does not say. */
 	name?: string
+	/** The person's message would reach it; absent with an engine that does not say. */
+	takesMessages?: boolean
 	title: string
 	status: ThreadStatus
 	group: ThreadGroup
@@ -120,6 +122,7 @@ export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 		rows.push({
 			id: row.sessionId,
 			...(row.threadName ? { name: row.threadName } : {}),
+			...(row.takesMessages !== undefined ? { takesMessages: row.takesMessages } : {}),
 			title: row.title?.trim() || 'Thread',
 			status,
 			group: groupOf(status),

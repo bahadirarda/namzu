@@ -12870,6 +12870,8 @@ export class Operator {
 	async sendAgent(sessionId: string, childSessionId: string, message: string) {
 		if (!this.agentMessageSupport(sessionId)) throw new Error('Messaging an agent is unavailable.')
 		const session = this.session(sessionId)
+		// A thread may have to start again for this message, and its questions come to this chat.
+		await this.openThreads(session)
 		return (await session.client.request('namzu/agents/send', {
 			sessionId: session.runtimeSessionId,
 			childSessionId,

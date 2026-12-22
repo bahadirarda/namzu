@@ -93,6 +93,7 @@ import { StateFileUnreadableError } from '../integrations/state/state-file.js'
 import { createSavedAgentHistory } from '../integrations/subagents/saved-agents.js'
 import { THREAD_ONLY_PREFIX } from '../integrations/threads/controller.js'
 import { linkedThreadSession } from '../integrations/threads/link.js'
+import { carriedWords, typedWords } from '../integrations/threads/person.js'
 import { threadTaskOf } from '../integrations/threads/prompt.js'
 import {
 	isTrusted,
@@ -3353,7 +3354,7 @@ export function createDesktopHostExtensions(
 							role: message.role,
 							text:
 								typeof message.content === 'string'
-									? message.content.slice(0, 4_000)
+									? typedWords(message.content).slice(0, 4_000)
 									: '[Media message]',
 							messageId: message.id,
 							...(phase ? { phase } : {}),
@@ -3370,9 +3371,6 @@ export function createDesktopHostExtensions(
 						text: left,
 						messageId: 'thread-result' as MessageId,
 					})
-				const start = (params.cursor as number | undefined) ?? 0
-				const rows = display.slice(start, start + 50)
-				const end = start + rows.length
 				const live = runtime.liveAgents?.(id)?.find((row) => row.sessionId === child)
 				// The task the child was given: its first message, which the list above leaves out.
 				const first = messages.find((message) => message.role === 'user' && !message.source)
@@ -3380,10 +3378,23 @@ export function createDesktopHostExtensions(
 					first && typeof first.content === 'string' ? first.content.slice(0, 16_000) : undefined
 				// A thread's first message holds Namzu's framing around what the project chat wrote: the
 				// marked task is sent on its own, from the whole message, so a long goal cannot cut it off.
-				const threadTask =
-					first && typeof first.content === 'string'
-						? threadTaskOf(first.content)?.slice(0, 16_000)
-						: undefined
+				const whole =
+					first && typeof first.content === 'string' ? threadTaskOf(first.content) : undefined
+				// A closed thread the person wrote to carries their words in its brief: they are shown
+				// as the person's message, under the task.
+				const carried = whole === undefined ? undefined : carriedWords(whole)
+				const threadTask = (carried?.task ?? whole)?.slice(0, 16_000)
+				if (carried && first) {
+					const at = display.findIndex((row) => row.messageId === first.id)
+					display.splice(at + 1, 0, {
+						role: 'user' as const,
+						text: carried.words.slice(0, 4_000),
+						messageId: 'thread-person' as MessageId,
+					})
+				}
+				const start = (params.cursor as number | undefined) ?? 0
+				const rows = display.slice(start, start + 50)
+				const end = start + rows.length
 				return {
 					messages: rows,
 					work: historyWork(records, rows),

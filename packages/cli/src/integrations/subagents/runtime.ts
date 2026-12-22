@@ -167,6 +167,7 @@ import {
 } from '../threads/controller.js'
 import type { OverviewSource, ProjectRef } from '../threads/overview.js'
 import { normalizeThreadPaths } from '../threads/paths.js'
+import { PERSON_TYPED } from '../threads/person.js'
 import { threadBrief } from '../threads/prompt.js'
 import {
 	NEEDS_OVERVIEW,
@@ -930,6 +931,10 @@ export interface SubagentRuntime {
 	stopThreadNamed?(name: string): boolean
 	/** Pause or resume the thread behind one child; false when the child is not a thread or cannot change. */
 	setThreadPaused?(viewId: string, paused: boolean): Promise<boolean>
+	/** The conversation a thread of this name works in, while it has one in this process. */
+	threadViewId?(name: string): string | undefined
+	/** The person writes to a thread with no conversation here: it carries on with their words. */
+	messageThread?(name: string, text: string): Promise<void>
 	/** Make this project chat's threads able to start without a thread tool call; false when it has none. */
 	openThreads?(
 		turnId: TurnId,
@@ -4212,9 +4217,8 @@ export async function createSubagentRuntime(
 		// The person typing into a teammate's own view is the person, and the teammate is told so: its
 		// other mail is framed as another session's, so a bare line would not say whose it was.
 		const delivered =
-			owned.teammate && source === 'operator'
-				? `A message from the person, typed while they watch your conversation. It is from the person, not from another session in your team:\n\n${message}`
-				: message
+			owned.teammate && source === 'operator' ? `${PERSON_TYPED}${message}` : message
+		let restoreThread: (() => void) | undefined
 		owned.busy = true
 		let settleAdmission: () => void = () => {}
 		owned.admitting = new Promise<void>((resolve) => {
@@ -4247,6 +4251,20 @@ export async function createSubagentRuntime(
 			const parent = await resolveParent(turnId)
 			if (owned.parentKey !== sessionKey(parent))
 				throw new Error('This child belongs to a different parent conversation.')
+			// A thread the person writes to is admitted by the scheduler: a held project takes nothing,
+			// and a finished or held thread counts as working again before its turn starts.
+			if (owned.teammate && source === 'operator' && threadScheduler?.has(owned.teammate.name)) {
+				if (threadsPaused)
+					throw new Error('This project is paused. Resume it, then send your message.')
+				const state = (owned.gateway.getTask(owned.task.taskId) ?? owned.task).state
+				if (owned.workspace !== 'shared' && isTerminalAgentTaskState(state))
+					throw new Error(
+						'This thread worked in its own copy of the folder, which is closed now. Ask the project chat to start a new thread.',
+					)
+				const admission = await threadScheduler.admitPerson(owned.teammate.name)
+				if (!admission.ok) throw new Error(admission.error)
+				restoreThread = admission.restore
+			}
 			if (opts.paths && source === 'operator') {
 				const directory = opts.paths.sessionDir({
 					sessionId: parent.sessionId,
@@ -4372,7 +4390,10 @@ export async function createSubagentRuntime(
 				...(auditWarning ? { auditWarning } : {}),
 			}
 		} catch (error) {
-			if (!admitted) await audit('refused').catch(() => undefined)
+			if (!admitted) {
+				restoreThread?.()
+				await audit('refused').catch(() => undefined)
+			}
 			throw error
 		} finally {
 			owned.busy = false
@@ -5746,6 +5767,24 @@ export async function createSubagentRuntime(
 			return true
 		},
 		openThreads,
+		threadViewId: (name) => {
+			const folded = normalizeAgentName(name)
+			let found: string | undefined
+			// The newest one: a thread resumed in a new conversation is that conversation.
+			for (const [viewId, owned] of conversations)
+				if (owned.teammate && normalizeAgentName(owned.teammate.name) === folded) found = viewId
+			return found
+		},
+		messageThread: async (name, text) => {
+			if (!text.trim() || text.length > 16_000)
+				throw new Error('A message must contain 1–16000 characters.')
+			const scheduler = ensureThreads()
+			if (!scheduler) throw new Error('Threads are unavailable in this session.')
+			if (threadsPaused)
+				throw new Error('This project is paused. Resume it, then send your message.')
+			const sent = await scheduler.personMessage(name, text)
+			if (!sent.ok) throw new Error(sent.error)
+		},
 		setThreadPaused: async (viewId, paused) => {
 			const teammate = viewId.startsWith(THREAD_ONLY_PREFIX)
 				? { name: viewId.slice(THREAD_ONLY_PREFIX.length) }
