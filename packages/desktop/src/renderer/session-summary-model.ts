@@ -29,6 +29,10 @@ export interface SessionSummaryInput {
 	usage?: ThreadUsage | undefined
 	servers: SessionServers
 	totals: ChangeTotals
+	/** Older messages are not loaded, so their edits are not counted. */
+	changesPartial?: boolean
+	/** Edits were made and Undo has taken back every one. */
+	changesUndone?: boolean
 	work: SessionWork
 }
 
@@ -64,6 +68,8 @@ export interface SessionSummary {
 		cut: boolean
 		/** What is said where there are no changes. */
 		empty: string
+		/** What the totals were counted over. */
+		scope: string
 		/** Why the totals can differ from what git sees. */
 		note: string
 	}
@@ -79,6 +85,7 @@ export const TOOL_SERVERS_LABEL = 'Tool servers'
 /** What a chat's own folder is called, in plain words. */
 export const CHAT_FOLDER_LABEL = 'Chat folder'
 const CHANGES_NOTE = 'Counted from this conversation’s edits.'
+const PARTIAL_CHANGES_NOTE = 'Counted from the edits in the latest messages.'
 
 function backgroundText(work: SessionWork): string {
 	if (work.state === 'checking') return 'Checking…'
@@ -153,8 +160,17 @@ export function sessionSummary(input: SessionSummaryInput): SessionSummary {
 			added: formatLineCount(input.totals.added),
 			removed: formatLineCount(input.totals.removed),
 			cut: input.totals.cut,
-			empty: 'No file changes yet',
-			note: input.totals.cut ? `${CHANGES_NOTE} ${CUT_NOTE}` : CHANGES_NOTE,
+			empty:
+				input.changesUndone && input.totals.files === 0
+					? 'Changes undone'
+					: input.changesPartial
+						? 'No file changes in the latest messages'
+						: 'No file changes yet',
+			scope: input.changesPartial ? 'in the latest messages' : 'in this conversation',
+			note: [
+				input.changesPartial ? PARTIAL_CHANGES_NOTE : CHANGES_NOTE,
+				...(input.totals.cut ? [CUT_NOTE] : []),
+			].join(' '),
 		},
 		background: {
 			text: backgroundText(input.work),

@@ -542,7 +542,7 @@ export function SessionPanel({
 											<span className="sr-only">Removed </span>
 											{changes.removed}
 										</span>
-										<span className="session-totals-scope">in this conversation</span>
+										<span className="session-totals-scope">{changes.scope}</span>
 									</span>
 								) : (
 									<span className="session-value">{changes.empty}</span>

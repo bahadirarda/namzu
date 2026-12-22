@@ -95,13 +95,15 @@ function readComputerCall(value: unknown): PermissionView['calls'][number]['comp
 				.map((entry) => text(entry, 120))
 				.filter((entry): entry is string => Boolean(entry))
 		: []
-	return app || consequence
+	const wide = value.wide === true
+	return app || consequence || wide
 		? {
 				...(app ? { app } : {}),
 				...(apps.length > 1 ? { apps } : {}),
 				...(consequence ? { consequence } : {}),
 				...(browserAsk.length > 0 ? { browserAsk } : {}),
 				...(value.named === true ? { named: true as const } : {}),
+				...(value.wide === true ? { wide: true as const } : {}),
 			}
 		: undefined
 }
@@ -241,6 +243,7 @@ export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 			...(readAskReason(raw.askReason) ? { askReason: readAskReason(raw.askReason) } : {}),
 			...(readCardAllows(raw.allows) ? { allows: readCardAllows(raw.allows) } : {}),
 			...(raw.firstLook === true ? { firstLook: true as const } : {}),
+			...(raw.fullAccess === true ? { fullAccess: true as const } : {}),
 		}
 		const outside = Array.isArray(raw.outsidePaths)
 			? raw.outsidePaths

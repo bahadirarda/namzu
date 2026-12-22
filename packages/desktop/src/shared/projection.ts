@@ -170,6 +170,8 @@ export interface ThreadState {
 	 * Stays until the next message is sent.
 	 */
 	mediaNotice?: string
+	/** A changed setting is waiting for this conversation's background work; cleared by the next message. */
+	settingsWaiting?: true
 	/** Per journal turn id; only ever written from the CLI's undo-status. */
 	undo?: Record<string, DesktopTurnUndo>
 	tools: Record<string, ProjectedToolCall>
@@ -803,7 +805,9 @@ export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadSt
 	}
 	const core = applyEventCore(previous, event)
 	const next =
-		event.kind === 'prompt' && core.mediaNotice ? { ...core, mediaNotice: undefined } : core
+		event.kind === 'prompt' && (core.mediaNotice || core.settingsWaiting)
+			? { ...core, mediaNotice: undefined, settingsWaiting: undefined }
+			: core
 	if (!next.compaction) return next
 	// Compaction runs inside a turn: it ends with the turn, and a finished note lasts until the turn goes on.
 	if (event.kind === 'state' && !event.running) return { ...next, compaction: undefined }
@@ -1133,6 +1137,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 	if (event.kind === 'computer-apps')
 		return { ...thread, computerApps: { granted: event.granted, used: event.used } }
 	if (event.kind === 'conversation-allows') return { ...thread, conversationAllows: event.allows }
+	if (event.kind === 'settings-waiting') return { ...thread, settingsWaiting: true }
 	if (event.kind === 'permission') {
 		// Its settlement already came: the card is over before it was drawn.
 		if (thread.settledPermissions?.includes(event.request.id)) return thread

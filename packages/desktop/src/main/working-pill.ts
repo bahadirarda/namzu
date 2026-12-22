@@ -1,4 +1,10 @@
-import { COMPUTER_USE_REQUEST, WHOLE_SCREEN, appLabel } from '../shared/computer-protocol.js'
+import {
+	COMPUTER_USE_REQUEST,
+	SCREEN_CONSENT_NOTE,
+	SCREEN_GOES_TO_PROVIDER,
+	WHOLE_SCREEN,
+	appLabel,
+} from '../shared/computer-protocol.js'
 import type { DesktopEvent, PermissionResponse, PermissionView } from '../shared/protocol.js'
 import type { GlowRun } from './computer-glow.js'
 import { BROWSER_WINDOW_TOOL, COMPUTER_TOOL, SCREEN_MOMENT_TOOL } from './computer-grants.js'
@@ -430,6 +436,7 @@ export class WorkingPill {
 				return {
 					requestId: request.id,
 					title: `Allow Namzu to see and use ${apps.join(' and ')} in this conversation?`,
+					detail: SCREEN_GOES_TO_PROVIDER,
 					choices: ['allow', 'deny'],
 				}
 			return {
@@ -440,11 +447,6 @@ export class WorkingPill {
 		}
 		const first = request.calls[0]
 		const warning = request.calls.map((call) => call.computer?.consequence).find(Boolean)
-		// The first screen-sharing consent travels as alwaysAsk even when the
-		// current step is an action that may also return a screen observation.
-		const mayShareScreen = request.calls.some(
-			(call) => call.alwaysAsk === true && call.name === COMPUTER_TOOL,
-		)
 		const mayCaptureDisplay = request.calls.some(
 			(call) =>
 				call.name === COMPUTER_TOOL &&
@@ -458,7 +460,7 @@ export class WorkingPill {
 				? [...new Set(request.calls.map(actionWords))].map((action) => `${action}.`).join(' ')
 				: '',
 			mayCaptureDisplay ? 'The screenshot can include the whole screen.' : '',
-			mayShareScreen ? 'This can share screen contents with the model for this conversation.' : '',
+			request.sharesScreen ? SCREEN_CONSENT_NOTE : '',
 		]
 			.filter(Boolean)
 			.join(' ')

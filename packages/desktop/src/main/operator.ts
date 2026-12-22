@@ -296,7 +296,7 @@ import {
 } from '../shared/question-protocol.js'
 import { ReconnectRetries } from '../shared/reconnect-retry.js'
 import { lastReplyText } from '../shared/reply.js'
-import { isReviewModeId } from '../shared/review-modes.js'
+import { currentReviewMode, isReviewModeId } from '../shared/review-modes.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
 import {
 	SCHEDULE_ACTION_METHODS,
@@ -445,7 +445,12 @@ import {
 import { type ProjectNameStore, projectNameProblem } from './project-names.js'
 import { outputDocumentPath, readProjectOrOutput } from './project-output-read.js'
 import { parseUntrust, projectBusyReason, withoutProject } from './project-removal.js'
-import { RuntimeClient, type RuntimeCommand } from './rpc-client.js'
+import {
+	EngineNotAnsweringError,
+	EngineSlowError,
+	RuntimeClient,
+	type RuntimeCommand,
+} from './rpc-client.js'
 import { createScratchWorkspace, isScratchPath, isScratchWorkspace } from './scratch-workspace.js'
 import {
 	type OutputAccess,
@@ -774,7 +779,7 @@ function readSearchHits(value: unknown, projectId: string): ConversationSearchHi
 	if (!Array.isArray(hits)) return []
 	const out: ConversationSearchHit[] = []
 	for (const hit of hits.slice(0, CONVERSATION_SEARCH_LIMIT)) {
-		const { sessionId, excerpt, archived, title, updatedAt } = (hit ?? {}) as Record<
+		const { sessionId, excerpt, archived, title, updatedAt, findable } = (hit ?? {}) as Record<
 			string,
 			unknown
 		>
@@ -788,6 +793,7 @@ function readSearchHits(value: unknown, projectId: string): ConversationSearchHi
 			...(typeof updatedAt === 'string' && Number.isFinite(Date.parse(updatedAt))
 				? { updatedAt }
 				: {}),
+			...(typeof findable === 'boolean' ? { findable } : {}),
 			...(typeof archived === 'boolean' ? { projectId, archived } : {}),
 		})
 	}
@@ -957,6 +963,10 @@ function personActivity(value: unknown): PersonActivity | undefined {
 
 const BACKGROUND_RUNS_FAILED =
 	'Background runs could not be turned on. Tasks still run while Namzu is open.'
+
+/** No answer in time: the request may have been taken, or may still be. */
+const unanswered = (error: unknown): boolean =>
+	error instanceof EngineSlowError || error instanceof EngineNotAnsweringError
 
 export class Operator {
 	private readonly communication: PalCommunicationManager
@@ -1849,9 +1859,11 @@ export class Operator {
 		void this.sendConversationAllows(session)
 			.then(
 				() => this.announceConversationAllows(id),
-				() => {
-					// Not taken: it is not listed, and the next such call asks.
-					this.conversationAllows.set(id, before)
+				(error) => {
+					// No answer in time says nothing about whether it was taken: it stays listed, to be
+					// taken back. A refusal means it was not, and the next such call asks.
+					if (unanswered(error)) this.announceConversationAllows(id)
+					else this.conversationAllows.set(id, before)
 				},
 			)
 			.finally(answer)
@@ -6303,6 +6315,18 @@ export class Operator {
 		return { userOrdinal: row.userOrdinal, expectedText, composerText }
 	}
 
+	/**
+	 * A conversation's message settings for a copy of it. Full access was confirmed for the
+	 * conversation it was chosen in, so a fork or a move starts in the project's own mode instead.
+	 */
+	private copiedDraftSettings(project: Project, source: DraftSettings): DraftSettings {
+		const copy = structuredClone(source)
+		const mode = copy.options?.permissionMode
+		if (mode === undefined || currentReviewMode(mode) !== 'bypass') return copy
+		const starting = this.startingPermissionMode(`project:${project.view.id}`)
+		return { ...copy, options: { ...copy.options, permissionMode: starting ?? 'prompt' } }
+	}
+
 	async forkConversation(sessionId: string, before?: ForkPrompt): Promise<ForkedConversation> {
 		const session = this.namzuConversation(sessionId, 'be forked')
 		if (!session.hasPrompted && !session.needsHistory)
@@ -6355,7 +6379,9 @@ export class Operator {
 				client,
 				draft: boundary?.composerText ?? '',
 				projection: emptyThread(),
-				...(session.draftSettings ? { draftSettings: structuredClone(session.draftSettings) } : {}),
+				...(session.draftSettings
+					? { draftSettings: this.copiedDraftSettings(project, session.draftSettings) }
+					: {}),
 				...(session.providerSelection
 					? { providerSelection: { ...session.providerSelection } }
 					: {}),
@@ -6499,7 +6525,9 @@ export class Operator {
 			client: target.client,
 			draft: session.draft,
 			projection: emptyThread(),
-			...(session.draftSettings ? { draftSettings: structuredClone(session.draftSettings) } : {}),
+			...(session.draftSettings
+				? { draftSettings: this.copiedDraftSettings(target, session.draftSettings) }
+				: {}),
 			...(session.providerSelection ? { providerSelection: { ...session.providerSelection } } : {}),
 		})
 		this.backgroundWork.invalidate(oldId)
@@ -7159,12 +7187,11 @@ export class Operator {
 		if (typeof query !== 'string') throw new Error('Search for some text.')
 		const text = query.trim()
 		if (text.length < 2 || text.length > 200) return []
-		const searched = [...this.projects.values()].filter(
-			(project) =>
-				project.view.trusted &&
-				project.view.status === 'ready' &&
-				!project.view.palId &&
-				project.client.supportsConversationSearch(),
+		const searchable = [...this.projects.values()].filter(
+			(project) => project.view.trusted && !project.view.palId,
+		)
+		const searched = searchable.filter(
+			(project) => project.view.status === 'ready' && project.client.supportsConversationSearch(),
 		)
 		const found = await Promise.allSettled(
 			searched.map(async (project) => {
@@ -7199,11 +7226,19 @@ export class Operator {
 		while (this.recentSearchRows.size > 100)
 			this.recentSearchRows.delete(this.recentSearchRows.keys().next().value as string)
 		// A project whose search failed is named, so the box does not claim there is no match.
-		const failed = searched.flatMap((project, index): ConversationSearchHit[] =>
-			found[index]?.status === 'rejected'
-				? [{ projectId: project.view.id, conversationId: '', excerpt: '', failed: true }]
-				: [],
-		)
+		const failed = searchable
+			.filter((project) => {
+				const index = searched.indexOf(project)
+				return index < 0 ? project.view.status !== 'ready' : found[index]?.status === 'rejected'
+			})
+			.map(
+				(project): ConversationSearchHit => ({
+					projectId: project.view.id,
+					conversationId: '',
+					excerpt: '',
+					failed: true,
+				}),
+			)
 		return [...hits, ...failed]
 	}
 	async projectPr(projectId: string): Promise<ProjectPrView | null> {
@@ -8982,7 +9017,9 @@ export class Operator {
 			}
 			// A new engine process holds nothing: it is handed what the person chose before.
 			if (this.conversationAllows.has(session.view.id))
-				await this.sendConversationAllows(session).catch(() => {
+				await this.sendConversationAllows(session).catch((error) => {
+					// Late is not refused: what the engine may still take stays listed.
+					if (unanswered(error)) return
 					this.conversationAllows.delete(session.view.id)
 					this.announceConversationAllows(session.view.id)
 				})
@@ -13131,6 +13168,9 @@ export class Operator {
 				})
 				this.announceComputerApps(sessionId)
 			}
+			// The card named an application, not the screen: the engine is not told it may look
+			// at anything else.
+			const firstLook = pending.request.calls.some((call) => call.firstLook)
 			session.client.answer(
 				wireId,
 				answer.outcome === 'reject'
@@ -13143,7 +13183,7 @@ export class Operator {
 									: `The person did not allow Namzu to ${appRequest.look ? 'see or ' : ''}use ${appRequest.apps.join(' and ')} in this conversation.`),
 							declined: answer.note ? { note: answer.note } : {},
 						}
-					: { outcome: 'approve' },
+					: { outcome: 'approve', ...(firstLook ? { screenOnce: true } : {}) },
 			)
 			this.emit({ kind: 'permission-cleared', sessionId, requestId })
 			return
@@ -13160,7 +13200,14 @@ export class Operator {
 							declined: answer.note ? { note: answer.note } : {},
 						}
 					: // Never `approve_all`: the engine's blanket yes is not this application's to give.
-						{ outcome: 'approve' },
+						{
+							outcome: 'approve',
+							// Where the card was about something else in an application already allowed,
+							// its yes is not a yes to the whole screen.
+							...(this.grantsFor(sessionId).withinSeen(pending.request.calls)
+								? { screenOnce: true }
+								: {}),
+						},
 			)
 		if (
 			offer?.kind === 'held' &&
@@ -13225,6 +13272,9 @@ export class Operator {
 				typeof params?.sessionId === 'string'
 					? this.runtimeSession(project, params.sessionId)
 					: undefined
+			// A changed setting that waits for this conversation's background work to end.
+			if (session && phase === 'settings-waiting')
+				this.emit({ kind: 'settings-waiting', sessionId: session.view.id })
 			if (
 				session?.running &&
 				(!session.view.harness || session.view.harness === 'namzu') &&
@@ -13529,6 +13579,23 @@ export class Operator {
 				)
 				return
 			}
+			// A conversation in Full access never asks: what the grant covers is answered, and the
+			// rest refused, without a card.
+			if (calls.length > 0 && calls.every((call) => call.fullAccess === true)) {
+				const covered =
+					calls.length === params.toolCalls.length &&
+					this.grantsFor(session.view.id).coversFullAccess(calls)
+				project.client.answer(
+					frame.id,
+					covered
+						? { outcome: 'approve' }
+						: {
+								outcome: 'reject',
+								feedback: 'Full access does not cover this request. No action ran.',
+							},
+				)
+				return
+			}
 			const browserApp =
 				calls.length === 1 && calls[0]?.name === 'browser_window' ? calls[0] : undefined
 			if (browserApp) {
@@ -13554,7 +13621,10 @@ export class Operator {
 							this.announceComputerApps(session.view.id)
 					}
 				}
-				project.client.answer(frame.id, { outcome: 'approve' })
+				project.client.answer(frame.id, {
+					outcome: 'approve',
+					...(calls.some((call) => call.firstLook) ? { screenOnce: true } : {}),
+				})
 				return
 			}
 			const id = randomUUID()
@@ -13576,6 +13646,9 @@ export class Operator {
 				...(asker ? { asker } : {}),
 				...(folders.length > 0 ? { folders } : {}),
 				...(offered ? { folderOffer: { path: offered } } : {}),
+				...(decision.kind !== 'ask-app' && this.grantsFor(session.view.id).sharesScreen(calls)
+					? { sharesScreen: true as const }
+					: {}),
 				...(decision.kind === 'ask-app'
 					? {
 							appRequest: {

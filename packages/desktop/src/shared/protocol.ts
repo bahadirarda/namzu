@@ -593,6 +593,8 @@ export interface ConversationSearchHit {
 	/** The conversation's name and last change, from an engine that says them. */
 	title?: string
 	updatedAt?: string
+	/** Whether the words are in a message of the conversation, which opening it can then show. */
+	findable?: boolean
 	/** Not a match: this project could not be searched. `conversationId` and `excerpt` are empty. */
 	failed?: true
 }
@@ -1025,6 +1027,8 @@ export interface PermissionView {
 			browserAsk?: string[]
 			/** The call itself says which window it works on, so `apps` is not a guess. */
 			named?: true
+			/** It looks further than those applications: the window list, or the whole display. */
+			wide?: true
 		}
 		/**
 		 * What would cover later calls like this one for the rest of the conversation, from an
@@ -1033,6 +1037,8 @@ export interface PermissionView {
 		allows?: CardAllow[]
 		/** Asked only because nothing on the screen has been seen in this conversation yet. */
 		firstLook?: true
+		/** A screen or browser question of a conversation in Full access: answered without a card. */
+		fullAccess?: true
 		/**
 		 * For a call that changes one of the person's settings: the setting's name and the old and
 		 * new value in the words Settings uses. The card shows these instead of the call's input.
@@ -1041,6 +1047,8 @@ export interface PermissionView {
 		/** For a workflow start: what the review card shows, read by the engine from the script. */
 		workflow?: WorkflowReviewView
 	}[]
+	/** Set by this application where a yes to this card also shares the screen from now on. */
+	sharesScreen?: true
 	/**
 	 * Set by this application on a request that asks whether Namzu may use these applications in
 	 * this conversation, instead of asking about one action. "Allow" (`approve_all`) allows them for
@@ -1295,6 +1303,8 @@ export type DesktopEvent = (
 	| ({ kind: 'computer-apps'; sessionId: string } & ComputerAppsView)
 	/** What the person chose not to be asked about again in this conversation. */
 	| { kind: 'conversation-allows'; sessionId: string; allows: ConversationAllow[] }
+	/** A changed setting is held back until this conversation's background work ends. */
+	| { kind: 'settings-waiting'; sessionId: string }
 	| { kind: 'tasks'; sessionId: string; tasks?: AcpTask[]; notice?: string }
 	| { kind: 'permission-cleared'; sessionId: string; requestId?: string }
 	/** The prompt with this id failed before its turn started: the engine holds no record of it. */

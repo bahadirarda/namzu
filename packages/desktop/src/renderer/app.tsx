@@ -117,7 +117,8 @@ import { forgetCardDrafts } from './card-drafts.js'
 import { createCatalogueWait } from './catalogue-wait.js'
 import { ChangesPanel } from './changes-panel.js'
 import { ChangesHeaderSlot } from './changes-review/header-store.js'
-import { type ChangeTotals, changeTotals, receiptOf } from './changes-totals.js'
+import { conversationFiles as reviewFiles, totalsOf } from './changes-review/model.js'
+import { type ChangeTotals, receiptOf } from './changes-totals.js'
 import { ChatErrorBanner } from './chat-error-banner.js'
 import { applyClosedTabEvent } from './closed-tab.js'
 import { CommandPalette, type CommandPaletteItem } from './command-palette.js'
@@ -155,6 +156,7 @@ import {
 	lastReplyText,
 } from './conversation-actions.js'
 import { ConversationBar, PaneButtons, paneAvailableBeforeStart } from './conversation-bar.js'
+import { askToFind, onFindAsked, takeFind } from './conversation-find-handoff.js'
 import { ConversationFind, type FindRequest } from './conversation-find.js'
 import {
 	type LocalActivity,
@@ -392,6 +394,7 @@ import { ProjectsPage } from './projects-page.js'
 import { wslStoppedHint } from './provider-connections-model.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { quickEntryReadyToSend } from './quick-entry-ready.js'
+import { type ReadingAnchor, readingAnchor, showReadingAnchor } from './reading-anchor.js'
 import { reconnectFailure } from './reconnect-outcome.js'
 import { RecordingReview } from './record-review.js'
 import { RenameConversationDialog } from './rename-conversation-dialog.js'
@@ -460,7 +463,7 @@ import { ThreadPane } from './thread-pane.js'
 import { isWorkflowTool } from './tool-transcript-presentation.js'
 import { CONTINUE_STOPPED_PROMPT, turnEndTime } from './transcript-layout.js'
 import { Transcript } from './transcript.js'
-import { undoneEdits } from './turn-changes.js'
+import { joinedWork, undoneEdits } from './turn-changes.js'
 import { TurnRecovery, recoveryKey } from './turn-recovery.js'
 import { Button } from './ui/button.js'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from './ui/empty.js'
@@ -746,7 +749,17 @@ export function App({
 		sessionId: string
 		scrollTop: number
 		follow: boolean
+		anchor?: ReadingAnchor
 	} | null>(null)
+	/** A saved place in messages that are not loaded yet; earlier pages are read until it is found. */
+	const soughtAnchor = useRef<{
+		generation: number
+		sessionId: string
+		anchor: ReadingAnchor
+		scrollTop: number
+		reads: number
+	} | null>(null)
+	const [anchorSearches, setAnchorSearches] = useState(0)
 
 	const [palRecords, setPals] = useState<PalView[]>([])
 	const pals = useMemo(
@@ -1175,6 +1188,9 @@ export function App({
 	/** Find, open over one conversation, and over the archived one being looked at. */
 	const [find, setFind] = useState<FindRequest & { sessionId: string }>()
 	const [previewFind, setPreviewFind] = useState<FindRequest>()
+	/** The conversation whose find bar is open, for the key handler. */
+	const findOpenRef = useRef<string | undefined>(undefined)
+	findOpenRef.current = find?.sessionId
 	const commandTrigger = useRef<HTMLElement | null>(null)
 	const commandRead = useRef(0)
 	const [commandListing, setCommandListing] = useState({
@@ -1575,6 +1591,22 @@ export function App({
 	}, [])
 	useEffect(() => {
 		setFind((value) => (value && value.sessionId !== sessionId ? undefined : value))
+	}, [sessionId])
+	// A search result opens at its words in the pane that shows the conversation.
+	useEffect(() => {
+		if (!sessionId) return
+		const seek = () => {
+			const query = takeFind(sessionId)
+			if (query)
+				setFind((value) => ({
+					query,
+					seek: true,
+					request: (value?.request ?? 0) + 1,
+					sessionId,
+				}))
+		}
+		seek()
+		return onFindAsked(seek)
 	}, [sessionId])
 	useEffect(() => {
 		if (!archivedPreview) setPreviewFind(undefined)
@@ -2214,7 +2246,15 @@ export function App({
 			if (!node) return
 			node.scrollTop = pending.scrollTop
 			follow.current = pending.follow
-			if (complete) pendingPresentationScroll.current = null
+			const { anchor } = pending
+			const found = !anchor || pending.follow || showReadingAnchor(node, anchor)
+			if (complete) {
+				pendingPresentationScroll.current = null
+				if (anchor && !found) {
+					soughtAnchor.current = { ...pending, anchor, reads: 0 }
+					setAnchorSearches((value) => value + 1)
+				}
+			}
 		}
 		// The transcript can mount a few frames after its history is ready (the page behind it is
 		// still settling); wait for it, up to a second's worth of frames, instead of giving up.
@@ -2238,10 +2278,35 @@ export function App({
 		historyDisplay?.saved,
 		workDisclosureView,
 	])
+	// Reads back one page at a time until the message a reader was on is drawn.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `anchorSearches` starts a search and the page count moves it on.
+	useEffect(() => {
+		const sought = soughtAnchor.current
+		const node = transcript.current
+		if (!sought || !node) return
+		if (sought.sessionId !== sessionId || sought.generation !== navigation.current) {
+			soughtAnchor.current = null
+			return
+		}
+		if (earlier.loading) return
+		if (showReadingAnchor(node, sought.anchor) || earlier.remaining <= 0 || earlier.failed) {
+			soughtAnchor.current = null
+			return
+		}
+		// A message that is gone for good does not read the whole history.
+		if (sought.reads++ >= 40) {
+			soughtAnchor.current = null
+			return
+		}
+		follow.current = false
+		void earlier.load()
+	}, [sessionId, anchorSearches, earlier.pages.length, earlier.loading, earlier.failed])
 	useLayoutEffect(() => {
 		const node = transcript.current
 		if (!node || !sessionId) return
 		const retire = () => {
+			// The reader moved: a saved place no longer says where they want to be.
+			if (soughtAnchor.current?.sessionId === sessionId) soughtAnchor.current = null
 			const pending = pendingPresentationScroll.current
 			if (pending?.sessionId === sessionId && activeSession.current === sessionId)
 				pendingPresentationScroll.current = null
@@ -2312,8 +2377,15 @@ export function App({
 		}
 	}, [api, showError])
 	const visibleJobs = jobsSessionId === sessionId ? jobs : []
-	const changes = Object.values(thread.tools).filter(
-		(tool) => tool.status === 'completed' && tool.view.kind === 'diff',
+	// The loaded earlier pages are part of what changed, so they are counted and reviewed too.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only these parts of the thread are read; the rest changes with every streamed word.
+	const work = useMemo(
+		() => joinedWork(earlier.pages, thread),
+		[earlier.pages, thread.tools, thread.timeline, thread.turns, thread.messages],
+	)
+	const changesPartial = earlier.remaining > 0
+	const changes = Object.values(work.tools).filter(
+		(tool) => tool.status === 'completed' && receiptOf(tool),
 	).length
 	// A reply put fully back by Undo is off disk, so nothing counts it; a redo brings it back.
 	const undoneKey = Object.entries(thread.undo ?? {})
@@ -2321,22 +2393,21 @@ export function App({
 		.map(([turnId]) => turnId)
 		.sort()
 		.join()
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the two keys stand for the finished edits and what was undone.
-	const undone = useMemo(() => undoneEdits(thread), [sessionId, changes, undoneKey])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the keys stand for the finished edits, what was undone and the pages loaded.
+	const undone = useMemo(
+		() => undoneEdits({ ...work, ...(thread.undo ? { undo: thread.undo } : {}) }),
+		[sessionId, changes, undoneKey, earlier.pages],
+	)
 	// Line totals compare whole files, so they are read only while someone is looking.
 	// Also read for the top bar's changes button, so it follows the count of finished edits (a
 	// finished edit is never revised) and not every streamed update.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `changes` stands for the finished edits in thread.tools.
+	// The same files the Changes pane lists, so the two never disagree.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `changes` stands for the finished edits in work.tools.
 	const totals = useMemo<ChangeTotals>(() => {
 		if (changes === 0) return { added: 0, removed: 0, files: 0, cut: false }
-		const receipts = []
-		for (const [id, tool] of Object.entries(thread.tools)) {
-			if (undone.has(id)) continue
-			const receipt = tool.status === 'completed' ? receiptOf(tool) : undefined
-			if (receipt) receipts.push(receipt)
-		}
-		return changeTotals(receipts)
-	}, [sessionId, changes, undone])
+		const files = reviewFiles({ tools: work.tools, timeline: work.timeline, undone })
+		return { ...totalsOf(files), files: files.length }
+	}, [sessionId, changes, undone, earlier.pages])
 	const sources = useMemo(
 		() => (sessionPanelOpen && !palConversation ? conversationSources(thread.messages) : []),
 		[sessionPanelOpen, palConversation, thread.messages],
@@ -2526,6 +2597,8 @@ export function App({
 				usage: thread.usage,
 				servers: sessionServers,
 				totals,
+				changesPartial,
+				changesUndone: undone.size > 0,
 				work: detailsWork,
 			})
 		: undefined
@@ -2604,12 +2677,12 @@ export function App({
 	const commitPaths = useMemo(() => {
 		if (!sessionPanelActive) return []
 		const receipts = []
-		for (const tool of Object.values(thread.tools)) {
-			const receipt = tool.status === 'completed' ? receiptOf(tool) : undefined
+		for (const [id, tool] of Object.entries(work.tools)) {
+			const receipt = !undone.has(id) && tool.status === 'completed' ? receiptOf(tool) : undefined
 			if (receipt) receipts.push(receipt)
 		}
 		return changedPaths(receipts)
-	}, [sessionPanelActive, thread.tools])
+	}, [sessionPanelActive, work.tools, undone])
 	const commitState = commitButtonState({
 		hasChanges: commitPaths.length > 0,
 		trusted: Boolean(project?.trusted),
@@ -4894,6 +4967,7 @@ export function App({
 							sessionId: view.id,
 							scrollTop: presentation.scrollTop,
 							follow: presentation.follow,
+							...(presentation.anchor ? { anchor: presentation.anchor } : {}),
 						}
 					} else {
 						setJobsOpen(false)
@@ -6647,7 +6721,7 @@ export function App({
 	const savePresentation = useCallback(() => {
 		if (!sessionId || !context.current.group.tabs.includes(sessionId)) return
 		const disclosureView = workDisclosureViewRef.current
-		const pendingPosition = pendingPresentationScroll.current
+		const pendingPosition = pendingPresentationScroll.current ?? soughtAnchor.current
 		const position = pendingPosition?.sessionId === sessionId ? pendingPosition : undefined
 		const workDisclosures =
 			!palConversation &&
@@ -6668,9 +6742,13 @@ export function App({
 			computerProfileOpen,
 			jobsOpen: detailsOpen,
 			panelTab: hasPane(paneLayout, 'changes') ? 'changes' : 'jobs',
-			follow: position?.follow ?? kept?.follow ?? follow.current,
+			follow:
+				(position && 'follow' in position ? position.follow : undefined) ??
+				kept?.follow ??
+				follow.current,
 			scrollTop:
 				position?.scrollTop ?? (measured ? (node?.scrollTop ?? 0) : (kept?.scrollTop ?? 0)),
+			anchor: position ? position.anchor : measured && node ? readingAnchor(node) : kept?.anchor,
 			workDisclosures,
 		})
 	}, [
@@ -7053,7 +7131,8 @@ export function App({
 								content: (
 									<ChangesPanel
 										undone={undone}
-										tools={thread.tools}
+										tools={work.tools}
+										timeline={work.timeline}
 										dark={
 											appearance === 'dark' ||
 											(appearance === 'system' &&
@@ -8283,12 +8362,21 @@ export function App({
 					conversations,
 				})
 	// The sidebar's conversations in the order it shows them: what the keys walk when no tab does.
-	const shownSidebarRows = () =>
-		[
+	const shownSidebarRows = () => {
+		// A conversation can be listed twice (pinned, or recent, and under its project). It is one
+		// stop: stepping by row would never get past it.
+		const seen = new Set<string>()
+		return [
 			...document.querySelectorAll<HTMLElement>(
 				'[data-app-sidebar] [data-thread-item][data-session-id]',
 			),
-		].filter((row) => !row.closest('[hidden], [data-archive-view="archived"]'))
+		].filter((row) => {
+			const id = row.dataset.sessionId ?? ''
+			if (seen.has(id) || row.closest('[hidden], [data-archive-view="archived"]')) return false
+			seen.add(id)
+			return true
+		})
+	}
 	const openSidebarRow = (row: HTMLElement | undefined) => {
 		const id = row?.dataset.sessionId
 		if (!row || !id || (id === sessionId && !activeTerminal && !pageOpen)) return
@@ -8653,8 +8741,24 @@ export function App({
 				void act(() => openShellRef.current())
 				return
 			}
+			// Keys that move in a text box, or in a question or approval card, belong to it, so a
+			// shortcut bound to one of them does not leave the conversation from there.
+			const movingKey = /^(Arrow(Left|Right|Up|Down)|Home|End|Backspace|Delete)$/.test(event.key)
+			const keptByTarget =
+				(typing &&
+					!terminalInput &&
+					movingKey &&
+					// Alt with an arrow edits nothing outside a Mac, where it is Back and Forward.
+					!(!macPlatform && event.altKey && !event.ctrlKey && !event.metaKey)) ||
+				(Boolean(target?.closest('.approval-surface')) &&
+					(movingKey || !(event.ctrlKey || event.metaKey)))
 			const tabAction = tabChord(event, { mac: macPlatform, overrides: commandShortcuts })
-			if (tabAction && acceptsWindowChord && runTabChordRef.current(tabAction)) {
+			if (
+				tabAction &&
+				acceptsWindowChord &&
+				!(tabAction.kind === 'conversation' && keptByTarget) &&
+				runTabChordRef.current(tabAction)
+			) {
 				event.preventDefault()
 				return
 			}
@@ -8675,7 +8779,13 @@ export function App({
 				return
 			}
 			const historyStep = pressed('history-back') ? -1 : pressed('history-forward') ? 1 : 0
-			if (historyStep && !renamingConversation && !removingConversation && !deletingConversation) {
+			if (
+				historyStep &&
+				!keptByTarget &&
+				!renamingConversation &&
+				!removingConversation &&
+				!deletingConversation
+			) {
 				event.preventDefault()
 				void act(() => navigateHistoryRef.current(historyStep))
 				return
@@ -8683,6 +8793,11 @@ export function App({
 			if (pressed('dismiss-or-cancel')) {
 				if (computerPage) {
 					showPalChat()
+					return
+				}
+				// An open find bar is what Escape closes first, wherever the keyboard is.
+				if (findOpenRef.current === sessionId && !pageOpen) {
+					setFind(undefined)
 					return
 				}
 				// The panes stay open: they hold a terminal, a page, a diff. A maximised one steps back first.
@@ -8797,7 +8912,11 @@ export function App({
 	/** The words to open a chosen result at: none when its name, not what was said, matched. */
 	const soughtIn = (id: string, title: string): string | undefined => {
 		const found = conversationSearch.matches
-		if (!found?.hits?.some((hit) => hit.conversationId === id)) return undefined
+		const hit = found?.hits?.find((entry) => entry.conversationId === id)
+		if (!found || !hit) return undefined
+		// The engine says whether a message holds the words. An older one does not, and a title that
+		// matches is then taken to be the whole match.
+		if (hit.findable !== undefined) return hit.findable ? found.query : undefined
 		return foldedIncludes(title, found.query) ? undefined : found.query
 	}
 	const seekIn = (value: FindRequest | undefined, query: string): FindRequest => ({
@@ -8807,7 +8926,7 @@ export function App({
 	})
 	const openAtMatch = async (view: ConversationView, query: string | undefined) => {
 		await openConversation(view)
-		if (query) setFind((value) => ({ ...seekIn(value, query), sessionId: view.id }))
+		if (query) askToFind(view.id, query)
 	}
 	const indexedSearchItems = (conversationSearch.matches?.hits ?? []).flatMap(
 		(hit): CommandPaletteItem[] => {
@@ -9556,8 +9675,8 @@ export function App({
 					<LineFeedback.Provider value={lineFeedback}>
 						<ChangesPanel
 							key={sessionId}
-							tools={thread.tools}
-							timeline={thread.timeline}
+							tools={work.tools}
+							timeline={work.timeline}
 							undone={undone}
 							focus={changesFocus}
 							onFocusHandled={clearChangesFocus}
@@ -9585,7 +9704,7 @@ export function App({
 							top={
 								<ReplyUndo
 									rows={replyUndoRows(
-										thread,
+										{ ...thread, ...work },
 										api.undoPreview && api.undoTurn
 											? (turnId) => setUndoingTurn({ sessionId, turnId })
 											: undefined,
@@ -9739,7 +9858,12 @@ export function App({
 							? { onOpen: () => openProjectSettings(project.id) }
 							: undefined
 					}
-					changes={{ files: totals.files, added: totals.added, removed: totals.removed }}
+					changes={{
+						files: totals.files,
+						added: totals.added,
+						removed: totals.removed,
+						partial: changesPartial,
+					}}
 					tasks={{
 						show: showTasksButton(visibleJobs.length, paneOpen.tasks),
 						running: visibleJobs.filter((job) => job.status === 'running').length,

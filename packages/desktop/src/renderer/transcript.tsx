@@ -194,6 +194,7 @@ function Entry({
 					quiet || !showTime ? timeDescription(message.time, timeRoleOf(message.role)) : undefined
 				}
 				data-timeline-turn={entry.turn}
+				data-message-id={message.messageId}
 				data-message-phase={message.phase}
 				data-streaming={streaming ? '' : undefined}
 				data-transcript-entry-key={transcriptEntryKey(entry)}
@@ -224,6 +225,7 @@ function Entry({
 				quiet || !showTime ? timeDescription(message.time, timeRoleOf(message.role)) : undefined
 			}
 			data-timeline-turn={entry.turn}
+			data-message-id={message.messageId}
 			data-message-phase={message.phase}
 			data-streaming={streaming ? '' : undefined}
 			data-transcript-entry-key={transcriptEntryKey(entry)}
@@ -1772,6 +1774,12 @@ export function Transcript({
 				{thread.mediaNotice && (
 					<output className="notice" data-media-notice>
 						{thread.mediaNotice}
+					</output>
+				)}
+				{thread.settingsWaiting && (
+					<output className="notice">
+						Your changed settings apply once the background work here ends. To use them with your
+						next message, stop it in Background tasks.
 					</output>
 				)}
 				{notice && <p className="notice">{notice}</p>}

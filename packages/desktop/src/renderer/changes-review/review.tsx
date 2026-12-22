@@ -344,9 +344,12 @@ export function ChangesReview({
 		if (via.via !== 'receipts') return []
 		const all = conversationFiles({ tools, timeline, ...(undone ? { undone } : {}) })
 		if (target?.turn === undefined || target.path === undefined) return all
-		const historical = conversationFiles({ tools, timeline, turn: target.turn }).find(
-			(file) => file.path === target.path,
-		)
+		const historical = conversationFiles({
+			tools,
+			timeline,
+			turn: target.turn,
+			...(undone ? { undone } : {}),
+		}).find((file) => file.path === target.path)
 		if (!historical) return all
 		return all.some((file) => file.path === historical.path)
 			? all.map((file) => (file.path === historical.path ? historical : file))

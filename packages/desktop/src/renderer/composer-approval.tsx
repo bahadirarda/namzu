@@ -10,6 +10,7 @@ import {
 	useRef,
 	useState,
 } from 'react'
+import { SCREEN_CONSENT_NOTE } from '../shared/computer-protocol.js'
 import {
 	allowButtonLabel,
 	allowKey,
@@ -389,7 +390,7 @@ export function ComposerApproval({
 	const allowScope =
 		offer?.kind === 'held'
 			? `Namzu stops asking about ${offer.allows.map(allowWords).join(', ')} in ${where}, until you close Namzu. You can take it back in the conversation details.`
-			: `Switches this conversation to Edit automatically: Namzu changes files without asking${threadsToo ? ', in its threads too' : ''}. The mode by the message box switches it back.`
+			: `Switches this conversation to Edit automatically: Namzu edits files and runs commands that create, copy, move or delete files in the project (mkdir, touch, cp, mv, rm, rmdir, sed) without asking${threadsToo ? ', in its threads too' : ''}. The mode by the message box switches it back.`
 	// One thing is named by the button itself; several are listed above it.
 	const listed = offer?.kind === 'held' && offer.allows.length > 1 ? offer.allows : undefined
 	const saveRule = typeof window === 'undefined' ? undefined : window.namzu?.setConfigSetting
@@ -942,6 +943,9 @@ export function ComposerApproval({
 							: appAccessNote(appAccess.apps, appAccess.look)}
 					</p>
 				)}
+				{permission.sharesScreen && (
+					<p className="approval-note approval-consequence">{SCREEN_CONSENT_NOTE}</p>
+				)}
 				{model.others.length > 0 && (
 					<p className="approval-note">
 						Also in this request: {model.others.join(', ')}. Your answer covers all of them.
@@ -976,6 +980,14 @@ export function ComposerApproval({
 								<li key={allowKey(entry)}>{allowWords(entry)}</li>
 							))}
 						</ul>
+					</div>
+				)}
+				{offer?.kind === 'edits' && !editing && (
+					<div className="approval-lasting">
+						<p>
+							“{allowLabel}” also lets Namzu delete, move and copy files in this project by command,
+							without asking.
+						</p>
 					</div>
 				)}
 				{lasting && !editing && (

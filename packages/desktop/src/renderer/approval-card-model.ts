@@ -1,3 +1,4 @@
+import { SCREEN_GOES_TO_PROVIDER } from '../shared/computer-protocol.js'
 import { riskyCommand } from '../shared/conversation-allows.js'
 import { PERMISSION_FEEDBACK_MAX } from '../shared/permission-protocol.js'
 import type {
@@ -260,7 +261,7 @@ function palMessageTitle(call: Call, palNames?: ReadonlyMap<string, string>): st
 export function appAccessNote(apps: readonly string[], look = false): string {
 	const them = apps.join(' and ')
 	const lets = look
-		? `Allow lets Namzu look at your screen and click, type and press keys in ${them} for the rest of this conversation without asking again. Pictures and text of what it sees are sent to your model provider.`
+		? `Allow lets Namzu see ${them} and click, type and press keys there for the rest of this conversation without asking again. ${SCREEN_GOES_TO_PROVIDER} Your whole screen and your list of windows are asked about separately.`
 		: `Allow lets Namzu click, type and press keys in ${them} for the rest of this conversation without asking again.`
 	return `${lets} It still asks before steps it recognises as closing, deleting, sending or submitting, and is told to ask before it sends or deletes, but that is no guarantee. Access is to the whole application, every window in it. You can take it back from the conversation details.${look ? '' : ' Allow once covers this step only.'}`
 }

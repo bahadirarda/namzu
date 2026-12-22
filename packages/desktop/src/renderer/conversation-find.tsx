@@ -135,11 +135,25 @@ export function ConversationFind({
 					if (run.current !== turn) return
 					if (added > 0) return found(added)
 				}
+				// Which of the matches stand inside one message, by their places in the list.
+				const inside = (messageId: string) => {
+					const element = latest.current
+						.root()
+						?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`)
+					return matches.current.flatMap((range, index) =>
+						element?.contains(range.startContainer) ? [index] : [],
+					)
+				}
 				for (const messageId of latest.current.earlier.clipped()) {
+					const held = inside(messageId).length
 					await latest.current.earlier.showWhole(messageId).catch(() => undefined)
 					if (run.current !== turn) return
 					const added = await settle()
-					if (added > 0) return found(added)
+					// The rest of a message follows its start: its new matches come after those it had.
+					if (added > 0) {
+						const index = inside(messageId)[held]
+						return index === undefined ? found(added) : show(index)
+					}
 				}
 			} finally {
 				if (run.current === turn) setSeeking(false)

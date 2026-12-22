@@ -34,13 +34,14 @@ import { MENU_OFFSET } from './menu-metrics.js'
 import { FLOATING_PADDING } from './ui/floating.js'
 
 /** The name of the changes button: it says the count, so a number is never the only signal. */
-export function changesButtonLabel(count: number, added = 0, removed = 0): string {
+export function changesButtonLabel(count: number, added = 0, removed = 0, partial = false): string {
 	if (count <= 0) return 'Changes'
 	const lines =
 		added + removed > 0
 			? `, ${formatLineCount(added)} added, ${formatLineCount(removed)} removed`
 			: ''
-	return `Changes, ${count} ${count === 1 ? 'file' : 'files'} changed in this conversation${lines}`
+	const scope = partial ? 'the latest messages' : 'this conversation'
+	return `Changes, ${count} ${count === 1 ? 'file' : 'files'} changed in ${scope}${lines}`
 }
 
 /** A blank conversation kept open for unsent work: it has no sidebar row, so the bar names it. */
@@ -274,7 +275,7 @@ export interface PaneButtonsProps {
 	/** A pane that cannot open here, with the reason: its button is disabled and says why. */
 	unavailable?: Partial<Record<PaneKind, string>>
 	/** Changes shows how many files changed in its name, so a number is never the only signal. */
-	changes: { files: number; added: number; removed: number }
+	changes: { files: number; added: number; removed: number; partial?: boolean }
 	/**
 	 * The Background tasks button: drawn only while the conversation has tasks or the pane is open, with
 	 * how many run. Absent where there is no such pane.
@@ -403,7 +404,7 @@ export function PaneButtons({
 		const reason = unavailable?.[kind]
 		const name =
 			kind === 'changes'
-				? changesButtonLabel(changes.files, changes.added, changes.removed)
+				? changesButtonLabel(changes.files, changes.added, changes.removed, changes.partial)
 				: kind === 'tasks'
 					? 'Background tasks'
 					: kind.charAt(0).toUpperCase() + kind.slice(1)

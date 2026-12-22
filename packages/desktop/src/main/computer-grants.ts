@@ -91,21 +91,23 @@ export class ComputerGrants {
 				continue
 			}
 			if (call.name !== COMPUTER_TOOL) return { kind: 'ask' }
-			// The first look at the screen, at a window the call itself names: one question covers
-			// seeing and using that application. A list of windows or the whole display keeps its own.
-			const first =
-				call.firstLook === true &&
-				call.computer?.named === true &&
-				!call.computer.browserAsk?.length
+			// Asked only because the engine holds no yes to seeing the screen. A yes to one
+			// application never becomes that yes (see `screenOnce`), so it covers what stays inside
+			// the application; the list of windows and the whole display keep their own question.
+			const unseen = call.firstLook === true
+			const inside = unseen && !call.computer?.wide && !call.computer?.browserAsk?.length
+			// At a window the call itself names, one question covers seeing and using it.
+			const first = inside && call.computer?.named === true
 			// The agent said to ask every time, or the action itself closes, deletes, sends or
 			// submits: the person answers for that one.
-			if ((call.alwaysAsk === true && !first) || call.computer?.consequence) return { kind: 'ask' }
+			if ((call.alwaysAsk === true && !unseen) || call.computer?.consequence) return { kind: 'ask' }
+			if (unseen && !inside) return { kind: 'ask' }
 			// A batch can act in several applications; each needs its own yes.
 			const browserAsk = new Set((call.computer?.browserAsk ?? []).map(appKey))
 			for (const app of this.appsOf(call)) {
 				// Namzu's own window is not an application it may be allowed into: a click there
 				// could answer its own question.
-				if (this.own(app) || (first && app === WHOLE_SCREEN)) return { kind: 'ask' }
+				if (this.own(app) || (unseen && app === WHOLE_SCREEN)) return { kind: 'ask' }
 				if (browserAsk.has(appKey(app))) {
 					// An acting call the engine will ask about needs the browser's own yes; the plain
 					// yes that a look was given does not cover clicking and typing.
@@ -113,7 +115,9 @@ export class ComputerGrants {
 					continue
 				}
 				// A look is covered only where the card for this application said it would be.
-				if (this.granted.has(appKey(app)) && (!first || this.seen.has(appKey(app)))) continue
+				if (this.granted.has(appKey(app)) && (!unseen || this.seen.has(appKey(app)))) continue
+				// Which application a step that names no window will reach is a guess.
+				if (unseen && !first) return { kind: 'ask' }
 				if (first) look = true
 				missing.set(appKey(app), appLabel(app))
 			}
@@ -154,6 +158,29 @@ export class ComputerGrants {
 		this.browsers.delete(appKey(app))
 		this.seen.delete(appKey(app))
 		return this.granted.delete(appKey(app))
+	}
+
+	/** Whether computer steps look no further than applications already allowed to be seen. */
+	withinSeen(calls: readonly Call[]): boolean {
+		const steps = calls.filter((call) => call.name === COMPUTER_TOOL)
+		return (
+			steps.length > 0 &&
+			steps.every(
+				(call) =>
+					!call.computer?.wide && this.appsOf(call).every((app) => this.seen.has(appKey(app))),
+			)
+		)
+	}
+
+	/** Whether a yes to an ordinary card also lets Namzu look at the screen from now on. */
+	sharesScreen(calls: readonly Call[]): boolean {
+		return (
+			!this.withinSeen(calls) &&
+			calls.some(
+				(call) =>
+					call.firstLook === true || (call.alwaysAsk === true && call.name === COMPUTER_TOOL),
+			)
+		)
 	}
 
 	/** Work was done in this application, allowed or not. Returns whether it is new to the list. */
