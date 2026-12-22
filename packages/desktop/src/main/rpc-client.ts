@@ -989,16 +989,6 @@ export class RuntimeClient extends EventEmitter {
 										request: frame.id,
 										reason: 'turn-failed',
 									})
-								const notice =
-									frame.result && typeof frame.result === 'object' && 'notice' in frame.result
-										? frame.result.notice
-										: undefined
-								if (typeof notice === 'string' && notice)
-									this.report('cli_notice', {
-										operation: entry.method,
-										request: frame.id,
-										error: notice,
-									})
 								entry.resolve(frame.result)
 							}
 						}
