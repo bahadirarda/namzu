@@ -53,6 +53,7 @@ import {
 import { screenReply } from './screen-replies.js'
 import {
 	type NativeReady,
+	type NativeRun,
 	type ScreenIntentIssue,
 	type ScreenProtocolIssue,
 	ScreenVoiceEvents,
@@ -96,10 +97,9 @@ const SENDS_INPUT: ReadonlySet<string> = new Set([
 /** The native commands of one packet, as the session sent them together. Once one of them does not
  * succeed, the rest do not run. */
 interface NativePacket {
-	broken: boolean
-	/** It broke because the person used the computer, or its picture no longer counted: the rest is
-	 * looked at again, not failed. */
-	outdated?: boolean
+	/** Whether what follows may still run. It breaks, and is `outdated`, when the person used the
+	 * computer or its picture no longer counted. */
+	readonly run: NativeRun
 	/** How many task effects had been seen when it arrived. A pointer command goes out only while that
 	 * still holds. */
 	readonly scene: number
@@ -533,6 +533,9 @@ export class ScreenVoice {
 	private answeringSent = false
 	/** Text commands whose answer waits for the person to finish speaking, and how each is answered. */
 	private heldSkips: { id: string; answer: TextSkip }[] = []
+	/** Clicks that wait for the command that names them, by that command, until whoever runs them has
+	 * them. */
+	private readonly unrunClicks = new Map<string, string>()
 	/** How each answered command ended, where that is known. */
 	private readonly answeredCommands = new Map<string, ScreenClickResult['status'] | undefined>()
 	/** Commands that repeat one still running, by the id of the one that runs. */
@@ -656,7 +659,8 @@ export class ScreenVoice {
 			...(this.host.clickResult
 				? {
 						...(this.host.direct && this.host.liveInput ? { clicks: true } : {}),
-						native: (commands) => this.runNative(commands),
+						native: (commands, run) => this.runNative(commands, run),
+						paired: (commandId, clickId) => this.unrunClicks.set(commandId, clickId),
 						preview: (id, label) => this.showPreview(id, label),
 						inkPreview: (id, ink) => this.showInk(id, ink),
 						// After the native commands before it, as the session sent them.
@@ -680,7 +684,7 @@ export class ScreenVoice {
 				// While the service checks an action, nothing runs and nothing stays down.
 				if (this.events?.checking) {
 					if (!this.keyboard.empty || this.button) this.lost = true
-					this.endCommands('interrupted')
+					this.endNativeEpoch('interrupted')
 				}
 				this.host.refresh()
 			},
@@ -774,7 +778,7 @@ export class ScreenVoice {
 				// The model already sent a newer action, so a held answer would only invite a repeat.
 				if (value.kind !== 'reply' && value.kind !== 'clarify') this.supersedeHeldSkips()
 				try {
-					this.presented(() => this.present(value, clickId), clickId)
+					this.presented(() => this.present(value, clickId))
 				} finally {
 					this.answering = undefined
 				}
@@ -1469,19 +1473,12 @@ export class ScreenVoice {
 	}
 	/** Runs what a text command asked for. A command nothing answered or took over ran nothing, and is
 	 * answered so here: every command gets exactly one answer. */
-	private presented(act: () => void, clickId?: string) {
+	private presented(act: () => void) {
 		const command = this.answeringCommand
 		this.claimed = false
 		act()
 		if (!command || this.claimed || this.holds(command.commandId)) return
 		this.answerCommand(command, 'failed')
-		if (clickId)
-			this.sendAnswer({
-				sessionId: command.sessionId,
-				commandId: clickId,
-				status: 'failed',
-				code: 'execution_failed',
-			})
 	}
 	/** One result for a text command answers each command: done, or certainly not run. A
 	 * command one of whose inputs already went out is never answered as not run, but as interrupted,
@@ -1542,13 +1539,19 @@ export class ScreenVoice {
 	 */
 	private sendAnswer(result: ScreenClickResult) {
 		// However a command ends, its preview goes. A label that was drawn has taken its place by now.
-		this.dropPreview(result.commandId)
+		// Ink of one that did not run goes too.
+		this.dropPreview(result.commandId, result.status === 'failed' || result.status === 'skipped')
 		if (this.answeredCommands.has(result.commandId)) return
 		this.keepAnswered(result.commandId, result.status)
 		this.host.clickResult?.(result)
 		// Nothing asks about its planning again; its id is what keeps it from running twice.
 		this.events?.forget(result.commandId)
 		this.answerDuplicates(result.commandId, result.status)
+		// A click that never got to whoever runs it ends as the command that named it.
+		const click = this.unrunClicks.get(result.commandId)
+		if (click === undefined) return
+		this.unrunClicks.delete(result.commandId)
+		this.sendAnswer({ ...result, commandId: click })
 	}
 	private showPreview(
 		id: string,
@@ -1567,10 +1570,10 @@ export class ScreenVoice {
 		)
 	}
 
-	private dropPreview(id: string) {
+	private dropPreview(id: string, refused = false) {
 		if (this.previews.delete(id)) this.host.preview?.(previewKey(id))
-		// Ink that was arriving and is not to run after all: what is drawn stays.
-		this.putInk(this.ink.abandon(id))
+		// Ink that was arriving and is not coming: what is drawn stays, unless it was refused.
+		this.putInk(this.ink.abandon(id, refused))
 	}
 
 	/** Draws ink that is still arriving, when nothing that came before it is still to run: each stroke
@@ -1597,7 +1600,7 @@ export class ScreenVoice {
 	private putInk(ops: readonly InkOp[]) {
 		if (!ops.length) return
 		const epoch = this.nativeEpoch
-		// Taking words back off the screen is right whatever was ended since it was asked.
+		// Taking something back off the screen is right whatever was ended since it was asked.
 		const dropping = ops.every((op) => op.kind === 'drop')
 		void this.host
 			.ink?.(ops, () => !this.closed && (dropping || epoch === this.nativeEpoch))
@@ -1866,6 +1869,7 @@ export class ScreenVoice {
 						: this.host.steer?.(value.task, value.kind === 'correct'))
 				if (accepted) {
 					this.claimed = true
+					if (this.answering) this.unrunClicks.delete(this.answering)
 					this.acted()
 				}
 				if (!accepted) this.host.issue?.('screenTaskBlocked')
@@ -2074,6 +2078,8 @@ export class ScreenVoice {
 		this.settledStart = undefined
 		this.launchTurn = 0
 		this.events?.stopped()
+		// A label or ink still arriving stops being shown, as after Escape.
+		this.events?.endPreview()
 		this.dropQueued()
 		this.answerCommand(command, 'succeeded')
 		this.host.interrupt?.(true)
@@ -2096,27 +2102,15 @@ export class ScreenVoice {
 			const accepted = point
 				? this.host.dispatch?.(value.task, point)
 				: this.host.dispatch?.(value.task)
-			// Accepted, or nobody can say: whoever runs it answers it.
-			if (accepted !== false) this.claimed = true
+			// Accepted, or nobody can say: whoever runs it answers it, and the click with it.
+			if (accepted !== false) {
+				this.claimed = true
+				if (this.answering) this.unrunClicks.delete(this.answering)
+			}
 			if (accepted) return this.acted()
 			// Only an explicit refusal proves the host neither started nor queued
 			// the click. Missing or uncertain execution results are not refusals.
 			if (accepted === false) this.answerCommand(this.answeringCommand, 'failed')
-			if (
-				accepted === false &&
-				value.at?.pixel &&
-				point?.clickId &&
-				!point.following &&
-				!point.draft &&
-				point.screenId === this.sessionId &&
-				this.automaticActions &&
-				selectionCurrent(point)
-			)
-				this.sendAnswer({
-					sessionId: point.screenId,
-					commandId: point.clickId,
-					status: 'failed',
-				})
 			this.host.issue?.('screenTaskBlocked')
 			return
 		}
@@ -2730,6 +2724,7 @@ export class ScreenVoice {
 			const point = offer.renew ? offer.renew() : offer.point
 			if (point && selectionCurrent(point)) {
 				this.approved = command
+				if (command) this.unrunClicks.delete(command.commandId)
 				return { task: offer.task, point }
 			}
 		}
@@ -3012,11 +3007,13 @@ export class ScreenVoice {
 
 	/** Native commands run one after another, after any click or task they follow. Once one of a packet
 	 * does not succeed, the rest of it does not run, so that nothing acts on a state the model did not
-	 * expect. */
-	private runNative(commands: readonly NativeReady[]) {
+	 * expect; nor does what a later packet brings with the end of a command begun in it. */
+	private runNative(commands: readonly NativeReady[], run: NativeRun) {
 		// A typed question only reads the screen: nothing of its reply runs.
 		if (this.lateQuestion) {
+			run.broken = true
 			for (const command of commands) {
+				if (command.refused) continue
 				const { id } = command
 				this.settleMove(command, false)
 				const keep = this.sparesHold(id, this.nativeEpoch, command.command.type)
@@ -3026,8 +3023,17 @@ export class ScreenVoice {
 		}
 		const epoch = this.nativeEpoch
 		const stop = this.nativeEpochStop.signal
-		const packet: NativePacket = { broken: false, scene: this.sceneRevision }
+		const packet: NativePacket = { run, scene: this.sceneRevision }
 		for (const [index, command] of commands.entries()) {
+			const { refused } = command
+			if (refused) {
+				// In its turn, so that what came before it still runs.
+				this.nativeChain = this.nativeChain.then(() => {
+					run.broken = true
+					if (refused === 'stale_context') run.outdated = true
+				})
+				continue
+			}
 			// A move that another command of its packet goes on from is only where that one starts.
 			const passing = POINTS.has(String(commands[index + 1]?.command.type))
 			this.queuedNative.add(command.id)
@@ -3041,7 +3047,7 @@ export class ScreenVoice {
 						// The service took it back. What came with it was planned on it having run: a
 						// shortcut without its held key is another key, and text after a click that was not
 						// made goes to another field.
-						packet.broken = true
+						run.broken = true
 						this.noteFailedDrag(command)
 						// A later reply may have been planned with it held, as after a hold that failed.
 						if (command.command.type === 'computer.hold' && !before) this.holdLost()
@@ -3054,17 +3060,17 @@ export class ScreenVoice {
 					// A drag whose press or move did not succeed: what comes with it, in this message or a later
 					// one, was planned on it having happened.
 					const failedDrag = command.drag !== undefined && command.drag === this.refusedDrag
-					if (failedDrag) packet.broken = true
+					if (failedDrag) run.broken = true
 					this.shortcutSent = undefined
 					this.waitedOut = false
 					this.nativeRunning++
 					const done = await this.executeNative(command, epoch, stop, packet, passing).finally(
 						() => this.nativeRunning--,
 					)
-					if (this.waitedOut) packet.outdated = true
+					if (this.waitedOut) run.outdated = true
 					this.settleMove(command, done && epoch === this.nativeEpoch)
 					if (!done) {
-						packet.broken = true
+						run.broken = true
 						this.noteFailedDrag(command)
 						// A later reply may have been planned with it held.
 						if (type === 'computer.hold' && !before && epoch === this.nativeEpoch) this.holdLost()
@@ -3072,18 +3078,18 @@ export class ScreenVoice {
 					// Its release succeeds all the same, and nothing after it runs either.
 					if (failedDrag && type === 'computer.release') {
 						this.refusedDrag = undefined
-						packet.broken = true
+						run.broken = true
 					}
 					// What the model types after the system search opened goes into it. Another desktop shows other
 					// windows, and after a search that did not open its words would go to the app behind it.
 					// One that an interruption or the person kept from going out changed nothing, so what the next
 					// reply plans stays good.
-					const unsent = (stop.aborted || packet.outdated) && this.shortcutSent !== command.id
+					const unsent = (stop.aborted || run.outdated) && this.shortcutSent !== command.id
 					if (type === 'computer.hotkey' && !(done && name === 'spotlight') && !unsent)
 						this.events?.shortcutChanged()
 				})
 				.catch(() => {
-					packet.broken = true
+					run.broken = true
 					this.settleMove(command, false)
 					// What went wrong may have come after its input: never said to be unrun.
 					const keep = this.sparesHold(command.id, epoch, command.command.type)
@@ -3150,10 +3156,10 @@ export class ScreenVoice {
 				return answer(status, code)
 			}
 			if (this.events?.plannedBeforeEnd(id)) {
-				packet.outdated = true
+				packet.run.outdated = true
 				return answer('skipped', 'stale_context')
 			}
-			if (packet.broken) return answer('failed', 'execution_failed')
+			if (packet.run.broken) return answer('failed', 'execution_failed')
 			if (parsed.type === 'clearDrawings') {
 				this.ink.reset()
 				this.host.clearDrawings?.()
@@ -3183,7 +3189,7 @@ export class ScreenVoice {
 			this.host.turnIssue?.(shown ? 'voiceDrawn' : 'voiceDrawFailed')
 			return shown ? answer('succeeded') : answer('failed', 'execution_failed')
 		}
-		const broken = packet.broken
+		const broken = packet.run.broken
 		if (!parsed || 'invalid' in parsed) {
 			// Ink, and input that asks for what it would not get, say what is wrong, so that the next one
 			// can be put right.
@@ -3201,13 +3207,13 @@ export class ScreenVoice {
 				epoch !== this.nativeEpoch || stop.aborted || this.events?.plannedBeforeEnd(id) === true
 			// What was surely held only after this was planned is not its to let go of.
 			if (this.sparesHold(id, epoch, command.type)) {
-				packet.outdated = true
+				packet.run.outdated = true
 				return stop.aborted ? stopped() : unsent('skipped', 'stale_context')
 			}
 			const dragged = !!this.button
 			// The model's release drops only as part of what runs now, which a typed question is not: none of
 			// its moves ran. Otherwise the button comes up where it went down, which is always right.
-			const drop = dragged && !late && !packet.broken && !blind && !this.question
+			const drop = dragged && !late && !packet.run.broken && !blind && !this.question
 			const lost = this.lost
 			this.lost = false
 			const went = await this.letGo(drop)
@@ -3240,10 +3246,15 @@ export class ScreenVoice {
 			)
 		}
 		if (interrupted() || signal.aborted) return stopped()
-		if (broken)
-			return packet.outdated
+		if (broken) {
+			// Words that follow what did not run are answered once their command has ended, like any.
+			await typing?.ended(AbortSignal.any([signal, stop]))
+			if (this.closed) return false
+			if (interrupted() || signal.aborted) return stopped()
+			return packet.run.outdated
 				? unsent('skipped', 'stale_context')
 				: unsent('failed', 'execution_failed')
+		}
 		// A move places the session's pointer and a hold changes what the next input means, so both are
 		// admitted as the input itself is. Letting go is not.
 		const takesPart =
@@ -3255,7 +3266,7 @@ export class ScreenVoice {
 			// An answer before a typing command has ended would name one the service has not sent yet.
 			await typing?.ended(AbortSignal.any([signal, stop]))
 			if (interrupted() || signal.aborted) return stopped()
-			packet.outdated = true
+			packet.run.outdated = true
 			return released ? unsent('skipped', 'stale_context') : unsent('interrupted', 'user_input')
 		}
 		// Nothing is sent while the speaker writes to Namzu, so that they can correct what is to happen.
@@ -3263,7 +3274,7 @@ export class ScreenVoice {
 		if (takesPart && this.host.typing?.()) {
 			await typing?.ended(AbortSignal.any([signal, stop]))
 			if (interrupted() || signal.aborted) return stopped()
-			packet.outdated = true
+			packet.run.outdated = true
 			const refusal = nativeRefusal('typing')
 			return unsent(refusal.status, refusal.code, refusal.output)
 		}
@@ -3278,7 +3289,7 @@ export class ScreenVoice {
 		// there was no picture to plan it on. A move only places the session's pointer, but on a place that
 		// may be gone.
 		if ((takesPart && blind) || this.events?.plannedBeforeEnd(id)) {
-			packet.outdated = true
+			packet.run.outdated = true
 			return unsent('skipped', 'stale_context')
 		}
 		// Planned before a system shortcut that left something else to act on: the model looks again first.
@@ -3291,7 +3302,7 @@ export class ScreenVoice {
 				parsed.type === 'click' ||
 				parsed.type === 'drag')
 		) {
-			packet.outdated = true
+			packet.run.outdated = true
 			return unsent('skipped', 'stale_context')
 		}
 		const waiting = AbortSignal.any([signal, stop])
@@ -3404,7 +3415,7 @@ export class ScreenVoice {
 		}
 		if ('code' in reply) {
 			// What was not current any more is looked at again, as after the person's input.
-			if (reply.status === 'skipped') packet.outdated = true
+			if (reply.status === 'skipped') packet.run.outdated = true
 			return answer(reply.status, reply.code, reply.output)
 		}
 		if (parsed.type === 'hold' || parsed.type === 'drag') {
@@ -3520,13 +3531,18 @@ export class ScreenVoice {
 			if (piece === DROPPED || this.host.working?.()) {
 				note(sent ? 'Uncertain' : 'Unsent')
 				// Part of the words may be there: said as an interruption, which is not sent again.
-				if (sent) return answer('interrupted', 'user_input', partial(sent))
+				if (sent)
+					return answer(
+						'interrupted',
+						'user_input',
+						[partial(sent), typing.told].filter(Boolean).join(' '),
+					)
 				if (piece !== DROPPED) {
 					const refusal = nativeRefusal('busy')
 					return answer(refusal.status, refusal.code, refusal.output)
 				}
 				// It ended as something that cannot be typed.
-				if (!stopped && !waiting.aborted) return answer('failed', 'invalid_command')
+				if (!stopped && !waiting.aborted) return answer('failed', 'invalid_command', typing.told)
 				const [status, code] = nativeStopped(stop)
 				return answer(status, code)
 			}
@@ -3797,6 +3813,11 @@ export class ScreenVoice {
 			if (error instanceof LiveInputNotSent) {
 				unopened()
 				this.noteNative(noted, 'Unsent')
+				// A stop while the pointer was on its way is said as a stop, not as a screen that changed.
+				if (stop.aborted) {
+					const [status, code] = nativeStopped(stop)
+					return { status, code }
+				}
 				return this.refused(error.reason, stop, signal)
 			}
 			// Anything else may come after the input went out, a lost connection among them: it is not answered.

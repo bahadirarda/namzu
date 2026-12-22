@@ -24,6 +24,8 @@ export function typeable(text: string): boolean {
 export class LiveTyping {
 	private state: 'open' | 'complete' | 'dropped' = 'open'
 	private wake = () => {}
+	/** Why it was dropped, in words for the model, where that is established. */
+	told?: string
 
 	constructor(private text = '') {}
 
@@ -50,10 +52,11 @@ export class LiveTyping {
 		this.wake()
 	}
 
-	/** The command will never be complete: nothing more of it is typed. */
-	drop(): void {
+	/** The command will never be complete, or is not to run: nothing more of it is typed. */
+	drop(told?: string): void {
 		if (this.state !== 'open') return
 		this.state = 'dropped'
+		this.told = told
 		this.wake()
 	}
 

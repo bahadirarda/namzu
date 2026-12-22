@@ -65,6 +65,8 @@ export type InkOp =
 			/** Points of the display in a second. */
 			readonly speed: number
 			readonly points: readonly InkPoint[]
+			/** The command still arriving this is part of: what it draws comes off if it is refused. */
+			readonly draft?: string
 	  }
 	| {
 			readonly kind: 'text'
@@ -79,7 +81,7 @@ export type InkOp =
 			/** A color, or `system` for the system's own background. */
 			readonly background?: string
 	  }
-	/** Words that were still arriving are not to be written after all. */
+	/** What arrived of a command that did not run comes off the board again. */
 	| { readonly kind: 'drop'; readonly key: string }
 
 export type InkParse = InkCommand | { readonly invalid: string }
@@ -264,7 +266,7 @@ interface Stream {
 	readonly pens: Pens
 	/** How much of the line is on the board. */
 	drawn: number
-	/** The finished words were refused: what arrived of them is still to be taken off. */
+	/** The finished command was refused: what arrived of it is still to be taken off. */
 	refused?: true
 }
 
@@ -334,7 +336,7 @@ export class LiveInk {
 		for (const op of result.ops) {
 			if (op.kind === 'text') ops.push({ ...op, key: id, live: true })
 			else if (op.kind === 'stroke') {
-				ops.push(op)
+				ops.push({ ...op, draft: id })
 				// A line that goes on begins with the point the last piece ended on.
 				drawn += drawn ? op.points.length - 1 : op.points.length
 			}
@@ -371,9 +373,8 @@ export class LiveInk {
 				? { invalid: 'The finished ink differs from what was streamed.' }
 				: run(stream?.from ?? this.pens, command, picture)
 		if ('invalid' in result) {
-			// Words stay known until `abandon` takes them off the screen; drawn strokes stay drawn.
-			if (stream?.command.tool === 'text1') stream.refused = true
-			else if (stream) this.stream = undefined
+			// What arrived stays known until `abandon` takes it off the board.
+			if (stream) stream.refused = true
 			return result
 		}
 		if (stream) this.stream = undefined
@@ -385,14 +386,16 @@ export class LiveInk {
 		})
 	}
 
-	/** A command that was streaming is not coming. What it drew stays; words not yet written go. */
-	abandon(id: string): readonly InkOp[] {
+	/** A command that was streaming is not coming: words not yet written go, and what it drew stays,
+	 * unless the command was refused. */
+	abandon(id: string, refused = false): readonly InkOp[] {
 		if (this.stream?.id !== id) return []
 		const words = this.stream.command.tool === 'text1'
-		// Where the tools are is no longer known to the model, unless it was told why its words failed.
-		if (!this.stream.refused) this.pens = NO_PENS
+		const none = refused || this.stream.refused === true
+		// Where the tools are is no longer known to the model, unless it was told that nothing ran.
+		if (!none) this.pens = NO_PENS
 		this.stream = undefined
-		return words ? [{ kind: 'drop', key: id }] : []
+		return words || none ? [{ kind: 'drop', key: id }] : []
 	}
 
 	/** Every tool starts again, from nowhere. */

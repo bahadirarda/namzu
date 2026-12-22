@@ -119,12 +119,27 @@ let arriving
 const wipe=()=>sheet('live').clearRect(0,0,innerWidth,innerHeight)
 const drop=(key)=>{if(key===undefined||key!==arriving)return;arriving=undefined;wipe()}
 const words=(op)=>{
-if(!op.live){drop(op.key);write(sheet('ink'),op);return}
+if(!op.live){drop(op.key);kept=undefined;write(sheet('ink'),op);return}
 arriving=op.key
 wipe()
 write(sheet('live'),op)}
+// What the ink layers held before the strokes of a command still arriving, until something else is
+// painted on them.
+let kept
+const keep=(key)=>{
+if(kept?.key===key)return
+kept={key,copies:['marker','ink'].map((id)=>{const from=sheet(id).canvas,copy=document.createElement('canvas')
+copy.width=from.width;copy.height=from.height
+copy.getContext('2d').drawImage(from,0,0)
+return [id,copy]})}}
+const restore=(key)=>{
+if(kept?.key!==key)return
+for(const [id,copy] of kept.copies){const s=sheet(id);s.save();s.setTransform(1,0,0,1,0,0);s.globalCompositeOperation='copy';s.drawImage(copy,0,0);s.restore()}
+kept=undefined}
 const start=(job)=>{
 const op=job.op
+if(op.draft===undefined)kept=undefined
+else keep(op.draft)
 job.points=op.points.map(at)
 let length=0
 for(let i=1;i<job.points.length;i++)length+=Math.hypot(job.points[i][0]-job.points[i-1][0],job.points[i][1]-job.points[i-1][1])
@@ -155,10 +170,11 @@ jobs.shift()
 job.done?.(true)
 if(left!==Infinity)seconds=left}
 if(jobs.length)timer=setTimeout(tick,16)}
-// Words taken back are taken at once, also those still waiting their turn: behind a long stroke they
+// What is taken back is taken at once, also what still waits its turn: behind a long stroke words
 // would otherwise be written after they were refused.
 const unwrite=(key)=>{
-for(let i=jobs.length-1;i>=0;i--)if(jobs[i].op.kind==='text'&&jobs[i].op.key===key)jobs.splice(i,1)[0].done?.(false)
+for(let i=jobs.length-1;i>=0;i--){const op=jobs[i].op;if(op.draft===key||(op.kind==='text'&&op.key===key))jobs.splice(i,1)[0].done?.(false)}
+restore(key)
 drop(key)}
 window.__ink=(all)=>new Promise((done)=>{
 for(const op of all)if(op.kind==='drop')unwrite(op.key)
@@ -169,6 +185,7 @@ if(!timer){last=performance.now();timer=setTimeout(tick,16)}})
 window.__stopInk=()=>{
 clearTimeout(timer);timer=undefined
 for(const job of jobs.splice(0))job.done?.(false)
+kept=undefined
 drop(arriving)}
 })()`
 

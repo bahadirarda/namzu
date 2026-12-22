@@ -350,7 +350,7 @@ export class LiveBoard {
 	): Promise<boolean> {
 		if (!ops.length) return true
 		if (!current()) return false
-		// Words taken back are taken from where they are: that opens no board and leaves this one.
+		// What is taken back is taken from where it is: that opens no board and leaves this one.
 		const dropping = ops.every((op) => op.kind === 'drop')
 		if (dropping && !this.board) return true
 		if (!dropping && this.board && this.board.display !== display.id) this.clear()

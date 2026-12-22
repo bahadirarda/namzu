@@ -16,12 +16,7 @@ import {
 } from '../shared/screen-command-types.js'
 import { type LiveDrawing, previewLiveLabel } from './live-drawing.js'
 import { MAX_INK_POINTS, MAX_INK_TEXT } from './live-ink.js'
-import {
-	type LivePictureSize,
-	liveDragPoint,
-	liveMovePoint,
-	livePointerPair,
-} from './live-pointer-pair.js'
+import { type LivePictureSize, liveDragPoint, livePointerPair } from './live-pointer-pair.js'
 import {
 	type DisplayPoint,
 	recentScreenCapture,
@@ -30,6 +25,7 @@ import {
 } from './live-screen-point.js'
 import { isNamedNavigation } from './live-screen-session.js'
 import { LiveTyping, streamedTyping, typedText } from './live-typing.js'
+import { MISAIMED } from './screen-native-commands.js'
 import {
 	type LiveIntent,
 	nativeInText,
@@ -213,6 +209,16 @@ export interface NativeReady {
 	/** It arrived while there was no picture of the current screen: after a gap, or before a successor's
 	 * first one. */
 	readonly blind?: true
+	/** A text command refused at this place. It has its answer already; nothing planned after it runs. */
+	readonly refused?: TextSkip
+}
+
+/** What native commands that depend on one another share: once one of them did not run, what follows
+ * does not either, also in a later message that ends a command begun after it. */
+export interface NativeRun {
+	broken: boolean
+	/** It broke because what was planned is no longer current: the rest is looked at again, not failed. */
+	outdated?: boolean
 }
 
 /** How a safety check can end without allowing the action. `expired` is a check that never finished. */
@@ -277,8 +283,11 @@ function overLimit(body: string): boolean {
 
 interface ScreenVoiceEventsOptions {
 	readonly id: string
-	/** Present only where native commands run. Each one must get a result. */
-	readonly native?: (commands: readonly NativeReady[]) => void
+	/** Present only where native commands run. Each one that was not refused must get a result. */
+	readonly native?: (commands: readonly NativeReady[], run: NativeRun) => void
+	/** The command `commandId` names what the click `clickId` waits for: unless that click ran, whatever
+	 * answers the command answers it too. */
+	readonly paired?: (commandId: string, clickId: string) => void
 	/** With Full access, a left click after a move runs where the pointer is runs one,
 	 * instead of waiting for a name. */
 	readonly clicks?: boolean
@@ -336,6 +345,8 @@ interface ActiveCommand {
 	readonly id: string
 	readonly type: string
 	readonly beganAfterResult: boolean
+	/** What it was begun after: it and what follows its end depend on that. */
+	readonly run: NativeRun
 	readonly native?: boolean
 	/** Its body grew past what this host takes: the rest is not kept, and it is answered as failed. */
 	oversized?: boolean
@@ -357,6 +368,8 @@ interface ActiveCommand {
 		text: string
 		readonly picture: LivePictureSize
 		shown: boolean
+		/** No more of it is drawn as it comes: the finished command is read on its own. */
+		ended?: true
 	}
 	text: string
 	discard: boolean
@@ -486,6 +499,20 @@ export function textSkip(cause: ScreenIntentIssue | undefined): TextSkip {
 function refuseText(batch: CommandBatch, id: string, cause: ScreenIntentIssue) {
 	batch.refusals ??= new Map()
 	if (!batch.refusals.has(id)) batch.refusals.set(id, textSkip(cause))
+	// Only an answer to the person surely was nothing that later input rests on.
+	if (cause !== 'voiceIntentAnswer') holdBack(batch, id, textSkip(cause))
+}
+
+/** A refused text takes its place among the native commands, so that nothing planned after it runs. A
+ * release still does. */
+function holdBack(batch: CommandBatch, id: string, answer: TextSkip) {
+	batch.natives.push({ id, command: { type: COMMAND_TYPE }, refused: answer })
+}
+
+/** Whether a text command's body is surely an answer to the person, which no input depends on. */
+function isAnswer(body: unknown): boolean {
+	const kind = typeof body === 'string' ? parseLiveIntent(body)?.kind : undefined
+	return kind === 'reply' || kind === 'clarify'
 }
 
 interface CommandBatch {
@@ -501,6 +528,9 @@ interface CommandBatch {
 	expired: number
 	results: { id: string; value: LiveIntent; clickId?: string }[]
 	natives: NativeReady[]
+	/** What the native commands of this packet depend on: that of a command begun in an earlier one and
+	 * going on here, or one of its own. */
+	run: NativeRun
 	/** Every complete text command of this packet. None runs unless the packet is published. */
 	texts: string[]
 	/** How each text this packet refused for a reason of its own is answered. A text with none here was
@@ -951,12 +981,16 @@ export class ScreenVoiceEvents {
 
 	/** Types the words of a typing command as they come, instead of waiting for its end. */
 	private streamTyping(active: ActiveCommand, batch: CommandBatch) {
+		// A whole envelope that would not run as a complete command, as one that names an app or a
+		// modifier, types nothing more.
+		const refused = typedText(active.text) !== undefined && !nativeInText(active.text)
 		if (active.typing) {
 			const text = streamedTyping(active.text)
-			if (text !== undefined) active.typing.update(text)
+			if (refused) active.typing.drop(MISAIMED)
+			else if (text !== undefined) active.typing.update(text)
 			return
 		}
-		if (active.type !== COMMAND_TYPE || active.discard || this.pointer) return
+		if (active.type !== COMMAND_TYPE || active.discard || this.pointer || refused) return
 		if (!this.options.clicks || !this.runsNative('computer.type')) return
 		const text = streamedTyping(active.text)
 		if (!text) return
@@ -1204,7 +1238,7 @@ export class ScreenVoiceEvents {
 				!this.pendingPointerId(event.command_id) &&
 				(event.command_id === undefined || event.command_id === this.active?.id)
 			) {
-				this.clearPointer()
+				this.dropPointer('user_input')
 				this.clearActive()
 			} else {
 				this.discardActive()
@@ -1270,12 +1304,14 @@ export class ScreenVoiceEvents {
 			inert: false,
 			results: [],
 			natives: [],
+			run: { broken: false },
 			texts: [],
 		}
 		const fresh = this.freshUpdates(event.updates)
 		if (!fresh.length) return
 		const updates = this.pointerPrefix(fresh, batch, picture, missingTurn)
-		if (!updates?.length) return
+		// A move that only aimed still runs, and is answered.
+		if (!updates?.length) return this.handOver(batch)
 		// The move already bound the whole selection to its utterance. Its
 		// streamed name may arrive after the speaker has started another one.
 		const namingPointer = !!this.pointer
@@ -1339,14 +1375,7 @@ export class ScreenVoiceEvents {
 		}
 		// Native commands run in order, each answered on its own. The text intents of the same
 		// packet are published below, in the same turn of the event loop.
-		if (batch.natives.length && this.isReady())
-			this.options.native?.(
-				batch.natives.map((native) =>
-					this.blind || this.blindBegun.delete(native.id)
-						? { ...native, blind: true as const }
-						: native,
-				),
-			)
+		this.handOver(batch)
 		this.dragOver(batch)
 		hearStops()
 		// Only a standalone ready request can affect the current sender. It
@@ -1458,6 +1487,18 @@ export class ScreenVoiceEvents {
 		}
 	}
 
+	private handOver(batch: CommandBatch) {
+		if (!batch.natives.length || !this.isReady()) return
+		this.options.native?.(
+			batch.natives.map((native) =>
+				this.blind || this.blindBegun.delete(native.id)
+					? { ...native, blind: true as const }
+					: native,
+			),
+			batch.run,
+		)
+	}
+
 	/** Move, click and a streamed name can straddle any number of packets.
 	 * Only the text parser can publish an intent, after the entire packet
 	 * passes validation. Reserve each pointer ID even if its picture is unusable. */
@@ -1471,7 +1512,7 @@ export class ScreenVoiceEvents {
 		// wherever they come in a packet, as in the live session. No name completes them.
 		// During a safety check none of them runs, and each is read on its own all the same.
 		if (this.runsNative('computer.click') || (this.reviewing && this.options.clicks)) {
-			this.clearPointer()
+			this.dropPointer('execution_failed')
 			return updates
 		}
 		let i = 0
@@ -1534,8 +1575,7 @@ export class ScreenVoiceEvents {
 			const click = updates[i++]
 			// A move followed by a native command only places the pointer, as in the live session.
 			if (this.nativeUpdate(click)) {
-				const placed = hint.size && liveMovePoint(hint.move, hint.size, this.pictureFloor)
-				this.nativePointer = placed?.at
+				this.runHintMove(hint, batch)
 				this.clearPointer()
 				return updates.slice(i - 1)
 			}
@@ -1552,7 +1592,7 @@ export class ScreenVoiceEvents {
 			hint.pair = livePointerPair([hint.move, click], hint.context?.size, this.pictureFloor)
 			if (!hint.pair) hint.rejection ??= 'voiceIntentPoint'
 			hint.clickId = clickId
-			hint.move = undefined
+			this.runHintMove(hint, batch)
 		}
 		if (i === updates.length) return
 		const name = updates.slice(i)
@@ -1571,6 +1611,45 @@ export class ScreenVoiceEvents {
 			return this.discardPointerBatch(name, batch, 'screenPointerName')
 		}
 		return name
+	}
+
+	/** The move that aimed for what comes next is used up: it places the pointer and is answered, as
+	 * the live session answers every move. */
+	private runHintMove(hint: PointerHint, batch: CommandBatch) {
+		const { move, moveId } = hint
+		if (!move || !record(move.command)) return
+		hint.move = undefined
+		if (
+			hint.size &&
+			this.options.native &&
+			this.options.interrupted &&
+			!this.reviewing &&
+			!this.options.questionPending?.()
+		)
+			return this.queueNative(moveId, move.command, batch, move)
+		this.nativePointer = undefined
+		this.skipTexts([moveId], 'stale_context')
+	}
+
+	/** Gives the aim up. What of it still waits for an answer gets one, but not `cancelled`, which the
+	 * service took back. */
+	private dropPointer(answer: TextSkip, cancelled?: unknown) {
+		const hint = this.pointer
+		if (!hint) return
+		this.clearPointer()
+		const owed = [hint.move ? hint.moveId : undefined, hint.clickId]
+		this.skipTexts(
+			owed.filter((id): id is string => id !== undefined && id !== cancelled),
+			answer,
+		)
+	}
+
+	/** The command that names the click is complete: from here on the click goes with its answer. */
+	private takeHint(commandId: string): PointerHint | undefined {
+		const hint = this.pointer
+		this.clearPointer()
+		if (hint?.clickId) this.options.paired?.(commandId, hint.clickId)
+		return hint
 	}
 
 	/** An abandoned aim or an extra neighboring command cannot supply a
@@ -1613,7 +1692,7 @@ export class ScreenVoiceEvents {
 			recentScreenCapture(this.pointer?.move?.input_video_capture_ntp_ms, this.pictureFloor)
 		if (capture !== undefined) this.pictureFloor = Math.max(this.pictureFloor, capture)
 		batch.unrecognized = this.pointer?.rejection ?? 'voiceIntentPoint'
-		if (this.pointer?.clickId) this.skipTexts([this.pointer.clickId], 'execution_failed')
+		this.dropPointer('execution_failed')
 		this.discardActive()
 		batch.recovered ??= 'screenDroppedPointer'
 		batch.inert = true
@@ -1652,7 +1731,7 @@ export class ScreenVoiceEvents {
 			this.seen.set(pointer.moveId, 'droppedTask')
 			if (pointer.clickId) this.seen.set(pointer.clickId, 'droppedTask')
 		}
-		if (pointer?.clickId) this.skipTexts([pointer.clickId])
+		this.dropPointer('stale_context')
 		if (active)
 			this.retirePartial(
 				active.id,
@@ -1668,7 +1747,6 @@ export class ScreenVoiceEvents {
 		if (typeof capture === 'number' && Number.isSafeInteger(capture) && capture > 0)
 			this.expiredCaptures.add(capture)
 		this.expiredTurn = Math.max(this.expiredTurn, pointer?.turn ?? 0, active?.turn ?? 0)
-		this.clearPointer()
 		this.clearActive()
 		this.pictureGap()
 		// The original begin owns this rejection. A late ready must not borrow
@@ -1733,7 +1811,7 @@ export class ScreenVoiceEvents {
 	 * command holds, stops the drawing of it as it arrives; the finished command is read on its own. */
 	private moreInk(active: ActiveCommand, update: Record<string, unknown>) {
 		const ink = active.ink
-		if (!ink) return
+		if (!ink || ink.ended) return
 		const { field, append } = update
 		if (
 			field === 'points' &&
@@ -1749,8 +1827,8 @@ export class ScreenVoiceEvents {
 		)
 			ink.text += append
 		else {
-			this.dropPreview(active)
-			active.ink = undefined
+			// What was drawn waits for the finished command: it goes if that one is refused.
+			ink.ended = true
 			return
 		}
 		this.showInk(active)
@@ -1856,6 +1934,7 @@ export class ScreenVoiceEvents {
 		const id = update.command_id
 		if (update.op === 'cancelled' && this.pendingPointerId(id)) {
 			if (!this.options.interrupted) return 'interrupted'
+			this.dropPointer('user_input', id)
 			this.discardActive()
 			if (this.active) this.active.interrupted = true
 			batch.cancelled = true
@@ -2017,6 +2096,7 @@ export class ScreenVoiceEvents {
 					(!!batch.recovered && type !== COMMAND_TYPE) ||
 					(type === INSPECT_TYPE && batch.completed > 0),
 				beganAfterResult: batch.completed > 0,
+				run: batch.run,
 				...(native ? { native } : {}),
 			}
 			// A label says where it goes when it begins. Its words show from there, on its own picture.
@@ -2112,6 +2192,8 @@ export class ScreenVoiceEvents {
 							? 'invalid_command'
 							: 'execution_failed',
 				)
+			if (command.type === COMMAND_TYPE && !isAnswer(command.text))
+				holdBack(batch, id, expired ? 'stale_context' : 'execution_failed')
 			if (expired) {
 				batch.expired++
 				return
@@ -2123,13 +2205,15 @@ export class ScreenVoiceEvents {
 			return
 		}
 		if (active.id !== id) return 'screenCommandId'
+		// What comes after it in this packet depends on what it was begun after.
+		batch.run = active.run
 		// A later update can be the first to say which picture the command was planned on, also one whose
 		// words are already being typed.
 		if (update.op !== 'cancelled') this.notePlanned(id, update.input_video_capture_ntp_ms)
 		if (update.op === 'cancelled') {
 			if (!this.options.interrupted) return 'interrupted'
 			this.clearActive()
-			this.clearPointer()
+			this.dropPointer('user_input', id)
 			batch.cancelled = true
 			return
 		}
@@ -2169,16 +2253,17 @@ export class ScreenVoiceEvents {
 			// Only this command fails. Words already on their way to the keyboard are answered by
 			// whoever types them.
 			if (!active.typing) {
-				this.clearPointer()
+				this.takeHint(id)
 				this.failText(id, !!active.interrupted, batch)
 			}
 			return
 		}
 		if (active.typing && !active.discard && active.text === update.command.text) {
 			// Its words are already on their way to the keyboard, so whoever types them answers it.
-			const text = typedText(active.text)
-			if (text === undefined) active.typing.drop()
-			else active.typing.complete(text)
+			// The same rules as for a complete command decide, on the whole envelope.
+			const text = nativeInText(active.text)?.text
+			if (typeof text === 'string') active.typing.complete(text)
+			else active.typing.drop(typedText(active.text) === undefined ? undefined : MISAIMED)
 			this.clearActive()
 			this.diagnose('screenNativeInText')
 			return
@@ -2216,8 +2301,7 @@ export class ScreenVoiceEvents {
 			)
 			return
 		}
-		const hint = this.pointer
-		this.clearPointer()
+		const hint = this.takeHint(id)
 		// No words, or none that can be read, fail this command alone. Words already on their way to the
 		// keyboard are answered by whoever types them.
 		if (typeof update.command.text !== 'string' || !update.command.text) {
@@ -2233,8 +2317,11 @@ export class ScreenVoiceEvents {
 		}
 		if (active.discard) {
 			// Words already on their way to the keyboard are answered by whoever types them.
-			if (!active.typing)
-				this.skipTexts([id], active.interrupted ? 'user_input' : 'execution_failed')
+			if (!active.typing) {
+				const answer = active.interrupted ? 'user_input' : 'execution_failed'
+				this.skipTexts([id], answer)
+				if (!isAnswer(update.command.text)) holdBack(batch, id, answer)
+			}
 			return
 		}
 		batch.texts.push(id)
@@ -2243,6 +2330,7 @@ export class ScreenVoiceEvents {
 		if (expiredPicture) {
 			batch.expired++
 			batch.inert = true
+			if (!isAnswer(update.command.text)) holdBack(batch, id, 'stale_context')
 			return
 		}
 		if (
@@ -2287,6 +2375,7 @@ export class ScreenVoiceEvents {
 			this.expiredTurn &&
 			result.kind !== 'reply' &&
 			result.kind !== 'clarify' &&
+			result.kind !== 'stop' &&
 			((active.turn && active.turn <= this.expiredTurn) ||
 				(picture?.turn && picture.turn <= this.expiredTurn) ||
 				(livePicture && livePicture.speaking <= this.expiredTurn))
@@ -2377,7 +2466,13 @@ export class ScreenVoiceEvents {
 			this.pictureFloor = capturedAt
 			if (result.kind === 'task' || draft) result.capturedAt = capturedAt
 		}
-		if (result.kind !== 'reply' && result.kind !== 'clarify' && active.beganAfterResult) {
+		// A stop counts after any other result: it is heard apart from the rest of its packet.
+		if (
+			result.kind !== 'reply' &&
+			result.kind !== 'clarify' &&
+			result.kind !== 'stop' &&
+			active.beganAfterResult
+		) {
 			refuseText(batch, id, 'voiceIntentBatch')
 			batch.unrecognized ??= 'voiceIntentBatch'
 		} else batch.results.push({ id, value: result, clickId: hint?.clickId })
@@ -2449,8 +2544,10 @@ export class ScreenVoiceEvents {
 
 	/** A text command that could not be run as sent. */
 	private failText(id: string, interrupted: boolean, batch: CommandBatch) {
-		if (interrupted) this.skipTexts([id], 'user_input')
-		else if (!this.failInPlace(id, batch)) this.skipTexts([id], 'invalid_command')
+		if (!interrupted && this.failInPlace(id, batch)) return
+		const answer = interrupted ? 'user_input' : 'invalid_command'
+		this.skipTexts([id], answer)
+		holdBack(batch, id, answer)
 	}
 
 	/** Where native commands run, a text command that cannot be read takes its turn among them and
@@ -2504,7 +2601,7 @@ export class ScreenVoiceEvents {
 
 	/** Stop displaying the active command while still consuming its remaining wire updates. */
 	discardActive(): void {
-		this.clearPointer()
+		this.dropPointer('user_input')
 		if (this.active) {
 			this.active.discard = true
 			this.active.typing?.drop()

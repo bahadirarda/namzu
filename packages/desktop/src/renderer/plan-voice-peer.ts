@@ -268,7 +268,7 @@ interface PictureBinding {
 }
 
 /** Main requires equal capture times on the pointer pair and the text begin/ready.
- * Only text deltas legitimately continue a pending command without a timestamp. */
+ * Only deltas, of words or of ink points, legitimately continue a command without a timestamp. */
 function freshPicturePacket(event: unknown, floor: number): boolean {
 	if (
 		!event ||
@@ -286,7 +286,10 @@ function freshPicturePacket(event: unknown, floor: number): boolean {
 		updates.every((update) => {
 			if (!update || typeof update !== 'object') return false
 			if (update.op === 'delta' && !('input_video_capture_ntp_ms' in update))
-				return update.field === 'text' && typeof update.append === 'string'
+				return update.field === 'points'
+					? Array.isArray(update.append) &&
+							update.append.every((point: unknown) => typeof point === 'string')
+					: update.field === 'text' && typeof update.append === 'string'
 			// The time is optional. Whether one without it is of before the gap is decided where it runs.
 			if (
 				(update.op === 'ready' || update.op === 'begin') &&
