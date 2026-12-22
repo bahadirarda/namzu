@@ -31,6 +31,8 @@ export interface ThreadRow {
 	paths: string[]
 	/** The provider's limit stopped it and it continues at this time (ms since the epoch). */
 	resumesAt?: number
+	/** It has not started and the engine said what it waits for (another thread, files, the chat). */
+	waiting?: boolean
 	/** True when the engine sent a pause state, so a pause or resume button makes sense. */
 	pausable: boolean
 	/** False for a thread that has no conversation to show yet: its card has nothing to open. */
@@ -99,8 +101,14 @@ export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 		if (marked && row.thread !== true) continue
 		seen.add(row.sessionId)
 		const status = statusOf(row)
+		// What a thread waits for, in the engine's words: a question, another thread, a limit, Resume.
+		const waits =
+			status === 'queued' ||
+			status === 'waiting-limit' ||
+			status === 'paused' ||
+			row.interrupted === true
 		const step =
-			status === 'needs-you' && row.ask
+			(status === 'needs-you' || waits) && row.ask
 				? row.ask
 				: row.interrupted
 					? (plainActivity(row.activity) ?? 'Stopped when Namzu closed.')
@@ -121,6 +129,7 @@ export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 			...(row.worktree ? { worktree: row.worktree } : {}),
 			paths: row.paths ?? [],
 			...(row.resumesAt !== undefined ? { resumesAt: row.resumesAt } : {}),
+			...(status === 'queued' && row.ask ? { waiting: true } : {}),
 			pausable: row.paused !== undefined,
 			// A saved thread with no conversation opens once it has ended: its brief and its result are read from its record.
 			openable: row.unopened !== true || row.completedAt !== undefined,

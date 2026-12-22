@@ -47,6 +47,13 @@ export const DESKTOP_SCHEDULE_CARD_CAPABILITY = 'namzu/schedule-card'
 export const DESKTOP_WORKFLOWS_CAPABILITY = 'namzu/workflows'
 
 /**
+ * Named at `initialize` by every app that counts a project's working threads itself and takes their
+ * results as they come, so a thread runs apart from the reply of the project chat. An engine that
+ * does not see it holds that reply while threads work.
+ */
+export const DESKTOP_PROJECT_THREADS_CAPABILITY = 'namzu/project-threads'
+
+/**
  * Named at `initialize` by every app that owns the Microsoft sign-in window, which reads the address
  * Microsoft's sign-in ends on. An engine that does not see it never offers the Microsoft 365 Copilot
  * sign-in, so an older app is never sent to a browser page it cannot finish.

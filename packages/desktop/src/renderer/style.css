@@ -860,6 +860,15 @@ pre {
 .stopped-continue .notice {
 	margin: 0;
 }
+.thread-news {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin: 12px 0;
+}
+.thread-news .notice {
+	margin: 0;
+}
 .conversation-refresh {
 	position: absolute;
 	top: 8px;

@@ -11103,6 +11103,8 @@ export function App({
 																				closedWhileRunning={
 																					conversation?.closedWhileRunning === true
 																				}
+																				threadNews={conversation?.threadNews}
+																				threadNewsNoun={conversation?.overview ? 'Thread' : 'Agent'}
 																				onContinueStopped={
 																					conversation?.closedWhileRunning === true &&
 																					!thread.running &&

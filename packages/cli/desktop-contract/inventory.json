@@ -22,6 +22,7 @@
         "namzu/browser-pane/new-tab",
         "namzu/schedule-card",
         "namzu/workflows",
+        "namzu/project-threads",
         "namzu/microsoft-sign-in",
         "namzu/computer-frame-jpeg"
       ],
@@ -77,6 +78,7 @@
       "namzu/project/threads/pause",
       "namzu/project/threads/stop-all"
     ],
+    "projectThreadsOpen": ["namzu/project/threads/open"],
     "sessionFolder": ["namzu/project/session-folder"],
     "conversationActions": [
       "namzu/conversations/rename",

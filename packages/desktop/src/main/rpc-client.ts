@@ -216,6 +216,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsProjectThreads(): boolean {
 		return this.projectThreads
 	}
+	private projectThreadsOpen = false
+	/** The engine opens a project chat's waiting threads before it replies (`…/threads/open`). */
+	supportsProjectThreadsOpen(): boolean {
+		return this.projectThreadsOpen
+	}
 	private sessionFolder = false
 	/** The engine takes the folder a conversation was set to work in (`namzu/project/session-folder`). */
 	supportsSessionFolder(): boolean {
@@ -656,6 +661,7 @@ export class RuntimeClient extends EventEmitter {
 		this.projectFolders = offers('projectFolders')
 		this.projectContext = offers('projectContext')
 		this.projectThreads = offers('projectThreads')
+		this.projectThreadsOpen = offers('projectThreadsOpen')
 		this.sessionFolder = offers('sessionFolder')
 		this.projectGit = offers('projectGit')
 		this.limits = offers('limits')

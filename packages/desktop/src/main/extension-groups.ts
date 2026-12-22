@@ -58,6 +58,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 		'namzu/project/threads/pause',
 		'namzu/project/threads/stop-all',
 	],
+	projectThreadsOpen: ['namzu/project/threads/open'],
 	sessionFolder: ['namzu/project/session-folder'],
 	projectGit: ['namzu/project/git'],
 	limits: ['namzu/limits/refresh'],

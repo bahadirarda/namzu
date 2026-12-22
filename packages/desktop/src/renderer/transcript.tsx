@@ -11,6 +11,7 @@ import {
 import { unfinishedReply } from '../shared/history-work.js'
 import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
+import { THREAD_NEWS_HINT, type ThreadNews, threadNewsLine } from '../shared/thread-news.js'
 import {
 	type ActivityActions,
 	ActivityActionsContext,
@@ -1310,6 +1311,8 @@ export function Transcript({
 	undoKept,
 	projectRoot,
 	closedWhileRunning = false,
+	threadNews,
+	threadNewsNoun = 'Agent',
 	onContinueStopped,
 	stopShownBelow = false,
 	dateSeparators = true,
@@ -1347,6 +1350,10 @@ export function Transcript({
 	projectRoot?: string
 	/** The window was closed while the latest reply ran, which is why it stopped. */
 	closedWhileRunning?: boolean
+	/** Threads that ended or wrote while no reply was started for them. */
+	threadNews?: readonly ThreadNews[]
+	/** What this chat calls them: "Thread" in a project chat. */
+	threadNewsNoun?: 'Thread' | 'Agent'
 	/**
 	 * Asks Namzu to carry on after such a stop. It sends a new message: the stopped reply cannot be
 	 * resumed. Absent where a message cannot be sent now.
@@ -1551,6 +1558,17 @@ export function Transcript({
 				</output>
 			)}
 			{notice && <p className="notice">{notice}</p>}
+			{!thread.running && threadNews && threadNews.length > 0 && (
+				<output className="thread-news" data-thread-news>
+					{threadNews.map((news, index) => (
+						// biome-ignore lint/suspicious/noArrayIndexKey: two threads may share a title; the list only grows.
+						<span key={`${index}:${news.title}`} className="notice">
+							{threadNewsLine(news, threadNewsNoun)}
+						</span>
+					))}
+					<span className="notice">{THREAD_NEWS_HINT}</span>
+				</output>
+			)}
 			{notice && closedWhileRunning && (
 				<div className="stopped-continue">
 					{stoppedWorkSummary(thread) && <p className="notice">{stoppedWorkSummary(thread)}</p>}

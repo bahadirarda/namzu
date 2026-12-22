@@ -1,3 +1,5 @@
+import { type ThreadNews, readThreadNews } from './thread-news.js'
+
 /**
  * The two words of a workflow run's end that the app and the engine must agree on. The engine says
  * a run ended; the app, when the conversation is idle, starts the turn that reports it by sending
@@ -16,11 +18,15 @@ export const WORK_WAKE_PREFIX = '\u0001work-ended'
  */
 export const OVERVIEW_FIRST_TURN_PREFIX = '\u0001overview-first-turn'
 
-/** A notice that reads: only the conversation it is about. */
-export function readWorkEnded(value: unknown): { sessionId: string } | undefined {
+/** A notice that reads: the conversation it is about and, for a thread, what it did. */
+export function readWorkEnded(
+	value: unknown,
+): { sessionId: string; news?: ThreadNews } | undefined {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-	const { sessionId } = value as Record<string, unknown>
-	return typeof sessionId === 'string' && sessionId.length > 0 ? { sessionId } : undefined
+	const { sessionId, news } = value as Record<string, unknown>
+	if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
+	const read = readThreadNews(news)
+	return { sessionId, ...(read ? { news: read } : {}) }
 }
 
 export interface WorkflowEndedNotice {

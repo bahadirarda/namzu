@@ -502,6 +502,11 @@ export interface ConversationView {
 	/** Desktop-local: the window was closed while a reply was running, so that reply never finished. */
 	closedWhileRunning?: true
 	/**
+	 * Shown, never saved with the conversation: threads that ended or wrote while no reply was started
+	 * for them. They go with the person's next message.
+	 */
+	threadNews?: readonly import('./thread-news.js').ThreadNews[]
+	/**
 	 * Main knows the conversation holds a reply a person could read: true to the log across a
 	 * restart, and set when a turn ends with one. A window that has not loaded the conversation
 	 * reads this instead of a thread it does not have.

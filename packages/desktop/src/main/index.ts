@@ -287,6 +287,7 @@ import {
 	DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
 	DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 	DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
+	DESKTOP_PROJECT_THREADS_CAPABILITY,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
 } from './required-extensions.js'
@@ -344,6 +345,7 @@ import { engineHost, findProgram, shellEnvironment } from './terminal-env.js'
 import { TerminalHub } from './terminal-hub.js'
 import { TerminalTabStore } from './terminal-tab-store.js'
 import { productTitle, testProfileName } from './test-profile.js'
+import { ThreadNewsStore } from './thread-news.js'
 import { revealToolServerConfig, revealToolServerLog } from './tool-server-files.js'
 import { TrayController } from './tray-controller.js'
 import { trayRepresentations, trayTheme } from './tray-icons.js'
@@ -1030,6 +1032,8 @@ const command: RuntimeCommand = {
 		DESKTOP_SCHEDULE_CARD_CAPABILITY,
 		// This app draws a workflow's review, run card, task row and end line.
 		DESKTOP_WORKFLOWS_CAPABILITY,
+		// This app counts working threads and takes their results, so a thread outlives a reply.
+		DESKTOP_PROJECT_THREADS_CAPABILITY,
 		// This app owns the window Microsoft's sign-in ends in.
 		DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 		// This app draws a JPEG computer frame.
@@ -1532,6 +1536,9 @@ const operator = new Operator(
 		autoReconnect: true,
 		terminalsOpen: (projectId: string): boolean => terminalTabsOpen(projectId),
 		threadWorkChanged: () => sleepGuard.update(),
+		threadNews: new ThreadNewsStore(join(app.getPath('userData'), 'thread-news.json'), (error) =>
+			diagnostics.record('ipc_failed', { operation: 'threadNews', error }),
+		),
 		engineSleep: engineSleepFromEnvironment(),
 		// Background runs of scheduled tasks are on unless the person turned them off.
 		scheduleBackground: {
@@ -4600,6 +4607,8 @@ function register(): void {
 			}
 			const result = await read.promise
 			workspace.assertReadable(windowId, id)
+			// A project chat on screen: threads that waited for it may start now.
+			void operator.openWaitingThreads(id)
 			return result
 		} catch (error) {
 			if (!existingOwner) {

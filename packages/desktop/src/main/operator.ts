@@ -319,7 +319,12 @@ import {
 	sidebarViewFrom,
 } from '../shared/sidebar-sections.js'
 import { readTaskUpdate, readTasks } from '../shared/task-protocol.js'
-import { countThreadsAtWork } from '../shared/thread-work.js'
+import { MAX_THREAD_NEWS, type ThreadNews } from '../shared/thread-news.js'
+import {
+	THREAD_ONLY_PREFIX,
+	countThreadsAtWork,
+	countThreadsWorking,
+} from '../shared/thread-work.js'
 import { TITLE_NOTIFICATION, readTitleNotice } from '../shared/title-protocol.js'
 import { readUndoPreview, readUndoResult, readUndoStatus } from '../shared/undo-protocol.js'
 import type { UpdateBlocker } from '../shared/update-protocol.js'
@@ -422,6 +427,7 @@ import {
 	readCurrent,
 } from './superseded-settings.js'
 import { terminalFolder } from './terminal-env.js'
+import { ThreadNewsStore } from './thread-news.js'
 import type { FolderTrustGuard } from './trusted-folders.js'
 import {
 	type LiveInputReceipt,
@@ -435,6 +441,9 @@ import { isWorkflowRunId, workflowJobRows } from './workflow-rows.js'
 
 /** The engine's answer to a load of a conversation it already holds on this connection. */
 const ENGINE_ALREADY_OPEN = 'is already open or being loaded on this connection'
+/** A project chat is woken for its threads no oftener than this; past it a line is written. */
+const THREAD_WAKES_PER_HOUR = 60
+const THREAD_WAKES_PER_DAY = 120
 
 /** The ranges of `prompt` a renderer says were pasted, or none when they do not fit it. */
 /** The `kind` field of a project row, from its record; nothing when no record says. */
@@ -1075,6 +1084,8 @@ export class Operator {
 			terminalsOpen?: (projectId: string) => boolean
 			/** The number of threads at work in some project changed. */
 			threadWorkChanged?: () => void
+			/** Where the lines about threads are kept; absent, they last as long as the app. */
+			threadNews?: ThreadNewsStore
 			/** When idle engines sleep; absent: 15 minutes, six engines or one per 3 GiB of memory. */
 			engineSleep?: Partial<SleepPolicy> & { now?: () => number; underPressure?: () => boolean }
 			newConversationModel?: (projectId?: string) => DesktopSettings['newConversationModel']
@@ -1353,8 +1364,10 @@ export class Operator {
 		)
 		for (const item of this.conversations.values()) {
 			if (item.computerSession) continue
+			// Thread lines are shown, never saved here: an older Namzu refuses a field it does not know.
+			const { threadNews: _shown, ...view } = item.view
 			conversations.set(item.view.id, {
-				view: { ...item.view },
+				view,
 				runtimeSessionId: item.runtimeSessionId,
 				hasPrompted:
 					!!item.needsHistory ||
@@ -5665,7 +5678,9 @@ export class Operator {
 	private displayConversation(view: ConversationView): ConversationView {
 		const title =
 			view.harness && view.harness !== 'namzu' ? this.conversationTitles.get(view.id) : undefined
-		return { ...view, title: title ?? view.title }
+		const { threadNews: _earlier, ...kept } = view
+		const news = this.threadLines().of(view.id)
+		return { ...kept, title: title ?? view.title, ...(news.length ? { threadNews: news } : {}) }
 	}
 	/** Re-publishes one conversation's identity after a title, pin or fork change. */
 	private commitConversationView(session: Conversation, project: Project): ConversationView {
@@ -8348,6 +8363,8 @@ export class Operator {
 			)
 		// Working threads are held first, so each carries on from where it was when resumed.
 		if ((await this.threadsNow(project)) > 0) {
+			// Nothing of a project being paused starts a reply.
+			this.writeHeldThreadNews(id)
 			try {
 				await project.client.request('namzu/project/threads/pause', {
 					projectId: id,
@@ -8527,10 +8544,66 @@ export class Operator {
 		return total
 	}
 	private noteThreadWork(id: string, count: number): void {
+		if (count === 0) this.noteThreadsWorking(id, 0)
 		if ((this.threadWork.get(id) ?? 0) === count) return
 		if (count > 0) this.threadWork.set(id, count)
 		else this.threadWork.delete(id)
 		this.options.threadWorkChanged?.()
+	}
+	/** Threads working this moment in each project; finished ones are reported when none is. */
+	private readonly threadsWorking = new Map<string, number>()
+	private noteThreadsWorking(id: string, count: number): void {
+		const before = this.threadsWorking.get(id) ?? 0
+		if (count > 0) this.threadsWorking.set(id, count)
+		else this.threadsWorking.delete(id)
+		if (before === 0 || count > 0) return
+		for (const session of this.conversations.values())
+			if (session.view.projectId === id && this.heldThreadNews.has(session.view.id))
+				void this.deliverThreadNews(session)
+	}
+	private readonly openingThreads = new Set<string>()
+	/**
+	 * Opens a project chat's conversation in the engine, so that its waiting threads can start and its
+	 * held ones can be resumed before the chat replies.
+	 */
+	private async openThreads(session: Conversation): Promise<void> {
+		if (!session.view.overview || !session.client.supportsProjectThreadsOpen?.()) return
+		if (session.needsLoad) await this.reattach(session)
+		await session.client.request('namzu/project/threads/open', {
+			sessionId: session.runtimeSessionId,
+			permissionMode: session.draftSettings?.options?.permissionMode ?? 'prompt',
+		})
+		const project = this.projects.get(session.view.projectId)
+		if (project) await this.threadsNow(project)
+	}
+	/** The person opened a project chat: threads that waited for it start, without a reply. */
+	async openWaitingThreads(sessionId: string): Promise<void> {
+		const session = this.conversations.get(sessionId)
+		if (!session?.view.overview || !session.client.supportsProjectThreadsOpen?.()) return
+		const project = this.projects.get(session.view.projectId)
+		if (
+			!project ||
+			project.view.status !== 'ready' ||
+			!project.view.trusted ||
+			session.running ||
+			// The model the person picked goes with their next message, and threads with it.
+			session.draftSettings?.modelPending ||
+			this.threadWork.has(project.view.id) ||
+			this.openingThreads.has(sessionId)
+		)
+			return
+		this.openingThreads.add(sessionId)
+		try {
+			const listed = (await session.client.request('namzu/agents/list', {
+				sessionId: session.runtimeSessionId,
+			})) as { live?: { thread?: unknown; status?: unknown }[] }
+			if (listed.live?.some((row) => row.thread === true && row.status === 'queued'))
+				await this.openThreads(session)
+		} catch (error) {
+			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/threads/open', error })
+		} finally {
+			this.openingThreads.delete(sessionId)
+		}
 	}
 	/** Asks a project's engine now. An engine that sleeps, or predates threads, has none. */
 	private async readThreadWork(project: Project): Promise<number> {
@@ -8547,7 +8620,10 @@ export class Operator {
 		}
 		const answer = await client.request('namzu/project/threads/list', { projectId: id }, 8_000)
 		const count = countThreadsAtWork(answer)
-		if (this.projects.get(id) === project) this.noteThreadWork(id, count)
+		if (this.projects.get(id) === project) {
+			this.noteThreadWork(id, count)
+			this.noteThreadsWorking(id, countThreadsWorking(answer))
+		}
 		return count
 	}
 	/** As {@link readThreadWork}; an engine that does not answer leaves what it said last. */
@@ -8565,6 +8641,7 @@ export class Operator {
 	}
 	private async stopThreads(project: Project, reason: string): Promise<void> {
 		if (!project.client.supportsProjectThreads?.() || project.client.isSleeping?.()) return
+		this.writeHeldThreadNews(project.view.id)
 		try {
 			await project.client.request('namzu/project/threads/stop-all', {
 				projectId: project.view.id,
@@ -11016,10 +11093,16 @@ export class Operator {
 		this.persistDesktop()
 		return undefined
 	}
-	/** Whether the conversation has a reply running, or a card waiting, that an engine can be told about. */
+	/**
+	 * Whether the conversation has a reply running, a card waiting or threads at work, which an engine
+	 * can be told about.
+	 */
 	private canApplyLiveMode(session: Conversation): boolean {
 		return (
-			(session.running || session.permissions.size > 0) &&
+			(session.running ||
+				session.permissions.size > 0 ||
+				// Threads go on without a reply and are decided under the mode set last.
+				(session.view.overview === true && this.threadsAtWork(session.view.projectId) > 0)) &&
 			!session.view.palId &&
 			(!session.view.harness || session.view.harness === 'namzu') &&
 			session.client.supportsLivePermissionMode()
@@ -11147,6 +11230,84 @@ export class Operator {
 	}
 	/** The conversations whose background commands ended while a reply ran: each gets its report turn once idle. */
 	private readonly workEndedWhileBusy = new Set<string>()
+	/** Thread news no reply has been started for yet, and no line written. */
+	private readonly heldThreadNews = new Map<string, ThreadNews[]>()
+	/** The conversations the person wrote in since Namzu opened and has not stopped since. */
+	private readonly personWrote = new Set<string>()
+	/** When each conversation was last woken for its threads, to cap it. */
+	private readonly threadWakes = new Map<string, number[]>()
+	private readonly ownThreadNews = new ThreadNewsStore()
+	private threadLines(): ThreadNewsStore {
+		return this.options.threadNews ?? this.ownThreadNews
+	}
+	private idleForWake(session: Conversation): boolean {
+		return !this.closing && !session.running && !session.admitting && session.queue.length === 0
+	}
+	/** Says in the chat what its threads did, where no reply will. */
+	private writeThreadLines(session: Conversation, news: readonly ThreadNews[]): void {
+		this.threadLines().add(session.view.id, news)
+		this.emitThreadLines(session)
+	}
+	private emitThreadLines(session: Conversation): void {
+		this.emit({
+			kind: 'conversation-updated',
+			sessionId: session.view.id,
+			view: this.displayConversation(session.view),
+		})
+	}
+	/** What still waits for a reply in a project is written down: the person is stopping its threads. */
+	private writeHeldThreadNews(projectId: string): void {
+		for (const session of this.conversations.values()) {
+			if (session.view.projectId !== projectId) continue
+			const held = this.heldThreadNews.get(session.view.id)
+			if (!held) continue
+			this.heldThreadNews.delete(session.view.id)
+			this.writeThreadLines(session, held)
+		}
+	}
+	private threadNewsArrived(session: Conversation, news: ThreadNews): void {
+		const held = [...(this.heldThreadNews.get(session.view.id) ?? []), news]
+		this.heldThreadNews.set(session.view.id, held.slice(-MAX_THREAD_NEWS))
+		if (this.idleForWake(session)) void this.deliverThreadNews(session)
+	}
+	/**
+	 * Starts the reply that reports what threads did, or writes the line instead: after Stop, and
+	 * until the person has written since Namzu opened, no model is woken. While other threads of the
+	 * project still work, finished ones wait so that one reply says it all; a thread that wrote does
+	 * not wait.
+	 */
+	private async deliverThreadNews(session: Conversation): Promise<void> {
+		const id = session.view.id
+		const waiting = () => this.heldThreadNews.get(id)
+		if (!waiting() || !this.idleForWake(session)) return
+		const project = this.projects.get(session.view.projectId)
+		const mayWake = () => this.personWrote.has(id) && project?.view.status === 'ready'
+		if (
+			mayWake() &&
+			project &&
+			session.view.overview === true &&
+			waiting()?.every((news) => news.event !== 'note')
+		) {
+			await this.threadsNow(project)
+			if (!this.idleForWake(session)) return
+			if ((this.threadsWorking.get(project.view.id) ?? 0) > 0) return
+		}
+		const held = waiting()
+		if (!held) return
+		this.heldThreadNews.delete(id)
+		const hour = 60 * 60 * 1000
+		const wakes = (this.threadWakes.get(id) ?? []).filter((at) => at > Date.now() - 24 * hour)
+		if (
+			!mayWake() ||
+			wakes.filter((at) => at > Date.now() - hour).length >= THREAD_WAKES_PER_HOUR ||
+			wakes.length >= THREAD_WAKES_PER_DAY
+		) {
+			this.writeThreadLines(session, held)
+			return
+		}
+		this.threadWakes.set(id, [...wakes, Date.now()])
+		this.startWorkWake(session)
+	}
 	/** Starts the turn that says which background commands finished: no message of the person's. */
 	private startWorkWake(session: Conversation): void {
 		const mode = session.draftSettings?.options?.permissionMode
@@ -11195,6 +11356,16 @@ export class Operator {
 			session.promptTitle = session.view.title
 		}
 		const messageId = `live:${randomUUID()}`
+		// A message of the person's: a thread that ends from here on may start a reply again, and this
+		// reply takes what the lines told of.
+		let taken: readonly ThreadNews[] = []
+		if (!wake) {
+			this.personWrote.add(session.view.id)
+			const shown = this.threadLines().take(session.view.id)
+			taken = [...shown, ...(this.heldThreadNews.get(session.view.id) ?? [])]
+			this.heldThreadNews.delete(session.view.id)
+			if (shown.length > 0) this.emitThreadLines(session)
+		}
 		// A turn started for a finished workflow has no message of the person's to draw: it opens the
 		// turn and nothing else.
 		this.emit({
@@ -11492,6 +11663,15 @@ export class Operator {
 			if (liveStatusUnknown) completed = false
 			// "Send now" stopped the reply to run what was waiting: keep its steers as queued rows, not as a draft.
 			const released = session.turn.sendNowRelease === true && !liveStatusUnknown && !this.closing
+			// What arrived before the reply ended may have gone with it; what arrives later did not.
+			const heldAtReply = this.heldThreadNews.get(session.view.id)?.length ?? 0
+			const stoppedByPerson = session.turn.stopRequested && !released
+			if (stoppedByPerson) this.personWrote.delete(session.view.id)
+			// A message that never reached the engine took nothing with it.
+			if (taken.length > 0 && !completed && !admitted) this.writeThreadLines(session, taken)
+			// A turn nobody typed carries the news too: once it ends, its lines have been read.
+			if (wake && completed && this.threadLines().take(session.view.id).length > 0)
+				this.emitThreadLines(session)
 			session.turn.setSendNowRelease(false)
 			session.turn.clearReceipts()
 			const settlement = Symbol('prompt settlement')
@@ -11540,8 +11720,25 @@ export class Operator {
 							if (held.size === 0) this.workflowEndedWhileBusy.delete(session.view.id)
 							this.startWorkflowWake(session, runId)
 						} else if (this.workEndedWhileBusy.delete(session.view.id)) {
-							this.startWorkWake(session)
+							// The engine says something was not carried: a thread's news follows its own rules.
+							if (this.heldThreadNews.has(session.view.id)) void this.deliverThreadNews(session)
+							else this.startWorkWake(session)
+						} else {
+							const later = this.heldThreadNews.get(session.view.id)?.slice(heldAtReply) ?? []
+							if (later.length === 0) this.heldThreadNews.delete(session.view.id)
+							else {
+								this.heldThreadNews.set(session.view.id, later)
+								void this.deliverThreadNews(session)
+							}
 						}
+					}
+				} else if (!(completed && !session.turn.stopRequested)) {
+					// Stopped or failed: nothing is woken for what waits, so it is written down.
+					const held = this.heldThreadNews.get(session.view.id)
+					if (held) {
+						this.heldThreadNews.delete(session.view.id)
+						this.workEndedWhileBusy.delete(session.view.id)
+						this.writeThreadLines(session, held)
 					}
 				}
 			}
@@ -12233,7 +12430,8 @@ export class Operator {
 				(!session.view.harness || session.view.harness === 'namzu') &&
 				!this.closing
 			) {
-				if (!session.running && !session.admitting && session.queue.length === 0)
+				if (notice.news) this.threadNewsArrived(session, notice.news)
+				else if (!session.running && !session.admitting && session.queue.length === 0)
 					this.startWorkWake(session)
 				else this.workEndedWhileBusy.add(session.view.id)
 			}
@@ -12571,6 +12769,8 @@ export class Operator {
 	async stopAgent(sessionId: string, childSessionId: string) {
 		if (!this.agentSupport(sessionId)) throw new Error('Delegated work is unavailable.')
 		const session = this.session(sessionId)
+		// A thread from before a restart has no conversation until the chat is opened in the engine.
+		if (childSessionId.startsWith(THREAD_ONLY_PREFIX)) await this.openThreads(session)
 		return await session.client.request('namzu/agents/stop', {
 			sessionId: session.runtimeSessionId,
 			childSessionId,
@@ -12581,6 +12781,7 @@ export class Operator {
 		if (!this.agentSupport(sessionId) || !this.session(sessionId).client.agentPause)
 			throw new Error('Pausing a thread is unavailable.')
 		const session = this.session(sessionId)
+		if (childSessionId.startsWith(THREAD_ONLY_PREFIX)) await this.openThreads(session)
 		const answer = (await session.client.request('namzu/agents/pause', {
 			sessionId: session.runtimeSessionId,
 			childSessionId,
@@ -12670,6 +12871,8 @@ export class Operator {
 	}
 	async close(): Promise<void> {
 		this.closing = true
+		for (const [id, held] of this.heldThreadNews) this.threadLines().add(id, held)
+		this.heldThreadNews.clear()
 		clearTimeout(this.persistSoon)
 		this.persistSoon = undefined
 		this.stopPaneEvents?.()

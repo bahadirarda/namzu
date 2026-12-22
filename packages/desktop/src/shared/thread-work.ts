@@ -41,6 +41,19 @@ export function countThreadsAtWork(answer: unknown): number {
 	).length
 }
 
+/** The id the engine gives a thread that has no conversation in its process (`thread:<name>`). */
+export const THREAD_ONLY_PREFIX = 'thread:'
+
+/**
+ * How many of a project's threads are working this moment. A thread that waits (to start, on a
+ * limit, for an answer) is not: the chat does not hold the report of finished work for it.
+ */
+export function countThreadsWorking(answer: unknown): number {
+	const threads = (answer as { threads?: unknown } | null | undefined)?.threads
+	if (!Array.isArray(threads)) return 0
+	return threads.filter((row) => (row as { state?: unknown } | null)?.state === 'working').length
+}
+
 /** "A thread is still working", "3 threads are still working". */
 export function threadsStillWorking(count: number): string {
 	return count === 1 ? 'A thread is still working' : `${count} threads are still working`

@@ -303,7 +303,12 @@ function ThreadCard({
 }) {
 	const elapsed = elapsedWords(row, now)
 	const tokens = tokenWords(row.tokens)
-	const state = row.status === 'waiting-limit' ? limitWords(row) : STATUS_WORDS[row.status]
+	const state =
+		row.status === 'waiting-limit'
+			? limitWords(row)
+			: row.waiting
+				? 'Waiting'
+				: STATUS_WORDS[row.status]
 	const meta = [
 		row.model && (row.effort ? `${row.model} · ${row.effort}` : row.model),
 		tokens,
