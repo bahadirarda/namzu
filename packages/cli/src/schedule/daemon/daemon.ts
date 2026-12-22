@@ -686,6 +686,23 @@ export class ScheduleDaemon {
 				abandon: 'Run abandoned.',
 			}[request.answer]
 			this.wake()
+			// A run is only called abandoned once it has ended that way.
+			if (request.answer === 'abandon') {
+				const latest = readState(paths, job.id)
+				const left = latest.activeRun
+				if (left?.runId === run.runId) {
+					// Withdrawn, so nothing stops the run later without the person knowing.
+					writeState(paths, {
+						...latest,
+						activeRun: withoutUndefined({ ...left, answer: undefined }),
+					})
+					return refuse(
+						'The run was not abandoned and is still waiting. If it is open somewhere else, such as a terminal, close it there and try again.',
+					)
+				}
+				if (latest.lastRun?.runId !== run.runId || latest.lastRun.status !== 'cancelled')
+					return refuse('This run had already ended, so there was nothing to abandon.')
+			}
 			return {
 				ok: true,
 				message:
