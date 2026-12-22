@@ -205,8 +205,10 @@ export function ConversationFind({
 	const step = useCallback(
 		(direction: 1 | -1) => {
 			const count = matches.current.length
-			// Past the oldest match, the search goes on into the messages before these.
-			if (direction < 0 && at.current <= 0 && latest.current.earlier.remaining > 0) {
+			// Past the oldest match, the search goes on into the messages before these, and into
+			// what is not shown of a very long one.
+			const { remaining, clipped } = latest.current.earlier
+			if (direction < 0 && at.current <= 0 && (remaining > 0 || (!count && clipped().length))) {
 				void seek(false)
 				return
 			}
@@ -226,6 +228,8 @@ export function ConversationFind({
 
 	const typed = query.trim()
 	const busy = seeking || earlier.loading
+	const cut = typed ? earlier.clipped().length > 0 : false
+	const unread = Boolean(typed) && (earlier.remaining > 0 || cut)
 	const status = !typed
 		? ''
 		: busy
@@ -234,7 +238,9 @@ export function ConversationFind({
 				? `${shown.at + 1} of ${shown.count}`
 				: earlier.remaining > 0
 					? 'Not in the messages shown'
-					: 'No matches'
+					: cut
+						? 'Not in the text shown'
+						: 'No matches'
 	return (
 		<form
 			className="conversation-find"
@@ -274,7 +280,7 @@ export function ConversationFind({
 				variant="ghost-muted"
 				size="icon-xs"
 				aria-label="Previous match"
-				disabled={busy || (!shown.count && !(typed && earlier.remaining > 0))}
+				disabled={busy || (!shown.count && !unread)}
 				onClick={() => step(-1)}
 			>
 				<ChevronUpIcon aria-hidden="true" />
@@ -288,7 +294,7 @@ export function ConversationFind({
 			>
 				<ChevronDownIcon aria-hidden="true" />
 			</Button>
-			{typed && earlier.remaining > 0 && (
+			{unread && (
 				<Button
 					type="button"
 					variant="ghost-muted"
@@ -296,7 +302,7 @@ export function ConversationFind({
 					disabled={busy}
 					onClick={() => void seek(false)}
 				>
-					Search earlier
+					{earlier.remaining > 0 ? 'Search earlier' : 'Search all text'}
 				</Button>
 			)}
 			<Button
