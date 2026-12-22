@@ -36,6 +36,9 @@ import {
 	rejectExtraArguments,
 } from './args.js'
 
+/** How to open the conversation of one run record, or undefined when there is nothing to say. */
+export type OpenRunWords = (record: ScheduleHistoryRecord) => string | undefined
+
 function tzOf(job: ScheduleJob): string {
 	return storedScheduleTimeZone(job.schedule) ?? hostTimeZone()
 }
@@ -288,7 +291,11 @@ function indent(text: string): string {
 		.join('\n')
 }
 
-function describeRecord(r: ScheduleHistoryRecord, tz: string): string {
+/**
+ * One history record in words. `open` adds how to open a run's conversation; where it answers, its
+ * words stand in place of the bare session id (they name it).
+ */
+export function describeRecord(r: ScheduleHistoryRecord, tz: string, open?: OpenRunWords): string {
 	switch (r.kind) {
 		case 'run': {
 			// `reason`/`summary` can carry a script's or a wake-gate's own
@@ -298,7 +305,9 @@ function describeRecord(r: ScheduleHistoryRecord, tz: string): string {
 			const reason = r.reason ? sanitizeLine(r.reason, 1_000) : undefined
 			const summary = r.summary ? sanitizeLine(r.summary, 1_000) : undefined
 			const again = r.retryAt ? `; trying again ${when(r.retryAt, tz)}` : ''
-			return `${when(r.startedAt, tz)}  run ${r.status}${r.retry ? ` (retry ${r.retry})` : ''}${again}${r.trigger !== 'scheduled' ? ` (${r.trigger})` : ''}${r.delayedMs ? `, waited ${Math.round(r.delayedMs / 1000)} s for ${r.delayReason === 'folder-busy' ? 'the folder' : 'a slot'}` : ''}${reason ? `: ${reason}` : ''}${summary ? ` — ${summary}` : ''}${callsLine(r) ? `\n      ${callsLine(r)}` : ''}${r.sessionId ? `\n      session ${r.sessionId}` : ''}`
+			const how = open?.(r)
+			const session = how ?? (r.sessionId ? `session ${r.sessionId}` : '')
+			return `${when(r.startedAt, tz)}  run ${r.status}${r.retry ? ` (retry ${r.retry})` : ''}${again}${r.trigger !== 'scheduled' ? ` (${r.trigger})` : ''}${r.delayedMs ? `, waited ${Math.round(r.delayedMs / 1000)} s for ${r.delayReason === 'folder-busy' ? 'the folder' : 'a slot'}` : ''}${reason ? `: ${reason}` : ''}${summary ? ` — ${summary}` : ''}${callsLine(r) ? `\n      ${callsLine(r)}` : ''}${session ? `\n      ${session}` : ''}`
 		}
 		case 'skip':
 			return `${when(r.at, tz)}  skipped ${r.count > 1 ? `${r.count} occurrences` : when(r.scheduledFor, tz)}: ${r.reason}`
@@ -307,6 +316,144 @@ function describeRecord(r: ScheduleHistoryRecord, tz: string): string {
 		case 'job':
 			return `${when(r.at, tz)}  job ${r.action} by ${r.by}${r.detail ? `: ${r.detail}` : ''}`
 	}
+}
+
+/**
+ * `schedule show` as text: the job, what waits, its permissions, instructions and last runs. The
+ * terminal command and `/schedule` in the terminal app print the same.
+ */
+export function showText(paths: SchedulePaths, job: ScheduleJob, open?: OpenRunWords): string {
+	const state = readState(paths, job.id)
+	const history = foldHistory(readHistory(paths, job.id)).slice(0, 5)
+	const policy = compileJobPolicy(job.permissions, {
+		layers: readPermissionLayers({
+			cwd: job.folder.canonical,
+			env: { ...process.env, NAMZU_HOME: paths.home },
+			...(job.workspace === 'none' ? { includeProject: false } : {}),
+		}),
+		namzuHome: paths.home,
+		folder: job.folder,
+	})
+	const tz = tzOf(job)
+	return visibleScheduleMessage(
+		[
+			`${job.name}  [${displayState(job)}]  id ${job.id}`,
+			`When        ${describeSchedule(job.schedule, { tz })}`,
+			...(job.schedule.kind === 'watch'
+				? [
+						`Watch       ${watchStatusWords(job, state)}`,
+						`Server      "${job.schedule.server}": ${job.watch?.serverSummary ?? 'unknown'}`,
+						`Resource    ${job.schedule.uri}`,
+					]
+				: [`Next        ${when(state.nextFireAt, tz)}`]),
+			...(job.state === 'active' && state.retry
+				? [`Retry       ${when(state.retry.notBefore, tz)} (the last run did nothing)`]
+				: []),
+			...(job.expiresAt
+				? [
+						`${job.state === 'expired' ? 'Expired     ' : 'Expires     '}${when(job.expiresAt, tz)} (${job.expiresAt})`,
+					]
+				: []),
+			...(job.workspace === 'none'
+				? ['Workspace   none (private scratch directory for this job)']
+				: [`Folder      ${job.folder.canonical}`]),
+			...(job.runKind === 'script'
+				? [
+						job.workspace === 'none'
+							? 'Scope       private scratch directory is the script’s working directory, not a write boundary'
+							: 'Scope       this folder is the script’s working directory, not a write boundary',
+					]
+				: []),
+			`Notify      ${job.notify.finished ? 'routine completion notices enabled (rate limited)' : 'no routine completed-run notice; failures still notify'}`,
+			...(job.delivery?.kind === 'source-conversation'
+				? ['Results     post back to the source conversation']
+				: []),
+			...(job.delivery?.kind === 'session'
+				? [`Results     handed to the live session "${job.delivery.title}" (${job.delivery.ref})`]
+				: []),
+			...(state.activeRun?.status === 'awaiting-approval' && state.activeRun.sessionId
+				? [
+						state.activeRun.handoff
+							? `Waiting     ${parkedRunWords(state.activeRun)}; when that is done, continue it: ${resumeCommand(job, state.activeRun.sessionId)}`
+							: `Waiting     for approval; answer it: ${resumeCommand(job, state.activeRun.sessionId)}`,
+					]
+				: []),
+			...pendingLines(paths, job.id, job.name),
+			...(job.runKind === 'script'
+				? ['Model       none (script only)']
+				: [
+						`Model       ${job.model?.provider ?? '(missing)'}${job.model?.model ? `/${job.model.model}` : ''}`,
+					]),
+			...(job.runKind === 'script'
+				? [
+						`Budget      0 tokens; script timeout ${job.script?.timeoutMs ?? 'unknown'} ms per run`,
+						...(job.script?.report === 'json-v1'
+							? ['Report      json-v1 (structured status and scheduler-owned state)']
+							: []),
+					]
+				: [
+						`Budget      ${job.budget.tokenBudget === 0 ? 'no token limit' : `${job.budget.tokenBudget} tokens`}, ${job.budget.maxIterations} iterations, ${Math.round(job.budget.timeoutMs / 60_000)} min`,
+						...(job.budget.saveGraceMs !== undefined
+							? [
+									`Save grace  ${job.budget.saveGraceMs / 1000} s for helpers to save before they are stopped`,
+								]
+							: []),
+					]),
+			`Confirmed   ${job.confirmation ? `${when(job.confirmation.at, tz)} (${job.confirmation.surface})` : 'not yet'}`,
+			...(state.deliveryPending?.length
+				? [
+						`Pending     result delivery or state update; scheduler will retry${state.lastDeliveryIssue ? ` (${sanitizeLine(state.lastDeliveryIssue.reason, 200)})` : ''}`,
+					]
+				: []),
+			...(job.runKind === 'script'
+				? [
+						'Script check  shell commands meet the floor and deny rules; review interpreter code yourself',
+						'Permissions   allow, ask and unmatched rules below do not constrain this script',
+					]
+				: ['Permissions']),
+			...policy.lines.map((l) => `  ${l}`),
+			...(job.runKind && job.runKind !== 'agent' && job.script
+				? [
+						job.runKind === 'script' ? 'Script' : 'Wake-gate script',
+						...job.script.body.split('\n').map((l) => `  ${l}`),
+					]
+				: []),
+			...(job.childProviders?.length
+				? [`Helpers     may also use ${job.childProviders.join(', ')}`]
+				: []),
+			...(job.gate
+				? [
+						...gateLines(job.gate),
+						...(state.counters.skips
+							? [
+									`Skipped     ${state.counters.skips} run${state.counters.skips === 1 ? '' : 's'} so far; the gate said not to run${state.counters.gateStartFailures ? `, and it could not start the last ${state.counters.gateStartFailures} in a row` : ''}`,
+								]
+							: []),
+					]
+				: []),
+			...(job.prompt.trim() ? ['Prompt', ...job.prompt.split('\n').map((l) => `  ${l}`)] : []),
+			'Recent',
+			...(history.length === 0
+				? ['  nothing yet']
+				: history.map((r) => `  ${describeRecord(r, tz, open)}`)),
+		].join('\n'),
+	)
+}
+
+/** The newest `limit` records of a job, newest first, one line or a few each. */
+export function historyText(
+	paths: SchedulePaths,
+	job: ScheduleJob,
+	limit: number,
+	open?: OpenRunWords,
+): string {
+	const records = foldHistory(readHistory(paths, job.id)).slice(0, limit)
+	const tz = tzOf(job)
+	return visibleScheduleMessage(
+		records.length === 0
+			? `${job.name} has no history yet.`
+			: records.map((r) => describeRecord(r, tz, open)).join('\n'),
+	)
 }
 
 export async function showCommand(ctx: CommandContext, argv: readonly string[]): Promise<number> {
@@ -344,123 +491,7 @@ export async function showCommand(ctx: CommandContext, argv: readonly string[]):
 			)
 			return EXIT_OK
 		}
-		const policy = compileJobPolicy(job.permissions, {
-			layers: readPermissionLayers({
-				cwd: job.folder.canonical,
-				env: { ...process.env, NAMZU_HOME: paths.home },
-				...(job.workspace === 'none' ? { includeProject: false } : {}),
-			}),
-			namzuHome: paths.home,
-			folder: job.folder,
-		})
-		const tz = tzOf(job)
-		ctx.formatter.print(
-			visibleScheduleMessage(
-				[
-					`${job.name}  [${displayState(job)}]  id ${job.id}`,
-					`When        ${describeSchedule(job.schedule, { tz })}`,
-					...(job.schedule.kind === 'watch'
-						? [
-								`Watch       ${watchStatusWords(job, state)}`,
-								`Server      "${job.schedule.server}": ${job.watch?.serverSummary ?? 'unknown'}`,
-								`Resource    ${job.schedule.uri}`,
-							]
-						: [`Next        ${when(state.nextFireAt, tz)}`]),
-					...(job.state === 'active' && state.retry
-						? [`Retry       ${when(state.retry.notBefore, tz)} (the last run did nothing)`]
-						: []),
-					...(job.expiresAt
-						? [
-								`${job.state === 'expired' ? 'Expired     ' : 'Expires     '}${when(job.expiresAt, tz)} (${job.expiresAt})`,
-							]
-						: []),
-					...(job.workspace === 'none'
-						? ['Workspace   none (private scratch directory for this job)']
-						: [`Folder      ${job.folder.canonical}`]),
-					...(job.runKind === 'script'
-						? [
-								job.workspace === 'none'
-									? 'Scope       private scratch directory is the script’s working directory, not a write boundary'
-									: 'Scope       this folder is the script’s working directory, not a write boundary',
-							]
-						: []),
-					`Notify      ${job.notify.finished ? 'routine completion notices enabled (rate limited)' : 'no routine completed-run notice; failures still notify'}`,
-					...(job.delivery?.kind === 'source-conversation'
-						? ['Results     post back to the source conversation']
-						: []),
-					...(job.delivery?.kind === 'session'
-						? [
-								`Results     handed to the live session "${job.delivery.title}" (${job.delivery.ref})`,
-							]
-						: []),
-					...(state.activeRun?.status === 'awaiting-approval' && state.activeRun.sessionId
-						? [
-								state.activeRun.handoff
-									? `Waiting     ${parkedRunWords(state.activeRun)}; when that is done, continue it: ${resumeCommand(job, state.activeRun.sessionId)}`
-									: `Waiting     for approval; answer it: ${resumeCommand(job, state.activeRun.sessionId)}`,
-							]
-						: []),
-					...pendingLines(paths, job.id, job.name),
-					...(job.runKind === 'script'
-						? ['Model       none (script only)']
-						: [
-								`Model       ${job.model?.provider ?? '(missing)'}${job.model?.model ? `/${job.model.model}` : ''}`,
-							]),
-					...(job.runKind === 'script'
-						? [
-								`Budget      0 tokens; script timeout ${job.script?.timeoutMs ?? 'unknown'} ms per run`,
-								...(job.script?.report === 'json-v1'
-									? ['Report      json-v1 (structured status and scheduler-owned state)']
-									: []),
-							]
-						: [
-								`Budget      ${job.budget.tokenBudget === 0 ? 'no token limit' : `${job.budget.tokenBudget} tokens`}, ${job.budget.maxIterations} iterations, ${Math.round(job.budget.timeoutMs / 60_000)} min`,
-								...(job.budget.saveGraceMs !== undefined
-									? [
-											`Save grace  ${job.budget.saveGraceMs / 1000} s for helpers to save before they are stopped`,
-										]
-									: []),
-							]),
-					`Confirmed   ${job.confirmation ? `${when(job.confirmation.at, tz)} (${job.confirmation.surface})` : 'not yet'}`,
-					...(state.deliveryPending?.length
-						? [
-								`Pending     result delivery or state update; scheduler will retry${state.lastDeliveryIssue ? ` (${sanitizeLine(state.lastDeliveryIssue.reason, 200)})` : ''}`,
-							]
-						: []),
-					...(job.runKind === 'script'
-						? [
-								'Script check  shell commands meet the floor and deny rules; review interpreter code yourself',
-								'Permissions   allow, ask and unmatched rules below do not constrain this script',
-							]
-						: ['Permissions']),
-					...policy.lines.map((l) => `  ${l}`),
-					...(job.runKind && job.runKind !== 'agent' && job.script
-						? [
-								job.runKind === 'script' ? 'Script' : 'Wake-gate script',
-								...job.script.body.split('\n').map((l) => `  ${l}`),
-							]
-						: []),
-					...(job.childProviders?.length
-						? [`Helpers     may also use ${job.childProviders.join(', ')}`]
-						: []),
-					...(job.gate
-						? [
-								...gateLines(job.gate),
-								...(state.counters.skips
-									? [
-											`Skipped     ${state.counters.skips} run${state.counters.skips === 1 ? '' : 's'} so far; the gate said not to run${state.counters.gateStartFailures ? `, and it could not start the last ${state.counters.gateStartFailures} in a row` : ''}`,
-										]
-									: []),
-							]
-						: []),
-					...(job.prompt.trim() ? ['Prompt', ...job.prompt.split('\n').map((l) => `  ${l}`)] : []),
-					'Recent',
-					...(history.length === 0
-						? ['  nothing yet']
-						: history.map((r) => `  ${describeRecord(r, tz)}`)),
-				].join('\n'),
-			),
-		)
+		ctx.formatter.print(showText(paths, job))
 		return EXIT_OK
 	} catch (error) {
 		ctx.formatter.error({
@@ -486,22 +517,15 @@ export async function historyCommand(
 	try {
 		const limit = parseCount('--limit', flag(args, 'limit')) ?? 20
 		const job = findJob(paths, args.positionals[0])
-		const records = foldHistory(readHistory(paths, job.id)).slice(0, limit)
 		if (has(args, 'json') || ctx.formatter.name !== 'text') {
+			const records = foldHistory(readHistory(paths, job.id)).slice(0, limit)
 			const payload = { v: 1, job: { id: job.id, name: job.name }, records }
 			ctx.formatter.print(
 				ctx.formatter.name === 'text' ? JSON.stringify(payload, null, 2) : payload,
 			)
 			return EXIT_OK
 		}
-		const tz = tzOf(job)
-		ctx.formatter.print(
-			visibleScheduleMessage(
-				records.length === 0
-					? `${job.name} has no history yet.`
-					: records.map((r) => describeRecord(r, tz)).join('\n'),
-			),
-		)
+		ctx.formatter.print(historyText(paths, job, limit))
 		return EXIT_OK
 	} catch (error) {
 		ctx.formatter.error({

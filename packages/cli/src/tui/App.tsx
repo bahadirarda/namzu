@@ -22612,6 +22612,7 @@ function AppBody({
 										railFocused={railFocus !== null}
 										userCommands={userCommands}
 										slashServers={session?.mcpConnected.map(({ name }) => name) ?? []}
+										scheduleJobNames={() => scheduleRef.current?.jobNames() ?? []}
 										loadModelArguments={loadModelArguments}
 										builtins={listedCommands(hostCommands, slashCtx).map((command) => ({
 											...command,
