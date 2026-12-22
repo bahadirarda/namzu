@@ -562,17 +562,9 @@ function TurnActivity({
 	const took = fold?.took ?? run?.took
 	const added = fold?.added ?? run?.added
 	const sentence = fold ? fold.sentence : Boolean(run)
-	const attentionNow = attentionFlags(turnAttention(thread, entries))
-	// A failed, refused or skipped action of this turn is bad news that stays in view even while the line is the whole display.
-	const badStep =
-		liveLine &&
-		entries.some((entry) => {
-			if (entry.kind !== 'tool') return false
-			const state = toolTranscriptPresentation(thread, entry.id)?.state
-			return state === 'failed' || state === 'declined' || state === 'skipped'
-		})
-	// Bad news is said in the header, so finished work never looks fine while a command failed.
-	const flags = liveLine ? [] : attentionNow
+	// Bad news is said on the line, while the work runs and after it, so it never looks fine while a
+	// command failed. It opens nothing by itself: a first red test run is part of the work.
+	const flags = attentionFlags(turnAttention(thread, entries))
 	// The turn's clock leaves out the time it spent waiting for the person.
 	const activeMs = liveLine ? turnActiveMs(thread, turn, now) : undefined
 	// A clock on a line that has just begun is noise: it shows once the work has gone on for ten seconds.
@@ -597,10 +589,7 @@ function TurnActivity({
 		entries.some(
 			(entry) => entry.kind === 'tool' && thread.tools[entry.id]?.childStatus === 'running',
 		)
-	const blockOpen = workBlockOpen(
-		controlled ? savedOpen : chosenOpen,
-		liveLine && (attentionNow.length > 0 || badStep || delegatedWork),
-	)
+	const blockOpen = workBlockOpen(controlled ? savedOpen : chosenOpen, liveLine && delegatedWork)
 	const setBlockOpen = (open: boolean) => {
 		if (disclosureKey && onWorkDisclosureChange) onWorkDisclosureChange(disclosureKey, open)
 		else setChosenOpen(open)
