@@ -11,9 +11,11 @@ export type {
 	LiveHotkey,
 	LiveInput,
 	LiveInputOutcome,
+	LiveKeySent,
 	LiveModifier,
 	LivePersonActivity,
 	LivePersonCount,
+	LivePersonKeys,
 	LiveSurfacePress,
 	LiveTextWindow,
 } from './live-input.js'

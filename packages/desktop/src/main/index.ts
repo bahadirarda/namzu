@@ -3460,9 +3460,9 @@ function register(): void {
 		},
 		fullAccess: () => settingsStore.get().screenTaskFullAccess,
 		screenIssue: (operation) => diagnostics.record('screen_voice_rejected', { operation }),
-		voiceHealth: (operation) => {
+		voiceHealth: (operation, detail) => {
 			if (!app.isPackaged && process.env.NAMZU_VOICE_CHECK === '1')
-				diagnostics.record('screen_voice_check', { operation })
+				diagnostics.record('screen_voice_check', { operation, ...detail })
 		},
 		notch: () => process.platform === 'darwin' && settingsStore.get().screenTaskNotch,
 		accepted: () => settingsStore.get().voiceInputAccepted,

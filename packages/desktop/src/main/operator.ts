@@ -71,6 +71,9 @@ import {
 } from '../shared/context-protocol.js'
 import {
 	BAR_VOICE_MESSAGES,
+	KEY_FIELDS,
+	KEY_KINDS,
+	KEY_LISTENERS,
 	type LiveHeld,
 	type LiveInputReply,
 	type LiveInputRequest,
@@ -432,7 +435,12 @@ import type { OpenIn, OpenTarget } from './open-in.js'
 import { PalCommunicationManager } from './pal-communication.js'
 import { palFolderToReveal } from './pal-folder.js'
 import type { PalStreamProxy } from './pal-stream-proxy.js'
-import { PERSON_SCOPES, type PersonActivity } from './person-stretch.js'
+import {
+	type KeySent,
+	PERSON_SCOPES,
+	type PersonActivity,
+	type PersonKeys,
+} from './person-stretch.js'
 import { withPlainProgress } from './plain-progress.js'
 import type { ProjectEnvironmentHooks } from './project-access.js'
 import { archiveProjectChats } from './project-archive-chats.js'
@@ -987,10 +995,42 @@ function liveHeld(value: unknown): { held: LiveHeld } | undefined {
 	return { held: { keys, button, ...(typeof lost === 'string' ? { lost } : {}) } }
 }
 
+/** What the engine says the person's keys were seen as, or nothing where it does not say all of it. */
+function personKeys(value: unknown): { keys: PersonKeys } | undefined {
+	if (!value || typeof value !== 'object') return
+	const read = value as Record<string, unknown>
+	const count = (n: unknown): n is number =>
+		typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+	const listener = KEY_LISTENERS.find((word) => word === read.listener)
+	const { foreign, unmarked, unseen, sinceOwnMs } = read
+	if (!listener || !count(foreign) || !count(unmarked) || !count(unseen)) return
+	return {
+		keys: {
+			listener,
+			foreign,
+			unmarked,
+			unseen,
+			...(count(sinceOwnMs) ? { sinceOwnMs } : {}),
+		},
+	}
+}
+
+/** The keys the session sent, as the engine tells of them. */
+function keysSent(value: unknown): { sent: readonly KeySent[] } | undefined {
+	if (!Array.isArray(value)) return
+	const sent = value.flatMap((one: unknown) => {
+		const read = (one ?? {}) as Record<string, unknown>
+		const kind = KEY_KINDS.find((word) => word === read.kind)
+		const field = KEY_FIELDS.find((word) => word === read.field)
+		return kind && field ? [{ kind, field }] : []
+	})
+	return sent.length ? { sent } : undefined
+}
+
 /** The person's input as the engine reports it, or nothing where any part of it cannot be read. */
 function personActivity(value: unknown): PersonActivity | undefined {
 	if (!value || typeof value !== 'object') return
-	const { actions, ageMs, acting, scopes, held } = value as Record<string, unknown>
+	const { actions, ageMs, acting, scopes, held, keys, sent } = value as Record<string, unknown>
 	const count = (n: unknown): n is number =>
 		typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 	if (!count(actions) || !count(ageMs) || typeof acting !== 'boolean') return
@@ -1016,6 +1056,8 @@ function personActivity(value: unknown): PersonActivity | undefined {
 			: {}),
 		...(wheel ? { wheel } : {}),
 		...(press ? { press } : {}),
+		...(personKeys(keys) ?? {}),
+		...(keysSent(sent) ?? {}),
 	}
 }
 

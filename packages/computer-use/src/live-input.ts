@@ -347,6 +347,34 @@ export interface LivePersonActivity {
 			press?: LivePersonCount
 		}
 	>
+	/** What the person's keys were seen as, when the helper says. For diagnostics. */
+	readonly keys?: LivePersonKeys
+	/** The keys live input sent that the helper has not told of yet. For diagnostics. */
+	readonly sent?: readonly LiveKeySent[]
+}
+
+/**
+ * What a helper that listens for whose a key or modifier is saw the person's as. Counts only grow, and no
+ * key is named.
+ */
+export interface LivePersonKeys {
+	/** What listens: a listen-only event tap, AppKit's global monitor, or nothing. */
+	readonly listener: 'tap' | 'monitor' | 'none'
+	/** Posted by another process. */
+	readonly foreign: number
+	/** Posted by no process, as the hardware's are. */
+	readonly unmarked: number
+	/** Counted by macOS and seen by nothing. */
+	readonly unseen: number
+	/** How long after a key the helper posted the newest of them came, where it posted one. */
+	readonly sinceOwnMs?: number
+}
+
+/** One key that live input sent: what kind of key, never which, and whether the field with the keyboard
+ * then differed in its number of characters or its selection. */
+export interface LiveKeySent {
+	readonly kind: 'deletion' | 'selection' | 'movement' | 'shortcut' | 'other'
+	readonly field: 'changed' | 'unchanged' | 'unknown'
 }
 
 /** A count of one kind of the person's input that only grows, and how long ago the last one was. */

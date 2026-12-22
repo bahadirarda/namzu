@@ -1,4 +1,10 @@
-import type { LiveHeld } from '../shared/control-bar-voice.js'
+import {
+	type KEY_FIELDS,
+	type KEY_KINDS,
+	type KEY_LISTENERS,
+	KEY_SOURCES,
+	type LiveHeld,
+} from '../shared/control-bar-voice.js'
 import { monotonicSeconds } from './live-screen-session.js'
 
 /** The person's keys, buttons and wheel, as the helper counts them. Pointer movement is not counted. */
@@ -17,6 +23,58 @@ export interface PersonActivity {
 	readonly wheel?: PersonCount
 	/** Button presses alone, which `all` counts too, when the helper says. */
 	readonly press?: PersonCount
+	/** What the person's keys were seen as, when the helper says. For diagnostics. */
+	readonly keys?: PersonKeys
+	/** The keys the session sent that this reading tells of. For diagnostics. */
+	readonly sent?: readonly KeySent[]
+}
+
+/** What listens for whose a key is, and what the person's were seen as. Counts only grow. */
+export type PersonKeys = Readonly<Record<(typeof KEY_SOURCES)[number], number>> & {
+	readonly listener: (typeof KEY_LISTENERS)[number]
+	/** How long after a key the session posted the newest of the person's came. */
+	readonly sinceOwnMs?: number
+}
+
+/** What kind of key went out, never which, and whether the field with the keyboard then changed. */
+export interface KeySent {
+	readonly kind: (typeof KEY_KINDS)[number]
+	readonly field: (typeof KEY_FIELDS)[number]
+}
+
+/** Why the person is taken to have acted, for diagnostics: no content, only how they were seen. */
+export interface PersonCause {
+	readonly operation:
+		| `voicePerson.${(typeof KEY_SOURCES)[number]}`
+		/** Nothing listened, so whose it was is not known. */
+		| 'voicePerson.unwatched'
+		/** No key: a button or the wheel. */
+		| 'voicePerson.button'
+	readonly count?: number
+	/** Since a key the session itself posted. */
+	readonly elapsedMs?: number
+}
+
+/** What began a stretch, from the reading that began it and the one before. Nothing where the helper
+ * does not say how it saw the person's keys. */
+export function personCauses(
+	before: PersonKeys | undefined,
+	now: PersonKeys | undefined,
+): readonly PersonCause[] {
+	if (!now) return []
+	if (now.listener === 'none') return [{ operation: 'voicePerson.unwatched' }]
+	const causes = KEY_SOURCES.flatMap((source): PersonCause[] => {
+		const count = now[source] - (before?.[source] ?? 0)
+		if (count <= 0) return []
+		return [
+			{
+				operation: `voicePerson.${source}`,
+				count,
+				...(now.sinceOwnMs === undefined ? {} : { elapsedMs: now.sinceOwnMs }),
+			},
+		]
+	})
+	return causes.length ? causes : [{ operation: 'voicePerson.button' }]
 }
 
 /** The kinds the live session tells apart: the pointer moved, keys and modifiers, and everything with a button
