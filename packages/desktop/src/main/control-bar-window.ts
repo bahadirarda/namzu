@@ -1205,7 +1205,8 @@ export class ControlBar {
 				if (p.question !== query) return
 				clearTimeout(timer)
 				const valid = answer && query.current() ? screenReply(answer) : undefined
-				const reply = valid && !panelActionWarning(valid) ? valid : undefined
+				const reply =
+					valid && !panelActionWarning(valid, { observing: true }) ? valid : undefined
 				p.question = undefined
 				query.events?.close()
 				display.clear()

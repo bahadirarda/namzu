@@ -299,7 +299,10 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 	}
 	if (kind === 'reply' || kind === 'clarify') {
 		if (typeof text !== 'string') return
-		return parseVoiceIntent(JSON.stringify({ kind, text: text.replace(/^ +| +$/gu, '') }))
+		const words = text.replace(/^ +| +$/gu, '')
+		// A link past the cut is refused all the same.
+		if (ANSWER_LIMITS.test(words)) return
+		return parseVoiceIntent(JSON.stringify({ kind, text: clipped(words) }))
 	}
 	if (kind !== 'select') return
 	// A list number is part of a visible label, never a key press or a row
@@ -325,9 +328,24 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 	return { kind: 'task', task, at, ...confirm }
 }
 
-/** What a reply or a question shown to the person never holds: a link or a pictograph. */
+/** What a reply or a question shown to the person never holds: a pictograph, or something written as a
+ * link, with a scheme, `www.` or Markdown. A name with a dot in it, as of a file, is only a name. */
 const ANSWER_LIMITS =
-	/\p{Extended_Pictographic}|https?:\/\/|www\.|\b[a-z][a-z0-9+.-]*:\/\/|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:[/:?#]|\b)|\[[^\]]+\]\([^)]*\)/iu
+	/\p{Extended_Pictographic}|www\.|\b[a-z][a-z0-9+.-]*:\/\/|\[[^\]]+\]\([^)]*\)/iu
+
+/** The most characters of a shown reply. */
+const ANSWER_LENGTH = 139
+
+/** A longer reply of a live session is shown cut off, not refused. */
+function clipped(text: string): string {
+	if (text.length <= ANSWER_LENGTH) return text
+	let kept = ''
+	for (const char of text) {
+		if (kept.length + char.length >= ANSWER_LENGTH) break
+		kept += char
+	}
+	return `${kept.trimEnd()}…`
+}
 
 /** Validate the syntax of an intent. A task can name a website or hold text to type in any language,
  * so only characters that nobody can see are refused in it. Two joiners that some scripts and emoji
@@ -355,7 +373,7 @@ export function parseVoiceIntent(raw: string): VoiceIntent | undefined {
 		!text ||
 		text !== text.trim() ||
 		/[\p{Cc}\p{Cf}]/u.test(kind === 'task' ? text.replace(/[\u200c\u200d]/gu, '') : text) ||
-		(kind !== 'task' && (text.length >= 140 || ANSWER_LIMITS.test(text)))
+		(kind !== 'task' && (text.length > ANSWER_LENGTH || ANSWER_LIMITS.test(text)))
 	)
 		return
 	if (kind === 'reply') return { kind, text }

@@ -1828,11 +1828,11 @@ export class ScreenVoice {
 			if (value.kind === 'reply' || value.kind === 'clarify') {
 				if (this.host.targetIssue?.()) return
 				const text = screenReply(value.kind === 'reply' ? value.text : value.question)
-				this.answerCommand(this.answeringCommand, 'succeeded')
+				const warning = text ? panelActionWarning(text, { observing: true }) : undefined
+				this.answerCommand(this.answeringCommand, text && !warning ? 'succeeded' : 'failed')
 				if (!text) return
 				// In place of a reply that claims what nothing confirmed, what to check is said. A card
 				// of the running work may be in front of it, so it is kept until the person has read it.
-				const warning = panelActionWarning(text)
 				if (warning && this.host.warned) this.host.warned(warning)
 				else this.voiceNote = { id: randomUUID(), text: warning ?? text }
 				this.host.refresh()
@@ -2044,8 +2044,8 @@ export class ScreenVoice {
 		if (value.kind === 'task') {
 			return this.offerTask(value, point, fresh, priorTurn)
 		}
-		this.showAnswer(value, previous)
-		this.answerCommand(this.answeringCommand, 'succeeded')
+		const shown = this.showAnswer(value, previous)
+		this.answerCommand(this.answeringCommand, shown ? 'succeeded' : 'failed')
 		this.host.refresh()
 	}
 
@@ -2492,14 +2492,15 @@ export class ScreenVoice {
 		}
 	}
 
+	/** True when the words of the reply are what is now shown. */
 	private showAnswer(
 		value: Extract<LiveIntent, { kind: 'reply' | 'clarify' }>,
 		previous?: string,
 		/** It answers a question the person typed and waits for. */
 		asked?: boolean,
-	) {
+	): boolean {
 		const text = screenReply(value.kind === 'reply' ? value.text : value.question)
-		const error = text && panelActionWarning(text)
+		const error = text && panelActionWarning(text, { observing: true })
 		if (!text || error) {
 			this.last = undefined
 			// A claim nothing confirmed is left out, and what to check is said in its place. The person who
@@ -2517,7 +2518,7 @@ export class ScreenVoice {
 			// The service can return separate text commands for parts of one answer.
 			const joined = previous && screenReply(`${previous} ${text}`)
 			const result = joined || text
-			const warning = joined && panelActionWarning(joined)
+			const warning = joined && panelActionWarning(joined, { observing: true })
 			if (warning) {
 				this.last = undefined
 				this.view = { running: false, error: warning }
@@ -2527,6 +2528,7 @@ export class ScreenVoice {
 				this.host.completed(result)
 			}
 		}
+		return !!this.view?.result
 	}
 	/** A draft never enters a prompt, the tool queue, or automatic execution.
 	 * The native grant takes over from the picture only after verifying its target. */
