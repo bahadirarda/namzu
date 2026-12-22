@@ -81,6 +81,10 @@ export class MCPReconnectSupervisor {
 	private readonly readPolicy: MCPReconnectPolicySource
 	private unsubscribe?: () => void
 	private stopped = false
+	/** A drop whose connection has not come back yet. */
+	private lost = false
+	/** This loop's own `connect()` is running. */
+	private connecting = false
 	private inFlight = false
 	private timer?: ReturnType<typeof setTimeout>
 	private finishWait?: () => void
@@ -109,7 +113,16 @@ export class MCPReconnectSupervisor {
 	start(): void {
 		if (this.stopped || this.unsubscribe || !this.policy().enabled) return
 		this.unsubscribe = this.client.onLifecycle((event) => {
+			if (event.type === 'mcp_client_connected') {
+				// Brought back by someone else, after this loop gave up or while it waited:
+				// what the server offers is read again all the same.
+				if (!this.lost || this.connecting) return
+				this.lost = false
+				void Promise.resolve(this.policy().onReconnected?.()).catch(() => {})
+				return
+			}
 			if (event.type !== 'mcp_client_disconnected' && event.type !== 'mcp_client_error') return
+			this.lost = true
 			void this.recover()
 		})
 	}
@@ -155,7 +168,13 @@ export class MCPReconnectSupervisor {
 				if (this.client.isConnected()) return
 
 				try {
-					await this.client.connect()
+					this.connecting = true
+					try {
+						await this.client.connect()
+					} finally {
+						this.connecting = false
+					}
+					this.lost = false
 					// A host may stop the supervisor and dispose its live policy
 					// while connect() is still settling. Do not read that policy or
 					// publish a reconnect callback after teardown. A successful

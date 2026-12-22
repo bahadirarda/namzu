@@ -153,7 +153,7 @@ import {
 	stepContextMessage,
 	workContext,
 } from './step-shaping.js'
-import { streamProviderTurn } from './stream-turn.js'
+import { failuresAfterHostedTool, streamProviderTurn } from './stream-turn.js'
 import { streamingAdmit } from './streaming-admit.js'
 
 /** Notes a host may add before a turn ends (`TurnConfig.outcome.beforeEnd`) in one turn. */
@@ -2656,7 +2656,9 @@ export class IterationOrchestrator {
 					// A tool the service ran itself inside this request would run again if
 					// the request were resent, compacted or not: the failure goes up
 					// instead, and repeating it is the person's decision.
-					const ranHostedTool = isProviderRequestError(err) && err.replayRisk === 'hosted_tool'
+					const ranHostedTool =
+						(typeof err === 'object' && err !== null && failuresAfterHostedTool.has(err)) ||
+						(isProviderRequestError(err) && err.replayRisk === 'hosted_tool')
 
 					// The one provider failure the kernel can actually do something
 					// about. `context_length_exceeded` is correctly non-retryable —

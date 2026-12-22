@@ -65,6 +65,12 @@ import {
 	parseToolArguments,
 } from './tool-input.js'
 
+/**
+ * Failures of requests that had run a tool of the provider's own, so that nothing sends one again.
+ * Kept apart from the errors, which come in more than one class.
+ */
+export const failuresAfterHostedTool = new WeakSet<object>()
+
 /** One streamed tool call, gathered by its `index`. */
 interface ToolCallBucket {
 	id: string
@@ -1031,9 +1037,11 @@ export async function* streamProviderTurn(
 			// An empty buffer reads as a call with no arguments. When the stream
 			// broke while the model was on this call and nothing closed it, the
 			// arguments may simply not have arrived.
+			// The same when an output limit or a content filter stopped the response there.
 			const cutBeforeArguments =
-				streamError !== undefined &&
-				!reportedFinishReason &&
+				((streamError !== undefined && !reportedFinishReason) ||
+					reportedFinishReason === 'length' ||
+					reportedFinishReason === 'content_filter') &&
 				!bucket.argsBuf &&
 				bucket === lastOutputCall
 			const parsed = bucket.interleaved
@@ -1199,6 +1207,10 @@ export async function* streamProviderTurn(
 		// the compaction verifier propagates untouched and DOES pause, so
 		// identical faults settled oppositely depending on whether compaction
 		// happened to run that iteration.
+		// Whatever the class of the error: a request that ran a tool of the service's own is not
+		// sent again by anything that catches it.
+		if (hostedToolRan && typeof streamCause === 'object' && streamCause !== null)
+			failuresAfterHostedTool.add(streamCause)
 		if (streamCause instanceof ProviderError) throw streamCause
 		// The newer classified shape carries the same guarantee, and the turn
 		// boundary reads it to decide between a pause and a failure.

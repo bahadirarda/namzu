@@ -120,7 +120,8 @@ export function turnsReplacedByEdits(records: Iterable<SessionRecord>): Readonly
 				// A turn is kept by its own prompt. What it recorded beside it, such as the project's
 				// instructions, stays on in the conversation after the prompt was replaced.
 				const prompt = turnId === undefined ? undefined : promptOf.get(turnId)
-				if (prompt !== undefined && !keptIds.has(prompt)) continue
+				// A reply asked again names a prompt nobody wrote down: what it kept speaks for it.
+				if (prompt !== undefined && turnOfMessage.has(prompt) && !keptIds.has(prompt)) continue
 				const seq = turnId === undefined ? undefined : startSeq.get(turnId)
 				if (seq !== undefined && seq > kept) kept = seq
 			}

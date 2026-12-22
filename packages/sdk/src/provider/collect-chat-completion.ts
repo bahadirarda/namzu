@@ -104,16 +104,19 @@ export async function collectChatCompletion(
 		}
 		// The attempt so far was dropped and the request starts over, on the
 		// same provider or the next one. Its usage was spent, so that stays.
-		if (chunk.retry?.restart || chunk.fallback?.restart) {
+		// A request given up on before it wrote anything spent tokens all the same.
+		if (chunk.retry || chunk.fallback) {
 			id = ''
-			text = new StreamTextAccumulator()
-			toolBuckets.clear()
-			toolIndexer = new ToolCallIndexer()
-			reasoningBuckets.clear()
-			replayState = undefined
-			finishReason = 'stop'
-			finishDetail = undefined
-			refusal = undefined
+			if (chunk.retry?.restart || chunk.fallback?.restart) {
+				text = new StreamTextAccumulator()
+				toolBuckets.clear()
+				toolIndexer = new ToolCallIndexer()
+				reasoningBuckets.clear()
+				replayState = undefined
+				finishReason = 'stop'
+				finishDetail = undefined
+				refusal = undefined
+			}
 			if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
 			// Each request's frames merge with each other; separate requests add up.
 			abandoned = abandoned ? accumulateTokenUsage(abandoned, usage) : usage
