@@ -79,6 +79,8 @@ import {
 	BackgroundWorkContext,
 	type DelegationActions,
 	OpenMemoryContext,
+	type ThreadCardActions,
+	ThreadCardsContext,
 } from './activity-actions.js'
 import {
 	ADD_PROJECT_LABEL,
@@ -909,7 +911,13 @@ export function App({
 		setSideChat((current) => (current?.sessionId === sessionId ? current : undefined))
 	}, [sessionId])
 	const [agentEngine, setAgentEngine] = useState('')
-	const [agentPane, setAgentPane] = useState<{ owner: string; child: string; label: string }>()
+	const [agentPane, setAgentPane] = useState<{
+		owner: string
+		child: string
+		label: string
+		/** The thread's name when the pane shows a thread of the project: it is followed by it. */
+		thread?: string
+	}>()
 	useEffect(() => {
 		if (!sessionId || !api.agentSupport) return
 		let current = true
@@ -2224,6 +2232,37 @@ export function App({
 			: undefined
 	const openedAgent =
 		agentPane?.owner === sessionId && agentEngine === sessionId ? agentPane : undefined
+	// A thread waits for the person: its request is in this chat, which this brings into view.
+	const answerThread = useCallback(() => {
+		setAgentPane(undefined)
+		// The card is in the chat; bring it into view once the chat is back on screen.
+		requestAnimationFrame(() =>
+			document
+				.querySelector('[data-chat-composer-body][data-approval="true"]')
+				?.scrollIntoView?.({ block: 'center' }),
+		)
+	}, [])
+	// In a project chat every thread a request started has its card under it.
+	const cardsProject = project?.id
+	const threadCards = useMemo<ThreadCardActions | null>(
+		() =>
+			overviewHere && cardsProject && sessionId
+				? {
+						api,
+						overviewId: sessionId,
+						projectId: cardsProject,
+						open: (row) =>
+							setAgentPane({
+								owner: sessionId,
+								child: row.id,
+								label: row.title,
+								...(row.name ? { thread: row.name } : {}),
+							}),
+						answer: answerThread,
+					}
+				: null,
+		[overviewHere, cardsProject, sessionId, api, answerThread],
+	)
 	// A project's chat reads as the project itself in the header: its tile and name.
 	const projectHeader = overviewHere && Boolean(project) && !project?.palId && !project?.isChat
 	// The chat opens on a written welcome card, always at the top. A chat an older Namzu greeted
@@ -10993,116 +11032,124 @@ export function App({
 												value={providerName(choice.provider, failedProviderLabel)}
 											>
 												<ProjectFilesContext.Provider value={projectFiles}>
-													<OpenMemoryContext.Provider
-														value={
-															projectIdForEdits
-																? () => openProjectSettings(projectIdForEdits, 'memory')
-																: null
-														}
-													>
-														<BackgroundWorkContext.Provider value={openBackgroundWork}>
-															<BackgroundJobsContext.Provider value={backgroundJobs}>
-																<WorkflowActionsContext.Provider value={workflowActions}>
-																	<PalStartContext.Provider value={palStartControls}>
-																		<OutputCardsContext.Provider value={outputCardsValue}>
-																			<Transcript
-																				key={sessionId || 'blank'}
-																				thread={thread}
-																				delegation={delegationActions}
-																				sessionId={sessionId || undefined}
-																				pending={pendingMessages(thread)}
-																				pendingActions={pendingActions}
-																				pendingEditing={
-																					pendingEditing?.sessionId === sessionId
-																						? pendingEditing.id
-																						: null
-																				}
-																				onPendingEditingChange={onPendingEditingChange}
-																				animate={!historyPending && !restoringTabs}
-																				workDisclosures={
-																					workDisclosureView.sessionId === sessionId
-																						? workDisclosureView.choices
-																						: undefined
-																				}
-																				onWorkDisclosureChange={(key, open) =>
-																					onWorkDisclosureChange(sessionId, key, open)
-																				}
-																				onOpenTurnChanges={(path, turn) => {
-																					focusChangesFile(path, turn)
-																					openPane('changes')
-																				}}
-																				onOpenChangedFile={
-																					projectFiles ? openChangedFile : undefined
-																				}
-																				onOpenPalInbox={openPalInbox}
-																				onCopySummary={(text) =>
-																					void copyToClipboard(text, 'Summary copied.').catch(() =>
-																						notify('Copy is unavailable.', { tone: 'error' }),
-																					)
-																				}
-																				onOpenTasks={() => {
-																					openSessionPane()
-																				}}
-																				onUndoTurn={
-																					api.undoPreview && api.undoTurn
-																						? (turnId) => setUndoingTurn({ sessionId, turnId })
-																						: undefined
-																				}
-																				onRedoTurn={
-																					canRedo && api.undoPreview && api.undoTurn
-																						? (turnId) =>
-																								setUndoingTurn({ sessionId, turnId, redo: true })
-																						: undefined
-																				}
-																				undoKept={undoKept}
-																				projectRoot={project?.path}
-																				closedWhileRunning={
-																					conversation?.closedWhileRunning === true
-																				}
-																				threadNews={conversation?.threadNews}
-																				threadNewsNoun={conversation?.overview ? 'Thread' : 'Agent'}
-																				onContinueStopped={
-																					conversation?.closedWhileRunning === true &&
-																					!thread.running &&
-																					!loading &&
-																					!restoringTabs &&
-																					!frozen &&
-																					project?.trusted &&
-																					project.status === 'ready' &&
-																					choice.provider &&
-																					providerReady
-																						? () =>
-																								void act(() => retryReply(CONTINUE_STOPPED_PROMPT))
-																						: undefined
-																				}
-																				stopShownBelow={stopShownBelow}
-																				renderPromptAction={renderPromptAction}
-																				renderUnsentAction={renderUnsentAction}
-																				renderMessageAction={(message, key) => (
-																					<MessageActions
-																						text={message.text}
-																						citations={message.citations}
-																						onRetry={
-																							retryable && retryable.reply === message
-																								? () => void act(() => retryReply(retryable.prompt))
-																								: undefined
-																						}
-																					>
-																						{renderReplyBranch?.(message)}
-																						<LocalSpeechReadAloud
-																							speech={speech}
-																							messageId={key}
+													<ThreadCardsContext.Provider value={threadCards}>
+														<OpenMemoryContext.Provider
+															value={
+																projectIdForEdits
+																	? () => openProjectSettings(projectIdForEdits, 'memory')
+																	: null
+															}
+														>
+															<BackgroundWorkContext.Provider value={openBackgroundWork}>
+																<BackgroundJobsContext.Provider value={backgroundJobs}>
+																	<WorkflowActionsContext.Provider value={workflowActions}>
+																		<PalStartContext.Provider value={palStartControls}>
+																			<OutputCardsContext.Provider value={outputCardsValue}>
+																				<Transcript
+																					key={sessionId || 'blank'}
+																					thread={thread}
+																					delegation={delegationActions}
+																					sessionId={sessionId || undefined}
+																					pending={pendingMessages(thread)}
+																					pendingActions={pendingActions}
+																					pendingEditing={
+																						pendingEditing?.sessionId === sessionId
+																							? pendingEditing.id
+																							: null
+																					}
+																					onPendingEditingChange={onPendingEditingChange}
+																					animate={!historyPending && !restoringTabs}
+																					workDisclosures={
+																						workDisclosureView.sessionId === sessionId
+																							? workDisclosureView.choices
+																							: undefined
+																					}
+																					onWorkDisclosureChange={(key, open) =>
+																						onWorkDisclosureChange(sessionId, key, open)
+																					}
+																					onOpenTurnChanges={(path, turn) => {
+																						focusChangesFile(path, turn)
+																						openPane('changes')
+																					}}
+																					onOpenChangedFile={
+																						projectFiles ? openChangedFile : undefined
+																					}
+																					onOpenPalInbox={openPalInbox}
+																					onCopySummary={(text) =>
+																						void copyToClipboard(text, 'Summary copied.').catch(
+																							() =>
+																								notify('Copy is unavailable.', { tone: 'error' }),
+																						)
+																					}
+																					onOpenTasks={() => {
+																						openSessionPane()
+																					}}
+																					onUndoTurn={
+																						api.undoPreview && api.undoTurn
+																							? (turnId) => setUndoingTurn({ sessionId, turnId })
+																							: undefined
+																					}
+																					onRedoTurn={
+																						canRedo && api.undoPreview && api.undoTurn
+																							? (turnId) =>
+																									setUndoingTurn({ sessionId, turnId, redo: true })
+																							: undefined
+																					}
+																					undoKept={undoKept}
+																					projectRoot={project?.path}
+																					closedWhileRunning={
+																						conversation?.closedWhileRunning === true
+																					}
+																					threadNews={conversation?.threadNews}
+																					threadNewsNoun={
+																						conversation?.overview ? 'Thread' : 'Agent'
+																					}
+																					onContinueStopped={
+																						conversation?.closedWhileRunning === true &&
+																						!thread.running &&
+																						!loading &&
+																						!restoringTabs &&
+																						!frozen &&
+																						project?.trusted &&
+																						project.status === 'ready' &&
+																						choice.provider &&
+																						providerReady
+																							? () =>
+																									void act(() =>
+																										retryReply(CONTINUE_STOPPED_PROMPT),
+																									)
+																							: undefined
+																					}
+																					stopShownBelow={stopShownBelow}
+																					renderPromptAction={renderPromptAction}
+																					renderUnsentAction={renderUnsentAction}
+																					renderMessageAction={(message, key) => (
+																						<MessageActions
 																							text={message.text}
-																						/>
-																					</MessageActions>
-																				)}
-																			/>
-																		</OutputCardsContext.Provider>
-																	</PalStartContext.Provider>
-																</WorkflowActionsContext.Provider>
-															</BackgroundJobsContext.Provider>
-														</BackgroundWorkContext.Provider>
-													</OpenMemoryContext.Provider>
+																							citations={message.citations}
+																							onRetry={
+																								retryable && retryable.reply === message
+																									? () =>
+																											void act(() => retryReply(retryable.prompt))
+																									: undefined
+																							}
+																						>
+																							{renderReplyBranch?.(message)}
+																							<LocalSpeechReadAloud
+																								speech={speech}
+																								messageId={key}
+																								text={message.text}
+																							/>
+																						</MessageActions>
+																					)}
+																				/>
+																			</OutputCardsContext.Provider>
+																		</PalStartContext.Provider>
+																	</WorkflowActionsContext.Provider>
+																</BackgroundJobsContext.Provider>
+															</BackgroundWorkContext.Provider>
+														</OpenMemoryContext.Provider>
+													</ThreadCardsContext.Provider>
 												</ProjectFilesContext.Provider>
 											</ProviderNameContext.Provider>
 										</>
@@ -11535,16 +11582,15 @@ export function App({
 									expanded={(paneLayout.sessionWidth ?? 0) >= SESSION_WIDE}
 									onToggleExpanded={() => updatePaneLayout(toggleSessionWide)}
 									onClose={() => setSessionPanelOpen(false)}
-									onOpenThread={(child, label) => setAgentPane({ owner: sessionId, child, label })}
-									onAnswerThread={() => {
-										setAgentPane(undefined)
-										// The card is in the chat; bring it into view once the chat is back on screen.
-										requestAnimationFrame(() =>
-											document
-												.querySelector('[data-chat-composer-body][data-approval="true"]')
-												?.scrollIntoView?.({ block: 'center' }),
-										)
-									}}
+									onOpenThread={(child, label, thread) =>
+										setAgentPane({
+											owner: sessionId,
+											child,
+											label,
+											...(thread ? { thread } : {}),
+										})
+									}
+									onAnswerThread={answerThread}
 								/>
 							) : sessionPanelActive && sessionPanelSummary ? (
 								<SessionPanel

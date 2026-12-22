@@ -184,6 +184,8 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 					title: started.thread.title,
 					projectId: gate.project.id,
 				},
+				// What a host draws the thread from: the data above does not travel to the app.
+				facts: { kind: 'thread', name: started.thread.name, title: started.thread.title },
 			}
 		},
 	})

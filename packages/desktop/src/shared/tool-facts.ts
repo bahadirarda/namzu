@@ -172,6 +172,12 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 				generatedImage: generated === undefined ? undefined : { prompt: generated },
 			})
 		}
+		case 'thread': {
+			const name = text(value.name)
+			const title = text(value.title)
+			if (!name || !title) return undefined
+			return { kind: 'thread', name: name.slice(0, 200), title: title.slice(0, 200) }
+		}
 		case 'failure': {
 			const reason = FAILURE_REASONS.find((candidate) => candidate === value.reason)
 			if (reason === undefined) return undefined

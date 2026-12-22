@@ -1,5 +1,6 @@
 import { createContext } from 'react'
-import type { JobView, LiveAgentActivity, SavedToolOutput } from '../shared/protocol.js'
+import type { ThreadRow } from '../shared/project-threads.js'
+import type { DesktopApi, JobView, LiveAgentActivity, SavedToolOutput } from '../shared/protocol.js'
 import type { TurnChanges } from './turn-changes.js'
 
 export interface DelegationActions {
@@ -51,6 +52,21 @@ export const OpenMemoryContext = createContext<(() => void) | null>(null)
 export const BackgroundJobsContext = createContext<BackgroundJobs | null>(null)
 
 export const ActivityActionsContext = createContext<ActivityActions | null>(null)
+
+/** What the card of a thread, under the request that started it, reads and does. */
+export interface ThreadCardActions {
+	api: DesktopApi
+	/** The project chat, whose live rows are the project's threads. */
+	overviewId: string
+	projectId: string
+	/** Opens a thread beside the chat. */
+	open: (row: ThreadRow) => void
+	/** A thread waits for the person: its request is in this chat, which this brings into view. */
+	answer: () => void
+}
+
+/** Absent outside a project chat, where a thread's call stays an ordinary row. */
+export const ThreadCardsContext = createContext<ThreadCardActions | null>(null)
 
 const absolute = /^(?:[\\/]|[A-Za-z]:[\\/]|\\\\)/
 

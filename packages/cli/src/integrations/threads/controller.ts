@@ -144,6 +144,8 @@ export function savedThreadViews(
  */
 export interface ThreadRowFields {
 	readonly thread: true
+	/** What the thread tools call it: how a host finds the row of a thread a call started. */
+	readonly threadName: string
 	readonly needsYou?: boolean
 	/** The question or wait, in words. */
 	readonly ask?: string
@@ -213,6 +215,7 @@ export function threadRowFields(entry: ThreadEntry, view: ThreadView): ThreadRow
 		view.state === 'waiting-limit' || (view.state === 'queued' && entry.waitReason === 'limit')
 	return {
 		thread: true,
+		threadName: entry.name,
 		...(view.state === 'needs-you' ? { needsYou: true } : {}),
 		...(view.note !== undefined ? { ask: view.note } : {}),
 		// An interrupted thread waits for the same Resume a held one does.

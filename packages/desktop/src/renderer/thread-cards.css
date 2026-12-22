@@ -1,0 +1,16 @@
+/* The cards of the threads a request started, under it in the project chat. They wear the Threads tab's card. */
+.thread-cards {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	max-width: 32rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.thread-card .thread-row-main {
+	padding-bottom: 10px;
+}
+.thread-card .thread-row-top .thread-row-tag {
+	flex: none;
+}

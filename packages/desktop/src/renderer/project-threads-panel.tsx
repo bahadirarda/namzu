@@ -1,18 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
 	GROUP_ORDER,
 	GROUP_WORDS,
 	NO_THREADS_TEXT,
-	STATUS_WORDS,
 	type ThreadRow,
 	elapsedWords,
-	limitWords,
 	runningThreads,
-	threadRows,
 	threadsIn,
 	tokenWords,
 } from '../shared/project-threads.js'
-import type { DesktopApi, LiveAgentActivity, ProjectView } from '../shared/protocol.js'
+import type { DesktopApi, ProjectView } from '../shared/protocol.js'
 import { Maximize2Icon, SearchIcon, XIcon } from './icons.js'
 import { middleEllipsis } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
@@ -21,6 +18,8 @@ import { ProjectContextFiles } from './project-files.js'
 import { ProjectInstructionsCard } from './project-instructions-card.js'
 import { openProjectSettings } from './project-settings-open.js'
 import { publishThreadCount } from './project-thread-counts.js'
+import { threadStateWords } from './thread-cards.js'
+import { useThreadRows } from './thread-rows-store.js'
 import { Button } from './ui/button.js'
 import './project-threads-panel.css'
 
@@ -42,7 +41,7 @@ export function ProjectThreadsPanel({
 	project: Pick<ProjectView, 'id' | 'name' | 'path' | 'folderless' | 'kind'>
 	/** The Overview conversation: its live agents are the project's threads. */
 	overviewId: string
-	onOpenThread: (id: string, title: string) => void
+	onOpenThread: (id: string, title: string, thread?: string) => void
 	/** A thread waits for the person: its approval card is in the project chat, which this brings up. */
 	onAnswerThread?: () => void
 	onClose: () => void
@@ -52,59 +51,37 @@ export function ProjectThreadsPanel({
 	onToggleExpanded?: () => void
 }) {
 	const [tab, setTab] = useState<Tab>(initialTab)
-	const [live, setLive] = useState<readonly LiveAgentActivity[]>()
 	const [now, setNow] = useState(() => Date.now())
-	const [error, setError] = useState<string>()
+	const [actionError, setActionError] = useState<string>()
 	const [busy, setBusy] = useState<string>()
-	const rows = useMemo(() => threadRows(live ?? []), [live])
+	const { rows, known, failure, refresh } = useThreadRows(api, overviewId)
+	const error =
+		actionError ?? (failure === undefined ? undefined : plainErrorText(failure, 'read the threads'))
 
-	// The list is read again every two seconds while the panel is open; the card clock moves with it.
+	// The card clocks move while the panel is open; the rows themselves are read by the shared store.
 	useEffect(() => {
-		let closed = false
-		let timer: ReturnType<typeof setTimeout> | undefined
-		const read = async () => {
-			try {
-				const result = await api.listAgents?.(overviewId)
-				if (closed) return
-				setLive(result?.live ?? [])
-				setNow(Date.now())
-				setError(undefined)
-			} catch (failure) {
-				if (!closed) {
-					setLive((current) => current ?? [])
-					setError(plainErrorText(failure, 'read the threads'))
-				}
-			}
-			if (!closed) timer = setTimeout(() => void read(), 2000)
-		}
-		void read()
-		return () => {
-			closed = true
-			clearTimeout(timer)
-		}
-	}, [api, overviewId])
-	const rowsRef = useRef(rows)
-	rowsRef.current = rows
+		const timer = setInterval(() => setNow(Date.now()), 2000)
+		return () => clearInterval(timer)
+	}, [])
 	useEffect(() => {
-		if (live) publishThreadCount(project.id, rows)
-	}, [live, rows, project.id])
+		if (known && failure === undefined) publishThreadCount(project.id, rows)
+	}, [known, failure, rows, project.id])
 
 	const act = useCallback(
 		async (id: string, run: () => Promise<unknown> | undefined) => {
 			if (busy) return
 			setBusy(id)
-			setError(undefined)
+			setActionError(undefined)
 			try {
 				await run()
-				const result = await api.listAgents?.(overviewId)
-				setLive(result?.live ?? [])
-			} catch (failure) {
-				setError(plainErrorText(failure, 'do that'))
+				await refresh()
+			} catch (failed) {
+				setActionError(plainErrorText(failed, 'do that'))
 			} finally {
 				setBusy(undefined)
 			}
 		},
-		[api, busy, overviewId],
+		[busy, refresh],
 	)
 
 	return (
@@ -171,14 +148,14 @@ export function ProjectThreadsPanel({
 					<ThreadsTab
 						api={api}
 						rows={rows}
-						known={live !== undefined}
+						known={known}
 						failed={error !== undefined}
 						now={now}
 						busy={busy}
 						onOpen={(row) =>
 							row.status === 'needs-you' && onAnswerThread
 								? onAnswerThread()
-								: onOpenThread(row.id, row.title)
+								: onOpenThread(row.id, row.title, row.name)
 						}
 						onStop={(row) => void act(row.id, () => api.stopAgent?.(overviewId, row.id))}
 						onPause={(row, paused) =>
@@ -297,12 +274,7 @@ function ThreadCard({
 }) {
 	const elapsed = elapsedWords(row, now)
 	const tokens = tokenWords(row.tokens)
-	const state =
-		row.status === 'waiting-limit'
-			? limitWords(row)
-			: row.waiting
-				? 'Waiting'
-				: STATUS_WORDS[row.status]
+	const state = threadStateWords(row)
 	const meta = [
 		row.model && (row.effort ? `${row.model} · ${row.effort}` : row.model),
 		tokens,

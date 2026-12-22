@@ -17,6 +17,7 @@ import {
 	ActivityActionsContext,
 	BackgroundJobsContext,
 	type DelegationActions,
+	ThreadCardsContext,
 } from './activity-actions.js'
 import { AttachmentList } from './attachment-list.js'
 import { AttachmentSessionContext } from './attachment-picture.js'
@@ -42,6 +43,7 @@ import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { renderedEqual } from './rendered-equal.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
+import { ThreadCards, startedThreads } from './thread-cards.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import { ToolTranscriptRow, actionIcon } from './tool-transcript-row.js'
 import {
@@ -924,6 +926,8 @@ const TurnGroupView = memo(function TurnGroupView({
 	const firstTurn = thread.turns[group.turn]
 	const turn = thread.turns[group.lastTurn]
 	const jobs = useContext(BackgroundJobsContext)
+	// In a project chat each thread a request started is a card under it, not a row in the work.
+	const threadCards = useContext(ThreadCardsContext) !== null
 	// A turn whose message the engine never received has no saved reply to try again.
 	const unsentTurn = group.segments.some((segment) =>
 		segment.user.some((entry) => entry.kind === 'message' && thread.messages[entry.index]?.unsent),
@@ -971,6 +975,7 @@ const TurnGroupView = memo(function TurnGroupView({
 		workDisclosures,
 		onWorkDisclosureChange,
 		onOpenPalInbox,
+		threadCards,
 	})
 	const clockMessage =
 		clockEntry?.kind === 'message' ? thread.messages[clockEntry.index] : undefined
@@ -1074,6 +1079,7 @@ function replyColumns({
 	workDisclosures,
 	onWorkDisclosureChange,
 	onOpenPalInbox,
+	threadCards,
 }: {
 	group: TurnGroupProps['group']
 	thread: ThreadState
@@ -1092,6 +1098,8 @@ function replyColumns({
 	workDisclosures?: WorkDisclosureChoices
 	onWorkDisclosureChange?: (key: string, open: boolean) => void
 	onOpenPalInbox?: (palName: string) => void
+	/** Draw the threads a request started as cards under it, outside the folded work. */
+	threadCards: boolean
 }): TranscriptColumn[] {
 	const clockEntry = clock?.at === 'answer' ? clock.entry : undefined
 	const columns: TranscriptColumn[] = []
@@ -1099,6 +1107,17 @@ function replyColumns({
 		const last = columns.at(-1)
 		if (last && last.side === side) last.pieces.push(piece)
 		else columns.push({ side, key: piece.key, pieces: [piece] })
+	}
+	/** A segment's work with the calls that are drawn as thread cards taken out. */
+	const workOf = (segment: (typeof group.segments)[number]) => {
+		const started = threadCards ? startedThreads(segment.activity, thread) : []
+		if (started.length === 0) return { started, entries: segment.activity, shown: true }
+		const carded = new Set(started.map((item) => item.entry))
+		const entries = segment.activity.filter((entry) => !carded.has(entry))
+		const turn = segment.turn ?? group.turn
+		// While the turn runs its status line stays, whatever is left of the work behind it.
+		const running = thread.running && thread.stopReason === undefined && thread.turn === turn
+		return { started, entries, shown: running || hasPublicActivity(entries, thread) }
 	}
 	group.segments.forEach((segment, index) => {
 		const segmentTurn = segment.turn ?? group.turn
@@ -1121,7 +1140,8 @@ function replyColumns({
 					</Fragment>
 				),
 			})
-		if (hasPublicActivity(segment.activity, thread))
+		const work = workOf(segment)
+		if (work.shown && (work.started.length > 0 || hasPublicActivity(segment.activity, thread)))
 			push('assistant', {
 				key: `${segmentKey}:activity`,
 				node: (
@@ -1129,7 +1149,7 @@ function replyColumns({
 						key={`${segmentKey}:activity`}
 						thread={thread}
 						turn={segmentTurn}
-						entries={segment.activity}
+						entries={work.entries}
 						disclosureKey={
 							segment.activity[0]
 								? workDisclosureKey(segmentTurn, entryKey(segment.activity[0]))
@@ -1138,13 +1158,11 @@ function replyColumns({
 						workDisclosures={workDisclosures}
 						onWorkDisclosureChange={onWorkDisclosureChange}
 						ownsTurnSummary={
-							!group.segments
-								.slice(index + 1)
-								.some(
-									(later) =>
-										(later.turn ?? group.turn) === segmentTurn &&
-										hasPublicActivity(later.activity, thread),
-								)
+							!group.segments.slice(index + 1).some((later) => {
+								if ((later.turn ?? group.turn) !== segmentTurn) return false
+								const after = workOf(later)
+								return after.shown && hasPublicActivity(later.activity, thread)
+							})
 						}
 						answered={hasPublicActivity(segment.answer, thread)}
 						animate={animate}
@@ -1153,6 +1171,11 @@ function replyColumns({
 						onOpenTasks={onOpenTasks}
 					/>
 				),
+			})
+		if (work.started.length > 0)
+			push('assistant', {
+				key: `${segmentKey}:threads`,
+				node: <ThreadCards key={`${segmentKey}:threads`} threads={work.started} />,
 			})
 		for (const entry of segment.activity) {
 			if (entry.kind !== 'tool') continue

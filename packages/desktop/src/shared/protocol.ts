@@ -2620,6 +2620,8 @@ export interface LiveAgentActivity {
 	 */
 	/** The row is a thread of the project, not another helper the conversation started. */
 	thread?: boolean
+	/** What the thread tools call it: how the card of the call that started it finds this row. */
+	threadName?: string
 	/** The thread asked the person something and waits; `ask` says what. */
 	needsYou?: boolean
 	ask?: string
