@@ -368,10 +368,13 @@ export function metaLines(job: ScheduleJobSummaryAnswer, now: Date): MetaLine[] 
 			text: `Trying again ${futureTime(job.retryAt, now)}: the last run stopped before doing anything`,
 		})
 	if (job.lastRun) {
-		const why =
+		let why =
 			(job.lastRun.status === 'skipped' || isLostRun(job.lastRun)) && job.lastRun.reason
 				? `, ${job.lastRun.reason}`
 				: ''
+		// A finished run has a reason only when a step was left out for want of an answer.
+		if (job.lastRun.status === 'completed' && job.lastRun.reason)
+			why = '. Nobody answered, so a step was left out.'
 		lines.push({
 			icon: FAILED.has(job.lastRun.status) ? 'alert' : 'check',
 			text: `Last run ${runWord(job.lastRun.status)} ${pastTime(job.lastRun.endedAt, now)}${why}`,

@@ -5,7 +5,7 @@ export type ScheduledNoticeKind = 'finished' | 'failed' | 'needs-you'
 
 /** One scheduled run's result, in the words Namzu shows. */
 export interface ScheduledRunNotice {
-	/** One notice per run: the run's id, or for a run that waits, its conversation. */
+	/** One notice per run: the run's id, or for a run that waits, its conversation and that wait. */
 	key: string
 	kind: ScheduledNoticeKind
 	/** The task's name; empty for a line that stands for several runs. */
@@ -99,7 +99,7 @@ export function runSentence(
 		case 'awaiting-approval':
 			return { kind: 'needs-you', text: 'Is waiting for your approval.' }
 		case 'approval-expired':
-			return { kind: 'needs-you', text: 'Waited for your approval too long and stopped.' }
+			return { kind: 'needs-you', text: 'Stopped: nobody answered in time.' }
 		case 'needs-a-person':
 			return { kind: 'needs-you', text: 'Needs you to decide something.' }
 		default:
@@ -170,6 +170,8 @@ export class ScheduledRunNotices {
 		// The first look at task states, ever or since an update, only records them.
 		const quiet = first || memory.stopped === undefined
 		const stopped = new Set(memory.stopped)
+		// A mark ahead of the clock means the clock was put back: it says nothing about what is new.
+		const clockBack = memory.mark > this.host.now()
 		for (const job of jobs) {
 			const stands = stopsOf(job)
 			const standing = new Set(stands.map((stop) => `${job.id}:${stop.id}`))
@@ -192,7 +194,11 @@ export class ScheduledRunNotices {
 			for (const entry of standing) stopped.add(entry)
 			const waiting = job.activeRun?.status === 'awaiting-approval' ? job.activeRun : undefined
 			if (waiting) {
-				const key = `wait:${job.id}:${waiting.sessionId ?? ''}`
+				// One run may wait more than once, and each wait is its own news.
+				const run = `wait:${job.id}:${waiting.sessionId ?? ''}`
+				const key = waiting.since ? `${run}:${waiting.since}` : run
+				// Told by an app that knew the run only: that was this wait.
+				if (key !== run && seen.delete(run)) seen.add(key)
 				if (!seen.has(key) && !first && job.notify?.awaitingApproval !== false) {
 					const said = waiting.handoff
 						? { kind: 'needs-you' as const, text: 'Stopped because it needs you.' }
@@ -215,11 +221,19 @@ export class ScheduledRunNotices {
 			const ended = Date.parse(last.endedAt)
 			if (!Number.isFinite(ended)) continue
 			// A run that parked is already told when it parked, whatever it said when it ended.
-			const parked = last.sessionId ? seen.has(`wait:${job.id}:${last.sessionId}`) : false
+			const run = `wait:${job.id}:${last.sessionId}`
+			const parked =
+				last.status === 'awaiting-approval' &&
+				last.sessionId !== undefined &&
+				[...seen].some((entry) => entry === run || entry.startsWith(`${run}:`))
 			const key = `run:${last.runId}`
 			if (ended > mark || !seen.has(key)) {
-				const said = runSentence(last.status, last.refusedCalls)
-				const fresh = !first && ended > memory.mark && !seen.has(key)
+				// A finished run has a reason only when a step was left out for want of an answer.
+				const leftOut = last.status === 'completed' && last.reason !== undefined
+				const said = leftOut
+					? { kind: 'needs-you' as const, text: 'Nobody answered, so a step was left out.' }
+					: runSentence(last.status, last.refusedCalls)
+				const fresh = !first && !seen.has(key) && (clockBack || ended > memory.mark)
 				if (fresh && last.sessionId) ran.push(last.sessionId)
 				// A run stopped at changed settings is told by the task's own notice.
 				const told = last.status === 'blocked-config' && job.blocked?.kind === 'settings'
@@ -229,26 +243,29 @@ export class ScheduledRunNotices {
 					!told &&
 					// Another try failing as the first one did is not news.
 					!last.repeat &&
-					!(parked && said.kind === 'needs-you') &&
-					wanted(job, last.status)
+					!parked &&
+					(leftOut ? job.notify?.awaitingApproval !== false : wanted(job, last.status))
 				)
 					found.push({
 						key,
 						...said,
-						...(job.retryAt && said.kind === 'failed'
-							? { text: `${said.text} It will be tried again.` }
+						...(said.kind === 'failed' && (job.retryAt || last.retry)
+							? {
+									text: `${said.text} It will ${job.retryAt ? '' : 'not '}be tried again.`,
+								}
 							: {}),
 						jobName: job.name,
 						...(last.sessionId ? { sessionId: last.sessionId } : {}),
 						...(job.folder ? { folder: job.folder } : {}),
 						at: ended,
 					})
-				seen.add(key)
+				// A run that only parked has not ended: how it ends is still to be told.
+				if (last.status !== 'awaiting-approval') seen.add(key)
 				if (ended > mark) mark = ended
 			}
 		}
 		const next: ScheduledNoticeMemory = {
-			mark: first ? memory.mark : mark,
+			mark: first ? memory.mark : Math.min(mark, this.host.now()),
 			seen: [...seen].slice(-SEEN_MAX),
 			stopped: [...stopped].slice(-STOPPED_MAX),
 		}

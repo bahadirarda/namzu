@@ -14,7 +14,7 @@ function when(iso: string, now: Date): string {
 export function runAskLead(ask: ScheduleAsk, now: Date): string {
 	const approval = ask.kind === 'approval'
 	const first = approval
-		? `“${ask.name}” is waiting for your approval. Approve runs exactly what is shown here.`
+		? `“${ask.name}” is waiting for your approval. Accept runs exactly what is shown here.`
 		: `“${ask.name}” stopped because it needs you.`
 	const time = ask.endsAt ? when(ask.endsAt, now) : ''
 	if (!time || ask.answered) return first

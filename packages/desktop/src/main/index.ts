@@ -1989,8 +1989,11 @@ let scheduledRunsWorking = 0
 async function countScheduledRuns(jobs: readonly ScheduleJobSummaryAnswer[] | null) {
 	let working = jobs?.filter((job) => job.activeRun?.status === 'running').length ?? 0
 	// A run recorded as working with no scheduler alive is a record nobody has closed yet.
-	if (working > 0 && (await operator.scheduleService().catch(() => null))?.status !== 'running')
-		working = 0
+	if (working > 0) {
+		// The app's own scheduler counts as much as the background service does.
+		const service = await operator.scheduleService().catch(() => null)
+		if (service?.status !== 'running' && !service?.scheduling) working = 0
+	}
 	if (working === scheduledRunsWorking) return
 	scheduledRunsWorking = working
 	sleepGuard.update()

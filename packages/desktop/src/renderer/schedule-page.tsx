@@ -1519,6 +1519,8 @@ function DetailPage({
 	const rows = (history?.entries ?? []).map((entry) => ({
 		...historyRow(entry, now),
 		sessionId: entry.kind === 'run' ? entry.sessionId : undefined,
+		// Where that run worked: the task may work somewhere else now.
+		folder: entry.kind === 'run' ? (entry.folder ?? job.folder) : job.folder,
 	}))
 	const heldBanner = job.state === 'held'
 	const blocked = blockedNotice(job)
@@ -1615,7 +1617,9 @@ function DetailPage({
 											<button
 												type="button"
 												className="schedule-secondary"
-												onClick={() => last.sessionId && onOpenSession(last.sessionId, job.folder)}
+												onClick={() =>
+													last.sessionId && onOpenSession(last.sessionId, last.folder ?? job.folder)
+												}
 											>
 												Open session
 											</button>
@@ -1652,7 +1656,7 @@ function DetailPage({
 													type="button"
 													className="schedule-link"
 													aria-label={`Open the run of ${row.at}`}
-													onClick={() => row.sessionId && onOpenSession(row.sessionId, job.folder)}
+													onClick={() => row.sessionId && onOpenSession(row.sessionId, row.folder)}
 												>
 													Open
 												</button>

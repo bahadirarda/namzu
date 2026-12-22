@@ -9,7 +9,7 @@ const ENDINGS: Readonly<Record<string, string>> = {
 	'check-failed': 'failed its check',
 	'needs-a-person': 'needs you to decide something',
 	'awaiting-approval': 'stopped to wait for your approval',
-	'approval-expired': 'stopped waiting for approval',
+	'approval-expired': 'stopped unanswered',
 	interrupted: 'was interrupted',
 	cancelled: 'was stopped',
 }

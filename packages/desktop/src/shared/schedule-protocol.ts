@@ -70,7 +70,13 @@ export interface ScheduleJobSummaryAnswer {
 	notify?: { finished: boolean; failed: boolean; awaitingApproval: boolean }
 	nextFireAt?: string
 	lastRun?: ScheduleLastRunAnswer
-	activeRun?: { status: 'running' | 'awaiting-approval'; sessionId?: string; handoff?: string }
+	activeRun?: {
+		status: 'running' | 'awaiting-approval'
+		sessionId?: string
+		handoff?: string
+		/** For a waiting run: when this wait began, which tells one wait of a run from its next. */
+		since?: string
+	}
 	/** This task is switched off or finished and Run now still starts it. */
 	runsByHand?: true
 	/** It has no schedule: it runs only when someone runs it. */
@@ -175,6 +181,8 @@ export type ScheduleHistoryEntryAnswer =
 			/** Which another try a run is, and when the next one was set after it failed. */
 			retry?: number
 			retryAt?: string
+			/** The folder the run worked in, when the record says: the task may have moved since. */
+			folder?: string
 	  }
 	| { kind: 'skip'; at: string; count: number; reason: string }
 	| { kind: 'missed'; at: string; count: number; reason: string }
@@ -203,6 +211,8 @@ export interface ScheduleServiceAnswer {
 	reason?: string
 	/** True when the service is installed and waiting for the app to close (the app runs the tasks until then). */
 	waiting?: boolean
+	/** True when something runs tasks although no service is running: the app's own scheduler. */
+	scheduling?: true
 	/** Set by the app, never by the engine: why turning background runs on did not work. */
 	problem?: string
 	/** Set by the app, never by the engine: the person has not yet been asked about background runs. */
@@ -394,6 +404,7 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 			: undefined
 	const activeSession = sessionIdText(active?.sessionId)
 	const handoff = text(active?.handoff, 300)
+	const since = isoTime(active?.since)
 	const notify = record(r.notify)
 	const blocked = record(r.blocked)
 	const blockedKind = (['settings', 'watch', 'gate'] as const).find((v) => v === blocked?.kind)
@@ -441,6 +452,7 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 						status: activeStatus,
 						...(activeSession ? { sessionId: activeSession } : {}),
 						...(handoff ? { handoff } : {}),
+						...(since ? { since } : {}),
 					},
 				}
 			: {}),
@@ -679,6 +691,7 @@ function readEntry(value: unknown): ScheduleHistoryEntryAnswer | undefined {
 		const handedBack = text(e.handedBack, 300)
 		const retry = count(e.retry, 10)
 		const retryAt = isoTime(e.retryAt)
+		const folder = text(e.folder, 1_024)
 		return {
 			kind: 'run',
 			at,
@@ -697,6 +710,7 @@ function readEntry(value: unknown): ScheduleHistoryEntryAnswer | undefined {
 			...(handedBack ? { handedBack } : {}),
 			...(retry ? { retry } : {}),
 			...(retryAt ? { retryAt } : {}),
+			...(folder ? { folder } : {}),
 		}
 	}
 	if (e.kind === 'skip' || e.kind === 'missed') {
@@ -738,6 +752,7 @@ export function readScheduleService(value: unknown): ScheduleServiceAnswer | und
 		v: 1,
 		status: r.status as ScheduleServiceStatus,
 		...(r.waiting === true ? { waiting: true } : {}),
+		...(r.scheduling === true ? { scheduling: true as const } : {}),
 		installed: r.installed === true,
 		...(platform ? { platform } : {}),
 		...(name ? { name } : {}),

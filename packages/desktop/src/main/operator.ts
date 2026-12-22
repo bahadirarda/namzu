@@ -295,6 +295,7 @@ import {
 	SCHEDULE_EDIT_SAVE_METHOD,
 	SCHEDULE_FEEDBACK_MAX,
 	SCHEDULE_FORGET_METHOD,
+	SCHEDULE_HISTORY_MAX,
 	SCHEDULE_METHODS,
 	SCHEDULE_RESULTS_METHOD,
 	SCHEDULE_SERVICE_SET_METHOD,
@@ -305,6 +306,7 @@ import {
 	type ScheduleEditReviewAnswer,
 	type ScheduleHistoryAnswer,
 	type ScheduleJobAnswer,
+	type ScheduleJobSummaryAnswer,
 	type ScheduleJobsView,
 	type ScheduleResultsAnswer,
 	type ScheduleServiceAnswer,
@@ -4124,8 +4126,10 @@ export class Operator {
 					? item.lastRun?.sessionId === sessionId || item.activeRun?.sessionId === sessionId
 					: normalizeFolder(item.folder) === wanted),
 		)
-		if (!job?.folder) return { kind: 'not-found' }
-		const path = job.folder
+		const path =
+			job?.folder ??
+			(wanted === undefined ? undefined : await this.pastRunFolder(jobs, sessionId, wanted))
+		if (!path) return { kind: 'not-found' }
 		const same = normalizeFolder(path)
 		let target = [...this.projects.values()]
 			.map(({ view }) => view)
@@ -4153,6 +4157,26 @@ export class Operator {
 		if (listed) return { kind: 'opened', conversation: listed, project: { ...target } }
 		return this.openUnlistedRun(sessionId, target)
 	}
+	/** The folder a task's history says this run worked in, for a task that has moved since. */
+	private async pastRunFolder(
+		jobs: readonly ScheduleJobSummaryAnswer[],
+		sessionId: string,
+		wanted: string,
+	): Promise<string | undefined> {
+		for (const job of jobs) {
+			const history = await this.scheduleHistory(job.id, SCHEDULE_HISTORY_MAX).catch(() => null)
+			for (const entry of history?.entries ?? [])
+				if (
+					entry.kind === 'run' &&
+					entry.sessionId === sessionId &&
+					entry.folder !== undefined &&
+					normalizeFolder(entry.folder) === wanted
+				)
+					return entry.folder
+		}
+		return undefined
+	}
+
 	/**
 	 * A run's conversation the list does not hold: older than the rows it shows, or put in the
 	 * archive by the task's own tidying. It is asked for by id; an archived one is brought back,

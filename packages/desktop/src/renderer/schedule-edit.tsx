@@ -426,7 +426,9 @@ export function EditDialog({
 											placeholder="0 9 * * 1"
 											onChange={(event) => set({ custom: event.target.value })}
 										/>
-										<small>Minute, hour, day, month, weekday.</small>
+										<small>
+											A cron line (minute, hour, day, month, weekday) or a phrase such as every 30m.
+										</small>
 									</label>
 								)}
 								{job.workspace !== 'none' && (

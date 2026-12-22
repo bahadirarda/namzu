@@ -119,7 +119,8 @@ export function ScheduledRunAsk({
 					takeFocus={takeFocus}
 					lasting={laterChoice(ask, (token) => answer('approve', undefined, token))}
 					onRespond={(_: PermissionView, response: PermissionResponse) =>
-						response.outcome === 'reject' ? answer('decline', response.feedback) : answer('approve')
+						// Their own words: the run puts them to the model as theirs.
+						response.outcome === 'reject' ? answer('decline', response.note) : answer('approve')
 					}
 				/>
 			)}
