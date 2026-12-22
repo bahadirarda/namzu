@@ -123,6 +123,11 @@ export interface StartZenCatalogueRefreshOptions {
 	 * machine-read stderr.
 	 */
 	readonly log: Logger | (() => Logger)
+	/**
+	 * The network is not asked before this settles; the last-good copy is read at once all the
+	 * same. The terminal app passes its first frame.
+	 */
+	readonly fetchAfter?: Promise<void>
 	/** Defaults to the global `fetch`. */
 	readonly fetch?: typeof fetch
 	/** Defaults to `ZEN_CATALOGUE_REFRESH_BUDGET_MS`. */
@@ -152,7 +157,21 @@ export function startZenCatalogueRefresh(
 ): ZenCatalogueRefresh {
 	const controller = new AbortController()
 	const budget = options.budgetMs ?? ZEN_CATALOGUE_REFRESH_BUDGET_MS
-	const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(budget)])
+	// The budget is the fetch's, so its clock starts when the fetch may.
+	const deadline = new AbortController()
+	const signal = AbortSignal.any([controller.signal, deadline.signal])
+	const startBudget = (): void => {
+		const timeout = AbortSignal.timeout(budget)
+		timeout.addEventListener('abort', () => deadline.abort(timeout.reason), { once: true })
+	}
+	const fetchAllowed = async (): Promise<void> => {
+		if (options.fetchAfter === undefined || controller.signal.aborted) return
+		await new Promise<void>((resolve) => {
+			controller.signal.addEventListener('abort', () => resolve(), { once: true })
+			void options.fetchAfter?.then(resolve)
+		})
+	}
+	if (options.fetchAfter === undefined) startBudget()
 	const cachePath = join(options.home, ZEN_CATALOGUE_CACHE_PATH)
 	const failurePath = join(options.home, ZEN_CATALOGUE_FAILURE_PATH)
 	const source = options.log
@@ -184,6 +203,11 @@ export function startZenCatalogueRefresh(
 					'namzu.zen_catalogue.cache_path': cachePath,
 				})
 				return { kind: 'fresh-cache', catalogue: freshCopy }
+			}
+			if (options.fetchAfter !== undefined) {
+				await fetchAllowed()
+				signal.throwIfAborted()
+				startBudget()
 			}
 			const fetchCatalogue = options.fetchCatalogue ?? fetchZenCatalogue
 			const { catalogue } = await fetchCatalogue({

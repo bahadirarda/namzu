@@ -11,8 +11,7 @@
  * error is ever passed on.
  */
 
-import { WebSocket as UndiciWebSocket } from 'undici'
-
+import { importUndici } from '../../../network/install.js'
 import { type TurnEnd, connectionRefusedError, networkError } from './chat-errors.js'
 import { FrameSplitter, TurnComposer, encodeFrame } from './frames.js'
 import {
@@ -41,9 +40,15 @@ export type HubSocketFactory = (url: string, headers: Record<string, string>) =>
  * The production socket: undici's WebSocket, which accepts request headers. Whether the service
  * accepts what it sends (the `Origin` header in particular) is checked against a fake in the
  * tests and against the real service only by the owner.
+ *
+ * The library is loaded by the first turn that needs a socket, not by the start.
  */
-export const undiciSocketFactory: HubSocketFactory = (url, headers) => {
-	const socket = new UndiciWebSocket(url, { headers })
+export async function loadUndiciSocketFactory(): Promise<HubSocketFactory> {
+	const { WebSocket } = await importUndici<typeof import('undici')>('WebSocket')
+	return (url, headers) => hubSocket(new WebSocket(url, { headers }))
+}
+
+function hubSocket(socket: import('undici').WebSocket): HubSocket {
 	return {
 		send: (data) => socket.send(data),
 		close: () => {
@@ -138,11 +143,20 @@ export async function* runHubTurn(
 	options: HubOptions,
 	signal?: AbortSignal,
 ): AsyncGenerator<HubEvent> {
-	const factory = options.socketFactory ?? undiciSocketFactory
 	const idleMs = options.idleMs ?? HUB_IDLE_MS
 	const queue = new Queue<Signal>()
 	const splitter = new FrameSplitter()
 	const composer = new TurnComposer()
+
+	// Loaded outside the `try` below: a socket library that cannot be loaded is a fault of this
+	// install, not a service that cannot be reached, and trying again cannot repair it.
+	let factory = options.socketFactory
+	if (factory === undefined) {
+		if (signal?.aborted) return
+		factory = await loadUndiciSocketFactory()
+		// Cancelled while it loaded: no connection is started.
+		if (signal?.aborted) return
+	}
 
 	let socket: HubSocket
 	try {

@@ -173,6 +173,7 @@ import {
 	type CompactionResult,
 	type CompactionSummaryRouter,
 	type CompletionInbox,
+	type ComputerUseHost,
 	type ComputerUseObservation,
 	type CostInfo,
 	DiskSessionCheckpointStore,
@@ -337,16 +338,14 @@ import {
 	withClaudeSessionFailover,
 } from '../integrations/providers/claude-session-pick.js'
 
-import {
-	type ComputerUseBackendNotice,
-	type LiveInput,
-	type LiveInputOutcome,
-	type LivePersonActivity,
+import type {
+	ComputerUseBackendNotice,
+	LiveInput,
+	LiveInputOutcome,
+	LivePersonActivity,
 	SubprocessComputerUseHost,
-	type SubprocessComputerUseHostOptions,
-	type TrailRow,
-	createTrailStore,
-	pausedLine,
+	SubprocessComputerUseHostOptions,
+	TrailRow,
 } from '@namzu/computer-use'
 import { browserWindowApprover, screenApprover } from './computer-use-screen-approval.js'
 
@@ -2937,6 +2936,24 @@ export function credentialGap(
 	return { providerId: primary.id, reason }
 }
 
+/**
+ * The host of the computer tool a provider cannot take: the tool is named in the roster and never
+ * runs, so it needs no desktop and not the package that reaches one.
+ */
+const refusedComputerHost: ComputerUseHost = {
+	id: 'refused-computer-use-host',
+	capabilities: {
+		displayServer: 'unknown',
+		screenshot: false,
+		mouse: false,
+		keyboard: false,
+		cursorPosition: false,
+		clipboard: false,
+	},
+	getDisplayGeometry: () => Promise.reject(new Error('Computer use is not available.')),
+	execute: () => Promise.reject(new Error('Computer use is not available.')),
+}
+
 // Builtins we don't expose: `verify_outputs` — a host-side check rather
 // than something the model should be choosing to call, so in `/tools` it is
 // noise. (`append` was removed from the SDK entirely; `edit` with
@@ -5106,7 +5123,7 @@ export async function createAgentSession(
 		toolsets.push(
 			readyWhen(
 				toolset('computer-use', [
-					createComputerUseTool(new SubprocessComputerUseHost(), {
+					createComputerUseTool(refusedComputerHost, {
 						unavailableReason: computerUseProviderRefusal,
 					}),
 				]),
@@ -5125,7 +5142,8 @@ export async function createAgentSession(
 			let backend: ComputerUseBackendNotice | undefined
 			const publishedSessions = new Set<string>()
 			const trailSessionId = scope.sessionId
-			const candidate = new SubprocessComputerUseHost({
+			const computerUse = await import('@namzu/computer-use')
+			const candidate = new computerUse.SubprocessComputerUseHost({
 				...(panel
 					? {
 							// The direct panel path binds its click to the explicit capture.
@@ -5190,7 +5208,10 @@ export async function createAgentSession(
 							'namzu.computer_use.paused': state !== undefined,
 							'namzu.computer_use.pause_reason': state?.reason ?? '',
 						})
-						options.onComputerPause?.(scope.sessionId, state ? pausedLine(state.app) : undefined)
+						options.onComputerPause?.(
+							scope.sessionId,
+							state ? computerUse.pausedLine(state.app) : undefined,
+						)
 					},
 					policy: () => options.readForegroundPolicy?.() ?? options.foregroundPolicy ?? 'ask',
 				},
@@ -5207,7 +5228,7 @@ export async function createAgentSession(
 							}
 						: {}
 					: (() => {
-							const store = createTrailStore(
+							const store = computerUse.createTrailStore(
 								trailDirectory(paths.sessionDir({ sessionId: trailSessionId })),
 							)
 							return {

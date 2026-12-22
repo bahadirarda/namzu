@@ -4,7 +4,9 @@
  * run scope (`onComputerRunState`): `active` and `waiting` both show it, `idle` takes it away.
  */
 
-import { RESUMED_LINE } from '@namzu/computer-use'
+// The computer use package is loaded on first use, not to read one sentence at the start. The type
+// is the package's own text, so a change there stops the type check here.
+const RESUMED_LINE: typeof import('@namzu/computer-use').RESUMED_LINE = 'Going on.'
 
 /** The row's words. Escape ends the turn here, and the physical Escape key stops a run on Windows. */
 export const COMPUTER_RUN_LABEL = 'Using your computer · Esc to stop'

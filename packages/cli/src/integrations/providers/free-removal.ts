@@ -10,7 +10,7 @@
 import { unlinkSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { backupStateFile } from '@namzu/sdk'
-import { findZenModel } from '@namzu/zen'
+import { findZenModel } from '@namzu/zen/models'
 
 import { hasApiCredential } from './access.js'
 import type { DetectedProvider } from './discover.js'

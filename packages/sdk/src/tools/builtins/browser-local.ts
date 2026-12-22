@@ -28,11 +28,11 @@
 import { randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
-import { type Server, createServer } from 'node:http'
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
+import { nodeHttp } from '../../utils/node-http.js'
 import { privateTempRootPath } from '../../utils/temp.js'
 
 // ---------------------------------------------------------------------------
@@ -403,7 +403,7 @@ export class LocalPageServers {
 
 	private async start(root: string): Promise<RootServer> {
 		const token = randomBytes(24).toString('base64url')
-		const server = createServer((req, res) => {
+		const server = nodeHttp().createServer((req, res) => {
 			this.handle(root, token, server, req, res).catch(() => {
 				if (!res.headersSent) respond(res, 500)
 				else res.destroy()

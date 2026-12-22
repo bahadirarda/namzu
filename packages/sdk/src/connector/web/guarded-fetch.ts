@@ -1,10 +1,10 @@
 import { lookup } from 'node:dns/promises'
-import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
 import { Readable } from 'node:stream'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 
+import { nodeHttp } from '../../utils/node-http.js'
 import {
 	ConnectorHttpOperation,
 	DEFAULT_CONNECTOR_MAX_RESPONSE_BYTES,
@@ -321,7 +321,7 @@ export function pinnedFetch(
 	addresses: readonly string[],
 ): Promise<Response> {
 	return new Promise<Response>((resolve, reject) => {
-		const send = url.protocol === 'https:' ? httpsRequest : httpRequest
+		const send = url.protocol === 'https:' ? httpsRequest : nodeHttp().request
 		const lookupFor = pinnedLookup(
 			addresses.map((address) => ({ address, family: isIP(address) === 6 ? 6 : 4 })),
 		)

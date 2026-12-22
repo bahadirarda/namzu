@@ -1017,6 +1017,7 @@ import { workingLabel } from './working-label.js'
 
 import type { BrowserControl } from '../browser/control.js'
 import { renderCheckpoints, renderRestore, renderRestoreNote } from '../checkpoints/store.js'
+import { noteFirstFrame } from '../first-frame.js'
 import { runAutoCompactCommand } from '../integrations/compaction/auto-compact-switch.js'
 import { IDLE_COMPACTION_NOTICE } from '../integrations/compaction/idle-compaction.js'
 import { ApprovalNotifier } from '../integrations/notifications/approval.js'
@@ -16325,6 +16326,7 @@ function AppBody({
 	// The first frame is on screen (this is the first commit; the renderer paints it right after).
 	useEffect(() => {
 		startupMark('first_frame')
+		noteFirstFrame()
 	}, [])
 	// The start is ready for the person once there is a session to talk to or a screen asking them
 	// something; the start-up record closes there (`startup-record.ts`).

@@ -5,8 +5,6 @@
  * way on one screen and another way on the other.
  */
 
-import stringWidth from 'string-width'
-
 import type { MdBlock } from './markdownParser.js'
 
 /** Which colour a heading takes: the accent, the body's own, or the muted one. */
@@ -27,9 +25,10 @@ export function headingStyle(level: number): HeadingStyle {
 	return { color: 'muted', underline: false }
 }
 
-/** The bar of a quote and the space after it, in terminal cells. */
+/** The bar of a quote. */
 export const QUOTE_BAR = '│'
-export const QUOTE_BAR_WIDTH = stringWidth(QUOTE_BAR) + 1
+/** The bar and the space after it, in terminal cells. A number, not a measurement: this runs in every start. */
+export const QUOTE_BAR_WIDTH = 2
 
 /** Cells a rule is drawn across: the width there is, up to 40. */
 export const RULE_MAX = 40

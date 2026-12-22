@@ -2,12 +2,6 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-	CODEX_IMAGE_LIMIT_IDS,
-	CODEX_IMAGE_MAX_BYTES,
-	CodexImagesError,
-	requestCodexImage,
-} from '@namzu/openai'
-import {
 	type ToolContext,
 	type ToolDefinition,
 	type ToolFacts,
@@ -209,6 +203,7 @@ export async function saveGeneratedImage(
 	bytes: Buffer,
 	mediaType: 'image/png' | 'image/gif',
 ): Promise<string> {
+	const { CODEX_IMAGE_MAX_BYTES } = await import('@namzu/openai')
 	if (bytes.length > CODEX_IMAGE_MAX_BYTES) throw new Error('The image is larger than 32 MiB.')
 	const directory = await prepareGeneratedImagesDirectory(home, sessionId)
 	const stem = sanitizeSegment(callId)
@@ -325,6 +320,11 @@ export function createGenerateImageTool(options: GenerateImageToolOptions): Tool
 			const access = await options.access(context.abortSignal)
 			if (!access)
 				return failure('no plan sign-in is connected. Sign in with the OpenAI subscription first.')
+			// Loaded by the first image asked for, not by the start.
+			const { CODEX_IMAGE_LIMIT_IDS, CodexImagesError, requestCodexImage } = await import(
+				'@namzu/openai'
+			)
+			context.abortSignal.throwIfAborted()
 			let result: Awaited<ReturnType<typeof requestCodexImage>>
 			try {
 				result = await requestCodexImage(
