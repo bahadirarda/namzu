@@ -388,8 +388,8 @@
 }
 .settings-choice-label {
 	display: block;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .settings-choice-hint {
 	display: block;

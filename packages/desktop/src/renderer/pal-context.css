@@ -549,8 +549,8 @@
 	min-height: 32px;
 	padding: 6px;
 	text-align: left;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	font-weight: var(--weight-text);
 	transition: background-color 150ms var(--motion-ease);
 }
