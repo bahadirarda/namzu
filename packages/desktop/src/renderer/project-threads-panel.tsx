@@ -47,7 +47,7 @@ export function ProjectThreadsPanel({
 	overviewId: string
 	onOpenThread: (id: string, title: string, thread?: string) => void
 	/** A thread waits for the person: its approval card is in the project chat, which this brings up. */
-	onAnswerThread?: () => void
+	onAnswerThread?: (child: string) => void
 	onClose: () => void
 	initialTab?: Tab
 	/** Whether the panel is wide now, and how to switch; absent hides the button. */
@@ -159,7 +159,7 @@ export function ProjectThreadsPanel({
 						busy={busy}
 						onOpen={(row) =>
 							row.status === 'needs-you' && onAnswerThread
-								? onAnswerThread()
+								? onAnswerThread(row.id)
 								: onOpenThread(row.id, row.title, row.name)
 						}
 						onStop={(row) => void act(row.id, () => api.stopAgent?.(overviewId, row.id))}
@@ -458,20 +458,12 @@ function ContextTab({
 	api: DesktopApi
 	project: Pick<ProjectView, 'id' | 'name' | 'path' | 'folderless' | 'kind'>
 }) {
-	const [instructions, setInstructions] = useState<string>()
 	const [notes, setNotes] = useState<number>()
 	const ownFiles = keepsFiles(project)
 
 	useEffect(() => {
 		let live = true
-		setInstructions(undefined)
 		setNotes(undefined)
-		// A project that keeps its own files reads its instructions in its own card.
-		if (!ownFiles)
-			api
-				.projectInstructions?.(project.id)
-				.then((view) => live && setInstructions(view.text))
-				.catch(() => live && setInstructions(''))
 		api
 			.savedMemories?.(project.id)
 			.then((view) => live && setNotes(view?.memories.length ?? 0))
@@ -479,14 +471,8 @@ function ContextTab({
 		return () => {
 			live = false
 		}
-	}, [api, project.id, ownFiles])
+	}, [api, project.id])
 
-	const firstLines = (instructions ?? '')
-		.split('\n')
-		.map((line) => line.trim())
-		.filter(Boolean)
-		.slice(0, 3)
-		.join('\n')
 	const memoryCard = (
 		<button
 			type="button"
@@ -516,22 +502,8 @@ function ContextTab({
 		)
 	return (
 		<div className="project-context" data-project-context>
-			<button
-				type="button"
-				className="context-card"
-				data-context-card="instructions"
-				onClick={() => openProjectSettings(project.id, 'memory')}
-			>
-				<span className="context-card-head">
-					<span className="context-card-title">Instructions</span>
-					<span className="context-card-meta">AGENTS.md</span>
-				</span>
-				<span className="context-card-text">
-					Tell Namzu how to work in this project. Every new thread reads them.
-				</span>
-				{firstLines && <span className="context-card-sample">{firstLines}</span>}
-				{instructions === '' && <span className="context-card-sample">Nothing written yet.</span>}
-			</button>
+			{/* The file is in the person's own folder here, so the card names it. */}
+			<ProjectInstructionsCard api={api} projectId={project.id} file="AGENTS.md" />
 			{memoryCard}
 		</div>
 	)

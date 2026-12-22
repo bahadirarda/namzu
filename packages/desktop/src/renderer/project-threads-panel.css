@@ -285,17 +285,6 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
 }
-.context-card-sample {
-	margin-top: 4px;
-	padding-top: 6px;
-	border-top: 1px solid var(--border);
-	color: var(--muted-foreground);
-	font-family: var(--font-mono, monospace);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
-	overflow-wrap: anywhere;
-	white-space: pre-wrap;
-}
 .project-threads-search {
 	display: flex;
 	align-items: center;

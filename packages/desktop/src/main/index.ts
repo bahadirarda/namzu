@@ -1360,6 +1360,14 @@ const projectAccess: ProjectAccess = new ProjectAccess({
 	mirror: mirrorProjectAccess,
 })
 /**
+ * Hands the project's engine its folders. An engine that took them needs no restart, so the note
+ * that asks for one goes.
+ */
+async function sendFolders(projectId: string): Promise<void> {
+	const taken = await operator.applyProjectFolders(projectId).catch(() => false)
+	if (taken) projectAccess.engineStarted(projectId)
+}
+/**
  * What a folder being taken away, or the computer going off, does to work started in it: the
  * conversations set to work there stop, and forget the folder. Returns how many were running.
  */
@@ -1778,7 +1786,7 @@ async function finishNewProject(
 		}
 	}
 	// A project still connecting is sent its folders when it is ready.
-	if (given > 0) await operator.applyProjectFolders(project.id).catch(() => undefined)
+	if (given > 0) await sendFolders(project.id)
 	const row = project.name === asked.name ? project : operator.renameProject(project.id, asked.name)
 	return notes.length > 0 ? { ...row, createNote: notes.join(' ') } : row
 }
@@ -3295,9 +3303,10 @@ function register(): void {
 		const projectId = readProjectId(id)
 		// Off revokes every granted folder, and what was started in one of them stops.
 		const ending = on === false ? projectAccess.conversationsUsing(projectId, undefined) : []
-		const view = projectAccess.setComputer(projectId, on)
+		projectAccess.setComputer(projectId, on)
 		const stopped = await endWorkIn(projectId, ending)
-		await operator.applyProjectFolders(projectId).catch(() => undefined)
+		await sendFolders(projectId)
+		const view = projectAccess.view(projectId)
 		return stopped > 0 ? { ...view, stopped } : view
 	})
 	// "Give access to a folder", step one: the person picks the folder in the native dialog. What it
@@ -3325,14 +3334,14 @@ function register(): void {
 		const projectId = readProjectId(id)
 		if (typeof path !== 'string' || !grantable.delete(`${projectId}\n${path}`))
 			throw new ExpectedHostAnswer('Choose the folder again, then give access.')
-		const view = projectAccess.add(projectId, path, { exact: true })
-		await operator.applyProjectFolders(projectId).catch(() => undefined)
-		return view
+		projectAccess.add(projectId, path, { exact: true })
+		await sendFolders(projectId)
+		return projectAccess.view(projectId)
 	})
 	handle('allowProjectFolder', async (id: unknown, path: unknown) => {
-		const view = projectAccess.allow(id, path)
-		await operator.applyProjectFolders(readProjectId(id)).catch(() => undefined)
-		return view
+		projectAccess.allow(id, path)
+		await sendFolders(readProjectId(id))
+		return projectAccess.view(id)
 	})
 	// "For this project" on a card. The window names the request, never a folder: the folder is the
 	// one main worked out from that request, checked again now.
@@ -3351,7 +3360,7 @@ function register(): void {
 				)
 			projectAccess.add(projectId, offered, { exact: true })
 		}
-		await operator.applyProjectFolders(projectId)
+		if (await operator.applyProjectFolders(projectId)) projectAccess.engineStarted(projectId)
 		operator.respondPermission(sessionId, requestId, { outcome: 'approve' })
 		return projectAccess.view(projectId)
 	})
@@ -3360,9 +3369,10 @@ function register(): void {
 		const projectId = readProjectId(id)
 		// Work started in the folder stops now.
 		const ending = typeof path === 'string' ? projectAccess.conversationsUsing(projectId, path) : []
-		const view = projectAccess.remove(id, path)
+		projectAccess.remove(id, path)
 		const stopped = await endWorkIn(projectId, ending)
-		await operator.applyProjectFolders(id).catch(() => undefined)
+		await sendFolders(projectId)
+		const view = projectAccess.view(projectId)
 		return stopped > 0 ? { ...view, stopped } : view
 	})
 	handle('projectPaused', (id: unknown) => ({ paused: projectPause.isPaused(readProjectId(id)) }))

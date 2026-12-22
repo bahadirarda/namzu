@@ -17,9 +17,12 @@ import { Button } from './ui/button.js'
 export function ProjectInstructionsCard({
 	api,
 	projectId,
+	file,
 }: {
 	api: DesktopApi
 	projectId: string
+	/** The name to show for a file that is in the person's own folder. */
+	file?: string
 }) {
 	const [view, setView] = useState<ProjectInstructionsView>()
 	const [draft, setDraft] = useState<string>()
@@ -68,6 +71,7 @@ export function ProjectInstructionsCard({
 		>
 			<span className="context-card-head">
 				<h3 className="context-card-title">Instructions</h3>
+				{file && <span className="context-card-meta">{file}</span>}
 				{!editing && (
 					<Button
 						type="button"

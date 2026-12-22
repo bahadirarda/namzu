@@ -97,7 +97,7 @@ function Cards({
 							unread={row !== undefined && threadUnread(row, marks)}
 							resolved={row !== undefined && threadResolved(row, marks)}
 							onOpen={(open) =>
-								open.status === 'needs-you' ? actions.answer() : actions.open(open)
+								open.status === 'needs-you' ? actions.answer(open.id) : actions.open(open)
 							}
 							onReopen={() => void reopen(started.name)}
 						/>

@@ -1,4 +1,4 @@
-import { type ComponentProps, useCallback, useEffect } from 'react'
+import { type ComponentProps, useCallback, useEffect, useState } from 'react'
 import {
 	type ThreadRow,
 	canResolve,
@@ -69,7 +69,7 @@ export function ThreadPane({
 	/** The engine takes a message to a thread. */
 	canSend: boolean
 	/** Brings the thread's request into view in the project chat. */
-	onShowRequest: () => void
+	onShowRequest: (child: string) => void
 }) {
 	const { rows, marks, mark, refresh } = useThreadRows(api, owner, projectId)
 	const row = name ? threadNamed(rows, name) : rows.find((item) => item.id === child)
@@ -101,16 +101,43 @@ export function ThreadPane({
 				}
 			: undefined
 
+	// Stopping is for good, and said here as in the Threads list; a paused thread can be stopped too.
+	const [stopping, setStopping] = useState(false)
+	const [stopProblem, setStopProblem] = useState<string>()
+	const stoppable =
+		row !== undefined &&
+		api.stopAgent !== undefined &&
+		(row.running || row.status === 'paused' || Boolean(row.interrupted))
+	const stop = async (child: string) => {
+		setStopping(true)
+		setStopProblem(undefined)
+		try {
+			const answer = await api.stopAgent?.(owner, child)
+			if (answer?.stopped === false) setStopProblem('This thread could not be stopped.')
+			await refresh()
+		} catch (error) {
+			setStopProblem(plainErrorText(error, 'stop this thread'))
+		} finally {
+			setStopping(false)
+		}
+	}
+	const resolvable = row !== undefined && Boolean(threadName) && Boolean(marks) && canResolve(row)
+
 	const composer = row ? threadComposer(row) : undefined
 	const parts: ThreadPaneParts | undefined = composer && {
 		open: composer.open,
-		...(composer.note && (canSend || !composer.open)
+		...((composer.note && (canSend || !composer.open)) || stopProblem
 			? {
 					note: (
 						<p className="subagent-pane-status">
-							<span>{composer.note}</span>
+							{stopProblem ? <span role="alert">{stopProblem}</span> : <span>{composer.note}</span>}
 							{row?.status === 'needs-you' && (
-								<Button type="button" variant="outline" size="xs" onClick={onShowRequest}>
+								<Button
+									type="button"
+									variant="outline"
+									size="xs"
+									onClick={() => onShowRequest(row.id)}
+								>
 									Show the request
 								</Button>
 							)}
@@ -118,22 +145,38 @@ export function ThreadPane({
 					),
 				}
 			: {}),
-		...(row && threadName && marks && canResolve(row)
+		...(row && (stoppable || resolvable)
 			? {
 					actions: (
-						<Button
-							type="button"
-							variant="ghost"
-							size="xs"
-							data-thread-resolve
-							onClick={() =>
-								void mark(threadName, { resolved: !resolved }).catch(() => {
-									// The button keeps its word: nothing changed.
-								})
-							}
-						>
-							{resolved ? 'Reopen' : 'Resolve'}
-						</Button>
+						<>
+							{stoppable && (
+								<Button
+									type="button"
+									variant="ghost"
+									size="xs"
+									data-thread-stop
+									disabled={stopping}
+									onClick={() => void stop(row.id)}
+								>
+									Stop
+								</Button>
+							)}
+							{resolvable && threadName && (
+								<Button
+									type="button"
+									variant="ghost"
+									size="xs"
+									data-thread-resolve
+									onClick={() =>
+										void mark(threadName, { resolved: !resolved }).catch(() => {
+											// The button keeps its word: nothing changed.
+										})
+									}
+								>
+									{resolved ? 'Reopen' : 'Resolve'}
+								</Button>
+							)}
+						</>
 					),
 				}
 			: {}),

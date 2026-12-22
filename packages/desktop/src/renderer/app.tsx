@@ -2233,9 +2233,22 @@ export function App({
 			: undefined
 	const openedAgent =
 		agentPane?.owner === sessionId && agentEngine === sessionId ? agentPane : undefined
+	// The chat shows one request at a time, the oldest, unless the person asked for a thread's own.
+	const [frontRequest, setFrontRequest] = useState<string>()
+	const waitingRequests = useRef(thread.permissions)
+	waitingRequests.current = thread.permissions
+	const shownPermissions = useMemo(() => {
+		const front = thread.permissions.find((permission) => permission.id === frontRequest)
+		return front
+			? [front, ...thread.permissions.filter((permission) => permission !== front)]
+			: thread.permissions
+	}, [thread.permissions, frontRequest])
 	// A thread waits for the person: its request is in this chat, which this brings into view.
-	const answerThread = useCallback(() => {
+	const answerThread = useCallback((child: string) => {
 		setAgentPane(undefined)
+		setFrontRequest(
+			waitingRequests.current.find((permission) => permission.asker?.sessionId === child)?.id,
+		)
 		// The card is in the chat; bring it into view once the chat is back on screen.
 		requestAnimationFrame(() =>
 			document
@@ -11258,7 +11271,7 @@ export function App({
 								}
 								draftDisabled={composerDraftDisabled}
 								inputRef={input}
-								permissions={thread.permissions}
+								permissions={shownPermissions}
 								palNames={palNames}
 								palRunning={palRunning}
 								threadsToo={overviewHere}
@@ -11324,7 +11337,8 @@ export function App({
 								}}
 								projectName={project.name}
 								starters={
-									overviewHere
+									// An empty folder has nothing to explore or review yet.
+									overviewHere && (project.folderless || !project.emptyFolder)
 										? overviewStarters(project.folderless === true)
 										: homeStarters(project)
 								}

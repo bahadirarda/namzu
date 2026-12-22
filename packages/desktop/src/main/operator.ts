@@ -4603,8 +4603,8 @@ export class Operator {
 	 * know the call keeps working in the project folder alone; a refusal is recorded, never shown,
 	 * because the project itself is fine.
 	 */
-	private async sendProjectFolders(client: RuntimeClient, path: string): Promise<void> {
-		if (!client.supportsProjectFolders()) return
+	private async sendProjectFolders(client: RuntimeClient, path: string): Promise<boolean> {
+		if (!client.supportsProjectFolders()) return false
 		// An empty list is said too: the engine, a woken one most of all, was launched with the folders
 		// the project had when it first connected. One that is gone is left out, as at the start.
 		const folders = (this.options.extraFolders?.(path) ?? []).filter((folder) => {
@@ -4616,6 +4616,7 @@ export class Operator {
 		})
 		try {
 			await client.request('namzu/project/folders', { cwd: path, folders })
+			return true
 		} catch (error) {
 			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/folders', error })
 			throw new ExpectedHostAnswer(
@@ -4697,14 +4698,16 @@ export class Operator {
 		}
 	}
 	/**
-	 * Work set to run in a folder that is no longer granted ends: a reply in progress is stopped and
-	 * the engine forgets the folder. True when a reply was running.
+	 * Work set to run in a folder that is no longer granted ends: a reply in progress is stopped, the
+	 * commands it left running are too, and the engine forgets the folder. True when a reply was
+	 * running.
 	 */
 	async endConversationFolder(sessionId: string): Promise<boolean> {
 		const session = this.conversations.get(sessionId)
 		if (!session) return false
 		const running = session.running
 		if (running) await this.cancel(sessionId)
+		if (!session.needsLoad && session.hasPrompted) await this.stopJobsOf(session)
 		if (session.folderSent?.folder !== undefined) {
 			const { client } = session
 			session.folderSent = undefined
@@ -4718,11 +4721,28 @@ export class Operator {
 		}
 		return running
 	}
-	/** Hands the engine the project's current folders: conversations opened from now on reach them. */
-	async applyProjectFolders(projectId: unknown): Promise<void> {
+	/** The background commands of one conversation end; one that cannot be stopped is recorded. */
+	private async stopJobsOf(session: Conversation): Promise<void> {
+		const sessionId = session.runtimeSessionId
+		try {
+			const jobs = await session.client.request('namzu/jobs/list', { sessionId }, 8_000)
+			for (const job of Array.isArray(jobs) ? (jobs as { id?: unknown; status?: unknown }[]) : [])
+				if (job?.status === 'running' && typeof job.id === 'string')
+					await session.client.request('namzu/jobs/stop', { sessionId, jobId: job.id })
+		} catch (error) {
+			this.diagnostics?.record('ipc_failed', { operation: 'namzu/jobs/stop', error })
+		}
+		this.backgroundWork.invalidate(session.view.id)
+		this.trackBackgroundWork(session.view.id)
+	}
+	/**
+	 * Hands the engine the project's current folders. True when a running engine took the list, which
+	 * then holds for the conversations it has open too.
+	 */
+	async applyProjectFolders(projectId: unknown): Promise<boolean> {
 		const project = this.project(projectId)
-		if (!project.view.trusted || project.view.palId) return
-		await this.sendProjectFolders(project.client, project.view.path)
+		if (!project.view.trusted || project.view.palId) return false
+		return this.sendProjectFolders(project.client, project.view.path)
 	}
 	/** The folder the project lives in, for the folders list; absent when the project is unknown. */
 	projectRoot(projectId: unknown): string | undefined {
@@ -8573,13 +8593,16 @@ export class Operator {
 	private readonly threadWork = new Map<string, number>()
 	/** What the engine last said of one project, while that engine is still there to run them. */
 	threadsAtWork(id: string): number {
+		const admitted = this.threadAdmissions.get(id) ?? 0
 		const project = this.projects.get(id)
-		if (!project || project.view.status !== 'ready' || project.client.isSleeping?.()) return 0
-		return this.threadWork.get(id) ?? 0
+		if (!project || project.view.status !== 'ready' || project.client.isSleeping?.())
+			return admitted
+		return Math.max(admitted, this.threadWork.get(id) ?? 0)
 	}
 	threadsAtWorkTotal(): number {
 		let total = 0
-		for (const id of this.threadWork.keys()) total += this.threadsAtWork(id)
+		for (const id of new Set([...this.threadWork.keys(), ...this.threadAdmissions.keys()]))
+			total += this.threadsAtWork(id)
 		return total
 	}
 	private noteThreadWork(id: string, count: number): void {
@@ -8681,6 +8704,9 @@ export class Operator {
 	private async stopThreads(project: Project, reason: string): Promise<void> {
 		if (!project.client.supportsProjectThreads?.() || project.client.isSleeping?.()) return
 		this.writeHeldThreadNews(project.view.id)
+		// The person is stopping this work: what the engine still says about it starts no reply.
+		for (const session of this.conversations.values())
+			if (session.view.projectId === project.view.id) this.personWrote.delete(session.view.id)
 		try {
 			await project.client.request('namzu/project/threads/stop-all', {
 				projectId: project.view.id,
@@ -10820,6 +10846,9 @@ export class Operator {
 				})
 			this.state(session, engineFailureText(error))
 		} finally {
+			// As for a reply: after Stop, nothing wakes a model until the person writes again.
+			const stoppedByPerson = session.turn.stopRequested
+			if (stoppedByPerson) this.personWrote.delete(session.view.id)
 			const settlement = Symbol('retry settlement')
 			session.turn.endTurn(settlement, session.projection.stopReason)
 			this.emit({ kind: 'permission-cleared', sessionId: session.view.id })
@@ -10831,6 +10860,12 @@ export class Operator {
 			await this.readTasksSnapshot(session, true)
 			this.state(session)
 			session.turn.releaseAdmission(settlement)
+			// What threads did while the retry ran: written down after Stop, else reported.
+			const held = this.heldThreadNews.get(session.view.id)
+			if (held && stoppedByPerson) {
+				this.heldThreadNews.delete(session.view.id)
+				this.writeThreadLines(session, held)
+			} else if (held) void this.deliverThreadNews(session)
 		}
 		// Retry resumes only the checkpoint. Authored queue and draft are retained.
 	}
@@ -11133,15 +11168,16 @@ export class Operator {
 		return undefined
 	}
 	/**
-	 * Whether the conversation has a reply running, a card waiting or threads at work, which an engine
-	 * can be told about.
+	 * Whether the conversation has a reply running or a card waiting, or is a project chat the engine
+	 * holds: what an engine is told a new mode for at once.
 	 */
 	private canApplyLiveMode(session: Conversation): boolean {
 		return (
 			(session.running ||
 				session.permissions.size > 0 ||
-				// Threads go on without a reply and are decided under the mode set last.
-				(session.view.overview === true && this.threadsAtWork(session.view.projectId) > 0)) &&
+				// Threads go on without a reply, and a held one can be resumed: each is decided under the
+				// mode the engine heard last, so it hears every change.
+				(session.view.overview === true && !session.needsLoad)) &&
 			!session.view.palId &&
 			(!session.view.harness || session.view.harness === 'namzu') &&
 			session.client.supportsLivePermissionMode()
@@ -12878,12 +12914,16 @@ export class Operator {
 		if (!this.agentSupport(sessionId) || !this.session(sessionId).client.agentPause)
 			throw new Error('Pausing a thread is unavailable.')
 		const session = this.session(sessionId)
-		if (childSessionId.startsWith(THREAD_ONLY_PREFIX)) await this.openThreads(session)
-		const answer = (await session.client.request('namzu/agents/pause', {
-			sessionId: session.runtimeSessionId,
-			childSessionId,
-			paused,
-		})) as { changed?: boolean; paused?: boolean }
+		const ask = async () => {
+			// A resumed thread runs under the composer's mode: the engine is told it first.
+			if (!paused || childSessionId.startsWith(THREAD_ONLY_PREFIX)) await this.openThreads(session)
+			return (await session.client.request('namzu/agents/pause', {
+				sessionId: session.runtimeSessionId,
+				childSessionId,
+				paused,
+			})) as { changed?: boolean; paused?: boolean }
+		}
+		const answer = await (paused ? ask() : this.admitThreadWork(session, ask))
 		if (answer.changed !== true)
 			throw new Error(
 				paused
@@ -12898,13 +12938,36 @@ export class Operator {
 	async sendAgent(sessionId: string, childSessionId: string, message: string) {
 		if (!this.agentMessageSupport(sessionId)) throw new Error('Messaging an agent is unavailable.')
 		const session = this.session(sessionId)
-		// A thread may have to start again for this message, and its questions come to this chat.
-		await this.openThreads(session)
-		return (await session.client.request('namzu/agents/send', {
-			sessionId: session.runtimeSessionId,
-			childSessionId,
-			message,
-		})) as { accepted: boolean; kind: 'queued' | 'started' }
+		return this.admitThreadWork(session, async () => {
+			// A thread may have to start again for this message, and its questions come to this chat.
+			await this.openThreads(session)
+			return (await session.client.request('namzu/agents/send', {
+				sessionId: session.runtimeSessionId,
+				childSessionId,
+				message,
+			})) as { accepted: boolean; kind: 'queued' | 'started' }
+		})
+	}
+	/** Messages and resumes on their way to a thread, by project. */
+	private readonly threadAdmissions = new Map<string, number>()
+	/**
+	 * A message or a resume may put a thread to work before the next look at the engine. It counts as
+	 * one at work from here until the engine has been asked again, so quitting, updating and putting
+	 * the project to sleep see it.
+	 */
+	private async admitThreadWork<T>(session: Conversation, run: () => Promise<T>): Promise<T> {
+		if (!session.view.overview) return run()
+		const id = session.view.projectId
+		this.threadAdmissions.set(id, (this.threadAdmissions.get(id) ?? 0) + 1)
+		try {
+			return await run()
+		} finally {
+			const project = this.projects.get(id)
+			if (project) await this.threadsNow(project)
+			const left = (this.threadAdmissions.get(id) ?? 1) - 1
+			if (left > 0) this.threadAdmissions.set(id, left)
+			else this.threadAdmissions.delete(id)
+		}
 	}
 	async skipWorkflowAgent(
 		sessionId: string,

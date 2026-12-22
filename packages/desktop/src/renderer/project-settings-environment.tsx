@@ -23,7 +23,7 @@ export const COMPUTER_OFF_COPY = {
 export function removeFolderCopy(folder: string) {
 	return {
 		title: 'Remove this folder?',
-		description: `Anything Namzu started in ${folder} from this project stops now. Namzu will ask before using it again, unless it is inside another folder you gave access to.`,
+		description: `Anything Namzu started in ${folder} from this project stops now. Working threads are paused, and the commands they left running end; you can resume them. Namzu will ask before using the folder again, unless it is inside another folder you gave access to.`,
 		confirm: 'Remove',
 		cancel: 'Cancel',
 	}

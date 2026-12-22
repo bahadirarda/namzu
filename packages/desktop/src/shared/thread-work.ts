@@ -9,8 +9,15 @@ export function countThreadsAtWork(answer: unknown): number {
 	const threads = (answer as { threads?: unknown } | null | undefined)?.threads
 	if (!Array.isArray(threads)) return 0
 	const rows = threads.filter(
-		(row): row is { name?: unknown; state?: unknown; after?: unknown; continuesAt?: unknown } =>
-			!!row && typeof row === 'object',
+		(
+			row,
+		): row is {
+			name?: unknown
+			state?: unknown
+			after?: unknown
+			waitingOn?: unknown
+			continuesAt?: unknown
+		} => !!row && typeof row === 'object',
 	)
 	const held = new Set<unknown>()
 	for (const row of rows)
@@ -20,8 +27,11 @@ export function countThreadsAtWork(answer: unknown): number {
 			(row.state === 'waiting-limit' && typeof row.continuesAt !== 'number')
 		)
 			held.add(row.name)
-	const behindHeld = (row: { after?: unknown }) =>
-		Array.isArray(row.after) && row.after.some((name) => held.has(name))
+	// It waits for the threads it named, and for those that hold the files it will change.
+	const behindHeld = (row: { after?: unknown; waitingOn?: unknown }) =>
+		[row.after, row.waitingOn].some(
+			(names) => Array.isArray(names) && names.some((name) => held.has(name)),
+		)
 	// A chain of waits ends at the same held thread.
 	for (let grew = true; grew; ) {
 		grew = false

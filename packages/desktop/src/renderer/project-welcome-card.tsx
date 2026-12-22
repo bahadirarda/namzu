@@ -12,7 +12,9 @@ import './project-welcome-card.css'
 export function ProjectWelcomeCard({
 	project,
 }: { project: Pick<ProjectView, 'id' | 'name' | 'kind'> }) {
-	const goal = useProjectGoal(project.id)
+	// Only a project made in the app had its goal written into the instructions file; a folder's
+	// own file says something else.
+	const goal = useProjectGoal(project.id, project.kind === 'project')
 	const welcome = projectWelcome(project.kind, project.name, goal)
 	if (!welcome) return null
 	return (
@@ -38,7 +40,7 @@ export function ProjectWelcomeCard({
  * The project's goal, as the app keeps it and as it changes. A project made before goals were kept
  * there has it at the top of its instructions file, so that stands in when no goal is set.
  */
-function useProjectGoal(projectId: string): string | undefined {
+function useProjectGoal(projectId: string, inInstructions: boolean): string | undefined {
 	const [goal, setGoal] = useState<{ projectId: string; text: string }>()
 	useEffect(() => {
 		let current = true
@@ -51,7 +53,7 @@ function useProjectGoal(projectId: string): string | undefined {
 				if (current && turn === latest) setGoal({ projectId, text })
 			}
 			if (brief?.trim()) return put(brief)
-			const file = api?.projectInstructions?.(projectId)
+			const file = inInstructions ? api?.projectInstructions?.(projectId) : undefined
 			if (!file) return put('')
 			void file.then(
 				(view) => put(view.text),
@@ -74,6 +76,6 @@ function useProjectGoal(projectId: string): string | undefined {
 			current = false
 			stop?.()
 		}
-	}, [projectId])
+	}, [projectId, inInstructions])
 	return goal?.projectId === projectId ? goal.text : undefined
 }
