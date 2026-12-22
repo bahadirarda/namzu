@@ -2746,6 +2746,7 @@ function register(): void {
 		['allowPermissionFolder', 0],
 		['answerQuestion', 0],
 		['revokeComputerApp', 0],
+		['removeConversationAllow', 0],
 		['stopJob', 0],
 		['skipWorkflowAgent', 0],
 		['renameConversation', 0],
@@ -4952,6 +4953,9 @@ function register(): void {
 		operator.answerQuestion(id, request, response),
 	)
 	handle('revokeComputerApp', (id: string, app: string) => operator.revokeComputerApp(id, app))
+	handle('removeConversationAllow', (id: string, key: string) =>
+		operator.removeConversationAllow(id, key),
+	)
 	handle('jobs', (id: string) => operator.jobs(id))
 	handle('backgroundWorkStatuses', () => operator.backgroundWorkStatuses())
 	handle('refreshTasks', (id: string) => operator.refreshTasks(id))

@@ -8,6 +8,7 @@ import {
 	keepFrames,
 	keepSteps,
 } from './computer-protocol.js'
+import type { ConversationAllow } from './conversation-allows.js'
 import { QUESTION_TOOL } from './conversation-status.js'
 import type { TurnOutcomeSummary } from './outcome-protocol.js'
 import type {
@@ -203,6 +204,8 @@ export interface ThreadState {
 	computerSteps?: ComputerStepView[]
 	/** The applications this conversation has allowed and the ones it has used. */
 	computerApps?: ComputerAppsView
+	/** What the person chose not to be asked about again in this conversation. */
+	conversationAllows?: ConversationAllow[]
 	/** Calls that were still waiting for an answer when the turn ended: they never ran. */
 	unanswered?: { turn: number; calls: { id: string; name: string }[] }
 	reasoning: Record<string, ReasoningSegment>
@@ -1112,6 +1115,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		return { ...thread, computerSteps: keepSteps(thread.computerSteps ?? [], event.step) }
 	if (event.kind === 'computer-apps')
 		return { ...thread, computerApps: { granted: event.granted, used: event.used } }
+	if (event.kind === 'conversation-allows') return { ...thread, conversationAllows: event.allows }
 	if (event.kind === 'permission') {
 		// Its settlement already came: the card is over before it was drawn.
 		if (thread.settledPermissions?.includes(event.request.id)) return thread

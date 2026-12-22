@@ -145,6 +145,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsQuestionAnswer(): boolean {
 		return this.questionAnswer
 	}
+	private conversationAllows = false
+	/** The engine keeps the allows this application hands it for a conversation, saving nothing. */
+	supportsConversationAllows(): boolean {
+		return this.conversationAllows
+	}
 	private browserRevoke = false
 	/** The engine takes back a browser's click-and-type yes when the person revokes it here. */
 	supportsBrowserRevoke(): boolean {
@@ -744,6 +749,7 @@ export class RuntimeClient extends EventEmitter {
 		this.livePermissionMode = offers('livePermissionMode')
 		this.questionAnswer = offers('questionAnswer')
 		this.browserRevoke = offers('browserRevoke')
+		this.conversationAllows = offers('conversationAllows')
 		this.pals = offers('pals')
 		this.palInboxStart = offers('palInboxStart')
 		this.palComputerControl = offers('palComputerControl')

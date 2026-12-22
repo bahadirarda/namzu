@@ -32,6 +32,7 @@ import type {
 	ConfigSettingsView,
 } from './config-settings-protocol.js'
 import type { ContextReport } from './context-protocol.js'
+import type { CardAllow, ConversationAllow } from './conversation-allows.js'
 import type {
 	CustomEndpointAction,
 	CustomEndpointCheck,
@@ -1008,7 +1009,21 @@ export interface PermissionView {
 		 * why it should be asked about even where that application was allowed (it closes, deletes,
 		 * sends or submits).
 		 */
-		computer?: { app?: string; apps?: string[]; consequence?: string; browserAsk?: string[] }
+		computer?: {
+			app?: string
+			apps?: string[]
+			consequence?: string
+			browserAsk?: string[]
+			/** The call itself says which window it works on, so `apps` is not a guess. */
+			named?: true
+		}
+		/**
+		 * What would cover later calls like this one for the rest of the conversation, from an
+		 * engine that can keep it. Absent on a call a person is asked about every time.
+		 */
+		allows?: CardAllow[]
+		/** Asked only because nothing on the screen has been seen in this conversation yet. */
+		firstLook?: true
 		/**
 		 * For a call that changes one of the person's settings: the setting's name and the old and
 		 * new value in the words Settings uses. The card shows these instead of the call's input.
@@ -1057,12 +1072,12 @@ export interface PermissionView {
 }
 /**
  * Reject carries the person's note to the model (`feedback`) and, apart from any wrapper, as they wrote it (`note`) for the record; approve carries nothing.
- * `approve_all` allows this request and every later ordinary one in the same conversation (the agent's own latch), so a card offers it only where that is safe. The agent still asks about a call it marks `alwaysAsk`, and an `approve_all` given to a request holding one approves only that request.
+ * `remember` also keeps the narrow allows this request offers ({@link allowOffer}), worked out by main from the request it holds. `approve_all` answers only this application's own question about an application; the engine is never told it.
  */
 export type PermissionResponse =
-	| { outcome: 'approve'; feedback?: undefined }
-	| { outcome: 'approve_all'; feedback?: undefined }
-	| { outcome: 'reject'; feedback?: string; note?: string }
+	| { outcome: 'approve'; remember?: true; feedback?: undefined }
+	| { outcome: 'approve_all'; remember?: undefined; feedback?: undefined }
+	| { outcome: 'reject'; remember?: undefined; feedback?: string; note?: string }
 export type WindowMenu = 'edit' | 'view' | 'window'
 /** One entry of a window menu as the main process's application menu holds it, in its order. */
 export interface WindowMenuEntry {
@@ -1264,6 +1279,8 @@ export type DesktopEvent = (
 	| { kind: 'computer-step'; sessionId: string; step: ComputerStepView }
 	/** The applications this conversation has allowed and the ones it has used. */
 	| ({ kind: 'computer-apps'; sessionId: string } & ComputerAppsView)
+	/** What the person chose not to be asked about again in this conversation. */
+	| { kind: 'conversation-allows'; sessionId: string; allows: ConversationAllow[] }
 	| { kind: 'tasks'; sessionId: string; tasks?: AcpTask[]; notice?: string }
 	| { kind: 'permission-cleared'; sessionId: string; requestId?: string }
 	/** The prompt with this id failed before its turn started: the engine holds no record of it. */
@@ -2453,6 +2470,8 @@ export interface DesktopApi {
 	answerQuestion?(sessionId: string, requestId: string, response: QuestionResponse): Promise<void>
 	/** Take an application back from the conversation: the next action in it asks again. Absent in an older shell. */
 	revokeComputerApp?(sessionId: string, app: string): Promise<ComputerAppsView>
+	/** Take one allowance back, named by its key: the next such call asks again. Absent in an older shell. */
+	removeConversationAllow?(sessionId: string, key: string): Promise<void>
 	jobs(sessionId: string): Promise<JobView[]>
 	/** Metadata for already observed ordinary work; never admission or a job-output read. */
 	backgroundWorkStatuses?(): Promise<Record<string, BackgroundWorkStatus>>

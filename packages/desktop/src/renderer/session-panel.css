@@ -170,6 +170,9 @@
 	padding: 0 8px;
 	min-width: 0;
 }
+.session-list > li > .session-label + .session-link {
+	margin-inline-start: auto;
+}
 .session-list > li > .session-task-open {
 	flex: 1 1 auto;
 	width: auto;

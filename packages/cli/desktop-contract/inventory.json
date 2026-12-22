@@ -326,6 +326,9 @@
     "browserRevoke": [
       "namzu/session/revoke-browser"
     ],
+    "conversationAllows": [
+      "namzu/session/conversation-allows"
+    ],
     "pals": [
       "namzu/pals/list",
       "namzu/pals/get",

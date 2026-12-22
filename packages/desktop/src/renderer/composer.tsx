@@ -1203,9 +1203,19 @@ export function Composer({
 									count={permissions.length}
 									folder={projectPath}
 									projectName={projectName}
-									// Only the Namzu engine keeps an "allow for this conversation" answer.
+									// Only the Namzu engine keeps a "don't ask again", and a Pal asks its own way.
 									conversationAllowance={
-										(permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
+										!compact && (permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
+									}
+									onAllowEdits={
+										!compact &&
+										composerPermissionMode(settings.permissionMode) === 'prompt' &&
+										(
+											reviewModes ??
+											defaultPermissionModes(permissionEngine ?? harnessView?.selected ?? 'namzu')
+										).includes('accept-edits')
+											? () => onSettingsChange({ ...settings, permissionMode: 'accept-edits' })
+											: undefined
 									}
 									ruleSaving={
 										!compact &&

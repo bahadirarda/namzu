@@ -2442,6 +2442,8 @@ export interface AgentSession {
 	 * such answer.
 	 */
 	readonly allowForSession?: (allows: readonly SessionAllow[]) => string | undefined
+	/** Replaces the allows a host keeps for this conversation itself; nothing is saved. */
+	readonly holdAllows?: (allows: readonly SessionAllow[]) => void
 	/** The allows given at a prompt and held for this conversation. */
 	readonly rememberedAllows?: () => readonly SessionAllow[]
 	/** Withdraw the held answers that `rule` (as `/permissions remove` takes it) names; whether any went. */
@@ -9484,6 +9486,7 @@ export async function createAgentSession(
 		errorKind: null,
 		// Reads the same object the handler mutates, at call time.
 		allowForSession: (allows) => sessionAllows.add(allows),
+		holdAllows: (allows) => sessionAllows.hold(allows),
 		rememberedAllows: () => sessionAllows.list(),
 		forgetRememberedAllow: (rule) =>
 			sessionAllows.forget((permissions) => tableHoldsRule(permissions, rule)) > 0,

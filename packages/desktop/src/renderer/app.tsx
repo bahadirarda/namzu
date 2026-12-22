@@ -11812,6 +11812,16 @@ export function App({
 											: undefined
 									}
 									apps={thread.computerApps}
+									allows={thread.conversationAllows}
+									onRemoveAllow={
+										api.removeConversationAllow && sessionId
+											? (key) =>
+													void act(
+														() =>
+															api.removeConversationAllow?.(sessionId, key) ?? Promise.resolve(),
+													)
+											: undefined
+									}
 									computerBackend={thread.computerBackend}
 									computerSteps={thread.computerSteps}
 									onRevokeApp={

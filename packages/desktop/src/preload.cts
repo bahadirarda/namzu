@@ -507,6 +507,7 @@ const api: DesktopApi = {
 	allowPermissionFolder: (id, request) => invoke('allowPermissionFolder', id, request),
 	answerQuestion: (id, request, response) => invoke('answerQuestion', id, request, response),
 	revokeComputerApp: (id, app) => invoke('revokeComputerApp', id, app),
+	removeConversationAllow: (id, key) => invoke('removeConversationAllow', id, key),
 	jobs: (id) => invoke('jobs', id),
 	backgroundWorkStatuses: () => invoke('backgroundWorkStatuses'),
 	refreshTasks: (id) => invoke('refreshTasks', id),

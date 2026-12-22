@@ -1,3 +1,4 @@
+import { readCardAllows } from './conversation-allows.js'
 import type { PermissionResponse, PermissionView, WorkflowReviewView } from './protocol.js'
 
 /** What a person can type to redirect the agent; the card keeps its own prefix inside this. */
@@ -78,9 +79,7 @@ const text = (value: unknown, max: number): string | undefined =>
 	typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : undefined
 
 /** What the agent said about a computer call, bounded; anything else is an ordinary call. */
-function readComputerCall(
-	value: unknown,
-): { app?: string; apps?: string[]; consequence?: string; browserAsk?: string[] } | undefined {
+function readComputerCall(value: unknown): PermissionView['calls'][number]['computer'] {
 	if (!record(value)) return undefined
 	const app = text(value.app, 120)
 	const consequence = text(value.consequence, 300)
@@ -102,6 +101,7 @@ function readComputerCall(
 				...(apps.length > 1 ? { apps } : {}),
 				...(consequence ? { consequence } : {}),
 				...(browserAsk.length > 0 ? { browserAsk } : {}),
+				...(value.named === true ? { named: true as const } : {}),
 			}
 		: undefined
 }
@@ -116,7 +116,10 @@ export function readPermissionResponse(value: unknown): PermissionResponse {
 		(value.outcome !== 'approve' && value.outcome !== 'approve_all' && value.outcome !== 'reject')
 	)
 		throw new Error('Invalid approval.')
-	if (value.feedback === undefined && value.note === undefined) return { outcome: value.outcome }
+	if (value.feedback === undefined && value.note === undefined)
+		return value.outcome === 'approve' && value.remember === true
+			? { outcome: 'approve', remember: true }
+			: { outcome: value.outcome }
 	// Only a reject carries words; an approval of either kind has none.
 	if (value.outcome !== 'reject') throw new Error('Invalid approval.')
 	if (
@@ -236,6 +239,8 @@ export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 			...(raw.alwaysAsk === true ? { alwaysAsk: true as const } : {}),
 			...(raw.personOnly === true ? { personOnly: true as const } : {}),
 			...(readAskReason(raw.askReason) ? { askReason: readAskReason(raw.askReason) } : {}),
+			...(readCardAllows(raw.allows) ? { allows: readCardAllows(raw.allows) } : {}),
+			...(raw.firstLook === true ? { firstLook: true as const } : {}),
 		}
 		const outside = Array.isArray(raw.outsidePaths)
 			? raw.outsidePaths

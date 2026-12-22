@@ -206,6 +206,7 @@ import {
 	permissionLayersOf,
 	warnLegacyMcpPermissionNames,
 } from '../permissions/rules.js'
+import type { SessionAllow } from '../permissions/session-allow.js'
 import type { PermissionSettings } from '../permissions/settings.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
 import { waitingRunOf } from '../schedule/park.js'
@@ -535,6 +536,7 @@ type AcpLiveSession = Pick<
 	readonly liveEscapes?: AgentSession['liveEscapes']
 	readonly describeComputerUseCall?: AgentSession['describeComputerUseCall']
 	readonly revokeComputerBrowser?: AgentSession['revokeComputerBrowser']
+	readonly holdAllows?: AgentSession['holdAllows']
 	readonly teammateAsking?: AgentSession['teammateAsking']
 	/** What the context panel sizes; a fake session may leave them out. */
 	readonly contextInventory?: AgentSession['contextInventory']
@@ -1073,6 +1075,11 @@ export interface CliAcpRuntime {
 	 * revoked it in the desktop, so the engine asks again. Returns whether it was held.
 	 */
 	revokeBrowserGrant?(sessionId: string, app: string): boolean
+	/**
+	 * What the person chose in the desktop to stop being asked about in this conversation. The
+	 * desktop keeps the list; this replaces what the engine held, and writes nothing to disk.
+	 */
+	holdAllows?(sessionId: string, allows: readonly SessionAllow[]): void
 	/** One saved thread of a project's Overview, for a thread that has no conversation of its own. */
 	savedThread?(
 		sessionId: string,
@@ -1537,6 +1544,8 @@ export function createCliAcpRuntime(
 	// The tool servers that stopped the last conversation from starting in a folder. A session whose
 	// server failed never exists, so this is the only place the reason survives for a settings page.
 	const mcpFailures = new Map<string, readonly { name: string; reason: string; config: string }[]>()
+	// Kept by session id, so a conversation loaded after the desktop sent its list still gets it.
+	const heldAllows = new Map<string, readonly SessionAllow[]>()
 	const mcpKey = (dir: string): string => {
 		try {
 			return canonicalProjectPath(dir)
@@ -2552,6 +2561,7 @@ export function createCliAcpRuntime(
 					throw new Error(`ACP session "${sessionId}" was published by another operation.`)
 				}
 				records.set(sessionId, record)
+				record.session.holdAllows?.(heldAllows.get(sessionId) ?? [])
 				// Runs an earlier app left going are stopped and named now, so the first list the app
 				// reads already says so and the model hears of them with the first message.
 				const recoverable = record.session.workflows
@@ -4255,6 +4265,11 @@ export function createCliAcpRuntime(
 		revokeBrowserGrant: (sessionId, app) => {
 			if (closed) throw new Error('The connection is closed.')
 			return records.get(sessionId)?.session.revokeComputerBrowser?.(app) ?? false
+		},
+		holdAllows: (sessionId, allows) => {
+			if (closed) throw new Error('The connection is closed.')
+			heldAllows.set(sessionId, allows)
+			records.get(sessionId)?.session.holdAllows?.(allows)
 		},
 		setPermissionMode: async (sessionId, mode) => {
 			if (closed) throw new Error('The connection is closed.')

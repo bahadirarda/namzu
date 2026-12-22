@@ -76,6 +76,7 @@ import {
 	type ScreenResume,
 	liveWindowIds,
 } from '../shared/control-bar-voice.js'
+import { type ConversationAllow, allowKey, allowOffer } from '../shared/conversation-allows.js'
 import { conversationOfFilesId } from '../shared/conversation-files.js'
 import { QUESTION_TOOL } from '../shared/conversation-status.js'
 import type {
@@ -1788,6 +1789,71 @@ export class Operator {
 			this.computerGrants.set(sessionId, grants)
 		}
 		return grants
+	}
+	/** What each conversation was told not to ask again; kept until Namzu closes. */
+	private readonly conversationAllows = new Map<string, ConversationAllow[]>()
+	private announceConversationAllows(sessionId: string): void {
+		this.emit({
+			kind: 'conversation-allows',
+			sessionId,
+			allows: [...(this.conversationAllows.get(sessionId) ?? [])],
+		})
+	}
+	/** Hands the engine the whole list; what it no longer names, the engine asks about again. */
+	private async sendConversationAllows(session: Conversation): Promise<void> {
+		if (!session.client.supportsConversationAllows()) return
+		await session.client.request(
+			'namzu/session/conversation-allows',
+			{
+				sessionId: session.runtimeSessionId,
+				allows: this.conversationAllows.get(session.view.id) ?? [],
+			},
+			8_000,
+		)
+	}
+	/** Keeps a card's allows, then answers it, so the calls after this one are already covered. */
+	private keepConversationAllows(
+		session: Conversation,
+		offered: readonly ConversationAllow[],
+		answer: () => void,
+	): void {
+		const id = session.view.id
+		const before = this.conversationAllows.get(id) ?? []
+		const known = new Set(before.map(allowKey))
+		this.conversationAllows.set(id, [
+			...before,
+			...offered.filter((allow) => !known.has(allowKey(allow))),
+		])
+		void this.sendConversationAllows(session)
+			.then(
+				() => this.announceConversationAllows(id),
+				() => {
+					// Not taken: it is not listed, and the next such call asks.
+					this.conversationAllows.set(id, before)
+				},
+			)
+			.finally(answer)
+	}
+	/** The person took an allowance back; the next call it covered asks again. */
+	async removeConversationAllow(sessionId: string, key: string): Promise<void> {
+		const session = this.session(sessionId)
+		if (typeof key !== 'string' || !key || key.length > 20_000)
+			throw new Error('Invalid allowance.')
+		const before = this.conversationAllows.get(sessionId) ?? []
+		this.conversationAllows.set(
+			sessionId,
+			before.filter((allow) => allowKey(allow) !== key),
+		)
+		try {
+			await this.sendConversationAllows(session)
+		} catch {
+			// An engine that has to load the conversation again is handed the list then.
+			if (!session.needsLoad) {
+				this.conversationAllows.set(sessionId, before)
+				throw new ExpectedHostAnswer('Namzu could not take this back yet. Try again.')
+			}
+		}
+		this.announceConversationAllows(sessionId)
 	}
 	private announceComputerApps(sessionId: string): void {
 		this.emit({ kind: 'computer-apps', sessionId, ...this.grantsFor(sessionId).view() })
@@ -7967,6 +8033,7 @@ export class Operator {
 					})
 			} finally {
 				this.computerGrants.delete(id)
+				this.conversationAllows.delete(id)
 				this.computerTurns.delete(id)
 				for (const [key, file] of this.attachmentFiles)
 					if (file.ownerId === id) this.attachmentFiles.delete(key)
@@ -8244,6 +8311,28 @@ export class Operator {
 		partial: boolean
 		thread?: ThreadState
 	}> {
+		const opened = await this.readConversation(projectId, sessionId)
+		// A projection built again from history holds neither; what is still in force is listed.
+		const allows = this.conversationAllows.get(sessionId)
+		const apps = this.computerGrants.get(sessionId)?.view()
+		if (!opened.thread || (!allows && !apps)) return opened
+		return {
+			...opened,
+			thread: {
+				...opened.thread,
+				...(allows ? { conversationAllows: [...allows] } : {}),
+				...(apps ? { computerApps: apps } : {}),
+			},
+		}
+	}
+	private async readConversation(
+		projectId: string,
+		sessionId: string,
+	): Promise<{
+		messages: ChatMessage[]
+		partial: boolean
+		thread?: ThreadState
+	}> {
 		this.assertConversationAvailable(sessionId)
 		const existing = this.conversations.get(sessionId)
 		if (existing && existing.view.projectId !== projectId)
@@ -8377,6 +8466,9 @@ export class Operator {
 			),
 			partial: history.partial,
 			...(waiting === true && retryNotice ? { retryNotice } : {}),
+			...(session.projection.conversationAllows
+				? { conversationAllows: session.projection.conversationAllows }
+				: {}),
 			// The window drops an event counted no higher than what it holds.
 			revision: session.projection.revision + 1,
 		}
@@ -8699,6 +8791,12 @@ export class Operator {
 					}
 				}
 			}
+			// A new engine process holds nothing: it is handed what the person chose before.
+			if (this.conversationAllows.has(session.view.id))
+				await this.sendConversationAllows(session).catch(() => {
+					this.conversationAllows.delete(session.view.id)
+					this.announceConversationAllows(session.view.id)
+				})
 			stillOwned()
 			session.needsLoad = false
 			session.restorePending = false
@@ -12783,6 +12881,9 @@ export class Operator {
 			throw new ExpectedHostAnswer('This is a question; answer it with its own card.')
 		if (!pending || (!session.running && !outlivesTurn(pending.request)))
 			throw new ExpectedHostAnswer('This approval is no longer pending.')
+		// Read before the card settles: what is kept is what main was asked, never what a window sends.
+		const offer =
+			answer.outcome === 'approve' && answer.remember ? allowOffer(pending.request) : undefined
 		session.turn.settlePrompt(requestId, 'answer')
 		const {
 			wireId,
@@ -12824,16 +12925,25 @@ export class Operator {
 		}
 		// A No from the window is the person's, so the agent records the call as
 		// declined by them; the refusals this host makes itself do not say so.
-		session.client.answer(
-			wireId,
-			answer.outcome === 'reject'
-				? {
-						outcome: 'reject',
-						...(answer.feedback ? { feedback: answer.feedback } : {}),
-						declined: answer.note ? { note: answer.note } : {},
-					}
-				: answer,
+		const deliver = () =>
+			session.client.answer(
+				wireId,
+				answer.outcome === 'reject'
+					? {
+							outcome: 'reject',
+							...(answer.feedback ? { feedback: answer.feedback } : {}),
+							declined: answer.note ? { note: answer.note } : {},
+						}
+					: // Never `approve_all`: the engine's blanket yes is not this application's to give.
+						{ outcome: 'approve' },
+			)
+		if (
+			offer?.kind === 'held' &&
+			!session.view.palId &&
+			session.client.supportsConversationAllows()
 		)
+			this.keepConversationAllows(session, offer.allows, deliver)
+		else deliver()
 		this.emit({ kind: 'permission-cleared', sessionId, requestId })
 	}
 	private onFrame(project: Project, frame: Record<string, unknown>): void {

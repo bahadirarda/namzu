@@ -168,6 +168,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	livePermissionMode: ['namzu/session/set-permission-mode'],
 	questionAnswer: ['namzu/session/answer-question'],
 	browserRevoke: ['namzu/session/revoke-browser'],
+	conversationAllows: ['namzu/session/conversation-allows'],
 	pals: [
 		'namzu/pals/list',
 		'namzu/pals/get',

@@ -20,6 +20,7 @@ import {
 	admitToolFacts,
 	admitToolImageReferences,
 	asSessionId,
+	builtinCommandArguments,
 	createSessionTextEvidenceSource,
 	isEntityId,
 	selectAssistantText,
@@ -127,6 +128,7 @@ import { palPublicAssistantText } from '../pals/public-transcript.js'
 import { createPal, deletePal, getPal, listPals, palAtWorkspace, updatePal } from '../pals/store.js'
 import { canonicalProjectPath } from '../permissions/canonical-project.js'
 import { isPermissionMode } from '../permissions/mode.js'
+import { readHeldAllows } from '../permissions/session-allow.js'
 import { schedulePaths } from '../schedule/paths.js'
 import { readRunModel } from '../schedule/store/run-model.js'
 import {
@@ -3460,6 +3462,21 @@ export function createDesktopHostExtensions(
 								runtime.revokeBrowserGrant as NonNullable<CliAcpRuntime['revokeBrowserGrant']>
 							)(await ownedSession(params), app),
 						}
+					},
+				}
+			: {}),
+		/** What the desktop keeps as allowed for this conversation; the whole list, every time. */
+		...(runtime.holdAllows
+			? {
+					'namzu/session/conversation-allows': async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => !['sessionId', 'allows'].includes(key)))
+							throw new Error('Keeping allowances accepts only sessionId and allows.')
+						const allows = readHeldAllows(params.allows, builtinCommandArguments())
+						;(runtime.holdAllows as NonNullable<CliAcpRuntime['holdAllows']>)(
+							await ownedSession(params),
+							allows,
+						)
+						return { held: allows.length }
 					},
 				}
 			: {}),

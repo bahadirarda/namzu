@@ -431,6 +431,17 @@ export function createWorkspacePaneApi(
 						),
 				}
 			: {}),
+		...(base.removeConversationAllow
+			? {
+					removeConversationAllow: (owner: string, key: string) =>
+						invoke(
+							() =>
+								base.removeConversationAllow?.(owner, key) ??
+								Promise.reject(new Error('Unavailable.')),
+							[owner],
+						),
+				}
+			: {}),
 		...(base.revokeComputerApp
 			? {
 					revokeComputerApp: (owner: string, app: string) =>
