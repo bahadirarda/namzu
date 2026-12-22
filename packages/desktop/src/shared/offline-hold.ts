@@ -1,6 +1,7 @@
 /**
  * Being offline, in plain words. The composer says it quietly; a message sent while the network
- * is gone is held (the draft stays in the box) and goes out when the connection is back.
+ * is gone is held (the draft stays in the box) and goes out when the connection is back, if nothing
+ * about it changed meanwhile.
  */
 
 export const OFFLINE_LINE = 'You are offline. Namzu will continue when the connection is back.'
@@ -13,13 +14,24 @@ export function holdsSend(input: { online: boolean; providerVia?: string }): boo
 	return !input.online && input.providerVia !== 'local'
 }
 
-/** What to do when the network state changes: send the held message once, only for the open draft. */
+export const HELD_LINE =
+	'You are offline. This message is sent when the connection is back, unless you change it or leave.'
+
+export const HOLD_DROPPED_LINE =
+	'Not sent: it changed while you were offline. It is still in the box; press Enter to send it.'
+
+/**
+ * What to do with a held send. It goes out only while the conversation in front is still the one it
+ * was pressed in and `changed` says nothing it would take with it (words, attachments, model,
+ * message settings) is different; anything else drops the hold and sends nothing.
+ */
 export function releaseHeld(input: {
 	online: boolean
 	held: string | undefined
 	draftOwner: string
-}): 'send' | 'wait' | 'none' {
+	changed?: boolean
+}): 'send' | 'wait' | 'drop' | 'none' {
 	if (input.held === undefined) return 'none'
-	if (!input.online) return 'wait'
-	return input.held === input.draftOwner ? 'send' : 'wait'
+	if (input.held !== input.draftOwner || input.changed) return 'drop'
+	return input.online ? 'send' : 'wait'
 }

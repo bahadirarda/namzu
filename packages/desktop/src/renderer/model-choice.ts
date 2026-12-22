@@ -63,32 +63,51 @@ export function choiceGone(providers: ProviderView, choice: ModelChoice | undefi
 	)
 }
 
+/** What a person reads when the model saved for a conversation cannot be reached from here. */
+export function modelUnavailableText(service: string): string {
+	return `${service} isn’t available, so this conversation can’t send. Start it or sign in again, or choose another model.`
+}
+
+/** The name of a service that is not on the list, by the id it was saved under. */
+export function goneServiceName(id: string): string {
+	return id === 'anthropic'
+		? 'Claude'
+		: id === 'codex'
+			? 'ChatGPT'
+			: id.charAt(0).toUpperCase() + id.slice(1)
+}
+
 /**
- * The one quiet sentence for a conversation that runs on another service than the one saved: the
- * saved one is gone from the list. Absent when nothing was replaced.
+ * The one quiet sentence for a service that is gone from the list: either the conversation's own,
+ * which it keeps, or the saved default another one stands in for. Absent when nothing is missing.
  */
 export function replacedModelNotice(
 	providers: ProviderView,
 	draftChoice: ModelChoice | undefined,
 	shown: ModelChoice,
 ): { text: string; signIn: boolean; key: string; own: boolean } | undefined {
-	const goneId =
-		providers.selected?.replaced?.id ??
-		(choiceGone(providers, draftChoice) ? draftChoice?.provider : undefined)
+	// The conversation itself is on the missing service: it stays there and says so.
+	const own = choiceGone(providers, draftChoice) && draftChoice?.provider === shown.provider
+	const goneId = own
+		? draftChoice?.provider
+		: (providers.selected?.replaced?.id ??
+			(choiceGone(providers, draftChoice) ? draftChoice?.provider : undefined))
 	if (!goneId) return undefined
 	const name =
-		providers.selected?.replaced?.label ??
-		(goneId === 'anthropic' ? 'Claude' : goneId === 'codex' ? 'ChatGPT' : goneId)
+		providers.selected?.replaced?.id === goneId
+			? providers.selected.replaced.label
+			: goneServiceName(goneId)
 	const now = shown.label || shown.model
 	return {
-		text: now
-			? `Switched to ${now}. ${name} needs signing in again.`
-			: `${name} needs signing in again.`,
+		text: own
+			? modelUnavailableText(name)
+			: now && !draftChoice
+				? `Switched to ${now}. ${name} needs signing in again.`
+				: `${name} needs signing in again.`,
 		signIn: true,
 		// What a dismissal is remembered under: the replaced service and why (its sign-in).
 		key: `${goneId}|sign-in`,
-		// The conversation itself is on the missing service, not only the saved default.
-		own: choiceGone(providers, draftChoice),
+		own,
 	}
 }
 
@@ -98,6 +117,8 @@ export function resolveComposerModelChoice({
 	palModel,
 	sessionId,
 	palConversation = false,
+	external = false,
+	started = true,
 }: {
 	providers: ProviderView
 	draftChoice?: ModelChoice
@@ -105,10 +126,21 @@ export function resolveComposerModelChoice({
 	sessionId: string
 	/** The conversation belongs to a Pal, so the Pal's model applies to it at any time. */
 	palConversation?: boolean
+	/** An outside engine runs it: a model saved for another engine is not its choice. */
+	external?: boolean
+	/** It has messages, or a reply running. */
+	started?: boolean
 }): ModelChoice {
 	// A Pal's conversation has one model, the Pal's own; a choice saved before that (Desktop 0.2.4
 	// pinned a hand pick to the conversation) no longer applies.
-	if (draftChoice && !palConversation && !choiceGone(providers, draftChoice)) return draftChoice
+	// A saved model stays the conversation's even while its service cannot be reached: nothing is
+	// sent to another one in its place. Only one nobody chose gives way, before anything was said.
+	if (
+		draftChoice &&
+		!palConversation &&
+		!(choiceGone(providers, draftChoice) && (external || (draftChoice.auto && !started)))
+	)
+		return draftChoice
 	const profile = sessionId && !palConversation ? undefined : palModel
 	const provider = profile?.provider ?? providers.selected?.id ?? providers.available[0]?.id ?? ''
 	return {

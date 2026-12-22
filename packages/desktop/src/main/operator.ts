@@ -587,6 +587,19 @@ export function readLiveInputStatus(value: unknown): LiveInputStatus {
 }
 /** A move refused because the conversation is still working; the notice says to wait. */
 class MoveRefusedRunning extends ExpectedHostAnswer {}
+/** The conversation's own model cannot be reached, so nothing was handed to the engine. */
+class SavedModelUnavailable extends ExpectedHostAnswer {
+	readonly notSent = true
+	constructor(provider: string) {
+		const name =
+			provider === 'anthropic'
+				? 'Claude'
+				: provider === 'codex'
+					? 'ChatGPT'
+					: provider.charAt(0).toUpperCase() + provider.slice(1)
+		super(`${name} isn’t available. Start it or sign in again, or choose another model.`)
+	}
+}
 interface Project {
 	view: ProjectView
 	client: RuntimeClient
@@ -615,6 +628,8 @@ interface ConversationRecord {
 	replacement?: { client: RuntimeClient; id: string }
 	/** Actual successful runtime choice, independent of unsubmitted composer settings. */
 	providerSelection?: { provider: string; model?: string }
+	/** The saved model the engine could not be given when this conversation was opened again. */
+	missingModel?: { provider: string; model?: string }
 	providerSetupFailure?: string
 	/** The host dropped under this conversation; its error line is cleared once Namzu reconnects. */
 	connectionLost?: boolean
@@ -8585,6 +8600,8 @@ export class Operator {
 			!live.available.some((item) => item.id === chosen.provider)
 				? undefined
 				: chosen
+		// Opening the conversation must work without it; sending on another model must not.
+		session.missingModel = choice === undefined && chosen ? chosen : undefined
 		const stillOwned = () => {
 			if ((session.selectionRevision ?? 0) !== selectionRevision)
 				throw new SupersededConversationSettingsError()
@@ -9836,6 +9853,7 @@ export class Operator {
 				...(model?.trim() ? { model: model.trim() } : {}),
 			}
 			session.providerSetupFailure = undefined
+			session.missingModel = undefined
 			this.persistDesktop()
 		} finally {
 			session.selectionPending = false
@@ -9869,6 +9887,7 @@ export class Operator {
 			})
 			assertCurrent()
 			session.providerSetupFailure = undefined
+			session.missingModel = undefined
 			this.persistDesktop()
 		} finally {
 			session.selectionPending = false
@@ -11885,6 +11904,32 @@ export class Operator {
 				: {}),
 		})
 	}
+	/**
+	 * A conversation reopened while its saved model's service was missing is asked for that model
+	 * once more before a reply starts. Refused, nothing is sent: a waiting message, a report turn or a
+	 * repeat would otherwise run on whatever model the engine happens to run now. A Pal and Auto
+	 * choose their own.
+	 */
+	private async requireOwnModel(session: Conversation): Promise<void> {
+		const missing = session.missingModel
+		if (!missing || session.view.palId || session.draftSettings?.autoRouting === true) return
+		try {
+			await session.client.request('namzu/providers/select', {
+				sessionId: session.runtimeSessionId,
+				provider: missing.provider,
+				...(missing.model ? { model: missing.model } : {}),
+			})
+		} catch (error) {
+			this.diagnostics?.record('cli_request_failed', {
+				operation: 'selectProvider',
+				provider: missing.provider,
+				error,
+			})
+			throw new SavedModelUnavailable(missing.provider)
+		}
+		session.providerSelection = missing
+		session.missingModel = undefined
+	}
 	private startRun(session: Conversation, item: PendingMessage, point?: LiveScreenPoint): void {
 		session.executionRevision = (session.executionRevision ?? 0) + 1
 		session.turn.clearReceipts()
@@ -11967,6 +12012,7 @@ export class Operator {
 		let promptedRuntime: { client: RuntimeClient; id: string } | undefined
 		try {
 			await preparing.step(this.reattach(session))
+			await preparing.step(this.requireOwnModel(session))
 			if (!session.computerSession) await preparing.step(this.readTasksSnapshot(session))
 			preparing.check()
 			this.assertPalAdmission(session.view.palId)

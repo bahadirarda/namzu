@@ -27,7 +27,13 @@ import type { LimitsNotification } from '../shared/limits-protocol.js'
 import { type MoveConversationsResult, moveResultText } from '../shared/move-conversation.js'
 import { namedFailure } from '../shared/named-failures.js'
 import type { NewProjectInput } from '../shared/new-project-form.js'
-import { OFFLINE_LINE, holdsSend, releaseHeld } from '../shared/offline-hold.js'
+import {
+	HELD_LINE,
+	HOLD_DROPPED_LINE,
+	OFFLINE_LINE,
+	holdsSend,
+	releaseHeld,
+} from '../shared/offline-hold.js'
 import { isAbsoluteOutputPath, outputToProjectPath, tidyOutputPath } from '../shared/output-path.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
@@ -253,9 +259,12 @@ import {
 	modelCatalogueDisplayCacheForApi,
 } from './model-catalogue-display-cache.js'
 import {
+	choiceGone,
 	effortToSend,
 	followsPalModel,
+	goneServiceName,
 	isUnchosen,
+	modelUnavailableText,
 	replacedModelNotice,
 	resolveAutoRouting,
 	resolveComposerModelChoice,
@@ -2709,6 +2718,8 @@ export function App({
 		palModel: pal?.model,
 		sessionId,
 		palConversation: Boolean(pal),
+		external: externalHarness,
+		started: thread.messages.length > 0 || thread.running,
 	})
 	const composerModel =
 		choice.provider && choice.model ? { provider: choice.provider, model: choice.model } : undefined
@@ -2718,17 +2729,24 @@ export function App({
 	const [replacedHere, setReplacedHere] = useState<{ key: string; sessionId: string }>()
 	const replacedNotice =
 		providerReady && !pal && permissionEngine === 'namzu'
-			? replacedModelNotice(activeProviders, savedSettings.value.choice, choice)
+			? replacedModelNotice(
+					activeProviders,
+					// Auto picks for itself: a saved model it does not use stops nothing.
+					savedSettings.value.autoRouting === true ? undefined : savedSettings.value.choice,
+					choice,
+				)
 			: undefined
 	const replacedShown = Boolean(
 		replacedNotice &&
-			noticeVisible({
-				key: replacedNotice.key,
-				own: replacedNotice.own,
-				dismissed: replacedDismissed,
-				here: replacedHere,
-				sessionId,
-			}),
+			// A conversation that cannot send says so for as long as that is true.
+			(replacedNotice.own ||
+				noticeVisible({
+					key: replacedNotice.key,
+					own: replacedNotice.own,
+					dismissed: replacedDismissed,
+					here: replacedHere,
+					sessionId,
+				})),
 	)
 	useEffect(() => {
 		if (!providerReady || pal || permissionEngine !== 'namzu') return
@@ -2766,10 +2784,16 @@ export function App({
 		target: string,
 		route: { provider: string; model: string },
 		auto: boolean,
-	): Promise<void> =>
-		auto && api.selectAuto
-			? api.selectAuto(target)
-			: api.selectProvider(target, route.provider, route.model)
+	): Promise<void> => {
+		if (auto && api.selectAuto) return api.selectAuto(target)
+		// The saved model's service is not on this computer's list: say so instead of asking the
+		// engine for it, and never put another in its place.
+		if (!pal && !externalHarness && choiceGone(activeProviders, route))
+			return Promise.reject(
+				new Error(`${modelUnavailableText(goneServiceName(route.provider))} Your message is kept.`),
+			)
+		return api.selectProvider(target, route.provider, route.model)
+	}
 	const choiceUnchosen =
 		!pal &&
 		isUnchosen({
@@ -7696,7 +7720,25 @@ export function App({
 		await attached.reload(from)
 	}
 	const online = useOnline()
-	const [heldSend, setHeldSend] = useState<string | undefined>()
+	// What was on screen at Enter while offline, and how it was to be delivered.
+	const [heldSend, setHeldSend] = useState<{
+		owner: string
+		signature: string
+		delivery: 'current' | 'queue'
+	}>()
+	// The conversation whose held send was dropped, until it is sent or held again.
+	const [droppedHold, setDroppedHold] = useState<string>()
+	/** Everything a send would take with it, as one string. */
+	const heldSignature = () =>
+		JSON.stringify([
+			draft,
+			attached.get(draftOwner).map((file) => file.id),
+			choice.provider,
+			choice.model,
+			settings,
+			autoRouting.active,
+			thread.running,
+		])
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
 		async () => undefined,
 	)
@@ -7737,7 +7779,8 @@ export function App({
 				providerVia: activeProviders.available.find((item) => item.id === choice.provider)?.via,
 			})
 		) {
-			setHeldSend(draftOwner)
+			setDroppedHold(undefined)
+			setHeldSend({ owner: draftOwner, signature: heldSignature(), delivery })
 			return
 		}
 		const owner = draftOwner
@@ -7762,6 +7805,8 @@ export function App({
 		const originalSettings = savedSettings.get(owner)
 		if (thread.running && originalSettings.modelPending)
 			throw new Error('Wait for the reply to finish to send with your selected model.')
+		setHeldSend(undefined)
+		setDroppedHold(undefined)
 		const route = { ...choice }
 		const autoNow = autoRouting.active
 		const generation = navigation.current
@@ -7877,14 +7922,23 @@ export function App({
 	}
 
 	latestSend.current = send
+	const changedSinceHeld = heldSend !== undefined && heldSignature() !== heldSend.signature
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
-		const step = releaseHeld({ online, held: heldSend, draftOwner })
-		if (step === 'send') {
-			setHeldSend(undefined)
-			void act(() => latestSend.current())
+		const step = releaseHeld({
+			online,
+			held: heldSend?.owner,
+			draftOwner,
+			changed: changedSinceHeld,
+		})
+		if (step !== 'send' && step !== 'drop') return
+		setHeldSend(undefined)
+		if (step === 'drop') setDroppedHold(heldSend?.owner)
+		else {
+			const delivery = heldSend?.delivery
+			void act(() => latestSend.current(delivery))
 		}
-	}, [online, heldSend, draftOwner])
+	}, [online, heldSend, draftOwner, changedSinceHeld])
 
 	// Quick Entry: a line typed into the global box starts a new conversation with that text, in the
 	// project the last conversation used, or on Home. The steps wait for each render in between.
@@ -10871,11 +10925,15 @@ export function App({
 						text={replacedNotice.text}
 						onSignIn={() => openSettings('models', 'models')}
 						onSwitch={() => openSettings('models', 'models')}
-						onDismiss={() => {
-							const next = [...replacedDismissed, replacedNotice.key]
-							setReplacedDismissed(next)
-							writeDismissed(viewState, next)
-						}}
+						onDismiss={
+							replacedNotice.own
+								? undefined
+								: () => {
+										const next = [...replacedDismissed, replacedNotice.key]
+										setReplacedDismissed(next)
+										writeDismissed(viewState, next)
+									}
+						}
 					/>
 				)}
 				{/* A trust dialog for the folder is the explanation; the banner behind it would repeat it. */}
@@ -11398,7 +11456,13 @@ export function App({
 									<ArrowDown aria-hidden="true" />
 								</Button>
 							)}
-							{!online && <output className="composer-offline">{OFFLINE_LINE}</output>}
+							{heldSend?.owner === draftOwner && !online ? (
+								<output className="composer-offline">{HELD_LINE}</output>
+							) : droppedHold === draftOwner && draft.trim() ? (
+								<output className="composer-offline">{HOLD_DROPPED_LINE}</output>
+							) : (
+								!online && <output className="composer-offline">{OFFLINE_LINE}</output>
+							)}
 							<Composer
 								modelMenuRequest={modelMenuRequest}
 								slashHandlers={slashHandlers}
