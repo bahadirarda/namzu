@@ -42,6 +42,18 @@ const LIMIT=${QUICK_ENTRY_MAX_LENGTH},FILE_LIMIT=${MAX_FILE_BYTES}
 const line=document.getElementById('line'),list=document.getElementById('files')
 const problem=document.getElementById('problem'),where=document.getElementById('where')
 let files=[],destination,current,sending=false,generation=0
+// Whether the "/name" the words start with was typed here, which is what lets it run as a command
+// (the message box's rule), and which stretches were pasted or dropped instead of typed.
+let own=false,before='',from=0,pasted=[]
+const head=(text)=>{const found=/^\\/\\S+/.exec(text);return found?found[0]:''}
+const edited=(type)=>{
+ const after=line.value,was=head(before),now=head(after),start=Math.min(from,line.selectionStart)
+ own=!!now&&(now===was&&start>=was.length?own
+  :/^(insertFrom|history)/.test(type)?false
+  :type.startsWith('delete')?own&&!!was&&start+before.length-after.length<=was.length
+  :own||!was)
+ before=after;from=line.selectionStart
+}
 const say=(text)=>{problem.textContent=text||'';problem.hidden=!text}
 const grow=()=>{line.style.height='auto';line.style.height=Math.min(line.scrollHeight,176)+'px'}
 const empty=()=>!line.value.trim()&&!files.length
@@ -65,21 +77,33 @@ const draw=()=>{
 const add=(picked)=>{
  for(const source of picked){
   const file={name:source.name||'Pasted file'}
+  // Where it lies, if it lies anywhere. Only main knows whether the conversation reaches that
+  // place, so what cannot be copied is left for it to name by path or refuse.
+  try{file.path=window.quickEntry.pathOf?.(source)||undefined}catch{}
   files.push(file)
-  if(source.size>FILE_LIMIT){file.problem=file.name+' is too large. Remove it to send.';say(file.problem);continue}
+  if(source.size>FILE_LIMIT){
+   if(file.path){file.large=true;continue}
+   file.problem=file.name+' is too large. Remove it to send.';say(file.problem);continue
+  }
   file.ready=source.arrayBuffer().then((bytes)=>{
    if(!bytes.byteLength)throw new Error('empty')
    file.bytes=new Uint8Array(bytes)
-  }).catch(()=>{file.problem=file.name+' couldn\\u2019t be read. Remove it to send.';say(file.problem);draw()})
+  }).catch(()=>{
+   if(file.path){file.unreadable=true;return}
+   file.problem=file.name+' couldn\\u2019t be read. Remove it to send.';say(file.problem);draw()
+  })
  }
  draw()
 }
 const takeText=(event,text)=>{
- if(line.value.length-(line.selectionEnd-line.selectionStart)+text.length<=LIMIT)return
+ if(line.value.length-(line.selectionEnd-line.selectionStart)+text.length<=LIMIT){
+  if(text)pasted.push(text.replace(/\\r\\n?/g,'\\n'))
+  return
+ }
  event.preventDefault()
  add([new File([text],'pasted-text.txt',{type:'text/plain'})])
 }
-const reset=()=>{generation++;files=[];line.value='';sending=false;say('');draw();grow();destination=current;showWhere()}
+const reset=()=>{generation++;files=[];line.value='';own=false;before='';pasted=[];sending=false;say('');draw();grow();destination=current;showWhere()}
 const submit=async()=>{
  if(sending||empty())return
  sending=true
@@ -89,7 +113,13 @@ const submit=async()=>{
   if(at!==generation)return
   const failed=files.find((file)=>file.problem)
   if(failed){say(failed.problem);return}
-  const entry={text:line.value,files:files.map((file)=>({name:file.name,bytes:file.bytes}))}
+  const entry={text:line.value,files:files.map((file)=>{
+   const brought={name:file.name,bytes:file.bytes||new Uint8Array()}
+   if(file.path){brought.path=file.path;if(file.large)brought.large=true;if(file.unreadable)brought.unreadable=true}
+   return brought
+  })}
+  if(own)entry.typedCommand=true
+  if(pasted.length)entry.pasted=pasted
   if(destination&&destination.id!==undefined)entry.projectId=destination.id
   const answer=await window.quickEntry.submit(entry)
   if(at!==generation)return
@@ -101,7 +131,8 @@ const submit=async()=>{
  }catch{say('This couldn\\u2019t be sent. Your words are kept. Try again.')}
  finally{if(at===generation)sending=false}
 }
-line.addEventListener('input',()=>{if(!files.some((file)=>file.problem))say('');grow()})
+line.addEventListener('beforeinput',()=>{from=line.selectionStart})
+line.addEventListener('input',(event)=>{edited(event.inputType||'');if(!files.some((file)=>file.problem))say('');grow()})
 line.addEventListener('paste',(event)=>{
  const brought=Array.from(event.clipboardData.files)
  const text=event.clipboardData.getData('text/plain').replace(/\\r\\n?/g,'\\n')

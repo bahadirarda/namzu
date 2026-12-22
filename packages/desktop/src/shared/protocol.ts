@@ -1607,6 +1607,10 @@ export interface QuickEntryItem {
 	 * window had said yet, and the window then chooses as New conversation does.
 	 */
 	projectId?: string | null
+	/** The "/name" the words start with was typed in the box, so it may run as a command. */
+	typedCommand?: true
+	/** Stretches of the words that were pasted or dropped there, not typed. */
+	pasted?: string[]
 }
 
 /** A Quick Entry message a window still has: neither sent nor discarded. */

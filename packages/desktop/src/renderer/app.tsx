@@ -8394,7 +8394,28 @@ export function App({
 		}
 		if (!target) return
 		if (stage === 'fill') {
+			// A file the conversation already reaches is named by its path, as one dropped in the box is.
+			const named = item.files?.flatMap((file) => (file.live ? [file.live] : [])) ?? []
+			if (named.length) {
+				const text = formatReferenceDraft(
+					item.text,
+					named.map((file) => liveReference(file.path, file.folder ? 'folder' : 'file')),
+				)
+				const copies = item.files?.filter((file) => !file.live)
+				setQuickEntry({ item: { ...item, text, files: copies }, stage, target })
+				return
+			}
 			changeDraft(target, item.text)
+			// What was typed in the box is the person's: its "/name" may run. What was pasted there is
+			// material, as it is when pasted into the message box.
+			if (item.typedCommand) commandDrafts.current.set(target, { draft: item.text })
+			let ranges: readonly PasteRange[] = []
+			for (const stretch of item.pasted ?? []) {
+				const words = stretch.trim()
+				const at = words ? item.text.indexOf(words) : -1
+				if (at >= 0) ranges = addPaste(ranges, item.text, at, words)
+			}
+			if (ranges.length) pasteRanges.current.set(target, ranges)
 			const files = item.files
 			if (!files?.length) {
 				setQuickEntry({ item, stage: 'send', target })

@@ -13,6 +13,7 @@ import { shortFileName } from '../shared/format-size.js'
 import type {
 	AttachmentInput,
 	HeldQuickEntry,
+	LocatedFile,
 	MenuCommand,
 	QuickEntryItem,
 } from '../shared/protocol.js'
@@ -27,10 +28,14 @@ export const QUICK_ENTRY_MAX_LENGTH = 50_000
  * What the box submitted, checked before it is taken: either all of it, or the one plain reason
  * none of it can go. Nothing is cut or left out to make it fit.
  */
-export function readQuickEntry(value: unknown): { item: QuickEntryItem } | { problem: string } {
+export function readQuickEntry(
+	value: unknown,
+	/** What a path is to the new conversation of a project: the message box's rule for a file. */
+	locate?: (projectId: string, path: string) => LocatedFile | undefined,
+): { item: QuickEntryItem } | { problem: string } {
 	const unreadable = { problem: 'This couldn’t be sent. Your words are kept.' }
 	if (!value || typeof value !== 'object') return unreadable
-	const { text, files, projectId } = value as Record<string, unknown>
+	const { text, files, projectId, typedCommand, pasted } = value as Record<string, unknown>
 	if (typeof text !== 'string' || !Array.isArray(files)) return unreadable
 	if (text.length > QUICK_ENTRY_MAX_LENGTH)
 		return {
@@ -41,8 +46,30 @@ export function readQuickEntry(value: unknown): { item: QuickEntryItem } | { pro
 	let others = 0
 	let documents = 0
 	for (const file of files as unknown[]) {
-		const { name, bytes } = (file ?? {}) as Record<string, unknown>
+		const entry = (file ?? {}) as Record<string, unknown>
+		const { name, bytes, path } = entry
 		if (typeof name !== 'string' || !(bytes instanceof Uint8Array)) return unreadable
+		const at =
+			typeof projectId === 'string' && typeof path === 'string' && path
+				? locate?.(projectId, path)
+				: undefined
+		if (at?.kind === 'inside') {
+			// A file the conversation reaches is that file: named by its path, never copied.
+			brought.push({
+				name,
+				bytes: new Uint8Array(),
+				live: { path: at.path, folder: at.folder },
+			})
+			continue
+		}
+		if (at?.kind === 'outsideFolder')
+			return {
+				problem: `“${shortFileName(name)}” is a folder outside this project. Remove it to send.`,
+			}
+		if (entry.large === true)
+			return { problem: `“${shortFileName(name)}” is too large. Remove it to send.` }
+		if (entry.unreadable === true)
+			return { problem: `“${shortFileName(name)}” couldn’t be read. Remove it to send.` }
 		if (!bytes.byteLength)
 			return { problem: `“${shortFileName(name)}” is empty. Remove it to send.` }
 		const picture = imageMediaType(bytes) !== undefined
@@ -66,8 +93,21 @@ export function readQuickEntry(value: unknown): { item: QuickEntryItem } | { pro
 			text: text.trim(),
 			...(brought.length ? { files: brought } : {}),
 			...(typeof projectId === 'string' || projectId === null ? { projectId } : {}),
+			...(typedCommand === true ? { typedCommand: true as const } : {}),
+			...pastedStretches(pasted),
 		},
 	}
+}
+
+function pastedStretches(value: unknown): { pasted?: string[] } {
+	if (!Array.isArray(value)) return {}
+	const pasted = value
+		.filter(
+			(item): item is string =>
+				typeof item === 'string' && item.length > 0 && item.length <= QUICK_ENTRY_MAX_LENGTH,
+		)
+		.slice(0, 50)
+	return pasted.length ? { pasted } : {}
 }
 
 export interface PendingEntries {
@@ -135,7 +175,8 @@ export class PendingQueue {
 
 	/** Keep what the box submitted, as `readQuickEntry` admitted it. */
 	addEntry(item: QuickEntryItem): void {
-		if (item.files || item.projectId !== undefined) this.lines.push(item)
+		if (item.files || item.projectId !== undefined || item.typedCommand || item.pasted)
+			this.lines.push(item)
 		else this.addLine(item.text)
 	}
 

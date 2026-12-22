@@ -10058,7 +10058,10 @@ export class Operator {
 		]
 	}
 	locateFiles(ownerId: string, paths: unknown): LocatedFile[] {
-		const projectId = this.attachmentProject(ownerId)
+		return this.locateInProject(this.attachmentProject(ownerId), paths)
+	}
+	/** The same question before there is a conversation: what a project's new one reaches. */
+	locateInProject(projectId: string, paths: unknown): LocatedFile[] {
 		if (!this.project(projectId).view.trusted)
 			throw new ExpectedHostAnswer('Trust this folder before attaching files.')
 		if (!Array.isArray(paths)) throw new ExpectedHostAnswer('Choose an image or a text file.')

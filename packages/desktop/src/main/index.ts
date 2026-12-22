@@ -3328,7 +3328,14 @@ function register(): void {
 	ipcMain.handle(QUICK_ENTRY_SUBMIT, (event, value: unknown) => {
 		if (!quickEntryWindow || event.sender !== quickEntryWindow.webContents)
 			return { problem: 'This box is no longer in use. Open Quick Entry again.' }
-		const read = readQuickEntry(value)
+		const read = readQuickEntry(value, (projectId, path) => {
+			try {
+				return operator.locateInProject(projectId, [path])[0]
+			} catch {
+				// A project that cannot answer now takes the copy.
+				return undefined
+			}
+		})
 		if ('problem' in read) return read
 		const { projectId } = read.item
 		if (typeof projectId === 'string' && !quickEntryProject(projectId)) {
