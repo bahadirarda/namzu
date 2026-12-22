@@ -118,7 +118,7 @@ import { Textarea } from './ui/textarea.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import { windowDrop } from './window-drop.js'
 import './composer.css'
-import type { ThreadUsage } from '../shared/projection.js'
+import { type ThreadUsage, outlivesTurn } from '../shared/projection.js'
 import type { ContextPanelSource } from './context-panel.js'
 import { ContextReadout, ContextRing } from './context-ring-view.js'
 import { UsageIndicator, type UsageLimitsControl } from './usage-limits-popover.js'
@@ -221,6 +221,8 @@ export function Composer({
 	palRunning,
 	onApproval,
 	onOpenScript,
+	threadsToo,
+	onOpenThread,
 	onAnswerQuestion,
 	handoff,
 	onShowHandoffTab,
@@ -364,6 +366,10 @@ export function Composer({
 	onApproval: (permission: PermissionView, response: PermissionResponse) => unknown
 	/** Opens the script a command's approval card names; absent where the shell cannot show a file. */
 	onOpenScript?: (script: { name: string; path: string }) => void
+	/** A project chat with threads: its standing yes covers them. */
+	threadsToo?: boolean
+	/** Opens the thread a card asks for. */
+	onOpenThread?: (sessionId: string, name: string) => void
 	/** Answers a question the agent put to the person; absent in a shell that cannot carry one. */
 	onAnswerQuestion?:
 		| ((permission: PermissionView, response: QuestionResponse) => unknown)
@@ -915,8 +921,9 @@ export function Composer({
 			onSetEnabled={onSetPluginEnabled}
 		/>
 	)
-	// Namzu is only waiting on the person, so stopping is not an emergency.
-	const waitingOnPerson = permissions.length > 0
+	// Namzu is only waiting on the person, so stopping is not an emergency. A thread's card does not
+	// hold the chat: the box stays as it is for the next message.
+	const waitingOnPerson = permissions.some((request) => !outlivesTurn(request))
 	// While a question waits for the person the composer is a one-line bar: the question is above it.
 	const waiting = waitingOnPerson && !compact
 	const [plusOpen, setPlusOpen] = useState(false)
@@ -1208,6 +1215,8 @@ export function Composer({
 										(permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
 									}
 									onOpenScript={onOpenScript}
+									threadsToo={threadsToo}
+									onOpenThread={onOpenThread}
 									onRespond={(permission, response) =>
 										approvalDisabled ? false : onApproval(permission, response)
 									}

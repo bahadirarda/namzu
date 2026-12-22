@@ -897,7 +897,7 @@ export interface SubagentRuntime {
 	teammateAsking(request: {
 		readonly sessionId?: unknown
 		readonly toolCalls?: readonly { readonly id: string }[]
-	}): { readonly team: string; readonly name: string } | undefined
+	}): TeammateAsking | undefined
 	/** The team of this conversation as a screen lists it. Absent when teams are not available here. */
 	readonly team?: TeamViewSource
 	/** The thread tools of a project Overview; absent unless the host gave an `overview`. */
@@ -1001,6 +1001,16 @@ class ParentTaskScheduler extends LocalTaskScheduler {
 		)
 	}
 	private readonly told = new Set<TaskId>()
+}
+
+/** The teammate behind a review request that is open now. */
+export interface TeammateAsking {
+	readonly team: string
+	readonly name: string
+	/** A thread's title, as the person sees it; absent for a teammate that is not a thread. */
+	readonly title?: string
+	/** Aborts when the teammate's turn stops, so a question put for it can be taken back. */
+	readonly signal?: AbortSignal
 }
 
 /** A delegated child may never inherit the SDK's headless auto-approval fallback. */
@@ -4597,6 +4607,8 @@ export async function createSubagentRuntime(
 		/** The call it holds, as the teammate's waiting box names it. */
 		readonly tool: string
 		readonly action?: string
+		/** The waiting turn's own signal. */
+		readonly signal?: AbortSignal
 	}
 	const teamAsks = new Set<TeamAsk>()
 	/** Colours by team: handed out in the order members are first seen, the lead's first, and kept. */
@@ -4774,6 +4786,7 @@ export async function createSubagentRuntime(
 				sessionId: String(request.sessionId),
 				callIds,
 				...askLabel(request.toolCalls),
+				...(context?.signal ? { signal: context.signal } : {}),
 			}
 			teamAsks.add(ask)
 			if (planText !== undefined) teamPlans.add(`${target.team}\u0000${target.name}`)
@@ -4830,12 +4843,20 @@ export async function createSubagentRuntime(
 	const teammateAsking = (request: {
 		readonly sessionId?: unknown
 		readonly toolCalls?: readonly { readonly id: string }[]
-	}): { readonly team: string; readonly name: string } | undefined => {
+	}): TeammateAsking | undefined => {
 		const ids = new Set((request.toolCalls ?? []).map((call) => call.id))
 		if (ids.size === 0) return undefined
 		for (const ask of teamAsks) {
 			if (request.sessionId !== undefined && String(request.sessionId) !== ask.sessionId) continue
-			if (ask.callIds.some((id) => ids.has(id))) return { team: ask.team, name: ask.name }
+			if (ask.callIds.some((id) => ids.has(id))) {
+				const title = threadScheduler?.all().find((entry) => entry.name === ask.name)?.title
+				return {
+					team: ask.team,
+					name: ask.name,
+					...(title ? { title } : {}),
+					...(ask.signal ? { signal: ask.signal } : {}),
+				}
+			}
 		}
 		return undefined
 	}

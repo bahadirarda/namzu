@@ -365,6 +365,29 @@ export class ACPServer {
 		return this.request<T>(method, params, signal)
 	}
 
+	/**
+	 * Put a tool batch in front of the person of an open session outside any prompt: work that
+	 * outlives the turn that started it, such as a background teammate, asks here. The end or the
+	 * cancellation of a prompt neither closes the question nor keeps it from being asked; it is
+	 * taken back only by `request.signal`, and rejects when the connection closes first.
+	 *
+	 * An "approve all" the session already holds answers it. An `approve_all` given to this question
+	 * is returned as it was said and is NOT kept for the session: what it covers is the caller's to
+	 * decide.
+	 */
+	async askSessionPermission(request: AcpPermissionRequest): Promise<AcpPermissionOutcome> {
+		if (this.stopped) throw new Error('The ACP server is stopped.')
+		const session = this.requireSession(request.sessionId)
+		// No prompt's signal stands behind this question, so a withdrawal is always told to the client.
+		return this.askPermission(
+			request.sessionId,
+			session,
+			request,
+			new AbortController().signal,
+			false,
+		)
+	}
+
 	async start(): Promise<void> {
 		if (this.stopped) throw new Error('An ACP server cannot be restarted after it has stopped.')
 		this.options.transport.onMessage((message) => {
@@ -889,6 +912,8 @@ export class ACPServer {
 		session: Session,
 		request: AcpPermissionRequest,
 		signal: AbortSignal,
+		/** Whether an `approve_all` answers every later question of the session. */
+		latches = true,
 	): Promise<AcpPermissionOutcome> {
 		signal.throwIfAborted()
 		// Closed by the turn stopping or by the question itself being withdrawn.
@@ -922,7 +947,7 @@ export class ACPServer {
 				// To a request that must be asked, an approve_all is one yes: the
 				// latch stays as it was, and the kernel is told a plain approve.
 				if (mustAsk) return { kind: 'approve' }
-				session.approveAll = true
+				if (latches) session.approveAll = true
 				return { kind: 'approve_all' }
 			case 'reject': {
 				// Only a client that says so is reporting a person's No: older clients

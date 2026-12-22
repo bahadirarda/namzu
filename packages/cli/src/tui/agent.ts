@@ -647,6 +647,7 @@ import {
 	type SubagentMessage,
 	type SubagentMessageReceipt,
 	type SubagentRuntime,
+	type TeammateAsking,
 	createSubagentRuntime,
 } from '../integrations/subagents/runtime.js'
 import {
@@ -2324,7 +2325,7 @@ export interface AgentSession {
 	readonly teammateAsking?: (request: {
 		readonly sessionId?: unknown
 		readonly toolCalls?: readonly { readonly id: string }[]
-	}) => { readonly team: string; readonly name: string } | undefined
+	}) => TeammateAsking | undefined
 	readonly subagents?: SubagentActivitySource
 	/** The team of this conversation (members, their states, the shared task list). Absent without teams. */
 	readonly team?: TeamViewSource

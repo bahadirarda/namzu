@@ -193,7 +193,11 @@ import type {
 	PalSubscriptionDisable,
 } from '../shared/pal-communication-protocol.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
-import { readPermissionCalls, readPermissionResponse } from '../shared/permission-protocol.js'
+import {
+	readPermissionAsker,
+	readPermissionCalls,
+	readPermissionResponse,
+} from '../shared/permission-protocol.js'
 import {
 	engineFailureText,
 	notSentText,
@@ -206,7 +210,13 @@ import type {
 	ArchiveProjectChatsResult,
 } from '../shared/project-archive-chats-protocol.js'
 import { projectChatNeedsName, projectChatTitle } from '../shared/project-chat.js'
-import { type ThreadState, applyEvent, emptyThread, threadPhase } from '../shared/projection.js'
+import {
+	type ThreadState,
+	applyEvent,
+	emptyThread,
+	outlivesTurn,
+	threadPhase,
+} from '../shared/projection.js'
 import {
 	PROMPT_SUGGESTION_EXCERPT_CHARS,
 	PROMPT_SUGGESTION_METHOD,
@@ -1167,7 +1177,7 @@ export class Operator {
 			scheduleBackground?: { wanted: () => boolean; remember: (on: boolean) => void }
 			notices?: {
 				/** Every conversation waiting on the person, Pals included, split by an approval or a question. */
-				needsYou(permission: string[], question: string[]): void
+				needsYou(permission: string[], question: string[], threads: string[]): void
 				turnStarted(id: string): void
 				turnEnded(
 					id: string,
@@ -1680,20 +1690,22 @@ export class Operator {
 		return needsYouIds(
 			[...this.conversations.entries()]
 				.filter(([, session]) => !session.computerSession)
-				.map(([id, session]) => ({
-					id,
-					running: session.projection.running,
-					waiting:
-						threadPhase(session.projection) === 'waiting'
-							? session.projection.permissions.filter(
-									(request) =>
-										kind === undefined ||
-										request.calls.some((call) => call.name === QUESTION_TOOL) ===
-											(kind === 'question'),
-								).length
-							: 0,
-					...(includePals ? {} : { pal: Boolean(session.view.palId) }),
-				})),
+				.map(([id, session]) => {
+					// A thread's card needs no running reply; every card does while a reply waits on one.
+					const threads = session.projection.permissions.filter(outlivesTurn)
+					const open =
+						threadPhase(session.projection) === 'waiting' ? session.projection.permissions : threads
+					return {
+						id,
+						running: session.projection.running || threads.length > 0,
+						waiting: open.filter(
+							(request) =>
+								kind === undefined ||
+								request.calls.some((call) => call.name === QUESTION_TOOL) === (kind === 'question'),
+						).length,
+						...(includePals ? {} : { pal: Boolean(session.view.palId) }),
+					}
+				}),
 		)
 	}
 	/** What each conversation has allowed the agent to drive, by conversation. */
@@ -1762,6 +1774,13 @@ export class Operator {
 				this.options.notices?.needsYou(
 					this.needsYouRows(true, 'permission'),
 					this.needsYouRows(true, 'question'),
+					[...this.conversations.entries()]
+						.filter(
+							([, session]) =>
+								session.projection.permissions.length > 0 &&
+								session.projection.permissions.every(outlivesTurn),
+						)
+						.map(([id]) => id),
 				)
 			} catch (error) {
 				this.diagnostics?.record('ipc_failed', { operation: 'attention', error })
@@ -4407,9 +4426,15 @@ export class Operator {
 			if (lost) view.lost = true
 			for (const session of this.conversations.values()) {
 				if (session.view.projectId !== view.id) continue
+				const threadAsks = [...session.permissions.values()]
+					.filter((prompt) => outlivesTurn(prompt.request))
+					.map((prompt) => prompt.request.id)
 				session.turn.engineClosed()
 				if (lost || this.restartingProjects.has(view.id)) session.connectionLost = true
 				this.state(session, failure)
+				// A thread's card goes by name: clearing everything leaves those up.
+				for (const requestId of threadAsks)
+					this.emit({ kind: 'permission-cleared', sessionId: session.view.id, requestId })
 				this.emit({ kind: 'permission-cleared', sessionId: session.view.id })
 			}
 			this.emit({ kind: 'connection', project: { ...view } })
@@ -11755,7 +11780,13 @@ export class Operator {
 	/** What a spoken message must know first: is a reply running, and is a question waiting on the person. */
 	voiceActivity(sessionId: string): { running: boolean; waitingOnPerson: boolean } {
 		const session = this.session(sessionId)
-		return { running: session.running, waitingOnPerson: session.permissions.size > 0 }
+		// A thread's card does not stand between the person's words and the chat.
+		return {
+			running: session.running,
+			waitingOnPerson: [...session.permissions.values()].some(
+				(prompt) => !outlivesTurn(prompt.request),
+			),
+		}
 	}
 	/**
 	 * Sends spoken text exactly as the composer sends typed text with nothing attached: the saved
@@ -12200,7 +12231,7 @@ export class Operator {
 		const pending = session.permissions.get(requestId)
 		if (pending?.kind === 'question')
 			throw new ExpectedHostAnswer('This is a question; answer it with its own card.')
-		if (!pending || !session.running)
+		if (!pending || (!session.running && !outlivesTurn(pending.request)))
 			throw new ExpectedHostAnswer('This approval is no longer pending.')
 		session.turn.settlePrompt(requestId, 'answer')
 		const {
@@ -12554,10 +12585,12 @@ export class Operator {
 		) {
 			const params = frame.params as AcpRequestPermissionParams
 			const session = this.runtimeSession(project, params?.sessionId)
+			const asker = readPermissionAsker(params?.teammate)
 			if (
 				!session ||
 				session.view.projectId !== project.view.id ||
-				!session.running ||
+				// A thread asks whenever it needs to, whether or not the chat is replying.
+				(!session.running && !(asker?.detached && !this.closing)) ||
 				(session.view.palId &&
 					(this.changingPals.has(session.view.palId) ||
 						this.operatorComputers.has(session.view.palId))) ||
@@ -12645,6 +12678,7 @@ export class Operator {
 				sessionId: session.view.id,
 				projectId: project.view.id,
 				calls,
+				...(asker ? { asker } : {}),
 				...(decision.kind === 'ask-app'
 					? {
 							appRequest: {

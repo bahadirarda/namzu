@@ -630,6 +630,14 @@ function withholdsStandingYes(call: Call): boolean {
 export const CONVERSATION_ALLOWANCE_SCOPE =
 	'Applies to this conversation only. Namzu stops asking about most actions in it, deletes and commands included, but still asks before the few things that always need you.'
 
+/** The same answer on a thread's own card: it covers that thread and nothing else. */
+export const THREAD_ALLOWANCE_SCOPE =
+	'Applies to this thread only. Namzu stops asking about most of its actions, deletes and commands included, but still asks before the few things that always need you.'
+
+/** The same answer on a project chat's card, which its threads are covered by too. */
+export const CHAT_AND_THREADS_ALLOWANCE_SCOPE =
+	'Applies to this chat and its threads. Namzu stops asking about most actions in them, deletes and commands included, but still asks before the few things that always need you.'
+
 /**
  * Whether the card may offer "Allow for this conversation". The agent keeps that answer for the rest
  * of the conversation and stops asking about ordinary calls, so the card offers it only on a request

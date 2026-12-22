@@ -1,4 +1,5 @@
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
+import { outlivesTurn } from '../shared/projection.js'
 import type {
 	DesktopSendOptions,
 	PermissionView,
@@ -85,7 +86,11 @@ export class TurnLedger {
 	constructor(private readonly changed: () => void = () => {}) {}
 
 	get phase(): TurnLedgerView['phase'] {
-		return this.lifecycle === 'running' && this.prompts.size ? 'waiting' : this.lifecycle
+		// A thread's question holds no reply.
+		return this.lifecycle === 'running' &&
+			[...this.prompts.values()].some((prompt) => !outlivesTurn(prompt.request))
+			? 'waiting'
+			: this.lifecycle
 	}
 
 	get running(): boolean {
@@ -178,7 +183,8 @@ export class TurnLedger {
 		this.lostRunUnsettled = this.running
 		this.lifecycle = 'lost'
 		this.markRows('unverified')
-		const settled = this.closePrompts('engine')
+		// Nobody is left to hear an answer, a thread's question included.
+		const settled = this.closePrompts('engine', true)
 		this.changed()
 		return settled
 	}
@@ -333,7 +339,8 @@ export class TurnLedger {
 		browserApp?: string,
 		host?: true,
 	): boolean {
-		if ((!this.running && !host) || this.prompts.has(request.id)) return false
+		if ((!this.running && !host && !outlivesTurn(request)) || this.prompts.has(request.id))
+			return false
 		const kind = request.question
 			? 'question'
 			: request.calls.some(({ name }) => name === 'exit_plan_mode' || name === 'ExitPlanMode')
@@ -374,17 +381,14 @@ export class TurnLedger {
 		return { promptId: id, kind: prompt.kind, state: 'settled', by }
 	}
 
-	private closePrompts(by: Settlement): SettledPrompt[] {
-		const settled = Array.from(
-			this.prompts,
-			([promptId, { kind }]): SettledPrompt => ({
-				promptId,
-				kind,
-				state: 'settled',
-				by,
-			}),
-		)
-		this.prompts.clear()
+	/** Closes the turn's cards. A thread's question stays, unless the engine that asked is gone. */
+	private closePrompts(by: Settlement, engineGone = false): SettledPrompt[] {
+		const settled: SettledPrompt[] = []
+		for (const [promptId, { kind, request }] of this.prompts) {
+			if (!engineGone && outlivesTurn(request)) continue
+			settled.push({ promptId, kind, state: 'settled', by })
+			this.prompts.delete(promptId)
+		}
 		return settled
 	}
 

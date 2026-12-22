@@ -11233,6 +11233,10 @@ export function App({
 								permissions={thread.permissions}
 								palNames={palNames}
 								palRunning={palRunning}
+								threadsToo={overviewHere}
+								onOpenThread={(child, label) => {
+									if (sessionId) setAgentPane({ owner: sessionId, child, label })
+								}}
 								onOpenScript={(script) => {
 									const path = scriptFilePath(thread.tools, script)
 									if (path) openOutputBeside(path)

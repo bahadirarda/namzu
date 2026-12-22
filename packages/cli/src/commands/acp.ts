@@ -11,6 +11,7 @@ import {
 	ACPServer,
 	type AcpAgentGateway,
 	type AcpHostKernelFacts,
+	type AcpPermissionAsker,
 	type ComputerUseObservation,
 	DiskSessionLog,
 	type ExternalRefTarget,
@@ -214,6 +215,7 @@ import { childMessageNotice } from '../tui/agent-transcript-rows.js'
 import {
 	type AgentSession,
 	type LiveSessionInput,
+	type PermissionFn,
 	type SendOptions,
 	createAgentSession,
 	describeProviderModels,
@@ -656,6 +658,10 @@ interface AcpRuntimeRecord {
 	saveLeadNews?: () => void
 	/** Stops the listener that collects them. */
 	stopLeadNews?: () => void
+	/** The client takes thread results as they come, so a thread's question is not tied to a reply. */
+	threadsApart?: boolean
+	/** Threads the person said "allow for this thread" to, by name, for as long as this engine runs. */
+	threadAllows?: Set<string>
 	lastTurnId?: TurnId
 	retrySettings?: {
 		turnId: string
@@ -698,9 +704,9 @@ function workflowReviewerOf(
 	}
 }
 
-/** What a thread hears when there is no reply that could put its question to the person. */
+/** What a thread hears when its question could not be put to the person. */
 const NOBODY_ASKED_FEEDBACK =
-	'Nobody could be asked for this approval: the project chat was not replying. Do what needs no approval, then stop and say what needs the person’s yes.'
+	'Nobody could be asked for this approval. Do what needs no approval, then stop and say what needs the person’s yes.'
 
 /** The run a wake prompt names, or undefined for any other prompt. */
 function wakeRunOf(prompt: string): string | undefined {
@@ -1282,6 +1288,8 @@ export interface CliAcpRuntimeOptions {
 	readonly announce?: (method: string, params: Record<string, unknown>) => void
 	/** Whether the connected app named a capability at `initialize`; absent means it named none. */
 	readonly clientOffers?: (capability: string) => boolean
+	/** Asks the person of a conversation outside any reply; a thread's question goes this way. */
+	readonly askSession?: AcpPermissionAsker
 	readonly previewApplicationIcon?: (
 		sessionId: string,
 		point: { x: number; y: number },
@@ -1531,6 +1539,84 @@ export function createCliAcpRuntime(
 			questionRelay?.forTurn(sessionId, signal),
 		)
 		return onQuestion ? { onQuestion } : {}
+	}
+	/**
+	 * A thread's question for the person, on a client that runs threads apart from the reply. It is
+	 * put through the conversation, not through a reply's asker: it stays open when that reply ends
+	 * or is stopped, a thread that waited or was resumed can ask too, and a standing yes given to it
+	 * covers that thread alone. Undefined when this is not such a question.
+	 */
+	const threadAskOf = (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		request: {
+			readonly sessionId?: unknown
+			readonly toolCalls: readonly (MustAskCall & {
+				id: string
+				name: string
+				input: unknown
+				isDestructive: boolean
+			})[]
+			readonly screenConsent?: true
+			readonly reason?: string
+			readonly signal?: AbortSignal
+		},
+	): (() => ReturnType<PermissionFn>) | undefined => {
+		const put = runtimeOptions.askSession
+		const teammate = record.threadsApart ? record.session.teammateAsking?.(request) : undefined
+		if (!put || !teammate) return undefined
+		return async () => {
+			const toolCalls = await withPreviews(request.toolCalls, [record.workspace], {
+				askEveryCall: request.screenConsent === true,
+				...(request.reason ? { reason: request.reason } : {}),
+				computer: (call) =>
+					record.session.describeComputerUseCall?.(call.name, call.input) ??
+					Promise.resolve(undefined),
+				settingChange: (call) =>
+					call.name === SET_SETTING_TOOL
+						? describeAgentChange(settingsContext(record.cwd), call.input)
+						: undefined,
+			})
+			// The same calls the chat's own standing yes leaves to the person are left to them here.
+			if (
+				record.threadAllows?.has(teammate.name) &&
+				!toolCalls.some((call) => call.alwaysAsk === true)
+			)
+				return { kind: 'approve' }
+			const closes = [request.signal, teammate.signal].filter((entry) => entry !== undefined)
+			let outcome: Awaited<ReturnType<typeof put>>
+			try {
+				outcome = await put({
+					sessionId,
+					teammate: {
+						name: teammate.name,
+						team: teammate.team,
+						...(teammate.title ? { title: teammate.title } : {}),
+						...(request.sessionId ? { sessionId: String(request.sessionId) } : {}),
+						detached: true,
+					},
+					...(closes.length ? { signal: AbortSignal.any(closes) } : {}),
+					toolCalls,
+				})
+			} catch {
+				// Taken back, or no connection to ask over. The call is not run.
+				return { kind: 'reject', feedback: NOBODY_ASKED_FEEDBACK }
+			}
+			const answeredBy = personOf(record)
+			const by = answeredBy ? { answeredBy } : {}
+			if (outcome.kind === 'approve') return { kind: 'approve', ...by }
+			if (outcome.kind === 'approve_all') {
+				record.threadAllows ??= new Set()
+				record.threadAllows.add(teammate.name)
+				return { kind: 'approve', ...by }
+			}
+			return {
+				kind: 'reject',
+				...(outcome.feedback ? { feedback: outcome.feedback } : {}),
+				...(outcome.declined ? { declined: outcome.declined } : {}),
+				...by,
+			}
+		}
 	}
 	const offersPlanApproval = () =>
 		questionRelay !== undefined && runtimeOptions.clientOffers?.(PLAN_APPROVAL_CAPABILITY) === true
@@ -2400,6 +2486,7 @@ export function createCliAcpRuntime(
 					const mail: NonNullable<AcpRuntimeRecord['leadNews']> = []
 					let mailNumber = 0
 					record.leadNews = mail
+					record.threadsApart = threadsApart
 					// A client that takes thread results as they come may not start a reply for one (the
 					// person pressed Stop): the words wait for their next message, through a restart too.
 					const mailFile =
@@ -2758,6 +2845,8 @@ export function createCliAcpRuntime(
 							feedback: 'This action requires personal review. Turn off Full access to review it.',
 							endTurn: true as const,
 						}
+					const thread = threadAskOf(sessionId, record, request)
+					if (thread) return thread()
 					// A teammate's ask is put to the person with the member's name on it.
 					const teammate = record.session.teammateAsking?.(request)
 					const asked = ask({
@@ -3238,6 +3327,8 @@ export function createCliAcpRuntime(
 					...onQuestionOf(sessionId, ask, signal),
 					...planOptionsOf(sessionId, record, signal),
 					onPermission: async (request) => {
+						const thread = threadAskOf(sessionId, record, request)
+						if (thread) return thread()
 						const teammate = record.session.teammateAsking?.(request)
 						const asked = ask({
 							sessionId,
@@ -4768,11 +4859,12 @@ export function createCliAcpRuntime(
 				(await record.session.openThreads?.({
 					permissionMode: current(),
 					currentPermissionMode: current,
-					// No reply is running that could carry the question to the person.
-					onPermission: async () => ({
-						kind: 'reject' as const,
-						feedback: NOBODY_ASKED_FEEDBACK,
-					}),
+					// No reply is running: only a thread's own question can reach the person.
+					onPermission: async (request) =>
+						threadAskOf(sessionId, record, request)?.() ?? {
+							kind: 'reject' as const,
+							feedback: NOBODY_ASKED_FEEDBACK,
+						},
 				})) ?? false
 			)
 		},
@@ -5100,6 +5192,7 @@ export async function runAcpCommand(
 				: {}),
 			computerUse: desktop,
 			clientOffers: (capability: string) => server.clientOffers(capability),
+			...(desktop ? { askSession: (request) => server.askSessionPermission(request) } : {}),
 			...(desktop
 				? {
 						previewApplicationIcon: async (

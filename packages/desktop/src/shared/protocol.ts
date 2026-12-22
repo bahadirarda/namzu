@@ -999,6 +999,12 @@ export interface PermissionView {
 	 */
 	appRequest?: { apps: string[]; browser?: true }
 	/**
+	 * Set when a teammate or thread asks, not the conversation itself. `detached` means the question
+	 * is not part of a reply: it stays when the reply ends or is stopped, and "allow for this
+	 * thread" covers that thread only. `sessionId` opens it.
+	 */
+	asker?: { name: string; sessionId?: string; detached?: true }
+	/**
 	 * Set by this application on a request that is a question the agent put to the person: the
 	 * card offers the choices and answers with `answerQuestion`, never with `respondPermission`.
 	 * Its one call is named for the question tool, so the status mark reads it as "Question waiting".
