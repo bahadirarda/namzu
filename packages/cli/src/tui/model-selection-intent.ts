@@ -1,33 +1,15 @@
 import { canSelectModel } from '../integrations/providers/access.js'
 import type { ModelSwitchResolution, ModelSwitchResolverOptions } from './model-switch.js'
 
-const ID = '([a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255})'
-const patterns = [
-	/^([a-z0-9][a-z0-9._:/ -]{0,255}(?:['’](?:ya|ye|a|e))?)\s+(?:geç|gec|geçer misin|gecer misin|geçebilir misin|gecebilir misin)[.!?]?$/i,
-	new RegExp(`^/model\\s+${ID}$`, 'i'),
-	new RegExp(
-		`^(?:please\\s+)?(?:switch|change|set)\\s+(?:the\\s+)?model\\s+to\\s+${ID}(?:\\s+please)?[.!?]?$`,
-		'i',
-	),
-	new RegExp(
-		`^(?:can|could)\\s+you\\s+(?:switch|change|set)\\s+(?:the\\s+)?model\\s+to\\s+${ID}(?:\\s+please)?[.!?]?$`,
-		'i',
-	),
-	new RegExp(
-		`^(?:lütfen\\s+)?modeli\\s+${ID}\\s+(?:yap|yapar mısın|yapar misin|yapabilir misin|olarak değiştir|olarak degistir)[.!?]?$`,
-		'i',
-	),
-]
+const MODEL_COMMAND = /^\/model\s+([a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255})$/i
 
-/** Only standalone operator selection requests; prose about other work stays model input. */
+/**
+ * The model named by a `/model <name>` line. Only the command chooses a model:
+ * a sentence that asks for one is sent to the agent as written.
+ */
 export function parseModelSelectionIntent(text: string): { query: string } | undefined {
-	const trimmed = text.trim()
-	if (trimmed.includes('\n')) return undefined
-	for (const pattern of patterns) {
-		const query = pattern.exec(trimmed)?.[1]
-		if (query) return { query }
-	}
-	return undefined
+	const query = MODEL_COMMAND.exec(text.trim())?.[1]
+	return query ? { query } : undefined
 }
 
 const normalized = (id: string) =>

@@ -874,7 +874,15 @@ export class ACPServer {
 	}
 
 	private onSessionCancel(params: AcpSessionCancelParams): null {
-		this.requireSession(params.sessionId).controller.abort()
+		this.requireSession(params.sessionId).controller.abort(
+			// The reason an abort carries by default, marked: everything that reads
+			// it sees the same cancellation, and only a running command differs.
+			params.keepCommands === true
+				? Object.assign(new DOMException('The reply was stopped.', 'AbortError'), {
+						keepCommands: true,
+					})
+				: undefined,
+		)
 		// `null` rather than `{}`: a JSON-RPC result has to be present, and an
 		// empty object invites a client to look for a field.
 		return null

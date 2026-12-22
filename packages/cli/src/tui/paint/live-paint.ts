@@ -323,8 +323,14 @@ function paintWhole(
 		return data
 	}
 	const total = all.length
-	const fits = oneRowEach && all.every((line) => rowWidth(line) <= columns)
-	if (up > 0 && fits && total > up && total <= screenRows) {
+	// Every line is measured only where the answer is used: never for a long print.
+	if (
+		up > 0 &&
+		total > up &&
+		total <= screenRows &&
+		oneRowEach &&
+		all.every((line) => rowWidth(line) <= columns)
+	) {
 		// The lines past the old rows first (under the region), then the old rows from the bottom up:
 		// the new composer and status rows stand under the old ones before the old ones are overwritten.
 		let data = write(up, total)

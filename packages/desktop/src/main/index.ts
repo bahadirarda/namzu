@@ -3954,6 +3954,9 @@ function register(): void {
 	)
 	handle('mcpServers', (id: string) => operator.mcpServers(id))
 	handle('hooksView', (id?: string) => operator.hooksView(id))
+	handle('hooksAnswer', (id: unknown, answer: unknown, entry: unknown) =>
+		operator.hooksAnswer(id, answer, entry),
+	)
 	// Scheduled jobs, read only: the renderer names a job by id and never a path.
 	handle('scheduleJobs', () => operator.scheduleJobs())
 	handle('scheduleJob', (id: unknown) => operator.scheduleJob(id))
@@ -4258,15 +4261,15 @@ function register(): void {
 		openProject: (path) => operator.openProject(path),
 		findProject: (id) => operator.listProjects().find((item) => item.id === id),
 		listProjects: () => operator.listProjects(),
-		trust: (id) => operator.trust(id),
+		trust: (id, approve) => operator.trust(id, approve),
 		// What would start by itself comes from the engine's own reading of the folder; the
 		// dialog's parser answers only when the engine cannot.
 		inspectFolder: (path, signal) => inspectFolderWithHooks(path, folderHooks, signal),
 		// A folder the engine does not trust yet waits for the trust dialog before anything opens it.
 		alreadyTrusted: (path) => engineTrustList.trusts(path),
 		// After the person trusts it the row comes back at once and the engine starts behind it.
-		openTrusted: async (path) => {
-			const opened = await operator.openCreatedProject(path)
+		openTrusted: async (path, approve) => {
+			const opened = await operator.openCreatedProject(path, undefined, approve)
 			void opened.ready.then(
 				() => saveProjects(),
 				// The row stays, in its error state with Try again.

@@ -6,9 +6,10 @@
 
 import type { ScheduleJobPreview } from '@namzu/sdk'
 import { Box, Text, useInput } from 'ink'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 
 import { wrapExact } from './SaveSkillOverlay.js'
+import { consentPress } from './consent-timing.js'
 import { fitHints } from './key-hints.js'
 import { truncateChoiceText } from './terminal-choice-text.js'
 import { terminalDisplayText } from './terminal-display.js'
@@ -36,6 +37,8 @@ export interface ScheduleReviewOverlayProps {
 	readonly columns?: number
 	readonly rows?: number
 	readonly onAnswer: (answer: ScheduleReviewAnswer) => void
+	/** The clock the settle window reads; tests pass their own. */
+	readonly now?: () => number
 }
 
 function choices(action: ScheduleReviewRequest['action']): readonly {
@@ -178,12 +181,14 @@ export function ScheduleReviewOverlay({
 	columns,
 	rows,
 	onAnswer,
+	now = Date.now,
 }: ScheduleReviewOverlayProps) {
 	const width = Math.max(20, (columns ?? 80) - 4)
 	const options = choices(request.action)
 	const [selected, setSelected] = useState(0)
 	const [offset, setOffset] = useState(0)
 	const [reachedEnd, setReachedEnd] = useState(false)
+	const shownAt = useRef<number | null>(now())
 	const terminalRows = rows ?? 24
 	const canReview = terminalRows >= 14 && (columns ?? 80) >= 60
 	const summary = scheduleReviewSummary(request)
@@ -221,9 +226,11 @@ export function ScheduleReviewOverlay({
 			onAnswer('cancel')
 			return
 		}
+		// Creating or saving waits out the settle window; cancelling never does.
+		const deliberate = consentPress(shownAt, now())
 		if (key.return) {
 			if (selected === 0) onAnswer('cancel')
-			else if (reviewed) onAnswer(options[selected]?.answer ?? 'cancel')
+			else if (reviewed && deliberate) onAnswer(options[selected]?.answer ?? 'cancel')
 			return
 		}
 		if (/^[1-3]$/.test(input)) {

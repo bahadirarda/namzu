@@ -1455,6 +1455,13 @@ input.settings-config-number {
 .hook-why {
 	color: var(--foreground);
 }
+.hook-answer {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	margin-top: 4px;
+}
 .hook-problem {
 	margin: 0;
 	font-size: var(--text-caption);

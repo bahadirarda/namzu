@@ -89,6 +89,8 @@ import { browserSessionOptions, headlessBrowser } from './exec-browser.js'
 /** EX_TEMPFAIL: the conversation already has an active turn; try again later. */
 const EXIT_TURN_IN_PROGRESS = 75
 
+import { commandConfigOptions } from '../config/command-config-options.js'
+import { readFolderEntries, waitingEntriesMessage } from '../config/folder-entries.js'
 import { pendingProjectMcpServers } from '../config/load.js'
 import { resolveTrustedProjectContext } from '../config/trusted-project-context.js'
 import { EXIT_BAD_CONFIG, EXIT_FAIL, EXIT_OK, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
@@ -349,6 +351,9 @@ export async function execJson(
 	} catch {
 		// A broken .mcp.json is reported by the load itself.
 	}
+	// The same for the hooks and tool servers of the folder's own files that are new or changed.
+	const left = waitingEntriesMessage(readFolderEntries({ ...commandConfigOptions(ctx), cwd }))
+	if (left) write({ kind: 'notice', message: left })
 
 	// Project command discovery belongs behind the target folder's trust
 	// gate, alongside project config and instructions.

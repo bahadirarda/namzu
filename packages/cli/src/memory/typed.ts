@@ -2,7 +2,7 @@
  * Stored memory: the typed, one-file-per-memory store the kernel's memory
  * tools read and write, as the CLI uses it.
  *
- * Four jobs live here. `saveTypedNote` is what `#note` and `/memory add`
+ * Four jobs live here. `saveTypedNote` is what `/memory add`
  * write through. `composeStoredMemoryPrompt` turns the store's generated index
  * into the prompt section the model sees every turn. `migrateMemoryOnce`
  * moves the JSON store into typed files, once, and offers the project's

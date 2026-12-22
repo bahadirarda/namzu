@@ -3240,12 +3240,12 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tui.respondToShellCommands',
 		'terminal',
 		'Reply to shell commands',
-		'When a command you ran with ! ends, Namzu answers it right away. Off records the command and its output and waits for your next message.',
+		'When a command you ran with ! ends, Namzu answers it right away. Off keeps the command and its output for your next message.',
 		on,
 		{
 			group: 'terminal-look',
 			keywords: ['shell mode', 'bang', 'bash mode', '! command'],
-			default: true,
+			default: false,
 		},
 	),
 	d(

@@ -30,9 +30,10 @@
  * the operator typed here, is **armed**. Everything else that matches is a
  * **suggestion**: offered in the tag row, armed only with Alt+W. Nothing in
  * code, quotes, URLs, paths, mentions or `>` lines matches at all, and a draft
- * that starts with `/`, `!` or `#` is a command, never scanned.
+ * that is a `/` command or a `!` line is never scanned.
  */
 
+import { parseSlash } from '../slash-parse.js'
 import { type Analysis, analyze, inZone } from './analyze.js'
 import { FORM_OPTATIVE, FORM_POLITE, type MatchStats, matchAt } from './pattern.js'
 import type { CompiledTrigger, TriggerId, TriggerRegistry } from './registry.js'
@@ -134,9 +135,9 @@ const FILLERS = new Set([
 ])
 const REQUEST_VERBS = new Set(['can', 'could', 'would', 'will'])
 
-/** Whether a draft is a command the triggers never read: `/…`, `!…`, `#…`. */
+/** Whether a draft is a command the triggers never read: `/…` or `!…`. */
 export function isCommandDraft(draft: string): boolean {
-	return /^[/!#]/u.test(draft.trimStart())
+	return draft.trimStart().startsWith('!') || parseSlash(draft) !== null
 }
 
 export function detectTriggers(

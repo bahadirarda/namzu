@@ -27,7 +27,12 @@ import { PERMISSION_MODE_NAMES } from '../../permissions/mode-names.js'
 import type { SessionSkillShell } from '../../skills/skill-shell.js'
 import { type SkillInfo, discoverSkills, loadSkillFile } from '../../skills/store.js'
 import { namzuHomePath } from '../state/home.js'
-import { type AgentHooksCarrier, type RefusedAgent, vetAgentHooks } from './agent-hooks.js'
+import {
+	type AgentHooksCarrier,
+	type ApprovedAgentHooks,
+	type RefusedAgent,
+	vetAgentHooks,
+} from './agent-hooks.js'
 
 export type { AgentFileDefinition, SkippedAgentFile } from '@namzu/sdk'
 
@@ -104,6 +109,7 @@ export async function discoverAgentDefinitions(opts: {
 	readonly hooks?: {
 		readonly hooksSwitch?: HooksSwitch | undefined
 		readonly projectTrusted: boolean
+		readonly approved?: ApprovedAgentHooks
 	}
 	/**
 	 * Runs the shell commands a preloaded skill holds, as part of loading it into the agent's
@@ -163,6 +169,7 @@ export async function discoverAgentDefinitions(opts: {
 	const vetted = vetAgentHooks([...byName.values()], {
 		hooksSwitch: opts.hooks?.hooksSwitch,
 		projectTrusted: opts.hooks?.projectTrusted ?? true,
+		...(opts.hooks?.approved ? { approved: opts.hooks.approved } : {}),
 	})
 	const found = {
 		definitions: [...vetted.offered],

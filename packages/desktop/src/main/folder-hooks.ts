@@ -211,11 +211,75 @@ export function findingsFromReport(report: HooksReport, folder: string): AutoRun
 	return found
 }
 
-/** The title the dialog's own parser gives its line about `hooks`; the engine's answer replaces it. */
+/** The titles the dialog's own parser gives its lines; the engine's answer replaces them. */
 const OWN_HOOKS_TITLE = 'Commands that run by themselves'
+const OWN_SERVERS_TITLE = 'Tools it can start'
+
+/** An entry of the folder's files as the person saw it, so a yes holds for that and nothing else. */
+export interface ShownEntry {
+	key: string
+	fingerprint: string
+}
+
+type ServerRow = NonNullable<HooksReport['servers']>[number]
+
+/** The engine's tool servers, by the settings file that declares them. */
+function serversByFile(report: HooksReport): Map<string, ServerRow[]> {
+	const byFile = new Map<string, ServerRow[]>()
+	for (const server of report.servers ?? []) {
+		const rows = byFile.get(server.file) ?? []
+		rows.push(server)
+		byFile.set(server.file, rows)
+	}
+	return byFile
+}
+
+/**
+ * One finding per settings file, listing the servers the engine would start: the dialog's own
+ * parser does not follow a shortcut, and a yes must not reach a server it did not show.
+ */
+function serverFindings(report: HooksReport): AutoRunFinding[] {
+	return [...serversByFile(report)].map(([file, rows]) => ({
+		label: `${plural(rows.length, 'tool it can start (an MCP server)', 'tools it can start (MCP servers)')} in ${file}`,
+		title: `${OWN_SERVERS_TITLE}, from ${file}`,
+		lines: capped(
+			rows.map(
+				(server) =>
+					`${server.name}: ${server.runs}${server.approval.state === 'off' ? ' · off now' : ''}`,
+			),
+			rows.length,
+		),
+	}))
+}
+
+/** How many lines of one source the dialog shows; `capped` counts the rest. */
+const SHOWN_PER_SOURCE = 8
+
+/**
+ * The entries the dialog puts in front of the person: the hooks of each source it lists and the
+ * tool servers of each settings file, as far as the lines go. One that was turned off stays off.
+ */
+export function shownEntries(report: HooksReport, folder: string): ShownEntry[] {
+	const bySource = new Map<string, number>()
+	const out: ShownEntry[] = []
+	const take = (source: string, approval: HookRow['approval']) => {
+		const seen = bySource.get(source) ?? 0
+		bySource.set(source, seen + 1)
+		if (seen < SHOWN_PER_SOURCE && approval && approval.state !== 'off')
+			out.push({ key: approval.key, fingerprint: approval.fingerprint })
+	}
+	for (const row of report.hooks)
+		if (startsInFolder(row, folder))
+			take(`hook\u0000${row.origin.kind}\u0000${row.origin.label}`, row.approval)
+	for (const [file, rows] of serversByFile(report))
+		for (const server of rows) take(`server\u0000${file}`, server.approval)
+	return out
+}
 
 export interface FolderFindings {
 	found: AutoRunFinding[]
+	/** What a yes to the dialog approves; absent when nothing needs a yes of its own. */
+	approve?: ShownEntry[]
 	/** The engine could not list the folder's hooks, so the list may leave some out. */
 	incomplete?: true
 }
@@ -231,9 +295,18 @@ export async function inspectFolderWithHooks(
 		read(folder, signal).catch(() => undefined),
 	])
 	if (!report) return { found: own, incomplete: true }
+	const approve = shownEntries(report, folder)
 	return {
+		...(approve.length > 0 ? { approve } : {}),
 		found: [
-			...own.filter((item) => item.title !== OWN_HOOKS_TITLE),
+			// An engine that lists no server leaves the dialog's own reading of them in place; a yes
+			// then approves none.
+			...own.filter(
+				(item) =>
+					item.title !== OWN_HOOKS_TITLE &&
+					!(item.title === OWN_SERVERS_TITLE && report.servers !== undefined),
+			),
+			...serverFindings(report),
 			...findingsFromReport(report, folder),
 		],
 	}

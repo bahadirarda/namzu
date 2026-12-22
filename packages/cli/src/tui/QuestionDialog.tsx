@@ -17,8 +17,10 @@
 import { Box, Text, useInput, useWindowSize } from 'ink'
 import { useRef, useState } from 'react'
 
+import { PROJECT_MCP_QUESTION_ID } from '../integrations/mcp/live-project-approval.js'
 import { SELECTED_DESCRIPTION_LINES } from './ChoicePicker.js'
 import type { QuestionAnswer, UserQuestion } from './agent.js'
+import { consentPress } from './consent-timing.js'
 import { fitHints } from './key-hints.js'
 import {
 	type DialogQuestion,
@@ -107,6 +109,12 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 	})
 	const [, redraw] = useState(0)
 	const done = useRef(false)
+	/**
+	 * A project's approval card arrives by itself, over whatever the person was typing: an answer
+	 * that is saved waits out the settle window every consent screen waits out. Leaving does not.
+	 */
+	const consent = question.questionId === PROJECT_MCP_QUESTION_ID
+	const shownAt = useRef<number | null>(consent ? Date.now() : null)
 	const s = state.current
 
 	const picks = (): QuestionPicks => ({ picked: s.picked, text: s.text })
@@ -248,6 +256,7 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 			finish({ kind: 'skip' })
 			return
 		}
+		const deliberate = !consent || consentPress(shownAt, Date.now())
 		if (s.tab === count) {
 			const choose = (index: number) => {
 				if (index === 0) submit()
@@ -262,6 +271,8 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 			redraw((n) => n + 1)
 			return
 		}
+		const mayChoose = (on: DialogQuestion, row: Row): boolean =>
+			deliberate || (row.kind === 'option' && on.options[row.index]?.id === 'later')
 		const item = items[s.tab] as DialogQuestion
 		const rows = rowsOf(item, discussable)
 		const at = s.tab
@@ -276,11 +287,15 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 			s.cursors[at] = Math.min(rows.length - 1, cursor + 1)
 		} else if (key.return || (input === ' ' && item.multiSelect)) {
 			const row = rows[cursor]
-			if (row) activate(item, row)
+			if (row && mayChoose(item, row)) activate(item, row)
 		} else if (/^[1-9]$/.test(input) && Number(input) <= rows.length) {
-			s.cursors[at] = Number(input) - 1
 			const row = rows[Number(input) - 1]
-			if (row) activate(item, row)
+			if (row && mayChoose(item, row)) {
+				s.cursors[at] = Number(input) - 1
+				// On a card that arrived by itself a number only moves there: what the row
+				// would do is shown and Enter confirms it, so no remembered number answers it.
+				if (!consent) activate(item, row)
+			}
 		}
 		settle()
 		redraw((n) => n + 1)

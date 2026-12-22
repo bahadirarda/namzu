@@ -9,11 +9,14 @@ const ANY_CHIP = /\[(?:Pasted text #(\d+)(?: \+\d+ lines)?|(?:Image|Document) #\
 const ATTACHMENT_MARKER = /\[(Image|Document) #(\d+)\]/g
 
 /** A paste longer than this many characters becomes a chip. */
-export const PASTE_CHIP_CHARS = 800
+export const PASTE_CHIP_CHARS = 1000
 
-/** More newlines than this becomes a chip: min(rows - 10, 2). */
+/**
+ * More newlines than this becomes a chip: a paste of up to ten lines stays in
+ * the box as typed. Only a window under 19 rows lowers it.
+ */
 export function pasteChipLines(rows: number): number {
-	return Math.min(rows - 10, 2)
+	return Math.max(2, Math.min(rows - 10, 9))
 }
 
 export function isChipPaste(text: string, rows: number): boolean {

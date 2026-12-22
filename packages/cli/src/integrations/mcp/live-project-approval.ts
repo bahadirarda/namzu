@@ -1,14 +1,26 @@
+import { statSync } from 'node:fs'
+import { relative } from 'node:path'
+
 import { customisationLocked } from '../../config/customisation-lock.js'
+import {
+	answerFolderEntries,
+	folderEntryTitle,
+	readFolderEntries,
+} from '../../config/folder-entries.js'
 import { loadConfig, pendingProjectMcpServers } from '../../config/load.js'
+import { folderConfigFiles } from '../../config/project-files.js'
 import type { QuestionFn } from '../../tui/agent.js'
 import { scriptText } from '../../tui/terminal-display.js'
 import { resolveNamzuHome } from '../state/home.js'
+import { projectCarrierPaths } from '../trust/project-carriers.js'
+import type { JudgedProjectEntry } from '../trust/project-entries.js'
 import { variablesInHeaders } from './plugin-remote.js'
 import {
 	approveShownMcpServers,
 	declineShownMcpServer,
 	fingerprintMcpServer,
 	isProjectMcpServerDeclined,
+	mcpApprovalsPath,
 } from './project-approval.js'
 import type { McpServerSpec } from './servers.js'
 
@@ -22,6 +34,13 @@ interface ProjectMcpReviewOptions {
 	readonly isShadowed?: (name: string) => boolean
 	readonly start: (name: string, spec: McpServerSpec) => void
 	readonly onError?: (error: unknown) => void
+	/** Entries of the folder's settings the person was already asked about in this run. */
+	readonly asked?: ReadonlySet<string>
+}
+
+/** An entry as it reads now: a changed one is another, and is asked about again. */
+export function entryId(entry: { readonly key: string; readonly fingerprint: string }): string {
+	return `entry:${entry.key}:${entry.fingerprint}`
 }
 
 /** One screen's review queue. Temporarily skipped entries can be asked about in a later session. */
@@ -34,11 +53,103 @@ export function projectMcpReview(options: ProjectMcpReviewOptions) {
 	let lastError: string | undefined
 	const lifetime = new AbortController()
 	let checking = false
+	let filesRead: string | undefined
+	let waitingEntries: readonly JudgedProjectEntry[] = []
+
+	/**
+	 * The folder's settings, skill and agent files and the answers, as a cheap mark of whether to
+	 * read them again.
+	 */
+	const filesNow = (): string =>
+		[
+			...folderConfigFiles(cwd).map((file) => file.path),
+			...projectCarrierPaths(cwd),
+			mcpApprovalsPath(home),
+		]
+			.map((path) => {
+				try {
+					const found = statSync(path)
+					return `${found.mtimeMs}:${found.size}`
+				} catch {
+					return '-'
+				}
+			})
+			.join('|')
+
+	/**
+	 * Ask about one hook or tool server of the folder's own files that is new or changed, the way
+	 * `.mcp.json` servers are asked about. True when a question was put.
+	 */
+	const reviewFolderEntry = async (): Promise<boolean> => {
+		const mark = filesNow()
+		if (mark !== filesRead) {
+			filesRead = mark
+			waitingEntries = readFolderEntries({ cwd, ...(profile ? { profile } : {}) }).filter(
+				(entry) => entry.state === 'waiting',
+			)
+		}
+		const entry = waitingEntries.find((candidate) => {
+			const id = entryId(candidate)
+			return !seen.has(id) && !options.asked?.has(id)
+		})
+		if (!entry) return false
+		const from = scriptText(relative(cwd, entry.file) || entry.file)
+		const preview = `${scriptText(folderEntryTitle(entry))}\n${scriptText(entry.runs)}`
+		const needsTerminal = Buffer.byteLength(preview) > 4_000
+		const server = entry.kind === 'server'
+		const answer = await options.ask(
+			{
+				questionId: PROJECT_MCP_QUESTION_ID,
+				header: server ? 'Tool server approval' : 'Hook approval',
+				question: needsTerminal
+					? `Review a ${server ? 'tool server' : 'hook'} from ${from} with namzu hooks approve in your own terminal to see all of it.`
+					: server
+						? `Start the new or changed tool server ${scriptText(entry.name ?? '', { maxCells: 64 })} from ${from}?`
+						: `Run the new or changed hook from ${from}?`,
+				// The card arrives by itself: Enter leaves the entry waiting, a number only moves.
+				options: [
+					{ id: 'later', label: 'Not now', description: 'Leave it waiting. It does not run.' },
+					{ id: 'never', label: 'Never', description: 'Turn it off and stop asking.' },
+					...(needsTerminal
+						? []
+						: [
+								{
+									id: 'approve',
+									label: 'Approve',
+									description: server
+										? 'Save your approval and connect this server.'
+										: 'Save your approval. It runs from your next conversation.',
+									preview,
+								},
+							]),
+				],
+				multiSelect: false,
+				allowFreeText: false,
+			},
+			lifetime.signal,
+		)
+		if (lifetime.signal.aborted || answer.kind === 'abort') return true
+		seen.set(entryId(entry), entry.fingerprint)
+		if (answer.kind !== 'answer' || answer.selectedOptionIds.length !== 1) return true
+		const [choice] = answer.selectedOptionIds
+		// The answer is bound to what was shown, so a file that changed meanwhile waits again.
+		if (choice === 'never') answerFolderEntries({ cwd }, 'off', [entry])
+		if (choice !== 'approve' || needsTerminal) return true
+		answerFolderEntries({ cwd }, 'run', [entry])
+		if (!server || !entry.name || customisationLocked('servers')) return true
+		const spec = loadConfig({ cwd, profile }).mcpServers?.[entry.name]
+		if (spec && fingerprintMcpServer(spec) === entry.fingerprint && !started.has(entry.name)) {
+			started.add(entry.name)
+			options.start(entry.name, spec)
+		}
+		return true
+	}
 
 	const check = async (): Promise<void> => {
 		if (checking || lifetime.signal.aborted || !options.canAsk()) return
 		checking = true
 		try {
+			if (await reviewFolderEntry()) return
 			const { declared, pending } = pendingProjectMcpServers({ cwd })
 			const waiting = new Set(pending)
 			const entries = Object.entries(declared).flatMap(([name, spec]) => {
@@ -102,6 +213,12 @@ export function projectMcpReview(options: ProjectMcpReviewOptions) {
 						header: 'Tool server approval',
 						question,
 						options: [
+							{ id: 'later', label: 'Not now', description: 'Leave it waiting for approval.' },
+							{
+								id: 'never',
+								label: 'Never',
+								description: 'Keep this configuration from prompting again.',
+							},
 							...(needsTerminal
 								? []
 								: [
@@ -112,12 +229,6 @@ export function projectMcpReview(options: ProjectMcpReviewOptions) {
 											preview,
 										},
 									]),
-							{ id: 'later', label: 'Not now', description: 'Leave it waiting for approval.' },
-							{
-								id: 'never',
-								label: 'Never',
-								description: 'Keep this configuration from prompting again.',
-							},
 						],
 						multiSelect: false,
 						allowFreeText: false,

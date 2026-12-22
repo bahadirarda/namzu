@@ -47,6 +47,8 @@ import type { Message, StopReason, StructuredOutputConfig, TurnId } from '@namzu
 import type { AgentEvent } from '../tui/agent.js'
 import { execResultSubtype } from './exec-result-subtype.js'
 
+import { commandConfigOptions } from '../config/command-config-options.js'
+import { readFolderEntries, waitingEntriesMessage } from '../config/folder-entries.js'
 import { pendingProjectMcpServers, takeConfigWarnings } from '../config/load.js'
 import { resolveTrustedProjectContext } from '../config/trusted-project-context.js'
 import { EXIT_BAD_CONFIG, EXIT_HANDED_BACK, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
@@ -325,6 +327,9 @@ async function execPrint(
 	} catch {
 		// A broken .mcp.json is reported by the load itself.
 	}
+	// The same for the hooks and tool servers of the folder's own files that are new or changed.
+	const left = waitingEntriesMessage(readFolderEntries({ ...commandConfigOptions(ctx), cwd }))
+	if (left) ctx.formatter.info(left)
 
 	// Project commands are code-like launch authority: discover and expand
 	// them only after the target folder has crossed the same trust boundary

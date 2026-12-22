@@ -189,6 +189,11 @@ export interface TranscriptMessage {
 }
 
 export interface TuiContext {
+	/**
+	 * How this process loads a folder's configuration (profile and launch layers). Present when the
+	 * screen should ask about a folder's new or changed hooks and tool servers before a session.
+	 */
+	readonly configOptions?: import('../config/load.js').LoadConfigOptions
 	readonly structuredOutput?: import('@namzu/sdk').StructuredOutputConfig
 	readonly cwd: string
 	readonly version: string

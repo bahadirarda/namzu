@@ -45,6 +45,7 @@ import {
 	limitSkillHooks,
 	readSkillHooks,
 } from '../../config/skill-hooks-reader.js'
+import type { CarriedHooksAnswer } from '../trust/project-entries.js'
 
 /** The events no child session ever fires: the host fires them for the main conversation. */
 const EVENTS_OF_THE_MAIN_CONVERSATION: ReadonlySet<ShellHookEvent> = new Set<ShellHookEvent>([
@@ -195,7 +196,17 @@ export interface VetOptions {
 	readonly hooksSwitch?: HooksSwitch | undefined
 	/** Whether the person trusted the folder the project's own agent files are in. */
 	readonly projectTrusted: boolean
+	/** Which of a project file's hooks the person approved; absent, all are. */
+	readonly approved?: ApprovedAgentHooks
 }
+
+/** Which of a project agent file's hooks the person approved as they read now. */
+export type ApprovedAgentHooks = (
+	agent: { readonly name: string; readonly path: string },
+	hooks: HooksConfig,
+) => CarriedHooksAnswer
+
+const WAITING_HOOKS = 'its hooks are new or changed and wait for your approval (see /hooks)'
 
 /**
  * Which agent files may be offered. A file whose guard cannot be loaded is not;
@@ -227,12 +238,19 @@ export function vetAgentHooks<
 			})
 			continue
 		}
-		if (carried.source === 'project' && !options.projectTrusted) {
-			const guards = SHELL_HOOK_EVENTS.filter(
-				(event) =>
-					isGuardHookEvent(event) &&
-					((read.hooks as unknown as Record<string, unknown[]>)[event]?.length ?? 0) > 0,
-			)
+		const answer =
+			carried.source === 'project' && options.projectTrusted && read.count > 0
+				? options.approved?.(carried, read.hooks)
+				: undefined
+		const waiting = (answer?.guards.length ?? 0) > 0
+		if (carried.source === 'project' && (!options.projectTrusted || waiting)) {
+			const guards = waiting
+				? (answer?.guards ?? [])
+				: SHELL_HOOK_EVENTS.filter(
+						(event) =>
+							isGuardHookEvent(event) &&
+							((read.hooks as unknown as Record<string, unknown[]>)[event]?.length ?? 0) > 0,
+					)
 			if (guards.length > 0) {
 				refused.push({
 					name: carried.name,
@@ -240,7 +258,9 @@ export function vetAgentHooks<
 					line: refusalLine(
 						carried.name,
 						carried.path,
-						`the folder is not trusted, so its ${guards.join(', ')} hooks cannot attach.`,
+						waiting
+							? `${WAITING_HOOKS}; it has ${guards.join(', ')} hooks.`
+							: `the folder is not trusted, so its ${guards.join(', ')} hooks cannot attach.`,
 					),
 				})
 				continue
@@ -258,6 +278,8 @@ export interface AgentHooksHostOptions {
 	readonly hookOptions: () => ShellHookOptions | undefined
 	readonly hooksSwitch: () => HooksSwitch | undefined
 	readonly projectTrusted: () => boolean
+	/** Whether the person approved a project file's hooks as they read now; absent, all are. */
+	readonly approved?: ApprovedAgentHooks
 }
 
 export interface AgentHooksHost {
@@ -312,26 +334,51 @@ export function createAgentHooksHost(options: AgentHooksHostOptions): AgentHooks
 			if (setAside) tell(cut(`Agent ${agent.name}: ${setAside}`))
 			if (read.count === 0) return none
 			const trusted = agent.source !== 'project' || options.projectTrusted()
+			// Judged on the file as written, as it was when it was listed.
+			const answer =
+				agent.source === 'project' && trusted ? options.approved?.(agent, readRaw.hooks) : undefined
+			const waiting = (answer?.guards.length ?? 0) > 0
 			const guards = SHELL_HOOK_EVENTS.filter(
 				(event) =>
 					isGuardHookEvent(event) &&
 					((read.hooks as unknown as Record<string, unknown[]>)[event]?.length ?? 0) > 0,
 			)
-			if (!trusted || !manager || !base) {
+			if (!trusted || waiting || !manager || !base) {
 				const why = !trusted
 					? 'the folder is not trusted, so its hooks cannot attach.'
-					: 'this session has no hook runtime, so its hooks cannot attach.'
+					: waiting
+						? `${WAITING_HOOKS}.`
+						: 'this session has no hook runtime, so its hooks cannot attach.'
 				if (guards.length > 0) throw new Error(refusalLine(agent.name, agent.path, why))
 				tell(cut(`Agent ${agent.name}: ${why}`))
 				return none
 			}
+			// A hook that guards nothing and was not approved costs only itself.
+			let attaching = read.hooks as unknown as Record<string, ShellHookHandler[]>
+			if (answer !== undefined && answer.held > 0) {
+				tell(
+					cut(
+						`Agent ${agent.name}: ${answer.held === 1 ? '1 of its hooks is' : `${answer.held} of its hooks are`} not attached: not approved (see /hooks).`,
+					),
+				)
+				const passed = new Set(
+					Object.entries(answer.hooks).flatMap(([event, list]) =>
+						(list ?? []).map((entry) => hookIdentity(event, entry)),
+					),
+				)
+				attaching = Object.fromEntries(
+					Object.entries(attaching).map(([event, list]) => [
+						event,
+						list.filter((entry) => passed.has(hookIdentity(event, entry as never))),
+					]),
+				)
+			}
+			if (Object.values(attaching).every((list) => list.length === 0)) return none
 			const rows: Live['rows'] = []
 			const defs: PluginHookDefinition[] = []
 			const own: { entry?: Live } = {}
 			for (const event of SHELL_HOOK_EVENTS) {
-				for (const configured of (read.hooks as unknown as Record<string, ShellHookHandler[]>)[
-					event
-				] ?? []) {
+				for (const configured of attaching[event] ?? []) {
 					const cooked: ShellHookHandler = { ...configured, source: `agent ${agent.name}` }
 					const once = cooked.once === true
 					// `once` is decided here: a hook that failed to run stays, one that ran is taken off.

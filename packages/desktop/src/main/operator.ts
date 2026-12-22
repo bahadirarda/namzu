@@ -379,6 +379,7 @@ import {
 import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { readDocumentAt, readProjectDocument } from './document-preview.js'
 import { type SleepPolicy, defaultSleepPolicy, lowOnMemory, planSleep } from './engine-sleep.js'
+import type { ShownEntry } from './folder-hooks.js'
 import { homeChange, homeChangeText, readSavedHome } from './home-change.js'
 import { jobRows, jobTail } from './job-view.js'
 import { scrub } from './kernel/log.js'
@@ -4192,6 +4193,7 @@ export class Operator {
 	async openCreatedProject(
 		path: string,
 		before: Promise<unknown> = Promise.resolve(),
+		approve?: ShownEntry[],
 	): Promise<{ row: ProjectView; ready: Promise<ProjectView> }> {
 		let register: (view: ProjectView) => void = () => undefined
 		const registered = new Promise<ProjectView>((resolveRow) => {
@@ -4200,6 +4202,7 @@ export class Operator {
 		const ready = this.openProjectDirectory(path, false, {
 			registered: (view) => register({ ...view }),
 			before,
+			...(approve ? { approve } : {}),
 		})
 		// A failure after the row went out is read from `ready`; here it must not go unhandled.
 		ready.catch(() => undefined)
@@ -4450,7 +4453,11 @@ export class Operator {
 			// created by the person's own click: either way the creation is the consent, and asking now,
 			// before the first event, keeps the window from reading it twice.
 			if (!view.trusted && !status.pal && (created || this.trustOnConnect.has(cwd))) {
-				await client.request('namzu/project/trust', { cwd, confirmed: true })
+				await client.request('namzu/project/trust', {
+					cwd,
+					confirmed: true,
+					...(created?.approve ? { approve: created.approve } : {}),
+				})
 				view.trusted = true
 				await this.recordTrustedSettings(cwd)
 				if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
@@ -4703,11 +4710,12 @@ export class Operator {
 		const known = this.projects.get(projectId)?.view ?? this.missingProjects.get(projectId)
 		return known && !known.palId && !known.isChat ? known.path : undefined
 	}
-	async trust(id: string): Promise<ProjectView> {
+	async trust(id: string, approve?: ShownEntry[]): Promise<ProjectView> {
 		const project = this.project(id)
 		await project.client.request('namzu/project/trust', {
 			cwd: project.view.path,
 			confirmed: true,
+			...(approve ? { approve } : {}),
 		})
 		project.view.trusted = true
 		project.view.settingsChanged = undefined
@@ -6546,7 +6554,28 @@ export class Operator {
 			return null
 		const report = readHooksReport(result)
 		if (!report) throw new Error('Namzu answered the hooks question in a way this app cannot read.')
-		return { report, own }
+		return { report, own, ...(!own && client.supportsHooksAnswer() ? { answers: true } : {}) }
+	}
+	/**
+	 * The person's answer for one hook or tool server of a project's own files, as the list showed
+	 * it: it holds for that fingerprint only, so an entry changed since stays waiting.
+	 */
+	async hooksAnswer(projectId: unknown, answer: unknown, entry: unknown): Promise<void> {
+		const project = this.project(projectId as string)
+		if (!project.view.trusted || project.view.palId || !project.client.supportsHooksAnswer())
+			throw new ExpectedHostAnswer('This project’s hooks cannot be approved from here.')
+		const { key, fingerprint } = (entry ?? {}) as { key?: unknown; fingerprint?: unknown }
+		if (
+			(answer !== 'run' && answer !== 'off') ||
+			typeof key !== 'string' ||
+			typeof fingerprint !== 'string'
+		)
+			throw new Error('Invalid hooks answer.')
+		await project.client.request('namzu/hooks/answer', {
+			answer,
+			confirmed: true,
+			entries: [{ key, fingerprint }],
+		})
 	}
 	/**
 	 * Approves waiting servers exactly as they were listed (name and fingerprint travel together, so
@@ -11548,7 +11577,7 @@ export class Operator {
 			...(ended ? { error: new Error(`The engine ended the reply as ${ended}.`) } : {}),
 		})
 	}
-	async cancel(sessionId: string): Promise<void> {
+	async cancel(sessionId: string, options?: { keepCommands?: boolean }): Promise<void> {
 		const session = this.session(sessionId)
 		// Written before the request goes, so a stop the engine answers before this call returns is
 		// still known to have been asked for.
@@ -11557,6 +11586,8 @@ export class Operator {
 		this.withdrawPermissions(session)
 		await session.client.request('session/cancel', {
 			sessionId: session.runtimeSessionId,
+			// An engine that does not know the field stops the command with the reply.
+			...(options?.keepCommands ? { keepCommands: true } : {}),
 		})
 		// The engine stops waiting for an answer the moment it is told to stop. A card left on
 		// screen would offer an answer to nothing, so it goes now, not when the reply settles.
@@ -11577,6 +11608,7 @@ export class Operator {
 	 * Runs a waiting message now. While a reply runs it is stopped and the message starts in its place;
 	 * a message sent into the reply that had not arrived yet starts the same way. After a stopped or
 	 * failed reply it simply starts. Without an id the oldest waiting message goes first.
+	 * This is not a Stop: a command the reply was running moves to the background and carries on.
 	 */
 	async sendNow(sessionId: string, itemId?: string): Promise<void> {
 		const session = this.session(sessionId)
@@ -11624,7 +11656,7 @@ export class Operator {
 		session.turn.setSendNowRelease(true)
 		this.state(session)
 		try {
-			await this.cancel(sessionId)
+			await this.cancel(sessionId, { keepCommands: true })
 		} catch (error) {
 			session.turn.setSendNowRelease(false)
 			throw error
@@ -12675,6 +12707,8 @@ const BACKGROUND_ENTRIES = new Set(['.git', '.DS_Store', 'desktop.ini', 'Thumbs.
 interface CreatedProjectStart {
 	registered: (view: ProjectView) => void
 	before: Promise<unknown>
+	/** The folder's hooks and tool servers the person was shown when they trusted it. */
+	approve?: ShownEntry[]
 }
 
 export async function folderHasNoWork(path: string): Promise<boolean> {

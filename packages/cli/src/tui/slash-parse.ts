@@ -28,12 +28,16 @@ export const KEYWORD_COMMANDS: readonly { readonly first: string; readonly secon
 	{ first: 'terminal', second: 'setup' },
 ]
 
-/** Returns null when the line is not a slash command. */
+/**
+ * Returns null when the line is not a slash command. A first word with a second
+ * slash is a file path or the start of a comment, and `/*` opens one: no command
+ * is spelled that way, so the line is ordinary text and is sent as written.
+ */
 export function parseSlash(line: string): ParsedSlash | null {
 	const trimmed = line.trim()
 	if (!trimmed.startsWith('/')) return null
 	const [word, ...rest] = trimmed.slice(1).split(/\s+/)
-	if (!word) return null
+	if (!word || /[/*]/u.test(word)) return null
 	const foldedWord = foldForSearch(word)
 	for (const { first, second } of KEYWORD_COMMANDS) {
 		if (foldedWord === first && foldForSearch(rest[0] ?? '') === second) {

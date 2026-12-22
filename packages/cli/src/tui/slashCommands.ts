@@ -363,7 +363,7 @@ export type SlashAction =
 			kind: 'prompt'
 			text: string
 			/** The command is a skill that carries hooks: attached when the person runs it. */
-			skillHooks?: { name: string; dirPath: string; hooksSource: string }
+			skillHooks?: { name: string; dirPath: string; hooksSource: string; source?: string }
 			/** Set when a command the person typed expanded into `text`: what `user_prompt_expansion` hooks are told. */
 			expansion?: { commandName: string; commandArgs: string; commandSource: string }
 			/** The text still holds shell commands: run them (`session.skillShell`) before it goes on. */
@@ -705,6 +705,12 @@ export function matchSlashCommands(
 	// A command the dropdown does not offer is one nobody discovers. Refused
 	// ones are offered too, carrying their reason as the description — running
 	// it prints the problem, which is how its author finds out.
+	// An unlisted command spelled out is what Enter must run: nothing longer is offered over it.
+	const unlisted = listedCommands(builtins, listing).filter(
+		(command) => command.discoverable === false,
+	)
+	if (findSlashCommand(unlisted, typed)) return []
+
 	const own: SlashCommand[] = userCommands.map((c) => ({
 		name: c.name,
 		description: c.problem
@@ -1194,6 +1200,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'settings',
+		discoverable: false,
 		modelRun: 'never',
 		immediate: (args) => args.length > 0,
 		description: 'View or change model, reasoning and permissions.',
@@ -1539,9 +1546,11 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		},
 	},
 	{
-		// Today the same copy as /branch. The name is kept for copying the
-		// conversation into a new background session, which will replace this.
+		// Today the same copy as /branch, so only /branch is listed. The name is
+		// kept for copying the conversation into a new background session, which
+		// will replace this.
 		name: 'fork',
+		discoverable: false,
 		argumentSpec: {},
 		modelRun: 'confirm',
 		// Changes which conversation is open, so it never runs over a reply: it is
@@ -1600,6 +1609,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'undo',
+		discoverable: false,
 		modelRun: 'confirm',
 		help: { usage: ['/undo'], details: ['Same as /rewind.'] },
 		description: 'Same as /rewind.',
@@ -1607,6 +1617,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'checkpoint',
+		discoverable: false,
 		modelRun: 'confirm',
 		help: { usage: ['/checkpoint'], details: ['Same as /rewind.'] },
 		description: 'Same as /rewind.',
@@ -1810,7 +1821,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		help: {
 			usage: ['/plugin', '/plugin list', '/plugin <name>'],
 			details: [
-				'One screen with three tabs: Installed (tool servers, plugins and skills), Errors (what failed to load) and Stats (what each skill costs the listing and how often it ran). ←/→ switch tabs and Esc closes. Space turns the selected plugin on or off for this conversation; Enter opens a row, and a plugin there can also be kept enabled or disabled after restart. Changes wait until the current reply has finished. Plugin loading must first be enabled in configuration. /plugins is the same command.',
+				'One screen with three tabs: Installed (tool servers, plugins and skills), Errors (what failed to load) and Stats (what each skill costs the listing and how often it ran). ←/→ switch tabs and Esc closes. Space turns the selected plugin on or off for this conversation; Enter opens a row, and a plugin there can also be kept enabled or disabled after restart. Changes wait until the current reply has finished. Plugin loading must first be enabled in configuration.',
 			],
 		},
 		action: (_ctx, args) =>
@@ -1828,6 +1839,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'plugins',
+		discoverable: false,
 		argumentSpec: { choices: ['list'] },
 		modelRun: 'never',
 		immediate: true,
@@ -2528,6 +2540,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'orchestrate',
+		discoverable: false,
 		argumentSpec: onOff,
 		modelRun: 'confirm',
 		immediate: true,
@@ -2654,6 +2667,8 @@ export interface HooksView {
 	readonly pluginEntries?: readonly PluginHookEntryView[]
 	/** What could not be loaded from the hook entries plugins ship. */
 	readonly pluginProblems?: readonly (PluginHookProblem & { readonly plugin: string })[]
+	/** The folder's hooks and tool servers that are new, changed or turned off, one line each. */
+	readonly heldBack?: readonly string[]
 	/** A switch that left hooks out of the list. */
 	readonly switch?: HooksSwitch
 	/** Hooks the files declared that could not be loaded, and settings not acted on; absent, what the config reader recorded. */
@@ -2847,9 +2862,17 @@ export function renderHooks(hooks: HooksConfig | undefined, view: HooksView = {}
 	const problems = view.problems ?? hookConfigProblems()
 	const lines: string[] = []
 	if (view.switch) lines.push(hooksSwitchLine(view.switch))
+	const heldBack = view.heldBack ?? []
+	if (heldBack.length > 0) {
+		lines.push(
+			'Not run from this folder. namzu hooks, in your own terminal, approves or turns off each:',
+			...heldBack.map((line) => `  ${line}`),
+		)
+	}
 	const skillLines = view.skillHooks ? skillHookLines(view.skillHooks, view.switch) : []
 	const agentLines = view.agentHooks ? agentHookLines(view.agentHooks, view.switch) : []
 	if (
+		heldBack.length === 0 &&
 		events.length === 0 &&
 		pluginHooks.length === 0 &&
 		pluginEntries.length === 0 &&
@@ -3846,6 +3869,7 @@ export function runSlash(
 									name: user.name,
 									dirPath: dirname(user.path),
 									hooksSource: user.hooksSource,
+									...(user.shellOrigin ? { source: user.shellOrigin } : {}),
 								},
 							}
 						: {}),

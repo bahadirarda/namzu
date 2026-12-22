@@ -397,6 +397,7 @@ const api: DesktopApi = {
 	mcpServerAction: (id, name, action) => invoke('mcpServerAction', id, name, action),
 	mcpServers: (id) => invoke('mcpServers', id),
 	hooksView: (id) => invoke('hooksView', id),
+	hooksAnswer: (id, answer, entry) => invoke('hooksAnswer', id, answer, entry),
 	scheduleJobs: () => invoke('scheduleJobs'),
 	scheduleJob: (id) => invoke('scheduleJob', id),
 	scheduleHistory: (id, limit) => invoke('scheduleHistory', id, limit),

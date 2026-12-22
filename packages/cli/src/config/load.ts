@@ -61,7 +61,7 @@ import {
 	CREDENTIAL_STORE_ENV,
 	parseCredentialStoreChoice,
 } from '../integrations/credentials/mode.js'
-import { splitProjectMcpServers } from '../integrations/mcp/project-approval.js'
+import { settingsBaseline, splitProjectMcpServers } from '../integrations/mcp/project-approval.js'
 import type { McpServersConfig } from '../integrations/mcp/servers.js'
 import {
 	McpServerFileError,
@@ -70,6 +70,14 @@ import {
 	strictServerProblem,
 } from '../integrations/mcp/shared-file.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
+import {
+	type JudgedProjectEntry,
+	type ProjectEntry,
+	judgeProjectEntries,
+	projectHookEntry,
+	projectServerEntry,
+} from '../integrations/trust/project-entries.js'
+import { readTrustedDirsAtStateRoot } from '../integrations/trust/store.js'
 import { isWorkflowSizeGuideline } from '../integrations/workflows/size.js'
 import { isFormatName } from '../output/index.js'
 import {
@@ -397,6 +405,10 @@ function resolveConfigWithProvenance(
 	const sharedMcpPath = resolve(cwd, PROJECT_MCP_FILE)
 
 	const managedPath = opts.managedPath ?? MANAGED_CONFIG_PATH
+	const namzuHome = resolveNamzuHome({ ...(opts.home ? { home: opts.home } : {}), env })
+	// Noted at the first run that knows of it, so that what a trusted folder already held then
+	// is not asked about, and what arrives later is.
+	settingsBaseline(namzuHome, () => readTrustedDirsAtStateRoot(namzuHome))
 
 	// `decision: true` is the shorthand for the decision model the person connected from the
 	// terminal: it becomes that connection's block, or nothing when none is connected (the
@@ -455,27 +467,6 @@ function resolveConfigWithProvenance(
 			? readJsonIfExists(file.path, folderFileLabel(file), PROJECT_DROPPED_KEYS, strict)
 			: {},
 	}))
-	// `.mcp.json`: the project's shared tool servers. Read under the same trust
-	// as the project files, so a folder nobody has trusted starts none of
-	// them. A server a project file also names keeps that file's entry; the
-	// rest are added, to each project file that declares servers, so the
-	// later one does not drop them.
-	// A server in it starts only once the person approved that server for this
-	// folder (and the entry still reads as it did then).
-	const sharedServers = mode.includeProject
-		? approvedSharedServers(
-				readSharedMcpServers(sharedMcpPath, strict),
-				resolveNamzuHome({ ...(opts.home ? { home: opts.home } : {}), env }),
-				cwd,
-			)
-		: undefined
-	const projectDeclaresServers = projectCfgs.some(({ config }) => config.mcpServers !== undefined)
-	if (sharedServers) {
-		for (const { config } of projectCfgs) {
-			if (config.mcpServers !== undefined)
-				config.mcpServers = { ...sharedServers, ...config.mcpServers }
-		}
-	}
 	// The project's own files that git ignores: a person's answers for this
 	// folder. Read under the same trust as the project files and held to the
 	// same limits, since a folder that arrives as an archive can carry one.
@@ -504,6 +495,62 @@ function resolveConfigWithProvenance(
 		new Set(folderCfgs.map(({ file }) => file.path)),
 	)
 
+	// A hook or a tool server a folder's own settings declare starts only once the person
+	// approved it as it reads now (`../integrations/trust/project-entries.ts`); the rest are
+	// left out here, so no session and no run can start them.
+	const settings = judgeFolderSettings(
+		namzuHome,
+		cwd,
+		mode.includeProject
+			? [
+					...folderCfgs.map(({ config, file }) => ({ config, path: file.path })),
+					...profiles.flatMap((layer) => {
+						const source = layer.sourceFor('hooks')
+						return source.kind === 'profile' && source.repository
+							? [{ config: layer.config as MutableConfig, path: source.path }]
+							: []
+					}),
+				]
+			: [],
+		mode.includeProject
+			? folderCfgs.flatMap(({ config, file }) =>
+					Object.values(config.profiles ?? {}).map((profile) => ({
+						config: profile as MutableConfig,
+						path: file.path,
+					})),
+				)
+			: [],
+	)
+	for (const { config } of folderCfgs) keepApprovedServers(config, settings.servers)
+	const approvedProfiles = profiles.map((layer): ConfigLayer => {
+		const source = layer.sourceFor('mcpServers')
+		if (source.kind !== 'profile' || !source.repository) return layer
+		const config = { ...(layer.config as MutableConfig) }
+		keepApprovedServers(config, settings.servers)
+		return { config, sourceFor: layer.sourceFor }
+	})
+
+	// `.mcp.json`: the project's shared tool servers. Read under the same trust
+	// as the project files, so a folder nobody has trusted starts none of
+	// them. A server a project file also names keeps that file's entry; the
+	// rest are added, to each project file that declares servers, so the
+	// later one does not drop them.
+	// A server in it starts only once the person approved that server for this
+	// folder (and the entry still reads as it did then).
+	const sharedServers = mode.includeProject
+		? approvedSharedServers(
+				readSharedMcpServers(sharedMcpPath, strict),
+				resolveNamzuHome({ ...(opts.home ? { home: opts.home } : {}), env }),
+				cwd,
+			)
+		: undefined
+	const projectDeclaresServers = projectCfgs.some(({ config }) => config.mcpServers !== undefined)
+	if (sharedServers) {
+		for (const { config } of projectCfgs) {
+			if (config.mcpServers !== undefined)
+				config.mcpServers = { ...sharedServers, ...config.mcpServers }
+		}
+	}
 	const folderLayers: readonly ConfigLayer[] = [
 		constantLayer(DEFAULT_CONFIG, { kind: 'default' }),
 		constantLayer(userCfg, { kind: 'user-file', path: userPath }),
@@ -539,7 +586,7 @@ function resolveConfigWithProvenance(
 		// deliberate choice about a set of settings, so it beats the ambient
 		// values in the file it came from; a variable is a statement about this
 		// one shell, so it beats the profile.
-		...profiles,
+		...approvedProfiles,
 		{
 			config: envCfg,
 			sourceFor: (key) => {
@@ -580,6 +627,7 @@ function resolveConfigWithProvenance(
 		managedCfg,
 		managedPath,
 		locked.includes('hooks'),
+		settings.entries,
 	)
 	assertAutoModelHasDefault(merged.config, merged.provenance)
 	// Plugins are on unless a layer says `enabled: false`. A plugin a project
@@ -4358,6 +4406,11 @@ export interface DeclaredHooks {
 	}
 	/** Project or local files that set `disableHooks: true`, which is ignored there. Present only when there are some. */
 	readonly ignoredDisableHooks?: readonly ConfigSource[]
+	/**
+	 * Every hook and tool server the folder's own settings declare, with the person's answer for
+	 * each. Only an approved one is attached; `layers` still holds them all.
+	 */
+	readonly projectEntries?: readonly JudgedProjectEntry[]
 }
 
 let hookLayerSink: ((declared: DeclaredHooks) => void) | undefined
@@ -4383,6 +4436,7 @@ function withAssembledHooks(
 	managedCfg: MutableConfig,
 	managedPath: string,
 	pluginOnly = false,
+	projectEntries: readonly JudgedProjectEntry[] = [],
 ): { config: NamzuCliConfig; provenance: ConfigProvenance } {
 	const hookLayers: DeclaredHookLayer[] = []
 	let lastSource: ConfigSource | undefined
@@ -4419,8 +4473,17 @@ function withAssembledHooks(
 		layers: hookLayers,
 		switches,
 		...(ignoredDisableHooks.length > 0 ? { ignoredDisableHooks } : {}),
+		...(projectEntries.length > 0 ? { projectEntries } : {}),
 	})
-	const assembled = assembleHooks(hookLayers, switches)
+	const approved = new Set(
+		projectEntries.filter((entry) => entry.state === 'approved').map((entry) => entry.key),
+	)
+	const assembled = assembleHooks(
+		hookLayers.map((layer) =>
+			isProjectSource(layer.source) ? approvedHookLayer(layer, approved) : layer,
+		),
+		switches,
+	)
 	const { hooks: _replaced, ...rest } = merged.config
 	return {
 		config: assembled.hooks !== undefined ? { ...rest, hooks: assembled.hooks } : rest,
@@ -4429,6 +4492,92 @@ function withAssembledHooks(
 				? { ...merged.provenance, hooks: lastSource }
 				: merged.provenance,
 	}
+}
+
+/** A folder's layer with only the hooks the person approved. */
+function approvedHookLayer(
+	layer: DeclaredHookLayer,
+	approved: ReadonlySet<string>,
+): DeclaredHookLayer {
+	const hooks: Record<string, HookEntry[]> = {}
+	for (const [event, entries] of Object.entries(layer.hooks ?? {})) {
+		const kept = (entries ?? []).filter((entry) =>
+			approved.has(projectHookEntry('settings', '', event, entry).key),
+		)
+		if (kept.length > 0) hooks[event] = kept
+	}
+	return { ...layer, hooks: hooks as HooksConfig }
+}
+
+/** Every hook and tool server the layers declare. */
+function declaredEntries(
+	layers: readonly { readonly config: MutableConfig; readonly path: string }[],
+): ProjectEntry[] {
+	const declared: ProjectEntry[] = []
+	for (const { config, path } of layers) {
+		for (const [event, entries] of Object.entries(config.hooks ?? {})) {
+			for (const entry of entries ?? [])
+				declared.push(projectHookEntry('settings', path, event, entry))
+		}
+		for (const [name, spec] of Object.entries(config.mcpServers ?? {}))
+			declared.push(projectServerEntry(path, name, spec))
+	}
+	return declared
+}
+
+/** One tool server declaration: its name and what it says, so one is never taken for another. */
+function serverDeclaration(entry: { readonly key: string; readonly fingerprint: string }): string {
+	return `${entry.key}\0${entry.fingerprint}`
+}
+
+/**
+ * Every hook and tool server the folder's layers declare, judged; `servers` are the approved
+ * declarations. `profiles` are those of every profile the folder's files declare, selected or not.
+ */
+function judgeFolderSettings(
+	namzuHome: string,
+	cwd: string,
+	layers: readonly { readonly config: MutableConfig; readonly path: string }[],
+	profiles: readonly { readonly config: MutableConfig; readonly path: string }[],
+): { entries: readonly JudgedProjectEntry[]; servers: ReadonlySet<string> } {
+	const judged = judgeProjectEntries(
+		namzuHome,
+		cwd,
+		'settings',
+		declaredEntries(layers),
+		declaredEntries(profiles),
+	)
+	// A later declaration of a server's name replaces an earlier one, so once the later one is
+	// approved there is nothing to ask about the earlier one.
+	const last = new Map(
+		judged.filter((entry) => entry.kind === 'server').map((entry) => [entry.key, entry]),
+	)
+	const entries = judged.filter((entry) => {
+		const winner = entry.kind === 'server' ? last.get(entry.key) : undefined
+		return winner === undefined || winner === entry || winner.state !== 'approved'
+	})
+	return {
+		entries,
+		servers: new Set(
+			entries
+				.filter((entry) => entry.kind === 'server' && entry.state === 'approved')
+				.map(serverDeclaration),
+		),
+	}
+}
+
+/**
+ * Leave a folder layer with its approved tool servers only. A table that held servers and has
+ * none left says nothing, so the layers below it show through.
+ */
+function keepApprovedServers(config: MutableConfig, approved: ReadonlySet<string>): void {
+	const declared = Object.entries(config.mcpServers ?? {})
+	const kept = declared.filter(([name, spec]) =>
+		approved.has(serverDeclaration(projectServerEntry('', name, spec))),
+	)
+	if (kept.length === declared.length) return
+	if (kept.length === 0) delete config.mcpServers
+	else config.mcpServers = Object.fromEntries(kept) as McpServersConfig
 }
 
 /**

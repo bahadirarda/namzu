@@ -234,6 +234,12 @@
 			"reason": "the one JSON value `namzu hooks --json` prints for a script to parse; stderr carries NDJSON log records, so no log line lands on this channel."
 		},
 		{
+			"file": "packages/cli/src/commands/hooks.ts",
+			"symbol": "process.stderr.write",
+			"count": 1,
+			"reason": "a bare `namzu hooks approve` at a terminal prints what it would approve on stderr before it asks, so stdout keeps only the formatter's answer; it is the question the person is asked, not a log."
+		},
+		{
 			"file": "packages/cli/src/commands/peers.ts",
 			"symbol": "process.stdout.write",
 			"count": 2,

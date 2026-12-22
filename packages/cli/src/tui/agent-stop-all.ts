@@ -36,8 +36,17 @@ export type StopAllStep =
 	| { readonly kind: 'arm'; readonly notice: string; readonly footerMs: number }
 	| { readonly kind: 'stop'; readonly notice: string }
 
-/** The transcript row after the second press (a red dot, "All background agents stopped"). */
+/** The transcript row after the second press when every stop was confirmed (a red dot). */
 export const STOP_ALL_DONE_TEXT = 'All background agents stopped'
+
+/**
+ * The transcript row once the stops have answered: it claims only the ones that were confirmed.
+ */
+export function stopAllRow(requested: number, stopped: number): string {
+	if (stopped >= requested) return STOP_ALL_DONE_TEXT
+	if (stopped === 0) return 'No background agent was stopped. See /tasks.'
+	return `Stopped ${stopped} of ${requested} background agents. See /tasks for the rest.`
+}
 
 /** What one press of the chord does, given how many agents could be stopped and whether it is armed. */
 export function stopAllStep(running: number, armed: boolean): StopAllStep {

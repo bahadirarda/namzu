@@ -13,23 +13,23 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 
-import {
-	hookModuleConsentEntry,
-	locateHookModule,
-	parseAgentMarkdown,
-	scanHookModule,
-} from '@namzu/sdk'
+import { hookModuleConsentEntry, locateHookModule, scanHookModule } from '@namzu/sdk'
 
 import { hooksOfElement } from '../../config/hook-common-shape.js'
+import { readPluginHookEntries } from '../../config/load.js'
 import { folderConfigFiles } from '../../config/project-files.js'
-import { readSkillHooks, withoutSessionStart } from '../../config/skill-hooks-reader.js'
-import { discoverSkills } from '../../skills/store.js'
+import type { HookEntry } from '../../config/schema.js'
 import { fingerprintMcpServer } from '../mcp/project-approval.js'
 import { PROJECT_MCP_FILE, parseMcpServerFile } from '../mcp/shared-file.js'
 import { readInstallManifest } from '../plugins/install-manifest.js'
 import { isPluginId, readInstalledPlugins, samePath, splitPluginId } from '../plugins/records.js'
 import { resolveNamzuHome } from '../state/home.js'
-import { readAgentHooks } from '../subagents/agent-hooks.js'
+import {
+	type HookCarrier,
+	projectAgentHookCarriers,
+	projectSkillHookCarriers,
+} from './project-carriers.js'
+import { type ProjectEntry, projectHookEntry, projectServerEntry } from './project-entries.js'
 
 /** Rules shown before the rest are counted. */
 export const MAX_SHOWN_GRANT_RULES = 8
@@ -49,6 +49,8 @@ export interface HookGrant {
 	readonly event: string
 	/** What it runs or reaches: the command (and arguments), `POST <address>`, or the start of its prompt. */
 	readonly runs: string
+	/** The entry accepting the screen approves; absent where nothing needs a yes of its own. */
+	readonly approve?: ProjectEntry
 }
 
 /** The longest text one shown hook carries. */
@@ -79,6 +81,12 @@ export interface FolderGrants {
 	readonly directories: readonly string[]
 	/** Tool servers the folder's shared file declares; approving the folder approves these. */
 	readonly toolServers: readonly ToolServerGrant[]
+	/** Tool servers the folder's settings files declare; approving the folder approves the shown ones. */
+	readonly settingsServers?: readonly {
+		readonly name: string
+		readonly runs: string
+		readonly approve: ProjectEntry
+	}[]
 	/** Hooks the folder's own files declare, in file order; they run on events once the folder is trusted. */
 	readonly hooks: readonly HookGrant[]
 	/** Plugins the folder's settings files turn on or off here. */
@@ -111,15 +119,48 @@ function describeRuns(entry: unknown): string {
 	return 'unknown'
 }
 
+/**
+ * The entries one element of a hooks list reads as, through the reader config files use: a group
+ * element reads as several. None when it does not read, which the real load reports.
+ */
+function configEntries(file: string, event: string, element: unknown): ProjectEntry[] {
+	try {
+		const read = readPluginHookEntries(
+			{ [event]: [element] },
+			{ file, path: file },
+			() => undefined,
+		)
+		return Object.entries(read).flatMap(([target, entries]) =>
+			((entries ?? []) as readonly HookEntry[]).map((entry) =>
+				projectHookEntry('settings', file, target, entry),
+			),
+		)
+	} catch {
+		return []
+	}
+}
+
 /** The hooks a config object declares, each as what it would run; unreadable shapes are skipped. */
-function describeHooks(config: Record<string, unknown>): HookGrant[] {
+function describeHooks(
+	config: Record<string, unknown>,
+	/** Present where each entry needs a yes of its own. */
+	file?: string,
+): HookGrant[] {
 	const hooks = config.hooks
 	if (hooks === null || typeof hooks !== 'object' || Array.isArray(hooks)) return []
 	const out: HookGrant[] = []
 	for (const [event, entries] of Object.entries(hooks)) {
 		if (!Array.isArray(entries)) continue
 		// A list of groups (the common shape) is read through to the hooks inside.
-		for (const entry of entries.flatMap(hooksOfElement)) {
+		const elements = entries.flatMap((element) => {
+			const inner = hooksOfElement(element)
+			const read = file === undefined ? [] : configEntries(file, event, element)
+			return inner.map((entry, at) => ({
+				entry,
+				approve: read.length === inner.length ? read[at] : undefined,
+			}))
+		})
+		for (const { entry, approve } of elements) {
 			if (entry === null || typeof entry !== 'object') continue
 			const spec = entry as Record<string, unknown>
 			let runs: string | undefined
@@ -148,6 +189,7 @@ function describeHooks(config: Record<string, unknown>): HookGrant[] {
 			out.push({
 				event,
 				runs: flat.length > MAX_HOOK_RUNS_CHARS ? `${flat.slice(0, MAX_HOOK_RUNS_CHARS)}…` : flat,
+				...(approve ? { approve } : {}),
 			})
 		}
 	}
@@ -253,6 +295,20 @@ function describePluginModule(folder: string, label: string): HookGrant | undefi
 	}
 }
 
+/** The grants of one skill or agent file, each with the entry a yes to the screen approves. */
+function carrierGrants(carrier: HookCarrier, lost: string): HookGrant[] {
+	const out: HookGrant[] = carrier.entries.map((entry) => ({
+		event: `${entry.event} (${carrier.unit})`,
+		runs:
+			entry.runs.length > MAX_HOOK_RUNS_CHARS
+				? `${entry.runs.slice(0, MAX_HOOK_RUNS_CHARS)}…`
+				: entry.runs,
+		approve: entry,
+	}))
+	if (carrier.guardLost) out.push({ event: carrier.unit, runs: lost })
+	return out
+}
+
 /**
  * The hooks the folder's own skills carry, each as what it would run. They
  * attach when a skill is used and not before, and the folder's skills are read
@@ -260,22 +316,9 @@ function describePluginModule(folder: string, label: string): HookGrant | undefi
  * they run commands by themselves once the folder is trusted.
  */
 function describeSkillHooks(cwd: string): HookGrant[] {
-	const out: HookGrant[] = []
-	for (const skill of discoverSkills({ cwd })) {
-		if (skill.source !== 'project' || skill.hooksSource === undefined) continue
-		const read = withoutSessionStart(readSkillHooks(skill.hooksSource, `skill ${skill.name}`))
-		const config: Record<string, unknown> = { hooks: read.hooks }
-		for (const grant of describeHooks(config)) {
-			out.push({ ...grant, event: `${grant.event} (skill ${skill.name})` })
-		}
-		if (read.guardLost) {
-			out.push({
-				event: `skill ${skill.name}`,
-				runs: 'hooks that cannot be loaded; its tools are not pre-approved',
-			})
-		}
-	}
-	return out
+	return projectSkillHookCarriers({ cwd }).flatMap((carrier) =>
+		carrierGrants(carrier, 'hooks that cannot be loaded; its tools are not pre-approved'),
+	)
 }
 
 /**
@@ -284,39 +327,9 @@ function describeSkillHooks(cwd: string): HookGrant[] {
  * before. Read as text only, never run.
  */
 function describeAgentHooks(cwd: string): HookGrant[] {
-	const out: HookGrant[] = []
-	const dir = join(cwd, '.namzu', 'agents')
-	let files: string[]
-	try {
-		files = readdirSync(dir, { withFileTypes: true })
-			.filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
-			.map((entry) => entry.name)
-			.sort()
-	} catch {
-		return out
-	}
-	for (const file of files) {
-		const path = join(dir, file)
-		let text: string
-		try {
-			text = readFileSync(path, 'utf8')
-		} catch {
-			continue
-		}
-		const found = parseAgentMarkdown(text, path, 'project')
-		if ('reason' in found || found.hooksSource === undefined) continue
-		const read = readAgentHooks(found.hooksSource, found.name)
-		for (const grant of describeHooks({ hooks: read.hooks })) {
-			out.push({ ...grant, event: `${grant.event} (agent ${found.name})` })
-		}
-		if (read.guardLost) {
-			out.push({
-				event: `agent ${found.name}`,
-				runs: 'hooks that cannot be loaded; the agent is not offered',
-			})
-		}
-	}
-	return out
+	return projectAgentHookCarriers(cwd).flatMap((carrier) =>
+		carrierGrants(carrier, 'hooks that cannot be loaded; the agent is not offered'),
+	)
 }
 
 /** A marketplace source in a few words: the repository, address or path. */
@@ -397,10 +410,17 @@ export function readFolderGrants(cwd: string, home: string = resolveNamzuHome())
 	const allowRules: string[] = []
 	const directories: string[] = []
 	const hooks: HookGrant[] = []
+	const settingsServers = new Map<string, ProjectEntry>()
 	for (const file of folderConfigFiles(cwd)) {
 		const config = readObject(file.path)
 		if (!config) continue
-		hooks.push(...describeHooks(config))
+		hooks.push(...describeHooks(config, file.path))
+		const servers = config.mcpServers
+		if (servers !== null && typeof servers === 'object' && !Array.isArray(servers)) {
+			for (const [name, spec] of Object.entries(servers)) {
+				settingsServers.set(name, projectServerEntry(file.path, name, spec))
+			}
+		}
 		const permissions = config.permissions
 		if (permissions !== null && typeof permissions === 'object' && !Array.isArray(permissions)) {
 			for (const [tool, value] of Object.entries(permissions)) {
@@ -459,6 +479,15 @@ export function readFolderGrants(cwd: string, home: string = resolveNamzuHome())
 		directories: [...new Set(directories)],
 		toolServers,
 		hooks,
+		...(settingsServers.size > 0
+			? {
+					settingsServers: [...settingsServers].map(([name, approve]) => ({
+						name,
+						runs: approve.runs,
+						approve,
+					})),
+				}
+			: {}),
 		...(pluginRecords.length > 0 ? { pluginRecords } : {}),
 		...(marketplaces.length > 0 ? { marketplaces } : {}),
 	}

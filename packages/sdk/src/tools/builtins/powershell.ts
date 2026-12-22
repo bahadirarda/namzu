@@ -431,7 +431,6 @@ const PowerShellToolBase = defineTool({
 				...(canHandOff
 					? {
 							adopt: adoptRunning,
-							adoptOnInterrupt: true,
 							...(offer
 								? {
 										onRunning: (control: {

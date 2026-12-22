@@ -26,7 +26,7 @@ import {
 	type PlanApprovalRequest,
 	planApprovalRows,
 } from '../plan/approval.js'
-import { approvalIsDeliberate } from './consent-timing.js'
+import { approvalIsDeliberate, consentPress } from './consent-timing.js'
 import { isSessionPlanPath } from './display-path.js'
 import { markdownRows } from './fullscreen/markdown-rows.js'
 import { boxedHintWidth, fitHints } from './key-hints.js'
@@ -120,6 +120,8 @@ export function PlanApprovalOverlay({
 		if (!approvalIsDeliberate(shownAt.current, now())) return
 		const row = choices[index]
 		if (row?.id === 'new-session') {
+			// A second question takes the first one's place: it waits its own window.
+			shownAt.current = now()
 			setChoosingMode(true)
 			setCursor(0)
 			return
@@ -150,6 +152,8 @@ export function PlanApprovalOverlay({
 			onAnswer({ kind: 'keep-planning' })
 			return
 		}
+		// Typing that goes on starts the settle window again; `approve` reads it.
+		consentPress(shownAt, now())
 		if (key.shift && key.tab) {
 			if (!choosingMode) approve(0, true)
 			return

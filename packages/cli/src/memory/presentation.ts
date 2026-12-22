@@ -63,7 +63,7 @@ export function renderMemorySaveResult(result: AppendMemoryResult, text: string)
 }
 
 /**
- * What `#note` and `/memory add` say when this folder's stored memory is not
+ * What `/memory add` says when this folder's stored memory is not
  * open: while the first session is still starting, or when Namzu could not
  * open the folder's saved data. The note is never written into the
  * repository's `.namzu/MEMORY.md` instead; that file is the team's to edit.
@@ -74,7 +74,7 @@ export function renderNoteNotSaved(starting: boolean): string {
 		: 'The note was not saved: no stored memory is open for this folder, where notes are kept. To share a note with everyone who works here, add it to .namzu/MEMORY.md yourself.'
 }
 
-/** What `#note` and `/memory add` report after writing a typed memory. */
+/** What `/memory add` reports after writing a typed memory. */
 export function renderTypedNoteResult(result: TypedNoteResult, text: string): string {
 	if (result.duplicate) {
 		return `Already remembered as ${result.name ?? 'an existing memory'}${result.path ? ` (${result.path})` : ''}; nothing new was saved.`
