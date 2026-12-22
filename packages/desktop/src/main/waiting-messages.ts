@@ -200,6 +200,17 @@ export class WaitingMessageStore {
 		})
 	}
 
+	/** What is left for kept files beside the rows of every conversation but `except`. */
+	private room(except?: string): number {
+		let room = MAX_KEPT_BYTES
+		for (const [id, rows] of this.saved) {
+			if (id === except) continue
+			for (const row of rows)
+				for (const file of row.files ?? []) room -= Number(file.view.size) || 0
+		}
+		return room
+	}
+
 	/** The long pastes that were in message boxes. */
 	draftPastes(): OwnedAttachment[] {
 		return this.drafts.flatMap((file) => {
@@ -214,7 +225,13 @@ export class WaitingMessageStore {
 
 	/** Replaces the long pastes the message boxes hold now, out of every attached file. */
 	keepDraftPastes(attached: readonly OwnedAttachment[]): void {
-		const pastes = attached.filter((file) => file.draft && isPaste(file))
+		// Under the same ceiling as the rows: a file too large to be read back would lose both.
+		let room = this.room()
+		const pastes = attached.filter((file) => {
+			if (!file.draft || !isPaste(file) || file.view.size > room) return false
+			room -= file.view.size
+			return true
+		})
 		const signature = pastes.map((file) => `${file.ownerId} ${file.view.id}`).join('\n')
 		if (signature === this.draftSignature) return
 		this.drafts = pastes.map((file) => ({
@@ -243,12 +260,8 @@ export class WaitingMessageStore {
 			]),
 		)
 		if (this.signatures.get(sessionId) === signature) return
-		let room = MAX_KEPT_BYTES
-		for (const [id, rows] of this.saved) {
-			if (id === sessionId) continue
-			for (const row of rows)
-				for (const file of row.files ?? []) room -= Number(file.view.size) || 0
-		}
+		let room = this.room(sessionId)
+		for (const file of this.drafts) room -= Number(file.view.size) || 0
 		this.saved.set(
 			sessionId,
 			messages.map((item) => {
