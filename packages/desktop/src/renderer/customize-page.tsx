@@ -680,7 +680,8 @@ export function CustomizePage({
 						Choose a space
 					</Button>
 				) : (
-					// "Add marketplace" is not repeated here: the Marketplaces section right below offers it.
+					// No "Add marketplace" here. With no marketplace yet, the section right below offers it;
+					// after that, the page's + and ⋯ menus do.
 					canManagePlugins && (
 						<Button variant="outline" size="sm" onClick={() => setUploadPlugin(true)}>
 							Upload plugin
