@@ -42,7 +42,7 @@ import type {
 	TranscriptTextSize,
 	TranscriptWidth,
 } from '../shared/settings-protocol.js'
-import { DICTATION_CHOICES } from '../shared/shortcuts.js'
+import { DICTATION_CHOICES, primaryShortcutModifier } from '../shared/shortcuts.js'
 import type { UpdateInfo, UpdateState } from '../shared/update-protocol.js'
 import { AppSwitch } from './app-switch.js'
 import { BrandAbout } from './brand-about.js'
@@ -513,10 +513,12 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 	const [searchOpen, setSearchOpen] = useState(false)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: an ask from outside is the trigger
 	useEffect(() => setQuery(''), [props.section, props.focusId, props.request])
-	// Ctrl+F (Cmd+F on macOS) goes to the search, as in a browser's page find.
+	// Ctrl+F (Cmd+F on macOS) goes to the search, as in a browser's page find. On a Mac, Control+F
+	// moves the caret in a text box and is left to it.
 	useEffect(() => {
+		const mac = /Mac/.test(navigator.platform)
 		const onKey = (event: KeyboardEvent) => {
-			if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+			if (!primaryShortcutModifier(event, mac) || event.altKey || event.shiftKey) return
 			if (event.key.toLowerCase() !== 'f') return
 			event.preventDefault()
 			setSearchOpen(true)

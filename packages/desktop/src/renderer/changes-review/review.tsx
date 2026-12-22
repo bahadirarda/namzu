@@ -16,6 +16,7 @@ import type {
 	ProjectCompareRequest,
 	ProjectDiffView,
 } from '../../shared/protocol.js'
+import { primaryShortcutModifier } from '../../shared/shortcuts.js'
 import { receiptOf } from '../changes-totals.js'
 import { ListTreeIcon } from '../icons.js'
 import { LineFeedback, comparisonOf, comparisonTarget } from '../line-feedback.js'
@@ -553,12 +554,12 @@ export function ChangesReview({
 	const onKeyDown = (event: React.KeyboardEvent) => {
 		const target = event.target as HTMLElement
 		const key = event.key.toLowerCase()
-		if ((event.ctrlKey || event.metaKey) && !event.shiftKey && key === 'p') {
+		if (primaryShortcutModifier(event, isMac) && !event.shiftKey && key === 'p') {
 			event.preventDefault()
 			setGoOpen(true)
 			return
 		}
-		if ((event.ctrlKey || event.metaKey) && event.shiftKey && key === 'y' && listFits) {
+		if (primaryShortcutModifier(event, isMac) && event.shiftKey && key === 'y' && listFits) {
 			event.preventDefault()
 			setDisplay({ showFiles: !display.showFiles })
 			return
@@ -579,7 +580,7 @@ export function ChangesReview({
 	useEffect(() => {
 		const onChord = (event: KeyboardEvent) => {
 			if (event.defaultPrevented || event.shiftKey || event.altKey) return
-			if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'p') return
+			if (!primaryShortcutModifier(event, isMac) || event.key.toLowerCase() !== 'p') return
 			const target = event.target as HTMLElement | null
 			if (!target || target.closest('.changes-review')) return // the pane's handler has it
 			if (target.closest('.xterm, [role="menu"], [role="dialog"]')) return
