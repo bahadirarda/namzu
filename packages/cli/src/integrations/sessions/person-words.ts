@@ -11,7 +11,9 @@ import {
 	EDIT_COMPACTION_STRATEGY,
 	MESSAGES_WITHDRAWN_DETAIL,
 	type Message,
+	type SessionRecord,
 	readSteeringNote,
+	turnsReplacedByEdits,
 } from '@namzu/sdk'
 
 import { personMessageWords } from '../../context/runtime-message.js'
@@ -32,17 +34,10 @@ export interface PersonWords {
 const REMEMBERED = 5_000
 const remembered = new Map<string, { head: string; said: PersonWords }>()
 
-/** The wrapper the desktop adds for a document it saved to disk: its path is not the person's words. */
-const SAVED_DOCUMENT = /(?:^|\n\n)Attached file: "/u
-
 function wordsOf(message: Message | undefined): string | undefined {
 	if (message?.role !== 'user' || typeof message.content !== 'string') return undefined
 	const source = message.source
-	if (source === undefined) {
-		const text = typedTextOf(message.content).text
-		const saved = SAVED_DOCUMENT.exec(text)
-		return saved ? text.slice(0, saved.index) : text
-	}
+	if (source === undefined) return typedTextOf(message.content).text
 	if (source.type === 'goal-round') return source.objective
 	if (source.type !== 'runtime-context') return undefined
 	if (source.kind === 'steering') return readSteeringNote(message.content)
@@ -60,6 +55,8 @@ interface LogLine {
 	readonly shortens?: true
 	/** An edit of the last message: of what was said since the last shortening, only these stay. */
 	readonly keeps?: ReadonlySet<string>
+	/** The record itself, where it says which turns an edit replaced, words or no words. */
+	readonly record?: SessionRecord
 }
 
 /** What one log line holds, without parsing the lines that cannot hold the person's words. */
@@ -68,7 +65,8 @@ function readLine(line: string): LogLine | undefined {
 	const compaction = line.includes('"type":"compaction"')
 	const failed =
 		line.includes('"type":"turn_failed"') && line.includes(`"${MESSAGES_WITHDRAWN_DETAIL}":true`)
-	if (!message && !compaction && !failed) return undefined
+	const started = line.includes('"type":"turn_started"')
+	if (!message && !compaction && !failed && !started) return undefined
 	try {
 		const record = JSON.parse(line) as {
 			type?: string
@@ -80,8 +78,15 @@ function readLine(line: string): LogLine | undefined {
 			keptMessageIds?: string[]
 			failure?: { code?: string; details?: Record<string, unknown> }
 		}
+		const whole = record as unknown as SessionRecord
+		if (record.type === 'turn_started') return { messages: [], record: whole }
 		if (record.type === 'message' && record.content)
-			return { messages: [record.content], turnId: record.turnId, messageId: record.messageId }
+			return {
+				messages: [record.content],
+				turnId: record.turnId,
+				messageId: record.messageId,
+				record: whole,
+			}
 		// The same rule the conversation itself is folded by.
 		if (
 			record.type === 'turn_failed' &&
@@ -94,8 +99,8 @@ function readLine(line: string): LogLine | undefined {
 		if (record.strategy === 'fork')
 			return { messages: Array.isArray(record.summary) ? (record.summary as Message[]) : [] }
 		return record.strategy === EDIT_COMPACTION_STRATEGY
-			? { messages: [], keeps: new Set(record.keptMessageIds) }
-			: { messages: [], shortens: true }
+			? { messages: [], keeps: new Set(record.keptMessageIds), record: whole }
+			: { messages: [], shortens: true, record: whole }
 	} catch {
 		// A line still being written.
 		return undefined
@@ -108,22 +113,21 @@ export async function readPersonWords(logPath: string, head: string): Promise<Pe
 	if (known?.head === head) return known.said
 	let heard: { turnId?: string; messageId?: string; words: string; message: Message }[] = []
 	const withdrawn = new Set<string>()
-	const replaced = new Set<string>()
+	const records: SessionRecord[] = []
 	// How many of `heard` were said before the last shortening.
 	let settled = 0
 	const input = createReadStream(logPath, { encoding: 'utf8' })
 	try {
 		for await (const line of createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY })) {
 			const read = readLine(line)
+			if (read?.record) records.push(read.record)
 			if (read?.withdraws) withdrawn.add(read.withdraws)
 			if (read?.shortens) settled = heard.length
 			const keeps = read?.keeps
 			if (keeps)
-				heard = heard.filter((entry, index) => {
-					if (index < settled || !entry.messageId || keeps.has(entry.messageId)) return true
-					if (entry.turnId) replaced.add(entry.turnId)
-					return false
-				})
+				heard = heard.filter(
+					(entry, index) => index < settled || !entry.messageId || keeps.has(entry.messageId),
+				)
 			for (const message of read?.messages ?? []) {
 				const words = wordsOf(message)
 				if (!words?.trim()) continue
@@ -152,9 +156,7 @@ export async function readPersonWords(logPath: string, head: string): Promise<Pe
 			)
 			.map((entry) => entry.words),
 	)
-	// A turn that still holds words that stayed is kept: an edit can replace only its later part.
-	for (const entry of kept) if (entry.turnId) replaced.delete(entry.turnId)
-	const gone = new Set([...withdrawn, ...replaced])
+	const gone = new Set<string>([...withdrawn, ...turnsReplacedByEdits(records)])
 	const said = {
 		words: kept.map((entry) => entry.words),
 		...(first ? { first } : {}),

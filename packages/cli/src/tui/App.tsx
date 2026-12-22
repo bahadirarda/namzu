@@ -340,6 +340,7 @@ import { storageOffSentence } from '../integrations/providers/store-failure.js'
 import { createTitleAttempts, generateTitle } from '../integrations/sessions/ai-title.js'
 import { conversationFactsOf } from '../integrations/sessions/conversation-facts.js'
 import {
+	chipTypedPastes,
 	displayConversationTitle,
 	displayTitleFor,
 	ownWordsOfConversation,
@@ -1877,7 +1878,7 @@ function latestAssistantOutput(messages: readonly Message[]): string | null {
 function firstTypedPrompt(messages: readonly Message[]): string | undefined {
 	for (const message of messages) {
 		if (message.role !== 'user' || message.source) continue
-		const text = typedTextOf(chipPastedRanges(message.content, message.pasted))
+		const text = typedTextOf(chipTypedPastes(message.content, message.pasted))
 			.text.replace(/\s+/g, ' ')
 			.trim()
 		if (text.length > 0) return text.length > 60 ? `${text.slice(0, 59)}…` : text

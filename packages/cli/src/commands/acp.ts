@@ -105,7 +105,7 @@ import { readStandingInstructions } from './desktop-host-memory.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
@@ -147,6 +147,8 @@ import { panelTools } from '../integrations/computer-use/panel-intent.js'
 import {
 	inspectStoredCodexCredential,
 	inspectStoredSubscriptionCredential,
+	readStoredApiKeys,
+	readStoredGeminiApiKey,
 } from '../integrations/credentials/index.js'
 import { watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
 import { readPluginFileSources } from '../integrations/plugins/files.js'
@@ -682,6 +684,8 @@ interface AcpRuntimeRecord {
 	readonly provider: string
 	/** The saved settings this conversation was built from; see `conversationStamp`. */
 	readonly settingsStamp: string
+	/** The saved API keys as they stood when it was built; see `savedKeysStamp`. */
+	readonly keysStamp: string
 	/** Holds the computer's live settings for the reply that is running, so it only sees them tighten. */
 	readonly turnPolicy?: { begin(): void; end(): void }
 	/** What the configuration decides about every turn of this conversation (hypermode, refusal fallback). */
@@ -1428,6 +1432,16 @@ export function createCliAcpRuntime(
 	const records = new Map<string, AcpRuntimeRecord>()
 	// ACP slots last until disconnect. A closed slot must never reopen as a saved conversation.
 	const computerSessions = new Map<string, 'open' | 'full' | 'closed'>()
+	/** The mode the person chose since a conversation's last request arrived. A reply still being
+	 * made ready, or one resumed by itself, goes under it rather than under what the request named. */
+	const personModes = new Map<string, PermissionMode>()
+	/** The saved API keys, hashed: a conversation built under other ones is built again. */
+	const savedKeysStamp = (): string =>
+		createHash('sha256')
+			.update(JSON.stringify([readStoredApiKeys(), readStoredGeminiApiKey()]))
+			.digest('hex')
+	/** The saved keys as of the last change this connection was told of. */
+	let savedKeys: string | undefined
 	const screenVoiceCalls = new Map<string, AbortController>()
 	const CLAIMED_INPUT_MS = 1_000
 	/** Past its legs, how long a live drag may take for the helper's checks and its watch after the release. */
@@ -1788,6 +1802,7 @@ export function createCliAcpRuntime(
 				if (record.liveMode !== turn || turn.mode !== 'plan')
 					throw new Error('This conversation is no longer planning.')
 				await applyPermissionMode(record, turn, mode)
+				personModes.set(sessionId, mode)
 			})(
 				{
 					...request,
@@ -1854,6 +1869,12 @@ export function createCliAcpRuntime(
 	const catalogueController = new AbortController()
 	const catalogueRequests = new Map<string, ReturnType<typeof describeProviderModels>>()
 	let probePromise: ReturnType<typeof probeAgentSession> | undefined
+	/** A key, sign-in or endpoint changed: what was discovered is read again. */
+	const providersChanged = (): void => {
+		probePromise = undefined
+		catalogueRequests.clear()
+		savedKeys = savedKeysStamp()
+	}
 	let closed = false
 	// The record whose event `toAcpSessionUpdate` is presenting RIGHT NOW —
 	// set only for the synchronous span of one `record.route(event)` call
@@ -2136,6 +2157,8 @@ export function createCliAcpRuntime(
 				}
 			}
 			try {
+				// Read before the provider is made: a key replaced meanwhile still rebuilds.
+				const keysStamp = savedKeysStamp()
 				const projectCtx = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
 					bootstrapCtx,
 					cwd,
@@ -2624,6 +2647,7 @@ export function createCliAcpRuntime(
 						? { permissionSettings: projectCtx.config.permissionSettings }
 						: {}),
 					settingsStamp: conversationStamp(projectCtx.config),
+					keysStamp,
 					turnPolicy: {
 						begin: () => {
 							heldForeground?.begin()
@@ -2840,15 +2864,18 @@ export function createCliAcpRuntime(
 			undoing.has(sessionId)
 		)
 			return
-		try {
-			const config = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
-				bootstrapCtx,
-				record.cwd,
-			).config
-			if (conversationStamp(config) === record.settingsStamp) return
-		} catch {
-			// A config file that cannot be read just now leaves the conversation as it is.
-			return
+		// A replaced or removed key: the client this conversation holds still has the old one.
+		if (savedKeys === undefined || record.keysStamp === savedKeys) {
+			try {
+				const config = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
+					bootstrapCtx,
+					record.cwd,
+				).config
+				if (conversationStamp(config) === record.settingsStamp) return
+			} catch {
+				// A config file that cannot be read just now leaves the conversation as it is.
+				return
+			}
 		}
 		if (hasUnfinishedWork(record)) return 'waiting'
 		selecting.add(sessionId)
@@ -3352,10 +3379,11 @@ export function createCliAcpRuntime(
 							'This speed is unavailable for the selected model. Choose Standard speed.',
 						)
 				}
-				assertModeAllowed(record, settings.permissionMode)
+				// The mode the person chose while this was being made ready is the one it goes under.
+				const turn = { mode: personModes.get(sessionId) ?? settings.permissionMode }
+				assertModeAllowed(record, turn.mode)
 				// A classifier that stops being trusted drops the rest of this turn to
 				// asking, which the person sees as the approval prompts they now get.
-				const turn = { mode: settings.permissionMode }
 				liveTurn = turn
 				record.liveMode = turn
 				record.lastMode = turn.mode
@@ -3405,7 +3433,7 @@ export function createCliAcpRuntime(
 				const computer = readyComputerPin(record)
 				const original = {
 					turnId: '',
-					settings,
+					settings: { ...settings, permissionMode: turn.mode },
 					...(computer ? { computer } : {}),
 				}
 				const inputInbox = liveInbox
@@ -3469,6 +3497,7 @@ export function createCliAcpRuntime(
 				}
 				for await (const event of record.session.send(messages, {
 					...settings,
+					permissionMode: turn.mode,
 					// The configuration's per-turn choices: hypermode, refusal fallback.
 					...record.turnOptions,
 					...(panelScope ? { onlyTools: panelScope, permissionMode: 'prompt' as const } : {}),
@@ -3667,12 +3696,17 @@ export function createCliAcpRuntime(
 					'permission-mode-needed',
 					'Namzu can’t restore the approval settings for this reply. Choose how much Namzu may do, then try again.',
 				)
+			// A computer conversation asks, whatever the composer says.
+			const access = computerSessions.get(sessionId)
 			const settings = validateComposerSendSettings(
-				{ ...previous, ...options },
+				{
+					...previous,
+					...options,
+					...(access === 'open' || access === 'full' ? { permissionMode: 'prompt' as const } : {}),
+				},
 				record.session,
 				'prompt',
 			)
-			assertModeAllowed(record, settings.permissionMode)
 			const facts = await readConversationFacts(record.conversations, target.sessionId)
 			const started = facts?.startedTurn(turnId)
 			const pause = facts?.latestPause(turnId)
@@ -3694,9 +3728,10 @@ export function createCliAcpRuntime(
 					activeRecord = outer
 				}
 			}
+			const turn = { mode: personModes.get(sessionId) ?? settings.permissionMode }
+			assertModeAllowed(record, turn.mode)
 			record.route = routedEvent
 			record.turnPolicy?.begin()
-			const turn = { mode: settings.permissionMode }
 			record.liveMode = turn
 			record.lastMode = turn.mode
 			if (!handoff)
@@ -3724,7 +3759,7 @@ export function createCliAcpRuntime(
 					checkpointId,
 					...(note ? { systemNote: note } : {}),
 					signal,
-					permissionMode: settings.permissionMode,
+					permissionMode: turn.mode,
 					currentPermissionMode: () => record.liveMode?.mode ?? record.lastMode ?? turn.mode,
 					...(record.ownedPal
 						? { assertExecutionAllowed: () => assertRetryComputer(record, original) }
@@ -3849,6 +3884,8 @@ export function createCliAcpRuntime(
 		...singleRun,
 		prompt: (request) => {
 			personActed(request.sessionId)
+			// The request names the mode chosen up to now.
+			personModes.delete(request.sessionId)
 			return runWithAutoResume({
 				onPersonAction: watchPerson(request.sessionId),
 				run: (onEvent) => prompts.run({ ...request, onEvent }),
@@ -3861,9 +3898,14 @@ export function createCliAcpRuntime(
 		},
 		retry: (request) => {
 			personActed(request.sessionId)
+			personModes.delete(request.sessionId)
 			return runWithAutoResume({
 				onPersonAction: watchPerson(request.sessionId),
-				run: (onEvent) => resumePausedRun.call(singleRun, { ...request, onEvent }),
+				run: async (onEvent) => {
+					// Tried again by the person: a changed setting or key is taken up first.
+					await takeChangedSettings(request.sessionId)
+					return resumePausedRun.call(singleRun, { ...request, onEvent })
+				},
 				resume: (target, onEvent) =>
 					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
 				resumable: () => resumableTurn(request.sessionId, request.cwd, request.signal),
@@ -4097,7 +4139,10 @@ export function createCliAcpRuntime(
 
 	return {
 		gateway,
-		repeatFailedPrompt: (request) => prompts.run(request, true),
+		repeatFailedPrompt: (request) => {
+			personModes.delete(request.sessionId)
+			return prompts.run(request, true)
+		},
 		presenter,
 		turnUndo,
 		async computerLiveSelect(request, screenId, point) {
@@ -4591,11 +4636,14 @@ export function createCliAcpRuntime(
 			if (computerSessions.has(sessionId) && mode !== 'prompt')
 				throw new Error('Computer sessions always ask for permission.')
 			const record = records.get(sessionId)
+			if (record) assertModeAllowed(record, mode)
+			// Kept for a reply that is still being made ready, or that resumes by itself.
+			personModes.set(sessionId, mode)
 			if (!record) return { mode, applied: 'next-message' }
-			assertModeAllowed(record, mode)
 			record.lastMode = mode
 			const turn = record.liveMode
-			if (!turn) return { mode, applied: 'next-message' }
+			// A reply being made ready has no mode yet, and takes this one when it gets one.
+			if (!turn) return { mode, applied: record.route ? 'now' : 'next-message' }
 			// The turn reads its mode at every decision; the log and the model hear of the change
 			// before a call is decided under it.
 			await applyPermissionMode(record, turn, mode)
@@ -5034,21 +5082,18 @@ export function createCliAcpRuntime(
 			}
 		},
 		refreshProviders: async () => {
-			probePromise = undefined
-			catalogueRequests.clear()
+			providersChanged()
 			return { refreshed: true }
 		},
 		providerConnections: async () => ({ providers: await listProviderConnections() }),
 		saveProviderKey: async (provider, apiKey) => {
 			saveProviderKey(provider, apiKey)
-			probePromise = undefined
-			catalogueRequests.clear()
+			providersChanged()
 			return { saved: true }
 		},
 		removeProviderKey: async (provider) => {
 			removeProviderKey(provider)
-			probePromise = undefined
-			catalogueRequests.clear()
+			providersChanged()
 			return { removed: true }
 		},
 		testProvider: async (provider) => {

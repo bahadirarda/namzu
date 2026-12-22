@@ -8,12 +8,24 @@ export interface RetryableReply {
 	prompt: string
 	/** Set when that message ran a command of the person's. */
 	command?: true
+	/** What of `prompt` was pasted, so a target in it is still not read as typed. */
+	pasted?: { start: number; end: number }[]
 }
 
 function lastIndexOf(messages: ChatMessage[], role: ChatMessage['role'], before: number): number {
 	for (let index = Math.min(before, messages.length) - 1; index >= 0; index--)
 		if (messages[index]?.role === role) return index
 	return -1
+}
+
+/**
+ * The pasted stretches that fall within `text`. A saved message also marks what the app attached
+ * after the words, which is not sent with them again.
+ */
+export function pastedWithin({ text, pasted }: ChatMessage): { start: number; end: number }[] {
+	return (pasted ?? []).flatMap(({ start, end }) =>
+		start < text.length ? [{ start, end: Math.min(end, text.length) }] : [],
+	)
 }
 
 /**
@@ -38,9 +50,14 @@ export function retryableReply(thread: ThreadState): RetryableReply | undefined 
 	if (!reply || reply.phase === 'commentary' || !reply.text.trim()) return undefined
 	const asked = messages[lastIndexOf(messages, 'user', replyAt)]
 	const prompt = askedText(asked)
-	return prompt === undefined
-		? undefined
-		: { reply, prompt, ...(asked?.command ? { command: true as const } : {}) }
+	if (!asked || prompt === undefined) return undefined
+	const pasted = pastedWithin(asked)
+	return {
+		reply,
+		prompt,
+		...(asked.command ? { command: true as const } : {}),
+		...(pasted.length ? { pasted } : {}),
+	}
 }
 
 /** What the person last asked, when no reply arrived because the turn failed. */

@@ -6,6 +6,7 @@ import type { PendingMessages, PendingRow } from './pending-messages.js'
 import { NOT_SENT_NOTE, UNCONFIRMED_NOTE } from './pending-messages.js'
 import { PersonText } from './person-text.js'
 import { Button } from './ui/button.js'
+import { registerUnsavedWork, useUnsavedWork } from './unsaved-work.js'
 import { WorkMark } from './work-mark.js'
 import './pending-tail.css'
 
@@ -38,6 +39,8 @@ function Editor({
 	onCancel: () => void
 }) {
 	const [text, setText] = useState(row.text)
+	// New words live only here until they are saved, so a restart waits for them.
+	useUnsavedWork(text !== row.text)
 	// Whether the name it starts with is still the one the person wrote.
 	const command = useRef(row.command === true)
 	const edits = useDraftEdits()
@@ -78,7 +81,9 @@ function Editor({
 					}
 				}}
 			/>
-			<span className="pending-note">Enter saves · Shift+Enter adds a line · Esc cancels</span>
+			<span className="pending-note" data-find-skip>
+				Enter saves · Shift+Enter adds a line · Esc cancels
+			</span>
 		</div>
 	)
 }
@@ -149,9 +154,12 @@ export function PendingTail({
 								row={row}
 								onCancel={() => onEditingChange(null)}
 								onSave={(text, command) => {
-									const unchanged = text === row.text
+									if (text !== row.text) {
+										// Held until it is kept: the editor closes before that.
+										const release = registerUnsavedWork()
+										void actions.onSave(row.id, text, command).finally(release)
+									}
 									onEditingChange(null)
-									if (!unchanged) void actions.onSave(row.id, text, command)
 								}}
 							/>
 						) : (
@@ -248,7 +256,7 @@ export function PendingTail({
 				)
 			})}
 			{hold && (
-				<p className="pending-hold">
+				<p className="pending-hold" data-find-skip>
 					<span>{hold}</span>
 					{resumable && actions.onResume && (
 						<Button

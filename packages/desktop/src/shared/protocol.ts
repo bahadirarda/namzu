@@ -738,6 +738,8 @@ export interface ChatMessage {
 	unsent?: true
 	/** A message of the person's that ran one of their commands, so asking it again runs it too. */
 	command?: true
+	/** The stretches of `text` that were pasted rather than typed, so asking it again says so too. */
+	pasted?: { start: number; end: number }[]
 	/** A saved user message's pictures as the engine lists them (type and size, never the bytes). */
 	attachmentRefs?: { index: number; mediaType: string; bytes: number }[]
 	/** Only the start of a very long saved message is held; the rest is read when asked for. */
@@ -1346,6 +1348,8 @@ export type DesktopEvent = (
 			messageId?: string
 			/** The message runs one of the person's commands. */
 			command?: true
+			/** The pasted stretches of `prompt`. */
+			pasted?: { start: number; end: number }[]
 			attachments?: AttachmentView[]
 	  }
 	| {

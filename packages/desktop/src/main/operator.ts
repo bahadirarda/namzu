@@ -417,7 +417,12 @@ import {
 	validateAttachmentBatch,
 } from './attachments.js'
 import { type BackgroundWorkOwner, BackgroundWorkStatusTracker } from './background-work-status.js'
-import { ComputerGrants } from './computer-grants.js'
+import {
+	BROWSER_WINDOW_TOOL,
+	COMPUTER_TOOL,
+	ComputerGrants,
+	SCREEN_MOMENT_TOOL,
+} from './computer-grants.js'
 import { liveSelectionFeedback } from './control-session.js'
 import { findConversationScratch } from './conversation-scratch.js'
 import { ConversationUnread } from './conversation-unread.js'
@@ -553,6 +558,26 @@ function projectKindField(
 	record: { kind?: 'folder' | 'project' } | undefined,
 ): { kind: 'folder' | 'project' } | Record<string, never> {
 	return record?.kind ? { kind: record.kind } : {}
+}
+
+const FULL_ACCESS_NOT_COVERED = 'Full access does not cover this request. No action ran.'
+/** The tools whose question is about the computer. */
+const COMPUTER_ASKS: ReadonlySet<string> = new Set([
+	COMPUTER_TOOL,
+	'computer_task',
+	SCREEN_MOMENT_TOOL,
+	BROWSER_WINDOW_TOOL,
+])
+
+/** Whether the drafts file keeps this attachment of a draft. Nothing else brings one back. */
+function keptInDrafts(item: OwnedAttachment): boolean {
+	return (
+		// A screen recording stays in memory: it is never written to the drafts file.
+		!item.recording &&
+		!item.document &&
+		// The drafts file keeps pictures up to 3 MiB; a larger one stays in memory.
+		(!item.image || item.image.data.length <= 4 * 1024 * 1024)
+	)
 }
 
 /** The settings a message may name, refused when they are not ones Namzu has. */
@@ -1537,9 +1562,14 @@ export class Operator {
 		if ((this.options.scheduledRunsWorking?.() ?? 0) > 0) found.add('scheduled-run-working')
 		return [...found]
 	}
-	/** A waiting message is not whole on disk, so a restart would lose part of it. */
+	/** A waiting message, or a file in a message box, is not whole on disk: a restart would lose it. */
 	get waitingOnlyInMemory(): boolean {
-		return this.waitingMessages?.holdsOnlyInMemory ?? false
+		return (
+			(this.waitingMessages?.holdsOnlyInMemory ?? false) ||
+			[...this.attachmentFiles.values()].some(
+				(item) => item.draft && !this.isComputerSession(item.ownerId) && !keptInDrafts(item),
+			)
+		)
 	}
 	/** Whether a conversation on this engine has a reply running, queued, or a permission waiting. */
 	engineBusy(engine: 'codex-cli' | 'claude-code'): boolean {
@@ -1740,16 +1770,7 @@ export class Operator {
 				? { collapsedSections: collapsedSectionsFrom([...this.collapsedSections]) }
 				: {}),
 			attachments: [...this.attachmentFiles.values()]
-				// A screen recording stays in memory: it is never written to the drafts file.
-				.filter(
-					(item) =>
-						item.draft &&
-						!this.isComputerSession(item.ownerId) &&
-						!item.recording &&
-						!item.document &&
-						// The drafts file keeps pictures up to 3 MiB; a larger one stays in memory.
-						(!item.image || item.image.data.length <= 4 * 1024 * 1024),
-				)
+				.filter((item) => item.draft && !this.isComputerSession(item.ownerId) && keptInDrafts(item))
 				.map((item) => ({ ...item, draft: true as const })),
 		}
 		this.waitingMessages?.keepDraftPastes(
@@ -12283,6 +12304,7 @@ export class Operator {
 	): Promise<void> {
 		this.emit({ kind: 'retry', sessionId: session.view.id, turnId })
 		this.state(session)
+		let completed = false
 		try {
 			const result = (await session.client.request(
 				'namzu/sessions/retry',
@@ -12306,6 +12328,7 @@ export class Operator {
 						...(result.reason ? { reason: result.reason } : {}),
 					},
 				})
+			completed = result.stopReason === 'end_turn'
 			if (result.stopReason === 'error' && !session.projection.error)
 				this.state(
 					session,
@@ -12327,10 +12350,13 @@ export class Operator {
 			this.state(session, engineFailureText(error))
 		} finally {
 			// As for a reply: after Stop, nothing wakes a model until the person writes again.
-			const stoppedByPerson = session.turn.stopRequested
-			if (stoppedByPerson) this.personWrote.delete(session.view.id)
+			const released = session.turn.sendNowRelease === true && !this.closing
+			const releaseTarget = session.turn.releaseTarget
+			const halts = session.turn.halts
+			if (session.turn.stopRequested && !released) this.personWrote.delete(session.view.id)
 			const settlement = Symbol('retry settlement')
 			session.turn.endTurn(settlement, session.projection.stopReason)
+			session.turn.setSendNowRelease(false)
 			this.emit({ kind: 'permission-cleared', sessionId: session.view.id })
 			this.showAfterTurn(session)
 			try {
@@ -12339,16 +12365,16 @@ export class Operator {
 				/* Original failure remains visible. */
 			}
 			await this.readTasksSnapshot(session, true)
-			this.state(session)
-			session.turn.releaseAdmission(settlement)
-			// What threads did while the retry ran: written down after Stop, else reported.
-			const held = this.heldThreadNews.get(session.view.id)
-			if (held && stoppedByPerson) {
-				this.heldThreadNews.delete(session.view.id)
-				this.writeThreadLines(session, held)
-			} else if (held) void this.deliverThreadNews(session)
+			// A retry takes no news with it, so all that is held is still to be told.
+			this.settleReply(session, settlement, {
+				completed,
+				released,
+				releaseTarget,
+				halts,
+				heldAtReply: 0,
+			})
 		}
-		// Retry resumes only the checkpoint. Authored queue and draft are retained.
+		// Retry resumes only the checkpoint; the draft is retained.
 	}
 	private draftSession(sessionId: string): Conversation {
 		const session = this.conversations.get(sessionId)
@@ -12737,21 +12763,48 @@ export class Operator {
 		if (mode === 'bypass') this.answerOpenAsks(session)
 		return undefined
 	}
-	/** Approves the open cards that need no person once Full access is on; the rest stay as they are. */
+	/**
+	 * Approves the open cards that need no person once Full access is on. A card about the computer is
+	 * settled as a new request would be; any other that asks every time stays as it is.
+	 */
 	private answerOpenAsks(session: Conversation): void {
 		for (const request of [...session.projection.permissions]) {
+			if (!session.permissions.has(request.id)) continue
 			if (
-				!session.permissions.has(request.id) ||
 				request.appRequest !== undefined ||
-				request.calls.some((call) => call.alwaysAsk === true)
-			)
+				(request.calls.length > 0 && request.calls.every((call) => COMPUTER_ASKS.has(call.name)))
+			) {
+				this.answerUnderFullAccess(session, request)
 				continue
+			}
+			if (request.calls.some((call) => call.alwaysAsk === true)) continue
 			try {
 				this.respondPermission(session.view.id, request.id, { outcome: 'approve' })
 			} catch {
 				/* The card was answered while this ran; nothing is left to approve. */
 			}
 		}
+	}
+	/**
+	 * A question about the computer, under Full access: what the grant covers runs this once and
+	 * nothing of it is kept, and what needs the person's own review does not run.
+	 */
+	private answerUnderFullAccess(session: Conversation, request: PermissionView): void {
+		const pending = session.permissions.get(request.id)
+		if (!pending || pending.kind === 'question') return
+		const covered =
+			this.options.environment?.computerAllowed(session.view.projectId) !== false &&
+			this.grantsFor(session.view.id).coversFullAccess(request.calls) &&
+			// Asked every time for more than the first look at the screen.
+			!request.calls.some((call) => call.alwaysAsk === true && !call.firstLook)
+		session.turn.settlePrompt(request.id, 'answer')
+		session.client.answer(
+			pending.wireId,
+			covered
+				? { outcome: 'approve', screenOnce: true }
+				: { outcome: 'reject', feedback: FULL_ACCESS_NOT_COVERED },
+		)
+		this.emit({ kind: 'permission-cleared', sessionId: session.view.id, requestId: request.id })
 	}
 	private assertDraftSpace(draft: string, owner?: Pick<Conversation, 'draft'>): void {
 		if (typeof draft !== 'string' || draft.length > 50_000)
@@ -13139,6 +13192,7 @@ export class Operator {
 				: {}),
 			...(repeatFailed ? { repeatFailed } : {}),
 			...(command && prompt.startsWith('/') ? { command: true as const } : {}),
+			...(pasted?.length ? { pasted } : {}),
 			messageId,
 			...(files.length ? { attachments: files.map((file) => this.sentView(file.view)) } : {}),
 		})
@@ -13219,12 +13273,13 @@ export class Operator {
 			// Only the words before the app's blocks are the person's own: a command's arguments and
 			// a workflow's budget are never read from a quote, an excerpt or a file's name.
 			const authored = authoredText(prompt)
+			// Attached files and their names follow the prompt in `content`: material as well.
 			const material =
-				authored.length === prompt.length
+				authored.length === content.length
 					? (pasted ?? [])
 					: [
 							...(pasted ?? []).filter((range) => range.end <= authored.length),
-							{ start: authored.length ? authored.length + 2 : 0, end: prompt.length },
+							{ start: authored.length ? authored.length + 2 : 0, end: content.length },
 						].slice(-64)
 			if (!repeatFailed && !point) this.assertLiveFiles(session.view.projectId, prompt)
 			if (
@@ -13620,76 +13675,103 @@ export class Operator {
 					this.refreshUndoQuietly(session),
 					this.readTasksSnapshot(session, true),
 				])
-			// Only a reply that ended well, or a "Send now", goes on by itself. Otherwise what waits
-			// stays until the person runs it.
-			const goesOn = () =>
-				(completed && !session.turn.stopRequested) || (released && session.turn.halts === halts)
-			if (!goesOn()) session.turn.park()
-			this.state(
-				session,
-				liveStatusUnknown
+			this.settleReply(session, settlement, {
+				completed,
+				released,
+				releaseTarget,
+				halts,
+				heldAtReply,
+				problem: liveStatusUnknown
 					? 'A live message may have been delivered. Check the answer before retrying its retained text.'
 					: undefined,
-				liveRestoredDraft ??
+				draft:
+					liveRestoredDraft ??
 					((session.draftRevision ?? 0) === item.draftRevision && session.draft === restoredDraft
 						? restoredDraft
 						: undefined),
-			)
-			// A reply of a project chat may have started threads, or ended the last of them.
-			if (session.view.overview) {
-				const owner = this.projects.get(session.view.projectId)
-				// Counted until it has answered, so nothing that ends threads slips in before it has.
-				if (owner) void this.holdThreadWork(owner.view.id, () => this.threadsNow(owner))
-			}
-			if (session.turn.releaseAdmission(settlement)) {
-				// Release and hand off in one synchronous span; new admission cannot
-				// race the previous run's status read or consume its authored queue.
-				const go = goesOn()
-				if (
-					go &&
-					!session.computerClosing &&
-					!this.restartingProjects.has(session.view.projectId) &&
-					!this.closing &&
-					(!session.view.palId || !this.changingPals.has(session.view.palId))
-				) {
-					const next = this.dequeueToStart(session, released ? releaseTarget : undefined)
-					// "Send now" named a message that is gone: nothing else was asked to start.
-					if (!next && released && releaseTarget !== undefined) {
-						session.turn.park()
-						this.state(session)
-					}
-					if (next) this.startQueued(session, next)
-					else {
-						const held = this.workflowEndedWhileBusy.get(session.view.id)
-						const runId = held?.values().next().value
-						if (held && runId !== undefined) {
-							held.delete(runId)
-							if (held.size === 0) this.workflowEndedWhileBusy.delete(session.view.id)
-							this.startWorkflowWake(session, runId)
-						} else if (this.workEndedWhileBusy.delete(session.view.id)) {
-							// The engine says something was not carried: a thread's news follows its own rules.
-							if (this.heldThreadNews.has(session.view.id)) void this.deliverThreadNews(session)
-							else this.startWorkWake(session)
-						} else {
-							const later = this.heldThreadNews.get(session.view.id)?.slice(heldAtReply) ?? []
-							if (later.length === 0) this.heldThreadNews.delete(session.view.id)
-							else {
-								this.heldThreadNews.set(session.view.id, later)
-								void this.deliverThreadNews(session)
-							}
-						}
-					}
-				} else if (go) {
+			})
+		}
+	}
+	/**
+	 * The last step of a reply, sent or tried again: what waits behind it starts or stays, and the
+	 * conversation is let go. Only a reply that ended well, or a "Send now", goes on by itself;
+	 * otherwise what waits stays until the person runs it.
+	 */
+	private settleReply(
+		session: Conversation,
+		settlement: symbol,
+		reply: {
+			completed: boolean
+			/** "Send now" stopped it, to start what was waiting; `releaseTarget` names which. */
+			released: boolean
+			releaseTarget?: string
+			/** The stops counted before the reads that followed the reply. */
+			halts: number
+			/** How much news of threads was held when the reply ended. */
+			heldAtReply: number
+			problem?: string
+			draft?: string
+		},
+	): void {
+		const { completed, released, releaseTarget, halts, heldAtReply } = reply
+		const goesOn = () =>
+			(completed && !session.turn.stopRequested) || (released && session.turn.halts === halts)
+		if (!goesOn()) session.turn.park()
+		this.state(session, reply.problem, reply.draft)
+		// A reply of a project chat may have started threads, or ended the last of them.
+		if (session.view.overview) {
+			const owner = this.projects.get(session.view.projectId)
+			// Counted until it has answered, so nothing that ends threads slips in before it has.
+			if (owner) void this.holdThreadWork(owner.view.id, () => this.threadsNow(owner))
+		}
+		if (session.turn.releaseAdmission(settlement)) {
+			// Release and hand off in one synchronous span; new admission cannot
+			// race the previous run's status read or consume its authored queue.
+			const go = goesOn()
+			if (
+				go &&
+				!session.computerClosing &&
+				!this.restartingProjects.has(session.view.projectId) &&
+				!this.closing &&
+				(!session.view.palId || !this.changingPals.has(session.view.palId))
+			) {
+				const next = this.dequeueToStart(session, released ? releaseTarget : undefined)
+				// "Send now" named a message that is gone: nothing else was asked to start.
+				if (!next && released && releaseTarget !== undefined) {
 					session.turn.park()
 					this.state(session)
-				} else if (!(completed && !session.turn.stopRequested)) {
-					// Stopped or failed: nothing is woken for what waits, so it is written down.
-					const held = this.heldThreadNews.get(session.view.id)
-					if (held) {
-						this.heldThreadNews.delete(session.view.id)
-						this.workEndedWhileBusy.delete(session.view.id)
-						this.writeThreadLines(session, held)
+				}
+				if (next) this.startQueued(session, next)
+				else {
+					const held = this.workflowEndedWhileBusy.get(session.view.id)
+					const runId = held?.values().next().value
+					if (held && runId !== undefined) {
+						held.delete(runId)
+						if (held.size === 0) this.workflowEndedWhileBusy.delete(session.view.id)
+						this.startWorkflowWake(session, runId)
+					} else if (this.workEndedWhileBusy.delete(session.view.id)) {
+						// The engine says something was not carried: a thread's news follows its own rules.
+						if (this.heldThreadNews.has(session.view.id)) void this.deliverThreadNews(session)
+						else this.startWorkWake(session)
+					} else {
+						const later = this.heldThreadNews.get(session.view.id)?.slice(heldAtReply) ?? []
+						if (later.length === 0) this.heldThreadNews.delete(session.view.id)
+						else {
+							this.heldThreadNews.set(session.view.id, later)
+							void this.deliverThreadNews(session)
+						}
 					}
+				}
+			} else if (go) {
+				session.turn.park()
+				this.state(session)
+			} else if (!(completed && !session.turn.stopRequested)) {
+				// Stopped or failed: nothing is woken for what waits, so it is written down.
+				const held = this.heldThreadNews.get(session.view.id)
+				if (held) {
+					this.heldThreadNews.delete(session.view.id)
+					this.workEndedWhileBusy.delete(session.view.id)
+					this.writeThreadLines(session, held)
 				}
 			}
 		}
@@ -14041,7 +14123,7 @@ export class Operator {
 		const restored =
 			sent && !last.clipped
 				? { text: last.text, files: sent.files, missing: [] as string[] }
-				: await this.savedFiles(session, last, exchange?.row.text, whole)
+				: await this.savedFiles(session, last, exchange?.row, whole)
 		busy()
 		if (this.lastUserMessage(session).messageId !== messageId)
 			throw new ExpectedHostAnswer('Only your last message can be edited.')
@@ -14082,12 +14164,24 @@ export class Operator {
 	 */
 	private async savedFiles(
 		session: Conversation,
-		message: ChatMessage,
-		content: string | undefined,
-		/** `content` is the whole prompt, however long. */
+		held: ChatMessage,
+		row: ChatMessage | undefined,
+		/** `row` holds the whole prompt, however long. */
 		whole: boolean,
 	): Promise<{ text: string; files: OwnedAttachment[]; missing: string[] }> {
 		const sessionId = session.view.id
+		const content = row?.text
+		// What is held of a long message, or of one read back in full since, does not know all its
+		// pictures: the saved row lists them, when it holds the whole prompt.
+		const unsure =
+			held.clipped === true ||
+			held.attachments?.some(
+				(view) => view.kind === 'image' && !view.source && !this.attachmentFiles.has(view.id),
+			)
+		const message =
+			unsure && row && (whole || row.text.length < HISTORY_TEXT_LIMIT)
+				? (restoreRows(emptyThread(), [row]).messages[0] ?? held)
+				: held
 		const files: OwnedAttachment[] = []
 		const missing: string[] = []
 		const views = [...(message.attachments ?? [])]
@@ -14853,7 +14947,7 @@ export class Operator {
 						? { outcome: 'approve' }
 						: {
 								outcome: 'reject',
-								feedback: 'Full access does not cover this request. No action ran.',
+								feedback: FULL_ACCESS_NOT_COVERED,
 							},
 				)
 				return
@@ -14871,7 +14965,7 @@ export class Operator {
 							{ outcome: 'approve', screenOnce: true }
 						: {
 								outcome: 'reject',
-								feedback: 'Full access does not cover this request. No action ran.',
+								feedback: FULL_ACCESS_NOT_COVERED,
 							},
 				)
 				return

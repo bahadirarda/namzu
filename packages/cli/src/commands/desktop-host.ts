@@ -815,6 +815,7 @@ function historyRow(
 		attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
 		citations?: Citation[]
 		command?: true
+		pasted?: { start: number; end: number }[]
 	},
 	whole = false,
 ) {
@@ -845,6 +846,7 @@ function historyRow(
 			...(message.attachmentRefs ? { attachmentRefs: message.attachmentRefs } : {}),
 			...(message.citations ? { citations: message.citations } : {}),
 			...(message.command ? { command: true as const } : {}),
+			...(message.pasted ? { pasted: message.pasted } : {}),
 		},
 	}
 }
@@ -1612,6 +1614,7 @@ export function createDesktopHostExtensions(
 			attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
 			citations?: Citation[]
 			command?: true
+			pasted?: { start: number; end: number }[]
 		}>((message) => {
 			if (message.role === 'assistant') {
 				if (!ownedPal) {
@@ -1695,6 +1698,9 @@ export function createDesktopHostExtensions(
 							...(!message.source ? { starts: true as const } : {}),
 							...(attachmentRefs.length ? { attachmentRefs } : {}),
 							...(message.commandText ? { command: true as const } : {}),
+							...(message.pasted?.length
+								? { pasted: message.pasted.map(({ start, end }) => ({ start, end })) }
+								: {}),
 							role: message.role,
 							content: message.content,
 							...(messageTime(message.id, message.role)
@@ -2545,17 +2551,27 @@ export function createDesktopHostExtensions(
 					const own = said.words.find(includes)
 					// A match in a message is preferred to one in a tool's output, which find cannot show.
 					// The index keeps what the conversation no longer shows, so those turns are dropped.
-					const indexed = own
-						? []
-						: (
-								await state.index.searchEvidence({
-									sessionId: row.id,
-									query,
-									caseSensitive: false,
-									limit: 8,
-								})
-							).filter((hit) => !hit.turnId || !said.gone?.has(hit.turnId))
-					const drawn = indexed.find((hit) => DRAWN_EVIDENCE.has(hit.source))
+					type Sought = Omit<
+						Parameters<typeof state.index.searchEvidence>[0],
+						'sessionId' | 'limit'
+					>
+					const search = async (options: Sought) =>
+						(await state.index.searchEvidence({ ...options, sessionId: row.id, limit: 8 })).filter(
+							(hit) => !hit.turnId || !said.gone?.has(hit.turnId),
+						)
+					const indexed = own ? [] : await search({ query, caseSensitive: false })
+					let drawn = indexed.find((hit) => DRAWN_EVIDENCE.has(hit.source))
+					// What the conversation draws is matched as find matches it, accents and all. The index
+					// cannot narrow that, so only its replies are read again.
+					if (!own && !drawn)
+						drawn = (
+							await search({
+								query,
+								caseSensitive: false,
+								foldText: true,
+								sources: [...DRAWN_EVIDENCE],
+							})
+						)[0]
 					const evidence = drawn ?? indexed[0]
 					const titleOf = (stored: string | undefined, named: boolean) =>
 						stored && (named || stored !== 'Conversation')

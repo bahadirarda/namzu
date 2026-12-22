@@ -440,7 +440,7 @@ import { replyUndoRows } from './reply-undo-model.js'
 import { ReplyUndo } from './reply-undo.js'
 import { RestoreSkeleton } from './restore-skeleton.js'
 import { RestoreTranscript } from './restore-transcript.js'
-import { retryableReply } from './retry-reply.js'
+import { pastedWithin, retryableReply } from './retry-reply.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
@@ -1525,6 +1525,8 @@ export function App({
 	)
 	// Sends the person stopped. Kept by id, apart from the drawn messages, which go once given back.
 	const stoppedSends = useRef(new Set<string>())
+	/** How often each conversation was stopped, for a message still on its way behind a reply. */
+	const stopCounts = useRef(new Map<string, number>())
 	// Stopped before there was a conversation to keep them in; kept once there is one.
 	const unkeptSends = useRef(new Set<string>())
 	const input = useRef<HTMLTextAreaElement>(null)
@@ -8144,10 +8146,22 @@ export function App({
 			live = false
 		}
 	}, [accountSignInFailed])
+	/** A paused reply goes on under what the composer says now, not what it first ran under. */
+	const resumeCheckpoint = async (checkpoint: { turnId: string; checkpointId: string }) => {
+		await api.retryTurn?.(sessionId, checkpoint.turnId, checkpoint.checkpointId, {
+			permissionMode: settings.permissionMode,
+		})
+	}
+	/** Tries the paused reply again, on the model chosen now, applied the way a send applies it. */
+	const retryCheckpoint = async () => {
+		const retry = thread.retry
+		if (!retry) return
+		if (choice.provider) await applyRoute(sessionId, { ...choice }, autoRouting.active)
+		await resumeCheckpoint(retry)
+	}
 	const retryFailedReply = async () => {
 		if (api.retryTurn && thread.retry) {
-			if (choice.provider) await applyRoute(sessionId, { ...choice }, autoRouting.active)
-			await api.retryTurn(sessionId, thread.retry.turnId, thread.retry.checkpointId)
+			await retryCheckpoint()
 		} else if (retrySavedMessage && !retryUnavailable) {
 			if (choice.provider) await applyRoute(sessionId, choice, autoRouting.active)
 			await api.retryLastTurn?.(sessionId)
@@ -8324,14 +8338,15 @@ export function App({
 				}
 				onClick={() =>
 					void act(() =>
-						retryReply(
-							message.text,
-							message.command,
+						retryReply(message.text, {
+							command: message.command,
+							pasted: pastedWithin(message),
 							// The failed words are back in the box of an edit: they still replace.
-							sessionId && draftsRef.current[sessionId] === message.text
-								? editActive?.messageId
-								: undefined,
-						),
+							replaces:
+								sessionId && draftsRef.current[sessionId] === message.text
+									? editActive?.messageId
+									: undefined,
+						}),
 					)
 				}
 			>
@@ -8605,7 +8620,11 @@ export function App({
 					...(replaces ? { replaces } : {}),
 					state: 'sending',
 				}
-		const stopped = () => echo !== undefined && stoppedSends.current.has(echo.id)
+		const stopsBefore = stopCounts.current.get(owner) ?? 0
+		const stopped = () =>
+			echo
+				? stoppedSends.current.has(echo.id)
+				: (stopCounts.current.get(owner) ?? 0) !== stopsBefore
 		sendingRef.current.add(owner)
 		setSending((all) => ({ ...all, [owner]: true }))
 		if (echo) {
@@ -8717,7 +8736,11 @@ export function App({
 				const destination = target
 				await savedSettings.applyModel(destination, () => applyRoute(destination, route, autoNow))
 			}
-			if (stopped()) return
+			if (stopped()) {
+				// One behind a reply was never drawn: its words and files are still in the box.
+				if (!echo) notify('Stopped. Your message wasn’t sent.')
+				return
+			}
 			if (echo)
 				changeOutgoing((all) =>
 					all.map((item) => (item.id === echo.id ? { ...item, handedOver: true } : item)),
@@ -8931,6 +8954,7 @@ export function App({
 			} else void act(() => api.cancel(target))
 			return
 		}
+		stopCounts.current.set(target, (stopCounts.current.get(target) ?? 0) + 1)
 		setStopRequests((all) => requestStop(all, target, thread))
 		void act(async () => {
 			try {
@@ -9284,10 +9308,17 @@ export function App({
 	/** Asks the newest reply's question again, exactly as it was typed. */
 	const retryable = retryableReply(thread)
 	/**
-	 * `command` says the message ran one; transcript text is never read as a new command. `replaces`
-	 * names the message an edited one takes the place of.
+	 * `command` says the message ran one; transcript text is never read as a new command. `pasted`
+	 * is what of it was pasted. `replaces` names the message an edited one takes the place of.
 	 */
-	const retryReply = async (prompt: string, command?: boolean, replaces?: string) => {
+	const retryReply = async (
+		prompt: string,
+		{
+			command,
+			pasted,
+			replaces,
+		}: { command?: boolean; pasted?: { start: number; end: number }[]; replaces?: string } = {},
+	) => {
 		if (
 			context.current.frozen ||
 			thread.running ||
@@ -9322,6 +9353,7 @@ export function App({
 				effort: effortToSend(capabilities, settings.effort),
 				attachmentIds: [],
 				...(command ? { command: true } : {}),
+				...(pasted?.length ? { pasted } : {}),
 				...(replaces ? { replaces } : {}),
 			})
 			submitted = true
@@ -12976,10 +13008,7 @@ export function App({
 																									retryable && retryable.reply === message
 																										? () =>
 																												void act(() =>
-																													retryReply(
-																														retryable.prompt,
-																														retryable.command,
-																													),
+																													retryReply(retryable.prompt, retryable),
 																												)
 																										: undefined
 																								}
@@ -13033,19 +13062,7 @@ export function App({
 										}
 										onRetry={
 											api.retryTurn && thread.retry
-												? () => {
-														const retry = thread.retry
-														const retryTurn = api.retryTurn
-														// Retry runs on the model chosen now. The choice is applied the way a
-														// send applies it, so a switch made after the stop is not lost.
-														const route = { ...choice }
-														const autoNow = autoRouting.active
-														if (retry && retryTurn)
-															void act(async () => {
-																if (route.provider) await applyRoute(sessionId, route, autoNow)
-																await retryTurn(sessionId, retry.turnId, retry.checkpointId)
-															})
-													}
+												? () => void act(retryCheckpoint)
 												: retrySavedMessage && !retryUnavailable
 													? () =>
 															void act(async () => {
@@ -13150,9 +13167,7 @@ export function App({
 									api.retryTurn && thread.handoff
 										? async () => {
 												const waiting = thread.handoff
-												const resume = api.retryTurn
-												if (waiting && resume)
-													await act(() => resume(sessionId, waiting.turnId, waiting.checkpointId))
+												if (waiting) await act(() => resumeCheckpoint(waiting))
 											}
 										: undefined
 								}
