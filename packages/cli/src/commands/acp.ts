@@ -530,6 +530,11 @@ export interface AcpRuntimeDependencies {
 	 * zeros, so the retries cost no time.
 	 */
 	readonly probeRetryDelaysMs?: readonly number[]
+	/**
+	 * The sign-ins as they stand now, read from their files alone: no server or keychain is asked.
+	 * Absent: what was first discovered is kept.
+	 */
+	readonly signIns?: () => Promise<readonly DetectedProvider[]>
 	readonly describeModels?: typeof describeProviderModels
 	readonly verifyKey?: typeof verifyCredential
 	readonly describeReasoning?: typeof describeProviderReasoning
@@ -1216,6 +1221,7 @@ const DEFAULT_RUNTIME_DEPS: AcpRuntimeDependencies = {
 	openSessions,
 	openSessionScope,
 	probe: probeAgentSession,
+	signIns: () => discoverProviders({ skipProbes: true, skipKeychain: true }),
 	createSession: createAgentSession,
 	decideTrust: decideHeadlessTrust,
 	resolveProjectContext: resolveTrustedProjectContext,
@@ -1655,6 +1661,11 @@ export function createCliAcpRuntime(
 			})
 		}
 		return probePromise
+	}
+	/** Which ChatGPT sign-in a discovery chose, or `undefined` when it found none. */
+	const chatGptSignIn = (detected: readonly DetectedProvider[]): string | undefined => {
+		const codex = detected.find(({ entry }) => entry.id === 'codex')?.codex
+		return codex ? `${codex.origin}:${codex.accountId}` : undefined
 	}
 	const hasProvider = (probe: Awaited<ReturnType<typeof probeAgentSession>>, provider: string) =>
 		probe.detected.some(({ entry }) => entry.id === provider)
@@ -3732,7 +3743,16 @@ export function createCliAcpRuntime(
 				),
 			)
 			try {
-				const probe = await Promise.race([sharedProbe(), stopped])
+				let probe = await Promise.race([sharedProbe(), stopped])
+				// Discovery is kept for the engine's life, and a new call must not stay on a sign-in
+				// somebody has replaced since. A reconnect keeps the account it started with.
+				if (!resume && deps.signIns) {
+					const now = chatGptSignIn(await Promise.race([deps.signIns().catch(() => []), stopped]))
+					if (now !== undefined && now !== chatGptSignIn(probe.detected)) {
+						probePromise = undefined
+						probe = await Promise.race([sharedProbe(), stopped])
+					}
+				}
 				const found = probe.detected.find(
 					(item) => item.entry.id === 'codex' && usesChatGPTService(item),
 				)

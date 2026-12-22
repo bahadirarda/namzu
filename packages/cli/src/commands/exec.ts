@@ -41,6 +41,7 @@ import {
 	TurnCancelled,
 	asSessionId,
 	createAssistantMessage,
+	createUserMessage,
 	generateSessionId,
 } from '@namzu/sdk'
 import type { Message, StopReason, StructuredOutputConfig, TurnId } from '@namzu/sdk'
@@ -51,12 +52,15 @@ import { commandConfigOptions } from '../config/command-config-options.js'
 import { readFolderEntries, waitingEntriesMessage } from '../config/folder-entries.js'
 import { pendingProjectMcpServers, takeConfigWarnings } from '../config/load.js'
 import { resolveTrustedProjectContext } from '../config/trusted-project-context.js'
+import { OPERATOR_SHELL_SOURCE } from '../context/runtime-message.js'
 import { EXIT_BAD_CONFIG, EXIT_HANDED_BACK, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
 import { pendingServersMessage } from '../integrations/mcp/project-approval.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
 import { PreferencesError } from '../integrations/providers/preferences.js'
+import { claimShellRecord, writeShellRecord } from '../integrations/sessions/pending-shell.js'
 import {
 	closeSessions,
+	conversationDir,
 	forkConversation,
 	openSessions,
 	setTitle,
@@ -804,6 +808,8 @@ async function execPrint(
 	// slow `session_end` hook) it is recorded, and there is nothing to close.
 	const turnAbort = new AbortController()
 	let stopped = false
+	/** Puts back `!` output this run took and no turn recorded. Set once it has taken any. */
+	let keepUnsentShell = (): void => {}
 	let phase: 'running' | 'paused' | 'ended' | 'not-started' = 'running'
 	const afterPhase = (): void => {
 		phase = stop.busy ? 'not-started' : stop.paused ? 'paused' : 'ended'
@@ -816,6 +822,7 @@ async function execPrint(
 				: stoppedBy(signal, sessionId, phase, stop.paused, sessions?.root),
 		})
 		turnAbort.abort(new TurnCancelled('user'))
+		keepUnsentShell()
 		await session.close()
 		await release()
 		await sessionExport?.shutdown()
@@ -912,6 +919,24 @@ async function execPrint(
 	}
 	const finalPrompt = pipedAfterStartup ? composePrompt(fromArgs, await pipedRead) : loadedPrompt
 	const firstMessage: Message = { role: 'user', content: finalPrompt, timestamp: Date.now() }
+	// `!` output the conversation still holds goes ahead of this message, as in the terminal. A run
+	// on the conversation itself takes it, so it is sent once; a copy only reads it.
+	const waitingShell = resume.kind === 'resumed' ? (resume.shell ?? []) : []
+	const shellDir =
+		sessions && resume.kind === 'resumed' && sessionId === resume.sessionId
+			? conversationDir(sessions, sessionId)
+			: undefined
+	const carriedShell = shellDir
+		? waitingShell.filter((record) => claimShellRecord(shellDir, record.id))
+		: waitingShell
+	const shellMessages = carriedShell.map((record) =>
+		createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE),
+	)
+	let turnRecorded: boolean | undefined
+	keepUnsentShell = () => {
+		if (turnRecorded !== false || !shellDir) return
+		for (const record of carriedShell) writeShellRecord(shellDir, record)
+	}
 	// The settled conversation, for the turns that follow the first: a workflow
 	// the model started is reported on in a turn of its own.
 	let history: readonly Message[] | undefined
@@ -956,30 +981,37 @@ async function execPrint(
 	// workflow or monitor are written by Namzu and can never set a token target.
 	const startFirstTurn = () =>
 		consume(
-			session.send([...prior, firstMessage], {
+			session.send([...prior, ...shellMessages, firstMessage], {
 				...turnOptions,
+				onTurnRecord: (recorded: boolean) => {
+					turnRecorded = recorded
+				},
 				typedInput: expansion.kind === 'expanded' ? prompt : finalPrompt,
 			}),
 		)
 	onTurnStart()
-	await startFirstTurn()
-	// The conversation's last turn was interrupted before its first checkpoint
-	// (a Ctrl+C in the first seconds, a crash): nothing can continue it and nobody
-	// else will close it, so it is closed here, as the terminal's next prompt does,
-	// and this turn starts in its place. A turn that has a checkpoint is not touched.
-	const dead = stop.busyTurn
-	if (
-		!stopped &&
-		dead?.state === 'interrupted' &&
-		(await session.closeUncheckpointedTurn?.(dead.activeTurnId as TurnId))
-	) {
-		ctx.formatter.info(
-			`closed turn ${dead.activeTurnId} of conversation ${dead.sessionId}: it was interrupted before its first checkpoint and could not be continued`,
-		)
-		stop.failed = null
-		stop.busy = false
-		stop.busyTurn = null
+	try {
 		await startFirstTurn()
+		// The conversation's last turn was interrupted before its first checkpoint
+		// (a Ctrl+C in the first seconds, a crash): nothing can continue it and nobody
+		// else will close it, so it is closed here, as the terminal's next prompt does,
+		// and this turn starts in its place. A turn that has a checkpoint is not touched.
+		const dead = stop.busyTurn
+		if (
+			!stopped &&
+			dead?.state === 'interrupted' &&
+			(await session.closeUncheckpointedTurn?.(dead.activeTurnId as TurnId))
+		) {
+			ctx.formatter.info(
+				`closed turn ${dead.activeTurnId} of conversation ${dead.sessionId}: it was interrupted before its first checkpoint and could not be continued`,
+			)
+			stop.failed = null
+			stop.busy = false
+			stop.busyTurn = null
+			await startFirstTurn()
+		}
+	} finally {
+		keepUnsentShell()
 	}
 	afterPhase()
 
@@ -1072,7 +1104,12 @@ async function execPrint(
 		await consume(
 			session.send(
 				[
-					...(history ?? [...prior, firstMessage, createAssistantMessage(before)]),
+					...(history ?? [
+						...prior,
+						...shellMessages,
+						firstMessage,
+						createAssistantMessage(before),
+					]),
 					...(workflowReport !== undefined ? [reportMessage(workflowReport)] : []),
 					...(monitorReport !== undefined
 						? [monitorReportMessage(monitorReport, monitorWatch?.lastOrigins)]

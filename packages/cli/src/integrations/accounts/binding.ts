@@ -11,7 +11,9 @@ import {
 	type Account,
 	type AccountRegistry,
 	DEFAULT_ACCOUNT_LABEL,
+	type SessionRecord,
 	parseAccountId,
+	resolveBoundAccount,
 } from '@namzu/sdk'
 
 import type { Preferences, ProviderChoice } from '../providers/preferences.js'
@@ -70,6 +72,22 @@ export function accountForProvider(prefs: Preferences, provider: string): string
 			return member.account
 	}
 	return undefined
+}
+
+/**
+ * The account a conversation last ran under, as its log says: `accountId` when that is a named
+ * account that still exists, `fellBack` when it was one that has since been removed. The usual
+ * sign-in is neither. The registry is opened only for a conversation that names an account.
+ */
+export function conversationAccount(
+	records: readonly SessionRecord[],
+	registry: () => Parameters<typeof resolveBoundAccount>[2],
+): { readonly accountId?: string; readonly fellBack?: true } {
+	const last = records.filter((record) => record.type === 'account_bound').at(-1)
+	if (last?.type !== 'account_bound') return {}
+	const bound = resolveBoundAccount(records, last.provider, registry())
+	if (!isDefaultAccountId(bound.accountId)) return { accountId: bound.accountId }
+	return bound.fellBack ? { fellBack: true } : {}
 }
 
 /** Look up the account a `--account` value names: `<label>` or `<provider>:<label>`. */

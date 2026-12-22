@@ -1361,6 +1361,12 @@ export interface SendOptions {
 		readonly named?: true
 		readonly following?: readonly { readonly x: number; readonly y: number }[]
 	}
+	/**
+	 * Whether the kernel has recorded a turn for this send: told `false` as the send starts and
+	 * `true` once it has. What ends on `false` (a sign-in that was withdrawn, a refusal) is not in
+	 * the conversation, so the host keeps what it was about to hand over.
+	 */
+	readonly onTurnRecord?: (recorded: boolean) => void
 	/** Host-owned durable peer input; the SDK records and acknowledges it at safe boundaries. */
 	readonly durableInbound?: import('@namzu/sdk').DurableInboundSource
 	/** Current host consent for an explicitly dispatched Pal turn; ordinary sessions do not mount it. */
@@ -9408,6 +9414,7 @@ export async function createAgentSession(
 		send: (input, opts) =>
 			operations.stream(opts?.signal, (incomingSignal) =>
 				(async function* () {
+					opts?.onTurnRecord?.(false)
 					const interruption = panel ? new AbortController() : undefined
 					const signal = interruption
 						? AbortSignal.any([incomingSignal, interruption.signal])
@@ -10487,6 +10494,7 @@ export async function createAgentSession(
 									runToolsets,
 								),
 								onSessionEvent: (event) => {
+									if (event.type === 'turn_started') opts?.onTurnRecord?.(true)
 									let outbound = event
 									if (
 										panelTurn &&

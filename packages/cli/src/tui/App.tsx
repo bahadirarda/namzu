@@ -65,7 +65,6 @@ import {
 	kernelHostCommands,
 	newPasteNonce,
 	parseAccountId,
-	resolveBoundAccount,
 	resolveTriggerThreshold,
 	resolveWorkflowLimits,
 	turnContextEntries,
@@ -173,7 +172,10 @@ import {
 import { setUserConfigValue } from '../config/user-config.js'
 import { messageTimeNote, previousSentAt } from '../context/message-time.js'
 import {
+	accountForProvider,
+	accountOfPreferences,
 	bindAccount,
+	conversationAccount,
 	findAccountByName,
 	isDefaultAccountId,
 } from '../integrations/accounts/binding.js'
@@ -324,6 +326,7 @@ import {
 	m365CredentialPath,
 	parsePastedInput,
 	primaryProvider,
+	readPreferences,
 	readStoredApiKey,
 	readStoredCodexCredential,
 	readStoredGeminiApiKey as readStoredGoogleApiKey,
@@ -1757,6 +1760,8 @@ type StreamState = {
 	queuePauseOutcome?: QueuePauseOutcome
 	/** The turn was refused before it began: the conversation already had a reply. */
 	refused?: true
+	/** `false` once the session said that no turn was recorded for what was sent. */
+	recorded?: boolean
 	/** Terminal notice earned by this turn, or null when it was interrupted. */
 	notification: TerminalNotification | null
 	/** Names this stream's task blocks, so one turn never extends another's. */
@@ -7889,21 +7894,12 @@ function AppBody({
 					journal && read
 						? { records: journal }
 						: await readConversationRecords(sessions, sessionId, 'tolerant')
-				const lastBinding = facts?.records
-					.filter((record) => record.type === 'account_bound')
-					.at(-1)
-				if (facts && lastBinding?.type === 'account_bound') {
-					const bound = resolveBoundAccount(
-						facts.records,
-						lastBinding.provider,
-						openCliAccounts({ defaultProviders: [] }).registry,
-					)
-					if (!isDefaultAccountId(bound.accountId)) resumeAccountRef.current = bound.accountId
-					else if (bound.fellBack) {
-						accountFellBackNoticeRef.current =
-							'The account this conversation used was removed. It continues on your usual sign-in.'
-					}
-				}
+				const bound = conversationAccount(
+					facts?.records ?? [],
+					() => openCliAccounts({ defaultProviders: [] }).registry,
+				)
+				if (bound.accountId) resumeAccountRef.current = bound.accountId
+				else if (bound.fellBack) accountFellBackNoticeRef.current = ACCOUNT_REMOVED_NOTICE
 			} catch {
 				// A log that cannot be read for its account resumes on the usual sign-in.
 			}
@@ -8566,7 +8562,13 @@ function AppBody({
 			// provider change can recover a failed turn's dependent queue, but a
 			// paused turn still owns the conversation's durable active slot. Keep
 			// that queue held until its checkpoint is resumed and settles.
-			if (signal !== undefined && roundQueueRef.current.pause()?.outcome !== 'paused')
+			// What a person stopped stays held too: signing in or out is not asking for it to be sent.
+			const held = roundQueueRef.current.pause()
+			if (
+				signal !== undefined &&
+				held?.outcome !== 'paused' &&
+				held?.source !== 'operator-interrupt'
+			)
 				advanceQueueContinuation()
 			if (s.hasProvider) {
 				setTranscriptOwned(true)
@@ -10900,11 +10902,23 @@ function AppBody({
 			resumeCommittedRef.current = true
 			let msgs: Awaited<ReturnType<typeof loadConversation>>
 			let handoverNotes: string[]
+			let bound: ReturnType<typeof conversationAccount> = {}
 			try {
 				await tuiPalDefinition(ctxRef.current.cwd, conv.id, ctxRef.current.palId)
 				await requireWritableConversation(sessions, conv.id, 'resume conversation')
 				msgs = await loadConversation(sessions, conv.id)
 				handoverNotes = await readPlanHandoverNotes(sessions, conv.id)
+				try {
+					const records =
+						journalOf(msgs) ??
+						(await readConversationRecords(sessions, conv.id, 'tolerant'))?.records
+					bound = conversationAccount(
+						records ?? [],
+						() => openCliAccounts({ defaultProviders: [] }).registry,
+					)
+				} catch {
+					// A log that cannot be read for its account resumes on the usual sign-in.
+				}
 				void touchOpenedConversation(sessions, conv.id)
 			} catch (err) {
 				resumeCommittedRef.current = false
@@ -10974,9 +10988,38 @@ function AppBody({
 			pendingGoalResumeRef.current = conv.id
 			const leftConversation = scope.sessionId
 			scope.sessionId = conv.id // new turns now attribute to the resumed session
-			// The session object stays, so its hooks are told here; a Pal's session
-			// is rebuilt just below and closes with the same reason.
-			if (!palDefinitionRef.current)
+			// The account goes with the conversation, as it does for `--resume`. One the person
+			// saved in their preferences goes with every conversation; any other that the session
+			// runs on was the departing one's, and stays behind.
+			let accountPrefs: Preferences | undefined
+			const running = savedPrefsRef.current
+			if (!palDefinitionRef.current && running) {
+				const departing = sessionAccountRef.current?.id
+				const head = primaryProvider(running)
+				let chain = running
+				if (departing !== undefined && head.account === departing) {
+					const file = readPreferences()
+					const saved = file.status === 'ok' ? accountForProvider(file.prefs, head.id) : undefined
+					const { account: _departing, ...usual } = head
+					chain = {
+						...running,
+						providers: [
+							saved ? { ...usual, account: saved } : usual,
+							...running.providers.slice(1),
+						],
+					}
+				}
+				resumeAccountRef.current = null
+				if ((accountOfPreferences(chain) ?? bound.accountId) !== departing) {
+					sessionAccountRef.current = null
+					resumeAccountRef.current = bound.accountId ?? null
+					accountPrefs = chain
+				}
+				if (bound.fellBack) pushMessage('system', ACCOUNT_REMOVED_NOTICE)
+			}
+			// A session object that stays has its hooks told here; one rebuilt just below
+			// (a Pal's, or one that needs another account) closes with the same reason.
+			if (!palDefinitionRef.current && !accountPrefs)
 				void session?.changeConversation?.({ from: leftConversation, reason: 'replaced' })
 			if (palDefinitionRef.current) {
 				setPhase('probing')
@@ -10993,6 +11036,26 @@ function AppBody({
 						false,
 						STARTUP_STOP_GLYPH,
 					)
+				}
+			} else if (accountPrefs) {
+				setPhase('probing')
+				try {
+					// With a signal, a sign-in that cannot start is refused, never published.
+					await hydrateSession(accountPrefs, detected, {
+						signal: appLifetime.signal,
+						keepEffort: true,
+					})
+				} catch (error) {
+					// Left to the person, as a sign-in that will not start is: the departing
+					// conversation's account is not used for this one.
+					resumeAccountRef.current = null
+					const notice = explainFailure(error, 'Could not start this conversation’s account.')
+					setPickerDetected(null)
+					setPickerSelectionKind('provider-and-model')
+					setPickerInitialView('providers')
+					pushMessage('system', notice)
+					setPickerNotice(notice)
+					setPhase('picker')
 				}
 			}
 			// The scope now names the resumed conversation, so its finished
@@ -11042,6 +11105,7 @@ function AppBody({
 			hasUnsettledTurn,
 			hydrateSession,
 			detected,
+			appLifetime.signal,
 			resetSubagentActivity,
 			session,
 			resetTranscript,
@@ -14977,6 +15041,9 @@ function AppBody({
 								protocol: 'cli',
 								kind: goalRound ? 'goal-round' : 'prompt',
 							},
+							onTurnRecord: (recorded) => {
+								st.recorded = recorded
+							},
 							// Only the person's own words can set a token target.
 							...(typedInput !== undefined ? { typedInput } : {}),
 							// A conversation resumed after its prompt cache expired is
@@ -15234,7 +15301,7 @@ function AppBody({
 				// one keeps the old text-only shape. The durable record is the session
 				// log, which the kernel appended to as the turn ran; this is only the
 				// in-memory context the next send starts from.
-				const began = admitted && st.refused !== true
+				const began = admitted && st.refused !== true && st.recorded !== false
 				const takenBack = takenBackTurnRef.current === turnToken
 				const fallbackTurn: Message[] = began
 					? [...shellMessages, userMessage, ...(fileMessage ? [fileMessage] : [])]
@@ -15301,8 +15368,10 @@ function AppBody({
 						setQueuePause({ outcome: abnormalTerminal.outcome })
 					}
 					modelHistoryRef.current = nextModelHistory
-					// A refused message is the person's to send again, never sent for them.
-					if (st.refused && isRecallableHumanPrompt(prompt)) {
+					// A message that was refused, or failed before it was recorded, is the person's to
+					// send again, never sent for them. A stop has its own way of handing it back.
+					const unsent = st.refused || (st.recorded === false && !ac.signal.aborted)
+					if (unsent && isRecallableHumanPrompt(prompt)) {
 						const box = boxContentRef.current.text
 						if (!composerShellRef.current && !box.startsWith('!') && parseSlash(box) === null) {
 							composerDraftTokenRef.current += 1
@@ -20008,7 +20077,8 @@ function AppBody({
 		exporting: Boolean(exportingRef.current),
 		compacting: Boolean(compactingRef.current),
 		textPrompt: Boolean(textPromptRef.current),
-		choicePicker: Boolean(choicePickerRef.current),
+		// A question card waits for its answer the same way: nothing starts behind it.
+		choicePicker: Boolean(choicePickerRef.current) || questionDialogRef.current !== null,
 		copyPicker: Boolean(copyPickerRef.current),
 		goalCommandInFlight: Boolean(goalCommandInFlightRef.current),
 		goalAdmissionInFlight: Boolean(goalDriveInFlightRef.current),
@@ -20222,6 +20292,7 @@ function AppBody({
 		state,
 		textPrompt,
 		choicePicker,
+		questionDialog,
 		copyPicker,
 		wakeGoalDriver,
 	])
@@ -20276,6 +20347,7 @@ function AppBody({
 		modelSwitchVersion,
 		textPrompt,
 		choicePicker,
+		questionDialog,
 		copyPicker,
 		hasUnsettledTurn,
 		selectModelIntent,
@@ -20325,6 +20397,7 @@ function AppBody({
 		queuePause,
 		textPrompt,
 		choicePicker,
+		questionDialog,
 		copyPicker,
 		dequeueQueued,
 		handleSubmit,
@@ -20552,6 +20625,7 @@ function AppBody({
 		queuePause,
 		textPrompt,
 		choicePicker,
+		questionDialog,
 		copyPicker,
 		enqueueQueued,
 		hasUnsettledTurn,
@@ -20604,6 +20678,7 @@ function AppBody({
 		queuePause,
 		textPrompt,
 		choicePicker,
+		questionDialog,
 		copyPicker,
 		enqueueQueued,
 		hasUnsettledTurn,
@@ -23716,6 +23791,8 @@ function AppBody({
  * system dot marks a note between turns, and this is not one.
  */
 const STARTUP_STOP_GLYPH = ' '
+const ACCOUNT_REMOVED_NOTICE =
+	'The account this conversation used was removed. It continues on your usual sign-in.'
 
 function projectSettingsFailure(err: unknown): string {
 	if (err instanceof ConfigLoadError && err.complete) {

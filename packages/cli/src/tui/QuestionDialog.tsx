@@ -17,10 +17,18 @@
 import { Box, Text, useInput, useWindowSize } from 'ink'
 import { useRef, useState } from 'react'
 
-import { FAST_MODEL_QUESTION_ID } from '../integrations/computer-use/operator.js'
+import {
+	CROSS_PROVIDER_QUESTION_ID,
+	FAST_MODEL_QUESTION_ID,
+} from '../integrations/computer-use/operator.js'
 import { PROJECT_MCP_QUESTION_ID } from '../integrations/mcp/live-project-approval.js'
 import { SELECTED_DESCRIPTION_LINES } from './ChoicePicker.js'
 import type { QuestionAnswer, UserQuestion } from './agent.js'
+import { COMPUTER_USE_ENABLE_QUESTION_ID } from './computer-use-enable-offer.js'
+import {
+	BROWSER_WINDOW_QUESTION_PREFIX,
+	SCREEN_QUESTION_PREFIX,
+} from './computer-use-screen-approval.js'
 import { consentPress } from './consent-timing.js'
 import { fitHints } from './key-hints.js'
 import {
@@ -93,6 +101,24 @@ interface State {
 
 const PREVIEW_LINES = 6
 
+/**
+ * The cards that arrive by themselves, over whatever the person was typing: a project's approval
+ * and what computer use asks. Each names its option that grants nothing; every other question was
+ * asked for, and has none.
+ */
+function safeOptionOf(questionId: string): string | undefined {
+	if (questionId === PROJECT_MCP_QUESTION_ID || questionId === FAST_MODEL_QUESTION_ID)
+		return 'later'
+	if (questionId === COMPUTER_USE_ENABLE_QUESTION_ID) return 'decline'
+	if (
+		questionId.startsWith(SCREEN_QUESTION_PREFIX) ||
+		questionId.startsWith(BROWSER_WINDOW_QUESTION_PREFIX)
+	)
+		return 'deny'
+	if (questionId === CROSS_PROVIDER_QUESTION_ID) return 'keep'
+	return undefined
+}
+
 export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogProps) {
 	const terminal = useWindowSize()
 	const items = dialogQuestions(question)
@@ -100,21 +126,16 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 	const lone = count === 1
 	const terminalColumns = terminal.columns || columns || 80
 	const width = Math.max(1, Math.min(columns ?? terminalColumns, terminalColumns) - 4)
-	/**
-	 * These cards arrive by themselves, over whatever the person was typing: a project's approval,
-	 * and the faster model for screen steps, asked after the turn that used the screen.
-	 */
-	const consent =
-		question.questionId === PROJECT_MCP_QUESTION_ID ||
-		question.questionId === FAST_MODEL_QUESTION_ID
+	const safe = safeOptionOf(question.questionId)
+	const consent = safe !== undefined
 	const state = useRef<State>({
 		tab: 0,
-		// Such a card starts on "Not now", wherever that row stands.
+		// Such a card starts on the option that grants nothing, wherever that row stands.
 		cursors: items.map((item) =>
 			consent
 				? Math.max(
 						0,
-						item.options.findIndex((option) => option.id === 'later'),
+						item.options.findIndex((option) => option.id === safe),
 					)
 				: 0,
 		),
@@ -287,7 +308,7 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 			return
 		}
 		const mayChoose = (on: DialogQuestion, row: Row): boolean =>
-			deliberate || (row.kind === 'option' && on.options[row.index]?.id === 'later')
+			deliberate || (row.kind === 'option' && on.options[row.index]?.id === safe)
 		const item = items[s.tab] as DialogQuestion
 		const rows = rowsOf(item, discussable)
 		const at = s.tab
