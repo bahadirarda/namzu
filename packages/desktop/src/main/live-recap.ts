@@ -134,6 +134,16 @@ export class LiveRecap {
 		this.resumedAt = undefined
 	}
 
+	/** The service or the session interrupted the work; the person did not stop it. A task that was cut
+	 * may have happened in part, and what was asked is not finished. */
+	interrupted(): void {
+		if (!this.task) return
+		this.keep(this.unsure, { what: `task: ${this.task}` })
+		this.task = undefined
+		this.unfinished = true
+		this.resumedAt = undefined
+	}
+
 	/** The session was lost: what was under way may or may not have happened. */
 	lose(): void {
 		const now = this.now()

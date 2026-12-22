@@ -12,8 +12,9 @@ const LIVE_PIXELS = 768 * 32 * 32
 const RECORDED_PICTURES = 1024
 /** A frame taken this shortly before a size was last seen may already have the next one. */
 const SIZE_CHANGE_MARGIN_MS = 100
-/** A change of scale that shows no other size this long after it was applied changed nothing. */
-const SIZE_SETTLE_MS = 1000
+/** This many frames sent after the sender took a change of scale, still at a size within the one
+ * asked for, show that the encoder was already scaling below it. */
+const SIZE_SETTLE_FRAMES = 10
 
 /** Keep the live encoder and the granted display track on the same frame budget. The encoder lowers
  * its own rate when the Mac or the network cannot keep up. */
@@ -33,8 +34,14 @@ export function liveBitrate(width: number, height: number, scale: number): numbe
 export class PictureRecord {
 	private readonly spans: { from: number; to: number; width: number; height: number }[] = []
 	private readonly counts: { at: number; frames: number }[]
-	/** A change of scale that no report shows yet, and when the sender took it. */
-	private change?: { readonly at: number; applied?: number }
+	/** A change of scale that no report shows yet, and the size it was asked to give. */
+	private change?: {
+		readonly at: number
+		expected?: { width: number; height: number }
+		applied?: true
+		/** The frames sent by the first report after the sender took the change. */
+		sent?: number
+	}
 
 	/** `since` is when the display was attached: nothing was sent before it. */
 	constructor(private readonly since: number) {
@@ -42,16 +49,21 @@ export class PictureRecord {
 	}
 
 	/** The sender's scale is about to change: until a report shows it, what it sends has no known size. */
-	changing(at: number) {
+	changing(at: number, expected?: { width: number; height: number }) {
 		const last = this.spans.at(-1)
 		if (!last) return
 		if (!this.change) last.to = at
-		this.change = { at: this.change?.at ?? at }
+		this.change = { at: this.change?.at ?? at, expected }
 	}
 
-	/** The sender has taken the change, or refused it. */
-	applied(at: number) {
-		if (this.change) this.change.applied = at
+	/** The sender has taken the change. Only its reports show what it now sends. */
+	applied(_at: number) {
+		if (this.change) this.change.applied = true
+	}
+
+	/** The sender refused the change: it goes on sending what it sent. */
+	refused(_at: number) {
+		this.change = undefined
 	}
 
 	/** Whether the size of what is sent now is known. */
@@ -63,9 +75,24 @@ export class PictureRecord {
 	note(at: number, width: number, height: number, frames: number) {
 		const last = this.spans.at(-1)
 		const same = !!last && last.width === width && last.height === height
-		const applied = this.change?.applied
 		if (this.change) {
-			if (!same || (applied !== undefined && at - applied >= SIZE_SETTLE_MS)) {
+			const { expected, applied } = this.change
+			// The old size is no proof, however long it lasts: it takes a new frame that has another
+			// size or the one asked for, or many frames that stay within what was asked.
+			let shown =
+				frames > (this.counts.at(-1)?.frames ?? 0) &&
+				(!same ||
+					(!!expected &&
+						Math.abs(width - expected.width) <= 2 &&
+						Math.abs(height - expected.height) <= 2))
+			if (!shown && applied && expected) {
+				this.change.sent ??= frames
+				shown =
+					frames - this.change.sent >= SIZE_SETTLE_FRAMES &&
+					width <= expected.width + 2 &&
+					height <= expected.height + 2
+			}
+			if (shown) {
 				this.change = undefined
 				this.spans.push({ from: at, to: at, width, height })
 			}
@@ -155,8 +182,11 @@ export class ScreenVideoDetail {
 		private readonly connected: () => boolean,
 		/** The sender's bitrate cap at a scale, where this session set one. */
 		private readonly bitrate?: (scale: number) => number | undefined,
-		/** Told as the scale is about to change and once the sender has answered. */
-		private readonly rescaled?: (step: 'changing' | 'applied') => void,
+		/** Told as the scale is about to change and whether the sender took it. */
+		private readonly rescaled?: (
+			step: 'changing' | 'applied' | 'refused',
+			expected?: { width: number; height: number },
+		) => void,
 	) {}
 
 	/** Bootstrap and track attachment can finish in either order. */
@@ -265,6 +295,20 @@ export class ScreenVideoDetail {
 		}
 	}
 
+	/** The size the track would be sent at with this scale. */
+	private rasterAt(scale: number) {
+		try {
+			const { width = 0, height = 0 } = this.track.getSettings()
+			if (width > 0 && height > 0)
+				return {
+					width: Math.floor(width / scale),
+					height: Math.floor(height / scale),
+				}
+		} catch {
+			// Without the source's size only a report of another size shows the change.
+		}
+	}
+
 	private readProfile() {
 		try {
 			const encodings = this.sender.getParameters().encodings
@@ -314,12 +358,14 @@ export class ScreenVideoDetail {
 					const bitrate = (boost ? undefined : this.capBefore) ?? this.bitrate?.(scale)
 					if (bitrate !== undefined) encoding.maxBitrate = bitrate
 					if (boost) this.capBefore = before
-					this.rescaled?.('changing')
+					this.rescaled?.('changing', this.rasterAt(scale))
 					try {
 						await this.sender.setParameters(parameters)
-					} finally {
-						this.rescaled?.('applied')
+					} catch (error) {
+						this.rescaled?.('refused')
+						throw error
 					}
+					this.rescaled?.('applied')
 					applied = true
 					if (boost && this.waiting) {
 						this.waiting.from = Date.now()

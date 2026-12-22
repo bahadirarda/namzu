@@ -12,13 +12,13 @@ html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden
 #pointer{position:absolute;left:0;top:0;opacity:0;will-change:transform;transition:opacity 140ms ease-out}
 #pointer.visible{opacity:1;transition:opacity 70ms ease-out}
 #mark,#arrow{position:absolute;width:22px;height:22px;transform-origin:3px 3px}
-#mark{left:-3px;top:-3px;filter:drop-shadow(0 1px 1px #0006) drop-shadow(0 2px 3px #0002)}
+#mark{left:-3px;top:-3px;transition:rotate 160ms ease-out;filter:drop-shadow(0 1px 1px #0006) drop-shadow(0 2px 3px #0002)}
 #arrow{left:0;top:0}
 #ripple{position:absolute;top:-10px;left:-10px;width:20px;height:20px;border-radius:50%;box-sizing:border-box;border:1px solid #ffffffba;box-shadow:0 0 0 .5px #0004;background:#ffffff0d;opacity:0}
 #arrow{transition:scale 60ms ease-out}
 #pointer.pressed #arrow{scale:.82}
 #pointer.pressed #ripple{opacity:.6;scale:.7}
-@media(prefers-reduced-motion:reduce){#pointer,#pointer.visible,#arrow{transition:none}}
+@media(prefers-reduced-motion:reduce){#pointer,#pointer.visible,#mark,#arrow{transition:none}}
 </style>
 <div id="pointer" aria-hidden="true"><div id="ripple"></div><div id="mark">
 <svg id="arrow" viewBox="0 0 22 22">
@@ -57,6 +57,8 @@ export class ControlPointer {
 	 * pace and can look pressed. A full clear resets it. */
 	stays = false
 	private down = false
+	/** How far the live session turned the pointer, in degrees clockwise. */
+	private angle = 0
 	/** Where the pointer was last sent, and when it is there. */
 	private at?: { x: number; y: number }
 	private arrival = 0
@@ -184,6 +186,21 @@ export class ControlPointer {
 		}
 	}
 
+	/** Turns the glyph about its tip, so that the point it marks stays where it is. */
+	turn(degrees: number): void {
+		this.angle = degrees % 360
+		this.sendAngle()
+	}
+
+	private sendAngle(): void {
+		if (!this.ready || !this.window || this.window.isDestroyed()) return
+		try {
+			this.window.webContents.send('control-pointer-angle', this.angle)
+		} catch {
+			this.clear()
+		}
+	}
+
 	private travelTo(point: Point, travel: number | undefined): number {
 		const now = performance.now()
 		const distance = this.at ? Math.hypot(point.x - this.at.x, point.y - this.at.y) : 0
@@ -234,9 +251,10 @@ export class ControlPointer {
 		this.cancelPreview()
 		clearTimeout(this.timer)
 		if (this.window && (this.window.isDestroyed() || this.displayId !== display.id)) {
-			const { stays } = this
+			const { stays, angle } = this
 			this.clear()
 			this.stays = stays
+			this.angle = angle
 		}
 		return display
 	}
@@ -309,6 +327,7 @@ export class ControlPointer {
 					if (this.window !== window || window.isDestroyed()) return false
 					this.ready = true
 					if (this.down) this.sendPressed()
+					if (this.angle) this.sendAngle()
 					return true
 				})
 				.catch(() => {
@@ -399,6 +418,7 @@ export class ControlPointer {
 		this.keepLivePosition = false
 		this.stays = false
 		this.down = false
+		this.angle = 0
 		this.at = undefined
 		this.arrival = 0
 		clearTimeout(this.timer)

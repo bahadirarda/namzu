@@ -7472,6 +7472,22 @@ export class Operator {
 			// An older engine, or a closing session: the input ends on its own.
 		}
 	}
+	/** Tells the engine that a live screen session ended, so that the conversation's later turns are
+	 * ordinary ones. A screen that already gave way to another stays as it is. */
+	async computerLiveEnd(id: string, screenId: string): Promise<void> {
+		const session = this.conversations.get(id)
+		if (!session?.computerSession || session.computerClosing || session.needsLoad || !screenId)
+			return
+		try {
+			await session.client.request(
+				'namzu/computer/live-end',
+				{ sessionId: session.runtimeSessionId, screenId },
+				2_000,
+			)
+		} catch {
+			// An older engine, or a closing session.
+		}
+	}
 	/** How many times the person pressed Escape on the keyboard, for a live voice session's stop. Only a
 	 * count, and undefined whenever it cannot be read, so a missed reading never stops anything. */
 	async computerLiveEscapes(id: string, screenId: string): Promise<number | undefined> {

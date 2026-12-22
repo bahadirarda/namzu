@@ -145,6 +145,8 @@ export function liveSelectionFeedback(error: unknown, draft: boolean): string | 
 }
 interface TaskHost {
 	finished?(outcome: TaskOutcome, appName?: string): void
+	/** The engine cancelled the turn under way itself. Told before the turn's `finished`. */
+	stopped?(): void
 	unverified?(cause: UnverifiedVoiceCause): void
 	create(): Promise<{ id: string }>
 	send(id: string, text: string, point?: LiveScreenPoint): void | Promise<void>
@@ -468,6 +470,9 @@ export class ControlSession {
 			const { turnId, stopReason, result, error, panelReport } = event.update
 			if (!this.awaitingTurn) return
 			this.awaitingTurn = false
+			// The engine itself cancelled the turn, as when it reads Escape before this app does.
+			const cancelled = stopReason === 'cancelled' && !error && !this.current.error
+			if (cancelled) this.host.stopped?.()
 			// The press went out before the turn was cut short. Asking to check it again
 			// would invite a second press of a control that already reacted.
 			if (stopReason !== 'end_turn' && this.press === 'sent') {

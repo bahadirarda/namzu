@@ -548,7 +548,7 @@ export class PlanVoicePeer {
 					// A negotiated cap holds for the sharper picture too.
 					return Math.min(this.bitrateCeiling ?? bitrate, bitrate)
 				},
-				(step) => this.picture?.record[step](Date.now()),
+				(step, expected) => this.picture?.record[step](Date.now(), expected),
 			)
 		}
 		const answer = await this.options.signal(sdp)
@@ -1018,6 +1018,11 @@ export class PlanVoicePeer {
 		return this.ready && !this.closed && !this.screenOnly ? this.screenSession : undefined
 	}
 
+	/** When the picture was last established again. The host drops what was planned before then. */
+	get pictureSince() {
+		return this.picture?.capturedAfter
+	}
+
 	/** A local measurement only. The host separately checks target and capture time.
 	 * Never wait for stats in the ordered data-channel event handler. */
 	pictureSize(event?: unknown, settledCapture?: number): PictureSize | undefined {
@@ -1089,8 +1094,13 @@ export class PlanVoicePeer {
 					(sent.width !== previous.width || sent.height !== previous.height) &&
 					knownSize(previous, binding.expected) &&
 					knownSize(sent, binding.expected)
+				if (!sent) {
+					// One report without the video says nothing about the source. The same one can
+					// show a new baseline and a later frame; a changed one fails the checks below.
+					this.suspendPicture()
+					return this.schedulePictureCheck(binding)
+				}
 				if (
-					!sent ||
 					(!reachingFull &&
 						!rescaled &&
 						(sent.width !== previous.width || sent.height !== previous.height)) ||
@@ -1283,9 +1293,20 @@ export class PlanVoicePeer {
 				this.textReceipts?.delete(id)
 				this.early.delete(id)
 				this.inspecting.delete(id)
+				this.refusing.delete(id)
 				continue
 			}
-			if (op !== 'ready' || typeof command?.type !== 'string') continue
+			// An answered command keeps only its id: nothing about it is answered or kept again.
+			if (this.answered?.has(id)) continue
+			// The type a command is first declared with is the one it is answered as, whatever
+			// completes it: at its begin, or at its ready for one that comes whole.
+			if (op === 'begin' && !this.admitted.has(id)) {
+				const declared = update.command_type
+				if (unsupportedScreenCommand(declared)) this.refusing.add(id)
+				else if (typeof declared === 'string' && declared.startsWith('computer.'))
+					this.admitted.add(id)
+			}
+			if (op !== 'ready' || typeof command?.type !== 'string' || this.refusing.has(id)) continue
 			const texts = this.textReceipts
 			if (command.type === 'computer.text') {
 				// Only the most recent ones can still be answered; an older one is simply forgotten.
@@ -1337,11 +1358,9 @@ export class PlanVoicePeer {
 			return
 		for (const update of updates) {
 			if (!update || typeof update !== 'object') continue
-			const { op, command_id: id, command, command_type: type } = update
+			const { op, command_id: id, command } = update
 			if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(id) || answered.has(id))
 				continue
-			if (op === 'cancelled') this.refusing.delete(id)
-			if (op === 'begin' && unsupportedScreenCommand(type)) this.refusing.add(id)
 			if (op !== 'ready') continue
 			// An id is answered for the command it first named, never for a later one that reuses it.
 			if (this.admitted.has(id)) {
@@ -1389,6 +1408,10 @@ export class PlanVoicePeer {
 			return false
 		}
 		answered.add(result.command_id)
+		this.clickReceipts?.delete(result.command_id)
+		this.nativeReceipts?.delete(result.command_id)
+		this.admitted.delete(result.command_id)
+		this.refusing.delete(result.command_id)
 		const kind: ScreenInputKind =
 			label === 'unsupported'
 				? 'resultUnsupported'

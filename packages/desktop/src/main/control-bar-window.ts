@@ -100,6 +100,11 @@ function untilAborted(done: Promise<void>, signal: AbortSignal | undefined): Pro
 	})
 }
 
+/** When the renderer last established the picture again after a gap, sent with its size. */
+function pictureBoundary(size: unknown): unknown {
+	return size && typeof size === 'object' && 'since' in size ? size.since : undefined
+}
+
 /** A draft focus whose press may have reached the window. It keeps the helper's check word, if any. */
 function pressUnconfirmed(error: unknown): Error {
 	const known =
@@ -180,6 +185,7 @@ interface ControlOptions {
 		| 'computerLiveEscapes'
 		| 'takeLivePerson'
 		| 'computerLiveStop'
+		| 'computerLiveEnd'
 	>
 	pill: WorkingPill
 	helper?: MacHelperSetup
@@ -369,6 +375,8 @@ interface Panel {
 	sharedReady?: ScreenVoice
 	/** A live screen session was lost and its successor is not listening yet. */
 	reconnect?: { sessionId?: string }
+	/** The screen the engine holds for the live session, until it is told that the session ended. */
+	liveScreen?: { readonly sessionId: string; readonly screenId: string }
 	/** What a successor is told about the sessions before it. */
 	recap?: LiveRecap
 	/** One streamed aim can precede its own operator prompt. */
@@ -688,6 +696,7 @@ export class ControlBar {
 			if (p.drafting || !p.sharedTaskTarget?.current() || !p.display?.selected) return
 			const picture = size === undefined ? undefined : p.display.pictureSize(size)
 			if (size !== undefined && !picture) return
+			if (picture) p.shared.pictureSince(pictureBoundary(size))
 			p.shared.speechSettled(turn, picture, sessionId)
 		})
 		// The same ordered sender delivers cancellations. Only the live host
@@ -715,6 +724,8 @@ export class ControlBar {
 					p.recap?.titled(raw.title)
 					this.nameWork(p, raw.title)
 				}
+			// Before the command is read: what it was planned on may be from before the picture was back.
+			if (picture) p.shared.pictureSince(pictureBoundary(size))
 			p.shared.receive(raw, turn, picture, reviewOnly === true)
 		})
 		on('screen-voice-health', (p, stage) => {
@@ -827,13 +838,29 @@ export class ControlBar {
 			continued: () => shared.personContinues(),
 			ended: (use) => shared.personEnded(use),
 		})
+		// Whether a reading, or the one before it, was asked for while a successor was awaited. A press
+		// it counts may be from then, also when the successor is listening by the time it is read.
+		// A watcher that takes over while one is awaited goes on from a count read without a session.
+		let lostNow = !!p.reconnect
+		let lostBefore = false
+		const counting = (count: number | undefined, lost: boolean) => {
+			if (count !== undefined) {
+				lostBefore = lostNow
+				lostNow = lost
+			}
+			return count
+		}
+		const awaitingSuccessor = () => this.panel === p && (lostNow || lostBefore || !!p.reconnect)
 		const escapes = new EscapeStop(
 			async () => {
 				// While a successor is awaited, Escape is all that is read: it ends voice.
 				const lost = p.reconnect
 				if (lost) {
 					if (this.panel !== p || !lost.sessionId) return
-					return this.options.operator.computerLiveEscapes(lost.sessionId, screenId)
+					return counting(
+						await this.options.operator.computerLiveEscapes(lost.sessionId, screenId),
+						true,
+					)
 				}
 				// The same conversation a live input goes to.
 				const target = p.sharedTaskTarget
@@ -846,11 +873,11 @@ export class ControlBar {
 					person.read(activity, count)
 					shared.personRead(activity.acting)
 				}
-				return count
+				return counting(count, false)
 			},
 			{
 				single: () => {
-					if (p.reconnect && this.panel === p) return this.interruptVoice()
+					if (awaitingSuccessor()) return this.interruptVoice()
 					if (!current()) return
 					// A successor is not to go on with what was stopped here.
 					p.recap?.stopped()
@@ -861,7 +888,7 @@ export class ControlBar {
 					this.forgetWorkTitle(p)
 				},
 				double: () => {
-					if (p.reconnect && this.panel === p) return this.interruptVoice()
+					if (awaitingSuccessor()) return this.interruptVoice()
 					if (!current()) return
 					shared.escapePressed(true)
 					this.interruptVoice()
@@ -891,6 +918,7 @@ export class ControlBar {
 		p.live = undefined
 		p.shared?.close()
 		p.shared = undefined
+		this.endLiveScreen(p)
 		p.sharedTaskTarget = undefined
 		p.sharedReady = undefined
 		p.reconnect = undefined
@@ -920,10 +948,18 @@ export class ControlBar {
 		p.live = undefined
 		shared.close()
 		p.shared = undefined
+		this.endLiveScreen(p)
 		p.sharedReady = undefined
 		p.sharedTaskTarget = undefined
 		p.voiceDiagnostics = undefined
 		this.showState(p, p.session.state)
+	}
+
+	/** Tells the engine the live session is over, so that the conversation is an ordinary one again: a
+	 * task typed into it later ends when the person takes over and may use what a typed task uses. */
+	private endLiveScreen(p: Panel, screen = p.liveScreen) {
+		if (screen === p.liveScreen) p.liveScreen = undefined
+		if (screen) void this.options.operator.computerLiveEnd?.(screen.sessionId, screen.screenId)
 	}
 
 	private voiceOperation(p: Panel, operation: VoiceDiagnosticOperation) {
@@ -1151,7 +1187,7 @@ export class ControlBar {
 		let effectVerified = false
 		const clickResult = (result: ScreenClickResult) => {
 			// A command answered here is over: a later cancellation of it stops nothing else.
-			shared.noteAnswered(result.commandId)
+			shared.noteAnswered(result.commandId, result.status)
 			// A result tells of something that already happened: a changed display never holds it back.
 			if (visible() && p.shared === shared && shared.signaled && result.sessionId === screenId) {
 				// A native command's result lists the held keys, and a text command's carries its code or its
@@ -1174,7 +1210,7 @@ export class ControlBar {
 				this.voiceOperation(p, outcomeOperations[result])
 			},
 			clickResult,
-			effectObserved: () => shared.effectObserved(),
+			effectObserved: () => shared.taskEffect(),
 			current: () =>
 				visible() &&
 				shared.automaticActions &&
@@ -1583,6 +1619,11 @@ export class ControlBar {
 				this.pointer.stays = true
 				this.pointer.show({ kind: 'move', x: shown.x, y: shown.y })
 			},
+			turnPointer: (degrees) => {
+				if (!direct || !visible() || p.shared !== shared || this.options.fullAccess?.() !== true)
+					return
+				this.pointer.turn(degrees)
+			},
 			locate: (at, expiresAt) => {
 				const peer = screenId
 				const point = display.controlPoint(at)
@@ -1617,8 +1658,11 @@ export class ControlBar {
 				if (accepted) this.voiceOperation(p, 'voiceTaskQueued')
 				return accepted
 			},
-			interrupt: () => {
-				recap.stopped()
+			interrupt: (byPerson) => {
+				// Only the person's stop gives the work up. What the service interrupts is still wanted, and a
+				// successor is told that it was not finished.
+				if (byPerson) recap.stopped()
+				else recap.interrupted()
 				live.interrupt()
 				this.clearPresentation(p, this.heldPointer())
 				this.ink.clear()
@@ -1685,7 +1729,13 @@ export class ControlBar {
 			const answer = resume
 				? await this.options.operator.computerScreenVoice(id, sdp, undefined, resume)
 				: await this.options.operator.computerScreenVoice(id, sdp)
-			if (!answer || !visible() || p.shared !== shared || p.session.state.running) throw new Error()
+			const held = answer ? { sessionId: id, screenId: answer.id } : undefined
+			if (!answer || !visible() || p.shared !== shared || p.session.state.running) {
+				// The engine already holds the screen of an answer that came too late.
+				if (held) this.endLiveScreen(p, held)
+				throw new Error()
+			}
+			p.liveScreen = held
 			p.sharedTaskTarget = {
 				sessionId: id,
 				current: () =>
@@ -1699,8 +1749,8 @@ export class ControlBar {
 			screenId = answer.id
 			draftsEnabled = answer.terminalDraft === true
 			shared.attach(answer.id)
-			// A successor starts before it has a picture: keys and text wait for one.
-			if (resume) shared.awaitPicture()
+			// A session starts before it has a picture: keys and text wait for one.
+			shared.awaitPicture()
 			this.watchEscapes(p, shared, answer.id)
 			if (this.options.voiceHealth)
 				void shared.connected.then((verified) => {
@@ -2266,6 +2316,7 @@ export class ControlBar {
 			answer: (id, request, choice) => pill.answerFor(id, request, choice),
 			fullAccess: () => this.options.fullAccess?.() === true,
 			finished: (outcome, app) => panel.live?.settled(outcome, app),
+			stopped: () => panel.live?.engineStopped(),
 			unverified: (cause) => {
 				if (this.panel === panel && panel.live?.working) this.voiceOperation(panel, cause)
 			},
@@ -2430,7 +2481,7 @@ export class ControlBar {
 		this.board.clear()
 		p.recap?.stopped()
 		p.live?.interrupt()
-		p.shared?.skip()
+		p.shared?.stopPressed()
 		this.forgetWorkTitle(p)
 		if (p.plan?.replies.view?.running) {
 			p.plan.replies.skip()

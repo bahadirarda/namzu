@@ -167,6 +167,12 @@ ipcRenderer.on('control-pointer-pressed', (_event, down: unknown) => {
 	document.getElementById('pointer')?.classList.toggle('pressed', down === true)
 })
 
+ipcRenderer.on('control-pointer-angle', (_event, degrees: unknown) => {
+	const mark = document.getElementById('mark')
+	if (mark && typeof degrees === 'number' && Number.isFinite(degrees))
+		mark.style.rotate = `${degrees}deg`
+})
+
 ipcRenderer.on(
 	'control-pointer-preview',
 	(_event, nonce: unknown, x: number, y: number, stays?: unknown) => {

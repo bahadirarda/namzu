@@ -854,10 +854,15 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		// Until the request for the input itself is written to the helper, nothing can have gone out: every
 		// failure before that, of a read-only question included, is a refusal. Only one after it is uncertain.
 		let written = false
-		// Ends what the helper already has of a key, shortcut, text, click or wheel input.
-		const stop = cancel ? AbortSignal.any([signal, cancel]) : undefined
+		// Ends what the helper already has of a key, shortcut, text, click or wheel input. A drag's own
+		// stop is the one given for it.
+		const stop = cancel
+			? AbortSignal.any([signal, cancel])
+			: input.kind === 'drag'
+				? undefined
+				: signal
 		const write = () => {
-			if (cancel?.aborted || surface?.claim?.() === false) return false
+			if (cancel?.aborted || stop?.aborted || surface?.claim?.() === false) return false
 			written = true
 			return true
 		}
@@ -905,6 +910,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						readonly pid: number
 						readonly apps: readonly string[]
 						readonly take?: true
+						/** The person's actions the remembered click still stands on. */
+						readonly actions?: number
 				  }
 				| undefined = meant
 				? search && front && front.pid === search.pid && had === search.windowId
@@ -919,6 +926,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 							pid: clicked.pid,
 							apps: clicked.apps,
 							take: true,
+							...(clicked.actions !== undefined ? { actions: clicked.actions } : {}),
 						}
 					: front && front.pid > 0
 						? {
@@ -969,6 +977,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						pid: target.pid,
 						...(target.take ? { take: true } : {}),
 						...(target.editor ? { editor: true } : {}),
+						...(target.actions !== undefined ? { actionRevision: target.actions } : {}),
 						text: input.text,
 						expiresAt: input.expiresAt,
 						exclude: input.exclude,
@@ -1023,6 +1032,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						pid: target.pid,
 						...(target.take ? { take: true } : {}),
 						...(target.editor ? { editor: true } : {}),
+						...(target.actions !== undefined ? { actionRevision: target.actions } : {}),
 						...('character' in key ? { character: key.character } : { code: key.code }),
 						flags,
 						expiresAt: input.expiresAt,

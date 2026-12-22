@@ -1350,6 +1350,7 @@ export function createDesktopHostExtensions(
 	const computerLiveInput = runtime.computerLiveInput?.bind(runtime)
 	const computerLiveEscapes = runtime.computerLiveEscapes?.bind(runtime)
 	const computerLiveStop = runtime.computerLiveStop?.bind(runtime)
+	const computerLiveEnd = runtime.computerLiveEnd?.bind(runtime)
 	const liveOwner = async (params: Record<string, unknown>, state: CliSessionScope) => {
 		const id = await ownedSessionIn(params, state)
 		const publishedCwd = publishedSessionCwd?.(id)
@@ -1560,6 +1561,18 @@ export function createDesktopHostExtensions(
 							text(params, 'screenId', 256),
 							expiresAt,
 						)
+						return {}
+					},
+				}
+			: {}),
+		...(computerLiveEnd
+			? {
+					// The live voice session of this screen is over: what is typed into the conversation
+					// afterwards is an ordinary turn.
+					'namzu/computer/live-end': async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => !['sessionId', 'screenId'].includes(key)))
+							throw new Error('Invalid live screen.')
+						await computerLiveEnd(text(params, 'sessionId', 256), text(params, 'screenId', 256))
 						return {}
 					},
 				}

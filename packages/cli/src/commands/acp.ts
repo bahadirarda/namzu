@@ -833,6 +833,11 @@ export interface CliAcpRuntime {
 	 */
 	computerLiveStop?(sessionId: string, screenId: string, expiresAt: number): Promise<void>
 	/**
+	 * The desktop ended that live screen session, or lost its connection. Later turns of the
+	 * conversation are ordinary ones. A screen already replaced is left as it is.
+	 */
+	computerLiveEnd?(sessionId: string, screenId: string): Promise<void>
+	/**
 	 * How many times the person pressed Escape on the keyboard, for the live screen session of a
 	 * conversation, so the desktop can stop it on two quick presses. Only a count. Undefined until
 	 * the conversation's computer use is ready; it never builds the conversation.
@@ -3657,6 +3662,9 @@ export function createCliAcpRuntime(
 			)
 				return
 			liveInputStop(sessionId, expiresAt).abort()
+		},
+		async computerLiveEnd(sessionId, screenId) {
+			if (liveScreens.get(sessionId)?.id === screenId) clearLiveScreen(sessionId)
 		},
 		async computerLiveEscapes(sessionId, screenId, onPerson) {
 			const screen = liveScreens.get(sessionId)

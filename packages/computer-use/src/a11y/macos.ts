@@ -928,6 +928,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly take?: boolean
 			/** The app is an editor that can hold a terminal, which must not be what has the keyboard. */
 			readonly editor?: boolean
+			/** The person's actions as of when the window was chosen: once they act, nothing is done. */
+			readonly actionRevision?: number
 		} & ({ readonly code: number } | { readonly character: string }),
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
@@ -1003,6 +1005,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly take?: boolean
 			/** The app is an editor that can hold a terminal, which must not be what has the keyboard. */
 			readonly editor?: boolean
+			/** The person's actions as of when the window was chosen: once they act, nothing is done. */
+			readonly actionRevision?: number
 		},
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,

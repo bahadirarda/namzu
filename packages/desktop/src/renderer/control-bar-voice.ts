@@ -201,6 +201,15 @@ export function failureMessage(error: unknown, fallback: string = messages.ended
 	return Object.values(messages).find((message) => detail.endsWith(message)) ?? fallback
 }
 
+/** The size with the time the picture was last established again, when it was after a gap. */
+function withBoundary<Size extends object>(
+	peer: PlanVoicePeer | undefined,
+	size: Size | undefined,
+) {
+	const since = peer?.pictureSince
+	return size && since !== undefined ? { ...size, since } : size
+}
+
 /** Mounting the bar only subscribes to failures. A button press starts one capture. */
 export class ControlBarVoiceController {
 	private current: CaptureRun | undefined
@@ -731,7 +740,7 @@ export class ControlBarVoiceController {
 			const recent = microphoneTurn?.('command')
 			const same = typeof recent === 'object' && recent.speaking === pending.turn
 			if (same && (!recent.tail || pending.reportedTail)) return
-			const size = peer.pictureSize(undefined, pending.capture)
+			const size = withBoundary(peer, peer.pictureSize(undefined, pending.capture))
 			// The synchronous picture measurement can itself report a gap.
 			if (boundary !== pending) return
 			if (same && pending.turn > Math.max(retiredTurn, retiredLive)) {
@@ -850,7 +859,7 @@ export class ControlBarVoiceController {
 				// old utterance before binding a review to this packet.
 				const size =
 					run.listening && !run.screenStalled && !run.asking && commands
-						? run.peer?.pictureSize?.(commands)
+						? withBoundary(run.peer, run.peer?.pictureSize?.(commands))
 						: undefined
 				const textBatch =
 					run.screenReady &&

@@ -40,6 +40,8 @@ import {
 const MAX_EVENT_LENGTH = 65_536
 const MAX_UPDATES = 64
 const MAX_TEXT_LENGTH = 4096
+/** How many expired partial commands keep what matches their late end. */
+const MAX_EXPIRED_PARTIALS = 64
 /** The most UTF-8 bytes of words one typing command carries limits streamed typing. */
 const MAX_TYPED_BYTES = 8187
 /** The longest a text command's body is kept: those words with every unit escaped, in their wrapper. */
@@ -495,6 +497,8 @@ interface ExpiredCommand {
 	length: number
 	/** Whoever answers it is not the parser: its typer. */
 	readonly answeredElsewhere?: boolean
+	/** The person or the service interrupted it: its late end is never answered as one to send again. */
+	interrupted?: boolean
 }
 
 /** Admit only complete, sequential intent commands from the negotiated screen-and-mic session. */
@@ -505,10 +509,17 @@ export class ScreenVoiceEvents {
 	outcome?: 'again' | 'never'
 	private nextBatch = 1
 	/** Every command id of the session, for as long as it lasts: none is ever run twice. `unknown` is a
-	 * command this host does not know, still streaming; `inspect` one the renderer answers. */
+	 * command this host does not know, still streaming; `inspect` one the renderer answers; `answered`
+	 * one that is over, which a later cancellation stops nothing for. */
 	private readonly seen = new Map<
 		string,
-		'reserved' | 'publishedAnswer' | 'droppedTask' | 'unknown' | 'inspect' | ExpiredCommand
+		| 'reserved'
+		| 'answered'
+		| 'publishedAnswer'
+		| 'droppedTask'
+		| 'unknown'
+		| 'inspect'
+		| ExpiredCommand
 	>()
 	private active?: ActiveCommand
 	private pointer?: PointerHint
@@ -534,6 +545,8 @@ export class ScreenVoiceEvents {
 	private personFloor = 0
 	private gapFloor = 0
 	private blind = false
+	/** Commands that began while there was no picture to plan them on. */
+	private readonly blindBegun = new Set<string>()
 	/** The picture time of each native command that says one: the earliest of its updates. */
 	private readonly captured = new Map<string, number>()
 	/** The newest picture time any native command said, and what that was when a command without one came. */
@@ -543,6 +556,8 @@ export class ScreenVoiceEvents {
 	private aimed?: { readonly capturedAt: number; readonly size: LivePictureSize }
 	private expiredTurn = 0
 	private readonly expiredCaptures = new Set<number>()
+	/** The partial commands still kept to match their late end, oldest first. */
+	private readonly expiredPartials: string[] = []
 	private requireLocalPicture = false
 	private inspectAvailable = false
 	private review?: {
@@ -651,11 +666,28 @@ export class ScreenVoiceEvents {
 		this.blind = true
 	}
 
-	/** An answered command is never planned again. */
+	/** The picture was established again at `boundary`, after a gap: nothing planned before it counts. */
+	pictureSince(boundary: number): void {
+		if (!(boundary > this.gapFloor) || boundary > Date.now()) return
+		this.gapFloor = boundary
+		this.pictureFloor = Math.max(this.pictureFloor, boundary)
+		this.nativeFloor = Math.max(this.nativeFloor, boundary)
+	}
+
+	/** Something else than the model's own input changed the screen: where its last move put the
+	 * pointer is no place on what is there now. */
+	sceneChanged(): void {
+		this.nativePointer = undefined
+		this.aimed = undefined
+	}
+
+	/** An answered command is never planned again, and nothing is left of it to stop. */
 	forget(id: string): void {
 		this.planned.delete(id)
 		this.captured.delete(id)
 		this.untimed.delete(id)
+		this.blindBegun.delete(id)
+		if (this.seen.get(id) === 'reserved') this.seen.set(id, 'answered')
 	}
 
 	/** The service's work was interrupted: nothing planned on an earlier picture places a pointer, and
@@ -665,7 +697,15 @@ export class ScreenVoiceEvents {
 		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 		this.nativeFloor = this.pictureFloor
 		this.discardActive()
+		this.markInterrupted()
+	}
+
+	/** The command still arriving, and those that ran out of time and may still end, were interrupted. */
+	private markInterrupted() {
 		if (this.active) this.active.interrupted = true
+		for (const state of this.seen.values()) {
+			if (typeof state === 'object') state.interrupted = true
+		}
 	}
 
 	/** The picture time this native command said, if it said one. */
@@ -903,7 +943,13 @@ export class ScreenVoiceEvents {
 			this.seen.set(id, 'reserved')
 			return true
 		}
-		if (state === 'inspect' || state === 'publishedAnswer' || state === 'droppedTask') return true
+		if (
+			state === 'answered' ||
+			state === 'inspect' ||
+			state === 'publishedAnswer' ||
+			state === 'droppedTask'
+		)
+			return true
 		return state === 'reserved' && this.options.cancelled?.(id) === false
 	}
 
@@ -1022,7 +1068,7 @@ export class ScreenVoiceEvents {
 				this.clearActive()
 			} else {
 				this.discardActive()
-				if (this.active) this.active.interrupted = true
+				this.markInterrupted()
 			}
 			this.options.interrupted()
 			return
@@ -1134,9 +1180,11 @@ export class ScreenVoiceEvents {
 		// packet are published below, in the same turn of the event loop.
 		if (batch.natives.length && this.isReady())
 			this.options.native?.(
-				this.blind
-					? batch.natives.map((native) => ({ ...native, blind: true as const }))
-					: batch.natives,
+				batch.natives.map((native) =>
+					this.blind || this.blindBegun.delete(native.id)
+						? { ...native, blind: true as const }
+						: native,
+				),
 			)
 		this.dragOver(batch)
 		// Only a standalone ready request can affect the current sender. It
@@ -1443,7 +1491,14 @@ export class ScreenVoiceEvents {
 			if (pointer.clickId) this.seen.set(pointer.clickId, 'droppedTask')
 		}
 		if (pointer?.clickId) this.skipTexts([pointer.clickId])
-		if (active) this.retirePartial(active.id, active.type, active.text, !!active.typing)
+		if (active)
+			this.retirePartial(
+				active.id,
+				active.type,
+				active.text,
+				!!active.typing,
+				active.interrupted === true,
+			)
 		// A delayed click or name may not have an ID yet. Keep it attached to
 		// the expired picture instead of interpreting it as a new utterance.
 		const capture =
@@ -1459,14 +1514,27 @@ export class ScreenVoiceEvents {
 		this.options.unrecognized?.(pointer ? 'voiceIntentPointerTimeout' : 'voiceIntentPartial')
 	}
 
-	private retirePartial(id: string, type: string, text: string, answeredElsewhere = false) {
+	private retirePartial(
+		id: string,
+		type: string,
+		text: string,
+		answeredElsewhere = false,
+		interrupted = false,
+	) {
 		// Compare exactly the JS string's code units, even if a surrogate pair
 		// straddles a packet boundary. Do not keep the old draft in the ID map.
+		this.expiredPartials.push(id)
+		if (this.expiredPartials.length > MAX_EXPIRED_PARTIALS) {
+			// Its end has not come through many later ones: only the id is kept.
+			const oldest = this.expiredPartials.shift() as string
+			if (typeof this.seen.get(oldest) === 'object') this.seen.set(oldest, 'droppedTask')
+		}
 		this.seen.set(id, {
 			type,
 			length: text.length,
 			fragments: createHash('sha256').update(text, 'utf16le'),
 			...(answeredElsewhere ? { answeredElsewhere: true } : {}),
+			...(interrupted ? { interrupted: true } : {}),
 		})
 	}
 
@@ -1552,7 +1620,8 @@ export class ScreenVoiceEvents {
 		if (expired.type === INSPECT_TYPE && Object.keys(command).length !== 1) return 'screenEnvelope'
 		this.seen.set(id, 'reserved')
 		batch.completed++
-		if (!expired.answeredElsewhere) this.skipTexts([id])
+		if (!expired.answeredElsewhere)
+			this.skipTexts([id], expired.interrupted ? 'user_input' : 'stale_context')
 	}
 
 	private update(
@@ -1710,6 +1779,8 @@ export class ScreenVoiceEvents {
 				return
 			}
 			this.seen.set(id, 'reserved')
+			// Whatever picture comes before it ends, it was begun on none.
+			if (this.blind) this.blindBegun.add(id)
 			// The picture the command was planned on: what comes later may not say it again.
 			this.notePlanned(id, update.input_video_capture_ntp_ms)
 			if (this.pointer?.pair && this.pointer.pair.captureNtp !== update.input_video_capture_ntp_ms)
@@ -2187,6 +2258,8 @@ export class ScreenVoiceEvents {
 		this.clearPointer()
 		this.clearActive()
 		this.seen.clear()
+		this.blindBegun.clear()
 		this.expiredCaptures.clear()
+		this.expiredPartials.length = 0
 	}
 }

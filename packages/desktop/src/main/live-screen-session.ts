@@ -166,6 +166,8 @@ export class LiveScreenSession {
 		command?: TextCommand
 	}
 
+	/** The engine cancelled the task at hand: nothing that waited for it goes on. */
+	private cancelled = false
 	private idleWaiters: (() => void)[] = []
 	/** The commands of the last task that ended with no result, for an Escape read a moment later. */
 	private ended?: { readonly at: number; readonly commandIds: ReadonlySet<string> }
@@ -285,6 +287,7 @@ export class LiveScreenSession {
 
 	private async begin(task: string, point?: LiveScreenPoint, command?: TextCommand) {
 		this.ended = undefined
+		this.cancelled = false
 		this.running = true
 		this.located = !!point
 		this.command = command
@@ -301,6 +304,12 @@ export class LiveScreenSession {
 			if (this.revision === token) this.reset()
 			throw error
 		}
+	}
+
+	/** The engine cancelled the task at hand, as on the Escape it reads itself, before the task's end
+	 * is told by `settled`. A stop or a correction of this session's own is not told here. */
+	engineStopped() {
+		if (this.running) this.cancelled = true
 	}
 
 	/** Called by the host on task completion, including cancellation and failure. */
@@ -321,6 +330,8 @@ export class LiveScreenSession {
 		queueMicrotask(() => this.wakeIdle())
 		const next = this.next
 		const path = this.path
+		const cancelled = this.cancelled
+		this.cancelled = false
 		try {
 			this.host.outcome?.(outcome)
 		} catch {
@@ -368,7 +379,10 @@ export class LiveScreenSession {
 		if (path && this.path === path) {
 			const app = path.app ?? activatedApp
 			const verified =
-				observed && !located && (path.app ? outcome === 'reported' : outcome === 'activated')
+				!cancelled &&
+				observed &&
+				!located &&
+				(path.app ? outcome === 'reported' : outcome === 'activated')
 			if (path.remaining.length) {
 				// Keep the step withdrawable through the same handoff as a queued
 				// utterance. Only a verified launch can supply a new application.
@@ -415,7 +429,7 @@ export class LiveScreenSession {
 				outcome === 'delivered' ||
 				(outcome === 'activated' && !path && !located && !next.point)
 			// Stopped, as by Escape that the engine read first: nothing of what waited is asked for again.
-			if (outcome === 'cancelled' && !next.replace) {
+			if ((outcome === 'cancelled' || cancelled) && !next.replace) {
 				const queued = next.point
 				if (queued?.clickId && !queued.following)
 					this.cut({ sessionId: queued.screenId, commandId: queued.clickId })

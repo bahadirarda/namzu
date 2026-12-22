@@ -41,7 +41,7 @@ export type NativeCommand =
 	/** The model ends the voice session. */
 	| { readonly type: 'hangup' }
 	/** Turns the live service's drawn pointer. Nothing here turns. */
-	| { readonly type: 'angle' }
+	| { readonly type: 'angle'; readonly degrees: number }
 	| { readonly type: 'hotkey'; readonly name: LiveHotkey }
 	| { readonly type: 'sleep'; readonly ms: number }
 	| { readonly type: 'wait'; readonly timestamp: number }
@@ -270,8 +270,14 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 				(command.button === 'left' || command.button === 'right' || command.button === 'middle')
 				? { type: 'drag', button: command.button }
 				: { invalid: 'A drag takes one button: left, right or middle.' }
-		case 'computer.angle':
-			return { type: 'angle' }
+		case 'computer.angle': {
+			const { degrees } = command
+			return exactly(command, 'type', 'degrees') &&
+				typeof degrees === 'number' &&
+				Number.isFinite(degrees)
+				? { type: 'angle', degrees }
+				: { invalid: 'An angle takes a number of degrees.' }
+		}
 		case 'computer.hangup':
 			return exactly(command, 'type') ? { type: 'hangup' } : { invalid: 'Hangup takes no fields.' }
 		case 'computer.click':

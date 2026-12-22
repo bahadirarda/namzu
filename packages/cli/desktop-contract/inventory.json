@@ -367,6 +367,7 @@
       "namzu/computer/live-input",
       "namzu/computer/live-escapes",
       "namzu/computer/live-stop",
+      "namzu/computer/live-end",
       "namzu/config/get",
       "namzu/config/set",
       "namzu/conversations/archive",

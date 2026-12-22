@@ -2449,6 +2449,9 @@ struct LiveInputRequest: Equatable {
     var label: String? = nil
     /// Names this input for its stop (`live_drag_stop`).
     var stop: Int? = nil
+    /// The person's actions as of when the host chose the window of a key or text, where it did so from an earlier
+    /// click: once they act, nothing of it is done.
+    var chosen: UInt64? = nil
 }
 
 /// The visible name of a control as a live session gives it: one line, not blank, without padding.
@@ -2465,6 +2468,7 @@ private let liveKeyboardVersion = 3
 func liveInputRequest(_ req: Json, wheel: Bool, click: Bool = false) -> LiveInputRequest? {
     var request = liveInputShape(req, wheel: wheel, click: click)
     request?.stop = liveDragToken(req["token"])
+    request?.chosen = (req["actionRevision"] as? NSNumber)?.uint64Value
     return request
 }
 
@@ -2866,7 +2870,8 @@ private func liveInputGuard(_ request: LiveInputRequest, keyboard: pid_t? = nil,
 /// person's pointer stays where it is. Only that window will do: when another one has the keyboard afterwards, nothing
 /// goes out. An app of `passing`, whose bar the person clicked to start the session, gives the keyboard back to the app
 /// in front. If it does not, that app is still the one that gets the events, and only it. Nothing is typed or pressed here.
-private func takeKeyboard(_ id: Int, _ pid: pid_t, passing: [pid_t], legacy: Bool, limit: TimeInterval = 0.6) throws {
+private func takeKeyboard(_ id: Int, _ pid: pid_t, passing: [pid_t], legacy: Bool, limit: TimeInterval = 0.6,
+                          unchanged: () throws -> Void) throws {
     // While macOS does not say who has the keyboard, no window comes forward for input that would be refused anyway.
     guard legacy || keyboardPid() != nil else { throw visualFailure("visual_owner") }
     func ready() -> Bool { legacy ? isVerifiedKeyboardWindow(id, pid) : liveKeyRoute(id, pid, passing: passing) != nil }
@@ -2876,9 +2881,12 @@ private func takeKeyboard(_ id: Int, _ pid: pid_t, passing: [pid_t], legacy: Boo
     let entry = try? entryFor(windowId: id)
     guard entry.map({ $0.pid == pid }) ?? ready(), !protectedPointOwners.contains(bundleOf(pid) ?? "")
     else { throw visualFailure("visual_owner") }
+    // The lookups above can take a while, and the person can have acted during them.
+    try unchanged()
     onMain { _ = NSRunningApplication(processIdentifier: pid)?.activate(options: []) }
     AXUIElementSetAttributeValue(appElement(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     if let entry, let window = axWindowElement(entry) {
+        try unchanged()
         _ = perform(window, "AXRaise")
         AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
     }
@@ -3015,11 +3023,13 @@ private func liveKeyReply(_ req: Json) throws -> Json {
     }
     let id = request.hwnd, legacy = intOf(req["version"]) != liveKeyboardVersion
     let mark = personMarkNow()
+    // Every later check compares with these same actions.
+    if let chosen = request.chosen, chosen != mark.actions { throw visualFailure("visual_input") }
     var inputs = try liveInputGuard(request, keyboard: pid, since: mark)
     let still = liveInputStill(request, keyboard: pid, since: mark)
     if take, let id, pid != getpid(), !request.exclude.contains(pid) {
         try inputs()
-        try takeKeyboard(id, pid, passing: request.exclude, legacy: legacy)
+        try takeKeyboard(id, pid, passing: request.exclude, legacy: legacy, unchanged: inputs)
         // Nothing from the person since the request came in, also while the window came forward. A slow app may use
         // up the first deadline: what goes out now has a deadline of its own, within the request's.
         inputs = try liveInputGuard(request, keyboard: pid, since: mark)
@@ -3151,13 +3161,15 @@ private func liveTextReply(_ req: Json) throws -> Json {
     var request = LiveInputRequest(expires: expires, flags: [], code: nil, dy: 0, dx: 0, point: nil,
                                    hwnd: id, pid: pid, exclude: exclude)
     request.stop = liveDragToken(req["token"])
+    request.chosen = (req["actionRevision"] as? NSNumber)?.uint64Value
     let legacy = version != liveKeyboardVersion
     let mark = personMarkNow()
+    if let chosen = request.chosen, chosen != mark.actions { throw visualFailure("visual_input") }
     var inputs = try liveInputGuard(request, keyboard: pid, since: mark)
     let still = liveInputStill(request, keyboard: pid, since: mark)
     if take, pid != getpid(), !exclude.contains(pid) {
         try inputs()
-        try takeKeyboard(id, pid, passing: exclude, legacy: legacy)
+        try takeKeyboard(id, pid, passing: exclude, legacy: legacy, unchanged: inputs)
         // Nothing from the person since the request came in, also while the window came forward. A slow app may use
         // up the first deadline: what goes out now has a deadline of its own, within the request's.
         inputs = try liveInputGuard(request, keyboard: pid, since: mark)

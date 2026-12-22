@@ -401,6 +401,8 @@ interface Output {
 	locate?(at: DisplayPoint, expiresAt: number): LiveScreenPoint | undefined
 	/** Shows the session's own pointer at an answered move. The person's pointer stays put. */
 	hover?(at: DisplayPoint): void
+	/** Turns the session's own drawn pointer, clockwise from how it normally points. */
+	turnPointer?(degrees: number): void
 	/** Writes or draws on the shared screen. True once it shows. */
 	/** `takes` is the key of the preview this drawing was shown as while its words arrived. */
 	draw?(
@@ -417,7 +419,9 @@ interface Output {
 		current?: () => boolean,
 	): void
 	clearDrawings?(): void
-	interrupt?(): void
+	/** `byPerson`: the person stopped the work or replaced it. Otherwise the service or the session
+	 * interrupted it, and what was asked is still wanted. */
+	interrupt?(byPerson?: boolean): void
 	point?(x: number, y: number, current: () => boolean): boolean | Promise<boolean>
 	mark?(mark: ControlMark | 'clear', current: () => boolean): boolean | Promise<boolean>
 	completed(answer: string): void
@@ -469,8 +473,9 @@ export class ScreenVoice {
 	private lastTurn = 0
 	/** The utterance whose action ran, while nothing has retired it since. */
 	private actedTurn = 0
-	/** The intents that ran on it, so a repeat of one of them is not run again. */
-	private readonly actedKeys = new Set<string>()
+	/** The intents that ran on it, so a repeat of one of them is not run again, and the command that
+	 * ran each. */
+	private readonly actedKeys = new Map<string, string | undefined>()
 	/** The utterance reopened for a new command, and the intent an action now runs for. */
 	private reopenedTurn = 0
 	private presentKey?: string
@@ -515,7 +520,10 @@ export class ScreenVoice {
 	private answeringSent = false
 	/** Text commands whose answer waits for the person to finish speaking, and how each is answered. */
 	private heldSkips: { id: string; answer: TextSkip }[] = []
-	private readonly answeredCommands = new Set<string>()
+	/** How each answered command ended, where that is known. */
+	private readonly answeredCommands = new Map<string, ScreenClickResult['status'] | undefined>()
+	/** Commands that repeat one still running, by the id of the one that runs. */
+	private readonly duplicates = new Map<string, string>()
 	/** Native commands waiting for their turn, and those of them the service has cancelled. */
 	private readonly queuedNative = new Set<string>()
 	private readonly cancelledNative = new Set<string>()
@@ -906,6 +914,11 @@ export class ScreenVoice {
 		this.events.retirePictures(ownClick)
 		this.retirePoints()
 	}
+	/** A task's effect: unlike the model's own input, it leaves the pointer's last place meaningless. */
+	taskEffect() {
+		this.events?.sceneChanged()
+		this.effectObserved()
+	}
 	/** An effect of the model's own input: what it planned on the picture before it still runs. */
 	private ownEffect(ownClick = false) {
 		const scene = this.sceneRevision
@@ -923,6 +936,18 @@ export class ScreenVoice {
 		// A label still arriving stops being shown as it does.
 		this.events?.endPreview()
 		this.host.turnIssue?.(twice ? 'voiceEscapeStop' : 'voiceEscape')
+	}
+	/** The person pressed Stop on the bar: as for Escape, nothing from before runs. */
+	stopPressed() {
+		if (this.closed) return
+		if (this.question) {
+			this.dropQueued()
+			return this.endQuestion('voiceQuestionSkipped')
+		}
+		this.loseSearch()
+		this.events?.interrupt()
+		this.interrupted()
+		this.events?.endPreview()
 	}
 	/** What the session was doing ends: nothing queued or held from before runs, and the utterance it
 	 * came from is spent. */
@@ -954,17 +979,57 @@ export class ScreenVoice {
 		this.consumeTurn()
 		this.startedTurn = 0
 	}
+	/** The renderer established the picture again after a gap, at this time of the machine's clock. */
+	pictureSince(since: unknown) {
+		if (this.closed || typeof since !== 'number' || !Number.isFinite(since)) return
+		this.events?.pictureSince(since)
+	}
 	/** Until a picture of the current screen is measured, nothing that types or points runs. */
 	awaitPicture() {
 		this.events?.awaitPicture()
 	}
 	/** The command was answered elsewhere, as by the task or click it started. */
-	noteAnswered(commandId: string) {
+	noteAnswered(commandId: string, status?: ScreenClickResult['status']) {
 		if (this.answeredCommands.has(commandId)) return
-		if (this.answeredCommands.size >= MAX_ANSWERED_COMMANDS)
-			this.answeredCommands.delete(this.answeredCommands.values().next().value as string)
-		this.answeredCommands.add(commandId)
+		this.keepAnswered(commandId, status)
 		this.events?.forget(commandId)
+		this.answerDuplicates(commandId, status)
+	}
+	private keepAnswered(commandId: string, status?: ScreenClickResult['status']) {
+		if (this.answeredCommands.size >= MAX_ANSWERED_COMMANDS)
+			this.answeredCommands.delete(this.answeredCommands.keys().next().value as string)
+		this.answeredCommands.set(commandId, status)
+	}
+	/** The same action again under another command id never runs and is no work of its own: a
+	 * cancellation of it stops nothing, and it ends as the command that did run ends. */
+	private retireDuplicate(id: string | undefined, original: string | undefined) {
+		if (!id || id === original || this.answeredCommands.has(id)) return
+		this.events?.forget(id)
+		if (!original) return
+		this.duplicates.set(id, original)
+		if (this.answeredCommands.has(original))
+			this.answerDuplicates(original, this.answeredCommands.get(original))
+	}
+	private answerDuplicates(original: string, status?: ScreenClickResult['status']) {
+		const sessionId = this.sessionId
+		for (const [id, of] of this.duplicates) {
+			if (of !== original) continue
+			this.duplicates.delete(id)
+			if (!status || !sessionId || this.closed) continue
+			// Only what is sure is said of it, so that nothing asks for the action a second time.
+			this.sendAnswer(
+				status === 'succeeded'
+					? { sessionId, commandId: id, status, timestamp: monotonicSeconds() }
+					: status === 'failed'
+						? { sessionId, commandId: id, status, code: 'execution_failed' }
+						: {
+								sessionId,
+								commandId: id,
+								status: 'interrupted',
+								code: 'user_input',
+							},
+			)
+		}
 	}
 	/** The person presses, types or scrolls. As in the live session: what the model planned before does not run,
 	 * held keys are let go and older pictures no longer count. */
@@ -1167,7 +1232,7 @@ export class ScreenVoice {
 		this.actedTurn = this.lastTurn
 		// Bounded: an utterance that has run this many actions is not reopened again.
 		if (this.presentKey && this.actedKeys.size < MAX_ACTIONS_PER_UTTERANCE)
-			this.actedKeys.add(this.presentKey)
+			this.actedKeys.set(this.presentKey, this.answering)
 		else this.actedTurn = 0
 	}
 	/** Whether the packet starts a command, other than a key, wheel or timing one, not seen before. */
@@ -1393,12 +1458,11 @@ export class ScreenVoice {
 		// However a command ends, its preview goes. A label that was drawn has taken its place by now.
 		this.dropPreview(result.commandId)
 		if (this.answeredCommands.has(result.commandId)) return
-		if (this.answeredCommands.size >= MAX_ANSWERED_COMMANDS)
-			this.answeredCommands.delete(this.answeredCommands.values().next().value as string)
-		this.answeredCommands.add(result.commandId)
+		this.keepAnswered(result.commandId, result.status)
 		this.host.clickResult?.(result)
 		// Nothing asks about its planning again; its id is what keeps it from running twice.
 		this.events?.forget(result.commandId)
+		this.answerDuplicates(result.commandId, result.status)
 	}
 	private showPreview(
 		id: string,
@@ -1466,6 +1530,7 @@ export class ScreenVoice {
 			priorTurn = this.startedTurn
 			// Its action already ran: it is never answered as one that did not.
 			this.claimed = true
+			this.retireDuplicate(this.answeringCommand?.commandId, this.actedKeys.get(key))
 		}
 		this.reopenedTurn = 0
 		this.lastTurn = Math.max(this.lastTurn, this.startedTurn)
@@ -1477,7 +1542,7 @@ export class ScreenVoice {
 		if (value.kind === 'stop') {
 			if (fresh || !this.host.direct) {
 				this.endNativeEpoch()
-				this.host.interrupt?.()
+				this.host.interrupt?.(true)
 				this.releaseHeld('user_input')
 				this.clearPresentation()
 			}
@@ -1632,7 +1697,7 @@ export class ScreenVoice {
 				// A flagged request needs its own card. Never queue it behind running work,
 				// but a flagged correction still withdraws the work it replaces.
 				if (this.automaticActions && value.kind === 'correct' && value.confirm)
-					this.host.interrupt?.()
+					this.host.interrupt?.(true)
 				const accepted =
 					this.automaticActions &&
 					!value.confirm &&
@@ -2592,6 +2657,11 @@ export class ScreenVoice {
 				.then(async () => {
 					this.queuedNative.delete(command.id)
 					if (this.cancelledNative.delete(command.id)) {
+						// The service took it back. What came with it was planned on it having run: a
+						// shortcut without its held key is another key, and text after a click that was not
+						// made goes to another field.
+						packet.broken = true
+						if (this.drag && command.drag === this.drag.drag) this.dropDrag()
 						this.answerNative(command.id, 'interrupted', 'user_input')
 						return
 					}
@@ -2704,9 +2774,13 @@ export class ScreenVoice {
 			return packet.outdated
 				? unsent('skipped', 'stale_context')
 				: unsent('failed', 'execution_failed')
+		// A move places the session's pointer and a hold changes what the next input means, so both are
+		// admitted as the input itself is. Letting go is not.
+		const takesPart =
+			parsed.type === 'move' || parsed.type === 'hold' || SENDS_INPUT.has(parsed.type)
 		// Nothing is sent while the person uses the computer. What comes meanwhile waits until they let go;
 		// it was planned on a picture from before that, so the model then looks again.
-		if (this.personUsing && (parsed.type === 'move' || SENDS_INPUT.has(parsed.type))) {
+		if (this.personUsing && takesPart) {
 			const released = await this.personReleased(AbortSignal.any([signal, stop]))
 			// An answer before a typing command has ended would name one the service has not sent yet.
 			await typing?.ended(AbortSignal.any([signal, stop]))
@@ -2718,11 +2792,16 @@ export class ScreenVoice {
 		// and nothing that arrived while there was none to plan it on.
 		// A move only places the session's pointer, but on a place that may be gone.
 		if (
-			(parsed.type === 'move' || SENDS_INPUT.has(parsed.type)) &&
+			takesPart &&
 			(blind ||
 				this.events?.plannedBeforePerson(id) ||
-				// A pointer command is already placed on no picture from before a gap.
-				((parsed.type === 'press' || parsed.type === 'hotkey' || parsed.type === 'type') &&
+				// A pointer command with no place fails for that; one with a place from a later move was
+				// still planned before the gap.
+				((pointer ||
+					parsed.type === 'press' ||
+					parsed.type === 'hotkey' ||
+					parsed.type === 'hold' ||
+					parsed.type === 'type') &&
 					this.events?.plannedBeforeGap(id)))
 		) {
 			packet.outdated = true
@@ -2754,10 +2833,9 @@ export class ScreenVoice {
 				return done
 			}
 			case 'angle':
-				// the live session turns its drawn pointer; this one does not turn. Nothing else changed, so the
-				// commands after it still run.
-				answer('failed', 'invalid_command')
-				return true
+				// Only the drawn pointer turns, so there is nothing to send.
+				if (this.host.direct) this.host.turnPointer?.(parsed.degrees)
+				return answer('succeeded')
 			case 'move':
 				// Only the session's own pointer moves, so there is nothing to send.
 				if (pointer && this.host.direct) this.host.hover?.(pointer)
