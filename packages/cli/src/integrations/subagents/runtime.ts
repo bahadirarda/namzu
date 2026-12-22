@@ -433,6 +433,11 @@ export interface SubagentRuntimeOptions {
 	 */
 	readonly unattendedTeams?: boolean
 	/**
+	 * A delegated worktree starts from what the checkout already has and never reaches the remote on
+	 * its own: for a host where nobody is at a shell to see it, though a person answers asks elsewhere.
+	 */
+	readonly offlineWorktrees?: boolean
+	/**
 	 * The task list each child of a turn works from, called when the turn's first child is launched.
 	 * Absent, or answering undefined, a child has no task tools and no view of the parent's list. Left
 	 * unset by every host until teammates use it: it is the way a team's shared list reaches a member.
@@ -909,6 +914,11 @@ export interface SubagentRuntime {
 	stopThreadNamed?(name: string): boolean
 	/** Pause or resume the thread behind one child; false when the child is not a thread or cannot change. */
 	setThreadPaused?(viewId: string, paused: boolean): Promise<boolean>
+	/** Make this project chat's threads able to start without a thread tool call; false when it has none. */
+	openThreads?(
+		turnId: TurnId,
+		from: Pick<ToolContext, 'sessionId' | 'toolResultGuardrails'>,
+	): Promise<boolean>
 	/**
 	 * Start one agent a workflow script asked for, through the same path, review
 	 * channel, tool roster, sandbox, budget ledger and cancellation as the `Agent`
@@ -2213,7 +2223,7 @@ export async function createSubagentRuntime(
 							...(input.base_ref !== undefined ? { baseRef: input.base_ref } : {}),
 							defaultBranch: hooks.teammate !== undefined,
 							// A run with nobody at it never reaches the remote on its own: the job's rules do not cover git.
-							...(opts.unattendedTeams ? { offline: true } : {}),
+							...(opts.unattendedTeams || opts.offlineWorktrees ? { offline: true } : {}),
 						})
 					: undefined
 			const worktreeLabel = input.branch?.trim() || undefined
@@ -4370,9 +4380,13 @@ export async function createSubagentRuntime(
 			teamTurnByLead.set(String(parent.sessionId), turn)
 			teamParents.set(turn, parent)
 		}
-		// Asks of a teammate reach the review channel the person last used to speak to the team.
-		teamReviews.set(turn, input.resolveResumeHandler?.(context.turnId))
-		teamReviewAllowed.set(turn, input.resolveReviewAllowedCalls?.(context.turnId))
+		// Asks of a teammate reach the review channel the person last used to speak to the team. A start
+		// made under the team's own turn (a thread that waited, or was woken) brings none of its own and
+		// must not take that one away.
+		const review = input.resolveResumeHandler?.(context.turnId)
+		if (review) teamReviews.set(turn, review)
+		const reviewAllowed = input.resolveReviewAllowedCalls?.(context.turnId)
+		if (reviewAllowed) teamReviewAllowed.set(turn, reviewAllowed)
 		return turn
 	}
 
@@ -5145,10 +5159,10 @@ export async function createSubagentRuntime(
 	let unregisterThreads: (() => void) | undefined
 
 	/** Keep what the lead's conversation is, for starts that happen with nobody at a tool call. */
-	const captureLead = (context: ToolContext, project: ProjectRef): void => {
+	const captureLead = (context: ToolContext, project: ProjectRef): Promise<void> => {
 		leadProject = project
 		const fresh = leadContext === undefined
-		void (async () => {
+		return (async () => {
 			try {
 				const parent = await resolveParent(context.turnId)
 				leadSession = String(parent.sessionId)
@@ -5162,6 +5176,31 @@ export async function createSubagentRuntime(
 				// No team turn yet: the next thread tool call tries again.
 			}
 		})()
+	}
+
+	/**
+	 * The app opened this project chat, or the person pressed a thread control, and no thread tool has
+	 * run in this process: threads that waited for the chat start now. `turnId` names the conversation
+	 * and the review channel their asks reach until the chat model next uses a thread tool.
+	 */
+	const openThreads = async (
+		turnId: TurnId,
+		from: Pick<ToolContext, 'sessionId' | 'toolResultGuardrails'>,
+	): Promise<boolean> => {
+		const project = opts.overview?.enabled() ? opts.overview.of() : undefined
+		if (!project || !ensureThreads()) return false
+		if (leadContext === undefined)
+			await captureLead(
+				{
+					...from,
+					turnId,
+					workingDirectory: opts.cwd,
+					abortSignal: lifetime.signal,
+					log: () => {},
+				} as unknown as ToolContext,
+				project,
+			)
+		return leadContext !== undefined
 	}
 
 	const threadsHost: ThreadsHost | undefined = opts.overview
@@ -5183,7 +5222,7 @@ export async function createSubagentRuntime(
 				touch(context) {
 					ensureThreads()
 					const project = opts.overview?.of()
-					if (project) captureLead(context, project)
+					if (project) void captureLead(context, project)
 				},
 				async start(input, project: ProjectRef, context) {
 					const decision = opts.teams?.enabled()
@@ -5655,6 +5694,7 @@ export async function createSubagentRuntime(
 			void threadScheduler.stop(name, undefined)
 			return true
 		},
+		openThreads,
 		setThreadPaused: async (viewId, paused) => {
 			const teammate = viewId.startsWith(THREAD_ONLY_PREFIX)
 				? { name: viewId.slice(THREAD_ONLY_PREFIX.length) }

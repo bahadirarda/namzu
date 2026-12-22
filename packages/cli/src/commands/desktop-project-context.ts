@@ -36,6 +36,18 @@ export interface ProjectContext {
 	readonly limitResetsAt?: number
 }
 
+/**
+ * A client that offers this counts working threads itself and takes their results as they come, so a
+ * thread runs apart from the reply of the project chat. Without it the reply is held while they run.
+ */
+export const THREADS_APART_CAPABILITY = 'namzu/project-threads'
+
+/**
+ * The app opened a project chat that has threads, or the person pressed a thread control: the
+ * conversation is opened so that waiting and interrupted threads can start before the next reply.
+ */
+export const THREADS_OPEN_METHOD = 'namzu/project/threads/open'
+
 /** The app reads a project's threads: their rows, whether the project is paused, usage and the threads a helper change leaves behind. */
 export const THREADS_LIST_METHOD = 'namzu/project/threads/list'
 /** The app pauses, resumes, restarts or stops one thread. */

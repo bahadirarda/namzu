@@ -165,6 +165,7 @@ import {
 import { createDesktopSkillActions } from './desktop-host-skills.js'
 import { LIMITS_REFRESH_METHOD, type LimitsFeed } from './desktop-limits-feed.js'
 import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.js'
+import { THREADS_OPEN_METHOD } from './desktop-project-context.js'
 import { setProjectFolders } from './desktop-project-folders.js'
 import { storedContextReport } from './desktop-stored-context.js'
 import { readDesktopSavedCost } from './desktop-usage-feed.js'
@@ -3191,6 +3192,22 @@ export function createDesktopHostExtensions(
 							await ownedSession(params),
 							mode,
 						)
+					},
+				}
+			: {}),
+		...(runtime.openThreads
+			? {
+					[THREADS_OPEN_METHOD]: async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => !['sessionId', 'permissionMode'].includes(key)))
+							throw new Error('Opening threads accepts only sessionId and permissionMode.')
+						if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+						const mode =
+							params.permissionMode === undefined ? undefined : text(params, 'permissionMode')
+						if (mode !== undefined && !isPermissionMode(mode))
+							throw new Error('Invalid permission mode.')
+						return {
+							opened: await runtime.openThreads?.(await ownedSession(params), cwd, mode),
+						}
 					},
 				}
 			: {}),

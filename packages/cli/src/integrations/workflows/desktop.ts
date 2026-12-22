@@ -23,11 +23,16 @@ export const WORKFLOW_WAKE_PREFIX = '\u0001workflow-ended:'
 
 /**
  * Told to the app when a background command ends (or a monitor says something) while no turn is
- * reading, `{ sessionId }`. The app starts a turn for an idle conversation so the model can say
- * which finished; a busy conversation is told with its next turn and the engine says this again
- * when the turn ends. Sent only to an app that offers the workflows capability.
+ * reading, `{ sessionId, news? }`. The app starts a turn for an idle conversation so the model can
+ * say which finished; a busy conversation is told with its next turn and the engine says this again
+ * when the turn ends. `news` is set when a thread or agent is the reason, so the app can write the
+ * line itself where it must not start a turn. Sent only to an app that offers the workflows
+ * capability.
  */
 export const WORK_ENDED_NOTIFICATION = 'namzu/work/ended'
+
+/** What a thread or agent did: it ended well, it ended badly, or it wrote while still at work. */
+export type WorkNewsEvent = 'finished' | 'failed' | 'note'
 
 /**
  * The text of the prompt the app sends to start that turn. The engine writes the turn's message

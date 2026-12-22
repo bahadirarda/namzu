@@ -2309,6 +2309,11 @@ export interface AgentSession {
 	readonly stopThreadNamed?: (name: string) => boolean
 	/** Pause or resume one project thread. False when the child is not a thread or cannot change. */
 	readonly setThreadPaused?: (viewId: string, paused: boolean) => Promise<boolean>
+	/**
+	 * Let this project chat's threads start before any thread tool has run in this process. `opts`
+	 * says under which permission mode their asks are decided until the chat next replies.
+	 */
+	readonly openThreads?: (opts?: SendOptions) => Promise<boolean>
 	/** Cut a working teammate's current turn short; it stays on the team and goes idle. False when it is not working. */
 	readonly interruptTeammate?: (viewId: string) => boolean
 	/**
@@ -3244,6 +3249,11 @@ export interface AgentSessionOptions {
 	 */
 	readonly overview?: OverviewSource & {
 		readonly mountEverywhere?: boolean
+		/**
+		 * The host can ask the person and reports what ends later (the desktop app): a thread runs in a
+		 * team turn of its own, apart from the chat's reply, its budget and its time limit.
+		 */
+		readonly attended?: boolean
 		/** What the host knows of the provider's limits and of the project's auto-continue switch, for threads. */
 		readonly threads?: {
 			readonly limitResetAt?: () => number | undefined
@@ -5951,11 +5961,13 @@ export async function createAgentSession(
 	// Teammates: a session with a person at it, or a headless host that decides their asks by the
 	// run's permission set (`unattended`).
 	const overviewSource = options.overview
-	// A host with no one at the terminal (the desktop app) that has an Overview decides a thread's asks by
-	// the run's permission set, as a headless run does.
-	const teamsUnattended = options.teams?.unattended ?? (overviewSource ? {} : undefined)
+	// A host with no one at the terminal that has an Overview decides a thread's asks by the run's
+	// permission set, as a headless run does, unless it says a person is there to answer them.
+	const teamsUnattended =
+		options.teams?.unattended ?? (overviewSource && !overviewSource.attended ? {} : undefined)
 	const teamsHost =
-		(options.teams || overviewSource) && (options.askUser || teamsUnattended !== undefined)
+		(options.teams || overviewSource) &&
+		(options.askUser || overviewSource?.attended || teamsUnattended !== undefined)
 			? createTeamsHost({
 					config: options.teams?.config ?? (() => undefined),
 					...(options.teams?.env ? { env: options.teams.env } : {}),
@@ -6041,6 +6053,7 @@ export async function createAgentSession(
 					}
 				: {}),
 			...(teamsHost && !options.askUser && teamsUnattended ? { unattendedTeams: true } : {}),
+			...(teamsHost && overviewSource?.attended ? { offlineWorktrees: true } : {}),
 			// An operator is watching: agents run in the background by default and
 			// the turn ends without waiting for them.
 			...(options.askUser ? { backgroundByDefault: true } : {}),
@@ -8866,6 +8879,48 @@ export async function createAgentSession(
 					stopThreadNamed: (name: string) => subagentRuntime?.stopThreadNamed?.(name) ?? false,
 					setThreadPaused: async (viewId: string, paused: boolean) =>
 						(await subagentRuntime?.setThreadPaused?.(viewId, paused)) ?? false,
+					openThreads: (opts?: SendOptions) =>
+						operations.promise(undefined, async (signal) => {
+							const runtime = subagentRuntime
+							if (!runtime?.openThreads) return false
+							const turnScope = { ...scope }
+							const turnId = generateTurnId()
+							const control = createLiveModeControl({
+								initial: opts?.permissionMode ?? options.permissionMode ?? 'prompt',
+								...(opts?.currentPermissionMode ? { read: opts.currentPermissionMode } : {}),
+								handlerFor: (mode) =>
+									makeResumeHandler(
+										approval,
+										opts?.onPermission,
+										mode,
+										reviewExemptionFor(mode, manager, (input) =>
+											runtime.launchesReadOnlyAgent(input),
+										),
+										{ unattendedSandboxEscape },
+										screenPolicyFor(() => manager),
+										undefined,
+										reviewExtras(),
+									),
+							})
+							liveModeControls.add(control)
+							delegationScopes.set(turnId, turnScope)
+							delegatedResumeHandlers.set(turnId, control.handler)
+							delegatedReviewAllowedCalls.set(turnId, control.reviewAllowedCalls)
+							try {
+								await prepareProviderCredential(signal)
+								signal.throwIfAborted()
+								return await runtime.openThreads(turnId, {
+									sessionId: turnScope.sessionId,
+									...(screensConfig !== undefined ? { toolResultGuardrails: screensConfig } : {}),
+								})
+							} finally {
+								// The team turn keeps the handler itself; this turn owns nothing after here.
+								liveModeControls.delete(control)
+								delegationScopes.delete(turnId)
+								delegatedResumeHandlers.delete(turnId)
+								delegatedReviewAllowedCalls.delete(turnId)
+							}
+						}),
 					interruptTeammate: (viewId: string) =>
 						subagentRuntime?.interruptTeammate(viewId) ?? false,
 					teammateAsking: (request) => subagentRuntime?.teammateAsking(request),
