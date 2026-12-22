@@ -510,16 +510,22 @@ export function restoreHistoryWork(
 		)
 		// What the person decided before this, where the turn it was asked in is no longer shown. It
 		// stands above the line as a turn of its own, numbered below every turn a message can open.
+		// Where the line falls inside a turn that is still shown, it and what it kept stay in that
+		// turn: a turn of their own there would be drawn below the whole of it.
+		const around = timeline[saved.index - 1]?.turn
+		const inside = around !== undefined && around === timeline[saved.index]?.turn
 		const turn = -(saved.order + 1)
 		const kept: TimelineEntry[] = (
 			Array.isArray(saved.decisions) ? saved.decisions.slice(0, 50) : []
 		).flatMap((tool): TimelineEntry[] => {
 			if (!readable(tool) || (tool.name !== QUESTION_TOOL && tool.name !== 'exit_plan_mode'))
 				return []
-			const key = `${turn}:${tool.toolUseId}`
+			// A provider may reuse a call id in another turn: the turn it was made in is part of
+			// the receipt's name.
+			const key = `${turn}:${tool.turnId}:${tool.toolUseId}`
 			if (tools[key]) return []
 			keep(tool, key)
-			return [{ kind: 'tool', id: key, turn }]
+			return [{ kind: 'tool', id: key, turn: inside ? around : turn }]
 		})
 		entries.splice(after < 0 ? entries.length : after, 0, ...kept, {
 			kind: 'shortened',

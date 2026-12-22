@@ -285,11 +285,50 @@ export function withTextParts(thread: ThreadState): ThreadState {
 		}
 		return Array.from({ length: messages.length - from }, (_, offset) => from + offset)
 	})
-	const timeline = thread.timeline.flatMap((entry): TimelineEntry[] =>
-		entry.kind === 'message'
-			? (rows[entry.index] ?? []).map((index) => ({ ...entry, index }))
-			: [entry],
-	)
+	const timeline: TimelineEntry[] = []
+	// A final part whose message also searched stands after the search, as it did live: the steps
+	// recorded with the turn's last message are ones it ran while it was being written.
+	let held: TimelineEntry[] = []
+	let heldTurn = 0
+	const release = () => {
+		timeline.push(...held)
+		held = []
+	}
+	for (const [at, entry] of thread.timeline.entries()) {
+		if (held.length && (entry.turn !== heldTurn || entry.kind === 'shortened')) release()
+		if (entry.kind !== 'message') {
+			timeline.push(entry)
+			continue
+		}
+		const spread = (rows[entry.index] ?? []).map((index) => ({
+			...entry,
+			index,
+		}))
+		const later = thread.timeline.slice(at + 1).filter((other) => other.turn === entry.turn)
+		// A reply that ended on commentary alone is its own answer, as it is read live.
+		if (
+			spread.length > 1 &&
+			spread.every((part) => messages[part.index]?.phase === 'commentary') &&
+			!later.some((other) => other.kind === 'message' || other.kind === 'tool')
+		)
+			for (const part of spread) {
+				const { phase: _phase, ...answer } = messages[part.index] as ChatMessage
+				messages[part.index] = answer
+			}
+		const final = spread.filter((part) => messages[part.index]?.phase === 'final_answer')
+		const late =
+			final.length > 0 &&
+			spread.some((part) => messages[part.index]?.phase === 'commentary') &&
+			!later.some((other) => other.kind === 'message')
+		if (!late) {
+			timeline.push(...spread)
+			continue
+		}
+		timeline.push(...spread.filter((part) => !final.includes(part)))
+		held = final
+		heldTurn = entry.turn
+	}
+	release()
 	return { ...thread, messages, timeline }
 }
 /** Durable text history provides no reasoning, tool receipts or host duration. */
@@ -656,12 +695,24 @@ function settledAnswer(
 		})
 		.at(-1)
 	const selected = explicit.length ? explicit : fallback === undefined ? [] : [fallback]
-	// A reply that is all commentary has no final part: its result is those same words, shown already.
-	const shown =
+	// The result is the message's parts as they stand: nothing is said a second time.
+	if (
 		messageId !== undefined &&
 		indices.map((index) => thread.messages[index]?.text).join('\n\n') === result
+	) {
+		// All commentary and no final part: those words are the answer, and are read as one.
+		if (selected.length || !result) return thread
+		const messages = [...thread.messages]
+		for (const index of indices) {
+			const message = messages[index]
+			if (!message || message.stopReason === 'tool_use') continue
+			const { phase: _phase, ...answer } = message
+			messages[index] = answer
+		}
+		return { ...thread, messages }
+	}
 	if (!selected.length)
-		return result && !shown
+		return result
 			? appendMessage(thread, turn, {
 					role: 'assistant',
 					text: result,

@@ -284,8 +284,10 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 			}[] = []
 			for (const entry of value.questions) {
 				if (!isRecord(entry)) return undefined
-				const question = answerText(entry.question)
-				if (question === undefined || typeof entry.answered !== 'boolean') return undefined
+				const asked = answerText(entry.question)
+				if (asked === undefined || typeof entry.answered !== 'boolean') return undefined
+				// A question is bounded as one; an older build saved what it was given.
+				const question = asked.length > MAX_TEXT ? `${asked.slice(0, MAX_TEXT - 1)}…` : asked
 				const header = answerText(entry.header)
 				const unit = answerText(entry.unit)
 				const options = labels(entry.options)

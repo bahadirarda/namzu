@@ -11,6 +11,7 @@ import {
 import { unfinishedReply } from '../shared/history-work.js'
 import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
+import { replyTextOf } from '../shared/reply.js'
 import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
 import { THREAD_NEWS_HINT, type ThreadNews, threadNewsLine } from '../shared/thread-news.js'
 import {
@@ -983,12 +984,25 @@ const TurnGroupView = memo(function TurnGroupView({
 	const failure = described && unsentTurn ? withoutSavedClaim(described) : described
 	const retry = turn?.stopReason === 'error' && failure?.actions.includes('try-again')
 	const clock = replyClock(thread, group, live)
-	// A file's card hangs under the reply that came to it, never under a note written on the way.
-	const answerMessages = group.closing.flatMap((entry) =>
-		entry.kind === 'message'
-			? [{ index: entry.index, text: thread.messages[entry.index]?.text ?? '' }]
-			: [],
+	// A file's card hangs under the reply that came to it, never under a note written on the way,
+	// nor above a message the person sent while the reply ran: what is above it came before.
+	const answerFrom = group.segments.reduce(
+		(from, segment, index) => (segment.user.length ? index : from),
+		0,
 	)
+	const answerMessages = group.segments
+		.slice(answerFrom)
+		.flatMap((segment) => segment.closing)
+		.flatMap((entry) =>
+			entry.kind === 'message'
+				? [
+						{
+							index: entry.index,
+							text: thread.messages[entry.index]?.text ?? '',
+						},
+					]
+				: [],
+		)
 	const outputs = useTurnOutputCards(thread, group.turn, changes, answerMessages)
 	// Owner decision (2026-12-06): with cards under the reply, its action row comes after them. Chips sit inside the reply, so they do not move it.
 	const footerBelow =
@@ -1443,7 +1457,7 @@ export function Transcript({
 	delegation?: DelegationActions
 	sessionId?: string
 	animate?: boolean
-	renderMessageAction?: (message: ChatMessage, key: string) => ReactNode
+	renderMessageAction?: (message: ChatMessage, key: string, text: string) => ReactNode
 	renderPromptAction?: (message: ChatMessage, userOrdinal: number) => ReactNode
 	/** The action under a message the engine never received (Send again). */
 	renderUnsentAction?: (message: ChatMessage) => ReactNode
@@ -1654,7 +1668,11 @@ export function Transcript({
 								message.text.trim() &&
 								replySettled(thread, entry, message)
 							)
-								actions[entryKey(entry)] = renderMessageAction(message, entryKey(entry))
+								actions[entryKey(entry)] = renderMessageAction(
+									message,
+									entryKey(entry),
+									replyTextOf(thread.messages, message),
+								)
 						}
 					return (
 						<Fragment key={group.turn}>

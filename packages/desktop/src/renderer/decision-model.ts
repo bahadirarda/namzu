@@ -65,10 +65,10 @@ function questionReading(
 	// While the card is open it shows the questions; the row only says it is waiting.
 	if (state === 'running' || state === 'waiting') return undefined
 	const facts = tool.facts?.kind === 'questions' ? tool.facts : undefined
-	// One question needs no name beside it; several may read alike without theirs.
-	const named = (item: { question: string; header?: string }, total: number) => ({
+	// The header says what a question is about; two may read alike without it.
+	const named = (item: { question: string; header?: string }) => ({
 		question: item.question,
-		...(total > 1 && item.header ? { header: item.header } : {}),
+		...(item.header ? { header: item.header } : {}),
 	})
 	if (facts) {
 		const total = facts.questions.length
@@ -87,7 +87,7 @@ function questionReading(
 					items: facts.questions.map((item) => {
 						const picked = item.answered ? item.picked?.join(', ') : undefined
 						return {
-							...named(item, total),
+							...named(item),
 							...(item.unit ? { unit: item.unit } : {}),
 							...(picked ? { picked } : {}),
 							...(item.answered && item.freeText ? { own: item.freeText } : {}),
@@ -108,12 +108,12 @@ function questionReading(
 			state: discussed ? 'completed' : stopped(state) ? state : 'skipped',
 			decision: {
 				kind: 'questions',
-				items: facts.questions.map((item) => named(item, total)),
+				items: facts.questions.map(named),
 			},
 		}
 	}
 	const asked = thread.asked?.[id] ?? []
-	const items = asked.map((item) => named(item, asked.length))
+	const items = asked.map(named)
 	if (state === 'completed')
 		return {
 			label: 'Asked you a question',
@@ -159,10 +159,17 @@ function planReading(
 	if (state === 'running' || state === 'waiting')
 		return { label: 'Waiting for you to review the plan', decision: { kind: 'plan' } }
 	const keptPlanning = tool.view.kind === 'generic' && tool.view.outcome === 'cancelled'
+	// No receipt: an engine that sends none also completes a plan nobody was asked about, so an
+	// approval is not claimed for it.
 	if (state === 'completed' || keptPlanning)
 		return {
-			label: keptPlanning ? 'Kept planning' : 'Plan approved',
-			decision: { kind: 'plan', missing: 'The plan text was not saved with this conversation.' },
+			label: keptPlanning ? 'Kept planning' : 'Plan decision not saved',
+			decision: {
+				kind: 'plan',
+				missing: keptPlanning
+					? 'The plan text was not saved with this conversation.'
+					: 'The plan and what was decided on it were not saved with this conversation.',
+			},
 		}
 	if (stopped(state)) return { label: 'Stopped before you answered', decision: { kind: 'plan' } }
 	// The call failed before anybody was asked: its own row says why.

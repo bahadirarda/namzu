@@ -11256,9 +11256,9 @@ export function App({
 																					stopShownBelow={stopShownBelow}
 																					renderPromptAction={renderPromptAction}
 																					renderUnsentAction={renderUnsentAction}
-																					renderMessageAction={(message, key) => (
+																					renderMessageAction={(message, key, text) => (
 																						<MessageActions
-																							text={message.text}
+																							text={text}
 																							citations={message.citations}
 																							onRetry={
 																								retryable && retryable.reply === message
@@ -11271,7 +11271,7 @@ export function App({
 																							<LocalSpeechReadAloud
 																								speech={speech}
 																								messageId={key}
-																								text={message.text}
+																								text={text}
 																							/>
 																						</MessageActions>
 																					)}

@@ -235,6 +235,8 @@ export function actionRunLabel(
 	const counts = new Map<RunCategory, number>()
 	let declined = 0
 	let skipped = 0
+	// The one delegation's own words, from an action that is counted.
+	let delegation: string | undefined
 	const skillNames = new Set<string>()
 	const withSkill = actions.some((action) => action.kind === 'skill' && action.state !== 'declined')
 	for (const action of actions) {
@@ -270,6 +272,7 @@ export function actionRunLabel(
 							? 'create'
 							: 'edit'
 					: action.kind
+		if (category === 'delegation') delegation ??= action.delegationLabel
 		if (category === 'skill' && action.skill) {
 			const names = skillNames
 			names.add(action.skill)
@@ -287,7 +290,6 @@ export function actionRunLabel(
 			counts.set(category, seen.size)
 		} else counts.set(category, (counts.get(category) ?? 0) + 1)
 	}
-	const delegation = actions.find((action) => action.delegationLabel)?.delegationLabel
 	let phrases = [...counts].map(([category, count]) =>
 		category === 'delegation' && count === 1 && delegation
 			? delegation.charAt(0).toLowerCase() + delegation.slice(1)

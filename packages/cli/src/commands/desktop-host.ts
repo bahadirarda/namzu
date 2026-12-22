@@ -401,6 +401,7 @@ interface CancelledReply {
 	seq: number
 	content: string
 	phase?: 'commentary' | 'final_answer'
+	textParts?: AssistantTextPart[]
 	time?: { at: number; source: 'journal' }
 }
 
@@ -434,6 +435,7 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 			stopReason: string
 			content?: string
 			phase?: 'commentary' | 'final_answer'
+			textParts?: AssistantTextPart[]
 			ambiguous: boolean
 		}
 	>()
@@ -460,12 +462,17 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 		} else if (record.type === 'message_completed') {
 			const previous = completions.get(record.messageId)
 			const phase = record.textParts?.at(-1)?.phase
+			const textParts = storedTextParts({
+				content: record.content ?? null,
+				...(record.textParts ? { textParts: record.textParts } : {}),
+			})
 			completions.set(record.messageId, {
 				turnId: record.turnId,
 				seq: record.seq,
 				stopReason: record.stopReason,
 				...(record.content === undefined ? {} : { content: record.content }),
 				...(phase === 'commentary' || phase === 'final_answer' ? { phase } : {}),
+				...(textParts ? { textParts } : {}),
 				ambiguous: Boolean(previous && (previous.ambiguous || previous.turnId !== record.turnId)),
 			})
 		} else if (record.type === 'message_replaced') {
@@ -497,6 +504,7 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 			seq: completion.seq,
 			content: completion.content,
 			...(completion.phase ? { phase: completion.phase } : {}),
+			...(completion.textParts ? { textParts: completion.textParts } : {}),
 			...(Number.isFinite(at) && at >= 0 ? { time: { at, source: 'journal' as const } } : {}),
 		})
 	}
@@ -2616,6 +2624,7 @@ export function createDesktopHostExtensions(
 							role: 'assistant',
 							content: reply.content,
 							...(reply.phase ? { phase: reply.phase } : {}),
+							...(reply.textParts ? { textParts: reply.textParts } : {}),
 							...(reply.time ? { time: reply.time } : {}),
 							stopReason: 'cancelled',
 							turnId: reply.turnId,
@@ -3562,6 +3571,10 @@ export function createDesktopHostExtensions(
 						return []
 					const phase = message.role === 'assistant' ? storedAssistantPhase(message) : undefined
 					const time = messageTime(message.id, message.role)
+					// The reply's public parts, sent only whole and within this view's budget.
+					const textParts = message.role === 'assistant' ? storedTextParts(message) : undefined
+					const whole =
+						textParts && textParts.reduce((sum, part) => sum + part.text.length, 0) <= 4_000
 					return [
 						{
 							role: message.role,
@@ -3571,6 +3584,7 @@ export function createDesktopHostExtensions(
 									: '[Media message]',
 							messageId: message.id,
 							...(phase ? { phase } : {}),
+							...(whole ? { textParts } : {}),
 							...(time ? { time } : {}),
 						},
 					]

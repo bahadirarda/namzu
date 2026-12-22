@@ -214,8 +214,10 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 			const questions: Question[] = []
 			for (const entry of value.questions) {
 				if (!record(entry) || typeof entry.answered !== 'boolean') return undefined
-				const question = answer(entry.question)
-				if (question === undefined) return undefined
+				const asked = answer(entry.question)
+				if (asked === undefined) return undefined
+				// A question is bounded as one; an older build saved what it was given.
+				const question = asked.length > MAX_TEXT ? `${asked.slice(0, MAX_TEXT - 1)}…` : asked
 				questions.push(
 					compact<Question>({
 						question,
