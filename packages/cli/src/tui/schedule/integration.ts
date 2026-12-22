@@ -20,7 +20,6 @@ import {
 import { migrateLegacyScheduleTask } from '../../commands/desktop-host-schedule-service.js'
 import type { NamzuCliConfig } from '../../config/schema.js'
 import type { PermissionMode } from '../../permissions/mode.js'
-import { settleAnsweredPark } from '../../schedule/commands/lifecycle.js'
 import { schedulePaths } from '../../schedule/paths.js'
 import { listJobs } from '../../schedule/store/jobs.js'
 import { readState } from '../../schedule/store/state.js'
@@ -237,8 +236,11 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 			try {
 				for (const job of listJobs(paths).jobs) {
 					const run = readState(paths, job.id).activeRun
-					if (run?.status === 'awaiting-approval' && run.sessionId === sessionId)
+					if (run?.status === 'awaiting-approval' && run.sessionId === sessionId) {
+						// The scheduler's run code is large and no first screen needs it: load it here.
+						const { settleAnsweredPark } = await import('../../schedule/commands/lifecycle.js')
 						await settleAnsweredPark(paths, job.id)
+					}
 				}
 			} catch {
 				// A scheduler settles it on its next tick; the screen is not the place to fail.
