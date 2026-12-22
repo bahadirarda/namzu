@@ -138,10 +138,10 @@ export function statedStage(text: string, finished: boolean): string | undefined
 	return sentence ? clipStage(sentence) : undefined
 }
 
-/** The entries a person can see in this turn, in order. */
-function drawnEntries(thread: ThreadState): TimelineEntry[] {
-	return thread.timeline.filter((entry) => {
-		if (entry.turn !== thread.turn) return false
+/** What the person can see of the model's work and words in this turn, in order. */
+function drawnEntries(thread: ThreadState): Exclude<TimelineEntry, { kind: 'shortened' }>[] {
+	return thread.timeline.filter((entry): entry is Exclude<TimelineEntry, { kind: 'shortened' }> => {
+		if (entry.turn !== thread.turn || entry.kind === 'shortened') return false
 		if (entry.kind === 'tool') return Boolean(thread.tools[entry.id])
 		if (entry.kind === 'reasoning') return Boolean(thread.reasoning[entry.id]?.text.trim())
 		const message = thread.messages[entry.index]
@@ -466,14 +466,16 @@ export function createTranscriptEntryMotion(node: HTMLElement) {
 	return {
 		update(thread: ThreadState, enabled = true) {
 			const entries = thread.timeline.filter((entry) =>
-				entry.kind === 'message'
-					? Boolean(
-							thread.messages[entry.index]?.text.trim() ||
-								thread.messages[entry.index]?.attachments?.length,
-						)
-					: entry.kind === 'reasoning'
-						? Boolean(thread.reasoning[entry.id]?.text.trim())
-						: Boolean(thread.tools[entry.id]),
+				entry.kind === 'shortened'
+					? true
+					: entry.kind === 'message'
+						? Boolean(
+								thread.messages[entry.index]?.text.trim() ||
+									thread.messages[entry.index]?.attachments?.length,
+							)
+						: entry.kind === 'reasoning'
+							? Boolean(thread.reasoning[entry.id]?.text.trim())
+							: Boolean(thread.tools[entry.id]),
 			)
 			const keys = entries.map(transcriptEntryKey)
 			const history = historyState(node)

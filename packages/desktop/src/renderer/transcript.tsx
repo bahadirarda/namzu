@@ -22,6 +22,7 @@ import {
 import { AttachmentList } from './attachment-list.js'
 import { AttachmentSessionContext } from './attachment-picture.js'
 import { ReplySources } from './citation-pill.js'
+import { compactedText } from './context-ring.js'
 import { type FinishedWork, finishedWorkBefore } from './finished-work-model.js'
 import { FinishedWorkRow } from './finished-work-row.js'
 import { FoldChevron } from './fold-chevron.js'
@@ -133,6 +134,12 @@ function Entry({
 	/** The reply's action row is drawn after the cards the reply made, not here. */
 	footerBelow?: boolean
 }) {
+	if (entry.kind === 'shortened')
+		return (
+			<p className="transcript-shortened" data-transcript-entry-key={transcriptEntryKey(entry)}>
+				{compactedText(entry)}
+			</p>
+		)
 	if (entry.kind === 'tool') {
 		const tool = thread.tools[entry.id]
 		return tool ? (
@@ -469,6 +476,7 @@ export const SHOWN_ELAPSED_MS = 10_000
 
 function hasPublicActivity(entries: TimelineEntry[], thread: ThreadState): boolean {
 	return entries.some((entry) => {
+		if (entry.kind === 'shortened') return false
 		if (entry.kind === 'tool')
 			return Boolean(thread.tools[entry.id]) && !isToolLoadEntry(thread, entry)
 		if (entry.kind === 'reasoning')
@@ -476,6 +484,11 @@ function hasPublicActivity(entries: TimelineEntry[], thread: ThreadState): boole
 		const message = thread.messages[entry.index]
 		return Boolean(message?.text.trim() || message?.attachments?.length)
 	})
+}
+
+/** Words of the model, or a shortening: the run before it takes no more steps. */
+function endsRun(entry: TimelineEntry): boolean {
+	return entry.kind === 'message' || entry.kind === 'shortened'
 }
 
 /**
@@ -1179,9 +1192,7 @@ function replyColumns({
 						drawsPlan={drawsPlan}
 						answered={group.segments.some(
 							(later, at) =>
-								at >= index &&
-								turnOf(later) === segmentTurn &&
-								later.answer.some((entry) => entry.kind === 'message'),
+								at >= index && turnOf(later) === segmentTurn && later.answer.some(endsRun),
 						)}
 						animate={animate}
 						now={now}
@@ -1486,12 +1497,7 @@ export function Transcript({
 			own.forEach((segment, index) => {
 				if (hasRunRows(segment.activity, thread)) newest = index
 			})
-			return (
-				newest >= 0 &&
-				!own
-					.slice(newest)
-					.some((segment) => segment.answer.some((entry) => entry.kind === 'message'))
-			)
+			return newest >= 0 && !own.slice(newest).some((segment) => segment.answer.some(endsRun))
 		})
 	const visuallyHidden = headerSaysStep
 	const [now, setNow] = useState(Date.now)

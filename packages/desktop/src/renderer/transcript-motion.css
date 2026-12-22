@@ -327,6 +327,14 @@
 .transcript-date-separator:first-child {
 	margin-top: 24px;
 }
+/* Where the conversation was shortened: a quiet line that stays where it happened. */
+.normal-transcript .transcript-shortened {
+	margin: var(--turn-paragraph-gap) 0;
+	text-align: center;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
 
 /* A finished turn away from the end is not drawn while it is off screen. The remembered size
    (`auto`) keeps the scrollbar steady once a turn has been seen; 400px stands in until then.

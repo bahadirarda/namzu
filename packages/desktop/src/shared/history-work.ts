@@ -55,12 +55,21 @@ export interface HistoryTool {
 	startedAt?: number
 	endedAt?: number
 }
+/** One place the stored conversation was shortened; an older engine sends none. */
+export interface HistoryShortening {
+	/** How many of the sent messages stand before it. */
+	index: number
+	order: number
+	tokensBefore: number
+	tokensAfter: number
+}
 export interface HistoryWorkSnapshot {
 	v: 1
 	partial: boolean
 	messages: HistoryMessageAnchor[]
 	turns: HistoryTurn[]
 	tools: HistoryTool[]
+	shortenings?: HistoryShortening[]
 }
 
 const reasons = new Set([
@@ -221,6 +230,22 @@ function publicView(value: unknown): ToolCallView | undefined {
 
 export const unfinishedReply = 'This reply could not finish.'
 
+/** The shortenings that read; a damaged one is left out rather than put somewhere. */
+function readShortenings(value: unknown, rows: number): HistoryShortening[] {
+	if (!Array.isArray(value) || value.length > 100) return []
+	return value
+		.filter(
+			(item): item is HistoryShortening =>
+				record(item) &&
+				count(item.index) &&
+				item.index <= rows &&
+				count(item.order) &&
+				count(item.tokensBefore) &&
+				count(item.tokensAfter),
+		)
+		.sort((a, b) => a.order - b.order)
+}
+
 /**
  * Restore display receipts only. Live projections win; no permission, retry,
  * reasoning body or execution authority is recovered from this snapshot.
@@ -359,6 +384,7 @@ export function restoreHistoryWork(
 		return shown === undefined ? undefined : { kind: 'message', index: shown, turn: currentTurn }
 	})
 	const toolEntries = new Map<number, TimelineEntry[]>()
+	const orders = new Map<string, number>()
 	const tools: ThreadState['tools'] = {}
 	let viewBytes = 0
 	for (const tool of work.tools
@@ -437,6 +463,7 @@ export function restoreHistoryWork(
 		const position = later?.index ?? Math.max(...own.map((anchor) => anchor.index)) + 1
 		const entries = toolEntries.get(position) ?? []
 		entries.push({ kind: 'tool', id: key, turn })
+		orders.set(key, tool.order)
 		toolEntries.set(position, entries)
 	}
 	// A turn that thought keeps its work line after a relaunch: a thought with no text stands where
@@ -456,12 +483,33 @@ export function restoreHistoryWork(
 		entries.unshift({ kind: 'reasoning', id: key, turn })
 		toolEntries.set(first.index + 1, entries)
 	}
+	for (const saved of readShortenings(work.shortenings, messages.length)) {
+		const entries = toolEntries.get(saved.index) ?? []
+		const after = entries.findIndex(
+			(entry) => entry.kind === 'tool' && (orders.get(entry.id) ?? 0) > saved.order,
+		)
+		entries.splice(after < 0 ? entries.length : after, 0, {
+			kind: 'shortened',
+			id: `saved:${saved.order}`,
+			turn: 0,
+			tokensBefore: saved.tokensBefore,
+			tokensAfter: saved.tokensAfter,
+		})
+		toolEntries.set(saved.index, entries)
+	}
 	const ordered: TimelineEntry[] = []
 	for (let index = 0; index <= timeline.length; index++) {
 		ordered.push(...(toolEntries.get(index) ?? []))
 		const entry = timeline[index]
 		if (entry) ordered.push(entry)
 	}
+	// A shortening belongs to the turn it follows, or to the first one when nothing is before it.
+	for (const [index, entry] of ordered.entries())
+		if (entry.kind === 'shortened')
+			entry.turn =
+				ordered[index - 1]?.turn ??
+				ordered.find((other) => other.kind !== 'shortened')?.turn ??
+				currentTurn
 	const turnStates: Record<number, TurnState> = {}
 	for (const [turnId, turn] of numbered) {
 		const saved = turns.get(turnId)

@@ -27,6 +27,18 @@ export type TimelineEntry =
 	| { kind: 'message'; index: number; turn: number }
 	| { kind: 'tool'; id: string; turn: number }
 	| { kind: 'reasoning'; id: string; turn: number }
+	| ShortenedEntry
+/**
+ * Where the engine shortened the conversation: from this line on, the model no longer had the full
+ * earlier text. It stays where it happened, live and after reopening.
+ */
+export interface ShortenedEntry {
+	kind: 'shortened'
+	id: string
+	turn: number
+	tokensBefore: number
+	tokensAfter: number
+}
 export interface ReasoningSegment {
 	text: string
 	/** A thought a relaunch restored without its text: it keeps the turn's work line, and shows nothing itself. */
@@ -112,7 +124,10 @@ export interface ThreadState {
 	 * report stays absent, and the context ring draws only from what is here.
 	 */
 	usage?: ThreadUsage
-	/** A compaction pass in flight, or one that just finished; cleared by the next thing the turn does. */
+	/**
+	 * A compaction pass in flight, or one that finished without saying what it shortened; cleared by the
+	 * next thing the turn does. A pass that did say leaves a line in the timeline instead.
+	 */
 	compaction?: { state: 'running' } | { state: 'done'; tokensBefore?: number; tokensAfter?: number }
 	liveInputSupported: boolean
 	queued: string[]
@@ -341,7 +356,9 @@ function messageIndices(thread: ThreadState, turn: number, messageId?: string): 
  * stays, as in the history a reload reads, where the runtime leaves a withdrawn turn out.
  */
 function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
-	const dropped = thread.timeline.filter((entry) => entry.turn === turn)
+	// A shortening happened whatever became of the message: its line stays with the turn before.
+	const stays = (entry: TimelineEntry) => entry.turn !== turn || entry.kind === 'shortened'
+	const dropped = thread.timeline.filter((entry) => !stays(entry))
 	const droppedMessages = new Set(
 		dropped.flatMap((entry) => (entry.kind === 'message' ? [entry.index] : [])),
 	)
@@ -355,10 +372,14 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 		return index - before
 	}
 	const timeline = thread.timeline
-		.filter((entry) => entry.turn !== turn)
+		.filter(stays)
 		.map(
 			(entry): TimelineEntry =>
-				entry.kind === 'message' ? { ...entry, index: moved(entry.index) } : entry,
+				entry.kind === 'message'
+					? { ...entry, index: moved(entry.index) }
+					: entry.turn === turn
+						? { ...entry, turn: turn - 1 }
+						: entry,
 		)
 	const { [turn]: _gone, ...turns } = thread.turns
 	const tools = Object.fromEntries(
@@ -690,6 +711,28 @@ function applyUsage(
 				...(event.costDescription === undefined ? {} : { costDescription: event.costDescription }),
 			}
 		: thread.usage
+	// Only a pass that says what it shortened summarised the conversation; clearing old tool output
+	// alone says nothing, and keeps the passing note.
+	const shortened =
+		event.compaction === 'finished' &&
+		event.tokensBefore !== undefined &&
+		event.tokensAfter !== undefined &&
+		thread.timeline.length > 0
+			? ({
+					kind: 'shortened',
+					id: `${thread.turn}:${thread.timeline.length}`,
+					turn: thread.turn,
+					tokensBefore: event.tokensBefore,
+					tokensAfter: event.tokensAfter,
+				} satisfies ShortenedEntry)
+			: undefined
+	if (shortened)
+		return {
+			...thread,
+			...(usage ? { usage } : {}),
+			compaction: undefined,
+			timeline: [...thread.timeline, shortened],
+		}
 	const compaction: ThreadState['compaction'] =
 		event.compaction === 'started'
 			? { state: 'running' }

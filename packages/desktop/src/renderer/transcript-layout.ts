@@ -352,7 +352,7 @@ function progressNotes(thread: ThreadState, entries: TimelineEntry[]): Set<Timel
 			else if (followed || message?.phase === 'commentary') notes.add(entry)
 		} else if (entry.kind === 'reasoning') {
 			if (thread.reasoning[entry.id]?.text.trim()) followed = true
-		} else {
+		} else if (entry.kind === 'tool') {
 			const tool = thread.tools[entry.id]
 			// A card stands beside the reply; it does not turn the words before it into a note.
 			if (
@@ -411,6 +411,11 @@ export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 			if (entry.kind === 'message') {
 				const message = thread.messages[entry.index]
 				if (message?.text.trim() || message?.attachments?.length) answer.push(entry)
+				continue
+			}
+			if (entry.kind === 'shortened') {
+				append()
+				segments.push({ user: [], activity: [], answer: [entry], closing: [], turn })
 				continue
 			}
 			if (entry.kind === 'tool') {

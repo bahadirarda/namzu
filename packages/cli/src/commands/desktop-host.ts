@@ -690,9 +690,53 @@ export function threadStatsOf(records: readonly SessionRecord[], tokens: number)
 	return { toolCalls: calls.size, tokens, durationMs }
 }
 
+/**
+ * Where the stored records say the conversation was shortened, each placed by how many of `rows`
+ * stand before it. A fork's copied history and a rewrite that measured nothing are not shortenings.
+ * For one page of a longer list, `page` gives the whole list and where the page starts.
+ */
+function historyShortenings(
+	records: readonly SessionRecord[],
+	rows: readonly { messageId?: string }[],
+	page?: { all: readonly { messageId?: string }[]; start: number },
+) {
+	const passes = records.flatMap((record) =>
+		record.type === 'compaction' && record.strategy !== 'fork' && record.tokensBefore > 0
+			? [record]
+			: [],
+	)
+	if (passes.length === 0) return []
+	const orders = new Map<string, number>()
+	for (const record of records)
+		if (
+			(record.type === 'message' || record.type === 'message_started') &&
+			!orders.has(record.messageId)
+		)
+			orders.set(record.messageId, record.seq)
+	const all = page?.all ?? rows
+	const start = page?.start ?? 0
+	const last = start + rows.length >= all.length
+	const placed = passes.flatMap((record) => {
+		const next = all.findIndex((row) => (orders.get(row.messageId ?? '') ?? 0) > record.seq)
+		const index = (next < 0 ? all.length : next) - start
+		if (index < 0 || index > rows.length || (index === rows.length && !last)) return []
+		return [
+			{
+				index,
+				order: record.seq,
+				tokensBefore: record.tokensBefore,
+				tokensAfter: record.tokensAfter,
+			},
+		]
+	})
+	// Several before everything that is shown say one thing: the newest stands for them.
+	return placed.filter((item, at) => item.index > 0 || placed[at + 1]?.index !== 0).slice(-20)
+}
+
 function historyWork(
 	records: readonly SessionRecord[],
 	rows: readonly { messageId?: string; role: 'user' | 'assistant' }[],
+	page?: { all: readonly { messageId?: string }[]; start: number },
 ) {
 	const retainedIds = new Set(rows.flatMap((row) => (row.messageId ? [row.messageId] : [])))
 	const owners = new Map<
@@ -1080,12 +1124,14 @@ function historyWork(
 		})
 	}
 	tools.sort((a, b) => a.order - b.order)
+	const shortenings = historyShortenings(records, rows, page)
 	return {
 		v: 1 as const,
 		partial,
 		messages: anchors.filter((anchor) => accepted.has(anchor.turnId)),
 		turns: selectedTurns,
 		tools,
+		...(shortenings.length ? { shortenings } : {}),
 	}
 }
 
@@ -3397,7 +3443,7 @@ export function createDesktopHostExtensions(
 				const end = start + rows.length
 				return {
 					messages: rows,
-					work: historyWork(records, rows),
+					work: historyWork(records, rows, { all: display, start }),
 					running: live !== undefined && live.completedAt === undefined,
 					...(end < display.length ? { nextCursor: end } : {}),
 					...(start === 0 && task ? { task } : {}),
