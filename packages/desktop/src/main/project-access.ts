@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { orderedFolders } from '../shared/project-folders-protocol.js'
@@ -157,8 +157,7 @@ export interface ProjectAccessDeps {
 /**
  * What one project may do without asking, set on the Environment page and by "Give access to a
  * folder": whether its conversations may drive the computer, which folders Namzu may read, edit
- * and run commands in, which of them new conversations start in, and which folders are switched
- * off. All of it lives in the project record; the older `project-folders.json` and
+ * and run commands in, which of them is the Default, and which folders are switched off. All of it lives in the project record; the older `project-folders.json` and
  * `project-access.json` are written in step through `deps.mirror`. A folder reaches the engine as
  * `--add-dir` when the project's engine starts, and only ever after the person said yes to the
  * exact path main had them pick.
@@ -208,23 +207,14 @@ export class ProjectAccess {
 			folders.push({
 				path: item.path,
 				state: item.state,
-				...(item.path === startPath && record?.startIn !== undefined
-					? { default: true as const }
-					: item.path === startPath && own === undefined
-						? { default: true as const }
-						: {}),
+				...(item.path === startPath ? { default: true as const } : {}),
 				...(existsSync(item.path) ? {} : { missing: true as const }),
 			})
 		return {
 			...(record ? { name: record.name } : {}),
 			computer: record?.computer !== false,
 			folders,
-			start:
-				start.kind === 'ask'
-					? { kind: 'ask' }
-					: start.kind === 'folder'
-						? { kind: 'folder', path: start.path }
-						: { kind: 'files' },
+			start,
 			limit: MAX_ACCESS_FOLDERS,
 			...(this.stale.has(id) ? { restartNeeded: true as const } : {}),
 			...(record && isFolderless(record) ? { folderless: true as const } : {}),
@@ -272,6 +262,50 @@ export class ProjectAccess {
 	}
 
 	/**
+	 * The folder to offer for paths a request reaches outside the project: the repository holding
+	 * them, else the folder they are in, when one folder holds them all and can be given. Undefined
+	 * when none can. A folder that does not exist yet is never replaced by one above it, and a
+	 * hidden folder of the home folder (where keys and settings live) is never offered.
+	 */
+	offer(projectId: string, paths: readonly string[]): string | undefined {
+		const folders: string[] = []
+		for (const path of paths) {
+			if (!isAbsolute(path)) return undefined
+			const at = this.isFolder(path) ? path : dirname(path)
+			if (!this.isFolder(at)) return undefined
+			folders.push(this.canonical(at))
+		}
+		const [first] = folders
+		if (first === undefined) return undefined
+		let repository: string | undefined
+		for (let at = first; ; at = dirname(at)) {
+			if (existsSync(join(at, '.git'))) {
+				repository = at
+				break
+			}
+			if (dirname(at) === at) break
+		}
+		const home = this.deps.env?.home ?? process.env.HOME ?? process.env.USERPROFILE ?? ''
+		for (const candidate of repository ? [repository, first] : [first]) {
+			const fromHome = home ? relative(this.canonical(home), candidate) : ''
+			if (fromHome.startsWith('.') && !fromHome.startsWith('..')) continue
+			if (
+				!folders.every((folder) => {
+					const rest = relative(candidate, folder)
+					return rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest)
+				})
+			)
+				continue
+			try {
+				return this.check(projectId, candidate)
+			} catch {
+				// Too broad, already covered, or the list is full: try the smaller one.
+			}
+		}
+		return undefined
+	}
+
+	/**
 	 * Gives the project a folder main has just had the person pick and confirm. Refused, in words,
 	 * when it is not a folder, is a broad one (a drive, the home folder, a system folder), is
 	 * already covered, or the list is full. Broad folders are refused outright.
@@ -308,7 +342,7 @@ export class ProjectAccess {
 		return this.view(id)
 	}
 
-	/** Where new conversations start: `ask`, a folder, or `natural` for the project's own choice. */
+	/** Marks a folder as Default, or `natural` for the project's own choice. */
 	setStart(projectId: unknown, value: unknown): ProjectAccessView {
 		const id = readProjectId(projectId)
 		if (value !== 'ask' && value !== 'natural' && typeof value !== 'string')

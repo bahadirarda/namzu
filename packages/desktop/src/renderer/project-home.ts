@@ -1,3 +1,4 @@
+import type { NewProjectInput } from '../shared/new-project-form.js'
 import type { ProjectView } from '../shared/protocol.js'
 import { plainErrorText } from './plain-error.js'
 
@@ -34,6 +35,25 @@ export function homeStarters(
 	if (project.emptyFolder)
 		return ['Plan a project', 'Create a first file', 'Describe what you want to build']
 	return ['Explore this project', 'Review a change', 'Plan a task']
+}
+
+/**
+ * Said when the folder of a new project is a project already: it is opened as it is, and what was
+ * typed for a new one is named as not applied.
+ */
+export function alreadyAddedText(name: string, input: NewProjectInput): string {
+	const opened = `“${name}” is already in your projects, so it was opened.`
+	const left = [
+		...(input.name.trim() !== name ? ['name'] : []),
+		...(input.brief ? ['goal'] : []),
+		...(input.icon ? ['icon'] : []),
+		...((input.folders?.length ?? 0) > 1 ? ['other folders'] : []),
+	]
+	const last = left.pop()
+	if (!last) return opened
+	const list = left.length > 0 ? `${left.join(', ')} and ${last}` : last
+	const were = left.length > 0 || last === 'other folders' ? 'were' : 'was'
+	return `${opened} The ${list} you entered ${were} not applied.`
 }
 
 /** Electron prefixes a rejected invoke with its own words; the cause is what follows. */

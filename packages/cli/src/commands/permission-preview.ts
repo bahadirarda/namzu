@@ -28,6 +28,14 @@ function retryKind(call: CallLike): 'network-cut' | 'denial' | undefined {
 	return kind === 'network-cut' || kind === 'denial' ? kind : undefined
 }
 
+/** The paths the kernel marked as outside the turn's folders; none on a sandboxed turn. */
+function outsidePathsOf(call: CallLike): string[] {
+	const paths = (call.escalation as { outsidePaths?: unknown } | undefined)?.outsidePaths
+	return Array.isArray(paths)
+		? paths.filter((path): path is string => typeof path === 'string').slice(0, 32)
+		: []
+}
+
 /**
  * What a pending `edit` or `write` would do to the file, worked out with the
  * SDK's own apply code against the file as it is now.
@@ -198,6 +206,9 @@ export async function withPreviews(
 					? { alwaysAsk: true as const }
 					: {}),
 				...(call.authorization?.personOnly !== undefined ? { personOnly: true as const } : {}),
+				// The one thing of the escalation a client is told: which folders the call reaches into,
+				// so it can offer the project one of them.
+				...(outsidePathsOf(call).length > 0 ? { outsidePaths: outsidePathsOf(call) } : {}),
 				...(retryKind(call) !== undefined
 					? { askReason: sandboxRetryNote(retryKind(call) as 'network-cut' | 'denial') }
 					: typeof call.authorization?.askReason === 'string' && call.authorization.askReason !== ''

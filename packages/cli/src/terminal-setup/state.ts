@@ -79,7 +79,7 @@ function pause(ms: number): void {
  * left by a crashed launch is taken over after 5 seconds; if the lock cannot
  * be had at all the update goes ahead without it.
  */
-function withLock<T>(path: string, run: () => T): T {
+export function withFileLock<T>(path: string, run: () => T): T {
 	const lock = `${path}.lock`
 	let held = false
 	try {
@@ -120,7 +120,7 @@ export function updateTerminalState(
 	home?: string,
 ): TerminalState {
 	const path = terminalStatePath(home)
-	return withLock(path, () => writeState(path, change, home))
+	return withFileLock(path, () => writeState(path, change, home))
 }
 
 function writeState(

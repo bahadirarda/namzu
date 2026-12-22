@@ -1,5 +1,7 @@
+import { THREAD_COPIES_KEPT, type ThreadCopy } from './copies.js'
 import { clockText, isLimitFailure, limitResetAt } from './limits.js'
 import { pathsOverlap } from './paths.js'
+import { HAD_FINISHED, PERSON_WRITES, WAS_CUT_OFF } from './person.js'
 
 /**
  * Which threads run now, which wait, and for what. A thread waits for exactly three things and no
@@ -55,6 +57,8 @@ export interface ThreadEntry {
 	 * was relaunched reads its own transcript. Absent on a record saved before this was kept.
 	 */
 	sessionId?: string
+	/** The Git worktrees this thread was given, oldest first; a thread that started over has several. */
+	copies?: readonly ThreadCopy[]
 	/** True once its conversation was started: a thread held before that goes back in line, not straight to work. */
 	launched?: boolean
 	status: ThreadStatus
@@ -86,6 +90,8 @@ export interface SchedulerPorts {
 	): Promise<SchedulerDone>
 	/** True while the thread's conversation exists in this process. */
 	isLive(name: string): boolean
+	/** True while a turn of the thread is starting or going. */
+	busy?(name: string): boolean
 	/** Hand text to a live thread; it wakes if it was idle. */
 	wake(name: string, text: string): Promise<SchedulerDone>
 	/** Cut a working thread's turn short; the thread stays. False when there was no turn to cut. */
@@ -104,6 +110,11 @@ export interface SchedulerPorts {
 	/** A line for the person, shown in the Overview. */
 	tell(text: string): void
 	store: ThreadStorePort
+	/**
+	 * The project whose threads these are. The saved records can hold another client's threads, which
+	 * this scheduler never loads, so it cannot change them. Absent: every record is its own.
+	 */
+	projectId?: string
 	/** Something changed that a screen may want to redraw. */
 	changed?(): void
 }
@@ -134,10 +145,14 @@ export function turnEndState(
 	taskState: string,
 	result: { readonly stopReason?: string; readonly status?: string } | undefined,
 ): TurnEnd['state'] {
-	if (taskState === 'completed')
-		return result?.stopReason === 'cancelled' || result?.status === 'cancelled'
-			? 'cancelled'
-			: 'completed'
+	if (taskState === 'completed') {
+		if (result?.stopReason === 'cancelled' || result?.status === 'cancelled') return 'cancelled'
+		// The task returned, and the turn it returned says it failed or stopped short of an answer.
+		const unfinished =
+			(result?.status !== undefined && result.status !== 'completed') ||
+			(result?.stopReason !== undefined && result.stopReason !== 'end_turn')
+		return unfinished ? 'failed' : 'completed'
+	}
 	return taskState === 'canceled' ? 'cancelled' : 'failed'
 }
 
@@ -203,6 +218,7 @@ export class ThreadScheduler {
 	reload(): readonly ThreadEntry[] {
 		const restored: ThreadEntry[] = []
 		for (const saved of this.ports.store.load()) {
+			if (this.ports.projectId !== undefined && saved.projectId !== this.ports.projectId) continue
 			const entry: ThreadEntry = { ...saved, waitingOn: [...saved.waitingOn] }
 			if (
 				entry.status === 'running' ||
@@ -235,6 +251,58 @@ export class ThreadScheduler {
 		return this.entries.has(name)
 	}
 
+	/** Names in the saved records, which another Namzu in this folder may have added to. */
+	savedNames(): ReadonlySet<string> {
+		return new Set(this.ports.store.load().map((entry) => entry.name))
+	}
+
+	/**
+	 * Another thread that may change, in the project folder itself, files this one would change there
+	 * again. A Git folder is no exception: a thread that carries on stays in the folder it was in.
+	 */
+	private sharedHolder(entry: ThreadEntry): ThreadEntry | undefined {
+		if (entry.worktree) return undefined
+		return this.all().find(
+			(other) =>
+				other.name !== entry.name &&
+				HOLDING.has(other.status) &&
+				!other.worktree &&
+				pathsOverlap(entry.paths, other.paths),
+		)
+	}
+
+	/**
+	 * A teammate's mail or task is about to start a turn of this thread: whether it may. A thread
+	 * that was held, is waiting or ended badly starts nothing; a finished one may when no other thread
+	 * has its files, and counts as working from here. `restore` takes that back when no turn started.
+	 */
+	admitWake(name: string): SchedulerDone<{ readonly restore: () => void }> {
+		const entry = this.entries.get(name)
+		const same = { ok: true as const, restore: () => {} }
+		if (!entry || entry.status === 'running') return same
+		if (!this.mayWake(name)) return { ok: false as const, error: `Thread "${name}" is held.` }
+		const before = entry.updatedAt
+		entry.status = 'running'
+		this.touch(entry)
+		this.persist()
+		return {
+			ok: true as const,
+			restore: () => {
+				if (entry.status !== 'running') return
+				entry.status = 'done'
+				entry.updatedAt = before
+				this.persist()
+			},
+		}
+	}
+
+	/** Whether {@link admitWake} would let a turn start. A name that is no thread is not held. */
+	mayWake(name: string): boolean {
+		const entry = this.entries.get(name)
+		if (!entry || entry.status === 'running') return true
+		return entry.status === 'done' && this.sharedHolder(entry) === undefined
+	}
+
 	/** Threads that are working or may be woken now; what the Threads tab calls running. */
 	running(): number {
 		let count = 0
@@ -243,9 +311,10 @@ export class ThreadScheduler {
 	}
 
 	/** Cut a working thread's turn short and remember that its end was asked for. */
-	private cut(name: string): void {
-		if (this.ports.interrupt(name))
-			this.expectedCancels.set(name, (this.expectedCancels.get(name) ?? 0) + 1)
+	private cut(name: string): boolean {
+		if (!this.ports.interrupt(name)) return false
+		this.expectedCancels.set(name, (this.expectedCancels.get(name) ?? 0) + 1)
+		return true
 	}
 
 	private persist(): void {
@@ -480,7 +549,8 @@ export class ThreadScheduler {
 				return
 			}
 			if (end.state === 'completed') {
-				entry.status = 'done'
+				// Mail that waited for this turn may have started the next one already: not done yet.
+				if (!this.ports.busy?.(name)) entry.status = 'done'
 				if (end.text !== undefined) entry.result = end.text
 			} else if (end.state === 'failed' && isLimitFailure(end.text)) {
 				this.hitLimit(entry, end)
@@ -628,6 +698,14 @@ export class ThreadScheduler {
 					ok: false as const,
 					error: `Thread "${name}" is waiting for the provider’s limit and takes messages once it continues.`,
 				}
+			if (entry.status === 'done') {
+				const holder = this.sharedHolder(entry)
+				if (holder)
+					return {
+						ok: false as const,
+						error: `Thread "${holder.name}" is changing the same files now. Send this once it has finished.`,
+					}
+			}
 			if (entry.status === 'running' || (entry.status === 'done' && this.ports.isLive(name))) {
 				const sent = await this.ports.wake(name, text)
 				if (!sent.ok) return sent
@@ -644,6 +722,82 @@ export class ThreadScheduler {
 				? { ok: false as const, error: entry.result ?? 'The message could not be delivered.' }
 				: { ok: true as const }
 		})
+	}
+
+	/**
+	 * The person writes to a thread whose conversation is open: whether it may take the message. A
+	 * finished, paused or interrupted one counts as working from here, before its turn starts, so
+	 * that turn's end is read as the end of new work; `restore` takes that back when the message was
+	 * not delivered.
+	 */
+	admitPerson(name: string): Promise<SchedulerDone<{ readonly restore: () => void }>> {
+		return this.serial(async () => {
+			const entry = this.entries.get(name)
+			if (!entry) return { ok: false as const, error: 'This thread is no longer listed.' }
+			const refusal = this.personRefusal(entry)
+			if (refusal !== undefined) return { ok: false as const, error: refusal }
+			if (entry.status === 'running') return { ok: true as const, restore: () => {} }
+			const before = { status: entry.status, updatedAt: entry.updatedAt }
+			entry.status = 'running'
+			this.touch(entry)
+			this.persist()
+			return {
+				ok: true as const,
+				restore: () => {
+					if (entry.status !== 'running') return
+					entry.status = before.status
+					entry.updatedAt = before.updatedAt
+					this.persist()
+				},
+			}
+		})
+	}
+
+	/**
+	 * The person writes to a thread whose conversation is closed (a restart ended it): the thread
+	 * carries on with their words, and what it last reported.
+	 */
+	personMessage(name: string, text: string): Promise<SchedulerDone> {
+		return this.serial(async () => {
+			const entry = this.entries.get(name)
+			if (!entry) return { ok: false as const, error: 'This thread is no longer listed.' }
+			const refusal =
+				this.personRefusal(entry) ??
+				(entry.worktree && entry.status === 'done'
+					? 'This thread worked in its own copy of the folder, which is closed now. Ask the project chat to start a new thread.'
+					: undefined)
+			if (refusal !== undefined) return { ok: false as const, error: refusal }
+			const report = entry.status === 'done' ? entry.result?.trim() : undefined
+			const words = [
+				entry.status === 'done' ? HAD_FINISHED : WAS_CUT_OFF,
+				...(report ? [`Your last report was:\n${report}`] : []),
+				`${PERSON_WRITES}${text}`,
+			].join('\n\n')
+			await this.carryOn(entry, words)
+			this.persist()
+			return this.failed(entry)
+				? { ok: false as const, error: entry.result ?? 'The message could not be delivered.' }
+				: { ok: true as const }
+		})
+	}
+
+	/** Why the person's words cannot reach a thread now, in words for them; absent when they can. */
+	private personRefusal(entry: ThreadEntry): string | undefined {
+		if (entry.status === 'stopped' || entry.status === 'failed')
+			return `This thread ${entry.status === 'failed' ? 'failed' : 'was stopped'} and takes no more messages. Ask the project chat to start a new one.`
+		if (entry.status === 'queued' || (entry.status === 'paused' && entry.launched !== true))
+			return 'This thread has not started yet. You can write to it once it works.'
+		if (entry.status === 'waiting-limit')
+			return 'This thread is waiting for the provider’s limit. You can write to it once it carries on.'
+		if (entry.status === 'paused' && (this.expectedCancels.get(entry.name) ?? 0) > 0)
+			return 'This thread is still stopping. Try again in a moment.'
+		if (entry.status === 'done') {
+			// Its files may have been given to a later thread since it finished.
+			const holder = this.sharedHolder(entry)
+			if (holder)
+				return `“${holder.title}” is changing the same files now. Send this once it has finished.`
+		}
+		return undefined
 	}
 
 	/** Continue a thread that was paused, interrupted or stopped on a limit. */
@@ -722,6 +876,11 @@ export class ThreadScheduler {
 
 	/** Pause every thread that is working or waiting: the project's Pause. */
 	pauseAll(): Promise<readonly string[]> {
+		// Turns already going end now: the queue may be held by a slow start, and waiting behind it
+		// would leave them working.
+		const cut = new Set<string>()
+		for (const entry of this.entries.values())
+			if (entry.status === 'running' && this.cut(entry.name)) cut.add(entry.name)
 		return this.serial(async () => {
 			const paused: string[] = []
 			for (const entry of this.all()) {
@@ -737,7 +896,11 @@ export class ThreadScheduler {
 				entry.waitReason = undefined
 				entry.resumeAt = undefined
 				this.touch(entry)
-				if (wasRunning) this.cut(entry.name)
+				// Cut once more in case a turn began since; one cut is already counted.
+				if (wasRunning) {
+					if (cut.has(entry.name)) this.ports.interrupt(entry.name)
+					else this.cut(entry.name)
+				}
 				paused.push(entry.name)
 			}
 			this.persist()
@@ -753,6 +916,15 @@ export class ThreadScheduler {
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
 			if (entry.status === 'queued')
 				return { ok: false as const, error: `"${name}" has not started yet.` }
+			// Only a thread still working or held has its files. One that ended, and one paused before
+			// it ever started, may find another thread in them.
+			const released = !HOLDING.has(entry.status) || (entry.status === 'paused' && !entry.launched)
+			const holder = released ? this.sharedHolder(entry) : undefined
+			if (holder)
+				return {
+					ok: false as const,
+					error: `Thread "${holder.name}" is changing the same files now. Start "${name}" over once it has finished.`,
+				}
 			const text = `The person asked to start this over. Begin again from the brief below. What you already changed is still in the files: look at it, keep what is right, and finish the piece of work.\n\n${entry.prompt}`
 			if (entry.status === 'running') this.cut(name)
 			await this.carryOn(entry, text)
@@ -810,6 +982,14 @@ export class ThreadScheduler {
 		const entry = this.entries.get(name)
 		if (!entry || entry.sessionId === sessionId) return
 		entry.sessionId = sessionId
+		this.persist()
+	}
+
+	/** Remember a Git worktree the thread was given, so what it did there can be found later. */
+	copied(name: string, copy: ThreadCopy): void {
+		const entry = this.entries.get(name)
+		if (!entry || entry.copies?.some((kept) => kept.path === copy.path)) return
+		entry.copies = [...(entry.copies ?? []), copy].slice(-THREAD_COPIES_KEPT)
 		this.persist()
 	}
 

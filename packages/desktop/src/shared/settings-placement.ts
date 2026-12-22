@@ -335,7 +335,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			],
 		},
 		{
-			heading: 'Folders',
+			heading: 'Files',
 			paths: [
 				'additionalDirectories',
 				'respectGitignore',

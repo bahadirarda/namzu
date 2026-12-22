@@ -6,7 +6,7 @@ import {
 import type { DesktopApi } from '../shared/protocol.js'
 import { plainErrorText } from './plain-error.js'
 import { INSTRUCTIONS_EMPTY_TEXT, instructionsPreview } from './project-files-model.js'
-import { counterText, cutToLimit } from './project-settings-model.js'
+import { counterText, tooLongText } from './project-settings-model.js'
 import { Button } from './ui/button.js'
 
 /**
@@ -17,9 +17,12 @@ import { Button } from './ui/button.js'
 export function ProjectInstructionsCard({
 	api,
 	projectId,
+	file,
 }: {
 	api: DesktopApi
 	projectId: string
+	/** The name to show for a file that is in the person's own folder. */
+	file?: string
 }) {
 	const [view, setView] = useState<ProjectInstructionsView>()
 	const [draft, setDraft] = useState<string>()
@@ -59,6 +62,8 @@ export function ProjectInstructionsCard({
 	}
 
 	const editing = draft !== undefined
+	const tooLong =
+		draft === undefined ? undefined : tooLongText(draft.length, PROJECT_INSTRUCTIONS_LIMIT)
 	const preview = instructionsPreview(view?.text ?? '')
 	return (
 		<section
@@ -68,6 +73,7 @@ export function ProjectInstructionsCard({
 		>
 			<span className="context-card-head">
 				<h3 className="context-card-title">Instructions</h3>
+				{file && <span className="context-card-meta">{file}</span>}
 				{!editing && (
 					<Button
 						type="button"
@@ -88,15 +94,23 @@ export function ProjectInstructionsCard({
 						aria-label="Instructions text"
 						value={draft}
 						placeholder={INSTRUCTIONS_EMPTY_TEXT}
-						onChange={(event) =>
-							setDraft(cutToLimit(event.target.value, PROJECT_INSTRUCTIONS_LIMIT))
-						}
+						onChange={(event) => setDraft(event.target.value)}
 						// biome-ignore lint/a11y/noAutofocus: the person just pressed Edit
 						autoFocus
 					/>
 					<span className="pf-count">{counterText(draft.length, PROJECT_INSTRUCTIONS_LIMIT)}</span>
+					{tooLong && (
+						<output className="context-card-text" data-instructions-too-long>
+							{tooLong}
+						</output>
+					)}
 					<span className="pf-actions">
-						<Button type="button" size="sm" disabled={saving} onClick={() => void save()}>
+						<Button
+							type="button"
+							size="sm"
+							disabled={saving || tooLong !== undefined}
+							onClick={() => void save()}
+						>
 							Save
 						</Button>
 						<Button

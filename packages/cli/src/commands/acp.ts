@@ -11,6 +11,7 @@ import {
 	ACPServer,
 	type AcpAgentGateway,
 	type AcpHostKernelFacts,
+	type AcpPermissionAsker,
 	type ComputerUseObservation,
 	DiskSessionLog,
 	type ExternalRefTarget,
@@ -75,6 +76,7 @@ import {
 	savedThreadViews,
 	threadOnlyRow,
 } from '../integrations/threads/controller.js'
+import { type ThreadCopyReport, describeThreadCopy } from '../integrations/threads/copies.js'
 import {
 	OVERVIEW_FIRST_TURN_EFFORT,
 	OVERVIEW_FIRST_TURN_PREFIX,
@@ -85,7 +87,10 @@ import {
 	overviewFirstTurnGate,
 	overviewFirstTurnPrompt,
 } from '../integrations/threads/first-turn.js'
+import { readLeadNews, writeLeadNews } from '../integrations/threads/lead-news.js'
+import { isLimitFailure } from '../integrations/threads/limits.js'
 import { coordinatorOn } from '../integrations/threads/overview.js'
+import type { ThreadQuestioner } from '../integrations/threads/question.js'
 import { CUT_OFF_RESULT } from '../integrations/threads/scheduler.js'
 import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
@@ -181,6 +186,7 @@ import {
 	WORKFLOW_WAKE_PREFIX,
 	WORK_ENDED_NOTIFICATION,
 	WORK_WAKE_PREFIX,
+	type WorkNewsEvent,
 } from '../integrations/workflows/desktop.js'
 import { completionNotice } from '../integrations/workflows/notice.js'
 import type { OrphanNotice } from '../integrations/workflows/orphans.js'
@@ -213,6 +219,7 @@ import { childMessageNotice } from '../tui/agent-transcript-rows.js'
 import {
 	type AgentSession,
 	type LiveSessionInput,
+	type PermissionFn,
 	type SendOptions,
 	createAgentSession,
 	describeProviderModels,
@@ -273,8 +280,16 @@ import { createDesktopHostExtensions } from './desktop-host.js'
 import { desktopModelCatalogue } from './desktop-model-catalogue.js'
 import { announceOutcome } from './desktop-outcome-feed.js'
 import { desktopPreferencesBridge } from './desktop-preferences.js'
-import { type ProjectContext, createProjectContextHolder } from './desktop-project-context.js'
-import { projectFoldersFor } from './desktop-project-folders.js'
+import {
+	type ProjectContext,
+	THREADS_APART_CAPABILITY,
+	createProjectContextHolder,
+} from './desktop-project-context.js'
+import {
+	onProjectFoldersSent,
+	projectFoldersFor,
+	sentProjectFolders,
+} from './desktop-project-folders.js'
 import { createTitleFeed } from './desktop-title-feed.js'
 import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
 import {
@@ -482,10 +497,15 @@ type AcpLiveSession = Pick<
 	| 'stopSubagent'
 	| 'threadFields'
 	| 'threadsWithoutConversation'
+	| 'directories'
 	| 'stopThreadNamed'
 	| 'setThreadPaused'
+	| 'threadViewId'
+	| 'messageThread'
 	| 'messageSubagent'
 	| 'onSubagentMessage'
+	| 'onSubagentCompletion'
+	| 'openThreads'
 	| 'subagents'
 	| 'workflows'
 	| 'monitors'
@@ -589,6 +609,25 @@ function personOf(record: AcpRuntimeRecord) {
 		: localUserActor(conversations.root, conversations.tenantId)
 }
 
+/** Every folder the conversation's tools reach, its own first: what a preview is read from. */
+function rootsOf(record: AcpRuntimeRecord): string[] {
+	return [record.workspace, ...(record.session.directories?.list() ?? [])]
+}
+
+/**
+ * The same for a teammate or thread that asks: one with a checkout of its own reads and writes
+ * there, so a preview read from the conversation's folder would show another file. An unknown
+ * checkout leaves no folder, and so no preview.
+ */
+function askerRootsOf(
+	record: AcpRuntimeRecord,
+	teammate: { readonly checkout?: string | null } | undefined,
+): string[] {
+	if (teammate?.checkout === undefined) return rootsOf(record)
+	if (teammate.checkout === null) return []
+	return [teammate.checkout, ...(record.session.directories?.list() ?? [])]
+}
+
 interface AcpRuntimeRecord {
 	pluginMcpRetries?: Set<string>
 	mcpRetries?: Map<string, McpServerSpec>
@@ -627,6 +666,8 @@ interface AcpRuntimeRecord {
 	 * turn runs and cleared when it ends; a change made meanwhile writes `mode`.
 	 */
 	liveMode?: { mode: PermissionMode }
+	/** The mode the person last set for this conversation: what a thread's ask is decided under between replies. */
+	lastMode?: PermissionMode
 	/**
 	 * What a workflow run that outlives its turn asks through: the latest turn's own asker and
 	 * mode, kept after that turn ends. A turn stopped or ended makes the asker refuse, and the
@@ -648,8 +689,14 @@ interface AcpRuntimeRecord {
 	stopJobNews?: () => void
 	/** What threads and teammates said to this conversation, kept until a turn has had it. */
 	leadNews?: Array<{ readonly id: number; readonly text: string }>
+	/** Writes `leadNews` beside the conversation, so closing the engine loses none of it. */
+	saveLeadNews?: () => void
 	/** Stops the listener that collects them. */
 	stopLeadNews?: () => void
+	/** The client takes thread results as they come, so a thread's question is not tied to a reply. */
+	threadsApart?: boolean
+	/** Threads the person said "allow for this thread" to, by name, for as long as this engine runs. */
+	threadAllows?: Set<string>
 	lastTurnId?: TurnId
 	retrySettings?: {
 		turnId: string
@@ -691,6 +738,10 @@ function workflowReviewerOf(
 		currentPermissionMode: () => record.workflowReview?.turn.mode ?? 'prompt',
 	}
 }
+
+/** What a thread hears when its question could not be put to the person. */
+const NOBODY_ASKED_FEEDBACK =
+	'Nobody could be asked for this approval. Do what needs no approval, then stop and say what needs the person’s yes.'
 
 /** The run a wake prompt names, or undefined for any other prompt. */
 function wakeRunOf(prompt: string): string | undefined {
@@ -1039,6 +1090,14 @@ export interface CliAcpRuntime {
 				tokens: number
 		  }
 		| undefined
+	/**
+	 * What a thread did in the Git worktrees it was given, oldest first; undefined for a thread that
+	 * had none, or an agent that is not a thread.
+	 */
+	threadCopies?(
+		sessionId: string,
+		childSessionId: string,
+	): Promise<readonly ThreadCopyReport[] | undefined>
 	liveAgents?(sessionId: string): readonly {
 		sessionId?: string
 		status: string
@@ -1061,6 +1120,11 @@ export interface CliAcpRuntime {
 	stopAgent?(sessionId: string, childSessionId: string): boolean
 	/** Pauses or resumes one project thread of a conversation; false when the child is not a thread. */
 	setThreadPaused?(sessionId: string, childSessionId: string, paused: boolean): Promise<boolean>
+	/**
+	 * Opens the project chat's conversation, when no reply has in this process, so that its waiting
+	 * threads can start. False when the conversation coordinates no project.
+	 */
+	openThreads?(sessionId: string, cwd: string, mode?: PermissionMode): Promise<boolean>
 	/**
 	 * The workflow runs of one conversation, newest first: those going now, then the saved rest,
 	 * as the app draws them. `interrupted` names runs an earlier app left unfinished, read once
@@ -1268,6 +1332,8 @@ export interface CliAcpRuntimeOptions {
 	readonly announce?: (method: string, params: Record<string, unknown>) => void
 	/** Whether the connected app named a capability at `initialize`; absent means it named none. */
 	readonly clientOffers?: (capability: string) => boolean
+	/** Asks the person of a conversation outside any reply; a thread's question goes this way. */
+	readonly askSession?: AcpPermissionAsker
 	readonly previewApplicationIcon?: (
 		sessionId: string,
 		point: { x: number; y: number },
@@ -1367,8 +1433,9 @@ export function createCliAcpRuntime(
 	const savedThreadEntriesOf = (sessionId: string) => {
 		const chosen = runtimeOptions.projectContext?.().overview
 		if (!chosen || chosen.sessionId !== sessionId) return undefined
-		const folder =
-			runtimeOptions.sessionFolder?.(sessionId) ?? bootstrapCtx.launchCwd ?? process.cwd()
+		// The folder the threads are stored under is the conversation's own, not the granted folder it
+		// was told to work in.
+		const folder = records.get(sessionId)?.cwd ?? bootstrapCtx.launchCwd ?? process.cwd()
 		const config = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
 			bootstrapCtx,
 			folder,
@@ -1376,8 +1443,36 @@ export function createCliAcpRuntime(
 		if (!coordinatorOn(config)) return undefined
 		return {
 			projectId: chosen.projectId,
+			folder,
 			entries: fileThreadStore(threadsFileFor(folder)).load(),
 		}
+	}
+	// An open panel reads its thread every second: what Git says about a copy is kept for a few.
+	const copyReads = new Map<string, { at: number; report: Promise<ThreadCopyReport> }>()
+	const readThreadCopies = async (
+		sessionId: string,
+		childSessionId: string,
+	): Promise<readonly ThreadCopyReport[] | undefined> => {
+		const saved = savedThreadEntriesOf(sessionId)
+		const named = childSessionId.startsWith(THREAD_ONLY_PREFIX)
+			? childSessionId.slice(THREAD_ONLY_PREFIX.length)
+			: undefined
+		const entry = saved?.entries.find(
+			(item) =>
+				item.projectId === saved.projectId &&
+				(named === undefined ? item.sessionId === childSessionId : item.name === named),
+		)
+		if (!saved || !entry?.copies?.length) return undefined
+		const now = Date.now()
+		return Promise.all(
+			entry.copies.map((copy) => {
+				const held = copyReads.get(copy.path)
+				if (held && now - held.at < 4_000) return held.report
+				const report = describeThreadCopy(copy, saved.folder)
+				copyReads.set(copy.path, { at: now, report })
+				return report
+			}),
+		)
 	}
 	const savedThreadRowsOf = (sessionId: string) => {
 		const saved = savedThreadEntriesOf(sessionId)
@@ -1409,12 +1504,18 @@ export function createCliAcpRuntime(
 		threadFields?(viewId: string): ThreadRowFields | undefined
 		threadsWithoutConversation?(): readonly { status: string; threadFields: ThreadRowFields }[]
 	}): boolean =>
-		(session.subagents?.getSnapshot() ?? []).some(
-			(child) =>
-				!child.replayed &&
-				child.status === 'running' &&
-				session.threadFields?.(child.viewId) !== undefined,
-		) ||
+		(session.subagents?.getSnapshot() ?? []).some((child) => {
+			if (child.replayed) return false
+			const thread = session.threadFields?.(child.viewId)
+			if (!thread || thread.paused) return false
+			// One that waits for a limit has no turn going, and continues by itself.
+			return (
+				thread.waitingForLimit === true ||
+				child.status === 'starting' ||
+				child.status === 'queued' ||
+				child.status === 'working'
+			)
+		}) ||
 		(session.threadsWithoutConversation?.() ?? []).some(
 			(row) =>
 				row.status !== 'completed' &&
@@ -1517,6 +1618,84 @@ export function createCliAcpRuntime(
 			questionRelay?.forTurn(sessionId, signal),
 		)
 		return onQuestion ? { onQuestion } : {}
+	}
+	/**
+	 * A thread's question for the person, on a client that runs threads apart from the reply. It is
+	 * put through the conversation, not through a reply's asker: it stays open when that reply ends
+	 * or is stopped, a thread that waited or was resumed can ask too, and a standing yes given to it
+	 * covers that thread alone. Undefined when this is not such a question.
+	 */
+	const threadAskOf = (
+		sessionId: string,
+		record: AcpRuntimeRecord,
+		request: {
+			readonly sessionId?: unknown
+			readonly toolCalls: readonly (MustAskCall & {
+				id: string
+				name: string
+				input: unknown
+				isDestructive: boolean
+			})[]
+			readonly screenConsent?: true
+			readonly reason?: string
+			readonly signal?: AbortSignal
+		},
+	): (() => ReturnType<PermissionFn>) | undefined => {
+		const put = runtimeOptions.askSession
+		const teammate = record.threadsApart ? record.session.teammateAsking?.(request) : undefined
+		if (!put || !teammate) return undefined
+		return async () => {
+			const toolCalls = await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
+				askEveryCall: request.screenConsent === true,
+				...(request.reason ? { reason: request.reason } : {}),
+				computer: (call) =>
+					record.session.describeComputerUseCall?.(call.name, call.input) ??
+					Promise.resolve(undefined),
+				settingChange: (call) =>
+					call.name === SET_SETTING_TOOL
+						? describeAgentChange(settingsContext(record.cwd), call.input)
+						: undefined,
+			})
+			// The same calls the chat's own standing yes leaves to the person are left to them here.
+			if (
+				record.threadAllows?.has(teammate.name) &&
+				!toolCalls.some((call) => call.alwaysAsk === true)
+			)
+				return { kind: 'approve' }
+			const closes = [request.signal, teammate.signal].filter((entry) => entry !== undefined)
+			let outcome: Awaited<ReturnType<typeof put>>
+			try {
+				outcome = await put({
+					sessionId,
+					teammate: {
+						name: teammate.name,
+						team: teammate.team,
+						...(teammate.title ? { title: teammate.title } : {}),
+						...(request.sessionId ? { sessionId: String(request.sessionId) } : {}),
+						detached: true,
+					},
+					...(closes.length ? { signal: AbortSignal.any(closes) } : {}),
+					toolCalls,
+				})
+			} catch {
+				// Taken back, or no connection to ask over. The call is not run.
+				return { kind: 'reject', feedback: NOBODY_ASKED_FEEDBACK }
+			}
+			const answeredBy = personOf(record)
+			const by = answeredBy ? { answeredBy } : {}
+			if (outcome.kind === 'approve') return { kind: 'approve', ...by }
+			if (outcome.kind === 'approve_all') {
+				record.threadAllows ??= new Set()
+				record.threadAllows.add(teammate.name)
+				return { kind: 'approve', ...by }
+			}
+			return {
+				kind: 'reject',
+				...(outcome.feedback ? { feedback: outcome.feedback } : {}),
+				...(outcome.declined ? { declined: outcome.declined } : {}),
+				...by,
+			}
+		}
 	}
 	const offersPlanApproval = () =>
 		questionRelay !== undefined && runtimeOptions.clientOffers?.(PLAN_APPROVAL_CAPABILITY) === true
@@ -2001,6 +2180,22 @@ export function createCliAcpRuntime(
 							})
 						: undefined
 				const workspace = chatScope?.workspace ?? cwd
+				// The app launches the host with the project's folders and sends the list again
+				// whenever it changes. Once sent, that list is the whole of it, so a folder taken
+				// away does not come back from the launch arguments.
+				const launchFolders = [
+					...new Set(
+						sentProjectFolders(cwd) ??
+							(runtimeOptions.addDirs ?? []).flatMap((dir) => {
+								const found = resolveAddDirs([dir], cwd, '/')
+								return 'dirs' in found ? found.dirs : []
+							}),
+					),
+				]
+				const threadsApart = Boolean(
+					runtimeOptions.clientOffers?.(THREADS_APART_CAPABILITY) &&
+						runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY),
+				)
 				candidate = await deps.createSession(prefs, probe.detected, {
 					...(chatScope ? { memoryDirectory: chatScope.memoryDirectory } : {}),
 					// What the project's settings in the app say: the brief every request carries and
@@ -2010,11 +2205,24 @@ export function createCliAcpRuntime(
 								projectBrief: () => runtimeOptions.projectContext?.().brief,
 								helperModel: () => runtimeOptions.projectContext?.().helper,
 								projectFolder: () => runtimeOptions.sessionFolder?.(target.sessionId),
-								projectFolders: () => projectFoldersFor(cwd),
+								projectFolders: () => sentProjectFolders(cwd),
+								appFolders: launchFolders,
+								onProjectFoldersSent: (listener) => onProjectFoldersSent(cwd, listener),
 								// The project's Overview is the one conversation the app named, and the only one offered
 								// the thread tools; the setting is read at every call, so turning it off in Settings stops
 								// them (and the running threads) at the next one.
 								overview: {
+									...(threadsApart ? { attended: true } : {}),
+									// A thread's own question reaches the person as a card under its name.
+									...(threadsApart && questionRelay
+										? {
+												askThreadQuestion: ((asker, question, signal) =>
+													questionRelay.forThread(sessionId, asker)(
+														question,
+														signal,
+													)) satisfies ThreadQuestioner,
+											}
+										: {}),
 									// Threads wait out the provider's limit by themselves unless the project says not to.
 									threads: {
 										autoContinue: () => runtimeOptions.projectContext?.().autoContinue !== false,
@@ -2062,6 +2270,7 @@ export function createCliAcpRuntime(
 												relay: questionRelay,
 												sessionId: target.sessionId,
 												cwd: () => cwd,
+												extraRoots: () => sentProjectFolders(cwd) ?? launchFolders,
 												config: liveConfig,
 												model: () => ({
 													provider: primary.id,
@@ -2140,15 +2349,7 @@ export function createCliAcpRuntime(
 					// `exec` reads them with: this host cannot miss one the terminal honours.
 					...sessionOptionsFromConfig(projectCtx.config, {
 						cwd,
-						additionalDirectories: [
-							...new Set([
-								...projectFoldersFor(cwd),
-								...(runtimeOptions.addDirs ?? []).flatMap((dir) => {
-									const found = resolveAddDirs([dir], cwd, '/')
-									return 'dirs' in found ? found.dirs : []
-								}),
-							]),
-						],
+						additionalDirectories: [...launchFolders],
 					}),
 					// The code index (built on its first call) and opening a page for the person, by host.
 					...toolOptionsFromConfig(projectCtx.config, host),
@@ -2383,15 +2584,66 @@ export function createCliAcpRuntime(
 					const mail: NonNullable<AcpRuntimeRecord['leadNews']> = []
 					let mailNumber = 0
 					record.leadNews = mail
-					record.stopLeadNews = record.session.onSubagentMessage((message) => {
-						mail.push({ id: ++mailNumber, text: childMessageNotice(message) })
+					record.threadsApart = threadsApart
+					// A client that takes thread results as they come may not start a reply for one (the
+					// person pressed Stop): the words wait for their next message, through a restart too.
+					const mailFile =
+						threadsApart && conversationState
+							? join(
+									conversationState.paths.sessionDir({ sessionId: target.sessionId }),
+									'thread-news.json',
+								)
+							: undefined
+					if (mailFile) {
+						for (const text of readLeadNews(mailFile)) mail.push({ id: ++mailNumber, text })
+						record.saveLeadNews = () =>
+							writeLeadNews(
+								mailFile,
+								mail.map((entry) => entry.text),
+							)
+					}
+					const tellApp = (news: { title: string; event: WorkNewsEvent }) => {
 						if (
 							!closed &&
 							records.get(sessionId) === record &&
 							runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)
 						)
-							runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+							runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId, news })
+					}
+					const titleOf = (viewId: string | undefined) =>
+						record.session.subagents?.getSnapshot().find((row) => row.viewId === viewId)
+							?.description
+					const stopMessages = record.session.onSubagentMessage((message) => {
+						mail.push({ id: ++mailNumber, text: childMessageNotice(message) })
+						record.saveLeadNews?.()
+						tellApp({ title: titleOf(message.viewId) ?? message.agentId, event: 'note' })
 					})
+					// With threads apart from the reply, what a thread ends with comes here and nowhere
+					// else. Without that the open reply takes it, and listening would claim it away.
+					const stopResults = threadsApart
+						? record.session.onSubagentCompletion?.((completion) => {
+								// A stop or a pause somebody chose, and the app closing, are not news.
+								if (completion.state === 'cancelled' || completion.stoppedBy === 'user') return
+								// A thread held by the provider's limit goes on by itself and has said so.
+								if (
+									completion.state === 'failed' &&
+									completion.viewId !== undefined &&
+									record.session.threadFields?.(completion.viewId) &&
+									isLimitFailure(completion.text)
+								)
+									return
+								mail.push({ id: ++mailNumber, text: completion.text })
+								record.saveLeadNews?.()
+								tellApp({
+									title: completion.description,
+									event: completion.state === 'completed' ? 'finished' : 'failed',
+								})
+							})
+						: undefined
+					record.stopLeadNews = () => {
+						stopMessages()
+						stopResults?.()
+					}
 				}
 				if (recoverable && runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY))
 					record.workflowRecovery = recoverable
@@ -2691,9 +2943,11 @@ export function createCliAcpRuntime(
 							feedback: 'This action requires personal review. Turn off Full access to review it.',
 							endTurn: true as const,
 						}
+					const thread = threadAskOf(sessionId, record, request)
+					if (thread) return thread()
 					// A teammate's ask is put to the person with the member's name on it.
 					const teammate = record.session.teammateAsking?.(request)
-					const outcome = await ask({
+					const asked = ask({
 						sessionId,
 						...(teammate ? { teammate } : {}),
 						...(livePoint
@@ -2701,7 +2955,7 @@ export function createCliAcpRuntime(
 							: request.signal
 								? { signal: request.signal }
 								: {}),
-						toolCalls: await withPreviews(request.toolCalls, [record.workspace], {
+						toolCalls: await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
 							askEveryCall: request.screenConsent === true,
 							...(request.reason ? { reason: request.reason } : {}),
 							computer: (call) =>
@@ -2722,6 +2976,15 @@ export function createCliAcpRuntime(
 							},
 						}),
 					})
+					let outcome: Awaited<typeof asked>
+					try {
+						outcome = await asked
+					} catch (error) {
+						// A thread outlives the reply it asks through; once that reply stopped, its asker
+						// refuses. The call is not run, and the thread is told nobody was asked.
+						if (!teammate || !signal.aborted) throw error
+						return { kind: 'reject' as const, feedback: NOBODY_ASKED_FEEDBACK }
+					}
 					// The person who answered the card is the one the journal names.
 					const answeredBy = personOf(record)
 					const by = answeredBy ? { answeredBy } : {}
@@ -2827,6 +3090,7 @@ export function createCliAcpRuntime(
 				const turn = { mode: settings.permissionMode }
 				liveTurn = turn
 				record.liveMode = turn
+				record.lastMode = turn.mode
 				record.workflowReview = { ask: onPermission, turn }
 				if (!record.ownedPal && !standalone) {
 					liveInputs.get(sessionId)?.close()
@@ -2936,13 +3200,17 @@ export function createCliAcpRuntime(
 					...(repeatedMessageId
 						? { origin: { protocol: 'desktop', externalTurnId: `retry:${repeatedMessageId}` } }
 						: {}),
-					currentPermissionMode: () => turn.mode,
+					// A thread outlives this reply and keeps this asker: it reads the person's latest mode.
+					currentPermissionMode: () => record.liveMode?.mode ?? record.lastMode ?? turn.mode,
 					// A run of answers with no verdict ends the turn in the kernel, and the
 					// refusal on each held-back call's card says the turn was stopped (the
 					// app has no other place for a sentence from here). Only a run of
 					// blocks hands the rest of the turn to the person.
 					onAutoModeLimit: (event) => {
-						if (event.limit !== 'unavailable' && event.limit !== 'failed') turn.mode = 'prompt'
+						if (event.limit !== 'unavailable' && event.limit !== 'failed') {
+							turn.mode = 'prompt'
+							record.lastMode = 'prompt'
+						}
 					},
 					...(undoNote ? { systemNote: undoNote } : {}),
 					...(computer
@@ -3011,9 +3279,11 @@ export function createCliAcpRuntime(
 				if (stopReason === 'end_turn' && monitorSnapshot.ids.length > 0)
 					record.session.monitors?.acknowledge(monitorSnapshot.ids)
 				if (stopReason === 'end_turn') for (const run of toldRuns) record.workflowNews?.delete(run)
-				if (stopReason === 'end_turn' && record.leadNews)
+				if (stopReason === 'end_turn' && record.leadNews && toldMail.size > 0) {
 					for (let at = record.leadNews.length - 1; at >= 0; at--)
 						if (toldMail.has(record.leadNews[at]?.id ?? -1)) record.leadNews.splice(at, 1)
+					record.saveLeadNews?.()
+				}
 				if (stopReason === 'end_turn' && orphans.length > 0 && record.orphanNotices === orphans) {
 					record.orphanNotices = undefined
 					void record.session.workflows
@@ -3119,6 +3389,7 @@ export function createCliAcpRuntime(
 			record.route = routedEvent
 			const turn = { mode: settings.permissionMode }
 			record.liveMode = turn
+			record.lastMode = turn.mode
 			if (!handoff)
 				retriedOn.set(turnId, {
 					provider: record.provider,
@@ -3141,7 +3412,7 @@ export function createCliAcpRuntime(
 					...(note ? { systemNote: note } : {}),
 					signal,
 					permissionMode: settings.permissionMode,
-					currentPermissionMode: () => turn.mode,
+					currentPermissionMode: () => record.liveMode?.mode ?? record.lastMode ?? turn.mode,
 					...(record.ownedPal
 						? { assertExecutionAllowed: () => assertRetryComputer(record, original) }
 						: {}),
@@ -3154,11 +3425,13 @@ export function createCliAcpRuntime(
 					...onQuestionOf(sessionId, ask, signal),
 					...planOptionsOf(sessionId, record, signal),
 					onPermission: async (request) => {
+						const thread = threadAskOf(sessionId, record, request)
+						if (thread) return thread()
 						const teammate = record.session.teammateAsking?.(request)
-						const outcome = await ask({
+						const asked = ask({
 							sessionId,
 							...(teammate ? { teammate } : {}),
-							toolCalls: await withPreviews(request.toolCalls, [record.workspace], {
+							toolCalls: await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
 								askEveryCall: request.screenConsent === true,
 								...(request.reason ? { reason: request.reason } : {}),
 								computer: (call) =>
@@ -3170,6 +3443,13 @@ export function createCliAcpRuntime(
 										: undefined,
 							}),
 						})
+						let outcome: Awaited<typeof asked>
+						try {
+							outcome = await asked
+						} catch (error) {
+							if (!teammate || !signal.aborted) throw error
+							return { kind: 'reject', feedback: NOBODY_ASKED_FEEDBACK }
+						}
 						const answeredBy = personOf(record)
 						const by = answeredBy ? { answeredBy } : {}
 						if (outcome.kind === 'approve_all') return { kind: 'approve-all', ...by }
@@ -3465,6 +3745,34 @@ export function createCliAcpRuntime(
 					copies: outcome.copies,
 				}
 			}),
+	}
+
+	const openThreadsOf = async (
+		sessionId: string,
+		cwd: string,
+		mode?: PermissionMode,
+	): Promise<boolean> => {
+		if (closed) throw new Error('The connection is closed.')
+		if (computerSessions.has(sessionId)) return false
+		const record =
+			records.get(sessionId) ?? (await ensureSession(sessionId, cwd, new AbortController().signal))
+		if (mode) {
+			assertModeAllowed(record, mode)
+			record.lastMode = mode
+		}
+		const current = () => record.liveMode?.mode ?? record.lastMode ?? 'prompt'
+		return (
+			(await record.session.openThreads?.({
+				permissionMode: current(),
+				currentPermissionMode: current,
+				// No reply is running: only a thread's own question can reach the person.
+				onPermission: async (request) =>
+					threadAskOf(sessionId, record, request)?.() ?? {
+						kind: 'reject' as const,
+						feedback: NOBODY_ASKED_FEEDBACK,
+					},
+			})) ?? false
+		)
 	}
 
 	return {
@@ -3960,6 +4268,7 @@ export function createCliAcpRuntime(
 			const record = records.get(sessionId)
 			if (!record) return { mode, applied: 'next-message' }
 			assertModeAllowed(record, mode)
+			record.lastMode = mode
 			const turn = record.liveMode
 			if (!turn) return { mode, applied: 'next-message' }
 			// The turn reads its mode at every decision; the log and the model hear of the change
@@ -4652,6 +4961,7 @@ export function createCliAcpRuntime(
 					}
 				: undefined
 		},
+		threadCopies: readThreadCopies,
 		liveAgents: (sessionId) => {
 			const session = records.get(sessionId)?.session
 			if (!session) return savedThreadRowsOf(sessionId)
@@ -4677,6 +4987,7 @@ export function createCliAcpRuntime(
 			}))
 			return [...children, ...unopened]
 		},
+		openThreads: openThreadsOf,
 		setThreadPaused: async (sessionId, childSessionId, paused) => {
 			const session = records.get(sessionId)?.session
 			if (childSessionId.startsWith(THREAD_ONLY_PREFIX))
@@ -4710,7 +5021,12 @@ export function createCliAcpRuntime(
 			const child = session?.subagents
 				?.getSnapshot()
 				.find((child) => !child.replayed && child.sessionId === childSessionId)
-			return child ? (session?.stopSubagent?.(child.viewId) ?? false) : false
+			if (!child) return false
+			// A thread is stopped by name, so a paused or waiting one is stopped for good too. One that
+			// has ended and was woken again is stopped like any other agent.
+			const thread = session?.threadFields?.(child.viewId)?.threadName
+			if (thread !== undefined && session?.stopThreadNamed?.(thread)) return true
+			return session?.stopSubagent?.(child.viewId) ?? false
 		},
 		messageAgent: async (sessionId, childSessionId, message) => {
 			const record = records.get(sessionId)
@@ -4718,6 +5034,41 @@ export function createCliAcpRuntime(
 			const child = session?.subagents
 				?.getSnapshot()
 				.find((row) => row.sessionId === childSessionId)
+			// A thread of a project is addressed as itself: it may be asked for approvals in the
+			// project chat, and after a restart it has no conversation until the message makes one.
+			const thread = !record?.threadsApart
+				? undefined
+				: childSessionId.startsWith(THREAD_ONLY_PREFIX)
+					? childSessionId.slice(THREAD_ONLY_PREFIX.length)
+					: child
+						? session?.threadFields?.(child.viewId)?.threadName
+						: savedThreadEntriesOf(sessionId)?.entries.find(
+								(entry) => entry.sessionId === childSessionId,
+							)?.name
+			if (record && thread !== undefined) {
+				await openThreadsOf(sessionId, record.cwd)
+				const current = () => record.liveMode?.mode ?? record.lastMode ?? 'prompt'
+				const viewId = child?.viewId ?? record.session.threadViewId?.(thread)
+				if (viewId === undefined) {
+					if (!record.session.messageThread)
+						throw new Error('This thread cannot take a message here.')
+					await record.session.messageThread(thread, message)
+					return { kind: 'started' as const }
+				}
+				if (!record.session.messageSubagent)
+					throw new Error('This thread cannot take a message here.')
+				const receipt = await record.session.messageSubagent(viewId, message, {
+					signal: new AbortController().signal,
+					permissionMode: current(),
+					currentPermissionMode: current,
+					onPermission: async (request) =>
+						threadAskOf(sessionId, record, request)?.() ?? {
+							kind: 'reject' as const,
+							feedback: NOBODY_ASKED_FEEDBACK,
+						},
+				})
+				return { kind: receipt.kind }
+			}
 			if (!record || !session?.messageSubagent || !child)
 				throw new Error('This agent is not part of the open conversation.')
 			if (child.replayed)
@@ -4883,6 +5234,7 @@ async function mountScheduleTool(input: {
 	relay: QuestionRelay
 	sessionId: string
 	cwd: () => string
+	extraRoots: () => readonly string[]
 	config: () => Pick<NamzuCliConfig, 'limits'>
 	model: () => { provider: string; model?: string | undefined }
 	sessions: () =>
@@ -4903,6 +5255,7 @@ async function mountScheduleTool(input: {
 		sessionId: input.sessionId,
 		home: () => input.sessions()?.root ?? resolveNamzuHome(),
 		cwd: input.cwd,
+		extraRoots: input.extraRoots,
 		model: () => {
 			const { provider, model } = input.model()
 			return model ? { provider, model } : { provider }
@@ -5001,6 +5354,7 @@ export async function runAcpCommand(
 				: {}),
 			computerUse: desktop,
 			clientOffers: (capability: string) => server.clientOffers(capability),
+			...(desktop ? { askSession: (request) => server.askSessionPermission(request) } : {}),
 			...(desktop
 				? {
 						previewApplicationIcon: async (

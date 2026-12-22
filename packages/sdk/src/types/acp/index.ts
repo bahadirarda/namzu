@@ -163,6 +163,22 @@ export interface AcpSedEditPreview {
 	readonly backupSuffix?: string
 }
 
+/** The teammate a permission request is about. */
+export interface AcpPermissionTeammate {
+	readonly name: string
+	readonly team: string
+	/** What the person sees the member called, when that differs from its name. */
+	readonly title?: string
+	/** The member's own conversation id, so a client can open it from the question. */
+	readonly sessionId?: string
+	/**
+	 * The question is not tied to a reply: it stays open when the reply ends or is stopped, until it
+	 * is answered or taken back (`$/cancel_request`), and an `approve_all` answer covers this member
+	 * only. Absent when the question belongs to a prompt, and from an older agent.
+	 */
+	readonly detached?: true
+}
+
 /** What the agent asks the client before running a tool batch. */
 export interface AcpRequestPermissionParams {
 	readonly sessionId: string
@@ -170,7 +186,7 @@ export interface AcpRequestPermissionParams {
 	 * Present when the ask is a teammate's: its name and team. A client names the member in the
 	 * question ("<name> wants to run ..."). Absent on the session's own calls and from an older agent.
 	 */
-	readonly teammate?: { readonly name: string; readonly team: string }
+	readonly teammate?: AcpPermissionTeammate
 	readonly toolCalls: readonly {
 		readonly id: string
 		readonly name: string

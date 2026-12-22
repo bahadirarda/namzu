@@ -297,11 +297,15 @@ export function restoreMessages(thread: ThreadState, input: ChatMessage[]): Thre
 	}
 }
 /** Explicit waiting and real tools take precedence over model streaming. */
+/** A thread's question: it belongs to no reply, so the end of one neither closes it nor answers it. */
+export function outlivesTurn(request: PermissionView): boolean {
+	return request.asker?.detached === true
+}
 export function threadPhase(
 	thread: ThreadState,
 ): 'idle' | 'waiting' | 'tools' | 'thinking' | 'responding' | 'working' {
 	if (!thread.running || thread.stopReason !== undefined) return 'idle'
-	if (thread.permissions.length) return 'waiting'
+	if (thread.permissions.some((request) => !outlivesTurn(request))) return 'waiting'
 	if (thread.activeToolIds.some((id) => thread.tools[id]?.status === 'pending')) return 'tools'
 	const reasoning = thread.activeReasoningId
 		? thread.reasoning[thread.activeReasoningId]
@@ -379,7 +383,7 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 				? undefined
 				: thread.activeReasoningId,
 		unanswered: unanswered?.turn === turn ? undefined : unanswered,
-		permissions: [],
+		permissions: thread.permissions.filter(outlivesTurn),
 		liveInputs: [],
 		error: undefined,
 		stopReason: undefined,
@@ -949,13 +953,15 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			if (firstHost < 0) permissions.push(event.request)
 			else permissions.splice(firstHost, 0, event.request)
 		} else permissions[index] = event.request
-		// The first open request starts a wait: the turn's clock stops counting from here.
+		// The first open request starts a wait: the turn's clock stops counting from here. A thread's
+		// question holds no reply, so it counts for nothing here.
 		const at = timestamp(event.at)
 		const state = thread.turns[thread.turn]
 		return {
 			...thread,
 			permissions,
-			...(thread.permissions.length === 0 &&
+			...(!outlivesTurn(event.request) &&
+			thread.permissions.every(outlivesTurn) &&
 			at !== undefined &&
 			state &&
 			state.waitingSince === undefined
@@ -964,15 +970,18 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		}
 	}
 	if (event.kind === 'permission-cleared') {
-		// Clearing everything at once is the turn ending; what still waited never ran.
+		// Clearing everything at once is the turn ending; what still waited never ran. A thread's
+		// question is not the turn's and stays until it is named.
 		const calls = event.requestId
 			? []
-			: thread.permissions.flatMap((permission) =>
-					permission.calls.map((call) => ({ id: call.id, name: call.name })),
-				)
+			: thread.permissions
+					.filter((permission) => !outlivesTurn(permission))
+					.flatMap((permission) =>
+						permission.calls.map((call) => ({ id: call.id, name: call.name })),
+					)
 		const permissions = event.requestId
 			? thread.permissions.filter((permission) => permission.id !== event.requestId)
-			: []
+			: thread.permissions.filter(outlivesTurn)
 		const settledPermissions = event.requestId
 			? [
 					...(thread.settledPermissions ?? []).filter((id) => id !== event.requestId),
@@ -983,7 +992,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const at = timestamp(event.at)
 		const state = thread.turns[thread.turn]
 		const ended =
-			permissions.length === 0 && state?.waitingSince !== undefined
+			permissions.every(outlivesTurn) && state?.waitingSince !== undefined
 				? (() => {
 						const { waitingSince, ...rest } = state
 						return {

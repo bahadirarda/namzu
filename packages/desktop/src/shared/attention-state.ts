@@ -1,11 +1,13 @@
 /**
  * Which conversations need the person right now, derived from what main already knows about each
  * one. A conversation needs the person while its turn is running and an approval card or a
- * question is waiting for an answer; a finished reply is "unread", which is a different marker and
- * never counts here. Pure: no window, no clock, no Electron.
+ * question is waiting for an answer, or while one of its threads asks, which needs no running turn;
+ * a finished reply is "unread", which is a different marker and never counts here. Pure: no window,
+ * no clock, no Electron.
  */
 export interface AttentionRow {
 	id: string
+	/** A turn is running, or a thread's own question is open. */
 	running: boolean
 	/** Approval cards and questions waiting for an answer. */
 	waiting: number

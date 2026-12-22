@@ -198,6 +198,29 @@ function readSedEdit(value: unknown): PermissionView['calls'][number]['sedEdit']
 	return { files, ...(suffix ? { backupSuffix: suffix } : {}) }
 }
 
+/** Which teammate or thread asks, as the engine says it; undefined for the conversation's own calls. */
+export function readPermissionAsker(value: unknown): PermissionView['asker'] {
+	if (!record(value)) return undefined
+	const line = (entry: unknown) =>
+		typeof entry === 'string'
+			? entry
+					.replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+					.trim()
+					.slice(0, 120)
+			: ''
+	const name = line(value.title) || line(value.name)
+	if (!name) return undefined
+	const sessionId =
+		typeof value.sessionId === 'string' && value.sessionId.length <= 200
+			? value.sessionId
+			: undefined
+	return {
+		name,
+		...(sessionId ? { sessionId } : {}),
+		...(value.detached === true ? { detached: true as const } : {}),
+	}
+}
+
 /** The calls of a permission request, with a malformed or oversized preview dropped rather than shown. */
 export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 	if (!Array.isArray(value)) return []
@@ -214,6 +237,12 @@ export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 			...(raw.personOnly === true ? { personOnly: true as const } : {}),
 			...(readAskReason(raw.askReason) ? { askReason: readAskReason(raw.askReason) } : {}),
 		}
+		const outside = Array.isArray(raw.outsidePaths)
+			? raw.outsidePaths
+					.filter((path): path is string => typeof path === 'string' && path.length <= 4096)
+					.slice(0, 32)
+			: []
+		if (outside.length > 0) call.outsidePaths = outside
 		const computer = readComputerCall(raw.computer)
 		if (computer) call.computer = computer
 		const settingChange = readSettingChange(raw.settingChange)

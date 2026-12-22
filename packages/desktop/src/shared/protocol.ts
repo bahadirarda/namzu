@@ -123,7 +123,6 @@ import type {
 } from './project-files-protocol.js'
 import type {
 	PickFolderOptions,
-	ProjectFoldersView,
 	SaveProjectInput,
 	SaveProjectResult,
 } from './project-folders-protocol.js'
@@ -132,6 +131,7 @@ import type {
 	ProjectInstructionsView,
 	ProjectSettings,
 } from './project-settings-protocol.js'
+import type { ThreadMarkChange, ThreadMarks } from './project-threads.js'
 import type {
 	PlanApprovalCard,
 	QuestionItem,
@@ -407,6 +407,8 @@ export interface ProjectView {
 	kind?: 'folder' | 'project'
 	/** Said once, on the answer to a rename: why the folder kept its name. */
 	folderNote?: string
+	/** Said once, on the answer to a new project: what of the form could not be saved. */
+	createNote?: string
 	/**
 	 * Present only on the answer to a pick or a trust request for a broad folder: it was
 	 * not trusted, and `token` is the one-time proof to send back to `trustProject`.
@@ -471,8 +473,11 @@ export interface ConversationUnreadView {
 /** What opening a scheduled task's run came to. */
 export type ScheduledRunOpening =
 	| { kind: 'opened'; conversation: ConversationView; project: ProjectView }
-	/** The task works in a real folder that is not a project in this window. */
-	| { kind: 'not-a-project'; folder: string }
+	/**
+	 * The task works in a real folder that is not a project in this window. `folderOf` names the
+	 * project that was given that folder, when one was.
+	 */
+	| { kind: 'not-a-project'; folder: string; folderOf?: string }
 	/** The task's folder is not on this computer any more. */
 	| { kind: 'folder-gone'; folder: string }
 	/** The folder is open but holds no conversation with that id, or no task has that run. */
@@ -495,10 +500,15 @@ export interface ConversationView {
 	 * listed on its own row at the top of the project, not among the ordinary conversations.
 	 */
 	overview?: true
-	/** The Overview has had its first turn (or was never to have one); it is not asked for again. */
+	/** An older Namzu asked the model to greet in this chat; its transcript begins with that greeting. */
 	greeted?: true
 	/** Desktop-local: the window was closed while a reply was running, so that reply never finished. */
 	closedWhileRunning?: true
+	/**
+	 * Shown, never saved with the conversation: threads that ended or wrote while no reply was started
+	 * for them. They go with the person's next message.
+	 */
+	threadNews?: readonly import('./thread-news.js').ThreadNews[]
 	/**
 	 * Main knows the conversation holds a reply a person could read: true to the log across a
 	 * restart, and set when a turn ends with one. A window that has not loaded the conversation
@@ -967,6 +977,8 @@ export interface PermissionView {
 		alwaysAsk?: true
 		/** The agent cannot see what this command will run, so only the person can answer; the card says so. */
 		personOnly?: true
+		/** Paths this call reaches outside the folders the conversation may use, as the agent marked them. */
+		outsidePaths?: readonly string[]
 		/**
 		 * One short sentence saying why the agent asks about this call ("It runs a command built from
 		 * another command's output, so it can't be checked ahead."). Absent when the agent knows no
@@ -993,6 +1005,19 @@ export interface PermissionView {
 	 * the conversation, "Allow once" (`approve`) answers this action only, and No refuses.
 	 */
 	appRequest?: { apps: string[]; browser?: true }
+	/**
+	 * Set when a teammate or thread asks, not the conversation itself. `detached` means the question
+	 * is not part of a reply: it stays when the reply ends or is stopped, and "allow for this
+	 * thread" covers that thread only. `sessionId` opens it.
+	 */
+	asker?: { name: string; sessionId?: string; detached?: true }
+	/** The project's folders besides its own, so a path in one is not called outside the project. */
+	folders?: readonly string[]
+	/**
+	 * A folder outside the project that this request reaches into and the person can give the
+	 * project from the card. Worked out by main from the request itself.
+	 */
+	folderOffer?: { path: string }
 	/**
 	 * Set by this application on a request that is a question the agent put to the person: the
 	 * card offers the choices and answers with `answerQuestion`, never with `respondPermission`.
@@ -2063,12 +2088,7 @@ export interface DesktopApi {
 	 * a Namzu folder could not move. An empty name clears the choice.
 	 */
 	renameProject?(projectId: string, name: string): Promise<ProjectView & { folderRenamed?: true }>
-	/** The folders a project carries: its own, the one listed first, and the others Namzu can read and edit. */
-	projectFolders?(projectId: string): Promise<ProjectFoldersView>
-	/**
-	 * Saves the Edit project dialog in one step: the folders (checked on disk) and the name. A
-	 * part that could not be saved is told in the error or in `note`; nothing is deleted from disk.
-	 */
+	/** Saves the Edit project dialog: the project's name. Its folders are not touched. */
 	saveProject?(projectId: string, input: SaveProjectInput): Promise<SaveProjectResult>
 	/**
 	 * Asks for the folder a missing project moved to, in the native picker, and keeps the
@@ -2086,9 +2106,9 @@ export interface DesktopApi {
 	 */
 	openScheduledRun?(sessionId: string, folder?: string): Promise<ScheduledRunOpening>
 	/**
-	 * Creates a project from the new-project form. Without a folder, Namzu makes one in
-	 * the default projects folder (`Documents/Namzu` unless Settings or `NAMZU_PROJECTS_DIR` say otherwise) named after the project; with one from `pickProjectFolder`, that folder is
-	 * used as it is. A folder that needs the person's say first comes back pending, as from a pick.
+	 * Creates a project from the new-project form. Without a folder, the project keeps its files in
+	 * Namzu's own files area for it; with one from `pickProjectFolder`, that folder is used as it
+	 * is. A folder that needs the person's say first comes back pending, as from a pick.
 	 */
 	createProject?(input: NewProjectInput): Promise<ProjectView>
 	/** The folder a new project is made in when none is chosen, as the form shows it. */
@@ -2123,8 +2143,6 @@ export interface DesktopApi {
 	newConversation(projectId: string): Promise<ConversationView>
 	/** The project's Overview conversation, made on first use; one per project. */
 	openOverview?(projectId: string): Promise<ConversationView>
-	/** Asks a new Overview to greet the person with one short turn of its own; a no-op unless it may. */
-	overviewFirstTurn?(sessionId: string): Promise<void>
 	harnesses?(projectId: string, sessionId?: string): Promise<HarnessView>
 	selectHarness?(sessionId: string, engine: HarnessView['selected']): Promise<HarnessView>
 	openConversation(
@@ -2360,6 +2378,14 @@ export interface DesktopApi {
 		requestId: string,
 		response: PermissionResponse,
 	): Promise<void>
+	/**
+	 * "For this project" on a card: gives the project the folder main offered for that request and
+	 * answers the request with one yes. Absent in an older shell.
+	 */
+	allowPermissionFolder?(
+		sessionId: string,
+		requestId: string,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
 	/** Answer a question the agent put to the person, or decline it. Absent in an older shell. */
 	answerQuestion?(sessionId: string, requestId: string, response: QuestionResponse): Promise<void>
 	/** Take an application back from the conversation: the next action in it asks again. Absent in an older shell. */
@@ -2392,6 +2418,9 @@ export interface DesktopApi {
 		childSessionId: string,
 		paused: boolean,
 	): Promise<{ paused: boolean }>
+	/** When each thread of a project was last looked at, and which were resolved. */
+	threadMarks?(projectId: string): Promise<ThreadMarks>
+	markThread?(projectId: string, name: string, change: ThreadMarkChange): Promise<ThreadMarks>
 	/** Whether the engine takes a message the person writes to one of its agents. */
 	agentMessageSupport?(sessionId: string): Promise<boolean>
 	/** The person writes to an agent: queued into a running one, or a finished one starts again. */
@@ -2499,33 +2528,19 @@ export interface DesktopApi {
 		projectId: string,
 		path: string,
 	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
-	/** Where new conversations start: `ask`, a folder's path, or `natural` for the project's own choice. */
+	/** Marks the folder new conversations work in: its path, or `natural` for the project's own choice. */
 	setProjectStart?(
 		projectId: string,
 		value: string,
 	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
-	/** Whether a new conversation in the project asks which folder to work in, and the folders to offer. */
-	projectFolderChoice?(projectId: string): Promise<
-		| { ask: false }
-		| {
-				ask: true
-				options: { path: string; own?: true }[]
-				/** The project has no folder of its own, so its files area is a choice too. */
-				files: boolean
-		  }
-	>
-	/** The folder a conversation works in, out of the ones the project was given; null for the project's own. */
-	chooseConversationFolder?(
-		projectId: string,
-		sessionId: string,
-		path: string | null,
-	): Promise<void>
 	removeProjectFolder?(
 		projectId: string,
 		path: string,
 	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
 	/** Project settings, Advanced: whether a project is paused; pausing stops its engine. */
 	projectPaused?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
+	/** How many threads of a project are working or waiting to go on. */
+	projectThreadWork?(projectId: string): Promise<{ working: number }>
 	pauseProject?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
 	resumeProject?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
 	/** The folders the engine trusts: the list that decides trust. */
@@ -2596,6 +2611,30 @@ export interface AgentTranscriptPage {
 	stats?: { toolCalls: number; tokens: number; durationMs: number }
 	/** A saved record: nothing is attached to it, so nobody can write to it. */
 	replayed?: boolean
+	/** The Git worktrees a thread was given and what it changed in them, oldest first. */
+	copies?: AgentCopy[]
+}
+
+/** One Git worktree a thread worked in. Read only: nothing in the app merges or removes it. */
+export interface AgentCopy {
+	branch: string
+	path: string
+	folderGone?: boolean
+	branchGone?: boolean
+	files: {
+		path: string
+		change: 'added' | 'changed' | 'deleted'
+		/** Not in a commit yet, so a merge of the branch leaves it out. */
+		uncommitted?: boolean
+	}[]
+	/** Further changed files that are not listed. */
+	more?: number
+	/** Commits the branch has that it did not start with. */
+	commits?: number
+	/** Those commits are already in the project folder's branch. */
+	merged?: boolean
+	/** Git could not be read, so the list may be incomplete. */
+	unread?: boolean
 }
 
 export interface LiveAgentActivity {
@@ -2617,6 +2656,10 @@ export interface LiveAgentActivity {
 	 */
 	/** The row is a thread of the project, not another helper the conversation started. */
 	thread?: boolean
+	/** What the thread tools call it: how the card of the call that started it finds this row. */
+	threadName?: string
+	/** A thread the person's message would reach now; absent with an engine that does not say. */
+	takesMessages?: boolean
 	/** The thread asked the person something and waits; `ask` says what. */
 	needsYou?: boolean
 	ask?: string
@@ -2631,6 +2674,8 @@ export interface LiveAgentActivity {
 	unopened?: boolean
 	/** The folder copy or branch the thread works in, and the files it said it would change. */
 	worktree?: string
+	/** The branch of the thread's own copy, while that copy is there. */
+	branch?: string
 	paths?: string[]
 	/** Effort the thread runs with. */
 	effort?: string

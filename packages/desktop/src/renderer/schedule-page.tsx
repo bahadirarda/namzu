@@ -32,6 +32,7 @@ import {
 } from './icons.js'
 import { notify } from './notify.js'
 import { plainErrorText } from './plain-error.js'
+import { useGivenFolders } from './project-access-store.js'
 import {
 	type Chip,
 	FREQUENCIES,
@@ -154,12 +155,22 @@ export function SchedulePage({
 	const [searching, setSearching] = useState(false)
 	const [filter, setFilter] = useState<ScheduleFilter>('all')
 	const [sort, setSort] = useState<ScheduleSort>('next-run')
+	const given = useGivenFolders(folders.flatMap((item) => item.projectId ?? []))
 	const projectRefs = useMemo(
 		() =>
 			folders.flatMap((item) =>
-				item.projectId ? [{ id: item.projectId, path: item.path, name: item.name }] : [],
+				item.projectId
+					? [
+							{
+								id: item.projectId,
+								path: item.path,
+								name: item.name,
+								folders: given.get(item.projectId) ?? [],
+							},
+						]
+					: [],
 			),
-		[folders],
+		[folders, given],
 	)
 	const [scope, setScope] = useState<ProjectScope>(() =>
 		requestedProject ? { projectId: requestedProject } : 'all',

@@ -30,8 +30,8 @@ export async function readProjectInstructions(folder: string): Promise<ProjectIn
 
 /**
  * Replaces the file's text when it is still the version the person read. Over the limit is an
- * error, not a cut: the section cuts a paste before it gets here. An empty text leaves an empty
- * file (the file is never deleted from here).
+ * error, not a cut: the editor keeps the whole text and does not offer to save it. An empty text
+ * leaves an empty file (the file is never deleted from here).
  */
 export async function saveProjectInstructions(
 	folder: string,

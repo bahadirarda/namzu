@@ -1308,6 +1308,7 @@ export type {
 	AcpFsReadParams,
 	AcpFsReadResult,
 	AcpFsWriteParams,
+	AcpPermissionTeammate,
 	AcpRequestPermissionParams,
 	AcpRequestPermissionResult,
 	AcpSessionLoadParams,

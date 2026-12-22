@@ -154,20 +154,6 @@
 	cursor: pointer;
 }
 
-/* A thread open in the main area of a project fills the column the chat leaves; the chat stays mounted and hidden. */
-.chat-stage[data-thread-open] {
-	display: none;
-}
-.project-thread-main {
-	display: flex;
-	flex: 1;
-	min-width: 0;
-	min-height: 0;
-	flex-direction: column;
-}
-.project-thread-main .subagent-pane {
-	flex: 1;
-}
 .subagent-pane-back {
 	gap: 0.25rem;
 	padding-inline-start: 0.25rem;
@@ -189,4 +175,72 @@
 }
 .subagent-pane-brief-toggle:hover {
 	color: var(--foreground);
+}
+/* What a thread's panel says about where it stands, above the box or in its place. */
+.subagent-pane-note {
+	margin: 0 0.75rem 0.75rem;
+}
+.subagent-pane-note p,
+.compact-composer .subagent-pane-status {
+	margin: 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+.subagent-pane-status {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+}
+/* A thread that worked in a copy of the folder: the branch, the files and how to bring them in. */
+.thread-copies {
+	display: flex;
+	flex-direction: column;
+	gap: 0.375rem;
+	margin: 0 0 0.75rem;
+}
+.thread-copy {
+	padding: 0.5rem 0.625rem;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	font-size: var(--text-small);
+}
+.thread-copy summary {
+	cursor: pointer;
+}
+.thread-copy summary > * {
+	margin-inline-end: 0.5rem;
+}
+.thread-copy-title {
+	font-weight: 500;
+}
+.thread-copy-count,
+.thread-copy-path,
+.thread-copy-change {
+	color: var(--muted-foreground);
+}
+.thread-copy p {
+	margin: 0.375rem 0 0;
+}
+.thread-copy-files {
+	max-height: 14rem;
+	overflow-y: auto;
+	margin: 0.375rem 0 0;
+	padding: 0;
+	list-style: none;
+}
+.thread-copy-files li {
+	display: flex;
+	align-items: baseline;
+	gap: 0.5rem;
+}
+.thread-copy-files .thread-copy-change {
+	flex: none;
+	font-size: var(--text-caption);
+}
+.thread-copy-command {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
 }

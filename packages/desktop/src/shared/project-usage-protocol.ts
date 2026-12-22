@@ -61,15 +61,12 @@ export interface ProjectAccessFolder {
 	state: 'active' | 'revoked'
 	/** The folder a folder project is: always available, never listed as removable. */
 	own?: true
-	/** New conversations start in this folder without asking. */
+	/** New conversations work in this folder. */
 	default?: true
 }
 
-/** What a new conversation does about the folder it works in. */
-export type ProjectStartView =
-	| { kind: 'files' }
-	| { kind: 'folder'; path: string }
-	| { kind: 'ask' }
+/** The folder a new conversation works in. */
+export type ProjectStartView = { kind: 'files' } | { kind: 'folder'; path: string }
 
 export interface ProjectAccessView {
 	/** The project's name, for the words of the consent. */

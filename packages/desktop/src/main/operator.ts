@@ -193,7 +193,11 @@ import type {
 	PalSubscriptionDisable,
 } from '../shared/pal-communication-protocol.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
-import { readPermissionCalls, readPermissionResponse } from '../shared/permission-protocol.js'
+import {
+	readPermissionAsker,
+	readPermissionCalls,
+	readPermissionResponse,
+} from '../shared/permission-protocol.js'
 import {
 	engineFailureText,
 	notSentText,
@@ -206,13 +210,14 @@ import type {
 	ArchiveProjectChatsResult,
 } from '../shared/project-archive-chats-protocol.js'
 import { projectChatNeedsName, projectChatTitle } from '../shared/project-chat.js'
-import { overviewOpensWithTurn } from '../shared/project-threads.js'
+import type { ThreadMarks } from '../shared/project-threads.js'
 import {
 	FAST_MODEL_CARD_ID,
 	type ThreadState,
 	applyEvent,
 	emptyThread,
 	isHostCard,
+	outlivesTurn,
 	threadPhase,
 } from '../shared/projection.js'
 import {
@@ -285,7 +290,6 @@ import {
 	readQuestionNoticeIds,
 	readQuestionResponse,
 } from '../shared/question-protocol.js'
-import { quietFirstTurnEvent } from '../shared/quiet-first-turn.js'
 import { ReconnectRetries } from '../shared/reconnect-retry.js'
 import { lastReplyText } from '../shared/reply.js'
 import { isReviewModeId } from '../shared/review-modes.js'
@@ -328,6 +332,12 @@ import {
 	sidebarViewFrom,
 } from '../shared/sidebar-sections.js'
 import { readTaskUpdate, readTasks } from '../shared/task-protocol.js'
+import { MAX_THREAD_NEWS, type ThreadNews } from '../shared/thread-news.js'
+import {
+	THREAD_ONLY_PREFIX,
+	countThreadsAtWork,
+	countThreadsWorking,
+} from '../shared/thread-work.js'
 import { TITLE_NOTIFICATION, readTitleNotice } from '../shared/title-protocol.js'
 import { readUndoPreview, readUndoResult, readUndoStatus } from '../shared/undo-protocol.js'
 import type { UpdateBlocker } from '../shared/update-protocol.js'
@@ -341,7 +351,6 @@ import {
 	readUsageReport,
 } from '../shared/usage-report-protocol.js'
 import {
-	OVERVIEW_FIRST_TURN_PREFIX,
 	WORKFLOW_ENDED_NOTIFICATION,
 	WORKFLOW_WAKE_PREFIX,
 	WORK_ENDED_NOTIFICATION,
@@ -432,6 +441,8 @@ import {
 	readCurrent,
 } from './superseded-settings.js'
 import { terminalFolder } from './terminal-env.js'
+import { ThreadMarkStore } from './thread-marks.js'
+import { ThreadNewsStore } from './thread-news.js'
 import type { FolderTrustGuard } from './trusted-folders.js'
 import {
 	type LiveInputReceipt,
@@ -445,6 +456,9 @@ import { isWorkflowRunId, workflowJobRows } from './workflow-rows.js'
 
 /** The engine's answer to a load of a conversation it already holds on this connection. */
 const ENGINE_ALREADY_OPEN = 'is already open or being loaded on this connection'
+/** A project chat is woken for its threads no oftener than this; past it a line is written. */
+const THREAD_WAKES_PER_HOUR = 60
+const THREAD_WAKES_PER_DAY = 120
 
 /** The ranges of `prompt` a renderer says were pasted, or none when they do not fit it. */
 /** The `kind` field of a project row, from its record; nothing when no record says. */
@@ -586,8 +600,6 @@ interface ConversationRecord {
 	connectionLost?: boolean
 	selectionRevision?: number
 	selectionPending?: boolean
-	/** The Overview's first turn is running: a failure of it is not shown (see `quietFirstTurnEvent`). */
-	quietFirstTurn?: boolean
 	/** Settles when the selection in flight does; a read it overtook waits on it, then reads again. */
 	selectionSettled?: Promise<void>
 	client: RuntimeClient
@@ -1097,6 +1109,12 @@ export class Operator {
 			autoReconnect?: boolean
 			/** Whether a terminal tab of the project is open: its shell lives in the engine, so the engine stays awake. */
 			terminalsOpen?: (projectId: string) => boolean
+			/** The number of threads at work in some project changed. */
+			threadWorkChanged?: () => void
+			/** Where the lines about threads are kept; absent, they last as long as the app. */
+			threadNews?: ThreadNewsStore
+			/** Where the person's marks on threads are kept; absent, they last as long as the app. */
+			threadMarks?: ThreadMarkStore
 			/** When idle engines sleep; absent: 15 minutes, six engines or one per 3 GiB of memory. */
 			engineSleep?: Partial<SleepPolicy> & { now?: () => number; underPressure?: () => boolean }
 			newConversationModel?: (projectId?: string) => DesktopSettings['newConversationModel']
@@ -1115,11 +1133,13 @@ export class Operator {
 			projectFolders?: ProjectFolderMover
 			/** The folders a project carries besides its own; the engine is told them for new conversations. */
 			extraFolders?: (path: string) => string[]
+			/** The folder a card may offer the project for paths a request reaches outside it. */
+			folderOffer?: (projectId: string, paths: readonly string[]) => string | undefined
 			/** `NAMZU_HOME`: where a conversation with no project keeps its own folder. */
 			namzuHome?: () => string
 			/**
 			 * The folder, out of the ones the project was given, a conversation's next prompt is told
-			 * to work in: the one the person chose for it, or the project's default for its first.
+			 * to work in: the one it already has, or the one marked Default.
 			 */
 			conversationFolders?: {
 				forPrompt(projectId: string, sessionId: string, first: boolean): string | undefined
@@ -1178,7 +1198,7 @@ export class Operator {
 			scheduleBackground?: { wanted: () => boolean; remember: (on: boolean) => void }
 			notices?: {
 				/** Every conversation waiting on the person, Pals included, split by an approval or a question. */
-				needsYou(permission: string[], question: string[]): void
+				needsYou(permission: string[], question: string[], threads: string[]): void
 				turnStarted(id: string): void
 				turnEnded(
 					id: string,
@@ -1242,6 +1262,7 @@ export class Operator {
 		}
 		for (const status of Object.values(this.backgroundWork.snapshot()))
 			if (status.state === 'known' && status.runningCount > 0) found.add('background-work')
+		if (this.threadsAtWorkTotal() > 0) found.add('thread-working')
 		return [...found]
 	}
 	/** Whether a conversation on this engine has a reply running, queued, or a permission waiting. */
@@ -1374,8 +1395,10 @@ export class Operator {
 		)
 		for (const item of this.conversations.values()) {
 			if (item.computerSession) continue
+			// Thread lines are shown, never saved here: an older Namzu refuses a field it does not know.
+			const { threadNews: _shown, ...view } = item.view
 			conversations.set(item.view.id, {
-				view: { ...item.view },
+				view,
 				runtimeSessionId: item.runtimeSessionId,
 				hasPrompted:
 					!!item.needsHistory ||
@@ -1688,20 +1711,22 @@ export class Operator {
 		return needsYouIds(
 			[...this.conversations.entries()]
 				.filter(([, session]) => !session.computerSession)
-				.map(([id, session]) => ({
-					id,
-					running: session.projection.running,
-					waiting:
-						threadPhase(session.projection) === 'waiting'
-							? session.projection.permissions.filter(
-									(request) =>
-										kind === undefined ||
-										request.calls.some((call) => call.name === QUESTION_TOOL) ===
-											(kind === 'question'),
-								).length
-							: 0,
-					...(includePals ? {} : { pal: Boolean(session.view.palId) }),
-				})),
+				.map(([id, session]) => {
+					// A thread's card needs no running reply; every card does while a reply waits on one.
+					const threads = session.projection.permissions.filter(outlivesTurn)
+					const open =
+						threadPhase(session.projection) === 'waiting' ? session.projection.permissions : threads
+					return {
+						id,
+						running: session.projection.running || threads.length > 0,
+						waiting: open.filter(
+							(request) =>
+								kind === undefined ||
+								request.calls.some((call) => call.name === QUESTION_TOOL) === (kind === 'question'),
+						).length,
+						...(includePals ? {} : { pal: Boolean(session.view.palId) }),
+					}
+				}),
 		)
 	}
 	/** What each conversation has allowed the agent to drive, by conversation. */
@@ -1770,6 +1795,13 @@ export class Operator {
 				this.options.notices?.needsYou(
 					this.needsYouRows(true, 'permission'),
 					this.needsYouRows(true, 'question'),
+					[...this.conversations.entries()]
+						.filter(
+							([, session]) =>
+								session.projection.permissions.length > 0 &&
+								session.projection.permissions.every(outlivesTurn),
+						)
+						.map(([id]) => id),
 				)
 			} catch (error) {
 				this.diagnostics?.record('ipc_failed', { operation: 'attention', error })
@@ -3732,16 +3764,7 @@ export class Operator {
 		}
 	}
 	private emit(incoming: DesktopEvent): void {
-		let event = incoming
-		const quietKey =
-			'sessionId' in event && typeof event.sessionId === 'string' ? event.sessionId : undefined
-		const quiet =
-			quietKey === undefined ? undefined : this.conversations.get(quietKey)?.quietFirstTurn
-		if (quiet) {
-			const kept = quietFirstTurnEvent(event)
-			if (kept === null) return
-			event = kept
-		}
+		const event = incoming
 		if (
 			event.kind !== 'connection' &&
 			event.kind !== 'project-request-timeout' &&
@@ -4121,9 +4144,17 @@ export class Operator {
 					(entry) => entry.isDirectory(),
 					() => false,
 				)
-				return there
-					? { kind: 'not-a-project', folder: path }
-					: { kind: 'folder-gone', folder: path }
+				if (!there) return { kind: 'folder-gone', folder: path }
+				const given = [...this.projects.values()].find(
+					({ view }) =>
+						!view.palId &&
+						this.options.extraFolders?.(view.path).some((item) => normalizeFolder(item) === same),
+				)
+				return {
+					kind: 'not-a-project',
+					folder: path,
+					...(given ? { folderOf: given.view.name } : {}),
+				}
 			}
 			// A chat's own folder: it is opened and trusted the way a new chat is, and only when its
 			// marker says this app made it.
@@ -4426,9 +4457,15 @@ export class Operator {
 			if (lost) view.lost = true
 			for (const session of this.conversations.values()) {
 				if (session.view.projectId !== view.id) continue
+				const threadAsks = [...session.permissions.values()]
+					.filter((prompt) => outlivesTurn(prompt.request))
+					.map((prompt) => prompt.request.id)
 				session.turn.engineClosed()
 				if (lost || this.restartingProjects.has(view.id)) session.connectionLost = true
 				this.state(session, failure)
+				// A thread's card goes by name: clearing everything leaves those up.
+				for (const requestId of threadAsks)
+					this.emit({ kind: 'permission-cleared', sessionId: session.view.id, requestId })
 				this.emit({ kind: 'permission-cleared', sessionId: session.view.id })
 			}
 			this.emit({ kind: 'connection', project: { ...view } })
@@ -4587,14 +4624,24 @@ export class Operator {
 	 * know the call keeps working in the project folder alone; a refusal is recorded, never shown,
 	 * because the project itself is fine.
 	 */
-	private async sendProjectFolders(client: RuntimeClient, path: string): Promise<void> {
-		const folders = this.options.extraFolders?.(path) ?? []
-		if (folders.length === 0 && !this.foldersSent.has(path)) return
-		if (!client.supportsProjectFolders()) return
+	private async sendProjectFolders(client: RuntimeClient, path: string): Promise<boolean> {
+		if (!client.supportsProjectFolders()) return false
+		// An empty list is said too: the engine, a woken one most of all, was launched with the folders
+		// the project had when it first connected. One that is gone is left out, as at the start.
+		const folders = (this.options.extraFolders?.(path) ?? []).filter((folder) => {
+			try {
+				return statSync(folder).isDirectory()
+			} catch {
+				return false
+			}
+		})
 		try {
-			await client.request('namzu/project/folders', { cwd: path, folders })
-			if (folders.length === 0) this.foldersSent.delete(path)
-			else this.foldersSent.add(path)
+			const reply = (await client.request('namzu/project/folders', { cwd: path, folders })) as
+				| { whole?: unknown }
+				| null
+				| undefined
+			// An older engine takes the list and still adds the folders it was launched with.
+			return reply?.whole === true
 		} catch (error) {
 			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/folders', error })
 			throw new ExpectedHostAnswer(
@@ -4602,7 +4649,6 @@ export class Operator {
 			)
 		}
 	}
-	private readonly foldersSent = new Set<string>()
 	private readonly contextSent = new Set<string>()
 	/**
 	 * Tells the engine the project's brief and helper agents choice. An engine that does not know
@@ -4677,14 +4723,16 @@ export class Operator {
 		}
 	}
 	/**
-	 * Work set to run in a folder that is no longer granted ends: a reply in progress is stopped and
-	 * the engine forgets the folder. True when a reply was running.
+	 * Work set to run in a folder that is no longer granted ends: a reply in progress is stopped, the
+	 * commands it left running are too, and the engine forgets the folder. True when a reply was
+	 * running.
 	 */
 	async endConversationFolder(sessionId: string): Promise<boolean> {
 		const session = this.conversations.get(sessionId)
 		if (!session) return false
 		const running = session.running
 		if (running) await this.cancel(sessionId)
+		if (!session.needsLoad && session.hasPrompted) await this.stopJobsOf(session)
 		if (session.folderSent?.folder !== undefined) {
 			const { client } = session
 			session.folderSent = undefined
@@ -4698,11 +4746,56 @@ export class Operator {
 		}
 		return running
 	}
-	/** Hands the engine the project's current folders: conversations opened from now on reach them. */
-	async applyProjectFolders(projectId: unknown): Promise<void> {
+	/**
+	 * Every reply of a project stops, and the commands its conversations left running end. Returns
+	 * how many were replying.
+	 */
+	async endProjectWork(projectId: string): Promise<number> {
+		let stopped = 0
+		for (const session of [...this.conversations.values()]) {
+			if (session.view.projectId !== projectId || session.view.palId) continue
+			if (session.running) {
+				stopped++
+				await this.cancel(session.view.id).catch((error) =>
+					this.diagnostics?.record('ipc_failed', { operation: 'session/cancel', error }),
+				)
+			}
+			if (!session.needsLoad && session.hasPrompted) await this.stopJobsOf(session)
+		}
+		return stopped
+	}
+	/**
+	 * Starts a project's engine again with the folders the project has now: for one that did not
+	 * say it let a folder go. What it was still running ends with it.
+	 */
+	async restartForFolders(projectId: string): Promise<void> {
+		const project = this.projects.get(projectId)
+		if (!project || project.view.palId || !project.view.trusted || project.view.status !== 'ready')
+			return
+		await this.restartConnection(project)
+	}
+	/** The background commands of one conversation end; one that cannot be stopped is recorded. */
+	private async stopJobsOf(session: Conversation): Promise<void> {
+		const sessionId = session.runtimeSessionId
+		try {
+			const jobs = await session.client.request('namzu/jobs/list', { sessionId }, 8_000)
+			for (const job of Array.isArray(jobs) ? (jobs as { id?: unknown; status?: unknown }[]) : [])
+				if (job?.status === 'running' && typeof job.id === 'string')
+					await session.client.request('namzu/jobs/stop', { sessionId, jobId: job.id })
+		} catch (error) {
+			this.diagnostics?.record('ipc_failed', { operation: 'namzu/jobs/stop', error })
+		}
+		this.backgroundWork.invalidate(session.view.id)
+		this.trackBackgroundWork(session.view.id)
+	}
+	/**
+	 * Hands the engine the project's current folders. True when a running engine took the list, which
+	 * then holds for the conversations it has open too.
+	 */
+	async applyProjectFolders(projectId: unknown): Promise<boolean> {
 		const project = this.project(projectId)
-		if (!project.view.trusted || project.view.palId) return
-		await this.sendProjectFolders(project.client, project.view.path)
+		if (!project.view.trusted || project.view.palId) return false
+		return this.sendProjectFolders(project.client, project.view.path)
 	}
 	/** The folder the project lives in, for the folders list; absent when the project is unknown. */
 	projectRoot(projectId: unknown): string | undefined {
@@ -4960,16 +5053,27 @@ export class Operator {
 			throw new ExpectedHostAnswer('Pal conversations are archived one by one.')
 		return archiveProjectChats(
 			{
-				chats: async () =>
-					(await this.listConversations(projectId))
-						.filter((row) => !row.palId)
-						.map((row) => ({
-							id: row.id,
-							running: Boolean(this.conversations.get(row.id)?.running),
-						})),
+				chats: async () => {
+					const rows = (await this.listConversations(projectId)).filter((row) => !row.palId)
+					// The project chat is working while its threads are, with or without a reply.
+					const threads = await this.threadsNow(project)
+					return rows.map((row) => ({
+						id: row.id,
+						running:
+							Boolean(this.conversations.get(row.id)?.running) ||
+							(threads > 0 && this.isProjectChat(row.id)),
+					}))
+				},
 				stop: async (id) => {
-					await this.cancel(id)
-					await this.conversations.get(id)?.runSettled
+					if (this.conversations.get(id)?.running) {
+						await this.cancel(id)
+						await this.conversations.get(id)?.runSettled
+					}
+					if (this.isProjectChat(id))
+						await this.stopThreads(
+							project,
+							'The project chat was archived, so this thread was stopped.',
+						)
 				},
 				archive: async (id) => ({ archived: (await this.removeConversation(id)).archived }),
 			},
@@ -5045,6 +5149,12 @@ export class Operator {
 			if (view.palId && this.changingPals.has(view.palId))
 				throw new ExpectedHostAnswer('Wait for this Pal’s changes to finish.')
 		}
+		assertIdle()
+		// Archiving the project chat would leave its threads working with nowhere to report.
+		if (this.isProjectChat(sessionId) && (await this.threadsNow(project)) > 0)
+			throw new ExpectedHostAnswer(
+				'Threads of this project are still working. Stop or pause them, then archive the project chat.',
+			)
 		assertIdle()
 		this.archivingConversations.add(sessionId)
 		try {
@@ -5294,6 +5404,7 @@ export class Operator {
 				projectBusyReason(view.name, ofProject(), this.changingPlugins) !== undefined ||
 				this.restartingProjects.has(projectId) ||
 				this.removingProjects.has(projectId) ||
+				this.threadsAtWork(projectId) > 0 ||
 				ofProject().some(
 					(item) =>
 						this.archivingConversations.has(item.view.id) ||
@@ -5302,6 +5413,7 @@ export class Operator {
 				)
 			)
 		}
+		await this.threadsNow(project)
 		if (isBusy()) return kept(FOLDER_KEPT_BUSY)
 		if (this.closing) throw release(new ExpectedHostAnswer('Namzu is closing.'))
 		// A scheduled task keeps the folder's path as written; moving the folder would leave it
@@ -5599,8 +5711,13 @@ export class Operator {
 				}
 				assertIdle()
 			}
+			// Threads are stopped with the reason on their rows, not cut off by the engine closing.
+			if ((await this.threadsNow(project)) > 0)
+				await this.stopThreads(project, 'The project was removed, so this thread was stopped.')
+			assertIdle()
 			// Leave the map first so the connection's own close is not reported as a failure.
 			this.projects.delete(projectId)
+			this.noteThreadWork(projectId, 0)
 			this.forgetFolderRecord(view.path)
 			this.undoRetries.drop(projectId)
 			this.backgroundWork.invalidateProject(projectId)
@@ -5674,7 +5791,9 @@ export class Operator {
 	private displayConversation(view: ConversationView): ConversationView {
 		const title =
 			view.harness && view.harness !== 'namzu' ? this.conversationTitles.get(view.id) : undefined
-		return { ...view, title: title ?? view.title }
+		const { threadNews: _earlier, ...kept } = view
+		const news = this.threadLines().of(view.id)
+		return { ...kept, title: title ?? view.title, ...(news.length ? { threadNews: news } : {}) }
 	}
 	/** Re-publishes one conversation's identity after a title, pin or fork change. */
 	private commitConversationView(session: Conversation, project: Project): ConversationView {
@@ -6024,6 +6143,10 @@ export class Operator {
 			session.selectionPending
 		)
 			throw new MoveRefusedRunning(MOVE_RUNNING_REASON)
+		if (session.view.overview && (await this.threadsNow(source)) > 0)
+			throw new ExpectedHostAnswer(
+				'Threads of this project are still working. Stop or pause them, then move the project chat.',
+			)
 		if (!session.hasPrompted && !session.needsHistory)
 			throw new ExpectedHostAnswer(
 				'Send a message first, or start a new conversation in that project.',
@@ -7331,64 +7454,6 @@ export class Operator {
 		}
 		return this.newConversation(projectId, { overview: true })
 	}
-	/**
-	 * A new Overview's first turn: the engine looks at the folder and writes a short greeting before the person
-	 * types. It runs once, only in an Overview nobody has spoken in, only while the Overview and the first turn
-	 * are on, and says nothing at all when it cannot (no sign-in, a failed turn): the written greeting and the
-	 * starters on the empty Overview stay as they are.
-	 */
-	async overviewFirstTurn(sessionId: unknown): Promise<void> {
-		if (typeof sessionId !== 'string' || this.closing) return
-		const session = this.conversations.get(sessionId)
-		if (
-			!session ||
-			session.view.overview !== true ||
-			session.view.greeted ||
-			session.view.palId ||
-			session.hasPrompted ||
-			session.running ||
-			session.queue.length > 0 ||
-			session.projection.messages.length > 0
-		)
-			return
-		const projectId = session.view.projectId
-		// A project made in the app opens on a written welcome card the app shows itself: no model turn.
-		if (!overviewOpensWithTurn(this.project(projectId).view.kind)) return
-		let on = true
-		try {
-			const settings = (await this.configSettings(projectId)).settings
-			const read = (path: string) => {
-				const state = settings.find((entry) => entry.path === path)
-				const value = state?.effective !== undefined ? state.effective : state?.value
-				return !(value === false || value === 'false')
-			}
-			on = read('coordinator.enabled') && read('coordinator.firstTurn')
-		} catch {
-			// Settings that cannot be read leave the Overview as it is: no greeting is better than a wrong one.
-			return
-		}
-		if (!on || session.view.greeted || session.hasPrompted || session.running) return
-		session.view.greeted = true
-		session.quietFirstTurn = true
-		this.persistDesktop()
-		try {
-			const project = this.project(projectId)
-			// The engine must know which conversation is the Overview before it takes the turn.
-			await this.sendProjectContext(project.client, projectId, session.runtimeSessionId)
-		} catch {
-			session.quietFirstTurn = false
-			return
-		}
-		this.startRun(session, {
-			id: randomUUID(),
-			createdAt: Date.now(),
-			prompt: OVERVIEW_FIRST_TURN_PREFIX,
-			files: [],
-			draftRevision: session.draftRevision ?? 0,
-			wake: true,
-			firstTurn: true,
-		})
-	}
 	async newConversation(
 		projectId: string,
 		options: { overview?: true } = {},
@@ -8430,6 +8495,23 @@ export class Operator {
 			throw new ExpectedHostAnswer(
 				'Wait for the reply in progress to finish, or stop it, then pause.',
 			)
+		// Working threads are held first, so each carries on from where it was when resumed.
+		if ((await this.threadsNow(project)) > 0) {
+			// Nothing of a project being paused starts a reply.
+			this.writeHeldThreadNews(id)
+			try {
+				await project.client.request('namzu/project/threads/pause', {
+					projectId: id,
+					paused: true,
+				})
+			} catch (error) {
+				this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/threads/pause', error })
+				throw new ExpectedHostAnswer(
+					'Namzu could not pause this project’s threads, so the project was not paused. Try again.',
+				)
+			}
+			this.noteThreadWork(id, 0)
+		}
 		project.view.status = 'error'
 		project.view.error = Operator.PAUSED_TEXT
 		this.emit({ kind: 'connection', project: { ...project.view } })
@@ -8463,6 +8545,7 @@ export class Operator {
 		if (sessions.some((s) => s.computerSession && !s.needsLoad)) return 'computer'
 		if (projectBusyReason(project.view.name, sessions, this.changingPlugins) !== undefined)
 			return 'reply'
+		if (this.threadsAtWork(id) > 0) return 'threads'
 		for (const s of sessions)
 			if (
 				s.historyRead ||
@@ -8516,6 +8599,8 @@ export class Operator {
 				return false
 			}
 		}
+		// A thread works without a reply; one that cannot be told keeps the engine awake.
+		if ((await this.readThreadWork(project).catch(() => 1)) > 0) return false
 		// The look took time: it all counts again, in the same step as the stop.
 		if (this.projects.get(id) !== project || this.awakeReason(project)) return false
 		const was = new Map(sessions.map((s) => [s, s.needsLoad]))
@@ -8579,6 +8664,164 @@ export class Operator {
 		timer.unref?.()
 		return () => clearInterval(timer)
 	}
+	/** Threads working or waiting in each project's engine, as it last said. */
+	private readonly threadWork = new Map<string, number>()
+	/** What the engine last said of one project, while that engine is still there to run them. */
+	threadsAtWork(id: string): number {
+		const admitted = this.threadAdmissions.get(id) ?? 0
+		const project = this.projects.get(id)
+		if (!project || project.view.status !== 'ready' || project.client.isSleeping?.())
+			return admitted
+		return Math.max(admitted, this.threadWork.get(id) ?? 0)
+	}
+	threadsAtWorkTotal(): number {
+		let total = 0
+		for (const id of new Set([...this.threadWork.keys(), ...this.threadAdmissions.keys()]))
+			total += this.threadsAtWork(id)
+		return total
+	}
+	private noteThreadWork(id: string, count: number): void {
+		if (count === 0) this.noteThreadsWorking(id, 0)
+		if ((this.threadWork.get(id) ?? 0) === count) return
+		if (count > 0) this.threadWork.set(id, count)
+		else this.threadWork.delete(id)
+		this.options.threadWorkChanged?.()
+	}
+	/** Threads working this moment in each project; finished ones are reported when none is. */
+	private readonly threadsWorking = new Map<string, number>()
+	private noteThreadsWorking(id: string, count: number): void {
+		const before = this.threadsWorking.get(id) ?? 0
+		if (count > 0) this.threadsWorking.set(id, count)
+		else this.threadsWorking.delete(id)
+		if (before === 0 || count > 0) return
+		for (const session of this.conversations.values())
+			if (session.view.projectId === id && this.heldThreadNews.has(session.view.id))
+				void this.deliverThreadNews(session)
+	}
+	private readonly openingThreads = new Set<string>()
+	/**
+	 * Opens a project chat's conversation in the engine, so that its waiting threads can start and its
+	 * held ones can be resumed before the chat replies.
+	 */
+	private async openThreads(session: Conversation): Promise<void> {
+		if (!session.view.overview || !session.client.supportsProjectThreadsOpen?.()) return
+		if (session.needsLoad) await this.reattach(session)
+		// The mode is read once the engine has answered for the one the person just chose.
+		await this.modeSettled(session)
+		await session.client.request('namzu/project/threads/open', {
+			sessionId: session.runtimeSessionId,
+			permissionMode: session.draftSettings?.options?.permissionMode ?? 'prompt',
+		})
+		const project = this.projects.get(session.view.projectId)
+		if (project) await this.threadsNow(project)
+	}
+	/** The person opened a project chat: threads that waited for it start, without a reply. */
+	async openWaitingThreads(sessionId: string): Promise<void> {
+		const session = this.conversations.get(sessionId)
+		if (!session?.view.overview || !session.client.supportsProjectThreadsOpen?.()) return
+		const project = this.projects.get(session.view.projectId)
+		if (
+			!project ||
+			project.view.status !== 'ready' ||
+			!project.view.trusted ||
+			session.running ||
+			// The model the person picked goes with their next message, and threads with it.
+			session.draftSettings?.modelPending ||
+			this.threadWork.has(project.view.id) ||
+			this.openingThreads.has(sessionId)
+		)
+			return
+		this.openingThreads.add(sessionId)
+		try {
+			const listed = (await session.client.request('namzu/agents/list', {
+				sessionId: session.runtimeSessionId,
+			})) as { live?: { thread?: unknown; status?: unknown }[] }
+			if (listed.live?.some((row) => row.thread === true && row.status === 'queued'))
+				await this.openThreads(session)
+		} catch (error) {
+			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/threads/open', error })
+		} finally {
+			this.openingThreads.delete(sessionId)
+		}
+	}
+	/** Asks a project's engine now. An engine that sleeps, or predates threads, has none. */
+	private async readThreadWork(project: Project): Promise<number> {
+		const { id } = project.view
+		const { client } = project
+		if (
+			project.view.status !== 'ready' ||
+			project.view.palId ||
+			client.isSleeping?.() ||
+			!client.supportsProjectThreads?.()
+		) {
+			this.noteThreadWork(id, 0)
+			return 0
+		}
+		const answer = await client.request('namzu/project/threads/list', { projectId: id }, 8_000)
+		const count = countThreadsAtWork(answer)
+		if (this.projects.get(id) === project) {
+			this.noteThreadWork(id, count)
+			this.noteThreadsWorking(id, countThreadsWorking(answer))
+		}
+		return count
+	}
+	/** As {@link readThreadWork}; an engine that does not answer leaves what it said last. */
+	private threadsNow(project: Project): Promise<number> {
+		return this.readThreadWork(project).catch(() => this.threadsAtWork(project.view.id))
+	}
+	/** The threads at work in one project, asked now. */
+	async projectThreadWork(id: string): Promise<number> {
+		const project = this.projects.get(id)
+		return project ? this.threadsNow(project) : 0
+	}
+	/** Reads every project's threads again; asked before something that would cut them short. */
+	async refreshThreadWork(): Promise<void> {
+		await Promise.all([...this.projects.values()].map((project) => this.threadsNow(project)))
+	}
+	private async stopThreads(project: Project, reason: string): Promise<void> {
+		if (!project.client.supportsProjectThreads?.() || project.client.isSleeping?.()) return
+		this.writeHeldThreadNews(project.view.id)
+		// The person is stopping this work: what the engine still says about it starts no reply.
+		for (const session of this.conversations.values())
+			if (session.view.projectId === project.view.id) this.personWrote.delete(session.view.id)
+		try {
+			await project.client.request('namzu/project/threads/stop-all', {
+				projectId: project.view.id,
+				reason,
+			})
+			this.noteThreadWork(project.view.id, 0)
+		} catch (error) {
+			this.diagnostics?.record('ipc_failed', {
+				operation: 'namzu/project/threads/stop-all',
+				error,
+			})
+		}
+	}
+	private isProjectChat(sessionId: string): boolean {
+		return this.conversations.get(sessionId)?.view.overview === true
+	}
+	/**
+	 * Keeps the thread counts current: threads start and end without a reply, so a project whose chat
+	 * is open in its engine, or that had threads at work, is asked every few seconds.
+	 */
+	startThreadWatch(everyMs = 3_000): () => void {
+		const timer = setInterval(() => {
+			if (this.closing) return
+			for (const [id, project] of this.projects) {
+				const open = () =>
+					[...this.conversations.values()].some(
+						(s) =>
+							s.view.projectId === id &&
+							s.view.overview === true &&
+							s.client === project.client &&
+							!s.needsLoad,
+					)
+				if (this.threadWork.has(id) || open()) void this.threadsNow(project)
+			}
+		}, everyMs)
+		timer.unref?.()
+		return () => clearInterval(timer)
+	}
 	/** The conversations of a project as the Usage page lists them. */
 	usageConversations(id: string): { id: string; title: string; replied: boolean }[] {
 		return [...this.conversations.values()]
@@ -8596,6 +8839,7 @@ export class Operator {
 				project: ProjectView
 				replies: boolean
 				permissions: boolean
+				threads?: boolean
 				confirm: () => Promise<ProjectView>
 		  }
 	> {
@@ -8605,14 +8849,21 @@ export class Operator {
 		const project = this.projects.get(id)
 		if (!project) throw new ExpectedHostAnswer('This project is not open.')
 		if (project.view.status === 'connecting') return { project: { ...project.view } }
+		const threads = (await this.threadsNow(project)) > 0
 		const sessions = [...this.conversations.values()].filter(
 			(session) => session.view.projectId === id,
 		)
 		const replies = sessions.some((session) => session.running || !!session.admitting)
 		const permissions = sessions.some((session) => session.permissions.size > 0)
 		const confirm = () => this.restartConnection(project)
-		return replies || permissions
-			? { project: { ...project.view }, replies, permissions, confirm }
+		return replies || permissions || threads
+			? {
+					project: { ...project.view },
+					replies,
+					permissions,
+					...(threads ? { threads } : {}),
+					confirm,
+				}
 			: { project: await confirm() }
 	}
 
@@ -8632,7 +8883,10 @@ export class Operator {
 			const sessions = [...this.conversations.values()].filter(
 				(session) => session.view.projectId === id,
 			)
-			if (sessions.some((s) => s.running || !!s.admitting || s.permissions.size > 0)) {
+			if (
+				(await this.threadsNow(project)) > 0 ||
+				sessions.some((s) => s.running || !!s.admitting || s.permissions.size > 0)
+			) {
 				busy++
 				continue
 			}
@@ -8658,6 +8912,7 @@ export class Operator {
 	 * schedule that cannot be read is not a reason: an engine that does not answer is no use to wait on.
 	 */
 	async engineSwitchRunning(): Promise<string[]> {
+		await this.refreshThreadWork()
 		const found: string[] = []
 		const live = (s: {
 			running: boolean
@@ -8674,6 +8929,7 @@ export class Operator {
 			)
 		)
 			found.push('background work')
+		if (this.threadsAtWorkTotal() > 0) found.push('threads of a project')
 		for (const name of await this.runningScheduledTasks())
 			found.push(`the scheduled task “${name}”`)
 		return found
@@ -8713,7 +8969,10 @@ export class Operator {
 			)
 			if (
 				options.force !== true &&
-				sessions.some((s) => s.running || !!s.admitting || s.permissions.size > 0 || s.queue.length)
+				((await this.threadsNow(project)) > 0 ||
+					sessions.some(
+						(s) => s.running || !!s.admitting || s.permissions.size > 0 || s.queue.length,
+					))
 			) {
 				skipped++
 				continue
@@ -10664,6 +10923,9 @@ export class Operator {
 				})
 			this.state(session, engineFailureText(error))
 		} finally {
+			// As for a reply: after Stop, nothing wakes a model until the person writes again.
+			const stoppedByPerson = session.turn.stopRequested
+			if (stoppedByPerson) this.personWrote.delete(session.view.id)
 			const settlement = Symbol('retry settlement')
 			session.turn.endTurn(settlement, session.projection.stopReason)
 			this.emit({ kind: 'permission-cleared', sessionId: session.view.id })
@@ -10676,6 +10938,12 @@ export class Operator {
 			await this.readTasksSnapshot(session, true)
 			this.state(session)
 			session.turn.releaseAdmission(settlement)
+			// What threads did while the retry ran: written down after Stop, else reported.
+			const held = this.heldThreadNews.get(session.view.id)
+			if (held && stoppedByPerson) {
+				this.heldThreadNews.delete(session.view.id)
+				this.writeThreadLines(session, held)
+			} else if (held) void this.deliverThreadNews(session)
 		}
 		// Retry resumes only the checkpoint. Authored queue and draft are retained.
 	}
@@ -10956,31 +11224,60 @@ export class Operator {
 		const wanted = next.options?.permissionMode
 		const conversation = this.conversations.get(ownerId)
 		const before = owner.draftSettings?.options?.permissionMode
+		// While a mode is still unanswered the saved one says nothing about the engine, so every save
+		// goes to it again, after the ones before.
+		const pending = conversation && this.modeChanges.get(conversation)
 		if (
 			conversation &&
 			wanted !== undefined &&
-			wanted !== (before ?? 'prompt') &&
+			(pending !== undefined || wanted !== (before ?? 'prompt')) &&
 			this.canApplyLiveMode(conversation)
 		) {
 			// Saved once the engine has answered: a mode it refuses must not be saved or shown.
-			return this.applyLiveMode(conversation, wanted).then((refusal) => {
-				if (refusal) {
-					const { permissionMode: _refused, ...kept } = next.options ?? {}
-					next.options = { ...kept, ...(before !== undefined ? { permissionMode: before } : {}) }
-				}
-				owner.draftSettings = next
-				this.persistDesktop()
-				return refusal ? { permissionModeRefused: refusal } : undefined
-			})
+			const applied: Promise<string | undefined> = this.applyLiveMode(conversation, wanted).then(
+				(refusal) => {
+					if (this.modeChanges.get(conversation) === applied) this.modeChanges.delete(conversation)
+					if (refusal) {
+						const { permissionMode: _refused, ...kept } = next.options ?? {}
+						const taken = pending ? owner.draftSettings?.options?.permissionMode : before
+						next.options = { ...kept, ...(taken !== undefined ? { permissionMode: taken } : {}) }
+					}
+					owner.draftSettings = next
+					this.persistDesktop()
+					return refusal
+				},
+			)
+			this.modeChanges.set(conversation, applied)
+			return applied.then((refusal) => (refusal ? { permissionModeRefused: refusal } : undefined))
 		}
 		owner.draftSettings = next
 		this.persistDesktop()
 		return undefined
 	}
-	/** Whether the conversation has a reply running, or a card waiting, that an engine can be told about. */
+	/** Mode changes the engine has not answered yet, each with why it refused. */
+	private readonly modeChanges = new Map<Conversation, Promise<string | undefined>>()
+	/**
+	 * Waits for a mode the person chose and the engine has not answered for. Throws when it is
+	 * refused: work must not start under the mode they tried to leave.
+	 */
+	private async modeSettled(session: Conversation): Promise<void> {
+		for (let pending = this.modeChanges.get(session); pending; ) {
+			const refusal = await pending
+			if (refusal) throw new ExpectedHostAnswer(refusal)
+			pending = this.modeChanges.get(session)
+		}
+	}
+	/**
+	 * Whether the conversation has a reply running or a card waiting, or is a project chat the engine
+	 * holds: what an engine is told a new mode for at once.
+	 */
 	private canApplyLiveMode(session: Conversation): boolean {
 		return (
-			(session.running || session.permissions.size > 0) &&
+			(session.running ||
+				session.permissions.size > 0 ||
+				// Threads go on without a reply, and a held one can be resumed: each is decided under the
+				// mode the engine heard last, so it hears every change.
+				(session.view.overview === true && !session.needsLoad)) &&
 			!session.view.palId &&
 			(!session.view.harness || session.view.harness === 'namzu') &&
 			session.client.supportsLivePermissionMode()
@@ -11090,6 +11387,18 @@ export class Operator {
 	private readonly workflowEndedWhileBusy = new Map<string, Set<string>>()
 	/** Starts the turn that reports an ended run: no message of the person's, the engine writes its notice. */
 	private startWorkflowWake(session: Conversation, runId: string): void {
+		const pending = this.modeChanges.get(session)
+		if (pending) {
+			void pending.then(() => {
+				if (!session.running && !session.admitting && session.queue.length === 0)
+					this.startWorkflowWake(session, runId)
+				else {
+					const held = this.workflowEndedWhileBusy.get(session.view.id) ?? new Set<string>()
+					this.workflowEndedWhileBusy.set(session.view.id, held.add(runId))
+				}
+			})
+			return
+		}
 		// The mode is the one the person has chosen now, not the one the last message was sent
 		// with: a person who went from Full access back to asking must not be skipped past.
 		const mode = session.draftSettings?.options?.permissionMode
@@ -11108,8 +11417,103 @@ export class Operator {
 	}
 	/** The conversations whose background commands ended while a reply ran: each gets its report turn once idle. */
 	private readonly workEndedWhileBusy = new Set<string>()
+	/** Thread news no reply has been started for yet, and no line written. */
+	private readonly heldThreadNews = new Map<string, ThreadNews[]>()
+	/** The conversations the person wrote in since Namzu opened and has not stopped since. */
+	private readonly personWrote = new Set<string>()
+	/** When each conversation was last woken for its threads, to cap it. */
+	private readonly threadWakes = new Map<string, number[]>()
+	/** The news a reply about to start is for, written down if that reply does not come through. */
+	private readonly reportingNews = new Map<string, readonly ThreadNews[]>()
+	private readonly ownThreadNews = new ThreadNewsStore()
+	private threadLines(): ThreadNewsStore {
+		return this.options.threadNews ?? this.ownThreadNews
+	}
+	private idleForWake(session: Conversation): boolean {
+		return !this.closing && !session.running && !session.admitting && session.queue.length === 0
+	}
+	/** Says in the chat what its threads did, where no reply will. */
+	private writeThreadLines(session: Conversation, news: readonly ThreadNews[]): void {
+		this.threadLines().add(session.view.id, news)
+		this.emitThreadLines(session)
+	}
+	private emitThreadLines(session: Conversation): void {
+		this.emit({
+			kind: 'conversation-updated',
+			sessionId: session.view.id,
+			view: this.displayConversation(session.view),
+		})
+	}
+	/** What still waits for a reply in a project is written down: the person is stopping its threads. */
+	private writeHeldThreadNews(projectId: string): void {
+		for (const session of this.conversations.values()) {
+			if (session.view.projectId !== projectId) continue
+			const held = this.heldThreadNews.get(session.view.id)
+			if (!held) continue
+			this.heldThreadNews.delete(session.view.id)
+			this.writeThreadLines(session, held)
+		}
+	}
+	private threadNewsArrived(session: Conversation, news: ThreadNews): void {
+		const held = [...(this.heldThreadNews.get(session.view.id) ?? []), news]
+		this.heldThreadNews.set(session.view.id, held.slice(-MAX_THREAD_NEWS))
+		if (this.idleForWake(session)) void this.deliverThreadNews(session)
+	}
+	/**
+	 * Starts the reply that reports what threads did, or writes the line instead: after Stop, and
+	 * until the person has written since Namzu opened, no model is woken. While other threads of the
+	 * project still work, finished ones wait so that one reply says it all; a thread that wrote does
+	 * not wait.
+	 */
+	private async deliverThreadNews(session: Conversation): Promise<void> {
+		const id = session.view.id
+		const waiting = () => this.heldThreadNews.get(id)
+		if (!waiting() || !this.idleForWake(session)) return
+		const project = this.projects.get(session.view.projectId)
+		const mayWake = () => this.personWrote.has(id) && project?.view.status === 'ready'
+		if (
+			mayWake() &&
+			project &&
+			session.view.overview === true &&
+			waiting()?.every((news) => news.event !== 'note')
+		) {
+			await this.threadsNow(project)
+			if (!this.idleForWake(session)) return
+			if ((this.threadsWorking.get(project.view.id) ?? 0) > 0) return
+		}
+		// A mode being changed decides the reply this starts: it is read once the engine has answered.
+		if (this.modeChanges.has(session)) {
+			await this.modeChanges.get(session)
+			return this.deliverThreadNews(session)
+		}
+		const held = waiting()
+		if (!held) return
+		this.heldThreadNews.delete(id)
+		const hour = 60 * 60 * 1000
+		const wakes = (this.threadWakes.get(id) ?? []).filter((at) => at > Date.now() - 24 * hour)
+		if (
+			!mayWake() ||
+			wakes.filter((at) => at > Date.now() - hour).length >= THREAD_WAKES_PER_HOUR ||
+			wakes.length >= THREAD_WAKES_PER_DAY
+		) {
+			this.writeThreadLines(session, held)
+			return
+		}
+		this.threadWakes.set(id, [...wakes, Date.now()])
+		this.reportingNews.set(id, held)
+		this.startWorkWake(session)
+	}
 	/** Starts the turn that says which background commands finished: no message of the person's. */
 	private startWorkWake(session: Conversation): void {
+		// A mode being changed decides this reply too: it starts once the engine has answered.
+		const pending = this.modeChanges.get(session)
+		if (pending) {
+			void pending.then(() => {
+				if (!session.running && !session.admitting && session.queue.length === 0)
+					this.startWorkWake(session)
+			})
+			return
+		}
 		const mode = session.draftSettings?.options?.permissionMode
 		const options = session.lastSendOptions
 		this.startRun(session, {
@@ -11156,6 +11560,19 @@ export class Operator {
 			session.promptTitle = session.view.title
 		}
 		const messageId = `live:${randomUUID()}`
+		// A message of the person's: a thread that ends from here on may start a reply again, and this
+		// reply takes what the lines told of.
+		let taken: readonly ThreadNews[] = []
+		if (!wake) {
+			this.personWrote.add(session.view.id)
+			const shown = this.threadLines().take(session.view.id)
+			taken = [...shown, ...(this.heldThreadNews.get(session.view.id) ?? [])]
+			this.heldThreadNews.delete(session.view.id)
+			if (shown.length > 0) this.emitThreadLines(session)
+		} else if (prompt === WORK_WAKE_PREFIX) {
+			taken = this.reportingNews.get(session.view.id) ?? []
+			this.reportingNews.delete(session.view.id)
+		}
 		// A turn started for a finished workflow has no message of the person's to draw: it opens the
 		// turn and nothing else.
 		this.emit({
@@ -11296,10 +11713,7 @@ export class Operator {
 					result.reason !== 'pause_turn' &&
 					result.reason !== 'abandoned')
 			failed = result.stopReason === 'error' || unasked
-			// The first turn of an Overview that fails says nothing: the written greeting stays.
-			if (item.firstTurn) {
-				if (failed) session.hasPrompted = false
-			} else if (unasked && !session.projection.error) this.state(session, STOPPED_BY_ITSELF_TEXT)
+			if (unasked && !session.projection.error) this.state(session, STOPPED_BY_ITSELF_TEXT)
 			else if (result.stopReason === 'error' && !session.projection.error)
 				this.state(
 					session,
@@ -11307,7 +11721,6 @@ export class Operator {
 				)
 		} catch (error) {
 			failed = true
-			if (item.firstTurn) session.hasPrompted = false
 			const refusal = point ? liveSelectionFeedback(error, !!point.draft) : undefined
 			if (!session.projection.stopReason)
 				this.emit({
@@ -11330,7 +11743,6 @@ export class Operator {
 				this.state(session, refusal ?? notSentText(error))
 			} else this.state(session, refusal ?? engineFailureText(error))
 		} finally {
-			if (item.firstTurn) session.quietFirstTurn = false
 			if (
 				notSent &&
 				!this.closing &&
@@ -11460,6 +11872,17 @@ export class Operator {
 			const released = session.turn.sendNowRelease === true && !liveStatusUnknown && !this.closing
 			// A stop of all computer use during the reads below takes this back.
 			const halts = session.turn.halts
+			// What arrived before the reply ended may have gone with it; what arrives later did not.
+			const heldAtReply = this.heldThreadNews.get(session.view.id)?.length ?? 0
+			const stoppedByPerson = session.turn.stopRequested && !released
+			if (stoppedByPerson) this.personWrote.delete(session.view.id)
+			// A message that never reached the engine took nothing with it, and a report that failed
+			// or was stopped told nothing: the lines say what happened.
+			const untold = wake ? !completed || stoppedByPerson : !completed && !admitted
+			if (taken.length > 0 && untold) this.writeThreadLines(session, taken)
+			// A turn nobody typed carries the news too: once it ends, its lines have been read.
+			if (wake && !untold && this.threadLines().take(session.view.id).length > 0)
+				this.emitThreadLines(session)
 			session.turn.setSendNowRelease(false)
 			session.turn.clearReceipts()
 			const settlement = Symbol('prompt settlement')
@@ -11484,6 +11907,11 @@ export class Operator {
 						? restoredDraft
 						: undefined),
 			)
+			// A reply of a project chat may have started threads, or ended the last of them.
+			if (session.view.overview) {
+				const owner = this.projects.get(session.view.projectId)
+				if (owner) void this.threadsNow(owner)
+			}
 			if (session.turn.releaseAdmission(settlement)) {
 				// Release and hand off in one synchronous span; new admission cannot
 				// race the previous run's status read or consume its authored queue.
@@ -11505,8 +11933,25 @@ export class Operator {
 							if (held.size === 0) this.workflowEndedWhileBusy.delete(session.view.id)
 							this.startWorkflowWake(session, runId)
 						} else if (this.workEndedWhileBusy.delete(session.view.id)) {
-							this.startWorkWake(session)
+							// The engine says something was not carried: a thread's news follows its own rules.
+							if (this.heldThreadNews.has(session.view.id)) void this.deliverThreadNews(session)
+							else this.startWorkWake(session)
+						} else {
+							const later = this.heldThreadNews.get(session.view.id)?.slice(heldAtReply) ?? []
+							if (later.length === 0) this.heldThreadNews.delete(session.view.id)
+							else {
+								this.heldThreadNews.set(session.view.id, later)
+								void this.deliverThreadNews(session)
+							}
 						}
+					}
+				} else if (!(completed && !session.turn.stopRequested)) {
+					// Stopped or failed: nothing is woken for what waits, so it is written down.
+					const held = this.heldThreadNews.get(session.view.id)
+					if (held) {
+						this.heldThreadNews.delete(session.view.id)
+						this.workEndedWhileBusy.delete(session.view.id)
+						this.writeThreadLines(session, held)
 					}
 				}
 			}
@@ -11515,7 +11960,13 @@ export class Operator {
 	/** What a spoken message must know first: is a reply running, and is a question waiting on the person. */
 	voiceActivity(sessionId: string): { running: boolean; waitingOnPerson: boolean } {
 		const session = this.session(sessionId)
-		return { running: session.running, waitingOnPerson: session.permissions.size > 0 }
+		// A thread's card does not stand between the person's words and the chat.
+		return {
+			running: session.running,
+			waitingOnPerson: [...session.permissions.values()].some(
+				(prompt) => !outlivesTurn(prompt.request),
+			),
+		}
 	}
 	/**
 	 * Sends spoken text exactly as the composer sends typed text with nothing attached: the saved
@@ -11889,7 +12340,8 @@ export class Operator {
 		if (
 			!session ||
 			session.view.projectId !== project.view.id ||
-			(!session.running && !host) ||
+			// A thread asks whenever it needs to, whether or not the chat is replying.
+			(!session.running && !host && !(notice.asker?.detached && !this.closing)) ||
 			session.view.palId ||
 			(session.view.harness && session.view.harness !== 'namzu') ||
 			!project.client.supportsQuestionAnswer()
@@ -11926,6 +12378,7 @@ export class Operator {
 				},
 			],
 			question: { questions: notice.questions, ...(notice.title ? { title: notice.title } : {}) },
+			...(notice.asker ? { asker: notice.asker } : {}),
 			...(notice.skillSave ? { skillSave: notice.skillSave } : {}),
 			...(notice.scheduleReview ? { scheduleReview: notice.scheduleReview } : {}),
 			...(notice.planApproval ? { planApproval: notice.planApproval } : {}),
@@ -11942,7 +12395,10 @@ export class Operator {
 		this.assertPalAdmission(session.view.palId, true)
 		const answer = readQuestionResponse(response)
 		const question = session.permissions.get(requestId)
-		if (question?.kind !== 'question' || (!session.running && !question.host))
+		if (
+			question?.kind !== 'question' ||
+			(!session.running && !question.host && !outlivesTurn(question.request))
+		)
 			throw new ExpectedHostAnswer('This question is no longer open.')
 		const plan = session.projection.permissions.find(({ id }) => id === requestId)?.planApproval
 		const finishAnswer = session.turn.beginAnswer(requestId)
@@ -11975,6 +12431,11 @@ export class Operator {
 			finishAnswer()
 		}
 	}
+	/** A request still waiting that offers a folder, as main itself recorded it. */
+	folderRequest(sessionId: string, requestId: string): PermissionView | undefined {
+		const request = this.conversations.get(sessionId)?.permissions.get(requestId)?.request
+		return request?.folderOffer ? request : undefined
+	}
 	respondPermission(sessionId: string, requestId: string, response: PermissionResponse): void {
 		const session = this.session(sessionId)
 		this.assertPalAdmission(session.view.palId, true)
@@ -11984,7 +12445,7 @@ export class Operator {
 		const pending = session.permissions.get(requestId)
 		if (pending?.kind === 'question')
 			throw new ExpectedHostAnswer('This is a question; answer it with its own card.')
-		if (!pending || !session.running)
+		if (!pending || (!session.running && !outlivesTurn(pending.request)))
 			throw new ExpectedHostAnswer('This approval is no longer pending.')
 		session.turn.settlePrompt(requestId, 'answer')
 		const {
@@ -12222,7 +12683,8 @@ export class Operator {
 				(!session.view.harness || session.view.harness === 'namzu') &&
 				!this.closing
 			) {
-				if (!session.running && !session.admitting && session.queue.length === 0)
+				if (notice.news) this.threadNewsArrived(session, notice.news)
+				else if (!session.running && !session.admitting && session.queue.length === 0)
 					this.startWorkWake(session)
 				else this.workEndedWhileBusy.add(session.view.id)
 			}
@@ -12337,10 +12799,12 @@ export class Operator {
 		) {
 			const params = frame.params as AcpRequestPermissionParams
 			const session = this.runtimeSession(project, params?.sessionId)
+			const asker = readPermissionAsker(params?.teammate)
 			if (
 				!session ||
 				session.view.projectId !== project.view.id ||
-				!session.running ||
+				// A thread asks whenever it needs to, whether or not the chat is replying.
+				(!session.running && !(asker?.detached && !this.closing)) ||
 				(session.view.palId &&
 					(this.changingPals.has(session.view.palId) ||
 						this.operatorComputers.has(session.view.palId))) ||
@@ -12423,11 +12887,24 @@ export class Operator {
 				return
 			}
 			const id = randomUUID()
+			const folders = this.options.extraFolders?.(project.view.path) ?? []
+			// Only an engine that takes a project's folders can be given one from the card.
+			const outside = calls.flatMap((call) => call.outsidePaths ?? [])
+			const offered =
+				outside.length > 0 &&
+				!session.view.palId &&
+				!project.view.isChat &&
+				project.client.supportsProjectFolders()
+					? this.options.folderOffer?.(project.view.id, outside)
+					: undefined
 			const request: PermissionView = {
 				id,
 				sessionId: session.view.id,
 				projectId: project.view.id,
 				calls,
+				...(asker ? { asker } : {}),
+				...(folders.length > 0 ? { folders } : {}),
+				...(offered ? { folderOffer: { path: offered } } : {}),
 				...(decision.kind === 'ask-app'
 					? {
 							appRequest: {
@@ -12560,9 +13037,30 @@ export class Operator {
 	async stopAgent(sessionId: string, childSessionId: string) {
 		if (!this.agentSupport(sessionId)) throw new Error('Delegated work is unavailable.')
 		const session = this.session(sessionId)
+		// A thread from before a restart has no conversation until the chat is opened in the engine.
+		if (childSessionId.startsWith(THREAD_ONLY_PREFIX)) await this.openThreads(session)
 		return await session.client.request('namzu/agents/stop', {
 			sessionId: session.runtimeSessionId,
 			childSessionId,
+		})
+	}
+	private readonly ownThreadMarks = new ThreadMarkStore()
+	private marks(): ThreadMarkStore {
+		return this.options.threadMarks ?? this.ownThreadMarks
+	}
+	threadMarks(projectId: unknown): ThreadMarks {
+		if (typeof projectId !== 'string' || !this.projects.has(projectId))
+			throw new Error('Unknown project.')
+		return this.marks().view(projectId)
+	}
+	markThread(projectId: unknown, name: unknown, change: unknown): ThreadMarks {
+		if (typeof projectId !== 'string' || !this.projects.has(projectId))
+			throw new Error('Unknown project.')
+		if (typeof name !== 'string' || !name || name.length > 200) throw new Error('Unknown thread.')
+		const { seen, resolved } = (change ?? {}) as { seen?: unknown; resolved?: unknown }
+		return this.marks().mark(projectId, name, {
+			...(seen === true ? { seen: true } : {}),
+			...(typeof resolved === 'boolean' ? { resolved } : {}),
 		})
 	}
 	/** Pauses or resumes one thread of a project's Overview; the answer says where the thread stands now. */
@@ -12570,11 +13068,16 @@ export class Operator {
 		if (!this.agentSupport(sessionId) || !this.session(sessionId).client.agentPause)
 			throw new Error('Pausing a thread is unavailable.')
 		const session = this.session(sessionId)
-		const answer = (await session.client.request('namzu/agents/pause', {
-			sessionId: session.runtimeSessionId,
-			childSessionId,
-			paused,
-		})) as { changed?: boolean; paused?: boolean }
+		const ask = async () => {
+			// A resumed thread runs under the composer's mode: the engine is told it first.
+			if (!paused || childSessionId.startsWith(THREAD_ONLY_PREFIX)) await this.openThreads(session)
+			return (await session.client.request('namzu/agents/pause', {
+				sessionId: session.runtimeSessionId,
+				childSessionId,
+				paused,
+			})) as { changed?: boolean; paused?: boolean }
+		}
+		const answer = await (paused ? ask() : this.admitThreadWork(session, ask))
 		if (answer.changed !== true)
 			throw new Error(
 				paused
@@ -12589,11 +13092,44 @@ export class Operator {
 	async sendAgent(sessionId: string, childSessionId: string, message: string) {
 		if (!this.agentMessageSupport(sessionId)) throw new Error('Messaging an agent is unavailable.')
 		const session = this.session(sessionId)
-		return (await session.client.request('namzu/agents/send', {
-			sessionId: session.runtimeSessionId,
-			childSessionId,
-			message,
-		})) as { accepted: boolean; kind: 'queued' | 'started' }
+		return this.admitThreadWork(session, async () => {
+			// A thread may have to start again for this message, and its questions come to this chat.
+			await this.openThreads(session)
+			return (await session.client.request('namzu/agents/send', {
+				sessionId: session.runtimeSessionId,
+				childSessionId,
+				message,
+			})) as { accepted: boolean; kind: 'queued' | 'started' }
+		})
+	}
+	/** Messages and resumes on their way to a thread, by project. */
+	private readonly threadAdmissions = new Map<string, number>()
+	/**
+	 * A message or a resume may put a thread to work before the next look at the engine. It counts as
+	 * one at work from here until the engine has been asked again, so quitting, updating and putting
+	 * the project to sleep see it.
+	 */
+	private async admitThreadWork<T>(session: Conversation, run: () => Promise<T>): Promise<T> {
+		if (!session.view.overview) return run()
+		const id = session.view.projectId
+		this.threadAdmissions.set(id, (this.threadAdmissions.get(id) ?? 0) + 1)
+		let accepted = false
+		try {
+			const result = await run()
+			accepted = true
+			return result
+		} finally {
+			const project = this.projects.get(id)
+			// Work the engine took stays counted until it has answered for it: the watch keeps asking
+			// a project that has a count.
+			if (project)
+				await this.readThreadWork(project).catch(() => {
+					if (accepted) this.noteThreadWork(id, Math.max(1, this.threadWork.get(id) ?? 0))
+				})
+			const left = (this.threadAdmissions.get(id) ?? 1) - 1
+			if (left > 0) this.threadAdmissions.set(id, left)
+			else this.threadAdmissions.delete(id)
+		}
 	}
 	async skipWorkflowAgent(
 		sessionId: string,
@@ -12650,14 +13186,17 @@ export class Operator {
 		for (const item of this.conversations.values()) if (item.running || item.admitting) count++
 		return count
 	}
-	shutdownActivity(): { replies: number; backgroundJobs: number } {
+	shutdownActivity(): { replies: number; backgroundJobs: number; threads?: number } {
 		let backgroundJobs = 0
 		for (const status of Object.values(this.backgroundWork.snapshot()))
 			if (status.state === 'known' && status.runningCount > 0) backgroundJobs += status.runningCount
-		return { replies: this.runningReplies(), backgroundJobs }
+		const threads = this.threadsAtWorkTotal()
+		return { replies: this.runningReplies(), backgroundJobs, ...(threads ? { threads } : {}) }
 	}
 	async close(): Promise<void> {
 		this.closing = true
+		for (const [id, held] of this.heldThreadNews) this.threadLines().add(id, held)
+		this.heldThreadNews.clear()
 		clearTimeout(this.persistSoon)
 		this.persistSoon = undefined
 		this.stopPaneEvents?.()

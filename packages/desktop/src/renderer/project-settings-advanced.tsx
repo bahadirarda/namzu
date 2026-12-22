@@ -7,7 +7,8 @@ import './project-settings-environment.css'
 
 export const PAUSE_COPY = {
 	title: 'Pause this project?',
-	description: 'Pause this project’s engine and new conversations. This can be undone at any time.',
+	description:
+		'Pause this project’s engine and new conversations. Threads that are working or waiting are paused too; resume each from the Threads tab. This can be undone at any time.',
 	confirm: 'Pause',
 	cancel: 'Cancel',
 } as const

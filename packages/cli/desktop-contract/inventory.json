@@ -22,6 +22,7 @@
         "namzu/browser-pane/new-tab",
         "namzu/schedule-card",
         "namzu/workflows",
+        "namzu/project-threads",
         "namzu/microsoft-sign-in",
         "namzu/computer-frame-jpeg"
       ],
@@ -72,6 +73,12 @@
     "promptSuggestion": ["namzu/prompt-suggestion/ask"],
     "projectFolders": ["namzu/project/folders"],
     "projectContext": ["namzu/project/context"],
+    "projectThreads": [
+      "namzu/project/threads/list",
+      "namzu/project/threads/pause",
+      "namzu/project/threads/stop-all"
+    ],
+    "projectThreadsOpen": ["namzu/project/threads/open"],
     "sessionFolder": ["namzu/project/session-folder"],
     "conversationActions": [
       "namzu/conversations/rename",
@@ -464,7 +471,14 @@
     "requestsFromHost": [
       {
         "name": "session/request_permission",
-        "from": "sdk ACP_CLIENT_REQUESTS.REQUEST_PERMISSION"
+        "from": "sdk ACP_CLIENT_REQUESTS.REQUEST_PERMISSION",
+        "optionalFields": [
+          "teammate.title",
+          "teammate.sessionId",
+          "teammate.detached",
+          "toolCalls[].outsidePaths"
+        ],
+        "reason": "A thread's question can arrive with no reply running and names the thread; a call that reaches outside the folders names the paths, so the card can offer the project one. An older application ignores them, and an older engine sends none."
       },
       {
         "name": "namzu/browser/pane/open",
@@ -793,6 +807,14 @@
         ]
       }
     }
+  },
+  "replyFields": {
+    "about": "Fields the application takes from an engine reply when they are there. Every one is optional: an older engine sends none, and an older application ignores them.",
+    "namzu/agents/list.live[]": ["threadName", "takesMessages", "branch"],
+    "namzu/project/threads/list.threads[]": ["waitingOn"],
+    "namzu/project/folders": ["whole"],
+    "namzu/agents/read": ["copies"],
+    "namzu/session/question": ["teammate"]
   },
   "enums": {
     "about": "Closed sets of string values that an engine reply or notification carries and a Desktop reader compares against a fixed list. `engine` names the source the members are read from (see src/__fixtures__/enum-members.ts for the notation); `members` is what that source holds now. Guarded by src/desktop-contract.test.ts (the engine list must equal `members`) and by packages/desktop/src/main/desktop-contract-enums.test.ts (the reader must handle every member, or it is listed under `tolerated` with the reason).",

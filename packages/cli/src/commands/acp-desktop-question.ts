@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import type { ThreadAsker } from '../integrations/threads/question.js'
 import type { PermissionMode } from '../permissions/mode.js'
 import { type PlanApprovalAnswer, type PlanApprovalFn, planApprovalRows } from '../plan/approval.js'
 import { readPlan } from '../plan/plan-file.js'
@@ -59,6 +60,11 @@ interface PendingPlan {
 export interface QuestionRelay {
 	/** The question channel of one turn of one conversation. */
 	forTurn(sessionId: string, turnSignal: AbortSignal): QuestionFn
+	/**
+	 * The question channel of one thread of a conversation's project. No reply stands behind it, so
+	 * the end of one does not close it; the card names the thread.
+	 */
+	forThread(sessionId: string, asker: ThreadAsker): QuestionFn
 	/**
 	 * The person's answer to an open question. Returns whether a question was waiting for it: an
 	 * answer to one that closed, or to another conversation's, changes nothing.
@@ -195,36 +201,44 @@ export function createQuestionRelay(notify: Notify): QuestionRelay {
 			/* A closed stream cannot show a question; the turn's own stop ends the wait. */
 		}
 	}
+	const channel =
+		(sessionId: string, turnSignal: AbortSignal, extra: Record<string, unknown> = {}): QuestionFn =>
+		(question: UserQuestion, signal?: AbortSignal) =>
+			new Promise<QuestionAnswer>((resolve) => {
+				if (turnSignal.aborted) return resolve({ kind: 'abort' })
+				if (signal?.aborted) return resolve({ kind: 'skip' })
+				// A screen question has its own card; it never reaches here by this channel.
+				if (cardQuestion(question)) return resolve({ kind: 'skip' })
+				const requestId = randomUUID()
+				let done = false
+				const finish = (answer: QuestionAnswer, tell: boolean) => {
+					if (done) return
+					done = true
+					open.delete(requestId)
+					turnSignal.removeEventListener('abort', onTurn)
+					signal?.removeEventListener('abort', onCaller)
+					if (tell) say(QUESTION_CLOSED_NOTIFICATION, { sessionId, requestId })
+					resolve(answer)
+				}
+				const onTurn = () => finish({ kind: 'abort' }, true)
+				const onCaller = () => finish({ kind: 'skip' }, true)
+				open.set(requestId, {
+					sessionId,
+					single: question.questions === undefined,
+					settle: (answer) => finish(answer, false),
+				})
+				turnSignal.addEventListener('abort', onTurn, { once: true })
+				signal?.addEventListener('abort', onCaller, { once: true })
+				say(QUESTION_NOTIFICATION, { sessionId, requestId, question, ...extra })
+			})
 	const relay: QuestionRelay = {
 		forTurn(sessionId, turnSignal) {
-			return (question: UserQuestion, signal?: AbortSignal) =>
-				new Promise<QuestionAnswer>((resolve) => {
-					if (turnSignal.aborted) return resolve({ kind: 'abort' })
-					if (signal?.aborted) return resolve({ kind: 'skip' })
-					// A screen question has its own card; it never reaches here by this channel.
-					if (cardQuestion(question)) return resolve({ kind: 'skip' })
-					const requestId = randomUUID()
-					let done = false
-					const finish = (answer: QuestionAnswer, tell: boolean) => {
-						if (done) return
-						done = true
-						open.delete(requestId)
-						turnSignal.removeEventListener('abort', onTurn)
-						signal?.removeEventListener('abort', onCaller)
-						if (tell) say(QUESTION_CLOSED_NOTIFICATION, { sessionId, requestId })
-						resolve(answer)
-					}
-					const onTurn = () => finish({ kind: 'abort' }, true)
-					const onCaller = () => finish({ kind: 'skip' }, true)
-					open.set(requestId, {
-						sessionId,
-						single: question.questions === undefined,
-						settle: (answer) => finish(answer, false),
-					})
-					turnSignal.addEventListener('abort', onTurn, { once: true })
-					signal?.addEventListener('abort', onCaller, { once: true })
-					say(QUESTION_NOTIFICATION, { sessionId, requestId, question })
-				})
+			return channel(sessionId, turnSignal)
+		},
+		forThread(sessionId, asker) {
+			return channel(sessionId, new AbortController().signal, {
+				teammate: { ...asker, detached: true },
+			})
 		},
 		skillSaveConfirm(sessionId, cwd) {
 			return (request, signal) =>

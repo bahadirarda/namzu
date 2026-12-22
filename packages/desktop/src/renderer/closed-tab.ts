@@ -1,4 +1,4 @@
-import { type ThreadState, applyEvent } from '../shared/projection.js'
+import { type ThreadState, applyEvent, outlivesTurn } from '../shared/projection.js'
 import type { DesktopEvent } from '../shared/protocol.js'
 
 /**
@@ -18,8 +18,10 @@ export function applyClosedTabEvent(thread: ThreadState, event: DesktopEvent): T
 		return {
 			...thread,
 			running: event.running,
-			// A reply that is over has nothing left waiting on an answer.
-			...(event.running ? {} : { compaction: undefined, permissions: [] }),
+			// A reply that is over has nothing left waiting on an answer; a thread's question is not its.
+			...(event.running
+				? {}
+				: { compaction: undefined, permissions: thread.permissions.filter(outlivesTurn) }),
 		}
 	return thread
 }

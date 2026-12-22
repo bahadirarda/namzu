@@ -1764,7 +1764,9 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 				sessionId: ctx.sessionId,
 				turnId: ctx.turnId,
 				workingDirectory: ctx.cwd,
-				...(params.additionalDirectories?.length
+				// The caller's own list, empty or not: a folder it adds or takes out while the turn
+				// runs counts at the next call.
+				...(params.additionalDirectories
 					? { additionalDirectories: params.additionalDirectories }
 					: {}),
 				...(params.allowedFiles?.length ? { allowedFiles: params.allowedFiles } : {}),

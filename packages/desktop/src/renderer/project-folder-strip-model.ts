@@ -1,11 +1,12 @@
 import type { ProjectAccessView } from '../shared/project-usage-protocol.js'
 import type { ProjectView } from '../shared/protocol.js'
 
+// The folder chip, the "No folder yet" card, the composer's folder words and the Default folder
+// line are no longer drawn. Their words and functions below (all but the consent and `baseName`)
+// stay only until the test that reads them is rewritten.
 export const NO_FOLDER_LABEL = 'No folder yet'
-/** The card under the chip says what works without a folder; the chip already says there is none. */
 export const NO_FOLDER_CARD_TEXT =
 	'Chat, research, web and documents work now, kept in this project’s own files. Give access to a folder when conversations should change code.'
-export const GIVE_ACCESS_LABEL = 'Give access to a folder'
 
 /** The words of the consent a person reads before a folder is given. */
 export const GRANT_CONSENT = {
@@ -81,8 +82,7 @@ export function footerPlace(
 	return computerLabel
 }
 
-/** The default-folder line of the Environment page. */
-export function startLabel(start: ProjectAccessView['start']): string {
+export function startLabel(start: ProjectAccessView['start'] | { kind: 'ask' }): string {
 	if (start.kind === 'ask') return 'Ask every time'
 	if (start.kind === 'folder') return baseName(start.path)
 	return 'Project files'

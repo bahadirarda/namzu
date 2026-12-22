@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from 'react'
+import { type ReactNode, memo, useCallback, useEffect, useState } from 'react'
 import { restoreHistoryWork } from '../shared/history-work.js'
 import { emptyThread } from '../shared/projection.js'
 import type { AgentTranscriptPage } from '../shared/protocol.js'
@@ -13,8 +13,18 @@ import {
 	steady,
 	stoppedLabel,
 } from './subagent-pane-model.js'
+import { ThreadCopies } from './thread-copies.js'
 import { Transcript } from './transcript.js'
 import { Button } from './ui/button.js'
+
+/** What a thread of a project puts in the panel in place of an agent's own header and box. */
+export interface ThreadPaneParts {
+	/** Buttons beside the title: resolve, reopen. */
+	actions?: ReactNode
+	/** Whether the person can write now; the line says where the thread stands or why not. */
+	open: boolean
+	note?: ReactNode
+}
 
 export interface SubagentChoice {
 	child: string
@@ -35,6 +45,7 @@ export function SubagentPane({
 	choices,
 	activeChild,
 	onChoose,
+	thread,
 }: {
 	title: string
 	read: (cursor?: number) => Promise<AgentTranscriptPage>
@@ -49,6 +60,7 @@ export function SubagentPane({
 	choices?: readonly SubagentChoice[]
 	activeChild?: string
 	onChoose?: (child: string) => void
+	thread?: ThreadPaneParts
 }) {
 	const [pages, setPages] = useState<Map<number, AgentTranscriptPage>>(() => new Map())
 	const [error, setError] = useState(false)
@@ -138,6 +150,7 @@ export function SubagentPane({
 			choices={choices}
 			activeChild={activeChild}
 			onChoose={onChoose}
+			thread={thread}
 		/>
 	)
 }
@@ -237,6 +250,7 @@ export function SubagentPaneView({
 	choices,
 	activeChild,
 	onChoose,
+	thread,
 }: {
 	title: string
 	pages: ReadonlyMap<number, AgentTranscriptPage>
@@ -254,6 +268,7 @@ export function SubagentPaneView({
 	choices?: readonly SubagentChoice[]
 	activeChild?: string
 	onChoose?: (child: string) => void
+	thread?: ThreadPaneParts
 }) {
 	const [menu, setMenu] = useState(false)
 	const first = pages.get(0)
@@ -328,11 +343,13 @@ export function SubagentPaneView({
 					<strong className="subagent-pane-title">{title}</strong>
 				)}
 				<span className="subagent-pane-spacer" />
+				{thread?.actions}
 				{onToggleExpanded && (
 					<Button
 						type="button"
 						size="icon-xs"
 						variant="ghost"
+						className="subagent-pane-widen"
 						aria-label={expanded ? 'Make narrower' : 'Make wider'}
 						aria-pressed={expanded}
 						onClick={onToggleExpanded}
@@ -353,6 +370,7 @@ export function SubagentPaneView({
 						<span>Model</span> {first.model}
 					</p>
 				)}
+				{first?.copies && <ThreadCopies copies={first.copies} running={running} />}
 				{[...pages].map(([offset, page]) => (
 					<PageTranscript
 						key={offset}
@@ -379,14 +397,27 @@ export function SubagentPaneView({
 					</p>
 				)}
 			</div>
-			{state !== 'hidden' && (
-				<CompactComposer
-					label="Message this agent"
-					placeholder="Message this agent"
-					disabled={state === 'busy'}
-					disabledReason="This agent is busy starting again. Try once it has begun."
-					onSend={submit}
-				/>
+			{thread ? (
+				thread.open && canSend ? (
+					<CompactComposer
+						label="Message this thread"
+						placeholder="Message this thread"
+						notice={thread.note}
+						onSend={submit}
+					/>
+				) : (
+					thread.note && <div className="subagent-pane-note">{thread.note}</div>
+				)
+			) : (
+				state !== 'hidden' && (
+					<CompactComposer
+						label="Message this agent"
+						placeholder="Message this agent"
+						disabled={state === 'busy'}
+						disabledReason="This agent is busy starting again. Try once it has begun."
+						onSend={submit}
+					/>
+				)
 			)}
 		</section>
 	)

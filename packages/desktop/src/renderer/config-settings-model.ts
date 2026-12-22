@@ -52,11 +52,18 @@ export function configSettingsFor(
 }
 
 /**
+ * Rows this app has no use for: it writes its own welcome into a project's chat and never asks the
+ * model for a first message. A value already in the file is left as it is.
+ */
+const UNUSED_HERE: ReadonlySet<string> = new Set(['coordinator.firstTurn'])
+
+/**
  * Whether a row is drawn: a row with `shownWhen` waits for the setting it names to be in that
  * state (its saved value, or its default when unsaved). A layer other than the user's file counts
  * as the value in force.
  */
 export function isShown(descriptor: ConfigSettingDescriptor, view: ConfigSettingsView): boolean {
+	if (UNUSED_HERE.has(descriptor.path)) return false
 	const need = descriptor.shownWhen
 	if (!need) return true
 	const state = stateFor(view, need.path)

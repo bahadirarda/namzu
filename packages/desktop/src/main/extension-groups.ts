@@ -52,6 +52,13 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	providerSignOut: ['namzu/providers/signin/signout'],
 	projectFolders: ['namzu/project/folders'],
 	projectContext: ['namzu/project/context'],
+	/** Count, pause and stop a project's threads, so they are never cut short without a word. */
+	projectThreads: [
+		'namzu/project/threads/list',
+		'namzu/project/threads/pause',
+		'namzu/project/threads/stop-all',
+	],
+	projectThreadsOpen: ['namzu/project/threads/open'],
 	sessionFolder: ['namzu/project/session-folder'],
 	projectGit: ['namzu/project/git'],
 	limits: ['namzu/limits/refresh'],

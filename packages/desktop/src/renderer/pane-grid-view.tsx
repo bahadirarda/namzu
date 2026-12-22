@@ -323,6 +323,8 @@ export interface PaneGridProps {
 	/** The Session pane, drawn docked or as a card; absent when there is nothing to show. */
 	session?: ReactNode
 	onCloseSession: () => void
+	/** Where the Session pane would be a card over the conversation, it takes the whole workspace. */
+	sessionFills?: boolean
 	/** Which pane the narrow overlay shows. */
 	shown?: GridKind
 	onShow: (kind: GridKind) => void
@@ -340,6 +342,7 @@ export function PaneGrid({
 	render,
 	session,
 	onCloseSession,
+	sessionFills,
 	shown,
 	onShow,
 	onHide,
@@ -371,6 +374,7 @@ export function PaneGrid({
 		drawn && drawn.mode !== 'overlay' && drawn.mode !== 'maximised' ? drawn.side + dock : 0
 	const mode = drawn?.mode ?? 'none'
 	const front = drawn?.mode === 'overlay' ? drawn.front : undefined
+	const filled = Boolean(sessionFills && session && drawn?.session.mode === 'card')
 	// The conversation is told how much room the panes leave it; it is never removed.
 	useLayoutEffect(() => {
 		const node = host.current
@@ -382,13 +386,16 @@ export function PaneGrid({
 		if (reserved > 0 || mode === 'overlay' || mode === 'maximised') node.dataset.panesDrawn = ''
 		else delete node.dataset.panesDrawn
 		if (front) node.dataset.paneFront = front
+		// Covered whole, the conversation is also out of reach of the keyboard and a screen reader.
+		if (filled) node.dataset.sessionFill = ''
 		return () => {
 			node.style.removeProperty('--pane-reserved')
 			delete node.dataset.paneMode
 			delete node.dataset.panesDrawn
 			delete node.dataset.paneFront
+			delete node.dataset.sessionFill
 		}
-	}, [host, reserved, mode, front])
+	}, [host, reserved, mode, front, filled])
 
 	const columns = drawn?.columns ?? []
 	const overlay = drawn?.mode === 'overlay'
@@ -529,22 +536,27 @@ export function PaneGrid({
 						className="pane-session"
 						aria-label="Session"
 						data-mode={drawn.session.mode}
+						data-fill={filled || undefined}
 						style={
-							drawn.session.mode === 'dock'
-								? {
-										left: size.width - drawn.session.width,
-										width: drawn.session.width,
-										top: 0,
-										height: size.height,
-									}
-								: {
-										left: Math.max(
-											CARD_GAP,
-											(overlay ? size.width : drawn.conversation) - CARD_GAP - drawn.session.width,
-										),
-										width: drawn.session.width,
-										top: CARD_TOP,
-									}
+							filled
+								? { left: 0, width: size.width, top: 0, height: size.height }
+								: drawn.session.mode === 'dock'
+									? {
+											left: size.width - drawn.session.width,
+											width: drawn.session.width,
+											top: 0,
+											height: size.height,
+										}
+									: {
+											left: Math.max(
+												CARD_GAP,
+												(overlay ? size.width : drawn.conversation) -
+													CARD_GAP -
+													drawn.session.width,
+											),
+											width: drawn.session.width,
+											top: CARD_TOP,
+										}
 						}
 						onKeyDown={(event) => {
 							if (event.key === 'Escape' && drawn.session.mode === 'card') {
@@ -556,6 +568,8 @@ export function PaneGrid({
 						{session}
 					</aside>
 					{(() => {
+						// A pane that fills the workspace has no edge to drag.
+						if (filled) return null
 						const width = drawn.session.width
 						const right =
 							drawn.session.mode === 'dock'

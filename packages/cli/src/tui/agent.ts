@@ -388,6 +388,7 @@ import { readStoredTurnGuards, resolveTurnGuards, turnConfigFields } from '../co
 import { type CapabilityProbe, probeCapabilities } from '../context/capabilities.js'
 import {
 	type SessionDirectories,
+	addGrantedProjectFolders,
 	createSessionDirectories,
 	dropRevokedProjectFolders,
 } from '../context/directories.js'
@@ -648,6 +649,7 @@ import {
 	type SubagentMessage,
 	type SubagentMessageReceipt,
 	type SubagentRuntime,
+	type TeammateAsking,
 	createSubagentRuntime,
 } from '../integrations/subagents/runtime.js'
 import {
@@ -660,6 +662,8 @@ import type { TeamViewSource } from '../integrations/teams/view.js'
 import type { ThreadOnlyRow, ThreadRowFields } from '../integrations/threads/controller.js'
 import { type OverviewSource, overviewGate } from '../integrations/threads/overview.js'
 import { overviewPrompt } from '../integrations/threads/prompt.js'
+import { type ThreadQuestioner, questionDecision } from '../integrations/threads/question.js'
+import { START_THREAD_TOOL } from '../integrations/threads/tools.js'
 import { judgeCarriedHooks } from '../integrations/trust/project-entries.js'
 import { isTrusted } from '../integrations/trust/store.js'
 import { WORKFLOW_AUTHORING_SKILL } from '../integrations/workflows/guidance.js'
@@ -2321,6 +2325,15 @@ export interface AgentSession {
 	readonly stopThreadNamed?: (name: string) => boolean
 	/** Pause or resume one project thread. False when the child is not a thread or cannot change. */
 	readonly setThreadPaused?: (viewId: string, paused: boolean) => Promise<boolean>
+	/** The conversation a thread of this name works in, while it has one in this process. */
+	readonly threadViewId?: (name: string) => string | undefined
+	/** The person writes to a thread with no conversation here; open the threads first. */
+	readonly messageThread?: (name: string, text: string) => Promise<void>
+	/**
+	 * Let this project chat's threads start before any thread tool has run in this process. `opts`
+	 * says under which permission mode their asks are decided until the chat next replies.
+	 */
+	readonly openThreads?: (opts?: SendOptions) => Promise<boolean>
 	/** Cut a working teammate's current turn short; it stays on the team and goes idle. False when it is not working. */
 	readonly interruptTeammate?: (viewId: string) => boolean
 	/**
@@ -2331,7 +2344,7 @@ export interface AgentSession {
 	readonly teammateAsking?: (request: {
 		readonly sessionId?: unknown
 		readonly toolCalls?: readonly { readonly id: string }[]
-	}) => { readonly team: string; readonly name: string } | undefined
+	}) => TeammateAsking | undefined
 	readonly subagents?: SubagentActivitySource
 	/** The team of this conversation (members, their states, the shared task list). Absent without teams. */
 	readonly team?: TeamViewSource
@@ -3274,6 +3287,16 @@ export interface AgentSessionOptions {
 	 */
 	readonly overview?: OverviewSource & {
 		readonly mountEverywhere?: boolean
+		/**
+		 * The host can ask the person and reports what ends later (the desktop app): a thread runs in a
+		 * team turn of its own, apart from the chat's reply, its budget and its time limit.
+		 */
+		readonly attended?: boolean
+		/**
+		 * Asks the person one thread's question, under the thread's name. With it a thread is given
+		 * the question tool; absent, a thread decides for itself and says what it assumed.
+		 */
+		readonly askThreadQuestion?: ThreadQuestioner
 		/** What the host knows of the provider's limits and of the project's auto-continue switch, for threads. */
 		readonly threads?: {
 			readonly limitResetAt?: () => number | undefined
@@ -3295,7 +3318,11 @@ export interface AgentSessionOptions {
 	 * app gave when this conversation opened and has since taken away is dropped from the
 	 * conversation's directories, so removing a folder ends access in conversations already open.
 	 */
-	readonly projectFolders?: () => readonly string[]
+	readonly projectFolders?: () => readonly string[] | undefined
+	/** The folders the app had given when this conversation opened, launch arguments included. */
+	readonly appFolders?: readonly string[]
+	/** Told when the app sends the project's folders again, so a removed one leaves running work. */
+	readonly onProjectFoldersSent?: (listener: () => unknown) => () => void
 	/**
 	 * The model and effort the project gives to agents this conversation starts (the Agent tool,
 	 * teammates, a workflow's agents) when the call names none. Read once as the session opens;
@@ -4725,9 +4752,50 @@ export async function createAgentSession(
 	// Bound once the tool servers start, below; a folder added before then is
 	// already in the list the servers are first asked for.
 	const mcpRoots: { changed?: () => void } = {}
-	// The folders the app gave this conversation when it opened; the ones it later takes away leave at
-	// the next turn (`projectBriefSteps` runs once per turn, before the directories are read).
-	const givenByApp = new Set(options.projectFolders?.() ?? [])
+	// The folders the app gave this conversation. One it takes away leaves at once, also from the
+	// work already running; one it adds arrives at the next turn.
+	const givenByApp = new Set(options.appFolders ?? options.projectFolders?.() ?? [])
+	/** The folder lists of the replies running now, each a copy with the turn's own folders added. */
+	const turnRoots = new Set<string[]>()
+	/** Ending the work that a folder taken away may still be in. */
+	let revoking: Promise<unknown> = Promise.resolve()
+	const dropRevokedFolders = (): boolean => {
+		const live = options.projectFolders?.()
+		if (!live) return false
+		const removed = dropRevokedProjectFolders(directories, givenByApp, live)
+		// Losing the folder from the list does not stop a command that is already writing there.
+		if (removed.length > 0) {
+			revoking = Promise.all([jobRegistry?.killOwner(jobOwner), subagentRuntime?.holdThreads?.()])
+			revoking.catch(() => undefined)
+		}
+		for (const roots of turnRoots) {
+			for (const path of removed) {
+				const at = roots.indexOf(path)
+				if (at >= 0) roots.splice(at, 1)
+			}
+		}
+		return removed.length > 0
+	}
+	const stopFolderNews = options.onProjectFoldersSent?.(() => {
+		revoking = Promise.resolve()
+		// A folder given while work runs is for that work too: it is what a card's "for this
+		// project" waits for. A sandbox's binds are fixed when a turn starts, so there it waits.
+		if (sandbox.provider) {
+			if (dropRevokedFolders()) mcpRoots.changed?.()
+		} else takeProjectFolders()
+		return revoking
+	})
+	// Called as a turn starts, before anything copies the list: the query, the sandbox binds and the
+	// environment prompt of that turn carry the folders the project has now.
+	const takeProjectFolders = (): void => {
+		const dropped = dropRevokedFolders()
+		const live = options.projectFolders?.()
+		const added = live ? addGrantedProjectFolders(directories, givenByApp, live) : []
+		for (const roots of turnRoots) {
+			for (const path of added) if (!roots.includes(path)) roots.push(path)
+		}
+		if (dropped || added.length > 0) mcpRoots.changed?.()
+	}
 	const sessionDirectories: SessionDirectories = createSessionDirectories(
 		cwd,
 		directories,
@@ -4900,8 +4968,6 @@ export async function createAgentSession(
 			: []
 	// The project brief the desktop app holds, said again in every request and kept out of the history.
 	const projectBriefSteps = (): PrepareStep[] => {
-		if (options.projectFolders)
-			dropRevokedProjectFolders(directories, givenByApp, options.projectFolders())
 		// An Overview is told what it is, in every request; any other conversation is told nothing.
 		const overview = options.overview ? overviewGate(options.overview) : undefined
 		return [
@@ -4913,7 +4979,11 @@ export async function createAgentSession(
 					.filter(Boolean)
 					.join('\n\n') || undefined,
 			),
-			...extraContextSteps(overview?.ok ? overviewPrompt(overview.project) : undefined),
+			...extraContextSteps(
+				overview?.ok
+					? overviewPrompt(overview.project, { suggests: options.overview?.attended === true })
+					: undefined,
+			),
 		]
 	}
 	// Package presence is not tool reachability. The CLI used to probe and
@@ -6019,11 +6089,14 @@ export async function createAgentSession(
 	// Teammates: a session with a person at it, or a headless host that decides their asks by the
 	// run's permission set (`unattended`).
 	const overviewSource = options.overview
-	// A host with no one at the terminal (the desktop app) that has an Overview decides a thread's asks by
-	// the run's permission set, as a headless run does.
-	const teamsUnattended = options.teams?.unattended ?? (overviewSource ? {} : undefined)
+	const startsThreadsUnasked = overviewSource?.attended === true
+	// A host with no one at the terminal that has an Overview decides a thread's asks by the run's
+	// permission set, as a headless run does, unless it says a person is there to answer them.
+	const teamsUnattended =
+		options.teams?.unattended ?? (overviewSource && !overviewSource.attended ? {} : undefined)
 	const teamsHost =
-		(options.teams || overviewSource) && (options.askUser || teamsUnattended !== undefined)
+		(options.teams || overviewSource) &&
+		(options.askUser || overviewSource?.attended || teamsUnattended !== undefined)
 			? createTeamsHost({
 					config: options.teams?.config ?? (() => undefined),
 					...(options.teams?.env ? { env: options.teams.env } : {}),
@@ -6114,6 +6187,11 @@ export async function createAgentSession(
 					}
 				: {}),
 			...(teamsHost && !options.askUser && teamsUnattended ? { unattendedTeams: true } : {}),
+			...(teamsHost && overviewSource?.attended ? { offlineWorktrees: true } : {}),
+			...(overviewSource?.attended ? { suggestThreads: true } : {}),
+			...(overviewSource?.attended && overviewSource.askThreadQuestion
+				? { askThreadQuestion: overviewSource.askThreadQuestion }
+				: {}),
 			// An operator is watching: agents run in the background by default and
 			// the turn ends without waiting for them.
 			...(options.askUser ? { backgroundByDefault: true } : {}),
@@ -6216,6 +6294,20 @@ export async function createAgentSession(
 			...(options.sandbox?.teardownTimeoutMs !== undefined
 				? { sandboxTeardownTimeoutMs: options.sandbox.teardownTimeoutMs }
 				: {}),
+			// The session's own list, not a copy: a folder taken away leaves the helpers with it.
+			additionalDirectories: () => directories,
+			// A thread reads what the project remembers, bounded and placed as in this conversation:
+			// the curated notes and the index of stored memories.
+			threadContextSteps: async () => {
+				const curated = options.bare ? NO_CURATED_MEMORY : readMemory(undefined, cwd)
+				const stored = await storedMemoryPrompt()
+				if (stored.notice) cliLogger().warn(stored.notice)
+				return [
+					// The project's goal, which the app holds: every conversation of the project reads it.
+					...extraContextSteps(projectBriefPrompt(options.projectBrief?.())),
+					...memoryContextSteps(composeMemoryPrompt(curated), stored.prompt),
+				]
+			},
 			// A child is reviewed through its parent's channel, so the same two
 			// questions reach the same person — or the same refusal.
 			...escalation,
@@ -6240,6 +6332,7 @@ export async function createAgentSession(
 				composeEnvironmentPrompt({
 					...(await readEnvironmentFacts(childCwd)),
 					tools,
+					additionalDirectories: [...directories],
 					// A sub-agent writes into the parent's scratch folder; an ephemeral
 					// session's children are not given one, and a sandbox does not
 					// have the host folder.
@@ -6619,7 +6712,12 @@ export async function createAgentSession(
 							approval,
 							origin?.reviewer?.onPermission,
 							mode,
-							reviewExemptionFor(mode, manager, (input) => sub.launchesReadOnlyAgent(input)),
+							reviewExemptionFor(
+								mode,
+								manager,
+								(input) => sub.launchesReadOnlyAgent(input),
+								startsThreadsUnasked,
+							),
 							{ unattendedSandboxEscape },
 							screenPolicyFor(() => manager),
 							undefined,
@@ -6807,35 +6905,7 @@ export async function createAgentSession(
 			// The turn's signal goes to the screen, so a question nobody is waiting
 			// on any more (the turn was stopped) comes off it.
 			const answer = await ask({ ...request.question, discussable: true }, context?.signal)
-			switch (answer.kind) {
-				case 'answer':
-					return {
-						action: 'answer_question',
-						selectedOptionIds: [...answer.selectedOptionIds],
-						...(answer.freeText !== undefined ? { freeText: answer.freeText } : {}),
-						...(answer.answers
-							? {
-									answers: answer.answers.map((entry) => ({
-										questionId: entry.questionId,
-										selectedOptionIds: [...entry.selectedOptionIds],
-										...(entry.freeText !== undefined ? { freeText: entry.freeText } : {}),
-									})),
-								}
-							: {}),
-						questionId: request.question.questionId,
-					}
-				case 'abort':
-					return { action: 'abort', reason: 'The user declined to answer.' }
-				case 'discuss':
-					return {
-						action: 'answer_question',
-						selectedOptionIds: [],
-						discuss: true,
-						questionId: request.question.questionId,
-					}
-				default:
-					return { action: 'continue' }
-			}
+			return questionDecision(request.question.questionId, answer)
 		}
 		// The park request carries the turn of the call that asked; the
 		// handler above routes by the question, not by the turn, and no durable
@@ -7722,6 +7792,7 @@ export async function createAgentSession(
 	const ephemeralScopeKey = (value: SessionScope): string =>
 		JSON.stringify([value.tenantId, value.projectId, value.topicId, value.sessionId])
 	const operations = new SessionOperationOwner(async () => {
+		stopFolderNews?.()
 		reasoningLookup.abort()
 		// What the last turns learned is curated before the runtime closes under it.
 		await curation?.dispose()
@@ -8019,6 +8090,7 @@ export async function createAgentSession(
 			// A turn parked on a question and resumed here belongs to a conversation
 			// whose skills had hooks: they are back before the parked call goes on.
 			await putSkillHooksBack(entry.sessionId, true)
+			takeProjectFolders()
 			const curatedMemory = options.bare ? NO_CURATED_MEMORY : readMemory(undefined, cwd)
 			for (const notice of formatMemoryDiagnostics(curatedMemory)) cliLogger().warn(notice)
 			const storedMemory = await storedMemoryPrompt()
@@ -8108,6 +8180,7 @@ export async function createAgentSession(
 									mode,
 									liveManager(),
 									(input) => subagentRuntime?.launchesReadOnlyAgent(input) === true,
+									startsThreadsUnasked,
 								),
 								{ unattendedSandboxEscape },
 								reviewHold.reason,
@@ -8125,6 +8198,7 @@ export async function createAgentSession(
 									mode,
 									liveManager(),
 									(input) => subagentRuntime?.launchesReadOnlyAgent(input) === true,
+									startsThreadsUnasked,
 								),
 								{ unattendedSandboxEscape },
 								screenPolicyFor(() => liveManager()),
@@ -8263,7 +8337,9 @@ export async function createAgentSession(
 					}),
 					announceApprovalPolicyChange: false,
 					workingDirectory: cwd,
-					...(directories.length > 0 ? { additionalDirectories: [...directories] } : {}),
+					...(directories.length > 0 || options.projectFolders
+						? { additionalDirectories: directories }
+						: {}),
 					...(resumePlanPath ? { allowedFiles: [resumePlanPath] } : {}),
 					...escalation,
 					// No `onPermission`: there is nobody at a drainer's terminal, so a
@@ -8954,6 +9030,56 @@ export async function createAgentSession(
 					stopThreadNamed: (name: string) => subagentRuntime?.stopThreadNamed?.(name) ?? false,
 					setThreadPaused: async (viewId: string, paused: boolean) =>
 						(await subagentRuntime?.setThreadPaused?.(viewId, paused)) ?? false,
+					threadViewId: (name: string) => subagentRuntime?.threadViewId?.(name),
+					messageThread: async (name: string, text: string) => {
+						if (!subagentRuntime?.messageThread) throw new Error('Delegation is unavailable.')
+						await subagentRuntime.messageThread(name, text)
+					},
+					openThreads: (opts?: SendOptions) =>
+						operations.promise(undefined, async (signal) => {
+							const runtime = subagentRuntime
+							if (!runtime?.openThreads) return false
+							const turnScope = { ...scope }
+							const turnId = generateTurnId()
+							const control = createLiveModeControl({
+								initial: opts?.permissionMode ?? options.permissionMode ?? 'prompt',
+								...(opts?.currentPermissionMode ? { read: opts.currentPermissionMode } : {}),
+								handlerFor: (mode) =>
+									makeResumeHandler(
+										approval,
+										opts?.onPermission,
+										mode,
+										reviewExemptionFor(
+											mode,
+											manager,
+											(input) => runtime.launchesReadOnlyAgent(input),
+											startsThreadsUnasked,
+										),
+										{ unattendedSandboxEscape },
+										screenPolicyFor(() => manager),
+										undefined,
+										reviewExtras(),
+									),
+							})
+							liveModeControls.add(control)
+							delegationScopes.set(turnId, turnScope)
+							delegatedResumeHandlers.set(turnId, control.handler)
+							delegatedReviewAllowedCalls.set(turnId, control.reviewAllowedCalls)
+							try {
+								await prepareProviderCredential(signal)
+								signal.throwIfAborted()
+								return await runtime.openThreads(turnId, {
+									sessionId: turnScope.sessionId,
+									...(screensConfig !== undefined ? { toolResultGuardrails: screensConfig } : {}),
+								})
+							} finally {
+								// The team turn keeps the handler itself; this turn owns nothing after here.
+								liveModeControls.delete(control)
+								delegationScopes.delete(turnId)
+								delegatedResumeHandlers.delete(turnId)
+								delegatedReviewAllowedCalls.delete(turnId)
+							}
+						}),
 					interruptTeammate: (viewId: string) =>
 						subagentRuntime?.interruptTeammate(viewId) ?? false,
 					teammateAsking: (request) => subagentRuntime?.teammateAsking(request),
@@ -8971,8 +9097,11 @@ export async function createAgentSession(
 										approval,
 										opts?.onPermission,
 										mode,
-										reviewExemptionFor(mode, manager, (input) =>
-											runtime.launchesReadOnlyAgent(input),
+										reviewExemptionFor(
+											mode,
+											manager,
+											(input) => runtime.launchesReadOnlyAgent(input),
+											startsThreadsUnasked,
 										),
 										{ unattendedSandboxEscape },
 										screenPolicyFor(() => manager),
@@ -9446,6 +9575,7 @@ export async function createAgentSession(
 					quietStretch?.turnStarted()
 					// The faster-model suggestion follows only a turn that used the screen itself.
 					screenUsed = false
+					takeProjectFolders()
 					// Per-send membership: neither another send nor delegated sessions
 					// inherit an addition made below (an extra toolset). No
 					// fork — an extra toolset for this send only, alongside the
@@ -9591,6 +9721,7 @@ export async function createAgentSession(
 											mode,
 											runManager,
 											(input) => subagentRuntime?.launchesReadOnlyAgent(input) === true,
+											startsThreadsUnasked,
 										),
 										{ unattendedSandboxEscape },
 										opts.reviewHold.reason,
@@ -9605,6 +9736,7 @@ export async function createAgentSession(
 											mode,
 											runManager,
 											(input) => subagentRuntime?.launchesReadOnlyAgent(input) === true,
+											startsThreadsUnasked,
 										),
 										{ unattendedSandboxEscape },
 										screenPolicyFor(() => runManager),
@@ -10336,8 +10468,9 @@ export async function createAgentSession(
 								}
 							}
 						}
+						const roots = [...directories]
+						turnRoots.add(roots)
 						try {
-							const roots = [...directories]
 							if (generatedImagesAvailable()) {
 								const sessionId = String(turnScope.sessionId)
 								const directory =
@@ -10413,7 +10546,9 @@ export async function createAgentSession(
 								...(goalConfirmation ? { goalConfirmation } : {}),
 								...(options.handBack === true ? { handBack: true } : {}),
 								workingDirectory: cwd,
-								...(roots.length > 0 ? { additionalDirectories: roots } : {}),
+								...(roots.length > 0 || options.projectFolders
+									? { additionalDirectories: roots }
+									: {}),
 								...(planPath ? { allowedFiles: [planPath] } : {}),
 								escalation,
 								limits: turnLimits,
@@ -10588,6 +10723,7 @@ export async function createAgentSession(
 							}
 							if (screenUsed && finished && !signal?.aborted) void fastModelOffer.offer()
 						} finally {
+							turnRoots.delete(roots)
 							for (const turnId of claimed) {
 								if (capturedAuthority && goalAuthorities.get(turnId) === capturedAuthority) {
 									goalAuthorities.delete(turnId)
@@ -12008,7 +12144,7 @@ async function* runTurn({
 			...(opts?.durableInbound ? { durableInbound: opts.durableInbound } : {}),
 			...(completionInbox ? { completionInbox } : {}),
 			workingDirectory,
-			...(additionalDirectories?.length ? { additionalDirectories } : {}),
+			...(additionalDirectories ? { additionalDirectories } : {}),
 			...(allowedFiles?.length ? { allowedFiles } : {}),
 			...(escalation ?? {}),
 			// The exemption reads `tools` at decision time, so it sees the task
@@ -12398,6 +12534,8 @@ export function reviewExemptionFor(
 	mode: PermissionMode,
 	manager: Pick<ToolManager, 'get' | 'sourceOf' | 'has'>,
 	launchesReadOnlyAgent: (input: unknown) => boolean,
+	/** A project chat whose screen shows each thread as it starts, and takes a thread's own asks. */
+	startsThreadsUnasked = false,
 ): (name: string, input: unknown) => boolean {
 	const exemptLookup = withRuntimeMountedTools(manager)
 	return (name, input) =>
@@ -12406,6 +12544,12 @@ export function reviewExemptionFor(
 		// `plan` is the one mode it is for. Outside it the tool refuses by itself.
 		(name === EXIT_PLAN_MODE_TOOL_NAME && manager.has(EXIT_PLAN_MODE_TOOL_NAME)) ||
 		(mode !== 'strict' && name === AGENT_LAUNCH_TOOL && launchesReadOnlyAgent(input)) ||
+		// Starting a thread changes nothing by itself: what the thread does is asked as it does it.
+		(startsThreadsUnasked &&
+			mode !== 'strict' &&
+			mode !== 'plan' &&
+			name === START_THREAD_TOOL &&
+			manager.has(START_THREAD_TOOL)) ||
 		(mode !== 'strict' && mode !== 'plan' && confirmsItself(name, input)) ||
 		((mode === 'prompt' || mode === 'accept-edits') &&
 			MEMORY_WRITE_TOOLS.has(name) &&

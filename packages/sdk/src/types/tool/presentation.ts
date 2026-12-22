@@ -284,6 +284,29 @@ export type ToolFacts =
 			 */
 			readonly note?: string
 	  }
+	| {
+			/**
+			 * A thread of a project that this call started, so a host can draw it as what it is and
+			 * find it again in its own list of threads.
+			 */
+			readonly kind: 'thread'
+			/** What the thread tools and the host's thread list call it. */
+			readonly name: string
+			/** The words the person sees for it. */
+			readonly title: string
+	  }
+	| {
+			/**
+			 * Threads a call offered to the person without starting any: a host draws each with a way
+			 * to start it, and the press comes back as the person's own message.
+			 */
+			readonly kind: 'thread_suggestions'
+			readonly items: readonly {
+				readonly title: string
+				/** A line about the work, when there is more to say than the title. */
+				readonly summary?: string
+			}[]
+	  }
 
 /** The same shapes, for what a call produced. */
 export type ToolResultView = ToolCallView

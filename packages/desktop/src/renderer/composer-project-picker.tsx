@@ -11,8 +11,6 @@ import {
 import { ComposerControl, ComposerControlChevron } from './composer-control.js'
 import { CheckIcon, FolderIcon, FolderPlusIcon, MonitorIcon, SearchIcon, XIcon } from './icons.js'
 import { commitsOnKey, committableProject } from './picker-commit.js'
-import { useProjectAccess } from './project-access-store.js'
-import { footerPlace } from './project-folder-strip-model.js'
 import { foldedIncludes } from './text-fold.js'
 import { Button } from './ui/button.js'
 import { Input } from './ui/input.js'
@@ -43,7 +41,6 @@ export function ComposerProjectPicker({
 }) {
 	const [open, setOpen] = useState(false)
 	const [query, setQuery] = useState('')
-	const access = useProjectAccess(projectId || undefined)
 	useEffect(() => {
 		if (projectId) {
 			setOpen(false)
@@ -56,12 +53,6 @@ export function ComposerProjectPicker({
 		(project) =>
 			!project.isChat && (!search || foldedIncludes(`${project.name} ${project.path}`, search)),
 	)
-	// A project with no folder says so: "This computer" would claim a folder it does not have.
-	const place = footerPlace(
-		choices.find((project) => project.id === projectId),
-		access,
-		computerLabel,
-	)
 	const label = (
 		<>
 			<FolderIcon className="size-3.5" />
@@ -71,7 +62,7 @@ export function ComposerProjectPicker({
 				</span>
 				<span className="composer-project-place">
 					{' · '}
-					{place}
+					{computerLabel}
 				</span>
 			</span>
 		</>
@@ -79,7 +70,7 @@ export function ComposerProjectPicker({
 	const control = (
 		<ComposerControl
 			size="xs"
-			aria-label="Choose project folder"
+			aria-label="Choose project"
 			className="composer-project-control"
 			title={projectPath}
 		/>
@@ -88,7 +79,7 @@ export function ComposerProjectPicker({
 		const fallback = (
 			<ComposerControl
 				size="xs"
-				aria-label={onCreateProject ? ADD_PROJECT_LABEL : 'Choose project folder'}
+				aria-label={onCreateProject ? ADD_PROJECT_LABEL : 'Choose project'}
 				className="composer-project-control"
 				title={projectPath}
 				onClick={onCreateProject ? undefined : onOpenProject}

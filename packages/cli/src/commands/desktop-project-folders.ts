@@ -5,6 +5,8 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 export const MOST_PROJECT_FOLDERS = 16
 
 const folders = new Map<string, readonly string[]>()
+const listeners = new Map<string, Set<() => unknown>>()
+const settling = new Map<string, Promise<unknown>>()
 
 /**
  * Folders the desktop application added to a project besides its own, checked here once more:
@@ -48,9 +50,38 @@ export function resolveProjectFolders(cwd: string, raw: readonly unknown[]): str
 /** Remembers the extra folders for the project this host serves; the next conversation opened reads them. */
 export function setProjectFolders(cwd: string, raw: readonly unknown[]): string[] {
 	const kept = resolveProjectFolders(cwd, raw)
-	if (kept.length === 0) folders.delete(cwd)
-	else folders.set(cwd, kept)
+	// An empty list is kept too: it says the person took the last folder away.
+	folders.set(cwd, kept)
+	// Told now, not at the next turn: a reply or thread already running loses a removed folder.
+	const told = Promise.all([...(listeners.get(cwd) ?? [])].map(async (listener) => listener()))
+	// Read by whoever waits below; a caller that does not wait must not leave it unhandled.
+	told.catch(() => undefined)
+	settling.set(cwd, told)
 	return kept
+}
+
+/**
+ * Settles when the work a removed folder held has ended, for the list `cwd` was last sent. Rejects
+ * when something could not be stopped.
+ */
+export async function projectFoldersSettled(cwd: string): Promise<void> {
+	await settling.get(cwd)
+}
+
+/** Told each time the app sends the folders of `cwd`. Returns how to stop being told. */
+export function onProjectFoldersSent(cwd: string, listener: () => unknown): () => void {
+	const set = listeners.get(cwd) ?? new Set<() => unknown>()
+	set.add(listener)
+	listeners.set(cwd, set)
+	return () => {
+		set.delete(listener)
+		if (set.size === 0 && listeners.get(cwd) === set) listeners.delete(cwd)
+	}
+}
+
+/** What the app last sent for `cwd`; undefined while it has sent nothing to this host. */
+export function sentProjectFolders(cwd: string): readonly string[] | undefined {
+	return folders.get(cwd)
 }
 
 /** The extra folders a conversation opened in `cwd` now starts with. */

@@ -3,6 +3,7 @@ import { Menu } from '@base-ui/react/menu'
 import { Fragment, type KeyboardEvent, type ReactElement, type ReactNode, useRef } from 'react'
 import {
 	ArchiveIcon,
+	CodeIcon,
 	FolderOpenIcon,
 	MoreHorizontalIcon,
 	PencilIcon,
@@ -10,6 +11,7 @@ import {
 	PinOffIcon,
 	RefreshIcon,
 	SettingsIcon,
+	TerminalIcon,
 	XIcon,
 } from './icons.js'
 import { Button } from './ui/button.js'
@@ -34,6 +36,11 @@ export interface ProjectRowActions {
 	onOpenFolder?: () => void
 	/** The item's words, by platform; absent reads "Open in File Manager". */
 	openFolderLabel?: string
+	/** Open the folder in the person's editor, named by `editorLabel`. */
+	onOpenEditor?: () => void
+	editorLabel?: string
+	/** Open a terminal in the folder. */
+	onOpenTerminal?: () => void
 	/** Archive every chat of the project; the caller confirms and performs it. */
 	onArchiveChats?: () => void
 	/** There is nothing to archive: the item stays and reads as unavailable. */
@@ -62,7 +69,9 @@ function ProjectMenuItems({
 		pin: actions.onPin,
 		edit: actions.onEdit,
 		settings: actions.onSettings,
+		editor: actions.onOpenEditor,
 		open: actions.onOpenFolder,
+		terminal: actions.onOpenTerminal,
 		archive: actions.onArchiveChats,
 		archived: actions.onArchived,
 		// Restart stays open-ended: it keeps the menu's focus handling as before.
@@ -73,7 +82,9 @@ function ProjectMenuItems({
 		pin: actions.pinned ? PinOffIcon : PinIcon,
 		edit: PencilIcon,
 		settings: SettingsIcon,
+		editor: CodeIcon,
 		open: FolderOpenIcon,
+		terminal: TerminalIcon,
 		archive: ArchiveIcon,
 		archived: ArchiveIcon,
 		restart: RefreshIcon,

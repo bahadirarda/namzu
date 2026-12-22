@@ -3,6 +3,7 @@ export type UpdateBlocker =
 	| 'turn-running'
 	| 'permission-pending'
 	| 'background-work'
+	| 'thread-working'
 	| 'dialog-open'
 	| 'typing-unsaved'
 	| 'computer-session'
@@ -72,6 +73,7 @@ export const updateBlockerText: Record<UpdateBlocker, string> = {
 	'turn-running': 'A reply is still running',
 	'permission-pending': 'A permission request is waiting for an answer',
 	'background-work': 'Background work is still running',
+	'thread-working': 'A project’s thread is still working',
 	'dialog-open': 'A dialog is open',
 	'typing-unsaved': 'You are typing',
 	'computer-session': 'A Pal’s computer is open',

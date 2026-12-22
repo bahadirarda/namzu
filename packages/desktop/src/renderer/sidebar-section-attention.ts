@@ -2,7 +2,7 @@ import {
 	type BackgroundWorkStatus,
 	freshBackgroundWorkStatus,
 } from '../shared/background-work-protocol.js'
-import type { ThreadState } from '../shared/projection.js'
+import { type ThreadState, outlivesTurn } from '../shared/projection.js'
 import type { ConversationView } from '../shared/protocol.js'
 
 /** True when a conversation has a running or attention-needing background job worth showing. */
@@ -45,7 +45,12 @@ export function conversationsAttention(
 	for (const view of rows) {
 		if (unread?.has(view.id)) fresh += 1
 		const thread = threads[view.id]
-		if (thread?.running && thread.permissions.length > 0) waiting += 1
+		if (
+			thread &&
+			thread.permissions.length > 0 &&
+			(thread.running || thread.permissions.some(outlivesTurn))
+		)
+			waiting += 1
 		else if (thread?.running || hasVisibleBackgroundWork(view, backgroundWork?.[view.id]))
 			running += 1
 	}

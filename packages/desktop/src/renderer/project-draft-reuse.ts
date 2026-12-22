@@ -33,14 +33,15 @@ export const EMPTY_CONVERSATION_TITLE = 'New conversation'
 export function emptyProjectConversation(
 	conversations: readonly Pick<
 		ConversationView,
-		'id' | 'projectId' | 'palId' | 'title' | 'updatedAt'
+		'id' | 'projectId' | 'palId' | 'title' | 'updatedAt' | 'overview'
 	>[],
 	projectId: string,
 ): string | undefined {
 	let best: (typeof conversations)[number] | undefined
 	for (const item of conversations) {
-		if (item.projectId !== projectId || item.palId || item.title !== EMPTY_CONVERSATION_TITLE)
-			continue
+		// The project's own chat is never taken for a draft, whatever its project is called.
+		if (item.projectId !== projectId || item.palId || item.overview) continue
+		if (item.title !== EMPTY_CONVERSATION_TITLE) continue
 		if (!best || item.updatedAt > best.updatedAt) best = item
 	}
 	return best?.id

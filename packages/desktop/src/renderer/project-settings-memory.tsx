@@ -10,9 +10,9 @@ import { plainErrorText } from './plain-error.js'
 import { ProjectGroup } from './project-settings-group.js'
 import {
 	counterText,
-	cutToLimit,
 	memoryAssistState,
 	projectMemoryRows,
+	tooLongText,
 	updatedText,
 } from './project-settings-model.js'
 import type { ProjectSectionProps } from './project-settings-sections.js'
@@ -53,6 +53,8 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 	const saveInstructions = async () => {
 		if (!api?.saveProjectInstructions || !instructions || draft === undefined) return
 		if (draft === instructions.text) return setDraft(undefined)
+		// Kept on screen until it fits; the line under the field says so.
+		if (draft.length > PROJECT_INSTRUCTIONS_LIMIT) return
 		try {
 			const outcome = await api.saveProjectInstructions(projectId, draft, instructions.revision)
 			const fresh = await api.projectInstructions?.(projectId)
@@ -107,13 +109,16 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 					placeholder="For example: answer in short plain sentences"
 					onChange={(event) => {
 						setSaved(false)
-						setDraft(cutToLimit(event.target.value, PROJECT_INSTRUCTIONS_LIMIT))
+						setDraft(event.target.value)
 					}}
 					onBlur={() => void saveInstructions()}
 				/>
 				<span className="project-settings-count">
 					{counterText(shown.length, PROJECT_INSTRUCTIONS_LIMIT)}
 				</span>
+				{tooLongText(shown.length, PROJECT_INSTRUCTIONS_LIMIT) && (
+					<p>{tooLongText(shown.length, PROJECT_INSTRUCTIONS_LIMIT)}</p>
+				)}
 				{instructions?.locked && (
 					<p>The instructions file is a link or a folder, so it can only be changed by hand.</p>
 				)}

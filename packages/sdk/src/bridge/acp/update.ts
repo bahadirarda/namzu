@@ -186,7 +186,12 @@ export function toAcpSessionUpdate(
 
 		case 'tool_completed': {
 			let facts = event.facts
-			if (facts?.kind === 'delegate') facts = admitToolFacts(facts)
+			if (
+				facts?.kind === 'delegate' ||
+				facts?.kind === 'thread' ||
+				facts?.kind === 'thread_suggestions'
+			)
+				facts = admitToolFacts(facts)
 			else if (facts?.kind === 'search' || facts?.kind === 'list') {
 				const { sample, ...search } = facts
 				const admitted = admitSearchSample(sample)

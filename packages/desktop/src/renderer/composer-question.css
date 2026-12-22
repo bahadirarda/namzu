@@ -316,3 +316,8 @@
 .question-send:focus-visible {
 	background-color: var(--focus-tint);
 }
+/* Which thread asks, above the question. */
+.question-card > .approval-asker {
+	margin-bottom: 4px;
+	font-size: var(--text-caption);
+}

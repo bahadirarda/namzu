@@ -4,8 +4,8 @@ import { useGiveFolderAccess } from './give-folder-access.js'
 import { FolderIcon, FolderPlusIcon } from './icons.js'
 import { middleEllipsis, tildePath } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
-import { publishProjectAccess } from './project-access-store.js'
-import { baseName, startLabel } from './project-folder-strip-model.js'
+import { publishProjectAccess, subscribeProjectAccess } from './project-access-store.js'
+import { baseName } from './project-folder-strip-model.js'
 import { ProjectGroup, ProjectSelect } from './project-settings-group.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { Button } from './ui/button.js'
@@ -14,7 +14,7 @@ import './project-settings-environment.css'
 export const COMPUTER_OFF_COPY = {
 	title: 'Turn off access to your computer?',
 	description:
-		'Conversations in this project will not be able to use your apps, screen or browser windows, and the folders you gave access to will need your approval again. Work started in them stops. A reply that is working may be refused partway.',
+		'Conversations in this project will not be able to use your apps, screen or browser windows, and the folders you gave access to will need your approval again. If you gave access to a folder, replies running in this project stop.',
 	confirm: 'Turn off',
 	cancel: 'Cancel',
 } as const
@@ -23,7 +23,7 @@ export const COMPUTER_OFF_COPY = {
 export function removeFolderCopy(folder: string) {
 	return {
 		title: 'Remove this folder?',
-		description: `Anything Namzu started in ${folder} from this project stops now. Namzu will ask before using it again, unless it is inside another folder you gave access to.`,
+		description: `Replies running in this project stop now, and so do the commands left running, since any of them may be using ${folder}. Working threads are paused; you can resume them. Namzu will ask before using the folder again, unless it is inside another folder you gave access to.`,
 		confirm: 'Remove',
 		cancel: 'Cancel',
 	}
@@ -31,7 +31,7 @@ export function removeFolderCopy(folder: string) {
 
 /** The line under the folder list: what a grant covers and what it does not change. */
 export const FOLDERS_NOTE =
-	'A folder covers the folders inside it. Your permission mode still decides what asks first. Removing a folder stops work started in it.'
+	'A folder covers the folders inside it. Your permission mode still decides what asks first. Removing a folder stops what is running in this project.'
 
 /** Project settings, Environment: the computer switch and the folders Namzu may use without asking. */
 export function ProjectSettingsEnvironment({ projectId }: { projectId: string }) {
@@ -59,6 +59,11 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 			live = false
 		}
 	}, [projectId])
+	// A folder given or taken away elsewhere in the window (a card, Edit project) shows here too.
+	useEffect(
+		() => subscribeProjectAccess((id, next) => id === projectId && setView(next)),
+		[projectId],
+	)
 	const api = typeof window === 'undefined' ? undefined : window.namzu
 	const run = async (action: () => Promise<ProjectAccessView | null> | undefined, what: string) => {
 		if (busy) return
@@ -86,9 +91,6 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 		)
 	const granted = view.folders.filter((folder) => !folder.own).length
 	const full = view.folders.length >= view.limit
-	const choices = view.folders.filter((folder) => folder.state === 'active')
-	const startValue =
-		view.start.kind === 'ask' ? 'ask' : view.start.kind === 'folder' ? view.start.path : ''
 	return (
 		<div className="project-environment" data-project-environment>
 			{error && (
@@ -126,8 +128,8 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 				title="Folders Namzu can use without asking"
 				description={
 					view.folderless
-						? 'Namzu can go to these folders without asking first. Your permission mode still decides each edit and command. This project has no folder of its own: a conversation that uses none works in the project’s own files.'
-						: 'Namzu can go to these folders without asking first. Your permission mode still decides each edit and command. This project’s own folder is always included.'
+						? 'Namzu can go to these folders without asking first. Your permission mode still decides each edit and command. This project has no folder of its own: new conversations work in the folder marked Default, or in the project’s own files while there is none.'
+						: 'Namzu can go to these folders without asking first. Your permission mode still decides each edit and command. This project’s own folder is always included, and new conversations work in the folder marked Default.'
 				}
 				action={
 					<Button
@@ -232,41 +234,17 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 				{view.stopped !== undefined && view.stopped > 0 && (
 					<p className="settings-note" data-project-stopped>
 						{view.stopped === 1
-							? 'One conversation that was working in it stopped.'
-							: `${view.stopped} conversations that were working in it stopped.`}
+							? 'One reply that was running stopped.'
+							: `${view.stopped} replies that were running stopped.`}
 					</p>
 				)}
 				{view.restartNeeded && (
 					<p className="settings-note" data-project-restart-needed>
-						New conversations use this list now. A folder you removed leaves open conversations at
-						their next message; a folder you added reaches them after this project’s engine restarts
-						(Advanced).
+						This project’s engine has not confirmed this list. It uses it once it restarts
+						(Advanced); until then it may still use a folder you removed.
 					</p>
 				)}
 			</ProjectGroup>
-			{choices.length > 0 && (
-				<ProjectGroup
-					id="pe-default-folder"
-					title="Default folder"
-					description="Where new conversations start. Choose Ask every time to pick a folder for each one."
-					action={
-						<ProjectSelect
-							label="Default folder"
-							value={startValue}
-							disabled={busy}
-							options={[
-								...choices.map((folder) => ({ value: folder.path, label: baseName(folder.path) })),
-								{ value: 'ask', label: 'Ask every time' },
-								...(startValue === '' ? [{ value: '', label: startLabel(view.start) }] : []),
-							]}
-							onChange={(next) => {
-								if (next === '') return
-								void run(() => api?.setProjectStart?.(projectId, next), 'set the default')
-							}}
-						/>
-					}
-				/>
-			)}
 			{give.dialog}
 			{removing && (
 				<SettingsConfirmDialog

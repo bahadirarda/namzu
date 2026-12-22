@@ -93,6 +93,7 @@ import { StateFileUnreadableError } from '../integrations/state/state-file.js'
 import { createSavedAgentHistory } from '../integrations/subagents/saved-agents.js'
 import { THREAD_ONLY_PREFIX } from '../integrations/threads/controller.js'
 import { linkedThreadSession } from '../integrations/threads/link.js'
+import { carriedWords, typedWords } from '../integrations/threads/person.js'
 import { threadTaskOf } from '../integrations/threads/prompt.js'
 import {
 	isTrusted,
@@ -165,7 +166,8 @@ import {
 import { createDesktopSkillActions } from './desktop-host-skills.js'
 import { LIMITS_REFRESH_METHOD, type LimitsFeed } from './desktop-limits-feed.js'
 import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.js'
-import { setProjectFolders } from './desktop-project-folders.js'
+import { THREADS_OPEN_METHOD } from './desktop-project-context.js'
+import { projectFoldersSettled, setProjectFolders } from './desktop-project-folders.js'
 import { storedContextReport } from './desktop-stored-context.js'
 import { readDesktopSavedCost } from './desktop-usage-feed.js'
 import { USAGE_REPORT_METHOD, buildUsageReport, readUsageRequest } from './desktop-usage-report.js'
@@ -1970,12 +1972,17 @@ export function createDesktopHostExtensions(
 			}
 			return { cwd, trusted: true }
 		},
-		'namzu/project/folders': (params: Record<string, unknown>) => {
+		'namzu/project/folders': async (params: Record<string, unknown>) => {
 			if (text(params, 'cwd', 32768) !== cwd)
 				throw new Error('Folder list does not match this project.')
 			if (!Array.isArray(params.folders)) throw new Error('Invalid folders.')
 			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
-			return { cwd, folders: setProjectFolders(cwd, params.folders) }
+			const folders = setProjectFolders(cwd, params.folders)
+			// Answered once a removed folder is out of reach: the threads paused, their commands over.
+			await projectFoldersSettled(cwd)
+			// `whole`: this list replaces the one the engine was launched with and reaches open
+			// conversations, so the app need not restart it.
+			return { cwd, folders, whole: true }
 		},
 		'namzu/project/untrust': (params: Record<string, unknown>) => {
 			if (params.confirmed !== true || text(params, 'cwd', 32768) !== cwd)
@@ -3227,6 +3234,22 @@ export function createDesktopHostExtensions(
 					},
 				}
 			: {}),
+		...(runtime.openThreads
+			? {
+					[THREADS_OPEN_METHOD]: async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => !['sessionId', 'permissionMode'].includes(key)))
+							throw new Error('Opening threads accepts only sessionId and permissionMode.')
+						if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+						const mode =
+							params.permissionMode === undefined ? undefined : text(params, 'permissionMode')
+						if (mode !== undefined && !isPermissionMode(mode))
+							throw new Error('Invalid permission mode.')
+						return {
+							opened: await runtime.openThreads?.(await ownedSession(params), cwd, mode),
+						}
+					},
+				}
+			: {}),
 		/** The person's answer to a question the agent asked; see `acp-desktop-question.ts`. */
 		...(runtime.answerQuestion
 			? {
@@ -3318,9 +3341,14 @@ export function createDesktopHostExtensions(
 					savedThread && linkedId && isEntityId(linkedId, 'session')
 						? await history.transcript(asSessionId(linkedId)).catch(() => undefined)
 						: undefined
+				// What the thread did in a worktree of its own, shown beside its transcript.
+				const copies = (params.cursor as number | undefined)
+					? undefined
+					: await runtime.threadCopies?.(id, childText)
 				if (savedThread && !linkedTranscript) {
 					const saved = savedThread
 					return {
+						...(copies ? { copies } : {}),
 						messages: [
 							{
 								role: 'user' as const,
@@ -3369,7 +3397,7 @@ export function createDesktopHostExtensions(
 							role: message.role,
 							text:
 								typeof message.content === 'string'
-									? message.content.slice(0, 4_000)
+									? typedWords(message.content).slice(0, 4_000)
 									: '[Media message]',
 							messageId: message.id,
 							...(phase ? { phase } : {}),
@@ -3386,9 +3414,6 @@ export function createDesktopHostExtensions(
 						text: left,
 						messageId: 'thread-result' as MessageId,
 					})
-				const start = (params.cursor as number | undefined) ?? 0
-				const rows = display.slice(start, start + 50)
-				const end = start + rows.length
 				const live = runtime.liveAgents?.(id)?.find((row) => row.sessionId === child)
 				// The task the child was given: its first message, which the list above leaves out.
 				const first = messages.find((message) => message.role === 'user' && !message.source)
@@ -3396,10 +3421,23 @@ export function createDesktopHostExtensions(
 					first && typeof first.content === 'string' ? first.content.slice(0, 16_000) : undefined
 				// A thread's first message holds Namzu's framing around what the project chat wrote: the
 				// marked task is sent on its own, from the whole message, so a long goal cannot cut it off.
-				const threadTask =
-					first && typeof first.content === 'string'
-						? threadTaskOf(first.content)?.slice(0, 16_000)
-						: undefined
+				const whole =
+					first && typeof first.content === 'string' ? threadTaskOf(first.content) : undefined
+				// A closed thread the person wrote to carries their words in its brief: they are shown
+				// as the person's message, under the task.
+				const carried = whole === undefined ? undefined : carriedWords(whole)
+				const threadTask = (carried?.task ?? whole)?.slice(0, 16_000)
+				if (carried && first) {
+					const at = display.findIndex((row) => row.messageId === first.id)
+					display.splice(at + 1, 0, {
+						role: 'user' as const,
+						text: carried.words.slice(0, 4_000),
+						messageId: 'thread-person' as MessageId,
+					})
+				}
+				const start = (params.cursor as number | undefined) ?? 0
+				const rows = display.slice(start, start + 50)
+				const end = start + rows.length
 				return {
 					messages: rows,
 					work: historyWork(records, rows),
@@ -3407,6 +3445,7 @@ export function createDesktopHostExtensions(
 					...(end < display.length ? { nextCursor: end } : {}),
 					...(start === 0 && task ? { task } : {}),
 					...(start === 0 && threadTask ? { threadTask } : {}),
+					...(copies ? { copies } : {}),
 					...(live
 						? {
 								status: live.status,

@@ -65,8 +65,7 @@
 	font-weight: var(--weight-text);
 	color: var(--muted-foreground);
 }
-.project-threads-list ul,
-.context-folders {
+.project-threads-list ul {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
@@ -204,6 +203,48 @@
 .thread-row-actions:empty {
 	display: none;
 }
+/* A thread that finished since the person last looked. */
+.thread-row[data-unread] .thread-row-title {
+	font-weight: 700;
+}
+.thread-row[data-unread] .thread-row-dot {
+	background: var(--primary);
+}
+.thread-row[data-unread] .thread-row-tag[data-tag="unread"] {
+	background: var(--update-surface);
+	color: var(--update-foreground);
+}
+.thread-row-check {
+	flex: none;
+	width: 12px;
+	height: 12px;
+	color: var(--muted-foreground);
+}
+.thread-row[data-resolved] .thread-row-step,
+.thread-row[data-resolved] .thread-row-tags {
+	display: none;
+}
+.thread-row[data-resolved] .thread-row-main {
+	padding-bottom: 6px;
+}
+.project-threads-resolved {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+.project-threads-resolved svg {
+	width: 12px;
+	height: 12px;
+}
+.project-threads-resolved[aria-expanded="false"] svg {
+	transform: rotate(-90deg);
+}
 
 .project-context {
 	display: flex;
@@ -244,126 +285,6 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
 }
-.context-card-sample {
-	margin-top: 4px;
-	padding-top: 6px;
-	border-top: 1px solid var(--border);
-	color: var(--muted-foreground);
-	font-family: var(--font-mono, monospace);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
-	overflow-wrap: anywhere;
-	white-space: pre-wrap;
-}
-.project-context-group {
-	margin-top: 10px;
-}
-.project-context-link {
-	border: 0;
-	background: transparent;
-	color: var(--muted-foreground);
-	font: inherit;
-	cursor: pointer;
-}
-.project-context-link:hover {
-	color: var(--foreground);
-}
-.context-nofolder {
-	padding: 12px;
-	border: 1px dashed var(--border);
-	border-radius: var(--radius-lg);
-	color: var(--muted-foreground);
-}
-.context-nofolder p {
-	margin: 0;
-}
-.context-nofolder-title {
-	margin-bottom: 4px !important;
-	color: var(--foreground);
-	font-weight: var(--weight-control);
-}
-.context-folders li {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 8px;
-	padding: 10px 12px;
-	border: 1px solid var(--border);
-	border-radius: var(--radius-lg);
-}
-.context-folder-icon {
-	flex: none;
-	width: 16px;
-	height: 16px;
-	color: var(--muted-foreground);
-}
-.context-folder-text {
-	display: flex;
-	flex: 1;
-	flex-direction: column;
-	min-width: 0;
-}
-.context-folder-name {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	font-weight: var(--weight-control);
-}
-.context-folder-badge {
-	padding: 0 6px;
-	border-radius: var(--radius-pill, 999px);
-	background: var(--accent);
-	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-	font-weight: var(--weight-text);
-	line-height: 18px;
-}
-.context-folder-path {
-	overflow: hidden;
-	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.context-folder-needs {
-	color: var(--warning-foreground);
-	font-size: var(--text-caption);
-}
-.context-folder-actions {
-	display: flex;
-	gap: 6px;
-	margin-left: auto;
-}
-.context-give {
-	align-self: flex-start;
-}
-
-/* What an empty Overview says under its heading. */
-.overview-greeting {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	max-width: 520px;
-	margin: 12px auto 0;
-	color: var(--muted-foreground);
-	text-align: center;
-	pointer-events: auto;
-}
-.overview-greeting p {
-	margin: 0;
-}
-
-/* A narrow window gives the Overview's name the room: the folder chip keeps its icon and its tooltip. */
-@media (max-width: 1000px) {
-	.overview-header-chip {
-		flex-shrink: 0;
-		padding-inline: 6px;
-	}
-	.overview-header-chip .project-folder-chip-label {
-		display: none;
-	}
-}
-
 .project-threads-search {
 	display: flex;
 	align-items: center;

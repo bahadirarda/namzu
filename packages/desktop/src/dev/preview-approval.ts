@@ -5,7 +5,19 @@ import type { DesktopEvent, PermissionResponse, PermissionView } from '../shared
  * one in front of the open conversation, and `answers` records what the card sent back, so a browser
  * run can check the whole round trip without a real agent.
  */
-export type ApprovalScenario = 'edit' | 'create' | 'command' | 'none' | 'other' | 'long'
+export type ApprovalScenario =
+	| 'edit'
+	| 'create'
+	| 'command'
+	| 'none'
+	| 'other'
+	| 'long'
+	/** A thread asks while no reply is running. */
+	| 'thread'
+	/** A call that reaches a folder outside the project, which the card can give it. */
+	| 'folder'
+	/** A thread's own question, while no reply is running. */
+	| 'asks'
 
 const routes = `import { Router } from 'express'
 import { listUsers, createUser } from './users.js'
@@ -62,6 +74,22 @@ const root = '/home/arda/projects/sample-app'
 function call(scenario: ApprovalScenario): PermissionView['calls'][number] {
 	const id = `call-${scenario}-${Math.random().toString(36).slice(2, 8)}`
 	switch (scenario) {
+		case 'thread':
+			return {
+				id,
+				name: 'bash',
+				isDestructive: true,
+				input: { command: 'pnpm --filter @sample/app publish --dry-run' },
+			}
+		case 'folder':
+			return {
+				id,
+				name: 'read',
+				isDestructive: false,
+				alwaysAsk: true,
+				input: { path: '/home/arda/projects/design-tokens/colors.json' },
+				outsidePaths: ['/home/arda/projects/design-tokens/colors.json'],
+			}
 		case 'edit':
 			return {
 				id,
@@ -133,6 +161,36 @@ export function createApprovalPreview(emit: (event: DesktopEvent) => void) {
 				sessionId,
 				projectId: 'sample-app',
 				calls: [call(scenario)],
+				...(scenario === 'thread'
+					? {
+							asker: {
+								name: 'Release check',
+								sessionId: 'sample-thread-2',
+								detached: true as const,
+							},
+						}
+					: {}),
+				...(scenario === 'folder'
+					? { folderOffer: { path: '/home/arda/projects/design-tokens' } }
+					: {}),
+			}
+			if (scenario === 'asks') {
+				request.asker = { name: 'Release check', sessionId: 'sample-thread-2', detached: true }
+				request.question = {
+					questions: [
+						{
+							id: 'q1',
+							header: 'Release',
+							question: 'Which version should the release notes cover?',
+							options: [
+								{ id: 'next', label: 'The next one' },
+								{ id: 'both', label: 'The next one and the last' },
+							],
+							multiSelect: false,
+							allowFreeText: true,
+						},
+					],
+				}
 			}
 			emit({ kind: 'permission', request })
 			return request.id

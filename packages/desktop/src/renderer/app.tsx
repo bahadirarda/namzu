@@ -41,12 +41,7 @@ import {
 	archiveProjectChatsCopy,
 	archiveProjectChatsNotice,
 } from '../shared/project-archive-chats-protocol.js'
-import {
-	overviewClick,
-	overviewGreeting,
-	overviewNotReadyText,
-	overviewStarters,
-} from '../shared/project-threads.js'
+import { overviewClick, overviewNotReadyText, overviewStarters } from '../shared/project-threads.js'
 import { type ThreadState, applyEvent, emptyThread, restoreMessages } from '../shared/projection.js'
 import type {
 	ChatMessage,
@@ -84,6 +79,8 @@ import {
 	BackgroundWorkContext,
 	type DelegationActions,
 	OpenMemoryContext,
+	type ThreadCardActions,
+	ThreadCardsContext,
 } from './activity-actions.js'
 import {
 	ADD_PROJECT_LABEL,
@@ -148,7 +145,6 @@ import {
 	lastReplyText,
 } from './conversation-actions.js'
 import { ConversationBar, PaneButtons, paneAvailableBeforeStart } from './conversation-bar.js'
-import { ConversationFolderDialog } from './conversation-folder-dialog.js'
 import {
 	type LocalActivity,
 	compareConversationRecency,
@@ -297,7 +293,6 @@ import {
 	outputOpensInBrowser,
 	outputToOpen,
 } from './outputs-model.js'
-import { OverviewHeaderChip } from './overview-header-chip.js'
 import { overviewKnown, useOverviewOn, useOverviewSetting } from './overview-setting.js'
 import { PalBar } from './pal-bar.js'
 import { PalChatTranscript } from './pal-chat-transcript.js'
@@ -363,17 +358,17 @@ import {
 	landWithSendHeld,
 	reusableProjectDraft,
 } from './project-draft-reuse.js'
-import { ProjectFolderStrip } from './project-folder-strip.js'
 import {
+	alreadyAddedText,
 	homeStarters,
 	newProjectFailure,
 	projectHomeHeading,
 	projectHomeHeadingParts,
 } from './project-home.js'
 import { ProjectIconGlyph } from './project-icon-picker.js'
-import { splitByKind } from './project-kind-model.js'
 import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
 import { ProjectMoreMenu, type ProjectRowActions } from './project-row-actions.js'
+import { openFolderLabel } from './project-row-model.js'
 import { ProjectSettingsHost } from './project-settings-dialog.js'
 import { openProjectSettings } from './project-settings-open.js'
 import { projectStage } from './project-stage.js'
@@ -444,6 +439,7 @@ import {
 	signInTerminalRequest,
 } from './terminal-request.js'
 import type { ThreadRowActions } from './thread-card.js'
+import { ThreadPane } from './thread-pane.js'
 import { isWorkflowTool } from './tool-transcript-presentation.js'
 import { CONTINUE_STOPPED_PROMPT, turnEndTime } from './transcript-layout.js'
 import { Transcript } from './transcript.js'
@@ -769,6 +765,8 @@ export function App({
 	const [stopRequests, setStopRequests] = useState<StopRequests>({})
 	const [removingProject, setRemovingProject] = useState<ProjectView>()
 	const [renamingProject, setRenamingProject] = useState<ProjectView>()
+	// The threads the open "Remove project" or "Archive chats" question would stop.
+	const [threadsToStop, setThreadsToStop] = useState<{ projectId: string; working: number }>()
 	// The project row's pins (by folder) and the "Archive chats" question that is open.
 	const [pinnedFolders, setPinnedFolders] = useState<ReadonlySet<string>>(() => new Set())
 	const [archivingChats, setArchivingChats] = useState<{
@@ -778,6 +776,8 @@ export function App({
 	}>()
 	const projectRemovalTrigger = useRef<HTMLElement | null>(null)
 	const projectRenameTrigger = useRef<HTMLElement | null>(null)
+	/** What the New project form asked for while its folder waits for the trust answer. */
+	const newProjectWaiting = useRef<{ token: string; input: NewProjectInput }>(undefined)
 	const removalTrigger = useRef<HTMLElement | null>(null)
 	const [communicationOwner, setCommunicationOwner] = useState<{
 		palId: string
@@ -912,7 +912,13 @@ export function App({
 		setSideChat((current) => (current?.sessionId === sessionId ? current : undefined))
 	}, [sessionId])
 	const [agentEngine, setAgentEngine] = useState('')
-	const [agentPane, setAgentPane] = useState<{ owner: string; child: string; label: string }>()
+	const [agentPane, setAgentPane] = useState<{
+		owner: string
+		child: string
+		label: string
+		/** The thread's name when the pane shows a thread of the project: it is followed by it. */
+		thread?: string
+	}>()
 	useEffect(() => {
 		if (!sessionId || !api.agentSupport) return
 		let current = true
@@ -1443,12 +1449,7 @@ export function App({
 	const conversation = conversations.find((item) => item.id === sessionId)
 	// The Overview of a project: with the setting on it gets the Threads and Context panel.
 	const overviewOn = useOverviewOn()
-	const chatProject = projects.find((item) => item.id === conversation?.projectId)
 	const overviewHere = overviewOn && conversation?.overview === true && Boolean(api.listAgents)
-	const [overviewTab, setOverviewTab] = useState<{ tab: 'threads' | 'context'; nonce: number }>({
-		tab: 'threads',
-		nonce: 0,
-	})
 	const overviews = useMemo(
 		() =>
 			conversations
@@ -2232,13 +2233,63 @@ export function App({
 			: undefined
 	const openedAgent =
 		agentPane?.owner === sessionId && agentEngine === sessionId ? agentPane : undefined
-	// In a project made in the app a thread opens in the main area, with a way back to the chat, and the
-	// panel stays where it is; everywhere else a thread opens in the side area as before.
-	// A project made in the app reads as itself in the header: its tile and name, not a folder chip.
-	const projectHeader = overviewHere && project?.kind === 'project'
-	// The same chat opens on a written welcome card, always at the top, instead of the empty-screen greeting.
-	const welcomeCard = projectHeader
-	const threadInMain = Boolean(openedAgent) && overviewHere && chatProject?.kind === 'project'
+	// The chat shows one request at a time, the oldest, unless the person asked for a thread's own.
+	const [frontRequest, setFrontRequest] = useState<string>()
+	const waitingRequests = useRef(thread.permissions)
+	waitingRequests.current = thread.permissions
+	const shownPermissions = useMemo(() => {
+		const front = thread.permissions.find((permission) => permission.id === frontRequest)
+		return front
+			? [front, ...thread.permissions.filter((permission) => permission !== front)]
+			: thread.permissions
+	}, [thread.permissions, frontRequest])
+	// A thread waits for the person: its request is in this chat, which this brings into view.
+	const answerThread = useCallback((child: string) => {
+		setAgentPane(undefined)
+		setFrontRequest(
+			waitingRequests.current.find((permission) => permission.asker?.sessionId === child)?.id,
+		)
+		// The card is in the chat; bring it into view once the chat is back on screen.
+		requestAnimationFrame(() =>
+			document
+				.querySelector('[data-chat-composer-body][data-approval="true"]')
+				?.scrollIntoView?.({ block: 'center' }),
+		)
+	}, [])
+	// The Start of a suggested thread sends the person's go; what it sends through is read at the press.
+	const startThreadsRef = useRef<(message: string) => Promise<void>>(async () => {})
+	// In a project chat every thread a request started has its card under it.
+	const cardsProject = project?.id
+	const threadCards = useMemo<ThreadCardActions | null>(
+		() =>
+			overviewHere && cardsProject && sessionId
+				? {
+						api,
+						overviewId: sessionId,
+						projectId: cardsProject,
+						open: (row) =>
+							setAgentPane({
+								owner: sessionId,
+								child: row.id,
+								label: row.title,
+								...(row.name ? { thread: row.name } : {}),
+							}),
+						answer: answerThread,
+						start: (message) => startThreadsRef.current(message),
+					}
+				: null,
+		[overviewHere, cardsProject, sessionId, api, answerThread],
+	)
+	// A project's chat reads as the project itself in the header: its tile and name.
+	const projectHeader = overviewHere && Boolean(project) && !project?.palId && !project?.isChat
+	// The chat opens on a written welcome card, always at the top. A chat an older Namzu greeted
+	// already begins with that greeting, so no card is stacked over it.
+	const welcomeCard =
+		projectHeader &&
+		!(
+			conversation?.greeted === true &&
+			(historyPending || thread.messages[0]?.role === 'assistant')
+		)
 	// The session panel reads the project's tool servers only while it is open.
 	// A conversation with nothing in it has no session yet: Session, Changes, Files and Background tasks
 	// stay closed there (a Terminal or Browser pane stays), and come back with the conversation's own
@@ -4301,48 +4352,38 @@ export function App({
 			return
 		}
 	}, [projects, folderAccess])
-	// A project made in the app opens on its Overview, which greets the person at once, when the
-	// Overview is on; every other way of landing on a project opens its draft conversation.
+	// A project opens on its own chat while the Overview setting is on; otherwise on its draft
+	// conversation.
 	const overviewLanded = useRef<ConversationView | undefined>(undefined)
 	const landOpenConversationRef = useRef<
 		(view: ConversationView, collection?: ConversationCollection) => Promise<void>
 	>(async () => {})
 	const landingTarget = useCallback(
-		async (item: ProjectView, overview: boolean): Promise<string> => {
-			// A project made in the app opens on its own chat, and a new folder on its Overview, while the Overview is on.
-			const chat =
-				(overview && overviewOnRef.current) ||
-				(item.kind === 'project' && (overviewOnRef.current || !overviewKnown()))
-			if (chat && api.openOverview && item.trusted) {
+		async (item: ProjectView): Promise<string> => {
+			const chat = !item.palId && !item.isChat && (overviewOnRef.current || !overviewKnown())
+			if (chat && api.openOverview && item.trusted && item.status === 'ready') {
 				try {
 					const view = await makeOverviewRef.current(item.id)
 					overviewLanded.current = view
 					return view.id
 				} catch {
-					// The Overview could not be made now: the project opens on its ordinary conversation.
+					// The chat could not be made now: the project opens on its ordinary conversation.
 				}
 			}
 			return createProjectDraft(item)
 		},
 		[api, createProjectDraft],
 	)
-	// The Overview a project landed on opens like any conversation (its tab, its history), and then greets.
-	const arriveOverview = useCallback(
-		(target: string): boolean => {
-			const view = overviewLanded.current
-			if (!view || view.id !== target) return false
-			overviewLanded.current = undefined
-			void landOpenConversationRef.current(view, 'projects').then(
-				() => api.overviewFirstTurn?.(view.id).catch(() => undefined),
-				() => undefined,
-			)
-			return true
-		},
-		[api],
-	)
-	const landedConnecting = useRef<
-		{ id: string; generation: number; overview?: boolean } | undefined
-	>(undefined)
+	// The chat a project landed on opens like any conversation: its tab, its history.
+	const arriveOverview = useCallback((target: string): boolean => {
+		const view = overviewLanded.current
+		if (!view || view.id !== target) return false
+		overviewLanded.current = undefined
+		void landOpenConversationRef.current(view, 'projects').catch(() => undefined)
+		return true
+	}, [])
+	// The project whose chat is owed: it is still connecting, or waits for the person's say.
+	const landedConnecting = useRef<{ id: string; generation: number } | undefined>(undefined)
 	// A new project opens at once, while its engine starts; when it is ready its first conversation
 	// is made and the screen moves onto it, unless the person went somewhere else meanwhile.
 	useEffect(() => {
@@ -4353,28 +4394,32 @@ export function App({
 			landedConnecting.current = undefined
 			return
 		}
-		if (item.status === 'connecting') return
-		landedConnecting.current = undefined
-		if (item.status !== 'ready' || !item.trusted) return
 		// The navigation at landing: if the person went elsewhere meanwhile, nothing moves them back.
 		const generation = landed.generation
-		if (generation !== navigation.current) return
+		if (generation !== navigation.current) {
+			landedConnecting.current = undefined
+			return
+		}
+		// Kept while the engine starts, fails and is asked again, or the folder waits for access.
+		if (item.status !== 'ready' || !item.trusted) return
+		landedConnecting.current = undefined
 		void (async () => {
-			const target = await landingTarget(item, landed.overview === true)
+			const target = await landingTarget(item)
 			if (!target || generation !== navigation.current) return
 			if (arriveOverview(target)) return
 			carryPendingDraft(item.id, target)
 			setSessionId(target)
 		})().catch((failure) => showError(failure, 'open the new project'))
 	}, [projects, landingTarget, arriveOverview, carryPendingDraft, showError])
-	// A project that was just added lands on its home with the composer focused; there is no
+	// A project that was just added lands on its chat with the composer focused; there is no
 	// step in between for a trusted one.
 	const landOnProject = useCallback(
-		async (item: ProjectView, generation: number, options: { overview?: boolean } = {}) => {
+		async (item: ProjectView, generation: number) => {
 			updateProject(item)
-			// A project whose engine is still starting (a new one) gets its draft when it is ready.
-			if (item.status === 'connecting')
-				landedConnecting.current = { id: item.id, generation, overview: options.overview }
+			// A project whose engine is still starting (a new one), or that waits for the person's
+			// say, gets its chat when it is ready.
+			if (item.status === 'connecting' || !item.trusted)
+				landedConnecting.current = { id: item.id, generation }
 			// Main trusted an ordinary pick itself; a broad folder or one with settings that run
 			// code waits for the dialog.
 			if (item.broadFolder) setFolderAccess({ projectId: item.id, broad: item.broadFolder })
@@ -4386,7 +4431,7 @@ export function App({
 			await landWithSendHeld({
 				hold: setLoading,
 				current: () => generation === navigation.current,
-				make: () => landingTarget(item, options.overview === true),
+				make: () => landingTarget(item),
 				arrive: (target) => {
 					if (arriveOverview(target)) return
 					carryPendingDraft(item.id, target)
@@ -4492,15 +4537,17 @@ export function App({
 				}
 				// A folder that still needs the person's say opens the trust dialog, over the form.
 				if (item.pending) {
+					const token =
+						item.broadFolder?.token ?? item.riskySettings?.token ?? item.trustCheck?.token
+					newProjectWaiting.current = token ? { token, input } : undefined
 					await adoptPicked(item, generation)
 					return
 				}
 				setNewProjectOpen(false)
-				await landOnProject(item, generation, { overview: !item.alreadyAdded })
-				if (item.alreadyAdded) {
-					notify(`“${item.name}” is already in your projects, so it was opened.`)
-					return
-				}
+				const { createNote, alreadyAdded, ...project } = item
+				await landOnProject(project, generation)
+				if (createNote) notify(createNote, { tone: 'warning' })
+				if (alreadyAdded) notify(alreadyAddedText(item.name, input), { tone: 'warning' })
 			} finally {
 				if (generation === navigation.current) setLoading(false)
 			}
@@ -4532,20 +4579,25 @@ export function App({
 			if (generation === navigation.current) setLoading(false)
 		}
 	}
-	const selectProject = async (id: string) => {
+	// A project opens on its own chat, with its panel beside it. `draft` is for choosing the
+	// project of an ordinary conversation, which stays an ordinary conversation.
+	const selectProject = async (id: string, opening: 'chat' | 'draft' = 'chat') => {
 		const item = projects.find((item) => item.id === id)
 		if (!item || context.current.frozen) return
-		// A project made in the app opens on its own chat, with its panel beside it.
-		if (
-			item.kind === 'project' &&
-			api.openOverview &&
+		const chat =
+			opening === 'chat' &&
+			!item.palId &&
+			!item.isChat &&
+			Boolean(api.openOverview) &&
 			(overviewOnRef.current || !overviewKnown())
-		) {
+		if (chat && item.status === 'ready' && item.trusted) {
 			await openOverview(id)
 			return
 		}
 		abandonTabRestore()
 		const generation = ++navigation.current
+		// Still connecting or waiting for access: its home says so now, and the chat opens once it can.
+		if (chat) landedConnecting.current = { id, generation }
 		setLoading(true)
 		try {
 			const target = await createProjectDraft(item)
@@ -5310,7 +5362,17 @@ export function App({
 		if (context.current.frozen || value.palId || value.isChat || !api.removeProject) return
 		projectRemovalTrigger.current = trigger
 		setRemovingProject(value)
+		askThreadWork(value.id)
 	}
+	const askThreadWork = (projectId: string) => {
+		setThreadsToStop(undefined)
+		void api
+			.projectThreadWork?.(projectId)
+			.then((work) => setThreadsToStop({ projectId, working: work.working }))
+			.catch(() => undefined)
+	}
+	const workingThreadsIn = (projectId: string) =>
+		threadsToStop?.projectId === projectId ? threadsToStop.working : 0
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the pins are read once, when the window opens
 	useEffect(() => {
 		let current = true
@@ -5336,18 +5398,35 @@ export function App({
 		})
 	}
 	/** The project actions the Projects page and an open project's header share. */
-	const projectMenuActions = (item: ProjectView): ProjectRowActions | undefined =>
-		api.removeProject
-			? {
-					pinned: pinnedFolders.has(item.path),
-					...(api.setProjectPinned
-						? { onPin: () => requestProjectPin(item, !pinnedFolders.has(item.path)) }
-						: {}),
-					onEdit: () => requestProjectEdit(item, null),
-					onSettings: () => openProjectSettings(item.id),
-					onRemove: () => requestProjectRemoval(item, null),
-				}
-			: undefined
+	const projectMenuActions = (item: ProjectView): ProjectRowActions | undefined => {
+		if (!api.removeProject) return undefined
+		const openAt = (target: 'editor' | 'file-manager' | 'terminal') => () =>
+			void act(() => api.openProjectPath?.(item.id, '', target) ?? Promise.resolve())
+		return {
+			pinned: pinnedFolders.has(item.path),
+			...(api.setProjectPinned
+				? { onPin: () => requestProjectPin(item, !pinnedFolders.has(item.path)) }
+				: {}),
+			// A folder that is gone has nothing to edit: the project can be located or removed.
+			...(item.missing
+				? {}
+				: {
+						onEdit: () => requestProjectEdit(item, null),
+						onSettings: () => openProjectSettings(item.id),
+					}),
+			...(api.openProjectPath && item.trusted && item.status === 'ready' && !item.missing
+				? {
+						onOpenFolder: openAt('file-manager'),
+						openFolderLabel: openFolderLabel(navigator.platform),
+						onOpenTerminal: openAt('terminal'),
+						...(editors[0]
+							? { onOpenEditor: openAt('editor'), editorLabel: editors[0].label }
+							: {}),
+					}
+				: {}),
+			onRemove: () => requestProjectRemoval(item, null),
+		}
+	}
 	const requestArchiveChats = (
 		value: ProjectView,
 		trigger: HTMLElement | null,
@@ -5357,10 +5436,13 @@ export function App({
 		if (chats.total === 0) return
 		projectRemovalTrigger.current = trigger
 		setArchivingChats({ project: value, ...chats })
+		askThreadWork(value.id)
 	}
 	const archiveProjectChats = async (value: ProjectView, running: number) => {
 		if (!api.archiveProjectChats) throw new Error('Archiving chats is unavailable.')
-		const result = await api.archiveProjectChats(value.id, { stopRunning: running > 0 })
+		const result = await api.archiveProjectChats(value.id, {
+			stopRunning: running > 0 || workingThreadsIn(value.id) > 0,
+		})
 		archived.refresh()
 		notify(archiveProjectChatsNotice(value.name, result), {
 			tone: result.skipped > 0 ? 'warning' : 'success',
@@ -6247,11 +6329,7 @@ export function App({
 				return void palStarts.start(target.id)
 		}
 	}
-	// The project's Overview row: the conversation is made on the first click and found again after that.
-	// A click before the project's engine is connected waits for the connection instead of doing nothing:
-	// the Overview opens as soon as the project is ready, and a project that cannot connect says so.
-	const overviewWaiting = useRef<string | undefined>(undefined)
-	const openOverviewRef = useRef<(id: string) => Promise<void>>(async () => {})
+	// A project's chat: the conversation is made the first time and found again after that.
 	const makeOverviewRef = useRef<(id: string) => Promise<ConversationView>>(
 		async () => undefined as never,
 	)
@@ -6266,28 +6344,17 @@ export function App({
 	const openOverview = async (id: string) => {
 		if (!api.openOverview) return
 		const item = projects.find((candidate) => candidate.id === id)
-		const click = overviewClick(item?.status)
-		if (click !== 'open') {
-			if (click === 'wait') overviewWaiting.current = id
-			else announce(overviewNotReadyText())
+		if (overviewClick(item?.status) !== 'open') {
+			announce(overviewNotReadyText())
 			return
 		}
+		abandonTabRestore()
+		const generation = ++navigation.current
 		const view = await makeOverview(id)
+		if (generation !== navigation.current) return
 		await openConversation(view, 'projects')
-		// An Overview nobody has spoken in greets the person before they type; the app decides whether it may.
-		void api.overviewFirstTurn?.(view.id).catch(() => undefined)
 	}
-	openOverviewRef.current = openOverview
 	makeOverviewRef.current = makeOverview
-	useEffect(() => {
-		const id = overviewWaiting.current
-		if (!id) return
-		const item = projects.find((candidate) => candidate.id === id)
-		if (item?.status === 'connecting') return
-		overviewWaiting.current = undefined
-		if (item?.status === 'ready') void act(() => openOverviewRef.current(id))
-		else announce(overviewNotReadyText())
-	}, [projects, act, announce])
 	const openPalScreen = (value: PalView) => {
 		if (palScreen?.palId === value.id && palScreen.activeTab === 'computer') return
 		invalidateComputerInput()
@@ -6992,7 +7059,7 @@ export function App({
 	/** The confirmation for removing a project; while Settings is open it stacks inside that dialog. */
 	const projectRemovalDialog = removingProject
 		? (() => {
-				const copy = projectRemovalCopy(removingProject)
+				const copy = projectRemovalCopy(removingProject, workingThreadsIn(removingProject.id))
 				return (
 					<ConfirmRemovalDialog
 						key={`remove-project:${removingProject.id}`}
@@ -7549,25 +7616,6 @@ export function App({
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
 		async () => undefined,
 	)
-	// "Which folder should this conversation use?", asked before the first message when the project
-	// has no default folder. Settles with the folder (or null for the project's files), or with
-	// 'cancelled' when the person backs out; undefined when nothing was asked.
-	const [folderAsk, setFolderAsk] = useState<{
-		options: { path: string; own?: true }[]
-		files: boolean
-		settle: (answer: { path: string | null } | 'cancelled') => void
-	}>()
-	const askConversationFolder = async (
-		askedProjectId: string,
-	): Promise<{ path: string | null } | 'cancelled' | undefined> => {
-		const read = api.projectFolderChoice
-		if (!read) return undefined
-		const answer = await read(askedProjectId).catch(() => undefined)
-		if (!answer?.ask) return undefined
-		return await new Promise((settle) =>
-			setFolderAsk({ options: answer.options, files: answer.files, settle }),
-		)
-	}
 	const send = async (delivery: 'current' | 'queue' = 'current') => {
 		if (context.current.frozen) return
 		if (cliSurface) {
@@ -7607,12 +7655,6 @@ export function App({
 		) {
 			setHeldSend(draftOwner)
 			return
-		}
-		let folderChoice: { path: string | null } | undefined
-		if (thread.messages.length === 0 && !project.isChat && !project.palId) {
-			const asked = await askConversationFolder(project.id)
-			if (asked === 'cancelled') return
-			folderChoice = asked
 		}
 		const owner = draftOwner
 		const prompt = draft
@@ -7694,9 +7736,6 @@ export function App({
 					options: settings,
 				}),
 			)
-			// The folder the person chose for this conversation goes with its first message.
-			if (folderChoice && api.chooseConversationFolder)
-				await api.chooseConversationFolder(project.id, target, folderChoice.path)
 			const admission = {
 				prompt,
 				editRevision: targetEditRevision,
@@ -7919,6 +7958,27 @@ export function App({
 		const route = { ...choice }
 		await applyRoute(sessionId, route, autoRouting.active)
 		await api.send(sessionId, prompt, {
+			...settings,
+			effort: effortToSend(capabilities, settings.effort),
+			attachmentIds: [],
+		})
+		follow.current = true
+		transcriptScroll.pinNow()
+	}
+
+	startThreadsRef.current = async (message: string) => {
+		// Every way this can not be sent is said: a press must not do nothing.
+		if (thread.running) throw new Error('Wait for the reply to finish.')
+		if (!thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused'))
+			throw new Error('The last reply stopped early. Finish or close it first, then press Start.')
+		if (context.current.frozen || loading || restoringTabs || !sessionId)
+			throw new Error('This chat is not ready yet. Press Start again in a moment.')
+		if (!project?.trusted || project.status !== 'ready')
+			throw new Error('This project is not ready. Open it again, then press Start.')
+		if (!choice.provider || !providerReady)
+			throw new Error('No model is connected. Connect one, then press Start.')
+		await applyRoute(sessionId, { ...choice }, autoRouting.active)
+		await api.send(sessionId, message, {
 			...settings,
 			effort: effortToSend(capabilities, settings.effort),
 			attachmentIds: [],
@@ -9619,8 +9679,12 @@ export function App({
 									const generation = ++navigation.current
 									setLoading(true)
 									try {
-										const added = await api.trustFolder(proof)
+										const { createNote, alreadyAdded, ...added } = await api.trustFolder(proof)
 										setFolderAccess(undefined)
+										if (createNote) notify(createNote, { tone: 'warning' })
+										const asked = newProjectWaiting.current
+										if (alreadyAdded && asked?.token === proof)
+											notify(alreadyAddedText(added.name, asked.input), { tone: 'warning' })
 										await landOnProject(added, generation)
 									} finally {
 										if (generation === navigation.current) setLoading(false)
@@ -9869,9 +9933,14 @@ export function App({
 									archivingChats.project.name,
 									archivingChats.total,
 									archivingChats.running,
+									workingThreadsIn(archivingChats.project.id),
 								)}
 								failureAction="archive these chats"
-								tone={archivingChats.running > 0 ? 'destructive' : 'default'}
+								tone={
+									archivingChats.running > 0 || workingThreadsIn(archivingChats.project.id) > 0
+										? 'destructive'
+										: 'default'
+								}
 								onClose={() => setArchivingChats(undefined)}
 								returnFocus={projectRemovalReturnFocus}
 								onConfirm={() =>
@@ -9879,20 +9948,6 @@ export function App({
 										archiveProjectChats(archivingChats.project, archivingChats.running),
 									)
 								}
-							/>
-						)}
-						{folderAsk && (
-							<ConversationFolderDialog
-								options={folderAsk.options}
-								files={folderAsk.files}
-								onChoose={(path) => {
-									folderAsk.settle({ path })
-									setFolderAsk(undefined)
-								}}
-								onCancel={() => {
-									folderAsk.settle('cancelled')
-									setFolderAsk(undefined)
-								}}
 							/>
 						)}
 						{movingConversations && (
@@ -10235,9 +10290,6 @@ export function App({
 							onOpenProject={() => void act(openProject)}
 							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
-							onOpenOverview={
-								api.openOverview ? (id) => void act(() => openOverview(id)) : undefined
-							}
 							onSearch={openCommands}
 							onProject={(id) => void act(() => selectProject(id))}
 							onConversation={(view, collection) => {
@@ -10312,7 +10364,7 @@ export function App({
 									<span className="project-header-tile" data-project-header-tile aria-hidden="true">
 										<ProjectIconGlyph
 											icon={projectIcons.get(project.id)}
-											kind="project"
+											kind={project.kind ?? 'folder'}
 											size={16}
 										/>
 									</span>
@@ -10348,15 +10400,6 @@ export function App({
 										) : undefined
 									) : (
 										<>
-											{overviewHere && project && (
-												<OverviewHeaderChip
-													project={project}
-													onOpen={() => {
-														setOverviewTab((value) => ({ tab: 'context', nonce: value.nonce + 1 }))
-														setSessionPanelOpen(true)
-													}}
-												/>
-											)}
 											<ConversationActionsMenu
 												input={conversationActionInput(conversation)}
 												mac={macPlatform}
@@ -10595,7 +10638,7 @@ export function App({
 				)}
 				{railSection === 'projects' && !newProjectOpen && (
 					<ProjectsPage
-						projects={splitByKind(projects.filter((item) => !item.palId && !item.isChat)).projects}
+						projects={projects.filter((item) => !item.palId && !item.isChat)}
 						conversations={conversations}
 						icons={projectIcons}
 						pinned={pinnedFolders}
@@ -10603,6 +10646,9 @@ export function App({
 						onOpen={(id) => void act(() => selectProject(id))}
 						onCreate={openNewProject}
 						onPin={api.setProjectPinned ? requestProjectPin : undefined}
+						onLocate={
+							api.locateProject ? (value) => void act(() => locateProject(value)) : undefined
+						}
 						menuActions={projectMenuActions}
 					/>
 				)}
@@ -10916,7 +10962,6 @@ export function App({
 						role={palWorkspace && stripVisible ? 'tabpanel' : undefined}
 						aria-labelledby={palWorkspace && stripVisible ? computerIds.chatTab : undefined}
 						data-empty={!pal && !historyPending && thread.messages.length === 0 && !welcomeCard}
-						data-thread-open={threadInMain || undefined}
 						data-pal-context={Boolean(palContextProps) && !computerPage && palProfileOpen}
 					>
 						{palContextProps && !computerPage && palProfileOpen && (
@@ -11025,114 +11070,124 @@ export function App({
 												value={providerName(choice.provider, failedProviderLabel)}
 											>
 												<ProjectFilesContext.Provider value={projectFiles}>
-													<OpenMemoryContext.Provider
-														value={
-															projectIdForEdits
-																? () => openProjectSettings(projectIdForEdits, 'memory')
-																: null
-														}
-													>
-														<BackgroundWorkContext.Provider value={openBackgroundWork}>
-															<BackgroundJobsContext.Provider value={backgroundJobs}>
-																<WorkflowActionsContext.Provider value={workflowActions}>
-																	<PalStartContext.Provider value={palStartControls}>
-																		<OutputCardsContext.Provider value={outputCardsValue}>
-																			<Transcript
-																				key={sessionId || 'blank'}
-																				thread={thread}
-																				delegation={delegationActions}
-																				sessionId={sessionId || undefined}
-																				pending={pendingMessages(thread)}
-																				pendingActions={pendingActions}
-																				pendingEditing={
-																					pendingEditing?.sessionId === sessionId
-																						? pendingEditing.id
-																						: null
-																				}
-																				onPendingEditingChange={onPendingEditingChange}
-																				animate={!historyPending && !restoringTabs}
-																				workDisclosures={
-																					workDisclosureView.sessionId === sessionId
-																						? workDisclosureView.choices
-																						: undefined
-																				}
-																				onWorkDisclosureChange={(key, open) =>
-																					onWorkDisclosureChange(sessionId, key, open)
-																				}
-																				onOpenTurnChanges={(path, turn) => {
-																					focusChangesFile(path, turn)
-																					openPane('changes')
-																				}}
-																				onOpenChangedFile={
-																					projectFiles ? openChangedFile : undefined
-																				}
-																				onOpenPalInbox={openPalInbox}
-																				onCopySummary={(text) =>
-																					void copyToClipboard(text, 'Summary copied.').catch(() =>
-																						notify('Copy is unavailable.', { tone: 'error' }),
-																					)
-																				}
-																				onOpenTasks={() => {
-																					openSessionPane()
-																				}}
-																				onUndoTurn={
-																					api.undoPreview && api.undoTurn
-																						? (turnId) => setUndoingTurn({ sessionId, turnId })
-																						: undefined
-																				}
-																				onRedoTurn={
-																					canRedo && api.undoPreview && api.undoTurn
-																						? (turnId) =>
-																								setUndoingTurn({ sessionId, turnId, redo: true })
-																						: undefined
-																				}
-																				undoKept={undoKept}
-																				projectRoot={project?.path}
-																				closedWhileRunning={
-																					conversation?.closedWhileRunning === true
-																				}
-																				onContinueStopped={
-																					conversation?.closedWhileRunning === true &&
-																					!thread.running &&
-																					!loading &&
-																					!restoringTabs &&
-																					!frozen &&
-																					project?.trusted &&
-																					project.status === 'ready' &&
-																					choice.provider &&
-																					providerReady
-																						? () =>
-																								void act(() => retryReply(CONTINUE_STOPPED_PROMPT))
-																						: undefined
-																				}
-																				stopShownBelow={stopShownBelow}
-																				renderPromptAction={renderPromptAction}
-																				renderUnsentAction={renderUnsentAction}
-																				renderMessageAction={(message, key) => (
-																					<MessageActions
-																						text={message.text}
-																						citations={message.citations}
-																						onRetry={
-																							retryable && retryable.reply === message
-																								? () => void act(() => retryReply(retryable.prompt))
-																								: undefined
-																						}
-																					>
-																						{renderReplyBranch?.(message)}
-																						<LocalSpeechReadAloud
-																							speech={speech}
-																							messageId={key}
+													<ThreadCardsContext.Provider value={threadCards}>
+														<OpenMemoryContext.Provider
+															value={
+																projectIdForEdits
+																	? () => openProjectSettings(projectIdForEdits, 'memory')
+																	: null
+															}
+														>
+															<BackgroundWorkContext.Provider value={openBackgroundWork}>
+																<BackgroundJobsContext.Provider value={backgroundJobs}>
+																	<WorkflowActionsContext.Provider value={workflowActions}>
+																		<PalStartContext.Provider value={palStartControls}>
+																			<OutputCardsContext.Provider value={outputCardsValue}>
+																				<Transcript
+																					key={sessionId || 'blank'}
+																					thread={thread}
+																					delegation={delegationActions}
+																					sessionId={sessionId || undefined}
+																					pending={pendingMessages(thread)}
+																					pendingActions={pendingActions}
+																					pendingEditing={
+																						pendingEditing?.sessionId === sessionId
+																							? pendingEditing.id
+																							: null
+																					}
+																					onPendingEditingChange={onPendingEditingChange}
+																					animate={!historyPending && !restoringTabs}
+																					workDisclosures={
+																						workDisclosureView.sessionId === sessionId
+																							? workDisclosureView.choices
+																							: undefined
+																					}
+																					onWorkDisclosureChange={(key, open) =>
+																						onWorkDisclosureChange(sessionId, key, open)
+																					}
+																					onOpenTurnChanges={(path, turn) => {
+																						focusChangesFile(path, turn)
+																						openPane('changes')
+																					}}
+																					onOpenChangedFile={
+																						projectFiles ? openChangedFile : undefined
+																					}
+																					onOpenPalInbox={openPalInbox}
+																					onCopySummary={(text) =>
+																						void copyToClipboard(text, 'Summary copied.').catch(
+																							() =>
+																								notify('Copy is unavailable.', { tone: 'error' }),
+																						)
+																					}
+																					onOpenTasks={() => {
+																						openSessionPane()
+																					}}
+																					onUndoTurn={
+																						api.undoPreview && api.undoTurn
+																							? (turnId) => setUndoingTurn({ sessionId, turnId })
+																							: undefined
+																					}
+																					onRedoTurn={
+																						canRedo && api.undoPreview && api.undoTurn
+																							? (turnId) =>
+																									setUndoingTurn({ sessionId, turnId, redo: true })
+																							: undefined
+																					}
+																					undoKept={undoKept}
+																					projectRoot={project?.path}
+																					closedWhileRunning={
+																						conversation?.closedWhileRunning === true
+																					}
+																					threadNews={conversation?.threadNews}
+																					threadNewsNoun={
+																						conversation?.overview ? 'Thread' : 'Agent'
+																					}
+																					onContinueStopped={
+																						conversation?.closedWhileRunning === true &&
+																						!thread.running &&
+																						!loading &&
+																						!restoringTabs &&
+																						!frozen &&
+																						project?.trusted &&
+																						project.status === 'ready' &&
+																						choice.provider &&
+																						providerReady
+																							? () =>
+																									void act(() =>
+																										retryReply(CONTINUE_STOPPED_PROMPT),
+																									)
+																							: undefined
+																					}
+																					stopShownBelow={stopShownBelow}
+																					renderPromptAction={renderPromptAction}
+																					renderUnsentAction={renderUnsentAction}
+																					renderMessageAction={(message, key) => (
+																						<MessageActions
 																							text={message.text}
-																						/>
-																					</MessageActions>
-																				)}
-																			/>
-																		</OutputCardsContext.Provider>
-																	</PalStartContext.Provider>
-																</WorkflowActionsContext.Provider>
-															</BackgroundJobsContext.Provider>
-														</BackgroundWorkContext.Provider>
-													</OpenMemoryContext.Provider>
+																							citations={message.citations}
+																							onRetry={
+																								retryable && retryable.reply === message
+																									? () =>
+																											void act(() => retryReply(retryable.prompt))
+																									: undefined
+																							}
+																						>
+																							{renderReplyBranch?.(message)}
+																							<LocalSpeechReadAloud
+																								speech={speech}
+																								messageId={key}
+																								text={message.text}
+																							/>
+																						</MessageActions>
+																					)}
+																				/>
+																			</OutputCardsContext.Provider>
+																		</PalStartContext.Provider>
+																	</WorkflowActionsContext.Provider>
+																</BackgroundJobsContext.Provider>
+															</BackgroundWorkContext.Provider>
+														</OpenMemoryContext.Provider>
+													</ThreadCardsContext.Provider>
 												</ProjectFilesContext.Provider>
 											</ProviderNameContext.Provider>
 										</>
@@ -11216,9 +11271,13 @@ export function App({
 								}
 								draftDisabled={composerDraftDisabled}
 								inputRef={input}
-								permissions={thread.permissions}
+								permissions={shownPermissions}
 								palNames={palNames}
 								palRunning={palRunning}
+								threadsToo={overviewHere}
+								onOpenThread={(child, label) => {
+									if (sessionId) setAgentPane({ owner: sessionId, child, label })
+								}}
 								onOpenScript={(script) => {
 									const path = scriptFilePath(thread.tools, script)
 									if (path) openOutputBeside(path)
@@ -11278,7 +11337,8 @@ export function App({
 								}}
 								projectName={project.name}
 								starters={
-									overviewHere
+									// An empty folder has nothing to explore or review yet.
+									overviewHere && (project.folderless || !project.emptyFolder)
 										? overviewStarters(project.folderless === true)
 										: homeStarters(project)
 								}
@@ -11295,20 +11355,6 @@ export function App({
 										? { before: 'Welcome to ', name: project.name, after: '' }
 										: projectHomeHeadingParts(project)
 								}
-								homeAside={
-									overviewHere ? (
-										<div className="overview-greeting" data-overview-greeting>
-											{overviewGreeting().map((line) => (
-												<p key={line}>{line}</p>
-											))}
-										</div>
-									) : !project.palId && !project.isChat ? (
-										<ProjectFolderStrip
-											project={project}
-											onOpenSettings={() => openProjectSettings(project.id, 'environment')}
-										/>
-									) : undefined
-								}
 								projectId={project.id}
 								sessionId={sessionId || undefined}
 								projectPath={project.path}
@@ -11322,7 +11368,7 @@ export function App({
 								permissionScope={draftOwner}
 								onLeaveProject={() => void act(leaveProject)}
 								projects={projects.filter((item) => !item.palId)}
-								onSelectProject={(item) => selectProject(item.id)}
+								onSelectProject={(item) => selectProject(item.id, overviewHere ? 'chat' : 'draft')}
 								onOpenProject={() => void act(openProject)}
 								onCreateProject={openNewProject}
 								empty={!pal && !historyPending && thread.messages.length === 0 && !welcomeCard}
@@ -11513,25 +11559,6 @@ export function App({
 						</div>
 					</div>
 				)}
-				{threadInMain && openedAgent && (
-					<section className="project-thread-main" aria-label="Thread" data-project-thread-main>
-						<SubagentPane
-							key={openedAgent.child}
-							title={openedAgent.label}
-							read={readDelegation}
-							send={sendToAgent}
-							close={() => setAgentPane(undefined)}
-							back={() => setAgentPane(undefined)}
-							backLabel="Back to the project chat"
-							choices={agentChoices}
-							activeChild={openedAgent.child}
-							onChoose={(child) => {
-								const row = agentChoices.find((choice) => choice.child === child)
-								setAgentPane({ owner: sessionId, child, label: row?.title ?? 'Thread' })
-							}}
-						/>
-					</section>
-				)}
 				{commitFor && commitFor.sessionId === sessionId && api.commitPreview && api.commit && (
 					<CommitDialog
 						load={() =>
@@ -11559,10 +11586,34 @@ export function App({
 						onHide={closeDetails}
 						onClosed={focusPaneButton}
 						onCloseSession={() =>
-							openedAgent && !threadInMain ? setAgentPane(undefined) : setSessionPanelOpen(false)
+							openedAgent ? setAgentPane(undefined) : setSessionPanelOpen(false)
 						}
+						// In a narrow window a thread of the project chat takes the whole width.
+						sessionFills={Boolean(openedAgent) && overviewHere}
 						session={
-							openedAgent && !threadInMain ? (
+							openedAgent && overviewHere && project && sessionId ? (
+								<ThreadPane
+									key={openedAgent.thread ?? openedAgent.child}
+									api={api}
+									owner={sessionId}
+									projectId={project.id}
+									child={openedAgent.child}
+									name={openedAgent.thread}
+									canSend={agentMessaging === sessionId}
+									onShowRequest={answerThread}
+									title={openedAgent.label}
+									close={() => setAgentPane(undefined)}
+									back={() => setAgentPane(undefined)}
+									expanded={(paneLayout.sessionWidth ?? 0) >= SESSION_WIDE}
+									onToggleExpanded={() => updatePaneLayout(toggleSessionWide)}
+									choices={agentChoices}
+									activeChild={openedAgent.child}
+									onChoose={(child) => {
+										const row = agentChoices.find((choice) => choice.child === child)
+										setAgentPane({ owner: sessionId, child, label: row?.title ?? 'Thread' })
+									}}
+								/>
+							) : openedAgent ? (
 								<SubagentPane
 									key={openedAgent.child}
 									title={openedAgent.label}
@@ -11576,29 +11627,31 @@ export function App({
 									activeChild={openedAgent.child}
 									onChoose={(child) => {
 										const row = agentChoices.find((choice) => choice.child === child)
-										setAgentPane({ owner: sessionId, child, label: row?.title ?? 'Subagent' })
+										setAgentPane({
+											owner: sessionId,
+											child,
+											label: row?.title ?? 'Subagent',
+										})
 									}}
 								/>
 							) : overviewHere && project && sessionId ? (
 								<ProjectThreadsPanel
-									key={`${sessionId}:${overviewTab.nonce}`}
+									key={sessionId}
 									api={api}
 									project={project}
 									overviewId={sessionId}
-									initialTab={overviewTab.tab}
 									expanded={(paneLayout.sessionWidth ?? 0) >= SESSION_WIDE}
 									onToggleExpanded={() => updatePaneLayout(toggleSessionWide)}
 									onClose={() => setSessionPanelOpen(false)}
-									onOpenThread={(child, label) => setAgentPane({ owner: sessionId, child, label })}
-									onAnswerThread={() => {
-										setAgentPane(undefined)
-										// The card is in the chat; bring it into view once the chat is back on screen.
-										requestAnimationFrame(() =>
-											document
-												.querySelector('[data-chat-composer-body][data-approval="true"]')
-												?.scrollIntoView?.({ block: 'center' }),
-										)
-									}}
+									onOpenThread={(child, label, thread) =>
+										setAgentPane({
+											owner: sessionId,
+											child,
+											label,
+											...(thread ? { thread } : {}),
+										})
+									}
+									onAnswerThread={answerThread}
 								/>
 							) : sessionPanelActive && sessionPanelSummary ? (
 								<SessionPanel

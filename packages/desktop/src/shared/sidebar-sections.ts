@@ -1,7 +1,7 @@
 /** The sidebar groups the person can fold away. Recents never folds; an old saved value is dropped. */
 /**
- * `projects` is the stored id of the Folders list (it kept its id so an old saved fold still
- * applies); `projectsKind` is the list of projects made in the app.
+ * `projectsKind` is the list of projects. `projects` was the Folders list that an older Namzu still
+ * draws: its saved fold is kept as it was and nothing here reads it.
  */
 export const SIDEBAR_SECTIONS = ['pals', 'projectsKind', 'projects'] as const
 export type SidebarSectionId = (typeof SIDEBAR_SECTIONS)[number]
@@ -42,7 +42,7 @@ export interface SidebarView {
 	sortBy: SidebarSortBy
 	/** Oldest or A to Z first. Newest first is the default for dates, A to Z for names. */
 	ascending: boolean
-	/** Folders with no conversations stay in the Projects list. */
+	/** Projects with no conversations stay in the Projects list. */
 	showEmptyFolders: boolean
 }
 

@@ -71,6 +71,9 @@ export function replyPreview(reply: string | undefined): string | undefined {
 /** Events arriving within this long of the first one are shown as one notification. */
 export const FOLD_MS = 3000
 
+/** The same moment when what waits is a thread's own question. */
+export const THREAD_NOTICE_SENTENCE = 'A thread needs your answer'
+
 const GROUP_SENTENCES: Record<NoticeKind, (count: number) => string> = {
 	'needs-you': (count) => `${count} conversations need your answer`,
 	finished: (count) => `${count} conversations finished`,
@@ -93,6 +96,8 @@ const FALLBACK_TITLE = 'Namzu'
 export class SystemNotices {
 	private waitingPermission = new Set<string>()
 	private waitingQuestion = new Set<string>()
+	/** Waiting conversations whose open cards are all their threads'. */
+	private askedByThread = new Set<string>()
 	private started = new Map<string, number>()
 	private previews = new Map<string, string>()
 	private batch = new Map<NoticeKind, string[]>()
@@ -107,7 +112,12 @@ export class SystemNotices {
 	 * a question. Only a conversation that was not waiting for that before is an event; one that
 	 * was already waiting when the window lost focus is not.
 	 */
-	needsYou(permission: readonly string[], question: readonly string[] = []): void {
+	needsYou(
+		permission: readonly string[],
+		question: readonly string[] = [],
+		threads: readonly string[] = [],
+	): void {
+		this.askedByThread = new Set(threads)
 		const settings = this.host.settings()
 		const beforePermission = this.waitingPermission
 		const beforeQuestion = this.waitingQuestion
@@ -238,7 +248,10 @@ export class SystemNotices {
 			const payload: NoticePayload = {
 				title: single ? (this.host.projectName(first) ?? FALLBACK_TITLE) : FALLBACK_TITLE,
 				body: single
-					? ((kind === 'finished' ? this.previews.get(first) : undefined) ?? NOTICE_SENTENCES[kind])
+					? ((kind === 'finished' ? this.previews.get(first) : undefined) ??
+						(kind === 'needs-you' && this.askedByThread.has(first)
+							? THREAD_NOTICE_SENTENCE
+							: NOTICE_SENTENCES[kind]))
 					: GROUP_SENTENCES[kind](ids.length),
 				silent,
 			}

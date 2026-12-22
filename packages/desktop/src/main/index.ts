@@ -56,6 +56,7 @@ import { exportFileName, isExportRange } from '../shared/export-protocol.js'
 import { readBounds, readExtensionId, readPageId, readTheme } from '../shared/extension-ui.js'
 import { EXTENSION_BRIDGE_METHODS } from '../shared/extensions-view.js'
 import type { TrustScannedResult } from '../shared/first-run-protocol.js'
+import type { ProjectFolderChoice } from '../shared/new-project-form.js'
 import { type OsState, trayName } from '../shared/os-state.js'
 import type {
 	PalPermissionChange,
@@ -66,11 +67,11 @@ import { parseArchiveProjectChatsOptions } from '../shared/project-archive-chats
 import type { ProjectFilesAddRequest } from '../shared/project-files-protocol.js'
 import {
 	PROJECT_FOLDERS_LIMIT,
-	orderedFolders,
 	readPickFolderOptions,
 	readSaveProjectInput,
 } from '../shared/project-folders-protocol.js'
 import { parseProjectPinRequest } from '../shared/project-pins-protocol.js'
+import type { ProjectIcon } from '../shared/project-settings-protocol.js'
 import { readProjectId } from '../shared/project-usage-protocol.js'
 import type {
 	AttachmentInput,
@@ -208,7 +209,11 @@ import { openMicrosoftSignInWindow } from './microsoft-sign-in-electron.js'
 import { ModelLibrary } from './model-library.js'
 import { nativeFailureBody } from './native-failure.js'
 import { withPackedNativeHelper } from './native-helper.js'
-import { createNewProjectFolders, readNewProjectInput } from './new-project-folders.js'
+import {
+	createNewProjectFolders,
+	furtherProjectFolders,
+	readNewProjectInput,
+} from './new-project-folders.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
 import {
@@ -241,9 +246,8 @@ import {
 	trashProjectEntry,
 } from './project-files-store.js'
 import { setFileSortLocale } from './project-files.js'
-import { ProjectFolderStore, checkFolders } from './project-folders.js'
+import { ProjectFolderStore } from './project-folders.js'
 import { readProjectInstructions, saveProjectInstructions } from './project-instructions-file.js'
-import { writeProjectInstructions } from './project-instructions.js'
 import { ProjectNameStore } from './project-names.js'
 import { ProjectOriginStore, isNamzuFolder } from './project-origins.js'
 import { ProjectPauseStore } from './project-pause.js'
@@ -283,6 +287,7 @@ import {
 	DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
 	DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 	DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
+	DESKTOP_PROJECT_THREADS_CAPABILITY,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
 } from './required-extensions.js'
@@ -340,6 +345,8 @@ import { engineHost, findProgram, shellEnvironment } from './terminal-env.js'
 import { TerminalHub } from './terminal-hub.js'
 import { TerminalTabStore } from './terminal-tab-store.js'
 import { productTitle, testProfileName } from './test-profile.js'
+import { ThreadMarkStore } from './thread-marks.js'
+import { ThreadNewsStore } from './thread-news.js'
 import { revealToolServerConfig, revealToolServerLog } from './tool-server-files.js'
 import { TrayController } from './tray-controller.js'
 import { trayRepresentations, trayTheme } from './tray-icons.js'
@@ -1026,6 +1033,8 @@ const command: RuntimeCommand = {
 		DESKTOP_SCHEDULE_CARD_CAPABILITY,
 		// This app draws a workflow's review, run card, task row and end line.
 		DESKTOP_WORKFLOWS_CAPABILITY,
+		// This app counts working threads and takes their results, so a thread outlives a reply.
+		DESKTOP_PROJECT_THREADS_CAPABILITY,
 		// This app owns the window Microsoft's sign-in ends in.
 		DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 		// This app draws a JPEG computer frame.
@@ -1325,8 +1334,6 @@ const projectRecords = new ProjectRecords({
 		diagnostics.record('ipc_failed', { operation: `projectRecords.${operation}`, error }),
 	onDamaged: (movedAside) => noteDamagedFile('projects', movedAside),
 })
-/** Folders the person chose in the native dialog this run; only these can join a project. */
-const pickedFolders = new Set<string>()
 /** Folders the person picked for "Give access to a folder" and has not confirmed yet, by project and path. */
 const grantable = new Map<string, true>()
 const projectFolderStore = new ProjectFolderStore(
@@ -1354,22 +1361,53 @@ const projectAccess: ProjectAccess = new ProjectAccess({
 	mirror: mirrorProjectAccess,
 })
 /**
- * What a folder being taken away, or the computer going off, does to work started in it: the
- * conversations set to work there stop, and forget the folder, so Namzu asks again. Returns how
- * many were running.
+ * Hands the project's engine its folders. An engine that took them needs no restart, so the note
+ * that asks for one goes.
  */
-async function endWorkIn(projectId: string, conversationIds: readonly string[]): Promise<number> {
-	let stopped = 0
-	for (const sessionId of conversationIds) {
+async function sendFolders(projectId: string): Promise<void> {
+	const taken = await operator.applyProjectFolders(projectId).catch(() => false)
+	if (taken) projectAccess.engineStarted(projectId)
+}
+/**
+ * What a folder being taken away, or the computer going off, does to work in the project. `before`
+ * is the folders it had, `assigned` the conversations set to work in one that went. Any reply or
+ * command may be writing into such a folder, whichever folder it started in, so when one did go all
+ * of the project's replies and commands stop, and an engine that cannot let a folder go while it
+ * runs is started again. Returns how many replies were running.
+ */
+async function takeFoldersBack(
+	projectId: string,
+	before: readonly string[],
+	assigned: readonly string[],
+): Promise<number> {
+	for (const sessionId of assigned)
 		projectRecords.setConversationFolder(projectId, sessionId, undefined)
-		if (await operator.endConversationFolder(sessionId).catch(() => false)) stopped++
+	const now = projectAccess.directoriesFor(projectId)
+	if (before.every((path) => now.includes(path))) {
+		await sendFolders(projectId)
+		return 0
 	}
+	const stopped = await operator.endProjectWork(projectId)
+	for (const sessionId of assigned)
+		await operator.endConversationFolder(sessionId).catch(() => false)
+	const taken = await operator.applyProjectFolders(projectId).catch(() => false)
+	if (taken) projectAccess.engineStarted(projectId)
+	// A restart that fails leaves the note in Project settings that asks for one.
+	else
+		await operator
+			.restartForFolders(projectId)
+			.catch((error) =>
+				diagnostics.record('ipc_failed', { operation: 'removeProjectFolder', error }),
+			)
 	return stopped
 }
 /**
- * The folder a conversation's next prompt is told to work in. One the person chose when the project
- * asked; otherwise, for the first prompt, the folder new conversations start in when it is not the
- * project's own. A folder that is no longer granted is not used.
+ * The folder a conversation's next prompt is told to work in, when that is not the project's own
+ * folder: the one it already has, else the one marked Default (in a project with no folder of its
+ * own, the first folder given while none is marked). A project with no folder of its own is looked
+ * at before every prompt, so a long conversation learns of a folder given after it began; in a
+ * folder project a new Default reaches new conversations only. A folder that is no longer granted
+ * is not used.
  */
 function conversationFolderForPrompt(
 	projectId: string,
@@ -1378,20 +1416,18 @@ function conversationFolderForPrompt(
 ): string | undefined {
 	const record = projectRecords.get(projectId)
 	if (!record) return undefined
-	const granted = activeDirectories(record)
+	const own = ownFolderOf(record)
 	const chosen = record.conversationFolders?.[sessionId]
-	if (chosen) return granted.includes(chosen) ? chosen : undefined
-	if (!first) return undefined
+	if (chosen && activeDirectories(record).includes(chosen)) return chosen
+	if (own !== undefined && !first) return undefined
 	const start = startFolderOf(record)
-	if (
-		start.kind === 'folder' &&
-		start.path !== ownFolderOf(record) &&
-		granted.includes(start.path)
-	) {
-		projectRecords.setConversationFolder(projectId, sessionId, start.path)
-		return start.path
-	}
-	return undefined
+	if (start.kind !== 'folder' || start.path === own) return undefined
+	// A folder that is not on the disk now is not named; with no folder of its own to fall back to,
+	// the next one that is there is.
+	const there = projectAccess.directoriesFor(projectId)
+	const path = there.includes(start.path) ? start.path : own === undefined ? there[0] : undefined
+	if (path !== undefined) projectRecords.setConversationFolder(projectId, sessionId, path)
+	return path
 }
 const projectPause = new ProjectPauseStore(
 	join(app.getPath('userData'), 'project-paused.json'),
@@ -1527,6 +1563,13 @@ const operator = new Operator(
 		},
 		autoReconnect: true,
 		terminalsOpen: (projectId: string): boolean => terminalTabsOpen(projectId),
+		threadWorkChanged: () => sleepGuard.update(),
+		threadNews: new ThreadNewsStore(join(app.getPath('userData'), 'thread-news.json'), (error) =>
+			diagnostics.record('ipc_failed', { operation: 'threadNews', error }),
+		),
+		threadMarks: new ThreadMarkStore(join(app.getPath('userData'), 'thread-marks.json'), (error) =>
+			diagnostics.record('ipc_failed', { operation: 'threadMarks', error }),
+		),
 		engineSleep: engineSleepFromEnvironment(),
 		// Background runs of scheduled tasks are on unless the person turned them off.
 		scheduleBackground: {
@@ -1559,6 +1602,7 @@ const operator = new Operator(
 			const record = projectRecords.byRoot(path)
 			return record ? activeDirectories(record) : projectFolderStore.extra(path)
 		},
+		folderOffer: (projectId, paths) => projectAccess.offer(projectId, paths),
 		conversationFolders: {
 			forPrompt: (projectId, sessionId, first) =>
 				conversationFolderForPrompt(projectId, sessionId, first),
@@ -1694,8 +1738,87 @@ function pickClock(kind: FolderPickerKind): (project: ProjectView) => void {
 	const dialog = folderPicker.ready(kind, 'dialog')
 	return (project) => (project.trustCheck ? dialog() : whole())
 }
-/** What a new-project form asked for, kept while its folder waits for the trust dialog. */
-const pendingNewProjects = new Map<string, { name: string; brief: string }>()
+/** What a new-project form asked for; kept while its folder waits for the trust dialog. */
+interface NewProjectAsked {
+	name: string
+	brief: string
+	icon?: ProjectIcon
+	/** Folders the project is given besides the one it works in, each agreed to in the form. */
+	folders: string[]
+	/** The chosen folder, kept while the trust question waits for its answer. */
+	path?: string
+}
+const pendingNewProjects = new Map<string, NewProjectAsked>()
+
+const broadEnv = () => ({
+	platform: process.platform,
+	home: process.env.HOME ?? process.env.USERPROFILE ?? '',
+	env: process.env,
+})
+const broadProjectFolder = (path: string): boolean =>
+	classifyBroadFolder(path, broadEnv(), canonicalFolder) !== undefined
+/** A chosen folder, marked when the form must not offer it as an extra one. */
+const markBroad = async (folder: ProjectFolderChoice): Promise<ProjectFolderChoice> =>
+	broadProjectFolder(await canonicalFolderAsync(folder.path)) ? { ...folder, broad: true } : folder
+
+/**
+ * The project Namzu already has for a folder, whatever state its connection is in: a paused,
+ * failed, connecting or missing one is there to be opened, not to be set up again from the form.
+ */
+async function projectAtFolder(
+	path: string,
+): Promise<{ id: string; row?: ProjectView } | undefined> {
+	const insensitive = process.platform === 'win32' || process.platform === 'darwin'
+	const key = (value: string) => (insensitive ? value.toLowerCase() : value)
+	const wanted = key(await canonicalFolderAsync(path))
+	const row = operator
+		.projectsForWindow()
+		.find((item) => !item.palId && !item.isChat && key(item.path) === wanted)
+	if (row) return { id: row.id, row }
+	const record = projectRecords.list().find((item) => {
+		const own = ownFolderOf(item)
+		return own !== undefined && key(own) === wanted
+	})
+	return record ? { id: record.id } : undefined
+}
+
+/**
+ * Gives a project just made what the form asked for: its goal and icon (kept by the app, nothing
+ * is written into the folder), the further folders and the typed name. What cannot be saved is
+ * said once in `createNote`; the project exists either way.
+ */
+async function finishNewProject(
+	project: ProjectView,
+	asked: NewProjectAsked,
+): Promise<ProjectView> {
+	const notes: string[] = []
+	if (asked.brief || asked.icon) {
+		try {
+			projectSettingsStore.patch(project.id, {
+				...(asked.brief ? { brief: asked.brief } : {}),
+				...(asked.icon ? { icon: asked.icon } : {}),
+			})
+		} catch (failure) {
+			diagnostics.record('ipc_failed', { operation: 'createProject', error: failure })
+			notes.push('The goal and icon could not be saved. Set them in the project’s settings.')
+		}
+	}
+	let given = 0
+	for (const folder of asked.folders) {
+		try {
+			projectAccess.add(project.id, folder, { exact: true })
+			given += 1
+		} catch (failure) {
+			diagnostics.record('ipc_failed', { operation: 'createProject', error: failure })
+			const why = failure instanceof ExpectedHostAnswer ? failure.message : 'It could not be saved.'
+			notes.push(`“${basename(folder) || folder}” was not added. ${why}`)
+		}
+	}
+	// A project still connecting is sent its folders when it is ready.
+	if (given > 0) await sendFolders(project.id)
+	const row = project.name === asked.name ? project : operator.renameProject(project.id, asked.name)
+	return notes.length > 0 ? { ...row, createNote: notes.join(' ') } : row
+}
 /** Which kind of pick each folder waiting for the trust dialog came from, so the row's time is logged under it. */
 const pendingFolderKinds = new Map<string, FolderPickerKind>()
 function rememberPendingKind(project: ProjectView, kind: FolderPickerKind): void {
@@ -1978,7 +2101,8 @@ const sleepGuard = new SleepGuard(
 			}
 		},
 	},
-	() => operator.runningReplies(),
+	// A thread at work keeps the computer awake like a reply does.
+	() => operator.runningReplies() + operator.threadsAtWorkTotal(),
 	() => {
 		const settings = settingsStore.get()
 		return {
@@ -2508,6 +2632,7 @@ function register(): void {
 		['updateQueued', 0],
 		['sendNow', 0],
 		['respondPermission', 0],
+		['allowPermissionFolder', 0],
 		['answerQuestion', 0],
 		['revokeComputerApp', 0],
 		['stopJob', 0],
@@ -2551,9 +2676,9 @@ function register(): void {
 		'renameProjectFile',
 		'deleteProjectFile',
 		'grantProjectFolder',
+		'allowPermissionFolder',
 		'allowProjectFolder',
 		'setProjectStart',
-		'chooseConversationFolder',
 		'removeProjectFolder',
 		'pauseProject',
 		'resumeProject',
@@ -2588,7 +2713,6 @@ function register(): void {
 		'trustProject',
 		'newConversation',
 		'openOverview',
-		'overviewFirstTurn',
 		'forkConversation',
 		'restoreConversation',
 		'deleteConversation',
@@ -3103,10 +3227,7 @@ function register(): void {
 		const asked = readPickFolderOptions(options)
 		if (!window) return asked.multiple ? [] : null
 		if (!asked.multiple) {
-			const one = await folderPicker.choose(window, { title: asked.title, kind: 'other' })
-			if (!one) return null
-			pickedFolders.add(one)
-			return one
+			return folderPicker.choose(window, { title: asked.title, kind: 'other' })
 		}
 		const picked = await dialog.showOpenDialog(window, {
 			title: asked.title,
@@ -3117,82 +3238,26 @@ function register(): void {
 		const folders = (
 			await existingFolders(picked.filePaths.slice(0, PROJECT_FOLDERS_LIMIT))
 		).filter((path) => isAbsolute(path))
-		for (const folder of folders) pickedFolders.add(folder)
 		return folders
 	})
-	// The folders of a project (Edit project dialog): its own, the one listed first, and the others.
-	handle('projectFolders', (projectId: unknown) => {
-		const root = operator.projectRoot(projectId)
-		if (!root) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
-		return projectFolderStore.view(root)
-	})
+	// The Edit project dialog: the name. Folders are given and taken away one at a time, in Project
+	// settings, so saving a name never rewrites the list.
 	handleWindow('saveProject', async (_context, projectId: unknown, input: unknown) => {
 		const root = operator.projectRoot(projectId)
 		if (!root || typeof projectId !== 'string')
 			throw new ExpectedHostAnswer('This project is no longer in Namzu.')
 		const asked = readSaveProjectInput(input)
-		const insensitive = process.platform === 'win32' || process.platform === 'darwin'
-		const before = projectFolderStore.view(root)
-		const changed = JSON.stringify(asked.folders) !== JSON.stringify(orderedFolders(before))
-		// A folder the project did not have yet must have come from the native dialog: the person's
-		// choice there is the consent for the engine to read and edit it, so a request that names
-		// a folder nobody picked is refused.
-		const known = new Set([root, ...before.extra])
-		const unpicked = asked.folders.find(
-			(folder) => !known.has(folder) && !pickedFolders.has(folder),
-		)
-		if (unpicked) throw new ExpectedHostAnswer('Add folders with the Add folder button.')
-		// A drive, the home folder or a system folder is refused as an extra folder, as on the
-		// Environment page: nothing here widens the engine's reach to them.
-		const broad = asked.folders.find(
-			(folder) =>
-				!known.has(folder) &&
-				classifyBroadFolder(
-					canonicalFolder(folder),
-					{
-						platform: process.platform,
-						home: process.env.HOME ?? process.env.USERPROFILE ?? '',
-						env: process.env,
-					},
-					canonicalFolder,
-				),
-		)
-		if (broad)
-			throw new ExpectedHostAnswer(
-				'That folder is too broad to use without asking. Choose a folder for this work.',
-			)
-		// Folders first: a name is a smaller thing to lose than a list the person built.
-		let note: string | undefined
-		if (changed) {
-			await checkFolders(root, asked.folders, insensitive)
-			projectFolderStore.set(root, asked.folders)
-			projectRecords.replaceGranted(projectId, projectFolderStore.extra(root))
-			try {
-				await operator.applyProjectFolders(projectId)
-			} catch (error) {
-				note = error instanceof Error ? error.message : 'The engine did not take the folders.'
-			}
-		}
-		let project: ProjectView
-		try {
-			const current = operator.listProjects().find((item) => item.id === projectId)
-			project =
-				current && current.name === asked.name.trim()
-					? current
-					: await operator.renameProjectAndFolder(projectId, asked.name)
-		} catch (error) {
-			if (changed)
-				throw new ExpectedHostAnswer(
-					`Folder changes saved; the name was not: ${error instanceof Error ? error.message : 'try again.'}`,
-				)
-			throw error
-		}
+		const current = operator.listProjects().find((item) => item.id === projectId)
+		const project =
+			current && current.name === asked.name.trim()
+				? current
+				: await operator.renameProjectAndFolder(projectId, asked.name)
 		try {
 			saveProjects()
 		} catch (error) {
 			diagnostics.record('ipc_failed', { operation: 'saveProject', error })
 		}
-		return { project, folders: projectFolderStore.view(project.path), ...(note ? { note } : {}) }
+		return { project, folders: projectFolderStore.view(project.path) }
 	})
 	// Project settings (shell, General, Memory). Each lane writes only its own keys.
 	const projectFolder = (id: unknown): string => {
@@ -3330,9 +3395,10 @@ function register(): void {
 		const projectId = readProjectId(id)
 		// Off revokes every granted folder, and what was started in one of them stops.
 		const ending = on === false ? projectAccess.conversationsUsing(projectId, undefined) : []
-		const view = projectAccess.setComputer(projectId, on)
-		const stopped = await endWorkIn(projectId, ending)
-		await operator.applyProjectFolders(projectId).catch(() => undefined)
+		const before = projectAccess.directoriesFor(projectId)
+		projectAccess.setComputer(projectId, on)
+		const stopped = await takeFoldersBack(projectId, before, ending)
+		const view = projectAccess.view(projectId)
 		return stopped > 0 ? { ...view, stopped } : view
 	})
 	// "Give access to a folder", step one: the person picks the folder in the native dialog. What it
@@ -3360,47 +3426,52 @@ function register(): void {
 		const projectId = readProjectId(id)
 		if (typeof path !== 'string' || !grantable.delete(`${projectId}\n${path}`))
 			throw new ExpectedHostAnswer('Choose the folder again, then give access.')
-		const view = projectAccess.add(projectId, path, { exact: true })
-		await operator.applyProjectFolders(projectId).catch(() => undefined)
-		return view
+		projectAccess.add(projectId, path, { exact: true })
+		await sendFolders(projectId)
+		return projectAccess.view(projectId)
 	})
 	handle('allowProjectFolder', async (id: unknown, path: unknown) => {
-		const view = projectAccess.allow(id, path)
-		await operator.applyProjectFolders(readProjectId(id)).catch(() => undefined)
-		return view
+		projectAccess.allow(id, path)
+		await sendFolders(readProjectId(id))
+		return projectAccess.view(id)
+	})
+	// "For this project" on a card. The window names the request, never a folder: the folder is the
+	// one main worked out from that request, checked again now.
+	handle('allowPermissionFolder', async (sessionId: unknown, requestId: unknown) => {
+		if (typeof sessionId !== 'string' || typeof requestId !== 'string')
+			throw new Error('Invalid request.')
+		const request = operator.folderRequest(sessionId, requestId)
+		const offered = request?.folderOffer?.path
+		if (!request || !offered) throw new ExpectedHostAnswer('This approval is no longer pending.')
+		const { projectId } = request
+		if (!projectAccess.directoriesFor(projectId).includes(offered)) {
+			const paths = request.calls.flatMap((call) => call.outsidePaths ?? [])
+			if (projectAccess.offer(projectId, paths) !== offered)
+				throw new ExpectedHostAnswer(
+					'This folder can’t be given from here now. Accept this once, or add it in Project settings, Environment.',
+				)
+			projectAccess.add(projectId, offered, { exact: true })
+		}
+		if (await operator.applyProjectFolders(projectId)) projectAccess.engineStarted(projectId)
+		operator.respondPermission(sessionId, requestId, { outcome: 'approve' })
+		return projectAccess.view(projectId)
 	})
 	handle('setProjectStart', (id: unknown, value: unknown) => projectAccess.setStart(id, value))
 	handle('removeProjectFolder', async (id: unknown, path: unknown) => {
 		const projectId = readProjectId(id)
-		// Work started in the folder stops now, and Namzu asks again before using it.
+		// Work started in the folder stops now.
 		const ending = typeof path === 'string' ? projectAccess.conversationsUsing(projectId, path) : []
-		const view = projectAccess.remove(id, path)
-		const stopped = await endWorkIn(projectId, ending)
-		await operator.applyProjectFolders(id).catch(() => undefined)
+		const before = projectAccess.directoriesFor(projectId)
+		projectAccess.remove(id, path)
+		const stopped = await takeFoldersBack(projectId, before, ending)
+		const view = projectAccess.view(projectId)
 		return stopped > 0 ? { ...view, stopped } : view
 	})
-	// Which folder a new conversation works in, when the project asks each time. The answer is kept
-	// with the conversation and reaches the model as the folder to work in.
-	handle('projectFolderChoice', (id: unknown) => {
-		const record = projectRecords.get(readProjectId(id))
-		const start = record ? startFolderOf(record) : undefined
-		return start?.kind === 'ask'
-			? { ask: true as const, options: start.options, files: start.files }
-			: { ask: false as const }
-	})
-	handle('chooseConversationFolder', async (id: unknown, sessionId: unknown, path: unknown) => {
-		const projectId = readProjectId(id)
-		if (typeof sessionId !== 'string' || sessionId === '') throw new Error('Invalid conversation.')
-		const record = projectRecords.get(projectId)
-		if (!record) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
-		const own = ownFolderOf(record)
-		if (path === null || path === own)
-			projectRecords.setConversationFolder(projectId, sessionId, undefined)
-		else if (typeof path === 'string' && activeDirectories(record).includes(path))
-			projectRecords.setConversationFolder(projectId, sessionId, path)
-		else throw new ExpectedHostAnswer('That folder is not on the list now. Choose another one.')
-	})
 	handle('projectPaused', (id: unknown) => ({ paused: projectPause.isPaused(readProjectId(id)) }))
+	// What removing a project or archiving its chats would stop, asked as the question opens.
+	handle('projectThreadWork', async (id: unknown) => ({
+		working: await operator.projectThreadWork(readProjectId(id)),
+	}))
 	handle('pauseProject', async (id: unknown) => {
 		const projectId = readProjectId(id)
 		projectPause.set(projectId, true)
@@ -4312,99 +4383,88 @@ function register(): void {
 		return project
 	})
 	handleWindow('pickProjectFolder', async ({ id: windowId, window }, dropped?: unknown) => {
-		if (dropped !== undefined) return newProjectFolders.remember(windowId, dropped)
+		if (dropped !== undefined) return markBroad(await newProjectFolders.remember(windowId, dropped))
 		if (!window) return null
 		const chosen = await folderPicker.choose(window, { title: 'Add a folder', kind: 'new-project' })
 		if (!chosen) return null
 		const ready = folderPicker.ready('new-project')
 		const folder = await newProjectFolders.remember(windowId, chosen)
 		ready()
-		return folder
+		return markBroad(folder)
 	})
 	handle('newProjectLocation', () => newProjectsFolder().path)
 	handleWindow('createProject', async ({ id: windowId }, input: unknown) => {
 		const form = readNewProjectInput(input)
 		const chosen = newProjectFolders.take(windowId, form.folders)
-		try {
-			if (chosen[0]) {
-				// A folder the person chose is used as it is: the pick is the consent, as for any project.
-				const ready = pickClock('new-project')
-				const project = await folderAccess.picked(windowId, chosen[0])
-				rememberPendingKind(project, 'new-project')
-				ready(project)
-				if (project.pending) {
-					// The name and instructions wait for the person's answer; `trustFolder` applies them.
-					const token =
-						project.broadFolder?.token ?? project.riskySettings?.token ?? project.trustCheck?.token
-					if (token) {
-						pendingNewProjects.set(token, { name: form.name, brief: form.brief })
-						if (pendingNewProjects.size > 16)
-							pendingNewProjects.delete(pendingNewProjects.keys().next().value as string)
-					}
-					return project
+		const asked: NewProjectAsked = {
+			name: form.name,
+			brief: form.brief,
+			...(form.icon ? { icon: form.icon } : {}),
+			// Looked at before anything is made, so a refusal leaves the form as it was.
+			folders: await furtherProjectFolders(chosen, {
+				canonical: canonicalFolderAsync,
+				broad: broadProjectFolder,
+				caseInsensitive: process.platform === 'win32' || process.platform === 'darwin',
+			}),
+		}
+		// The chosen folders are kept until a project exists for them: after a refusal or a
+		// cancelled trust dialog the form is still there and Create works again.
+		const done = () => newProjectFolders.forget(windowId, chosen)
+		if (chosen[0]) {
+			// A folder the person chose is used as it is: the pick is the consent, as for any project.
+			const ready = pickClock('new-project')
+			const known = await projectAtFolder(chosen[0])
+			// Opening its folder again would start the engine of a project the person paused.
+			if (known?.row && projectPause.isPaused(known.id)) {
+				done()
+				return { ...known.row, alreadyAdded: true as const }
+			}
+			const project = await folderAccess.picked(windowId, chosen[0])
+			rememberPendingKind(project, 'new-project')
+			ready(project)
+			if (project.pending) {
+				// What the form asked for waits for the person's answer; `trustFolder` applies it.
+				const token =
+					project.broadFolder?.token ?? project.riskySettings?.token ?? project.trustCheck?.token
+				if (token) {
+					pendingNewProjects.set(token, { ...asked, path: chosen[0] })
+					if (pendingNewProjects.size > 16)
+						pendingNewProjects.delete(pendingNewProjects.keys().next().value as string)
 				}
-				if (project.alreadyAdded) return project
-				saveProjects()
-				saveIcon(project.id)
-				await saveInstructions(project.path)
-				return nameNewProject(project)
+				return project
 			}
-			// No folder chosen: the project has none. It works in Namzu's own files area for it, under
-			// the Namzu home, and the person gives it folders later. Nothing is made in Documents.
-			// The home is resolved first: the project is opened by its real path, and its record must say the same.
-			await mkdir(namzuHome(), { recursive: true, mode: 0o700 })
-			const record = projectRecords.addFolderless({
-				name: form.name,
-				home: await realpath(namzuHome()),
-			})
-			const filesFolder = record.filesFolder as string
-			try {
-				await mkdir(filesFolder, { recursive: true, mode: 0o700 })
-				projectNameStore.set(filesFolder, form.name)
-				// Creating it is the consent: a folder Namzu made for the project needs no trust question.
-				const opened = await operator.openCreatedProject(filesFolder)
-				saveProjects()
-				void opened.ready.then(
-					() => saveProjects(),
-					() => undefined,
-				)
-				saveIcon(opened.row.id)
-				await saveInstructions(filesFolder)
-				return opened.row.name === form.name
-					? opened.row
-					: operator.renameProject(opened.row.id, form.name)
-			} catch (failure) {
-				// The project never registered: forget it. Its (empty) files folder is left, never removed.
-				projectRecords.remove(record.id)
-				projectNameStore.set(filesFolder, undefined)
-				throw failure
-			}
-		} finally {
-			newProjectFolders.forget(windowId, chosen)
+			done()
+			if (project.alreadyAdded) return project
+			saveProjects()
+			if (known) return { ...project, alreadyAdded: true as const }
+			return await finishNewProject(project, asked)
 		}
-		function saveIcon(projectId: string): void {
-			if (!form.icon) return
-			try {
-				projectSettingsStore.patch(projectId, { icon: form.icon })
-			} catch (failure) {
-				// The project is made; it keeps the default icon, and the person can change it in its settings.
-				diagnostics.record('ipc_failed', { operation: 'createProject', error: failure })
-			}
-		}
-		async function saveInstructions(folder: string): Promise<void> {
-			if (!form.brief) return
-			try {
-				await writeProjectInstructions(folder, form.brief)
-			} catch (failure) {
-				diagnostics.record('ipc_failed', { operation: 'createProject', error: failure })
-				throw new ExpectedHostAnswer(
-					'The project was created, but its instructions could not be saved. Add them in the project’s AGENTS.md.',
-				)
-			}
-		}
-		function nameNewProject(project: ProjectView): ProjectView {
-			// What the person typed is what the sidebar shows, even where the folder name was made safe.
-			return project.name === form.name ? project : operator.renameProject(project.id, form.name)
+		// No folder chosen: the project has none. It works in Namzu's own files area for it, under
+		// the Namzu home, and the person gives it folders later. Nothing is made in Documents.
+		// The home is resolved first: the project is opened by its real path, and its record must say the same.
+		await mkdir(namzuHome(), { recursive: true, mode: 0o700 })
+		const record = projectRecords.addFolderless({
+			name: form.name,
+			home: await realpath(namzuHome()),
+		})
+		const filesFolder = record.filesFolder as string
+		try {
+			await mkdir(filesFolder, { recursive: true, mode: 0o700 })
+			projectNameStore.set(filesFolder, form.name)
+			// Creating it is the consent: a folder Namzu made for the project needs no trust question.
+			const opened = await operator.openCreatedProject(filesFolder)
+			saveProjects()
+			void opened.ready.then(
+				() => saveProjects(),
+				() => undefined,
+			)
+			done()
+			return await finishNewProject(opened.row, asked)
+		} catch (failure) {
+			// The project never registered: forget it. Its (empty) files folder is left, never removed.
+			projectRecords.remove(record.id)
+			projectNameStore.set(filesFolder, undefined)
+			throw failure
 		}
 	})
 	handleWindow('checkFolder', ({ id: windowId }, token: string) =>
@@ -4417,6 +4477,8 @@ function register(): void {
 	})
 	handleWindow('trustFolder', async ({ id: windowId }, token: string) => {
 		const asked = pendingNewProjects.get(token)
+		// Looked at again, before the answer adds the folder: it may have become a project since.
+		const known = asked?.path ? await projectAtFolder(asked.path) : undefined
 		const row = folderPicker.ready(pendingFolderKinds.get(token) ?? 'project', 'row')
 		pendingFolderKinds.delete(token)
 		const project = await folderAccess.admit(windowId, token)
@@ -4424,14 +4486,8 @@ function register(): void {
 		row()
 		if (!asked) return project
 		pendingNewProjects.delete(token)
-		if (asked.brief) {
-			try {
-				await writeProjectInstructions(project.path, asked.brief)
-			} catch (failure) {
-				diagnostics.record('ipc_failed', { operation: 'trustFolder', error: failure })
-			}
-		}
-		return project.name === asked.name ? project : operator.renameProject(project.id, asked.name)
+		if (known) return { ...project, alreadyAdded: true as const }
+		return finishNewProject(project, asked)
 	})
 	// The first-run page's folder search. What it found stays here, per window, so adding folders
 	// accepts only paths the search itself returned.
@@ -4513,6 +4569,7 @@ function register(): void {
 		const detail = [
 			result.replies ? 'Any replies in progress will stop.' : '',
 			result.permissions ? 'Any unanswered permission requests will close.' : '',
+			result.threads ? 'Threads that are working will stop; you can resume them afterwards.' : '',
 			'Your saved conversation history will still be available.',
 		]
 			.filter(Boolean)
@@ -4545,7 +4602,6 @@ function register(): void {
 		return conversation
 	})
 	handle('openOverview', (id: string) => operator.openOverview(id))
-	handle('overviewFirstTurn', (id: string) => operator.overviewFirstTurn(id))
 	handle('harnesses', (id: string, sessionId?: string) =>
 		operator.rereadCurrent(sessionId, () => operator.harnesses(id, sessionId)),
 	)
@@ -4582,6 +4638,8 @@ function register(): void {
 			}
 			const result = await read.promise
 			workspace.assertReadable(windowId, id)
+			// A project chat on screen: threads that waited for it may start now.
+			void operator.openWaitingThreads(id)
 			return result
 		} catch (error) {
 			if (!existingOwner) {
@@ -4750,6 +4808,10 @@ function register(): void {
 	handle('backgroundWorkStatuses', () => operator.backgroundWorkStatuses())
 	handle('refreshTasks', (id: string) => operator.refreshTasks(id))
 	handle('listAgents', (id: string) => operator.listAgents(id))
+	handle('threadMarks', (projectId: unknown) => operator.threadMarks(projectId))
+	handle('markThread', (projectId: unknown, name: unknown, change: unknown) =>
+		operator.markThread(projectId, name, change),
+	)
 	handle('agentSupport', (id: string) => operator.agentSupport(id))
 	handle('readAgent', (id: string, child: string, cursor?: number) =>
 		operator.readAgent(id, child, cursor),
@@ -5633,8 +5695,8 @@ let quitting = false
 let stopped = false
 const replyGuard = new RunningReplyGuard(dialog)
 function confirmStoppingWork() {
-	const { replies, backgroundJobs } = operator.shutdownActivity()
-	return replyGuard.confirm({ replies, jobs: backgroundJobs })
+	const { replies, backgroundJobs, threads } = operator.shutdownActivity()
+	return replyGuard.confirm({ replies, jobs: backgroundJobs, ...(threads ? { threads } : {}) })
 }
 const recordingGuard = new RecordingQuitGuard(dialog, () => recording.holdsRecording)
 const flushForSessionEnd = createSessionEndFlush({
@@ -6186,6 +6248,7 @@ void app
 		})
 		canOpenMainWindow = true
 		operator.startEngineSleeper(sleepLookEveryMs)
+		operator.startThreadWatch()
 		if (engineSwitcher) {
 			const looking = setInterval(
 				() => void engineSwitcher.consider().catch(() => undefined),
