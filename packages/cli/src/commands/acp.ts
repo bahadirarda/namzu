@@ -5224,6 +5224,7 @@ function liveInputOf(value: unknown):
 			  }
 			| {
 					kind: 'release'
+					lease?: number
 					modifiers: []
 					expiresAt: number
 					exclude: number[]
@@ -5320,10 +5321,19 @@ function liveInputOf(value: unknown):
 		Math.max(Math.abs(x), Math.abs(y)) <= 131072
 	const liveKeyName = (key: unknown): key is string =>
 		typeof key === 'string' && (/^[a-z0-9_]{1,16}$/u.test(key) || oneLiveCharacter(key))
-	if (kind === 'release')
-		return keys === 'exclude,expiresAt,kind,modifiers' && !modifiers.length
-			? { kind, modifiers: [], expiresAt, exclude: exclude as number[] }
+	if (kind === 'release') {
+		if (modifiers.length) return
+		const release = {
+			kind: 'release' as const,
+			modifiers: [] as [],
+			expiresAt,
+			exclude: exclude as number[],
+		}
+		if (keys === 'exclude,expiresAt,kind,modifiers') return release
+		return keys === 'exclude,expiresAt,kind,lease,modifiers' && lease(input.lease)
+			? { ...release, lease: input.lease }
 			: undefined
+	}
 	if (kind === 'hold') {
 		if (!lease(input.lease)) return
 		if (keys === 'exclude,expiresAt,key,kind,lease,modifiers')

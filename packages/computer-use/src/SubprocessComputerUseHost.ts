@@ -777,7 +777,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		signal: AbortSignal,
 		cancel?: AbortSignal,
 	): Promise<LiveInputOutcome> {
-		if (input.kind === 'release') return this.releaseLiveHolds()
+		if (input.kind === 'release') return this.releaseLiveHolds(input.lease)
 		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
 		// An input the person's own keys or buttons held up is refused, never sent after them: it was
 		// aimed before they used the computer.
@@ -803,14 +803,16 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		this.liveSearch = undefined
 	}
 
-	/** Has the helper let go of everything a live session holds. Nothing is checked first. */
-	private async releaseLiveHolds(): Promise<LiveInputOutcome> {
-		this.liveHolding = false
+	/** Has the helper let go of what a live session holds: all of it, or with `lease` only what is held
+	 * under it. Nothing is checked first. */
+	private async releaseLiveHolds(lease?: number): Promise<LiveInputOutcome> {
+		// Another lease may be what is held now, so only a release of everything says nothing is.
+		if (lease === undefined) this.liveHolding = false
 		const helper = this.macHelper?.host
 		// Without a connection to it, the helper has let go already.
 		if (!helper || this._capabilities.displayServer !== 'darwin') return { status: 'sent' }
 		try {
-			await helper.liveRelease()
+			await helper.liveRelease(lease)
 			return { status: 'sent' }
 		} catch (error) {
 			return error instanceof A11yError && error.code === 'drag_system'

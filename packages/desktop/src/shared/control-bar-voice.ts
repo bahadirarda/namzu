@@ -150,8 +150,10 @@ export type LiveInputRequest =
 			readonly expiresAt: number
 	  }
 	| {
-			/** Lets go of everything held. Never refused for a screen or a grant that changed. */
+			/** Lets go of what is held under `lease`, of everything without one. Never refused for a screen or
+			 * a grant that changed. */
 			readonly kind: 'release'
+			readonly lease?: number
 			readonly modifiers: readonly []
 			readonly expiresAt: number
 	  }
@@ -319,6 +321,8 @@ export interface ControlBarVoiceApi {
 	screenVoiceAsk?(text: string): Promise<ScreenInput>
 	/** Words typed for the running live work. They act as speech does. */
 	screenVoiceType?(text: string): Promise<ScreenInput>
+	/** The typed words went out: only now may a successor session go on with them. */
+	screenVoiceTyped?(eventId: string): void
 	/** Local loss of picture continuity can only invalidate a pending selection. */
 	screenPictureGap?(sessionId: string): void
 	/** Local microphone evidence only. Never carry a remote event or any audio. */
@@ -341,6 +345,8 @@ export interface ControlBarVoiceApi {
 	screenVoiceHealth?(stage: ScreenVoiceHealthStage): void
 	onScreenInspect?(listener: (request: ScreenInspection) => void): () => void
 	onScreenClickResult?(listener: (result: ScreenClickResult) => void): () => void
+	/** The host answered a command of the live session. */
+	onScreenVoiceActed?(listener: () => void): () => void
 	onScreenInputNotice?(listener: (notice: ScreenInputNotice) => void): () => void
 	screenQuestionStart?(offer: string, question: string): Promise<string>
 	screenQuestionEvent?(data: unknown): void

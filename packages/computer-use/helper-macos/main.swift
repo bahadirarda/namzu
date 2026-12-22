@@ -3756,13 +3756,20 @@ private func moveHeldButton(_ request: LiveInputRequest, to point: CGPoint, leas
 /// Lets go of everything held, the button first. Nothing is checked: letting go is always right. A drag that
 /// began a drag-and-drop session of the system is lifted where it went down and answered as a live drag does.
 private func liveReleaseReply(_ req: Json) throws -> Json {
-    guard intOf(req["version"]) == 1 else {
+    guard intOf(req["version"]) == 1, let connection = intOf(req["connection"]) else {
         throw HelperError(code: "bad_request", message: "A release has a version.")
+    }
+    let lease = liveDragToken(req["lease"])
+    guard req["lease"] == nil || lease != nil else {
+        throw HelperError(code: "bad_request", message: "A lease is a whole number.")
     }
     let system = HelperError(code: "drag_system", message: "The drag began a drag-and-drop session. Its button was lifted where it went down.")
     let button = liveHolds.locked { liveHolds.pressed }
     let began = button.map { dragPasteboardCount() != $0.pasteboard } ?? false
-    let released = liveHolds.releaseAll(atStart: began)
+    // What another connection or lease holds is neither let go of nor reported on.
+    guard let released = liveHolds.release(lease: lease, connection: connection, atStart: began) else {
+        return ["done": true, "released": 0]
+    }
     if let button {
         // The app may begin a drag-and-drop session while it handles the last steps or the release.
         let settle = ProcessInfo.processInfo.systemUptime + liveDragSettleSeconds
@@ -4623,6 +4630,8 @@ struct HeldLiveButton {
     let pasteboard: Int
     /// Whether the window still shows at the point. Asked outside the holds' lock.
     let stands: (CGPoint) -> Bool
+    /// When the last step of a move went out. Nil while it has not moved from where it went down.
+    var stepped: TimeInterval? = nil
 }
 
 /// Everything a live session holds down between its requests. The helper owns each hold: it comes up at the
@@ -4644,9 +4653,9 @@ final class LiveHolds {
     private var changes = 0
     private let probes: HoldProbes
     private let watches: Bool
-    private let record: (Json?) -> Void
+    private let record: (Json?) -> Bool
 
-    init(probes: HoldProbes, watches: Bool = true, record: @escaping (Json?) -> Void) {
+    init(probes: HoldProbes, watches: Bool = true, record: @escaping (Json?) -> Bool) {
         self.probes = probes
         self.watches = watches
         self.record = record
@@ -4706,7 +4715,11 @@ final class LiveHolds {
         keys.append(key)
         changes += 1
         // Written before it goes out, so that a next start knows of it whatever happens to this process.
-        save()
+        // What could not be written does not go down.
+        guard save() else {
+            keys.removeLast()
+            return false
+        }
         if key.pid == nil { ownUntil = probes.now() + liveHoldOwnPostSeconds }
         key.send(down)
         startWatching()
@@ -4719,7 +4732,10 @@ final class LiveHolds {
         moves = probes.moves()
         pressed = button
         changes += 1
-        save()
+        guard save() else {
+            pressed = nil
+            return false
+        }
         button.send(down)
         startWatching()
         return true
@@ -4738,25 +4754,30 @@ final class LiveHolds {
         lock.lock(); defer { lock.unlock() }
         guard lease == self.lease, var button = pressed else { return false }
         (button.at, button.up) = (point, up)
-        pressed = button
         used = probes.now()
+        button.stepped = used
+        pressed = button
         button.send(event)
         return true
     }
 
+    /// Lifts the button. `asked`: the session's own release, which drops where the button is. Any other end comes
+    /// up where it went down while a drag-and-drop session of the system cannot be ruled out: while a move runs,
+    /// and for a moment after its last step, in which the app can still begin one.
     @discardableResult
-    private func releaseButtonLocked(atStart: Bool = false) -> Bool {
+    private func releaseButtonLocked(atStart: Bool = false, asked: Bool = false) -> Bool {
         guard let button = pressed else { return false }
         pressed = nil
         changes += 1
-        button.send(atStart ? button.startUp : button.up)
+        let unsure = button.stepped.map { moving || (!asked && probes.now() - $0 < liveDragSettleSeconds) } ?? false
+        button.send(atStart || unsure ? button.startUp : button.up)
         save()
         return true
     }
 
     @discardableResult
-    private func releaseLocked(atStart: Bool = false) -> (count: Int, system: Bool) {
-        var count = releaseButtonLocked(atStart: atStart) ? 1 : 0
+    private func releaseLocked(atStart: Bool = false, asked: Bool = false) -> (count: Int, system: Bool) {
+        var count = releaseButtonLocked(atStart: atStart, asked: asked) ? 1 : 0
         guard !keys.isEmpty else { return (count, false) }
         // What the person holds themselves stays in the flags of each release.
         let theirs = probes.personFlags().subtracting(held)
@@ -4781,6 +4802,15 @@ final class LiveHolds {
 
     func releaseButton(atStart: Bool = false) { locked { _ = releaseButtonLocked(atStart: atStart) } }
 
+    /// The session lets go. Only what its connection holds, and with `lease` only what that lease holds: a release
+    /// that arrives late lifts nothing of another session. Nil when what is held is not theirs.
+    func release(lease: Int?, connection: Int, atStart: Bool) -> (count: Int, system: Bool)? {
+        locked {
+            guard connection == self.connection, lease == nil || lease == self.lease else { return nil }
+            return releaseLocked(atStart: atStart, asked: true)
+        }
+    }
+
     func connectionEnded(_ connection: Int) {
         locked {
             ended.insert(connection)
@@ -4798,6 +4828,9 @@ final class LiveHolds {
 
     /// One look at what is held, by the rules above.
     func tick() {
+        // A drag-and-drop session that began is looked for before anything lifts the button. Asked outside the lock.
+        let watched = locked { pressed }
+        let dropping = watched.map { probes.pasteboard() != $0.pasteboard } ?? false
         lock.lock()
         guard !empty else { lock.unlock(); return }
         let now = probes.now()
@@ -4812,12 +4845,12 @@ final class LiveHolds {
         (actions, moves) = (acted, moved)
         all = all || probes.personHolds(Set(keys.map(\.code)), held)
         if all {
-            releaseLocked()
+            releaseLocked(atStart: dropping)
             lock.unlock()
             return
         }
         // Their pointer moving takes the button and leaves the keys.
-        if theirPointer { releaseButtonLocked() }
+        if theirPointer { releaseButtonLocked(atStart: dropping) }
         let keysNow = keys, buttonNow = moving ? nil : pressed, seen = changes
         lock.unlock()
         let keyLost = keysNow.contains { !$0.stands() }
@@ -4852,8 +4885,10 @@ final class LiveHolds {
         thread.start()
     }
 
-    /// What is down, for a helper that starts after this one ended without letting go.
-    private func save() {
+    /// What is down, for a helper that starts after this one ended without letting go. False when it could not be
+    /// written.
+    @discardableResult
+    private func save() -> Bool {
         guard !empty else { return record(nil) }
         var out: Json = ["keys": keys.map { key -> Json in
             var entry: Json = ["code": key.code, "flag": key.flag.rawValue]
@@ -4861,24 +4896,53 @@ final class LiveHolds {
             return entry
         }]
         if let button = pressed {
+            // Where it went down, which is where a next start lifts it, and the window as it was then, so that the
+            // release it makes is that window's own.
+            let start = button.startUp.location, bounds = button.entry.bounds
             out["button"] = ["button": button.button.number, "pid": Int(button.entry.pid),
-                             "x": Double(button.at.x), "y": Double(button.at.y)] as Json
+                             "x": Double(start.x), "y": Double(start.y), "window": button.entry.id,
+                             "left": Double(bounds.minX), "top": Double(bounds.minY),
+                             "width": Double(bounds.width), "height": Double(bounds.height)] as Json
         }
-        record(out)
+        return record(out)
     }
 }
 
 let liveHoldRecords = NSTemporaryDirectory() + "namzu-holds"
 
-func writeHoldRecord(_ held: Json?, in directory: String) {
+@discardableResult
+func writeHoldRecord(_ held: Json?, in directory: String) -> Bool {
     let path = directory + "/\(getpid()).json"
-    guard let held, let data = try? JSONSerialization.data(withJSONObject: held) else {
+    guard let held else {
         unlink(path)
-        return
+        return true
     }
-    try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true,
-                                             attributes: [.posixPermissions: 0o700])
-    try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+    do {
+        let data = try JSONSerialization.data(withJSONObject: held)
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+        return true
+    } catch {
+        return false
+    }
+}
+
+/// The release of a button another helper left down: the window's own event, made as its press was, or a plain one
+/// at the point where the record does not say which window that was.
+private func leftButtonRelease(_ button: Json, number: Int, pid: pid_t, at point: CGPoint) -> CGEvent? {
+    let kind: LiveButton = number == 0 ? .left : number == 1 ? .right : .middle
+    if let id = intOf(button["window"]), let left = button["left"] as? Double, let top = button["top"] as? Double,
+       let width = button["width"] as? Double, let height = button["height"] as? Double,
+       let up = try? windowEvent(kind.up, at: point,
+                                 in: WindowEntry(id: id, pid: pid, owner: "", title: "",
+                                                 bounds: CGRect(x: left, y: top, width: width, height: height),
+                                                 layer: 0, z: 0),
+                                 button: kind, flags: [], clickCount: 1, pressure: 0) {
+        return up
+    }
+    return CGEvent(mouseEventSource: nil, mouseType: number == 0 ? .leftMouseUp : number == 1 ? .rightMouseUp : .otherMouseUp,
+                   mouseCursorPosition: point, mouseButton: number == 0 ? .left : number == 1 ? .right : .center)
 }
 
 /// Lets go of what a helper that ended without doing so, as by a crash, may have left down, from the record it kept.
@@ -4897,9 +4961,7 @@ func releaseLeftHolds(in directory: String, helperAlive: (pid_t) -> Bool, appAli
               let held = (try? JSONSerialization.jsonObject(with: data)) as? Json else { continue }
         if let button = held["button"] as? Json, let pid = intOf(button["pid"]).map({ pid_t($0) }), appAlive(pid),
            let number = intOf(button["button"]), let x = button["x"] as? Double, let y = button["y"] as? Double,
-           let up = CGEvent(mouseEventSource: nil, mouseType: number == 0 ? .leftMouseUp : number == 1 ? .rightMouseUp : .otherMouseUp,
-                            mouseCursorPosition: CGPoint(x: x, y: y),
-                            mouseButton: number == 0 ? .left : number == 1 ? .right : .center) {
+           let up = leftButtonRelease(button, number: number, pid: pid, at: CGPoint(x: x, y: y)) {
             post(up, pid)
             count += 1
         }
@@ -7104,8 +7166,9 @@ final class Connection {
                     send(["id": id, "ok": true])
                     stopHelper()
                 }
-                // What goes down stays for as long as this connection does, never one the client names.
-                if cmd == "live_hold" { obj["connection"] = number }
+                // What goes down stays for as long as this connection does, never one the client names, and only
+                // that connection lets go of it by asking.
+                if cmd == "live_hold" || cmd == "live_release" { obj["connection"] = number }
                 // No request may leave its client without an answer: whatever one is stuck on, the client
                 // gets `op_timeout` when the limit passes, and the loop above keeps reading.
                 let once = ReplyOnce()

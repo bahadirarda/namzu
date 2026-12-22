@@ -121,20 +121,22 @@ export interface ScreenResume {
 
 const RESUME_STEPS = 12
 const RESUME_WORDS = 600
+/** What the person typed is kept whole, as the Desktop app keeps it: its end can be what limits it. */
+const RESUME_TYPED = 4000
 
 /** The bounded fields of an untrusted resume record, or undefined when it is not one. */
 export function readScreenResume(value: unknown): ScreenResume | undefined {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return
 	const record = value as Record<string, unknown>
-	const words = (text: unknown) =>
+	const words = (text: unknown, most = RESUME_WORDS) =>
 		typeof text === 'string' && text.trim() && !text.includes('\0')
-			? text.slice(0, RESUME_WORDS)
+			? text.slice(0, most)
 			: undefined
 	const steps = (list: unknown) =>
 		Array.isArray(list) ? list.slice(-RESUME_STEPS).flatMap((step) => words(step) ?? []) : []
-	const request = words(record.request)
+	const request = words(record.request, RESUME_TYPED)
 	const title = words(record.title)
-	const typed = words(record.typed)
+	const typed = words(record.typed, RESUME_TYPED)
 	return {
 		...(request ? { request } : {}),
 		...(title ? { title } : {}),

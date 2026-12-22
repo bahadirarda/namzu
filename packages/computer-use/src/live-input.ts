@@ -200,6 +200,11 @@ export type LiveInput =
 			 * the displays change, when its client's connection ends and when it stops.
 			 */
 			readonly kind: 'release'
+			/**
+			 * The lease of what to let go: only what that lease holds comes up, so a release that arrives late
+			 * lifts nothing another session holds since. Without one, everything this host holds.
+			 */
+			readonly lease?: number
 			readonly modifiers: readonly []
 			readonly expiresAt: number
 			readonly exclude: readonly number[]

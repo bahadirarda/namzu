@@ -1332,9 +1332,14 @@ export class MacA11yHost extends WindowsA11yHost {
 			throw new A11yError('bad_reply', 'The helper could not confirm the pointer move.')
 	}
 
-	/** Lets go of everything held, the button first. `drag_system` says a drag-and-drop session began. */
-	async liveRelease(): Promise<void> {
-		const reply = await this.request('live_release', { version: 1 }, 3_000)
+	/** Lets go of what this connection holds, the button first, and with `lease` only of what that lease
+	 * holds. `drag_system` says a drag-and-drop session began. */
+	async liveRelease(lease?: number): Promise<void> {
+		const reply = await this.request(
+			'live_release',
+			{ version: 1, ...(lease === undefined ? {} : { lease }) },
+			3_000,
+		)
 		if (reply.done !== true)
 			throw new A11yError('bad_reply', 'The helper could not confirm the release.')
 	}
