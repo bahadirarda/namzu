@@ -24,6 +24,11 @@ export function questionsOverPermission(
 	sessionId: string,
 	ask: AcpPermissionAsker,
 	turnSignal: AbortSignal,
+	/**
+	 * Whether the conversation is in Full access, which never asks. The request then says so, and
+	 * the client answers it by its own rules without drawing a card.
+	 */
+	fullAccess: () => boolean = () => false,
 ): QuestionFn {
 	let counter = 0
 	return async (question, signal): Promise<QuestionAnswer> => {
@@ -43,11 +48,18 @@ export function questionsOverPermission(
 					input: { app, ...(window?.[2] ? { windowId: window[2] } : {}) },
 					isDestructive: false,
 					alwaysAsk: true,
+					...(fullAccess() ? { fullAccess: true as const } : {}),
 				},
 			],
 		}).then(
 			(outcome): QuestionAnswer => {
-				if (outcome.kind !== 'reject') return { kind: 'answer', selectedOptionIds: ['allow'] }
+				if (outcome.kind !== 'reject') {
+					// The client gave this yes by itself, for this once (Full access): the person was
+					// not asked, so it must not stay as their yes for the conversation.
+					const once =
+						browser !== undefined && outcome.kind === 'approve' && outcome.screenOnce === true
+					return { kind: 'answer', selectedOptionIds: [once ? 'allow-once' : 'allow'] }
+				}
 				// Desktop sends this feedback when it could not present the card.
 				if (
 					!outcome.declined &&

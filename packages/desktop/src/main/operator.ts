@@ -83,6 +83,7 @@ import {
 	type ScreenResume,
 	liveWindowIds,
 } from '../shared/control-bar-voice.js'
+import { type ConversationAllow, allowKey, allowOffer } from '../shared/conversation-allows.js'
 import { conversationOfFilesId } from '../shared/conversation-files.js'
 import { QUESTION_TOOL } from '../shared/conversation-status.js'
 import type {
@@ -219,6 +220,7 @@ import type {
 	ArchiveProjectChatsResult,
 } from '../shared/project-archive-chats-protocol.js'
 import { projectChatNeedsName, projectChatTitle } from '../shared/project-chat.js'
+import type { ProjectPermissionMode } from '../shared/project-settings-protocol.js'
 import type { ThreadMarks } from '../shared/project-threads.js'
 import {
 	FAST_MODEL_CARD_ID,
@@ -227,7 +229,9 @@ import {
 	emptyThread,
 	isHostCard,
 	outlivesTurn,
+	restoreRows,
 	threadPhase,
+	withWholeText,
 } from '../shared/projection.js'
 import {
 	PROMPT_SUGGESTION_EXCERPT_CHARS,
@@ -309,7 +313,7 @@ import {
 import { ReconnectRetries } from '../shared/reconnect-retry.js'
 import { sameRoute } from '../shared/reply-model.js'
 import { lastReplyText } from '../shared/reply.js'
-import { isReviewModeId } from '../shared/review-modes.js'
+import { currentReviewMode, isReviewModeId } from '../shared/review-modes.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
 import {
 	SCHEDULE_ACTION_METHODS,
@@ -463,7 +467,12 @@ import {
 import { type ProjectNameStore, projectNameProblem } from './project-names.js'
 import { outputDocumentPath, readProjectOrOutput } from './project-output-read.js'
 import { parseUntrust, projectBusyReason, withoutProject } from './project-removal.js'
-import { RuntimeClient, type RuntimeCommand } from './rpc-client.js'
+import {
+	EngineNotAnsweringError,
+	EngineSlowError,
+	RuntimeClient,
+	type RuntimeCommand,
+} from './rpc-client.js'
 import { createScratchWorkspace, isScratchPath, isScratchWorkspace } from './scratch-workspace.js'
 import { SendPreparation, StoppedBeforeSend } from './send-preparation.js'
 import {
@@ -684,7 +693,16 @@ interface Project {
 	providers?: ProviderView
 	/** Display metadata from this connection's authoritative catalogue; never history admission. */
 	conversationCatalogue?: Map<string, ConversationView>
+	/** How many conversations a listing asks for; grows when the person asks for older ones. */
+	listDepth?: number
+	/** The depth the catalogue above was read at. */
+	listedDepth?: number
+	/** The engine's last listing said older conversations exist. */
+	listHasMore?: boolean
 }
+/** One step of the conversation list, and the most "everything" means for a whole-project action. */
+const CONVERSATION_PAGE = 100
+const CONVERSATION_DEPTH_MAX = 10_000
 interface ConversationRecord {
 	view: ConversationView
 	/** A floating Computer Use session owns a live turn, never a chat or a saved draft. */
@@ -901,13 +919,18 @@ function loggedId(row: ChatMessage): string | undefined {
 
 /** The history shows a sent message's files as lines after its words. */
 function matchesSavedPrompt(prompt: ChatMessage, row: ChatMessage): boolean {
-	if (prompt.text === row.text) return true
-	// A reloaded transcript holds only the start of a very long message.
+	// A very long saved message is sent only from its start, which either side may hold.
+	const same = (text: string) =>
+		prompt.text === text ||
+		((row.clipped || prompt.clipped) &&
+			(prompt.text.startsWith(text) || text.startsWith(prompt.text)))
+	if (same(row.text)) return true
+	// An engine that does not mark a cut message still sends only its start.
 	if (prompt.text.length >= HISTORY_TEXT_LIMIT && row.text.startsWith(prompt.text)) return true
 	if (!prompt.attachments?.length) return false
 	const typed = splitAttachmentWrapper(row.text, 'fork').text
 	return (
-		prompt.text === typed ||
+		same(typed) ||
 		// Documents are named by a line of their own after the words.
 		attachedDocuments(typed).text.trim() === prompt.text.trim()
 	)
@@ -936,12 +959,21 @@ function readSearchHits(value: unknown, projectId: string): ConversationSearchHi
 	if (!Array.isArray(hits)) return []
 	const out: ConversationSearchHit[] = []
 	for (const hit of hits.slice(0, CONVERSATION_SEARCH_LIMIT)) {
-		const { sessionId, excerpt, archived } = (hit ?? {}) as Record<string, unknown>
+		const { sessionId, excerpt, archived, title, updatedAt, findable } = (hit ?? {}) as Record<
+			string,
+			unknown
+		>
 		if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 200) continue
 		if (typeof excerpt !== 'string') continue
+		const name = typeof title === 'string' ? withoutControls(title).trim().slice(0, 240) : ''
 		out.push({
 			conversationId: sessionId,
 			excerpt: withoutControls(excerpt).slice(0, 240),
+			...(name ? { title: name } : {}),
+			...(typeof updatedAt === 'string' && Number.isFinite(Date.parse(updatedAt))
+				? { updatedAt }
+				: {}),
+			...(typeof findable === 'boolean' ? { findable } : {}),
 			...(typeof archived === 'boolean' ? { projectId, archived } : {}),
 		})
 	}
@@ -1111,6 +1143,10 @@ function personActivity(value: unknown): PersonActivity | undefined {
 
 const BACKGROUND_RUNS_FAILED =
 	'Background runs could not be turned on. Tasks still run while Namzu is open.'
+
+/** No answer in time: the request may have been taken, or may still be. */
+const unanswered = (error: unknown): boolean =>
+	error instanceof EngineSlowError || error instanceof EngineNotAnsweringError
 
 export class Operator {
 	private readonly communication: PalCommunicationManager
@@ -1330,6 +1366,8 @@ export class Operator {
 			/** When idle engines sleep; absent: 15 minutes, six engines or one per 3 GiB of memory. */
 			engineSleep?: Partial<SleepPolicy> & { now?: () => number; underPressure?: () => boolean }
 			newConversationModel?: (projectId?: string) => DesktopSettings['newConversationModel']
+			/** The permission mode last picked for this project, which its new conversations start in. */
+			projectPermissionMode?: (projectId: string) => ProjectPermissionMode | undefined
 			projectNames?: ProjectNameStore
 			/**
 			 * The project records: a project with no folder of its own is the one whose work folder
@@ -2031,6 +2069,73 @@ export class Operator {
 			this.computerGrants.set(sessionId, grants)
 		}
 		return grants
+	}
+	/** What each conversation was told not to ask again; kept until Namzu closes. */
+	private readonly conversationAllows = new Map<string, ConversationAllow[]>()
+	private announceConversationAllows(sessionId: string): void {
+		this.emit({
+			kind: 'conversation-allows',
+			sessionId,
+			allows: [...(this.conversationAllows.get(sessionId) ?? [])],
+		})
+	}
+	/** Hands the engine the whole list; what it no longer names, the engine asks about again. */
+	private async sendConversationAllows(session: Conversation): Promise<void> {
+		if (!session.client.supportsConversationAllows()) return
+		await session.client.request(
+			'namzu/session/conversation-allows',
+			{
+				sessionId: session.runtimeSessionId,
+				allows: this.conversationAllows.get(session.view.id) ?? [],
+			},
+			8_000,
+		)
+	}
+	/** Keeps a card's allows, then answers it, so the calls after this one are already covered. */
+	private keepConversationAllows(
+		session: Conversation,
+		offered: readonly ConversationAllow[],
+		answer: () => void,
+	): void {
+		const id = session.view.id
+		const before = this.conversationAllows.get(id) ?? []
+		const known = new Set(before.map(allowKey))
+		this.conversationAllows.set(id, [
+			...before,
+			...offered.filter((allow) => !known.has(allowKey(allow))),
+		])
+		void this.sendConversationAllows(session)
+			.then(
+				() => this.announceConversationAllows(id),
+				(error) => {
+					// No answer in time says nothing about whether it was taken: it stays listed, to be
+					// taken back. A refusal means it was not, and the next such call asks.
+					if (unanswered(error)) this.announceConversationAllows(id)
+					else this.conversationAllows.set(id, before)
+				},
+			)
+			.finally(answer)
+	}
+	/** The person took an allowance back; the next call it covered asks again. */
+	async removeConversationAllow(sessionId: string, key: string): Promise<void> {
+		const session = this.session(sessionId)
+		if (typeof key !== 'string' || !key || key.length > 20_000)
+			throw new Error('Invalid allowance.')
+		const before = this.conversationAllows.get(sessionId) ?? []
+		this.conversationAllows.set(
+			sessionId,
+			before.filter((allow) => allowKey(allow) !== key),
+		)
+		try {
+			await this.sendConversationAllows(session)
+		} catch {
+			// An engine that has to load the conversation again is handed the list then.
+			if (!session.needsLoad) {
+				this.conversationAllows.set(sessionId, before)
+				throw new ExpectedHostAnswer('Namzu could not take this back yet. Try again.')
+			}
+		}
+		this.announceConversationAllows(sessionId)
 	}
 	private announceComputerApps(sessionId: string): void {
 		this.emit({ kind: 'computer-apps', sessionId, ...this.grantsFor(sessionId).view() })
@@ -4129,6 +4234,7 @@ export class Operator {
 			event.kind !== 'open-shortcuts' &&
 			event.kind !== 'extension-file-opened' &&
 			event.kind !== 'tab-command' &&
+			event.kind !== 'find' &&
 			event.kind !== 'show-conversation' &&
 			event.kind !== 'show-scheduled-task' &&
 			event.kind !== 'scheduled-run-notice' &&
@@ -5315,7 +5421,20 @@ export class Operator {
 			if (draft.projectId === projectId) this.dropArchivedDraft(draft.sessionId)
 	}
 
-	async listConversations(id: string): Promise<ConversationView[]> {
+	/** See `DesktopApi.olderConversations`. */
+	async olderConversations(id: string, load: boolean): Promise<boolean> {
+		const project = this.projects.get(id)
+		if (!project || project.view.palId) return false
+		if (load && project.listHasMore)
+			project.listDepth = Math.min(
+				(project.listDepth ?? CONVERSATION_PAGE) + CONVERSATION_PAGE,
+				CONVERSATION_DEPTH_MAX,
+			)
+		return project.listHasMore === true
+	}
+
+	/** `everything` lists past what the person has asked to see, for an action on the whole project. */
+	async listConversations(id: string, everything = false): Promise<ConversationView[]> {
 		const known = this.projects.get(id)
 		if (known?.view.status === 'error')
 			return [...this.conversations.values()]
@@ -5323,8 +5442,14 @@ export class Operator {
 				.map((session) => this.displayConversation(session.view))
 		const project = this.project(id)
 		if (!project.view.trusted) return []
-		// A sleeping engine is not woken to draw the sidebar: the list it gave last is shown.
-		if (project.client.isSleeping?.() && project.conversationCatalogue) {
+		const depth = everything ? CONVERSATION_DEPTH_MAX : (project.listDepth ?? CONVERSATION_PAGE)
+		// A sleeping engine is not woken to draw the sidebar: the list it gave last is shown. Asking
+		// for older conversations does wake it.
+		if (
+			project.client.isSleeping?.() &&
+			project.conversationCatalogue &&
+			depth <= (project.listedDepth ?? CONVERSATION_PAGE)
+		) {
 			const views = new Map(project.conversationCatalogue)
 			for (const session of this.conversations.values())
 				if (
@@ -5339,11 +5464,13 @@ export class Operator {
 		const archivedDrafts = new Map(
 			[...this.archivedDrafts].filter(([, draft]) => draft.projectId === id),
 		)
-		const rows = (await project.client.request(
+		const answered = (await project.client.request(
 			project.view.palId ? 'namzu/pals/conversations/list' : 'namzu/conversations/list',
 			project.view.palId
 				? { palId: project.view.palId }
 				: {
+						limit: depth,
+						moreRow: true,
 						idleArchivedRows: true,
 						protect: this.idleArchiveProtection(project),
 						archivedDraftIds: [...archivedDrafts.keys()],
@@ -5357,9 +5484,13 @@ export class Operator {
 			replied?: unknown
 			scheduled?: unknown
 			archivedDraftMissing?: true
+			more?: unknown
 		}[]
 		assertCurrent()
-		if (!Array.isArray(rows)) throw new Error('Namzu returned an invalid conversation list.')
+		if (!Array.isArray(answered)) throw new Error('Namzu returned an invalid conversation list.')
+		const rows = answered.filter((row) => row.more !== true)
+		project.listHasMore = rows.length < answered.length
+		project.listedDepth = depth
 		for (const row of rows)
 			if (row.scheduled === true)
 				this.scheduledSessions.add(this.runtimeSession(project, row.id)?.view.id ?? row.id)
@@ -5484,7 +5615,8 @@ export class Operator {
 		return archiveProjectChats(
 			{
 				chats: async () => {
-					const rows = (await this.listConversations(projectId)).filter((row) => !row.palId)
+					// Every chat of the project, the older ones the list does not show included.
+					const rows = (await this.listConversations(projectId, true)).filter((row) => !row.palId)
 					// The project chat is working while its threads are, with or without a reply.
 					const threads = await this.threadsNow(project)
 					return rows.map((row) => ({
@@ -6485,9 +6617,40 @@ export class Operator {
 				throw changed()
 			row = durable[offset + before.userOrdinal]
 		}
+		if (row?.shortened)
+			throw new ExpectedHostAnswer(
+				'This message is from before the conversation was shortened, so it cannot be forked or rewound from.',
+			)
 		if (!row || row.userOrdinal === undefined || !matchesSavedPrompt(selected, row)) throw changed()
-		this.assertDraftSpace(selected.text)
-		return { userOrdinal: row.userOrdinal, expectedText: row.text, composerText: selected.text }
+		let expectedText = row.text
+		let composerText = selected.text
+		if (row.clipped) {
+			// The fork is made from the message, not from the start of it.
+			const whole = (await client.request('namzu/conversations/message', {
+				sessionId: runtimeId,
+				messageId: row.messageId,
+			})) as { text?: unknown; clipped?: unknown }
+			if (typeof whole?.text !== 'string' || whole.clipped === true)
+				throw new ExpectedHostAnswer('This message is too long to fork from.')
+			expectedText = whole.text
+			composerText = selected.attachments?.length
+				? splitAttachmentWrapper(whole.text, 'fork').text
+				: whole.text
+		}
+		this.assertDraftSpace(composerText)
+		return { userOrdinal: row.userOrdinal, expectedText, composerText }
+	}
+
+	/**
+	 * A conversation's message settings for a copy of it. Full access was confirmed for the
+	 * conversation it was chosen in, so a fork or a move starts in the project's own mode instead.
+	 */
+	private copiedDraftSettings(project: Project, source: DraftSettings): DraftSettings {
+		const copy = structuredClone(source)
+		const mode = copy.options?.permissionMode
+		if (mode === undefined || currentReviewMode(mode) !== 'bypass') return copy
+		const starting = this.startingPermissionMode(`project:${project.view.id}`)
+		return { ...copy, options: { ...copy.options, permissionMode: starting ?? 'prompt' } }
 	}
 
 	async forkConversation(sessionId: string, before?: ForkPrompt): Promise<ForkedConversation> {
@@ -6542,7 +6705,9 @@ export class Operator {
 				client,
 				draft: boundary?.composerText ?? '',
 				projection: emptyThread(),
-				...(session.draftSettings ? { draftSettings: structuredClone(session.draftSettings) } : {}),
+				...(session.draftSettings
+					? { draftSettings: this.copiedDraftSettings(project, session.draftSettings) }
+					: {}),
 				...(session.providerSelection
 					? { providerSelection: { ...session.providerSelection } }
 					: {}),
@@ -6686,7 +6851,9 @@ export class Operator {
 			client: target.client,
 			draft: session.draft,
 			projection: emptyThread(),
-			...(session.draftSettings ? { draftSettings: structuredClone(session.draftSettings) } : {}),
+			...(session.draftSettings
+				? { draftSettings: this.copiedDraftSettings(target, session.draftSettings) }
+				: {}),
 			...(session.providerSelection ? { providerSelection: { ...session.providerSelection } } : {}),
 		})
 		this.backgroundWork.invalidate(oldId)
@@ -7361,27 +7528,25 @@ export class Operator {
 		if (typeof query !== 'string') throw new Error('Search for some text.')
 		const text = query.trim()
 		if (text.length < 2 || text.length > 200) return []
+		const searchable = [...this.projects.values()].filter(
+			(project) => project.view.trusted && !project.view.palId,
+		)
+		const searched = searchable.filter(
+			(project) => project.view.status === 'ready' && project.client.supportsConversationSearch(),
+		)
 		const found = await Promise.allSettled(
-			[...this.projects.values()]
-				.filter(
-					(project) =>
-						project.view.trusted &&
-						project.view.status === 'ready' &&
-						!project.view.palId &&
-						project.client.supportsConversationSearch(),
-				)
-				.map(async (project) => {
-					const client = project.client
-					const assertCurrent = this.metadataRead(project)
-					const result = await client.request('namzu/conversations/search', {
-						query: text,
-						limit: CONVERSATION_SEARCH_LIMIT,
-						...(client.supportsArchiveManagement() ? { archived: 'both' } : {}),
-					})
-					assertCurrent()
-					if (project.client !== client || !project.view.trusted) return []
-					return readSearchHits(result, project.view.id)
-				}),
+			searched.map(async (project) => {
+				const client = project.client
+				const assertCurrent = this.metadataRead(project)
+				const result = await client.request('namzu/conversations/search', {
+					query: text,
+					limit: CONVERSATION_SEARCH_LIMIT,
+					...(client.supportsArchiveManagement() ? { archived: 'both' } : {}),
+				})
+				assertCurrent()
+				if (project.client !== client || !project.view.trusted) return []
+				return readSearchHits(result, project.view.id)
+			}),
 		)
 		const hits = found
 			.flatMap((outcome) => (outcome.status === 'fulfilled' ? outcome.value : []))
@@ -7394,14 +7559,28 @@ export class Operator {
 				this.recentSearchRows.set(hit.conversationId, {
 					id: hit.conversationId,
 					projectId: hit.projectId,
-					title: 'Conversation',
-					updatedAt: '',
+					title: hit.title ?? 'Conversation',
+					updatedAt: hit.updatedAt ?? '',
 				})
 			}
 		}
 		while (this.recentSearchRows.size > 100)
 			this.recentSearchRows.delete(this.recentSearchRows.keys().next().value as string)
-		return hits
+		// A project whose search failed is named, so the box does not claim there is no match.
+		const failed = searchable
+			.filter((project) => {
+				const index = searched.indexOf(project)
+				return index < 0 ? project.view.status !== 'ready' : found[index]?.status === 'rejected'
+			})
+			.map(
+				(project): ConversationSearchHit => ({
+					projectId: project.view.id,
+					conversationId: '',
+					excerpt: '',
+					failed: true,
+				}),
+			)
+		return [...hits, ...failed]
 	}
 	async projectPr(projectId: string): Promise<ProjectBranchView | null> {
 		const project = this.project(projectId)
@@ -7885,6 +8064,7 @@ export class Operator {
 		})) as {
 			messages: ChatMessage[]
 			partial: boolean
+			start?: number
 			work?: HistoryWorkSnapshot
 			conversation?: { title?: unknown }
 		}
@@ -7899,8 +8079,110 @@ export class Operator {
 			thread: {
 				...restoreHistoryWork(emptyThread(), history.messages, history.work),
 				partial: history.partial,
+				historyStart: history.start,
 			},
 		}
+	}
+
+	/** One read of a conversation's saved history, open or archived. */
+	private async savedRead<T>(
+		sessionId: string,
+		method: string,
+		params: Record<string, unknown>,
+	): Promise<T> {
+		const session = this.conversations.get(sessionId)
+		if (session) {
+			const { client, runtimeSessionId } = this.session(sessionId)
+			const answer = (await client.request(method, {
+				sessionId: runtimeSessionId,
+				...params,
+			})) as T
+			if (
+				this.session(sessionId) !== session ||
+				session.client !== client ||
+				session.runtimeSessionId !== runtimeSessionId
+			)
+				throw new ExpectedHostAnswer('The connection changed while reading. Try again.')
+			return answer
+		}
+		const projectId = this.archivedOwners.get(sessionId)
+		if (!projectId) throw new ExpectedHostAnswer('Open this conversation first.')
+		const project = this.project(projectId)
+		const client = this.archivedClient(project)
+		const assertCurrent = this.metadataRead(project)
+		const answer = (await client.request(method, { sessionId, ...params })) as T
+		assertCurrent()
+		return answer
+	}
+
+	/** The page of saved messages that ends before position `before`, as a thread of its own. */
+	async earlierHistory(
+		sessionId: string,
+		before: number,
+	): Promise<{ start: number; thread: ThreadState }> {
+		if (typeof sessionId !== 'string' || !Number.isSafeInteger(before) || before <= 0)
+			throw new Error('Invalid history request.')
+		const history = await this.savedRead<{
+			messages: ChatMessage[]
+			partial: boolean
+			start?: unknown
+			work?: HistoryWorkSnapshot
+		}>(sessionId, 'namzu/conversations/history', { before })
+		const { start } = history
+		if (typeof start !== 'number' || !Number.isSafeInteger(start) || start < 0 || start >= before)
+			throw new ExpectedHostAnswer('Earlier messages could not be read.')
+		return {
+			start,
+			thread: {
+				...restoreHistoryWork(emptyThread(), history.messages, history.work),
+				partial: history.partial,
+				historyStart: start,
+			},
+		}
+	}
+
+	/** A saved message in full, kept in place of its start where the conversation holds it. */
+	async wholeMessage(
+		sessionId: string,
+		messageId: string,
+	): Promise<{ text: string; attachments?: AttachmentView[]; clipped?: true }> {
+		if (typeof sessionId !== 'string' || typeof messageId !== 'string' || !messageId)
+			throw new Error('Invalid message request.')
+		const answer = await this.savedRead<{
+			role?: unknown
+			text?: unknown
+			textParts?: { text?: unknown }[]
+			clipped?: unknown
+		}>(sessionId, 'namzu/conversations/message', { messageId })
+		if (typeof answer?.text !== 'string')
+			throw new ExpectedHostAnswer('This message could not be read.')
+		const parts = answer.textParts?.flatMap((part) =>
+			typeof part.text === 'string' ? [part.text] : [],
+		)
+		// A user's saved text carries the wrapper around attached files, as a page's rows do.
+		const [read] = restoreRows(emptyThread(), [
+			{
+				role: answer.role === 'user' ? 'user' : 'assistant',
+				text: parts?.length ? parts.join('\n\n') : answer.text,
+				messageId,
+			},
+		]).messages
+		const whole = {
+			text: (read as ChatMessage).text,
+			...(read?.attachments ? { attachments: read.attachments } : {}),
+			...(answer.clipped === true ? { clipped: true as const } : {}),
+		}
+		const session = this.conversations.get(sessionId)
+		if (session)
+			session.projection = {
+				...session.projection,
+				messages: session.projection.messages.map((message) =>
+					message.messageId === messageId && message.clipped
+						? withWholeText(message, whole)
+						: message,
+				),
+			}
+		return whole
 	}
 
 	/**
@@ -8318,6 +8600,7 @@ export class Operator {
 					})
 			} finally {
 				this.computerGrants.delete(id)
+				this.conversationAllows.delete(id)
 				this.computerTurns.delete(id)
 				for (const [key, file] of this.attachmentFiles)
 					if (file.ownerId === id) this.attachmentFiles.delete(key)
@@ -8599,6 +8882,28 @@ export class Operator {
 		partial: boolean
 		thread?: ThreadState
 	}> {
+		const opened = await this.readConversation(projectId, sessionId)
+		// A projection built again from history holds neither; what is still in force is listed.
+		const allows = this.conversationAllows.get(sessionId)
+		const apps = this.computerGrants.get(sessionId)?.view()
+		if (!opened.thread || (!allows && !apps)) return opened
+		return {
+			...opened,
+			thread: {
+				...opened.thread,
+				...(allows ? { conversationAllows: [...allows] } : {}),
+				...(apps ? { computerApps: apps } : {}),
+			},
+		}
+	}
+	private async readConversation(
+		projectId: string,
+		sessionId: string,
+	): Promise<{
+		messages: ChatMessage[]
+		partial: boolean
+		thread?: ThreadState
+	}> {
 		this.assertConversationAvailable(sessionId)
 		const existing = this.conversations.get(sessionId)
 		if (existing && existing.view.projectId !== projectId)
@@ -8631,6 +8936,7 @@ export class Operator {
 			})) as {
 				messages: ChatMessage[]
 				partial: boolean
+				start?: number
 				work?: HistoryWorkSnapshot
 				usage?: unknown
 				conversation?: { title?: unknown; updatedAt?: unknown; harness?: unknown }
@@ -8669,6 +8975,7 @@ export class Operator {
 						history.usage,
 					),
 					partial: history.partial,
+					historyStart: history.start,
 				},
 			})
 			this.conversations.set(sessionId, record)
@@ -8721,6 +9028,7 @@ export class Operator {
 		})) as {
 			messages: ChatMessage[]
 			partial: boolean
+			start?: number
 			work?: HistoryWorkSnapshot
 			usage?: unknown
 		}
@@ -8732,7 +9040,11 @@ export class Operator {
 			),
 			partial: history.partial,
 			...this.queueView(session.queue),
+			historyStart: history.start,
 			...(waiting === true && retryNotice ? { retryNotice } : {}),
+			...(session.projection.conversationAllows
+				? { conversationAllows: session.projection.conversationAllows }
+				: {}),
 			// The window drops an event counted no higher than what it holds.
 			revision: session.projection.revision + 1,
 		}
@@ -8768,6 +9080,7 @@ export class Operator {
 			let history: {
 				messages: ChatMessage[]
 				partial: boolean
+				start?: number
 				work?: HistoryWorkSnapshot
 				usage?: unknown
 			}
@@ -8814,6 +9127,7 @@ export class Operator {
 					history.usage,
 				),
 				partial: history.partial,
+				historyStart: history.start,
 			}
 			session.needsHistory = false
 			await this.refreshUndoQuietly(session)
@@ -9056,6 +9370,14 @@ export class Operator {
 					}
 				}
 			}
+			// A new engine process holds nothing: it is handed what the person chose before.
+			if (this.conversationAllows.has(session.view.id))
+				await this.sendConversationAllows(session).catch((error) => {
+					// Late is not refused: what the engine may still take stays listed.
+					if (unanswered(error)) return
+					this.conversationAllows.delete(session.view.id)
+					this.announceConversationAllows(session.view.id)
+				})
 			stillOwned()
 			session.needsLoad = false
 			session.restorePending = false
@@ -12122,6 +12444,23 @@ export class Operator {
 				: {}),
 		}
 	}
+	/**
+	 * A new conversation starts in the mode last picked for its project, where its assistant and the
+	 * engine's settings still offer it. Work already waiting, scheduled runs and Pals never read this.
+	 */
+	private startingPermissionMode(ownerId: string): ProjectPermissionMode | undefined {
+		const context = this.startingDraftContext(ownerId)
+		if (!context || context.session?.computerSession) return undefined
+		const { project, engine } = context
+		const mode = this.options.projectPermissionMode?.(project.view.id)
+		if (!mode) return undefined
+		if (engine === 'claude-code' && mode !== 'prompt' && mode !== 'plan') return undefined
+		if (mode === 'classify') {
+			const open = project.view.permissionModes
+			if (engine !== 'namzu' || (open && !open.includes('classify'))) return undefined
+		}
+		return mode
+	}
 	/** Keeps the effort chosen with the model the next new conversation will start on. */
 	private rememberEffort(ownerId: string, next: DraftSettings): void {
 		const projectOwner = projectDraftOwner(ownerId)
@@ -12197,11 +12536,16 @@ export class Operator {
 		const choice = value?.choice ?? starting?.choice
 		const autoRouting = value?.autoRouting ?? starting?.autoRouting
 		// A fresh draft starts with the effort last chosen for its model; one the person set stays.
-		const options =
+		const withEffort =
 			value?.options?.effort === undefined && starting?.options?.effort !== undefined
 				? { ...value?.options, effort: starting.options.effort }
 				: value?.options
-		return value || choice
+		const mode =
+			value?.options?.permissionMode === undefined
+				? this.startingPermissionMode(ownerId)
+				: undefined
+		const options = mode ? { ...withEffort, permissionMode: mode } : withEffort
+		return value || choice || mode
 			? {
 					...(choice ? { choice: { ...choice } } : {}),
 					...(value?.modelPending ? { modelPending: true as const } : {}),
@@ -12823,6 +13167,20 @@ export class Operator {
 			}
 			const firstPrompt = !session.hasPrompted
 			session.hasPrompted = true
+			// The mode a conversation starts in is offered only while it is new: the first message keeps it.
+			if (
+				firstPrompt &&
+				!wake &&
+				!session.computerSession &&
+				options?.permissionMode &&
+				session.draftSettings?.options?.permissionMode === undefined
+			) {
+				session.draftSettings = {
+					...session.draftSettings,
+					options: { ...session.draftSettings?.options, permissionMode: options.permissionMode },
+				}
+				this.persistDesktopSoon()
+			}
 			firstPromptUnsent = firstPrompt
 			item.first = firstPrompt
 			if (!session.computerSession)
@@ -13680,9 +14038,10 @@ export class Operator {
 			throw new ExpectedHostAnswer(
 				'Only the start of this message can be read back, so it can’t be edited. Write it as a new message.',
 			)
-		const restored = sent
-			? { text: last.text, files: sent.files, missing: [] as string[] }
-			: await this.savedFiles(session, last, exchange?.row.text, whole)
+		const restored =
+			sent && !last.clipped
+				? { text: last.text, files: sent.files, missing: [] as string[] }
+				: await this.savedFiles(session, last, exchange?.row.text, whole)
 		busy()
 		if (this.lastUserMessage(session).messageId !== messageId)
 			throw new ExpectedHostAnswer('Only your last message can be edited.')
@@ -14045,6 +14404,9 @@ export class Operator {
 			throw new ExpectedHostAnswer('This is a question; answer it with its own card.')
 		if (!pending || (!session.running && !outlivesTurn(pending.request)))
 			throw new ExpectedHostAnswer('This approval is no longer pending.')
+		// Read before the card settles: what is kept is what main was asked, never what a window sends.
+		const offer =
+			answer.outcome === 'approve' && answer.remember ? allowOffer(pending.request) : undefined
 		session.turn.settlePrompt(requestId, 'answer')
 		const {
 			wireId,
@@ -14061,12 +14423,15 @@ export class Operator {
 			// The yes of a whole conversation is Namzu's to keep; the engine is told one plain yes,
 			// so its own "approve all" is never set by a question about an application.
 			if (answer.outcome === 'approve_all') {
-				this.grantsFor(sessionId).grant(
-					appRequest.apps,
-					appRequest.browser ? { browser: true } : undefined,
-				)
+				this.grantsFor(sessionId).grant(appRequest.apps, {
+					...(appRequest.browser ? { browser: true } : {}),
+					...(appRequest.look ? { look: true } : {}),
+				})
 				this.announceComputerApps(sessionId)
 			}
+			// The card named an application, not the screen: the engine is not told it may look
+			// at anything else.
+			const firstLook = pending.request.calls.some((call) => call.firstLook)
 			session.client.answer(
 				wireId,
 				answer.outcome === 'reject'
@@ -14076,26 +14441,43 @@ export class Operator {
 								answer.feedback ??
 								(appRequest.browser
 									? `The person said not now to clicking and typing in ${appRequest.apps.join(' and ')} for this action.`
-									: `The person did not allow Namzu to use ${appRequest.apps.join(' and ')} in this conversation.`),
+									: `The person did not allow Namzu to ${appRequest.look ? 'see or ' : ''}use ${appRequest.apps.join(' and ')} in this conversation.`),
 							declined: answer.note ? { note: answer.note } : {},
 						}
-					: { outcome: 'approve' },
+					: { outcome: 'approve', ...(firstLook ? { screenOnce: true } : {}) },
 			)
 			this.emit({ kind: 'permission-cleared', sessionId, requestId })
 			return
 		}
 		// A No from the window is the person's, so the agent records the call as
 		// declined by them; the refusals this host makes itself do not say so.
-		session.client.answer(
-			wireId,
-			answer.outcome === 'reject'
-				? {
-						outcome: 'reject',
-						...(answer.feedback ? { feedback: answer.feedback } : {}),
-						declined: answer.note ? { note: answer.note } : {},
-					}
-				: answer,
+		const deliver = () =>
+			session.client.answer(
+				wireId,
+				answer.outcome === 'reject'
+					? {
+							outcome: 'reject',
+							...(answer.feedback ? { feedback: answer.feedback } : {}),
+							declined: answer.note ? { note: answer.note } : {},
+						}
+					: // Never `approve_all`: the engine's blanket yes is not this application's to give.
+						{
+							outcome: 'approve',
+							// Only a card that said the screen is looked at gives a yes to looking from now
+							// on. Read from the card as it was shown: what is allowed may have changed since.
+							...(!pending.request.sharesScreen &&
+							pending.request.calls.some((call) => call.name === 'computer_use')
+								? { screenOnce: true }
+								: {}),
+						},
+			)
+		if (
+			offer?.kind === 'held' &&
+			!session.view.palId &&
+			session.client.supportsConversationAllows()
 		)
+			this.keepConversationAllows(session, offer.allows, deliver)
+		else deliver()
 		this.emit({ kind: 'permission-cleared', sessionId, requestId })
 	}
 	private onFrame(project: Project, frame: Record<string, unknown>): void {
@@ -14152,6 +14534,9 @@ export class Operator {
 				typeof params?.sessionId === 'string'
 					? this.runtimeSession(project, params.sessionId)
 					: undefined
+			// A changed setting that waits for this conversation's background work to end.
+			if (session && phase === 'settings-waiting')
+				this.emit({ kind: 'settings-waiting', sessionId: session.view.id })
 			if (
 				session?.running &&
 				(!session.view.harness || session.view.harness === 'namzu') &&
@@ -14473,6 +14858,24 @@ export class Operator {
 				)
 				return
 			}
+			// A conversation in Full access never asks: what the grant covers is answered, and the
+			// rest refused, without a card.
+			if (calls.length > 0 && calls.every((call) => call.fullAccess === true)) {
+				const covered =
+					calls.length === params.toolCalls.length &&
+					this.grantsFor(session.view.id).coversFullAccess(calls)
+				project.client.answer(
+					frame.id,
+					covered
+						? // Full access answered, not the person: nothing of it is kept.
+							{ outcome: 'approve', screenOnce: true }
+						: {
+								outcome: 'reject',
+								feedback: 'Full access does not cover this request. No action ran.',
+							},
+				)
+				return
+			}
 			const browserApp =
 				calls.length === 1 && calls[0]?.name === 'browser_window' ? calls[0] : undefined
 			if (browserApp) {
@@ -14498,7 +14901,10 @@ export class Operator {
 							this.announceComputerApps(session.view.id)
 					}
 				}
-				project.client.answer(frame.id, { outcome: 'approve' })
+				project.client.answer(frame.id, {
+					outcome: 'approve',
+					...(calls.some((call) => call.firstLook) ? { screenOnce: true } : {}),
+				})
 				return
 			}
 			const id = randomUUID()
@@ -14520,11 +14926,15 @@ export class Operator {
 				...(asker ? { asker } : {}),
 				...(folders.length > 0 ? { folders } : {}),
 				...(offered ? { folderOffer: { path: offered } } : {}),
+				...(decision.kind !== 'ask-app' && this.grantsFor(session.view.id).sharesScreen(calls)
+					? { sharesScreen: true as const }
+					: {}),
 				...(decision.kind === 'ask-app'
 					? {
 							appRequest: {
 								apps: decision.apps,
 								...(decision.browser ? { browser: true as const } : {}),
+								...(decision.look ? { look: true as const } : {}),
 							},
 						}
 					: {}),

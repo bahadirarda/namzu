@@ -85,6 +85,7 @@ const configRoutes = {
 	sandboxTeardownTimeoutMs: 'query',
 	outsideRootAccess: 'query',
 	outsideRootRefusal: 'query',
+	outsideRootRefused: 'query',
 	sandboxEscape: 'query',
 	compactionConfig: 'query',
 	workingMemoryProvider: 'query',

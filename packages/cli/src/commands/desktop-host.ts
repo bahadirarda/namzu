@@ -22,6 +22,7 @@ import {
 	admitToolFacts,
 	admitToolImageReferences,
 	asSessionId,
+	builtinCommandArguments,
 	createSessionTextEvidenceSource,
 	isEntityId,
 	selectAssistantText,
@@ -29,6 +30,7 @@ import {
 	toolImageAt,
 	turnsReplacedByEdits,
 } from '@namzu/sdk'
+import { asTheDesktopReads } from '../config/conversation-stamp.js'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
 import { MANAGED_CONFIG_PATH, loadConfig } from '../config/load.js'
 import type { SkillsConfig } from '../config/schema.js'
@@ -54,8 +56,14 @@ import {
 	readArchiveInactive,
 } from '../integrations/sessions/archive-inactive.js'
 import { scheduleBoundSessions } from '../integrations/sessions/cleanup.js'
+import { titleFromMessages } from '../integrations/sessions/display-title.js'
+import { readPersonWords } from '../integrations/sessions/person-words.js'
 import type { RecapTurn } from '../integrations/sessions/recap.js'
-import { searchExcerpt, searchHitExcerpt } from '../integrations/sessions/search-excerpt.js'
+import {
+	foldSearchText,
+	searchExcerpt,
+	searchHitExcerpt,
+} from '../integrations/sessions/search-excerpt.js'
 import {
 	SIDE_QUESTION_MAX_CHARS,
 	SIDE_QUESTION_TURNS,
@@ -63,6 +71,7 @@ import {
 import {
 	type CliSessionScope,
 	FORK_PROMPT_CHANGED,
+	LISTING_DEPTH_MAX,
 	archiveConversation,
 	closeSessions,
 	conversationLogPath,
@@ -75,6 +84,7 @@ import {
 	hasReply,
 	listArchived,
 	listRecent,
+	listRecentUpTo,
 	loadConversation,
 	loadConversationSnapshot,
 	openSessionScope,
@@ -92,6 +102,7 @@ import {
 	storedContext,
 } from '../integrations/sessions/stored-context.js'
 import { conversationMarkdown } from '../integrations/sessions/transcript-export.js'
+import { loadWholeConversation } from '../integrations/sessions/whole-conversation.js'
 import { systemClock } from '../integrations/spend/day.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { namzuHomePath } from '../integrations/state/home.js'
@@ -131,6 +142,7 @@ import { palPublicAssistantText } from '../pals/public-transcript.js'
 import { createPal, deletePal, getPal, listPals, palAtWorkspace, updatePal } from '../pals/store.js'
 import { canonicalProjectPath } from '../permissions/canonical-project.js'
 import { isPermissionMode } from '../permissions/mode.js'
+import { readHeldAllows } from '../permissions/session-allow.js'
 import { schedulePaths } from '../schedule/paths.js'
 import { readRunModel } from '../schedule/store/run-model.js'
 import {
@@ -209,6 +221,13 @@ function shownEntries(value: unknown): { key: string; fingerprint: string }[] {
 }
 
 export { searchExcerpt, searchHitExcerpt }
+
+/** The evidence sources a conversation shows as message text. */
+const DRAWN_EVIDENCE: ReadonlySet<string> = new Set([
+	'message_completed',
+	'compaction_shed:assistant',
+	'compaction_shed:user',
+])
 
 /** The user file's tool servers as the Settings form reads them: the file and the entries, no secrets. */
 function userServersAnswer(name?: string) {
@@ -754,6 +773,12 @@ function threadModelOf(records: readonly SessionRecord[]): string | undefined {
 }
 
 /** The totals a finished thread shows, read from its own log: steps taken and time spent working. */
+/** The settings list as this host answers it, with what an open conversation takes up saying so. */
+function hostSettings(): ReturnType<typeof readSettings> {
+	const snapshot = readSettings()
+	return { ...snapshot, descriptors: snapshot.descriptors.map(asTheDesktopReads) }
+}
+
 export function threadStatsOf(records: readonly SessionRecord[], tokens: number) {
 	const calls = new Set<string>()
 	let durationMs = 0
@@ -763,6 +788,65 @@ export function threadStatsOf(records: readonly SessionRecord[], tokens: number)
 			durationMs += Math.max(0, record.settlement.durationMs ?? 0)
 	}
 	return { toolCalls: calls.size, tokens, durationMs }
+}
+
+/** One history answer's bounds; the rows before it are asked for with `before`. */
+const HISTORY_PAGE_ROWS = 200
+const HISTORY_PAGE_CHARS = 200_000
+const HISTORY_ROW_CHARS = 32_000
+/** The most `namzu/conversations/message` sends of one message. */
+const HISTORY_MESSAGE_CHARS = 1_000_000
+
+/** One row as a page sends it, with what it costs of the page. */
+function historyRow(
+	message: {
+		displayId?: string
+		userOrdinal?: number
+		messageId?: string
+		hidden?: true
+		starts?: true
+		shortened?: true
+		role: 'user' | 'assistant'
+		content: string | null
+		phase?: 'commentary' | 'final_answer'
+		textParts?: AssistantTextPart[]
+		time?: { at: number; source: 'journal' }
+		stopReason?: 'cancelled'
+		attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
+		citations?: Citation[]
+		command?: true
+	},
+	whole = false,
+) {
+	const content = typeof message.content === 'string' ? message.content : '[Media message]'
+	const value = whole ? content : content.slice(0, HISTORY_ROW_CHARS)
+	// The parts hold more than the selected answer and are sent only whole.
+	const partsLength = message.textParts?.reduce((sum, part) => sum + part.text.length, 0) ?? 0
+	const textParts = partsLength <= HISTORY_ROW_CHARS ? message.textParts : undefined
+	const clipped = value.length < content.length || (message.textParts && !textParts)
+	const messageId = message.messageId ?? message.displayId
+	return {
+		messageId: message.messageId,
+		starts: message.starts,
+		size: textParts ? partsLength : value.length,
+		wire: {
+			...(historyId(messageId) ? { messageId } : {}),
+			role: message.role,
+			text: value,
+			...(clipped ? { clipped: true as const } : {}),
+			...(whole ? { whole: true as const } : {}),
+			...(message.shortened ? { shortened: true as const } : {}),
+			...(message.hidden ? { hidden: true as const } : {}),
+			...(message.userOrdinal !== undefined ? { userOrdinal: message.userOrdinal } : {}),
+			...(message.phase ? { phase: message.phase } : {}),
+			...(textParts ? { textParts } : {}),
+			...(message.time ? { time: message.time } : {}),
+			...(message.stopReason ? { stopReason: message.stopReason } : {}),
+			...(message.attachmentRefs ? { attachmentRefs: message.attachmentRefs } : {}),
+			...(message.citations ? { citations: message.citations } : {}),
+			...(message.command ? { command: true as const } : {}),
+		},
+	}
 }
 
 /**
@@ -812,6 +896,8 @@ function historyWork(
 	records: readonly SessionRecord[],
 	rows: readonly { messageId?: string; role: 'user' | 'assistant' }[],
 	page?: { all: readonly { messageId?: string }[]; start: number },
+	/** The rows hold every message, shortenings included, so nothing they took is missing. */
+	whole = false,
 ) {
 	const retainedIds = new Set(rows.flatMap((row) => (row.messageId ? [row.messageId] : [])))
 	const owners = new Map<
@@ -981,6 +1067,7 @@ function historyWork(
 	const removedDecisions = new Set<string>()
 	const shortenedTo = records.reduce(
 		(last, record) =>
+			!whole &&
 			record.type === 'compaction' &&
 			record.strategy !== 'fork' &&
 			record.strategy !== EDIT_COMPACTION_STRATEGY
@@ -1070,10 +1157,12 @@ function historyWork(
 		else if (record.type === 'child_session_ended') childEnds.set(record.childSessionId, record)
 	}
 	// A replaced last message shortens nothing: the work of the turns before it stays shown.
-	const compacted = records.filter(
-		(record): record is Extract<SessionRecord, { type: 'compaction' }> =>
-			record.type === 'compaction' && record.strategy !== EDIT_COMPACTION_STRATEGY,
-	)
+	const compacted = whole
+		? []
+		: records.filter(
+				(record): record is Extract<SessionRecord, { type: 'compaction' }> =>
+					record.type === 'compaction' && record.strategy !== EDIT_COMPACTION_STRATEGY,
+			)
 	let presentationBytes = 0
 	const tools: HistoryToolView[] = []
 	const decisions: HistoryToolView[] = []
@@ -1471,10 +1560,187 @@ export function createDesktopHostExtensions(
 		}
 		return id
 	}
+	/** The conversation as rows, oldest first: all of them, before a page is cut from them. */
+	const shownConversation = async (
+		state: CliSessionScope,
+		id: string,
+		includeForkPositions: boolean,
+		snapshot: Awaited<ReturnType<typeof loadConversationSnapshot>>,
+		ownedPal: boolean,
+	) => {
+		// What the person saw, which after a shortening is more than the model holds.
+		const whole = await loadWholeConversation(state, asSessionId(id), snapshot.records)
+		const messages = whole?.messages ?? snapshot.messages
+		// A fork or a rewind counts the messages the model still holds.
+		const held = whole
+			? new Map(
+					snapshot.messages
+						.filter((message) => message.role === 'user')
+						.flatMap((message, ordinal) =>
+							message.id ? [[message.id as string, ordinal] as const] : [],
+						),
+				)
+			: undefined
+		const cancelled = ownedPal ? cancelledPalReplies(snapshot.records) : undefined
+		const messageTime = recordedMessageTimes(snapshot.records)
+		let userOrdinal = -1
+		// A turn the app or the engine opened with context of its own (the project chat's
+		// opening, a report from a thread or a finished background command) has no message of
+		// the person's. Its starter is kept as a hidden row so the turn's work has an anchor.
+		const startedByMessage = new Set(
+			snapshot.records.flatMap((record) =>
+				record.type === 'turn_started' && record.userMessageId ? [record.userMessageId] : [],
+			),
+		)
+		const shown = messages.flatMap<{
+			displayId?: string
+			userOrdinal?: number
+			messageId?: string
+			hidden?: true
+			/** A turn begins here: a page of history starts at one of these where it can. */
+			starts?: true
+			/** The model no longer holds it, so it cannot be forked or rewound from. */
+			shortened?: true
+			role: 'user' | 'assistant'
+			content: string | null
+			phase?: 'commentary' | 'final_answer'
+			textParts?: AssistantTextPart[]
+			time?: { at: number; source: 'journal' }
+			stopReason?: 'cancelled'
+			turnId?: string
+			seq?: number
+			attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
+			citations?: Citation[]
+			command?: true
+		}>((message) => {
+			if (message.role === 'assistant') {
+				if (!ownedPal) {
+					// A tool-only assistant has no public message body or media.
+					if (message.content === null && message.toolCalls?.length) return []
+					// Words said before a tool ran are narration of the work, folded with it as they
+					// were live; a message that stored no phase of its own is read that way.
+					const phase =
+						storedAssistantPhase(message) ??
+						(message.toolCalls?.length && message.content?.trim() ? 'commentary' : undefined)
+					const textParts = storedTextParts(message)
+					return [
+						{
+							messageId: message.id,
+							role: message.role,
+							content: message.content,
+							...(phase ? { phase } : {}),
+							...(textParts ? { textParts } : {}),
+							...(historyCitations(message) ? { citations: historyCitations(message) } : {}),
+							...(messageTime(message.id, message.role)
+								? { time: messageTime(message.id, message.role) }
+								: {}),
+						},
+					]
+				}
+				if (message.id && cancelled?.get(message.id) === message.content) return []
+				const content = palPublicAssistantText(message)
+				return content === undefined
+					? []
+					: [
+							{
+								messageId: message.id,
+								role: message.role,
+								content,
+								...(messageTime(message.id, message.role)
+									? { time: messageTime(message.id, message.role) }
+									: {}),
+							},
+						]
+			}
+			if (message.role === 'user') userOrdinal += 1
+			if (
+				!ownedPal &&
+				message.role === 'user' &&
+				message.id &&
+				message.source?.type === 'runtime-context' &&
+				(message.source.kind === 'turn-context' || message.source.kind === 'task-completion') &&
+				startedByMessage.has(message.id)
+			)
+				return [
+					{
+						messageId: message.id,
+						role: message.role,
+						content: '',
+						hidden: true,
+						starts: true,
+					},
+				]
+			const attachmentRefs = ownedPal ? [] : historyAttachmentRefs(message)
+			const position =
+				!held || message.role !== 'user'
+					? userOrdinal
+					: message.id
+						? held.get(whole?.aliases.get(message.id) ?? message.id)
+						: undefined
+			return message.role === 'user' &&
+				(!message.source ||
+					(message.source.type === 'runtime-context' && message.source.kind === 'steering'))
+				? [
+						{
+							// Fork seeds have no journal message ids. Use a stable display identity
+							// for their prompt actions, while keeping journal anchors separate.
+							messageId: message.id,
+							...(!ownedPal && !message.id
+								? {
+										displayId: `summary:${userOrdinal}:${createHash('sha256').update(message.content).digest('hex')}`,
+									}
+								: {}),
+							...(includeForkPositions && position !== undefined ? { userOrdinal: position } : {}),
+							...(position === undefined ? { shortened: true as const } : {}),
+							...(!message.source ? { starts: true as const } : {}),
+							...(attachmentRefs.length ? { attachmentRefs } : {}),
+							...(message.commandText ? { command: true as const } : {}),
+							role: message.role,
+							content: message.content,
+							...(messageTime(message.id, message.role)
+								? { time: messageTime(message.id, message.role) }
+								: {}),
+						},
+					]
+				: []
+		})
+		if (!ownedPal) {
+			// Display-only: a stopped partial reply has no committed message to fold.
+			const stopped = cancelledAssistantReplies(snapshot.records)
+			// A turn whose message went back to the person leaves nothing behind, partial reply included.
+			const withdrawn = withdrawnTurns(snapshot.records)
+			for (const reply of stopped.replies) {
+				if (withdrawn.has(reply.turnId)) continue
+				let at = -1
+				for (let index = 0; index < shown.length; index++)
+					if ((shown[index]?.turnId ?? stopped.turnOf(shown[index]?.messageId)) === reply.turnId)
+						at = index
+				if (at < 0)
+					for (let index = 0; index < shown.length; index++) {
+						const seq = shown[index]?.seq ?? stopped.seqOf(shown[index]?.messageId)
+						if (seq !== undefined && seq < reply.startSeq) at = index
+					}
+				shown.splice(at + 1, 0, {
+					messageId: reply.messageId,
+					role: 'assistant',
+					content: reply.content,
+					...(reply.phase ? { phase: reply.phase } : {}),
+					...(reply.textParts ? { textParts: reply.textParts } : {}),
+					...(reply.time ? { time: reply.time } : {}),
+					stopReason: 'cancelled',
+					turnId: reply.turnId,
+					seq: reply.startSeq,
+				})
+			}
+		}
+		return { shown, messages: snapshot.messages }
+	}
 	const ownedSession = (params: Record<string, unknown>) =>
 		withState((state) => ownedSessionIn(params, state))
 	const ownedReadSession = (params: Record<string, unknown>) =>
 		withReadScope((state) => ownedSessionIn(params, state))
+	/** The newest allowance list received for each conversation, by what the request named. */
+	const latestAllows = new Map<unknown, symbol>()
 	const withAgents = <T>(
 		params: Record<string, unknown>,
 		method: 'list' | 'read' | 'stop' | 'send' | 'pause',
@@ -2181,18 +2447,30 @@ export function createDesktopHostExtensions(
 				const currentPal = pal()
 				if (currentPal) return listPalConversations(cwd, currentPal.id)
 				const afterMs = archiveAfterMs(readArchiveInactive())
+				// An app that asks whether there is more says how many rows it shows; one more is read
+				// to answer. Without the question the answer is the 100 it always was.
+				const asked = params?.moreRow === true
+				const wanted =
+					asked && Number.isSafeInteger(params.limit)
+						? Math.min(Math.max(params.limit as number, 100), LISTING_DEPTH_MAX)
+						: 100
 				// The sweep looks past the 100 shown rows: the longest idle are the oldest.
-				const pool = await listRecent(state, afterMs === undefined ? 100 : IDLE_SWEEP_POOL)
+				const pool = asked
+					? await listRecentUpTo(state, wanted + 1)
+					: await listRecent(state, afterMs === undefined ? 100 : IDLE_SWEEP_POOL)
 				const archived = await archiveIdleConversations({
-					candidates: pool,
+					candidates: asked ? pool.slice(0, 100) : pool,
 					afterMs,
 					now: Date.now(),
 					archive: archiveConversationById,
 					refused: refusedIdleArchives,
 					protect: new Set(Array.isArray(params?.protect) ? params.protect : []),
 				})
-				const kept = archived.length === 0 ? pool : pool.filter((row) => !archived.includes(row.id))
-				const rows = await conversationRows(state, kept.slice(0, 100))
+				let kept = archived.length === 0 ? pool : pool.filter((row) => !archived.includes(row.id))
+				// Rows the sweep took are made up from the older ones, or "no more" would be wrong.
+				if (asked && archived.length > 0 && pool.length > wanted)
+					kept = await listRecentUpTo(state, wanted + 1)
+				const rows = await conversationRows(state, kept.slice(0, wanted))
 				// The app may still hold a row it drew earlier for a conversation just archived: naming it
 				// lets the app drop that row the way it drops one the person archived. Only an app that asks
 				// for these names gets them; an older one would draw each as an empty row.
@@ -2216,9 +2494,11 @@ export function createDesktopHostExtensions(
 						? archived.map((id) => ({ id, idleArchived: true as const }))
 						: []),
 					...missingDrafts,
+					// Not a conversation: older ones exist beyond those listed.
+					...(asked && kept.length > wanted ? [{ id: '', more: true as const }] : []),
 				]
 			}),
-		/** Search titles and indexed evidence. Queries and excerpts never enter logs. */
+		/** Search names, the person's own words and indexed evidence. Queries and excerpts never enter logs. */
 		'namzu/conversations/search': async (params: Record<string, unknown> = {}) => {
 			if (
 				!params ||
@@ -2240,9 +2520,18 @@ export function createDesktopHostExtensions(
 				if (pal()) return { hits: [] }
 				const rows = await state.index.listSessions({ slug: state.slug, rootsOnly: true })
 				rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
-				const titleIncludes = (value: string | undefined) =>
-					value?.replace(/\s+/g, ' ').toLowerCase().includes(query.toLowerCase())
-				const hits: { sessionId: string; excerpt: string; archived: boolean }[] = []
+				const folded = foldSearchText(query)
+				const includes = (value: string | undefined) =>
+					value !== undefined && foldSearchText(value.replace(/\s+/g, ' ')).includes(folded)
+				const hits: {
+					sessionId: string
+					excerpt: string
+					archived: boolean
+					title: string
+					updatedAt: string
+					/** Whether the words are in a message the conversation draws, so find can reach them. */
+					findable: boolean
+				}[] = []
 				let skipped = 0
 				for (const row of rows) {
 					if (
@@ -2250,29 +2539,28 @@ export function createDesktopHostExtensions(
 						(archived !== 'both' && row.archived !== archived)
 					)
 						continue
-					const [hit] = await state.index.searchEvidence({
-						sessionId: row.id,
-						query,
-						caseSensitive: false,
-						limit: 1,
-					})
-					let title: string | undefined
-					if (!hit) {
-						const preview =
-							!row.title || row.title === 'Conversation'
-								? (await state.index.listTurns(row.id)).find((turn) => turn.userPreview)
-										?.userPreview
-								: undefined
-						if (!titleIncludes(row.title) && !titleIncludes(preview)) continue
-						const journal = await readConversationRecords(state, row.id, 'tolerant').catch(
-							() => null,
-						)
-						if (journal) {
-							const candidate = displayTitleOf(journal)
-							if (titleIncludes(candidate)) title = candidate
-						}
-						if (!title) continue
-					}
+					// The person's own words first: they remember what they asked, and it is what they
+					// recognise in the list. Then what the engine indexed, then the name.
+					const said = await readPersonWords(row.logPath, row.headSha256)
+					const own = said.words.find(includes)
+					// A match in a message is preferred to one in a tool's output, which find cannot show.
+					const indexed = own
+						? []
+						: await state.index.searchEvidence({
+								sessionId: row.id,
+								query,
+								caseSensitive: false,
+								limit: 8,
+							})
+					const drawn = indexed.find((hit) => DRAWN_EVIDENCE.has(hit.source))
+					const evidence = drawn ?? indexed[0]
+					const titleOf = (stored: string | undefined, named: boolean) =>
+						stored && (named || stored !== 'Conversation')
+							? stored
+							: said.first
+								? titleFromMessages([said.first], true)
+								: 'Conversation'
+					if (!own && !evidence && !includes(titleOf(row.title, false))) continue
 					const facts = await readConversationFacts(state, row.id, 'tolerant').catch(() => null)
 					if (
 						!facts ||
@@ -2281,14 +2569,23 @@ export function createDesktopHostExtensions(
 						(archived !== 'both' && facts.archived !== archived)
 					)
 						continue
+					const title = titleOf(facts.title, facts.named)
+					if (!own && !evidence && !includes(title)) continue
 					if (skipped < offset) {
 						skipped++
 						continue
 					}
 					hits.push({
 						sessionId: row.id,
-						excerpt: hit ? searchHitExcerpt(hit, query) : (title ?? '').slice(0, 240),
+						excerpt: own
+							? searchExcerpt(own, query)
+							: evidence
+								? searchHitExcerpt(evidence, query)
+								: title.slice(0, 240),
 						archived: facts.archived,
+						title: title.slice(0, 240),
+						updatedAt: facts.updatedAt,
+						findable: own ? !said.undrawn?.has(own) : drawn !== undefined,
 					})
 					if (hits.length >= limit) break
 				}
@@ -2517,215 +2814,69 @@ export function createDesktopHostExtensions(
 				const ownedPal = Boolean(palAtWorkspace(cwd, state.root))
 				if (params.archived !== undefined && typeof params.archived !== 'boolean')
 					throw new Error('Invalid archive flag.')
+				const before = params.before
+				if (
+					before !== undefined &&
+					(typeof before !== 'number' || !Number.isSafeInteger(before) || before < 0)
+				)
+					throw new Error('Invalid history position.')
 				const snapshot = await loadConversationSnapshot(state, asSessionId(id))
 				const verifyArchive = params.archived !== undefined
 				if (verifyArchive && (ownedPal || params.archived !== snapshot.facts.archived))
 					throw new Error('This conversation’s archive status changed. Search again.')
-				const messages = snapshot.messages
-				const cancelled = ownedPal ? cancelledPalReplies(snapshot.records) : undefined
-				const messageTime = recordedMessageTimes(snapshot.records)
-				const includeForkPositions = !ownedPal && params.includeForkPositions === true
-				let userOrdinal = -1
-				// A turn the app or the engine opened with context of its own (the project chat's
-				// opening, a report from a thread or a finished background command) has no message of
-				// the person's. Its starter is kept as a hidden row so the turn's work has an anchor.
-				const startedByMessage = new Set(
-					snapshot.records.flatMap((record) =>
-						record.type === 'turn_started' && record.userMessageId ? [record.userMessageId] : [],
-					),
+				const { shown, messages } = await shownConversation(
+					state,
+					id,
+					!ownedPal && params.includeForkPositions === true,
+					snapshot,
+					ownedPal,
 				)
-				const shown = messages.flatMap<{
-					displayId?: string
-					userOrdinal?: number
-					messageId?: string
-					hidden?: true
-					role: 'user' | 'assistant'
-					content: string | null
-					phase?: 'commentary' | 'final_answer'
-					textParts?: AssistantTextPart[]
-					time?: { at: number; source: 'journal' }
-					stopReason?: 'cancelled'
-					turnId?: string
-					seq?: number
-					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
-					citations?: Citation[]
-					command?: true
-				}>((message) => {
-					if (message.role === 'assistant') {
-						if (!ownedPal) {
-							// A tool-only assistant has no public message body or media.
-							if (message.content === null && message.toolCalls?.length) return []
-							// Words said before a tool ran are narration of the work, folded with it as they
-							// were live; a message that stored no phase of its own is read that way.
-							const phase =
-								storedAssistantPhase(message) ??
-								(message.toolCalls?.length && message.content?.trim() ? 'commentary' : undefined)
-							const textParts = storedTextParts(message)
-							return [
-								{
-									messageId: message.id,
-									role: message.role,
-									content: message.content,
-									...(phase ? { phase } : {}),
-									...(textParts ? { textParts } : {}),
-									...(historyCitations(message) ? { citations: historyCitations(message) } : {}),
-									...(messageTime(message.id, message.role)
-										? { time: messageTime(message.id, message.role) }
-										: {}),
-								},
-							]
-						}
-						if (message.id && cancelled?.get(message.id) === message.content) return []
-						const content = palPublicAssistantText(message)
-						return content === undefined
-							? []
-							: [
-									{
-										messageId: message.id,
-										role: message.role,
-										content,
-										...(messageTime(message.id, message.role)
-											? { time: messageTime(message.id, message.role) }
-											: {}),
-									},
-								]
-					}
-					if (message.role === 'user') userOrdinal += 1
-					if (
-						!ownedPal &&
-						message.role === 'user' &&
-						message.id &&
-						message.source?.type === 'runtime-context' &&
-						(message.source.kind === 'turn-context' || message.source.kind === 'task-completion') &&
-						startedByMessage.has(message.id)
-					)
-						return [{ messageId: message.id, role: message.role, content: '', hidden: true }]
-					const attachmentRefs = ownedPal ? [] : historyAttachmentRefs(message)
-					return message.role === 'user' &&
-						(!message.source ||
-							(message.source.type === 'runtime-context' && message.source.kind === 'steering'))
-						? [
-								{
-									// Fork seeds have no journal message ids. Use a stable display identity
-									// for their prompt actions, while keeping journal anchors separate.
-									messageId: message.id,
-									...(!ownedPal && !message.id
-										? {
-												displayId: `summary:${userOrdinal}:${createHash('sha256').update(message.content).digest('hex')}`,
-											}
-										: {}),
-									...(includeForkPositions ? { userOrdinal } : {}),
-									...(attachmentRefs.length ? { attachmentRefs } : {}),
-									...(message.commandText ? { command: true as const } : {}),
-									role: message.role,
-									content: message.content,
-									...(messageTime(message.id, message.role)
-										? { time: messageTime(message.id, message.role) }
-										: {}),
-								},
-							]
-						: []
-				})
-				if (!ownedPal) {
-					// Display-only: a stopped partial reply has no committed message to fold.
-					const stopped = cancelledAssistantReplies(snapshot.records)
-					// A turn whose message went back to the person leaves nothing behind, partial reply included.
-					const withdrawn = withdrawnTurns(snapshot.records)
-					for (const reply of stopped.replies) {
-						if (withdrawn.has(reply.turnId)) continue
-						let at = -1
-						for (let index = 0; index < shown.length; index++)
-							if (
-								(shown[index]?.turnId ?? stopped.turnOf(shown[index]?.messageId)) === reply.turnId
-							)
-								at = index
-						if (at < 0)
-							for (let index = 0; index < shown.length; index++) {
-								const seq = shown[index]?.seq ?? stopped.seqOf(shown[index]?.messageId)
-								if (seq !== undefined && seq < reply.startSeq) at = index
-							}
-						shown.splice(at + 1, 0, {
-							messageId: reply.messageId,
-							role: 'assistant',
-							content: reply.content,
-							...(reply.phase ? { phase: reply.phase } : {}),
-							...(reply.textParts ? { textParts: reply.textParts } : {}),
-							...(reply.time ? { time: reply.time } : {}),
-							stopReason: 'cancelled',
-							turnId: reply.turnId,
-							seq: reply.startSeq,
-						})
+				// One bounded page, the newest or the one that ends before `before`. No row is cut to
+				// fit the page: what does not fit is on the page before it.
+				const end = before === undefined ? shown.length : Math.min(before, shown.length)
+				const page: ReturnType<typeof historyRow>[] = []
+				// Asked for by an edit: cut, the person's last message would be saved without its end.
+				let lastPrompt = -1
+				if (params.fullLastPrompt === true)
+					for (let index = shown.length - 1; index >= 0 && lastPrompt < 0; index--)
+						if (shown[index]?.role === 'user' && !shown[index]?.hidden) lastPrompt = index
+				let start = end
+				let remaining = HISTORY_PAGE_CHARS
+				while (start > 0 && end - start < HISTORY_PAGE_ROWS) {
+					const whole = start - 1 === lastPrompt
+					const row = historyRow(shown[start - 1] as (typeof shown)[number], whole)
+					// The whole last prompt is taken while the page has any room, however long it is.
+					if (row.size > remaining && start < end && !(whole && remaining > 0)) break
+					remaining -= row.size
+					page.unshift(row)
+					start -= 1
+				}
+				if (start > 0) {
+					// A turn split between two pages would lose its work on both.
+					const first = page.findIndex((row) => row.starts)
+					if (first > 0) {
+						page.splice(0, first)
+						start += first
 					}
 				}
-				const retained: { messageId?: string; role: 'user' | 'assistant' }[] = []
-				let remaining = 200_000
-				let partial = false
-				const rows: {
-					userOrdinal?: number
-					messageId?: string
-					hidden?: true
-					role: 'user' | 'assistant'
-					text: string
-					phase?: 'commentary' | 'final_answer'
-					textParts?: AssistantTextPart[]
-					time?: { at: number; source: 'journal' }
-					stopReason?: 'cancelled'
-					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
-					citations?: Citation[]
-					command?: true
-					whole?: true
-				}[] = []
-				let lastPromptSeen = false
-				for (const message of shown.slice(-200).reverse()) {
-					if (remaining <= 0) break
-					const content = typeof message.content === 'string' ? message.content : '[Media message]'
-					// Asked for by an edit: cut, the person's last message would be saved without its end.
-					const whole =
-						params.fullLastPrompt === true &&
-						!lastPromptSeen &&
-						message.role === 'user' &&
-						!message.hidden
-					if (whole) lastPromptSeen = true
-					const value = whole ? content : content.slice(0, Math.min(32_000, remaining))
-					partial ||= value.length < content.length
-					// The parts hold more than the selected answer and are sent only whole.
-					let textParts = message.textParts
-					const partsLength = textParts?.reduce((sum, part) => sum + part.text.length, 0) ?? 0
-					if (textParts && partsLength > Math.min(32_000, remaining)) {
-						textParts = undefined
-						partial = true
-					}
-					remaining -= textParts ? partsLength : value.length
-					retained.unshift({
-						messageId: message.messageId,
-						role: message.role,
-					})
-					rows.unshift({
-						...(historyId(message.messageId ?? message.displayId)
-							? { messageId: message.messageId ?? message.displayId }
-							: {}),
-						role: message.role as 'user' | 'assistant',
-						text: value,
-						...(whole ? { whole: true as const } : {}),
-						...(message.hidden ? { hidden: true as const } : {}),
-						...(message.userOrdinal !== undefined ? { userOrdinal: message.userOrdinal } : {}),
-						...(message.phase ? { phase: message.phase } : {}),
-						...(textParts ? { textParts } : {}),
-						...(message.time ? { time: message.time } : {}),
-						...(message.stopReason ? { stopReason: message.stopReason } : {}),
-						...(message.attachmentRefs ? { attachmentRefs: message.attachmentRefs } : {}),
-						...(message.citations ? { citations: message.citations } : {}),
-						...(message.command ? { command: true as const } : {}),
-					})
-				}
-				const stored = ownedPal ? null : storedContext(snapshot.records, messages)
+				const retained = page.map((row) => ({
+					messageId: row.messageId,
+					role: row.wire.role,
+				}))
+				const rows = page.map((row) => row.wire)
+				const partial = start > 0 || page.some((row) => row.wire.clipped)
+				// What holds for the conversation now goes with its newest page only.
+				const latest = before === undefined
+				const stored = ownedPal || !latest ? null : storedContext(snapshot.records, messages)
 				const cost = stored
 					? await readDesktopSavedCost(
 							state.paths.sessionLog({ sessionId: asSessionId(id) }),
 						).catch(() => undefined)
 					: undefined
-				const lastTurn = lastTurnStatus(snapshot.records)
-				const started = snapshot.records.find((record) => record.type === 'session_started')
+				const lastTurn = latest ? lastTurnStatus(snapshot.records) : undefined
+				const started = latest
+					? snapshot.records.find((record) => record.type === 'session_started')
+					: undefined
 				return {
 					...(verifyArchive
 						? {
@@ -2737,8 +2888,25 @@ export function createDesktopHostExtensions(
 							}
 						: {}),
 					messages: rows,
-					partial: partial || rows.length < shown.length || remaining <= 0,
-					...(!ownedPal ? { work: historyWork(snapshot.records, retained) } : {}),
+					partial,
+					// How many rows stand before these: 0 means the conversation starts here.
+					start,
+					...(!ownedPal
+						? {
+								work: historyWork(
+									snapshot.records,
+									retained,
+									{ all: shown, start },
+									snapshot.records.some(
+										(record) =>
+											(record.type === 'compaction' &&
+												record.strategy !== 'fork' &&
+												record.strategy !== EDIT_COMPACTION_STRATEGY) ||
+											record.type === 'message_edited',
+									),
+								),
+							}
+						: {}),
 					// Display reads from the log: no engine is started to answer them.
 					...(stored ? { usage: { ...historyUsage(stored), ...cost } } : {}),
 					...(lastTurn ? { lastTurn } : {}),
@@ -2746,6 +2914,35 @@ export function createDesktopHostExtensions(
 				}
 			})
 		},
+		/** One message in full: a page sends only the start of a very long one. */
+		'namzu/conversations/message': async (params: Record<string, unknown>) =>
+			withReadScope(async (state) => {
+				const id = await ownedSessionIn(params, state)
+				const messageId = text(params, 'messageId', 512)
+				const { shown } = await shownConversation(
+					state,
+					id,
+					false,
+					await loadConversationSnapshot(state, asSessionId(id)),
+					Boolean(palAtWorkspace(cwd, state.root)),
+				)
+				const found = shown.find(
+					(message) => (message.messageId ?? message.displayId) === messageId,
+				)
+				if (!found || typeof found.content !== 'string')
+					throw new Error('This message is no longer in the conversation.')
+				const parts = found.textParts
+				const size = parts?.reduce((sum, part) => sum + part.text.length, 0) ?? 0
+				return {
+					messageId,
+					role: found.role,
+					text: found.content.slice(0, HISTORY_MESSAGE_CHARS),
+					...(parts && size <= HISTORY_MESSAGE_CHARS ? { textParts: parts } : {}),
+					...(found.content.length > HISTORY_MESSAGE_CHARS || size > HISTORY_MESSAGE_CHARS
+						? { clipped: true as const }
+						: {}),
+				}
+			}),
 		'namzu/conversations/archive': async (params: Record<string, unknown>) => {
 			if (
 				!params ||
@@ -3424,7 +3621,7 @@ export function createDesktopHostExtensions(
 		},
 		'namzu/config/get': () => {
 			if (pal()) throw new Error('Pals do not read the host settings.')
-			return readSettings()
+			return hostSettings()
 		},
 		'namzu/config/set': (params: Record<string, unknown>) => {
 			if (pal()) throw new Error('Pals do not change the host settings.')
@@ -3434,10 +3631,10 @@ export function createDesktopHostExtensions(
 				throw new Error('dryRun is true or false.')
 			if (params.dryRun === true) {
 				checkSetting({ path: text(params, 'path'), value: params.value })
-				return readSettings()
+				return hostSettings()
 			}
 			writeSetting({ path: text(params, 'path'), value: params.value })
-			return readSettings()
+			return hostSettings()
 		},
 		'namzu/providers/refresh': () => runtime.refreshProviders(),
 		'namzu/providers/remove_key': async (params: Record<string, unknown>) =>
@@ -3531,6 +3728,25 @@ export function createDesktopHostExtensions(
 								runtime.revokeBrowserGrant as NonNullable<CliAcpRuntime['revokeBrowserGrant']>
 							)(await ownedSession(params), app),
 						}
+					},
+				}
+			: {}),
+		/** What the desktop keeps as allowed for this conversation; the whole list, every time. */
+		...(runtime.holdAllows
+			? {
+					'namzu/session/conversation-allows': async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => !['sessionId', 'allows'].includes(key)))
+							throw new Error('Keeping allowances accepts only sessionId and allows.')
+						const allows = readHeldAllows(params.allows, builtinCommandArguments())
+						// Each request carries the whole list, so only the last one received may land:
+						// finding the session takes a while, and a slow older list would bring back
+						// what a newer one took away.
+						const order = Symbol()
+						latestAllows.set(params.sessionId, order)
+						const sessionId = await ownedSession(params)
+						if (latestAllows.get(params.sessionId) === order)
+							(runtime.holdAllows as NonNullable<CliAcpRuntime['holdAllows']>)(sessionId, allows)
+						return { held: allows.length }
 					},
 				}
 			: {}),

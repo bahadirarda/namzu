@@ -69,7 +69,7 @@ const rowCopy: Record<
 	'accept-edits': {
 		namzu: {
 			label: 'Edit automatically',
-			description: 'Edits files; asks for commands.',
+			description: 'Edits and deletes files unasked.',
 		},
 		'codex-cli': {
 			label: 'Edit automatically',

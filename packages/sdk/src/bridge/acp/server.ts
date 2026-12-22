@@ -973,7 +973,7 @@ export class ACPServer {
 
 		switch (answer?.outcome) {
 			case 'approve':
-				return { kind: 'approve' }
+				return { kind: 'approve', ...(answer.screenOnce === true ? { screenOnce: true } : {}) }
 			case 'approve_all':
 				// To a request that must be asked, an approve_all is one yes: the
 				// latch stays as it was, and the kernel is told a plain approve.

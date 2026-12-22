@@ -65,7 +65,8 @@ export interface AcpPermissionRequest {
  * where a bare denial only ends it.
  */
 export type AcpPermissionOutcome =
-	| { readonly kind: 'approve' }
+	/** `screenOnce`: see `ToolReviewAnswer`; this yes is no consent to later screen captures. */
+	| { readonly kind: 'approve'; readonly screenOnce?: true }
 	| { readonly kind: 'approve_all' }
 	| {
 			readonly kind: 'reject'

@@ -32,6 +32,7 @@ import type {
 	ConfigSettingsView,
 } from './config-settings-protocol.js'
 import type { ContextReport } from './context-protocol.js'
+import type { CardAllow, ConversationAllow } from './conversation-allows.js'
 import type {
 	CustomEndpointAction,
 	CustomEndpointCheck,
@@ -656,6 +657,13 @@ export interface ConversationSearchHit {
 	archived?: boolean
 	conversationId: string
 	excerpt: string
+	/** The conversation's name and last change, from an engine that says them. */
+	title?: string
+	updatedAt?: string
+	/** Whether the words are in a message of the conversation, which opening it can then show. */
+	findable?: boolean
+	/** Not a match: this project could not be searched. `conversationId` and `excerpt` are empty. */
+	failed?: true
 }
 export interface ProjectGitView {
 	branch: string | null
@@ -732,6 +740,10 @@ export interface ChatMessage {
 	command?: true
 	/** A saved user message's pictures as the engine lists them (type and size, never the bytes). */
 	attachmentRefs?: { index: number; mediaType: string; bytes: number }[]
+	/** Only the start of a very long saved message is held; the rest is read when asked for. */
+	clipped?: true
+	/** From before the conversation was shortened: it can be read, not forked or rewound from. */
+	shortened?: true
 }
 export interface ProviderView {
 	available: {
@@ -1094,7 +1106,25 @@ export interface PermissionView {
 		 * why it should be asked about even where that application was allowed (it closes, deletes,
 		 * sends or submits).
 		 */
-		computer?: { app?: string; apps?: string[]; consequence?: string; browserAsk?: string[] }
+		computer?: {
+			app?: string
+			apps?: string[]
+			consequence?: string
+			browserAsk?: string[]
+			/** The call itself says which window it works on, so `apps` is not a guess. */
+			named?: true
+			/** It looks further than those applications: the window list, or the whole display. */
+			wide?: true
+		}
+		/**
+		 * What would cover later calls like this one for the rest of the conversation, from an
+		 * engine that can keep it. Absent on a call a person is asked about every time.
+		 */
+		allows?: CardAllow[]
+		/** Asked only because nothing on the screen has been seen in this conversation yet. */
+		firstLook?: true
+		/** A screen or browser question of a conversation in Full access: answered without a card. */
+		fullAccess?: true
 		/**
 		 * For a call that changes one of the person's settings: the setting's name and the old and
 		 * new value in the words Settings uses. The card shows these instead of the call's input.
@@ -1103,12 +1133,19 @@ export interface PermissionView {
 		/** For a workflow start: what the review card shows, read by the engine from the script. */
 		workflow?: WorkflowReviewView
 	}[]
+	/** Set by this application where a yes to this card also shares the screen from now on. */
+	sharesScreen?: true
 	/**
 	 * Set by this application on a request that asks whether Namzu may use these applications in
 	 * this conversation, instead of asking about one action. "Allow" (`approve_all`) allows them for
 	 * the conversation, "Allow once" (`approve`) answers this action only, and No refuses.
 	 */
-	appRequest?: { apps: string[]; browser?: true }
+	appRequest?: {
+		apps: string[]
+		browser?: true
+		/** The yes also covers looking at the screen, whose pictures go to the model provider. */
+		look?: true
+	}
 	/**
 	 * Set when a teammate or thread asks, not the conversation itself. `detached` means the question
 	 * is not part of a reply: it stays when the reply ends or is stopped, and "allow for this
@@ -1143,12 +1180,12 @@ export interface PermissionView {
 }
 /**
  * Reject carries the person's note to the model (`feedback`) and, apart from any wrapper, as they wrote it (`note`) for the record; approve carries nothing.
- * `approve_all` allows this request and every later ordinary one in the same conversation (the agent's own latch), so a card offers it only where that is safe. The agent still asks about a call it marks `alwaysAsk`, and an `approve_all` given to a request holding one approves only that request.
+ * `remember` also keeps the narrow allows this request offers ({@link allowOffer}), worked out by main from the request it holds. `approve_all` answers only this application's own question about an application; the engine is never told it.
  */
 export type PermissionResponse =
-	| { outcome: 'approve'; feedback?: undefined }
-	| { outcome: 'approve_all'; feedback?: undefined }
-	| { outcome: 'reject'; feedback?: string; note?: string }
+	| { outcome: 'approve'; remember?: true; feedback?: undefined }
+	| { outcome: 'approve_all'; remember?: undefined; feedback?: undefined }
+	| { outcome: 'reject'; remember?: undefined; feedback?: string; note?: string }
 export type WindowMenu = 'edit' | 'view' | 'window'
 /** One entry of a window menu as the main process's application menu holds it, in its order. */
 export interface WindowMenuEntry {
@@ -1354,6 +1391,10 @@ export type DesktopEvent = (
 	| { kind: 'computer-step'; sessionId: string; step: ComputerStepView }
 	/** The applications this conversation has allowed and the ones it has used. */
 	| ({ kind: 'computer-apps'; sessionId: string } & ComputerAppsView)
+	/** What the person chose not to be asked about again in this conversation. */
+	| { kind: 'conversation-allows'; sessionId: string; allows: ConversationAllow[] }
+	/** A changed setting is held back until this conversation's background work ends. */
+	| { kind: 'settings-waiting'; sessionId: string }
 	| { kind: 'tasks'; sessionId: string; tasks?: AcpTask[]; notice?: string }
 	| { kind: 'permission-cleared'; sessionId: string; requestId?: string }
 	/** The prompt with this id failed before its turn started: the engine holds no record of it. */
@@ -1432,6 +1473,8 @@ export type DesktopEvent = (
 	| { kind: 'extension-file-opened' }
 	/** A File menu tab entry (Close tab, Next tab, Previous tab); only the focused window gets it. */
 	| { kind: 'tab-command'; command: TabCommand }
+	/** The Edit menu's Find entries; the window finds in what it has in front. */
+	| { kind: 'find'; command: 'open' | 'next' | 'previous' }
 	/** A system notification was clicked: show this conversation; only the focused window gets it. */
 	| { kind: 'show-conversation'; sessionId: string }
 	/** A notification about a scheduled task, with no conversation, was clicked. */
@@ -1679,6 +1722,8 @@ export type MenuCommand =
 	| 'add-folder'
 	| 'back'
 	| 'forward'
+	| 'previous-conversation'
+	| 'next-conversation'
 	| 'toggle-sidebar'
 	| 'open-settings'
 	| 'open-updates'
@@ -1781,6 +1826,19 @@ export interface DesktopApi {
 		title: string
 		thread: import('./projection.js').ThreadState
 	}>
+	/**
+	 * The saved messages that stand before position `before`, one bounded page of them, and where
+	 * that page starts (0: the conversation's first message).
+	 */
+	earlierHistory?(
+		sessionId: string,
+		before: number,
+	): Promise<{ start: number; thread: import('./projection.js').ThreadState }>
+	/** A saved message in full, for one a page sent only the start of. */
+	wholeMessage?(
+		sessionId: string,
+		messageId: string,
+	): Promise<{ text: string; attachments?: AttachmentView[]; clipped?: true }>
 	deleteConversation?(sessionId: string, options?: { stop?: boolean }): Promise<void>
 	/** Bring an archived conversation back into the catalogue. */
 	restoreConversation?(sessionId: string): Promise<ConversationView>
@@ -2305,6 +2363,11 @@ export interface DesktopApi {
 	setProjectPinned?(projectId: string, pinned: boolean): Promise<string[]>
 	trustProject(projectId: string, token?: string): Promise<ProjectView>
 	conversations(projectId: string): Promise<ConversationView[]>
+	/**
+	 * Whether the project has conversations older than the ones listed. With `load`, the next
+	 * listing includes the next hundred of them.
+	 */
+	olderConversations?(projectId: string, load?: boolean): Promise<boolean>
 	newConversation(projectId: string): Promise<ConversationView>
 	/** The project's Overview conversation, made on first use; one per project. */
 	openOverview?(projectId: string): Promise<ConversationView>
@@ -2621,6 +2684,8 @@ export interface DesktopApi {
 	answerQuestion?(sessionId: string, requestId: string, response: QuestionResponse): Promise<void>
 	/** Take an application back from the conversation: the next action in it asks again. Absent in an older shell. */
 	revokeComputerApp?(sessionId: string, app: string): Promise<ComputerAppsView>
+	/** Take one allowance back, named by its key: the next such call asks again. Absent in an older shell. */
+	removeConversationAllow?(sessionId: string, key: string): Promise<void>
 	jobs(sessionId: string): Promise<JobView[]>
 	/** Metadata for already observed ordinary work; never admission or a job-output read. */
 	backgroundWorkStatuses?(): Promise<Record<string, BackgroundWorkStatus>>

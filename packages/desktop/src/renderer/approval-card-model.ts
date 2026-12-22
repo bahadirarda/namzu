@@ -1,3 +1,5 @@
+import { SCREEN_GOES_TO_PROVIDER } from '../shared/computer-protocol.js'
+import { riskyCommand } from '../shared/conversation-allows.js'
 import { PERMISSION_FEEDBACK_MAX } from '../shared/permission-protocol.js'
 import type {
 	PermissionPreview,
@@ -55,7 +57,7 @@ export interface ApprovalCardModel {
 	/** The engine's question that needs the person's own answer: the real keyboard and mouse for a moment, or a browser window to click and type in. */
 	screenMoment?: { app: string; browser?: true }
 	/** The question whether Namzu may use these applications in this conversation. */
-	appAccess?: { apps: string[]; browser?: true }
+	appAccess?: { apps: string[]; browser?: true; look?: true }
 	/** A change to one of the person's settings: its name and the old and new value in Settings' words. */
 	settingChange?: { setting: string; from: string; to: string }
 	/** The start of a workflow: what it is, its steps and limits, and the script behind a disclosure. */
@@ -256,9 +258,12 @@ function palMessageTitle(call: Call, palNames?: ReadonlyMap<string, string>): st
 }
 
 /** What saying yes to an application lets happen, and for how long. */
-export function appAccessNote(apps: readonly string[]): string {
+export function appAccessNote(apps: readonly string[], look = false): string {
 	const them = apps.join(' and ')
-	return `Allow lets Namzu click, type and press keys in ${them} for the rest of this conversation without asking again. It still asks before steps it recognises as closing, deleting, sending or submitting, and is told to ask before it sends or deletes, but that is no guarantee. Access is to the whole application, every window in it. You can take it back from the conversation details. Allow once covers this step only.`
+	const lets = look
+		? `Allow lets Namzu see ${them} and click, type and press keys there for the rest of this conversation without asking again. ${SCREEN_GOES_TO_PROVIDER} Your whole screen and your list of windows are asked about separately.`
+		: `Allow lets Namzu click, type and press keys in ${them} for the rest of this conversation without asking again.`
+	return `${lets} It still asks before steps it recognises as closing, deleting, sending or submitting, and is told to ask before it sends or deletes, but that is no guarantee. Access is to the whole application, every window in it. You can take it back from the conversation details.${look ? '' : ' Allow once covers this step only.'}`
 }
 
 export function buildApprovalCard(
@@ -268,12 +273,13 @@ export function buildApprovalCard(
 	if (permission.appRequest && permission.appRequest.apps.length > 0) {
 		const apps = permission.appRequest.apps
 		const browser = permission.appRequest.browser === true
+		const look = permission.appRequest.look === true
 		return {
 			kind: 'other',
 			title: browser
 				? `Let Namzu click and type in ${apps.join(' and ')} in this conversation?`
-				: `Allow Namzu to use ${apps.join(' and ')} in this conversation?`,
-			appAccess: browser ? { apps, browser: true } : { apps },
+				: `Allow Namzu to ${look ? 'see and ' : ''}use ${apps.join(' and ')} in this conversation?`,
+			appAccess: browser ? { apps, browser: true } : { apps, ...(look ? { look: true } : {}) },
 			previewMissing: false,
 			entries: [],
 			destructive: false,
@@ -576,19 +582,11 @@ export function approvalWarning(model: ApprovalCardModel): string {
 	}
 }
 
-/** Commands whose effect on a person's files is hard to take back. */
-const RISKY_COMMAND =
-	/(^|[\s;&|])(rm\s+-[a-z]*[rf]|rmdir|del\s|rd\s|sudo\s|mkfs|dd\s+if=|shred|truncate\s|chmod\s+-R|chown\s+-R)|git\s+(reset\s+--hard|clean\s+-[a-z]*f|push\s+.*--force)|>\s*\/dev\/sd/i
-
-/** True when a command line looks like it deletes or overwrites data. */
-export function riskyCommand(command: string): boolean {
-	return RISKY_COMMAND.test(command)
-}
+export { riskyCommand }
 
 /**
- * Tools that act on the person's screen or accounts rather than on the project's files. The first
- * look at the screen is asked about every time (the agent marks it), but the actions after it are
- * ordinary asks, so a standing yes would cover them: a card for one never offers it.
+ * Tools that act on the person's screen or accounts rather than on the project's files: a card for
+ * one never offers to save a rule.
  */
 const OUTSIDE_PROJECT_TOOLS = new Set(['computer_use', 'browser', 'browser_act'])
 
@@ -598,18 +596,10 @@ function createsFile(call: Call): boolean {
 }
 
 /**
- * Whether one call is too consequential for a standing "yes". Two different reasons:
- *
- * - The agent marked it `alwaysAsk`. It asks about such a call every time, so an
- *   "Allow for this conversation" given to it would approve only this request and leave nothing
- *   standing: offering the answer would promise what it does not do. This is read from the agent's
- *   word, never guessed from the tool's name.
- * - The standing yes would cover later calls of its kind with no card: it deletes, it looks like a
- *   command that deletes or overwrites, it reaches the screen or the web, or the agent flagged it
- *   destructive and it is not a brand-new file (a write whose before cannot be shown might replace
- *   one). The mark says nothing about a call that is not marked, so these name-based checks stay as
- *   they were: they are not a guess about what the agent asks, they are about what a standing yes
- *   would let through.
+ * Whether one call is too consequential to save a rule for: the agent marked it as one it asks about
+ * every time, it deletes, it looks like a command that deletes or overwrites, it reaches the screen
+ * or the web, or the agent flagged it destructive and it is not a brand-new file (a write whose
+ * before cannot be shown might replace one).
  */
 function withholdsStandingYes(call: Call): boolean {
 	if (call.alwaysAsk === true) return true
@@ -621,33 +611,15 @@ function withholdsStandingYes(call: Call): boolean {
 }
 
 /**
- * What "Allow for this conversation" does, in the words the card and its screen-reader text use. The
- * agent keeps the answer as a latch for the rest of the conversation and then answers the ordinary
- * asks itself, deletes and commands included. It still asks about the few things that always need a
- * person (a run outside the sandbox, a path outside the project or a protected one, a catastrophic
- * removal, the first look at the screen and similar), and the text says so without listing them.
+ * @deprecated The blanket "Allow for this conversation" is no longer on any card; see
+ * `allowOffer`. Nothing in the application reads these two: they stay until the tests that
+ * describe the old card are rewritten.
  */
 export const CONVERSATION_ALLOWANCE_SCOPE =
 	'Applies to this conversation only. Namzu stops asking about most actions in it, deletes and commands included, but still asks before the few things that always need you.'
 
-/** The same answer on a thread's own card: it covers that thread and nothing else. */
-export const THREAD_ALLOWANCE_SCOPE =
-	'Applies to this thread only. Namzu stops asking about most of its actions, deletes and commands included, but still asks before the few things that always need you.'
-
-/** The same answer on a project chat's card, which its threads are covered by too. */
-export const CHAT_AND_THREADS_ALLOWANCE_SCOPE =
-	'Applies to this chat and its threads. Namzu stops asking about most actions in them, deletes and commands included, but still asks before the few things that always need you.'
-
-/**
- * Whether the card may offer "Allow for this conversation". The agent keeps that answer for the rest
- * of the conversation and stops asking about ordinary calls, so the card offers it only on a request
- * that holds no call that deletes, overwrites, runs a risky command or reaches beyond the project,
- * and none the agent marks as one it always asks about (see {@link withholdsStandingYes}): the person
- * is never handed the standing yes on the one call where it would matter most, or one that would
- * not take.
- */
+/** @deprecated See {@link CONVERSATION_ALLOWANCE_SCOPE}. */
 export function offersConversationAllowance(permission: PermissionView): boolean {
-	// A workflow is a lot of work on one decision: every start is asked about, never a standing yes.
 	if (permission.calls.some((call) => call.name === 'workflow')) return false
 	return permission.calls.length > 0 && !permission.calls.some(withholdsStandingYes)
 }

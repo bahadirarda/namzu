@@ -26,6 +26,7 @@ export function ChangesPanel({
 	onShowInFolder,
 	onCopy,
 	top,
+	undone,
 }: {
 	tools: Record<string, Tool>
 	timeline?: ThreadState['timeline']
@@ -45,11 +46,14 @@ export function ChangesPanel({
 	onCopy?: (text: string, done: string) => void
 	/** The replies' Undo and Redo, above the files. */
 	top?: ReactNode
+	/** Edits Undo took back. */
+	undone?: ReadonlySet<string>
 }) {
 	return (
 		<ChangesReview
 			tools={tools}
 			timeline={timeline}
+			undone={undone}
 			dark={dark}
 			focus={focus}
 			onFocusHandled={onFocusHandled}

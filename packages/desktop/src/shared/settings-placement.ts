@@ -18,6 +18,8 @@ interface PageBlock {
 	ids?: readonly string[]
 	/** Engine config paths, in drawing order. */
 	paths?: readonly string[]
+	/** Inner workings few people change: drawn folded under "Advanced". */
+	advanced?: true
 }
 
 const GENERAL_WHEN: readonly string[] = ['startup', 'last-settings-section']
@@ -48,7 +50,6 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			heading: 'Reasoning and length',
 			paths: [
 				'effort',
-				'fast',
 				'limits.maxResponseTokens',
 				'limits.maxReasoningTokens',
 				'limits.waitForProviderMs',
@@ -97,14 +98,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{ heading: 'Replies', paths: ['outputStyle', 'closingSummary', 'promptSuggestions'] },
 		{
 			heading: 'Learning',
-			paths: [
-				'learningObservations',
-				'learningGenerator.enabled',
-				'learningGenerator.cycleTokens',
-				'learningGenerator.dailyTokens',
-				'skills.suggest',
-				'skills.suggestMinToolCalls',
-			],
+			paths: ['learningObservations', 'skills.suggest', 'skills.suggestMinToolCalls'],
 		},
 	],
 	capabilities: [
@@ -140,7 +134,6 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			heading: 'Helpers and teammates',
 			paths: [
 				'workflow.enabled',
-				'workflow.keywordTrigger',
 				'workflow.sizeGuideline',
 				'workflow.sizeWarningTokens',
 				'workflow.maxConcurrency',
@@ -151,19 +144,6 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'teams.idleExitMinutes',
 				'teams.shutdownGraceSeconds',
 				'handBack.enabled',
-			],
-		},
-		{
-			heading: 'Goals',
-			paths: [
-				'goal.confirmedBy',
-				'goal.maxRounds',
-				'goal.checkInEvery',
-				'goal.tokenBudget',
-				'goal.stallRounds',
-				'goal.judgeModel',
-				'goal.gates',
-				'goal.gateMaxFailures',
 			],
 		},
 		{
@@ -187,6 +167,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		},
 		{
 			heading: 'Long conversations',
+			advanced: true,
 			paths: [
 				'compaction.strategy',
 				'compaction.softTargetHeadroom',
@@ -242,6 +223,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		},
 		{
 			heading: 'Models and diagnostics',
+			advanced: true,
 			paths: [
 				'computerUse.timings',
 				'computerUse.smallScreenshots',
@@ -268,10 +250,6 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			],
 		},
 		{ heading: 'Scheduled tasks', paths: ['schedule.notifications'] },
-		{
-			heading: 'In the terminal app',
-			paths: ['tui.notifications', 'tui.notificationMethod', 'tui.sound'],
-		},
 	],
 	privacy: [
 		{ heading: 'Privacy controls', ids: ['screen-recording', 'screen-recording-voice'] },
@@ -317,7 +295,6 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{
 			heading: 'Permissions',
 			paths: [
-				'permissions.defaultMode',
 				'permissions.allowBypassMode',
 				'permissions.disableAutoMode',
 				'permissions.outsideRoot',
@@ -359,45 +336,8 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			],
 		},
 	],
-	terminal: [
-		{
-			heading: 'Terminal app',
-			paths: [
-				'tui.theme',
-				'tui.reducedMotion',
-				'tui.showExpandedTodos',
-				'tui.agentCalls',
-				'tui.fullscreen',
-				'tui.leftArrowOpensAgents',
-				'tui.recap',
-				'tui.syntaxHighlight',
-				'tui.maxProseWidth',
-				'tui.terminalProgressBar',
-				'tui.spinnerTips',
-				'tui.showTurnDuration',
-				'tui.respondToShellCommands',
-				'tui.workspacesScreen',
-			],
-		},
-		{
-			heading: 'Mouse',
-			paths: ['tui.wheelAccel', 'tui.wheelRows', 'tui.mouse', 'tui.copyOnSelect'],
-		},
-		{
-			heading: 'Message box',
-			paths: [
-				'tui.editorMode',
-				'tui.workspacesPrefix',
-				'composerTriggers.enabled',
-				'composerTriggers.suggest',
-				'composerTriggers.languages',
-				'composerTriggers.builtin',
-				'statusLine',
-			],
-		},
-		{ heading: 'Command line', paths: ['format', 'quiet', 'profiles'] },
-		{ heading: 'Terminal tab', ids: ['terminal-shell', 'terminal-restore'] },
-	],
+	// This app's own terminal tabs. The terminal app's rows are not drawn here (see below).
+	terminal: [{ heading: 'Terminal tab', ids: ['terminal-shell', 'terminal-restore'] }],
 	keyboard: [
 		{ heading: 'Command shortcuts', ids: ['command-shortcuts'] },
 		{
@@ -412,11 +352,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		},
 	],
 	desktop: [
-		{
-			heading: 'Updates',
-			ids: ['version', 'auto-download', 'pause-on-metered'],
-			paths: ['updates.channel', 'updates.auto', 'updates.check'],
-		},
+		{ heading: 'Updates', ids: ['version', 'auto-download', 'pause-on-metered'] },
 		{ heading: 'Startup', ids: ['run-on-startup'] },
 		{ heading: 'Keep awake', ids: ['keep-awake', 'keep-awake-working', 'keep-awake-battery'] },
 		{ heading: 'Voice', ids: ['voice-consent', 'voice', 'voice-input'] },
@@ -439,6 +375,39 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{ heading: 'About Namzu', ids: ['about'] },
 		{ heading: 'Data folders', ids: ['folders'] },
 	],
+}
+
+/**
+ * Engine settings that change only the terminal app or the command line, so this app draws no row
+ * for them and its search offers none. They stay in the terminal's own settings screens and the
+ * config file, and a saved value is left as it is. A trailing dot names every key under it.
+ */
+const TERMINAL_ONLY_PATHS: readonly string[] = [
+	'tui.',
+	'composerTriggers.',
+	'updates.',
+	'statusLine',
+	'format',
+	'quiet',
+	'profiles',
+	'fast',
+	'workflow.keywordTrigger',
+	// The terminal app's starting mode; this app starts in the mode last picked for the project.
+	'permissions.defaultMode',
+	// Goal rounds and learning by itself run only where the terminal app drives the conversation.
+	'goal.',
+	'learningGenerator.',
+]
+
+export function actsOnlyInTerminal(path: string): boolean {
+	return TERMINAL_ONLY_PATHS.some((entry) =>
+		entry.endsWith('.') ? path.startsWith(entry) : path === entry,
+	)
+}
+
+/** Whether a page's heading is drawn folded under "Advanced". */
+export function isAdvancedHeading(section: SettingsSection, heading: string): boolean {
+	return SETTINGS_PAGES[section].some((block) => block.heading === heading && block.advanced)
 }
 
 export interface Placement {

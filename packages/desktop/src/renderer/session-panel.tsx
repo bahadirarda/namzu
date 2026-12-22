@@ -6,6 +6,7 @@ import {
 	type ComputerStepView,
 	stepVerdictWords,
 } from '../shared/computer-protocol.js'
+import { type ConversationAllow, allowKey, allowWords } from '../shared/conversation-allows.js'
 import type { ThreadUsage } from '../shared/projection.js'
 import type { JobView } from '../shared/protocol.js'
 import { finishedLinkText, runningText } from './background-tasks-model.js'
@@ -77,6 +78,10 @@ export interface SessionPanelProps {
 	computerSteps?: readonly ComputerStepView[] | undefined
 	/** Takes an application back; absent when the host cannot. */
 	onRevokeApp?: (app: string) => void
+	/** What this conversation was told not to ask again. */
+	allows?: readonly ConversationAllow[] | undefined
+	/** Takes one of those back, named by its key; absent when the host cannot. */
+	onRemoveAllow?: (key: string) => void
 	/** A detached head has no branch name; the row then shows a commit mark. */
 	detached?: boolean
 	/** Lets Context read the full breakdown; without it only the bar and the figure are drawn. */
@@ -235,6 +240,8 @@ export function SessionPanel({
 	computerBackend,
 	computerSteps,
 	onRevokeApp,
+	allows,
+	onRemoveAllow,
 	contextPanel,
 	usage,
 	outputs,
@@ -427,6 +434,32 @@ export function SessionPanel({
 						</ul>
 					</Section>
 				)}
+				{allows && allows.length > 0 && (
+					<Section title="Allowed without asking">
+						<ul className="session-list">
+							{allows.map((allow) => {
+								const words = allowWords(allow)
+								return (
+									<li key={allowKey(allow)} data-testid="conversation-allow-row">
+										<span className="session-label" title={words}>
+											{words.charAt(0).toUpperCase() + words.slice(1)}
+										</span>
+										{onRemoveAllow && (
+											<button
+												type="button"
+												className="session-link"
+												aria-label={`Ask again about ${words}`}
+												onClick={() => onRemoveAllow(allowKey(allow))}
+											>
+												Remove
+											</button>
+										)}
+									</li>
+								)
+							})}
+						</ul>
+					</Section>
+				)}
 				{apps && (apps.granted.length > 0 || apps.used.length > 0) && (
 					<Section title="Applications">
 						<ul className="session-list">
@@ -509,6 +542,7 @@ export function SessionPanel({
 											<span className="sr-only">Removed </span>
 											{changes.removed}
 										</span>
+										<span className="session-totals-scope">{changes.scope}</span>
 									</span>
 								) : (
 									<span className="session-value">{changes.empty}</span>

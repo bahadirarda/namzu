@@ -50,7 +50,13 @@ import {
 	archiveProjectChatsNotice,
 } from '../shared/project-archive-chats-protocol.js'
 import { overviewClick, overviewNotReadyText, overviewStarters } from '../shared/project-threads.js'
-import { type ThreadState, applyEvent, emptyThread, restoreMessages } from '../shared/projection.js'
+import {
+	type ThreadState,
+	applyEvent,
+	emptyThread,
+	restoreMessages,
+	withWholeText,
+} from '../shared/projection.js'
 import type {
 	AttachmentInput,
 	ChatMessage,
@@ -126,7 +132,8 @@ import { escapeAnswersCard, forwardedEscape } from './card-escape.js'
 import { createCatalogueWait } from './catalogue-wait.js'
 import { ChangesPanel } from './changes-panel.js'
 import { ChangesHeaderSlot } from './changes-review/header-store.js'
-import { type ChangeTotals, changeTotals, receiptOf } from './changes-totals.js'
+import { conversationFiles as reviewFiles, totalsOf } from './changes-review/model.js'
+import { type ChangeTotals, receiptOf } from './changes-totals.js'
 import { ChatErrorBanner } from './chat-error-banner.js'
 import { applyClosedTabEvent } from './closed-tab.js'
 import { type DraftEdit, keepsCommand } from './command-intent.js'
@@ -167,6 +174,8 @@ import {
 	lastReplyText,
 } from './conversation-actions.js'
 import { ConversationBar, PaneButtons, paneAvailableBeforeStart } from './conversation-bar.js'
+import { askToFind, onFindAsked, takeFind } from './conversation-find-handoff.js'
+import { ConversationFind, type FindRequest } from './conversation-find.js'
 import {
 	type LocalActivity,
 	compareConversationRecency,
@@ -191,6 +200,7 @@ import { CopyButton, copyPlainText } from './copy-button.js'
 import { CustomizePage } from './customize-page.js'
 import { recordScope, switchLayer } from './customize-plugins-model.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
+import { EarlierMessages, WholeMessageContext, useEarlierMessages } from './earlier-messages.js'
 import { EditProjectDialog } from './edit-project-dialog.js'
 import { onOpenEditProject, openEditProject } from './edit-project-open.js'
 import { type EditingMessage, EditingMessageBar } from './editing-message.js'
@@ -421,6 +431,7 @@ import {
 	useUnsentQuickEntries,
 } from './quick-entry-unsent.js'
 import { QuoteSelection } from './quote-selection.js'
+import { type ReadingAnchor, readingAnchor, showReadingAnchor } from './reading-anchor.js'
 import { reconnectFailure } from './reconnect-outcome.js'
 import { RecordingReview } from './record-review.js'
 import { RenameConversationDialog } from './rename-conversation-dialog.js'
@@ -483,12 +494,14 @@ import {
 	shellTerminalRequest,
 	signInTerminalRequest,
 } from './terminal-request.js'
+import { foldedIncludes } from './text-fold.js'
 import type { ThreadRowActions } from './thread-card.js'
 import { ThreadPane } from './thread-pane.js'
 import { ToolServersNotice } from './tool-servers-notice.js'
 import { isWorkflowTool } from './tool-transcript-presentation.js'
 import { CONTINUE_STOPPED_PROMPT, turnEndTime } from './transcript-layout.js'
 import { Transcript } from './transcript.js'
+import { joinedWork, undoneEdits } from './turn-changes.js'
 import { TurnRecovery, recoveryKey } from './turn-recovery.js'
 import { Button } from './ui/button.js'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from './ui/empty.js'
@@ -692,6 +705,10 @@ export function App({
 	// it shows in place while the start settles; nothing else reads either.
 	const [lists, setLists] = useState<ReadonlyMap<string, ListOutcome>>(() => new Map())
 	const deliveredKeys = useRef(new Map<string, { pinned: boolean; updatedAt: string }>())
+	// Projects with conversations older than the ones listed; asked after every listing.
+	const [olderProjects, setOlderProjects] = useState<ReadonlySet<string>>(() => new Set())
+	const [loadingOlder, setLoadingOlder] = useState(false)
+	const olderLoad = useRef(false)
 	// True for the render that a background list caused, so nothing in the sidebar slides.
 	const quietSidebarMotion = useRef(false)
 	const noteListing = useCallback(
@@ -718,8 +735,23 @@ export function App({
 				// An outcome already recorded is not a change; a new map would render again.
 				return next ?? previous
 			})
+			if (!api?.olderConversations) return
+			for (const [index, target] of targets.entries()) {
+				if (target.palId || results[index]?.status !== 'fulfilled') continue
+				void api.olderConversations(target.id).then(
+					(older) =>
+						setOlderProjects((previous) => {
+							if (previous.has(target.id) === older) return previous
+							const next = new Set(previous)
+							if (older) next.add(target.id)
+							else next.delete(target.id)
+							return next
+						}),
+					() => undefined,
+				)
+			}
 		},
-		[],
+		[api],
 	)
 	const catalogueTabsKey = JSON.stringify(group.tabs)
 	const catalogueOwner = useRef<{ projects: unknown; tabsKey: string } | null>(null)
@@ -757,7 +789,17 @@ export function App({
 		sessionId: string
 		scrollTop: number
 		follow: boolean
+		anchor?: ReadingAnchor
 	} | null>(null)
+	/** A saved place in messages that are not loaded yet; earlier pages are read until it is found. */
+	const soughtAnchor = useRef<{
+		generation: number
+		sessionId: string
+		anchor: ReadingAnchor
+		scrollTop: number
+		reads: number
+	} | null>(null)
+	const [anchorSearches, setAnchorSearches] = useState(0)
 
 	const [palRecords, setPals] = useState<PalView[]>([])
 	const pals = useMemo(
@@ -1189,6 +1231,12 @@ export function App({
 	const [sideOpen, setSideOpen] = useState(false)
 	const [commandOpen, setCommandOpen] = useState(false)
 	const conversationSearch = useConversationSearch(api, commandOpen)
+	/** Find, open over one conversation, and over the archived one being looked at. */
+	const [find, setFind] = useState<FindRequest & { sessionId: string }>()
+	const [previewFind, setPreviewFind] = useState<FindRequest>()
+	/** The conversation whose find bar is open, for the key handler. */
+	const findOpenRef = useRef<string | undefined>(undefined)
+	findOpenRef.current = find?.sessionId
 	const commandTrigger = useRef<HTMLElement | null>(null)
 	const commandRead = useRef(0)
 	const [commandListing, setCommandListing] = useState({
@@ -1356,7 +1404,7 @@ export function App({
 	// Tied to its conversation, so a switch never shows another conversation's file for a frame.
 	const [changesFocusState, setChangesFocusState] = useState<{
 		sessionId: string
-		focus: { path?: string; turn: number }
+		focus: { path?: string; turn?: number }
 	}>()
 	const changesFocus =
 		changesFocusState?.sessionId === sessionId ? changesFocusState.focus : undefined
@@ -1366,6 +1414,8 @@ export function App({
 		[sessionId],
 	)
 	const clearChangesFocus = useCallback(() => setChangesFocusState(undefined), [])
+	// Opening from a count shows what was counted: this conversation's edits.
+	const showConversationChanges = () => setChangesFocusState({ sessionId, focus: {} })
 	// The drawer opens from the details popover, so closing it returns focus to the popover's icon.
 	const [limitsView, setLimitsViewState] = useState<LimitsNotification | undefined>(() =>
 		readStoredLimits(viewState, Date.now()),
@@ -1561,6 +1611,77 @@ export function App({
 	const speech = useLocalSpeech(api, sessionId || undefined)
 	const historyPending = historyDisplay?.sessionId === sessionId && !!historyDisplay.pending
 	const thread = historyPending ? emptyThread() : (threads[sessionId] ?? emptyThread())
+	const earlier = useEarlierMessages({
+		api,
+		sessionId,
+		thread,
+		onNotice: notify,
+		onWhole: (id, messageId, whole) =>
+			setThreads((all) => {
+				const current = all[id]
+				if (!current) return all
+				return {
+					...all,
+					[id]: {
+						...current,
+						messages: current.messages.map((message) =>
+							message.messageId === messageId && message.clipped
+								? withWholeText(message, whole)
+								: message,
+						),
+					},
+				}
+			}),
+	})
+	const previewEarlier = useEarlierMessages({
+		api,
+		sessionId: archivedPreview?.view.id ?? '',
+		thread: archivedPreview?.thread,
+		onNotice: notify,
+		onWhole: (id, messageId, whole) =>
+			setArchivedPreview((value) =>
+				value?.view.id === id
+					? {
+							...value,
+							thread: {
+								...value.thread,
+								messages: value.thread.messages.map((message) =>
+									message.messageId === messageId && message.clipped
+										? withWholeText(message, whole)
+										: message,
+								),
+							},
+						}
+					: value,
+			),
+	})
+	/** Reading back or jumping to a match: the view no longer follows the newest message. */
+	const stopFollowing = useCallback(() => {
+		follow.current = false
+	}, [])
+	useEffect(() => {
+		setFind((value) => (value && value.sessionId !== sessionId ? undefined : value))
+	}, [sessionId])
+	// A search result opens at its words in the pane that shows the conversation.
+	useEffect(() => {
+		if (!sessionId) return
+		const seek = () => {
+			const query = takeFind(sessionId)
+			if (query)
+				setFind((value) => ({
+					query,
+					seek: true,
+					request: (value?.request ?? 0) + 1,
+					sessionId,
+				}))
+		}
+		seek()
+		return onFindAsked(seek)
+	}, [sessionId])
+	useEffect(() => {
+		if (!archivedPreview) setPreviewFind(undefined)
+	}, [archivedPreview])
+	const previewBody = useRef<HTMLDivElement>(null)
 	const backgroundDelegation = Object.values(thread.tools)
 		.filter(
 			(tool) =>
@@ -2195,7 +2316,15 @@ export function App({
 			if (!node) return
 			node.scrollTop = pending.scrollTop
 			follow.current = pending.follow
-			if (complete) pendingPresentationScroll.current = null
+			const { anchor } = pending
+			const found = !anchor || pending.follow || showReadingAnchor(node, anchor)
+			if (complete) {
+				pendingPresentationScroll.current = null
+				if (anchor && !found) {
+					soughtAnchor.current = { ...pending, anchor, reads: 0 }
+					setAnchorSearches((value) => value + 1)
+				}
+			}
 		}
 		// The transcript can mount a few frames after its history is ready (the page behind it is
 		// still settling); wait for it, up to a second's worth of frames, instead of giving up.
@@ -2219,10 +2348,35 @@ export function App({
 		historyDisplay?.saved,
 		workDisclosureView,
 	])
+	// Reads back one page at a time until the message a reader was on is drawn.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `anchorSearches` starts a search and the page count moves it on.
+	useEffect(() => {
+		const sought = soughtAnchor.current
+		const node = transcript.current
+		if (!sought || !node) return
+		if (sought.sessionId !== sessionId || sought.generation !== navigation.current) {
+			soughtAnchor.current = null
+			return
+		}
+		if (earlier.loading) return
+		if (showReadingAnchor(node, sought.anchor) || earlier.remaining <= 0 || earlier.failed) {
+			soughtAnchor.current = null
+			return
+		}
+		// A message that is gone for good does not read the whole history.
+		if (sought.reads++ >= 40) {
+			soughtAnchor.current = null
+			return
+		}
+		follow.current = false
+		void earlier.load()
+	}, [sessionId, anchorSearches, earlier.pages.length, earlier.loading, earlier.failed])
 	useLayoutEffect(() => {
 		const node = transcript.current
 		if (!node || !sessionId) return
 		const retire = () => {
+			// The reader moved: a saved place no longer says where they want to be.
+			if (soughtAnchor.current?.sessionId === sessionId) soughtAnchor.current = null
 			const pending = pendingPresentationScroll.current
 			if (pending?.sessionId === sessionId && activeSession.current === sessionId)
 				pendingPresentationScroll.current = null
@@ -2293,22 +2447,37 @@ export function App({
 		}
 	}, [api, showError])
 	const visibleJobs = jobsSessionId === sessionId ? jobs : []
-	const changes = Object.values(thread.tools).filter(
-		(tool) => tool.status === 'completed' && tool.view.kind === 'diff',
+	// The loaded earlier pages are part of what changed, so they are counted and reviewed too.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only these parts of the thread are read; the rest changes with every streamed word.
+	const work = useMemo(
+		() => joinedWork(earlier.pages, thread),
+		[earlier.pages, thread.tools, thread.timeline, thread.turns, thread.messages],
+	)
+	const changesPartial = earlier.remaining > 0
+	const changes = Object.values(work.tools).filter(
+		(tool) => tool.status === 'completed' && receiptOf(tool),
 	).length
+	// A reply put fully back by Undo is off disk, so nothing counts it; a redo brings it back.
+	const undoneKey = Object.entries(thread.undo ?? {})
+		.filter(([, row]) => row.status === 'undone')
+		.map(([turnId]) => turnId)
+		.sort()
+		.join()
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the keys stand for the finished edits, what was undone and the pages loaded.
+	const undone = useMemo(
+		() => undoneEdits({ ...work, ...(thread.undo ? { undo: thread.undo } : {}) }),
+		[sessionId, changes, undoneKey, earlier.pages],
+	)
 	// Line totals compare whole files, so they are read only while someone is looking.
 	// Also read for the top bar's changes button, so it follows the count of finished edits (a
 	// finished edit is never revised) and not every streamed update.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `changes` stands for the finished edits in thread.tools.
+	// The same files the Changes pane lists, so the two never disagree.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `changes` stands for the finished edits in work.tools.
 	const totals = useMemo<ChangeTotals>(() => {
 		if (changes === 0) return { added: 0, removed: 0, files: 0, cut: false }
-		const receipts = []
-		for (const tool of Object.values(thread.tools)) {
-			const receipt = tool.status === 'completed' ? receiptOf(tool) : undefined
-			if (receipt) receipts.push(receipt)
-		}
-		return changeTotals(receipts)
-	}, [sessionId, changes])
+		const files = reviewFiles({ tools: work.tools, timeline: work.timeline, undone })
+		return { ...totalsOf(files), files: files.length }
+	}, [sessionId, changes, undone, earlier.pages])
 	const sources = useMemo(
 		() => (sessionPanelOpen && !palConversation ? conversationSources(thread.messages) : []),
 		[sessionPanelOpen, palConversation, thread.messages],
@@ -2521,6 +2690,8 @@ export function App({
 				usage: thread.usage,
 				servers: sessionServers,
 				totals,
+				changesPartial,
+				changesUndone: undone.size > 0,
 				work: detailsWork,
 			})
 		: undefined
@@ -2599,12 +2770,12 @@ export function App({
 	const commitPaths = useMemo(() => {
 		if (!sessionPanelActive) return []
 		const receipts = []
-		for (const tool of Object.values(thread.tools)) {
-			const receipt = tool.status === 'completed' ? receiptOf(tool) : undefined
+		for (const [id, tool] of Object.entries(work.tools)) {
+			const receipt = !undone.has(id) && tool.status === 'completed' ? receiptOf(tool) : undefined
 			if (receipt) receipts.push(receipt)
 		}
 		return changedPaths(receipts)
-	}, [sessionPanelActive, thread.tools])
+	}, [sessionPanelActive, work.tools, undone])
 	const commitState = commitButtonState({
 		trusted: Boolean(project?.trusted),
 		repository: Boolean(git && git.projectId === gitProjectId && git.value),
@@ -3028,7 +3199,7 @@ export function App({
 	}
 	const terminalStarting = useRef(false)
 	/** A pane button: opens its pane, or closes it when it is open. */
-	const togglePaneKind = (kind: PaneKind) => {
+	const togglePaneKind = (kind: PaneKind, onShow?: () => void) => {
 		// Hidden before the first message, so its shortcut does nothing either.
 		if (!(startedConversation && !pageOpen) && !paneAvailableBeforeStart(kind)) return
 		if (kind === 'session') {
@@ -3040,6 +3211,7 @@ export function App({
 		const host = paneRoot.current
 		const overlayed = host?.dataset.paneMode === 'overlay'
 		if (overlayed && hasPane(paneLayout, kind) && host?.dataset.paneFront !== kind) {
+			onShow?.()
 			setOverlayPane(kind)
 			return
 		}
@@ -3054,6 +3226,7 @@ export function App({
 			hasPane(paneLayout, kind) &&
 			fitPanes(paneLayout, room, roomHeight).yielded
 		) {
+			onShow?.()
 			setSessionPanelOpen(false)
 			return
 		}
@@ -3066,6 +3239,7 @@ export function App({
 			else close()
 			return
 		}
+		onShow?.()
 		openPane(kind)
 		// A pane the person asks for is shown: where the Session pane leaves it no room, that pane closes.
 		if (
@@ -3599,6 +3773,10 @@ export function App({
 				return
 			}
 			if (event.kind === 'settings' || event.kind === 'terminals') return
+			if (event.kind === 'find') {
+				if (context.current.focused && !context.current.frozen) runFindRef.current(event.command)
+				return
+			}
 			if (event.kind === 'tab-command') {
 				if (context.current.focused && !context.current.frozen)
 					runTabChordRef.current({ kind: event.command })
@@ -4992,6 +5170,7 @@ export function App({
 							sessionId: view.id,
 							scrollTop: presentation.scrollTop,
 							follow: presentation.follow,
+							...(presentation.anchor ? { anchor: presentation.anchor } : {}),
 						}
 					} else {
 						setJobsOpen(false)
@@ -5718,6 +5897,35 @@ export function App({
 					}
 				: {}),
 			onRemove: () => requestProjectRemoval(item, null),
+		}
+	}
+	const showOlderConversations = async (projectIds: readonly string[]) => {
+		const older = api.olderConversations
+		if (!older || olderLoad.current) return
+		const targets = projects.filter((item) => projectIds.includes(item.id))
+		olderLoad.current = true
+		setLoadingOlder(true)
+		try {
+			await act(async () => {
+				await Promise.all(targets.map((item) => older(item.id, true)))
+				const results = await Promise.allSettled(targets.map((item) => api.conversations(item.id)))
+				const listed = targets.filter((_item, index) => results[index]?.status === 'fulfilled')
+				noteListing(
+					listed,
+					results.filter((result) => result.status === 'fulfilled'),
+				)
+				setConversations((previous) =>
+					mergeConversationCatalogues(
+						previous,
+						results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [])),
+						listed.map((item) => item.id),
+					),
+				)
+				for (const result of results) if (result.status === 'rejected') throw result.reason
+			})
+		} finally {
+			olderLoad.current = false
+			setLoadingOlder(false)
 		}
 	}
 	const requestArchiveChats = (
@@ -6757,7 +6965,7 @@ export function App({
 	const savePresentation = useCallback(() => {
 		if (!sessionId || !context.current.group.tabs.includes(sessionId)) return
 		const disclosureView = workDisclosureViewRef.current
-		const pendingPosition = pendingPresentationScroll.current
+		const pendingPosition = pendingPresentationScroll.current ?? soughtAnchor.current
 		const position = pendingPosition?.sessionId === sessionId ? pendingPosition : undefined
 		const workDisclosures =
 			!palConversation &&
@@ -6778,9 +6986,13 @@ export function App({
 			computerProfileOpen,
 			jobsOpen: detailsOpen,
 			panelTab: hasPane(paneLayout, 'changes') ? 'changes' : 'jobs',
-			follow: position?.follow ?? kept?.follow ?? follow.current,
+			follow:
+				(position && 'follow' in position ? position.follow : undefined) ??
+				kept?.follow ??
+				follow.current,
 			scrollTop:
 				position?.scrollTop ?? (measured ? (node?.scrollTop ?? 0) : (kept?.scrollTop ?? 0)),
+			anchor: position ? position.anchor : measured && node ? readingAnchor(node) : kept?.anchor,
 			workDisclosures,
 		})
 	}, [
@@ -7155,14 +7367,16 @@ export function App({
 				},
 				hostComputer: humanComputer,
 				activity: palRecentActivity(thread),
-				outputs: changes
+				outputs: totals.files
 					? [
 							{
 								id: sessionId,
-								label: `${changes} changed ${changes === 1 ? 'file' : 'files'}`,
+								label: `${totals.files} changed ${totals.files === 1 ? 'file' : 'files'}`,
 								content: (
 									<ChangesPanel
-										tools={thread.tools}
+										undone={undone}
+										tools={work.tools}
+										timeline={work.timeline}
 										dark={
 											appearance === 'dark' ||
 											(appearance === 'system' &&
@@ -7521,6 +7735,11 @@ export function App({
 		// A half-filled New project form stays until a folder is chosen; a cancelled chooser loses nothing.
 		if (command === 'add-folder') return void act(openProject)
 		closeNewProject()
+		if (command === 'next-conversation' || command === 'previous-conversation')
+			return void runTabChordRef.current({
+				kind: 'conversation',
+				delta: command === 'next-conversation' ? 1 : -1,
+			})
 		if (command === 'new-conversation') void act(newConversation)
 		else if (command === 'new-project') openNewProject()
 		else void act(() => navigateHistory(command === 'back' ? -1 : 1))
@@ -8125,14 +8344,18 @@ export function App({
 				return (
 					<Fragment key={`${userOrdinal}:${messageId}`}>
 						<CopyButton text={message.text} label="Copy message" />
-						<ForkMessageAction
-							reason={promptForkReason ?? (!messageId ? 'Open the conversation again.' : undefined)}
-							description="Starts a new conversation from before this message, with its text ready to send. This one stays as it is."
-							onFork={() => {
-								if (messageId) void act(() => openFork(conversation, { userOrdinal, messageId }))
-							}}
-						/>
-						{canRewind && (
+						{!message.shortened && (
+							<ForkMessageAction
+								reason={
+									promptForkReason ?? (!messageId ? 'Open the conversation again.' : undefined)
+								}
+								description="Starts a new conversation from before this message, with its text ready to send. This one stays as it is."
+								onFork={() => {
+									if (messageId) void act(() => openFork(conversation, { userOrdinal, messageId }))
+								}}
+							/>
+						)}
+						{canRewind && !message.shortened && (
 							<RewindMessageAction
 								disabled={Boolean(promptForkReason || !messageId)}
 								reason={promptForkReason}
@@ -9220,6 +9443,32 @@ export function App({
 					terminals: new Set(terminalById.keys()),
 					conversations,
 				})
+	// The sidebar's conversations in the order it shows them: what the keys walk when no tab does.
+	const shownSidebarRows = () => {
+		// A conversation can be listed twice (pinned, or recent, and under its project). It is one
+		// stop: stepping by row would never get past it.
+		const seen = new Set<string>()
+		return [
+			...document.querySelectorAll<HTMLElement>(
+				'[data-app-sidebar] [data-thread-item][data-session-id]',
+			),
+		].filter((row) => {
+			const id = row.dataset.sessionId ?? ''
+			if (seen.has(id) || row.closest('[hidden], [data-archive-view="archived"]')) return false
+			seen.add(id)
+			return true
+		})
+	}
+	const openSidebarRow = (row: HTMLElement | undefined) => {
+		const id = row?.dataset.sessionId
+		if (!row || !id || (id === sessionId && !activeTerminal && !pageOpen)) return
+		row.scrollIntoView({ block: 'nearest' })
+		const view = conversations.find((item) => item.id === id)
+		// A row remembered from the last run is not listed yet; the row's own click waits for it.
+		if (!view) return row.querySelector<HTMLElement>('.sidebar-conversation-button')?.click()
+		const collection = row.closest('.sidebar-recents') ? 'recents' : 'projects'
+		void act(() => openConversation(view, collection))
+	}
 	const runTabChord = (chord: TabChord): boolean => {
 		if (replaceHold.current.held()) {
 			// Queued, not dropped: it runs when the pane settles, against the pane as it is then.
@@ -9249,7 +9498,30 @@ export function App({
 				if (target && target !== frontTabId) showTab(target)
 				return true
 			}
+			case 'conversation': {
+				if (renamingConversation || removingConversation || deletingConversation) return false
+				const rows = shownSidebarRows()
+				if (rows.length === 0) return false
+				const from = rows.findIndex((row) => row.dataset.sessionId === sessionId)
+				const next =
+					from < 0
+						? chord.delta > 0
+							? 0
+							: rows.length - 1
+						: (from + chord.delta + rows.length) % rows.length
+				openSidebarRow(rows[next])
+				return true
+			}
 			case 'select': {
+				// Numbers never step tabs nobody can see: with the strip hidden they pick sidebar rows.
+				if (!showTabsRef.current) {
+					if (renamingConversation || removingConversation || deletingConversation) return false
+					const rows = shownSidebarRows()
+					const row = selectedTabIndex(chord.number, rows.length)
+					if (row === undefined) return false
+					openSidebarRow(rows[row])
+					return true
+				}
 				const index = selectedTabIndex(chord.number, stripIds.length)
 				const target = index === undefined ? undefined : stripIds[index]
 				if (target && target !== frontTabId) showTab(target)
@@ -9357,6 +9629,41 @@ export function App({
 			detach()
 		}
 	}, [setupChat.controller, api])
+	/** Opens Find over what is in front, or moves to the next or previous match of an open one. */
+	const runFind = (command: 'open' | 'next' | 'previous'): boolean => {
+		const step = command === 'next' ? 1 : command === 'previous' ? -1 : undefined
+		const next = (value: FindRequest | undefined): FindRequest => ({
+			query: value?.query ?? '',
+			seek: false,
+			request: (value?.request ?? 0) + 1,
+			// Find Next with nothing open only opens it: there are no words to move through yet.
+			...(step && value ? { step } : {}),
+		})
+		if (archivedPreview) {
+			setPreviewFind(next)
+			return true
+		}
+		if (renamingConversation || removingConversation || deletingConversation) return false
+		// The menu's Find with the keyboard in a terminal is the terminal's own.
+		const terminal =
+			document.activeElement?.closest<HTMLElement>('[data-terminal-tab]')?.dataset.terminalTab ??
+			activeTerminal?.id
+		if (terminal) {
+			if (command !== 'open') return false
+			openTerminalFind(terminal)
+			return true
+		}
+		if (!sessionId || pageOpen) return false
+		setFind((value) => ({
+			...next(value?.sessionId === sessionId ? value : undefined),
+			sessionId,
+		}))
+		return true
+	}
+	const runFindRef = useRef(runFind)
+	runFindRef.current = runFind
+	const navigateHistoryRef = useRef(navigateHistory)
+	navigateHistoryRef.current = navigateHistory
 	const runTabChordRef = useRef(runTabChord)
 	runTabChordRef.current = runTabChord
 	useEffect(() => {
@@ -9513,8 +9820,24 @@ export function App({
 				void act(() => openShellRef.current())
 				return
 			}
+			// Keys that move in a text box, or in a question or approval card, belong to it, so a
+			// shortcut bound to one of them does not leave the conversation from there.
+			const movingKey = /^(Arrow(Left|Right|Up|Down)|Home|End|Backspace|Delete)$/.test(event.key)
+			const keptByTarget =
+				(typing &&
+					!terminalInput &&
+					movingKey &&
+					// Alt with an arrow edits nothing outside a Mac, where it is Back and Forward.
+					!(!macPlatform && event.altKey && !event.ctrlKey && !event.metaKey)) ||
+				(Boolean(target?.closest('.approval-surface')) &&
+					(movingKey || !(event.ctrlKey || event.metaKey)))
 			const tabAction = tabChord(event, { mac: macPlatform, overrides: commandShortcuts })
-			if (tabAction && acceptsWindowChord && runTabChordRef.current(tabAction)) {
+			if (
+				tabAction &&
+				acceptsWindowChord &&
+				!(tabAction.kind === 'conversation' && keptByTarget) &&
+				runTabChordRef.current(tabAction)
+			) {
 				event.preventDefault()
 				return
 			}
@@ -9523,9 +9846,37 @@ export function App({
 				openSettingsRef.current()
 				return
 			}
+			const finding = pressed('find-in-conversation')
+				? 'open'
+				: pressed('find-next')
+					? 'next'
+					: pressed('find-previous')
+						? 'previous'
+						: undefined
+			if (finding && runFindRef.current(finding)) {
+				event.preventDefault()
+				return
+			}
+			const historyStep = pressed('history-back') ? -1 : pressed('history-forward') ? 1 : 0
+			if (
+				historyStep &&
+				!keptByTarget &&
+				!renamingConversation &&
+				!removingConversation &&
+				!deletingConversation
+			) {
+				event.preventDefault()
+				void act(() => navigateHistoryRef.current(historyStep))
+				return
+			}
 			if (pressed('dismiss-or-cancel')) {
 				if (computerPage) {
 					showPalChat()
+					return
+				}
+				// An open find bar is what Escape closes first, wherever the keyboard is.
+				if (findOpenRef.current === sessionId && !pageOpen) {
+					setFind(undefined)
 					return
 				}
 				// The panes stay open: they hold a terminal, a page, a diff. A maximised one steps back first.
@@ -9612,6 +9963,51 @@ export function App({
 				.map((view) => [view.id, view] as const),
 		).values(),
 	].sort(compareConversationRecency)
+	// The box opens on the way back to work: what the person pinned, then what they used last.
+	const palettePinned = paletteConversations.filter((view) => view.pinned)
+	const paletteRecent = paletteConversations.filter((view) => !view.pinned)
+	const paletteRows = [
+		...palettePinned.map((view, index) => ({
+			view,
+			group: 'Pinned',
+			atRest: index < RECENT_PALETTE_CONVERSATIONS,
+		})),
+		...paletteRecent.map((view, index) => ({
+			view,
+			group: index < RECENT_PALETTE_CONVERSATIONS ? 'Recent' : 'Conversations',
+			atRest: index < RECENT_PALETTE_CONVERSATIONS,
+		})),
+	]
+	/** "Project · Sep 3", with the year once it is not this one. */
+	const placeAndDay = (place: string | undefined, updatedAt: string) => {
+		const changed = Date.parse(updatedAt)
+		if (!Number.isFinite(changed)) return place
+		const day = new Date(changed).toLocaleDateString(undefined, {
+			month: 'short',
+			day: 'numeric',
+			year: new Date(changed).getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+		})
+		return place ? `${place} · ${day}` : day
+	}
+	/** The words to open a chosen result at: none when its name, not what was said, matched. */
+	const soughtIn = (id: string, title: string): string | undefined => {
+		const found = conversationSearch.matches
+		const hit = found?.hits?.find((entry) => entry.conversationId === id)
+		if (!found || !hit) return undefined
+		// The engine says whether a message holds the words. An older one does not, and a title that
+		// matches is then taken to be the whole match.
+		if (hit.findable !== undefined) return hit.findable ? found.query : undefined
+		return foldedIncludes(title, found.query) ? undefined : found.query
+	}
+	const seekIn = (value: FindRequest | undefined, query: string): FindRequest => ({
+		query,
+		seek: true,
+		request: (value?.request ?? 0) + 1,
+	})
+	const openAtMatch = async (view: ConversationView, query: string | undefined) => {
+		await openConversation(view)
+		if (query) askToFind(view.id, query)
+	}
 	const indexedSearchItems = (conversationSearch.matches?.hits ?? []).flatMap(
 		(hit): CommandPaletteItem[] => {
 			const owner = projects.find((item) => item.id === hit.projectId)
@@ -9625,27 +10021,31 @@ export function App({
 			const target: ConversationView = view ?? {
 				id: hit.conversationId,
 				projectId: owner.id,
-				title: 'Conversation',
-				updatedAt: '',
+				title: hit.title ?? 'Conversation',
+				updatedAt: hit.updatedAt ?? '',
 			}
 			return [
 				{
 					id: `${hit.archived ? 'archived' : 'conversation'}:${target.id}`,
-					label: view?.title ?? hit.excerpt,
-					meta: owner.name,
-					group: hit.archived ? 'Archived' : 'Conversations',
+					// An older engine sends no name; what matched is then all there is to show.
+					label: view?.title ?? hit.title ?? hit.excerpt,
+					meta: placeAndDay(owner.name, target.updatedAt),
+					keywords: [owner.name],
+					group: hit.archived ? 'Archived' : 'Found in conversations',
 					onAction: () =>
 						void act(async () => {
+							const sought = soughtIn(target.id, view?.title ?? hit.title ?? '')
 							if (!hit.archived) {
-								await openConversation(target)
+								await openAtMatch(target, sought)
 								return
 							}
 							const preview = await api.openArchivedConversation?.(target.id)
-							if (preview)
-								setArchivedPreview({
-									view: { ...target, title: preview.title },
-									thread: preview.thread,
-								})
+							if (!preview) return
+							setArchivedPreview({
+								view: { ...target, title: preview.title },
+								thread: preview.thread,
+							})
+							if (sought) setPreviewFind((value) => seekIn(value, sought))
 						}),
 				},
 			]
@@ -9707,6 +10107,20 @@ export function App({
 				}
 			: null
 	const commandItems: CommandPaletteItem[] = [
+		...paletteRows.map(({ view, group, atRest }) => {
+			const owner = projects.find((item) => item.id === view.projectId)
+			return {
+				id: `conversation:${view.id}`,
+				label: view.title,
+				group,
+				atRest,
+				meta: owner?.name,
+				foundMeta: placeAndDay(owner?.name, view.updatedAt),
+				keywords: [owner?.name ?? '', view.id],
+				disabled: !owner?.trusted || owner.status !== 'ready',
+				onAction: () => void act(() => openAtMatch(view, soughtIn(view.id, view.title))),
+			}
+		}),
 		{
 			id: 'add-line-selection',
 			label: 'Add selected lines to message',
@@ -9725,23 +10139,11 @@ export function App({
 				requestAnimationFrame(() => runPaneFocus(id, from))
 			},
 		})),
-		...paletteConversations.map((view, index) => {
-			const owner = projects.find((item) => item.id === view.projectId)
-			return {
-				id: `conversation:${view.id}`,
-				label: view.title,
-				group: index < RECENT_PALETTE_CONVERSATIONS ? 'Recent' : 'Conversations',
-				meta: owner?.name,
-				keywords: [owner?.name ?? '', view.id],
-				disabled: !owner?.trusted || owner.status !== 'ready',
-				onAction: () => void act(() => openConversation(view)),
-			}
-		}),
-		...indexedSearchItems,
 		{
 			id: 'new-conversation',
 			label: 'New conversation',
 			group: 'Actions',
+			atRest: true,
 			icon: <SquarePenIcon aria-hidden="true" />,
 			shortcut: paletteKeys('new-conversation'),
 			disabled: loading,
@@ -9802,6 +10204,19 @@ export function App({
 			disabled: loading,
 			onAction: () => newTabMenuAction('conversation-below'),
 		},
+		...(sessionId && !activeTerminal && !pageOpen
+			? [
+					{
+						id: 'find-in-conversation',
+						label: 'Find in conversation',
+						group: 'Actions',
+						icon: <SearchIcon aria-hidden="true" />,
+						shortcut: paletteKeys('find-in-conversation'),
+						keywords: ['search', 'find', 'words'],
+						onAction: () => void runFindRef.current('open'),
+					},
+				]
+			: []),
 		...(activeTerminal
 			? [
 					{
@@ -9950,6 +10365,7 @@ export function App({
 			id: 'open-project',
 			label: `Add project: ${USE_EXISTING_FOLDER_LABEL.toLowerCase()}`,
 			group: 'Actions',
+			atRest: true,
 			icon: <FolderIcon aria-hidden="true" />,
 			shortcut: paletteKeys('open-project'),
 			keywords: ['new project', 'open folder'],
@@ -9969,6 +10385,8 @@ export function App({
 					if (context.current.focused && !context.current.frozen) input.current?.focus()
 				},
 			})),
+		// Last, because they arrive after the rest: nothing moves under the highlighted row.
+		...indexedSearchItems,
 	]
 	const palTabs: ConversationPalWorkspace | undefined =
 		palWorkspace && pal && sessionId
@@ -10360,8 +10778,9 @@ export function App({
 					<LineFeedback.Provider value={lineFeedback}>
 						<ChangesPanel
 							key={sessionId}
-							tools={thread.tools}
-							timeline={thread.timeline}
+							tools={work.tools}
+							timeline={work.timeline}
+							undone={undone}
 							focus={changesFocus}
 							onFocusHandled={clearChangesFocus}
 							scopeKey={sessionId}
@@ -10388,7 +10807,7 @@ export function App({
 							top={
 								<ReplyUndo
 									rows={replyUndoRows(
-										thread,
+										{ ...thread, ...work },
 										api.undoPreview && api.undoTurn
 											? (turnId) => setUndoingTurn({ sessionId, turnId })
 											: undefined,
@@ -10520,7 +10939,12 @@ export function App({
 			<div className="conversation-header-actions">
 				<PaneButtons
 					open={paneOpen}
-					onToggle={togglePaneKind}
+					onToggle={(kind) =>
+						togglePaneKind(
+							kind,
+							kind === 'changes' && totals.files > 0 ? showConversationChanges : undefined,
+						)
+					}
 					unavailable={{
 						...(filesEnabled ? {} : { files: 'Files are shown for a project folder.' }),
 						...(terminalReady || stripTerminals.length > 0
@@ -10537,7 +10961,12 @@ export function App({
 							? { onOpen: () => openProjectSettings(project.id) }
 							: undefined
 					}
-					changes={{ files: totals.files, added: totals.added, removed: totals.removed }}
+					changes={{
+						files: totals.files,
+						added: totals.added,
+						removed: totals.removed,
+						partial: changesPartial,
+					}}
 					tasks={{
 						show: showTasksButton(visibleJobs.length, paneOpen.tasks),
 						running: visibleJobs.filter((job) => job.status === 'running').length,
@@ -11124,6 +11553,7 @@ export function App({
 									archivingChats.total,
 									archivingChats.running,
 									workingThreadsIn(archivingChats.project.id),
+									olderProjects.has(archivingChats.project.id),
 								)}
 								failureAction="archive these chats"
 								tone={
@@ -11248,8 +11678,30 @@ export function App({
 											<Dialog.Description className="dialog-body">
 												Restore this conversation to reply.
 											</Dialog.Description>
-											<div className="max-h-[55vh] overflow-y-auto">
-												<Transcript thread={archivedPreview.thread} />
+											<div className="relative">
+												{previewFind && (
+													<ConversationFind
+														key={archivedPreview.view.id}
+														ask={previewFind}
+														root={() => previewBody.current}
+														ready
+														earlier={previewEarlier}
+														onJump={() => {}}
+														onClose={() => setPreviewFind(undefined)}
+													/>
+												)}
+												<div className="max-h-[55vh] overflow-y-auto" ref={previewBody}>
+													<WholeMessageContext.Provider
+														value={api.wholeMessage ? previewEarlier.showWhole : null}
+													>
+														<EarlierMessages
+															key={archivedPreview.view.id}
+															earlier={previewEarlier}
+															page={(past) => <Transcript past thread={past} />}
+														/>
+														<Transcript thread={archivedPreview.thread} />
+													</WholeMessageContext.Provider>
+												</div>
 											</div>
 											<textarea
 												className="w-full"
@@ -11318,6 +11770,9 @@ export function App({
 							onRetry={refreshCommands}
 							onQueryChange={conversationSearch.onQueryChange}
 							textMatches={conversationSearch.matches}
+							searching={conversationSearch.searching}
+							searchIncomplete={conversationSearch.incomplete}
+							onSearchRetry={conversationSearch.retry}
 						/>
 						<ShortcutsSheet
 							open={shortcutsOpen}
@@ -11445,6 +11900,9 @@ export function App({
 							pinnedFolders={pinnedFolders}
 							projectIcons={projectIcons}
 							onArchiveProjectChats={api.archiveProjectChats ? requestArchiveChats : undefined}
+							olderProjects={olderProjects}
+							onShowOlder={api.olderConversations ? showOlderConversations : undefined}
+							loadingOlder={loadingOlder}
 							onRestartProject={restartProject}
 							onLocateProject={
 								api.locateProject ? (value) => void act(() => locateProject(value)) : undefined
@@ -12277,6 +12735,17 @@ export function App({
 									Models.
 								</output>
 							)}
+							{find && find.sessionId === sessionId && (
+								<ConversationFind
+									key={sessionId}
+									ask={find}
+									root={() => transcript.current}
+									ready={!historyPending}
+									earlier={earlier}
+									onJump={stopFollowing}
+									onClose={() => setFind(undefined)}
+								/>
+							)}
 							<div
 								className="transcript"
 								data-history-state={
@@ -12292,36 +12761,65 @@ export function App({
 								ref={transcriptScroll.ref}
 							>
 								<div className="conversation-body" aria-busy={historyPending}>
-									{thread.partial && (
+									{thread.partial && thread.historyStart === undefined && (
 										<p className="notice">
 											Showing the latest part of this conversation. The full record remains on this
 											device.
 										</p>
 									)}
 									{pal ? (
-										<PalChatTranscript
-											key={sessionId}
-											thread={thread}
-											name={pal.name}
-											providerName={providerName(choice.provider, chosenProviderLabel)}
-											intro={conversation?.palGreeting}
-											received={palOperatorMessages}
-											pending={withOutgoing(pendingMessages(thread), outgoing, draftOwner, thread)}
-											pendingActions={pendingActions}
-											pendingEditing={
-												pendingEditing?.sessionId === sessionId ? pendingEditing.id : null
-											}
-											onPendingEditingChange={onPendingEditingChange}
-											renderMessageAction={(message, key) => (
-												<MessageActions text={message.text}>
-													<LocalSpeechReadAloud
-														speech={speech}
-														messageId={key}
-														text={message.text}
+										<WholeMessageContext.Provider
+											value={api.wholeMessage ? earlier.showWhole : null}
+										>
+											<EarlierMessages
+												key={`earlier:${sessionId}`}
+												earlier={earlier}
+												onMove={stopFollowing}
+												page={(past) => (
+													<PalChatTranscript
+														past
+														thread={past}
+														name={pal.name}
+														intro={past.historyStart === 0 ? conversation?.palGreeting : undefined}
+														renderMessageAction={(message) => (
+															<MessageActions text={message.text} />
+														)}
 													/>
-												</MessageActions>
-											)}
-										/>
+												)}
+											/>
+											<PalChatTranscript
+												key={sessionId}
+												thread={thread}
+												name={pal.name}
+												providerName={providerName(choice.provider, chosenProviderLabel)}
+												intro={
+													earlier.remaining || earlier.pages.length
+														? undefined
+														: conversation?.palGreeting
+												}
+												received={palOperatorMessages}
+												pending={withOutgoing(
+													pendingMessages(thread),
+													outgoing,
+													draftOwner,
+													thread,
+												)}
+												pendingActions={pendingActions}
+												pendingEditing={
+													pendingEditing?.sessionId === sessionId ? pendingEditing.id : null
+												}
+												onPendingEditingChange={onPendingEditingChange}
+												renderMessageAction={(message, key) => (
+													<MessageActions text={message.text}>
+														<LocalSpeechReadAloud
+															speech={speech}
+															messageId={key}
+															text={message.text}
+														/>
+													</MessageActions>
+												)}
+											/>
+										</WholeMessageContext.Provider>
 									) : (
 										<>
 											{welcomeCard && project && <ProjectWelcomeCard project={project} />}
@@ -12342,121 +12840,160 @@ export function App({
 																	<WorkflowActionsContext.Provider value={workflowActions}>
 																		<PalStartContext.Provider value={palStartControls}>
 																			<OutputCardsContext.Provider value={outputCardsValue}>
-																				<Transcript
-																					key={sessionId || 'blank'}
-																					thread={thread}
-																					scheduledResults={scheduledRows}
-																					scheduledResultsProblem={postedResults?.problem}
-																					onOpenScheduledRun={
-																						api.openScheduledRun
-																							? (result) => void openResultRun(result)
-																							: undefined
-																					}
-																					delegation={delegationActions}
-																					sessionId={sessionId || undefined}
-																					pending={withOutgoing(
-																						pendingMessages(thread),
-																						outgoing,
-																						draftOwner,
-																						thread,
-																					)}
-																					pendingActions={pendingActions}
-																					pendingEditing={
-																						pendingEditing?.sessionId === sessionId
-																							? pendingEditing.id
-																							: null
-																					}
-																					onPendingEditingChange={onPendingEditingChange}
-																					animate={!historyPending && !restoringTabs}
-																					workDisclosures={
-																						workDisclosureView.sessionId === sessionId
-																							? workDisclosureView.choices
-																							: undefined
-																					}
-																					onWorkDisclosureChange={(key, open) =>
-																						onWorkDisclosureChange(sessionId, key, open)
-																					}
-																					onOpenTurnChanges={(path, turn) => {
-																						focusChangesFile(path, turn)
-																						openPane('changes')
-																					}}
-																					onOpenChangedFile={
-																						projectFiles ? openChangedFile : undefined
-																					}
-																					onOpenPalInbox={openPalInbox}
-																					onCopySummary={(text) =>
-																						void copyToClipboard(text, 'Summary copied.').catch(
-																							() =>
-																								notify('Copy is unavailable.', { tone: 'error' }),
-																						)
-																					}
-																					onOpenTasks={() => {
-																						openSessionPane()
-																					}}
-																					onUndoTurn={
-																						api.undoPreview && api.undoTurn
-																							? (turnId) => setUndoingTurn({ sessionId, turnId })
-																							: undefined
-																					}
-																					onRedoTurn={
-																						canRedo && api.undoPreview && api.undoTurn
-																							? (turnId) =>
-																									setUndoingTurn({ sessionId, turnId, redo: true })
-																							: undefined
-																					}
-																					undoKept={undoKept}
-																					projectRoot={project?.path}
-																					closedWhileRunning={
-																						conversation?.closedWhileRunning === true
-																					}
-																					threadNews={conversation?.threadNews}
-																					threadNewsNoun={
-																						conversation?.overview ? 'Thread' : 'Agent'
-																					}
-																					onContinueStopped={
-																						conversation?.closedWhileRunning === true &&
-																						!thread.running &&
-																						!loading &&
-																						!restoringTabs &&
-																						!frozen &&
-																						project?.trusted &&
-																						project.status === 'ready' &&
-																						choice.provider &&
-																						providerReady
-																							? () =>
-																									void act(() =>
-																										retryReply(CONTINUE_STOPPED_PROMPT),
-																									)
-																							: undefined
-																					}
-																					stopShownBelow={stopShownBelow}
-																					renderPromptAction={renderPromptAction}
-																					renderUnsentAction={renderUnsentAction}
-																					renderMessageAction={(message, key, text) => (
-																						<MessageActions
-																							text={text}
-																							citations={message.citations}
-																							onRetry={
-																								retryable && retryable.reply === message
-																									? () =>
-																											void act(() =>
-																												retryReply(
-																													retryable.prompt,
-																													retryable.command,
-																												),
-																											)
-																									: undefined
-																							}
-																						>
-																							{renderReplyBranch?.(message)}
-																							<LocalSpeechReadAloud
-																								speech={speech}
-																								messageId={key}
-																								text={text}
+																				<WholeMessageContext.Provider
+																					value={api.wholeMessage ? earlier.showWhole : null}
+																				>
+																					<EarlierMessages
+																						key={`earlier:${sessionId}`}
+																						earlier={earlier}
+																						onMove={stopFollowing}
+																						page={(past) => (
+																							<Transcript
+																								past
+																								thread={past}
+																								sessionId={sessionId || undefined}
+																								projectRoot={project?.path}
+																								renderPromptAction={(message) => (
+																									<CopyButton
+																										text={message.text}
+																										label="Copy message"
+																									/>
+																								)}
+																								renderMessageAction={(message, key, text) => (
+																									<MessageActions
+																										text={text}
+																										citations={message.citations}
+																									>
+																										<LocalSpeechReadAloud
+																											speech={speech}
+																											messageId={key}
+																											text={text}
+																										/>
+																									</MessageActions>
+																								)}
 																							/>
-																						</MessageActions>
-																					)}
-																				/>
+																						)}
+																					/>
+																					<Transcript
+																						key={sessionId || 'blank'}
+																						thread={thread}
+																						scheduledResults={scheduledRows}
+																						scheduledResultsProblem={postedResults?.problem}
+																						onOpenScheduledRun={
+																							api.openScheduledRun
+																								? (result) => void openResultRun(result)
+																								: undefined
+																						}
+																						delegation={delegationActions}
+																						sessionId={sessionId || undefined}
+																						pending={withOutgoing(
+																							pendingMessages(thread),
+																							outgoing,
+																							draftOwner,
+																							thread,
+																						)}
+																						pendingActions={pendingActions}
+																						pendingEditing={
+																							pendingEditing?.sessionId === sessionId
+																								? pendingEditing.id
+																								: null
+																						}
+																						onPendingEditingChange={onPendingEditingChange}
+																						animate={!historyPending && !restoringTabs}
+																						workDisclosures={
+																							workDisclosureView.sessionId === sessionId
+																								? workDisclosureView.choices
+																								: undefined
+																						}
+																						onWorkDisclosureChange={(key, open) =>
+																							onWorkDisclosureChange(sessionId, key, open)
+																						}
+																						onOpenTurnChanges={(path, turn) => {
+																							focusChangesFile(path, turn)
+																							openPane('changes')
+																						}}
+																						onOpenChangedFile={
+																							projectFiles ? openChangedFile : undefined
+																						}
+																						onOpenPalInbox={openPalInbox}
+																						onCopySummary={(text) =>
+																							void copyToClipboard(text, 'Summary copied.').catch(
+																								() =>
+																									notify('Copy is unavailable.', { tone: 'error' }),
+																							)
+																						}
+																						onOpenTasks={() => {
+																							openSessionPane()
+																						}}
+																						onUndoTurn={
+																							api.undoPreview && api.undoTurn
+																								? (turnId) => setUndoingTurn({ sessionId, turnId })
+																								: undefined
+																						}
+																						onRedoTurn={
+																							canRedo && api.undoPreview && api.undoTurn
+																								? (turnId) =>
+																										setUndoingTurn({
+																											sessionId,
+																											turnId,
+																											redo: true,
+																										})
+																								: undefined
+																						}
+																						undoKept={undoKept}
+																						projectRoot={project?.path}
+																						closedWhileRunning={
+																							conversation?.closedWhileRunning === true
+																						}
+																						threadNews={conversation?.threadNews}
+																						threadNewsNoun={
+																							conversation?.overview ? 'Thread' : 'Agent'
+																						}
+																						onContinueStopped={
+																							conversation?.closedWhileRunning === true &&
+																							!thread.running &&
+																							!loading &&
+																							!restoringTabs &&
+																							!frozen &&
+																							project?.trusted &&
+																							project.status === 'ready' &&
+																							choice.provider &&
+																							providerReady
+																								? () =>
+																										void act(() =>
+																											retryReply(CONTINUE_STOPPED_PROMPT),
+																										)
+																								: undefined
+																						}
+																						stopShownBelow={stopShownBelow}
+																						renderPromptAction={renderPromptAction}
+																						renderUnsentAction={renderUnsentAction}
+																						renderMessageAction={(message, key, text) => (
+																							<MessageActions
+																								text={text}
+																								citations={message.citations}
+																								onRetry={
+																									retryable && retryable.reply === message
+																										? () =>
+																												void act(() =>
+																													retryReply(
+																														retryable.prompt,
+																														retryable.command,
+																													),
+																												)
+																										: undefined
+																								}
+																							>
+																								{renderReplyBranch?.(message)}
+																								<LocalSpeechReadAloud
+																									speech={speech}
+																									messageId={key}
+																									text={text}
+																								/>
+																							</MessageActions>
+																						)}
+																					/>
+																				</WholeMessageContext.Provider>
 																			</OutputCardsContext.Provider>
 																		</PalStartContext.Provider>
 																	</WorkflowActionsContext.Provider>
@@ -12829,6 +13366,13 @@ export function App({
 										savedSettings.save(draftOwner, keepAuto({ choice, options: value })),
 									)
 								}}
+								onPermissionModePicked={(mode) => {
+									// Full access is chosen and confirmed for one conversation, never remembered.
+									if (pal || !project || mode === 'bypass') return
+									void act(async () => {
+										await api.updateProjectSettings?.(project.id, { permissionMode: mode })
+									})
+								}}
 								plugins={pluginStates[pluginsKey]?.value}
 								pluginsLoading={pluginStates[pluginsKey]?.loading ?? false}
 								onOpenPlugins={() => void loadPlugins()}
@@ -12990,6 +13534,7 @@ export function App({
 										api.saveSessionOutput ? (file) => saveFileCopy(file.path) : undefined
 									}
 									onOpenChanges={() => {
+										if (totals.files > 0) showConversationChanges()
 										openPane('changes')
 									}}
 									onOpenWork={() => {
@@ -13030,6 +13575,16 @@ export function App({
 											: undefined
 									}
 									apps={thread.computerApps}
+									allows={thread.conversationAllows}
+									onRemoveAllow={
+										api.removeConversationAllow && sessionId
+											? (key) =>
+													void act(
+														() =>
+															api.removeConversationAllow?.(sessionId, key) ?? Promise.resolve(),
+													)
+											: undefined
+									}
 									computerBackend={thread.computerBackend}
 									computerSteps={thread.computerSteps}
 									onRevokeApp={

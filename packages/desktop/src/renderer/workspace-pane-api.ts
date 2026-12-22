@@ -95,6 +95,7 @@ export function createWorkspacePaneApi(
 		resolveProjectLinks,
 		openProjectPath,
 		projectEditors,
+		olderConversations,
 		archivedConversations,
 		openArchivedConversation,
 		deleteConversation,
@@ -452,6 +453,17 @@ export function createWorkspacePaneApi(
 						),
 				}
 			: {}),
+		...(base.removeConversationAllow
+			? {
+					removeConversationAllow: (owner: string, key: string) =>
+						invoke(
+							() =>
+								base.removeConversationAllow?.(owner, key) ??
+								Promise.reject(new Error('Unavailable.')),
+							[owner],
+						),
+				}
+			: {}),
 		...(base.revokeComputerApp
 			? {
 					revokeComputerApp: (owner: string, app: string) =>
@@ -655,6 +667,9 @@ export function createWorkspacePaneApi(
 				}
 			: {}),
 		...(projectEditors ? { projectEditors: () => invoke(() => projectEditors(), []) } : {}),
+		...(olderConversations
+			? { olderConversations: (id, load) => invoke(() => olderConversations(id, load), []) }
+			: {}),
 		...(archivedConversations
 			? {
 					archivedConversations: (id, offset) =>

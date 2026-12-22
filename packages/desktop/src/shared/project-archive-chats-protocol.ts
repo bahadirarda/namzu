@@ -50,8 +50,10 @@ export function archiveProjectChatsCopy(
 	running: number,
 	/** Threads of the project that are working or waiting; archiving its chat stops them. */
 	workingThreads = 0,
+	/** Older conversations exist beyond `total`; they are archived too. */
+	more = false,
 ): { title: string; description: string; actionLabel: string; pendingLabel: string } {
-	const chats = total === 1 ? '1 chat' : `${total} chats`
+	const chats = more ? 'all chats' : total === 1 ? '1 chat' : `${total} chats`
 	const base = `This will archive the chats in ${name}. You can find them later in your archived chats.`
 	if (workingThreads > 0) {
 		const replies =

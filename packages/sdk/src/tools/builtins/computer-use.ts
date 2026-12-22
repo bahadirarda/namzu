@@ -384,8 +384,10 @@ export interface ComputerUseToolOptions {
 	 * aimed at one application. When the host cannot list windows, an action is
 	 * refused outright while this list is not empty, because the tool cannot
 	 * tell where it would land. Absent or empty: no application is off limits.
+	 * A function is read at every call, so a name added while a reply runs is
+	 * refused from the next action.
 	 */
-	readonly deniedApps?: readonly string[]
+	readonly deniedApps?: readonly string[] | (() => readonly string[])
 	/**
 	 * What the tool does in a browser window (`computerUse.browserWindows`). `look`, the default
 	 * here, only looks. `act` clicks and types there like in any other
@@ -432,7 +434,12 @@ export interface ComputerUseToolOptions {
 /** `computerUse.browserWindows`: how far the tool works in a browser window. */
 export type BrowserWindowsSetting = 'look' | 'ask' | 'act'
 /** The person's answer to {@link ComputerUseToolOptions.askBrowserWindow}. */
-export type BrowserWindowAnswer = 'allow' | 'deny' | 'unavailable'
+export type BrowserWindowAnswer =
+	| 'allow'
+	/** A yes for the call that asked and no other: a host answered by itself, the person was not asked. */
+	| 'allow-once'
+	| 'deny'
+	| 'unavailable'
 /** The browser the question is about: the host's name for it and how a person reads it. */
 export interface BrowserWindowQuestion {
 	readonly app: string
@@ -2205,6 +2212,12 @@ export interface ComputerUseTool extends ToolDefinition<ActionInput> {
 	 */
 	appsOf(input: unknown): Promise<string[]>
 	/**
+	 * Whether a call looks further than the windows it works in: a list of windows, or a picture
+	 * that is not bound to one window and would show the display. A reading of what has been seen
+	 * so far, so a host can ask about that apart from the applications themselves.
+	 */
+	looksBeyondWindows(input: unknown): boolean
+	/**
 	 * Why a call should be put to a person even where its application was
 	 * allowed: it closes, deletes, sends or submits. Undefined for an
 	 * ordinary action. A reading of the call's own words, not of the screen.
@@ -2401,12 +2414,20 @@ export function createComputerUseTool(
 	const browserSetting: BrowserWindowsSetting = readBrowserSetting()
 	const browserGranted = new Map<string, WindowInfo>()
 	const browserDeclined = new Map<string, string>()
+	/** Windows let through for the call that is running: a yes nobody gave is not kept. */
+	const browserOnce = new Set<string>()
 	const browserWindowKey = (window: WindowInfo): string =>
 		JSON.stringify([browserKey(window.app), window.pid, windowKey(window.id)])
 	const browserActionsAllowed = (window: WindowInfo): boolean => {
 		const setting = readBrowserSetting()
-		if (setting === 'look') browserGranted.clear()
-		return setting === 'act' || (setting === 'ask' && browserGranted.has(browserWindowKey(window)))
+		if (setting === 'look') {
+			browserGranted.clear()
+			browserOnce.clear()
+		}
+		const key = browserWindowKey(window)
+		return (
+			setting === 'act' || (setting === 'ask' && (browserGranted.has(key) || browserOnce.has(key)))
+		)
 	}
 	// Whether the control in focus in the latest ui_snapshot is a secret field (a password).
 	let focusedSecret = false
@@ -4573,6 +4594,16 @@ export function createComputerUseTool(
 					frontChecked = true
 				}
 				if (step.item.type !== 'type_text') frontChecked = false
+				// The person can put an application off limits while the batch waits or is being
+				// asked about, so the list is read again right before every input.
+				if (step.mutating && context) {
+					const keptOut = await deniedAppRefusal(
+						{ ...step.item, ...(actionFrame ? { screenshot_id: actionFrame.id } : {}) },
+						context,
+						'This action was not sent.',
+					)
+					if (keptOut) throw new StepFailure(keptOut)
+				}
 				const started = performance.now()
 				const ran = await step.run(signal, beforeLook?.rechecked)
 				if (step.mutating) lastInputAt = Date.now()
@@ -4621,17 +4652,12 @@ export function createComputerUseTool(
 		let framePrelude: string | undefined
 		let frameShot: Capture | undefined
 		if (unsent.length > 0 && !failure && !signal?.aborted) {
+			// A window already being worked in is the frame, not the person's whole screen.
+			const readWindow = backgroundTarget()
 			try {
 				const after = lastInputAt ?? Date.now()
 				if (changed) await settle(undefined, signal)
-				// A window already being worked in is the frame, not the person's whole screen.
-				const readWindow = backgroundTarget()
-				frameShot = readWindow
-					? await capture(readWindow, undefined, after).catch((error) => {
-							if (signal?.aborted || options.requireFocusedWindow) throw error
-							return capture()
-						})
-					: await capture()
+				frameShot = readWindow ? await capture(readWindow, undefined, after) : await capture()
 				const before = single
 					? ''
 					: planned.length === 0
@@ -4640,7 +4666,7 @@ export function createComputerUseTool(
 				framePrelude = `No screenshot had been taken yet, so nothing was clicked or typed: the ${single ? 'action' : 'input'} was not sent.${before} The ${frameShot.frame.window ? 'window' : 'display'} screenshot follows (${frameShot.frame.id}, ${frameShot.frame.imageWidth}x${frameShot.frame.imageHeight}); choose the target on it and send the action again.`
 			} catch (error) {
 				const why = signal?.aborted ? 'cancelled' : errorText(error)
-				const reason = `no screenshot has been taken yet, so nothing was clicked or typed, and the display screenshot could not be taken: ${why}`
+				const reason = `no screenshot has been taken yet, so nothing was clicked or typed, and the ${readWindow ? 'window' : 'display'} screenshot could not be taken: ${why}`
 				failure = { index: planned.length, error: reason }
 				records[planned.length] = {
 					label: records[planned.length]?.label ?? '',
@@ -4652,7 +4678,14 @@ export function createComputerUseTool(
 
 		// The screen after the batch: after anything that may have changed it,
 		// and after a wait, whose whole point is to look again.
+		// A window whose application was put off limits meanwhile is not pictured or read either.
+		const postApp =
+			postWindowId === undefined
+				? undefined
+				: (knownWindows.find((window) => windowKey(window.id) === windowKey(postWindowId))?.app ??
+					actionFrame?.window?.window.app)
 		const looks =
+			!(postApp !== undefined && deniedKeys().has(deniedAppKey(postApp))) &&
 			!(
 				options.requireFocusedWindow &&
 				failure &&
@@ -4674,6 +4707,8 @@ export function createComputerUseTool(
 		let treeData: unknown
 		let windowClosed: string | undefined
 		let newWindows: readonly WindowInfo[] = []
+		// Windows of other applications: the person allowed work here, not a look at what else is open.
+		let otherNewWindows = 0
 		const treeEnding =
 			looks &&
 			!failure &&
@@ -4721,11 +4756,19 @@ export function createComputerUseTool(
 				if (windowsBefore.length > 0 && typeof host.listWindows === 'function') {
 					try {
 						const listed = rememberWindows(await host.listWindows(callSignal))
-						newWindows = listed.filter(
+						const opened = listed.filter(
 							(window) =>
 								!windowsBefore.some((old) => old.id === window.id) &&
-								!deniedKeys.has(deniedAppKey(window.app)),
+								!deniedKeys().has(deniedAppKey(window.app)),
 						)
+						const workedIn = windowsBefore.find(
+							(window) => windowKey(window.id) === windowKey(postWindowId ?? ''),
+						)
+						newWindows = opened.filter(
+							(window) =>
+								workedIn !== undefined && deniedAppKey(window.app) === deniedAppKey(workedIn.app),
+						)
+						otherNewWindows = opened.length - newWindows.length
 					} catch {
 						// A list that fails says nothing; the tree above stands.
 					}
@@ -4772,26 +4815,13 @@ export function createComputerUseTool(
 					windowClosed = postWindowId
 			}
 		}
-		// A foreground-only operation may never broaden a closed target to a display capture.
-		if (
-			windowClosed !== undefined &&
-			!options.requireFocusedWindow &&
-			shot === undefined &&
-			!signal?.aborted &&
-			hostActionAvailable(caps, 'screenshot')
-		) {
-			try {
-				shot = await capture()
-				shotError = undefined
-			} catch (error) {
-				shotError = errorText(error)
-			}
-		}
+		// A closed window is said, never replaced by a picture of the display: a yes to work in one
+		// window does not cover it.
 		const closedLine =
 			windowClosed !== undefined
 				? failure && executed[0]?.item.type === 'focus_window'
 					? `Window ${visibleWindowId(windowClosed)} is no longer open. Check the open windows before continuing.`
-					: `Window ${visibleWindowId(windowClosed)} is no longer open: the action closed it (or the application did). This is a result, not a failure of the tool; list_windows shows what is open now.${shot ? ' The display screenshot follows.' : ''}`
+					: `Window ${visibleWindowId(windowClosed)} is no longer open: the action closed it (or the application did). This is a result, not a failure of the tool; list_windows shows what is open now.${hostActionAvailable(caps, 'screenshot') ? ' No display screenshot was taken; a screenshot with display_reason shows the display.' : ''}`
 				: undefined
 		// A click, drag or scroll after which the screen looks the same did nothing visible.
 		const checkedSteps = executed.filter((step) => isCheckedStep(step.item))
@@ -4959,6 +4989,11 @@ export function createComputerUseTool(
 								.map((window) => `- ${window.id} · ${JSON.stringify(window.title)} · ${window.app}`)
 								.join('\n'),
 						)}`,
+					]
+				: []),
+			...(otherNewWindows > 0
+				? [
+						`${otherNewWindows === 1 ? 'A window' : `${otherNewWindows} windows`} of another application opened during the batch; list_windows shows what is open now.`,
 					]
 				: []),
 		]
@@ -5156,6 +5191,46 @@ export function createComputerUseTool(
 	/** The first application a call works on; see {@link appsKnown} for every one. */
 	const appKnown = (input: unknown): string | undefined => appsKnown(input)[0]
 
+	/** See {@link ComputerUseTool.looksBeyondWindows}; each case follows what `execute` captures. */
+	const looksBeyondWindows = (input: unknown): boolean => {
+		const steps = batchActions(input) ?? [input]
+		const outer = isRecord(input) ? input.screenshot_id : undefined
+		const frameOf = (id: unknown) => (typeof id === 'string' ? frames.get(id) : frames.latest())
+		// The picture after actions is of one window when a step ties the call to one.
+		const tied =
+			windowCaptureAvailable(host, caps) &&
+			steps.some((item) => {
+				if (!isRecord(item)) return false
+				if (item.type === 'focus_window' || item.type === 'focus_window_by_title') return true
+				if (uiSnapshotWindowId === undefined) return false
+				if (item.type === 'ui_act' || item.type === 'ui_do') return true
+				return !visualWindow && item.type === 'wait' && uiSnapshotFrame === frames.latest()
+			})
+		return steps.some((item) => {
+			if (!isRecord(item)) return true
+			const type = String(item.type)
+			const shot = item.screenshot_id ?? outer
+			if (type === 'zoom') return !frameOf(shot)?.window
+			// Waiting for a window reads the list of them.
+			if (type === 'wait_for') return String(item.until).startsWith('window_')
+			// A plain look is the window being worked in, once one has been read.
+			if (type === 'screenshot')
+				return (
+					typeof item.window_id !== 'string' &&
+					(item.display_reason !== undefined ||
+						!(backgroundTarget() ?? (options.requireFocusedWindow && frames.latest()?.window)))
+				)
+			if (type === 'list_windows') return true
+			if (type === 'ui_snapshot' || type === 'cursor_position') return false
+			// An action with no window behind it ends in a picture of the display, or has one taken
+			// first where none ever was.
+			if (tied || frameOf(shot)?.window) return false
+			if (!available.has('screenshot') || !hostActionAvailable(caps, 'screenshot')) return false
+			if (NEEDS_FRAME.has(type) && !frames.latest()) return backgroundTarget() === undefined
+			return settings.screenshotAfterActions
+		})
+	}
+
 	/**
 	 * The application a call works on, before it runs. It reads the windows afresh when the host can
 	 * list them, so a review screen names the application as it is now.
@@ -5256,9 +5331,12 @@ export function createComputerUseTool(
 		}
 	}
 
-	const deniedKeys = new Set(
-		(options.deniedApps ?? []).map(deniedAppKey).filter((key) => key !== ''),
-	)
+	const deniedKeys = (): ReadonlySet<string> => {
+		const names = options.deniedApps ?? []
+		return new Set(
+			(typeof names === 'function' ? names() : names).map(deniedAppKey).filter(Boolean),
+		)
+	}
 	/**
 	 * Why this call may not run because of the denied-application list, or undefined. Checked
 	 * before the host is touched, so no look, click or key reaches a window of a listed application.
@@ -5266,8 +5344,11 @@ export function createComputerUseTool(
 	const deniedAppRefusal = async (
 		input: ActionInput,
 		context: ToolContext,
+		/** What did not happen: in a batch, earlier steps may have. */
+		nothing = 'Nothing was done.',
 	): Promise<string | undefined> => {
-		if (deniedKeys.size === 0) return undefined
+		const denied = deniedKeys()
+		if (denied.size === 0) return undefined
 		const readOnly = isReadOnlyInput(input)
 		let refreshFailed = false
 		if (typeof host.listWindows === 'function') {
@@ -5276,10 +5357,10 @@ export function createComputerUseTool(
 			} catch (error) {
 				refreshFailed = true
 				if (!readOnly)
-					return `computer_use could not read which application this would act in (${errorText(error)}), and some applications are off limits, so nothing was done.`
+					return `computer_use could not read which application this would act in (${errorText(error)}), and some applications are off limits. ${nothing}`
 			}
 		} else if (!readOnly) {
-			return 'computer_use cannot tell which application this would act in on this computer, and some applications are off limits, so nothing was done.'
+			return `computer_use cannot tell which application this would act in on this computer, and some applications are off limits. ${nothing}`
 		}
 		// A window the list cannot place may belong to a listed application: refuse it.
 		const stale = refreshFailed
@@ -5288,11 +5369,11 @@ export function createComputerUseTool(
 			const id = boundWindowId(item)
 			const placeable = id === undefined || knownWindows.some((window) => window.id === id)
 			if (!placeable || (stale && (id !== undefined || readsFrontWindow(item))))
-				return 'computer_use cannot tell which application that window belongs to, and some applications are off limits, so nothing was done.'
+				return `computer_use cannot tell which application that window belongs to, and some applications are off limits. ${nothing}`
 		}
-		const app = appsKnown(input, readOnly).find((name) => deniedKeys.has(deniedAppKey(name)))
+		const app = appsKnown(input, readOnly).find((name) => denied.has(deniedAppKey(name)))
 		if (app === undefined) return undefined
-		return `computer_use does not act in ${applicationName(app)}: the person put it off limits. Nothing was done. Use another application, or tell the person you need it and let them change the list.`
+		return `computer_use does not act in ${applicationName(app)}: the person put it off limits. ${nothing} Use another application, or tell the person you need it and let them change the list.`
 	}
 
 	const checkBrowserWindowAccess = async (
@@ -5325,8 +5406,10 @@ export function createComputerUseTool(
 			} catch {
 				answer = 'unavailable'
 			}
-			if (answer === 'allow' && !context.abortSignal.aborted && readBrowserSetting() !== 'look') {
-				browserGranted.set(key, window)
+			const yes = answer === 'allow' || answer === 'allow-once'
+			if (yes && !context.abortSignal.aborted && readBrowserSetting() !== 'look') {
+				if (answer === 'allow') browserGranted.set(key, window)
+				else browserOnce.add(key)
 				browserDeclined.delete(key)
 			} else {
 				browserDeclined.set(key, turn)
@@ -5474,16 +5557,18 @@ export function createComputerUseTool(
 								? backgroundTarget()
 								: undefined
 						if (target !== undefined) {
-							try {
-								const result = firstLookWithTree(await capture(target, input.marks), target)
-								return withNote(
-									await result,
-									`This is window ${visibleWindowId(target)}, the one you are working in, not the whole screen. Pass display_reason to see the display.`,
-								)
-							} catch (error) {
+							// A yes to this call may have covered the window only, so a capture that fails
+							// is said and never widened to the display.
+							const shot = await capture(target, input.marks).catch((error) => {
 								if (callSignal?.aborted) throw error
-								// The window is gone or cannot be captured: the display is what is left.
-							}
+								throw new StepFailure(
+									`window ${visibleWindowId(target)}, the one you are working in, could not be captured (${errorText(error)}). No display screenshot was taken: pass display_reason to see the display, or window_id for another window.`,
+								)
+							})
+							return withNote(
+								await firstLookWithTree(shot, target),
+								`This is window ${visibleWindowId(target)}, the one you are working in, not the whole screen. Pass display_reason to see the display.`,
+							)
 						}
 						const after =
 							input.window_id !== undefined && input.window_id === sampledWindowId
@@ -5500,13 +5585,7 @@ export function createComputerUseTool(
 								'The target window could not be captured. Check the target before continuing. No display screenshot was taken.',
 							)
 						})
-						const display = await firstLookWithTree(shot, input.window_id)
-						return target !== undefined
-							? withNote(
-									display,
-									'The window you were working in could not be captured, so this is the whole display.',
-								)
-							: display
+						return await firstLookWithTree(shot, input.window_id)
 					})
 				case 'zoom':
 					return await timeStep(
@@ -5606,6 +5685,7 @@ export function createComputerUseTool(
 		async execute(requested, context): Promise<ToolResult> {
 			let input = requested
 			continuation = undefined
+			browserOnce.clear()
 			const show =
 				typeof options.timings === 'function' ? options.timings() : options.timings !== false
 			if (!options.onTiming && (!show || !host.withTiming)) return execute()
@@ -5904,6 +5984,7 @@ export function createComputerUseTool(
 		usage: (): Readonly<ComputerUseUsage> => ({ ...usageCounts }),
 		appOf,
 		appsOf,
+		looksBeyondWindows,
 		consequence,
 		browserGrants: (): string[] => [
 			...new Set(Array.from(browserGranted.values(), (window) => applicationName(window.app))),

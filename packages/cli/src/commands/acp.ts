@@ -133,6 +133,7 @@ import { flushCompileCacheWhenIdle } from '../compile-cache.js'
 import { SET_SETTING_TOOL } from '../config/agent-settings-tools.js'
 import type { AgentSettingsContext, DesktopPreferences } from '../config/agent-settings.js'
 import { describeAgentChange } from '../config/agent-settings.js'
+import { conversationStamp } from '../config/conversation-stamp.js'
 import type { NamzuCliConfig, SkillsConfig } from '../config/schema.js'
 import {
 	refreshTrustedProjectContext,
@@ -215,7 +216,9 @@ import {
 	permissionLayersOf,
 	warnLegacyMcpPermissionNames,
 } from '../permissions/rules.js'
+import type { SessionAllow } from '../permissions/session-allow.js'
 import type { PermissionSettings } from '../permissions/settings.js'
+import { heldForTheTurn } from '../permissions/turn-policy.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
 import { waitingRunOf } from '../schedule/park.js'
 import { schedulePaths } from '../schedule/paths.js'
@@ -567,6 +570,7 @@ type AcpLiveSession = Pick<
 		readonly liveEscapes?: AgentSession['liveEscapes']
 		readonly describeComputerUseCall?: AgentSession['describeComputerUseCall']
 		readonly revokeComputerBrowser?: AgentSession['revokeComputerBrowser']
+		readonly holdAllows?: AgentSession['holdAllows']
 		readonly teammateAsking?: AgentSession['teammateAsking']
 		/** What the context panel sizes; a fake session may leave them out. */
 		readonly contextInventory?: AgentSession['contextInventory']
@@ -675,6 +679,10 @@ interface AcpRuntimeRecord {
 	readonly readyComputer?: () => PalEnvironmentLease | undefined
 	readonly searchApp?: (text: string, signal: AbortSignal) => Promise<string | undefined>
 	readonly provider: string
+	/** The saved settings this conversation was built from; see `conversationStamp`. */
+	readonly settingsStamp: string
+	/** Holds the computer's live settings for the reply that is running, so it only sees them tighten. */
+	readonly turnPolicy?: { begin(): void; end(): void }
 	/** What the configuration decides about every turn of this conversation (hypermode, refusal fallback). */
 	readonly turnOptions: ReturnType<typeof turnOptionsFromConfig>
 	/**
@@ -775,6 +783,10 @@ function workflowReviewerOf(
 /** What a thread hears when its question could not be put to the person. */
 const NOBODY_ASKED_FEEDBACK =
 	'Nobody could be asked for this approval. Do what needs no approval, then stop and say what needs the person’s yes.'
+
+/** A yes that was for one request only is handed on as that, not as consent to later captures. */
+const screenScope = (outcome: { readonly screenOnce?: true }) =>
+	outcome.screenOnce === true ? { screenOnce: true as const } : {}
 
 /** The run a wake prompt names, or undefined for any other prompt. */
 function wakeRunOf(prompt: string): string | undefined {
@@ -1112,6 +1124,11 @@ export interface CliAcpRuntime {
 	 * revoked it in the desktop, so the engine asks again. Returns whether it was held.
 	 */
 	revokeBrowserGrant?(sessionId: string, app: string): boolean
+	/**
+	 * What the person chose in the desktop to stop being asked about in this conversation. The
+	 * desktop keeps the list; this replaces what the engine held, and writes nothing to disk.
+	 */
+	holdAllows?(sessionId: string, allows: readonly SessionAllow[]): void
 	/** One saved thread of a project's Overview, for a thread that has no conversation of its own. */
 	savedThread?(
 		sessionId: string,
@@ -1578,6 +1595,8 @@ export function createCliAcpRuntime(
 	// The tool servers that stopped the last conversation from starting in a folder. A session whose
 	// server failed never exists, so this is the only place the reason survives for a settings page.
 	const mcpFailures = new Map<string, readonly { name: string; reason: string; config: string }[]>()
+	// Kept by session id, so a conversation loaded after the desktop sent its list still gets it.
+	const heldAllows = new Map<string, readonly SessionAllow[]>()
 	const mcpKey = (dir: string): string => {
 		try {
 			return canonicalProjectPath(dir)
@@ -1652,7 +1671,11 @@ export function createCliAcpRuntime(
 	) => {
 		const onQuestion = routeQuestions(
 			runtimeOptions.computerUse === true
-				? questionsOverPermission(sessionId, ask, signal)
+				? questionsOverPermission(sessionId, ask, signal, () => {
+						const record = records.get(sessionId)
+						const mode = record?.liveMode?.mode ?? record?.lastMode
+						return mode === 'bypass' || mode === 'auto'
+					})
 				: undefined,
 			questionRelay?.forTurn(sessionId, signal),
 		)
@@ -1722,7 +1745,7 @@ export function createCliAcpRuntime(
 			}
 			const answeredBy = personOf(record)
 			const by = answeredBy ? { answeredBy } : {}
-			if (outcome.kind === 'approve') return { kind: 'approve', ...by }
+			if (outcome.kind === 'approve') return { kind: 'approve', ...screenScope(outcome), ...by }
 			if (outcome.kind === 'approve_all') {
 				record.threadAllows ??= new Set()
 				record.threadAllows.add(teammate.instance)
@@ -2190,6 +2213,21 @@ export function createCliAcpRuntime(
 						: HOSTS.acpBare
 				const liveConfig = () =>
 					(deps.refreshProjectContext ?? deps.resolveProjectContext)(bootstrapCtx, cwd).config
+				const capabilityOptions = capabilityOptionsFromConfig(projectCtx.config, host, liveConfig)
+				const heldForeground =
+					capabilityOptions.readForegroundPolicy &&
+					heldForTheTurn(capabilityOptions.readForegroundPolicy, ['never', 'ask', 'allow'])
+				const heldBrowserWindows =
+					capabilityOptions.readBrowserWindows &&
+					heldForTheTurn(capabilityOptions.readBrowserWindows, ['look', 'ask', 'act'])
+				const heldOutsideRoot = heldForTheTurn<'refuse' | 'ask'>(() => {
+					try {
+						return liveConfig().permissionSettings?.outsideRoot === 'refuse' ? 'refuse' : 'ask'
+					} catch {
+						// A config file that cannot be read just now changes nothing.
+						return 'ask'
+					}
+				}, ['refuse', 'ask'])
 				// The project this conversation is the Overview of, as the app last said, or nothing.
 				const overviewProjectOf = () => {
 					const context = runtimeOptions.projectContext?.()
@@ -2349,6 +2387,32 @@ export function createCliAcpRuntime(
 					rules: browserSites
 						? withBrowserSiteRules(permissions.rules, browserSites.rules)
 						: permissions.rules,
+					// A name added to the denied applications is refused at once; one taken off, when the
+					// conversation is next built.
+					readDeniedComputerApps: () => {
+						const built = projectCtx.config.computerUse?.deniedApps ?? []
+						try {
+							return [...new Set([...built, ...(liveConfig().computerUse?.deniedApps ?? [])])]
+						} catch {
+							// A config file that cannot be read just now takes no name off the list.
+							return built
+						}
+					},
+					readOutsideRootRefused: () => heldOutsideRoot.read() === 'refuse',
+					readCurrentRules: () => {
+						try {
+							const config = liveConfig()
+							const fresh = compilePermissionLayers(
+								permissionLayersOf(config),
+								config.permissionChecks,
+							).rules
+							return browserSites
+								? withBrowserSiteRules(fresh, compileBrowserSites(config.browser?.sites).rules)
+								: fresh
+						} catch {
+							return undefined
+						}
+					},
 					// The private bar offers only COMPUTER_SESSION_TOOLS. Keep the site
 					// rules and live browser-window policy, but don't load the browser driver.
 					...(browserSites && !computer
@@ -2398,7 +2462,9 @@ export function createCliAcpRuntime(
 					handBack: undefined,
 					// Computer use, browser windows and image generation, from the host's descriptor and
 					// read live, so a change in Settings applies on the next turn.
-					...capabilityOptionsFromConfig(projectCtx.config, host, liveConfig),
+					...capabilityOptions,
+					...(heldForeground ? { readForegroundPolicy: heldForeground.read } : {}),
+					...(heldBrowserWindows ? { readBrowserWindows: heldBrowserWindows.read } : {}),
 					...(computer
 						? {
 								ephemeral: true,
@@ -2552,6 +2618,19 @@ export function createCliAcpRuntime(
 					...(projectCtx.config.permissionSettings
 						? { permissionSettings: projectCtx.config.permissionSettings }
 						: {}),
+					settingsStamp: conversationStamp(projectCtx.config),
+					turnPolicy: {
+						begin: () => {
+							heldForeground?.begin()
+							heldBrowserWindows?.begin()
+							heldOutsideRoot.begin()
+						},
+						end: () => {
+							heldForeground?.end()
+							heldBrowserWindows?.end()
+							heldOutsideRoot.end()
+						},
+					},
 					turnOptions: turnOptionsFromConfig(projectCtx.config),
 					...(runtimeOptions.projectContext && !palEnvironment && !chatScope
 						? {
@@ -2582,6 +2661,7 @@ export function createCliAcpRuntime(
 					throw new Error(`ACP session "${sessionId}" was published by another operation.`)
 				}
 				records.set(sessionId, record)
+				record.session.holdAllows?.(heldAllows.get(sessionId) ?? [])
 				// Runs an earlier app left going are stopped and named now, so the first list the app
 				// reads already says so and the model hears of them with the first message.
 				const recoverable = record.session.workflows
@@ -2707,6 +2787,94 @@ export function createCliAcpRuntime(
 		return waitForOperation(construction, signal)
 	}
 
+	/** Close an idle conversation; its next message builds it again. */
+	const retireRecord = async (sessionId: string, record: AcpRuntimeRecord): Promise<void> => {
+		if (record.retrySettings) retryCarry.set(sessionId, record.retrySettings)
+		records.delete(sessionId)
+		contextReads.delete(sessionId)
+		contextTracker.forget(sessionId)
+		try {
+			record.stopProjectMcpReview?.()
+			record.stopJobNews?.()
+			record.stopLeadNews?.()
+			await record.session.close()
+		} finally {
+			if (record.conversations) closeSessions(record.conversations)
+		}
+	}
+
+	/** What closing the conversation now would cut short or forget before it was said. */
+	const hasUnfinishedWork = (record: AcpRuntimeRecord): boolean => {
+		const watched = record.session.monitors?.jobs()
+		return (
+			(record.session.jobs?.().some((job) => job.status === 'running') ?? false) ||
+			(watched !== undefined && watched.commands + watched.monitors > 0) ||
+			(record.session.monitors?.peek().ids.length ?? 0) > 0 ||
+			(record.session.workflows?.runs().some((run) => run.status === 'running') ?? false) ||
+			(record.workflowNews?.size ?? 0) > 0 ||
+			(record.orphanNotices?.length ?? 0) > 0 ||
+			workingThreadsOf(record.session)
+		)
+	}
+
+	/**
+	 * A saved setting reaches an open conversation at its next message: when what it was built from
+	 * has changed, it is closed before the message and built again for it. A reply that is running
+	 * keeps what it has, and so does a conversation with work still going, until that work ends:
+	 * `waiting` says a change is held back for that reason, so the person can be told.
+	 */
+	const takeChangedSettings = async (sessionId: string): Promise<'waiting' | undefined> => {
+		const record = records.get(sessionId)
+		if (
+			!record ||
+			closed ||
+			record.route ||
+			computerSessions.has(sessionId) ||
+			constructing.has(sessionId) ||
+			selecting.has(sessionId) ||
+			undoing.has(sessionId)
+		)
+			return
+		try {
+			const config = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
+				bootstrapCtx,
+				record.cwd,
+			).config
+			if (conversationStamp(config) === record.settingsStamp) return
+		} catch {
+			// A config file that cannot be read just now leaves the conversation as it is.
+			return
+		}
+		if (hasUnfinishedWork(record)) return 'waiting'
+		selecting.add(sessionId)
+		try {
+			// The conversation keeps the model it runs on: rebuilding it is not a model change.
+			if (!record.ownedPal && !autoIsActive(sessionId, bootstrapCtx.config, false)) {
+				const preferences = await preferencesFor(sessionId, await sharedProbe(), record.cwd)
+				const choice = preferences?.providers[0]
+				if (
+					choice &&
+					(choice.id !== record.provider || (choice.model && choice.model !== record.model))
+				)
+					selections.set(sessionId, {
+						...(preferences as Preferences),
+						providers: [
+							{
+								id: record.provider as Preferences['providers'][number]['id'],
+								...(record.model ? { model: record.model } : {}),
+								...accountPin(preferences, record.provider),
+							},
+							...(preferences?.providers.slice(1).filter((item) => item.id !== record.provider) ??
+								[]),
+						],
+					})
+			}
+			await retireRecord(sessionId, record)
+		} finally {
+			selecting.delete(sessionId)
+		}
+	}
+
 	// A name an earlier host kept for a conversation that is not open here is written now.
 	if (runtimeOptions.announce) void heldNames.applyStored().catch(() => {})
 
@@ -2824,6 +2992,14 @@ export function createCliAcpRuntime(
 					liveScreens.has(sessionId) &&
 					explicitPanelLaunch(prompt) &&
 					panelTools(prompt).includes('computer_task')
+				// A turn that only reports background work is left with the session that ran it.
+				// A change held back by background work is said, as one more thing the engine waits on. An
+				// older app ignores a phase it does not know.
+				if (prompt !== WORK_WAKE_PREFIX && (await takeChangedSettings(sessionId)) === 'waiting')
+					runtimeOptions.announce?.(ACTIVITY_NOTIFICATION, {
+						sessionId,
+						phase: 'settings-waiting',
+					})
 				record = await ensureSession(
 					sessionId,
 					cwd,
@@ -2977,6 +3153,7 @@ export function createCliAcpRuntime(
 				}
 			}
 			record.route = routedEvent
+			record.turnPolicy?.begin()
 			try {
 				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
 					await retryPluginMcpServers(record)
@@ -3062,7 +3239,7 @@ export function createCliAcpRuntime(
 					const by = answeredBy ? { answeredBy } : {}
 					switch (outcome.kind) {
 						case 'approve':
-							return { kind: 'approve' as const, ...by }
+							return { kind: 'approve' as const, ...screenScope(outcome), ...by }
 						case 'approve_all':
 							return { kind: 'approve-all' as const, ...by }
 						case 'reject':
@@ -3420,7 +3597,10 @@ export function createCliAcpRuntime(
 				liveInbox?.close()
 				if (!began.turn) commandHooks?.remove()
 				if (liveTurn && record.liveMode === liveTurn) record.liveMode = undefined
-				if (record.route === routedEvent) record.route = undefined
+				if (record.route === routedEvent) {
+					record.route = undefined
+					record.turnPolicy?.end()
+				}
 				// A run that ended during this turn and was not told yet is said again now that the
 				// conversation is idle, so the app can start the turn that reports it.
 				if (!closed && records.get(sessionId) === record) {
@@ -3508,6 +3688,7 @@ export function createCliAcpRuntime(
 				}
 			}
 			record.route = routedEvent
+			record.turnPolicy?.begin()
 			const turn = { mode: settings.permissionMode }
 			record.liveMode = turn
 			record.lastMode = turn.mode
@@ -3578,7 +3759,8 @@ export function createCliAcpRuntime(
 						const answeredBy = personOf(record)
 						const by = answeredBy ? { answeredBy } : {}
 						if (outcome.kind === 'approve_all') return { kind: 'approve-all', ...by }
-						if (outcome.kind === 'approve') return { kind: 'approve', ...by }
+						if (outcome.kind === 'approve')
+							return { kind: 'approve', ...screenScope(outcome), ...by }
 						return {
 							kind: 'reject',
 							...(outcome.feedback ? { feedback: outcome.feedback } : {}),
@@ -3608,7 +3790,10 @@ export function createCliAcpRuntime(
 					history: await loadConversation(record.conversations, target.sessionId),
 				}
 			} finally {
-				if (record.route === routedEvent) record.route = undefined
+				if (record.route === routedEvent) {
+					record.route = undefined
+					record.turnPolicy?.end()
+				}
 				if (record.liveMode === turn) record.liveMode = undefined
 			}
 		},
@@ -4387,6 +4572,11 @@ export function createCliAcpRuntime(
 			if (closed) throw new Error('The connection is closed.')
 			return records.get(sessionId)?.session.revokeComputerBrowser?.(app) ?? false
 		},
+		holdAllows: (sessionId, allows) => {
+			if (closed) throw new Error('The connection is closed.')
+			heldAllows.set(sessionId, allows)
+			records.get(sessionId)?.session.holdAllows?.(allows)
+		},
 		setPermissionMode: async (sessionId, mode) => {
 			if (closed) throw new Error('The connection is closed.')
 			if (computerSessions.has(sessionId) && mode !== 'prompt')
@@ -4995,20 +5185,7 @@ export function createCliAcpRuntime(
 					throw new Error(
 						'This project has threads at work. Pause or stop them before changing the model: closing the engine would cut them short.',
 					)
-				if (existing) {
-					if (existing.retrySettings) retryCarry.set(sessionId, existing.retrySettings)
-					records.delete(sessionId)
-					contextReads.delete(sessionId)
-					contextTracker.forget(sessionId)
-					try {
-						existing.stopProjectMcpReview?.()
-						existing.stopJobNews?.()
-						existing.stopLeadNews?.()
-						await existing.session.close()
-					} finally {
-						if (existing.conversations) closeSessions(existing.conversations)
-					}
-				}
+				if (existing) await retireRecord(sessionId, existing)
 				if (closed) throw new Error('The connection is closed.')
 				// A model picked by hand turns Auto off for this conversation until Auto is chosen again.
 				if (wasAuto) autoChoices.set(sessionId, false)
@@ -5055,20 +5232,7 @@ export function createCliAcpRuntime(
 					throw new Error(
 						'This project has threads at work. Pause or stop them before changing the model: closing the engine would cut them short.',
 					)
-				if (existing) {
-					if (existing.retrySettings) retryCarry.set(sessionId, existing.retrySettings)
-					records.delete(sessionId)
-					contextReads.delete(sessionId)
-					contextTracker.forget(sessionId)
-					try {
-						existing.stopProjectMcpReview?.()
-						existing.stopJobNews?.()
-						existing.stopLeadNews?.()
-						await existing.session.close()
-					} finally {
-						if (existing.conversations) closeSessions(existing.conversations)
-					}
-				}
+				if (existing) await retireRecord(sessionId, existing)
 				autoChoices.set(sessionId, true)
 			} finally {
 				selecting.delete(sessionId)

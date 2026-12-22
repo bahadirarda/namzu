@@ -131,8 +131,11 @@ export function browserWindowApprover(
 			},
 			signal,
 		)
-		if (answer.kind === 'answer')
+		if (answer.kind === 'answer') {
+			// A host that answered by itself says so: that yes is not kept for the conversation.
+			if (answer.selectedOptionIds.includes('allow-once')) return 'allow-once'
 			return answer.selectedOptionIds.includes('allow') ? 'allow' : 'deny'
+		}
 		return answer.kind === 'abort' ? 'deny' : 'unavailable'
 	}
 }

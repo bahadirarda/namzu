@@ -85,6 +85,12 @@ export function appLabel(name: string): string {
 /** What the grants and pictures stand for when the host cannot name an application (a bare screen). */
 export const WHOLE_SCREEN = 'the screen'
 
+/** Said on every card whose yes lets the screen be looked at. */
+export const SCREEN_GOES_TO_PROVIDER =
+	'Pictures and text of what it sees are sent to your model provider.'
+/** Said on an ordinary card whose yes is also the conversation's yes to seeing the screen. */
+export const SCREEN_CONSENT_NOTE = `Allowing this also lets Namzu look at your screen and list your windows for the rest of this conversation without asking again. ${SCREEN_GOES_TO_PROVIDER}`
+
 function plain(value: unknown, max: number): string | undefined {
 	if (typeof value !== 'string') return undefined
 	const text = value

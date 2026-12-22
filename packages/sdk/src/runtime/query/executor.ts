@@ -455,6 +455,8 @@ export interface ToolExecutorConfig {
 	sandboxExcludedCommands?: readonly string[]
 	/** See `QueryParams.outsideRootRefusal`. */
 	outsideRootRefusal?: string
+	/** See `QueryParams.outsideRootRefused`. */
+	outsideRootRefused?: () => boolean
 	/**
 	 * Read LIVE, not frozen at turn start.
 	 *
@@ -1899,8 +1901,10 @@ export class ToolExecutor {
 		const path = inputPathOf(prepared)
 		if (path !== undefined) earlierPaths.push(path)
 		this.admitScratchpad(beforeReview)
-		const call = await this.refusedOutsideRoot(beforeReview)
-		const escalation = this.withRetryOffer(toolCall, await this.escalationOrUnfinished(call))
+		const rooted = await this.refusedOutsideRoot(beforeReview)
+		const found = await this.escalationOrUnfinished(rooted)
+		const call = this.withoutRefusedReach(rooted, found)
+		const escalation = call === rooted ? this.withRetryOffer(toolCall, found) : undefined
 		const scratchpadWrite = await this.writesScratchpad(call, escalation)
 		return { toolCall, call, ...(escalation ? { escalation } : {}), scratchpadWrite }
 	}
@@ -2085,6 +2089,34 @@ export class ToolExecutor {
 				...toolCall.function,
 				arguments: JSON.stringify({ ...given, [argument]: true }),
 			},
+		}
+	}
+
+	/**
+	 * Why a call that reaches outside the roots no longer may: the person refused that after the
+	 * turn began (`QueryParams.outsideRootRefused`). Asked when the call is prepared and again
+	 * when it is about to run, since a review can stand between the two.
+	 */
+	private refusedReach(escalation: ToolCallEscalation | undefined): string | undefined {
+		const paths = escalation?.outsidePaths
+		if (!paths?.length || this.config.outsideRootRefused?.() !== true) return undefined
+		return `${paths.join(', ')} is outside the working directory. ${this.config.outsideRootRefusal ?? 'Files outside it are now refused.'}`
+	}
+
+	/** A ready call answered with that refusal, so that no reviewer is asked about it. */
+	private withoutRefusedReach(
+		call: PreparedDirectCall,
+		escalation: ToolCallEscalation | undefined,
+	): PreparedDirectCall {
+		const why = call.kind === 'ready' ? this.refusedReach(escalation) : undefined
+		if (call.kind !== 'ready' || why === undefined) return call
+		return {
+			kind: 'synthetic',
+			toolCall: call.toolCall,
+			toolName: call.toolName,
+			input: call.input,
+			message: formatFailedToolOutput(undefined, why),
+			isError: true,
 		}
 	}
 
@@ -2405,9 +2437,11 @@ export class ToolExecutor {
 					earlierPaths,
 				)
 				this.admitScratchpad(beforeReview)
-				const call = await this.refusedOutsideRoot(beforeReview)
+				const rooted = await this.refusedOutsideRoot(beforeReview)
+				const found = await this.escalationOrUnfinished(rooted)
+				const call = this.withoutRefusedReach(rooted, found)
 				calls.set(toolCall.id, call)
-				const escalation = await this.escalationOrUnfinished(call)
+				const escalation = call === rooted ? found : undefined
 				if (escalation) escalations.set(toolCall.id, escalation)
 				else escalations.delete(toolCall.id)
 				if (await this.writesScratchpad(call, escalation)) scratchpadWrites.add(toolCall.id)
@@ -2734,21 +2768,24 @@ export class ToolExecutor {
 						this.reviewedScripts.delete(toolCall.id)
 						const moved =
 							reviewedScripts === undefined ? undefined : await changedSinceRead(reviewedScripts)
+						const withdrawn = this.refusedReach(escalation)
 						outcome =
-							moved !== undefined
-								? {
-										toolCallId: toolCall.id,
-										toolName: toolCall.function.name,
-										output: `Error: ${moved} changed after the safety check read it, so the command was not run. Run it again and it will be checked against the new text.`,
-										isError: true,
-									}
-								: await this.executeSingle(
-										toolCall,
-										ctx,
-										recordObservation,
-										() => progress.close(),
-										preparedCall,
-									)
+							withdrawn !== undefined
+								? await this.recordDenial(toolCall, withdrawn, preparedCall)
+								: moved !== undefined
+									? {
+											toolCallId: toolCall.id,
+											toolName: toolCall.function.name,
+											output: `Error: ${moved} changed after the safety check read it, so the command was not run. Run it again and it will be checked against the new text.`,
+											isError: true,
+										}
+									: await this.executeSingle(
+											toolCall,
+											ctx,
+											recordObservation,
+											() => progress.close(),
+											preparedCall,
+										)
 					} catch (error) {
 						// A call already answered with the placeholder has no batch
 						// left to fail; its failure is its outcome.

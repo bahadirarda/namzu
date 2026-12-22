@@ -10,13 +10,17 @@ import {
 	useRef,
 	useState,
 } from 'react'
+import { SCREEN_CONSENT_NOTE } from '../shared/computer-protocol.js'
+import {
+	allowButtonLabel,
+	allowKey,
+	allowOffer,
+	allowWords,
+} from '../shared/conversation-allows.js'
 import type { PermissionResponse, PermissionView, SedEditView } from '../shared/protocol.js'
 import {
 	type ApprovalCardModel,
-	CHAT_AND_THREADS_ALLOWANCE_SCOPE,
-	CONVERSATION_ALLOWANCE_SCOPE,
 	FEEDBACK_NOTE_MAX,
-	THREAD_ALLOWANCE_SCOPE,
 	appAccessNote,
 	approvalConsequence,
 	approvalConsequenceTitle,
@@ -26,7 +30,6 @@ import {
 	browserWindowNote,
 	buildApprovalCard,
 	declineFeedback,
-	offersConversationAllowance,
 	palMessageNote,
 	previewNote,
 	rejectsFirst,
@@ -313,6 +316,7 @@ export function ComposerApproval({
 	folder,
 	projectName,
 	conversationAllowance,
+	onAllowEdits,
 	ruleSaving,
 	takeFocus = true,
 	lasting,
@@ -331,11 +335,15 @@ export function ComposerApproval({
 	/** The project's name, which a command's approval gives as the place it runs. */
 	projectName?: string | undefined
 	/**
-	 * Whether the engine behind this conversation keeps an "allow for this conversation" answer.
-	 * The card still withholds it on a request with a call that deletes, overwrites or reaches
-	 * beyond the project.
+	 * Whether this conversation can keep a narrow "don't ask again". What the card offers is what
+	 * the engine said would cover the request, and nothing where it said nothing.
 	 */
 	conversationAllowance?: boolean | undefined
+	/**
+	 * Switches the conversation to "Edit automatically", the yes for file edits. Absent where it
+	 * already is, or the mode is not offered.
+	 */
+	onAllowEdits?: (() => unknown) | undefined
 	ruleSaving?: boolean | undefined
 	/** False where the card is one part of a page the person is reading, and must not move them. */
 	takeFocus?: boolean | undefined
@@ -371,24 +379,25 @@ export function ComposerApproval({
 	const choseEdit = useRef(false)
 	// A delete, or a command that looks like it deletes, never has Enter on yes: a stray Enter must not run it.
 	const risky = rejectsFirst(model, permission)
-	const canAllowConversation =
-		conversationAllowance === true && offersConversationAllowance(permission)
 	const asker = permission.asker
-	const allowLabel = asker?.detached
-		? 'Allow for this thread'
-		: threadsToo
-			? 'Allow for this chat and its threads'
-			: 'Allow for this conversation'
-	const allowScope = asker?.detached
-		? THREAD_ALLOWANCE_SCOPE
-		: threadsToo
-			? CHAT_AND_THREADS_ALLOWANCE_SCOPE
-			: CONVERSATION_ALLOWANCE_SCOPE
+	const offered = conversationAllowance === true ? allowOffer(permission) : undefined
+	const offer = offered?.kind === 'edits' && !onAllowEdits ? undefined : offered
+	// What a thread was allowed, the chat and its other threads are allowed too: the words say so.
+	const where =
+		threadsToo || asker?.detached ? 'this conversation and its threads' : 'this conversation'
+	const allowLabel =
+		offer?.kind === 'held' ? allowButtonLabel(offer.allows) : 'Allow all file edits'
+	const allowScope =
+		offer?.kind === 'held'
+			? `Namzu stops asking about ${offer.allows.map(allowWords).join(', ')} in ${where}, until you close Namzu. You can take it back in the conversation details.`
+			: `Switches this conversation to Edit automatically: Namzu edits files and runs commands that create, copy, move or delete files in the project (mkdir, touch, cp, mv, rm, rmdir, sed) without asking${threadsToo ? ', in its threads too' : ''}. The mode by the message box switches it back.`
+	// One thing is named by the button itself; several are listed above it.
+	const listed = offer?.kind === 'held' && offer.allows.length > 1 ? offer.allows : undefined
 	const saveRule = typeof window === 'undefined' ? undefined : window.namzu?.setConfigSetting
 	const rule = ruleSaving && saveRule ? approvalRuleDraft(permission, folder) : undefined
 	const [ruleEditorOpen, setRuleEditorOpen] = useState(false)
 	const [givingFolder, setGivingFolder] = useState(false)
-	const offer =
+	const folderOffer =
 		typeof window !== 'undefined' && window.namzu?.allowPermissionFolder
 			? permission.folderOffer
 			: undefined
@@ -443,7 +452,14 @@ export function ComposerApproval({
 	// For an application, the plain yes is Allow: it keeps the application for the conversation.
 	const accept = () => allow({ outcome: appAccess ? 'approve_all' : 'approve' })
 	const acceptOnce = () => allow({ outcome: 'approve' })
-	const acceptForConversation = () => allow({ outcome: 'approve_all' })
+	const acceptFromNowOn = () => {
+		if (guard.current?.active() ?? true) return
+		if (offer?.kind === 'held') respond({ outcome: 'approve', remember: true })
+		else if (offer?.kind === 'edits' && onAllowEdits) {
+			void onAllowEdits()
+			respond({ outcome: 'approve' })
+		}
+	}
 	const acceptLasting = () => {
 		if (!lasting || (guard.current?.active() ?? true)) return
 		answerOnce(lasting.onAllow)
@@ -792,11 +808,11 @@ export function ComposerApproval({
 						<span>{flag}</span>
 					</p>
 				))}
-				{offer && (
+				{folderOffer && (
 					<p className="approval-note approval-script approval-folder">
-						<span title={offer.path}>
+						<span title={folderOffer.path}>
 							Accept allows this once. Or give the project the folder{' '}
-							{middleEllipsis(tildePath(offer.path), 48)}.
+							{middleEllipsis(tildePath(folderOffer.path), 48)}.
 						</span>
 						<button
 							type="button"
@@ -807,10 +823,10 @@ export function ComposerApproval({
 						</button>
 					</p>
 				)}
-				{offer && givingFolder && (
+				{folderOffer && givingFolder && (
 					<GrantFolderDialog
 						projectName={projectName?.trim() || 'this project'}
-						path={offer.path}
+						path={folderOffer.path}
 						also="The request on this card is then allowed."
 						onCancel={() => setGivingFolder(false)}
 						onConfirm={async () => {
@@ -924,8 +940,11 @@ export function ComposerApproval({
 					<p className="approval-note approval-consequence">
 						{browserApp
 							? browserWindowNote(appAccess.apps.join(' and '))
-							: appAccessNote(appAccess.apps)}
+							: appAccessNote(appAccess.apps, appAccess.look)}
 					</p>
+				)}
+				{permission.sharesScreen && (
+					<p className="approval-note approval-consequence">{SCREEN_CONSENT_NOTE}</p>
 				)}
 				{model.others.length > 0 && (
 					<p className="approval-note">
@@ -950,6 +969,26 @@ export function ComposerApproval({
 							</div>
 						))}
 					</details>
+				)}
+				{listed && !editing && (
+					<div className="approval-lasting">
+						<p>
+							“{allowLabel}” covers, in {where}:
+						</p>
+						<ul>
+							{listed.map((entry) => (
+								<li key={allowKey(entry)}>{allowWords(entry)}</li>
+							))}
+						</ul>
+					</div>
+				)}
+				{offer?.kind === 'edits' && !editing && (
+					<div className="approval-lasting">
+						<p>
+							“{allowLabel}” also lets Namzu delete, move and copy files in this project by command,
+							without asking.
+						</p>
+					</div>
 				)}
 				{lasting && !editing && (
 					<div className="approval-lasting" id={lastingId}>
@@ -1023,7 +1062,7 @@ export function ComposerApproval({
 										Esc
 									</span>
 								</button>
-								{canAllowConversation && (
+								{offer ? (
 									<div className="approval-split" data-tone="lasting">
 										<button
 											type="button"
@@ -1031,7 +1070,7 @@ export function ComposerApproval({
 											aria-disabled={guarding || undefined}
 											aria-describedby={scopeId}
 											title={allowScope}
-											onClick={acceptForConversation}
+											onClick={acceptFromNowOn}
 										>
 											{allowLabel}
 										</button>
@@ -1057,7 +1096,7 @@ export function ComposerApproval({
 													>
 														<Menu.Item
 															className="conversation-actions-item"
-															onClick={acceptForConversation}
+															onClick={acceptFromNowOn}
 														>
 															<span className="conversation-actions-label">{allowLabel}</span>
 														</Menu.Item>
@@ -1088,8 +1127,23 @@ export function ComposerApproval({
 											{allowScope}
 										</span>
 									</div>
+								) : (
+									rule && (
+										<button
+											type="button"
+											className="approval-button"
+											data-tone="lasting"
+											aria-disabled={guarding || undefined}
+											title={`Review a rule for ${rule.target}. It saves in your user settings.`}
+											onClick={() => {
+												if (!(guard.current?.active() ?? true)) setRuleEditorOpen(true)
+											}}
+										>
+											Always allow…
+										</button>
+									)
 								)}
-								{appAccess && !browserApp && (
+								{appAccess && !browserApp && !appAccess.look && (
 									<button
 										type="button"
 										className="approval-button"

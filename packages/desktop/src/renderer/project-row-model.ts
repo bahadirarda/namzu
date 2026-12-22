@@ -19,9 +19,9 @@ export function openFolderLabel(platform: string): string {
 	return 'Open in File Manager'
 }
 
-/** "1 chat", "7 chats". */
-export function chatCountLabel(count: number): string {
-	return count === 1 ? '1 chat' : `${count} chats`
+/** "1 chat", "7 chats", or "100+ chats" when older ones are not listed. */
+export function chatCountLabel(count: number, more = false): string {
+	return more ? `${count}+ chats` : count === 1 ? '1 chat' : `${count} chats`
 }
 
 /** A long path with its middle cut out, keeping the drive or root and the last folders. */
@@ -122,12 +122,14 @@ export function projectAttention(
 export function projectCardModel(input: {
 	project: Pick<ProjectView, 'name' | 'path'>
 	chatCount: number
+	/** The project has older conversations than the ones counted. */
+	moreChats?: boolean
 	pinned: boolean
 	attention?: ProjectAttention
 }): ProjectCardModel {
 	return {
 		name: input.project.name,
-		chats: chatCountLabel(input.chatCount),
+		chats: chatCountLabel(input.chatCount, input.moreChats),
 		path: middleEllipsis(input.project.path),
 		pinned: input.pinned,
 		...(input.attention ? { attention: input.attention.label } : {}),

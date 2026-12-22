@@ -8,6 +8,7 @@ import {
 	keepFrames,
 	keepSteps,
 } from './computer-protocol.js'
+import type { ConversationAllow } from './conversation-allows.js'
 import { QUESTION_TOOL } from './conversation-status.js'
 import type { TurnOutcomeSummary } from './outcome-protocol.js'
 import type {
@@ -179,6 +180,8 @@ export interface ThreadState {
 	 * Stays until the next message is sent.
 	 */
 	mediaNotice?: string
+	/** A changed setting is waiting for this conversation's background work; cleared by the next message. */
+	settingsWaiting?: true
 	/** Per journal turn id; only ever written from the CLI's undo-status. */
 	undo?: Record<string, DesktopTurnUndo>
 	tools: Record<string, ProjectedToolCall>
@@ -213,12 +216,16 @@ export interface ThreadState {
 	computerSteps?: ComputerStepView[]
 	/** The applications this conversation has allowed and the ones it has used. */
 	computerApps?: ComputerAppsView
+	/** What the person chose not to be asked about again in this conversation. */
+	conversationAllows?: ConversationAllow[]
 	/** Calls that were still waiting for an answer when the turn ended: they never ran. */
 	unanswered?: { turn: number; calls: { id: string; name: string }[] }
 	reasoning: Record<string, ReasoningSegment>
 	activeReasoningId?: string
 	responding: boolean
 	partial?: boolean
+	/** How many saved messages stand before the ones held; absent when the engine does not say. */
+	historyStart?: number
 	/** Some saved action details were absent or exceeded their display bounds. */
 	historyWorkPartial?: boolean
 	stopReason?: string
@@ -340,6 +347,21 @@ export function withTextParts(thread: ThreadState): ThreadState {
 	}
 	release()
 	return { ...thread, messages, timeline }
+}
+/**
+ * A held message with its whole saved text in place of the start of it. Chips it already has stay,
+ * since they know their pictures.
+ */
+export function withWholeText(
+	message: ChatMessage,
+	whole: { text: string; attachments?: AttachmentView[] },
+): ChatMessage {
+	const { clipped: _clipped, ...held } = message
+	return {
+		...held,
+		text: whole.text,
+		...(whole.attachments && !held.attachments?.length ? { attachments: whole.attachments } : {}),
+	}
 }
 /** Durable text history provides no reasoning, tool receipts or host duration. */
 export function restoreMessages(thread: ThreadState, input: ChatMessage[]): ThreadState {
@@ -830,7 +852,9 @@ export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadSt
 	}
 	const core = applyEventCore(previous, event)
 	const next =
-		event.kind === 'prompt' && core.mediaNotice ? { ...core, mediaNotice: undefined } : core
+		event.kind === 'prompt' && (core.mediaNotice || core.settingsWaiting)
+			? { ...core, mediaNotice: undefined, settingsWaiting: undefined }
+			: core
 	if (!next.compaction) return next
 	// Compaction runs inside a turn: it ends with the turn, and a finished note lasts until the turn goes on.
 	if (event.kind === 'state' && !event.running) return { ...next, compaction: undefined }
@@ -1169,6 +1193,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		return { ...thread, computerSteps: keepSteps(thread.computerSteps ?? [], event.step) }
 	if (event.kind === 'computer-apps')
 		return { ...thread, computerApps: { granted: event.granted, used: event.used } }
+	if (event.kind === 'conversation-allows') return { ...thread, conversationAllows: event.allows }
+	if (event.kind === 'settings-waiting') return { ...thread, settingsWaiting: true }
 	if (event.kind === 'permission') {
 		// Its settlement already came: the card is over before it was drawn.
 		if (thread.settledPermissions?.includes(event.request.id)) return thread

@@ -151,8 +151,12 @@ export function conversationFiles(input: {
 	tools: Record<string, Tool>
 	timeline?: ThreadState['timeline']
 	turn?: number
+	/** Edits Undo took back; see `undoneEdits`. */
+	undone?: ReadonlySet<string>
 }): ReviewFile[] {
-	const receipts = receiptsOf(input.tools, input.timeline)
+	const receipts = receiptsOf(input.tools, input.timeline).filter(
+		(receipt) => !input.undone?.has(receipt.id),
+	)
 	const turnIds =
 		input.turn === undefined
 			? undefined

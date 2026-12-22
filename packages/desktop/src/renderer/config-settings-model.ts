@@ -8,6 +8,7 @@ import { listControlWords } from '../shared/config-settings-values.js'
 import {
 	ENGINE_SECTION_OLD_NAME,
 	ENGINE_SECTION_SUCCESSOR,
+	actsOnlyInTerminal,
 	placementOfPath,
 } from '../shared/settings-placement.js'
 import type { SettingsSection } from '../shared/settings-protocol.js'
@@ -71,7 +72,7 @@ const UNUSED_HERE: ReadonlySet<string> = new Set(['coordinator.firstTurn'])
  * as the value in force.
  */
 export function isShown(descriptor: ConfigSettingDescriptor, view: ConfigSettingsView): boolean {
-	if (UNUSED_HERE.has(descriptor.path)) return false
+	if (UNUSED_HERE.has(descriptor.path) || actsOnlyInTerminal(descriptor.path)) return false
 	const need = descriptor.shownWhen
 	if (!need) return true
 	const state = stateFor(view, need.path)

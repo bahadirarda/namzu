@@ -2,7 +2,11 @@
 import { Autocomplete } from '@base-ui/react/autocomplete'
 import { Dialog } from '@base-ui/react/dialog'
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
-import { matchesCommandOrText, matchesCommandShortcut } from './command-palette-filter.js'
+import {
+	matchesCommandOrText,
+	matchesCommandQuery,
+	matchesCommandShortcut,
+} from './command-palette-filter.js'
 import { XIcon } from './icons.js'
 import { foldedIncludes } from './text-fold.js'
 import type { ConversationTextMatches } from './use-conversation-search.js'
@@ -15,9 +19,13 @@ export interface CommandPaletteItem {
 	keywords?: readonly string[]
 	icon?: ReactNode
 	meta?: string
+	/** Shown instead of `meta` when only what was said matched: it adds when. */
+	foundMeta?: string
 	/** Chords work while open; the application registers global shortcuts. */
 	shortcut?: readonly string[]
 	disabled?: boolean
+	/** Listed before anything is typed; every other item appears once something is. */
+	atRest?: boolean
 	onAction: () => void
 }
 
@@ -35,6 +43,11 @@ export interface CommandPaletteProps {
 	onQueryChange?: (query: string) => void
 	/** Conversations whose own text matched what is in the box, with an excerpt each. */
 	textMatches?: ConversationTextMatches
+	/** The text in the box is still being searched for in what conversations said. */
+	searching?: boolean
+	/** That search could not read every conversation. */
+	searchIncomplete?: boolean
+	onSearchRetry?: () => void
 }
 
 export function CommandPalette({
@@ -48,6 +61,9 @@ export function CommandPalette({
 	onRetry,
 	onQueryChange,
 	textMatches,
+	searching,
+	searchIncomplete,
+	onSearchRetry,
 }: CommandPaletteProps) {
 	const input = useRef<HTMLInputElement>(null)
 	const invoked = useRef(false)
@@ -95,6 +111,9 @@ export function CommandPalette({
 							onRun={run}
 							onQueryChange={onQueryChange}
 							textMatches={textMatches}
+							searching={searching}
+							searchIncomplete={searchIncomplete}
+							onSearchRetry={onSearchRetry}
 						/>
 					</Dialog.Popup>
 				</Dialog.Viewport>
@@ -112,6 +131,9 @@ function CommandResults({
 	onRun,
 	onQueryChange,
 	textMatches,
+	searching,
+	searchIncomplete,
+	onSearchRetry,
 }: {
 	items: readonly CommandPaletteItem[]
 	inputRef: RefObject<HTMLInputElement | null>
@@ -121,13 +143,32 @@ function CommandResults({
 	onRun: (item: CommandPaletteItem) => void
 	onQueryChange?: (query: string) => void
 	textMatches?: ConversationTextMatches
+	searching?: boolean
+	searchIncomplete?: boolean
+	onSearchRetry?: () => void
 }) {
 	const [query, setQuery] = useState('')
 	// Matches answer one query; once the box holds another they say nothing.
 	const excerpts =
 		textMatches && textMatches.query === query.trim() ? textMatches.excerpts : undefined
+	const typed = query.trim()
+	// A row that cannot be chosen is not offered. Before anything is typed only the rows for going
+	// back to work are.
+	const offered = items.filter((item) => !item.disabled && (typed !== '' || item.atRest))
+	const named = (item: CommandPaletteItem) => matchesCommandQuery(item, typed, foldedIncludes)
+	// Matches found only in what was said arrive after the names do; they go last, under their own
+	// heading, so no row moves from under the highlight when they land.
+	const saidOnly = (item: CommandPaletteItem) =>
+		typed !== '' && excerpts?.has(item.id) === true && !named(item)
 	const groups = new Map<string, CommandPaletteItem[]>()
-	for (const item of items) {
+	for (const item of [
+		...offered.filter((item) => !saidOnly(item)),
+		...offered.filter(saidOnly).map((item) => ({
+			...item,
+			meta: item.foundMeta ?? item.meta,
+			group: item.group === 'Archived' ? item.group : 'Found in conversations',
+		})),
+	]) {
 		const members = groups.get(item.group)
 		if (members) members.push(item)
 		else groups.set(item.group, [item])
@@ -201,7 +242,7 @@ function CommandResults({
 									<span className="command-palette-icon" aria-hidden="true">
 										{item.icon}
 									</span>
-									{excerpts?.get(item.id) ? (
+									{excerpts?.get(item.id) && excerpts.get(item.id) !== item.label ? (
 										<span className="command-palette-text">
 											<span className="command-palette-label">{item.label}</span>
 											<span className="command-palette-excerpt">{excerpts.get(item.id)}</span>
@@ -223,12 +264,36 @@ function CommandResults({
 				)}
 			</Autocomplete.List>
 			<Autocomplete.Empty className="command-palette-empty">
-				{loading ? 'Loading conversations…' : 'No matching conversations or actions.'}
+				{loading
+					? 'Loading conversations…'
+					: searching
+						? 'Searching…'
+						: searchIncomplete
+							? 'No match in what could be searched.'
+							: 'No matching conversations or actions.'}
 			</Autocomplete.Empty>
-			{loading || notice ? (
+			{loading || notice || searching || searchIncomplete ? (
 				<div className="command-palette-status">
-					<output>{loading ? 'Loading conversations…' : notice}</output>
-					{!loading && notice && onRetry ? (
+					<output>
+						{loading
+							? 'Loading conversations…'
+							: searching
+								? 'Searching what was said…'
+								: searchIncomplete
+									? 'Some conversations could not be searched.'
+									: notice}
+					</output>
+					{!loading && !searching && searchIncomplete && onSearchRetry ? (
+						<button
+							type="button"
+							onClick={() => {
+								inputRef.current?.focus()
+								onSearchRetry()
+							}}
+						>
+							Try again
+						</button>
+					) : !loading && !searching && notice && onRetry ? (
 						<button type="button" onClick={onRetry}>
 							Retry
 						</button>

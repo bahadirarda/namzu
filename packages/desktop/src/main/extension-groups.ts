@@ -171,6 +171,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	questionAnswer: ['namzu/session/answer-question'],
 	backgroundCommands: ['namzu/jobs/background'],
 	browserRevoke: ['namzu/session/revoke-browser'],
+	conversationAllows: ['namzu/session/conversation-allows'],
 	pals: [
 		'namzu/pals/list',
 		'namzu/pals/get',

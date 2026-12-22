@@ -67,7 +67,10 @@ export function useDraftSettings(
 	}, [owner, state, lifetime])
 	useEffect(() => {
 		if (!enabled) return
-		void state.load(owner)
+		// A new conversation's starting values are main's to say and change while it is out of sight
+		// (the mode last picked in the project), so they are read again each time it is shown.
+		if (owner.startsWith('project:')) void state.reload(owner).catch(() => {})
+		else void state.load(owner)
 	}, [enabled, owner, state])
 	const seenReconnects = useRef(reconnects)
 	useEffect(() => {

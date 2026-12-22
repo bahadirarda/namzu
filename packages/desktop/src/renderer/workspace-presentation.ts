@@ -1,4 +1,5 @@
 import type { ComputerChatLayout } from './computer-chat-motion.js'
+import { type ReadingAnchor, validReadingAnchor } from './reading-anchor.js'
 
 export type WorkDisclosureChoices = Record<string, boolean>
 const maxWorkDisclosures = 32
@@ -72,6 +73,8 @@ export interface WorkspacePresentation {
 	panelExpanded?: boolean
 	follow: boolean
 	scrollTop: number
+	/** The message at the top of the view, which finds the place again where pixels would not. */
+	anchor?: ReadingAnchor
 	/** Only explicit operator choices; an absent entry retains live/settled defaults. */
 	workDisclosures?: WorkDisclosureChoices
 }
@@ -112,6 +115,8 @@ export function readWorkspacePresentation(
 		const screen = value.palScreen as WorkspacePresentation['palScreen']
 		return {
 			...value,
+			// A place that cannot be read is left out; the pixel offset still stands.
+			anchor: validReadingAnchor(value.anchor) ? value.anchor : undefined,
 			// Older Pal views could open the ordinary conversation's technical pane.
 			jobsOpen: palId ? false : value.jobsOpen,
 			workDisclosures: palId ? undefined : value.workDisclosures,

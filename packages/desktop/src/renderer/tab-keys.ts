@@ -14,6 +14,8 @@ export type TabChord =
 	| { kind: 'select'; number: number }
 	| { kind: 'move'; delta: -1 | 1 }
 	| { kind: 'split-right' }
+	/** The next or previous row of the sidebar, whether or not tabs show. */
+	| { kind: 'conversation'; delta: -1 | 1 }
 
 export type TabKeyEvent = CommandKey & { key: string; code: string }
 
@@ -25,6 +27,8 @@ const TAB_COMMANDS: readonly (readonly [CommandId, TabChord])[] = [
 	['move-tab-left', { kind: 'move', delta: -1 }],
 	['move-tab-right', { kind: 'move', delta: 1 }],
 	['terminal-right', { kind: 'split-right' }],
+	['next-conversation', { kind: 'conversation', delta: 1 }],
+	['previous-conversation', { kind: 'conversation', delta: -1 }],
 	...([1, 2, 3, 4, 5, 6, 7, 8, 9] as const).map(
 		(number) => [`select-tab-${number}`, { kind: 'select', number }] as const,
 	),
