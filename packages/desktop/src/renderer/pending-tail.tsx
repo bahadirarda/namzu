@@ -3,6 +3,7 @@ import { AttachmentList } from './attachment-list.js'
 import { Message, MessageContent } from './message.js'
 import type { PendingMessages, PendingRow } from './pending-messages.js'
 import { UNCONFIRMED_NOTE, WAITING_NOTE } from './pending-messages.js'
+import { PersonText } from './person-text.js'
 import { Button } from './ui/button.js'
 import './pending-tail.css'
 
@@ -119,7 +120,9 @@ export function PendingTail({
 							/>
 						) : (
 							row.text.trim() && (
-								<MessageContent className="message-bubble pending-bubble" text={row.text} />
+								<MessageContent className="message-bubble pending-bubble">
+									<PersonText text={row.text} />
+								</MessageContent>
 							)
 						)}
 						{!editingRow && !actionRow && <span className="sr-only">{row.note}</span>}

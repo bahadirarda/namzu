@@ -39,6 +39,7 @@ import { OutputChips, TurnOutputs, useTurnOutputCards } from './output-card.js'
 import { PalMessageReceipts, palMessageSends } from './pal-message-receipts.js'
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
+import { PersonText } from './person-text.js'
 import { PlanBox, PlanRow, PlanTouched } from './plan-row-view.js'
 import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
 import { ProviderNameContext } from './provider-name-context.js'
@@ -227,12 +228,18 @@ function Entry({
 				/>
 			) : null}
 			{/* A message of attachments alone has no bubble. */}
-			{(message.text.trim() || message.role !== 'user') && (
+			{message.role === 'user' ? (
+				message.text.trim() && (
+					<MessageContent className="message-bubble">
+						<PersonText text={message.text} />
+					</MessageContent>
+				)
+			) : (
 				<MessageContent
-					className={message.role === 'user' ? 'message-bubble' : 'message-body'}
+					className="message-body"
 					text={message.text}
-					markdown={message.role === 'assistant'}
-					settled={settled && message.role === 'assistant'}
+					markdown
+					settled={settled}
 					afterBlock={afterBlock}
 				/>
 			)}
@@ -735,7 +742,9 @@ function RedirectNotes({ thread, entries }: { thread: ThreadState; entries: Time
 	return redirectNotes(thread, entries).map((note) => (
 		<Message key={note.id} from="user" className="message user redirect-note">
 			<span className="redirect-note-lead">You asked Namzu to do this instead:</span>
-			<MessageContent className="message-bubble" text={note.text} />
+			<MessageContent className="message-bubble">
+				<PersonText text={note.text} />
+			</MessageContent>
 		</Message>
 	))
 }
