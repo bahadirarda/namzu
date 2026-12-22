@@ -1359,9 +1359,6 @@ export interface SendOptions {
 		readonly named?: true
 		readonly following?: readonly { readonly x: number; readonly y: number }[]
 	}
-	/** A turn of a live voice session: the person's own input holds computer input up instead of ending
-	 * the turn. */
-	readonly liveVoice?: boolean
 	/** Host-owned durable peer input; the SDK records and acknowledges it at safe boundaries. */
 	readonly durableInbound?: import('@namzu/sdk').DurableInboundSource
 	/** Current host consent for an explicitly dispatched Pal turn; ordinary sessions do not mount it. */
@@ -5018,7 +5015,6 @@ export async function createAgentSession(
 	const operatorSessions = new Set<string>()
 	let panelEvidence: PanelEvidence | undefined
 	/** The turn under way is one of a live voice session. */
-	let panelLiveVoice = false
 	let turnLaunch: Awaited<ReturnType<typeof panelLaunch>>
 	let panelInterrupt: AbortController | undefined
 	let refreshPanelTool: (() => void) | undefined
@@ -5129,17 +5125,10 @@ export async function createAgentSession(
 									throw new Error('Draft target is no longer available.')
 								return panelEvidence?.draftTarget
 							},
-							// A live voice turn never uses the person's pointer, so moving it changes nothing.
-							// Their keys, buttons and scrolling hold its input up until they are done, as in
-							// the live session; only Escape or a stop ends it. A typed turn ends when they take over,
-							// except while it waits to press the live point.
-							pointerMovementIntervenes: () =>
-								!panelLiveVoice && panelEvidence?.exactPoint !== true,
-							personInputIntervenes: () => !panelLiveVoice && panelEvidence?.exactPoint !== true,
+							// The person goes on using the computer while a bar turn works, typed or
+							// spoken, as in the live session: only their Escape ends it here.
 							onIntervention: () =>
-								panelInterrupt?.abort(
-									new DOMException('User took control of the computer', 'AbortError'),
-								),
+								panelInterrupt?.abort(new DOMException('The user pressed Escape', 'AbortError')),
 						}
 					: {}),
 				onBackend: (notice) => {
@@ -9336,8 +9325,7 @@ export async function createAgentSession(
 						reasoningEffortLevels?.includes(options.savedEffort)
 							? options.savedEffort
 							: undefined
-					const { livePoint: resolvePoint, liveVoice, ...forwarded } = opts ?? {}
-					panelLiveVoice = liveVoice === true
+					const { livePoint: resolvePoint, ...forwarded } = opts ?? {}
 					const turnOpts: SendOptions = {
 						...forwarded,
 						// The panel owns its short history. Do not give the ACP server
@@ -10492,7 +10480,6 @@ export async function createAgentSession(
 							panelEvidence.draftTarget = undefined
 						}
 						panelEvidence = undefined
-						panelLiveVoice = false
 						panelInterrupt = undefined
 						if (turnLaunch) {
 							turnLaunch = undefined

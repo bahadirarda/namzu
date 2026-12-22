@@ -194,8 +194,8 @@ export interface MacAxSurfaceOptions {
 	 * actions go at once. `requested` marks a click the person asked for at this point.
 	 */
 	readonly quiet?: (windowId: string, app: string, requested?: true) => Promise<string | undefined>
-	/** True where moving the mouse does not put off input that never uses the person's pointer. */
-	readonly ignoresPointerMovement?: () => boolean
+	/** True where the person's own input holds input up: moving the mouse then puts none of it off. */
+	readonly personHolds?: boolean
 	/** The person's actions as of the last look, where text must stop once they act again. */
 	readonly personRevision?: () => number | undefined
 	/** For tests. */
@@ -646,7 +646,7 @@ export class MacAxSurface {
 
 	/** How a capture counts the person's input until the press planned on it. */
 	private pointPressMode(): true | 'actions' {
-		return this.options.ignoresPointerMovement?.() === true ? 'actions' : true
+		return this.options.personHolds ? 'actions' : true
 	}
 
 	private actionsOnly(): { actionsOnly?: 1 } {
@@ -1133,9 +1133,8 @@ export class MacAxSurface {
 				return
 			const presence = await this.host.presence(scope.signal)
 			if (
-				(this.options.ignoresPointerMovement?.() === true
-					? presence.actionRevision
-					: presence.inputRevision) !== revision ||
+				(this.options.personHolds ? presence.actionRevision : presence.inputRevision) !==
+					revision ||
 				presence.front?.pid !== window.pid ||
 				String(presence.front?.windowId) !== window.id ||
 				!current(scope)
@@ -1879,9 +1878,7 @@ export class MacAxSurface {
 					fingerprint: entry.node.fingerprint,
 					action: mapped[action],
 					...(expectedPoint ? { expectedPoint } : {}),
-					...(expectedPoint && this.options.ignoresPointerMovement?.() === true
-						? { actionsOnly: true }
-						: {}),
+					...(expectedPoint && this.options.personHolds ? { actionsOnly: true } : {}),
 					...(value !== undefined ? { value } : {}),
 					...(onPointer ? { reportControlPoint: true } : {}),
 				},

@@ -1022,7 +1022,7 @@ export class ControlBar {
 	}
 
 	/** Tells the engine the live session is over, so that the conversation is an ordinary one again: a
-	 * task typed into it later ends when the person takes over and may use what a typed task uses. */
+	 * task typed into it later may use what a typed task uses. */
 	private endLiveScreen(p: Panel, screen = p.liveScreen) {
 		if (screen === p.liveScreen) p.liveScreen = undefined
 		if (screen) void this.options.operator.computerLiveEnd?.(screen.sessionId, screen.screenId)

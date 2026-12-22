@@ -157,15 +157,11 @@ export interface SubprocessComputerUseHostOptions {
 	readonly liveVisualTarget?: () => LiveVisualTarget | undefined
 	/** One foreground insertion, bound to the same live request until the write. */
 	readonly liveDraftTarget?: () => LiveDraftTarget | undefined
-	/** macOS only. Stop the current turn when the person physically takes over. */
+	/** macOS only. A surface that lets the person go on using the computer while a turn works. Their
+	 * Escape stops the turn and calls this. Their keys, buttons and scrolling hold input up: an input due
+	 * while they use the computer, or after they did since the last look, waits until they are done and
+	 * is answered as not delivered. Moving the mouse changes nothing. */
 	readonly onIntervention?: () => void
-	/** Return false while the turn never uses the person's pointer, so that moving it does not stop the
-	 * turn. Keys, buttons, scrolling and Escape still do. */
-	readonly pointerMovementIntervenes?: () => boolean
-	/** Return false while the person's keys, buttons and scrolling hold the turn's input up instead of
-	 * stopping the turn: an input due while they use the computer, or after they did since the last look,
-	 * waits until they are done and is answered as not delivered. Escape still stops the turn. */
-	readonly personInputIntervenes?: () => boolean
 	/**
 	 * Text marks for windows that have no accessibility tree: the text in a
 	 * window picture is read on this machine (Windows.Media.Ocr through the
@@ -1376,11 +1372,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					await this.checkDispatch()
 				}
 				const target = await helper
-					.locateApplicationIcon(
-						path,
-						callSignal,
-						this.options.pointerMovementIntervenes?.() === false,
-					)
+					.locateApplicationIcon(path, callSignal, this.options.onIntervention !== undefined)
 					.catch(() => undefined)
 				if (!target || !permitted()) return false
 				if (screenSignalEnabled(this.options)) {
@@ -1920,10 +1912,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					this.stopWindowSampling()
 					this.options.onIntervention?.()
 				},
-				{
-					movementCounts: this.options.pointerMovementIntervenes,
-					actionsCount: this.options.personInputIntervenes,
-				},
+				// Only their Escape ends the turn: their input is held up where it is sent.
+				{ movementCounts: () => false, actionsCount: () => false },
 			)
 		}
 	}
@@ -1946,16 +1936,14 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	private async checkDispatch(): Promise<void> {
 		await this.checkIntervention()
 		if (this.intervened)
-			throw new Error(
-				'The user took control of the computer. Computer use is stopped for this turn.',
-			)
+			throw new Error('The user pressed Escape. Computer use is stopped for this turn.')
 		if (currentCallSignal()?.aborted) throw new CallAbortedError('computer use', false)
 	}
 
 	/** The helper, where the person's own input holds this turn's input up instead of ending the turn. */
 	private waitsForPerson(): MacA11yHost | undefined {
 		if (this._capabilities.displayServer !== 'darwin') return
-		return this.options.personInputIntervenes?.() === false ? this.macHelper?.host : undefined
+		return this.options.onIntervention ? this.macHelper?.host : undefined
 	}
 
 	/** What the person has done so far, or undefined where it cannot be read. */
@@ -2234,15 +2222,7 @@ async function loadAdapter(
 						}
 					: {}),
 				...(ladder ? { foreground: ladder } : {}),
-				...(options.pointerMovementIntervenes
-					? { ignoresPointerMovement: () => options.pointerMovementIntervenes?.() === false }
-					: {}),
-				...(options.personInputIntervenes
-					? {
-							holdsForPerson: () => options.personInputIntervenes?.() === false,
-							personRevision,
-						}
-					: {}),
+				...(options.onIntervention ? { personHolds: true, personRevision } : {}),
 				...(options.onPointer
 					? {
 							onPointer: (point: MacPointer) => {

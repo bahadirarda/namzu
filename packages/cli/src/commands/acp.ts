@@ -2900,10 +2900,6 @@ export function createCliAcpRuntime(
 					...record.turnOptions,
 					...(panelScope ? { onlyTools: panelScope, permissionMode: 'prompt' as const } : {}),
 					...(livePoint ? { livePoint, refusalFallback: 'off' as const } : {}),
-					// A task of a live voice session lets the person go on using the computer.
-					...(standalone && (livePoint || liveScreens.has(sessionId))
-						? { liveVoice: true as const }
-						: {}),
 					// The composer's own choice for this conversation wins over the saved one, and is
 					// never sent while dynamic workflows are off.
 					...(record.workflowsOff || livePoint

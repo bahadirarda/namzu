@@ -10,7 +10,6 @@ Live voice and screen control on macOS now keep what you stopped stopped, and se
 - A queued click is not sent after a task changed the screen. Keys and text are not sent after a gap in the picture, or before a replacement session has seen the screen. A held letter key counts as you using the computer.
 - A text or key no longer goes to a window clicked earlier once you have used the computer or the session was replaced.
 - A lost session is not resumed under another signed-in account: start voice again instead.
-- A task typed in the bar outside a voice session ends when you take over, as it did before. Inside one it waits until you are done.
 - A question and two detail requests in one reply are each answered, and repeating an action that already ran is no longer reported as failed.
 - A sharper inspection picture keeps the bitrate cap agreed for the call.
 

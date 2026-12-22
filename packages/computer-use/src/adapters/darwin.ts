@@ -297,10 +297,9 @@ export interface DarwinAdapterOptions {
 	readonly ax?: MacA11yHandle
 	/** The ladder that watches the person: a window action or a control press waits while they work in that window. */
 	readonly foreground?: ForegroundLadder
-	/** True where moving the mouse does not put off input that never uses the person's pointer. */
-	readonly ignoresPointerMovement?: () => boolean
-	/** True where the host itself holds input for the person, so the ladder is not asked to wait. */
-	readonly holdsForPerson?: () => boolean
+	/** True where the host holds input up for the person's keys, buttons and scrolling: moving the mouse
+	 * then puts nothing off, and the ladder is not asked to wait, only for its stop. */
+	readonly personHolds?: boolean
 	/** The person's actions as of the last look, where text must stop once they act again. */
 	readonly personRevision?: () => number | undefined
 	/** For tests: pixels per point instead of the display's. */
@@ -440,9 +439,7 @@ export class DarwinAdapter implements Adapter {
 					onPointer: options.onPointer,
 					previewPointer: options.previewPointer,
 					scale: adapterScale ?? (async () => (await readMainDisplay()).scaleFactor),
-					...(options.ignoresPointerMovement
-						? { ignoresPointerMovement: options.ignoresPointerMovement }
-						: {}),
+					...(options.personHolds ? { personHolds: true } : {}),
 					...(options.personRevision ? { personRevision: options.personRevision } : {}),
 					keyEvent: keyEventOf,
 					...(options.foreground
@@ -453,7 +450,7 @@ export class DarwinAdapter implements Adapter {
 										app,
 										// The ladder's wait also counts pointer movement. Where the host
 										// holds for the person itself, only its stop is asked of the ladder.
-										...(requested || options.holdsForPerson?.() ? { requested: true } : {}),
+										...(requested || options.personHolds ? { requested: true } : {}),
 									}),
 							}
 						: {}),
