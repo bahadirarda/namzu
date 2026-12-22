@@ -50,6 +50,7 @@ import { DialogField, SettingsDialog } from './settings-dialog.js'
 import { Switch } from './settings-row.js'
 import { NEW_SKILL_EVENT, SKILLS_CHANGED_EVENT } from './skill-create.js'
 import { Button } from './ui/button.js'
+import { useUnsavedWork } from './unsaved-work.js'
 import { saveRefusalText } from './use-config-settings.js'
 import type { ConfigSettingsControls, ModelChoiceGroup } from './use-config-settings.js'
 
@@ -906,6 +907,7 @@ export function ModelSetting({
 }) {
 	const saved = typeof value === 'string' ? value : ''
 	const [draft, setDraft] = useState<string>()
+	useUnsavedWork(draft !== undefined && draft.trim() !== saved)
 	const commit = async () => {
 		if (draft === undefined || draft.trim() === saved) return setDraft(undefined)
 		const ok = await config.change(descriptor.path, draft.trim() === '' ? undefined : draft.trim())
@@ -969,6 +971,7 @@ export function RoutingEditor({
 	const [local, setLocal] = useState('')
 	const form = draft ?? saved
 	const dirty = draft !== undefined && JSON.stringify(draft) !== JSON.stringify(saved)
+	useUnsavedWork(dirty)
 	const edit = (patch: Partial<RoutingForm>) => setDraft({ ...form, ...patch })
 	const save = async () => {
 		const built = routingValue(form, value)
@@ -1079,6 +1082,7 @@ export function AutoModeEditor({
 }) {
 	const savedModel = autoModeModel(value)
 	const [model, setModel] = useState<string>()
+	useUnsavedWork(model !== undefined && model.trim() !== savedModel)
 	const save = (next: Record<string, unknown> | undefined) =>
 		next === undefined ? config.change(descriptor.path) : config.change(descriptor.path, next)
 	const commitModel = async () => {

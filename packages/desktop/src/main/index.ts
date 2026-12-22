@@ -2160,7 +2160,9 @@ function lookAtScheduledRuns(): Promise<void> {
 	})
 }
 async function countScheduledRuns(jobs: readonly ScheduleJobSummaryAnswer[] | null) {
-	let working = jobs?.filter((job) => job.activeRun?.status === 'running').length ?? 0
+	// The scheduler could not be read: the last count stands. Zero would claim that nothing runs.
+	if (!jobs) return
+	let working = jobs.filter((job) => job.activeRun?.status === 'running').length
 	// A run recorded as working with no scheduler alive is a record nobody has closed yet.
 	if (working > 0) {
 		// The app's own scheduler counts as much as the background service does.
@@ -5455,7 +5457,13 @@ const updates = new UpdateController({
 	mainBlockers: () => {
 		// A closed window can no longer be busy.
 		updates.retainWindows(windows.entries().map(([id]) => id))
-		return operator.updateBlockers()
+		return [
+			...operator.updateBlockers(),
+			...(terminals.inUse() ? (['terminal-open'] as const) : []),
+			...(engineUpdates.state().items.some((item) => item.status === 'updating')
+				? (['program-update'] as const)
+				: []),
+		]
 	},
 	shutdown: () => shutdown(true),
 	// Unpacks the downloaded update beside the install while the app runs; only an installed Windows copy.

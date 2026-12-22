@@ -137,6 +137,7 @@ import { ShortcutBox } from './settings-shortcut.js'
 import { StoragePanel, TrustedFoldersPanel } from './settings-storage.js'
 import type { Appearance } from './sidebar.js'
 import { Button } from './ui/button.js'
+import { useUnsavedWork } from './unsaved-work.js'
 import { updateBadge } from './update-model.js'
 import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { UsageSection } from './usage-section.js'
@@ -549,6 +550,11 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 					<Dialog.Popup
 						className="settings-dialog"
 						aria-modal="true"
+						// The update page is where a restart is pressed: it must not hold that restart itself.
+						// Other sections may hold a draft, so they count like any dialog.
+						data-update-passable={
+							props.section === 'desktop' && query.trim() === '' ? '' : undefined
+						}
 						initialFocus={() => (props.focusId ? false : search.current)}
 						finalFocus={returnFocus}
 					>
@@ -1283,6 +1289,7 @@ export function SecondsInput({
 	const [draft, setDraft] = useState(shown)
 	useEffect(() => setDraft(shown), [shown])
 	const text = draft.trim()
+	useUnsavedWork(draft !== shown)
 	const parsed = text === '' ? FINISHED_NOTICE_AFTER_SECONDS : Number(text)
 	const invalid =
 		!Number.isInteger(parsed) || /\D/.test(text) || parsed < control.min || parsed > control.max
@@ -1419,6 +1426,7 @@ export function CodeFontInput({
 	const [draft, setDraft] = useState(value)
 	useEffect(() => setDraft(value), [value])
 	const text = draft.trim()
+	useUnsavedWork(text !== value)
 	const invalid = text !== '' && !isSafeFontName(text)
 	const messageId = useId()
 	const commit = () => {

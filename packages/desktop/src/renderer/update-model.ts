@@ -54,6 +54,9 @@ const waitingFor: Record<UpdateBlocker, string> = {
 	'dialog-open': 'Waiting for you to close the open dialog',
 	'typing-unsaved': 'Waiting for you to finish typing',
 	'computer-session': 'Waiting for the computer to finish',
+	'unsaved-edits': 'Waiting for your unsaved changes to be saved or discarded',
+	'terminal-open': 'Waiting for you to close the terminals you used',
+	'program-update': 'Waiting for the program update to finish',
 }
 const blockerOrder: UpdateBlocker[] = [
 	'turn-running',
@@ -64,6 +67,9 @@ const blockerOrder: UpdateBlocker[] = [
 	'dialog-open',
 	'typing-unsaved',
 	'computer-session',
+	'unsaved-edits',
+	'terminal-open',
+	'program-update',
 ]
 
 /** The one line that says what the restart waits for. */
@@ -148,12 +154,14 @@ export function readUiBusy(facts: {
 	foreignDialogs: number
 	computerViews: number
 	lastInputAt: number | undefined
+	unsavedEdits?: number
 	now: number
 }): UpdateUiBusy {
 	return {
 		dialogOpen: facts.foreignDialogs > 0,
 		typingRecent: facts.lastInputAt !== undefined && facts.now - facts.lastInputAt < typingQuietMs,
 		computerSession: facts.computerViews > 0,
+		...(facts.unsavedEdits ? { unsaved: true } : {}),
 	}
 }
 
@@ -161,6 +169,7 @@ export function sameUiBusy(a: UpdateUiBusy, b: UpdateUiBusy): boolean {
 	return (
 		a.dialogOpen === b.dialogOpen &&
 		a.typingRecent === b.typingRecent &&
-		a.computerSession === b.computerSession
+		a.computerSession === b.computerSession &&
+		(a.unsaved === true) === (b.unsaved === true)
 	)
 }

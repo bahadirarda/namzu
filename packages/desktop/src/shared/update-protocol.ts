@@ -8,6 +8,12 @@ export type UpdateBlocker =
 	| 'dialog-open'
 	| 'typing-unsaved'
 	| 'computer-session'
+	/** An editor holds changes that live only in memory until saved. */
+	| 'unsaved-edits'
+	/** A terminal the person used, or one running a command Namzu started. */
+	| 'terminal-open'
+	/** A program Namzu works with is being updated. */
+	| 'program-update'
 
 /**
  * One state for every window. `ready` keeps the downloaded version; `waiting` is set only after
@@ -52,6 +58,8 @@ export interface UpdateUiBusy {
 	typingRecent: boolean
 	/** A Pal computer view is on screen. */
 	computerSession: boolean
+	/** An editor holds changes that are not saved yet. Absent means none. */
+	unsaved?: boolean
 }
 
 export const quietUiBusy: UpdateUiBusy = {
@@ -66,7 +74,8 @@ export function isUpdateUiBusy(value: unknown): value is UpdateUiBusy {
 	return (
 		typeof item.dialogOpen === 'boolean' &&
 		typeof item.typingRecent === 'boolean' &&
-		typeof item.computerSession === 'boolean'
+		typeof item.computerSession === 'boolean' &&
+		(item.unsaved === undefined || typeof item.unsaved === 'boolean')
 	)
 }
 
@@ -79,6 +88,9 @@ export const updateBlockerText: Record<UpdateBlocker, string> = {
 	'dialog-open': 'A dialog is open',
 	'typing-unsaved': 'You are typing',
 	'computer-session': 'A Pal’s computer is open',
+	'unsaved-edits': 'Changes are not saved yet',
+	'terminal-open': 'A terminal you used is still open',
+	'program-update': 'A program is still updating',
 }
 
 /** Facts the Settings page shows beside the state. */

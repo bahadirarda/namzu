@@ -143,6 +143,8 @@ interface Entry {
 	viewers: Map<string, string>
 	/** Set for a command terminal whose owner wants to be told how it ended. */
 	watched?: { tail: string }
+	/** The person pressed Enter here, or Namzu started a command here: ending it could lose work. */
+	used?: boolean
 	/** Gives back the engine folder this tab's program runs from; called once. */
 	release?: () => void
 }
@@ -198,6 +200,17 @@ export class TerminalHub {
 		return [...this.entries.values()]
 			.map((entry) => ({ ...entry.view }))
 			.sort((a, b) => a.createdAt - b.createdAt)
+	}
+
+	/**
+	 * A running terminal that a restart would cut off in the middle of something: one the person
+	 * sent Enter to, or one Namzu started with a command. A shell nobody has typed a line into is
+	 * not one. Busy and idle cannot be told apart, so a used terminal counts either way.
+	 */
+	inUse(): boolean {
+		for (const entry of this.entries.values())
+			if (entry.used && entry.view.status === 'running') return true
+		return false
 	}
 
 	has(tabId: string): boolean {
@@ -388,7 +401,7 @@ export class TerminalHub {
 			lastOutputAt: this.options.clock.now(),
 			screen: '',
 			viewers: new Map(),
-			...(input.watched ? { watched: { tail: '' } } : {}),
+			...(input.watched ? { watched: { tail: '' }, used: true } : {}),
 			...(input.release ? { release: input.release } : {}),
 		}
 		try {
@@ -496,6 +509,7 @@ export class TerminalHub {
 			throw new Error('Invalid terminal input.')
 		if (!entry.client || !entry.hostId) throw new ExpectedHostAnswer(ENDED_TERMINAL)
 		entry.lastInputAt = this.options.clock.now()
+		if (data.includes('\r') || data.includes('\n')) entry.used = true
 		await entry.client.write(entry.hostId, id, data)
 	}
 

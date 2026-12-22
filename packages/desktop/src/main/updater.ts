@@ -212,6 +212,7 @@ export function uiBlockers(reports: Iterable<UpdateUiBusy>): UpdateBlocker[] {
 		if (report.dialogOpen) found.add('dialog-open')
 		if (report.typingRecent) found.add('typing-unsaved')
 		if (report.computerSession) found.add('computer-session')
+		if (report.unsaved) found.add('unsaved-edits')
 	}
 	return [...found]
 }
@@ -222,6 +223,10 @@ export function uiBlockers(reports: Iterable<UpdateUiBusy>): UpdateBlocker[] {
  */
 export const layoutApplyFailed =
 	'The update is ready but could not be applied. Namzu will try again the next time it starts.'
+
+/** Shown when the download that a restart needed again did not arrive. */
+export const downloadAgainFailed =
+	'Couldn’t download the update. Your version is unchanged. Try again.'
 
 /** Shown when the installer ran after the app quit and the old version is still the one running. */
 export const installerLeftOldFiles =
@@ -326,6 +331,10 @@ export class UpdateController {
 	/** One look at the feed at a time: a Settings check during a quiet scheduled one is skipped. */
 	private looking = false
 	private idleTimer?: ReturnType<typeof setTimeout>
+	/** The restart the person asked for, kept until it happens or they take it back. */
+	private request?: { closeCopies: boolean }
+	/** A restart is being prepared right now: a second one has nothing to add. */
+	private proceeding = false
 	private installing = false
 	private started = false
 	private lastCheckedAt?: number
@@ -579,28 +588,90 @@ export class UpdateController {
 	}
 
 	/**
-	 * Restart now. A blocked request is remembered and retried at idle moments until Later;
-	 * nothing installs unless this was called.
+	 * Restart to update. The request is kept: while something is in the way it is looked at again
+	 * at every idle moment, until it happens or `cancel` takes it back. Nothing installs unless
+	 * this was called.
 	 */
 	async install(options: UpdateInstallOptions = {}): Promise<UpdateInstallResult> {
-		if (this.current.status === 'ready' && this.options.refreshBlockers)
-			await this.options.refreshBlockers()
+		if (this.proceeding || this.installing) return { ok: true }
+		if (this.current.status !== 'ready')
+			return { ok: false, error: 'No update is ready to install.' }
+		this.request = { closeCopies: options.closeCopies === true }
+		return this.proceed()
+	}
+
+	/**
+	 * The one way to a restart, for the first try and for every retry: nothing in the way, the
+	 * download in hand, the copy unpacked, and still nothing in the way. A request taken back
+	 * meanwhile stops it at the next of those steps.
+	 */
+	private async proceed(): Promise<UpdateInstallResult> {
+		if (this.proceeding || this.installing) return { ok: true }
+		this.proceeding = true
+		this.clearIdleTimer()
+		try {
+			const held = await this.heldBack()
+			if (held) return held
+			let version = this.readyVersion()
+			if (version === undefined) return this.takenBack()
+			if (this.needsFetch) {
+				const fetched = await this.fetchAgain(version)
+				if (fetched === undefined) {
+					this.request = undefined
+					return { ok: false, error: downloadAgainFailed }
+				}
+				version = fetched
+				if (!this.request) return this.takenBack()
+			}
+			if (this.options.layout) {
+				// A copy still being unpacked is finished first: switching before it is whole would only fail.
+				if (this.stagePromise) await this.stagePromise
+				// A copy that is not unpacked (the first unpacking failed or never ran) is tried again now;
+				// without this, Try again could only repeat the same refusal.
+				if (!this.staged) await this.stageDownloaded(version)
+			}
+			// Fetching and unpacking take a while, and work may have begun meanwhile.
+			const began = await this.heldBack()
+			if (began) return began
+			const request = this.request
+			if (!request || this.readyVersion() !== version) return this.takenBack()
+			return await this.perform(version, request.closeCopies)
+		} finally {
+			this.proceeding = false
+		}
+	}
+
+	private readyVersion(): string | undefined {
+		return this.current.status === 'ready' ? this.current.version : undefined
+	}
+
+	private takenBack(): UpdateInstallResult {
+		return { ok: false, error: 'The restart was cancelled.' }
+	}
+
+	/**
+	 * Looks at what is in the way now. Something is: the request waits and is looked at again.
+	 * Nothing is: undefined, and the caller goes on.
+	 */
+	private async heldBack(): Promise<UpdateInstallResult | undefined> {
+		try {
+			await this.options.refreshBlockers?.()
+		} catch {
+			// The facts stay as they were last read.
+		}
 		const state = this.current
-		if (state.status !== 'ready') return { ok: false, error: 'No update is ready to install.' }
+		if (!this.request || state.status !== 'ready') return this.takenBack()
 		const blockers = this.blockers()
-		if (blockers.length) {
-			this.set({ status: 'ready', version: state.version, waiting: blockers })
-			this.scheduleIdleCheck()
-			return { ok: false, blockers }
-		}
-		let version = state.version
-		if (this.needsFetch) {
-			const fetched = await this.fetchAgain(version)
-			if (fetched === undefined)
-				return { ok: false, error: 'The update could not be downloaded again.' }
-			version = fetched
-		}
-		return this.perform(version, options.closeCopies === true)
+		if (blockers.length === 0) return undefined
+		if (!state.waiting || !sameBlockers(blockers, state.waiting))
+			this.set({
+				status: 'ready',
+				version: state.version,
+				staged: this.staged,
+				waiting: blockers,
+			})
+		this.scheduleIdleCheck()
+		return { ok: false, blockers }
 	}
 
 	/**
@@ -625,7 +696,7 @@ export class UpdateController {
 			return fetched
 		} catch (error) {
 			this.options.record('update_failed', { stage: 'download', error })
-			this.set({ status: 'ready', version, error: installerLeftOldFiles })
+			this.set({ status: 'ready', version, error: downloadAgainFailed })
 			return undefined
 		} finally {
 			updater.autoDownload = this.autoDownload
@@ -633,8 +704,10 @@ export class UpdateController {
 		}
 	}
 
-	/** Later: forget a blocked restart. The update stays ready. */
+	/** Don't restart: forget the request. The update stays ready. */
 	cancel(): void {
+		if (this.installing) return
+		this.request = undefined
 		this.clearIdleTimer()
 		const state = this.current
 		if (state.status === 'ready' && (state.waiting || state.error))
@@ -652,29 +725,9 @@ export class UpdateController {
 		this.clearIdleTimer()
 		this.idleTimer = setTimeout(() => {
 			this.idleTimer = undefined
-			const refresh = this.options.refreshBlockers
-			if (!refresh) return this.installWhenIdle()
-			const look = () => this.installWhenIdle()
-			void refresh().then(look, look)
+			if (this.request) void this.proceed()
 		}, idleRetryMs)
 		this.idleTimer.unref?.()
-	}
-
-	private installWhenIdle(): void {
-		const state = this.current
-		if (state.status !== 'ready' || !state.waiting) return
-		const blockers = this.blockers()
-		if (blockers.length) {
-			if (!sameBlockers(blockers, state.waiting))
-				this.set({
-					status: 'ready',
-					version: state.version,
-					waiting: blockers,
-				})
-			this.scheduleIdleCheck()
-			return
-		}
-		void this.perform(state.version)
 	}
 
 	private clearIdleTimer(): void {
@@ -830,14 +883,9 @@ export class UpdateController {
 	}
 
 	private async perform(version: string, closeCopies = false): Promise<UpdateInstallResult> {
-		if (this.installing) return { ok: true }
 		this.installing = true
+		this.request = undefined
 		this.clearIdleTimer()
-		// A copy still being unpacked is finished first: switching before it is whole would only fail.
-		if (this.options.layout && this.stagePromise) await this.stagePromise
-		// A copy that is not unpacked (the first unpacking failed or never ran) is tried again now;
-		// without this, Try again could only repeat the same refusal.
-		if (this.options.layout && !this.staged) await this.stageDownloaded(version)
 		this.showPhase(version, 'preparing')
 		try {
 			await this.options.shutdown()

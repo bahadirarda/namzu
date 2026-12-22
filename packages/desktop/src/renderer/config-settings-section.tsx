@@ -47,6 +47,7 @@ import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { TextSummary } from './settings-dialog.js'
 import { Row, SettingsCard, Switch } from './settings-row.js'
 import { Button } from './ui/button.js'
+import { useUnsavedWork } from './unsaved-work.js'
 import type { ConfigSettingsControls } from './use-config-settings.js'
 
 /**
@@ -562,6 +563,7 @@ function NumberInput({
 	const [draft, setDraft] = useState<string>()
 	const [local, setLocal] = useState('')
 	const text = draft ?? saved
+	useUnsavedWork(draft !== undefined && draft !== saved)
 	const commit = async () => {
 		if (draft === undefined || draft === saved) return setDraft(undefined)
 		const parsed = numberFromText(draft, control)
@@ -626,6 +628,7 @@ function TextInput({
 	const saved = typeof value === 'string' ? value : ''
 	const [draft, setDraft] = useState<string>()
 	const [pickError, setPickError] = useState('')
+	useUnsavedWork(draft !== undefined && draft !== saved)
 	const pick = folderPicker ? config.tools?.pickFolder : undefined
 	const commit = async () => {
 		const action = textCommitAction(draft, saved)
