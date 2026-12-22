@@ -231,6 +231,9 @@ import type {
 	ComposerModelSettings,
 	ConversationSearchHit,
 	ConversationView,
+	DesktopCommand,
+	DesktopCommands,
+	DesktopCompaction,
 	DesktopEvent,
 	DesktopRetryStatus,
 	DesktopSendOptions,
@@ -477,6 +480,36 @@ const ENGINE_ALREADY_OPEN = 'is already open or being loaded on this connection'
 /** A project chat is woken for its threads no oftener than this; past it a line is written. */
 const THREAD_WAKES_PER_HOUR = 60
 const THREAD_WAKES_PER_DAY = 120
+
+/** The rows of a `namzu/commands/list` answer that read; a damaged one is left out. */
+function readCommands(value: unknown): DesktopCommand[] {
+	if (!Array.isArray(value)) return []
+	const text = (item: unknown, limit: number): item is string =>
+		typeof item === 'string' && item.length > 0 && item.length <= limit
+	return value.slice(0, 500).flatMap((row): DesktopCommand[] => {
+		const item = row as Partial<Record<keyof DesktopCommand, unknown>> | null
+		if (
+			!item ||
+			!text(item.name, 200) ||
+			/\s/.test(item.name) ||
+			(item.source !== 'user' &&
+				item.source !== 'project' &&
+				item.source !== 'skill' &&
+				item.source !== 'plugin')
+		)
+			return []
+		return [
+			{
+				name: item.name,
+				description: text(item.description, 500) ? item.description : '',
+				source: item.source,
+				...(text(item.argumentHint, 500) ? { argumentHint: item.argumentHint } : {}),
+				...(text(item.alias, 200) ? { alias: item.alias } : {}),
+				...(text(item.problem, 500) ? { problem: item.problem } : {}),
+			},
+		]
+	})
+}
 
 /** The ranges of `prompt` a renderer says were pasted, or none when they do not fit it. */
 /** The `kind` field of a project row, from its record; nothing when no record says. */
@@ -10100,6 +10133,7 @@ export class Operator {
 		const session = this.session(sessionId)
 		this.assertNotPaused(session.view.projectId)
 		this.assertFolderPresent(session.view.projectId)
+		this.assertNotSummarising(sessionId)
 		if (session.admitting)
 			throw new ExpectedHostAnswer('Wait for this conversation’s admission to finish.')
 		if (this.changingPlugins.has(sessionId))
@@ -10130,6 +10164,8 @@ export class Operator {
 				new Set(options.attachmentIds).size !== options.attachmentIds.length)
 		)
 			throw new Error('Invalid attachments.')
+		if (options?.command !== undefined && typeof options.command !== 'boolean')
+			throw new Error('Invalid command choice.')
 		if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 50_000)
 			throw new ExpectedHostAnswer('Enter a message under 50,000 characters.')
 		if (!session.running) await this.assertSettingsUnchanged(this.project(session.view.projectId))
@@ -10139,6 +10175,8 @@ export class Operator {
 			session.view.palId ||
 			(session.view.harness && session.view.harness !== 'namzu') ||
 			options?.attachmentIds?.length ||
+			// A command starts a message of its own; it cannot be read into the running reply.
+			options?.command ||
 			!session.client.supportsLiveInput()
 		) {
 			// A waiting message the caller still owns stays where it is; only a fresh one is queued here.
@@ -10323,6 +10361,7 @@ export class Operator {
 		if (session.computerSession && options?.permissionMode && options.permissionMode !== 'prompt')
 			throw new ExpectedHostAnswer('Choose permissions for the Computer Use bar in Settings.')
 		this.assertFolderPresent(session.view.projectId)
+		this.assertNotSummarising(sessionId)
 		if (session.admitting)
 			throw new ExpectedHostAnswer('Wait for this conversation’s admission to finish.')
 		this.assertPalAdmission(session.view.palId)
@@ -10386,6 +10425,8 @@ export class Operator {
 			throw new Error('Invalid speed choice.')
 		if (options?.hypermode !== undefined && typeof options.hypermode !== 'boolean')
 			throw new Error('Invalid hypermode choice.')
+		if (options?.command !== undefined && typeof options.command !== 'boolean')
+			throw new Error('Invalid command choice.')
 		if (
 			(options?.effort !== undefined ||
 				options?.speed !== undefined ||
@@ -10404,6 +10445,7 @@ export class Operator {
 			files,
 			draftRevision: session.draftRevision ?? 0,
 			...(pasted.length ? { pasted } : {}),
+			...(options?.command && prompt.startsWith('/') ? { command: true as const } : {}),
 			...(options || session.view.palId
 				? {
 						options: resolveComposerSendOptions(options, session.view.palId),
@@ -11027,6 +11069,88 @@ export class Operator {
 			} finally {
 				session.turn.releaseAdmission(admission)
 			}
+		}
+	}
+
+	/** Conversations being summarised on request; a message waits in the box until it is done. */
+	private readonly summarising = new Set<string>()
+
+	private assertNotSummarising(sessionId: string): void {
+		if (this.summarising.has(sessionId))
+			throw new ExpectedHostAnswer('Wait until the conversation is summarised. Your draft is kept.')
+	}
+
+	/** The person's own commands and skills a conversation of this project can run, for `/`. */
+	async listCommands(projectId: string, sessionId?: string): Promise<DesktopCommands> {
+		const project = this.project(projectId)
+		const session = sessionId ? this.session(sessionId) : undefined
+		const client = session?.client ?? project.client
+		if (
+			!project.view.trusted ||
+			session?.view.palId ||
+			(session?.view.harness && session.view.harness !== 'namzu') ||
+			!client.commandList ||
+			!client.supportsPromptCommands()
+		)
+			return { commands: [], compact: false }
+		const result = (await client.request('namzu/commands/list', {
+			// A conversation nothing was sent in yet is not saved: its folder says what it has.
+			...(session?.hasPrompted ? { sessionId: session.runtimeSessionId } : {}),
+		})) as { commands?: unknown }
+		return {
+			commands: readCommands(result?.commands),
+			compact: client.conversationCompaction,
+		}
+	}
+
+	/** `/compact`: the engine summarises the conversation now; the next message goes after it. */
+	async compactConversation(sessionId: string, instructions?: string): Promise<DesktopCompaction> {
+		const session = this.namzuConversation(sessionId, 'be summarised')
+		if (instructions !== undefined && (typeof instructions !== 'string' || !instructions.trim()))
+			throw new Error('Invalid summary request.')
+		if (instructions && instructions.length > 4_000)
+			throw new ExpectedHostAnswer('Say what to keep in under 4,000 characters.')
+		this.assertPalAdmission(session.view.palId)
+		if (!session.client.conversationCompaction)
+			throw new ExpectedHostAnswer('Update Namzu to summarise a conversation.')
+		if (session.running || session.admitting || session.queue.length || session.permissions.size)
+			throw new ExpectedHostAnswer('Wait for this conversation’s active work to finish.')
+		if (!session.hasPrompted) return { outcome: 'nothing' }
+		const admission = Symbol('compaction admission')
+		session.turn.holdAdmission(admission)
+		this.summarising.add(sessionId)
+		try {
+			await this.reattach(session)
+			const result = (await session.client.request(
+				'namzu/conversations/compact',
+				{
+					sessionId: session.runtimeSessionId,
+					...(instructions ? { instructions } : {}),
+				},
+				0,
+			)) as { outcome?: unknown; tokensBefore?: unknown; tokensAfter?: unknown; reason?: unknown }
+			if (result?.outcome === 'nothing') return { outcome: 'nothing' }
+			if (result?.outcome === 'refused')
+				return {
+					outcome: 'refused',
+					...(typeof result.reason === 'string' && result.reason
+						? { reason: result.reason.slice(0, 200) }
+						: {}),
+				}
+			if (result?.outcome !== 'done') throw new Error('Namzu returned an invalid summary result.')
+			// The same line an automatic summary leaves in the transcript.
+			if (typeof result.tokensBefore === 'number' && typeof result.tokensAfter === 'number')
+				this.emit({
+					kind: 'usage',
+					sessionId,
+					compaction: 'finished',
+					tokensBefore: result.tokensBefore,
+					tokensAfter: result.tokensAfter,
+				})
+			return { outcome: 'done' }
+		} finally {
+			this.summarising.delete(sessionId)
+			session.turn.releaseAdmission(admission)
 		}
 	}
 
@@ -11878,7 +12002,7 @@ export class Operator {
 		item: PendingMessage,
 		point?: LiveScreenPoint,
 	): Promise<void> {
-		const { prompt, files, options, pasted, repeatFailed, wake } = item
+		const { prompt, files, options, pasted, repeatFailed, wake, command } = item
 		if (!wake && options) session.lastSendOptions = options
 		const hadPrompted =
 			session.hasPrompted &&
@@ -12015,6 +12139,10 @@ export class Operator {
 							...(options && session.client.supportsPromptOptions() ? { options } : {}),
 							// `prompt` leads `content`, so its offsets still hold.
 							...(pasted?.length && session.client.supportsPromptPasted() ? { pasted } : {}),
+							// An edit of a waiting row may have made it ordinary text.
+							...(command && prompt.startsWith('/') && session.client.supportsPromptCommands()
+								? { command: prompt }
+								: {}),
 						},
 				0,
 			)) as AcpSessionPromptResult
@@ -12469,7 +12597,8 @@ export class Operator {
 				: session.queue.findIndex((item) => item.id === itemId)
 		if (last < 0) return false
 		const carried = session.queue.slice(0, last + 1)
-		if (carried.some((item) => item.files.length > 0 || item.uncertainLiveInput)) return false
+		if (carried.some((item) => item.files.length > 0 || item.command || item.uncertainLiveInput))
+			return false
 		const status = await this.liveInputStatus(session, session.client, session.runtimeSessionId)
 		if (!status.available || !status.scopeId || !session.running) return false
 		session.turn.markTakingIn(carried, true)

@@ -91,6 +91,8 @@ export interface AcpAgentGateway {
 		readonly options?: AcpSessionPromptParams['options']
 		/** Pasted stretches of `prompt`, already checked: in range, in order, apart. */
 		readonly pasted?: AcpSessionPromptParams['pasted']
+		/** The typed command line `prompt` starts with, when the person ran one; already checked. */
+		readonly command?: string
 		readonly cwd: string
 		readonly onEvent: (event: SessionEvent) => void
 		readonly signal: AbortSignal
@@ -149,6 +151,8 @@ export interface AcpServerOptions {
 	readonly supportsPromptOptions?: boolean
 	/** The gateway frames `pasted` ranges of a prompt itself; announced as `promptPasted`. */
 	readonly supportsPromptPasted?: boolean
+	/** The gateway runs the command a prompt's `command` names; announced as `promptCommands`. */
+	readonly supportsPromptCommands?: boolean
 	/**
 	 * Which of the newer review modes, `bypass` and `classify`, the gateway
 	 * applies when a prompt asks for one in its options. Omitted, a prompt that
@@ -608,6 +612,7 @@ export class ACPServer {
 			...(this.options.supportsPromptAttachments ? { promptAttachments: true } : {}),
 			...(this.options.supportsPromptOptions ? { promptOptions: true } : {}),
 			...(this.options.supportsPromptPasted ? { promptPasted: true } : {}),
+			...(this.options.supportsPromptCommands ? { promptCommands: true } : {}),
 			...(this.options.supportsPromptOptions && this.options.promptPermissionModes !== undefined
 				? { promptPermissionModes: [...this.options.promptPermissionModes] }
 				: {}),
@@ -792,6 +797,7 @@ export class ACPServer {
 		const attachments = this.readPromptAttachments(params.attachments)
 		const options = this.readPromptOptions(params.options)
 		const pasted = this.readPromptPasted(params.pasted, params.prompt)
+		const command = this.readPromptCommand(params.command, params.prompt)
 		if (attachments.length && this.options.supportsPromptAttachments !== true)
 			throw new AcpError(
 				ACP_ERROR_CODES.INVALID_REQUEST,
@@ -820,6 +826,7 @@ export class ACPServer {
 				...(attachments.length ? { attachments } : {}),
 				...(options ? { options } : {}),
 				...(pasted ? { pasted } : {}),
+				...(command ? { command } : {}),
 				cwd: session.cwd,
 				signal: controller.signal,
 				onEvent: (event) => {
@@ -997,6 +1004,15 @@ export class ACPServer {
 				await this.request(ACP_CLIENT_REQUESTS.FS_WRITE, { path, content })
 			},
 		}
+	}
+
+	private readPromptCommand(value: unknown, prompt: string): string | undefined {
+		if (value === undefined) return undefined
+		if (this.options.supportsPromptCommands !== true)
+			throw new AcpError(ACP_ERROR_CODES.INVALID_REQUEST, 'This agent does not run commands.')
+		if (typeof value !== 'string' || !value.startsWith('/') || !prompt.startsWith(value))
+			throw new AcpError(ACP_ERROR_CODES.INVALID_PARAMS, 'Invalid command line.')
+		return value
 	}
 
 	private readPromptPasted(value: unknown, prompt: string): AcpSessionPromptParams['pasted'] {

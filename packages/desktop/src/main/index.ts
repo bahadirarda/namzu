@@ -2702,6 +2702,7 @@ function register(): void {
 		['undoStatus', 0],
 		['undoPreview', 0],
 		['turnRestoreSupport', 0],
+		['listCommands', 1],
 		['toolOutput', 0],
 		['readToolImage', 0],
 		['readAttachmentImage', 0],
@@ -2732,6 +2733,7 @@ function register(): void {
 		['reopenLastMessage', 0],
 		['undoTurn', 0],
 		['rewindCode', 0],
+		['compactConversation', 0],
 		['saveDraft', 0],
 		['saveDraftSettings', 0],
 		['voiceInputStart', 0],
@@ -4904,6 +4906,10 @@ function register(): void {
 	handle('turnRestoreSupport', (id: string) => operator.turnRestoreSupport(id))
 	handle('rewindCode', (id: string, before: Parameters<typeof operator.rewindCode>[1]) =>
 		operator.rewindCode(id, before),
+	)
+	handle('listCommands', (projectId: string, id?: string) => operator.listCommands(projectId, id))
+	handle('compactConversation', (id: string, instructions?: string) =>
+		operator.compactConversation(id, instructions),
 	)
 	handle(
 		'undoPreview',

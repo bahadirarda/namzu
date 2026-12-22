@@ -12,6 +12,7 @@ import {
 	type AcpAgentGateway,
 	type AcpHostKernelFacts,
 	type AcpPermissionAsker,
+	CompactionRefusedError,
 	type ComputerUseObservation,
 	DiskSessionLog,
 	type ExternalRefTarget,
@@ -140,6 +141,7 @@ import {
 	inspectStoredSubscriptionCredential,
 } from '../integrations/credentials/index.js'
 import { watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
+import { readPluginFileSources } from '../integrations/plugins/files.js'
 import { type PluginInventoryView, readPluginInventory } from '../integrations/plugins/inventory.js'
 import { canSelectModel } from '../integrations/providers/access.js'
 import {
@@ -227,6 +229,7 @@ import {
 	probeAgentSession,
 	verifyCredential,
 } from '../tui/agent.js'
+import { estimateHistoryTokens } from '../tui/compaction-rows.js'
 import { displayPath } from '../tui/display-path.js'
 import { describeSpeedTiers, fastModeOptionsFor, fastModeVerdict } from '../tui/fast-mode.js'
 import { durableUsers, placeTurns, restoreStart } from '../tui/rewind.js'
@@ -251,6 +254,13 @@ import {
 	settleTurnOfGoneHost,
 } from './acp-provider-retry.js'
 import { questionsOverPermission } from './acp-screen-question.js'
+import {
+	type CompactOutcome,
+	type DesktopCommandRow,
+	commandRows,
+	conversationCommands,
+	runTypedCommand,
+} from './desktop-commands.js'
 import {
 	COMMIT_MESSAGE_INSTRUCTION,
 	type CommitMessageRequest,
@@ -492,6 +502,10 @@ type AcpLiveSession = Pick<
 	| 'send'
 	| 'close'
 	| 'presenter'
+	| 'lifecycleHooks'
+	| 'pluginCommandDirs'
+	| 'skillHooks'
+	| 'skillShell'
 	| 'jobs'
 	| 'readJob'
 	| 'stopJob'
@@ -520,26 +534,28 @@ type AcpLiveSession = Pick<
 	| 'autoMode'
 	| 'sideModel'
 	| 'clearStaleResultsAfterIdle'
-> & {
-	readonly speedTiersFor?: AgentSession['speedTiersFor']
-	readonly reasoningSettled?: AgentSession['reasoningSettled']
-	/** Records a mode change on the turn running now (the log and the model's one-time notice). */
-	readonly setPermissionMode?: AgentSession['setPermissionMode']
-	readonly resumePaused?: AgentSession['resumePaused']
-	readonly abandonTurn?: AgentSession['abandonTurn']
-	/** The agent's browser, when this conversation has one; a fake session leaves it out. */
-	readonly browser?: AgentSession['browser']
-	/** A live voice session's key or wheel input; absent without computer use. */
-	readonly liveInput?: AgentSession['liveInput']
-	readonly forgetLiveTargets?: AgentSession['forgetLiveTargets']
-	readonly liveEscapes?: AgentSession['liveEscapes']
-	readonly describeComputerUseCall?: AgentSession['describeComputerUseCall']
-	readonly revokeComputerBrowser?: AgentSession['revokeComputerBrowser']
-	readonly teammateAsking?: AgentSession['teammateAsking']
-	/** What the context panel sizes; a fake session may leave them out. */
-	readonly contextInventory?: AgentSession['contextInventory']
-	readonly instructionFiles?: AgentSession['instructionFiles']
-}
+> &
+	// Absent on a session that keeps no history of its own to summarise.
+	Partial<Pick<AgentSession, 'compact'>> & {
+		readonly speedTiersFor?: AgentSession['speedTiersFor']
+		readonly reasoningSettled?: AgentSession['reasoningSettled']
+		/** Records a mode change on the turn running now (the log and the model's one-time notice). */
+		readonly setPermissionMode?: AgentSession['setPermissionMode']
+		readonly resumePaused?: AgentSession['resumePaused']
+		readonly abandonTurn?: AgentSession['abandonTurn']
+		/** The agent's browser, when this conversation has one; a fake session leaves it out. */
+		readonly browser?: AgentSession['browser']
+		/** A live voice session's key or wheel input; absent without computer use. */
+		readonly liveInput?: AgentSession['liveInput']
+		readonly forgetLiveTargets?: AgentSession['forgetLiveTargets']
+		readonly liveEscapes?: AgentSession['liveEscapes']
+		readonly describeComputerUseCall?: AgentSession['describeComputerUseCall']
+		readonly revokeComputerBrowser?: AgentSession['revokeComputerBrowser']
+		readonly teammateAsking?: AgentSession['teammateAsking']
+		/** What the context panel sizes; a fake session may leave them out. */
+		readonly contextInventory?: AgentSession['contextInventory']
+		readonly instructionFiles?: AgentSession['instructionFiles']
+	}
 
 export interface AcpRuntimeDependencies {
 	readonly palBinding?: typeof palConversationBinding
@@ -1006,6 +1022,13 @@ export interface CliAcpRuntime {
 		options?: { readonly withdrawMessages?: boolean },
 	): Promise<{ closed: true }>
 	modelSettings(provider: string, model: string, sessionId?: string): Promise<ComposerModelSettings>
+	/** The person's own commands and skills in `cwd`, as `/` lists them. */
+	listCommands?(cwd: string, sessionId?: string): Promise<DesktopCommandRow[]>
+	/** `/compact` for one conversation; `history` is what the next message goes after. */
+	compactConversation?(
+		request: Parameters<AcpAgentGateway['prompt']>[0],
+		instructions?: string,
+	): Promise<{ outcome: CompactOutcome; history?: readonly Message[] }>
 	plugins(cwd: string, sessionId?: string): Promise<PluginInventoryView>
 	/**
 	 * Which tool servers the conversations open in this project have connected, and which one
@@ -2727,6 +2750,7 @@ export function createCliAcpRuntime(
 				attachments,
 				options,
 				pasted,
+				command,
 				cwd,
 				onEvent,
 				signal,
@@ -2859,6 +2883,8 @@ export function createCliAcpRuntime(
 			// `record.route` never holds `onEvent` itself anymore.
 			let liveInbox: LivePromptInbox | undefined
 			let liveTurn: { mode: PermissionMode } | undefined
+			// A skill the person ran keeps its hooks only when its line went on.
+			let commandHooks: { readonly remove: () => void } | undefined
 			// A wake turn that did not reach its end (Stop, an error) does not ask for another at once:
 			// that would start the same turn again the moment the person stopped it.
 			let jobWakeSettled = prompt !== WORK_WAKE_PREFIX
@@ -3087,6 +3113,33 @@ export function createCliAcpRuntime(
 				record.liveMode = turn
 				record.lastMode = turn.mode
 				record.workflowReview = { ask: onPermission, turn }
+				// The line the person submitted names one of their commands: run it now, in the mode
+				// this message goes under. Nothing else that starts with `/` is read as a command.
+				if (
+					command !== undefined &&
+					userMessage.role === 'user' &&
+					!livePoint &&
+					!repeatFailed &&
+					woken === undefined &&
+					overviewFirstText === undefined &&
+					!record.ownedPal &&
+					!standalone
+				) {
+					const run = await runTypedCommand({
+						line: command,
+						commands: await conversationCommands({
+							cwd: record.cwd,
+							skills: record.skillsConfig,
+							pluginCommandDirs: record.session.pluginCommandDirs,
+						}),
+						session: record.session,
+						mode: () => turn.mode,
+						signal,
+					})
+					commandHooks = run.hooks
+					signal.throwIfAborted()
+					messages[messages.length - 1] = { ...userMessage, commandText: run.commandText }
+				}
 				if (!record.ownedPal && !standalone) {
 					liveInputs.get(sessionId)?.close()
 					liveInbox = new LivePromptInbox(
@@ -3293,6 +3346,7 @@ export function createCliAcpRuntime(
 				}
 			} finally {
 				liveInbox?.close()
+				if (!began.turn) commandHooks?.remove()
 				if (liveTurn && record.liveMode === liveTurn) record.liveMode = undefined
 				if (record.route === routedEvent) record.route = undefined
 				// A run that ended during this turn and was not told yet is said again now that the
@@ -4513,6 +4567,49 @@ export function createCliAcpRuntime(
 					: {}),
 			}
 		},
+		listCommands: async (requestedCwd, sessionId) => {
+			if (closed) throw new Error('The connection is closed.')
+			const trust = deps.decideTrust({ cwd: requestedCwd, trustFlag: false })
+			if (!trust.allowed) throw new Error(trust.message ?? 'Trust this folder first.')
+			if (sessionId && (await deps.palBinding?.(trust.cwd, sessionId))) return []
+			const record = sessionId ? records.get(sessionId) : undefined
+			if (record && record.cwd !== trust.cwd)
+				throw new Error('This conversation belongs to another project.')
+			const { config } = deps.resolveProjectContext(bootstrapCtx, trust.cwd)
+			return commandRows(
+				await conversationCommands({
+					cwd: trust.cwd,
+					skills: record?.skillsConfig ?? config.skills,
+					pluginCommandDirs:
+						record?.session.pluginCommandDirs ??
+						(await readPluginFileSources({ config: config.plugins, cwd: trust.cwd })).commands,
+				}),
+			)
+		},
+		compactConversation: async ({ sessionId, cwd, signal, history }, instructions) => {
+			const record = await ensureSession(sessionId, cwd, signal)
+			// A name being saved holds the conversation's log for a moment; the summary goes after it.
+			await titleFeed?.saved(sessionId)
+			await heldNames.settled(sessionId)
+			try {
+				if (!record.session.compact) throw new Error('This conversation cannot be summarised.')
+				const result = await record.session.compact(history as Message[], instructions)
+				if (!result) return { outcome: { outcome: 'nothing' } }
+				return {
+					outcome: {
+						outcome: 'done',
+						tokensBefore: estimateHistoryTokens(history as Message[]),
+						tokensAfter: estimateHistoryTokens(result.messages),
+					},
+					history: result.messages,
+				}
+			} catch (error) {
+				if (!(error instanceof CompactionRefusedError)) throw error
+				return {
+					outcome: { outcome: 'refused', reason: error.reason.split('\n')[0]?.trim() ?? '' },
+				}
+			}
+		},
 		plugins: async (requestedCwd, sessionId) => {
 			if (closed) throw new Error('The connection is closed.')
 			const trust = deps.decideTrust({ cwd: requestedCwd, trustFlag: false })
@@ -5422,6 +5519,7 @@ export async function runAcpCommand(
 		supportsPromptAttachments: true,
 		supportsPromptOptions: true,
 		supportsPromptPasted: true,
+		supportsPromptCommands: true,
 		// Only the modes the configuration leaves open, so a client does not offer one
 		// the engine then refuses. `assertModeAllowed` below still holds the line.
 		// The list follows the folder this host was started in: Desktop starts one host per

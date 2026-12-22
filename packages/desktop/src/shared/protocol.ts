@@ -270,6 +270,11 @@ export interface DesktopSendOptions {
 	 * them apart from what the person typed; what the person sees does not change.
 	 */
 	pasted?: { start: number; end: number }[]
+	/**
+	 * The message is a line the person submitted to run one of their own commands. Without it a
+	 * message that starts with `/` is ordinary text.
+	 */
+	command?: boolean
 	effort?: ReasoningEffort
 	speed?: 'fast' | 'ultrafast'
 	permissionMode?: ReviewMode
@@ -278,6 +283,26 @@ export interface DesktopSendOptions {
 	 * absent follows the engine's saved setting. Never saved to the settings file.
 	 */
 	hypermode?: boolean
+}
+/** One of the person's own commands or skills, as `/` lists it. */
+export interface DesktopCommand {
+	name: string
+	description: string
+	source: 'user' | 'project' | 'skill' | 'plugin'
+	argumentHint?: string
+	/** `plugin:command`, a second spelling of a plugin's command. */
+	alias?: string
+	/** Why it cannot run; it is counted and not offered. */
+	problem?: string
+}
+export interface DesktopCommands {
+	commands: DesktopCommand[]
+	/** The engine summarises a conversation on request (`/compact`). */
+	compact: boolean
+}
+export interface DesktopCompaction {
+	outcome: 'done' | 'nothing' | 'refused'
+	reason?: string
 }
 /** What saving message settings answers: set only when the engine refused a mode change. */
 export interface DraftSaveResult {
@@ -2406,6 +2431,9 @@ export interface DesktopApi {
 		byteOffset?: number,
 	): Promise<SavedToolOutput>
 	turnRestoreSupport?(sessionId: string): Promise<{ redo: boolean; rewind: boolean }>
+	/** The person's own commands and skills for a project's conversation; empty where they cannot run. */
+	listCommands?(projectId: string, sessionId?: string): Promise<DesktopCommands>
+	compactConversation?(sessionId: string, instructions?: string): Promise<DesktopCompaction>
 	rewindCode?(
 		sessionId: string,
 		before: ForkPrompt,

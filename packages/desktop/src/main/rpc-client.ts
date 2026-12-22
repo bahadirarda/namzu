@@ -101,6 +101,9 @@ export class RuntimeClient extends EventEmitter {
 	private promptAttachments = false
 	private promptOptions = false
 	private promptPasted = false
+	private promptCommands = false
+	commandList = false
+	conversationCompaction = false
 	private retryLastTurn = false
 	supportsRetryLastTurn(): boolean {
 		return this.retryLastTurn
@@ -431,6 +434,10 @@ export class RuntimeClient extends EventEmitter {
 	supportsPromptPasted(): boolean {
 		return this.promptPasted
 	}
+	/** The engine runs the command a submitted line names. */
+	supportsPromptCommands(): boolean {
+		return this.promptCommands
+	}
 	supportsPromptAttachments(): boolean {
 		return this.promptAttachments
 	}
@@ -668,6 +675,7 @@ export class RuntimeClient extends EventEmitter {
 			? result.promptPermissionModes.filter((mode) => mode === 'bypass' || mode === 'classify')
 			: undefined
 		this.promptPasted = result.promptPasted === true
+		this.promptCommands = result.promptCommands === true
 		const offers = (group: OptionalExtensionGroup): boolean =>
 			OPTIONAL_EXTENSION_GROUPS[group].every((method) => result.extensions?.includes(method))
 		this.tasks = offers('tasks')
@@ -733,6 +741,8 @@ export class RuntimeClient extends EventEmitter {
 		this.turnUndo = offers('turnUndo')
 		this.turnRedo = offers('turnRedo')
 		this.turnRewind = offers('turnRewind')
+		this.commandList = offers('commandList')
+		this.conversationCompaction = offers('conversationCompaction')
 		this.agents = offers('agents')
 		this.agentMessage = offers('agentMessage')
 		this.agentPause = offers('agentPause')

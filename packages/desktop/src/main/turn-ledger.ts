@@ -23,6 +23,8 @@ export interface PendingMessage {
 	options?: Omit<DesktopSendOptions, 'attachmentIds'>
 	/** Pasted stretches of `prompt`, checked; sent only to an engine that sets them apart. */
 	pasted?: { start: number; end: number }[]
+	/** `prompt` was submitted to run one of the person's commands; it is never read into a running reply. */
+	command?: true
 }
 
 export interface LiveInputReceipt {

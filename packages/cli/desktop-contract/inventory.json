@@ -34,6 +34,7 @@
       "promptAttachments",
       "promptOptions",
       "promptPasted",
+      "promptCommands",
       "promptPermissionModes"
     ],
     "agentName": "namzu"
@@ -152,6 +153,12 @@
     ],
     "skillsList": [
       "namzu/skills/list"
+    ],
+    "commandList": [
+      "namzu/commands/list"
+    ],
+    "conversationCompaction": [
+      "namzu/conversations/compact"
     ],
     "skillsCatalog": [
       "namzu/skills/catalog",
@@ -385,6 +392,12 @@
     ]
   },
   "requestFields": {
+    "session/prompt": {
+      "optional": [
+        "command"
+      ],
+      "reason": "The line the person submitted to run one of their own commands, which the prompt starts with. Sent only to a host that announces promptCommands; without it a prompt that starts with / is ordinary text."
+    },
     "about": "Optional fields the application adds to a request's parameters. A host that does not know one ignores it.",
     "session/cancel": {
       "optional": ["keepCommands"],

@@ -139,6 +139,7 @@ import { ANSWER_QUESTION_METHOD } from './acp-desktop-question.js'
 import type { CliHarnessRuntime } from './acp-harness.js'
 import type { CliAcpRuntime } from './acp.js'
 import { historyAttachmentRefs, readHistoryAttachment } from './desktop-attachment-read.js'
+import type { CompactOutcome } from './desktop-commands.js'
 /** Scoped operator methods; ACP owns prompts, cancellation and review. */
 import {
 	COMMIT_METHOD,
@@ -3023,6 +3024,38 @@ export function createDesktopHostExtensions(
 		...scheduleEdit.methods,
 		/** Marketplaces and plugins for the Customize page: read, show, install, update, remove. */
 		...pluginActions.methods,
+		/** The person's own commands and skills, as `/` lists them; reads files, runs nothing. */
+		'namzu/commands/list': async (params: Record<string, unknown>) => {
+			if (Object.keys(params).some((key) => key !== 'sessionId'))
+				throw new Error('Invalid commands request.')
+			const id = params.sessionId === undefined ? undefined : await ownedReadSession(params)
+			if (pal() || !runtime.listCommands) return { commands: [] }
+			return { commands: await runtime.listCommands(cwd, id) }
+		},
+		/** `/compact`: summarise the conversation now, holding it as a turn does. */
+		...(runHostPrompt && runtime.compactConversation
+			? {
+					'namzu/conversations/compact': async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => key !== 'sessionId' && key !== 'instructions'))
+							throw new Error('Invalid summary request.')
+						const instructions =
+							params.instructions === undefined ? undefined : text(params, 'instructions', 4_000)
+						if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+						const id = await ownedSession(params)
+						let outcome: CompactOutcome = { outcome: 'nothing' }
+						const settled = await runHostPrompt(id, undefined, async (request) => {
+							const result = await runtime.compactConversation?.(request, instructions)
+							if (result) outcome = result.outcome
+							return {
+								stopReason: 'end_turn',
+								...(result?.history ? { history: result.history } : {}),
+							}
+						})
+						if (settled.stopReason === 'cancelled') throw new Error('The summary was stopped.')
+						return outcome
+					},
+				}
+			: {}),
 		/** The skills this folder's engine finds, names and tiers only; reads files, runs nothing. */
 		'namzu/skills/list': async (params: Record<string, unknown> = {}) => {
 			if (

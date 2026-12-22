@@ -79,6 +79,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 		'namzu/mcp/remove-user-server',
 	],
 	skillsList: ['namzu/skills/list'],
+	commandList: ['namzu/commands/list'],
+	conversationCompaction: ['namzu/conversations/compact'],
 	skillsCatalog: ['namzu/skills/catalog', 'namzu/skills/files', 'namzu/skills/read_file'],
 	/** Read, edit and copy a custom skill. */
 	skillsChange: ['namzu/skills/change'],

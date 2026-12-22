@@ -1,13 +1,16 @@
+import type { DesktopCommand } from '../shared/protocol.js'
 import type { SlashEntry } from './composer-menu-model.js'
 
 /**
- * The rows of the "/" menu that run today. Every one is something this window already does, so
+ * The window's own rows of the "/" menu. Every one is something this window already does, so
  * choosing it never starts a reply. A row whose condition does not hold is left out, never greyed:
- * the caller gives a handler only for the rows that can run right now.
+ * the caller gives a handler only for the rows that can run right now. The person's own commands
+ * and skills are listed after these (`ownRows`).
  */
 export type SlashId =
 	| 'btw'
 	| 'fork'
+	| 'compact'
 	| 'mcp'
 	| 'plugins'
 	| 'model'
@@ -52,6 +55,9 @@ export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
 		argHint: '[question]',
 	}),
 	def('fork', 'Fork this conversation into a new one', true),
+	def('compact', 'Summarise the conversation so far to make room', true, {
+		argHint: '[what to keep]',
+	}),
 	def('mcp', "See this project's tool servers", false, { aliases: ['tools'] }),
 	def('plugins', 'See and switch plugins', false),
 	def('model', 'Choose the model for the next message', false),
@@ -123,6 +129,39 @@ export function slashRows(
 		rows.push({ ...definition, run })
 	}
 	return rows
+}
+
+/** A row of the person's own: choosing it only writes "/name ", and sending that line runs it. */
+export interface OwnSlashRow extends SlashEntry {
+	readonly own: true
+}
+
+const OWN_TAGS: Record<DesktopCommand['source'], string> = {
+	user: 'yours',
+	project: 'project',
+	skill: 'skill',
+	plugin: 'plugin',
+}
+
+/**
+ * The person's commands and skills that can run, without those a window row's name already takes:
+ * the window's row is what that line runs.
+ */
+export function ownRows(
+	commands: readonly DesktopCommand[],
+	taken: readonly SlashEntry[],
+): OwnSlashRow[] {
+	const used = new Set(taken.flatMap((row) => [row.name, ...(row.aliases ?? [])]))
+	return commands
+		.filter((command) => !command.problem && !used.has(command.name))
+		.map((command) => ({
+			own: true,
+			name: command.name,
+			tooltip: command.description || 'No description',
+			tag: OWN_TAGS[command.source],
+			...(command.alias ? { aliases: [command.alias] } : {}),
+			...(command.argumentHint ? { argHint: command.argumentHint } : {}),
+		}))
 }
 
 /** True when the new-conversation screen has rows it left out, so the menu says more come later. */

@@ -48,6 +48,7 @@ import type {
 	ComposerModelSettings,
 	PalComputerView as ComputerState,
 	ConversationView,
+	DesktopCommands,
 	DesktopEvent,
 	DraftSettings,
 	ForkPrompt,
@@ -121,6 +122,7 @@ import { changedPaths, commitButtonState } from './commit-model.js'
 import { unlessSlow } from './compare-reply.js'
 import type { AddMenuToolServers } from './composer-add-menu.js'
 import { historyEntries } from './composer-history.js'
+import { commandNamed } from './composer-menu-model.js'
 import { closedModeFallback, offeredPermissionModes } from './composer-permissions.js'
 import type { ComposerPluginInventory } from './composer-plugins.js'
 import { Composer } from './composer.js'
@@ -2258,6 +2260,27 @@ export function App({
 		? 'namzu'
 		: (harnessView?.selected ?? conversation?.harness ?? 'namzu')
 	const externalHarness = permissionEngine !== 'namzu'
+	// The person's own commands and skills, for the "/" list; read again each time that list opens.
+	const [ownCommands, setOwnCommands] = useState<{ key: string; value: DesktopCommands }>()
+	const commandsWanted = Boolean(project?.trusted) && !palConversation && !externalHarness
+	const commandsKey = `${project?.id ?? ''}:${sessionId}`
+	const commandsKeyRef = useRef(commandsKey)
+	commandsKeyRef.current = commandsKey
+	const projectIdForCommands = project?.id
+	const loadCommands = useCallback(() => {
+		if (!commandsWanted || !projectIdForCommands || !api.listCommands) return
+		const key = `${projectIdForCommands}:${sessionId}`
+		api.listCommands(projectIdForCommands, sessionId || undefined).then(
+			(value) => {
+				if (commandsKeyRef.current === key) setOwnCommands({ key, value })
+			},
+			// The window's own rows stay; the next opening of the list reads again.
+			() => undefined,
+		)
+	}, [api, commandsWanted, projectIdForCommands, sessionId])
+	useEffect(() => loadCommands(), [loadCommands])
+	const listedCommands =
+		commandsWanted && ownCommands?.key === commandsKey ? ownCommands.value : undefined
 	const sessionWork = externalHarness
 		? ({ state: 'unavailable' } as const)
 		: freshBackgroundWorkStatus(backgroundWork[sessionId])
@@ -7685,6 +7708,38 @@ export function App({
 		if (activeSession.current === from) putMessageBack(restored.text)
 		await attached.reload(from)
 	}
+	/**
+	 * Whether a line the person submits runs one of their commands, asked at the moment it is sent.
+	 * A long paste at its start is only text.
+	 */
+	const runsCommand = async (
+		line: string,
+		pasted: readonly { start: number }[],
+		target: string,
+	): Promise<boolean> => {
+		if (!line.startsWith('/') || !commandsWanted || !project || !api.listCommands) return false
+		if (pasted.some((range) => range.start === 0)) return false
+		const { commands } = await api.listCommands(project.id, target)
+		return commandNamed(commands, line) !== undefined
+	}
+	/** `/compact`: the engine summarises the conversation now, and says what came of it. */
+	const summarise = async (target: string, keep: string) => {
+		const working = notify('Summarising the conversation…', { timeoutMs: 0 })
+		try {
+			const result = await api.compactConversation?.(target, keep || undefined)
+			if (result?.outcome === 'nothing') announce('There is nothing to summarise yet.')
+			else if (result?.outcome === 'refused')
+				announce(
+					result.reason
+						? `A hook refused the summary: ${result.reason}`
+						: 'A hook refused the summary.',
+				)
+			else if (result)
+				announce('Conversation summarised. Your next message goes on from the summary.')
+		} finally {
+			dismissNotice(working)
+		}
+	}
 	const online = useOnline()
 	const [heldSend, setHeldSend] = useState<string | undefined>()
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
@@ -7810,6 +7865,8 @@ export function App({
 					options: settings,
 				}),
 			)
+			const command = await runsCommand(prompt, pastedRanges, target)
+			const sent = command ? { ...options, command: true } : options
 			const admission = {
 				prompt,
 				editRevision: targetEditRevision,
@@ -7818,6 +7875,8 @@ export function App({
 			}
 			const currentSender = api.sendCurrent
 			const usingCurrent =
+				// A command starts a message of its own, after the reply that is running.
+				!command &&
 				delivery === 'current' &&
 				thread.running &&
 				thread.liveInputSupported &&
@@ -7830,9 +7889,9 @@ export function App({
 				await savedSettings.applyModel(destination, () => applyRoute(destination, route, autoNow))
 			}
 			if (usingCurrent && currentSender) {
-				const result = await currentSender(target, prompt, options)
+				const result = await currentSender(target, prompt, sent)
 				if (result === 'queued') draftAdmissions.current.delete(target)
-			} else await api.send(target, prompt, options)
+			} else await api.send(target, prompt, sent)
 			submitted = true
 			pasteRanges.current.delete(owner)
 			attached.consume(target, attachmentIds)
@@ -8035,6 +8094,7 @@ export function App({
 			...settings,
 			effort: effortToSend(capabilities, settings.effort),
 			attachmentIds: [],
+			...((await runsCommand(prompt, [], sessionId)) ? { command: true } : {}),
 		})
 		follow.current = true
 		transcriptScroll.pinNow()
@@ -9064,6 +9124,17 @@ export function App({
 					key: crypto.randomUUID(),
 				})
 		if (offered.has('fork')) slashHandlers.fork = runAction('fork')
+		if (listedCommands?.compact && conversation && api.compactConversation) {
+			const target = conversation.id
+			slashHandlers.compact = (argument) => {
+				const keep = argument.trim()
+				if (thread.running) {
+					announce('Wait for the reply to finish, then summarise.')
+					return `/compact ${keep}`.trim()
+				}
+				void act(() => summarise(target, keep))
+			}
+		}
 		if (offered.has('rename'))
 			slashHandlers.rename = (argument) => {
 				const title = argument.trim()
@@ -11351,6 +11422,8 @@ export function App({
 							<Composer
 								modelMenuRequest={modelMenuRequest}
 								slashHandlers={slashHandlers}
+								userCommands={listedCommands?.commands}
+								onCommandsWanted={loadCommands}
 								loadProjectFiles={
 									filesEnabled && api.projectFileIndex
 										? (id) =>

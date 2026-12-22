@@ -65,6 +65,8 @@ export interface AcpInitializeResult {
 	readonly promptOptions?: boolean
 	/** True only when this host sets `pasted` ranges of a prompt apart from the person's own words. */
 	readonly promptPasted?: boolean
+	/** True only when this host runs the command a prompt's `command` line names. */
+	readonly promptCommands?: boolean
 	/**
 	 * The review modes beyond the original five (`prompt`, `plan`,
 	 * `accept-edits`, `auto`, `strict`) that this host applies per prompt:
@@ -282,6 +284,13 @@ export interface AcpSessionPromptParams {
 	 * advertises `promptPasted`; a prompt that is plain text omits it.
 	 */
 	readonly pasted?: readonly AcpPastedRange[]
+	/**
+	 * The line the person sent to run one of their own commands, `/name arguments`;
+	 * `prompt` starts with it. Sent only to a host that advertises `promptCommands`,
+	 * and only for a line the person submitted themselves: without it a prompt that
+	 * starts with `/` is an ordinary message.
+	 */
+	readonly command?: string
 }
 
 /** One pasted stretch of a prompt. */

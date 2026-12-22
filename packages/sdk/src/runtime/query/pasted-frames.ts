@@ -81,22 +81,25 @@ export function framePastedContent(message: UserMessage): string {
 
 /**
  * What the model reads of a user message: its pasted ranges framed, behind the
- * line saying when it was sent. Both are built from what is stored with the
- * message, so the same history gives the same bytes on every request.
+ * line saying when it was sent, and in front of the instructions of the command
+ * it names. All of it is built from what is stored with the message, so the same
+ * history gives the same bytes on every request.
  */
 export function userMessageForRequest(message: UserMessage): string {
 	const framed = framePastedContent(message)
-	return message.timeNote ? `${message.timeNote}\n${framed}` : framed
+	const timed = message.timeNote ? `${message.timeNote}\n${framed}` : framed
+	return message.commandText ? `${timed}\n\n${message.commandText}` : timed
 }
 
 /**
- * The request's messages with pasted text framed and the time line in place.
- * Messages with neither come back as the same objects, and the array itself
+ * The request's messages with pasted text framed, the time line and a command's
+ * instructions in place. Messages with none of these come back as the same objects, and the array itself
  * when none has one.
  */
 export function framePastedMessages(messages: Message[]): Message[] {
 	const noted = (m: Message): m is UserMessage =>
-		m.role === 'user' && (m.pasted !== undefined || m.timeNote !== undefined)
+		m.role === 'user' &&
+		(m.pasted !== undefined || m.timeNote !== undefined || m.commandText !== undefined)
 	if (!messages.some(noted)) return messages
 	return messages.map((m) => (noted(m) ? { ...m, content: userMessageForRequest(m) } : m))
 }

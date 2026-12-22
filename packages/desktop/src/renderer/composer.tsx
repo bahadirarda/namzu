@@ -14,6 +14,7 @@ import { starterDraft } from '../shared/project-threads.js'
 import type {
 	AttachmentView,
 	ComposerModelSettings,
+	DesktopCommand,
 	DesktopSendOptions,
 	HarnessView,
 	PermissionResponse,
@@ -111,7 +112,14 @@ import { isMaterialPaste } from './paste-ranges.js'
 import type { PendingMessages } from './pending-messages.js'
 import { usePresence } from './presence.js'
 import { DEFAULT_HOME_HEADING } from './project-home.js'
-import { type SlashHandlers, type SlashRow, slashRows, slashRowsHeldBack } from './slash-actions.js'
+import {
+	type OwnSlashRow,
+	type SlashHandlers,
+	type SlashRow,
+	ownRows,
+	slashRows,
+	slashRowsHeldBack,
+} from './slash-actions.js'
 import { Button } from './ui/button.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 import { Textarea } from './ui/textarea.js'
@@ -144,6 +152,7 @@ const REVIEW_WORDS: Record<ProjectPrView['review'], string> = {
 }
 
 const DEFAULT_STARTERS = ['Explore this project', 'Review a change', 'Plan a task'] as const
+const NO_COMMANDS: readonly DesktopCommand[] = []
 
 /** Whether this run has already told the person how to take a suggestion. */
 let suggestionHintGiven = false
@@ -243,6 +252,8 @@ export function Composer({
 	speechStatus,
 	surface,
 	slashHandlers,
+	userCommands = NO_COMMANDS,
+	onCommandsWanted,
 	loadProjectFiles,
 	toolServers,
 	modelMenuRequest = 0,
@@ -251,6 +262,10 @@ export function Composer({
 	modelMenuRequest?: number
 	/** What the "/" list can run here; a command without a handler is not listed. */
 	slashHandlers?: SlashHandlers
+	/** The person's own commands and skills, listed after the window's rows; picking one writes it. */
+	userCommands?: readonly DesktopCommand[]
+	/** The "/" menu opened: the list of the person's commands is read again. */
+	onCommandsWanted?: () => void
 	/** Reads the project's file list for the "@" list; absent where files cannot be named. */
 	loadProjectFiles?: (projectId: string) => Promise<{ paths: string[]; truncated: boolean }>
 	/** The plus menu's tool server list; absent where the project has none to show. */
@@ -622,8 +637,17 @@ export function Composer({
 		[handlers, centered],
 	)
 	const moreLater = slashRowsHeldBack(handlers, centered)
+	const listed = useMemo<readonly (SlashRow | OwnSlashRow)[]>(
+		() => [...rows, ...ownRows(userCommands, rows)],
+		[rows, userCommands],
+	)
 	const query = commandsEnabled && focused ? slashQuery(draft, caret) : null
-	const matches = useMemo(() => (query === null ? [] : filterSlash(rows, query)), [rows, query])
+	const matches = useMemo(() => (query === null ? [] : filterSlash(listed, query)), [listed, query])
+	const slashAsked = query !== null
+	// biome-ignore lint/correctness/useExhaustiveDependencies: read once each time the menu is asked for, not on every render.
+	useEffect(() => {
+		if (slashAsked) onCommandsWanted?.()
+	}, [slashAsked])
 	const slashKey = `s:${query}`
 	const slashOpen = query !== null && matches.length > 0 && dismissed !== slashKey
 	const slashIndex = Math.min(highlight.key === slashKey ? highlight.index : 0, matches.length - 1)
@@ -706,7 +730,7 @@ export function Composer({
 		setHintFor(suggestionShown)
 	}, [suggestionShown])
 	const mirror =
-		(commandsEnabled ? mirrorParts(rows, draft, slashOpen) : null) ??
+		(commandsEnabled ? mirrorParts(listed, draft, slashOpen) : null) ??
 		(livePicked.length > 0 ? { command: '', rest: draft } : null) ??
 		(suggestionShown ? { command: '', rest: '', ghost: suggestionShown } : null)
 	// A window that changes size moves where a list belongs.
@@ -785,11 +809,12 @@ export function Composer({
 			setCaret(back.length)
 		}
 	}
-	const pickRow = (row: SlashRow) => {
-		const pick = pickSlash(row)
+	const pickRow = (row: SlashRow | OwnSlashRow) => {
+		// The person's own command never runs from the list: sending the written line does.
+		const pick = 'own' in row ? { text: `/${row.name} `, run: false } : pickSlash(row)
 		setWalk(null)
 		setDismissed(null)
-		if (pick.run) {
+		if (pick.run && !('own' in row)) {
 			onDraftChange('')
 			setCaret(0)
 			runRow(row, '')
@@ -1806,9 +1831,13 @@ export function Composer({
 							onHighlight={(index) => setHighlight({ key: slashKey, index })}
 							onPick={pickRow}
 							note={
-								moreLater && query === ''
-									? 'More commands appear once the conversation starts'
-									: undefined
+								query !== ''
+									? undefined
+									: userCommands.some((command) => command.problem)
+										? 'Some of your commands could not be loaded'
+										: moreLater
+											? 'More commands appear once the conversation starts'
+											: undefined
 							}
 						/>
 					)}
