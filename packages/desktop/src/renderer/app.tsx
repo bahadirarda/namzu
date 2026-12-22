@@ -7464,6 +7464,16 @@ export function App({
 			? { onResume: () => void act(() => api.resumeQueued?.(sessionId) ?? Promise.resolve()) }
 			: {}),
 		onRecover: (id) => void act(() => editQueued(id)),
+		...(sessionId && api.runInBackground
+			? {
+					onRunInBackground: (row) =>
+						void act(async () => {
+							await api.runInBackground?.(sessionId)
+							// One already in the reply is read as soon as the command is out of the way.
+							if (row.kind === 'queued') await api.sendNow?.(sessionId, row.id)
+						}),
+				}
+			: {}),
 		...(sessionId ? { onSendAgain: (id: string) => void act(() => sendAgain(id)) } : {}),
 		onPutBack: (id) => putBack(id),
 	}

@@ -409,6 +409,12 @@ export function createWorkspacePaneApi(
 						invoke(() => base.sendNow?.(owner, itemId) ?? Promise.resolve(), [owner]),
 				}
 			: {}),
+		...(base.runInBackground
+			? {
+					runInBackground: (owner: string) =>
+						invoke(() => base.runInBackground?.(owner) ?? Promise.resolve(), [owner]),
+				}
+			: {}),
 		...(base.resumeQueued
 			? {
 					resumeQueued: (owner: string) =>

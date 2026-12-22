@@ -135,6 +135,8 @@ export interface ThreadState {
 	liveInputSupported: boolean
 	/** The model the running reply was started on. */
 	replyModel?: ReplyModel
+	/** The engine can move a command the reply waits on to the background. */
+	commandsMovable?: true
 	queued: string[]
 	queuedItems: QueuedMessageView[]
 	/** Accepted current-turn input remains distinct from a started next-turn prompt. */
@@ -1088,6 +1090,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				: thread.liveInputs.filter((item) => item.status !== 'delivered'),
 			liveInputSupported: event.liveInputSupported === true,
 			replyModel: event.replyModel,
+			commandsMovable: event.commandsMovable,
 			activity: event.running ? thread.activity : undefined,
 			providerWait: event.running ? thread.providerWait : undefined,
 			activeToolIds: event.running ? thread.activeToolIds : [],

@@ -326,6 +326,9 @@
     "browserRevoke": [
       "namzu/session/revoke-browser"
     ],
+    "backgroundCommands": [
+      "namzu/jobs/background"
+    ],
     "pals": [
       "namzu/pals/list",
       "namzu/pals/get",

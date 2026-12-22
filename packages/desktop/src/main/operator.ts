@@ -11894,6 +11894,11 @@ export class Operator {
 				!session.view.palId &&
 				(!session.view.harness || session.view.harness === 'namzu') &&
 				session.client.supportsLiveInput(),
+			...(session.running &&
+			(!session.view.harness || session.view.harness === 'namzu') &&
+			session.client.supportsBackgroundCommands?.()
+				? { commandsMovable: true as const }
+				: {}),
 			...(session.projection.stopReason === 'error'
 				? !session.hasPrompted
 					? { retryLastTurnUnavailable: 'Send your saved draft from the message box.' }
@@ -12855,6 +12860,24 @@ export class Operator {
 		if (itemId !== undefined) return session.queue.find((item) => item.id === itemId)
 		const sendable = session.queue.filter((item) => !blocked(item))
 		return sendable.find(willRun) ?? sendable[0]
+	}
+	/**
+	 * Moves the command the running reply is waiting on to the background, on the person's press: it
+	 * carries on there, listed and stoppable, and the reply can take their message.
+	 */
+	async runInBackground(sessionId: string): Promise<void> {
+		const session = this.session(sessionId)
+		if (!session.running) return
+		if (!session.client.supportsBackgroundCommands?.())
+			throw new ExpectedHostAnswer('Update Namzu to move a running command to the background.')
+		const result = (await session.client.request('namzu/jobs/background', {
+			sessionId: session.runtimeSessionId,
+		})) as { moved?: unknown }
+		if (typeof result?.moved !== 'number' || result.moved < 1)
+			throw new ExpectedHostAnswer(
+				'That command can’t move to the background yet. Try again in a moment.',
+			)
+		this.backgroundWork.invalidate(session.view.id)
 	}
 	/** Releases the parked messages: they run in order, after the reply that runs now if there is one. */
 	async resumeQueued(sessionId: string): Promise<void> {

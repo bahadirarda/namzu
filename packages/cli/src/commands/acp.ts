@@ -495,6 +495,7 @@ type AcpLiveSession = Pick<
 	| 'jobs'
 	| 'readJob'
 	| 'stopJob'
+	| 'foreground'
 	| 'stopSubagent'
 	| 'threadFields'
 	| 'threadsWithoutConversation'
@@ -1148,6 +1149,8 @@ export interface CliAcpRuntime {
 	jobs(sessionId: string): readonly import('@namzu/sdk').BackgroundJob[]
 	readJob(sessionId: string, jobId: string): unknown
 	stopJob(sessionId: string, jobId: string): Promise<unknown>
+	/** Moves the commands a conversation is waiting on to the background; how many moved. */
+	backgroundForeground?(sessionId: string): number
 	/**
 	 * Delegates to whichever session's own event is being rendered RIGHT NOW
 	 * — never "whichever session's `prompt` call is live", which two
@@ -5098,6 +5101,8 @@ export function createCliAcpRuntime(
 			if (!session?.stopJob) throw new Error('This conversation has no background shell.')
 			return await session.stopJob(jobId)
 		},
+		backgroundForeground: (sessionId) =>
+			records.get(sessionId)?.session.foreground?.background('message') ?? 0,
 		close: async () => {
 			closed = true
 			for (const controller of screenVoiceCalls.values()) controller.abort()

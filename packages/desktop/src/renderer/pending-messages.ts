@@ -1,6 +1,7 @@
 import type { ThreadState } from '../shared/projection.js'
 import type { AttachmentView } from '../shared/protocol.js'
 import { replyModelName, sameRoute } from '../shared/reply-model.js'
+import { shortCommand } from './tool-transcript-presentation.js'
 
 /**
  * Messages typed while a reply runs, as the rows drawn at the end of the conversation. The ones sent
@@ -19,6 +20,8 @@ export interface PendingRow {
 	editable: boolean
 	/** The note is drawn, not only read out. */
 	shows?: true
+	/** It waits behind a command that can be moved to the background. */
+	movable?: true
 	/** Held back until the person runs it. */
 	paused?: true
 	/** It cannot be sent as it is: its words can go back into the box. */
@@ -53,9 +56,33 @@ function holdText(thread: Pick<ThreadState, 'running' | 'stopReason'>): string {
 	return 'Paused. Nothing is sent until you resume'
 }
 
+/** The command the reply is running and waiting for, if it is one. */
+function waitingCommand(
+	thread: Pick<ThreadState, 'running'> &
+		Partial<Pick<ThreadState, 'tools' | 'activeToolIds' | 'permissions'>>,
+): string | undefined {
+	// A request open on the person is what holds the reply then, not a command.
+	if (!thread.running || thread.permissions?.length) return undefined
+	for (const id of thread.activeToolIds ?? []) {
+		const tool = thread.tools?.[id]
+		if (tool?.status !== 'pending') continue
+		for (const view of [tool.callView, tool.view]) {
+			if (view?.kind === 'terminal' && view.command) return shortCommand(view.command, 48)
+			if (view?.kind !== 'generic' || view.facts?.kind !== 'command') continue
+			if (!view.facts.background && view.facts.command) return shortCommand(view.facts.command, 48)
+		}
+	}
+	return undefined
+}
+
 export function pendingMessages(
 	thread: Pick<ThreadState, 'running' | 'stopReason' | 'liveInputs' | 'queuedItems'> &
-		Partial<Pick<ThreadState, 'permissions' | 'replyModel'>>,
+		Partial<
+			Pick<
+				ThreadState,
+				'permissions' | 'replyModel' | 'tools' | 'activeToolIds' | 'commandsMovable'
+			>
+		>,
 ): PendingMessages {
 	const steers: PendingRow[] = thread.running
 		? thread.liveInputs
@@ -97,8 +124,18 @@ export function pendingMessages(
 						}),
 	}))
 	const paused = queued.some((row) => row.paused)
+	const command = waitingCommand(thread)
+	const behindCommand = (row: PendingRow): PendingRow =>
+		command && !row.paused && !row.recover && row.note !== UNCONFIRMED_NOTE
+			? {
+					...row,
+					note: `Waiting for ${command}`,
+					shows: true,
+					...(thread.commandsMovable ? { movable: true as const } : {}),
+				}
+			: row
 	return {
-		rows: [...steers, ...queued],
+		rows: [...steers, ...queued].map(behindCommand),
 		...(paused ? { hold: holdText(thread), resumable: true as const } : {}),
 	}
 }

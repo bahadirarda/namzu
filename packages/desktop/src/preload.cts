@@ -503,6 +503,7 @@ const api: DesktopApi = {
 	removeQueued: (id, itemId) => invoke('removeQueued', id, itemId),
 	sendNow: (id, itemId) => invoke('sendNow', id, itemId),
 	resumeQueued: (id) => invoke('resumeQueued', id),
+	runInBackground: (id) => invoke('runInBackground', id),
 	updateQueued: (id, itemId, prompt) => invoke('updateQueued', id, itemId, prompt),
 	respondPermission: (id, request, response) => invoke('respondPermission', id, request, response),
 	allowPermissionFolder: (id, request) => invoke('allowPermissionFolder', id, request),

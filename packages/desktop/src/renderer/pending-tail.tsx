@@ -16,6 +16,8 @@ export interface PendingActions {
 	/** For a message that was not sent: send it, or move it back into the box. */
 	onSendAgain?: (id: string) => void
 	onPutBack?: (id: string) => void
+	/** Move the command in the way to the background, and send this message now. */
+	onRunInBackground?: (row: PendingRow) => void
 	/** Release every parked message. Absent in an older shell. */
 	onResume?: () => void
 	/** For a message that cannot be sent as it is: take its words back into the box. */
@@ -106,10 +108,12 @@ export function PendingTail({
 		<section className="pending-tail" aria-label="Messages waiting to be read" data-pending-tail>
 			{rows.map((row) => {
 				const editingRow = editing === row.id && row.editable
-				const sendNow = actions.canSendNow && row.kind === 'queued' && !row.recover
+				const background = row.movable === true && actions.onRunInBackground !== undefined
+				// The one button does both when a command is in the way.
+				const sendNow = !background && actions.canSendNow && row.kind === 'queued' && !row.recover
 				const notSent = row.kind === 'not-sent'
 				// A message already going into the reply has nothing to press: no empty row under it.
-				const actionRow = showsNote(row) || sendNow || row.editable
+				const actionRow = showsNote(row) || sendNow || background || row.editable
 				const title =
 					row.recover && row.note === UNCONFIRMED_NOTE
 						? 'It may already have reached Namzu. Check the answer before you send it again.'
@@ -148,6 +152,17 @@ export function PendingTail({
 						{!editingRow && actionRow && (
 							<div className="pending-actions">
 								<span className={showsNote(row) ? 'pending-note' : 'sr-only'}>{row.note}</span>
+								{background && (
+									<Button
+										variant="ghost-muted"
+										size="xs"
+										aria-label={`Run the command in the background and send now: ${row.text.slice(0, 40)}`}
+										disabled={actions.disabled}
+										onClick={() => actions.onRunInBackground?.(row)}
+									>
+										Run in background and send now
+									</Button>
+								)}
 								{sendNow && (
 									<Button
 										variant="ghost-muted"

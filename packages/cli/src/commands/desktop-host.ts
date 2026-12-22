@@ -3723,5 +3723,8 @@ export function createDesktopHostExtensions(
 			runtime.readJob(await ownedReadSession(params), text(params, 'jobId')),
 		'namzu/jobs/stop': async (params: Record<string, unknown>) =>
 			runtime.stopJob(await ownedSession(params), text(params, 'jobId')),
+		'namzu/jobs/background': async (params: Record<string, unknown>) => ({
+			moved: runtime.backgroundForeground?.(await ownedSession(params)) ?? 0,
+		}),
 	}
 }

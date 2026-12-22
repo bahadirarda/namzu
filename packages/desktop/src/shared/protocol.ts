@@ -1309,6 +1309,8 @@ export type DesktopEvent = (
 			sessionId: string
 			running: boolean
 			liveInputSupported?: boolean
+			/** The engine can move a command the reply waits on to the background. */
+			commandsMovable?: true
 			/** The model the running reply was started on. */
 			replyModel?: ReplyModel
 			retryLastTurnUnavailable?: string
@@ -2460,6 +2462,8 @@ export interface DesktopApi {
 	sendNow?(sessionId: string, itemId?: string): Promise<void>
 	/** Release the parked messages: they run in order. Absent in an older shell. */
 	resumeQueued?(sessionId: string): Promise<void>
+	/** Move the command the running reply waits on to the background. Absent in an older shell. */
+	runInBackground?(sessionId: string): Promise<void>
 	/** Change the text of a waiting message in place. It cannot change one that has gone out. */
 	updateQueued?(sessionId: string, itemId: string, prompt: string): Promise<void>
 	respondPermission(
