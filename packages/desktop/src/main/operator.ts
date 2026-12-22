@@ -5,6 +5,7 @@ import {
 	lstat,
 	mkdir,
 	open as openFile,
+	readFile,
 	readdir,
 	realpath,
 	rename as renameEntry,
@@ -25,7 +26,11 @@ import {
 	MAX_ATTACHMENT_COUNT,
 	MAX_STORED_ATTACHMENT_BYTES,
 } from '../shared/attachment-limits.js'
-import { splitAttachmentWrapper } from '../shared/attachment-wrapper.js'
+import {
+	attachedDocuments,
+	attachedTexts,
+	splitAttachmentWrapper,
+} from '../shared/attachment-wrapper.js'
 import { needsYouIds } from '../shared/attention-state.js'
 import type { BackgroundWorkStatus } from '../shared/background-work-protocol.js'
 import {
@@ -278,6 +283,7 @@ import type {
 	ProviderTestResult,
 	ProviderView,
 	QueuedMessageView,
+	ReopenedMessage,
 	SavedToolOutput,
 	ScheduledRunOpening,
 } from '../shared/protocol.js'
@@ -653,6 +659,8 @@ interface ConversationRecord {
 	preparing?: SendPreparation
 	/** The message the reply being started is for, until the engine is asked: kept on disk meanwhile. */
 	starting?: PendingMessage
+	/** An edited message whose turn the engine has not been seen to start yet. */
+	replacing?: Replacing
 	/** The model the reply that runs now was started on, when this window chose it. */
 	replyRoute?: MessageRoute
 	/** The settings of the last message the person sent: a turn started for a finished workflow keeps them. */
@@ -695,6 +703,17 @@ interface ConversationRecord {
 	}
 	restorePending?: boolean
 }
+/** The exchange an edited message takes the place of, as the saved history names it. */
+interface Replacing {
+	/** The old and the new message, by their ids in the transcript. */
+	old: string
+	by: string
+	userOrdinal: number
+	/** The old message's id in the engine's log; one copied from another conversation has none. */
+	durableId?: string
+}
+/** Sent messages whose files are kept, so that editing one can bring them back. */
+const KEPT_SENT_MESSAGES = 8
 interface Conversation extends ConversationRecord {
 	readonly turn: TurnLedger
 	readonly running: boolean
@@ -768,6 +787,26 @@ export function checkedProjectChanges(value: unknown): ProjectChangesView | null
 function isEmptyProviderList(value: unknown): boolean {
 	const available = (value as { available?: unknown } | null)?.available
 	return Array.isArray(available) && available.length === 0
+}
+
+/**
+ * The id the engine's log holds for a saved message. A message copied from another conversation has
+ * none; the history names it by its place and words instead.
+ */
+function loggedId(row: ChatMessage): string | undefined {
+	return row.messageId?.startsWith('summary:') ? undefined : row.messageId
+}
+
+/** The history shows a sent message's files as lines after its words. */
+function matchesSavedPrompt(prompt: ChatMessage, row: ChatMessage): boolean {
+	if (prompt.text === row.text) return true
+	if (!prompt.attachments?.length) return false
+	const typed = splitAttachmentWrapper(row.text, 'fork').text
+	return (
+		prompt.text === typed ||
+		// Documents are named by a line of their own after the words.
+		attachedDocuments(typed).text.trim() === prompt.text.trim()
+	)
 }
 
 function withoutControls(value: string): string {
@@ -1124,6 +1163,11 @@ export class Operator {
 		{ draft: string; draftSettings?: DraftSettings }
 	>()
 	private readonly attachmentFiles = new Map<string, OwnedAttachment>()
+	/** The last message the engine took from each conversation, with its files. Memory only. */
+	private readonly lastSent = new Map<
+		string,
+		{ messageId: string; files: OwnedAttachment[]; pasted?: PendingMessage['pasted'] }
+	>()
 	private readonly attachmentPreviews = new AttachmentPreviewBudget()
 	private readonly changingPlugins = new Set<string>()
 	/** Conversations closing a paused turn: the one admission that may put its message back. */
@@ -6285,11 +6329,6 @@ export class Operator {
 		const durable = history.messages.filter(
 			(message) => message.role === 'user' && message.hidden !== true,
 		)
-		const matchesText = (prompt: ChatMessage, row: ChatMessage | undefined) =>
-			row !== undefined &&
-			(prompt.text === row.text ||
-				(Boolean(prompt.attachments?.length) &&
-					prompt.text === splitAttachmentWrapper(row.text, 'fork').text))
 		let row = durable.find((message) => message.messageId === selected.messageId)
 		if (selected.messageId.startsWith('live:')) {
 			// Live prompts have local ids until their journal rows are read. Match the
@@ -6302,7 +6341,7 @@ export class Operator {
 					const match = durable[offset + index]
 					return (
 						match &&
-						matchesText(prompt, match) &&
+						matchesSavedPrompt(prompt, match) &&
 						(!prompt.messageId ||
 							prompt.messageId.startsWith('live:') ||
 							prompt.messageId === match.messageId)
@@ -6312,7 +6351,7 @@ export class Operator {
 				throw changed()
 			row = durable[offset + before.userOrdinal]
 		}
-		if (!row || row.userOrdinal === undefined || !matchesText(selected, row)) throw changed()
+		if (!row || row.userOrdinal === undefined || !matchesSavedPrompt(selected, row)) throw changed()
 		this.assertDraftSpace(selected.text)
 		return { userOrdinal: row.userOrdinal, expectedText: row.text, composerText: selected.text }
 	}
@@ -10565,6 +10604,17 @@ export class Operator {
 		if (typeof prompt !== 'string' || (!prompt.trim() && !files.length) || prompt.length > 50_000)
 			throw new ExpectedHostAnswer('Enter a message under 50,000 characters.')
 		const pasted = readPastedRanges(options?.pasted, prompt)
+		const replaces = options?.replaces
+		if (replaces !== undefined) {
+			if (typeof replaces !== 'string' || !replaces || replaces.length > 200)
+				throw new Error('Invalid message to replace.')
+			if (session.running)
+				throw new ExpectedHostAnswer('Wait for the reply to finish. Your message is kept.')
+			if (!this.canReplace(session))
+				throw new ExpectedHostAnswer(
+					'This message can’t be replaced here. Cancel the edit to send it as a new one.',
+				)
+		}
 		const named = options?.submissionId
 		const captured: PendingMessage = {
 			id:
@@ -10579,6 +10629,7 @@ export class Operator {
 			files,
 			draftRevision: session.draftRevision ?? 0,
 			...(pasted.length ? { pasted } : {}),
+			...(replaces ? { replaces } : {}),
 			...(options || session.view.palId
 				? {
 						options: resolveComposerSendOptions(options, session.view.palId),
@@ -11190,9 +11241,104 @@ export class Operator {
 			completeness: page.completeness,
 		}
 	}
-	turnRestoreSupport(sessionId: string): { redo: boolean; rewind: boolean } {
-		const { client } = this.session(sessionId)
-		return { redo: client.turnRedo, rewind: client.turnRewind }
+	turnRestoreSupport(sessionId: string): { redo: boolean; rewind: boolean; replace?: boolean } {
+		const session = this.session(sessionId)
+		const { client } = session
+		return {
+			redo: client.turnRedo,
+			rewind: client.turnRewind,
+			...(this.canReplace(session) ? { replace: true } : {}),
+		}
+	}
+	/** Editing the last message replaces it: Namzu's own ordinary conversations, on a current engine. */
+	private canReplace(session: Conversation): boolean {
+		return (
+			session.client.supportsPromptReplaces() &&
+			!session.computerSession &&
+			!session.view.palId &&
+			(!session.view.harness || session.view.harness === 'namzu')
+		)
+	}
+	/**
+	 * The saved row of the person's last message, when that is the message `messageId` names.
+	 * `excluding` is a newer message the transcript already draws and the log does not hold yet.
+	 */
+	private async lastExchange(
+		session: Conversation,
+		messageId: string,
+		excluding?: string,
+	): Promise<
+		{ row: ChatMessage & { userOrdinal: number }; shortened: boolean; steered: boolean } | undefined
+	> {
+		const { projection, client, runtimeSessionId } = session
+		const last = projection.messages
+			.filter(
+				(message) => message.role === 'user' && !message.unsent && message.messageId !== excluding,
+			)
+			.at(-1)
+		if (!last || last.messageId !== messageId) return undefined
+		// Words added while a reply ran are not the start of an exchange of their own.
+		const index = projection.messages.indexOf(last)
+		const entry = projection.timeline.find(
+			(item) => item.kind === 'message' && item.index === index,
+		)
+		const opening = projection.timeline.find(
+			(item) =>
+				item.kind === 'message' &&
+				item.turn === entry?.turn &&
+				projection.messages[item.index]?.role === 'user',
+		)
+		const history = (await client.request('namzu/conversations/history', {
+			sessionId: runtimeSessionId,
+			includeForkPositions: true,
+		})) as {
+			messages: (ChatMessage & { userOrdinal?: number })[]
+			work?: { shortenings?: { index?: number }[] }
+		}
+		const row = history.messages
+			.filter((message) => message.role === 'user' && message.hidden !== true)
+			.at(-1)
+		if (!row || row.userOrdinal === undefined || !matchesSavedPrompt(last, row)) return undefined
+		if (!messageId.startsWith('live:') && row.messageId && row.messageId !== messageId)
+			return undefined
+		const at = history.messages.indexOf(row)
+		return {
+			row: row as ChatMessage & { userOrdinal: number },
+			shortened: Boolean(history.work?.shortenings?.some((item) => (item.index ?? 0) > at)),
+			steered: opening?.kind === 'message' && opening.index !== index,
+		}
+	}
+	/** The engine took the edited message: the exchange it replaced leaves the transcript. */
+	private showReplaced(session: Conversation, replacing: Replacing): void {
+		if (session.replacing === replacing) session.replacing = undefined
+		this.lastSent.delete(session.view.id)
+		this.emit({
+			kind: 'exchange-replaced',
+			sessionId: session.view.id,
+			messageId: replacing.old,
+			byMessageId: replacing.by,
+		})
+	}
+	/** Whether the log no longer holds the old message, for a turn that did not end normally. */
+	private async wasReplaced(session: Conversation, replacing: Replacing): Promise<boolean> {
+		try {
+			const history = (await session.client.request('namzu/conversations/history', {
+				sessionId: session.runtimeSessionId,
+				includeForkPositions: true,
+			})) as { messages: (ChatMessage & { userOrdinal?: number })[] }
+			const rows = history.messages.filter(
+				(message) => message.role === 'user' && message.hidden !== true,
+			)
+			if (replacing.durableId)
+				return rows.length > 0 && !rows.some((row) => row.messageId === replacing.durableId)
+			// A copied message had no id; whatever this conversation wrote itself has one.
+			return rows.some(
+				(row) => row.userOrdinal === replacing.userOrdinal && loggedId(row) !== undefined,
+			)
+		} catch {
+			// The transcript keeps both; reopening the conversation reads what is true.
+			return false
+		}
 	}
 
 	async rewindCode(sessionId: string, before: ForkPrompt) {
@@ -12243,6 +12389,7 @@ export class Operator {
 		let failed = false
 		let restoredDraft: string | undefined
 		let notSent = false
+		let dispatched = false
 		let promptedRuntime: { client: RuntimeClient; id: string } | undefined
 		try {
 			await preparing.step(this.reattach(session))
@@ -12303,6 +12450,31 @@ export class Operator {
 				throw new ExpectedHostAnswer(
 					'The shared screen changed before the click. Please repeat the request.',
 				)
+			let replacing: Replacing | undefined
+			let replaced: { ordinal: number; content: string; messageId?: string } | undefined
+			if (item.replaces) {
+				const exchange = await preparing.step(this.lastExchange(session, item.replaces, messageId))
+				if (!exchange)
+					throw Object.assign(
+						new ExpectedHostAnswer(
+							'The message you were editing has changed. Cancel the edit to send this as a new one.',
+						),
+						{ notSent: true },
+					)
+				const { row } = exchange
+				const id = loggedId(row)
+				replaced = {
+					ordinal: row.userOrdinal,
+					content: row.text,
+					...(id ? { messageId: id } : {}),
+				}
+				replacing = {
+					old: item.replaces,
+					by: messageId,
+					userOrdinal: row.userOrdinal,
+					...(id ? { durableId: id } : {}),
+				}
+			}
 			// The last look before the engine is asked: after this line a Stop is the engine's to do.
 			preparing.check()
 			if (session.turn.stopRequested) throw new StoppedBeforeSend()
@@ -12343,9 +12515,12 @@ export class Operator {
 							...(options && session.client.supportsPromptOptions() ? { options } : {}),
 							// `prompt` leads `content`, so its offsets still hold.
 							...(pasted?.length && session.client.supportsPromptPasted() ? { pasted } : {}),
+							...(replaced ? { replaces: replaced } : {}),
 						},
 				0,
 			)
+			dispatched = true
+			session.replacing = replacing
 			firstPromptUnsent = false
 			session.preparing = undefined
 			preparing.sent()
@@ -12431,7 +12606,7 @@ export class Operator {
 			if (wake || stoppedUnsent) {
 				// A turn nobody asked for says nothing when it did not start: the news was told already.
 				// A Stop the person asked for needs no explanation.
-			} else if (!repeatFailed && wasNotSent(error)) {
+			} else if (!repeatFailed && (wasNotSent(error) || (item.replaces && !dispatched))) {
 				notSent = true
 				this.emit({ kind: 'prompt-unsent', sessionId: session.view.id, messageId })
 				this.state(session, refusal ?? notSentText(error))
@@ -12498,6 +12673,24 @@ export class Operator {
 						restoredDraft = prompt
 					}
 				}
+			}
+			const replacing = session.replacing
+			if (replacing?.by === messageId) {
+				session.replacing = undefined
+				if (!notSent && (completed || (await this.wasReplaced(session, replacing))))
+					this.showReplaced(session, replacing)
+			}
+			// Editing this message brings its files back, until the next one is taken.
+			if (dispatched && !notSent && !wake && !repeatFailed && !point && !this.closing) {
+				this.lastSent.delete(session.view.id)
+				this.lastSent.set(session.view.id, {
+					messageId,
+					files,
+					...(pasted?.length ? { pasted } : {}),
+				})
+				const oldest = this.lastSent.keys().next().value
+				if (this.lastSent.size > KEPT_SENT_MESSAGES && oldest !== undefined)
+					this.lastSent.delete(oldest)
 			}
 			for (const file of files) {
 				if (completed || admitted) this.attachmentFiles.delete(file.view.id)
@@ -12972,12 +13165,127 @@ export class Operator {
 	 * Put the last message back in this conversation's composer, text and files, not sent. A draft
 	 * the person already started stays after it. Used when a reply cannot be repeated.
 	 */
-	reopenLastMessage(sessionId: string): { text: string; attachments: AttachmentView[] } {
+	/**
+	 * Puts the person's last message and its files back in the box to be changed. Nothing is sent
+	 * and nothing is replaced until they send it.
+	 */
+	async reopenLastMessage(sessionId: string, messageId: string): Promise<ReopenedMessage> {
 		const session = this.session(sessionId)
-		if (session.running || (session.admitting && !this.continuing.has(sessionId)))
-			throw new ExpectedHostAnswer('Wait for this conversation’s active work to finish.')
+		const busy = () => {
+			if (session.running || session.admitting || this.changingPlugins.has(sessionId))
+				throw new ExpectedHostAnswer('Wait for this conversation’s active work to finish.')
+		}
+		busy()
+		if (typeof messageId !== 'string' || !messageId) throw new Error('Invalid message.')
 		const last = this.lastUserMessage(session)
-		return this.putBack(sessionId, last, this.restorableFiles(sessionId, last))
+		if (last.messageId !== messageId)
+			throw new ExpectedHostAnswer('Only your last message can be edited.')
+		await this.reattach(session)
+		// The saved history says whether the message can be replaced, and holds the files of one
+		// sent before the app last started. Without it the words still come back.
+		const exchange = await this.lastExchange(session, messageId).catch(() => undefined)
+		const kept = this.lastSent.get(sessionId)
+		const sent = kept?.messageId === messageId ? kept : undefined
+		const restored = sent
+			? { text: last.text, files: sent.files, missing: [] as string[] }
+			: await this.savedFiles(session, last, exchange?.row.text)
+		busy()
+		if (this.lastUserMessage(session).messageId !== messageId)
+			throw new ExpectedHostAnswer('Only your last message can be edited.')
+		// Read after the waits: what was typed or attached meanwhile is never written over.
+		const drafts = [...this.attachmentFiles.values()].filter(
+			(file) => file.ownerId === sessionId && file.draft,
+		)
+		if (
+			(session.draft.trim() && session.draft !== restored.text) ||
+			drafts.some((file) => !restored.files.includes(file))
+		)
+			throw new ExpectedHostAnswer('Send or clear the message box first.')
+		validateAttachmentBatch(restored.files)
+		this.saveDraft(sessionId, restored.text)
+		for (const file of restored.files)
+			this.attachmentFiles.set(
+				file.view.id,
+				Object.assign(file, { ownerId: sessionId, draft: true }),
+			)
+		this.persistDesktop()
+		return {
+			text: restored.text,
+			attachments: this.attachments(sessionId),
+			...(sent?.pasted?.length ? { pasted: sent.pasted } : {}),
+			replaces: Boolean(
+				this.canReplace(session) && exchange && !exchange.shortened && !exchange.steered,
+			),
+			...(restored.missing.length ? { missing: restored.missing } : {}),
+		}
+	}
+	/**
+	 * A message's files read back: from the drafts it still holds, from the engine's copy of its
+	 * pictures, from the text it was sent with and from the documents saved in the project.
+	 */
+	private async savedFiles(
+		session: Conversation,
+		message: ChatMessage,
+		content: string | undefined,
+	): Promise<{ text: string; files: OwnedAttachment[]; missing: string[] }> {
+		const sessionId = session.view.id
+		const files: OwnedAttachment[] = []
+		const missing: string[] = []
+		const views = [...(message.attachments ?? [])]
+		const named = attachedDocuments(content ?? '').documents
+		// A reloaded message shows a document as its line of the prompt, not as a chip.
+		const text = attachedDocuments(message.text).text.trim()
+		for (const document of named)
+			if (!views.some((view) => view.name === document.name))
+				views.push({
+					id: document.path,
+					name: document.name,
+					kind: 'text',
+					size: 0,
+					mediaType: '',
+				})
+		// The history cuts a very long prompt, and a cut file is not the file.
+		const bodies =
+			content && content.length < 32_000 ? attachedTexts(attachedDocuments(content).text) : []
+		const saved = resolve(this.project(session.view.projectId).view.path, '.namzu', 'attachments')
+		for (const view of views) {
+			const held = this.attachmentFiles.get(view.id)
+			if (held?.ownerId === sessionId) {
+				files.push(held)
+				continue
+			}
+			try {
+				let bytes: Uint8Array | undefined
+				const document = named.findIndex((item) => item.name === view.name)
+				const body = bodies.findIndex((item) => item.name === view.name)
+				if (view.kind === 'image' && view.source) {
+					const url = await this.readAttachmentImage(
+						sessionId,
+						view.source.messageId,
+						view.source.index,
+						true,
+					)
+					bytes = Buffer.from(url.slice(url.indexOf(',') + 1), 'base64')
+				} else if (view.kind === 'text' && document >= 0) {
+					const path = resolve(named[document]?.path ?? '')
+					named.splice(document, 1)
+					if (dirname(path) === saved) bytes = await readFile(path)
+				} else if (view.kind === 'text' && body >= 0) {
+					bytes = Buffer.from(bodies[body]?.body ?? '')
+					bodies.splice(body, 1)
+				}
+				if (!bytes) missing.push(view.name)
+				else
+					files.push({
+						...admitAttachment({ name: view.name, bytes }),
+						ownerId: sessionId,
+						draft: true,
+					})
+			} catch {
+				missing.push(view.name)
+			}
+		}
+		return { text, files, missing }
 	}
 	private lastUserMessage(session: Conversation): ChatMessage {
 		const last = [...session.projection.messages]
@@ -13544,6 +13852,16 @@ export class Operator {
 					this.recordUnaskedStop(streamed.stopReason, streamed.reason)
 					streamed = { ...streamed, stopReason: 'error', reason: 'stopped_by_engine' }
 				}
+				// Anything the reply says or does means its turn began, and the edit with it.
+				if (
+					session.replacing &&
+					(streamed?.kind === 'agent_message_chunk' ||
+						streamed?.kind === 'agent_message' ||
+						streamed?.kind === 'agent_thought' ||
+						streamed?.kind === 'agent_thought_chunk' ||
+						streamed?.kind === 'tool_call')
+				)
+					this.showReplaced(session, session.replacing)
 				this.emit({
 					kind: 'update',
 					projectId: project.view.id,

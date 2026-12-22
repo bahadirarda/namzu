@@ -19,6 +19,8 @@ export interface OutgoingMessage {
 	attachments: AttachmentView[]
 	/** What of the text was pasted, to restore with it. */
 	pasted?: readonly PasteRange[]
+	/** The person's last message, which this one takes the place of. */
+	replaces?: string
 	/** `not-sent`: refused while the box already held something else, so it is kept here. */
 	state: 'sending' | 'not-sent'
 	/** The window's own part is done: from here the app's main process decides what happened. */

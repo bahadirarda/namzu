@@ -4891,7 +4891,9 @@ function register(): void {
 	handle('retryLastTurn', (id: string) => operator.retryLastTurn(id))
 	handle('stopHandoff', (id: string) => operator.stopHandoff(id))
 	handle('continueWithoutReply', (id: string) => operator.continueWithoutReply(id))
-	handle('reopenLastMessage', (id: string) => operator.reopenLastMessage(id))
+	handle('reopenLastMessage', (id: string, messageId: string) =>
+		operator.reopenLastMessage(id, messageId),
+	)
 	handle('undoStatus', (id: string, turnIds?: string[]) =>
 		operator.rereadCurrent(id, () => operator.undoStatus(id, turnIds)),
 	)

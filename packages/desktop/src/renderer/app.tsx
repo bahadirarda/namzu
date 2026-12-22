@@ -183,6 +183,7 @@ import { CustomizePage } from './customize-page.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
 import { EditProjectDialog } from './edit-project-dialog.js'
 import { onOpenEditProject, openEditProject } from './edit-project-open.js'
+import { type EditingMessage, EditingMessageBar } from './editing-message.js'
 import { type ExternalEngine, signInHelpForConversation } from './engine-setup.js'
 import { setEngineSignedOut } from './engine-sign-in.js'
 import { ExtensionsLayer } from './extensions-layer.js'
@@ -1372,7 +1373,10 @@ export function App({
 		before: ForkPrompt
 		both: boolean
 	}>()
+	// The conversations whose last message is back in the box, to be replaced by what is sent next.
+	const [editing, setEditing] = useState<Record<string, EditingMessage>>({})
 	const [restoreSupport, setRestoreSupport] = useState<{
+		replace?: boolean
 		owner: string
 		redo: boolean
 		rewind: boolean
@@ -7677,12 +7681,85 @@ export function App({
 		promptForkInput?.can.fork &&
 		!promptForkInput.isPal &&
 		(!conversation.harness || conversation.harness === 'namzu')
+	// Only the last message can be edited: replacing an earlier one would take later ones with it.
+	const lastPrompt = thread.messages
+		.filter((message) => message.role === 'user' && !message.unsent && !message.hidden)
+		.at(-1)
+	const editingHere = sessionId ? editing[sessionId] : undefined
+	// The edit ends by itself once another message is the last one.
+	const editActive =
+		editingHere && editingHere.messageId === lastPrompt?.messageId ? editingHere : undefined
 	// Editing puts the message back in the message box; it never replaces a draft the person has typed.
 	const promptEditReason = thread.running
 		? 'Editing is unavailable while Namzu is working.'
-		: draft.trim()
-			? 'Send or clear the message box first.'
-			: undefined
+		: !thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused')
+			? 'The last reply stopped early. Try it again or continue without it first.'
+			: editActive
+				? 'You are already editing this message.'
+				: draft.trim() && draft !== lastPrompt?.text
+					? 'Send or clear the message box first.'
+					: undefined
+	const stopEditing = (owner: string) => setEditing(({ [owner]: _ended, ...rest }) => rest)
+	const editMessage = async (message: ChatMessage) => {
+		const owner = sessionId
+		const { messageId } = message
+		const reopen = api.reopenLastMessage
+		if (!owner) return
+		// A copied message has no id of its own yet, so only its words can come back.
+		if (!reopen || !messageId) {
+			putMessageBack(message.text)
+			return
+		}
+		const back = await reopen(owner, messageId)
+		if (back.pasted?.length)
+			pasteRanges.current.set(
+				owner,
+				back.pasted.map((range) => ({ ...range, text: back.text.slice(range.start, range.end) })),
+			)
+		else pasteRanges.current.delete(owner)
+		draftsRef.current[owner] = back.text
+		setDrafts((all) => ({ ...all, [owner]: back.text }))
+		await attached.reload(owner)
+		if (back.replaces)
+			setEditing((all) => ({
+				...all,
+				[owner]: {
+					messageId,
+					text: back.text,
+					files: back.attachments.map((file) => file.id),
+				},
+			}))
+		else notify('Sending this adds a new message. The earlier one stays.')
+		if (back.missing?.length)
+			notify(
+				`Couldn’t bring back ${back.missing.join(', ')}. Attach again if you still need ${back.missing.length === 1 ? 'it' : 'them'}.`,
+				{ tone: 'warning' },
+			)
+		if (activeSession.current === owner) requestAnimationFrame(() => input.current?.focus())
+	}
+	/** Whether the box still holds exactly what Edit put there. */
+	const editUntouched = (edit: EditingMessage) => {
+		const files = filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
+		return (
+			(draftsRef.current[draftOwner] ?? '') === edit.text &&
+			files.length === edit.files.length &&
+			files.every((file) => edit.files.includes(file.id))
+		)
+	}
+	// Cancelling takes back what Edit brought and nothing the person has since typed or attached.
+	const cancelEdit = () => {
+		const edit = editActive
+		if (!edit || !sessionId) return
+		const untouched = editUntouched(edit)
+		stopEditing(sessionId)
+		if (untouched) {
+			changeDraft(sessionId, '')
+			void act(async () => {
+				for (const id of edit.files) await attached.remove(id)
+			})
+		} else notify('What is in the box stays. Sending it adds a new message.')
+		requestAnimationFrame(() => input.current?.focus())
+	}
 	const renderUnsentAction = (message: ChatMessage) => (
 		<MessageActionButton
 			label="Send again"
@@ -7698,12 +7775,14 @@ export function App({
 				void act(async () => {
 					// The text came back into the box when the message failed. It is being sent now, so the
 					// box is cleared first: if this attempt fails too, the host puts the text back again.
+					let replaces: string | undefined
 					if (sessionId && draftsRef.current[sessionId] === message.text) {
+						replaces = editActive?.messageId
 						draftsRef.current[sessionId] = ''
 						setDrafts((all) => ({ ...all, [sessionId]: '' }))
 						await api.saveDraft(sessionId, '')
 					}
-					await retryReply(message.text)
+					await retryReply(message.text, replaces)
 				})
 			}
 		>
@@ -7735,14 +7814,13 @@ export function App({
 								}}
 							/>
 						)}
-						<EditMessageAction
-							reason={promptEditReason}
-							onEdit={() => {
-								draftsRef.current[sessionId] = message.text
-								setDrafts((all) => ({ ...all, [sessionId]: message.text }))
-								requestAnimationFrame(() => input.current?.focus())
-							}}
-						/>
+						{message === lastPrompt && (
+							<EditMessageAction
+								reason={promptEditReason}
+								replaces={restoreSupport?.owner === sessionId && restoreSupport.replace}
+								onEdit={() => void act(() => editMessage(message))}
+							/>
+						)}
 					</Fragment>
 				)
 			}
@@ -7803,6 +7881,7 @@ export function App({
 			settings,
 			autoRouting.active,
 			thread.running,
+			editActive?.messageId,
 		])
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
 		async () => undefined,
@@ -7868,8 +7947,15 @@ export function App({
 			setHeldSend({ owner: draftOwner, signature: heldSignature(), delivery })
 			return
 		}
+		if (editActive && thread.running) {
+			notify('Wait for the reply to finish, or cancel the edit. Your message is kept.', {
+				tone: 'warning',
+			})
+			return
+		}
 		const owner = draftOwner
 		const prompt = draft
+		const replaces = editActive?.messageId
 		const attachmentIds = boxFiles.map((file) => file.id)
 		const pastedRanges = confirmedRanges(pasteRanges.current.get(owner), prompt)
 		const speedTiers = capabilities?.speedTiers
@@ -7886,6 +7972,7 @@ export function App({
 			effort: effortToSend(capabilities, settings.effort),
 			attachmentIds,
 			...(pastedRanges.length ? { pasted: pastedRanges } : {}),
+			...(replaces ? { replaces } : {}),
 		}
 		const originalSettings = savedSettings.get(owner)
 		setHeldSend(undefined)
@@ -7906,6 +7993,7 @@ export function App({
 					text: prompt,
 					attachments: boxFiles,
 					...(pasteRanges.current.has(owner) ? { pasted: pasteRanges.current.get(owner) } : {}),
+					...(replaces ? { replaces } : {}),
 					state: 'sending',
 				}
 		const stopped = () => echo !== undefined && stoppedSends.current.has(echo.id)
@@ -8121,6 +8209,9 @@ export function App({
 				effort: effortToSend(capabilities, settings.effort),
 				attachmentIds,
 				submissionId: id,
+				...(message.replaces && message.replaces === lastPrompt?.messageId
+					? { replaces: message.replaces }
+					: {}),
 			})
 			window.setTimeout(() => dropOutgoing(id), 5_000)
 			attached.consume(target, attachmentIds)
@@ -8185,8 +8276,23 @@ export function App({
 		if (thread.running && !loading && !restoringTabs) {
 			if (!isStopping(stopRequests, sessionId, thread)) stopReply(draftOwner)
 		} else if (sendingHere) stopReply(draftOwner)
+		// Only an edit that changed nothing yet leaves at a key press.
+		else if (editActive && editUntouched(editActive)) cancelEdit()
 	}
 
+	// Hidden while the edited message is on its way: the transcript is about to change.
+	const editBar = editActive && !thread.running && !sendingHere && (
+		<EditingMessageBar
+			ran={thread.timeline
+				.slice(
+					thread.timeline.findIndex(
+						(entry) => entry.kind === 'message' && thread.messages[entry.index] === lastPrompt,
+					) + 1,
+				)
+				.some((entry) => entry.kind === 'tool')}
+			onCancel={cancelEdit}
+		/>
+	)
 	latestSend.current = send
 	const changedSinceHeld = heldSend !== undefined && heldSignature() !== heldSend.signature
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
@@ -8394,7 +8500,7 @@ export function App({
 
 	/** Asks the newest reply's question again, exactly as it was typed. */
 	const retryable = retryableReply(thread)
-	const retryReply = async (prompt: string) => {
+	const retryReply = async (prompt: string, replaces?: string) => {
 		if (
 			context.current.frozen ||
 			thread.running ||
@@ -8413,6 +8519,7 @@ export function App({
 			...settings,
 			effort: effortToSend(capabilities, settings.effort),
 			attachmentIds: [],
+			...(replaces ? { replaces } : {}),
 		})
 		follow.current = true
 		transcriptScroll.pinNow()
@@ -11979,8 +12086,9 @@ export function App({
 										: undefined
 								}
 								topSlot={
-									subagentChip || recording.review || computerSetup || scheduledDock ? (
+									subagentChip || recording.review || computerSetup || scheduledDock || editBar ? (
 										<>
+											{editBar}
 											{scheduledDock}
 											{computerSetup}
 											{subagentChip}

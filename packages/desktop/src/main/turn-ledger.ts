@@ -23,6 +23,8 @@ export interface PendingMessage {
 	options?: Omit<DesktopSendOptions, 'attachmentIds'>
 	/** Pasted stretches of `prompt`, checked; sent only to an engine that sets them apart. */
 	pasted?: { start: number; end: number }[]
+	/** The person's last message, which this one takes the place of. */
+	replaces?: string
 	/** The model this message was written for, applied when it starts. */
 	route?: MessageRoute
 	/** Attached files a restart could not keep, by name. Such a message never starts as it is. */

@@ -101,6 +101,7 @@ export class RuntimeClient extends EventEmitter {
 	private promptAttachments = false
 	private promptOptions = false
 	private promptPasted = false
+	private promptReplaces = false
 	private retryLastTurn = false
 	supportsRetryLastTurn(): boolean {
 		return this.retryLastTurn
@@ -436,6 +437,10 @@ export class RuntimeClient extends EventEmitter {
 	supportsPromptPasted(): boolean {
 		return this.promptPasted
 	}
+	/** A prompt may take the place of the person's last message. */
+	supportsPromptReplaces(): boolean {
+		return this.promptReplaces
+	}
 	supportsPromptAttachments(): boolean {
 		return this.promptAttachments
 	}
@@ -673,6 +678,7 @@ export class RuntimeClient extends EventEmitter {
 			? result.promptPermissionModes.filter((mode) => mode === 'bypass' || mode === 'classify')
 			: undefined
 		this.promptPasted = result.promptPasted === true
+		this.promptReplaces = result.promptReplaces === true
 		const offers = (group: OptionalExtensionGroup): boolean =>
 			OPTIONAL_EXTENSION_GROUPS[group].every((method) => result.extensions?.includes(method))
 		this.tasks = offers('tasks')

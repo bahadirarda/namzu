@@ -263,6 +263,18 @@ export interface AttachmentInput {
 	/** A file that could not be read: the plain reason. It carries no bytes and is never attached. */
 	skipped?: string
 }
+/** The last message, back in the message box. */
+export interface ReopenedMessage {
+	text: string
+	attachments: AttachmentView[]
+	/** Stretches of `text` that were pasted, `[start, end)`. */
+	pasted?: { start: number; end: number }[]
+	/** Sending will take the place of the message; otherwise it is added after it. */
+	replaces: boolean
+	/** Files of the message that could not be brought back, by name. */
+	missing?: string[]
+}
+
 export interface DesktopSendOptions {
 	attachmentIds?: string[]
 	/**
@@ -270,6 +282,11 @@ export interface DesktopSendOptions {
 	 * place. A fresh one is made when absent or already in use. Never sent to the engine.
 	 */
 	submissionId?: string
+	/**
+	 * The person's last message, by its id in the transcript, when this one takes its place: the
+	 * engine leaves that message and its reply out of the conversation before the new turn starts.
+	 */
+	replaces?: string
 	/**
 	 * Which stretches of the message were pasted, `[start, end)` in the text. The engine sets
 	 * them apart from what the person typed; what the person sees does not change.
@@ -1303,6 +1320,11 @@ export type DesktopEvent = (
 	 * the transcript; without it the turn stays, marked as one the person went on without.
 	 */
 	| { kind: 'turn-closed'; sessionId: string; withdrawn?: true }
+	/**
+	 * The engine took an edited message in place of the one before it: the message `messageId`
+	 * and everything after it, up to `byMessageId`, leave the transcript.
+	 */
+	| { kind: 'exchange-replaced'; sessionId: string; messageId: string; byMessageId: string }
 	| { kind: 'undo-status'; sessionId: string; turns: DesktopTurnUndo[] }
 	| {
 			kind: 'state'
@@ -2410,7 +2432,8 @@ export interface DesktopApi {
 	 */
 	continueWithoutReply?(sessionId: string): Promise<{ text: string; attachments: AttachmentView[] }>
 	/** Put the last message back in this conversation's composer without closing anything. */
-	reopenLastMessage?(sessionId: string): Promise<{ text: string; attachments: AttachmentView[] }>
+	/** Puts the last message and its files back in the message box, to change and send again. */
+	reopenLastMessage?(sessionId: string, messageId: string): Promise<ReopenedMessage>
 	/** Per-reply file undo; absent when the CLI keeps no file history. State arrives as `undo-status` events. */
 	undoStatus?(sessionId: string, turnIds?: string[]): Promise<void>
 	readToolImage?(sessionId: string, toolCallId: string, index: number): Promise<string>
@@ -2431,7 +2454,9 @@ export interface DesktopApi {
 		toolCallId: string,
 		byteOffset?: number,
 	): Promise<SavedToolOutput>
-	turnRestoreSupport?(sessionId: string): Promise<{ redo: boolean; rewind: boolean }>
+	turnRestoreSupport?(
+		sessionId: string,
+	): Promise<{ redo: boolean; rewind: boolean; replace?: boolean }>
 	rewindCode?(
 		sessionId: string,
 		before: ForkPrompt,

@@ -705,7 +705,10 @@ export function createWorkspacePaneApi(
 				}
 			: {}),
 		...(reopenLastMessage
-			? { reopenLastMessage: (owner) => invoke(() => reopenLastMessage(owner), [owner]) }
+			? {
+					reopenLastMessage: (owner, messageId) =>
+						invoke(() => reopenLastMessage(owner, messageId), [owner]),
+				}
 			: {}),
 		...(undoStatus
 			? { undoStatus: (owner, turnIds) => invoke(() => undoStatus(owner, turnIds), [owner]) }

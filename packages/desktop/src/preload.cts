@@ -483,7 +483,7 @@ const api: DesktopApi = {
 		invoke('retryTurn', id, turnId, checkpointId, options),
 	stopHandoff: (id) => invoke('stopHandoff', id),
 	continueWithoutReply: (id) => invoke('continueWithoutReply', id),
-	reopenLastMessage: (id) => invoke('reopenLastMessage', id),
+	reopenLastMessage: (id, messageId) => invoke('reopenLastMessage', id, messageId),
 	undoStatus: (id, turnIds) => invoke('undoStatus', id, turnIds),
 	readToolImage: (id, call, index) => invoke('readToolImage', id, call, index),
 	readAttachmentImage: (id, messageId, index, full) =>
