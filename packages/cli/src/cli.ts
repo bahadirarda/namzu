@@ -78,6 +78,7 @@ import {
 } from './config/trusted-project-context.js'
 import { debugRequested } from './debug-requested.js'
 import { EXIT_BAD_CONFIG, EXIT_FAIL, EXIT_INTERNAL_ERROR } from './exit-codes.js'
+import { firstFrameDrawn } from './first-frame.js'
 import type { PullRequestFilter } from './integrations/github/pull-request.js'
 import type { ZenCatalogueRefresh } from './integrations/providers/zen-catalogue.js'
 import { coordinatorOn } from './integrations/threads/overview.js'
@@ -323,13 +324,14 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 	// handle is all the startup path holds, and the `finally` below cancels it
 	// when the command returns, so a launch never waits on it at either end.
 	let catalogueRefresh: ZenCatalogueRefresh | undefined
-	const beginCatalogueRefresh = (config: NamzuCliConfig): void => {
+	const beginCatalogueRefresh = (config: NamzuCliConfig, fetchAfter?: Promise<void>): void => {
 		if (catalogueRefresh !== undefined || config.modelCatalogueRefresh === false) return
 		try {
 			catalogueRefresh = runtime().startZenCatalogueRefresh({
 				home: runtime().resolveNamzuHome(),
 				// The function, not its current value: see the option's comment.
 				log: runtime().cliLogger,
+				...(fetchAfter ? { fetchAfter } : {}),
 			})
 		} catch (error) {
 			// An unusable NAMZU_HOME is the command's problem to report, not this
@@ -1270,7 +1272,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 			// nothing at all, so a `permissions` table in a config file did nothing
 			// in the mode most people actually use.
 			const commandCtx = getBootstrapContext()
-			beginCatalogueRefresh(commandCtx.config)
+			// The saved list is read now; the network is asked once the screen is drawn.
+			beginCatalogueRefresh(commandCtx.config, firstFrameDrawn)
 			// The tool server files are read before the screen opens, so a missing or
 			// broken one is refused here and not reported inside it.
 			const mcpCheck = runtime().launchMcpServers(

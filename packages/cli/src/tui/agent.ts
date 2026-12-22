@@ -303,12 +303,10 @@ import {
 	withClaudeSessionFailover,
 } from '../integrations/providers/claude-session-pick.js'
 
-import {
-	type ComputerUseBackendNotice,
+import type {
+	ComputerUseBackendNotice,
 	SubprocessComputerUseHost,
-	type TrailRow,
-	createTrailStore,
-	pausedLine,
+	TrailRow,
 } from '@namzu/computer-use'
 import { browserWindowApprover, screenApprover } from './computer-use-screen-approval.js'
 
@@ -4893,6 +4891,7 @@ export async function createAgentSession(
 		},
 	})
 	if (computerUseProviderRefusal !== undefined) {
+		const { SubprocessComputerUseHost } = await import('@namzu/computer-use')
 		// Mounted so the roster still names it, but never offered to the model:
 		// every call is refused, and its schema is about 900 tokens on every
 		// request. `readyWhen` suspends it; the provider is fixed for this
@@ -4919,7 +4918,8 @@ export async function createAgentSession(
 			let backend: ComputerUseBackendNotice | undefined
 			const publishedSessions = new Set<string>()
 			const trailSessionId = scope.sessionId
-			const candidate = new SubprocessComputerUseHost({
+			const computerUse = await import('@namzu/computer-use')
+			const candidate = new computerUse.SubprocessComputerUseHost({
 				onBackend: (notice) => {
 					backend = notice
 					cliLogger().info('Computer use backend started', {
@@ -4949,7 +4949,10 @@ export async function createAgentSession(
 							'namzu.computer_use.paused': state !== undefined,
 							'namzu.computer_use.pause_reason': state?.reason ?? '',
 						})
-						options.onComputerPause?.(scope.sessionId, state ? pausedLine(state.app) : undefined)
+						options.onComputerPause?.(
+							scope.sessionId,
+							state ? computerUse.pausedLine(state.app) : undefined,
+						)
 					},
 					policy: () => options.readForegroundPolicy?.() ?? options.foregroundPolicy ?? 'ask',
 				},
@@ -4957,7 +4960,7 @@ export async function createAgentSession(
 				...(options.ephemeral
 					? {}
 					: (() => {
-							const store = createTrailStore(
+							const store = computerUse.createTrailStore(
 								trailDirectory(paths.sessionDir({ sessionId: trailSessionId })),
 							)
 							return {

@@ -1,7 +1,7 @@
 /**
  * The launch half of the background Zen catalogue refresh: `runCli` starts it,
- * does NOT wait for it before the TUI is up, and cancels it when the command
- * returns. The refresh's own behaviour is `zen-catalogue.test.ts`; this owns
+ * does NOT wait for it before the TUI is up, asks the network only once the
+ * first frame is drawn, and cancels it when the command returns. The refresh's own behaviour is `zen-catalogue.test.ts`; this owns
  * the otherwise-unobserved hop from a launch to that refresh.
  */
 
@@ -66,15 +66,18 @@ vi.mock('../integrations/providers/zen-catalogue.js', async (importOriginal) => 
 const atLaunch = vi.hoisted(() => ({ started: 0, settled: 0 }))
 const launchTui = vi.hoisted(() =>
 	vi.fn(async (_ctx: TuiContext) => {
-		// The TUI is up. Let the refresh get as far as its network call, as it
-		// would while Ink renders, so "still outstanding" is read with the
-		// request in flight.
+		// The TUI is up and draws its first frame, which is when the refresh may
+		// ask the network. Let it get that far, so "still outstanding" is read
+		// with the request in flight.
+		noteFirstFrame()
 		if (state.refreshes.length > 0) await state.fetchBegan
 		atLaunch.started = state.refreshes.length
 		atLaunch.settled = state.refreshes.filter((entry) => entry.settled).length
 	}),
 )
 vi.mock('../tui/index.js', () => ({ launchTui }))
+
+const { noteFirstFrame } = await import('../first-frame.js')
 
 const { opensSessions, runCli } = await import('../cli.js')
 

@@ -208,9 +208,10 @@ for (const path of Object.keys(result.metafile.outputs)) {
 }
 
 // What the interactive start reads before it draws: these modules and everything they import
-// statically. Two facts about that text are held here, because no clock would notice them go: it
-// fits in one byte a character (Node keeps a file at two bytes a character for a single one above
-// U+00FF), and it does not grow without anyone deciding so.
+// statically. Facts about that text are held here, because no clock would notice them go: it fits
+// in one byte a character (Node keeps a file at two bytes a character for a single one above
+// U+00FF), it does not grow without anyone deciding so, and it holds none of what is loaded on
+// first use.
 const START_MODULES = [
 	'src/bin.ts',
 	'src/bin-main.ts',
@@ -218,7 +219,23 @@ const START_MODULES = [
 	'src/config/session-options.ts',
 	'src/tui/index.tsx',
 ]
-const START_MAX_BYTES = 14_600_000
+const START_MAX_BYTES = 12_250_000
+// Bundled code the first screen has no use for: the library each is in, and who loads it.
+const NOT_BUNDLED_IN_START = [
+	[/node_modules\/undici\//, 'undici is loaded by the first socket or proxy that needs it'],
+	[/node_modules\/@modelcontextprotocol\/client\//, 'the MCP OAuth library is loaded by a saved sign-in'],
+	// Zen's model list and catalogue are read at start; its client is a driver like the others.
+	[
+		/\/providers\/(?!zen\/dist\/(?:models\.js|catalogue\/))[^/]+\/dist\//,
+		'a provider driver is loaded when its provider is used',
+	],
+]
+// The same for imports the bundle leaves to Node.
+const NOT_IMPORTED_BY_START = new Map([
+	['@namzu/computer-use', 'the computer use package is loaded on first use'],
+	['node:http', 'importing it loads the HTTP client: use `require`, or `nodeHttp()` in the SDK'],
+	['http', 'importing it loads the HTTP client: use `require`, or `nodeHttp()` in the SDK'],
+])
 const startBytes = checkStart(result.metafile.outputs)
 
 function checkStart(outputs) {
@@ -226,8 +243,14 @@ function checkStart(outputs) {
 	const read = (path) => {
 		if (files.has(path)) return
 		files.add(path)
-		for (const { kind, external: outside, path: next } of outputs[path].imports)
-			if (kind === 'import-statement' && !outside) read(next)
+		for (const { kind, external: outside, path: next } of outputs[path].imports) {
+			if (kind !== 'import-statement') continue
+			if (!outside) read(next)
+			else if (NOT_IMPORTED_BY_START.has(next))
+				throw new Error(
+					`Every start imports ${next} through ${Object.keys(outputs[path].inputs).join(', ')}: ${NOT_IMPORTED_BY_START.get(next)}.`,
+				)
+		}
 	}
 	for (const module of START_MODULES) {
 		const path = Object.keys(outputs).find((p) => outputs[p].entryPoint === module)
@@ -248,6 +271,8 @@ function checkStart(outputs) {
 		for (const [input, { bytesInOutput }] of Object.entries(outputs[path].inputs)) {
 			const name = /.*(?:node_modules|\.\.)\/((?:@[^/]+\/)?[^/]+)/.exec(input)?.[1] ?? 'this package'
 			from.set(name, (from.get(name) ?? 0) + bytesInOutput)
+			const unwanted = bytesInOutput > 0 && NOT_BUNDLED_IN_START.find(([at]) => at.test(input))
+			if (unwanted) throw new Error(`Every start reads ${input}: ${unwanted[1]}.`)
 		}
 	}
 	if (bytes > START_MAX_BYTES) {

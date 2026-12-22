@@ -12,9 +12,10 @@
  */
 
 import { type LookupAddress, lookup } from 'node:dns'
-import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
+
+import { nodeHttp } from '../utils/node-http.js'
 
 /** Captured response bound. */
 const MAX_BODY_BYTES = 64 * 1024
@@ -158,7 +159,7 @@ export function postHookJson(input: HttpHookRequest): Promise<HttpHookResponse> 
 			req.destroy()
 			finish({ status: null, body: '', timedOut: false, error: 'cancelled' })
 		}
-		const send = url.protocol === 'https:' ? httpsRequest : httpRequest
+		const send = url.protocol === 'https:' ? httpsRequest : nodeHttp().request
 		const req = send(url, { method: 'POST', headers, lookup: guardedLookup as never }, (res) => {
 			let body = ''
 			res.setEncoding('utf8')

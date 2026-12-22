@@ -9,6 +9,9 @@ import { render } from 'ink'
 import React from 'react'
 
 import { EXIT_OK, EXIT_USAGE } from '../exit-codes.js'
+import { firstFrameDrawn } from '../first-frame.js'
+import { primaryProvider, readPreferences } from '../integrations/providers/preferences.js'
+import { preloadDriver } from '../integrations/providers/register.js'
 import { holdSessionCheckout } from '../integrations/worktrees/managed.js'
 import { startupMark } from '../startup-record.js'
 import { type TerminationSignal, handleTerminationSignals } from '../termination.js'
@@ -52,6 +55,14 @@ import { fileTipHistory } from './tip-history.js'
 import type { TuiContext } from './types.js'
 import { leaveWorkspacesBounded } from './zoom/leave.js'
 import { type TerminalProxy, createTerminalProxy } from './zoom/proxy.js'
+
+/** Best effort: whatever is wrong with the file or the package is reported by the session build. */
+async function preloadSavedDriver(): Promise<void> {
+	try {
+		const read = readPreferences()
+		if (read.status === 'ok') await preloadDriver(primaryProvider(read.prefs).id)
+	} catch {}
+}
 
 /** How long leaving may wait for the workspaces screen to hand the terminal back. */
 const LEAVE_WORKSPACES_MS = 2000
@@ -356,6 +367,9 @@ export async function launchTui(
 			},
 		},
 	)
+	// The saved provider's code is loaded while the session is being built, so the first message
+	// does not wait for it.
+	void firstFrameDrawn.then(preloadSavedDriver)
 	// The wheel is asked of the terminal once Ink holds the alternate screen. If
 	// the process dies without the normal teardown, the exit hook still hands the
 	// pointer and the cursor back; Ink's own exit hook returns the main screen.

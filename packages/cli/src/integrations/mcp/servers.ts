@@ -36,13 +36,6 @@ import { basename } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
-	UnauthorizedError,
-	auth,
-	extractWWWAuthenticateParams,
-	withOAuth,
-} from '@modelcontextprotocol/client'
-
-import {
 	MCPClient,
 	type MCPClientConfig,
 	type MCPFetchLike,
@@ -618,89 +611,98 @@ function withSavedMcpOAuth(
 		return rawFetch(input, { ...init, redirect: 'manual' })
 	}
 	const credentialKey = mcpOAuthPath(transport.url)
-	const authenticatedFetch = withOAuth(
-		provider,
-		transport.url,
-	)(async (input, init) => {
-		if (input.toString() !== transport.url) {
-			throw new Error('MCP OAuth refused a request to a different endpoint')
-		}
-		// The bearer token is attached by `withOAuth` before this call. Never
-		// auto-follow a redirect with it, including to another path on the
-		// same origin, even if an SDK transport changes its own redirect mode.
-		const response = await rawFetch(input, { ...init, redirect: 'manual' })
-		// The official transport (2.3 and later) follows a same-origin redirect
-		// itself by calling this fetch again with the same headers, so refuse it.
-		if (response.status >= 300 && response.status < 400) {
+	// The official OAuth library is loaded by the first request that carries a saved
+	// sign-in, never by the start.
+	const withSignIn = ({
+		auth,
+		extractWWWAuthenticateParams,
+		withOAuth,
+	}: typeof import('@modelcontextprotocol/client')) =>
+		withOAuth(
+			provider,
+			transport.url,
+		)(async (input, init) => {
+			if (input.toString() !== transport.url) {
+				throw new Error('MCP OAuth refused a request to a different endpoint')
+			}
+			// The bearer token is attached by `withOAuth` before this call. Never
+			// auto-follow a redirect with it, including to another path on the
+			// same origin, even if an SDK transport changes its own redirect mode.
+			const response = await rawFetch(input, { ...init, redirect: 'manual' })
+			// The official transport (2.3 and later) follows a same-origin redirect
+			// itself by calling this fetch again with the same headers, so refuse it.
+			if (response.status >= 300 && response.status < 400) {
+				void response.body?.cancel().catch(() => undefined)
+				throw new Error(
+					'MCP OAuth refused to follow a redirect; configure the final MCP endpoint directly.',
+				)
+			}
+			if (response.status !== 401) return response
+			// Intercept the challenge before `withOAuth` can start an independent
+			// refresh for every simultaneous request. Its token attachment remains
+			// authoritative; the official `auth()` performs the refresh once.
+			const attemptedAuthorization = new Headers(init?.headers).get('authorization')
+			const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response)
 			void response.body?.cancel().catch(() => undefined)
-			throw new Error(
-				'MCP OAuth refused to follow a redirect; configure the final MCP endpoint directly.',
-			)
-		}
-		if (response.status !== 401) return response
-		// Intercept the challenge before `withOAuth` can start an independent
-		// refresh for every simultaneous request. Its token attachment remains
-		// authoritative; the official `auth()` performs the refresh once.
-		const attemptedAuthorization = new Headers(init?.headers).get('authorization')
-		const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response)
-		void response.body?.cancel().catch(() => undefined)
-		let refresh = mcpOAuthRefreshes.get(credentialKey)
-		if (!refresh) {
-			refresh = (async () => {
-				const current = await provider.tokens()
-				if (!current) throw new McpOAuthLoginRequiredError()
-				// Another connection or process may have renewed this grant while
-				// the old request was in flight. Its new access token is enough.
-				if (attemptedAuthorization !== `Bearer ${current.access_token}`) return
-				const result = await auth(provider, {
-					serverUrl: transport.url,
-					resourceMetadataUrl,
-					scope,
-					fetchFn: oauthNetworkFetch,
-				})
-				if (result !== 'AUTHORIZED') throw new McpOAuthLoginRequiredError()
-			})()
-			mcpOAuthRefreshes.set(credentialKey, refresh)
-			const ownedRefresh = refresh
-			void ownedRefresh.then(
-				() => {
-					if (mcpOAuthRefreshes.get(credentialKey) === ownedRefresh) {
-						mcpOAuthRefreshes.delete(credentialKey)
-					}
-				},
-				() => {
-					if (mcpOAuthRefreshes.get(credentialKey) === ownedRefresh) {
-						mcpOAuthRefreshes.delete(credentialKey)
-					}
-				},
-			)
-		}
-		try {
-			await refresh
-		} catch {
-			// A second process may have won a rotating-token refresh while
-			// this one failed. The store's issuer/endpoint binding still holds;
-			// one retry with its new token is safe and avoids a false failure.
-			const latest = await provider.tokens()
-			if (!latest || attemptedAuthorization === `Bearer ${latest.access_token}`) {
+			let refresh = mcpOAuthRefreshes.get(credentialKey)
+			if (!refresh) {
+				refresh = (async () => {
+					const current = await provider.tokens()
+					if (!current) throw new McpOAuthLoginRequiredError()
+					// Another connection or process may have renewed this grant while
+					// the old request was in flight. Its new access token is enough.
+					if (attemptedAuthorization !== `Bearer ${current.access_token}`) return
+					const result = await auth(provider, {
+						serverUrl: transport.url,
+						resourceMetadataUrl,
+						scope,
+						fetchFn: oauthNetworkFetch,
+					})
+					if (result !== 'AUTHORIZED') throw new McpOAuthLoginRequiredError()
+				})()
+				mcpOAuthRefreshes.set(credentialKey, refresh)
+				const ownedRefresh = refresh
+				void ownedRefresh.then(
+					() => {
+						if (mcpOAuthRefreshes.get(credentialKey) === ownedRefresh) {
+							mcpOAuthRefreshes.delete(credentialKey)
+						}
+					},
+					() => {
+						if (mcpOAuthRefreshes.get(credentialKey) === ownedRefresh) {
+							mcpOAuthRefreshes.delete(credentialKey)
+						}
+					},
+				)
+			}
+			try {
+				await refresh
+			} catch {
+				// A second process may have won a rotating-token refresh while
+				// this one failed. The store's issuer/endpoint binding still holds;
+				// one retry with its new token is safe and avoids a false failure.
+				const latest = await provider.tokens()
+				if (!latest || attemptedAuthorization === `Bearer ${latest.access_token}`) {
+					throw mcpOAuthUnauthorized()
+				}
+			}
+			const current = await provider.tokens()
+			if (!current) throw mcpOAuthUnauthorized()
+			const headers = new Headers(init?.headers)
+			headers.set('Authorization', `Bearer ${current.access_token}`)
+			const retried = await rawFetch(input, {
+				...init,
+				headers,
+				redirect: 'manual',
+			})
+			if (retried.status === 401) {
+				void retried.body?.cancel().catch(() => undefined)
 				throw mcpOAuthUnauthorized()
 			}
-		}
-		const current = await provider.tokens()
-		if (!current) throw mcpOAuthUnauthorized()
-		const headers = new Headers(init?.headers)
-		headers.set('Authorization', `Bearer ${current.access_token}`)
-		const retried = await rawFetch(input, {
-			...init,
-			headers,
-			redirect: 'manual',
+			return retried
 		})
-		if (retried.status === 401) {
-			void retried.body?.cancel().catch(() => undefined)
-			throw mcpOAuthUnauthorized()
-		}
-		return retried
-	})
+	let library: typeof import('@modelcontextprotocol/client') | undefined
+	let authenticatedFetch: ReturnType<typeof withSignIn> | undefined
 	const oauthFetch: MCPFetchLike = async (input, init) => {
 		// `withOAuth` authenticates any URL handed to it. Our Streamable HTTP
 		// transport sends the configured URL exactly; reject any other target
@@ -710,10 +712,12 @@ function withSavedMcpOAuth(
 		}
 		try {
 			if (!(await provider.tokens())) throw new McpOAuthLoginRequiredError()
+			library ??= await import('@modelcontextprotocol/client')
+			authenticatedFetch ??= withSignIn(library)
 			return await authenticatedFetch(input, init)
 		} catch (error) {
 			if (
-				error instanceof UnauthorizedError ||
+				(library !== undefined && error instanceof library.UnauthorizedError) ||
 				error instanceof McpOAuthLoginRequiredError ||
 				error instanceof McpOAuthStoreError
 			) {

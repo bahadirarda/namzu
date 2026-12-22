@@ -1,4 +1,3 @@
-import { STATUS_CODES } from 'node:http'
 import { z } from 'zod'
 
 import { DEFAULT_CONNECTOR_MAX_DOWNLOAD_BYTES } from '../../connector/http-operation.js'
@@ -12,6 +11,7 @@ import {
 } from '../../connector/web/page.js'
 import { WebFetchRefusedError, type WebFetchResult } from '../../connector/web/types.js'
 import type { ToolContext, ToolResult } from '../../types/tool/index.js'
+import { nodeHttp } from '../../utils/node-http.js'
 import { VERSION } from '../../version.js'
 import { defineTool } from '../defineTool.js'
 import { clip } from './classifier-input.js'
@@ -275,7 +275,7 @@ async function saveDownload(
 }
 
 function statusText(status: number): string {
-	return STATUS_CODES[status] ?? 'Unknown Status'
+	return nodeHttp().STATUS_CODES[status] ?? 'Unknown Status'
 }
 
 /** The page text from `offset`, cut to what one model call reads, and the span it covers. */

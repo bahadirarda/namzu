@@ -5,6 +5,9 @@
 // - `@namzu/telemetry`, `@namzu/sandbox` and `@namzu/analysis` are loaded when something uses them:
 //   a configured exporter, an enabled sandbox, a code-analysis call. A start with none of those
 //   configured reads none of their files.
+// - `@namzu/computer-use` is loaded when the person turns computer use on, or asks for its trail.
+//   What the bundle merges in cannot be seen here; `packages/cli/scripts/bundle.mjs` holds the
+//   same kind of rule for that code.
 // - There is one copy of the SDK. The CLI carries its own, merged into its bundle; a second copy
 //   read from the installed `@namzu/sdk` package (about a thousand files, about 350 ms) means an
 //   optional package was linked to its own, which `src/sdk-peer-hook.ts` exists to prevent.
@@ -18,6 +21,11 @@ export const RULES = [
 		name: 'optional packages stay unloaded',
 		test: PACKAGE_DIST(['telemetry', 'sandbox', 'analysis']),
 		say: 'a capability package that nothing asked for was loaded before the prompt took input',
+	},
+	{
+		name: 'computer use stays unloaded',
+		test: PACKAGE_DIST(['computer-use']),
+		say: 'the computer use package was loaded before the prompt took input',
 	},
 	{
 		name: 'one copy of the SDK',

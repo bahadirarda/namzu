@@ -44,9 +44,43 @@ const registered = new Set<ProviderId>()
 let httpDriverRegistered = false
 
 /**
+ * Each driver this build ships: import its package and hand back what registers it.
+ */
+const DRIVERS: Partial<Record<ProviderId, () => Promise<() => void>>> = {
+	anthropic: async () => (await import('@namzu/anthropic')).registerAnthropic,
+	google: async () => (await import('@namzu/google')).registerGoogle,
+	openai: async () => (await import('@namzu/openai')).registerOpenAI,
+	codex: async () => (await import('@namzu/openai')).registerCodex,
+	deepseek: async () => (await import('@namzu/deepseek')).registerDeepSeek,
+	openrouter: async () => (await import('@namzu/openrouter')).registerOpenRouter,
+	zen: async () => (await import('@namzu/zen')).registerZen,
+	'zen-go': async () => (await import('@namzu/zen')).registerZenGo,
+	ollama: async () => (await import('@namzu/ollama')).registerOllama,
+}
+
+/** Whether `id` speaks through the shared `http` driver. */
+function usesHttpDriver(id: ProviderId): boolean {
+	return id.startsWith('custom:') || id === 'm365copilot'
+}
+
+/**
+ * Load the code a turn on `id` needs, without registering anything, so that the session build
+ * finds it loaded. A provider with no driver in this build loads nothing.
+ */
+export async function preloadDriver(id: ProviderId): Promise<void> {
+	if (!usesHttpDriver(id)) {
+		await DRIVERS[id]?.()
+		return
+	}
+	await import('@namzu/http')
+	// Its chat service is reached over a socket, whose library the first turn would load.
+	if (id === 'm365copilot') await import('undici')
+}
+
+/**
  * Import and register the driver for `id`, unless it is already registered.
  *
- * Throws for a provider this build ships no driver for — the arms below are
+ * Throws for a provider this build ships no driver for — the drivers above are
  * exactly the entries flagged `constructible` in `PROVIDER_REGISTRY`, and
  * `register.test.ts` holds the two in agreement.
  *
@@ -58,7 +92,7 @@ let httpDriverRegistered = false
  * reason, and the picker declines to offer the row at all.
  */
 export async function ensureRegistered(id: ProviderId): Promise<void> {
-	if (id.startsWith('custom:') || id === 'm365copilot') {
+	if (usesHttpDriver(id)) {
 		if (!httpDriverRegistered) {
 			const mod = await import('@namzu/http')
 			if (!httpDriverRegistered) {
@@ -69,55 +103,10 @@ export async function ensureRegistered(id: ProviderId): Promise<void> {
 		return
 	}
 	if (registered.has(id)) return
-	switch (id) {
-		case 'anthropic': {
-			const mod = await import('@namzu/anthropic')
-			mod.registerAnthropic()
-			break
-		}
-		case 'google': {
-			const mod = await import('@namzu/google')
-			mod.registerGoogle()
-			break
-		}
-		case 'openai': {
-			const mod = await import('@namzu/openai')
-			mod.registerOpenAI()
-			break
-		}
-		case 'codex': {
-			const mod = await import('@namzu/openai')
-			mod.registerCodex()
-			break
-		}
-		case 'deepseek': {
-			const mod = await import('@namzu/deepseek')
-			mod.registerDeepSeek()
-			break
-		}
-		case 'openrouter': {
-			const mod = await import('@namzu/openrouter')
-			mod.registerOpenRouter()
-			break
-		}
-		case 'zen': {
-			const mod = await import('@namzu/zen')
-			mod.registerZen()
-			break
-		}
-		case 'zen-go': {
-			const mod = await import('@namzu/zen')
-			mod.registerZenGo()
-			break
-		}
-		case 'ollama': {
-			const mod = await import('@namzu/ollama')
-			mod.registerOllama()
-			break
-		}
-		default:
-			throw new Error(unsupportedProviderMessage(id))
-	}
+	const load = DRIVERS[id]
+	if (!load) throw new Error(unsupportedProviderMessage(id))
+	const register = await load()
+	register()
 	registered.add(id)
 }
 
@@ -129,9 +118,7 @@ export async function ensureRegistered(id: ProviderId): Promise<void> {
  * different words.
  */
 export function isRegistered(id: ProviderId): boolean {
-	return id.startsWith('custom:') || id === 'm365copilot'
-		? httpDriverRegistered
-		: registered.has(id)
+	return usesHttpDriver(id) ? httpDriverRegistered : registered.has(id)
 }
 
 /**
