@@ -266,6 +266,11 @@ export interface AttachmentInput {
 export interface DesktopSendOptions {
 	attachmentIds?: string[]
 	/**
+	 * The id the window drew this message under at Enter, so the conversation's own copy takes its
+	 * place. A fresh one is made when absent or already in use. Never sent to the engine.
+	 */
+	submissionId?: string
+	/**
 	 * Which stretches of the message were pasted, `[start, end)` in the text. The engine sets
 	 * them apart from what the person typed; what the person sees does not change.
 	 */

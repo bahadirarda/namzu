@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { AttachmentList } from './attachment-list.js'
 import { Message, MessageContent } from './message.js'
 import type { PendingMessages, PendingRow } from './pending-messages.js'
-import { UNCONFIRMED_NOTE, WAITING_NOTE } from './pending-messages.js'
+import { NOT_SENT_NOTE, UNCONFIRMED_NOTE, WAITING_NOTE } from './pending-messages.js'
 import { PersonText } from './person-text.js'
 import { Button } from './ui/button.js'
+import { WorkMark } from './work-mark.js'
 import './pending-tail.css'
 
 export interface PendingActions {
@@ -12,6 +13,9 @@ export interface PendingActions {
 	/** Resolves once the new text is kept, or the attempt failed and said so. */
 	onSave: (id: string, text: string) => Promise<void>
 	onRemove: (id: string) => void
+	/** For a message that was not sent: send it, or move it back into the box. */
+	onSendAgain?: (id: string) => void
+	onPutBack?: (id: string) => void
 	/** The shell cannot take a waiting message in now from here. */
 	canSendNow: boolean
 	disabled?: boolean
@@ -62,7 +66,7 @@ function Editor({
 
 /** The note says something the person has to know only when delivery is unsure or the message is parked. */
 function showsNote(row: PendingRow): boolean {
-	return row.note === UNCONFIRMED_NOTE || row.note === WAITING_NOTE
+	return row.note === UNCONFIRMED_NOTE || row.note === WAITING_NOTE || row.note === NOT_SENT_NOTE
 }
 
 /**
@@ -92,7 +96,8 @@ export function PendingTail({
 		<section className="pending-tail" aria-label="Messages waiting to be read" data-pending-tail>
 			{rows.map((row) => {
 				const editingRow = editing === row.id && row.editable
-				const sendNow = actions.canSendNow && row.kind !== 'steer'
+				const sendNow = actions.canSendNow && row.kind === 'queued'
+				const notSent = row.kind === 'not-sent'
 				// A message already going into the reply has nothing to press: no empty row under it.
 				const actionRow = showsNote(row) || sendNow || row.editable
 				return (
@@ -140,6 +145,28 @@ export function PendingTail({
 										Send now
 									</Button>
 								)}
+								{notSent && actions.onSendAgain && (
+									<Button
+										variant="ghost-muted"
+										size="xs"
+										aria-label={`Send again: ${row.text.slice(0, 40)}`}
+										disabled={actions.disabled}
+										onClick={() => actions.onSendAgain?.(row.id)}
+									>
+										Send again
+									</Button>
+								)}
+								{notSent && actions.onPutBack && (
+									<Button
+										variant="ghost-muted"
+										size="xs"
+										aria-label={`Put back in the box: ${row.text.slice(0, 40)}`}
+										disabled={actions.disabled}
+										onClick={() => actions.onPutBack?.(row.id)}
+									>
+										Put back in the box
+									</Button>
+								)}
 								{row.editable && (
 									<>
 										<Button
@@ -168,6 +195,12 @@ export function PendingTail({
 				)
 			})}
 			{hold && <p className="pending-hold">{hold}</p>}
+			{rows.some((row) => row.kind === 'sending') && (
+				<output className="working" aria-live="polite">
+					<WorkMark />
+					<span className="working-label">Sending…</span>
+				</output>
+			)}
 		</section>
 	)
 }

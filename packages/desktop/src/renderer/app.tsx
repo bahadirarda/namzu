@@ -127,6 +127,7 @@ import { changedPaths, commitButtonState } from './commit-model.js'
 import { unlessSlow } from './compare-reply.js'
 import type { AddMenuToolServers } from './composer-add-menu.js'
 import { historyEntries } from './composer-history.js'
+import { DRAFT_LIMIT } from './composer-input.js'
 import { closedModeFallback, offeredPermissionModes } from './composer-permissions.js'
 import type { ComposerPluginInventory } from './composer-plugins.js'
 import { Composer } from './composer.js'
@@ -297,6 +298,7 @@ import {
 import { normalConversationProject } from './normal-conversation.js'
 import { noticeClickAction } from './notice-target.js'
 import { dismissNotice, notify } from './notify.js'
+import { type OutgoingMessage, arrived, filesInBox, withOutgoing } from './outgoing-message.js'
 import { OutputCardsContext, type OutputCardsContextValue } from './output-card.js'
 import {
 	type MadeOutput,
@@ -1418,6 +1420,23 @@ export function App({
 	// The conversation whose "Continue without this reply" failed, so the card also offers a copy.
 	const [sending, setSending] = useState<Record<string, boolean>>({})
 	const sendingRef = useRef(new Set<string>())
+	// Messages drawn at Enter and not yet shown by their conversation. The ref is read by steps that
+	// run between renders.
+	const [outgoing, setOutgoing] = useState<readonly OutgoingMessage[]>([])
+	const outgoingRef = useRef(outgoing)
+	const changeOutgoing = useCallback(
+		(change: (all: readonly OutgoingMessage[]) => readonly OutgoingMessage[]) => {
+			outgoingRef.current = change(outgoingRef.current)
+			setOutgoing(outgoingRef.current)
+		},
+		[],
+	)
+	const dropOutgoing = useCallback(
+		(id: string) => changeOutgoing((all) => all.filter((item) => item.id !== id)),
+		[changeOutgoing],
+	)
+	// Sends the person stopped. Kept by id, apart from the drawn messages, which go once given back.
+	const stoppedSends = useRef(new Set<string>())
 	const input = useRef<HTMLTextAreaElement>(null)
 	// Reads what a global shortcut left for this window (Quick Entry lines, a voice request).
 	const pullPendingRef = useRef<() => void>(() => undefined)
@@ -4111,7 +4130,8 @@ export function App({
 	)
 	const draftHoldsRef = useRef<(id: string) => boolean>(() => false)
 	draftHoldsRef.current = (id) =>
-		Boolean(draftsRef.current[id]?.trim()) || attached.get(id).length > 0
+		Boolean(draftsRef.current[id]?.trim()) ||
+		filesInBox(attached.get(id), outgoingRef.current, id).length > 0
 	const bringDraftToFrontRef = useRef<(draftId: string) => Promise<void>>(async () => {})
 	/**
 	 * Whether a conversation's message box already holds words or files, or a message of it is on its
@@ -4169,13 +4189,17 @@ export function App({
 					// An empty draft already in front is not left for another empty one; a draft the person
 					// went away from, or one that holds words or files, is the one New returns to.
 					const left = candidate !== sessionIdRef.current || draftHoldsRef.current(candidate ?? '')
+					// A conversation whose first message is on its way is not a draft any more.
 					const unsent = (id: string | undefined) =>
-						reusableProjectDraft({
-							candidate: id,
-							projectId: destination.id,
-							conversations: catalogueRows.current.conversations,
-							thread: threadsRef.current[id ?? ''],
-						})
+						id !== undefined &&
+						(sendingRef.current.has(id) || outgoingRef.current.some((item) => item.owner === id))
+							? undefined
+							: reusableProjectDraft({
+									candidate: id,
+									projectId: destination.id,
+									conversations: catalogueRows.current.conversations,
+									thread: threadsRef.current[id ?? ''],
+								})
 					let reusable: string | undefined
 					if (!fill) reusable = left ? unsent(candidate) : undefined
 					else
@@ -7415,6 +7439,8 @@ export function App({
 		onSendNow: (id) => void act(() => api.sendNow?.(sessionId, id) ?? Promise.resolve()),
 		onSave: (id, text) => act(() => api.updateQueued?.(sessionId, id, text) ?? Promise.resolve()),
 		onRemove: (id) => void act(() => api.removeQueued(sessionId, id)),
+		...(sessionId ? { onSendAgain: (id: string) => void act(() => sendAgain(id)) } : {}),
+		onPutBack: (id) => putBack(id),
 	}
 	const onPendingEditingChange = (id: string | null) =>
 		setPendingEditing(id === null ? null : { sessionId, id })
@@ -7732,7 +7758,7 @@ export function App({
 	const heldSignature = () =>
 		JSON.stringify([
 			draft,
-			attached.get(draftOwner).map((file) => file.id),
+			filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner).map((file) => file.id),
 			choice.provider,
 			choice.model,
 			settings,
@@ -7754,10 +7780,30 @@ export function App({
 					? describeBlockedRetry(thread.retryNotice).text
 					: 'The last reply stopped early. Choose Try again, or Continue without this reply. Your message is kept.',
 			)
+		const boxFiles = filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
+		// An Enter that cannot send says why; an empty box has nothing to say.
+		const refusal =
+			!draft.trim() && boxFiles.length === 0
+				? undefined
+				: sendingRef.current.has(draftOwner)
+					? 'Your last message is still being sent. Press Enter again in a moment.'
+					: !project?.trusted || project.status !== 'ready'
+						? 'This project isn’t connected yet. Your message is kept.'
+						: !providerReady || !attached.loaded || savedSettings.loading || harnessBusy
+							? 'Still getting ready. Press Enter again in a moment.'
+							: attached.isBusy(draftOwner)
+								? 'Files are still being added. Press Enter again in a moment.'
+								: !choice.provider
+									? 'Choose a model first. Your message is kept.'
+									: undefined
+		if (refusal && !loading && !restoringTabs) {
+			notify(refusal, { tone: 'warning' })
+			return
+		}
 		if (
 			loading ||
 			restoringTabs ||
-			(!draft.trim() && attached.get(draftOwner).length === 0) ||
+			(!draft.trim() && boxFiles.length === 0) ||
 			!project?.trusted ||
 			!palCanChat ||
 			project.status !== 'ready' ||
@@ -7785,7 +7831,7 @@ export function App({
 		}
 		const owner = draftOwner
 		const prompt = draft
-		const attachmentIds = attached.get(owner).map((file) => file.id)
+		const attachmentIds = boxFiles.map((file) => file.id)
 		const pastedRanges = confirmedRanges(pasteRanges.current.get(owner), prompt)
 		const speedTiers = capabilities?.speedTiers
 		if (
@@ -7813,19 +7859,51 @@ export function App({
 		let target = sessionId
 		let targetEditRevision = draftEditRevisions.current.get(owner) ?? 0
 		let submitted = false
+		// A message that starts a reply is drawn now and the box is free for the next one. One for a
+		// running reply keeps its own way in, and the box until it is taken.
+		const echo: OutgoingMessage | undefined = thread.running
+			? undefined
+			: {
+					id: crypto.randomUUID(),
+					owner,
+					text: prompt,
+					attachments: boxFiles,
+					...(pasteRanges.current.has(owner) ? { pasted: pasteRanges.current.get(owner) } : {}),
+					state: 'sending',
+				}
+		const stopped = () => echo !== undefined && stoppedSends.current.has(echo.id)
 		sendingRef.current.add(owner)
 		setSending((all) => ({ ...all, [owner]: true }))
+		if (echo) {
+			changeOutgoing((all) => [...all, echo])
+			pasteRanges.current.delete(owner)
+			// Only what is shown: the saved draft keeps the words until the engine has them.
+			draftsRef.current[owner] = ''
+			setDrafts((all) => ({ ...all, [owner]: '' }))
+			follow.current = true
+			transcriptScroll.pinNow()
+		}
 		try {
 			if (!target) {
 				const view = await api.newConversation(project.id)
 				target = view.id
+				const created = view.id
 				targetEditRevision = draftEditRevisions.current.get(target) ?? 0
 				setConversations((all) => [view, ...all])
 				setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
 				// The created conversation owns retries, even if route selection fails.
 				// Move typing that arrived during creation rather than replacing it.
+				// With the message drawn, the box holds only what was typed since Enter.
 				const latest =
-					generation === navigation.current ? (draftsRef.current[owner] ?? prompt) : prompt
+					generation === navigation.current
+						? (draftsRef.current[owner] ?? (echo ? '' : prompt))
+						: echo
+							? ''
+							: prompt
+				if (echo)
+					changeOutgoing((all) =>
+						all.map((item) => (item.id === echo.id ? { ...item, owner: created } : item)),
+					)
 				draftsRef.current[target] = latest
 				setDrafts((all) => ({ ...all, [target]: latest }))
 				const promotedSettings = savedSettings.save(
@@ -7850,12 +7928,14 @@ export function App({
 					setSideOpen(false)
 				}
 				// Admit both saves before yielding to newer typing in the promoted editor.
-				draftWrites.push(api.saveDraft(target, latest))
+				// With nothing newer typed, the words stay saved until the message is taken.
+				draftWrites.push(api.saveDraft(target, latest || (echo ? prompt : '')))
 				await Promise.all(draftWrites)
 				await attached.promote(owner, target)
 				await promotedSettings
 				if (savedSettings.get(owner) === originalSettings) await savedSettings.save(owner, {})
 			}
+			if (stopped()) return
 			// Preserve the actual route even when it came from a provider default.
 			// A Pal's conversation runs on the Pal's own model and never pins a copy of it.
 			await savedSettings.save(
@@ -7884,12 +7964,24 @@ export function App({
 				const destination = target
 				await savedSettings.applyModel(destination, () => applyRoute(destination, route, autoNow))
 			}
+			if (stopped()) return
+			if (echo)
+				changeOutgoing((all) =>
+					all.map((item) => (item.id === echo.id ? { ...item, handedOver: true } : item)),
+				)
 			if (usingCurrent && currentSender) {
 				const result = await currentSender(target, prompt, options)
 				if (result === 'queued') draftAdmissions.current.delete(target)
-			} else await api.send(target, prompt, options)
+			} else
+				await api.send(target, prompt, {
+					...options,
+					...(echo ? { submissionId: echo.id } : {}),
+				})
 			submitted = true
-			pasteRanges.current.delete(owner)
+			if (!echo) pasteRanges.current.delete(owner)
+			// The conversation's own copy takes the drawn one's place as it arrives; this covers an
+			// engine or a preview that answers without one.
+			else window.setTimeout(() => dropOutgoing(echo.id), 5_000)
 			attached.consume(target, attachmentIds)
 			// A fast failure may settle before this admission reply arrives. Read main's
 			// draft after consumption as well as on settlement, so retry files stay visible.
@@ -7902,6 +7994,7 @@ export function App({
 					showError(failure, 'open the conversation')
 			})
 			if (
+				!echo &&
 				draftsRef.current[target] === prompt &&
 				!admission.restored &&
 				admission.editRevision === (draftEditRevisions.current.get(target) ?? 0)
@@ -7913,12 +8006,145 @@ export function App({
 				follow.current = true
 				transcriptScroll.pinNow()
 			}
+		} catch (failure) {
+			// A refusal before the conversation took the message: its words go back.
+			if (!echo || arrived(echo, threadsRef.current[target])) throw failure
+			giveBack(echo.id)
+			if (!stopped()) throw failure
+			notify('Stopped. Your message wasn’t sent.')
 		} finally {
 			if (!submitted) draftAdmissions.current.delete(target)
 			sendingRef.current.delete(owner)
 			sendingRef.current.delete(target)
 			setSending((all) => ({ ...all, [owner]: false, [target]: false }))
 		}
+	}
+
+	/**
+	 * A message that was not sent goes back into a box that holds nothing else, and is otherwise kept
+	 * where it was drawn, with a way to send it.
+	 */
+	const giveBack = (id: string) => {
+		const message = outgoingRef.current.find((item) => item.id === id)
+		if (!message || message.state !== 'sending') return
+		const box = message.owner
+		// The app's main process may already have written these words back.
+		if (
+			(!draftsRef.current[box] || draftsRef.current[box] === message.text) &&
+			filesInBox(attached.get(box), outgoingRef.current, box).length === 0
+		) {
+			draftsRef.current[box] = message.text
+			setDrafts((all) => ({ ...all, [box]: message.text }))
+			void api
+				.saveDraft(box, message.text)
+				.catch((failure) => showError(failure, 'save your draft'))
+			if (message.pasted) pasteRanges.current.set(box, message.pasted)
+			dropOutgoing(id)
+		} else
+			changeOutgoing((all) =>
+				all.map((item) => (item.id === id ? { ...item, state: 'not-sent' } : item)),
+			)
+	}
+	/** Moves a message that was not sent back into the box, after whatever is there. */
+	const putBack = (id: string) => {
+		const message = outgoingRef.current.find((item) => item.id === id)
+		if (!message) return
+		const now = draftsRef.current[message.owner] ?? ''
+		const value = now.trim() ? `${now}\n\n${message.text}` : message.text
+		if (value.length > DRAFT_LIMIT) {
+			notify('The box is too full for this message. Make room, then try again.', {
+				tone: 'warning',
+			})
+			return
+		}
+		changeDraft(message.owner, value)
+		dropOutgoing(id)
+	}
+	const sendAgain = async (id: string) => {
+		const message = outgoingRef.current.find((item) => item.id === id)
+		const target = sessionId
+		if (!message || message.state !== 'not-sent' || !target || message.owner !== target) return
+		if (sendingRef.current.has(target)) return
+		const state = (value: OutgoingMessage['state']) =>
+			changeOutgoing((all) =>
+				all.map((item) =>
+					item.id === id
+						? { ...item, state: value, ...(value === 'sending' ? { handedOver: true } : {}) }
+						: item,
+				),
+			)
+		const attachmentIds = message.attachments.map((file) => file.id)
+		sendingRef.current.add(target)
+		setSending((all) => ({ ...all, [target]: true }))
+		state('sending')
+		try {
+			if (!thread.running) await applyRoute(target, { ...choice }, autoRouting.active)
+			await api.send(target, message.text, {
+				...settings,
+				effort: effortToSend(capabilities, settings.effort),
+				attachmentIds,
+				submissionId: id,
+			})
+			window.setTimeout(() => dropOutgoing(id), 5_000)
+			attached.consume(target, attachmentIds)
+			follow.current = true
+			transcriptScroll.pinNow()
+		} catch (failure) {
+			state('not-sent')
+			throw failure
+		} finally {
+			sendingRef.current.delete(target)
+			setSending((all) => ({ ...all, [target]: false }))
+		}
+	}
+	// The drawn message gives way to the conversation's own, and its files leave the box with it.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the attachment store is a fresh object each render.
+	useEffect(() => {
+		const done = outgoing.filter((item) => arrived(item, threads[item.owner]))
+		if (done.length === 0) return
+		for (const item of done)
+			attached.consume(
+				item.owner,
+				item.attachments.map((file) => file.id),
+			)
+		changeOutgoing((all) => all.filter((item) => !done.some((gone) => gone.id === item.id)))
+	}, [outgoing, threads, changeOutgoing])
+	/** Stop, from the button or Escape: a message on its way is stopped like a reply. */
+	const stopReply = (target: string) => {
+		const live = threadsRef.current[target]
+		const waiting = live?.running
+			? undefined
+			: outgoingRef.current.find(
+					(item) => item.owner === target && item.state === 'sending' && !arrived(item, live),
+				)
+		if (waiting) {
+			stoppedSends.current.add(waiting.id)
+			// Before the app's main process has it, nothing else knows of it: the words come back now.
+			if (!waiting.handedOver) {
+				giveBack(waiting.id)
+				notify('Stopped. Your message wasn’t sent.')
+			} else void act(() => api.cancel(target))
+			return
+		}
+		setStopRequests((all) => requestStop(all, target, thread))
+		void act(async () => {
+			try {
+				await api.cancel(target)
+			} catch (failure) {
+				setStopRequests((all) => clearStop(all, target))
+				throw failure
+			}
+		})
+	}
+	const sendingHere = outgoing.some(
+		(item) => item.owner === draftOwner && item.state === 'sending' && !arrived(item, thread),
+	)
+	/** A message this window drew is in this conversation, so it is not an empty one. */
+	const drawnHere = outgoing.some((item) => item.owner === draftOwner && !arrived(item, thread))
+	// Escape, for a message whose reply has not started.
+	const stopSendingRef = useRef(() => {})
+	stopSendingRef.current = () => {
+		if (sendingHere) stopReply(draftOwner)
 	}
 
 	latestSend.current = send
@@ -8567,6 +8793,7 @@ export function App({
 					updatePaneLayout((value) => setMaximised(value, undefined))
 				else if (thread.running && !loading && !restoringTabs && !pageOpen)
 					void act(() => api.cancel(sessionId))
+				else if (!pageOpen) stopSendingRef.current()
 				return
 			}
 			// Dialogs own the keyboard, and a chord only means an action when it is not AltGr or IME input.
@@ -11160,7 +11387,9 @@ export function App({
 						id={palWorkspace ? computerIds.chatPanel : undefined}
 						role={palWorkspace && stripVisible ? 'tabpanel' : undefined}
 						aria-labelledby={palWorkspace && stripVisible ? computerIds.chatTab : undefined}
-						data-empty={!pal && !historyPending && thread.messages.length === 0 && !welcomeCard}
+						data-empty={
+							!pal && !historyPending && thread.messages.length === 0 && !welcomeCard && !drawnHere
+						}
 						data-pal-context={Boolean(palContextProps) && !computerPage && palProfileOpen}
 					>
 						{palContextProps && !computerPage && palProfileOpen && (
@@ -11246,7 +11475,7 @@ export function App({
 											providerName={providerName(choice.provider, failedProviderLabel)}
 											intro={conversation?.palGreeting}
 											received={palOperatorMessages}
-											pending={pendingMessages(thread)}
+											pending={withOutgoing(pendingMessages(thread), outgoing, draftOwner, thread)}
 											pendingActions={pendingActions}
 											pendingEditing={
 												pendingEditing?.sessionId === sessionId ? pendingEditing.id : null
@@ -11294,7 +11523,12 @@ export function App({
 																					}
 																					delegation={delegationActions}
 																					sessionId={sessionId || undefined}
-																					pending={pendingMessages(thread)}
+																					pending={withOutgoing(
+																						pendingMessages(thread),
+																						outgoing,
+																						draftOwner,
+																						thread,
+																					)}
 																					pendingActions={pendingActions}
 																					pendingEditing={
 																						pendingEditing?.sessionId === sessionId
@@ -11583,7 +11817,13 @@ export function App({
 								onSelectProject={(item) => selectProject(item.id, overviewHere ? 'chat' : 'draft')}
 								onOpenProject={() => void act(openProject)}
 								onCreateProject={openNewProject}
-								empty={!pal && !historyPending && thread.messages.length === 0 && !welcomeCard}
+								empty={
+									!pal &&
+									!historyPending &&
+									thread.messages.length === 0 &&
+									!welcomeCard &&
+									!drawnHere
+								}
 								draft={draft}
 								onOpenReference={openReference}
 								onDraftChange={(value) => changeDraft(draftOwner, value)}
@@ -11702,7 +11942,7 @@ export function App({
 										</>
 									) : undefined
 								}
-								attachments={attached.files}
+								attachments={filesInBox(attached.files, outgoing, draftOwner)}
 								attachmentsBusy={attached.busy}
 								onAttach={() => void act(attached.pick)}
 								onAddFiles={(files) => void act(() => attached.add(files))}
@@ -11751,18 +11991,8 @@ export function App({
 								editingPending={pendingEditing?.sessionId === sessionId}
 								onSend={() => void act(send)}
 								onQueue={() => void act(() => send('queue'))}
-								onStop={() => {
-									const target = sessionId
-									setStopRequests((all) => requestStop(all, target, thread))
-									void act(async () => {
-										try {
-											await api.cancel(target)
-										} catch (failure) {
-											setStopRequests((all) => clearStop(all, target))
-											throw failure
-										}
-									})
-								}}
+								onStop={() => stopReply(draftOwner)}
+								stoppable={sendingHere}
 							/>
 							{speech.error && (
 								<p className="inline-error" role="alert">

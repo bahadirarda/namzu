@@ -190,6 +190,7 @@ export function Composer({
 	onSend,
 	onQueue,
 	onStop,
+	stoppable = false,
 	projectName,
 	starters = DEFAULT_STARTERS,
 	startersAfterGreeting = false,
@@ -323,6 +324,8 @@ export function Composer({
 	onSend: () => void
 	onQueue?: () => void
 	onStop: () => void
+	/** A message is on its way: Stop is offered before its reply starts. */
+	stoppable?: boolean
 	projectName: string
 	/** The ideas under an empty conversation; a chat without a project gets ones that need no files. */
 	starters?: readonly [string, string, string]
@@ -1612,7 +1615,7 @@ export function Composer({
 											</Tooltip>
 										)}
 										{!waiting && speechControl}
-										{running && (
+										{(running || stoppable) && (
 											<Tooltip open={stopTipOpen} onOpenChange={setStopTipOpen}>
 												<TooltipTrigger
 													onPointerMove={() => setStopTipOpen(true)}
@@ -1620,7 +1623,13 @@ export function Composer({
 														<button
 															type="button"
 															className="composer-stop"
-															aria-label={stopping ? 'Stopping reply' : 'Stop reply'}
+															aria-label={
+																stopping
+																	? 'Stopping reply'
+																	: running
+																		? 'Stop reply'
+																		: 'Stop sending'
+															}
 															aria-busy={stopping}
 															data-stopping={stopping ? 'true' : undefined}
 															disabled={draftDisabled}
@@ -1640,13 +1649,15 @@ export function Composer({
 												<TooltipPopup>
 													{stopping
 														? 'Stopping this reply…'
-														: stopTooltip({
-																waitingOnPerson,
-																liveInputSupported,
-																queueDisabled:
-																	!hasContent || sending || draftDisabled || attachmentsStranded,
-																attachmentsStranded,
-															})}
+														: !running
+															? 'Stop · Esc'
+															: stopTooltip({
+																	waitingOnPerson,
+																	liveInputSupported,
+																	queueDisabled:
+																		!hasContent || sending || draftDisabled || attachmentsStranded,
+																	attachmentsStranded,
+																})}
 												</TooltipPopup>
 											</Tooltip>
 										)}

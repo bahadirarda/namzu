@@ -10420,8 +10420,15 @@ export class Operator {
 		if (typeof prompt !== 'string' || (!prompt.trim() && !files.length) || prompt.length > 50_000)
 			throw new ExpectedHostAnswer('Enter a message under 50,000 characters.')
 		const pasted = readPastedRanges(options?.pasted, prompt)
+		const named = options?.submissionId
 		const captured: PendingMessage = {
-			id: randomUUID(),
+			id:
+				typeof named === 'string' &&
+				/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(named) &&
+				!session.queue.some((item) => item.id === named) &&
+				!session.turn.liveInputs.has(named)
+					? named
+					: randomUUID(),
 			createdAt: Date.now(),
 			prompt,
 			files,

@@ -8,7 +8,8 @@ import type { AttachmentView } from '../shared/protocol.js'
  */
 export interface PendingRow {
 	id: string
-	kind: 'steer' | 'queued'
+	/** `sending` and `not-sent`: a message this window drew itself, at Enter. */
+	kind: 'steer' | 'queued' | 'sending' | 'not-sent'
 	text: string
 	attachments?: AttachmentView[]
 	/** What the row says about itself in plain words, under the message. */
@@ -24,6 +25,8 @@ export interface PendingMessages {
 }
 
 export const SENDING_NOTE = 'Sending to this reply'
+export const SENDING_MESSAGE_NOTE = 'Sending'
+export const NOT_SENT_NOTE = 'Not sent'
 export const UNCONFIRMED_NOTE = 'Delivery not confirmed'
 export const AFTER_REPLY_NOTE = 'After this reply'
 export const WAITING_NOTE = 'Waiting'
