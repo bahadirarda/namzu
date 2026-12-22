@@ -873,6 +873,7 @@ export function previewLines(job: ScheduleJob, policy: CompiledJobPolicy, now: D
 						`Ceiling     up to ${perDay} run${perDay === 1 ? '' : 's'} a day × ${job.budget.tokenBudget.toLocaleString('en-US')} tokens = ${(perDay * job.budget.tokenBudget).toLocaleString('en-US')} tokens a day`,
 					]),
 		`Runs on     ${job.permissions.execution === 'host' ? 'this machine (host)' : 'the sandbox'}`,
+		'Awake       only while this computer is; a sleeping computer runs nothing',
 		...(job.gate ? gateLines(job.gate) : []),
 		...(job.steering !== undefined && job.runKind !== 'script'
 			? [steeringLine(job.steering, job.name)]

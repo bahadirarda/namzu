@@ -1152,8 +1152,7 @@ export function ConfirmDialog({
 					>
 						<Dialog.Title className="dialog-title">Confirm “{job.name}”?</Dialog.Title>
 						<Dialog.Description className="dialog-body">
-							This is exactly what the task will do each time it runs. Read it, then confirm. It
-							runs only while this computer is awake.
+							This is exactly what the task will do each time it runs. Read it, then confirm.
 							{discard ? ' Cancel removes the task again.' : ''}
 						</Dialog.Description>
 						{!shown ? (
