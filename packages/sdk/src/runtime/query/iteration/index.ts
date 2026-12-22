@@ -21,6 +21,7 @@ import { withStreamedMessageIdentity } from '../../../manager/session/streamed-m
 import { renderSkillsSection } from '../../../persona/assembler.js'
 import { modelReadsImages, resolveProviderCapabilities } from '../../../provider/capabilities.js'
 import { collectChatCompletion } from '../../../provider/collect-chat-completion.js'
+import { isProviderRequestError } from '../../../provider/errors.js'
 import { fitStrictBudget } from '../../../provider/strict-schema.js'
 import { renderToolSchema } from '../../../registry/tool/schema.js'
 import { formatCompletionNotification } from '../../../scheduler/completion-inbox.js'
@@ -2652,6 +2653,11 @@ export class IterationOrchestrator {
 						break
 					}
 
+					// A tool the service ran itself inside this request would run again if
+					// the request were resent, compacted or not: the failure goes up
+					// instead, and repeating it is the person's decision.
+					const ranHostedTool = isProviderRequestError(err) && err.replayRisk === 'hosted_tool'
+
 					// The one provider failure the kernel can actually do something
 					// about. `context_length_exceeded` is correctly non-retryable —
 					// resending the identical prompt cannot help — but the kernel
@@ -2669,7 +2675,9 @@ export class IterationOrchestrator {
 					// would be too small to be useful, or a cap that is not smaller than
 					// the one already tried, is not retried: the same failure would follow.
 					const outputOverflow =
-						err instanceof AnswerReviewFailure ? undefined : readOutputOverflow(err)
+						err instanceof AnswerReviewFailure || ranHostedTool
+							? undefined
+							: readOutputOverflow(err)
 					if (outputOverflow) {
 						const room = Math.max(
 							0,
@@ -2696,6 +2704,7 @@ export class IterationOrchestrator {
 
 					if (
 						!(err instanceof AnswerReviewFailure) &&
+						!ranHostedTool &&
 						classifyProviderError(err, this.ctx.provider.id).code === 'context_length_exceeded'
 					) {
 						// The rapid-refill check comes first, before the first reactive relief

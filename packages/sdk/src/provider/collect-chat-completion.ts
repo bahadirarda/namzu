@@ -1,4 +1,4 @@
-import { mergeTokenUsage } from '../types/common/index.js'
+import { accumulateTokenUsage, mergeTokenUsage } from '../types/common/index.js'
 import type { ReasoningBlock, ToolInputError } from '../types/message/index.js'
 import type { ChatCompletionResponse } from '../types/provider/chat.js'
 import type { StreamChunk } from '../types/provider/stream.js'
@@ -73,13 +73,16 @@ export async function collectChatCompletion(
 	let finishReason: ChatCompletionResponse['finishReason'] = 'stop'
 	let finishDetail: ChatCompletionResponse['finishDetail']
 	let refusal: ChatCompletionResponse['refusal']
-	let usage: ChatCompletionResponse['usage'] = {
+	const emptyUsage = (): ChatCompletionResponse['usage'] => ({
 		promptTokens: 0,
 		completionTokens: 0,
 		totalTokens: 0,
 		cachedTokens: 0,
 		cacheWriteTokens: 0,
-	}
+	})
+	let usage = emptyUsage()
+	// What the requests that were started over had reported.
+	let abandoned: ChatCompletionResponse['usage'] | undefined
 
 	const toolBuckets = new Map<
 		number,
@@ -112,6 +115,9 @@ export async function collectChatCompletion(
 			finishDetail = undefined
 			refusal = undefined
 			if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
+			// Each request's frames merge with each other; separate requests add up.
+			abandoned = abandoned ? accumulateTokenUsage(abandoned, usage) : usage
+			usage = emptyUsage()
 			continue
 		}
 		if (!id && chunk.id) id = chunk.id
@@ -225,6 +231,7 @@ export async function collectChatCompletion(
 		finishReason,
 		...(finishDetail ? { finishDetail } : {}),
 		...(refusal && finishReason === 'content_filter' ? { refusal } : {}),
-		usage,
+		// What a single request says of itself stays the last request's.
+		usage: abandoned ? { ...usage, ...accumulateTokenUsage(abandoned, usage) } : usage,
 	}
 }

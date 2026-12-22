@@ -1028,9 +1028,19 @@ export async function* streamProviderTurn(
 		if (!failure) {
 			if (!bucket.started || bucket.completed) continue
 			bucket.completed = true
+			// An empty buffer reads as a call with no arguments. When the stream
+			// broke while the model was on this call and nothing closed it, the
+			// arguments may simply not have arrived.
+			const cutBeforeArguments =
+				streamError !== undefined &&
+				!reportedFinishReason &&
+				!bucket.argsBuf &&
+				bucket === lastOutputCall
 			const parsed = bucket.interleaved
 				? { ok: false as const, parseError: INTERLEAVED_TOOL_INPUT_PARSE_ERROR }
-				: parseToolArguments(bucket.argsBuf)
+				: cutBeforeArguments
+					? { ok: false as const, parseError: 'The stream broke before any argument arrived.' }
+					: parseToolArguments(bucket.argsBuf)
 			if (parsed.ok) {
 				bucket.parsed = parsed.value
 				await emitEvent({
