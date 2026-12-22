@@ -6465,7 +6465,11 @@ export class Operator {
 		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
 		const client = await this.registry(false)
 		if (!client.supportsScheduleActions()) return null
-		const answer = readScheduleAction(await client.request(SCHEDULE_ACTION_METHODS[action], { id }))
+		const answer = readScheduleAction(
+			action === 'discard'
+				? await client.request(SCHEDULE_ACTION_METHODS.delete, { id, unconfirmed: true })
+				: await client.request(SCHEDULE_ACTION_METHODS[action], { id }),
+		)
 		if (!answer)
 			throw new Error('Namzu answered the scheduled job action in a way this app cannot read.')
 		return answer

@@ -539,11 +539,11 @@ export function SchedulePage({
 					job={jobs.find((job) => job.id === confirming.id) ?? confirming}
 					discard={confirming.id === discardable}
 					returnFocus={() => returnTo.current}
-					onClose={(confirmed) => {
+					onClose={(kept) => {
 						setConfirming(undefined)
 						setDiscardable(undefined)
-						// Cancelled right after the form: the task was never confirmed, so it was never made.
-						if (!confirmed && confirming.id === discardable && openId === confirming.id)
+						// Cancelled right after the form and removed: its page has nothing left to show.
+						if (!kept && confirming.id === discardable && openId === confirming.id)
 							setOpenId(undefined)
 					}}
 				/>
@@ -1100,7 +1100,8 @@ export function ConfirmDialog({
 	job: ScheduleJobSummaryAnswer
 	/** The task was just made by the form: cancelling removes it, so nothing is left behind. */
 	discard?: boolean
-	onClose: (confirmed: boolean) => void
+	/** `kept`: the task is still there, confirmed or not removable. */
+	onClose: (kept: boolean) => void
 	returnFocus: () => HTMLElement | null
 }) {
 	const [shown, setShown] = useState<ConfirmReview>()
@@ -1127,14 +1128,13 @@ export function ConfirmDialog({
 	}
 	const cancelReview = async () => {
 		if (working) return
-		// Only what nobody has confirmed, here or in a terminal, is taken away.
-		if (discard && job.state === 'pending-confirmation') {
-			setWorking(true)
-			const removed = await runScheduleAction(api, 'delete', job.id)
-			setWorking(false)
-			if (!removed.ok) notify(removed.message, { tone: 'warning' })
-		}
-		onClose(false)
+		if (!discard) return onClose(false)
+		// The engine decides: a task confirmed meanwhile, here or in a terminal, is kept.
+		setWorking(true)
+		const removed = await runScheduleAction(api, 'discard', job.id)
+		setWorking(false)
+		if (!removed.ok) notify(removed.message, { tone: 'warning' })
+		onClose(!removed.ok)
 	}
 	return (
 		<Dialog.Root open onOpenChange={(open) => !open && void cancelReview()}>

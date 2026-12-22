@@ -691,13 +691,18 @@ export function readScheduleConfirmReview(value: unknown): ScheduleConfirmReview
 	return { v: 1, ok: true, message: '', ...(name ? { name } : {}), review, token }
 }
 
-export type ScheduleActionName = keyof typeof SCHEDULE_ACTION_METHODS
+/**
+ * `discard` is delete for a task the person just made and did not confirm: the request carries
+ * `unconfirmed: true`, and the engine keeps a task that was confirmed or changed meanwhile.
+ */
+export type ScheduleActionName = keyof typeof SCHEDULE_ACTION_METHODS | 'discard'
 
 export const SCHEDULE_ACTION_NAMES: readonly ScheduleActionName[] = [
 	'pause',
 	'resume',
 	'run',
 	'delete',
+	'discard',
 ]
 
 export function isScheduleActionName(value: unknown): value is ScheduleActionName {

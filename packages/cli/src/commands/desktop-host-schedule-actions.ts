@@ -5,8 +5,9 @@
  * permission floor mean what they mean there. This file only validates the request and answers in a
  * fixed shape.
  *
- * Narrow by construction: every method takes exactly `{ id }`, the id has to be a UUID and has to
- * name a job file that exists, a Pal host refuses, and nothing here starts a scheduler. A job that
+ * Narrow by construction: every method takes exactly `{ id }` (delete also `unconfirmed: true`, which
+ * removes only a task still as it was created), the id has to be a UUID and has to name a job file
+ * that exists, a Pal host refuses, and nothing here starts a scheduler. A job that
  * has not been confirmed (or changed since) cannot be resumed or run from here; the answer says to
  * confirm it on the page first (see `namzu/schedule/confirm`). Deleting a job with a run in progress, a
  * run waiting for an answer or a result still being delivered is refused until that has finished.
@@ -26,7 +27,13 @@ import { installCommand, uninstallCommand } from '../schedule/commands/service.j
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
 import { computeProjectDigest } from '../schedule/store/digest.js'
 import { appendHistory } from '../schedule/store/history.js'
-import { confirmationHolds, createJob, jobSecurityDigest, readJob } from '../schedule/store/jobs.js'
+import {
+	confirmationHolds,
+	createJob,
+	discardNewJob,
+	jobSecurityDigest,
+	readJob,
+} from '../schedule/store/jobs.js'
 import { TIME_OVER_NOTE, readState } from '../schedule/store/state.js'
 import { daemonCameUp, serviceReason } from './desktop-host-schedule-service.js'
 import { SCHEDULE_JOB_ID, settingsChanges } from './desktop-host-schedule.js'
@@ -439,7 +446,26 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				return answer(await queueRunNow(paths, job))
 			},
 			'namzu/schedule/delete': async (params?: Record<string, unknown>) => {
-				const { paths, job } = target(params)
+				const { unconfirmed, ...named } = params ?? {}
+				if (unconfirmed !== undefined && unconfirmed !== true)
+					throw new Error('Invalid schedule request.')
+				const { paths, job } = target(named)
+				// The person cancelled a task they just made. What was confirmed meanwhile, anywhere, stays.
+				if (unconfirmed) {
+					if (!discardNewJob(paths, job.id))
+						return answer({
+							ok: false,
+							message: `${job.name} was confirmed or changed after you made it, so it was kept. Delete it on its page if you do not want it.`,
+						})
+					appendHistory(paths, job.id, {
+						v: 1,
+						kind: 'job',
+						at: new Date().toISOString(),
+						action: 'removed',
+						by: 'operator',
+					})
+					return answer({ ok: true, message: `Removed ${job.name}.` })
+				}
 				let state: ReturnType<typeof readState>
 				try {
 					state = readState(paths, job.id)

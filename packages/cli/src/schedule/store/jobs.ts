@@ -322,6 +322,8 @@ export function updateJob(
 	if (!current) throw new ScheduleJobNotFoundError(id)
 	if (current.revision !== expectedRevision) throw new ScheduleConflictError(id)
 	const revision = claimRevision(paths, id, current.revision)
+	// Removed while this was being claimed: writing now would bring the job back.
+	if (!readJob(paths, id)) throw new ScheduleJobNotFoundError(id)
 	const mutated = mutate(current)
 	const next: ScheduleJob = {
 		...mutated,
@@ -339,6 +341,24 @@ export function updateJob(
 	writeJsonAtomic(paths.job(id), next)
 	pruneMarkers(paths, id, revision)
 	return next
+}
+
+/**
+ * Remove a job only while it is still as it was created: at its first revision and never confirmed.
+ * The next revision is claimed first, as a confirmation claims it, so a task is either confirmed or
+ * discarded and never both. `false` when the job was kept.
+ */
+export function discardNewJob(paths: SchedulePaths, id: string): boolean {
+	const current = readJob(paths, id)
+	if (!current || current.revision !== 1 || current.confirmation !== null) return false
+	try {
+		claimRevision(paths, id, current.revision)
+	} catch (error) {
+		if (error instanceof ScheduleConflictError) return false
+		throw error
+	}
+	deleteJob(paths, id)
+	return true
 }
 
 /** Remove a job's definition, markers, state and claims. History is kept. */
