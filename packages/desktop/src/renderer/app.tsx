@@ -4050,10 +4050,6 @@ export function App({
 		restoringTabs,
 		showError,
 	])
-	// The text the next new conversation opens with in its message box, set by "New skill".
-	const pendingSeed = useRef<string | null>(null)
-	/** The conversation `newConversation` last opened, for a flow that sends into it at once. */
-	const createdSession = useRef<string | undefined>(undefined)
 	// Older tabs a new conversation or a sidebar click replaces (strip hidden, or a Pal's sibling).
 	// One flow retires a tab at a time, and a tab the pane no longer holds is never asked about: the
 	// host refuses a read for a conversation that is not in this window.
@@ -4093,98 +4089,136 @@ export function App({
 	draftHoldsRef.current = (id) =>
 		Boolean(draftsRef.current[id]?.trim()) || attached.get(id).length > 0
 	const bringDraftToFrontRef = useRef<(draftId: string) => Promise<void>>(async () => {})
-	const newConversation = useCallback(async () => {
-		abandonTabRestore()
-		const generation = ++navigation.current
-		setLoading(true)
-		try {
-			let destination = normalConversationProject(
-				projects,
-				projectId,
-				previousNormalProject.current,
-			)
-			if (!destination) {
-				if (!api.openChat) throw new Error('Restart the desktop app to open a normal conversation.')
-				destination = await api.openChat()
-				updateProject(destination)
+	/**
+	 * Whether a conversation's message box already holds words or files, or a message of it is on its
+	 * way. One that cannot be read counts as holding something.
+	 */
+	const draftOccupied = useCallback(
+		async (id: string): Promise<boolean> => {
+			const holds = () => sendingRef.current.has(id) || draftHoldsRef.current(id)
+			if (holds()) return true
+			try {
+				const [text, files] = await Promise.all([api.draft(id), api.attachments(id)])
+				return Boolean(text.trim()) || files.length > 0 || holds()
+			} catch {
+				return true
 			}
-			if (generation !== navigation.current) return
-			if (destination.palId) throw new Error('A normal conversation cannot use a Pal workspace.')
-			previousNormalProject.current = destination.id
-			setProjectId(destination.id)
-			if (destination.trusted && destination.status === 'ready') {
-				// New goes back to the project's draft while it has not been sent, so text typed there waits
-				// through a visit to a past conversation; only a used draft is followed by another one.
-				await catalogueWait.current.whenReady()
+		},
+		[api],
+	)
+	/**
+	 * Opens a new conversation and answers its id, or nothing when a newer navigation took over or
+	 * none could be opened here. A plain "New" goes back to the draft that was not sent. A caller that
+	 * brings words of its own (`fill`) gets a conversation whose box holds nothing, with `fill.seed`
+	 * in it when given.
+	 */
+	const newConversation = useCallback(
+		async (fill?: { seed?: string }) => {
+			abandonTabRestore()
+			const generation = ++navigation.current
+			setLoading(true)
+			let opened: string | undefined
+			try {
+				let destination = normalConversationProject(
+					projects,
+					projectId,
+					previousNormalProject.current,
+				)
+				if (!destination) {
+					if (!api.openChat)
+						throw new Error('Restart the desktop app to open a normal conversation.')
+					destination = await api.openChat()
+					updateProject(destination)
+				}
 				if (generation !== navigation.current) return
-				const candidate =
-					projectDrafts.current.get(destination.id) ??
-					emptyProjectConversation(catalogueRows.current.conversations, destination.id)
-				// An empty draft already in front is not left for another empty one; a draft the person
-				// went away from, or one that holds words or files, is the one New returns to.
-				const left = candidate !== sessionIdRef.current || draftHoldsRef.current(candidate ?? '')
-				const reusable = left
-					? reusableProjectDraft({
-							candidate,
+				if (destination.palId) throw new Error('A normal conversation cannot use a Pal workspace.')
+				previousNormalProject.current = destination.id
+				setProjectId(destination.id)
+				if (destination.trusted && destination.status === 'ready') {
+					// New goes back to the project's draft while it has not been sent, so text typed there waits
+					// through a visit to a past conversation; only a used draft is followed by another one.
+					await catalogueWait.current.whenReady()
+					if (generation !== navigation.current) return
+					const candidate =
+						projectDrafts.current.get(destination.id) ??
+						emptyProjectConversation(catalogueRows.current.conversations, destination.id)
+					// An empty draft already in front is not left for another empty one; a draft the person
+					// went away from, or one that holds words or files, is the one New returns to.
+					const left = candidate !== sessionIdRef.current || draftHoldsRef.current(candidate ?? '')
+					const unsent = (id: string | undefined) =>
+						reusableProjectDraft({
+							candidate: id,
 							projectId: destination.id,
 							conversations: catalogueRows.current.conversations,
-							thread: threadsRef.current[candidate ?? ''],
+							thread: threadsRef.current[id ?? ''],
 						})
-					: undefined
-				const kept = reusable
-					? catalogueRows.current.conversations.find((item) => item.id === reusable)
-					: undefined
-				const view = kept ?? (await api.newConversation(destination.id))
-				projectDrafts.current.set(destination.id, view.id)
-				if (!kept) {
-					setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
-					setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
-				}
-				// A kept draft may be no tab of this pane (another conversation took its place, or the app
-				// restarted): it comes to the front as a tab, which also reads its saved text.
-				if (kept) await bringDraftToFrontRef.current(kept.id)
-				else setOpenTabIds((all) => [...all, view.id])
-				if (generation !== navigation.current) return
-				// With the strip hidden a new conversation takes the place of the one before, as a
-				// sidebar row does; otherwise the old tabs would stay open where nobody can see them.
-				if (!kept && !showTabsRef.current && !destination.palId) {
-					const groupId = context.current.group.id
-					const stale = tabsReplacedOnOpen(
-						view,
-						context.current.group.tabs,
-						catalogueRows.current.conversations,
-					)
-					// A close waits for the operation that asked for it before it holds the pane still, so it
-					// cannot be waited for here. The composer stays off until it has landed instead: it would
-					// otherwise take the first words typed and lose them to the pane being held.
-					retireTabsHeld(stale, groupId)
-				}
-				createdSession.current = view.id
-				setSessionId(view.id)
-				// "New skill" starts here with its request in the box, ready to send.
-				const seed = pendingSeed.current
-				pendingSeed.current = null
-				if (seed) {
-					draftsRef.current[view.id] = seed
-					setDrafts((all) => ({ ...all, [view.id]: seed }))
-					void api.saveDraft(view.id, seed).catch(() => undefined)
-				}
-			} else {
-				pendingSeed.current = null
-				setSessionId('')
+					let reusable: string | undefined
+					if (!fill) reusable = left ? unsent(candidate) : undefined
+					else
+						for (const id of new Set([sessionIdRef.current, candidate])) {
+							const found = unsent(id)
+							// The project's own chat is never taken for a draft.
+							const chat = catalogueRows.current.conversations.find((item) => item.id === id)
+							if (!found || chat?.overview || (await draftOccupied(found))) continue
+							reusable = found
+							break
+						}
+					if (generation !== navigation.current) return
+					const kept = reusable
+						? catalogueRows.current.conversations.find((item) => item.id === reusable)
+						: undefined
+					const view = kept ?? (await api.newConversation(destination.id))
+					// A draft that was passed over because it holds something stays the one "New" returns to.
+					if (!fill || !unsent(candidate) || candidate === view.id)
+						projectDrafts.current.set(destination.id, view.id)
+					if (!kept) {
+						setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
+						setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
+					}
+					// A kept draft may be no tab of this pane (another conversation took its place, or the app
+					// restarted): it comes to the front as a tab, which also reads its saved text.
+					if (kept) await bringDraftToFrontRef.current(kept.id)
+					else setOpenTabIds((all) => [...all, view.id])
+					if (generation !== navigation.current) return
+					// With the strip hidden a new conversation takes the place of the one before, as a
+					// sidebar row does; otherwise the old tabs would stay open where nobody can see them.
+					if (!kept && !showTabsRef.current && !destination.palId) {
+						const groupId = context.current.group.id
+						const stale = tabsReplacedOnOpen(
+							view,
+							context.current.group.tabs,
+							catalogueRows.current.conversations,
+						)
+						// A close waits for the operation that asked for it before it holds the pane still, so it
+						// cannot be waited for here. The composer stays off until it has landed instead: it would
+						// otherwise take the first words typed and lose them to the pane being held.
+						retireTabsHeld(stale, groupId)
+					}
+					setSessionId(view.id)
+					// "New skill" starts here with its request in the box, ready to send.
+					const seed = fill?.seed
+					if (seed) {
+						draftsRef.current[view.id] = seed
+						setDrafts((all) => ({ ...all, [view.id]: seed }))
+						void api.saveDraft(view.id, seed).catch(() => undefined)
+					}
+					opened = view.id
+				} else setSessionId('')
+				setConversationSelection(null)
+				setError('')
+				setPalScreen(undefined)
+				setRailSection(null)
+				setPalsPage(false)
+				setSideOpen(false)
+				setJobsOpen(false)
+				requestAnimationFrame(() => input.current?.focus())
+			} finally {
+				if (generation === navigation.current) setLoading(false)
 			}
-			setConversationSelection(null)
-			setError('')
-			setPalScreen(undefined)
-			setRailSection(null)
-			setPalsPage(false)
-			setSideOpen(false)
-			setJobsOpen(false)
-			requestAnimationFrame(() => input.current?.focus())
-		} finally {
-			if (generation === navigation.current) setLoading(false)
-		}
-	}, [projects, projectId, updateProject, abandonTabRestore, api, retireTabsHeld])
+			return opened
+		},
+		[projects, projectId, updateProject, abandonTabRestore, api, retireTabsHeld, draftOccupied],
+	)
 
 	const selectHarness = async (engine: HarnessView['selected']) => {
 		if (
@@ -7256,39 +7290,15 @@ export function App({
 	newConversationRef.current = newConversation
 	useEffect(() => {
 		const start = () => {
-			pendingSeed.current = newSkillPrompt('')
 			setSettingsOpen(false)
-			void act(newConversationRef.current)
+			void act(() => newConversationRef.current({ seed: newSkillPrompt('') }))
 		}
 		// The saved-skill card's link: the Plugins page on the Skills chip.
 		const openSkills = () => openCustomizeRef.current('skills')
 		// Plugins, Add, Create with Namzu: the request waits in the box, unsent.
 		const startPlugin = () => {
 			setSettingsOpen(false)
-			// An empty conversation with nothing typed in it takes the request, so no second tab is left behind.
-			const current = sessionIdRef.current
-			const empty = current ? threadsRef.current[current] : undefined
-			if (
-				current &&
-				empty &&
-				empty.messages.length === 0 &&
-				!empty.running &&
-				!draftsRef.current[current]?.trim()
-			) {
-				draftsRef.current[current] = NEW_PLUGIN_PROMPT
-				setDrafts((all) => ({ ...all, [current]: NEW_PLUGIN_PROMPT }))
-				void api.saveDraft(current, NEW_PLUGIN_PROMPT).catch(() => undefined)
-				setConversationSelection(null)
-				setPalScreen(undefined)
-				setRailSection(null)
-				setPalsPage(false)
-				setSideOpen(false)
-				setJobsOpen(false)
-				requestAnimationFrame(() => input.current?.focus())
-				return
-			}
-			pendingSeed.current = NEW_PLUGIN_PROMPT
-			void act(newConversationRef.current)
+			void act(() => newConversationRef.current({ seed: NEW_PLUGIN_PROMPT }))
 		}
 		window.addEventListener(NEW_SKILL_EVENT, start)
 		window.addEventListener(NEW_PLUGIN_EVENT, startPlugin)
@@ -7310,7 +7320,7 @@ export function App({
 			window.removeEventListener(OPEN_SKILLS_EVENT, openSkills)
 			window.removeEventListener(OPEN_SCHEDULED_EVENT, openTask)
 		}
-	}, [act, api])
+	}, [act])
 	// Record your screen: whether the Skills Add menu offers it, and the recording waiting above the box.
 	const recording = useRecording(api, {
 		onMessage: (text) => notify(text, { tone: 'warning' }),
@@ -7881,8 +7891,37 @@ export function App({
 	const [quickEntry, setQuickEntry] = useState<{
 		text: string
 		stage: 'new' | 'creating' | 'fill' | 'send'
+		/** The conversation made for this line; nothing else is ever filled or sent into. */
+		target?: string
 	} | null>(null)
 	const quickQueue = useRef<string[]>([])
+	// A line asked to be tried again is picked up by the steps below.
+	const [quickRetries, setQuickRetries] = useState(0)
+	/** Says that a Quick Entry line did not go, and keeps a way to it. */
+	const quickEntryNotSent = (text: string, target?: string) => {
+		notify(
+			target
+				? 'Your Quick Entry line wasn’t sent. It is waiting in its own conversation.'
+				: 'Your Quick Entry line wasn’t sent: no new conversation could be opened.',
+			{
+				tone: 'warning',
+				tooltip: text,
+				timeoutMs: 0,
+				action: target
+					? {
+							label: 'Open',
+							onClick: () => void act(() => bringDraftToFrontRef.current(target)),
+						}
+					: {
+							label: 'Try again',
+							onClick: () => {
+								quickQueue.current.push(text)
+								setQuickRetries((count) => count + 1)
+							},
+						},
+			},
+		)
+	}
 	const voiceRequested = useRef(false)
 	const voiceRef = useRef({ voice, listening, hasConversation: Boolean(sessionId) })
 	voiceRef.current = { voice, listening, hasConversation: Boolean(sessionId) }
@@ -7933,6 +7972,7 @@ export function App({
 	useEffect(() => {
 		pullPendingRef.current()
 	}, [])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the draft writer and the notice are fresh closures each render; the stages drive this.
 	useEffect(() => {
 		if (!quickEntry) {
 			if (quickQueue.current.length > 0 && !loading && !context.current.frozen)
@@ -7941,16 +7981,31 @@ export function App({
 		}
 		if (quickEntry.stage !== 'creating' && (loading || context.current.frozen)) return
 		if (quickEntry.stage === 'new') {
-			setQuickEntry({ ...quickEntry, stage: 'creating' })
-			void act(newConversation).then(() =>
-				setQuickEntry((current) => (current ? { ...current, stage: 'fill' } : current)),
-			)
+			const { text } = quickEntry
+			setQuickEntry({ text, stage: 'creating' })
+			let made: string | undefined
+			void act(async () => {
+				made = await newConversation({})
+			}).then(() => {
+				if (made) setQuickEntry({ text, stage: 'fill', target: made })
+				else {
+					setQuickEntry(null)
+					quickEntryNotSent(text)
+				}
+			})
 		} else if (quickEntry.stage === 'creating') {
 			return
 		} else if (quickEntry.stage === 'fill') {
-			draftsRef.current[draftOwner] = quickEntry.text
-			setDrafts((all) => ({ ...all, [draftOwner]: quickEntry.text }))
-			setQuickEntry({ ...quickEntry, stage: 'send' })
+			const { target = '', text } = quickEntry
+			changeDraft(target, text)
+			if (target === draftOwner) setQuickEntry({ ...quickEntry, stage: 'send' })
+			else {
+				setQuickEntry(null)
+				quickEntryNotSent(text, target)
+			}
+		} else if (quickEntry.target !== draftOwner) {
+			setQuickEntry(null)
+			quickEntryNotSent(quickEntry.text, quickEntry.target)
 		} else if (draft === quickEntry.text) {
 			// A new conversation reads its saved choices and attachments for a moment; sending before
 			// that ends would do nothing. Wait for them. When they never come (no model connected, say),
@@ -7969,6 +8024,7 @@ export function App({
 		}
 	}, [
 		quickEntry,
+		quickRetries,
 		loading,
 		draft,
 		draftOwner,
@@ -7983,10 +8039,12 @@ export function App({
 	const quickEntryStage = quickEntry?.stage
 	useEffect(() => {
 		if (quickEntryStage !== 'send') return
-		const timer = window.setTimeout(
-			() => setQuickEntry((current) => (current?.stage === 'send' ? null : current)),
-			QUICK_ENTRY_WAIT_MS,
-		)
+		const timer = window.setTimeout(() => {
+			setQuickEntry((current) => (current?.stage === 'send' ? null : current))
+			notify('Your Quick Entry line is in the message box, not sent yet. Press Enter to send it.', {
+				tone: 'warning',
+			})
+		}, QUICK_ENTRY_WAIT_MS)
 		return () => window.clearTimeout(timer)
 	}, [quickEntryStage])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a waiting voice request tries again when the conversation or the voice engine changes.
@@ -8247,11 +8305,8 @@ export function App({
 				return startSetupConversation(start, {
 					ready: now.ready,
 					settings: now.settings,
-					open: async () => {
-						createdSession.current = undefined
-						await newConversationRef.current()
-						return createdSession.current
-					},
+					// A conversation of its own: its message and settings never land on a half-written one.
+					open: () => newConversationRef.current({}),
 					save: (id, options) => now.save(id, now.keepAuto({ choice: { ...now.choice }, options })),
 					route: (id) => now.applyRoute(id, { ...now.choice }, now.auto),
 					send: (id, message, options) =>
@@ -10710,10 +10765,7 @@ export function App({
 						onSetEnabled={setPluginEnabled}
 						onChooseSpace={showSpaces}
 						onCreateSkill={() => window.dispatchEvent(new Event(NEW_SKILL_EVENT))}
-						onTryInChat={(name) => {
-							pendingSeed.current = `/${name} `
-							void act(newConversation)
-						}}
+						onTryInChat={(name) => void act(() => newConversation({ seed: `/${name} ` }))}
 						onOpenConnector={() => openSettings('plugins', 'mcpServers')}
 						onAddConnector={() => {
 							requestAddConnector()
@@ -10754,10 +10806,9 @@ export function App({
 						{...(scheduledProject ? { projectId: scheduledProject } : {})}
 						onProjectHandled={() => setScheduledProject(undefined)}
 						onFocusHandled={() => setScheduledFocus(undefined)}
-						onCreateWithNamzu={(request) => {
-							pendingSeed.current = request ?? NEW_SCHEDULE_PROMPT
-							void act(newConversation)
-						}}
+						onCreateWithNamzu={(request) =>
+							void act(() => newConversation({ seed: request ?? NEW_SCHEDULE_PROMPT }))
+						}
 						onOpenSession={async (runSessionId, folder) => {
 							// A run's conversation is kept with the task's folder. A chat's own folder opens as a
 							// chat (main decides, and says why when it cannot); a project of this window opens in it.
