@@ -295,7 +295,6 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{
 			heading: 'Permissions',
 			paths: [
-				'permissions.defaultMode',
 				'permissions.allowBypassMode',
 				'permissions.disableAutoMode',
 				'permissions.outsideRoot',
@@ -393,6 +392,8 @@ const TERMINAL_ONLY_PATHS: readonly string[] = [
 	'profiles',
 	'fast',
 	'workflow.keywordTrigger',
+	// The terminal app's starting mode; this app starts in the mode last picked for the project.
+	'permissions.defaultMode',
 	// Goal rounds and learning by itself run only where the terminal app drives the conversation.
 	'goal.',
 	'learningGenerator.',

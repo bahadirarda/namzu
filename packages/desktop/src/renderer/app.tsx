@@ -11601,6 +11601,13 @@ export function App({
 										savedSettings.save(draftOwner, keepAuto({ choice, options: value })),
 									)
 								}}
+								onPermissionModePicked={(mode) => {
+									// Full access is chosen and confirmed for one conversation, never remembered.
+									if (pal || !project || mode === 'bypass') return
+									void act(async () => {
+										await api.updateProjectSettings?.(project.id, { permissionMode: mode })
+									})
+								}}
 								plugins={pluginStates[pluginsKey]?.value}
 								pluginsLoading={pluginStates[pluginsKey]?.loading ?? false}
 								onOpenPlugins={() => void loadPlugins()}

@@ -39,7 +39,19 @@ export interface ProjectHelperModel {
 	model: string
 	effort?: string
 }
+/** The permission modes a project can start its new conversations in; Full access is never one. */
+export const PROJECT_PERMISSION_MODES = [
+	'prompt',
+	'accept-edits',
+	'classify',
+	'plan',
+	'strict',
+] as const
+export type ProjectPermissionMode = (typeof PROJECT_PERMISSION_MODES)[number]
+
 export interface ProjectSettings {
+	/** Written by the composer's permission picker. */
+	permissionMode?: ProjectPermissionMode
 	icon?: ProjectIcon
 	brief?: string
 	models?: { main?: string; helper?: ProjectHelperModel }
@@ -65,6 +77,7 @@ export const PROJECT_SETTINGS_KEYS: readonly ProjectSettingsKey[] = [
 	'paused',
 	'primaryFolder',
 	'extraFolders',
+	'permissionMode',
 ]
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -106,6 +119,11 @@ const KEY_VALIDATORS: { [K in ProjectSettingsKey]: (value: unknown) => ProjectSe
 			out.helper = { model, ...(effort ? { effort } : {}) }
 		}
 		return out
+	},
+	permissionMode(value) {
+		if (!PROJECT_PERMISSION_MODES.includes(value as ProjectPermissionMode))
+			throw new Error('This permission mode cannot be a project’s starting mode.')
+		return value as ProjectPermissionMode
 	},
 	autoContinue: flag('Continue automatically'),
 	pinned: flag('Pinned'),

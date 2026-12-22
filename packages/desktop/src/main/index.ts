@@ -1628,6 +1628,7 @@ const operator = new Operator(
 				return { engine: 'namzu', provider: own.slice(0, cut), model: own.slice(cut + 1) }
 			return settingsStore.get().newConversationModel
 		},
+		projectPermissionMode: (projectId) => projectSettingsStore.get(projectId).permissionMode,
 		projectNames: projectNameStore,
 		namzuHome: () => namzuHome(),
 		projectRecords: {

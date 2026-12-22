@@ -211,6 +211,7 @@ import type {
 	ArchiveProjectChatsResult,
 } from '../shared/project-archive-chats-protocol.js'
 import { projectChatNeedsName, projectChatTitle } from '../shared/project-chat.js'
+import type { ProjectPermissionMode } from '../shared/project-settings-protocol.js'
 import type { ThreadMarks } from '../shared/project-threads.js'
 import {
 	FAST_MODEL_CARD_ID,
@@ -1147,6 +1148,8 @@ export class Operator {
 			/** When idle engines sleep; absent: 15 minutes, six engines or one per 3 GiB of memory. */
 			engineSleep?: Partial<SleepPolicy> & { now?: () => number; underPressure?: () => boolean }
 			newConversationModel?: (projectId?: string) => DesktopSettings['newConversationModel']
+			/** The permission mode last picked for this project, which its new conversations start in. */
+			projectPermissionMode?: (projectId: string) => ProjectPermissionMode | undefined
 			projectNames?: ProjectNameStore
 			/**
 			 * The project records: a project with no folder of its own is the one whose work folder
@@ -11472,6 +11475,23 @@ export class Operator {
 				: {}),
 		}
 	}
+	/**
+	 * A new conversation starts in the mode last picked for its project, where its assistant and the
+	 * engine's settings still offer it. Work already waiting, scheduled runs and Pals never read this.
+	 */
+	private startingPermissionMode(ownerId: string): ProjectPermissionMode | undefined {
+		const context = this.startingDraftContext(ownerId)
+		if (!context || context.session?.computerSession) return undefined
+		const { project, engine } = context
+		const mode = this.options.projectPermissionMode?.(project.view.id)
+		if (!mode) return undefined
+		if (engine === 'claude-code' && mode !== 'prompt' && mode !== 'plan') return undefined
+		if (mode === 'classify') {
+			const open = project.view.permissionModes
+			if (engine !== 'namzu' || (open && !open.includes('classify'))) return undefined
+		}
+		return mode
+	}
 	/** Keeps the effort chosen with the model the next new conversation will start on. */
 	private rememberEffort(ownerId: string, next: DraftSettings): void {
 		const projectOwner = projectDraftOwner(ownerId)
@@ -11547,11 +11567,16 @@ export class Operator {
 		const choice = value?.choice ?? starting?.choice
 		const autoRouting = value?.autoRouting ?? starting?.autoRouting
 		// A fresh draft starts with the effort last chosen for its model; one the person set stays.
-		const options =
+		const withEffort =
 			value?.options?.effort === undefined && starting?.options?.effort !== undefined
 				? { ...value?.options, effort: starting.options.effort }
 				: value?.options
-		return value || choice
+		const mode =
+			value?.options?.permissionMode === undefined
+				? this.startingPermissionMode(ownerId)
+				: undefined
+		const options = mode ? { ...withEffort, permissionMode: mode } : withEffort
+		return value || choice || mode
 			? {
 					...(choice ? { choice: { ...choice } } : {}),
 					...(value?.modelPending ? { modelPending: true as const } : {}),
@@ -12037,6 +12062,20 @@ export class Operator {
 			}
 			const firstPrompt = !session.hasPrompted
 			session.hasPrompted = true
+			// The mode a conversation starts in is offered only while it is new: the first message keeps it.
+			if (
+				firstPrompt &&
+				!wake &&
+				!session.computerSession &&
+				options?.permissionMode &&
+				session.draftSettings?.options?.permissionMode === undefined
+			) {
+				session.draftSettings = {
+					...session.draftSettings,
+					options: { ...session.draftSettings?.options, permissionMode: options.permissionMode },
+				}
+				this.persistDesktopSoon()
+			}
 			if (!session.computerSession) await this.sendConversationFolder(session, firstPrompt)
 			if (session.view.closedWhileRunning || session.view.promptSuggestion) {
 				// A new question settles the old one: the earlier reply is no longer the latest word,

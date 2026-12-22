@@ -235,6 +235,7 @@ export function Composer({
 	settings,
 	capabilities,
 	onSettingsChange,
+	onPermissionModePicked,
 	plugins,
 	pluginsLoading,
 	onOpenPlugins,
@@ -388,6 +389,8 @@ export function Composer({
 	settings: DesktopSendOptions
 	capabilities: ComposerModelSettings | null
 	onSettingsChange: (settings: DesktopSendOptions) => void
+	/** The person chose a mode in the picker itself, which is remembered for the project. */
+	onPermissionModePicked?: (mode: ComposerPermissionMode) => void
 	plugins?: ComposerPluginInventory
 	pluginsLoading: boolean
 	onOpenPlugins: () => void
@@ -1764,7 +1767,10 @@ export function Composer({
 										permissionMode={composerPermissionMode(settings.permissionMode)}
 										reviewModes={reviewModes}
 										disabled={sending || !connected}
-										onChange={(permissionMode) => onSettingsChange({ ...settings, permissionMode })}
+										onChange={(permissionMode) => {
+											onSettingsChange({ ...settings, permissionMode })
+											onPermissionModePicked?.(permissionMode)
+										}}
 									/>
 									{!waiting && pullRequest && (
 										<Button
