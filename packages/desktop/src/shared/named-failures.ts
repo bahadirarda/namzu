@@ -56,14 +56,21 @@ export interface FailedAccount {
 	label: 'Claude' | 'ChatGPT'
 }
 
+// The account names as the engine writes them in its sentences. They are values it sends, so they
+// stay in strings and the patterns below are built from them.
+const SIGN_IN_OWNER = '(?:Claude|Codex|ChatGPT)'
+const SIGN_IN_SERVICE = '(?:Claude|ChatGPT)'
+const CODEX_ACCOUNT_NAMES = '(?:codex|chatgpt)'
+
 /** The engine's own sentences for a sign-in that no longer works. */
 const SIGN_IN_ENDED = [
-	/\bThe (?:Claude|Codex|ChatGPT) sign-in on this computer has expired\./i,
-	/\bThe (?:Claude|Codex|ChatGPT) sign-in Namzu borrowed is no longer available\./i,
-	/\b(?:Claude|ChatGPT) did not accept your sign-in\./i,
-	/\bYou are signed out of (?:Claude|ChatGPT)\./i,
+	new RegExp(`\\bThe ${SIGN_IN_OWNER} sign-in on this computer has expired\\.`, 'i'),
+	new RegExp(`\\bThe ${SIGN_IN_OWNER} sign-in Namzu borrowed is no longer available\\.`, 'i'),
+	new RegExp(`\\b${SIGN_IN_SERVICE} did not accept your sign-in\\.`, 'i'),
+	new RegExp(`\\bYou are signed out of ${SIGN_IN_SERVICE}\\.`, 'i'),
 	/^[^.]{1,80} needs to be signed in again\./i,
 ]
+const NAMES_CODEX_ACCOUNT = new RegExp(`\\b${CODEX_ACCOUNT_NAMES}\\b`, 'i')
 
 /**
  * A sign-in that ended, in the engine's own words and about the account it named. What it says to
@@ -82,7 +89,7 @@ export function signInFailure(
 		.replace(/`([^`]*)`/g, '“$1”')
 	const account: FailedAccount | undefined = /\bclaude\b/i.test(message)
 		? { provider: 'anthropic', label: 'Claude' }
-		: /\b(?:codex|chatgpt)\b/i.test(message)
+		: NAMES_CODEX_ACCOUNT.test(message)
 			? { provider: 'codex', label: 'ChatGPT' }
 			: undefined
 	return { text, ...(account ? { account } : {}) }

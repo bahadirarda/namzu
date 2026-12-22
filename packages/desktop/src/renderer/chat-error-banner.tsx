@@ -17,7 +17,7 @@ export type SignInBridge = Required<
 	>
 >
 
-const CLAUDE: FailedAccount = { provider: 'anthropic', label: 'Claude' }
+const DEFAULT_ACCOUNT: FailedAccount = { provider: 'anthropic', label: 'Claude' }
 
 /** How long "Signed in" stays on the card before the failed reply is tried again. */
 export const SIGNED_IN_SHOWN_MS = 1_200
@@ -56,7 +56,7 @@ export function ChatErrorBanner({
 	 */
 	accountSignIn?: {
 		api: SignInBridge
-		/** The account that failed, signed in to here; Claude when none is named. */
+		/** The account that failed, signed in to here; the default account when none is named. */
 		account?: FailedAccount
 		openUrl?: (url: string) => void
 		/** Runs after the sign-in finished and "Signed in" was shown; re-reads and retries. */
@@ -80,7 +80,7 @@ export function ChatErrorBanner({
 }) {
 	// Whatever reaches the banner is a sentence for a person: a raw error passed by mistake is
 	// cleaned here, and its original moves behind Details.
-	const account = accountSignIn?.account ?? CLAUDE
+	const account = accountSignIn?.account ?? DEFAULT_ACCOUNT
 	const plain = ensurePlain(message)
 	const shown = plain.text
 	const more = details ?? plain.details

@@ -7673,8 +7673,8 @@ export function App({
 	// The provider sign-in Namzu keeps expired or is missing: the error card signs in on the spot and tries
 	// the failed reply again. An external engine keeps its own sign-in advice instead.
 	const failureText = savedSettings.error || rawError || project?.error || error
-	// Which account the card is about: the one the engine's sentence names, or Claude when its model
-	// is chosen and nothing is set up.
+	// Which account the card is about: the one the engine's sentence names, or, when a model is
+	// chosen and nothing is set up for it, the account that model needs.
 	const signInAccount: FailedAccount | undefined =
 		signInFailure(failureText)?.account ??
 		(namedFailure(failureText) === 'provider-not-configured' && choice.provider === 'anthropic'
