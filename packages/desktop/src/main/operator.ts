@@ -477,6 +477,9 @@ import { isWorkflowRunId, workflowJobRows } from './workflow-rows.js'
 /** The engine's answer to a load of a conversation it already holds on this connection. */
 const ENGINE_ALREADY_OPEN = 'is already open or being loaded on this connection'
 /** A project chat is woken for its threads no oftener than this; past it a line is written. */
+/** How long typing pauses before the draft is written, and the longest unbroken typing waits. */
+const DRAFT_WRITE_PAUSE_MS = 300
+const DRAFT_WRITE_MAX_MS = 2_000
 const THREAD_WAKES_PER_HOUR = 60
 const THREAD_WAKES_PER_DAY = 120
 
@@ -1438,6 +1441,37 @@ export class Operator {
 		}, 400)
 		this.persistSoon.unref?.()
 	}
+	/** The write typed words are waiting for, and when it can wait no longer. */
+	private draftWrite: { timer: ReturnType<typeof setTimeout>; due: number } | undefined
+	private draftWriteFailed = false
+	/** Writes the drafts file once typing pauses, instead of blocking on the disk for every key. */
+	private persistDraftSoon(): void {
+		if (!this.desktopStore) return
+		const due = this.draftWrite?.due ?? Date.now() + DRAFT_WRITE_MAX_MS
+		if (this.draftWrite) clearTimeout(this.draftWrite.timer)
+		const timer = setTimeout(
+			() => this.flushDrafts(),
+			Math.max(0, Math.min(DRAFT_WRITE_PAUSE_MS, due - Date.now())),
+		)
+		timer.unref?.()
+		this.draftWrite = { timer, due }
+	}
+	/** Writes any draft still waiting. A failure is said, once until a write succeeds again. */
+	flushDrafts(): void {
+		if (!this.draftWrite) return
+		clearTimeout(this.draftWrite.timer)
+		this.draftWrite = undefined
+		try {
+			this.persistDesktop()
+		} catch {
+			if (this.draftWriteFailed) return
+			this.draftWriteFailed = true
+			this.emit({
+				kind: 'home-notice',
+				text: 'Namzu couldn’t save your draft. Your words are still in the box; check that the disk has free space.',
+			})
+		}
+	}
 	/** Private desktop metadata restores view/draft identities; submitted prompts are never replayed. */
 	private persistDesktop(reportOnly = false): void {
 		if (!this.desktopStore) return
@@ -1500,6 +1534,10 @@ export class Operator {
 		try {
 			this.desktopStore.write(snapshot)
 			this.savedDesktop = snapshot
+			// Every draft is in what was just written.
+			clearTimeout(this.draftWrite?.timer)
+			this.draftWrite = undefined
+			this.draftWriteFailed = false
 		} catch (error) {
 			this.diagnostics?.record('ipc_failed', { operation: 'saveDraft', error })
 			if (reportOnly) return
@@ -11729,7 +11767,8 @@ export class Operator {
 		session.draft = draft
 		const conversation = this.conversations.get(sessionId)
 		if (conversation) conversation.draftRevision = (conversation.draftRevision ?? 0) + 1
-		this.persistDesktop()
+		if (this.closing) this.persistDesktop()
+		else this.persistDraftSoon()
 	}
 	private state(
 		session: Conversation,
@@ -13695,6 +13734,8 @@ export class Operator {
 		return { replies: this.runningReplies(), backgroundJobs, ...(threads ? { threads } : {}) }
 	}
 	async close(): Promise<void> {
+		// Before anything that may fail or hang: what was typed is on disk.
+		this.flushDrafts()
 		this.closing = true
 		for (const [id, held] of this.heldThreadNews) this.threadLines().add(id, held)
 		this.heldThreadNews.clear()

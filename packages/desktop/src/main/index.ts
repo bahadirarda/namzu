@@ -5918,6 +5918,7 @@ function shutdown(forUpdate = false): Promise<void> {
 	computerGlow.close()
 	sidebarSnapshot.flush()
 	viewState.flush()
+	operator.flushDrafts()
 	// A check that runs is stopped and the engine log reaches its file; a stuck one is not waited for.
 	const engineStop = engineDelivery
 		? Promise.race([
