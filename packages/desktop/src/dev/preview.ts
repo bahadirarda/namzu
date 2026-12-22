@@ -814,18 +814,61 @@ function undoTurnSample(
 		...(copies.length ? { copies } : {}),
 	}
 }
-// /preview?update=ready|downloading|installing|waiting shows the app-update surfaces with no updater;
-// window.namzuPreviewUpdate.set(state) moves them. Restart now enters `installing` and stays there.
+// /preview?update=<name> shows the app-update surfaces with no updater; the names are the keys
+// below. window.namzuPreviewUpdate.set(state) moves them. Restart to update enters `installing` and
+// stays there; `?update=ready&install=slow` never answers, as while main is still preparing.
 const updateStart = new URLSearchParams(location.search).get('update')
-let updateStateValue: UpdateState = (
-	{
-		ready: { status: 'ready', version: '0.2.0' },
-		available: { status: 'available', version: '0.2.0' },
-		downloading: { status: 'downloading', percent: 42, bytesPerSecond: 3_100_000 },
-		installing: { status: 'installing', version: '0.2.0', phase: 'preparing' },
-		waiting: { status: 'ready', version: '0.2.0', waiting: ['turn-running'] },
-	} as Record<string, UpdateState>
-)[updateStart ?? ''] ?? { status: 'idle' }
+const previewVersion = '0.2.0'
+const previewUpdates: Record<string, UpdateState> = {
+	available: { status: 'available', version: previewVersion },
+	held: { status: 'available', version: previewVersion, held: 'metered' },
+	downloading: {
+		status: 'downloading',
+		percent: 42,
+		bytesPerSecond: 3_100_000,
+		version: previewVersion,
+		asked: true,
+	},
+	preparing: {
+		status: 'downloading',
+		percent: 100,
+		bytesPerSecond: 0,
+		version: previewVersion,
+		asked: true,
+	},
+	silent: { status: 'downloading', percent: 42, bytesPerSecond: 3_100_000 },
+	ready: { status: 'ready', version: previewVersion },
+	waiting: { status: 'ready', version: previewVersion, waiting: ['turn-running'] },
+	terminals: { status: 'ready', version: previewVersion, waiting: ['terminal-open'] },
+	unsaved: { status: 'ready', version: previewVersion, waiting: ['unsaved-edits'] },
+	dialog: { status: 'ready', version: previewVersion, waiting: ['dialog-open'] },
+	failed: {
+		status: 'ready',
+		version: previewVersion,
+		error: 'Your current version is unchanged. If it fails again, restart Windows first.',
+	},
+	closable: {
+		status: 'ready',
+		version: previewVersion,
+		error:
+			'Another copy of Namzu is open (process number 4312). Close it and update, or close it yourself and press Try again.',
+		closable: true,
+	},
+	'download-failed': {
+		status: 'error',
+		message: 'The download was damaged. Try again to download it afresh.',
+		step: 'download',
+		asked: true,
+	},
+	'check-failed': {
+		status: 'error',
+		message: 'Couldn’t reach the update server. Check your connection and try again.',
+		step: 'check',
+	},
+	installing: { status: 'installing', version: previewVersion, phase: 'preparing' },
+	disabled: { status: 'disabled' },
+}
+let updateStateValue: UpdateState = previewUpdates[updateStart ?? ''] ?? { status: 'idle' }
 const updateListeners = new Set<(state: UpdateState) => void>()
 const setPreviewUpdate = (state: UpdateState) => {
 	updateStateValue = state
@@ -1694,6 +1737,7 @@ const api: DesktopApi = {
 	},
 	installUpdate: async () => {
 		if (updateStateValue.status !== 'ready') return { ok: false, error: 'No update is ready.' }
+		if (new URLSearchParams(location.search).get('install') === 'slow') await new Promise(() => {})
 		setPreviewUpdate({
 			status: 'installing',
 			version: updateStateValue.version,

@@ -7,7 +7,7 @@ export interface WorkspacePaneController {
 	resume(): void
 }
 import type { TerminalTabView } from '../shared/terminal-tabs.js'
-import type { UpdateState } from '../shared/update-protocol.js'
+import type { UpdateControls } from './update-model.js'
 
 /** The terminal tabs of a pane. `group` carries only the conversations; this carries the rest of the strip. */
 export interface WorkspacePaneTerminals {
@@ -31,14 +31,7 @@ export interface WorkspacePaneProps {
 	/** This launch shows the home screen instead of reopening the saved active tab. */
 	startAtHome?: boolean
 	/** The window's app update, when it has an updater. */
-	update?: {
-		state: UpdateState
-		onOpen: () => void
-		onCheck: () => void
-		onCheckByHand?: () => void
-		onRestart?: () => void
-		onDownload?: () => void
-	}
+	update?: UpdateControls
 	onAppearanceChange: (value: Appearance) => void
 	sideCollapsed: boolean
 	onSideCollapsedChange: (value: boolean | ((previous: boolean) => boolean)) => void

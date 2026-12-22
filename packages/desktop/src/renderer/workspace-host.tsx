@@ -9,13 +9,8 @@ import { adoptBoot } from './startup-restore.js'
 import { rememberConversation, splitTerminalGroup } from './terminal-group.js'
 import { terminalApi, terminalSessions } from './terminal-registry.js'
 import { useTerminalTabs } from './terminal-store.js'
-import { UpdateBanner } from './update-banner.js'
 import { UpdateDialog } from './update-dialog.js'
-import {
-	type UpdateBannerAction,
-	type UpdateDialogAction,
-	updateDialogModel,
-} from './update-model.js'
+import { type UpdateControls, type UpdateDialogAction, updateDialogModel } from './update-model.js'
 import { EngineDeliveryContext, useEngineDeliveryController } from './use-engine-delivery.js'
 import { EngineUpdatesContext, useEngineUpdatesController } from './use-engine-updates.js'
 import { useUpdateBusyReporter, useUpdateState } from './use-update.js'
@@ -83,12 +78,6 @@ export function WorkspaceHost() {
 	const engineUpdates = useEngineUpdatesController(api, report)
 	const engineDelivery = useEngineDeliveryController(api)
 	const [updateOpen, setUpdateOpen] = useState(false)
-	// Later hides the banner for this run; the badge or a new version brings it back.
-	const [bannerHidden, setBannerHidden] = useState(false)
-	const bannerVersion = updateState.status === 'ready' ? updateState.version : undefined
-	useEffect(() => {
-		if (bannerVersion !== undefined) setBannerHidden(false)
-	}, [bannerVersion])
 	const updateDialogShown = updateOpen || updateState.status === 'installing'
 	useEffect(() => {
 		if (!updateDialogModel(updateState)) setUpdateOpen(false)
@@ -102,24 +91,19 @@ export function WorkspaceHost() {
 			setUpdateOpen(false)
 		} else setUpdateOpen(false)
 	}
-	const bannerAction = (action: UpdateBannerAction) => {
-		if (action === 'later') {
-			void api.cancelUpdateInstall?.().catch(report)
-			setBannerHidden(true)
-		} else if (action === 'close-copies')
-			void api.installUpdate?.({ closeCopies: true }).catch(report)
-		else void api.installUpdate?.().catch(report)
-	}
-	const update =
+	const restart = (options?: { closeCopies: boolean }) => api.installUpdate?.(options).catch(report)
+	const cancelRestart = () => void api.cancelUpdateInstall?.().catch(report)
+	const update: UpdateControls | undefined =
 		api.updateState === undefined
 			? undefined
 			: {
 					state: updateState,
-					onOpen: () => {
-						setUpdateOpen(true)
-						setBannerHidden(false)
-					},
-					onRestart: () => void api.installUpdate?.().catch(report),
+					onOpen: () => setUpdateOpen(true),
+					onRestart: () => restart(),
+					onRetry: () => restart(),
+					onCloseCopies: () => restart({ closeCopies: true }),
+					onCancel: cancelRestart,
+					onDismiss: cancelRestart,
 					onCheck: () => void api.checkForUpdate?.().catch(report),
 					onCheckByHand: () => void api.checkForUpdateByHand?.().catch(report),
 					onDownload: () => void api.downloadUpdate?.().catch(report),
@@ -553,9 +537,6 @@ export function WorkspaceHost() {
 					/>
 				)}
 			</div>
-			{(!bannerHidden || updateState.status === 'installing') && (
-				<UpdateBanner state={updateState} onAction={bannerAction} />
-			)}
 			{updateDialogShown && (
 				<UpdateDialog
 					state={updateState}

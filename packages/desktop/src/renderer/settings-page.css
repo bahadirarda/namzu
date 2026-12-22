@@ -752,6 +752,20 @@
 	overflow: hidden;
 	background: var(--sidebar);
 	box-shadow: inset -1px 0 0 var(--sidebar-border);
+	display: flex;
+	flex-direction: column;
+}
+.settings-dialog-nav > .settings-sidebar-content {
+	flex: 1;
+	min-height: 0;
+}
+/* A waiting restart, under the sections. */
+.settings-update-foot {
+	flex: none;
+	padding-top: 8px;
+}
+.settings-update-foot-button {
+	display: none;
 }
 .settings-dialog .settings-page {
 	margin-top: 0;
@@ -999,6 +1013,17 @@
 @container settings-dialog (max-width: 520px) {
 	.settings-dialog-nav {
 		width: var(--settings-nav-icon-width);
+	}
+	.settings-update-foot {
+		display: flex;
+		justify-content: center;
+		padding-bottom: 8px;
+	}
+	.settings-update-foot > .update-notice {
+		display: none;
+	}
+	.settings-update-foot-button {
+		display: inline-flex;
 	}
 	.settings-sidebar-content {
 		padding-inline: 6px;
@@ -1880,16 +1905,6 @@ select.settings-config-input {
 
 .command-shortcut-aliases {
 	display: block;
-}
-
-/* An update is waiting: a dot at the end of the section's name in the left column. */
-.settings-nav-dot {
-	margin-inline-start: auto;
-	width: 7px;
-	height: 7px;
-	border-radius: 50%;
-	background: var(--primary, #d97757);
-	flex: none;
 }
 
 .settings-advanced {

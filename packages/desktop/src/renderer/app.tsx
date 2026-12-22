@@ -456,6 +456,7 @@ import { Button } from './ui/button.js'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from './ui/empty.js'
 import { UndoDialog } from './undo-dialog.js'
 import { undoNotice } from './undo-model.js'
+import { UpdateAnnouncer } from './update-notice.js'
 import {
 	createLimitsRefresher,
 	mergeLimits,
@@ -7151,6 +7152,22 @@ export function App({
 	// While the sidebar is open its foot holds the rail's controls, and the rail is drawn only when the
 	// sidebar is collapsed (or an overlay, in a narrow window). A control with the focus moves with it.
 	const railDrawn = mobile || sideCollapsed
+	// The app's update is a row in the sidebar while that is on screen, and one rail button when not.
+	const noticeInSidebar = mobile ? sideOpen : !sideCollapsed
+	const noticeWanted = useRef(false)
+	const showUpdateNotice = () => {
+		noticeWanted.current = true
+		if (mobile) setSideOpen(true)
+		else setSideCollapsed(false)
+	}
+	useEffect(() => {
+		if (!noticeInSidebar || !noticeWanted.current) return
+		noticeWanted.current = false
+		const frame = requestAnimationFrame(() =>
+			document.querySelector<HTMLElement>('#namzu-sidebar [data-update-primary]')?.focus(),
+		)
+		return () => cancelAnimationFrame(frame)
+	}, [noticeInSidebar])
 	const composerDraftDisabled =
 		loading ||
 		restoringTabs ||
@@ -10223,6 +10240,7 @@ export function App({
 							update={update}
 							onError={setError}
 						/>
+						{update && <UpdateAnnouncer state={update.state} />}
 						{railDrawn && (
 							<NavigationRail
 								section={railSection ?? 'home'}
@@ -10235,7 +10253,8 @@ export function App({
 								}}
 								onProjects={openProjectsPage}
 								onSettings={() => openSettings()}
-								update={update}
+								update={noticeInSidebar ? undefined : update}
+								onShowUpdate={showUpdateNotice}
 								onOpenUpdates={() => openSettings('desktop', 'version')}
 								computerUse={computerUseLauncher}
 							/>
@@ -10245,7 +10264,8 @@ export function App({
 								<SidebarFoot
 									section={railSection ?? 'home'}
 									onSettings={() => openSettings()}
-									update={update}
+									update={noticeInSidebar ? update : undefined}
+									onUpdateFocusLost={() => input.current?.focus({ preventScroll: true })}
 									onOpenUpdates={() => openSettings('desktop', 'version')}
 									computerUse={railDrawn ? undefined : computerUseLauncher}
 								/>
