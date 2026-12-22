@@ -1194,6 +1194,45 @@ function capabilitiesFor(config: AnthropicConfig): ProviderCapabilities {
 	return rest
 }
 
+const DATA_FIELD = [0x64, 0x61, 0x74, 0x61, 0x3a] // `data:`
+
+/**
+ * The same response, calling `onData` for every `data:` line as its bytes pass.
+ * The vendor parser drops ping events, so this is the only place they are seen.
+ * Comment lines do not count.
+ */
+function reportDataEvents(response: Response, onData: () => void): Response {
+	if (!response.body) return response
+	const reader = response.body.getReader()
+	// How much of `data:` the current line has matched; -1 once it cannot.
+	let matched = 0
+	const body = new ReadableStream<Uint8Array>({
+		async pull(controller) {
+			const { done, value } = await reader.read()
+			if (done) return controller.close()
+			for (const byte of value) {
+				if (byte === 0x0a || byte === 0x0d) matched = 0
+				else if (matched >= 0) {
+					matched = byte === DATA_FIELD[matched] ? matched + 1 : -1
+					if (matched === DATA_FIELD.length) {
+						matched = -1
+						onData()
+					}
+				}
+			}
+			controller.enqueue(value)
+		},
+		cancel(reason) {
+			return reader.cancel(reason)
+		},
+	})
+	return new Response(body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers: response.headers,
+	})
+}
+
 /** The service answered 400 naming the field: not asked for again in this process. */
 let eagerInputRefused = false
 
@@ -1208,7 +1247,7 @@ function refusesEagerInput(err: unknown): boolean {
 
 /** The same request without the field, or `undefined` when no tool carried it. */
 function withoutEagerInput(body: Record<string, unknown>): Record<string, unknown> | undefined {
-	const tools = body.tools as Array<Record<string, unknown>> | undefined
+	const tools = body.tools as Record<string, unknown>[] | undefined
 	if (!tools?.some((tool) => 'eager_input_streaming' in tool)) return undefined
 	return { ...body, tools: tools.map(({ eager_input_streaming: _, ...tool }) => tool) }
 }
@@ -1498,7 +1537,7 @@ export class AnthropicProvider implements LLMProvider {
 	 */
 	private createRaw(
 		body: Record<string, unknown>,
-		opts?: { signal?: AbortSignal },
+		opts?: { signal?: AbortSignal; onData?: () => void },
 	): Promise<unknown> {
 		const create = this.client.messages.create as unknown as (
 			body: Record<string, unknown>,
@@ -1520,7 +1559,8 @@ export class AnthropicProvider implements LLMProvider {
 			const seen = parseUnifiedLimits(response.headers, Date.now())
 			if (seen) this.lastLimits = seen
 			if (body.stream === true) {
-				const stream = await eventStreamResponse(response, 'anthropic')
+				const checked = await eventStreamResponse(response, 'anthropic')
+				const stream = opts?.onData ? reportDataEvents(checked, opts.onData) : checked
 				// The default parser constructs the stream without the client and
 				// therefore uses console logging for malformed frames.
 				return Stream.fromSSEResponse(stream, (data as Stream<StreamEvent>).controller, this.client)
@@ -1570,6 +1610,7 @@ export class AnthropicProvider implements LLMProvider {
 			try {
 				return (await this.createRaw(body, {
 					signal,
+					onData: params.onStreamActivity,
 				})) as MessageStream
 			} catch (err) {
 				// Refused before any output, so sending once more without the field

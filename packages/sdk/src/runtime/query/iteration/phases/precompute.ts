@@ -137,6 +137,7 @@ export function armPrecompute(ctx: IterationContext, input: ArmInput): boolean {
 				if (answer.instructions !== undefined) entry.hookInstructions = answer.instructions
 			}
 			const text = await summarizeWithModel({
+				streamIdleCountsServiceEvents: ctx.turnConfig.streamIdleCountsServiceEvents,
 				manager,
 				olderMessages: plan.olderMessages,
 				previousSummaries: replaceableSummaries(plan.systemMessages),

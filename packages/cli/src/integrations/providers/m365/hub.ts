@@ -83,6 +83,8 @@ export interface HubOptions {
 	readonly socketFactory?: HubSocketFactory
 	/** No frame for this long ends the turn. */
 	readonly idleMs?: number
+	/** Told of every frame the service sends, the ones that carry no answer included. */
+	readonly onFrame?: () => void
 	/** Characters one turn may carry before it ends as a failure. */
 	readonly maxChars?: number
 	readonly client?: Clientside
@@ -189,7 +191,10 @@ export async function* runHubTurn(
 			return
 		}
 		arm()
-		for (const frame of splitter.push(data)) queue.push({ kind: 'frame', frame })
+		for (const frame of splitter.push(data)) {
+			options.onFrame?.()
+			queue.push({ kind: 'frame', frame })
+		}
 	})
 	socket.onClose((info) => queue.push({ kind: 'closed', refused: info.refused }))
 	arm()

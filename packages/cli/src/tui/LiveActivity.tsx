@@ -330,7 +330,14 @@ export function LiveActivity({
 	const noticeRow = waitNotice ? (
 		<Box paddingLeft={2}>
 			<Text wrap="truncate-end">
-				<Text color={waitNotice.retryAt === undefined ? theme.text.muted : theme.status.error}>
+				{/* Red while the wait runs; quiet once the new try is on its way. */}
+				<Text
+					color={
+						waitNotice.retryAt === undefined || now >= waitNotice.retryAt
+							? theme.text.muted
+							: theme.status.error
+					}
+				>
 					● {terminalDisplayText(waitNotice.what)}
 				</Text>
 				{waitNotice.retryAt === undefined ? null : (

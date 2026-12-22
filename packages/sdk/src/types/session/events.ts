@@ -536,6 +536,8 @@ type CoreSessionEvent =
 			status?: number
 			/** The delay came from the server's own `Retry-After`. */
 			serverDirected: boolean
+			/** The attempt was ended because the service stopped sending data. */
+			stalled?: boolean
 			/**
 			 * The failed attempt had already streamed text or reasoning and the
 			 * request starts over: drop what this message showed so far.

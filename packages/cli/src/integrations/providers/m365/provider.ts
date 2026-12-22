@@ -277,6 +277,7 @@ export class M365Provider implements LLMProvider {
 			...(this.options.socketFactory ? { socketFactory: this.options.socketFactory } : {}),
 			...(this.options.idleMs ? { idleMs: this.options.idleMs } : {}),
 			...(this.options.client ? { client: this.options.client } : {}),
+			...(params.onStreamActivity ? { onFrame: params.onStreamActivity } : {}),
 		}
 		const turnBase = {
 			oid,

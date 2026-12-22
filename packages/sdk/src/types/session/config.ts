@@ -31,6 +31,14 @@ export interface TurnConfig {
 	 */
 	streamIdleTimeoutMs?: number
 	/**
+	 * Count every data event of the service as life for
+	 * {@link TurnConfig.streamIdleTimeoutMs}, not only the chunks a driver
+	 * yields, so a model that is still working while the service sends pings or
+	 * events with no output is not cut and asked again. Off by default, which
+	 * keeps the limit as silence between chunks.
+	 */
+	streamIdleCountsServiceEvents?: boolean
+	/**
 	 * Maximum accumulated inline image/document payload on one provider request.
 	 *
 	 * Defaults to 64 MiB. The budget is shared by user attachments and rich

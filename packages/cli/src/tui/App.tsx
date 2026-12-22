@@ -1768,6 +1768,8 @@ type StreamState = {
 	releaseTimer?: ReturnType<typeof setTimeout>
 	/** A row already told the person the model declined, so the settled stop line need not. */
 	refusalRowShown?: boolean
+	/** Another member of the chain took over: the selected provider's name no longer says who answers. */
+	fellBack?: true
 	/** The one `Used N memories` row of this run, so a later recall adds to it. */
 	memoryRow?: { readonly id: string; readonly memories: readonly UsedMemory[] }
 	/**
@@ -13702,12 +13704,18 @@ function AppBody({
 						})),
 					)
 			}
-			if (event.kind === 'provider-fallback' && event.restart) voidStreamedReply()
+			if (event.kind === 'provider-fallback') {
+				st.fellBack = true
+				if (event.restart) voidStreamedReply()
+			}
 			// The refused attempt's partial reply is void once another model answers.
 			if (event.kind === 'model-refusal' && event.outcome === 'fallback') voidStreamedReply()
 			// The wait notice lasts until the provider answers with anything else.
 			if (event.kind === 'provider-wait') {
-				const notice = describeProviderWait(event, scheduleLiveRef.current?.model?.provider)
+				const notice = describeProviderWait(
+					event,
+					st.fellBack ? undefined : scheduleLiveRef.current?.model?.provider,
+				)
 				providerWaitNoticeRef.current = notice
 				setProviderWaitNotice(notice)
 				// The failed attempt had already streamed part of a reply and the

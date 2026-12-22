@@ -446,6 +446,7 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 		const withRecovery = (provider: LLMProvider, hasSuccessor: boolean): LLMProvider => {
 			const withIdleBound = withStreamIdleTimeout(provider, {
 				idleTimeoutMs: streamIdleTimeoutMs,
+				countServiceEvents: params.turnConfig.streamIdleCountsServiceEvents,
 				log,
 			})
 			const metered = withTokenBudget(withIdleBound, budget)

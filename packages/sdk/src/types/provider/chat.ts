@@ -69,6 +69,15 @@ export interface ChatCompletionParams {
 	 */
 	signal?: AbortSignal
 
+	/**
+	 * Called by a driver once for every data event the service sends on this
+	 * response, whether or not it yields a chunk for it: a ping, a part that
+	 * opens or closes, a fragment held back. Never for a transport keep-alive
+	 * comment. The stream idle limit uses it when it is asked to count service
+	 * events; unset, a driver has nothing to do.
+	 */
+	onStreamActivity?: () => void
+
 	toolChoice?: ToolChoice
 	parallelToolCalls?: boolean
 

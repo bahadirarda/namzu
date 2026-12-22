@@ -276,6 +276,15 @@ function copyFor(
 				next: 'Try again in a minute.',
 			}
 		case 'network':
+			// Connected, then silent for the whole limit: nothing was unreachable.
+			if (event.providerError?.providerCode === 'stream_stalled') {
+				return {
+					what: `${name} stopped sending data, so the reply did not finish.`,
+					next: localAt
+						? 'Check that it is still running, then try again.'
+						: 'Check your internet connection, then try again.',
+				}
+			}
 			// The server answered, but its certificate does not check out: the
 			// connection is fine, and trying again meets the same refusal.
 			if (refusedCertificate(event)) {
@@ -511,6 +520,8 @@ export function describeProviderWait(
 		readonly maxRetries: number
 		readonly code: string
 		readonly status?: number
+		/** The attempt was ended because the service stopped sending data. */
+		readonly stalled?: boolean
 	},
 	providerId?: string,
 	baseUrl?: string,
@@ -521,13 +532,15 @@ export function describeProviderWait(
 	const limited = event.code === 'rate_limit' || event.status === 429
 	const offline = event.code === 'network' || event.code === 'timeout'
 	const plain = limited || offline || event.attempt >= Math.min(3, event.maxRetries)
-	const what = !plain
-		? 'The request failed.'
-		: limited
-			? `${name} is limiting requests.`
-			: offline
-				? `Namzu could not reach ${name}${localAt ? ` at ${localAt}` : ''}.`
-				: `${name} is having problems on its side.`
+	const what = event.stalled
+		? `${name} stopped sending data.`
+		: !plain
+			? 'The request failed.'
+			: limited
+				? `${name} is limiting requests.`
+				: offline
+					? `Namzu could not reach ${name}${localAt ? ` at ${localAt}` : ''}.`
+					: `${name} is having problems on its side.`
 	return {
 		what,
 		retryAt: now + event.delayMs,
@@ -536,9 +549,13 @@ export function describeProviderWait(
 	}
 }
 
-/** The dim half of the row: ` Retrying in 5s · attempt 2/10`, recomputed against the clock. */
+/**
+ * The dim half of the row, recomputed against the clock: `Retrying in 5s ·
+ * attempt 2/10`, and `Trying again · attempt 2/10` once the wait is over.
+ */
 export function describeProviderWaitClock(notice: ProviderWaitNotice, now: number): string {
 	if (notice.retryAt === undefined) return ''
 	const left = Math.max(0, Math.ceil((notice.retryAt - now) / 1000)) * 1000
-	return `Retrying in ${formatSpan(left)} · attempt ${notice.attempt}/${notice.maxRetries}`
+	const attempt = `attempt ${notice.attempt}/${notice.maxRetries}`
+	return left === 0 ? `Trying again · ${attempt}` : `Retrying in ${formatSpan(left)} · ${attempt}`
 }

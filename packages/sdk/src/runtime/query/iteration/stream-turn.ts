@@ -515,6 +515,7 @@ export async function* streamProviderTurn(
 					...(chunk.retry.status !== undefined ? { status: chunk.retry.status } : {}),
 					serverDirected: chunk.retry.serverDirected,
 					...(chunk.retry.restart ? { restart: true } : {}),
+					...(chunk.retry.stalled ? { stalled: true } : {}),
 				})
 				yield* drainPending()
 				if (chunk.retry.restart) discardAttempt()

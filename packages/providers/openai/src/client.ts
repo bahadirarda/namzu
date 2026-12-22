@@ -761,7 +761,12 @@ export class OpenAIProvider implements LLMProvider {
 				// Per-request abort: a Stop tears the in-flight SSE request down.
 				{ signal: params.signal },
 			)
-			stream = await openAIEventStream(pending, 'openai', this.client.timeout)
+			stream = await openAIEventStream(
+				pending,
+				'openai',
+				this.client.timeout,
+				params.onStreamActivity,
+			)
 		} catch (err) {
 			// The vendor SDK builds its error message FROM the response body, so a
 			// credential the upstream echoed back is already inside `err.message`

@@ -403,6 +403,9 @@ export class SupervisorAgent extends AbstractAgent<SupervisorAgentConfig, Superv
 					...(config.streamIdleTimeoutMs !== undefined
 						? { streamIdleTimeoutMs: config.streamIdleTimeoutMs }
 						: {}),
+					...(config.streamIdleCountsServiceEvents !== undefined
+						? { streamIdleCountsServiceEvents: config.streamIdleCountsServiceEvents }
+						: {}),
 					...(config.maxRequestRichContentBytes !== undefined
 						? {
 								maxRequestRichContentBytes: config.maxRequestRichContentBytes,

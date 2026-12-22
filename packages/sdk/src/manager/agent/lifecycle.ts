@@ -899,6 +899,7 @@ export class AgentManager {
 					tokenBudget: allocatedTokens,
 					timeoutMs: options.budgetAllocation?.timeoutMs ?? this.config.childTimeoutMs,
 					streamIdleTimeoutMs: options.configOverrides?.streamIdleTimeoutMs,
+					streamIdleCountsServiceEvents: options.configOverrides?.streamIdleCountsServiceEvents,
 					maxRequestRichContentBytes: options.configOverrides?.maxRequestRichContentBytes,
 					attachmentResolveTimeoutMs: options.configOverrides?.attachmentResolveTimeoutMs,
 					temperature: options.configOverrides?.temperature,

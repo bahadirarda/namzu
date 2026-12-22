@@ -814,9 +814,23 @@ export class HttpProvider implements LLMProvider {
 		}
 
 		if (this.dialect === 'anthropic') {
-			yield* this.streamAnthropic(streamed.body, url, response.status, timeout, params.signal)
+			yield* this.streamAnthropic(
+				streamed.body,
+				url,
+				response.status,
+				timeout,
+				params.signal,
+				params.onStreamActivity,
+			)
 		} else {
-			yield* this.streamOpenAI(streamed.body, url, response.status, timeout, params.signal)
+			yield* this.streamOpenAI(
+				streamed.body,
+				url,
+				response.status,
+				timeout,
+				params.signal,
+				params.onStreamActivity,
+			)
 		}
 	}
 
@@ -839,11 +853,17 @@ export class HttpProvider implements LLMProvider {
 		status: number,
 		timeout: ReturnType<typeof createStreamRequestTimeout>,
 		signal?: AbortSignal,
+		onData?: () => void,
 	): AsyncIterable<StreamChunk> {
 		const reader = body.getReader()
 		const decoder = new TextDecoder()
 		const events: string[] = []
-		const parser = createParser({ onEvent: ({ data }) => events.push(data) })
+		const parser = createParser({
+			onEvent: ({ data }) => {
+				onData?.()
+				events.push(data)
+			},
+		})
 		let skipLeadingLF = false
 		let firstFrame = true
 		// A choice reported why it stopped. Without one, `[DONE]` or a plain close
@@ -988,11 +1008,17 @@ export class HttpProvider implements LLMProvider {
 		status: number,
 		timeout: ReturnType<typeof createStreamRequestTimeout>,
 		signal?: AbortSignal,
+		onData?: () => void,
 	): AsyncIterable<StreamChunk> {
 		const reader = body.getReader()
 		const decoder = new TextDecoder()
 		const events: string[] = []
-		const parser = createParser({ onEvent: ({ data }) => events.push(data) })
+		const parser = createParser({
+			onEvent: ({ data }) => {
+				onData?.()
+				events.push(data)
+			},
+		})
 		let skipLeadingLF = false
 		let messageId = ''
 		let firstFrame = true
