@@ -764,6 +764,32 @@ export class MacA11yHost extends WindowsA11yHost {
 		return acting === true
 	}
 
+	/**
+	 * One of Namzu's own cards is going up: the helper remembers what the person has done so far, and
+	 * says their action revision. Undefined when the reply does not say both.
+	 */
+	async openCard(
+		signal?: AbortSignal,
+	): Promise<{ readonly token: number; readonly actionRevision: number } | undefined> {
+		const { token, actionRevision } = await this.request(
+			'answer_card',
+			{ open: true },
+			3_000,
+			signal,
+		)
+		return typeof token === 'number' && typeof actionRevision === 'number'
+			? { token, actionRevision }
+			: undefined
+	}
+
+	/**
+	 * A person answered the card {@link openCard} named: when all they did since is the one press of
+	 * that answer, the helper leaves it out of their actions from now on.
+	 */
+	async answerCard(token: number, signal?: AbortSignal): Promise<void> {
+		await this.request('answer_card', { token }, 3_000, signal)
+	}
+
 	async presence(signal?: AbortSignal): Promise<MacPresence> {
 		const reply = await this.request('presence', {}, 3_000, signal)
 		const front = reply.front as Record<string, unknown> | null | undefined

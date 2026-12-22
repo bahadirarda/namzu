@@ -12839,7 +12839,7 @@ export class Operator {
 			}
 			if (request.calls.some((call) => call.alwaysAsk === true)) continue
 			try {
-				this.respondPermission(session.view.id, request.id, { outcome: 'approve' })
+				this.respondPermission(session.view.id, request.id, { outcome: 'approve' }, false)
 			} catch {
 				/* The card was answered while this ran; nothing is left to approve. */
 			}
@@ -14546,7 +14546,13 @@ export class Operator {
 		const request = this.conversations.get(sessionId)?.permissions.get(requestId)?.request
 		return request?.folderOffer ? request : undefined
 	}
-	respondPermission(sessionId: string, requestId: string, response: PermissionResponse): void {
+	respondPermission(
+		sessionId: string,
+		requestId: string,
+		response: PermissionResponse,
+		/** False for an answer that no person gave. */
+		byHand = true,
+	): void {
 		const session = this.session(sessionId)
 		this.assertPalAdmission(session.view.palId, true)
 		const answer = readPermissionResponse(response)
@@ -14566,6 +14572,12 @@ export class Operator {
 			browserApp,
 			request: { appRequest },
 		} = pending
+		// The press that answered this card is not use of the computer. The engine is told before it
+		// reads the answer; one that does not know the method counts the press, as before.
+		if (byHand && session.computerSession && answer.outcome !== 'reject')
+			void session.client
+				.request('namzu/computer/answered', { sessionId: session.runtimeSessionId }, 2_000)
+				.catch(() => {})
 		// The person's yes to the engine's browser question is also their yes to the application here,
 		// so Desktop's own card is not drawn for it as well.
 		if (browserApp !== undefined && answer.outcome !== 'reject') {

@@ -570,6 +570,7 @@ type AcpLiveSession = Pick<
 		/** A live voice session's key or wheel input; absent without computer use. */
 		readonly liveInput?: AgentSession['liveInput']
 		readonly forgetLiveTargets?: AgentSession['forgetLiveTargets']
+		readonly noteComputerAnswer?: AgentSession['noteComputerAnswer']
 		readonly liveEscapes?: AgentSession['liveEscapes']
 		readonly describeComputerUseCall?: AgentSession['describeComputerUseCall']
 		readonly revokeComputerBrowser?: AgentSession['revokeComputerBrowser']
@@ -948,6 +949,11 @@ export interface CliAcpRuntime {
 	 * conversation are ordinary ones. A screen already replaced is left as it is.
 	 */
 	computerLiveEnd?(sessionId: string, screenId: string): Promise<void>
+	/**
+	 * The person answered a card of this computer session by hand. It takes effect at once, so that an
+	 * answer read after this call finds it done. Nothing for a session in Full access, which never asks.
+	 */
+	computerAnswered?(sessionId: string): void
 	/**
 	 * How many times the person pressed Escape on the keyboard, for the live screen session of a
 	 * conversation, so the desktop can stop it on two quick presses. Only a count. Undefined until
@@ -4388,6 +4394,10 @@ export function createCliAcpRuntime(
 		},
 		async computerLiveEnd(sessionId, screenId) {
 			if (liveScreens.get(sessionId)?.id === screenId) clearLiveScreen(sessionId)
+		},
+		computerAnswered(sessionId) {
+			if (closed || computerSessions.get(sessionId) !== 'open') return
+			records.get(sessionId)?.session.noteComputerAnswer?.()
 		},
 		async computerLiveEscapes(sessionId, screenId, onPerson, renew) {
 			const screen = liveScreens.get(sessionId)

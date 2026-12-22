@@ -773,12 +773,68 @@ private func livePhysicalRevision() -> UInt64 {
     personInputKinds.reduce(UInt64(0)) { $0 + personCount($1) }
 }
 
-/// Keys, buttons and scrolling, without pointer movement. A window event never uses the
-/// person's pointer, so moving it does not change the target.
+// MARK: - The answer to one of Namzu's own cards
+
+/// How many of what the person did a hand that answers one of Namzu's own cards accounts for: one left press,
+/// with whatever it dragged, or one key. Nil for anything else, as a second press, a modifier or the wheel.
+func cardAnswerPress(_ gained: [CGEventType: UInt64]) -> UInt64? {
+    let total = gained.values.reduce(0, +)
+    if gained[.keyDown] == 1, total == 1 { return 1 }
+    if gained[.leftMouseDown] == 1, total == 1 + (gained[.leftMouseDragged] ?? 0) { return total }
+    return nil
+}
+
+/// The card of Namzu's own that is up now, and the presses that answered earlier ones, which
+/// `personActionRevision` leaves out. Nothing is left out unless the host asks, which it does only for an answer
+/// that a person gave.
+private final class CardAnswers {
+    private let lock = NSLock()
+    private var cards = 0
+    private var card: (token: Int, escapes: Int, counts: [CGEventType: UInt64])?
+    private var left: UInt64 = 0
+
+    var excused: UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        return left
+    }
+
+    private func counts() -> [CGEventType: UInt64] {
+        Dictionary(uniqueKeysWithValues: personActionKinds.map { ($0, personCount($0)) })
+    }
+
+    /// A card goes up. A later one takes the place of one still open.
+    func open() -> Int {
+        let now = counts(), escapes = escapeWatcher.keyboardCount
+        lock.lock(); defer { lock.unlock() }
+        cards += 1
+        card = (cards, escapes, now)
+        return cards
+    }
+
+    /// A person answered that card. False when what they did since it went up is more than the one press.
+    func answer(_ token: Int) -> Bool {
+        let now = counts(), escapes = escapeWatcher.keyboardCount
+        lock.lock(); defer { lock.unlock() }
+        guard let open = card, open.token == token else { return false }
+        card = nil
+        var gained: [CGEventType: UInt64] = [:]
+        for (kind, count) in now {
+            if let was = open.counts[kind], count > was { gained[kind] = count - was }
+        }
+        guard escapes == open.escapes, let press = cardAnswerPress(gained) else { return false }
+        left &+= press
+        return true
+    }
+}
+
+private let cardAnswers = CardAnswers()
+
+/// Keys, buttons and scrolling, without pointer movement and without the presses that answered Namzu's own
+/// cards. A window event never uses the person's pointer, so moving it does not change the target.
 func personActionRevision() -> UInt64 {
     personActionKinds.reduce(UInt64(0)) { total, kind in
         total + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: kind))
-    }
+    } &- cardAnswers.excused
 }
 
 
@@ -864,6 +920,26 @@ func livePersonReply() -> Json {
     escapeWatcher.start()
     return ["acting": personActedWithin(personSettle) || personHoldsInput() || personHoldsKey(),
             "escaped": escapeWatcher.pressedWithin(1)]
+}
+
+/// With `open`, a card of Namzu's own is going up: what the person has done is remembered under a token, and
+/// their action revision is told, so that the host can see that nothing happened since its last look. With
+/// `token`, a person answered that card: if all they did since is the one press of the answer, it is left out of
+/// their actions from now on, and the reply waits briefly for that press to be over, so that the action it allowed
+/// is not held up by it.
+func answerCardReply(_ req: Json) -> Json {
+    if req["open"] as? Bool == true {
+        escapeWatcher.start()
+        let token = cardAnswers.open()
+        return ["token": token, "actionRevision": personActionRevision()]
+    }
+    guard let token = intOf(req["token"]), cardAnswers.answer(token) else { return ["excused": false] }
+    let end = ProcessInfo.processInfo.systemUptime + 0.3
+    while personActedWithin(personSettle) || personHoldsInput() || personHoldsKey(),
+          ProcessInfo.processInfo.systemUptime < end {
+        usleep(20_000)
+    }
+    return ["excused": true]
 }
 
 /// What the host needs to tell whether the person is working in a window: idle milliseconds, Escape
@@ -2749,7 +2825,7 @@ let liveClickNeutralCommands: Set<String> = [
     "permissions", "windows", "displays", "presence", "snapshot", "seq", "wait_change", "identity", "resolve",
     "capture_window", "sample_focused_window", "selfcheck", "locate_app_icon", "draft_boundary", "live_click",
     "live_escapes", "live_drag_stop", "live_target", "live_person", "shortcuts_taken",
-    "live_hold", "live_move", "live_release", "live_end",
+    "live_hold", "live_move", "live_release", "live_end", "answer_card",
 ]
 
 /// The key for one character on a keyboard layout, with the shift and option it needs.
@@ -8168,6 +8244,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "windows": return windowsReply()
     case "displays": return displaysReply()
     case "presence": return presenceReply()
+    case "answer_card": return answerCardReply(req)
     case "live_escapes": return liveEscapesReply(req)
     case "live_end":
         keyListener.end()

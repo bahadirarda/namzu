@@ -1847,6 +1847,7 @@ export function createDesktopHostExtensions(
 	const computerLiveEscapes = runtime.computerLiveEscapes?.bind(runtime)
 	const computerLiveStop = runtime.computerLiveStop?.bind(runtime)
 	const computerLiveEnd = runtime.computerLiveEnd?.bind(runtime)
+	const computerAnswered = runtime.computerAnswered?.bind(runtime)
 	const liveOwner = async (params: Record<string, unknown>, state: CliSessionScope) => {
 		const id = await ownedSessionIn(params, state)
 		const publishedCwd = publishedSessionCwd?.(id)
@@ -2083,6 +2084,18 @@ export function createDesktopHostExtensions(
 						if (Object.keys(params).some((key) => !['sessionId', 'screenId'].includes(key)))
 							throw new Error('Invalid live screen.')
 						await computerLiveEnd(text(params, 'sessionId', 256), text(params, 'screenId', 256))
+						return {}
+					},
+				}
+			: {}),
+		...(computerAnswered
+			? {
+					// The person pressed an answer on a card of a computer session. Nothing is awaited
+					// here: the client sends the answer itself right after, and this has to come first.
+					'namzu/computer/answered': async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => key !== 'sessionId'))
+							throw new Error('Invalid computer answer.')
+						computerAnswered(text(params, 'sessionId', 256))
 						return {}
 					},
 				}

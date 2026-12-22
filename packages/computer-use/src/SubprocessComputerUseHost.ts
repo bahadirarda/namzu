@@ -386,6 +386,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	private intervened = false
 	/** The person's keys, buttons and wheel as of the last look of this turn, where they hold input up. */
 	private seenActions: number | undefined
+	/** How many of Namzu's own cards a person answered, as {@link noteAnswer} was told. */
+	private handAnswers = 0
 	private readonly checking = new AsyncLocalStorage<true>()
 	private interventionAbort: AbortController | undefined
 	private revision = 0
@@ -1935,9 +1937,35 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 
 	duringInterventionPrompt<T>(work: () => Promise<T>): Promise<T> {
 		this.stopWindowSampling()
+		const asked = () => this.answerable(work)
 		return this._capabilities.displayServer === 'darwin' && this.ladder
-			? this.ladder.duringInterventionPrompt(work)
-			: work()
+			? this.ladder.duringInterventionPrompt(asked)
+			: asked()
+	}
+
+	/**
+	 * The person answered one of Namzu's own cards by hand. Call it before the answer reaches the
+	 * prompt that {@link duringInterventionPrompt} runs. An answer that no person gave is not said here.
+	 */
+	noteAnswer(): void {
+		this.handAnswers += 1
+	}
+
+	/**
+	 * Runs a prompt. The press that answers it by hand is not use of the computer: the helper leaves it
+	 * out of the person's actions when nothing happened between the last look and the card, and nothing
+	 * but that press since. Without a helper that can say so, the press counts as any other.
+	 */
+	private async answerable<T>(work: () => Promise<T>): Promise<T> {
+		const helper = this.waitsForPerson()
+		const seen = this.seenActions
+		if (!helper || seen === undefined) return work()
+		const answers = this.handAnswers
+		const card = await helper.openCard(currentCallSignal()).catch(() => undefined)
+		const answer = await work()
+		if (card?.actionRevision === seen && this.handAnswers !== answers)
+			await helper.answerCard(card.token, currentCallSignal()).catch(() => {})
+		return answer
 	}
 
 	private async checkDispatch(): Promise<void> {

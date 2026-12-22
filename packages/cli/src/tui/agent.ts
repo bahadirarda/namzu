@@ -1886,6 +1886,11 @@ export interface AgentSession {
 	/** Forgets what earlier live input clicked or typed into, as another session shares the screen now. */
 	readonly forgetLiveTargets?: () => void
 	/**
+	 * The person answered one of Namzu's own cards of this conversation by hand, so that the press of
+	 * the answer is not taken for their use of the computer. Call it before the answer is delivered.
+	 */
+	readonly noteComputerAnswer?: () => void
+	/**
 	 * How many times the person pressed Escape on the keyboard, for a live voice session that stops on
 	 * two quick presses. Only a count; undefined until this session's computer use is ready.
 	 */
@@ -9464,6 +9469,7 @@ export async function createAgentSession(
 						)
 					},
 					forgetLiveTargets: () => computerUseHost?.forgetLiveTargets?.(),
+					noteComputerAnswer: () => computerUseHost?.noteAnswer?.(),
 					// Read often while a voice session is live, so it never builds or refreshes anything.
 					liveEscapes: async (
 						signal: AbortSignal,
