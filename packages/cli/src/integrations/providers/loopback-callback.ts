@@ -10,7 +10,12 @@
 
 import { timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
-import { type IncomingMessage, type ServerResponse, createServer } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createRequire } from 'node:module'
+
+// Not imported at the top: the terminal app reads this file on every start, and an import of
+// `node:http` loads Node's HTTP client.
+const requireBuiltin = createRequire(import.meta.url)
 
 /** How long a browser sign-in waits in all. */
 export const SIGN_IN_WAIT_MS = 10 * 60_000
@@ -165,6 +170,7 @@ export async function listenForCallback(
 		)
 	}
 
+	const { createServer } = requireBuiltin('node:http') as typeof import('node:http')
 	const server = createServer(handle)
 
 	const stop = (): void => {
