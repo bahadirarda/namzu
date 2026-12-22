@@ -14,6 +14,14 @@ const NO_APP = 'An application'
 
 const screenQuestionText = (name: string): string => `Let ${name} use the screen for a moment?`
 
+/** What happens with the person's screen afterwards, and how they stop it, as this platform does it. */
+const screenReturn = (): string =>
+	process.platform === 'win32'
+		? 'Your window and pointer are put back afterwards, and Escape stops it.'
+		: process.platform === 'darwin'
+			? 'Your app comes back afterwards unless you have moved on, and Escape stops it.'
+			: 'Your window is not put back afterwards. Press Escape here to stop it.'
+
 /**
  * The application a screen question is about, or `undefined` when the question is some other one.
  * A host that draws its own card for it (Desktop) reads the name here rather than parsing text.
@@ -56,8 +64,7 @@ export function screenApprover(
 					{
 						id: 'allow',
 						label: 'Yes, this session',
-						description:
-							'It cannot be done in the background. Your window and pointer are put back afterwards, and Escape stops it.',
+						description: `It cannot be done in the background. ${screenReturn()}`,
 					},
 					{ id: 'deny', label: 'Not now' },
 				],

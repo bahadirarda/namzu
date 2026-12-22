@@ -59,7 +59,9 @@ export function ExtrasBand({ api, productName }: { api: Api; productName: string
 							</span>
 							<span className="first-run-detail">
 								Let {productName} see your screen and use the mouse and keyboard in apps on this
-								computer. It still asks before it uses an app. Off until you turn it on.
+								computer. In a conversation it asks before it uses an app. The control bar has Full
+								access and acts there without asking, until you turn that off in Settings. Off until
+								you turn it on.
 							</span>
 						</span>
 						<button

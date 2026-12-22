@@ -38,6 +38,10 @@ export function plainRunLines(
 } {
 	let running = false
 	let paused = false
+	// With no screen of ours, Escape works only where the computer itself is watched for it, which
+	// Linux is not.
+	const started =
+		process.platform === 'linux' ? 'Using your computer · Ctrl+C to stop' : COMPUTER_RUN_LABEL
 	return {
 		onComputerRunState: (_sessionId, state) => {
 			if (state === 'idle') {
@@ -47,7 +51,7 @@ export function plainRunLines(
 			}
 			if (running || !enabled()) return
 			running = true
-			say(COMPUTER_RUN_LABEL)
+			say(started)
 		},
 		onComputerPause: (_sessionId, line) => {
 			if (!enabled()) return

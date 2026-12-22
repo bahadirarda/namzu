@@ -913,6 +913,14 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						</p>
 					</div>
 				)}
+				{state?.fullAccess && !(liveChoice && source) && !dictating && !chooseVoice && !busy && (
+					// Said before a task is given, also where no voice source line says it.
+					<div className="control-source">
+						<p>
+							<span>Full access is on. Tasks here run without asking.</span>
+						</p>
+					</div>
+				)}
 				{state?.approval && (
 					<ControlBarApproval key={state.approval.id} approval={state.approval} api={api} />
 				)}
