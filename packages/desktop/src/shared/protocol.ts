@@ -1663,7 +1663,7 @@ export interface DesktopApi {
 	openProjectPath?(
 		projectId: string,
 		path: string,
-		target: 'editor' | 'file-manager' | 'terminal',
+		target: 'editor' | 'file-manager' | 'terminal' | 'system',
 		line?: number,
 	): Promise<void>
 	/** Editors found on this machine. */

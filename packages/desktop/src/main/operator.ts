@@ -7501,13 +7501,24 @@ export class Operator {
 		line?: number,
 	): Promise<void> {
 		if (!this.openIn) throw new ExpectedHostAnswer('Opening files is not available here.')
-		if (target !== 'editor' && target !== 'file-manager' && target !== 'terminal')
+		if (
+			target !== 'editor' &&
+			target !== 'file-manager' &&
+			target !== 'terminal' &&
+			target !== 'system'
+		)
 			throw new Error('That way of opening is not supported.')
 		const confined = await confineProjectPath(
 			(await this.projectRoots(projectId))[0] as string,
 			path,
 		)
 		const kind = (await stat(confined.absolute)).isDirectory() ? 'directory' : 'file'
+		// The kind is read from the file the path really leads to, so a link named like a document
+		// cannot hand a program or a macro file to the system.
+		if (target === 'system' && !mayOpenWithSystem(confined.absolute))
+			throw new ExpectedHostAnswer(
+				'Namzu only opens pages, documents, pictures, sheets and slides this way.',
+			)
 		await this.openIn.open(confined.absolute, kind, target, line)
 	}
 	async projectEditors(): Promise<{ id: 'vscode' | 'cursor'; label: string }[]> {

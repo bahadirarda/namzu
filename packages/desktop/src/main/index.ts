@@ -4513,8 +4513,12 @@ function register(): void {
 	)
 	handle(
 		'openProjectPath',
-		(id: string, path: string, target: 'editor' | 'file-manager' | 'terminal', line?: number) =>
-			operator.openProjectPath(id, path, target, line),
+		(
+			id: string,
+			path: string,
+			target: 'editor' | 'file-manager' | 'terminal' | 'system',
+			line?: number,
+		) => operator.openProjectPath(id, path, target, line),
 	)
 	handle('projectEditors', () => operator.projectEditors())
 	handle('archivedConversations', (id: string, offset?: number) =>

@@ -198,7 +198,7 @@ import {
 	writePanelTabs,
 } from './file-panel/file-tabs.js'
 import { type FileMark, FileTree } from './file-panel/file-tree.js'
-import { useEditors } from './file-panel/open-in.js'
+import { terminalOpensHere, useEditors } from './file-panel/open-in.js'
 import { ProjectFilesContext } from './file-panel/project-files.js'
 import { createLinkCache, outputLinkPath, parentOf } from './file-panel/project-refs.js'
 import { FolderAccessDialog } from './folder-access-dialog.js'
@@ -5511,7 +5511,7 @@ export function App({
 				? {
 						onOpenFolder: openAt('file-manager'),
 						openFolderLabel: openFolderLabel(navigator.platform),
-						onOpenTerminal: openAt('terminal'),
+						...(terminalOpensHere() ? { onOpenTerminal: openAt('terminal') } : {}),
 						...(editors[0]
 							? { onOpenEditor: openAt('editor'), editorLabel: editors[0].label }
 							: {}),
@@ -5642,6 +5642,7 @@ export function App({
 				moveRight: true,
 				moveWindow: true,
 				openIn: Boolean(api.openProjectPath),
+				openTerminal: terminalOpensHere(),
 				unread: Boolean(api.setConversationUnread),
 			},
 		}

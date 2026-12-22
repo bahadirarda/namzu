@@ -280,6 +280,7 @@ export function FileView({
 	editorLabel,
 	onOpenPath,
 	onOpenInEditor,
+	onOpenInDefaultApp,
 	onShowInFolder,
 	refreshToken,
 	edits,
@@ -296,6 +297,8 @@ export function FileView({
 	editorLabel?: string
 	onOpenPath: (path: string) => void
 	onOpenInEditor: () => void
+	/** Present when this file is better opened by the computer's own program than by an editor. */
+	onOpenInDefaultApp?: () => void
 	onShowInFolder?: () => void
 }) {
 	const load = useProjectFile(api, projectId, path, (refreshToken ?? 0) + edits.refresh)
@@ -375,10 +378,16 @@ export function FileView({
 					? 'This file is too large to show here.'
 					: 'This file is not text, so it cannot be shown here.'}
 			</p>
-			{editorLabel && (
-				<Button type="button" size="xs" variant="outline" onClick={onOpenInEditor}>
-					Open in {editorLabel}
+			{onOpenInDefaultApp ? (
+				<Button type="button" size="xs" variant="outline" onClick={onOpenInDefaultApp}>
+					Open in default app
 				</Button>
+			) : (
+				editorLabel && (
+					<Button type="button" size="xs" variant="outline" onClick={onOpenInEditor}>
+						Open in {editorLabel}
+					</Button>
+				)
 			)}
 		</div>
 	)
