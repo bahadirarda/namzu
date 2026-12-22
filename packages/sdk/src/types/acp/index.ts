@@ -233,6 +233,11 @@ export interface AcpRequestPermissionParams {
  */
 export interface AcpRequestPermissionResult {
 	readonly outcome: 'approve' | 'approve_all' | 'reject'
+	/**
+	 * With `approve`, on a request that would first show the screen: the yes was for this request
+	 * only and is no consent to later screen captures. See `ToolReviewAnswer.screenOnce`.
+	 */
+	readonly screenOnce?: true
 	/** Why, for a rejection. Reaches the MODEL, so it is worth writing. */
 	readonly feedback?: string
 	/**

@@ -977,7 +977,16 @@ export interface ToolReviewRequest {
 }
 
 export type ToolReviewAnswer = (
-	| { readonly kind: 'approve' }
+	| {
+			readonly kind: 'approve'
+			/**
+			 * On a {@link ToolReviewRequest.screenConsent} request: the yes was for this
+			 * batch only, so the session is asked again before the next screen capture.
+			 * A host sets it where its own card named less than the whole screen, such
+			 * as one application.
+			 */
+			readonly screenOnce?: true
+	  }
 	/** Approve, and stop asking for the rest of the turn. */
 	| { readonly kind: 'approve-all' }
 	| {
@@ -1549,7 +1558,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 					...(answer.endTurn ? { endTurn: true as const } : {}),
 				}
 			}
-			consent.sessions.add(sessionKey)
+			if (!(answer.kind === 'approve' && answer.screenOnce)) consent.sessions.add(sessionKey)
 			if (answer.kind === 'approve-all') remembered.all = true
 			answered = answer
 		}

@@ -384,8 +384,10 @@ export interface ComputerUseToolOptions {
 	 * aimed at one application. When the host cannot list windows, an action is
 	 * refused outright while this list is not empty, because the tool cannot
 	 * tell where it would land. Absent or empty: no application is off limits.
+	 * A function is read at every call, so a name added while a reply runs is
+	 * refused from the next action.
 	 */
-	readonly deniedApps?: readonly string[]
+	readonly deniedApps?: readonly string[] | (() => readonly string[])
 	/**
 	 * What the tool does in a browser window (`computerUse.browserWindows`). `look`, the default
 	 * here, only looks. `act` clicks and types there like in any other
@@ -2204,6 +2206,12 @@ export interface ComputerUseTool extends ToolDefinition<ActionInput> {
 	 * can act in more than one. Empty when it cannot be told.
 	 */
 	appsOf(input: unknown): Promise<string[]>
+	/**
+	 * Whether a call looks further than the windows it works in: a list of windows, or a picture
+	 * that is not bound to one window and would show the display. A reading of what has been seen
+	 * so far, so a host can ask about that apart from the applications themselves.
+	 */
+	looksBeyondWindows(input: unknown): boolean
 	/**
 	 * Why a call should be put to a person even where its application was
 	 * allowed: it closes, deletes, sends or submits. Undefined for an
@@ -4724,7 +4732,7 @@ export function createComputerUseTool(
 						newWindows = listed.filter(
 							(window) =>
 								!windowsBefore.some((old) => old.id === window.id) &&
-								!deniedKeys.has(deniedAppKey(window.app)),
+								!deniedKeys().has(deniedAppKey(window.app)),
 						)
 					} catch {
 						// A list that fails says nothing; the tree above stands.
@@ -5156,6 +5164,24 @@ export function createComputerUseTool(
 	/** The first application a call works on; see {@link appsKnown} for every one. */
 	const appKnown = (input: unknown): string | undefined => appsKnown(input)[0]
 
+	/** See {@link ComputerUseTool.looksBeyondWindows}; each case follows what `execute` captures. */
+	const looksBeyondWindows = (input: unknown): boolean =>
+		(batchActions(input) ?? [input]).some((item) => {
+			if (!isRecord(item)) return true
+			const { type, screenshot_id: shot } = item
+			if (type === 'zoom')
+				return !(typeof shot === 'string' ? frames.get(shot) : frames.latest())?.window
+			// Waiting for a window reads the list of them.
+			if (type === 'wait_for') return String(item.until).startsWith('window_')
+			if (type !== 'screenshot') return type === 'list_windows'
+			// A plain look is the window being worked in, once one has been read.
+			return (
+				typeof item.window_id !== 'string' &&
+				(item.display_reason !== undefined ||
+					!(backgroundTarget() ?? (options.requireFocusedWindow && frames.latest()?.window)))
+			)
+		})
+
 	/**
 	 * The application a call works on, before it runs. It reads the windows afresh when the host can
 	 * list them, so a review screen names the application as it is now.
@@ -5256,9 +5282,12 @@ export function createComputerUseTool(
 		}
 	}
 
-	const deniedKeys = new Set(
-		(options.deniedApps ?? []).map(deniedAppKey).filter((key) => key !== ''),
-	)
+	const deniedKeys = (): ReadonlySet<string> => {
+		const names = options.deniedApps ?? []
+		return new Set(
+			(typeof names === 'function' ? names() : names).map(deniedAppKey).filter(Boolean),
+		)
+	}
 	/**
 	 * Why this call may not run because of the denied-application list, or undefined. Checked
 	 * before the host is touched, so no look, click or key reaches a window of a listed application.
@@ -5267,7 +5296,8 @@ export function createComputerUseTool(
 		input: ActionInput,
 		context: ToolContext,
 	): Promise<string | undefined> => {
-		if (deniedKeys.size === 0) return undefined
+		const denied = deniedKeys()
+		if (denied.size === 0) return undefined
 		const readOnly = isReadOnlyInput(input)
 		let refreshFailed = false
 		if (typeof host.listWindows === 'function') {
@@ -5290,7 +5320,7 @@ export function createComputerUseTool(
 			if (!placeable || (stale && (id !== undefined || readsFrontWindow(item))))
 				return 'computer_use cannot tell which application that window belongs to, and some applications are off limits, so nothing was done.'
 		}
-		const app = appsKnown(input, readOnly).find((name) => deniedKeys.has(deniedAppKey(name)))
+		const app = appsKnown(input, readOnly).find((name) => denied.has(deniedAppKey(name)))
 		if (app === undefined) return undefined
 		return `computer_use does not act in ${applicationName(app)}: the person put it off limits. Nothing was done. Use another application, or tell the person you need it and let them change the list.`
 	}
@@ -5904,6 +5934,7 @@ export function createComputerUseTool(
 		usage: (): Readonly<ComputerUseUsage> => ({ ...usageCounts }),
 		appOf,
 		appsOf,
+		looksBeyondWindows,
 		consequence,
 		browserGrants: (): string[] => [
 			...new Set(Array.from(browserGranted.values(), (window) => applicationName(window.app))),
