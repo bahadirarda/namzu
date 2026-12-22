@@ -1,5 +1,6 @@
 import type { ThreadState } from '../shared/projection.js'
 import type { AttachmentView } from '../shared/protocol.js'
+import { replyModelName, sameRoute } from '../shared/reply-model.js'
 
 /**
  * Messages typed while a reply runs, as the rows drawn at the end of the conversation. The ones sent
@@ -16,6 +17,8 @@ export interface PendingRow {
 	note: string
 	/** A message already handed to the reply cannot be taken back or changed. */
 	editable: boolean
+	/** The note is drawn, not only read out. */
+	shows?: true
 	/** Held back until the person runs it. */
 	paused?: true
 	/** It cannot be sent as it is: its words can go back into the box. */
@@ -52,7 +55,7 @@ function holdText(thread: Pick<ThreadState, 'running' | 'stopReason'>): string {
 
 export function pendingMessages(
 	thread: Pick<ThreadState, 'running' | 'stopReason' | 'liveInputs' | 'queuedItems'> &
-		Partial<Pick<ThreadState, 'permissions'>>,
+		Partial<Pick<ThreadState, 'permissions' | 'replyModel'>>,
 ): PendingMessages {
 	const steers: PendingRow[] = thread.running
 		? thread.liveInputs
@@ -84,6 +87,13 @@ export function pendingMessages(
 					: {
 							note: behindOpenRequest ? BEHIND_OPEN_REQUEST_NOTE : AFTER_REPLY_NOTE,
 							editable: true,
+							// A message written for another model says which one it starts on.
+							...(item.model && thread.replyModel && !sameRoute(item.model, thread.replyModel)
+								? {
+										note: `After this reply, with ${replyModelName(item.model)}`,
+										shows: true as const,
+									}
+								: {}),
 						}),
 	}))
 	const paused = queued.some((row) => row.paused)

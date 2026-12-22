@@ -19,6 +19,7 @@ import type {
 	DesktopTurnUndo,
 	PermissionView,
 	QueuedMessageView,
+	ReplyModel,
 	TurnLedgerView,
 } from './protocol.js'
 import type { AskedQuestion } from './tool-facts.js'
@@ -132,6 +133,8 @@ export interface ThreadState {
 	 */
 	compaction?: { state: 'running' } | { state: 'done'; tokensBefore?: number; tokensAfter?: number }
 	liveInputSupported: boolean
+	/** The model the running reply was started on. */
+	replyModel?: ReplyModel
 	queued: string[]
 	queuedItems: QueuedMessageView[]
 	/** Accepted current-turn input remains distinct from a started next-turn prompt. */
@@ -1084,6 +1087,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				? thread.liveInputs
 				: thread.liveInputs.filter((item) => item.status !== 'delivered'),
 			liveInputSupported: event.liveInputSupported === true,
+			replyModel: event.replyModel,
 			activity: event.running ? thread.activity : undefined,
 			providerWait: event.running ? thread.providerWait : undefined,
 			activeToolIds: event.running ? thread.activeToolIds : [],

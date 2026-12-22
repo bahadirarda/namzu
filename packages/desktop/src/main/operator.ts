@@ -293,6 +293,7 @@ import {
 	readQuestionResponse,
 } from '../shared/question-protocol.js'
 import { ReconnectRetries } from '../shared/reconnect-retry.js'
+import { sameRoute } from '../shared/reply-model.js'
 import { lastReplyText } from '../shared/reply.js'
 import { isReviewModeId } from '../shared/review-modes.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
@@ -467,6 +468,7 @@ import { ThreadNewsStore } from './thread-news.js'
 import type { FolderTrustGuard } from './trusted-folders.js'
 import {
 	type LiveInputReceipt,
+	type MessageRoute,
 	type OwnedAttachment,
 	type PendingMessage,
 	TurnLedger,
@@ -597,14 +599,14 @@ class MoveRefusedRunning extends ExpectedHostAnswer {}
 /** The conversation's own model cannot be reached, so nothing was handed to the engine. */
 class SavedModelUnavailable extends ExpectedHostAnswer {
 	readonly notSent = true
-	constructor(provider: string) {
+	constructor(provider: string, message?: string) {
 		const name =
 			provider === 'anthropic'
 				? 'Claude'
 				: provider === 'codex'
 					? 'ChatGPT'
 					: provider.charAt(0).toUpperCase() + provider.slice(1)
-		super(`${name} isn’t available. Start it or sign in again, or choose another model.`)
+		super(message ?? `${name} isn’t available. Start it or sign in again, or choose another model.`)
 	}
 }
 interface Project {
@@ -651,6 +653,8 @@ interface ConversationRecord {
 	preparing?: SendPreparation
 	/** The message the reply being started is for, until the engine is asked: kept on disk meanwhile. */
 	starting?: PendingMessage
+	/** The model the reply that runs now was started on, when this window chose it. */
+	replyRoute?: MessageRoute
 	/** The settings of the last message the person sent: a turn started for a finished workflow keeps them. */
 	lastSendOptions?: NonNullable<PendingMessage['options']>
 	/** Waits for an in-flight Send now handoff before reconciling receipts. */
@@ -3927,6 +3931,7 @@ export class Operator {
 				...(item.files.length ? { attachments: item.files.map((file) => ({ ...file.view })) } : {}),
 				...item.options,
 				...(item.lost?.length ? { lost: item.lost } : {}),
+				...(item.route ? { model: { ...item.route } } : {}),
 				...(item.uncertainLiveInput
 					? { uncertain: true as const }
 					: willRun(item)
@@ -11898,6 +11903,7 @@ export class Operator {
 				: {}),
 			...this.queueView(session.queue),
 			...(error ? { error } : {}),
+			...(session.running && session.replyRoute ? { replyModel: { ...session.replyRoute } } : {}),
 			...(clearError ? { clearError } : {}),
 			...(restoredDraft !== undefined ? { restoredDraft } : {}),
 		})
@@ -12073,20 +12079,76 @@ export class Operator {
 		session.providerSelection = missing
 		session.missingModel = undefined
 	}
+	/**
+	 * What the composer shows as this conversation's model: Auto or a model picked by hand. Nothing
+	 * for a Pal, which keeps its own, or before the person has one.
+	 */
+	private chosenRoute(session: Conversation): MessageRoute | undefined {
+		if (session.view.palId || session.computerSession) return undefined
+		const saved = session.draftSettings
+		const namzu = session.view.harness === undefined || session.view.harness === 'namzu'
+		if (namzu && (saved?.autoRouting ?? session.providers?.auto?.active)) return { auto: true }
+		const choice = saved?.choice
+		if (!choice?.provider) return undefined
+		return {
+			provider: choice.provider,
+			...(choice.model ? { model: choice.model } : {}),
+			...(choice.label ? { label: choice.label } : {}),
+		}
+	}
+	/** Puts a waiting message's own model on the conversation, as the message starts. */
+	private async applyRoute(session: Conversation, route: MessageRoute): Promise<void> {
+		const sessionId = session.runtimeSessionId
+		try {
+			if (route.auto) await session.client.request('namzu/providers/select_auto', { sessionId })
+			else
+				await session.client.request('namzu/providers/select', {
+					sessionId,
+					provider: route.provider,
+					...(route.model ? { model: route.model } : {}),
+				})
+		} catch (error) {
+			this.diagnostics?.record('cli_request_failed', {
+				operation: 'selectProvider',
+				...(route.auto ? {} : { provider: route.provider }),
+				error,
+			})
+			throw route.auto
+				? new SavedModelUnavailable(
+						'',
+						'Auto isn’t available. Choose a model and send the message again.',
+					)
+				: new SavedModelUnavailable(route.provider)
+		}
+		if (!route.auto)
+			session.providerSelection = {
+				provider: route.provider,
+				...(route.model ? { model: route.model } : {}),
+			}
+		session.providerSetupFailure = undefined
+		session.missingModel = undefined
+		const chosen = this.chosenRoute(session)
+		if (session.draftSettings?.modelPending && sameRoute(chosen, route))
+			session.draftSettings.modelPending = undefined
+		this.persistDesktop(true)
+	}
 	/** The mode the composer shows for this conversation: what a message released by hand runs under. */
 	private chosenMode(session: Conversation): NonNullable<DesktopSendOptions['permissionMode']> {
 		return (
 			session.draftSettings?.options?.permissionMode ?? (session.view.palId ? 'auto' : 'prompt')
 		)
 	}
-	/** Starts a message taken from the queue. A parked one follows the mode chosen now. */
+	/** Starts a message taken from the queue. A parked one follows the mode and model chosen now. */
 	private startQueued(session: Conversation, row: TurnLedger['queue'][number]): void {
 		const { state, ...item } = row
-		if (state !== 'waiting' && !session.computerSession)
+		if (state !== 'waiting' && !session.computerSession) {
 			item.options = {
 				...resolveComposerSendOptions(item.options, session.view.palId),
 				permissionMode: this.chosenMode(session),
 			}
+			item.route = this.chosenRoute(session) ?? item.route
+		}
+		item.waited = true
 		this.startRun(session, item)
 	}
 	private startRun(session: Conversation, item: PendingMessage, point?: LiveScreenPoint): void {
@@ -12108,6 +12170,7 @@ export class Operator {
 	): Promise<void> {
 		const { prompt, files, options, pasted, repeatFailed, wake } = item
 		if (!wake && options) session.lastSendOptions = options
+		session.replyRoute = wake || point ? undefined : (item.route ?? this.chosenRoute(session))
 		// Kept until the engine is asked: a quit while the reply is being made ready loses nothing.
 		if (!wake && !repeatFailed && !point && !session.computerSession) {
 			session.starting = item
@@ -12176,7 +12239,10 @@ export class Operator {
 		let promptedRuntime: { client: RuntimeClient; id: string } | undefined
 		try {
 			await preparing.step(this.reattach(session))
-			await preparing.step(this.requireOwnModel(session))
+			// A message that waited starts on the model it was written for.
+			await preparing.step(
+				item.route ? this.applyRoute(session, item.route) : this.requireOwnModel(session),
+			)
 			if (!session.computerSession) await preparing.step(this.readTasksSnapshot(session))
 			preparing.check()
 			this.assertPalAdmission(session.view.palId)
@@ -12376,6 +12442,10 @@ export class Operator {
 				session.draft = prompt
 				restoredDraft = prompt
 			}
+			// One that waited, never arrived and did not go back into the box waits again.
+			const heldAgain =
+				notSent && item.waited === true && !this.closing && restoredDraft === undefined
+			if (heldAgain) session.turn.holdBack(item)
 			if (
 				!repeatFailed &&
 				!session.computerSession &&
@@ -12424,7 +12494,7 @@ export class Operator {
 			for (const file of files) {
 				if (completed || admitted) this.attachmentFiles.delete(file.view.id)
 				// A message still kept at a quit keeps its files with it, not in the box as well.
-				else if (session.starting !== item) {
+				else if (session.starting !== item && !heldAgain) {
 					file.draft = true
 					file.ownerId = session.view.id
 				}
@@ -12481,7 +12551,11 @@ export class Operator {
 					})
 					continue
 				}
-				session.turn.requeueSteer(receipt, !!(receipt.unknown || !finalLiveStatus || !observed))
+				session.turn.requeueSteer(
+					receipt,
+					!!(receipt.unknown || !finalLiveStatus || !observed),
+					this.chosenRoute(session),
+				)
 				this.emit({
 					kind: 'live-input',
 					sessionId: session.view.id,
@@ -12618,8 +12692,6 @@ export class Operator {
 		const session = this.session(sessionId)
 		const saved = this.draftSettings(sessionId)
 		const pending = session.draftSettings
-		if (saved.modelPending && session.running)
-			throw new ExpectedHostAnswer('Wait for the reply to finish to send with your selected model.')
 		if (!session.running) {
 			// The composer's rule: Auto is on only where the CLI offers it, never for a Pal or an
 			// external engine, and the person's saved choice wins over what the conversation started
@@ -12797,7 +12869,7 @@ export class Operator {
 			this.assertFolderPresent(session.view.projectId)
 			this.assertPalAdmission(session.view.palId)
 		}
-		session.turn.resume(this.chosenMode(session))
+		session.turn.resume(this.chosenMode(session), this.chosenRoute(session))
 		if (!session.running) {
 			const next = session.turn.takeNextQueued()
 			if (next) this.startQueued(session, next)

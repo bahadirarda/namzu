@@ -961,6 +961,15 @@ export interface QueuedMessageView {
 	uncertain?: true
 	/** Attached files a restart could not keep, by name. */
 	lost?: string[]
+	/** The model it starts on. */
+	model?: ReplyModel
+}
+/** The model of a reply, or of a message that waits: Auto, or one picked by hand. */
+export interface ReplyModel {
+	auto?: boolean
+	provider?: string
+	model?: string
+	label?: string
 }
 /** The file change a pending edit or write would make, worked out by the CLI. `before: null` is a new file. */
 export interface PermissionPreview {
@@ -1300,6 +1309,8 @@ export type DesktopEvent = (
 			sessionId: string
 			running: boolean
 			liveInputSupported?: boolean
+			/** The model the running reply was started on. */
+			replyModel?: ReplyModel
 			retryLastTurnUnavailable?: string
 			queued: string[]
 			queuedItems?: QueuedMessageView[]

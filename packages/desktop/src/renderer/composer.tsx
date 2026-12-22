@@ -1249,7 +1249,11 @@ export function Composer({
 					{!permissions[0] && topSlot}
 					{/* A note about the conversation itself sits above the box, never inside what you type in. */}
 					{deferredModel && (
-						<output className="text-xs text-muted-foreground">Applies to your next message</output>
+						<output className="text-xs text-muted-foreground">
+							{running
+								? 'Your new model starts after this reply. What you add to this reply keeps the current one.'
+								: 'Applies to your next message'}
+						</output>
 					)}
 					{notice && (
 						<output data-composer-note className="block px-3 pb-1.5 text-xs text-muted-foreground">

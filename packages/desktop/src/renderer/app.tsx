@@ -74,6 +74,7 @@ import type {
 } from '../shared/protocol.js'
 import { usableProviders } from '../shared/provider-connections.js'
 import { ReconnectRetry } from '../shared/reconnect-retry.js'
+import { sameRoute } from '../shared/reply-model.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
 import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
 import type { DataFolderKind, SettingsSection } from '../shared/settings-protocol.js'
@@ -7876,8 +7877,6 @@ export function App({
 			...(pastedRanges.length ? { pasted: pastedRanges } : {}),
 		}
 		const originalSettings = savedSettings.get(owner)
-		if (thread.running && originalSettings.modelPending)
-			throw new Error('Wait for the reply to finish to send with your selected model.')
 		setHeldSend(undefined)
 		setDroppedHold(undefined)
 		const route = { ...choice }
@@ -11898,7 +11897,18 @@ export function App({
 								}
 								choice={choice}
 								allowRunningModelPick={!palConversation}
-								deferredModel={savedSettings.value.modelPending}
+								deferredModel={
+									savedSettings.value.modelPending &&
+									// Picking the running reply's model again takes the note away.
+									!(
+										thread.running &&
+										thread.replyModel &&
+										sameRoute(
+											thread.replyModel,
+											autoRouting.active ? { auto: true } : { ...choice },
+										)
+									)
+								}
 								choiceUnchosen={choiceUnchosen}
 								onChoiceChange={(value, source) => {
 									// A Pal has one model, the Pal's own: choosing here changes the Pal (the same

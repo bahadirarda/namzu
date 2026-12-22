@@ -27,6 +27,8 @@ export interface PendingMessage {
 	route?: MessageRoute
 	/** Attached files a restart could not keep, by name. Such a message never starts as it is. */
 	lost?: string[]
+	/** It waited in the queue: if it then does not reach the engine, it goes back there. */
+	waited?: boolean
 }
 
 /** The model a waiting message starts on: Auto, or one picked by hand. */
@@ -258,13 +260,24 @@ export class TurnLedger {
 		if (this.markRows('parked')) this.changed()
 	}
 
-	/** The person releases the parked messages, under the permission mode chosen now. */
-	resume(permissionMode: NonNullable<DesktopSendOptions['permissionMode']>): void {
+	/** A message that started from the queue and never reached the engine waits for the person. */
+	holdBack(item: PendingMessage): void {
+		if (this.waiting.some((row) => row.id === item.id)) return
+		this.waiting.unshift({ ...item, state: 'parked' })
+		this.changed()
+	}
+
+	/** The person releases the parked messages, under the mode and model chosen now. */
+	resume(
+		permissionMode: NonNullable<DesktopSendOptions['permissionMode']>,
+		route?: MessageRoute,
+	): void {
 		let changed = false
 		for (const row of this.waiting) {
 			if (row.state === 'waiting' || blocked(row)) continue
 			row.state = 'waiting'
 			row.options = { ...resolveComposerSendOptions(row.options), permissionMode }
+			if (route) row.route = route
 			changed = true
 		}
 		if (changed) this.changed()
@@ -390,7 +403,11 @@ export class TurnLedger {
 		this.changed()
 	}
 
-	requeueSteer(receipt: Readonly<LiveInputReceipt>, uncertain: boolean): boolean {
+	requeueSteer(
+		receipt: Readonly<LiveInputReceipt>,
+		uncertain: boolean,
+		route?: MessageRoute,
+	): boolean {
 		if (this.receipts.get(receipt.id) !== receipt || receipt.status === 'delivered') return false
 		const predecessors = new Set(receipt.predecessors)
 		let insertAt = 0
@@ -404,6 +421,7 @@ export class TurnLedger {
 			files: [],
 			draftRevision: receipt.draftRevision,
 			options: receipt.options,
+			...(route ? { route } : {}),
 			...(uncertain ? { uncertainLiveInput: true } : {}),
 			state:
 				uncertain || this.lifecycle === 'lost'

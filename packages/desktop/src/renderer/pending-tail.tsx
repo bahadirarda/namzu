@@ -71,6 +71,7 @@ function Editor({
 /** The note says something the person has to know only when delivery is unsure or the message is parked. */
 function showsNote(row: PendingRow): boolean {
 	return (
+		row.shows === true ||
 		row.paused === true ||
 		row.recover === true ||
 		row.note === UNCONFIRMED_NOTE ||
