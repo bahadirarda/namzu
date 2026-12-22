@@ -68,6 +68,7 @@ import {
 	resolveTriggerThreshold,
 	resolveWorkflowLimits,
 	turnContextEntries,
+	turnsReplacedByEdits,
 	wakeBudgetFromEnv,
 } from '@namzu/sdk'
 import {
@@ -12879,7 +12880,21 @@ function AppBody({
 		const store = session?.checkpoints
 		void (async () => {
 			if (store) await store.open().catch(() => undefined)
-			const rows = buildRewindRows(candidates, store?.list({ includeSkipped: true }), history)
+			// Turns whose message was edited since are placed by the log; a log that cannot be read
+			// leaves them unplaced, and their files are then not offered.
+			const sessions = sessionsRef.current
+			const scope = scopeRef.current
+			const records =
+				sessions && scope
+					? (await readConversationRecords(sessions, scope.sessionId, 'tolerant').catch(() => null))
+							?.records
+					: undefined
+			const rows = buildRewindRows(
+				candidates,
+				store?.list({ includeSkipped: true }),
+				history,
+				turnsReplacedByEdits(records ?? []),
+			)
 			const generation = rewindGenRef.current + 1
 			rewindGenRef.current = generation
 			setEditList(candidates)

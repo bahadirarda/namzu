@@ -21,6 +21,7 @@ import {
 	type MustAskCall,
 	type Origin,
 	type PalEnvironmentLease,
+	type ReplacedUserMessage,
 	ServerStdioTransport,
 	type SessionEvent,
 	type SessionId,
@@ -38,6 +39,7 @@ import {
 	newPasteNonce,
 	openSessionIndex,
 	resolveWorkflowLimits,
+	turnsReplacedByEdits,
 } from '@namzu/sdk'
 import { liveSelectionPrompt } from '../integrations/computer-use/panel-actions.js'
 import { draftPrompt, fieldDraft } from '../integrations/computer-use/panel-draft.js'
@@ -93,6 +95,7 @@ import type { ThreadQuestioner } from '../integrations/threads/question.js'
 import { CUT_OFF_RESULT } from '../integrations/threads/scheduler.js'
 import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
+import { historyBeforeReplaced } from './acp-replace.js'
 import { readStandingInstructions } from './desktop-host-memory.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
@@ -2730,11 +2733,12 @@ export function createCliAcpRuntime(
 				attachments,
 				options,
 				pasted,
+				replaces,
 				cwd,
 				onEvent,
 				signal,
 				ask,
-				history,
+				history: cached,
 			}: Parameters<AcpAgentGateway['prompt']>[0],
 			repeatFailed: boolean,
 			began: { turn: boolean },
@@ -3043,14 +3047,24 @@ export function createCliAcpRuntime(
 							pasted: pasted.map((range) => ({ ...range, nonce: newPasteNonce(prompt) })),
 						}
 					: typed
+				// A message that replaces the last one starts from the conversation before it.
+				let history = cached as Message[]
+				const replaced = replaces as ReplacedUserMessage | undefined
+				if (replaced) {
+					if (record.ownedPal || standalone || repeatFailed || woken !== undefined || overviewFirst)
+						throw new Error('This message can’t be replaced here.')
+					if (!record.conversations) throw new Error('This conversation can’t be changed here.')
+					const saved = await loadConversationSnapshot(record.conversations, asSessionId(sessionId))
+					history = historyBeforeReplaced(saved.messages, saved.records, replaced)
+				}
 				// When the person sent it, and how long after their last message.
 				const timeNote = messageTimeNote({
 					now: typed.timestamp ?? Date.now(),
-					previous: previousSentAt(history as Message[]),
+					previous: previousSentAt(history),
 				})
 				const userMessage: Message = timeNote ? { ...pastedMessage, timeNote } : pastedMessage
 				// The kernel already reads the durable conversation for a fresh turn.
-				const messages = repeatFailed ? [] : [...(history as Message[]), userMessage]
+				const messages = repeatFailed ? [] : [...history, userMessage]
 				const settings = validateComposerSendSettings(
 					// A short turn: a low effort when the model has that level, and nothing else of the composer's.
 					overviewFirst
@@ -3175,6 +3189,7 @@ export function createCliAcpRuntime(
 					...record.turnOptions,
 					...(panelScope ? { onlyTools: panelScope, permissionMode: 'prompt' as const } : {}),
 					...(livePoint ? { livePoint, refusalFallback: 'off' as const } : {}),
+					...(replaced ? { replaceFrom: replaced } : {}),
 					// The composer's own choice for this conversation wins over the saved one, and is
 					// never sent while dynamic workflows are off.
 					...(record.workflowsOff || livePoint
@@ -3698,12 +3713,13 @@ export function createCliAcpRuntime(
 				if (current.binding) throw new Error('A Pal conversation cannot be rewound here.')
 				if ((await readConversationFacts(scope, asSessionId(sessionId)))?.activeTurn)
 					throw new Error('Wait for the current reply to finish before restoring files.')
-				const history = await loadConversation(scope, asSessionId(sessionId))
+				const saved = await loadConversationSnapshot(scope, asSessionId(sessionId))
+				const history = saved.messages
 				const prompt = history.filter((message) => message.role === 'user')[userOrdinal]
 				if (!prompt || prompt.content !== expectedText)
 					throw new Error('The selected prompt has changed. Open the conversation again.')
 				const turns = store.list({ includeSkipped: true, includeUnavailable: true })
-				const placed = placeTurns(turns, durableUsers(history))
+				const placed = placeTurns(turns, durableUsers(history), turnsReplacedByEdits(saved.records))
 				const index = restoreStart(userOrdinal, turns, placed)
 				if (turns.some((turn) => !placed.has(turn.turnId)))
 					throw new Error('Some file changes could not be matched to a prompt.')
@@ -5427,6 +5443,7 @@ export async function runAcpCommand(
 		supportsPromptAttachments: true,
 		supportsPromptOptions: true,
 		supportsPromptPasted: true,
+		supportsPromptReplaces: true,
 		// Only the modes the configuration leaves open, so a client does not offer one
 		// the engine then refuses. `assertModeAllowed` below still holds the line.
 		// The list follows the folder this host was started in: Desktop starts one host per

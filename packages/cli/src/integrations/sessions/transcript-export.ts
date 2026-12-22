@@ -4,13 +4,15 @@ import { randomUUID } from 'node:crypto'
 import { link, open, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import type {
-	Message,
-	MessageAttachment,
-	SessionId,
-	SessionRecord,
-	ToolMessage,
-	UserMessage,
+import {
+	EDIT_COMPACTION_STRATEGY,
+	type Message,
+	type MessageAttachment,
+	type SessionId,
+	type SessionRecord,
+	type ToolMessage,
+	type UserMessage,
+	turnsReplacedByEdits,
 } from '@namzu/sdk'
 import { visibleProjectInstructionPath } from '../../context/project-path.js'
 import {
@@ -97,6 +99,8 @@ export async function conversationMarkdown(
 	}
 
 	const lines = ['# Namzu conversation', '', `Conversation: \`${sessionId}\``, '']
+	// An edit of the last message leaves what it replaced in the log, not in the conversation.
+	const replaced = turnsReplacedByEdits(facts.records)
 	let turns = 0
 	let current: string | undefined
 	let produced: Message[] = []
@@ -105,10 +109,18 @@ export async function conversationMarkdown(
 		produced = []
 	}
 	for (const record of facts.records) {
+		if (record.turnId && replaced.has(record.turnId)) continue
 		switch (record.type) {
 			case 'compaction':
 				flush()
-				if (record.strategy === 'fork' && Array.isArray(record.summary)) {
+				if (record.strategy === EDIT_COMPACTION_STRATEGY) {
+					lines.push(
+						'## Activity',
+						'',
+						'The message after this was edited: the version it replaced, and its reply, are left out here and stay in the conversation log.',
+						'',
+					)
+				} else if (record.strategy === 'fork' && Array.isArray(record.summary)) {
 					// The prompts a fork copied are turns of this conversation too.
 					turns += record.summary.filter(
 						(message) =>

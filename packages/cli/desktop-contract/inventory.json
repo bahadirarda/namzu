@@ -34,6 +34,7 @@
       "promptAttachments",
       "promptOptions",
       "promptPasted",
+      "promptReplaces",
       "promptPermissionModes"
     ],
     "agentName": "namzu"

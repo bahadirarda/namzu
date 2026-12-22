@@ -10,6 +10,7 @@ import {
 	type AssistantTextPart,
 	type Citation,
 	DiskTaskStore,
+	EDIT_COMPACTION_STRATEGY,
 	MESSAGES_WITHDRAWN_DETAIL,
 	type MessageId,
 	type PalComputerInput,
@@ -24,6 +25,7 @@ import {
 	isEntityId,
 	selectAssistantText,
 	toolImageAt,
+	turnsReplacedByEdits,
 } from '@namzu/sdk'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
 import { MANAGED_CONFIG_PATH, loadConfig } from '../config/load.js'
@@ -411,9 +413,12 @@ interface CancelledReply {
  * `cancelledPalReplies`: one start in the same turn before the completion, no committed
  * message, no later replacement. `turnOf`/`seqOf` locate committed rows by turn and seq.
  */
-/** Turns closed with `messagesWithdrawn`: the fold leaves their messages out of the history. */
+/**
+ * Turns whose messages the fold leaves out of the history: closed with `messagesWithdrawn`, or
+ * replaced by an edit of the last message.
+ */
 function withdrawnTurns(records: readonly SessionRecord[]): ReadonlySet<string> {
-	const turns = new Set<string>()
+	const turns = new Set<string>(turnsReplacedByEdits(records))
 	for (const record of records)
 		if (
 			record.type === 'turn_failed' &&
@@ -967,7 +972,9 @@ function historyWork(
 	const removedDecisions = new Set<string>()
 	const shortenedTo = records.reduce(
 		(last, record) =>
-			record.type === 'compaction' && record.strategy !== 'fork'
+			record.type === 'compaction' &&
+			record.strategy !== 'fork' &&
+			record.strategy !== EDIT_COMPACTION_STRATEGY
 				? Math.max(last, record.replacesSeqRange[1])
 				: last,
 		0,
@@ -1053,7 +1060,11 @@ function historyWork(
 			childSpawns.set(`${record.turnId}:${record.toolCallId}`, record)
 		else if (record.type === 'child_session_ended') childEnds.set(record.childSessionId, record)
 	}
-	const compacted = records.filter((record) => record.type === 'compaction')
+	// A replaced last message shortens nothing: the work of the turns before it stays shown.
+	const compacted = records.filter(
+		(record): record is Extract<SessionRecord, { type: 'compaction' }> =>
+			record.type === 'compaction' && record.strategy !== EDIT_COMPACTION_STRATEGY,
+	)
 	let presentationBytes = 0
 	const tools: HistoryToolView[] = []
 	const decisions: HistoryToolView[] = []
