@@ -64,6 +64,14 @@ export interface CodexConfig {
 	 * silently first.
 	 */
 	maxRetries?: number
+	/**
+	 * `'auto'` asks for a reasoning summary on a request that names no effort
+	 * and leaves `thinking` unset, when the account's model listing says the
+	 * model takes `reasoning.summary` and does not turn summaries off. Nothing
+	 * is asked for a model whose listing entry has not been read. Unset keeps
+	 * the request as before: a summary only with an effort or adaptive thinking.
+	 */
+	reasoningSummary?: 'auto'
 }
 
 export interface CodexProviderConfig extends CodexConfig {

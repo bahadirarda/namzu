@@ -6446,6 +6446,7 @@ function buildDefinition(
 					? { reasoning: { maxTokens: limits.maxReasoningTokens } }
 					: {}),
 				maxHookRefusals: limits.maxHookRefusals ?? DEFAULT_MAX_HOOK_REFUSALS,
+				streamIdleCountsServiceEvents: true,
 				pruneKeepLast: CLI_CHECKPOINT_RETENTION,
 				pruneKeepLastWhenCompleted: CLI_COMPLETED_TURN_CHECKPOINTS,
 				provider,

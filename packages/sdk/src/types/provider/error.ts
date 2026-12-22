@@ -37,6 +37,15 @@ export interface ProviderErrorInfo {
 	 * parameter, which is usually the whole diagnosis.
 	 */
 	readonly detail?: string
+	/**
+	 * What the failed attempt had already done when it was cut off, so a host
+	 * knows what sending the request again would repeat. `hosted_tool`: a tool
+	 * the service runs itself (a web search) had started, and its effect cannot
+	 * be checked from here; do not send again without the person's decision.
+	 * `shown_text`: part of the reply had been shown; sending again writes it
+	 * anew. Absent: nothing of the attempt is known to outlast it.
+	 */
+	readonly replayRisk?: 'hosted_tool' | 'shown_text'
 }
 
 export interface ProviderRequestErrorInit extends ProviderErrorInfo {

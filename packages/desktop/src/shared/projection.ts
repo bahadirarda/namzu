@@ -748,6 +748,44 @@ function completedMessage(
 		indices.filter((entry) => entry !== index),
 	)
 }
+/**
+ * The request is being made again. Thinking the failed attempt left after the turn's last reply
+ * or call belongs to nothing that will be kept; a reply that was cut in the middle stays, marked.
+ * `resumed` says the turn had paused: a step's own retry follows a reply the model itself ended
+ * as refused, never a cut one.
+ */
+function abandonedAttempt(thread: ThreadState, resumed: boolean): ThreadState {
+	const dropped = new Set<string>()
+	let cut: number | undefined
+	for (let at = thread.timeline.length - 1; at >= 0; at--) {
+		const entry = thread.timeline[at]
+		if (!entry || entry.turn !== thread.turn) break
+		if (entry.kind === 'reasoning') dropped.add(entry.id)
+		else if (entry.kind === 'message') {
+			const message = thread.messages[entry.index]
+			if (resumed && message?.role === 'assistant' && message.stopReason === 'refusal')
+				cut = entry.index
+			break
+		} else if (entry.kind === 'tool') break
+	}
+	const message = cut === undefined ? undefined : thread.messages[cut]
+	if (!dropped.size && !message) return thread
+	const reasoning = { ...thread.reasoning }
+	for (const id of dropped) delete reasoning[id]
+	const next: ThreadState = {
+		...thread,
+		reasoning,
+		timeline: thread.timeline.filter(
+			(entry) => entry.kind !== 'reasoning' || !dropped.has(entry.id),
+		),
+		...(thread.activeReasoningId && dropped.has(thread.activeReasoningId)
+			? { activeReasoningId: undefined }
+			: {}),
+	}
+	return cut === undefined || !message
+		? next
+		: replaceMessage(next, cut, { ...message, cutOff: true })
+}
 function settledAnswer(
 	thread: ThreadState,
 	turn: number,
@@ -1119,9 +1157,9 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const turn =
 			Object.entries(thread.turns).find(([, state]) => state.turnId === event.turnId)?.[0] ??
 			thread.turn
+		const attempted = abandonedAttempt({ ...thread, turn: Number(turn) }, true)
 		return {
-			...thread,
-			turn: Number(turn),
+			...attempted,
 			turns: {
 				...thread.turns,
 				[turn]: {
@@ -1274,7 +1312,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const at = timestamp(event.at)
 		if (at === undefined) return thread
 		return {
-			...thread,
+			...abandonedAttempt(thread, update.resumed === true),
 			providerWait: {
 				at,
 				delayMs: Math.max(0, update.delayMs),

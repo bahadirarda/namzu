@@ -1759,6 +1759,14 @@ type StreamState = {
 	text: string
 	/** Where the reply being streamed began in `text`, so a restarted stream can cut it back. */
 	messageTextStart?: number
+	/** The rows the reply being streamed was drawn in, so a restarted stream can drop them all. */
+	replyRows?: string[]
+	/** The last reply is complete: the next text begins another. */
+	messageEnded?: boolean
+	/** The last complete reply had put text on screen. */
+	endedWithText?: boolean
+	/** A cut reply is being written again; said once the new one has begun. */
+	droppedNotice?: boolean
 	/** Exact provider-visible conversation state returned by the settled kernel run. */
 	conversationMessages?: readonly Message[]
 	/** The kernel's record of what the turn changed and checked, for a goal round's bookkeeping. */
@@ -1772,6 +1780,8 @@ type StreamState = {
 	releaseTimer?: ReturnType<typeof setTimeout>
 	/** A row already told the person the model declined, so the settled stop line need not. */
 	refusalRowShown?: boolean
+	/** Another member of the chain took over: the selected provider's name no longer says who answers. */
+	fellBack?: true
 	/** The one `Used N memories` row of this run, so a later recall adds to it. */
 	memoryRow?: { readonly id: string; readonly memories: readonly UsedMemory[] }
 	/**
@@ -3076,6 +3086,8 @@ function AppBody({
 	 * than as silence. Cleared by the first text or tool call that follows.
 	 */
 	const [thinking, setThinking] = useState<string | null>(null)
+	// Counted up when the reasoning on screen is thrown away, not merely over.
+	const [thinkingEpoch, setThinkingEpoch] = useState(0)
 	// Why the reply is quiet while the provider is being waited on or retried.
 	const [providerWaitNotice, setProviderWaitNotice] = useState<ProviderWaitNotice | null>(null)
 	const providerWaitNoticeRef = useRef<ProviderWaitNotice | null>(null)
@@ -5218,6 +5230,16 @@ function AppBody({
 	 * draw it above that row; no other view shows it.
 	 */
 	const thinkingForNextRowRef = useRef('')
+	/** Forgets reasoning: the live line, `thought for`, and what the next row would take. */
+	const discardThinking = useCallback(() => {
+		thinkingForNextRowRef.current = ''
+		setThinking(null)
+		setThinkingEpoch((epoch) => epoch + 1)
+	}, [])
+	// Reasoning belongs to a reply that is running: none of it outlives one.
+	useEffect(() => {
+		if (state === 'idle') setThinking(null)
+	}, [state])
 	// Who is answering, read when a reply begins: the detailed transcript names it on each reply.
 	const replyModelRef = useRef<string | null>(null)
 	replyModelRef.current = session?.modelSummary ?? null
@@ -8035,7 +8057,11 @@ function AppBody({
 				st.releaseTimer = undefined
 			}
 			if (!st.pending || st.pending.length === 0) return
-			const id = st.assistantId ?? pushMessage('assistant', '', true)
+			let id = st.assistantId
+			if (!id) {
+				id = pushMessage('assistant', '', true)
+				st.replyRows = [...(st.replyRows ?? []), id]
+			}
 			st.assistantId = id
 			appendToMessage(id, st.pending)
 			st.pending = ''
@@ -10194,6 +10220,8 @@ function AppBody({
 			readonly automatic?: boolean
 			/** Say why in the transcript when there is nothing to continue, instead of returning false quietly. */
 			readonly explain?: boolean
+			/** The pause being continued, when the caller has already taken it off the screen. */
+			readonly park?: HandoffPark
 		}): Promise<boolean> => {
 			const sessions = sessionsRef.current
 			const scope = scopeRef.current
@@ -10233,6 +10261,8 @@ function AppBody({
 				}
 				return true
 			}
+			const park = resume?.park ?? handoffParkRef.current
+			const cutReply = park?.turnId === active.turnId && park.cutReply === true
 			setHandoffPark(null)
 			pausedTurnMayBeWaitingRef.current = false
 			const ac = new AbortController()
@@ -10240,7 +10270,7 @@ function AppBody({
 			replyCutOffRef.current = false
 			movedAsideRef.current.clear()
 			setState('thinking')
-			thinkingForNextRowRef.current = ''
+			discardThinking()
 			const st: StreamState = {
 				assistantId: null,
 				text: '',
@@ -10250,6 +10280,7 @@ function AppBody({
 				outcome: null,
 				sessionId: scope.sessionId,
 				notification: null,
+				droppedNotice: cutReply,
 			}
 			liveStreamRef.current = st
 			let scheduledRun = false
@@ -10360,6 +10391,7 @@ function AppBody({
 			activeSkills,
 			advanceQueueContinuation,
 			detected,
+			discardThinking,
 			finalizeMessage,
 			flushStream,
 			handleAutoModeLimit,
@@ -13693,6 +13725,11 @@ function AppBody({
 	const applyEvent = useCallback(
 		(event: AgentEvent, st: StreamState) => {
 			if (st.learning) observeTurnEvent(st.learning, event)
+			// Above the first thing the new reply puts on screen, not before it has come.
+			if (st.droppedNotice && (event.kind === 'delta' || event.kind === 'tool-start')) {
+				st.droppedNotice = false
+				pushSystem('notice', DROPPED_REPLY_NOTICE)
+			}
 			// A request that starts over (a retry, or the next member of a chain):
 			// what the failed attempt showed of the reply is void.
 			const voidStreamedReply = () => {
@@ -13702,27 +13739,41 @@ function AppBody({
 				st.text = st.text.slice(0, st.messageTextStart ?? st.text.length)
 				st.streamedChars = 0
 				setTurnTokens(st.reportedOutputTokens ?? 0)
-				const abandoned = st.assistantId
+				discardThinking()
+				const abandoned = new Set(st.replyRows)
+				if (st.assistantId) abandoned.add(st.assistantId)
+				st.replyRows = []
 				st.assistantId = null
 				// Parts of it already printed cannot be taken back: that reply stays as
 				// it was written and the new attempt follows it.
-				if (abandoned)
+				if (abandoned.size > 0)
 					setMessages((prev) =>
-						voidReply(prev, abandoned, () => ({
-							id: nextId(),
-							role: 'system',
-							content: DROPPED_REPLY_NOTICE,
-							glyph: systemRowStyle('notice').glyph,
-							glyphColor: systemRowStyle('notice').color,
-						})),
+						voidReply(
+							prev,
+							abandoned,
+							() => ({
+								id: nextId(),
+								role: 'system',
+								content: DROPPED_REPLY_NOTICE,
+								glyph: systemRowStyle('notice').glyph,
+								glyphColor: systemRowStyle('notice').color,
+							}),
+							settledRef.current,
+						),
 					)
 			}
-			if (event.kind === 'provider-fallback' && event.restart) voidStreamedReply()
+			if (event.kind === 'provider-fallback') {
+				st.fellBack = true
+				if (event.restart) voidStreamedReply()
+			}
 			// The refused attempt's partial reply is void once another model answers.
 			if (event.kind === 'model-refusal' && event.outcome === 'fallback') voidStreamedReply()
 			// The wait notice lasts until the provider answers with anything else.
 			if (event.kind === 'provider-wait') {
-				const notice = describeProviderWait(event, scheduleLiveRef.current?.model?.provider)
+				const notice = describeProviderWait(
+					event,
+					st.fellBack ? undefined : scheduleLiveRef.current?.model?.provider,
+				)
 				providerWaitNoticeRef.current = notice
 				setProviderWaitNotice(notice)
 				// The failed attempt had already streamed part of a reply and the
@@ -13790,6 +13841,10 @@ function AppBody({
 			if (event.kind === 'delta' || event.kind === 'reasoning') {
 				st.streamedChars = (st.streamedChars ?? 0) + event.text.length
 				noteTokens()
+			} else if (event.kind === 'stream-progress' && event.chars > 0) {
+				// A tool call being written counts like any other output.
+				st.streamedChars = (st.streamedChars ?? 0) + event.chars
+				noteTokens()
 			} else if (event.kind === 'usage' && event.outputTokens !== undefined) {
 				st.reportedOutputTokens = event.outputTokens
 				st.streamedChars = 0
@@ -13836,8 +13891,9 @@ function AppBody({
 						}
 					}
 					setThinking(null)
-					if (st.messageTextStart === undefined || (st.assistantId === null && !st.pending)) {
+					if (st.messageTextStart === undefined || st.messageEnded) {
 						st.messageTextStart = st.text.length
+						st.messageEnded = false
 					}
 					st.text += event.text
 					// Arrived text is drawn at once when the last redraw was long enough ago,
@@ -14120,8 +14176,22 @@ function AppBody({
 							: {}),
 					})
 					break
+				case 'stream-progress':
+					// Arguments being written, or the message finished: thinking is over.
+					setThinking(null)
+					if (event.ended) {
+						// The whole message is here: draw it, and start counting rows for the next.
+						flushStream(st)
+						st.endedWithText = st.assistantId !== null || (st.replyRows?.length ?? 0) > 0
+						st.replyRows = []
+						st.messageEnded = true
+					}
+					break
 				case 'reasoning': {
-					if (event.done) break
+					if (event.done) {
+						setThinking(null)
+						break
+					}
 					thinkingForNextRowRef.current += event.text
 					setState('thinking')
 					// The last line only, bounded: a screen-wide row that changes as
@@ -14531,6 +14601,14 @@ function AppBody({
 						})
 					} else {
 						const pauseText = describePlainInterruption(event, plainOptions())
+						const risk = event.providerError?.replayRisk
+						// Still owed when this try brought nothing either.
+						const cutReply =
+							st.droppedNotice ||
+							risk === 'shown_text' ||
+							(risk === 'hosted_tool' && st.endedWithText)
+								? ({ cutReply: true } as const)
+								: {}
 						// Enter on an empty composer continues it, like a tool's pause;
 						// typing a new message moves on and /resume stays available.
 						// A connection that would not hold passes by itself, so the pause
@@ -14556,11 +14634,12 @@ function AppBody({
 									attempt,
 									at: Date.now() + autoResumeDelayMs(attempt),
 								},
+								...cutReply,
 							})
 						} else {
 							selfMendingPauseRowRef.current.forget()
 							pushSystem('warning', pauseText)
-							setHandoffPark({ turnId: event.turnId })
+							setHandoffPark({ turnId: event.turnId, ...cutReply })
 						}
 					}
 					break
@@ -14935,7 +15014,7 @@ function AppBody({
 			turnTokensTimer.current = undefined
 			setTurnTokens(0)
 			turnTokensShownAt.current = 0
-			thinkingForNextRowRef.current = ''
+			discardThinking()
 			const st: StreamState = {
 				assistantId: null,
 				startedAt: Date.now(),
@@ -22674,7 +22753,7 @@ function AppBody({
 				if (key.return) {
 					autoResumeAttemptRef.current = 0
 					selfMendingPauseRowRef.current.forget()
-					void resumeActiveTurn({ handoffReason: parked.reason, explain: true })
+					void resumeActiveTurn({ handoffReason: parked.reason, explain: true, park: parked })
 				} else void abandonActiveTurn('The operator stopped the turn a tool paused for them.')
 				return
 			}
@@ -23417,6 +23496,7 @@ function AppBody({
 										scheduleReviewPrompt === null
 									}
 									thinking={thinking}
+									thinkingEpoch={thinkingEpoch}
 									{...(spinnerTip ? { tip: spinnerTip } : {})}
 									{...(nextPlanned && !planInRegion ? { nextTask: nextTaskLine(nextPlanned) } : {})}
 									{...(planInRegion ? { plan: liveTasks, planOpen: checklistOpen } : {})}

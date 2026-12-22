@@ -790,6 +790,8 @@ export async function execJson(
 				...(limits ? { limits } : {}),
 			})) {
 				if (stopped || turnAbort.signal.aborted) continue
+				// Drawn progress for the terminal; not part of the `--json` stream.
+				if (event.kind === 'stream-progress') continue
 				const treeCost = 'budget' in event ? event.budget?.treeCost : undefined
 				if (treeCost) openTurnUsd = treeCost.totalCost
 				else if (event.kind === 'usage') openTurnUsd = event.cost.totalCost

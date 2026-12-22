@@ -931,10 +931,12 @@
       "command",
       "whole",
       "clipped",
-      "shortened"
+      "shortened",
+      "cutOff"
     ],
     "session/update.tool_call": ["skipped"],
     "session/update.turn_ended": ["failure"],
+    "session/update.provider_retry": ["resumed"],
     "namzu/conversations/history.work.turns[]": ["failure"],
     "namzu/project/commit-preview": [
       "others",

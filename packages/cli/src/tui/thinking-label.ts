@@ -37,16 +37,28 @@ export interface ThinkingRow {
 /**
  * Follows one turn's reasoning. `reasoning` is true while the model is
  * thinking and no tool runs (a tool ends the stretch). Call it every render;
- * it schedules the one redraw that clears the settled row.
+ * it schedules the one redraw that clears the settled row. A new `epoch`
+ * discards the stretch and its settled row: the reasoning belonged to an
+ * attempt that was abandoned.
  */
-export function useThinkingRow(reasoning: boolean, active: boolean): ThinkingRow {
-	const state = useRef<{ start: number | null; settled: { ms: number; until: number } | null }>({
+export function useThinkingRow(reasoning: boolean, active: boolean, epoch = 0): ThinkingRow {
+	const state = useRef<{
+		start: number | null
+		settled: { ms: number; until: number } | null
+		epoch: number
+	}>({
 		start: null,
 		settled: null,
+		epoch,
 	})
 	const [, redraw] = useState(0)
 	const now = Date.now()
 	const s = state.current
+	if (s.epoch !== epoch) {
+		s.epoch = epoch
+		s.start = null
+		s.settled = null
+	}
 	if (!active) {
 		s.start = null
 		s.settled = null

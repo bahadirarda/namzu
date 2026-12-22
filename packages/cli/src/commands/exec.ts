@@ -102,7 +102,11 @@ import {
 import { REFUSED_HEADLESS_NOTICE, describeModelRefusal } from '../tui/model-refusal.js'
 import { handedBackLines } from '../tui/outcome-line.js'
 import { hostCommandNames } from '../tui/slashCommands.js'
-import { describeTurnInterruption, retryAfterMs } from '../tui/turn-interruption.js'
+import {
+	NOT_ASKED_AGAIN,
+	describeTurnInterruption,
+	retryAfterMs,
+} from '../tui/turn-interruption.js'
 import { expandHeadlessCommand } from '../user-commands/store.js'
 import { CLI_VERSION } from '../version.js'
 import { browserSessionOptions, headlessBrowser } from './exec-browser.js'
@@ -725,6 +729,10 @@ async function execPrint(
 	}
 
 	let text = ''
+	// Where the newest reply began in `text`, and where a cut one that is being written
+	// again began: its text stands until the new one starts.
+	let openReply: { readonly id: string | undefined; readonly start: number } | undefined
+	let cutFrom: number | undefined
 	const measured: {
 		usage?: Extract<AgentEvent, { kind: 'usage' }>
 		budget?: Extract<AgentEvent, { kind: 'done' }>['budget']
@@ -835,8 +843,16 @@ async function execPrint(
 		for await (const event of stream) {
 			const treeCost = 'budget' in event ? event.budget?.treeCost : undefined
 			if (treeCost) openTurnUsd = treeCost.totalCost
-			if (event.kind === 'delta') text += event.text
-			else if (event.kind === 'tool-start')
+			if (event.kind === 'delta') {
+				if (cutFrom !== undefined) {
+					text = text.slice(0, cutFrom)
+					cutFrom = undefined
+					openReply = undefined
+				}
+				if (!openReply || openReply.id !== event.messageId)
+					openReply = { id: event.messageId, start: text.length }
+				text += event.text
+			} else if (event.kind === 'tool-start')
 				ctx.formatter.info(`Tool: ${event.toolName} ${event.summary}`)
 			// stderr, like every other status line, so it reaches a person
 			// watching without contaminating the answer a caller piped.
@@ -1030,6 +1046,10 @@ async function execPrint(
 		(stop.paused.providerError || stop.paused.failure)
 	) {
 		const paused = stop.paused
+		if (paused.providerError?.replayRisk === 'hosted_tool') {
+			stop.failed = `${stop.failed}\n${NOT_ASKED_AGAIN}`
+			break
+		}
 		const asked = retryAfterMs(paused)
 		const decision = pauseWait({
 			waited: waits,
@@ -1051,6 +1071,7 @@ async function execPrint(
 		if (stopped) break
 		waitedMs += decision.delayMs
 		phase = 'running'
+		if (paused.providerError?.replayRisk === 'shown_text') cutFrom = openReply?.start
 		await consume(
 			session.resumePaused({
 				turnId: paused.turnId,

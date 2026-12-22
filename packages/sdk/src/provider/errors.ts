@@ -30,7 +30,11 @@
  */
 
 import { LOG_SECRET_PATTERNS } from '../constants/secret-patterns.js'
-import type { ProviderErrorKind, ProviderRequestErrorInit } from '../types/provider/error.js'
+import type {
+	ProviderErrorInfo,
+	ProviderErrorKind,
+	ProviderRequestErrorInit,
+} from '../types/provider/error.js'
 import {
 	type TransportCause,
 	isUsageLimitSignal,
@@ -89,6 +93,8 @@ export class ProviderRequestError extends Error {
 	public readonly shouldRetry?: boolean
 	/** The part of the network path the request tripped on, when known; see {@link ProviderRequestErrorInit.transport}. */
 	public readonly transport?: TransportCause
+	/** Set by the runtime, which is what saw the attempt's output; see {@link ProviderErrorInfo.replayRisk}. */
+	public replayRisk?: ProviderErrorInfo['replayRisk']
 
 	constructor(init: ProviderRequestErrorInit) {
 		super(buildProviderErrorMessage(init))

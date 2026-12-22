@@ -211,8 +211,9 @@ function shouldFallOver(err: unknown, providerId: string): boolean {
  *
  * So this asks the narrow question instead: did a chunk carry something the
  * orchestrator turned into a visible event? `text_delta`, tool-input fragments
- * and their per-tool boundary, reasoning blocks and citations all did.
- * `usage`, `finishReason` and the two control notices did not.
+ * and their per-tool boundary, reasoning blocks and citations all did, and a
+ * `finishReason` says the reply is complete. `usage` and the two control
+ * notices did not.
  */
 function isOutputChunk(chunk: StreamChunk): boolean {
 	if (chunk.retry !== undefined || chunk.fallback !== undefined) return false
@@ -224,7 +225,9 @@ function isOutputChunk(chunk: StreamChunk): boolean {
 			reasoning !== undefined ||
 			citation !== undefined ||
 			hostedTool !== undefined ||
-			chunk.textParts !== undefined,
+			chunk.textParts !== undefined ||
+			// The member finished its reply: another one's would be a second answer.
+			chunk.finishReason !== undefined,
 	)
 }
 

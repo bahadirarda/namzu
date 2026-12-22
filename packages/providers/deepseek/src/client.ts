@@ -914,6 +914,7 @@ export class DeepSeekProvider implements LLMProvider {
 					decodeJsonEventStream<OpenAI.Chat.Completions.ChatCompletionChunk>(
 						_iterSSEMessages(checked, data.controller),
 						'deepseek',
+						params.onStreamActivity,
 					),
 					this.client.timeout,
 					() => data.controller.abort(),
@@ -1188,8 +1189,10 @@ function providerStreamError(providerId: string, payload: unknown): ProviderRequ
 async function* decodeJsonEventStream<T>(
 	events: AsyncIterable<{ event: string | null; data: string }>,
 	providerId: string,
+	onData?: () => void,
 ): AsyncGenerator<T> {
 	for await (const { event, data } of events) {
+		onData?.()
 		if (data === '[DONE]') return
 		let parsed: unknown
 		try {

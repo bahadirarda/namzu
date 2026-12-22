@@ -1313,6 +1313,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 				provider: withTokenBudget(
 					withStreamIdleTimeout(advisor.provider, {
 						idleTimeoutMs: streamIdleTimeoutMs,
+						countServiceEvents: params.turnConfig.streamIdleCountsServiceEvents,
 						log: ctx.log,
 					}),
 					budget,

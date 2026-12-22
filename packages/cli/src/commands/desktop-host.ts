@@ -427,14 +427,10 @@ interface CancelledReply {
 	phase?: 'commentary' | 'final_answer'
 	textParts?: AssistantTextPart[]
 	time?: { at: number; source: 'journal' }
+	/** The connection cut it, rather than the person stopping it. */
+	cutOff?: true
 }
 
-/**
- * Ordinary conversations: the partial answer of a stopped turn lives only on its
- * `message_completed` record (the SDK commits no `message` for it). Same guards as
- * `cancelledPalReplies`: one start in the same turn before the completion, no committed
- * message, no later replacement. `turnOf`/`seqOf` locate committed rows by turn and seq.
- */
 /**
  * Turns whose messages the fold leaves out of the history: closed with `messagesWithdrawn`, or
  * replaced by an edit of the last message.
@@ -451,7 +447,15 @@ function withdrawnTurns(records: readonly SessionRecord[]): ReadonlySet<string> 
 	return turns
 }
 
-function cancelledAssistantReplies(records: readonly SessionRecord[]) {
+/**
+ * Ordinary conversations: the partial answer of a stopped or cut turn lives only on its
+ * `message_completed` record (the SDK commits no `message` for it). Same guards as
+ * `cancelledPalReplies`: one start in the same turn before the completion, no committed
+ * message, no later replacement. A cut one completed as refused and its turn then paused,
+ * or failed, saying what sending again would repeat. `turnOf`/`seqOf` locate committed rows
+ * by turn and seq.
+ */
+function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 	const committed = new Map<string, { turnId: string; seq: number; ambiguous: boolean }>()
 	const starts = new Map<string, { turnId: string; seq: number; ts: string; ambiguous: boolean }>()
 	const completions = new Map<
@@ -468,8 +472,14 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 	>()
 	const replacements = new Map<string, number>()
 	const promptTurns = new Map<string, string>()
+	// Per turn, the reply that just completed as refused; and those its turn showed were cut.
+	const refused = new Map<string, string>()
+	const cut = new Set<string>()
 	for (const record of records) {
-		if (record.type === 'message') {
+		if (record.type === 'turn_paused' || record.type === 'turn_failed') {
+			const id = refused.get(record.turnId)
+			if (id && record.providerError?.replayRisk) cut.add(id)
+		} else if (record.type === 'message') {
 			const previous = committed.get(record.messageId)
 			committed.set(record.messageId, {
 				turnId: previous?.turnId ?? record.turnId,
@@ -479,6 +489,7 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 		} else if (record.type === 'turn_started') {
 			promptTurns.set(record.userMessageId, record.turnId)
 		} else if (record.type === 'message_started') {
+			refused.delete(record.turnId)
 			const previous = starts.get(record.messageId)
 			starts.set(record.messageId, {
 				turnId: previous?.turnId ?? record.turnId,
@@ -487,6 +498,7 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 				ambiguous: Boolean(previous && (previous.ambiguous || previous.turnId !== record.turnId)),
 			})
 		} else if (record.type === 'message_completed') {
+			if (record.stopReason === 'refusal') refused.set(record.turnId, record.messageId)
 			const previous = completions.get(record.messageId)
 			const phase = record.textParts?.at(-1)?.phase
 			const textParts = storedTextParts({
@@ -510,7 +522,7 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 	for (const [id, completion] of completions) {
 		const start = starts.get(id)
 		if (
-			completion.stopReason !== 'cancelled' ||
+			(completion.stopReason !== 'cancelled' && !cut.has(id)) ||
 			completion.ambiguous ||
 			typeof completion.content !== 'string' ||
 			!completion.content.trim() ||
@@ -533,6 +545,7 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 			...(completion.phase ? { phase: completion.phase } : {}),
 			...(completion.textParts ? { textParts: completion.textParts } : {}),
 			...(Number.isFinite(at) && at >= 0 ? { time: { at, source: 'journal' as const } } : {}),
+			...(cut.has(id) ? { cutOff: true as const } : {}),
 		})
 	}
 	replies.sort((a, b) => a.seq - b.seq)
@@ -812,6 +825,7 @@ function historyRow(
 		textParts?: AssistantTextPart[]
 		time?: { at: number; source: 'journal' }
 		stopReason?: 'cancelled'
+		cutOff?: true
 		attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
 		citations?: Citation[]
 		command?: true
@@ -843,6 +857,7 @@ function historyRow(
 			...(textParts ? { textParts } : {}),
 			...(message.time ? { time: message.time } : {}),
 			...(message.stopReason ? { stopReason: message.stopReason } : {}),
+			...(message.cutOff ? { cutOff: true as const } : {}),
 			...(message.attachmentRefs ? { attachmentRefs: message.attachmentRefs } : {}),
 			...(message.citations ? { citations: message.citations } : {}),
 			...(message.command ? { command: true as const } : {}),
@@ -1609,6 +1624,7 @@ export function createDesktopHostExtensions(
 			textParts?: AssistantTextPart[]
 			time?: { at: number; source: 'journal' }
 			stopReason?: 'cancelled'
+			cutOff?: true
 			turnId?: string
 			seq?: number
 			attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
@@ -1711,16 +1727,19 @@ export function createDesktopHostExtensions(
 				: []
 		})
 		if (!ownedPal) {
-			// Display-only: a stopped partial reply has no committed message to fold.
-			const stopped = cancelledAssistantReplies(snapshot.records)
+			// Display-only: a stopped or cut partial reply has no committed message to fold.
+			const stopped = unfinishedAssistantReplies(snapshot.records)
 			// A turn whose message went back to the person leaves nothing behind, partial reply included.
 			const withdrawn = withdrawnTurns(snapshot.records)
 			for (const reply of stopped.replies) {
 				if (withdrawn.has(reply.turnId)) continue
 				let at = -1
-				for (let index = 0; index < shown.length; index++)
-					if ((shown[index]?.turnId ?? stopped.turnOf(shown[index]?.messageId)) === reply.turnId)
-						at = index
+				// A stopped reply ends its turn. A cut one may have been written again
+				// since, so it stands where it happened.
+				if (!reply.cutOff)
+					for (let index = 0; index < shown.length; index++)
+						if ((shown[index]?.turnId ?? stopped.turnOf(shown[index]?.messageId)) === reply.turnId)
+							at = index
 				if (at < 0)
 					for (let index = 0; index < shown.length; index++) {
 						const seq = shown[index]?.seq ?? stopped.seqOf(shown[index]?.messageId)
@@ -1733,7 +1752,7 @@ export function createDesktopHostExtensions(
 					...(reply.phase ? { phase: reply.phase } : {}),
 					...(reply.textParts ? { textParts: reply.textParts } : {}),
 					...(reply.time ? { time: reply.time } : {}),
-					stopReason: 'cancelled',
+					...(reply.cutOff ? { cutOff: true as const } : { stopReason: 'cancelled' as const }),
 					turnId: reply.turnId,
 					seq: reply.startSeq,
 				})

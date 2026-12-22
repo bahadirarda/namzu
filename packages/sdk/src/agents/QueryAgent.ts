@@ -20,6 +20,7 @@ const configRoutes = {
 	budget: 'query',
 	timeoutMs: 'turn',
 	streamIdleTimeoutMs: 'turn',
+	streamIdleCountsServiceEvents: 'turn',
 	maxRequestRichContentBytes: 'turn',
 	attachmentResolveTimeoutMs: 'query',
 	maxIterations: 'turn',

@@ -57,6 +57,11 @@ export interface WithStreamIdleTimeoutOptions {
 	 * provider unwrapped.
 	 */
 	readonly idleTimeoutMs: number
+	/**
+	 * Also count the data events a driver reports through
+	 * `ChatCompletionParams.onStreamActivity` as life, not only its chunks.
+	 */
+	readonly countServiceEvents?: boolean
 	readonly log?: Logger
 	/** Test seam. Defaults to `setTimeout`. */
 	readonly setTimeoutFn?: typeof setTimeout
@@ -106,9 +111,22 @@ export function withStreamIdleTimeout(
 		callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
 
 		let iteratorForCleanup: AsyncIterator<StreamChunk> | undefined
+		// Restarts the limit of the pull that is waiting, if one is.
+		let restartLimit: (() => void) | undefined
 		try {
 			const iterator = provider
-				.chatStream({ ...params, signal: transportAbort.signal })
+				.chatStream({
+					...params,
+					signal: transportAbort.signal,
+					...(options.countServiceEvents
+						? {
+								onStreamActivity: () => {
+									params.onStreamActivity?.()
+									restartLimit?.()
+								},
+							}
+						: {}),
+				})
 				[Symbol.asyncIterator]()
 			iteratorForCleanup = iterator
 			for (;;) {
@@ -116,7 +134,7 @@ export function withStreamIdleTimeout(
 				let result: IteratorResult<StreamChunk>
 				try {
 					const idle = new Promise<never>((_resolve, reject) => {
-						timer = arm(() => {
+						const expire = () => {
 							if (terminalCause !== undefined) return
 							const duration =
 								idleTimeoutMs < 1_000 || idleTimeoutMs % 1_000 !== 0
@@ -125,6 +143,7 @@ export function withStreamIdleTimeout(
 							const error = new ProviderRequestError({
 								kind: 'network',
 								providerId: provider.id,
+								providerCode: 'stream_stalled',
 								detail: `stream idle for ${duration} — aborting so the turn lifecycle can settle it`,
 							})
 							// Latch BEFORE the transport is aborted. Some provider SDKs
@@ -135,7 +154,13 @@ export function withStreamIdleTimeout(
 							terminalCause = { kind: 'idle', error }
 							transportAbort.abort(error)
 							reject(error)
-						}, idleTimeoutMs)
+						}
+						timer = arm(expire, idleTimeoutMs)
+						restartLimit = () => {
+							if (terminalCause !== undefined || timer === undefined) return
+							disarm(timer)
+							timer = arm(expire, idleTimeoutMs)
+						}
 					})
 					const pending = callerAbort
 						? [iterator.next(), idle, callerAbort]
@@ -154,6 +179,7 @@ export function withStreamIdleTimeout(
 					// race clears the timer. Clearing only on success leaks one
 					// per stalled stream, and a leaked timer keeps the process
 					// alive past the turn it belonged to.
+					restartLimit = undefined
 					if (timer !== undefined) disarm(timer)
 				}
 				if (result.done) return

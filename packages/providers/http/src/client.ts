@@ -814,9 +814,23 @@ export class HttpProvider implements LLMProvider {
 		}
 
 		if (this.dialect === 'anthropic') {
-			yield* this.streamAnthropic(streamed.body, url, response.status, timeout, params.signal)
+			yield* this.streamAnthropic(
+				streamed.body,
+				url,
+				response.status,
+				timeout,
+				params.signal,
+				params.onStreamActivity,
+			)
 		} else {
-			yield* this.streamOpenAI(streamed.body, url, response.status, timeout, params.signal)
+			yield* this.streamOpenAI(
+				streamed.body,
+				url,
+				response.status,
+				timeout,
+				params.signal,
+				params.onStreamActivity,
+			)
 		}
 	}
 
@@ -839,17 +853,27 @@ export class HttpProvider implements LLMProvider {
 		status: number,
 		timeout: ReturnType<typeof createStreamRequestTimeout>,
 		signal?: AbortSignal,
+		onData?: () => void,
 	): AsyncIterable<StreamChunk> {
 		const reader = body.getReader()
 		const decoder = new TextDecoder()
 		const events: string[] = []
-		const parser = createParser({ onEvent: ({ data }) => events.push(data) })
+		const parser = createParser({
+			onEvent: ({ data }) => {
+				onData?.()
+				events.push(data)
+			},
+		})
 		let skipLeadingLF = false
 		let firstFrame = true
 		// A choice reported why it stopped. Without one, `[DONE]` or a plain close
 		// means the connection cut the response.
 		let finished = false
 		const toolEnds = new ToolCallEnds()
+		// Reasoning a compatible server streams beside the reply, one block per
+		// unbroken stretch of it.
+		let reasoningBlock = 0
+		let reasoningOpen = false
 
 		try {
 			while (true) {
@@ -909,6 +933,8 @@ export class HttpProvider implements LLMProvider {
 						choices: Array<{
 							delta: {
 								content?: string
+								reasoning_content?: unknown
+								reasoning?: unknown
 								tool_calls?: Array<{
 									index: number
 									id?: string
@@ -936,6 +962,27 @@ export class HttpProvider implements LLMProvider {
 						function: tc.function,
 					}))
 					const mapped = mapOpenAIFinish(choice.finish_reason)
+					// The two field names servers use; only text is reasoning.
+					const thought = choice.delta.reasoning_content ?? choice.delta.reasoning
+					if (typeof thought === 'string' && thought) {
+						reasoningOpen = true
+						yield {
+							id: obj.id ?? '',
+							delta: {
+								reasoning: { index: reasoningBlock, type: 'thinking', text: thought },
+							},
+						}
+					}
+					if (
+						reasoningOpen &&
+						(choice.delta.content || toolCalls?.length || choice.finish_reason)
+					) {
+						reasoningOpen = false
+						yield {
+							id: obj.id ?? '',
+							delta: { reasoning: { index: reasoningBlock++, type: 'thinking', done: true } },
+						}
+					}
 					yield {
 						id: obj.id ?? '',
 						delta: { content: choice.delta.content, toolCalls },
@@ -961,11 +1008,17 @@ export class HttpProvider implements LLMProvider {
 		status: number,
 		timeout: ReturnType<typeof createStreamRequestTimeout>,
 		signal?: AbortSignal,
+		onData?: () => void,
 	): AsyncIterable<StreamChunk> {
 		const reader = body.getReader()
 		const decoder = new TextDecoder()
 		const events: string[] = []
-		const parser = createParser({ onEvent: ({ data }) => events.push(data) })
+		const parser = createParser({
+			onEvent: ({ data }) => {
+				onData?.()
+				events.push(data)
+			},
+		})
 		let skipLeadingLF = false
 		let messageId = ''
 		let firstFrame = true
@@ -1084,9 +1137,17 @@ export class HttpProvider implements LLMProvider {
 							}
 							break
 						}
-						case 'content_block_stop':
-							// Nothing to emit — aggregation is consumer-side.
+						case 'content_block_stop': {
+							// A tool call is complete here. Saying so lets the engine run it
+							// even when the connection drops before the reply ends.
+							const idx = event.index ?? 0
+							const active = activeTools.get(idx)
+							if (active) {
+								activeTools.delete(idx)
+								yield { id: messageId, delta: { toolCallEnd: { index: idx, id: active.id } } }
+							}
 							break
+						}
 						case 'message_delta': {
 							if (event.delta?.stop_reason) {
 								yield {

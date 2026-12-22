@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { assertThinkingUnsupported } from '@namzu/sdk'
 import type {
@@ -47,6 +48,23 @@ export const OLLAMA_CAPABILITIES: ProviderCapabilities = {
 }
 
 const DEFAULT_HOST = 'http://localhost:11434'
+
+/**
+ * The signal of the chat request being sent. The vendor client connects its own
+ * abort only once the response has started; this joins the caller's to the POST
+ * from the start, so a cancelled request never leaves the server generating.
+ */
+const requestSignal = new AsyncLocalStorage<AbortSignal>()
+
+function joinRequestSignal(base: typeof fetch | undefined): typeof fetch {
+	return (input, init) => {
+		const inner = base ?? fetch
+		const caller = requestSignal.getStore()
+		if (!caller) return inner(input, init)
+		const signal = init?.signal ? AbortSignal.any([init.signal, caller]) : caller
+		return inner(input, { ...init, signal })
+	}
+}
 
 function resolveHost(config: OllamaConfig): string {
 	if (config.host) return config.host
@@ -248,7 +266,7 @@ export class OllamaProvider implements LLMProvider {
 			: OLLAMA_CAPABILITIES
 		this.client = new Ollama({
 			host: resolveHost(config),
-			fetch: withRequestTimeout(config.fetch, config.timeout),
+			fetch: joinRequestSignal(withRequestTimeout(config.fetch, config.timeout)),
 		})
 	}
 
@@ -362,14 +380,16 @@ export class OllamaProvider implements LLMProvider {
 		let stream: AbortableAsyncIterator<ChatResponse>
 		try {
 			params.signal?.throwIfAborted()
-			stream = await awaitStreamStart(
+			const chat = () =>
 				this.client.chat({
 					model,
 					messages,
 					stream: true,
 					...(tools?.length ? { tools } : {}),
 					...(Object.keys(options).length > 0 ? { options } : {}),
-				}),
+				})
+			stream = await awaitStreamStart(
+				params.signal ? requestSignal.run(params.signal, chat) : chat(),
 				params.signal,
 			)
 		} catch (err) {
@@ -394,11 +414,30 @@ export class OllamaProvider implements LLMProvider {
 		// was cut by the connection.
 		let finished = false
 		let callCount = 0
+		// A thinking model's reasoning, one block per unbroken stretch of it.
+		let thinkingBlock = 0
+		let thinkingOpen = false
 
 		try {
 			for await (const chunk of stream) {
 				signal?.throwIfAborted()
+				params.onStreamActivity?.()
 				const content = chunk.message?.content
+				const thought = chunk.message?.thinking
+				if (thought) {
+					thinkingOpen = true
+					yield {
+						id,
+						delta: { reasoning: { index: thinkingBlock, type: 'thinking', text: thought } },
+					}
+				}
+				if (thinkingOpen && (content || chunk.message?.tool_calls?.length || chunk.done)) {
+					thinkingOpen = false
+					yield {
+						id,
+						delta: { reasoning: { index: thinkingBlock++, type: 'thinking', done: true } },
+					}
+				}
 				if (content && content.length > 0) {
 					yield {
 						id,

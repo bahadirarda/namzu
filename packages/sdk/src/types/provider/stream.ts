@@ -181,6 +181,8 @@ export interface ProviderRetryNotice {
 	readonly status?: number
 	/** The delay came from the server's own `Retry-After`, not backoff. */
 	readonly serverDirected: boolean
+	/** The attempt was ended by the stream idle limit: the service went silent. */
+	readonly stalled?: boolean
 	/**
 	 * The failed attempt had already streamed text or reasoning (reasoning alone is retried without any option), and the request
 	 * is being sent again from the start. Whatever that attempt produced is void

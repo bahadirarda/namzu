@@ -905,6 +905,8 @@ export type AgentEvent =
 			/** The kernel's classification: for example `rate_limit`, `server_error`, `network`. */
 			readonly code: string
 			readonly status?: number
+			/** The attempt was ended because the service stopped sending data. */
+			readonly stalled?: boolean
 			/**
 			 * The failed attempt had already streamed some of the reply and the
 			 * request starts over: drop what the screen showed of it.
@@ -983,6 +985,18 @@ export type AgentEvent =
 			readonly kind: 'reasoning'
 			readonly text: string
 			readonly done?: boolean
+	  }
+	/**
+	 * The reply is moving without putting anything on the screen: `chars` of a
+	 * tool call's arguments arrived, or (`ended`) the model's message is
+	 * complete. For the terminal's token figure and reasoning row only;
+	 * `exec --json` leaves it out.
+	 */
+	| {
+			readonly kind: 'stream-progress'
+			readonly turnId?: string
+			readonly chars: number
+			readonly ended?: true
 	  }
 	| {
 			readonly kind: 'usage'
@@ -8674,6 +8688,7 @@ export async function createAgentSession(
 					signal,
 					...(instructions ? { instructions } : {}),
 					...recoveryNoteIfMounted(),
+					streamIdleCountsServiceEvents: true,
 					...(summaryRouteFor(sessionId) ? { summaryRoute: summaryRouteFor(sessionId) } : {}),
 				}
 				// A durable conversation compacts its own log: the kernel folds the
@@ -8729,6 +8744,7 @@ export async function createAgentSession(
 					signal,
 					...(instructions ? { instructions } : {}),
 					...recoveryNoteIfMounted(),
+					streamIdleCountsServiceEvents: true,
 					...(summaryRouteFor(sessionId) ? { summaryRoute: summaryRouteFor(sessionId) } : {}),
 				}
 				if (sessions && !options.ephemeral) {
@@ -11058,6 +11074,13 @@ function limitsKindOf(id: ProviderId, det: DetectedProvider | null): LimitsKind 
 	return 'key'
 }
 
+/**
+ * The silence a driver allows inside one read, where its own default is shorter
+ * than the turn's five-minute limit: a slow model is not cut early, and the
+ * turn's limit is the one that speaks about a connection gone silent.
+ */
+const DRIVER_READ_LIMIT_MS = 10 * 60_000
+
 function constructBareProvider(
 	id: ProviderId,
 	det: DetectedProvider | null,
@@ -11067,6 +11090,7 @@ function constructBareProvider(
 	if (det?.customEndpoint) {
 		return ProviderRegistry.create({
 			type: 'http',
+			timeout: DRIVER_READ_LIMIT_MS,
 			...endpointDriverConfig(det.customEndpoint, det.apiKey),
 			model,
 		}).provider
@@ -11086,6 +11110,7 @@ function constructBareProvider(
 					baseURL: endpoint.baseURL,
 					compatibleEndpoint: true,
 					model,
+					timeout: DRIVER_READ_LIMIT_MS,
 					...(promptCacheTtl() ? { promptCacheTtl: promptCacheTtl() } : {}),
 				})
 				return provider
@@ -11098,7 +11123,10 @@ function constructBareProvider(
 					...(isOAuth ? { authToken: token } : { apiKey: token }),
 					baseURL,
 					model,
+					timeout: DRIVER_READ_LIMIT_MS,
 					...(promptCacheTtl() ? { promptCacheTtl: promptCacheTtl() } : {}),
+					// A long file being written is seen arriving, not held back.
+					eagerToolInputStreaming: true,
 				}).provider
 			}
 			const token = det?.apiKey ?? ''
@@ -11150,6 +11178,8 @@ function constructBareProvider(
 				baseURL: det.baseUrl,
 				model,
 				maxRetries: 0,
+				// Reasoning is shown even where no effort was chosen.
+				reasoningSummary: 'auto',
 			})
 			return provider
 		}
@@ -11157,6 +11187,7 @@ function constructBareProvider(
 			const { provider } = ProviderRegistry.create({
 				type: 'google',
 				model,
+				timeoutMs: DRIVER_READ_LIMIT_MS,
 				...(det?.gemini
 					? {
 							getAccessToken: createGeminiAccessTokenResolver(det.gemini.sourcePath),
@@ -11181,6 +11212,7 @@ function constructBareProvider(
 				type: 'openrouter',
 				apiKey: det?.apiKey ?? '',
 				baseUrl: det?.baseUrl,
+				timeout: DRIVER_READ_LIMIT_MS,
 			})
 			return provider
 		}
@@ -11197,6 +11229,7 @@ function constructBareProvider(
 						}),
 				baseURL: det?.baseUrl,
 				model,
+				streamIdleTimeout: DRIVER_READ_LIMIT_MS,
 				// Read at every lookup, so the launch's background catalogue refresh
 				// reaches this provider whenever it lands, including after now.
 				catalogue: activeZenCatalogue,
@@ -11221,6 +11254,7 @@ function constructBareProvider(
 				dialect: 'openai',
 				allowRedirects: false,
 				streamUsage: false,
+				timeout: DRIVER_READ_LIMIT_MS,
 				contextWindow: M365_CONTEXT_WINDOW_TOKENS,
 				...(det?.apiKey ? { apiKey: det.apiKey } : {}),
 				model,
@@ -12756,6 +12790,10 @@ export function toAgentEvent(
 			return { kind: 'reasoning', text: event.text }
 		case 'reasoning_completed':
 			return { kind: 'reasoning', text: '', done: true }
+		case 'tool_input_delta':
+			return { kind: 'stream-progress', turnId: event.turnId, chars: event.partialJson.length }
+		case 'message_completed':
+			return { kind: 'stream-progress', turnId: event.turnId, chars: 0, ended: true }
 		case 'tool_executing':
 			return {
 				kind: 'tool-start',
@@ -12868,6 +12906,7 @@ export function toAgentEvent(
 				maxRetries: event.maxRetries,
 				code: event.code,
 				...(event.status !== undefined ? { status: event.status } : {}),
+				...(event.stalled ? { stalled: true } : {}),
 				...(event.restart ? { restart: true } : {}),
 			}
 		case 'tool_progress':

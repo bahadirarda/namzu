@@ -385,6 +385,9 @@ export function withProviderRetry(
 						...(classified.status !== undefined ? { status: classified.status } : {}),
 						serverDirected: serverDirected !== undefined,
 						...(restartable ? { restart: true } : {}),
+						...(isProviderRequestError(err) && err.providerCode === 'stream_stalled'
+							? { stalled: true }
+							: {}),
 					},
 				}
 

@@ -38,6 +38,15 @@ export interface AnthropicConfig {
 	 */
 	strictToolUse?: 'auto' | 'on' | 'off'
 	/**
+	 * Ask the service to send tool arguments as they are written
+	 * (`eager_input_streaming`) instead of holding them back, so a long call is
+	 * visibly arriving. Sent only to the vendor's own endpoint and only on tools
+	 * not sent as strict; if the service answers 400 naming the field, the
+	 * request is sent once more without it and the field is left off for the
+	 * rest of the process. Off by default.
+	 */
+	eagerToolInputStreaming?: boolean
+	/**
 	 * Bearer-style OAuth access token (mutually exclusive with `apiKey`).
 	 * Use when the credential is an Anthropic OAuth or Claude Code OAuth
 	 * token rather than an `sk-ant-api-*` console key. The underlying SDK

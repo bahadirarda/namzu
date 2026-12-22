@@ -270,6 +270,7 @@ export function restoreHistoryWork(
 	// A stopped partial reply is the same completed, cancelled message the live projection keeps.
 	const messages = rows.map((message): ChatMessage => {
 		const { stopReason, ...rest } = message
+		if (message.cutOff && message.role === 'assistant') return { ...rest, status: 'completed' }
 		return stopReason === 'cancelled' && message.role === 'assistant'
 			? { ...rest, status: 'completed', stopReason }
 			: rest

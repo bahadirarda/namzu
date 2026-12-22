@@ -350,6 +350,7 @@ export class GoogleProvider implements LLMProvider {
 				.map((l) => l.slice(5).trimStart())
 				.join('\n')
 			if (!data || data === '[DONE]') return undefined
+			p.onStreamActivity?.()
 			try {
 				return JSON.parse(data)
 			} catch {

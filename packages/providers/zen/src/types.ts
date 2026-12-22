@@ -12,6 +12,12 @@ export interface ZenConfig {
 	baseURL?: string
 	/** Whole request timeout in milliseconds. Defaults to 120000. */
 	timeout?: number
+	/**
+	 * Longest silence, in milliseconds, a chat stream may have between two reads.
+	 * Set, it replaces `timeout` for chat requests, so a long reply that is still
+	 * arriving is not cut; listings keep `timeout`. Unset by default.
+	 */
+	streamIdleTimeout?: number
 	/** Explicit wire format for a model absent from the catalogue. */
 	protocol?: ZenProtocol
 	/**

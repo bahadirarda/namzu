@@ -728,6 +728,8 @@ export interface ChatMessage {
 	textParts?: readonly import('@namzu/sdk').AssistantTextPart[]
 	status?: 'pending' | 'completed'
 	stopReason?: import('@namzu/sdk').MessageStopReason
+	/** The connection dropped in the middle of this reply and it is being written again below. */
+	cutOff?: true
 	attachments?: AttachmentView[]
 	/** The sources a reply rests on, as the model reported them; the app shows them beneath the reply. */
 	citations?: readonly import('@namzu/sdk').Citation[]

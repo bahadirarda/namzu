@@ -31,6 +31,8 @@ export interface BaseAgentConfig {
 	timeoutMs: number
 	/** See {@link import('../session/config.js').TurnConfig.streamIdleTimeoutMs}. */
 	streamIdleTimeoutMs?: number
+	/** See {@link import('../session/config.js').TurnConfig.streamIdleCountsServiceEvents}. */
+	streamIdleCountsServiceEvents?: boolean
 	/** See {@link import('../session/config.js').TurnConfig.maxRequestRichContentBytes}. */
 	maxRequestRichContentBytes?: number
 	/** Maximum stored-attachment materialization time; defaults to one minute. `0` disables. */

@@ -30,6 +30,8 @@ export interface TurnConfigFields {
 	maxResponseTokens?: number
 	reasoning?: { maxTokens: number }
 	completionAudit?: boolean
+	/** Always set: a service that is still sending events is not cut for sending no output. */
+	streamIdleCountsServiceEvents: true
 	/** Always set: the configured limit, or {@link DEFAULT_MAX_HOOK_REFUSALS}; 0 is no cap. */
 	maxHookRefusals: number
 	/** The outcome record's hooks; see the SDK's `TurnConfig.outcome`. */
@@ -67,6 +69,7 @@ export function turnConfigFields(
 		tokenBudget: guards.tokenBudget,
 		maxIterations: guards.maxIterations,
 		timeoutMs: guards.timeoutMs,
+		streamIdleCountsServiceEvents: true,
 		...(guards.costLimitUsd !== undefined ? { costLimitUsd: guards.costLimitUsd } : {}),
 		...(guards.maxResponseTokens !== undefined
 			? { maxResponseTokens: guards.maxResponseTokens }

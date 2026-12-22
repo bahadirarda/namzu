@@ -1,4 +1,4 @@
-import { mergeTokenUsage } from '../types/common/index.js'
+import { accumulateTokenUsage, mergeTokenUsage } from '../types/common/index.js'
 import type { ReasoningBlock, ToolInputError } from '../types/message/index.js'
 import type { ChatCompletionResponse } from '../types/provider/chat.js'
 import type { StreamChunk } from '../types/provider/stream.js'
@@ -68,25 +68,28 @@ export async function collectChatCompletion(
 ): Promise<ChatCompletionResponse> {
 	let id = ''
 	const model = ''
-	const text = new StreamTextAccumulator()
+	let text = new StreamTextAccumulator()
 	let replayState: unknown
 	let finishReason: ChatCompletionResponse['finishReason'] = 'stop'
 	let finishDetail: ChatCompletionResponse['finishDetail']
 	let refusal: ChatCompletionResponse['refusal']
-	let usage: ChatCompletionResponse['usage'] = {
+	const emptyUsage = (): ChatCompletionResponse['usage'] => ({
 		promptTokens: 0,
 		completionTokens: 0,
 		totalTokens: 0,
 		cachedTokens: 0,
 		cacheWriteTokens: 0,
-	}
+	})
+	let usage = emptyUsage()
+	// What the requests that were started over had reported.
+	let abandoned: ChatCompletionResponse['usage'] | undefined
 
 	const toolBuckets = new Map<
 		number,
 		{ id: string; name: string; argsBuf: string; unreadable?: boolean }
 	>()
 	// Places a fragment that came without an index; see `ToolCallIndexer`.
-	const toolIndexer = new ToolCallIndexer()
+	let toolIndexer = new ToolCallIndexer()
 	// Same bucketing rule the turn loop uses (`runtime/query/iteration/
 	// stream-turn.ts`), so a message assembled here and a message assembled
 	// there carry the same blocks in the same order.
@@ -98,6 +101,24 @@ export async function collectChatCompletion(
 	for await (const chunk of stream) {
 		if (chunk.error) {
 			throw new Error(chunk.error)
+		}
+		// The attempt so far was dropped and the request starts over, on the
+		// same provider or the next one. Its usage was spent, so that stays.
+		if (chunk.retry?.restart || chunk.fallback?.restart) {
+			id = ''
+			text = new StreamTextAccumulator()
+			toolBuckets.clear()
+			toolIndexer = new ToolCallIndexer()
+			reasoningBuckets.clear()
+			replayState = undefined
+			finishReason = 'stop'
+			finishDetail = undefined
+			refusal = undefined
+			if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
+			// Each request's frames merge with each other; separate requests add up.
+			abandoned = abandoned ? accumulateTokenUsage(abandoned, usage) : usage
+			usage = emptyUsage()
+			continue
 		}
 		if (!id && chunk.id) id = chunk.id
 		if (chunk.replayState !== undefined) replayState = chunk.replayState
@@ -210,6 +231,7 @@ export async function collectChatCompletion(
 		finishReason,
 		...(finishDetail ? { finishDetail } : {}),
 		...(refusal && finishReason === 'content_filter' ? { refusal } : {}),
-		usage,
+		// What a single request says of itself stays the last request's.
+		usage: abandoned ? { ...usage, ...accumulateTokenUsage(abandoned, usage) } : usage,
 	}
 }

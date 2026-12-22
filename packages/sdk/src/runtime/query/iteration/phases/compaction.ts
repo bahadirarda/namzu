@@ -1377,6 +1377,7 @@ async function runCompactionCheckInner(
 		: !ctx.compactionSummaryRoute
 			? undefined
 			: await summarizeWithModel({
+					streamIdleCountsServiceEvents: ctx.turnConfig.streamIdleCountsServiceEvents,
 					manager,
 					olderMessages,
 					previousSummaries: replaceableSummaries(systemMessages),

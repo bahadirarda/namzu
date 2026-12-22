@@ -72,6 +72,7 @@ import { cliLogger, createStderrSink, installCliLogging } from '../../logging.js
 import { renewalsSaved } from '../../renewal-state.js'
 import type { AgentEvent, ResumePausedParams } from '../../tui/agent.js'
 import {
+	NOT_ASKED_AGAIN,
 	describeTurnInterruption,
 	handoffContinuationNote,
 	retryAfterMs,
@@ -288,6 +289,8 @@ export interface FireDependencies {
 function passingCause(
 	event: Extract<AgentEvent, { kind: 'paused' | 'error' }>,
 ): ScheduleTransientFailure | undefined {
+	// Running the job again would repeat what the service already did in the cut reply.
+	if (event.providerError?.replayRisk === 'hosted_tool') return undefined
 	switch (event.providerError?.kind) {
 		case 'network':
 			return 'network'
@@ -1207,6 +1210,13 @@ async function fireRun(
 		for (;;) {
 			const current = paused as Extract<AgentEvent, { kind: 'paused' }> | null
 			if (!current || !(current.providerError || current.failure)) break
+			if (current.providerError?.replayRisk === 'hosted_tool') {
+				await closeAll()
+				clearTimeout(watchdog)
+				return finish('failed', 75, {
+					reason: `${failed ?? 'the provider paused the turn'}; ${NOT_ASKED_AGAIN}`,
+				})
+			}
 			const asked = retryAfterMs(current)
 			const decision = pauseWait({
 				waited: waits,

@@ -86,8 +86,10 @@ export function providerStreamError(
 async function* decodeJsonEventStream<T>(
 	events: AsyncIterable<{ event: string | null; data: string }>,
 	providerId: string,
+	onData?: () => void,
 ): AsyncGenerator<T> {
 	for await (const { event, data } of events) {
+		onData?.()
 		if (data === '[DONE]') return
 		let parsed: unknown
 		try {
@@ -161,13 +163,15 @@ export async function openAIEventStream<T>(
 	},
 	providerId: string,
 	idleMs: number = DEFAULT_IDLE_MS,
+	/** Told of every event of the stream, whether or not it becomes output. */
+	onData?: () => void,
 ): Promise<AsyncIterable<T>> {
 	if (typeof pending.withResponse !== 'function') return pending
 	const { data, response } = await pending.withResponse()
 	const stream = await eventStreamResponse(response, providerId)
 	// Use the vendor's SSE framing without its JSON parser, which can log raw frames.
 	return withStreamIdleTimeout(
-		decodeJsonEventStream<T>(_iterSSEMessages(stream, data.controller), providerId),
+		decodeJsonEventStream<T>(_iterSSEMessages(stream, data.controller), providerId, onData),
 		idleMs,
 		() => data.controller.abort(),
 		providerId,

@@ -167,6 +167,7 @@ interface AnthropicToolParam {
 	description: string
 	input_schema: unknown
 	strict?: boolean
+	eager_input_streaming?: boolean
 	cache_control?: AnthropicCacheControl
 }
 
@@ -600,6 +601,7 @@ function toAnthropicTools(
 	cachingEnabled: boolean,
 	strictToolUseEnabled: boolean,
 	ttl?: '5m' | '1h',
+	eagerInput = false,
 ): AnthropicToolParam[] | undefined {
 	if (!params.tools || params.tools.length === 0) return undefined
 	const enforcedNames = new Set(params.enforceToolInputSchema ?? [])
@@ -625,7 +627,9 @@ function toAnthropicTools(
 			// here rather than in the renderer keeps the dialect where the
 			// knowledge is: only this file knows which wire it is talking to.
 			input_schema: inputSchema,
-			...(strict ? { strict: true } : {}),
+			// A strict tool's arguments are checked as they are written, so only
+			// the others are asked to stream unchecked and at once.
+			...(strict ? { strict: true } : eagerInput ? { eager_input_streaming: true } : {}),
 		}
 	})
 	if (cachingEnabled) {
@@ -1190,6 +1194,81 @@ function capabilitiesFor(config: AnthropicConfig): ProviderCapabilities {
 	return rest
 }
 
+const DATA_FIELD = [0x64, 0x61, 0x74, 0x61, 0x3a] // `data:`
+
+/**
+ * The same response, calling `onData` for every event with data, once the blank
+ * line that ends it has passed. The vendor parser drops ping events, so this is
+ * the only place they are seen. Comment lines do not count.
+ */
+function reportDataEvents(response: Response, onData: () => void): Response {
+	if (!response.body) return response
+	const reader = response.body.getReader()
+	// How much of `data:` the current line has matched; -1 once it cannot.
+	let matched = 0
+	let lineEmpty = true
+	// The event being read has a data line; the blank line that ends it delivers it.
+	let hasData = false
+	let afterReturn = false
+	const scan = (byte: number): void => {
+		// The second half of a CRLF ends no line of its own.
+		const secondHalf = byte === 0x0a && afterReturn
+		afterReturn = byte === 0x0d
+		if (secondHalf) return
+		if (byte === 0x0a || byte === 0x0d) {
+			if (lineEmpty && hasData) {
+				hasData = false
+				onData()
+			}
+			lineEmpty = true
+			matched = 0
+			return
+		}
+		lineEmpty = false
+		if (matched < 0) return
+		matched = byte === DATA_FIELD[matched] ? matched + 1 : -1
+		if (matched === DATA_FIELD.length) {
+			matched = -1
+			hasData = true
+		}
+	}
+	const body = new ReadableStream<Uint8Array>({
+		async pull(controller) {
+			const { done, value } = await reader.read()
+			if (done) return controller.close()
+			for (const byte of value) scan(byte)
+			controller.enqueue(value)
+		},
+		cancel(reason) {
+			return reader.cancel(reason)
+		},
+	})
+	return new Response(body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers: response.headers,
+	})
+}
+
+/** The service answered 400 naming the field: not asked for again in this process. */
+let eagerInputRefused = false
+
+function refusesEagerInput(err: unknown): boolean {
+	const failure = err as { status?: unknown; message?: unknown } | null
+	return (
+		failure?.status === 400 &&
+		typeof failure.message === 'string' &&
+		failure.message.includes('eager_input_streaming')
+	)
+}
+
+/** The same request without the field, or `undefined` when no tool carried it. */
+function withoutEagerInput(body: Record<string, unknown>): Record<string, unknown> | undefined {
+	const tools = body.tools as Record<string, unknown>[] | undefined
+	if (!tools?.some((tool) => 'eager_input_streaming' in tool)) return undefined
+	return { ...body, tools: tools.map(({ eager_input_streaming: _, ...tool }) => tool) }
+}
+
 export class AnthropicProvider implements LLMProvider {
 	readonly id = 'anthropic'
 	readonly name = 'Anthropic'
@@ -1335,6 +1414,10 @@ export class AnthropicProvider implements LLMProvider {
 			cachingEnabled,
 			shouldUseStrictToolInputs(model, this.config.strictToolUse),
 			cacheTtl,
+			this.config.eagerToolInputStreaming === true &&
+				!eagerInputRefused &&
+				this.config.compatibleEndpoint !== true &&
+				isVendorEndpoint(this.config.baseURL),
 		)
 		const toolChoice = toAnthropicToolChoice(params.toolChoice, params.parallelToolCalls)
 
@@ -1471,7 +1554,7 @@ export class AnthropicProvider implements LLMProvider {
 	 */
 	private createRaw(
 		body: Record<string, unknown>,
-		opts?: { signal?: AbortSignal },
+		opts?: { signal?: AbortSignal; onData?: () => void },
 	): Promise<unknown> {
 		const create = this.client.messages.create as unknown as (
 			body: Record<string, unknown>,
@@ -1493,7 +1576,8 @@ export class AnthropicProvider implements LLMProvider {
 			const seen = parseUnifiedLimits(response.headers, Date.now())
 			if (seen) this.lastLimits = seen
 			if (body.stream === true) {
-				const stream = await eventStreamResponse(response, 'anthropic')
+				const checked = await eventStreamResponse(response, 'anthropic')
+				const stream = opts?.onData ? reportDataEvents(checked, opts.onData) : checked
 				// The default parser constructs the stream without the client and
 				// therefore uses console logging for malformed frames.
 				return Stream.fromSSEResponse(stream, (data as Stream<StreamEvent>).controller, this.client)
@@ -1538,12 +1622,21 @@ export class AnthropicProvider implements LLMProvider {
 		const signal = params.signal
 
 		type MessageStream = AsyncIterable<StreamEvent> & { controller?: AbortController }
-		const open = async (body: Record<string, unknown>): Promise<MessageStream> => {
+		const open = async (asked: Record<string, unknown>): Promise<MessageStream> => {
+			const body = (eagerInputRefused ? withoutEagerInput(asked) : undefined) ?? asked
 			try {
 				return (await this.createRaw(body, {
 					signal,
+					onData: params.onStreamActivity,
 				})) as MessageStream
 			} catch (err) {
+				// Refused before any output, so sending once more without the field
+				// cannot run or show anything twice.
+				const plain = refusesEagerInput(err) ? withoutEagerInput(body) : undefined
+				if (plain && !signal?.aborted) {
+					eagerInputRefused = true
+					return open(plain)
+				}
 				// The vendor SDK builds its error message FROM the response body, so a
 				// credential the upstream echoed back is already inside `err.message`
 				// before this code runs (proven with a planted fake token). Classify from

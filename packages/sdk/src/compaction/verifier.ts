@@ -171,6 +171,8 @@ export interface CompactionVerificationOptions {
 	 * only for explicit unbounded compatibility.
 	 */
 	readonly streamIdleTimeoutMs?: number
+	/** See `TurnConfig.streamIdleCountsServiceEvents`. */
+	readonly streamIdleCountsServiceEvents?: boolean
 	/**
 	 * What the person asked the summary to pay attention to, in their words
 	 * (`/compact keep the failing test names`). Given to the verifier model as
@@ -242,6 +244,7 @@ export async function buildVerifiedSummary(
 	options.signal?.throwIfAborted()
 	const providerWithIdleBound = withStreamIdleTimeout(provider, {
 		idleTimeoutMs: resolveStreamIdleTimeoutMs(options.streamIdleTimeoutMs),
+		countServiceEvents: options.streamIdleCountsServiceEvents,
 	})
 	return await buildVerifiedSummaryWithProvider(
 		manager,

@@ -45,8 +45,7 @@ export const PAUSED_FOR_YOU = 'Paused: you are using the computer. Going on when
 
 function engineActivityLabel(thread: ThreadState): string | undefined {
 	if (thread.activity?.phase === 'computer-paused') return thread.activity.line ?? PAUSED_FOR_YOU
-	if (thread.activity?.phase === 'model')
-		return thread.responding ? 'Writing the reply' : 'Waiting for the model reply'
+	if (thread.activity?.phase === 'model') return thread.responding ? 'Writing the reply' : 'Working'
 	if (thread.activity?.phase === 'computer-start') return 'Starting the computer helper'
 	if (thread.activity?.phase === 'preparing') return 'Preparing the next step'
 }
@@ -57,8 +56,6 @@ export function slowStepLabel(label: string, stepMs: number | undefined, action:
 	if (label.startsWith('Paused:')) return label
 	if (action) return `${label} · still running`
 	switch (label) {
-		case 'Waiting for the model reply':
-			return 'Still waiting for the model reply'
 		case 'Writing the reply':
 			return 'Still writing the reply'
 		case 'Starting the computer helper':
