@@ -346,7 +346,7 @@ export function consentSections(
 		else if (module.tool === true)
 			runs.push(
 				row(
-					'Tools module (JavaScript that runs inside the session when the plugin is turned on)',
+					'Tools module (JavaScript that runs inside a conversation when the plugin is turned on)',
 					module.path,
 				),
 			)
@@ -360,7 +360,7 @@ export function consentSections(
 		else
 			runs.push(
 				row(
-					'Module (JavaScript that runs inside the session; what it declares is not read before it runs)',
+					'Module (JavaScript that runs inside a conversation; what it declares is not read before it runs)',
 					module.path,
 				),
 			)

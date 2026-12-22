@@ -84,7 +84,7 @@ import {
 	liveWindowIds,
 } from '../shared/control-bar-voice.js'
 import { type ConversationAllow, allowKey, allowOffer } from '../shared/conversation-allows.js'
-import { conversationOfFilesId } from '../shared/conversation-files.js'
+import { NO_PROJECT_NAME, conversationOfFilesId } from '../shared/conversation-files.js'
 import { QUESTION_TOOL } from '../shared/conversation-status.js'
 import type {
 	CustomEndpointAction,
@@ -2218,7 +2218,9 @@ export class Operator {
 	/** The name of the project a conversation belongs to, for a notification title. */
 	projectNameOf(conversationId: string): string | undefined {
 		const projectId = this.conversations.get(conversationId)?.view.projectId
-		return projectId ? this.projects.get(projectId)?.view.name : undefined
+		const view = projectId ? this.projects.get(projectId)?.view : undefined
+		// A conversation without a project has none to name: the notice keeps its own title.
+		return view?.isChat ? undefined : view?.name
 	}
 	/** Which suggestion request is the newest for each conversation; an older answer is dropped. */
 	private readonly promptSuggestionRequests = new Map<string, number>()
@@ -4382,7 +4384,7 @@ export class Operator {
 			this.expectedProjects.set(path, {
 				id: saved.id,
 				path,
-				name: scratch ? 'Chat' : (this.options.projectNames?.get(path) ?? basename(path)),
+				name: scratch ? NO_PROJECT_NAME : (this.options.projectNames?.get(path) ?? basename(path)),
 				...(scratch ? { isChat: true as const, scratch: true as const } : {}),
 				...(this.options.projectRecords?.folderlessAt(path) ? { folderless: true as const } : {}),
 				...projectKindField(this.options.projectRecords?.folderlessAt(path)),
@@ -4551,7 +4553,7 @@ export class Operator {
 	 */
 	private asChatWhenScratch(view: ProjectView): ProjectView {
 		if (view.isChat || view.palId || !isScratchPath(view.path, this.registryDirectory)) return view
-		return { ...view, name: 'Chat', isChat: true, scratch: true }
+		return { ...view, name: NO_PROJECT_NAME, isChat: true, scratch: true }
 	}
 	/** Saved views of the given conversations (open tabs), for the pre-paint snapshot. */
 	savedConversationViews(ids: readonly string[]): ConversationView[] {
@@ -4567,7 +4569,9 @@ export class Operator {
 	async openChat(): Promise<ProjectView> {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		if (!this.registryDirectory)
-			throw new ExpectedHostAnswer('The native chat workspace is unavailable.')
+			throw new ExpectedHostAnswer(
+				'Namzu’s folder for conversations without a project is unavailable.',
+			)
 		if (this.chatStarting) return this.chatStarting
 		const operation = (async () => {
 			// A chat that has not been written in yet keeps its folder, so opening "New chat" over and
@@ -4888,7 +4892,7 @@ export class Operator {
 				this.savedDesktop?.projects.find((item) => item.path === cwd)?.id ??
 				randomUUID(),
 			path: cwd,
-			name: isChat ? 'Chat' : (this.options.projectNames?.get(cwd) ?? basename(cwd)),
+			name: isChat ? NO_PROJECT_NAME : (this.options.projectNames?.get(cwd) ?? basename(cwd)),
 			...(isChat ? { isChat: true } : {}),
 			...(isScratch ? { scratch: true } : {}),
 			...(this.options.projectRecords?.folderlessAt(cwd) ? { folderless: true as const } : {}),
@@ -5658,7 +5662,7 @@ export class Operator {
 					if (this.isProjectChat(id))
 						await this.stopThreads(
 							project,
-							'The project chat was archived, so this thread was stopped.',
+							'The project conversation was archived, so this thread was stopped.',
 						)
 				},
 				archive: async (id) => ({ archived: (await this.removeConversation(id)).archived }),
@@ -5751,7 +5755,7 @@ export class Operator {
 		// Archiving the project chat would leave its threads working with nowhere to report.
 		if (this.isProjectChat(sessionId) && (await this.threadsNow(project)) > 0)
 			throw new ExpectedHostAnswer(
-				'Threads of this project are still working. Stop or pause them, then archive the project chat.',
+				'Threads of this project are still working. Stop or pause them, then archive the project conversation.',
 			)
 		assertIdle()
 		this.archivingConversations.add(sessionId)
@@ -5891,7 +5895,8 @@ export class Operator {
 			[...this.expectedProjects.values()].find((item) => item.id === projectId)
 		if (!known) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
 		if (known.palId) throw new Error('A Pal’s name is changed on the Pal.')
-		if (known.isChat) throw new Error('The chat workspace cannot be renamed.')
+		if (known.isChat)
+			throw new Error('Conversations without a project share a folder that cannot be renamed.')
 		const store = this.options.projectNames
 		if (!store) throw new Error('Renaming a project is unavailable.')
 		const trimmed = name.trim()
@@ -6230,7 +6235,8 @@ export class Operator {
 		if (!project) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
 		const { view } = project
 		if (view.palId) throw new Error('A Pal’s workspace is removed by deleting the Pal.')
-		if (view.isChat) throw new Error('The chat workspace cannot be removed.')
+		if (view.isChat)
+			throw new Error('Conversations without a project share a folder that cannot be removed.')
 		// A connection still starting would report itself back into the list after it was removed.
 		if (view.status === 'connecting')
 			throw new ExpectedHostAnswer(
@@ -6533,11 +6539,11 @@ export class Operator {
 		sessionId: string,
 		request: import('../shared/protocol.js').SideChatRequest,
 	): Promise<string | null> {
-		const session = this.namzuConversation(sessionId, 'open a side chat')
+		const session = this.namzuConversation(sessionId, 'open a side conversation')
 		const project = this.project(session.view.projectId)
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
 		if (!project.client.supportsSideChat())
-			throw new ExpectedHostAnswer('Update Namzu to use temporary side chats.')
+			throw new ExpectedHostAnswer('Update Namzu to use temporary side conversations.')
 		const { id } = project.view
 		this.askingSide.set(id, (this.askingSide.get(id) ?? 0) + 1)
 		try {
@@ -6800,7 +6806,7 @@ export class Operator {
 			throw new MoveRefusedRunning(MOVE_RUNNING_REASON)
 		if (session.view.overview && (await this.threadsNow(source)) > 0)
 			throw new ExpectedHostAnswer(
-				'Threads of this project are still working. Stop or pause them, then move the project chat.',
+				'Threads of this project are still working. Stop or pause them, then move the project conversation.',
 			)
 		if (!session.hasPrompted && !session.needsHistory)
 			throw new ExpectedHostAnswer(
@@ -10007,7 +10013,7 @@ export class Operator {
 		)
 			found.push('background work')
 		if (this.threadsAtWorkTotal() > 0) found.push('threads of a project')
-		if (this.askingSide.size > 0) found.push('a side chat')
+		if (this.askingSide.size > 0) found.push('a side conversation')
 		if (this.commitUnderWay) found.push('a commit')
 		if (this.options.terminalsInUse?.()) found.push('a terminal you used')
 		for (const name of await this.runningScheduledTasks())

@@ -222,7 +222,7 @@ export const NO_PLUGINS_NOTE =
 	'Plugins placed by hand live in .namzu/plugins/ or ~/.namzu/plugins/.'
 export const NO_CONNECTORS = 'No connectors yet.'
 export const USE_SKILLS_NOTE =
-	'Use them by typing / in chat, or let Namzu use them when a task fits.'
+	'Use them by typing / in a conversation, or let Namzu use them when a task fits.'
 
 /** A file's place in the tree of a skill's folder. */
 export interface FileTreeNode {

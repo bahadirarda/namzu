@@ -226,7 +226,7 @@ function TaskBubble({ task, threadTask }: { task: string; threadTask?: string | 
 	return (
 		<>
 			<p className="subagent-pane-task-label" data-thread-task-label>
-				Task from the project chat
+				Task from the project conversation
 			</p>
 			<Message from="user" className="subagent-pane-task" data-thread-task>
 				<MessageContent text={full ? task : own} />

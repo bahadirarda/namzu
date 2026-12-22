@@ -81,7 +81,7 @@ export const COMMANDS = {
 	'rename-conversation': command('Rename conversation', 'Window', ['Primary+Alt+R']),
 	'pin-conversation': command('Pin or unpin conversation', 'Window', ['Primary+Alt+P']),
 	'archive-conversation': command('Archive conversation', 'Window', ['Primary+Shift+A']),
-	'side-chat': command('New side chat', 'Window', ['Primary+Alt+S', 'Primary+;']),
+	'side-chat': command('New side conversation', 'Window', ['Primary+Alt+S', 'Primary+;']),
 	'toggle-terminal': command('Toggle Terminal pane', 'Window', ["Primary+'"], true),
 	'toggle-browser': command('Toggle Browser pane', 'Window', ['Primary+Shift+B'], true),
 	'toggle-files': command('Toggle Files pane', 'Window', ['Primary+Shift+F'], true),

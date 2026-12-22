@@ -508,7 +508,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'export-data',
 		owner: 'view',
 		label: 'Export',
-		description: 'Save your Namzu chats and files from this computer as a zip file.',
+		description: 'Save your Namzu conversations and files from this computer as a zip file.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: [

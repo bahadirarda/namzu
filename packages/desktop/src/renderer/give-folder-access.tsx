@@ -1,5 +1,6 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { NO_PROJECT_NAME } from '../shared/conversation-files.js'
 import type { ProjectAccessView } from '../shared/project-usage-protocol.js'
 import { middleEllipsis, tildePath } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
@@ -74,8 +75,15 @@ export function GrantFolderDialog({
 						</Dialog.Description>
 						<ul className="grant-folder-terms" data-grant-folder-terms>
 							<li>
-								Conversations in <strong>{projectName}</strong> can read and edit files here and run
-								commands, including in folders inside it.
+								Conversations{' '}
+								{projectName === NO_PROJECT_NAME ? (
+									'without a project'
+								) : (
+									<>
+										in <strong>{projectName}</strong>
+									</>
+								)}{' '}
+								can read and edit files here and run commands, including in folders inside it.
 							</li>
 							<li>
 								Your permission mode still decides each edit and command. In the default mode,

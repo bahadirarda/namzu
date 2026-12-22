@@ -23,12 +23,12 @@ export function copyAdvice(copy: AgentCopy, running: boolean): { text: string; m
 		return { text: 'These commits are already in the project folder’s branch.' }
 	if (uncommitted > 0)
 		return {
-			text: `${uncommitted} ${filesWord(uncommitted)} not committed, so a merge would leave ${uncommitted === 1 ? 'it' : 'them'} out. Ask the project chat to commit in that folder and merge the branch.`,
+			text: `${uncommitted} ${filesWord(uncommitted)} not committed, so a merge would leave ${uncommitted === 1 ? 'it' : 'them'} out. Ask the project conversation to commit in that folder and merge the branch.`,
 		}
 	if (commits === 0 && copy.files.length === 0)
 		return { text: copy.unread ? 'Nothing to show.' : 'Nothing was changed here.' }
 	return {
-		text: 'Nothing was merged for you. Ask the project chat to merge the branch, or run this in the project folder:',
+		text: 'Nothing was merged for you. Ask the project conversation to merge the branch, or run this in the project folder:',
 		merge: `git merge ${shellWord(copy.branch)}`,
 	}
 }

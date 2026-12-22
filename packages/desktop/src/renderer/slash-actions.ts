@@ -50,7 +50,7 @@ const def = (
 
 /** In the order the menu lists them: the conversation first, then panes, then settings, then housekeeping. */
 export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
-	def('btw', 'Open a temporary side chat', true, {
+	def('btw', 'Open a temporary side conversation', true, {
 		aliases: ['side'],
 		argHint: '[question]',
 	}),

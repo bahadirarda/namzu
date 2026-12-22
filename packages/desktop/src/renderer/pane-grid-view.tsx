@@ -545,7 +545,7 @@ export function PaneGrid({
 				<>
 					<aside
 						className="pane-session"
-						aria-label="Session"
+						aria-label="Details"
 						data-mode={drawn.session.mode}
 						data-fill={filled || undefined}
 						style={
@@ -593,7 +593,7 @@ export function PaneGrid({
 						return (
 							<PaneDivider
 								orientation="vertical"
-								label="Resize session pane"
+								label="Resize details pane"
 								now={width}
 								min={SESSION_MIN}
 								max={most}

@@ -258,12 +258,12 @@ export function SessionPanel({
 	return (
 		<div className="session-panel" data-testid="session-panel">
 			<div className="session-panel-head">
-				<h2>Session</h2>
+				<h2>Details</h2>
 				<Button
 					variant="ghost-muted"
 					size="icon-xs"
 					className="pane-control"
-					aria-label="Close the session panel"
+					aria-label="Close the details panel"
 					title="Close"
 					onClick={onClose}
 				>

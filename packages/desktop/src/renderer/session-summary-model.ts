@@ -82,8 +82,8 @@ export interface SessionSummary {
 }
 
 export const TOOL_SERVERS_LABEL = 'Connectors'
-/** What a chat's own folder is called, in plain words. */
-export const CHAT_FOLDER_LABEL = 'Chat folder'
+/** What the own folder of a conversation without a project is called. */
+export const CHAT_FOLDER_LABEL = 'Conversation folder'
 const CHANGES_NOTE = 'Counted from this conversation’s edits.'
 const PARTIAL_CHANGES_NOTE = 'Counted from the edits in the latest messages.'
 

@@ -19,7 +19,7 @@ import { floatingPadding } from './ui/floating.js'
 
 /** The words under a project's name: when anything last happened in it. */
 export function projectActivityLabel(updatedAt: number | undefined, now: number): string {
-	return updatedAt === undefined ? 'No chats yet' : relativeTimeLabel(updatedAt, now)
+	return updatedAt === undefined ? 'No conversations yet' : relativeTimeLabel(updatedAt, now)
 }
 
 /** What stands in the way of a project, said in place of its last activity; absent when nothing does. */
@@ -176,7 +176,8 @@ export function ProjectsPage({
 					<div className="projects-empty" data-projects-empty>
 						<p className="projects-empty-title">No projects yet</p>
 						<p className="projects-empty-text">
-							A project keeps chats, files and instructions for one piece of work in one place.
+							A project keeps conversations, files and instructions for one piece of work in one
+							place.
 						</p>
 					</div>
 				) : shown.length === 0 ? (

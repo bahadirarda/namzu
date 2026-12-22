@@ -5976,7 +5976,7 @@ export function App({
 		askThreadWork(value.id)
 	}
 	const archiveProjectChats = async (value: ProjectView, running: number) => {
-		if (!api.archiveProjectChats) throw new Error('Archiving chats is unavailable.')
+		if (!api.archiveProjectChats) throw new Error('Archiving conversations is unavailable.')
 		const result = await api.archiveProjectChats(value.id, {
 			stopRunning: running > 0 || workingThreadsIn(value.id) > 0,
 		})
@@ -7942,8 +7942,8 @@ export function App({
 		const owned = project && !project.isChat && !project.palId ? project.id : undefined
 		const said =
 			outsideFolders.length === 1
-				? `“${first}” is a folder outside this ${owned ? 'project' : 'chat'}, so it wasn’t attached.`
-				: `${outsideFolders.length} folders outside this ${owned ? 'project' : 'chat'} weren’t attached.`
+				? `“${first}” is a folder outside this ${owned ? 'project' : 'conversation'}, so it wasn’t attached.`
+				: `${outsideFolders.length} folders outside this ${owned ? 'project' : 'conversation'} weren’t attached.`
 		notify(
 			owned
 				? `${said} Add it to the project to let Namzu read it.`
@@ -9432,7 +9432,7 @@ export function App({
 		if (!thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused'))
 			throw new Error('The last reply stopped early. Finish or close it first, then press Start.')
 		if (context.current.frozen || loading || restoringTabs || !sessionId)
-			throw new Error('This chat is not ready yet. Press Start again in a moment.')
+			throw new Error('This conversation is not ready yet. Press Start again in a moment.')
 		if (!project?.trusted || project.status !== 'ready')
 			throw new Error('This project is not ready. Open it again, then press Start.')
 		if (!choice.provider || !providerReady)
@@ -11668,7 +11668,7 @@ export function App({
 									workingThreadsIn(archivingChats.project.id),
 									olderProjects.has(archivingChats.project.id),
 								)}
-								failureAction="archive these chats"
+								failureAction="archive these conversations"
 								tone={
 									archivingChats.running > 0 || workingThreadsIn(archivingChats.project.id) > 0
 										? 'destructive'
@@ -12282,7 +12282,9 @@ export function App({
 							variant="glass"
 							size="icon-sm"
 							className="computer-chat-launcher"
-							aria-label={floatingChatMinimized ? 'Restore chat' : 'Open floating chat'}
+							aria-label={
+								floatingChatMinimized ? 'Restore conversation' : 'Open floating conversation'
+							}
 							onClick={() => {
 								setComputerChat('floating')
 								setFloatingChatMinimized(false)
@@ -12808,16 +12810,16 @@ export function App({
 								<Button
 									variant="ghost-muted"
 									size="icon-xs"
-									aria-label="Minimize chat"
+									aria-label="Minimize conversation"
 									onClick={() => setFloatingChatMinimized(true)}
 								>
 									<Minus aria-hidden="true" />
 								</Button>
-								<span>Chat</span>
+								<span>Conversation</span>
 								<Button
 									variant="ghost-muted"
 									size="icon-xs"
-									aria-label="Dock chat panel"
+									aria-label="Dock conversation panel"
 									onClick={() => {
 										setComputerChat('split')
 										setFloatingChatMinimized(false)

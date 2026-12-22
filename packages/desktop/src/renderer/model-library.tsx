@@ -209,7 +209,7 @@ function SpeechModels({
 			<p className="library-note">
 				{'Models come from Hugging Face. Audio stays on this device. '}
 				{group === 'stt'
-					? 'The selected chat provider receives the transcript when you send it.'
+					? 'The conversation’s provider receives the transcript when you send it.'
 					: 'Some voices also download a private Python runtime or packages.'}
 			</p>
 			{error && <p role="alert">{error}</p>}
@@ -450,9 +450,9 @@ function ScreenModels({
 				)}
 			</div>
 			<p className="library-note">
-				Ollama handles the selected screen steps locally. Your chat model still plans the task and
-				may receive a screenshot to verify the result. Changing this setting leaves your chat model
-				in place.
+				Ollama handles the selected screen steps locally. The conversation’s model still plans the
+				task and may receive a screenshot to verify the result. Changing this setting leaves that
+				model in place.
 			</p>
 			{slot === routine && value(allSteps) !== 'decision' && (
 				<div className="library-tools">

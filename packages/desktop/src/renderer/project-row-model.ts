@@ -19,9 +19,13 @@ export function openFolderLabel(platform: string): string {
 	return 'Open in File Manager'
 }
 
-/** "1 chat", "7 chats", or "100+ chats" when older ones are not listed. */
+/** "1 conversation", "7 conversations", or "100+ conversations" when older ones are not listed. */
 export function chatCountLabel(count: number, more = false): string {
-	return more ? `${count}+ chats` : count === 1 ? '1 chat' : `${count} chats`
+	return more
+		? `${count}+ conversations`
+		: count === 1
+			? '1 conversation'
+			: `${count} conversations`
 }
 
 /** A long path with its middle cut out, keeping the drive or root and the last folders. */
@@ -222,7 +226,7 @@ export function projectMenuEntries(can: {
 	if (can.onArchiveChats)
 		entries.push({
 			id: 'archive',
-			label: 'Archive chats',
+			label: 'Archive conversations',
 			key: PROJECT_MENU_KEYS.archive,
 			...(can.archiveChatsDisabled ? { disabled: true } : {}),
 		})

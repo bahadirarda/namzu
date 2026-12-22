@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { NO_PROJECT_NAME } from '../shared/conversation-files.js'
 import { displayPath } from './path-display.js'
 import { plainError } from './plain-error.js'
 import { afterQuietPeriod } from './project-stage.js'
@@ -35,7 +36,7 @@ export function ProjectConnecting({ name }: { name: string }) {
 				{visible && (
 					<>
 						<span className="project-connecting-spinner" aria-hidden="true" />
-						Opening {name}…
+						Opening {name === NO_PROJECT_NAME ? 'the conversation' : name}…
 					</>
 				)}
 			</output>

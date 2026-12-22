@@ -10,7 +10,7 @@ import { formatBytes } from '../shared/storage-protocol.js'
 
 /** The words of Export your data. Plain, and the same ones the Settings row uses. */
 export const EXPORT_COPY = {
-	rowDescription: 'Save your Namzu chats and files from this computer as a zip file.',
+	rowDescription: 'Save your Namzu conversations and files from this computer as a zip file.',
 	open: 'Export…',
 	title: 'Export your data',
 	description:
@@ -25,7 +25,8 @@ export const EXPORT_COPY = {
 	],
 	notIncluded:
 		'Not included: sign-ins, connector variables and secrets, settings, memory, and files inside project folders. The export keeps only the paths of those folders.',
-	warning: 'The file includes everything in your chats, including any text you typed or pasted.',
+	warning:
+		'The file includes everything in your conversations, including any text you typed or pasted.',
 	export: 'Export',
 	cancel: 'Cancel',
 	done: 'Done',

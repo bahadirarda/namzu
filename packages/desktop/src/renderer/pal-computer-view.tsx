@@ -258,7 +258,7 @@ export function PalComputerView({
 			{!hideHeader && (
 				<header className="pal-computer-view-heading">
 					<Button variant="ghost-muted" size="sm" onClick={onBack} className="pal-computer-back">
-						<ArrowLeftIcon /> <span>Back to chat</span>
+						<ArrowLeftIcon /> <span>Back to conversation</span>
 					</Button>
 					<div className="pal-computer-view-title">
 						<MonitorIcon />

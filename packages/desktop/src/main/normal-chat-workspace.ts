@@ -15,7 +15,7 @@ async function checked(directory: string): Promise<void> {
 		!samePath(await realpath(directory), directory)
 	)
 		throw new ExpectedHostAnswer(
-			'The normal chat workspace was redirected. Choose a project instead.',
+			'The folder for conversations without a project was redirected. Choose a project instead.',
 		)
 	const marker = join(directory, '.desktop-chat.json')
 	const file = await lstat(marker)
@@ -25,9 +25,9 @@ async function checked(directory: string): Promise<void> {
 		file.nlink !== 1 ||
 		file.size !== Buffer.byteLength(MARKER)
 	)
-		throw new Error('The normal chat workspace does not belong to this app.')
+		throw new Error('The folder for conversations without a project does not belong to this app.')
 	if ((await readFile(marker, 'utf8')) !== MARKER)
-		throw new Error('The normal chat workspace does not belong to this app.')
+		throw new Error('The folder for conversations without a project does not belong to this app.')
 }
 
 /** Only this app-created scratch directory can acquire implicit folder trust. */
