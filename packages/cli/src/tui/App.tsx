@@ -1,5 +1,6 @@
 import {
 	answerFolderEntries,
+	approveEntriesOnTrust,
 	folderEntryTitle,
 	readFolderEntries,
 	waitingEntriesMessage,
@@ -9044,9 +9045,8 @@ function AppBody({
 				)
 				const options = initialCtx.configOptions
 				if (options) {
-					answerFolderEntries(
+					approveEntriesOnTrust(
 						{ ...options, cwd: trustedCwdRef.current },
-						'run',
 						shownFolderEntries(trustGrants),
 					)
 					entriesAnsweredRef.current = true

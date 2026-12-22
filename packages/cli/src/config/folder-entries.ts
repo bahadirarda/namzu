@@ -7,7 +7,7 @@
  * Only for a folder that is trusted, since it loads the folder's configuration.
  */
 
-import { answerSettingsEntries } from '../integrations/mcp/project-approval.js'
+import { answerSettingsEntries, settingsAnswers } from '../integrations/mcp/project-approval.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import {
 	projectAgentHookCarriers,
@@ -88,6 +88,22 @@ export function answerFolderEntries(
 	entries: readonly { readonly key: string; readonly fingerprint: string }[],
 ): void {
 	answerSettingsEntries(namzuHomeOf(options), options.cwd, answer, entries)
+}
+
+/**
+ * What a yes to trusting the folder approves: the entries it showed, except any the person
+ * had turned off there. Trusting a folder again does not turn those back on.
+ */
+export function approveEntriesOnTrust(
+	options: FolderEntriesOptions,
+	entries: readonly { readonly key: string; readonly fingerprint: string }[],
+): void {
+	const { off } = settingsAnswers(namzuHomeOf(options), options.cwd)
+	answerFolderEntries(
+		options,
+		'run',
+		entries.filter((entry) => off[entry.key] !== entry.fingerprint),
+	)
 }
 
 /** What a run with nobody to ask says about the entries it left out; undefined when none are. */

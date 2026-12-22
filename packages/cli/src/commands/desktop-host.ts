@@ -1965,8 +1965,8 @@ export function createDesktopHostExtensions(
 				throw error
 			}
 			if (shown.length > 0) {
-				const { answerFolderEntries } = await import('../config/folder-entries.js')
-				answerFolderEntries({ cwd }, 'run', shown)
+				const { approveEntriesOnTrust } = await import('../config/folder-entries.js')
+				approveEntriesOnTrust({ cwd }, shown)
 			}
 			return { cwd, trusted: true }
 		},
