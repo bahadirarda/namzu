@@ -8,6 +8,7 @@
 	margin-top: 6px;
 }
 .decision-answers dt,
+.decision-answers dd.decision-note,
 .decision-note {
 	color: var(--muted-foreground);
 }
