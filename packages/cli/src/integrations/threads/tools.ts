@@ -394,12 +394,15 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 			if (!gate.ok) return fail(gate.reason)
 			host.touch?.(context)
 			const { threads } = input as { threads?: unknown }
+			const offered = new Set<string>()
 			const items = (Array.isArray(threads) ? threads : []).slice(0, 6).flatMap((item) => {
 				const { title, summary } = (item ?? {}) as { title?: unknown; summary?: unknown }
-				const words = named(title)
-				if (!words) return []
+				const words = named(title)?.slice(0, 80)
+				// One title is one button: a repeated one is offered once.
+				if (!words || offered.has(words.toLocaleLowerCase())) return []
+				offered.add(words.toLocaleLowerCase())
 				const about = named(summary)
-				return [{ title: words.slice(0, 80), ...(about ? { summary: about.slice(0, 400) } : {}) }]
+				return [{ title: words, ...(about ? { summary: about.slice(0, 400) } : {}) }]
 			})
 			if (items.length === 0) return fail('Suggest at least one thread, each with a title.')
 			return {

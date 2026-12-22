@@ -1,4 +1,4 @@
-import { useContext, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import {
 	STATUS_WORDS,
 	type ThreadRow,
@@ -57,12 +57,23 @@ function Cards({
 	actions: ThreadCardActions
 	threads: readonly StartedThread[]
 }) {
-	const { rows, known, failure, marks, mark } = useThreadRows(
+	const { rows, known, failure, marks, mark, refresh } = useThreadRows(
 		actions.api,
 		actions.overviewId,
 		actions.projectId,
 	)
 	const [problem, setProblem] = useState<string>()
+	// A thread just started may be newer than the last read: nothing is said to be missing until the
+	// list was read again after its card appeared.
+	const [readFor, setReadFor] = useState(0)
+	const count = threads.length
+	useEffect(() => {
+		let current = true
+		void refresh().then(() => current && setReadFor(count))
+		return () => {
+			current = false
+		}
+	}, [refresh, count])
 	const reopen = async (name: string) => {
 		setProblem(undefined)
 		try {
@@ -81,7 +92,7 @@ function Cards({
 							key={started.name}
 							started={started}
 							row={row}
-							missing={known && failure === undefined}
+							missing={readFor === count && known && failure === undefined}
 							unread={row !== undefined && threadUnread(row, marks)}
 							resolved={row !== undefined && threadResolved(row, marks)}
 							onOpen={(open) =>
