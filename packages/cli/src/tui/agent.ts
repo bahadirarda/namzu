@@ -3292,7 +3292,7 @@ export interface AgentSessionOptions {
 	/** The folders the app had given when this conversation opened, launch arguments included. */
 	readonly appFolders?: readonly string[]
 	/** Told when the app sends the project's folders again, so a removed one leaves running work. */
-	readonly onProjectFoldersSent?: (listener: () => void) => () => void
+	readonly onProjectFoldersSent?: (listener: () => unknown) => () => void
 	/**
 	 * The model and effort the project gives to agents this conversation starts (the Agent tool,
 	 * teammates, a workflow's agents) when the call names none. Read once as the session opens;
@@ -4691,12 +4691,17 @@ export async function createAgentSession(
 	const givenByApp = new Set(options.appFolders ?? options.projectFolders?.() ?? [])
 	/** The folder lists of the replies running now, each a copy with the turn's own folders added. */
 	const turnRoots = new Set<string[]>()
+	/** Ending the work that a folder taken away may still be in. */
+	let revoking: Promise<unknown> = Promise.resolve()
 	const dropRevokedFolders = (): boolean => {
 		const live = options.projectFolders?.()
 		if (!live) return false
 		const removed = dropRevokedProjectFolders(directories, givenByApp, live)
 		// Losing the folder from the list does not stop a command that is already writing there.
-		if (removed.length > 0) subagentRuntime?.holdThreads?.()
+		if (removed.length > 0) {
+			revoking = Promise.all([jobRegistry?.killOwner(jobOwner), subagentRuntime?.holdThreads?.()])
+			revoking.catch(() => undefined)
+		}
 		for (const roots of turnRoots) {
 			for (const path of removed) {
 				const at = roots.indexOf(path)
@@ -4706,11 +4711,13 @@ export async function createAgentSession(
 		return removed.length > 0
 	}
 	const stopFolderNews = options.onProjectFoldersSent?.(() => {
+		revoking = Promise.resolve()
 		// A folder given while work runs is for that work too: it is what a card's "for this
 		// project" waits for. A sandbox's binds are fixed when a turn starts, so there it waits.
 		if (sandbox.provider) {
 			if (dropRevokedFolders()) mcpRoots.changed?.()
 		} else takeProjectFolders()
+		return revoking
 	})
 	// Called as a turn starts, before anything copies the list: the query, the sandbox binds and the
 	// environment prompt of that turn carry the folders the project has now.

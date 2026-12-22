@@ -90,6 +90,8 @@ export interface SchedulerPorts {
 	): Promise<SchedulerDone>
 	/** True while the thread's conversation exists in this process. */
 	isLive(name: string): boolean
+	/** True while a turn of the thread is starting or going. */
+	busy?(name: string): boolean
 	/** Hand text to a live thread; it wakes if it was idle. */
 	wake(name: string, text: string): Promise<SchedulerDone>
 	/** Cut a working thread's turn short; the thread stays. False when there was no turn to cut. */
@@ -108,6 +110,11 @@ export interface SchedulerPorts {
 	/** A line for the person, shown in the Overview. */
 	tell(text: string): void
 	store: ThreadStorePort
+	/**
+	 * The project whose threads these are. The saved records can hold another client's threads, which
+	 * this scheduler never loads, so it cannot change them. Absent: every record is its own.
+	 */
+	projectId?: string
 	/** Something changed that a screen may want to redraw. */
 	changed?(): void
 }
@@ -211,6 +218,7 @@ export class ThreadScheduler {
 	reload(): readonly ThreadEntry[] {
 		const restored: ThreadEntry[] = []
 		for (const saved of this.ports.store.load()) {
+			if (this.ports.projectId !== undefined && saved.projectId !== this.ports.projectId) continue
 			const entry: ThreadEntry = { ...saved, waitingOn: [...saved.waitingOn] }
 			if (
 				entry.status === 'running' ||
@@ -263,6 +271,38 @@ export class ThreadScheduler {
 		)
 	}
 
+	/**
+	 * A teammate's mail or task is about to start a turn of this thread: whether it may. A thread
+	 * that was held, is waiting or ended badly starts nothing; a finished one may when no other thread
+	 * has its files, and counts as working from here. `restore` takes that back when no turn started.
+	 */
+	admitWake(name: string): SchedulerDone<{ readonly restore: () => void }> {
+		const entry = this.entries.get(name)
+		const same = { ok: true as const, restore: () => {} }
+		if (!entry || entry.status === 'running') return same
+		if (!this.mayWake(name)) return { ok: false as const, error: `Thread "${name}" is held.` }
+		const before = entry.updatedAt
+		entry.status = 'running'
+		this.touch(entry)
+		this.persist()
+		return {
+			ok: true as const,
+			restore: () => {
+				if (entry.status !== 'running') return
+				entry.status = 'done'
+				entry.updatedAt = before
+				this.persist()
+			},
+		}
+	}
+
+	/** Whether {@link admitWake} would let a turn start. A name that is no thread is not held. */
+	mayWake(name: string): boolean {
+		const entry = this.entries.get(name)
+		if (!entry || entry.status === 'running') return true
+		return entry.status === 'done' && this.sharedHolder(entry) === undefined
+	}
+
 	/** Threads that are working or may be woken now; what the Threads tab calls running. */
 	running(): number {
 		let count = 0
@@ -271,9 +311,10 @@ export class ThreadScheduler {
 	}
 
 	/** Cut a working thread's turn short and remember that its end was asked for. */
-	private cut(name: string): void {
-		if (this.ports.interrupt(name))
-			this.expectedCancels.set(name, (this.expectedCancels.get(name) ?? 0) + 1)
+	private cut(name: string): boolean {
+		if (!this.ports.interrupt(name)) return false
+		this.expectedCancels.set(name, (this.expectedCancels.get(name) ?? 0) + 1)
+		return true
 	}
 
 	private persist(): void {
@@ -508,7 +549,8 @@ export class ThreadScheduler {
 				return
 			}
 			if (end.state === 'completed') {
-				entry.status = 'done'
+				// Mail that waited for this turn may have started the next one already: not done yet.
+				if (!this.ports.busy?.(name)) entry.status = 'done'
 				if (end.text !== undefined) entry.result = end.text
 			} else if (end.state === 'failed' && isLimitFailure(end.text)) {
 				this.hitLimit(entry, end)
@@ -834,6 +876,11 @@ export class ThreadScheduler {
 
 	/** Pause every thread that is working or waiting: the project's Pause. */
 	pauseAll(): Promise<readonly string[]> {
+		// Turns already going end now: the queue may be held by a slow start, and waiting behind it
+		// would leave them working.
+		const cut = new Set<string>()
+		for (const entry of this.entries.values())
+			if (entry.status === 'running' && this.cut(entry.name)) cut.add(entry.name)
 		return this.serial(async () => {
 			const paused: string[] = []
 			for (const entry of this.all()) {
@@ -849,7 +896,11 @@ export class ThreadScheduler {
 				entry.waitReason = undefined
 				entry.resumeAt = undefined
 				this.touch(entry)
-				if (wasRunning) this.cut(entry.name)
+				// Cut once more in case a turn began since; one cut is already counted.
+				if (wasRunning) {
+					if (cut.has(entry.name)) this.ports.interrupt(entry.name)
+					else this.cut(entry.name)
+				}
 				paused.push(entry.name)
 			}
 			this.persist()
@@ -865,7 +916,10 @@ export class ThreadScheduler {
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
 			if (entry.status === 'queued')
 				return { ok: false as const, error: `"${name}" has not started yet.` }
-			const holder = entry.status === 'done' ? this.sharedHolder(entry) : undefined
+			// Only a thread still working or held has its files. One that ended, and one paused before
+			// it ever started, may find another thread in them.
+			const released = !HOLDING.has(entry.status) || (entry.status === 'paused' && !entry.launched)
+			const holder = released ? this.sharedHolder(entry) : undefined
 			if (holder)
 				return {
 					ok: false as const,

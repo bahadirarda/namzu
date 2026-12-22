@@ -798,6 +798,7 @@
     "about": "Fields the application takes from an engine reply when they are there. Every one is optional: an older engine sends none, and an older application ignores them.",
     "namzu/agents/list.live[]": ["threadName", "takesMessages", "branch"],
     "namzu/project/threads/list.threads[]": ["waitingOn"],
+    "namzu/project/folders": ["whole"],
     "namzu/agents/read": ["copies"],
     "namzu/session/question": ["teammate"]
   },

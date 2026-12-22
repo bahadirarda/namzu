@@ -84,6 +84,8 @@ export interface TeammateEngine {
 	interrupt?(team: string, name: string): void
 	/** Whether the child's task has not ended. */
 	isRunning(team: string, name: string): boolean
+	/** True while this member must not start a turn: its mail waits, unread, until it may. */
+	held?(team: string, name: string): boolean
 	/** Show the lead's conversation something the runner decided (a refusal to relay, a shutdown answer). */
 	tellLead?(team: string, from: string, summary: string, text: string): void
 }
@@ -601,6 +603,8 @@ export class TeamRunner {
 			tracked.stopRequested
 		)
 			return
+		// Held while the hook ran: it goes idle now, whatever the hook asked.
+		if (this.engine.held?.(tracked.team, tracked.name)) feedback = undefined
 		if (feedback !== undefined && tracked.hookKept < DEFAULT_MAX_HOOK_REFUSALS) {
 			tracked.hookKept += 1
 			const turns = tracked.turns
@@ -787,6 +791,10 @@ export class TeamRunner {
 	 */
 	private async wake(tracked: Tracked): Promise<void> {
 		if (tracked.waking || tracked.state !== 'idle' || this.closed) return
+		if (this.engine.held?.(tracked.team, tracked.name)) {
+			this.schedule(tracked)
+			return
+		}
 		tracked.waking = true
 		try {
 			this.disarm(tracked.timer)
@@ -1099,6 +1107,8 @@ export class TeamRunner {
 		}
 		if (tracked.state === 'stopped')
 			throw new TeamError('unknown_recipient', `${name} was stopped and takes no more messages.`)
+		// Kept in the mailbox: the member's next look hands it over once it may start again.
+		if (this.engine.held?.(team, name)) return
 		if (tracked.state === 'inactive') {
 			try {
 				this.host.store.setMemberActive(team, name, true, this.host.limits().maxTeammates)

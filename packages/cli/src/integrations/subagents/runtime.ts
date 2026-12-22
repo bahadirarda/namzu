@@ -953,9 +953,10 @@ export interface SubagentRuntime {
 	stopThreadNamed?(name: string): boolean
 	/**
 	 * A folder was taken from the project. Nothing says which running command touches it, so every
-	 * working thread is paused (each can be resumed) and the commands the threads left running end.
+	 * working thread is paused (each can be resumed) and the commands the child agents left running
+	 * end. Settles when those turns and commands are over.
 	 */
-	holdThreads?(): void
+	holdThreads?(): Promise<void>
 	/** Pause or resume the thread behind one child; false when the child is not a thread or cannot change. */
 	setThreadPaused?(viewId: string, paused: boolean): Promise<boolean>
 	/** The conversation a thread of this name works in, while it has one in this process. */
@@ -1294,9 +1295,11 @@ export async function createSubagentRuntime(
 		jobOwnedViews.add(viewId)
 		return { backgroundJobs: opts.backgroundJobs, backgroundJobOwner: childJobOwner(viewId) }
 	}
+	const endChildJobs = async (viewId: string): Promise<void> => {
+		await opts.backgroundJobs?.killOwner(childJobOwner(viewId))
+	}
 	const stopChildJobs = (viewId: string): void => {
-		if (!opts.backgroundJobs) return
-		void opts.backgroundJobs.killOwner(childJobOwner(viewId)).catch(() => undefined)
+		void endChildJobs(viewId).catch(() => undefined)
 	}
 	const parents = new Map<TurnId, Promise<ParentRuntime>>()
 	// Status reads must not await another turn's admission. Before a gateway
@@ -3846,6 +3849,16 @@ export async function createSubagentRuntime(
 						to: target.name,
 						text: message,
 					})
+					if (threadHeld(target.name))
+						return {
+							success: true,
+							output: `Message kept for ${target.name}, which is held or has ended: it reads it only if it carries on. Do not wait for an answer.`,
+							data: {
+								task_id: teammateOwner.publicTaskId,
+								status: 'kept',
+								teammate: target.name,
+							},
+						}
 				} catch (error) {
 					return {
 						success: false,
@@ -4662,7 +4675,18 @@ export async function createSubagentRuntime(
 			if (!found) throw new Error(`${name} is not running in this conversation.`)
 			const target = found.owned.teammate
 			if (!target) throw new Error(`${name} is not a teammate.`)
-			await messageChild(found.viewId, text, target.turnId, lifetime.signal, 'parent', mail)
+			// A thread's state says it works before the turn that could change its files starts.
+			const admission = threadScheduler?.admitWake(name)
+			if (admission && !admission.ok) throw new Error(admission.error)
+			try {
+				await messageChild(found.viewId, text, target.turnId, lifetime.signal, 'parent', mail)
+			} catch (error) {
+				admission?.restore()
+				throw error
+			}
+		},
+		held(team: string, name: string) {
+			return threadHeld(name)
 		},
 		abort(team: string, name: string) {
 			const found = findTeammate(team, name)
@@ -5121,6 +5145,12 @@ export async function createSubagentRuntime(
 	let leadProject: ProjectRef | undefined
 	let threadScheduler: ThreadScheduler | undefined
 	let threadsPaused = false
+	/**
+	 * A thread that may not start a turn now: paused, waiting, ended badly, or finished while another
+	 * thread has its files. Mail to it stays unread until it may.
+	 */
+	const threadHeld = (name: string): boolean =>
+		threadScheduler?.has(name) === true && (threadsPaused || !threadScheduler.mayWake(name))
 	let settingWatch: ReturnType<typeof setInterval> | undefined
 
 	const helperKeyNow = (): string => {
@@ -5247,12 +5277,22 @@ export async function createSubagentRuntime(
 
 	const ensureThreads = (): ThreadScheduler | undefined => {
 		if (threadScheduler || !opts.overview || closed) return threadScheduler
+		// Whose threads these are. Another client's saved records in this folder are left alone.
+		const own = opts.overview.of()
+		if (!own) return undefined
 		const store = fileThreadStore(threadsFileFor(opts.cwd))
 		threadScheduler = new ThreadScheduler({
 			launch: launchThread,
 			isLive: (name) => {
 				const member = memberState(name)
 				return member !== undefined && member.state !== 'stopped'
+			},
+			busy: (name) => {
+				const team = activeTeam()
+				const found = team === undefined ? undefined : findTeammate(team, name)
+				if (!found) return false
+				const current = found.owned.gateway.getTask(found.owned.task.taskId) ?? found.owned.task
+				return found.owned.busy === true || !isTerminalAgentTaskState(current.state)
 			},
 			async wake(name, text) {
 				if (!teamRunner || leadSession === undefined || !leadContext)
@@ -5283,12 +5323,11 @@ export async function createSubagentRuntime(
 			...(opts.threads?.autoContinue ? { autoContinue: opts.threads.autoContinue } : {}),
 			tell: tellThreads,
 			store,
+			projectId: own.id,
 			changed: notifyTeam,
 		})
 		threadScheduler.reload()
-		const known = opts.overview.of()
-		if (known && !unregisterThreads)
-			unregisterThreads = registerThreadsController(controller(known.id))
+		if (!unregisterThreads) unregisterThreads = registerThreadsController(controller(own.id))
 		// A turned-off setting stops the threads the next moment, whether or not a tool is called.
 		settingWatch = setInterval(() => {
 			void settingOff()
@@ -5959,11 +5998,26 @@ export async function createSubagentRuntime(
 			if (threadsPaused) return false
 			return (await threadScheduler.resume(entry.name)).ok
 		},
-		holdThreads: () => {
-			if (!threadScheduler) return
-			void threadScheduler.pauseAll()
-			for (const [viewId, owned] of conversations)
-				if (owned.teammate && threadScheduler.has(owned.teammate.name)) stopChildJobs(viewId)
+		holdThreads: async () => {
+			const endJobs = () => Promise.all([...jobOwnedViews].map(endChildJobs))
+			const ending = endJobs()
+			const scheduler = threadScheduler
+			if (scheduler) {
+				await Promise.all([ending, scheduler.pauseAll()])
+				// A cut turn is over only once its running command is.
+				await Promise.all(
+					[...conversations.values()]
+						.filter(
+							(owned) =>
+								owned.teammate &&
+								scheduler.has(owned.teammate.name) &&
+								owned.gateway.getTask(owned.task.taskId) !== undefined,
+						)
+						.map((owned) => owned.gateway.waitForTask(owned.task.taskId)),
+				)
+			} else await ending
+			// A turn still winding down may have started one more command.
+			await endJobs()
 		},
 		launchWorkflowAgent,
 		...(computerTaskTool ? { computerTaskTool } : {}),

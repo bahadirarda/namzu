@@ -167,7 +167,7 @@ import { createDesktopSkillActions } from './desktop-host-skills.js'
 import { LIMITS_REFRESH_METHOD, type LimitsFeed } from './desktop-limits-feed.js'
 import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.js'
 import { THREADS_OPEN_METHOD } from './desktop-project-context.js'
-import { setProjectFolders } from './desktop-project-folders.js'
+import { projectFoldersSettled, setProjectFolders } from './desktop-project-folders.js'
 import { storedContextReport } from './desktop-stored-context.js'
 import { readDesktopSavedCost } from './desktop-usage-feed.js'
 import { USAGE_REPORT_METHOD, buildUsageReport, readUsageRequest } from './desktop-usage-report.js'
@@ -1952,12 +1952,17 @@ export function createDesktopHostExtensions(
 			}
 			return { cwd, trusted: true }
 		},
-		'namzu/project/folders': (params: Record<string, unknown>) => {
+		'namzu/project/folders': async (params: Record<string, unknown>) => {
 			if (text(params, 'cwd', 32768) !== cwd)
 				throw new Error('Folder list does not match this project.')
 			if (!Array.isArray(params.folders)) throw new Error('Invalid folders.')
 			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
-			return { cwd, folders: setProjectFolders(cwd, params.folders) }
+			const folders = setProjectFolders(cwd, params.folders)
+			// Answered once a removed folder is out of reach: the threads paused, their commands over.
+			await projectFoldersSettled(cwd)
+			// `whole`: this list replaces the one the engine was launched with and reaches open
+			// conversations, so the app need not restart it.
+			return { cwd, folders, whole: true }
 		},
 		'namzu/project/untrust': (params: Record<string, unknown>) => {
 			if (params.confirmed !== true || text(params, 'cwd', 32768) !== cwd)
