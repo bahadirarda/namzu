@@ -2706,14 +2706,11 @@ export function createCliAcpRuntime(
 
 	/** The plugins' command and skill folders a conversation still has on. */
 	function pluginSourcesOn(
-		sessionId: string | undefined,
 		session: Partial<Pick<AgentSession, 'plugins' | 'pluginCommandDirs' | 'pluginSkillDirs'>>,
 	) {
 		const off = new Set<string>()
 		for (const plugin of session.plugins?.list() ?? [])
 			if (plugin.status !== 'enabled') off.add(plugin.name)
-		for (const [name, enabled] of (sessionId ? pluginOverrides.get(sessionId) : undefined) ?? [])
-			if (!enabled) off.add(name)
 		const on = (source: { readonly plugin: string }) => !off.has(source.plugin)
 		return {
 			pluginCommandDirs: session.pluginCommandDirs?.filter(on) ?? [],
@@ -3172,7 +3169,7 @@ export function createCliAcpRuntime(
 						commands: await conversationCommands({
 							cwd: record.cwd,
 							skills: record.skillsConfig,
-							...pluginSourcesOn(sessionId, record.session),
+							...pluginSourcesOn(record.session),
 						}),
 						session: record.session,
 						mode: () => turn.mode,
@@ -4638,7 +4635,6 @@ export function createCliAcpRuntime(
 					cwd: trust.cwd,
 					skills: record?.skillsConfig ?? config.skills,
 					...pluginSourcesOn(
-						sessionId,
 						record?.session ?? {
 							pluginCommandDirs: files?.commands ?? [],
 							pluginSkillDirs: files?.skills ?? [],
