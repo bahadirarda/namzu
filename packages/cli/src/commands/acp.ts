@@ -88,7 +88,6 @@ import {
 	overviewFirstTurnPrompt,
 } from '../integrations/threads/first-turn.js'
 import { readLeadNews, writeLeadNews } from '../integrations/threads/lead-news.js'
-import { isLimitFailure } from '../integrations/threads/limits.js'
 import { coordinatorOn } from '../integrations/threads/overview.js'
 import type { ThreadQuestioner } from '../integrations/threads/question.js'
 import { CUT_OFF_RESULT } from '../integrations/threads/scheduler.js'
@@ -2627,13 +2626,7 @@ export function createCliAcpRuntime(
 								// A stop or a pause somebody chose, and the app closing, are not news.
 								if (completion.state === 'cancelled' || completion.stoppedBy === 'user') return
 								// A thread held by the provider's limit goes on by itself and has said so.
-								if (
-									completion.state === 'failed' &&
-									completion.viewId !== undefined &&
-									record.session.threadFields?.(completion.viewId) &&
-									isLimitFailure(completion.text)
-								)
-									return
+								if (completion.heldForLimit) return
 								mail.push({ id: ++mailNumber, text: completion.text })
 								record.saveLeadNews?.()
 								tellApp({

@@ -533,6 +533,11 @@ export class TeamRunner {
 		return this.verdictOf(this.find(team, name), outcome)
 	}
 
+	/** Whether `text` is a message the member sent the lead in the turn that just ended. */
+	saidToLead(team: string, name: string, text: string): boolean {
+		return this.find(team, name)?.sentToLead.includes(squash(text)) === true
+	}
+
 	private verdictOf(tracked: Tracked | undefined, outcome: TurnOutcome): TurnVerdict {
 		if (outcome.state === 'failed') return 'failed'
 		if (outcome.state === 'cancelled') return 'interrupted'

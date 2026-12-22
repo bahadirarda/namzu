@@ -20,9 +20,9 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { appendFile, mkdir } from 'node:fs/promises'
-import { isAbsolute, join, relative } from 'node:path'
+import { join } from 'node:path'
 import { modelUnusable } from '../computer-use/operator.js'
 import type { ScreenTask } from '../computer-use/task-routing.js'
 import type { readWorkStatus } from '../outstanding/status.js'
@@ -167,6 +167,7 @@ import {
 	threadRowFields,
 	viewOf,
 } from '../threads/controller.js'
+import { isLimitFailure } from '../threads/limits.js'
 import type { OverviewSource, ProjectRef } from '../threads/overview.js'
 import { normalizeThreadPaths } from '../threads/paths.js'
 import { PERSON_TYPED } from '../threads/person.js'
@@ -814,6 +815,8 @@ export interface SubagentCompletion {
 	readonly state: 'completed' | 'failed' | 'cancelled'
 	/** Who stopped it, when it was stopped: the operator's own stop is not news. */
 	readonly stoppedBy?: 'user' | 'parent'
+	/** A project thread that failed on the provider's limit: it is held and goes on by itself. */
+	readonly heldForLimit?: true
 	/** The result as the model reads it: the same envelope a task notification carries. */
 	readonly text: string
 }
@@ -1232,6 +1235,8 @@ export async function createSubagentRuntime(
 			Pick<BaseAgentConfig, 'env' | 'toolResultGuardrails' | 'model' | 'effort'>
 		>
 		readonly workspace: 'shared' | 'worktree'
+		/** Where in a checkout of its own the child started, when that is below its root. */
+		readonly subdirectory?: string
 		/** The permission mode word the agent's file named, kept so a continuation runs under it too. */
 		readonly declaredMode?: string
 		/** The id the model first knew this agent by; every later run keeps answering to it. */
@@ -1251,6 +1256,14 @@ export async function createSubagentRuntime(
 		admitting?: Promise<void>
 	}
 	const conversations = new Map<string, OwnedConversation>()
+	/** The newest conversation a thread of this name works in, while it has one in this process. */
+	const conversationOfThread = (name: string): string | undefined => {
+		const folded = normalizeAgentName(name)
+		let found: string | undefined
+		for (const [viewId, owned] of conversations)
+			if (owned.teammate && normalizeAgentName(owned.teammate.name) === folded) found = viewId
+		return found
+	}
 	// Every task id a visible agent has run under, to that agent's view id: a
 	// resumed agent gets a new task, and the id the model was handed first
 	// keeps naming the same agent.
@@ -1742,6 +1755,7 @@ export async function createSubagentRuntime(
 		runtime: ParentRuntime,
 		handle: TaskHandle,
 		shape?: CompletionShape,
+		heldForLimit?: boolean,
 	): void => {
 		if (closed || backgroundCompletionListeners.size === 0) return
 		if (!isTerminalAgentTaskState(handle.state)) return
@@ -1759,6 +1773,7 @@ export async function createSubagentRuntime(
 			description: shown?.description ?? String(handle.agentId),
 			state: ended,
 			...(shown?.stoppedBy ? { stoppedBy: shown.stoppedBy } : {}),
+			...(heldForLimit ? { heldForLimit: true as const } : {}),
 			text:
 				shape && 'notice' in shape
 					? shape.notice
@@ -2332,6 +2347,7 @@ export async function createSubagentRuntime(
 						},
 						...(fileAgent?.permissionMode ? { declaredMode: fileAgent.permissionMode } : {}),
 						workspace: workspace ?? 'shared',
+						...(subdirectory ? { subdirectory } : {}),
 						publicTaskId: String(task.taskId),
 						gateway,
 						task,
@@ -4561,7 +4577,13 @@ export async function createSubagentRuntime(
 		const outcome = teammateOutcome(handle)
 		let verdict = teamRunner.verdict(target.team, target.name, outcome)
 		// A thread's last words are its report. A message it sent on the way is not that report.
-		if (verdict === 'delivered' && threadScheduler?.get(target.name) && outcome.text?.trim())
+		if (
+			verdict === 'delivered' &&
+			threadScheduler?.get(target.name) &&
+			outcome.text?.trim() &&
+			// Unless those words are a message it already sent: they are not told twice.
+			!teamRunner.saidToLead(target.team, target.name, outcome.text)
+		)
 			verdict = 'answered'
 		return teammateNotice(target.name, verdict, outcome)
 	}
@@ -4591,7 +4613,17 @@ export async function createSubagentRuntime(
 		void (async () => {
 			const pending = parents.get(target.turnId)
 			const runtime = pending ? await pending.catch(() => undefined) : undefined
-			if (runtime) reportBackgroundCompletion(target.turnId, runtime, handle, shape)
+			if (runtime)
+				reportBackgroundCompletion(
+					target.turnId,
+					runtime,
+					handle,
+					shape,
+					// The same reading of the failure the scheduler holds the thread by.
+					threadScheduler?.get(target.name) !== undefined &&
+						outcome.state === 'failed' &&
+						isLimitFailure(outcome.text),
+				)
 		})()
 	}
 	const teammateFailed = (owned: OwnedConversation, error: unknown): void => {
@@ -5039,14 +5071,9 @@ export async function createSubagentRuntime(
 		const task = owned.gateway.getTask(owned.task.taskId) ?? owned.task
 		const meta = (task.workspace ?? owned.task.workspace)?.meta
 		if (meta?.backend !== 'git-worktree') return null
-		try {
-			const within = relative(realpathSync(meta.repoRoot), realpathSync(opts.cwd))
-			return within.startsWith('..') || isAbsolute(within)
-				? meta.worktreePath
-				: join(meta.worktreePath, within)
-		} catch {
-			return null
-		}
+		// The folder it was started in, as the worktree driver chose it: the repository's main
+		// checkout does not say where a linked checkout's selected folder is.
+		return join(meta.worktreePath, owned.subdirectory ?? '')
 	}
 
 	const teammateAsking = (request: {
@@ -5946,7 +5973,19 @@ export async function createSubagentRuntime(
 			const teammate = conversations.get(viewId)?.teammate
 			if (!teammate) return undefined
 			const entry = threadScheduler?.all().find((item) => item.name === teammate.name)
-			return entry ? threadRowFields(entry, threadViewOf(entry)) : undefined
+			if (!entry) return undefined
+			const fields = threadRowFields(entry, threadViewOf(entry))
+			if (conversationOfThread(teammate.name) === viewId) return fields
+			// A thread resumed in a new conversation is that one: what it asks, waits for and takes is
+			// not the earlier conversation's, which stays readable as it ended.
+			return {
+				thread: true,
+				threadName: fields.threadName,
+				takesMessages: false,
+				paused: false,
+				paths: [],
+				costUsd: fields.costUsd,
+			}
 		},
 		threadsWithoutConversation: () => {
 			// Saved threads are listed from the file even when no thread tool has run yet (after a relaunch).
@@ -5970,14 +6009,7 @@ export async function createSubagentRuntime(
 			return true
 		},
 		openThreads,
-		threadViewId: (name) => {
-			const folded = normalizeAgentName(name)
-			let found: string | undefined
-			// The newest one: a thread resumed in a new conversation is that conversation.
-			for (const [viewId, owned] of conversations)
-				if (owned.teammate && normalizeAgentName(owned.teammate.name) === folded) found = viewId
-			return found
-		},
+		threadViewId: (name) => conversationOfThread(name),
 		messageThread: async (name, text) => {
 			if (!text.trim() || text.length > 16_000)
 				throw new Error('A message must contain 1–16000 characters.')
