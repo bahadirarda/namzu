@@ -48,6 +48,8 @@ export interface PillHost {
 	create(act: (action: PillAction) => void): PillSurface
 	/** Stops the conversation's turn, as its stop button does. */
 	stop(sessionId: string): Promise<void> | void
+	/** Takes back a "Send now" that waits for the reply to stop. */
+	dropSendNow?(sessionId: string): void
 	/** Answers a pending question as the card would. Throws when it is no longer pending. */
 	answer(sessionId: string, requestId: string, response: PermissionResponse): void
 	/** Whether an application is one of Namzu's own windows. */
@@ -303,6 +305,9 @@ export class WorkingPill {
 						// The agent went on to something else, in Namzu itself or in files and commands.
 						const entry = this.active.get(event.sessionId)
 						if (entry) entry.computing = false
+						// These use the computer without the pill: a stop of all computer use ends their reply too.
+						else if (update.title === SCREEN_MOMENT_TOOL || update.title === BROWSER_WINDOW_TOOL)
+							this.entry(event.sessionId)
 					}
 				} else if (update.kind === 'turn_ended') this.end(event.sessionId)
 				break
@@ -521,6 +526,19 @@ export class WorkingPill {
 		if (this.runs().some((run) => run.sessionId === sessionId)) this.stop(sessionId)
 	}
 
+	/**
+	 * Stops every unfinished reply that has used the computer, also one the run list leaves out, and lets
+	 * nothing waiting start in its place. Resolves once the engines have answered.
+	 */
+	stopAll(): Promise<unknown> {
+		return Promise.all(
+			[...this.active.keys()].map((sessionId) => {
+				this.host.dropSendNow?.(sessionId)
+				return this.stop(sessionId)
+			}),
+		)
+	}
+
 	private tellRuns(): void {
 		if (!this.host.runs) return
 		const runs = this.runs()
@@ -589,7 +607,7 @@ export class WorkingPill {
 	}
 
 	/** Stops the conversation's turn; when the engine cannot, the pill says so instead of looking stopped. */
-	private stop(sessionId: string): void {
+	private stop(sessionId: string): Promise<void> {
 		const failed = () => {
 			const entry = this.active.get(sessionId)
 			if (!entry) return
@@ -598,9 +616,10 @@ export class WorkingPill {
 			this.render()
 		}
 		try {
-			void Promise.resolve(this.host.stop(sessionId)).catch(failed)
+			return Promise.resolve(this.host.stop(sessionId)).catch(failed)
 		} catch {
 			failed()
+			return Promise.resolve()
 		}
 	}
 

@@ -1,11 +1,13 @@
 // Namzu Computer Use: the macOS accessibility and window-capture helper of @namzu/computer-use.
 //
-// A small background app (no Dock icon) that LaunchServices starts in the person's own GUI
-// session, so the Accessibility and Screen Recording permissions belong to "Namzu Computer Use" and
-// not to a terminal or to sshd. It answers JSON lines over a unix socket (mode 0600, owner only):
+// A small background app (no Dock icon until computer use is opened, see `dock`) that LaunchServices
+// starts in the person's own GUI session, so the Accessibility and Screen Recording permissions belong
+// to "Namzu Computer Use" and not to a terminal or to sshd. It answers JSON lines over a unix socket
+// (mode 0600, owner only):
 //
 //   permissions, windows, displays, presence, snapshot, seq, wait_change, identity, resolve, act,
-//   focus, capture_window, scroll, selfcheck, quit (ends the connection), shutdown (ends the app)
+//   focus, capture_window, scroll, selfcheck, dock (a place in the Dock while this connection lasts),
+//   quit (ends the connection), shutdown (ends the app)
 //
 // Every request is {"id": n, "cmd": "...", ...}; every reply is {"id": n, "ok": true, ...} or
 // {"id": n, "ok": false, "code": "...", "message": "...", "check"?: "..."}, where "check" is a fixed word for the
@@ -279,10 +281,25 @@ func pressWindow(at point: CGPoint, passing: [pid_t] = [],
     for _ in 0..<32 {
         let id = hit(point, below)
         guard id > 0, id != below, let (entry, shown) = describe(id) else { return nil }
-        if shown, entry.layer == 0 || !passing.contains(entry.pid) { return entry }
+        if shown, entry.layer == 0 || !passing.contains(entry.pid) {
+            return onOwnDockTile(point, entry) ? nil : entry
+        }
         below = id
     }
     return nil
+}
+
+private let ownBundlePath = Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL.path
+
+/// Whether a press at `point` would go to this helper's own tile in the Dock. It is never its own target.
+private func onOwnDockTile(_ point: CGPoint, _ entry: WindowEntry) -> Bool {
+    guard bundleOf(entry.pid) == "com.apple.dock" else { return false }
+    let desktop = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(desktop, 0.2)
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(desktop, Float(point.x), Float(point.y), &hit) == .success, let hit,
+          let url = attr(hit, "AXURL") as? URL else { return false }
+    return url.standardizedFileURL.path == ownBundlePath
 }
 
 func appElement(_ pid: pid_t) -> AXUIElement {
@@ -6080,7 +6097,7 @@ private func appIconBundle(_ path: String) throws -> (String, NSObject) {
     var directory: ObjCBool = false
     guard url.pathExtension.lowercased() == "app",
           FileManager.default.fileExists(atPath: url.path, isDirectory: &directory), directory.boolValue,
-          Bundle(url: url) != nil,
+          url.path != ownBundlePath, Bundle(url: url) != nil,
           let identity = try url.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject
           else { throw appIconFailure }
     return (url.path, identity)
@@ -7696,6 +7713,11 @@ final class Connection {
                     send(["id": id, "ok": true])
                     stopHelper()
                 }
+                if cmd == "dock" {
+                    onMain { dockPresence.claim(self) }
+                    send(["id": id, "ok": true])
+                    continue
+                }
                 // Known to what is held from here, in the order the connection sent it: a stop, a release, a time
                 // limit or the end of the connection that comes after keeps it from putting anything more down.
                 let lease = liveDragToken(obj["lease"])
@@ -7737,6 +7759,7 @@ final class Connection {
         }
         // The engine ended, its process died or it closed the connection.
         inputOwner.connectionEnded(number)
+        onMain { dockPresence.ended(self) }
         // Ends a write that waits for a client that reads no more.
         shutdown(fd, SHUT_RDWR)
         writeLock.lock(); defer { writeLock.unlock() }
@@ -7744,6 +7767,76 @@ final class Connection {
         close(fd)
     }
 }
+
+/// The helper's place in the Dock and the app switcher, from when the app in which the person opened computer use
+/// asks for it (`dock`) until that connection ends. As the live session it is then an ordinary app until it is quit. It has
+/// no window: a click on it, "Show" and "Stop" are told to that connection. Everything here runs on the main thread.
+final class DockPresence: NSObject, NSApplicationDelegate {
+    private var owner: Connection?
+    private var quitting = false
+    private var shown: TimeInterval = 0
+
+    func claim(_ connection: Connection) {
+        owner = connection
+        NSApp.setActivationPolicy(.regular)
+    }
+
+    func ended(_ connection: Connection) {
+        guard owner === connection else { return }
+        owner = nil
+        if !quitting { NSApp.setActivationPolicy(.accessory) }
+    }
+
+    /// Hiding gives the front back to the app the person was in.
+    @objc private func show() {
+        guard let owner else { return }
+        NSApp.hide(nil)
+        // One click both activates and reopens.
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - shown > 0.5 else { return }
+        shown = now
+        owner.send(["event": "show"])
+    }
+
+    @objc private func stop() { owner?.send(["event": "stop"]) }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        show()
+        return false
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) { show() }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard owner != nil else { return nil }
+        let menu = NSMenu()
+        for (title, action) in [("Show", #selector(show)), ("Stop", #selector(stop))] {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        return menu
+    }
+
+    /// Quit. Everything held comes up and nothing more goes out before the owner is told. It ends the voice
+    /// session and the replies and lets go of its connection, which is waited for about a second at most.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        inputOwner.close()
+        guard let owner else { return .terminateNow }
+        if quitting { return .terminateLater }
+        quitting = true
+        owner.send(["event": "stop", "quit": true])
+        let deadline = ProcessInfo.processInfo.systemUptime + 1
+        // In the common modes, so that it fires while AppKit waits for the answer.
+        let timer = Timer(timeInterval: 0.02, repeats: true) { [self] timer in
+            guard self.owner == nil || ProcessInfo.processInfo.systemUptime >= deadline else { return }
+            timer.invalidate()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return .terminateLater
+    }
+}
+
+let dockPresence = DockPresence()
 
 var activeConnections = 0
 var lastActivity = Date()
@@ -7753,12 +7846,25 @@ let connectionLock = NSLock()
 /// or the displays change.
 func watchForHoldEnds() {
     let release: @Sendable (Notification) -> Void = { _ in inputOwner.lifecycle() }
+    // A change of the displays themselves, not of the room the Dock and menu bar leave on them: the helper's
+    // own tile can change the Dock's size, which must not take what is held.
+    let displays = {
+        NSScreen.screens.map {
+            "\($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] ?? 0) \($0.frame) \($0.backingScaleFactor)"
+        }
+    }
+    var seen = displays()
+    _ = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                               object: nil, queue: .main) { _ in
+        let now = displays()
+        guard now != seen else { return }
+        seen = now
+        inputOwner.lifecycle()
+    }
     for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
                  NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.activeSpaceDidChangeNotification] {
         _ = NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: nil, using: release)
     }
-    _ = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
-                                               object: nil, queue: nil, using: release)
 }
 
 func startServer() {
@@ -8978,6 +9084,7 @@ let stopSignals = [SIGTERM, SIGINT, SIGHUP, SIGQUIT].map { number -> DispatchSou
 }
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
+application.delegate = dockPresence
 // Every way out that runs this process's own code lets go of what is held. SIGKILL, SIGSTOP and a crash run none.
 atexit { inputOwner.close() }
 watchForHoldEnds()

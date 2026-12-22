@@ -204,6 +204,8 @@ interface ControlOptions {
 	notch(): boolean
 	/** Read before a live session that controls the screen starts. Nothing is asked for. */
 	helperPermissions?(): Promise<MacHelperStatus>
+	/** The person has computer use open here: the bar came on screen, or its check found the helper ready. */
+	opened?(): void
 	/** Whether the bar has work or a voice session under way, told when that changes. */
 	running?(active: boolean): void
 	/** The keys that stop from anywhere, as shown to the person, while they are registered. */
@@ -638,6 +640,7 @@ export class ControlBar {
 			})
 			return Promise.race([read().catch(() => undefined), late]).then((status) => {
 				if (this.panel !== p) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenUnavailable)
+				if (status?.status === 'ready') this.opened(p)
 				if (status?.status === 'ready' && !status.accessibility) {
 					this.needHelper(p)
 					throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.accessibility)
@@ -832,7 +835,11 @@ export class ControlBar {
 		call('voice-cancel', (p) => this.cancelVoice(p))
 		const helper = options.helper
 		if (helper) {
-			call('helper-check', () => helper.permissions())
+			call('helper-check', async (p) => {
+				const status = await helper.permissions()
+				if (status.status === 'ready') this.opened(p)
+				return status
+			})
 			call('helper-action', (p, action) =>
 				helper.act(action, (item) => p.window.webContents.startDrag(item)),
 			)
@@ -2269,14 +2276,27 @@ export class ControlBar {
 			p.window.hide()
 			return true
 		}
+		this.show()
+		if (p.ready) p.window.focus()
+		return true
+	}
+
+	/** Shows the bar, as a click on the helper's Dock tile asks. It never hides or stops anything, and the
+	 * keyboard stays where it is. False when there is no bar. */
+	show(): boolean {
+		const p = this.panel
+		if (!p || p.window.isDestroyed()) return false
 		p.visible = true
 		if (p.ready) {
 			if (process.platform === 'darwin') p.window.showInactive()
 			else p.window.show()
-			p.window.focus()
 		}
 		this.showState(p, p.session.state)
 		return true
+	}
+
+	private opened(p: Panel) {
+		if (this.panel === p && p.visible) this.options.opened?.()
 	}
 
 	/** The key that stops from anywhere: the work stops and a voice session ends, as two Escapes do. */
@@ -2636,7 +2656,10 @@ export class ControlBar {
 			task.close()
 			this.cancelVoice(panel)
 		})
-		win.on('show', () => panel.position.show())
+		win.on('show', () => {
+			panel.position.show()
+			this.opened(panel)
+		})
 		win.on('hide', () => {
 			if (this.panel === panel) this.clearPresentation(panel)
 			panel.position.hide()

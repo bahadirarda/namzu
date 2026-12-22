@@ -11537,6 +11537,11 @@ export class Operator {
 		// The engine stops waiting for an answer the moment it is told to stop. A card left on
 		// screen would offer an answer to nothing, so it goes now, not when the reply settles.
 	}
+	/** A stop of all computer use also takes back a "Send now" that waits for its reply to stop: what it
+	 * would have started stays queued. */
+	dropSendNow(sessionId: string): void {
+		this.conversations.get(sessionId)?.turn.setSendNowRelease(false)
+	}
 	/** Closes every open approval card of a conversation without sending an answer (a stopped reply). */
 	private withdrawPermissions(session: Conversation): void {
 		if (!session.turn.stop().length) return

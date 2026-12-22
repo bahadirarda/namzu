@@ -8,6 +8,7 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
 	focusMacDraftAtPoint,
+	holdMacDock,
 	prepareMacClearDraft,
 	prepareMacTerminalDraft,
 	readMacDraftBoundary,
@@ -1656,6 +1657,7 @@ working.pill = new WorkingPill({
 			() => process.platform === 'darwin' && settingsStore.get().screenTaskNotch,
 		),
 	stop: (sessionId) => operator.cancel(sessionId),
+	dropSendNow: (sessionId) => operator.dropSendNow(sessionId),
 	answer: (sessionId, requestId, response) =>
 		operator.respondPermission(sessionId, requestId, response),
 	own: (name) =>
@@ -2129,6 +2131,34 @@ const shortcuts = new ShortcutController(
 		controlStop: () => working.bar?.stopAll(),
 	},
 )
+/** The Mac helper's place in the Dock: held from when the person opens computer use, until they quit
+ * it there or this app ends. */
+let helperDock: (() => void) | undefined
+function holdHelperDock(): void {
+	if (process.platform !== 'darwin' || helperDock || quitting) return
+	const release = holdMacDock({
+		env: { ...process.env, NAMZU_HOME: namzuHome() },
+		show: () => {
+			if (working.bar?.show()) return
+			// As the bar's key with no bar: the app window opens one for the project it shows.
+			pendingEntries.addComputerUse()
+			deliverPending()
+		},
+		stop: (quit) => {
+			working.bar?.stopAll()
+			const stopped = working.pill?.stopAll()
+			if (!quit) return
+			// Closing the bar closes its microphone. The helper ends once it is let go of.
+			working.bar?.close()
+			helperDock = undefined
+			void Promise.resolve(stopped).finally(() => release?.())
+		},
+		ended: () => {
+			if (helperDock === release) helperDock = undefined
+		},
+	})
+	helperDock = release
+}
 const macSystemShortcuts = new MacSystemShortcuts((asked) =>
 	readMacSystemShortcuts(asked, { env: { ...process.env, NAMZU_HOME: namzuHome() } }),
 )
@@ -2994,6 +3024,7 @@ function register(): void {
 		accepted: () => settingsStore.get().voiceInputAccepted,
 		computerAllowed: (projectId) => projectAccess.computerAllowed(projectId),
 		helperPermissions: helper ? () => helper.permissions() : undefined,
+		opened: holdHelperDock,
 		running: (active) => {
 			controlBarRunning = active
 			syncShortcuts()

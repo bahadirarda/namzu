@@ -83,6 +83,7 @@ export {
 	DRAFT_OWNER_MISMATCH,
 	DRAFT_PRESS_UNCONFIRMED,
 	focusMacDraftAtPoint,
+	holdMacDock,
 	prepareMacClearDraft,
 	prepareMacTerminalDraft,
 	readMacDraftBoundary,

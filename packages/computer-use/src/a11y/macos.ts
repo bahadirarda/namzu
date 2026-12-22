@@ -2260,6 +2260,43 @@ export async function readMacHelperPermissions(
 	return permissions
 }
 
+/**
+ * Gives the Mac helper its place in the Dock and the app switcher for as long as this connection is
+ * held, for the app in which the person opened computer use. It starts a built helper and never builds
+ * one: `undefined` where there is none. `show` is a click on the tile or "Show" in its menu; `stop` is
+ * "Stop" there, or a Quit, after which the helper waits about a second for the connection to be let go
+ * and ends. `ended` says that the place is gone without the returned function having been called, also
+ * with a helper too old to have one. Returns what lets go of it.
+ */
+export function holdMacDock(options: {
+	env?: NodeJS.ProcessEnv
+	show(): void
+	stop(quit: boolean): void
+	ended(): void
+}): (() => void) | undefined {
+	const env = options.env ?? process.env
+	const paths = a11yDisabledByEnv(env) ? undefined : builtMacHelper(env)
+	if (!paths) return
+	const helper = socketProcess(() => connectMacHelper({ paths, env }))
+	helper.onExit(options.ended)
+	helper.onLine((line) => {
+		let message: { id?: unknown; ok?: unknown; event?: unknown; quit?: unknown }
+		try {
+			message = JSON.parse(line) as typeof message
+		} catch {
+			return
+		}
+		if (message.event === 'show') options.show()
+		else if (message.event === 'stop') options.stop(message.quit === true)
+		else if (message.id === 1 && message.ok !== true) {
+			helper.kill()
+			options.ended()
+		}
+	})
+	helper.write(JSON.stringify({ id: 1, cmd: 'dock' }))
+	return () => helper.kill()
+}
+
 /** A shortcut an app would register for itself: one key, named as `key` of a computer task names
  * it, and its modifiers. */
 export interface MacShortcut {
