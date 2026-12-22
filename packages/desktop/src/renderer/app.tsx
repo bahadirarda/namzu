@@ -25,7 +25,7 @@ import { applyOrdered, hasGap, rebase } from '../shared/event-order.js'
 import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
 import { type MoveConversationsResult, moveResultText } from '../shared/move-conversation.js'
-import { namedFailure } from '../shared/named-failures.js'
+import { type FailedAccount, namedFailure, signInFailure } from '../shared/named-failures.js'
 import type { NewProjectInput } from '../shared/new-project-form.js'
 import { OFFLINE_LINE, holdsSend, releaseHeld } from '../shared/offline-hold.js'
 import { isAbsoluteOutputPath, outputToProjectPath, tidyOutputPath } from '../shared/output-path.js'
@@ -7504,29 +7504,63 @@ export function App({
 			pal,
 		],
 	)
-	// What a stopped reply says: plain words with a next step; the runtime's own text sits behind Details.
-	const failedProviderLabel = activeProviders.available.find(
+	const chosenProviderLabel = activeProviders.available.find(
 		(item) => item.id === choice.provider,
 	)?.label
+	// What a stopped reply says: plain words with a next step; the runtime's own text sits behind Details.
 	const replyError =
 		thread.error ??
 		(thread.stopReason === 'error'
 			? (thread.turns[thread.turn]?.error ?? unfinishedReply)
 			: undefined)
+	// Retry runs on the model selected now. When that is not the one that stopped, say which.
+	const selectedModelId =
+		choice.model ||
+		activeProviders.available.find((item) => item.id === choice.provider)?.defaultModel ||
+		''
+	const failedTurn = thread.turns[thread.turn]
+	// The engine's typed cause belongs to the turn's own sentence, not to another one shown here.
+	const turnFailure =
+		replyError !== undefined && failedTurn?.error === replyError ? failedTurn.failure : undefined
+	const failedProvider = activeProviders.available.find(
+		(item) => item.id === (turnFailure?.providerId ?? choice.provider),
+	)
+	const failedAt = failedTurn?.endedAt ?? failedTurn?.endedTime?.at
+	// The model that was chosen when this stop was first seen, so a later switch is known.
+	const failedRoutes = useRef(new Map<string, string>())
+	const chosenRoute = `${choice.provider ?? ''}\n${selectedModelId}`
+	const failureSeen = `${sessionId}\n${thread.turn}\n${failedAt ?? ''}`
+	if (replyError !== undefined && choice.provider && !failedRoutes.current.has(failureSeen)) {
+		const original = thread.retry?.original
+		failedRoutes.current.set(
+			failureSeen,
+			original ? `${original.provider}\n${original.model}` : chosenRoute,
+		)
+	}
+	const failedRoute = failedRoutes.current.get(failureSeen)
+	const spentWindows = limitsView?.providers
+		.find((item) => item.provider === turnFailure?.providerId)
+		?.windows?.filter((window) => window.rejected || window.usedFraction >= 1)
+		.flatMap((window) => (window.resetsAt ? [window.resetsAt] : []))
 	// The last message never reached the engine: there is no saved turn to repeat, so the card says
 	// so and offers nothing but the message's own Send again.
 	const lastUnsent =
 		thread.stopReason === 'error' &&
 		[...thread.messages].reverse().find((item) => item.role === 'user')?.unsent === true
 	const replyFailures = combineStopped(
-		replyError ? describeFailure(replyError, failedProviderLabel) : undefined,
+		replyError
+			? describeFailure(replyError, failedProvider?.label, {
+					failure: turnFailure,
+					at: failedAt,
+					...(spentWindows?.length ? { resetsAt: Math.max(...spentWindows) } : {}),
+					via: failedProvider?.via,
+					switched:
+						(failedRoute !== undefined && failedRoute !== chosenRoute) ||
+						(turnFailure?.providerId !== undefined && turnFailure.providerId !== choice.provider),
+				})
+			: undefined,
 		thread.retryNotice ? describeBlockedRetry(thread.retryNotice) : undefined,
 	).map((failure) => (lastUnsent ? withoutSavedClaim(failure) : failure))
-	// Retry runs on the model selected now. When that is not the one that stopped, say which.
-	const selectedModelId =
-		choice.model ||
-		activeProviders.available.find((item) => item.id === choice.provider)?.defaultModel ||
-		''
 	const retryModel =
 		thread.retry?.original &&
 		selectedModelId &&
@@ -7554,20 +7588,29 @@ export function App({
 	// The provider sign-in Namzu keeps expired or is missing: the error card signs in on the spot and tries
 	// the failed reply again. An external engine keeps its own sign-in advice instead.
 	const failureText = savedSettings.error || rawError || project?.error || error
-	const failureReason = namedFailure(failureText)
+	// Which account the card is about: the one the engine's sentence names, or Claude when its model
+	// is chosen and nothing is set up.
+	const signInAccount: FailedAccount | undefined =
+		signInFailure(failureText)?.account ??
+		(namedFailure(failureText) === 'provider-not-configured' && choice.provider === 'anthropic'
+			? { provider: 'anthropic', label: 'Claude' }
+			: undefined)
 	const accountSignInFailed =
 		!externalHarness &&
 		!project?.lost &&
 		!restoringTabs &&
 		project?.status !== 'error' &&
-		(failureReason === 'provider-sign-in-expired' ||
-			(failureReason === 'provider-not-configured' && choice.provider === 'anthropic'))
+		signInAccount !== undefined
 	const [stillSignedOut, setStillSignedOut] = useState<string>()
 	const [modelMenuRequest, setModelMenuRequest] = useState(0)
 	const [wslHint, setWslHint] = useState<string>()
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the card showing is the whole input.
 	useEffect(() => {
-		if (!accountSignInFailed || !api.providerConnections) return
+		if (!accountSignInFailed || signInAccount?.provider !== 'anthropic') {
+			setWslHint(undefined)
+			return
+		}
+		if (!api.providerConnections) return
 		let live = true
 		void api
 			.providerConnections()
@@ -7594,10 +7637,10 @@ export function App({
 	const signedInNow = async (view: ProviderView | undefined) => {
 		if (api.providerConnections) {
 			const rows = await api.providerConnections().catch(() => undefined)
-			const row = rows?.find((item) => item.id === 'anthropic')
+			const row = rows?.find((item) => item.id === signInAccount?.provider)
 			if (row) return row.state === 'connected'
 		}
-		return Boolean(view?.available.some((item) => item.id === 'anthropic'))
+		return Boolean(view?.available.some((item) => item.id === signInAccount?.provider))
 	}
 	const accountRetry = () => {
 		// `act` clears the shown error before it runs; a re-read that changed nothing puts it back.
@@ -7619,6 +7662,7 @@ export function App({
 	}
 	const accountCard =
 		accountSignInFailed &&
+		signInAccount &&
 		api.startProviderSignIn &&
 		api.providerSignInStatus &&
 		api.cancelProviderSignIn &&
@@ -7630,6 +7674,7 @@ export function App({
 						cancelProviderSignIn: api.cancelProviderSignIn,
 						completeProviderSignIn: api.completeProviderSignIn,
 					},
+					account: signInAccount,
 					openUrl: (url: string) => void api.openExternal?.(url).catch(() => {}),
 					onSignedIn: () =>
 						act(async () => {
@@ -11276,7 +11321,7 @@ export function App({
 											key={sessionId}
 											thread={thread}
 											name={pal.name}
-											providerName={providerName(choice.provider, failedProviderLabel)}
+											providerName={providerName(choice.provider, chosenProviderLabel)}
 											intro={conversation?.palGreeting}
 											received={palOperatorMessages}
 											pending={pendingMessages(thread)}
@@ -11299,7 +11344,7 @@ export function App({
 										<>
 											{welcomeCard && project && <ProjectWelcomeCard project={project} />}
 											<ProviderNameContext.Provider
-												value={providerName(choice.provider, failedProviderLabel)}
+												value={providerName(choice.provider, chosenProviderLabel)}
 											>
 												<ProjectFilesContext.Provider value={projectFiles}>
 													<ThreadCardsContext.Provider value={threadCards}>
@@ -11439,9 +11484,16 @@ export function App({
 										model={retryModel}
 										failures={replyFailures}
 										time={stopTime}
+										repeatsWork={
+											retrySavedMessage &&
+											thread.timeline.some(
+												(entry) => entry.kind === 'tool' && entry.turn === thread.turn,
+											)
+										}
 										onAction={(action) => {
-											if (action === 'settings') openSettings('models', 'models')
-											else if (action === 'continue') void act(continueWithoutReply)
+											if (action === 'continue') void act(continueWithoutReply)
+											else if (action === 'model') setModelMenuRequest((count) => count + 1)
+											else openSettings('models', 'models')
 										}}
 										disabled={
 											thread.running ||

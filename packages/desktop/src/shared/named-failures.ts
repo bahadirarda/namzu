@@ -25,7 +25,7 @@ export const NAMED_FAILURE_SENTENCES: Record<NamedFailureReason, string> = {
 	'provider-not-configured':
 		'This model is not set up yet. Open the model list to set it up, or choose another model.',
 	'provider-sign-in-expired':
-		'Your Claude sign-in on this computer has expired. Sign in to Claude again, or choose another model.',
+		'A sign-in on this computer has expired. Sign in again, or choose another model.',
 	'provider-sign-in-unreadable':
 		'Your sign-in could not be read right now. Choose Retry setup, or sign in again.',
 	'provider-setup-unavailable':
@@ -50,6 +50,44 @@ const PROVIDER_OPERATIONS = new Set([
 	'namzu/providers/settings',
 ])
 
+/** The account a sign-in sentence of the engine is about. */
+export interface FailedAccount {
+	provider: 'anthropic' | 'codex'
+	label: 'Claude' | 'ChatGPT'
+}
+
+/** The engine's own sentences for a sign-in that no longer works. */
+const SIGN_IN_ENDED = [
+	/\bThe (?:Claude|Codex|ChatGPT) sign-in on this computer has expired\./i,
+	/\bThe (?:Claude|Codex|ChatGPT) sign-in Namzu borrowed is no longer available\./i,
+	/\b(?:Claude|ChatGPT) did not accept your sign-in\./i,
+	/\bYou are signed out of (?:Claude|ChatGPT)\./i,
+	/^[^.]{1,80} needs to be signed in again\./i,
+]
+
+/**
+ * A sign-in that ended, in the engine's own words and about the account it named. What it says to
+ * type in a terminal app (`/login`, `/auth`) is replaced by what can be done here; where another
+ * tool owns the sign-in, the sentence still says how to renew it there.
+ */
+export function signInFailure(
+	message: string,
+): { text: string; account?: FailedAccount } | undefined {
+	if (!SIGN_IN_ENDED.some((match) => match.test(message))) return undefined
+	const text = message
+		.trim()
+		.replace(/\s*Run \/login[^.]*\./i, ' Sign in again, or switch model.')
+		.replace(/\s*Choose another account with \/auth\./i, ' Sign in again, or switch model.')
+		.replace(/ or choose another provider\./i, ' or switch model.')
+		.replace(/`([^`]*)`/g, '“$1”')
+	const account: FailedAccount | undefined = /\bclaude\b/i.test(message)
+		? { provider: 'anthropic', label: 'Claude' }
+		: /\b(?:codex|chatgpt)\b/i.test(message)
+			? { provider: 'codex', label: 'ChatGPT' }
+			: undefined
+	return { text, ...(account ? { account } : {}) }
+}
+
 /**
  * The named reason for a failure of one of these reads, or undefined for any other. A message that
  * says what went wrong wins; a read that failed without saying falls back to the read's own name.
@@ -66,6 +104,8 @@ export function namedFailure(message: string, operation?: string): NamedFailureR
 
 /** The sentence for the failure of a read, or undefined when it is not one of the named ones. */
 export function namedFailureSentence(message: string, operation?: string): string | undefined {
+	const signIn = signInFailure(message)
+	if (signIn) return signIn.text
 	const reason = namedFailure(message, operation)
 	return reason ? NAMED_FAILURE_SENTENCES[reason] : undefined
 }

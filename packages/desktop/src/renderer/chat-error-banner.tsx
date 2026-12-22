@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { FailedAccount } from '../shared/named-failures.js'
 import type { DesktopApi } from '../shared/protocol.js'
 import type { SignInHelp } from './engine-setup.js'
 import { InfoIcon, XIcon } from './icons.js'
@@ -15,6 +16,8 @@ export type SignInBridge = Required<
 		| 'completeProviderSignIn'
 	>
 >
+
+const CLAUDE: FailedAccount = { provider: 'anthropic', label: 'Claude' }
 
 /** How long "Signed in" stays on the card before the failed reply is tried again. */
 export const SIGNED_IN_SHOWN_MS = 1_200
@@ -53,6 +56,8 @@ export function ChatErrorBanner({
 	 */
 	accountSignIn?: {
 		api: SignInBridge
+		/** The account that failed, signed in to here; Claude when none is named. */
+		account?: FailedAccount
 		openUrl?: (url: string) => void
 		/** Runs after the sign-in finished and "Signed in" was shown; re-reads and retries. */
 		onSignedIn: () => void | Promise<void>
@@ -75,6 +80,7 @@ export function ChatErrorBanner({
 }) {
 	// Whatever reaches the banner is a sentence for a person: a raw error passed by mistake is
 	// cleaned here, and its original moves behind Details.
+	const account = accountSignIn?.account ?? CLAUDE
 	const plain = ensurePlain(message)
 	const shown = plain.text
 	const more = details ?? plain.details
@@ -123,7 +129,7 @@ export function ChatErrorBanner({
 										setPhase('signing')
 									}}
 								>
-									{'Sign in to Claude'}
+									{`Sign in to ${account.label}`}
 								</Button>
 							)}
 							{accountSignIn && phase !== 'signed' && (
@@ -160,8 +166,8 @@ export function ChatErrorBanner({
 						{accountSignIn && phase === 'signing' && (
 							<ProviderSignIn
 								api={accountSignIn.api}
-								provider="anthropic"
-								label="Claude"
+								provider={account.provider}
+								label={account.label}
 								reload={noop}
 								disabled={false}
 								connected={false}

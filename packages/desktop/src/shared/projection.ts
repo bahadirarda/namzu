@@ -22,6 +22,7 @@ import type {
 	TurnLedgerView,
 } from './protocol.js'
 import type { AskedQuestion } from './tool-facts.js'
+import { type TurnFailure, readTurnFailure } from './turn-failure.js'
 
 type TranscriptTime = NonNullable<ChatMessage['time']>
 
@@ -68,6 +69,8 @@ export interface TurnState {
 	wake?: true
 	stopReason?: string
 	error?: string
+	/** Why the model provider stopped the turn, when the engine said; words the failure card. */
+	failure?: TurnFailure
 	reason?: string
 	result?: string
 	/** What the turn changed and what checked it, as the kernel recorded it; absent until it says. */
@@ -1050,6 +1053,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 					turnId: event.turnId,
 					endedAt: undefined,
 					error: undefined,
+					failure: undefined,
 					stopReason: undefined,
 					reason: undefined,
 					result: undefined,
@@ -1366,6 +1370,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 	if (update.result !== undefined)
 		thread = settledAnswer(thread, turn, update.result, update.messageId, observedTime(event.at))
 	const at = timestamp(event.at)
+	const failure = readTurnFailure(update.failure)
 	return {
 		...thread,
 		turns: {
@@ -1375,6 +1380,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				...(at === undefined || thread.turns[turn]?.endedAt !== undefined ? {} : { endedAt: at }),
 				stopReason: update.stopReason,
 				...(update.error ? { error: update.error } : {}),
+				...(failure ? { failure } : {}),
 				...(update.reason === undefined ? {} : { reason: update.reason }),
 				...(update.result === undefined ? {} : { result: update.result }),
 			},

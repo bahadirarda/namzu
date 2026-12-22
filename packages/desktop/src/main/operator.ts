@@ -186,6 +186,7 @@ import {
 	type MoveConversationsResult,
 	movedView,
 } from '../shared/move-conversation.js'
+import { signInFailure } from '../shared/named-failures.js'
 import { OUTCOME_NOTIFICATION, readOutcomeNotice } from '../shared/outcome-protocol.js'
 import { inTemporaryFolder, isMadeFileKind, mayOpenWithSystem } from '../shared/output-files.js'
 import type {
@@ -9474,8 +9475,8 @@ export class Operator {
 					await project.client.request('namzu/providers/models', { provider: row.id }, 4_000)
 				} catch (error) {
 					const text = error instanceof Error ? error.message : String(error)
-					if (/sign-in on this computer has expired/i.test(text))
-						reason = 'The Claude sign-in on this computer has expired'
+					const account = signInFailure(text)?.account
+					if (account) reason = `The ${account.label} sign-in on this computer no longer works`
 					else if (/sign-in could not be read/i.test(text)) reason = 'Its sign-in could not be read'
 				}
 				return { id: row.id, label: row.label, ...(reason ? { reason } : {}) }

@@ -12,6 +12,7 @@ import {
 } from './projection.js'
 import type { ChatMessage } from './protocol.js'
 import { type AskedQuestion, publicAsked, publicFacts } from './tool-facts.js'
+import { type TurnFailure, readTurnFailure } from './turn-failure.js'
 
 /** Public display metadata from the same owned, strict journal snapshot as its messages. */
 export interface HistoryMessageAnchor {
@@ -31,6 +32,8 @@ export interface HistoryTurn {
 	reason?: string
 	/** Display text from the saved failure. */
 	error?: string
+	/** The saved failure's typed cause, when a model provider stopped the reply. */
+	failure?: TurnFailure
 	/** Recorded runtime duration; not the desktop host's admission clock. */
 	durationMs?: number
 	startedAt?: number
@@ -572,10 +575,15 @@ export function restoreHistoryWork(
 			(saved.status === 'failed' || saved.status === 'paused') && typeof saved.error === 'string'
 				? saved.error.slice(0, 4000).trim()
 				: undefined
+		const failure =
+			saved.status === 'failed' || saved.status === 'paused'
+				? readTurnFailure(saved.failure)
+				: undefined
 		turnStates[turn] = {
 			turnId,
 			...(reason ? { stopReason: reason, reason } : {}),
 			...(error || saved.status === 'failed' ? { error: error || unfinishedReply } : {}),
+			...(failure ? { failure } : {}),
 			...(outcome ? { outcome } : {}),
 			...(wakeTurns.has(turnId) ? { wake: true as const } : {}),
 			...(count(saved.durationMs) ? { recordedDurationMs: saved.durationMs } : {}),

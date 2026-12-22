@@ -982,7 +982,10 @@ const TurnGroupView = memo(function TurnGroupView({
 	)
 	const described =
 		!live && !clockShownBelow && (turn?.error || turn?.stopReason === 'error')
-			? describeFailure(turn.error || unfinishedReply)
+			? describeFailure(turn.error || unfinishedReply, undefined, {
+					failure: turn.failure,
+					at: turn.endedAt ?? turn.endedTime?.at,
+				})
 			: undefined
 	const failure = described && unsentTurn ? withoutSavedClaim(described) : described
 	const retry = turn?.stopReason === 'error' && failure?.actions.includes('try-again')
