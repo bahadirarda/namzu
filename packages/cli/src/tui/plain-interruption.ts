@@ -191,19 +191,55 @@ export function isSelfMending(event: Interruption): boolean {
 	return (kind === 'network' || kind === 'server') && !refusedCertificate(event)
 }
 
+/** What the reply ran under: a sign-in, a key, or the key a helper command printed. */
+export type CredentialKind = 'sign-in' | 'key' | 'helper'
+
+/** A 401, in the words of what was refused and with the one action that replaces it. */
+function refusedCredential(
+	name: string,
+	providerId: string | undefined,
+	credential: CredentialKind | undefined,
+): Copy {
+	// This route has no key: it only signs in.
+	const kind = credential ?? (providerId === 'codex' ? 'sign-in' : 'key')
+	if (kind === 'helper') {
+		return {
+			what: `${name} did not accept the key from your apiKeyHelper.`,
+			next: 'Check what that command prints, then send again.',
+		}
+	}
+	if (kind === 'key') {
+		return {
+			what: `${name} did not accept your API key.`,
+			next: 'Run /model, press p, then k to enter a new one.',
+		}
+	}
+	if (providerId === 'anthropic' || providerId === 'codex') {
+		return {
+			what: `${providerId === 'anthropic' ? 'Claude' : 'ChatGPT'} did not accept your sign-in.`,
+			next: 'Run /login to sign in again.',
+		}
+	}
+	return {
+		what: `${name} did not accept your sign-in.`,
+		next:
+			providerId === 'm365copilot'
+				? 'Run namzu auth login m365 in a shell to sign in again.'
+				: 'Sign in again with the program that made it, or pick another provider with /model.',
+	}
+}
+
 function copyFor(
 	kind: InterruptionKind,
 	name: string,
 	event: Interruption,
 	modelId: string | undefined,
 	localAt?: string,
+	credential?: CredentialKind,
 ): Copy {
 	switch (kind) {
 		case 'auth':
-			return {
-				what: `${name} did not accept your API key.`,
-				next: 'Check it in /setup, or pick another provider with /model.',
-			}
+			return refusedCredential(name, providerIdOf(event), credential)
 		case 'permission':
 			return {
 				what: `${name} does not allow this account to use that model.`,
@@ -350,6 +386,8 @@ export interface PlainInterruptionOptions {
 	readonly model?: string
 	/** The provider's configured base URL, so a local server is named as one. */
 	readonly baseUrl?: string
+	/** What the conversation's own provider authenticates with; another provider's is not known. */
+	readonly credential?: { readonly providerId: string; readonly kind: CredentialKind }
 	/**
 	 * Where the person answers a paused reply: `keys` (default) is the
 	 * terminal, where Enter continues and a typed message answers it;
@@ -407,6 +445,7 @@ export function describePlainInterruption(
 		event,
 		kind === 'model_not_found' ? (options.model ?? modelOf(event)) : undefined,
 		kind === 'network' ? localEndpoint(providerIdOf(event), options.baseUrl) : undefined,
+		options.credential?.providerId === providerIdOf(event) ? options.credential?.kind : undefined,
 	)
 	const rawReason = event.kind === 'paused' ? event.reason : event.message
 	// The provider's own sentence: its detail field, or a message inside a JSON

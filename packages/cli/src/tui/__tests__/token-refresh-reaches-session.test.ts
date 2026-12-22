@@ -307,13 +307,16 @@ describe('a turn owns the token refresh that precedes it', () => {
 		expect(constructedTokens).toEqual(['cc-borrowed', 'cc-borrowed-fresh'])
 	})
 
-	it('cancels an uncooperative refresh before send reaches query', async () => {
+	it('stops waiting on cancel before send reaches query, and still saves the new token', async () => {
 		let requestSignal: AbortSignal | undefined
+		let answer: (response: Response) => void = () => {}
 		vi.stubGlobal(
 			'fetch',
 			vi.fn((_url: string | URL | Request, init?: RequestInit) => {
 				requestSignal = init?.signal ?? undefined
-				return new Promise<Response>(() => {})
+				return new Promise<Response>((resolve) => {
+					answer = resolve
+				})
 			}),
 		)
 		const agent = await session()
@@ -328,19 +331,23 @@ describe('a turn owns the token refresh that precedes it', () => {
 		controller.abort(cause)
 
 		await expect(within(next)).rejects.toBe(cause)
-		expect(requestSignal?.aborted).toBe(true)
-		expect(requestSignal?.reason).toBe(cause)
+		// The request has spent the refresh token, so the cancel must not reach it.
+		expect(requestSignal?.aborted).toBe(false)
+		answer(new Response(JSON.stringify({ access_token: 'cc-after-cancel' })))
+		await vi.waitFor(() => expect(stored.current?.accessToken).toBe('cc-after-cancel'))
 		expect(runCalls.queries).toHaveLength(0)
-		expect(writeStored).not.toHaveBeenCalled()
 	})
 
-	it('cancels an uncooperative refresh before durable resume reaches the kernel', async () => {
+	it('stops waiting on cancel before durable resume reaches the kernel, and still saves the new token', async () => {
 		let requestSignal: AbortSignal | undefined
+		let answer: (response: Response) => void = () => {}
 		vi.stubGlobal(
 			'fetch',
 			vi.fn((_url: string | URL | Request, init?: RequestInit) => {
 				requestSignal = init?.signal ?? undefined
-				return new Promise<Response>(() => {})
+				return new Promise<Response>((resolve) => {
+					answer = resolve
+				})
 			}),
 		)
 		const agent = await session()
@@ -357,9 +364,10 @@ describe('a turn owns the token refresh that precedes it', () => {
 		controller.abort(cause)
 
 		await expect(within(pending)).rejects.toBe(cause)
-		expect(requestSignal?.reason).toBe(cause)
+		expect(requestSignal?.aborted).toBe(false)
+		answer(new Response(JSON.stringify({ access_token: 'cc-after-cancel' })))
+		await vi.waitFor(() => expect(stored.current?.accessToken).toBe('cc-after-cancel'))
 		expect(runCalls.resumes).toHaveLength(0)
-		expect(writeStored).not.toHaveBeenCalled()
 	})
 })
 

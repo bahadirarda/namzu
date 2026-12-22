@@ -91,6 +91,7 @@ export function createMemoryVault(): CredentialVault {
 			held.set(kind, copy(replacement))
 			return { replaced: true, current: copy(replacement) }
 		},
+		checkWritable: () => undefined,
 		readAll() {
 			const all: Record<string, string> = Object.create(null)
 			for (const [key, value] of held) {

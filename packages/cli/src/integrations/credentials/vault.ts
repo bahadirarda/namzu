@@ -110,6 +110,12 @@ export interface CredentialVault {
 		expected: VaultValues[K],
 		replacement: VaultValues[K],
 	): VaultSwap<VaultValues[K]>
+	/**
+	 * Prove that an entry could be kept now, and change nothing. Throws the `CredentialStoreError`
+	 * `put` or `replaceIf` would throw. Asked before a browser is opened for a sign-in and before a
+	 * refresh token is spent; `held` is the entry about to be renewed.
+	 */
+	checkWritable<K extends SwappableVaultKind>(kind: K, held?: VaultValues[K]): void
 	/** Every typed key at once, from one read. */
 	readAll(kind: 'api-key'): Readonly<Record<string, string>>
 	/** The names held for a named kind, never a value. */

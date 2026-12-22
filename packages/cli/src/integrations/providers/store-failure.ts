@@ -5,7 +5,16 @@
  */
 
 import { cliLogger } from '../../logging.js'
-import { type CredentialFailureReason, CredentialStoreError } from './credential-store.js'
+import { checkSignInWritable } from '../credentials/index.js'
+import { CREDENTIAL_STORE_ENV, credentialStoreSelection } from '../credentials/mode.js'
+import type { SwappableVaultKind } from '../credentials/vault.js'
+import { namzuHomePath } from '../state/home.js'
+import {
+	type CredentialFailureReason,
+	CredentialStoreError,
+	credentialWorkFolder,
+	credentialsPath,
+} from './credential-store.js'
 
 /** One plain, secret-free sentence naming the class of cause. Nothing was kept in every case. */
 export function storeFailureSentence(
@@ -67,4 +76,59 @@ export function reportStoreFailure(
 		'exception.message': detail,
 	})
 	return storeFailureSentence(reason, options.folder, options.lead)
+}
+
+/** A sign-in that was not begun because its result could not be kept. The message is for the person. */
+export class SignInNotStartedError extends Error {
+	override readonly name = 'SignInNotStartedError'
+}
+
+/** The one sentence for a sign-in asked for while credential storage is switched off. */
+export function storageOffSentence(): string {
+	const where =
+		credentialStoreSelection().source === 'environment'
+			? `${CREDENTIAL_STORE_ENV}=none`
+			: 'the credentialStore setting is none'
+	return `Credential storage is switched off (${where}), so a sign-in could not be kept. Switch it on, or use an API key from an environment variable.`
+}
+
+function notKeptSentence(error: CredentialStoreError, home: string | undefined): string {
+	switch (error.reason) {
+		case 'storage-off':
+			return storageOffSentence()
+		case 'lock-held':
+			return `Another Namzu is using the sign-in store. Try again in a moment.${
+				error.lockPath ? ` If no other Namzu is running, delete ${error.lockPath}.` : ''
+			}`
+		case 'os-store-unavailable':
+			return `The operating system store (${CREDENTIAL_STORE_ENV}=os) cannot be used now, so a sign-in could not be kept. Run namzu auth status to see why, or choose file instead of os.`
+		case 'write-failed':
+		case 'lock-failed':
+		case 'not-a-directory':
+			return `Namzu cannot write in its own folder, ${namzuHomePath(home)}, so a sign-in could not be kept. Check who may write there and the free space on the disk.`
+		default:
+			return `Namzu could not confirm that ${credentialWorkFolder(credentialsPath(home))} is private to your account, so a sign-in could not be kept there.${
+				error.transient ? ' Try again in a moment.' : ''
+			}`
+	}
+}
+
+/**
+ * Refuse a sign-in whose result could not be kept, before anything is sent or a browser opens. Throws
+ * `SignInNotStartedError`.
+ */
+export function requireSignInStorage(kind: SwappableVaultKind, home?: string): void {
+	try {
+		checkSignInWritable(kind, { home })
+	} catch (error) {
+		const refusal =
+			error instanceof CredentialStoreError
+				? error
+				: new CredentialStoreError('could not prepare the store', { reason: 'write-failed' })
+		cliLogger().debug('sign-in was not started', {
+			'namzu.credential.store.sign': kind,
+			'namzu.credential.store.reason': refusal.reason,
+		})
+		throw new SignInNotStartedError(notKeptSentence(refusal, home))
+	}
 }

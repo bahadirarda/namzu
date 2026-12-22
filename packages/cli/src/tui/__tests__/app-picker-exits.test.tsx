@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { render } from 'ink-testing-library'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { MarkdownMemoryStore, type Message } from '@namzu/sdk'
 import {
@@ -542,7 +542,7 @@ describe('first-run signed-in subscriptions', () => {
 		harness.stdin.write('\r')
 		await vi.waitFor(() => expect(constructed).toEqual(['anthropic']))
 		expect(harness.lastFrame()).toContain('Choose a signed-in subscription')
-		expect(harness.lastFrame()).not.toContain('l create a Namzu sign-in')
+		expect(harness.lastFrame()).toContain('l create a Namzu sign-in')
 		candidate.resolve(sessionFixture('claude-device-session'))
 		await frameShows(harness.lastFrame, 'Set model to a-model for this conversation')
 
@@ -2527,12 +2527,17 @@ describe('subscription selection from the ready TUI', () => {
 
 			await vi.waitFor(() => expect(completeWithPastedCode).toHaveBeenCalledWith('copied-code'))
 			await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1))
-			await frameShows(harness.lastFrame, 'Set model to a-model for this conversation')
+			await frameShows(harness.lastFrame, 'Signed in to Claude. Using a-model.')
 			expect(harness.lastFrame()).not.toContain('copied-code')
 		},
 	)
 
 	it('routes /login through the Claude-or-Codex picker and starts the chosen device flow', async () => {
+		// The one-time code is the way over SSH; a local terminal signs in through the browser.
+		vi.stubEnv('SSH_CONNECTION', 'client server')
+		onTestFinished(() => {
+			vi.unstubAllEnvs()
+		})
 		const cancel = vi.fn()
 		let ownedSignal: AbortSignal | undefined
 		beginCodexLogin = async (options = {}) => {

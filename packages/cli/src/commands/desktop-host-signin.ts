@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { SignInNotStartedError } from '../integrations/providers/store-failure.js'
 import { type ProviderSignInFlow, providerSignInDrivers, providerSignOutDrivers } from './login.js'
 
 /**
@@ -149,9 +150,14 @@ export function createProviderSignInMethods(
 			try {
 				flow = await driver(attempt.owner.signal)
 				attempt.owner.signal.throwIfAborted()
-			} catch {
-				settle(attempt, { state: 'failed', reason: 'Could not start sign-in. Try again.' })
-				throw new SignInError('signin-start-failed', 'Could not start sign-in. Try again.')
+			} catch (error) {
+				// Namzu's own sentence about its store. A provider's error text stays out of here.
+				const reason =
+					error instanceof SignInNotStartedError
+						? error.message
+						: 'Could not start sign-in. Try again.'
+				settle(attempt, { state: 'failed', reason })
+				throw new SignInError('signin-start-failed', reason)
 			} finally {
 				clearTimeout(startup)
 			}

@@ -19,6 +19,7 @@ import {
 import type { CommandContext } from '../../commands/types.js'
 import { EXIT_OK, EXIT_UNAVAILABLE, EXIT_USAGE } from '../../exit-codes.js'
 import { closeSessions, refreshIndex } from '../../integrations/sessions/store.js'
+import { renewalsSaved } from '../../renewal-state.js'
 import { CLI_VERSION } from '../../version.js'
 import {
 	MANUAL_KEY_PREFIX,
@@ -532,6 +533,7 @@ export async function runNowCommand(
 			void record(code, `the run was interrupted (${signal})`)
 				.catch(() => undefined)
 				.then(() => releaseHeldSessionLeases().catch(() => undefined))
+				.then(renewalsSaved)
 				.finally(() => exit(code))
 		}
 		const handlers = (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).map(

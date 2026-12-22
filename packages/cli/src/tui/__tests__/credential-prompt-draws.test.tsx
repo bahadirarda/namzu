@@ -120,7 +120,7 @@ describe('the no-credential screen', () => {
 			'Use existing Anthropic (Claude) · Claude sign-in · this computer',
 		)
 		expect(lastFrame()).toContain('Sign in to Anthropic (Claude) · opens your browser')
-		expect(lastFrame()).toContain('Sign in to OpenAI (Codex subscription) · uses a one-time code')
+		expect(lastFrame()).toContain('Sign in to OpenAI (Codex subscription) · opens your browser')
 
 		stdin.write('\r')
 		await flush()

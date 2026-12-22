@@ -7,7 +7,7 @@
  * live agent session lives in `agent.ts`.
  */
 
-import { Box, Text, useInput, useWindowSize } from 'ink'
+import { Box, Text, useInput, useStdout, useWindowSize } from 'ink'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { explainFailure } from './plain-failure.js'
 
@@ -24,6 +24,7 @@ import {
 	signedInSubscriptionProviders,
 	unsupportedProviderMessage,
 } from '../integrations/providers/index.js'
+import { isRemoteShell } from '../integrations/providers/loopback-callback.js'
 import {
 	type CachedModelListing,
 	describeListingAge,
@@ -44,6 +45,7 @@ import {
 	sessionCredential,
 } from './credential-entry.js'
 import { fitHints } from './key-hints.js'
+import type { SignInView } from './login-prompt.js'
 import {
 	AUTO_CHOICE_ID,
 	type ModelStep,
@@ -78,6 +80,7 @@ import {
 	wrapChoiceText,
 } from './terminal-choice-text.js'
 import { terminalDisplayText } from './terminal-display.js'
+import { terminalSupportsHyperlinks, terminalWebHyperlink } from './terminal-hyperlinks.js'
 import { theme } from './theme.js'
 import { useSelectionIndex } from './use-selection-index.js'
 
@@ -152,9 +155,23 @@ export interface PickerProps {
 	readonly onLogin?: (
 		provider: SubscriptionProviderId,
 		signal: AbortSignal,
+		attempt: {
+			/** Take the code way: the person asked for it with tab. */
+			readonly useCode: boolean
+			/** Draw (or redraw) the sign-in while this promise is still pending. */
+			readonly show: (view: SignInView) => void
+		},
 	) => Promise<'awaiting-input' | 'finished' | 'failed'>
-	/** Finish the browser flow from the code/address pasted into this picker. */
-	readonly onLoginComplete?: (input: string, signal: AbortSignal) => Promise<'retry' | 'finished'>
+	/**
+	 * Finish the browser flow from the code/address pasted into this picker.
+	 * `submitted` means `onLogin` is still pending and will report the end.
+	 */
+	readonly onLoginComplete?: (
+		input: string,
+		signal: AbortSignal,
+	) => Promise<'retry' | 'finished' | 'submitted'>
+	/** Put the address or one-time code on the clipboard; resolves to what to say. */
+	readonly onCopySignIn?: (text: string, what: 'address' | 'code') => Promise<string>
 	/**
 	 * Seam for tests: how a typed key is checked. Defaulted to the real thing,
 	 * so no production caller knows this exists.
@@ -177,6 +194,8 @@ export interface PickerProps {
 	 * that needed it instead of to whichever happens to be listed first.
 	 */
 	readonly keyEntryFor?: ProviderId | null
+	/** A sign-in the person already named after `/login`: it starts with the screen. */
+	readonly startSignInFor?: SubscriptionProviderId | null
 	/**
 	 * Why this picker is open, printed on it.
 	 *
@@ -434,8 +453,10 @@ export function Picker({
 	onCredential,
 	onLogin,
 	onLoginComplete,
+	onCopySignIn,
 	verify = verifyCredential,
 	keyEntryFor,
+	startSignInFor,
 	notice,
 	cancelExits = false,
 }: PickerProps) {
@@ -529,6 +550,7 @@ export function Picker({
 		readonly step: ModelStep | undefined
 		readonly returnToProviders: boolean
 	} | null>(null)
+	const { stdout } = useStdout()
 	const [loginPhase, setLoginPhase] = useState(initialView === 'subscriptions')
 	useEffect(() => {
 		setLoginPhase(initialView === 'subscriptions')
@@ -539,6 +561,11 @@ export function Picker({
 		readonly value: string
 		readonly status: 'starting' | 'typing' | 'checking'
 		readonly problem?: string
+		/** What to draw, once the sign-in has an address. */
+		readonly view?: SignInView
+		/** What ctrl+x last did. */
+		readonly copied?: string
+		readonly useCode?: boolean
 	} | null>(null)
 	// Key entry. `value` is the secret and never leaves this component except as
 	// a mask or as the credential handed to `onCredential`.
@@ -759,13 +786,19 @@ export function Picker({
 		try {
 			const disposition = await onLoginComplete(entry.value, operation.controller.signal)
 			if (!ownsOperation(operation)) return
+			// The field stays on "Finishing sign-in…" until `onLogin` resolves.
+			if (disposition === 'submitted') return
 			if (disposition === 'retry') {
-				setLoginEntry({
+				setLoginEntry((current) => ({
 					...entry,
+					...(current?.view ? { view: current.view } : {}),
+					// Emptied: the next paste would otherwise be added to the refused one, unseen.
+					value: '',
 					status: 'typing',
-					problem:
-						'That value could not finish this sign-in. Check the address or code and try again.',
-				})
+					problem: entry.value.includes('code_challenge=')
+						? 'That is the sign-in address. Open it in your browser.'
+						: 'That value could not finish this sign-in. Check the address or code and try again.',
+				}))
 				return
 			}
 			finishOperation(operation)
@@ -789,7 +822,7 @@ export function Picker({
 	 * failure sentence to drift apart. It is one operation either way, so an esc
 	 * from either leaves nothing running behind the screen.
 	 */
-	const startSignIn = (entry: ProviderRegistryEntry): void => {
+	const startSignIn = (entry: ProviderRegistryEntry, useCode = false): void => {
 		if (!entry.subscriptionLogin) return
 		if (!onLogin) {
 			setErrorHint('Subscription sign-in is not available on this screen.')
@@ -797,16 +830,35 @@ export function Picker({
 		}
 		const operation = beginOperation()
 		setPathVendor(null)
-		setLoginEntry({ entry, value: '', status: 'starting' })
-		void onLogin(entry.id as SubscriptionProviderId, operation.controller.signal)
+		setLoginEntry({ entry, value: '', status: 'starting', useCode })
+		void onLogin(entry.id as SubscriptionProviderId, operation.controller.signal, {
+			useCode,
+			show: (view) => {
+				if (!ownsOperation(operation)) return
+				setLoginEntry((current) => ({
+					entry,
+					value: current?.value ?? '',
+					status:
+						view.finishing || current?.status === 'checking'
+							? 'checking'
+							: view.paste
+								? 'typing'
+								: 'starting',
+					view,
+					...(current?.problem ? { problem: current.problem } : {}),
+					...(current?.copied ? { copied: current.copied } : {}),
+				}))
+			},
+		})
 			.then((disposition) => {
 				if (!ownsOperation(operation)) return
 				if (disposition === 'awaiting-input') {
-					setLoginEntry({
+					setLoginEntry((current) => ({
 						entry,
 						value: '',
 						status: 'typing',
-					})
+						...(current?.view ? { view: current.view } : {}),
+					}))
 					return
 				}
 				finishOperation(operation)
@@ -854,11 +906,33 @@ export function Picker({
 		startSignIn(path.entry)
 	}
 
+	// A service named after `/login`: its sign-in starts with the screen.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: started once per request; `startSignIn` is a new function on every render.
+	useEffect(() => {
+		if (startSignInFor) startSignIn(PROVIDER_REGISTRY[startSignInFor])
+	}, [startSignInFor])
+
 	useInput((input, key) => {
 		if (loginEntry) {
 			if (key.escape) {
 				invalidateOperation()
 				setLoginEntry(null)
+				return
+			}
+			const view = loginEntry.view
+			if (key.ctrl && (input === 'x' || input === 'X')) {
+				const what = view?.userCode ? 'code' : 'address'
+				const text = view?.userCode ?? view?.url
+				if (!text || !onCopySignIn) return
+				void onCopySignIn(text, what).then((copied) =>
+					setLoginEntry((current) =>
+						current?.view?.url === view?.url && current ? { ...current, copied } : current,
+					),
+				)
+				return
+			}
+			if (key.tab && view?.switchHint && loginEntry.status !== 'checking') {
+				startSignIn(loginEntry.entry, true)
 				return
 			}
 			if (loginEntry.status !== 'typing') return
@@ -974,16 +1048,14 @@ export function Picker({
 		// own choices, so the cursor indexes those rather than these rows, and a
 		// key read through it would name a provider nobody chose.
 		// `l` starts a Namzu-owned subscription sign-in from the general provider
-		// screen as well as the empty one. The already-signed-in choice deliberately
-		// omits it: external auth exists there, and a newly stored credential would
-		// lose to that external source on the required discovery re-read.
+		// screen, the empty one and the choice between sign-ins already here: a new
+		// sign-in is used ahead of the ones borrowed from other programs.
 		const loginTarget = keyEntryFor ? PROVIDER_REGISTRY[keyEntryFor] : undefined
 		// Sign-in is an alternative to every provider source, including an API key
 		// or local server that discovery happened to find. Hiding `l` on a
 		// populated first-run list made those optional sources act like a decision
 		// the operator had already made. The model step remains model-only.
-		const canLogin =
-			onLogin !== undefined && modelPhase === null && selectionKind !== 'signed-in-subscription'
+		const canLogin = onLogin !== undefined && modelPhase === null
 		if (canLogin && (input === 'l' || input === 'L')) {
 			invalidateOperation()
 			setLoginPhase(true)
@@ -1245,48 +1317,90 @@ export function Picker({
 		) : null
 
 	if (loginEntry) {
-		const waitsForDeviceApproval = loginEntry.entry.subscriptionLogin === 'device'
+		const { view } = loginEntry
 		const painted = loginEntry.value
 			? `${'•'.repeat(Math.min(loginEntry.value.length, 32))}${loginEntry.value.length > 32 ? '…' : ''}`
 			: '(nothing pasted yet)'
+		const hints = fitHints(
+			[
+				...(view?.paste !== false ? [{ text: 'enter apply', rank: 2 }] : []),
+				...(view && onCopySignIn
+					? [
+							{
+								text: `ctrl+x copy ${view.userCode ? 'code' : 'address'}`,
+								short: 'ctrl+x copy',
+								rank: 4,
+							},
+						]
+					: []),
+				...(view?.switchHint ? [{ text: view.switchHint, short: 'tab code', rank: 3 }] : []),
+				{ text: 'esc cancel', rank: 5 },
+			],
+			contentWidth,
+		)
+		const linked = terminalSupportsHyperlinks(process.env, stdout.isTTY === true)
 		return (
-			<Box flexDirection="column" borderStyle="round" borderColor={theme.border.focus} paddingX={1}>
-				{buildNoticeBox()}
-				<Text color={theme.accent.system} bold>
-					Complete {loginEntry.entry.label} sign-in
-				</Text>
-				{waitsForDeviceApproval ? (
-					<>
-						<Text color={theme.text.muted}>Approve the code shown above in your browser.</Text>
-						<Text color={theme.text.muted}>{fitHints(['esc cancel'], contentWidth)}</Text>
-					</>
-				) : (
-					<>
-						<Text color={theme.text.muted}>
-							Paste the authorization code, or the finished browser address.
-						</Text>
-						<Text color={theme.text.muted}>
-							{fitHints(['enter apply', 'esc cancel'], contentWidth)}
-						</Text>
+			<Box flexDirection="column">
+				<Box
+					flexDirection="column"
+					borderStyle="round"
+					borderColor={theme.border.focus}
+					paddingX={1}
+				>
+					{buildNoticeBox()}
+					<Text color={theme.accent.system} bold>
+						Complete {loginEntry.entry.label} sign-in
+					</Text>
+					{view ? (
+						<WrappedLines text={view.lead} width={contentWidth} color={theme.text.muted} />
+					) : null}
+					<Text color={theme.text.muted}>{hints}</Text>
+					{view?.paste !== false && loginEntry.status !== 'starting' ? (
 						<Box paddingTop={1}>
 							<Text color={loginEntry.value ? theme.text.primary : theme.text.muted}>
 								{painted}
 							</Text>
 						</Box>
-					</>
-				)}
-				<Box paddingTop={1} flexDirection="column">
-					{loginEntry.status === 'starting' ? (
-						<Text color={theme.text.muted}>
-							{waitsForDeviceApproval
-								? 'Waiting for browser approval…'
-								: 'Starting browser sign-in…'}
-						</Text>
-					) : loginEntry.status === 'checking' ? (
+					) : null}
+					{loginEntry.status === 'checking' ? (
 						<Text color={theme.text.muted}>Finishing sign-in…</Text>
+					) : loginEntry.status === 'starting' ? (
+						<Text color={theme.text.muted}>
+							{!view
+								? loginEntry.entry.id === 'codex' && (loginEntry.useCode || isRemoteShell())
+									? 'Getting a code…'
+									: 'Starting browser sign-in…'
+								: 'Waiting for browser approval…'}
+						</Text>
+					) : null}
+					{view?.note ? (
+						<WrappedLines text={view.note} width={contentWidth} color={theme.status.warn} />
 					) : null}
 					{loginEntry.problem ? <Text color={theme.status.warn}>{loginEntry.problem}</Text> : null}
+					{loginEntry.copied ? (
+						<WrappedLines text={loginEntry.copied} width={contentWidth} color={theme.text.muted} />
+					) : null}
 				</Box>
+				{view ? (
+					// Outside the border: a selection with the mouse picks up no frame characters.
+					<Box flexDirection="column" paddingTop={1}>
+						<Text color={theme.text.muted}>Address:</Text>
+						{wholePieces(view.url, contentWidth).map((piece, at) => (
+							// biome-ignore lint/suspicious/noArrayIndexKey: pieces of one address have no identity beyond their order.
+							<Text key={at} color={theme.text.primary}>
+								{(linked ? terminalWebHyperlink(piece, view.url) : null) ?? piece}
+							</Text>
+						))}
+						{view.userCode ? (
+							<Box flexDirection="column" paddingTop={1}>
+								<Text color={theme.text.muted}>One-time code:</Text>
+								<Text color={theme.text.primary} bold>
+									{view.userCode}
+								</Text>
+							</Box>
+						) : null}
+					</Box>
+				) : null}
 			</Box>
 		)
 	}
@@ -1438,11 +1552,7 @@ export function Picker({
 							{index === cursor ? '❯' : ' '} {index + 1}.{' '}
 							{choice.kind === 'existing'
 								? `Use existing ${choice.detected.entry.label} · ${describeSource(choice.detected)}`
-								: `Sign in to ${choice.entry.label} · ${
-										choice.entry.subscriptionLogin === 'device'
-											? 'uses a one-time code'
-											: 'opens your browser'
-									}`}
+								: `Sign in to ${choice.entry.label} · ${signInHow(choice.entry)}`}
 						</Text>
 					))}
 				</Box>
@@ -1563,9 +1673,7 @@ export function Picker({
 						},
 					]
 				: []),
-			...(onLogin && selectionKind !== 'signed-in-subscription'
-				? [{ text: 'l create a Namzu sign-in', short: 'l sign-in', rank: 3 }]
-				: []),
+			...(onLogin ? [{ text: 'l create a Namzu sign-in', short: 'l sign-in', rank: 3 }] : []),
 			...(onSetup ? [{ text: 's provider setup', short: 's setup', rank: 3 }] : []),
 			cancelExits
 				? { text: 'esc or ctrl+c exit', short: 'esc exit', rank: 5 }
@@ -2492,10 +2600,20 @@ function describePath(path: VendorPath): string {
 		case 'credential':
 			return `Enter an API key for ${path.entry.label} · ${credentialNeed(path.entry)}`
 		case 'sign-in':
-			return `Sign in to ${path.entry.label} · ${
-				path.entry.subscriptionLogin === 'device' ? 'uses a one-time code' : 'opens your browser'
-			}`
+			return `Sign in to ${path.entry.label} · ${signInHow(path.entry)}`
 	}
+}
+
+/** How a new sign-in starts from here. Over SSH, the Codex browser cannot return. */
+function signInHow(entry: ProviderRegistryEntry): string {
+	return entry.id === 'codex' && isRemoteShell() ? 'uses a one-time code' : 'opens your browser'
+}
+
+/** An address cut only where the row ends: nothing is added to or dropped from it. */
+function wholePieces(text: string, width: number): string[] {
+	const pieces: string[] = []
+	for (let at = 0; at < text.length; at += width) pieces.push(text.slice(at, at + width))
+	return pieces
 }
 
 function describeSource(d: DetectedProvider): string {

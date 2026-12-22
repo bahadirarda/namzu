@@ -1,6 +1,10 @@
 /** Refresh for a Codex credential owned by Namzu's credential store. */
 
-import { readStoredCodexCredential, replaceStoredCodexCredential } from '../credentials/index.js'
+import {
+	checkSignInWritable,
+	readStoredCodexCredential,
+	replaceStoredCodexCredential,
+} from '../credentials/index.js'
 import { CODEX_AUTH_ORIGIN, CODEX_OAUTH_CLIENT_ID } from './codex-device-login.js'
 import { type StoredCodexCredential, sameCodexCredential } from './credential-store.js'
 import { type CodexOAuthCredential, codexCredentialFromTokens } from './harness-credentials.js'
@@ -8,9 +12,18 @@ import {
 	CredentialPublicationError,
 	CredentialRefreshRejectedError,
 	CredentialWithdrawnError,
+	RENEWAL_MARGIN_MS,
 } from './oauth.js'
-
-const REFRESH_WINDOW_MS = 5 * 60_000
+import {
+	CHATGPT_NOT_RENEWED,
+	SignInRenewalError,
+	noteDeadGrant,
+	renewSignIn,
+	renewalLockPath,
+	spendAndSave,
+	storeProblem,
+	wasRefused,
+} from './sign-in-renewal.js'
 
 export interface StoredCodexRefreshOptions {
 	readonly home?: string
@@ -18,6 +31,9 @@ export interface StoredCodexRefreshOptions {
 	readonly authOrigin?: string
 	readonly now?: number
 }
+
+/** One renewal request, including its response body, may take this long. */
+const REQUEST_LIMIT_MS = 30_000
 
 function asRecord(value: unknown): Record<string, unknown> | null {
 	return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null
@@ -38,23 +54,44 @@ async function withSignal<T>(operation: PromiseLike<T>, signal: AbortSignal): Pr
 	}
 }
 
-/** True when `credential` should be refreshed before use. */
+/** True when `credential` should be refreshed before use: it lapses soon, or the service refused it. */
 export function codexCredentialIsDue(
-	credential: { readonly expiresAt?: number },
+	credential: Pick<CodexOAuthCredential, 'accessToken' | 'expiresAt'>,
 	now: number = Date.now(),
 ): boolean {
-	return credential.expiresAt !== undefined && credential.expiresAt - now <= REFRESH_WINDOW_MS
+	return (
+		(credential.expiresAt !== undefined && credential.expiresAt - now <= RENEWAL_MARGIN_MS) ||
+		wasRefused(credential.accessToken)
+	)
 }
+
+/** Whether a renewal that cannot be made now may be skipped: the token it was for still works. */
+export function codexCredentialStillWorks(
+	credential: Pick<CodexOAuthCredential, 'accessToken' | 'expiresAt'>,
+	now: number = Date.now(),
+): boolean {
+	return (
+		(credential.expiresAt === undefined || credential.expiresAt > now) &&
+		!wasRefused(credential.accessToken)
+	)
+}
+
+/** Refusals that say this refresh token is spent or withdrawn, whatever a retry does. */
+const DEAD_GRANT_CODES: ReadonlySet<unknown> = new Set([
+	'invalid_grant',
+	'refresh_token_reused',
+	'refresh_token_invalidated',
+])
 
 /**
  * Spend `current`'s refresh grant at the authorization server and return the
  * successor, which must belong to the same ChatGPT account. Writes nothing:
  * the caller decides where the successor is published. Shared by the stored
- * credential and by a private per-account Codex home.
+ * credential and by a private per-account Codex home. It takes no caller
+ * signal: once it is sent, only its own limit ends it (`sign-in-renewal.ts`).
  */
 export async function requestCodexRefresh(
 	current: CodexOAuthCredential,
-	signal: AbortSignal | undefined,
 	options: Pick<StoredCodexRefreshOptions, 'fetch' | 'authOrigin'> = {},
 ): Promise<CodexOAuthCredential> {
 	if (!current.refreshToken) {
@@ -62,8 +99,7 @@ export async function requestCodexRefresh(
 			'The Codex subscription expired without a refresh grant. Sign in again.',
 		)
 	}
-	const deadline = AbortSignal.timeout(30_000)
-	const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline
+	const limit = AbortSignal.timeout(REQUEST_LIMIT_MS)
 	let response: Response
 	try {
 		response = await withSignal(
@@ -80,29 +116,29 @@ export async function requestCodexRefresh(
 						grant_type: 'refresh_token',
 						refresh_token: current.refreshToken,
 					}),
-					signal: requestSignal,
+					signal: limit,
 				},
 			),
-			requestSignal,
+			limit,
 		)
-	} catch {
-		signal?.throwIfAborted()
-		throw new CredentialPublicationError()
+	} catch (error) {
+		throw new SignInRenewalError(CHATGPT_NOT_RENEWED, { cause: error })
 	}
-	signal?.throwIfAborted()
 	if (!response.ok) {
 		if (response.status === 400 || response.status === 401) {
-			const failure = await refreshResponseBody(response, requestSignal, signal)
-			const code = asRecord(failure?.error)?.code ?? failure?.error
-			if (code === 'invalid_grant' || code === 'refresh_token_reused') {
-				throw new CredentialRefreshRejectedError()
+			const failure = await refreshResponseBody(response, limit)
+			if (DEAD_GRANT_CODES.has(asRecord(failure?.error)?.code ?? failure?.error)) {
+				throw new CredentialRefreshRejectedError('ChatGPT')
 			}
+		}
+		if (response.status === 408 || response.status === 429 || response.status >= 500) {
+			throw new SignInRenewalError(CHATGPT_NOT_RENEWED)
 		}
 		throw new CredentialWithdrawnError(
 			`The Codex subscription could not be refreshed (HTTP ${response.status}). Sign in again.`,
 		)
 	}
-	const body = await refreshResponseBody(response, requestSignal, signal)
+	const body = await refreshResponseBody(response, limit)
 	if (!body) {
 		throw new CredentialWithdrawnError(
 			'The Codex refresh service returned an invalid credential. Sign in again.',
@@ -110,6 +146,15 @@ export async function requestCodexRefresh(
 	}
 	const accessToken = body.access_token
 	const refreshToken = body.refresh_token
+	// The credential below is stamped with the account asked for, so a token that names another
+	// account is only visible in its claims.
+	const claimed =
+		typeof accessToken === 'string' ? codexCredentialFromTokens({ accessToken }) : null
+	if (claimed && claimed.accountId !== current.accountId) {
+		throw new CredentialWithdrawnError(
+			'The refreshed sign-in belongs to a different account. Add this account again.',
+		)
+	}
 	const refreshed =
 		typeof accessToken === 'string'
 			? codexCredentialFromTokens({
@@ -128,15 +173,11 @@ export async function requestCodexRefresh(
 
 async function refreshResponseBody(
 	response: Response,
-	requestSignal: AbortSignal,
-	signal?: AbortSignal,
+	limit: AbortSignal,
 ): Promise<Record<string, unknown> | null> {
 	try {
-		const body = await withSignal(response.json(), requestSignal)
-		signal?.throwIfAborted()
-		return asRecord(body)
+		return asRecord(await withSignal(response.json(), limit))
 	} catch {
-		signal?.throwIfAborted()
 		return null
 	}
 }
@@ -146,40 +187,88 @@ export async function ensureFreshStoredCodexCredential(
 	options: StoredCodexRefreshOptions = {},
 ): Promise<StoredCodexCredential> {
 	signal?.throwIfAborted()
-	let current = readStoredCodexCredential(options.home)
-	if (!current) {
+	const { home, now } = options
+	const read = (): StoredCodexCredential => {
+		const stored = readStoredCodexCredential(home)
+		if (stored) return stored
 		throw new CredentialWithdrawnError(
 			'The Codex subscription Namzu stored was removed. Sign in again or choose another provider.',
 		)
 	}
-	let refreshed: CodexOAuthCredential
-	for (let attempt = 0; ; attempt++) {
-		if (!codexCredentialIsDue(current, options.now)) return current
-		try {
-			refreshed = await requestCodexRefresh(current, signal, options)
-		} catch (error) {
-			if (!(error instanceof CredentialRefreshRejectedError)) throw error
-			signal?.throwIfAborted()
-			const latest = readStoredCodexCredential(options.home)
-			if (!latest || sameCodexCredential(latest, current)) throw error
-			if (!codexCredentialIsDue(latest, options.now)) return latest
-			if (attempt === 1 || !latest.refreshToken || latest.refreshToken === current.refreshToken) {
-				throw error
+	const found = read()
+	if (!codexCredentialIsDue(found, now)) return found
+	const lockPath = renewalLockPath('chatgpt', { home })
+
+	const renew = async (): Promise<StoredCodexCredential> => {
+		// Read with the lock held: another process may have renewed it a moment ago.
+		let current = read()
+		for (let attempt = 0; ; attempt++) {
+			if (!codexCredentialIsDue(current, now)) return current
+			if (current.refreshToken) {
+				const held = current
+				const problem = await storeProblem(() =>
+					checkSignInWritable('chatgpt-sign-in', { home, held }),
+				)
+				if (problem) {
+					if (codexCredentialStillWorks(current, now)) return current
+					throw problem
+				}
 			}
-			current = latest
-			continue
+			// The last moment a cancel can still stop the renewal.
+			signal?.throwIfAborted()
+			const spent = current
+			try {
+				return await spendAndSave(
+					{ lockPath, refreshToken: spent.refreshToken ?? '' },
+					() => requestCodexRefresh(spent, options),
+					(refreshed) => publishRefreshed(spent, refreshed, home),
+				)
+			} catch (error) {
+				if (error instanceof SignInRenewalError && codexCredentialStillWorks(current, now)) {
+					return current
+				}
+				if (!(error instanceof CredentialRefreshRejectedError)) throw error
+				const latest = readStoredCodexCredential(home)
+				if (latest && sameCodexCredential(latest, current)) {
+					noteDeadGrant('chatgpt', spent.refreshToken ?? '', home)
+				}
+				if (!latest || sameCodexCredential(latest, current)) throw error
+				if (!codexCredentialIsDue(latest, now)) return latest
+				if (attempt === 1 || !latest.refreshToken || latest.refreshToken === current.refreshToken) {
+					throw error
+				}
+				current = latest
+			}
 		}
-		break
 	}
-	signal?.throwIfAborted()
+	return renewSignIn({
+		lockPath,
+		signal,
+		stillUsable: () => {
+			const current = readStoredCodexCredential(home)
+			return current && codexCredentialStillWorks(current, now) ? current : undefined
+		},
+		run: renew,
+	})
+}
+
+function publishRefreshed(
+	expected: StoredCodexCredential,
+	refreshed: CodexOAuthCredential,
+	home: string | undefined,
+): StoredCodexCredential {
 	let result: ReturnType<typeof replaceStoredCodexCredential>
 	try {
-		result = replaceStoredCodexCredential(current, refreshed, options.home)
+		result = replaceStoredCodexCredential(expected, refreshed, home)
 	} catch (error) {
 		throw new CredentialPublicationError({ cause: error })
 	}
 	if (!result.replaced) {
-		if (!result.current) throw new CredentialWithdrawnError()
+		if (!result.current) {
+			throw new CredentialWithdrawnError(
+				'You are signed out of ChatGPT. Run /login to sign in again.',
+			)
+		}
 		return result.current
 	}
 	return refreshed

@@ -379,7 +379,7 @@ export type SlashAction =
 	 * The distinction is `pasted`, and this module decides it (see
 	 * `isCompletionArgument`) so App never has to parse an argument.
 	 */
-	| { kind: 'login'; pasted?: string }
+	| { kind: 'login'; pasted?: string; provider?: 'anthropic' | 'codex' }
 	| { kind: 'logout'; target?: 'anthropic' | 'codex' | 'google' | 'all' | ApiKeyLogoutTarget }
 	/**
 	 * `/auth`: choose the account this conversation runs on, or add one. Bare
@@ -904,6 +904,13 @@ export function slashTiming(
 		return now ? 'now' : 'queue'
 	}
 	return user ? 'queue' : 'now'
+}
+
+/** The subscription `/login <word>` names, or nothing when the word is not one. */
+function loginProvider(word: string): 'anthropic' | 'codex' | undefined {
+	if (word === 'claude' || word === 'anthropic') return 'anthropic'
+	if (word === 'codex' || word === 'chatgpt') return 'codex'
+	return undefined
 }
 
 /** Old hyphenated spellings. They run nothing; each names the one new spelling. */
@@ -1911,15 +1918,19 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		modelRun: 'never',
 		description: 'Sign in with a Claude or Codex subscription.',
 		help: {
-			usage: ['/login', '/login <callback-address-or-code>'],
+			usage: ['/login', '/login claude', '/login codex', '/login <callback-address-or-code>'],
 			details: [
-				'Start sign-in with /login, then paste the callback address or code when requested.',
+				'/login claude and /login codex start that sign-in; /login alone asks which. Paste the callback address or code when requested.',
 			],
 		},
-		action: (_ctx, args) =>
-			isCompletionArgument(args)
+		action: (_ctx, args) => {
+			// A service's name starts its sign-in. It is never sent anywhere as a code.
+			const named = loginProvider(args.join(' ').trim().toLowerCase())
+			if (named) return { kind: 'login', provider: named }
+			return isCompletionArgument(args)
 				? { kind: 'login', pasted: args.join(' ').trim() }
-				: { kind: 'login' },
+				: { kind: 'login' }
+		},
 	},
 	{
 		name: 'auth',

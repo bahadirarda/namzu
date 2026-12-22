@@ -333,12 +333,15 @@ describe('a sign-in that could not be stored says why, and logs the reason', () 
 			},
 			'warn',
 		)
-		// The folder is a link: the store refuses it as "not a real folder" before a byte is written.
+		// The folder becomes a link while the person is in the browser (one that is a link already is
+		// refused before the sign-in starts): the store refuses it as "not a real folder" before a byte
+		// is written.
 		const elsewhere = mkdtempSync(join(tmpdir(), 'namzu-m365-elsewhere-'))
 		try {
+			const login = open()
+			removeTempDir(m365CredentialFolder(home))
 			mkdirSync(dirname(m365CredentialFolder(home)), { recursive: true })
 			symlinkSync(elsewhere, m365CredentialFolder(home), 'dir')
-			const login = open()
 			const address = await authority.browse(login.url)
 			const outcome = await login.completeWithAddress(address)
 			expect(outcome.ok).toBe(false)

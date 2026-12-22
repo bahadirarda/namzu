@@ -62,6 +62,7 @@ import {
 import { hardStopReason } from '../../integrations/subagents/hard-stop.js'
 import { unattendedTeams } from '../../integrations/teams/unattended.js'
 import { cliLogger, createStderrSink, installCliLogging } from '../../logging.js'
+import { renewalsSaved } from '../../renewal-state.js'
 import type { AgentEvent } from '../../tui/agent.js'
 import { describeTurnInterruption, retryAfterMs } from '../../tui/turn-interruption.js'
 import { CLI_VERSION } from '../../version.js'
@@ -845,6 +846,7 @@ export async function runFire(
 					}),
 				])
 				if (closeTimer !== undefined) clearTimeout(closeTimer)
+				await renewalsSaved()
 				exit(1)
 			})()
 		},

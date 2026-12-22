@@ -39,17 +39,20 @@
  * Re-verified by capturing the exact URL emitted by the installed owner client
  * (`claude auth login --claudeai`) on 2026-08-23. Its live production
  * contract uses the CAI authorize endpoint, the platform token endpoint and
- * the platform callback below. That client does not offer a loopback redirect
- * on this flow. A localhost callback may be valid OAuth in general, but it is
- * not registered for this client identity; sending one makes the consent page
- * refuse the request before sign-in.
+ * the platform callback below.
+ *
+ * A local terminal now asks for `http://localhost:<port>/callback` first
+ * (`subscription-login.ts`). That capture did not show such a redirect, and no
+ * real sign-in from Namzu has confirmed that the server accepts it; other public
+ * clients of this identity use it. If the consent page refuses it, the person
+ * switches to the callback below, and this note and the default must change.
  */
 
 export const OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e'
 export const OAUTH_TOKEN_URL = 'https://platform.claude.com/v1/oauth/token'
 export const AUTHORIZE_URL = 'https://claude.com/cai/oauth/authorize'
 
-/** Registered browser-to-terminal callback; not ours to replace with localhost. */
+/** Registered callback that shows a code; the way over SSH and without a terminal. */
 export const MANUAL_REDIRECT_URI = 'https://platform.claude.com/oauth/code/callback'
 
 /**

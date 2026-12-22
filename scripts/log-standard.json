@@ -138,6 +138,12 @@
 			"reason": "the one plain line printed when giving session leases back fails because the install was replaced while the process ran, on the way out where no Logger is left."
 		},
 		{
+			"file": "packages/cli/src/renewal-state.ts",
+			"symbol": "process.stderr.write",
+			"count": 1,
+			"reason": "the one writer of the two plain lines a person is told on the way out, where no Logger is left: the program has not ended because a sign-in renewal is still being saved, or that renewal could not be saved."
+		},
+		{
 			"file": "packages/cli/src/cli.ts",
 			"symbol": "process.stdout.write",
 			"count": 1,

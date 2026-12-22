@@ -250,7 +250,10 @@ async function probeCodex(
 	let token = found.apiKey ?? ''
 	let accountId = found.codex?.accountId ?? ''
 	try {
-		if (found.codex?.origin === 'stored' && codexCredentialIsDue(found.codex, deps.now())) {
+		if (
+			found.codex?.origin === 'stored' &&
+			codexCredentialIsDue({ accessToken: token, expiresAt: found.codex.expiresAt }, deps.now())
+		) {
 			const fresh = await ensureFreshStoredCodexCredential(deps.signal)
 			token = fresh.accessToken
 			accountId = fresh.accountId

@@ -39,14 +39,17 @@ import { createInterface } from 'node:readline'
 import { EXIT_FAIL, EXIT_OK, EXIT_USAGE } from '../exit-codes.js'
 import {
 	type ApiKeyLogoutTarget,
+	type BrowserAttempt,
 	type LoginOutcome,
 	PROVIDER_REGISTRY,
 	type ProviderId,
 	type SubscriptionProviderId,
 	apiKeyLogoutTarget,
 	apiKeysPath,
+	beginCodexBrowserLogin,
 	beginCodexDeviceLogin,
 	beginSubscriptionLogin,
+	browserReturnsHere,
 	clearAllStoredApiKeys,
 	clearAllStoredCredentials,
 	clearStoredApiKey,
@@ -74,6 +77,7 @@ import {
 import {
 	describeAllCredentialsLogout,
 	describeApiKeyLogout,
+	describeBrowserLoginStart,
 	describeCodexDeviceLoginStart,
 	describeLoginOutcome,
 	describeLoginStart,
@@ -95,11 +99,15 @@ const LOGIN_HELP = [
 	'  --timeout <seconds> Give up waiting after this long (default: 300).',
 	'  -h, --help          Show this help.',
 	'',
-	'Claude sign-in opens a registered browser flow; paste the returned code or',
-	'finished address into this terminal. Where the shell cannot take a paste',
+	'At a local terminal the browser returns to Namzu by itself. You can also paste',
+	'the address it ends on, or the code, or type c and press enter for the code way.',
+	'',
+	'Over SSH, without a terminal and with --no-browser, the code way is used:',
+	'Claude shows a code to paste back. Where the shell cannot take a paste',
 	'(standard input closed), the sign-in is kept for 10 minutes, the address is',
 	'printed, and you finish with: namzu auth login claude --code <code>.',
-	'Codex sign-in prints a device code and polls while you approve it in the browser.',
+	'Codex prints a one-time code and waits while you approve it in the browser. It',
+	'may need switching on in your ChatGPT security settings.',
 	'Microsoft 365 Copilot (m365, microsoft or copilot) needs a work or school account. On a',
 	'computer with Namzu Desktop, sign in there: Desktop captures the finished address itself,',
 	'and this terminal uses the same sign-in. Here, the browser ends on a page that says',
@@ -291,51 +299,144 @@ export const loginCommand: CommandDef = {
 			})
 		}
 
+		const print = (text: string) => ctx.formatter.print({ text })
+		const interactive = process.stdin.isTTY === true
+		// The browser can return here only from a browser on this machine.
+		const local = interactive && !flags.noBrowser && browserReturnsHere()
+
 		if (flags.provider === 'codex') {
-			let login: Awaited<ReturnType<typeof beginCodexDeviceLogin>>
-			try {
-				login = await beginCodexDeviceLogin()
-			} catch (error) {
-				ctx.formatter.print({
-					text: `Could not start Codex sign-in: ${error instanceof Error ? error.message : String(error)}`,
-				})
-				return EXIT_FAIL
-			}
-			ctx.formatter.print({
-				text: describeCodexDeviceLoginStart({
-					url: login.url,
-					userCode: login.userCode,
-					browserOpened: flags.noBrowser ? false : openInBrowser(login.url),
-				}),
-			})
-			const timeout = new Promise<LoginOutcome>((resolve) =>
-				setTimeout(
-					() =>
-						resolve({
-							ok: false,
-							reason: 'Timed out waiting for Codex sign-in. Nothing was stored.',
-						}),
-					flags.timeoutMs,
-				).unref(),
-			)
-			const outcome = await Promise.race([login.waitForCompletion(), timeout])
-			login.cancel()
-			ctx.formatter.print({
-				text: describeLoginOutcome(outcome, {
-					retry: 'namzu auth login codex',
-					remove: 'namzu auth logout',
-				}),
-			})
-			return outcome.ok ? EXIT_OK : EXIT_FAIL
+			return runCodexLogin({ print, flags, input: process.stdin, local })
 		}
 
 		return runBrowserCodeLogin({
-			print: (text) => ctx.formatter.print({ text }),
+			print,
 			flags,
 			input: process.stdin,
-			interactive: process.stdin.isTTY === true,
+			interactive,
+			loopback: local,
 		})
 	},
+}
+
+const CODEX_HINTS = { retry: 'namzu auth login codex', remove: 'namzu auth logout' }
+
+/** Resolves to a failure after `timeoutMs`; the timer never holds the process open. */
+function timedOut(timeoutMs: number, waitingFor: string): Promise<LoginOutcome> {
+	return new Promise((resolve) =>
+		setTimeout(
+			() =>
+				resolve({
+					ok: false,
+					reason: `Timed out waiting for ${waitingFor}. Nothing was stored.`,
+				}),
+			timeoutMs,
+		).unref(),
+	)
+}
+
+/**
+ * Wait for the browser or a pasted address, whichever is first. `code` means the
+ * person typed `c` for the other way in.
+ */
+async function browserOrPaste<Outcome>(
+	browser: BrowserAttempt<Outcome>,
+	input: NodeJS.ReadableStream,
+	timeout: Promise<Outcome>,
+	print: (text: string) => void,
+): Promise<Outcome | 'code'> {
+	const stop = new AbortController()
+	const pasted = (async (): Promise<Outcome | 'code'> => {
+		for (;;) {
+			const line = await firstStdinLine(stop.signal, input)
+			// A closed input leaves the browser as the only way; the time limit holds.
+			if (line === null) return new Promise<never>(() => {})
+			if (line.trim().toLowerCase() === 'c') return 'code'
+			if (browser.submit(line)) return browser.completion
+			print('That does not finish this sign-in. Paste the whole address, or the code.')
+		}
+	})()
+	try {
+		return await Promise.race([browser.completion, pasted, timeout])
+	} finally {
+		stop.abort()
+	}
+}
+
+export interface CodexLoginDeps {
+	readonly print: (text: string) => void
+	readonly flags: LoginFlags
+	readonly input: NodeJS.ReadableStream
+	/** A local terminal: the browser returns here by itself. */
+	readonly local: boolean
+}
+
+async function runCodexLogin(deps: CodexLoginDeps): Promise<number> {
+	const { print, flags } = deps
+	const couldNotStart = (error: unknown) => {
+		print(
+			`Could not start Codex sign-in: ${error instanceof Error ? error.message : String(error)}`,
+		)
+		return EXIT_FAIL
+	}
+	const done = (outcome: LoginOutcome): number => {
+		print(describeLoginOutcome(outcome, CODEX_HINTS))
+		return outcome.ok ? EXIT_OK : EXIT_FAIL
+	}
+
+	if (deps.local) {
+		let browser: Awaited<ReturnType<typeof beginCodexBrowserLogin>>
+		try {
+			browser = await beginCodexBrowserLogin({ timeoutMs: flags.timeoutMs })
+		} catch (error) {
+			return couldNotStart(error)
+		}
+		// With no browser to start on this machine, the one-time code is the way.
+		if (openInBrowser(browser.url)) {
+			print(
+				describeBrowserLoginStart({
+					url: browser.url,
+					browserOpened: true,
+					listening: browser.browser.listening,
+					codeWay: 'a one-time code',
+				}),
+			)
+			const outcome = await browserOrPaste(
+				browser.browser,
+				deps.input,
+				timedOut(flags.timeoutMs, 'Codex sign-in'),
+				print,
+			)
+			browser.cancel()
+			if (outcome !== 'code') return done(outcome)
+		} else browser.cancel()
+	}
+
+	let login: Awaited<ReturnType<typeof beginCodexDeviceLogin>>
+	let note: string | null = null
+	try {
+		login = await beginCodexDeviceLogin({
+			onTrouble: (next) => {
+				// Said once per spell of trouble, not after every check.
+				if (next && next !== note) print(next)
+				note = next
+			},
+		})
+	} catch (error) {
+		return couldNotStart(error)
+	}
+	print(
+		describeCodexDeviceLoginStart({
+			url: login.url,
+			userCode: login.userCode,
+			browserOpened: flags.noBrowser ? false : openInBrowser(login.url),
+		}),
+	)
+	const outcome = await Promise.race([
+		login.waitForCompletion(),
+		timedOut(flags.timeoutMs, 'Codex sign-in'),
+	])
+	login.cancel()
+	return done(outcome)
 }
 
 export interface BrowserCodeLoginDeps {
@@ -344,6 +445,8 @@ export interface BrowserCodeLoginDeps {
 	readonly input: NodeJS.ReadableStream
 	/** A terminal that can paste: the interactive path, unchanged. */
 	readonly interactive: boolean
+	/** A local terminal: ask the browser to return here by itself. */
+	readonly loopback?: boolean
 	readonly home?: string
 	readonly fetch?: typeof fetch
 	readonly openBrowser?: (url: string) => boolean
@@ -362,19 +465,50 @@ export async function runBrowserCodeLogin(deps: BrowserCodeLoginDeps): Promise<n
 		return outcome.ok ? EXIT_OK : EXIT_FAIL
 	}
 
+	const open = deps.openBrowser ?? openInBrowser
 	let login: Awaited<ReturnType<typeof beginSubscriptionLogin>>
+	let browserOpened = false
 	try {
+		if (deps.loopback) {
+			login = await beginSubscriptionLogin({
+				...options,
+				loopback: true,
+				timeoutMs: flags.timeoutMs,
+			})
+			// With no browser to start on this machine, the code page is the way.
+			if (login.browser && open(login.url)) {
+				print(
+					describeBrowserLoginStart({
+						url: login.url,
+						browserOpened: true,
+						listening: true,
+						codeWay: 'a code page',
+					}),
+				)
+				const outcome = await browserOrPaste(
+					login.browser,
+					deps.input,
+					timedOut(flags.timeoutMs, 'the sign-in to finish'),
+					print,
+				)
+				login.cancel()
+				if (outcome !== 'code') {
+					print(describeLoginOutcome(outcome, retry))
+					return outcome.ok ? EXIT_OK : EXIT_FAIL
+				}
+			} else login.cancel()
+		}
 		login = await beginSubscriptionLogin(options)
+		browserOpened = flags.noBrowser ? false : open(login.url)
 	} catch (err) {
 		print(`Could not start a sign-in: ${err instanceof Error ? err.message : String(err)}`)
 		return EXIT_FAIL
 	}
 
-	const open = deps.openBrowser ?? openInBrowser
 	print(
 		describeLoginStart({
 			url: login.url,
-			browserOpened: flags.noBrowser ? false : open(login.url),
+			browserOpened,
 			completionHint: 'paste it here and press enter',
 		}),
 	)

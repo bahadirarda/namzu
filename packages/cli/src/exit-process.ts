@@ -3,6 +3,7 @@ import {
 	installWasReplaced,
 	replacedInstallLine,
 } from './integrations/auto-update/replaced-install.js'
+import { renewalsSaved } from './renewal-state.js'
 import {
 	heldLeaseRelease,
 	sessionLeasesMayBeHeld,
@@ -24,7 +25,9 @@ export async function exitProcess(code: number): Promise<void> {
 			if (installWasReplaced({ error: err })) process.stderr.write(`${replacedInstallLine()}\n`)
 		}
 	}
-	// A signal may have arrived during the release; its handler owns that exit.
+	// A sign-in being renewed has spent its old token; leaving before the new one is saved signs out.
+	if (terminationInProgress() === null) await renewalsSaved()
+	// A signal may have arrived meanwhile; its handler owns that exit.
 	if (terminationInProgress() !== null) return
 	// A reader on a pipe still holds what was queued; exiting now would cut it short.
 	await flushStdio()

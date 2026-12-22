@@ -204,11 +204,13 @@ it('asks for the key where nothing is detected, and still offers the sign-in', a
 	await press(screen, '\r')
 	const viewport = screen.viewport().join('\n')
 	expect(viewport).toContain('1. Enter an API key for OpenAI · needs OPENAI_API_KEY')
-	expect(viewport).toContain('2. Sign in to OpenAI (Codex subscription) · uses a one-time code')
+	expect(viewport).toContain('2. Sign in to OpenAI (Codex subscription) · opens your browser')
 
 	await press(screen, '2')
 	await press(screen, '\r')
-	await vi.waitFor(() => expect(onLogin).toHaveBeenCalledWith('codex', expect.anything()))
+	await vi.waitFor(() =>
+		expect(onLogin).toHaveBeenCalledWith('codex', expect.anything(), expect.anything()),
+	)
 	// The same operation `l` starts, reached from the vendor it belongs to.
 	expect(screen.viewport().join('\n')).toContain('Complete OpenAI (Codex subscription) sign-in')
 })

@@ -12,7 +12,9 @@
  * existing token. `invalid_grant` is different: the authorization grant is no
  * longer usable, so sending the expired access token or retrying the same
  * refresh on every turn cannot recover. It is a typed refusal. Caller
- * cancellation also escapes with its exact cause.
+ * cancellation also escapes with its exact cause, but only ends the caller's
+ * waiting: a request that was sent is finished and its answer saved (the rules
+ * are in `sign-in-renewal.ts`).
  *
  * ## Where a refreshed token is written back
  *
@@ -40,6 +42,7 @@ import { dirname } from 'node:path'
 import { buildProbeContext, probe } from '@namzu/sdk'
 
 import {
+	checkSignInWritable,
 	readStoredSubscriptionCredential,
 	replaceStoredSubscriptionCredential,
 } from '../credentials/index.js'
@@ -48,10 +51,22 @@ import { credentialsPath } from './credential-store.js'
 import { readClaudeCredentialFile, replaceClaudeCredentialFile } from './harness-credentials.js'
 import { OAUTH_CLIENT_ID, OAUTH_SCOPES, OAUTH_TOKEN_URL } from './identity.js'
 import { type AgentOAuthCredential, readAgentKeychainCredential } from './keychain.js'
+import {
+	SignInRenewalError,
+	noteDeadGrant,
+	renewSignIn,
+	renewalLockPath,
+	spendAndSave,
+	storeProblem,
+	wasRefused,
+} from './sign-in-renewal.js'
 import { wslDistroKnownStopped, wslDistroOfPath, wslDistroStillRunning } from './wsl-credentials.js'
 
-/** Refresh a few seconds early so an about-to-expire token isn't used. */
-const EXPIRY_SKEW_MS = 60_000
+/**
+ * Renew this long before the end, so a request that starts now is answered before the token lapses and
+ * a renewal that fails once can be tried again while the old token still works.
+ */
+export const RENEWAL_MARGIN_MS = 5 * 60_000
 
 /** One refresh request, including its response body, may hold a caller this long. */
 const REFRESH_DEADLINE_MS = 30_000
@@ -136,7 +151,7 @@ export interface OAuthMetadata {
 export class CredentialWithdrawnError extends Error {
 	override readonly name = 'CredentialWithdrawnError'
 
-	constructor(message = 'The subscription credential was removed while it was being refreshed.') {
+	constructor(message = 'You are signed out of Claude. Run /login to sign in again.') {
 		super(message)
 	}
 }
@@ -155,8 +170,8 @@ export class CredentialRefreshRejectedError extends Error {
 	override readonly name = 'CredentialRefreshRejectedError'
 	readonly code = 'invalid_grant' as const
 
-	constructor() {
-		super('The subscription refresh token is no longer usable. Sign in again with /login.')
+	constructor(service: 'Claude' | 'ChatGPT' = 'Claude') {
+		super(`${service} did not accept your sign-in. Run /login to sign in again.`)
 	}
 }
 
@@ -197,53 +212,113 @@ export async function ensureFreshAnthropicCredential(
 	// from Windows would start a stopped one. The held credential is used as it is.
 	const wslDistro = origin === 'claude-file' && sourcePath ? wslDistroOfPath(sourcePath) : undefined
 	if (wslDistro && !(await wslDistroStillRunning(wslDistro))) return held
-	let current = read() ?? held
-	for (let attempt = 0; ; attempt++) {
-		if (!anthropicCredentialIsDue(current) || !current.refreshToken) return current
-		// A refresh may rotate the grant. For a file inside a WSL distribution, spend it only
-		// while that file can still be written (the distribution is up); otherwise the new grant
-		// could not be published and the old one would be dead for both sides.
-		if (origin === 'claude-file' && sourcePath && !(await wslFileWritable(sourcePath)))
-			return current
+	const renewable = (credential: AgentOAuthCredential) =>
+		Boolean(credential.refreshToken) && anthropicCredentialIsDue(credential)
+	// What the store holds decides. For one that is due that is read below, with the lock held.
+	const found = renewable(held) ? held : (read() ?? held)
+	if (!renewable(found)) return found
+	const lockPath =
+		origin === 'keychain' ? undefined : renewalLockPath('claude', { source: sourcePath })
 
-		let refreshed: AgentOAuthCredential | null
-		try {
-			refreshed = await refreshAgentOAuthToken(current.refreshToken, signal, current.scopes)
-		} catch (error) {
-			if (!(error instanceof CredentialRefreshRejectedError)) throw error
-			signal?.throwIfAborted()
-			const latest = read()
-			if (!latest) throw error
-			if (sameOAuthCredential(latest, current)) {
-				onRejected?.(current, error)
-				throw error
-			}
-			if (!anthropicCredentialIsDue(latest)) return latest
-			if (attempt === 1 || !latest.refreshToken || latest.refreshToken === current.refreshToken) {
-				throw error
-			}
-			current = latest
-			continue
-		}
-		signal?.throwIfAborted()
-		return refreshed ? publishRefreshed(current, refreshed, origin, sourcePath) : current
+	// A record that is gone was signed out: the copy in memory must not be spent. The Keychain entry
+	// is only borrowed, and a stopped distribution is not read at all.
+	const readOwned = (): AgentOAuthCredential => {
+		const record = read()
+		if (record) return record
+		if (origin === 'keychain' || wslDistro) return held
+		throw new CredentialWithdrawnError()
 	}
+
+	const renew = async (): Promise<AgentOAuthCredential> => {
+		// Read with the lock held: another process may have renewed it a moment ago.
+		let current = readOwned()
+		for (let attempt = 0; ; attempt++) {
+			if (!anthropicCredentialIsDue(current) || !current.refreshToken) return current
+			// A refresh may rotate the grant. Spend it only while the successor can be written;
+			// otherwise it could not be published and the old one would be dead for both sides.
+			let problem: Error | undefined
+			if (origin === 'stored') {
+				const held = current
+				problem = await storeProblem(() => checkSignInWritable('claude-sign-in', { held }))
+			} else if (sourcePath && !ownerFolderWritable(sourcePath)) {
+				problem = new SignInRenewalError(
+					'Namzu did not renew the Claude sign-in because it cannot write in the Claude folder.',
+				)
+			}
+			if (problem) {
+				if (stillWorks(current)) return current
+				throw problem
+			}
+			// The distribution may have stopped while the lock was waited for.
+			if (wslDistro && !(await wslDistroStillRunning(wslDistro))) return current
+			// The last moment a cancel can still stop the renewal.
+			signal?.throwIfAborted()
+			const spent = current
+			try {
+				return await spendAndSave(
+					{ lockPath, refreshToken: current.refreshToken },
+					// Without the caller's signal: from here only the request's own limit ends it.
+					() => refreshAgentOAuthToken(spent.refreshToken as string, undefined, spent.scopes),
+					(refreshed) =>
+						refreshed ? publishRefreshed(spent, refreshed, origin, sourcePath) : spent,
+				)
+			} catch (error) {
+				if (!(error instanceof CredentialRefreshRejectedError)) throw error
+				const latest = read()
+				if (!latest) throw error
+				if (sameOAuthCredential(latest, current)) {
+					// So that the next start does not put this sign-in ahead of one that works.
+					if (origin === 'stored') noteDeadGrant('claude', spent.refreshToken as string)
+					onRejected?.(current, error)
+					throw error
+				}
+				if (!anthropicCredentialIsDue(latest)) return latest
+				if (attempt === 1 || !latest.refreshToken || latest.refreshToken === current.refreshToken) {
+					throw error
+				}
+				current = latest
+			}
+		}
+	}
+	return renewSignIn({
+		lockPath,
+		signal,
+		stillUsable: () => {
+			const current = readOwned()
+			return stillWorks(current) ? current : undefined
+		},
+		run: renew,
+	})
 }
 
-async function wslFileWritable(path: string): Promise<boolean> {
+function stillWorks(credential: AgentOAuthCredential): boolean {
+	return (
+		(credential.expiresAt === undefined || credential.expiresAt > Date.now()) &&
+		!wasRefused(credential.accessToken)
+	)
+}
+
+/** Whether the owner's file can be replaced now: that takes a new file in its folder. */
+function ownerFolderWritable(path: string): boolean {
+	// Looking inside a stopped distribution would start it; its own check comes next.
 	const distro = wslDistroOfPath(path)
-	if (!distro) return true
-	if (!(await wslDistroStillRunning(distro))) return false
+	if (distro && wslDistroKnownStopped(distro)) return true
 	try {
 		accessSync(dirname(path), fsConstants.W_OK)
 		return true
-	} catch {
-		return false
+	} catch (error) {
+		// A folder that is gone is a sign-out, which the comparison before the write reports.
+		return (error as NodeJS.ErrnoException).code === 'ENOENT'
 	}
 }
 
+/** It lapses soon, or the service refused it. */
 function anthropicCredentialIsDue(credential: AgentOAuthCredential): boolean {
-	return credential.expiresAt !== undefined && credential.expiresAt - Date.now() <= EXPIRY_SKEW_MS
+	return (
+		(credential.expiresAt !== undefined &&
+			credential.expiresAt - Date.now() <= RENEWAL_MARGIN_MS) ||
+		wasRefused(credential.accessToken)
+	)
 }
 
 /**
@@ -346,6 +421,9 @@ export function sameOAuthCredential(
  * Transient/unclassified failures return `null`. A standards-defined
  * `400 invalid_grant` throws {@link CredentialRefreshRejectedError}; retrying
  * the same grant is not recovery.
+ *
+ * `signal` stops the request, and with it the only copy of a new token the
+ * server may already have made. A renewal that is to be saved passes none.
  */
 export async function refreshAgentOAuthToken(
 	refreshToken: string,

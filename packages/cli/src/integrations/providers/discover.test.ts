@@ -280,7 +280,7 @@ describe('discoverProviders — installed harness sessions', () => {
 		).toEqual(['anthropic'])
 	})
 
-	it('prefers usable device sessions over Namzu-owned fallback credentials', async () => {
+	it('prefers a sign-in stored by Namzu over usable device sessions', async () => {
 		const home = tmpHome()
 		mkdirSync(dirname(claudeCredentialsPath(home, {})), { recursive: true })
 		writeFileSync(
@@ -299,13 +299,13 @@ describe('discoverProviders — installed harness sessions', () => {
 
 		const list = await discoverProviders({ ...HERMETIC, env: {}, home })
 		expect(findDetected(list, 'anthropic')).toMatchObject({
-			apiKey: 'device-claude',
-			source: { kind: 'claude-file' },
+			apiKey: 'namzu-claude',
+			source: { kind: 'stored' },
 		})
 		expect(findDetected(list, 'codex')).toMatchObject({
-			apiKey: 'device-codex',
-			source: { kind: 'codex-file' },
-			codex: { accountId: 'device-account' },
+			apiKey: 'namzu-codex',
+			source: { kind: 'stored' },
+			codex: { accountId: 'namzu-account' },
 		})
 	})
 

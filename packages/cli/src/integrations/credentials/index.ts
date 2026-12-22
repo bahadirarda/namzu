@@ -25,7 +25,7 @@ import { createFileVault } from './file-backend.js'
 import { credentialBackendId } from './mode.js'
 import { createNoStorageVault } from './none-backend.js'
 import { openOsVault } from './os-select.js'
-import type { CredentialVault, VaultInspection } from './vault.js'
+import type { CredentialVault, SwappableVaultKind, VaultInspection, VaultValues } from './vault.js'
 
 export { createDpapiFileVault } from './dpapi-file-backend.js'
 export { createFileVault } from './file-backend.js'
@@ -72,6 +72,17 @@ export function openCredentialVault(home?: string): CredentialVault {
 /** Whether stored sign-ins and keys are read at all. False when storage is off. */
 export function credentialStorageIsOn(): boolean {
 	return openCredentialVault().backend !== 'none'
+}
+
+/**
+ * Prove that a sign-in could be kept now, and change nothing. Throws the `CredentialStoreError` the
+ * write would throw: storage is off, the store is locked, the folder cannot be written.
+ */
+export function checkSignInWritable<K extends SwappableVaultKind>(
+	kind: K,
+	options: { readonly home?: string; readonly held?: VaultValues[K] } = {},
+): void {
+	openCredentialVault(options.home).checkWritable(kind, options.held)
 }
 
 // --- Claude and ChatGPT subscription sign-ins ---

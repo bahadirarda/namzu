@@ -288,23 +288,23 @@ describe('round trip', () => {
 		expect(readStoredSubscriptionCredential(home)).toEqual(current)
 	})
 
-	it('refuses to steal an old lock even when its recorded process is gone', () => {
+	it('takes over a lock whose recorded process is gone', () => {
 		const lockPath = `${credentialsPath(home)}.lock`
 		mkdirSync(dirname(lockPath), { recursive: true })
 		// A valid platform-range PID chosen far outside ordinary CI namespaces.
 		// If a host ever owns it, the store safely refuses and this fixture should
-		// choose another demonstrably absent process rather than weakening the rule.
+		// choose another demonstrably absent process.
 		const absentPid = 2_147_483_000
 		writeFileSync(lockPath, `${absentPid}:0:abandoned-by-test`, {
 			mode: 0o600,
 		})
 		utimesSync(lockPath, new Date(0), new Date(0))
 
-		expect(() =>
-			writeStoredSubscriptionCredential({ accessToken: 'after-abandoned-lock' }, home),
-		).toThrow(/after proving no Namzu process.*remove .*\.lock/s)
-		expect(readStoredSubscriptionCredential(home)).toBeNull()
-		expect(existsSync(lockPath)).toBe(true)
+		// A crashed process cannot release its lock. Refusing for good would lose every renewed
+		// token after it, so the lock of a dead process on this machine is recovered.
+		writeStoredSubscriptionCredential({ accessToken: 'after-abandoned-lock' }, home)
+		expect(readStoredSubscriptionCredential(home)?.accessToken).toBe('after-abandoned-lock')
+		expect(existsSync(lockPath)).toBe(false)
 	})
 
 	it('ignores an incomplete candidate left before atomic lock publication', () => {

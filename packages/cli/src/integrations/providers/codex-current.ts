@@ -28,6 +28,14 @@ export async function readCurrentCodexCredential(
 ): Promise<CurrentCodexCredential | undefined> {
 	signal.throwIfAborted()
 	if (!found.codex) return undefined
+	// An `/auth` account is read through its own reader, never as the usual sign-in.
+	if (found.codex.reread) {
+		const account = await found.codex.reread(signal)
+		return {
+			accessToken: account.accessToken,
+			accountId: account.accountId ?? found.codex.accountId,
+		}
+	}
 	if (found.codex.origin === 'stored') {
 		const credential = await ensureFreshStoredCodexCredential(signal, refresh)
 		return { accessToken: credential.accessToken, accountId: credential.accountId }
