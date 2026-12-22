@@ -2544,14 +2544,17 @@ export function createDesktopHostExtensions(
 					const said = await readPersonWords(row.logPath, row.headSha256)
 					const own = said.words.find(includes)
 					// A match in a message is preferred to one in a tool's output, which find cannot show.
+					// The index keeps what the conversation no longer shows, so those turns are dropped.
 					const indexed = own
 						? []
-						: await state.index.searchEvidence({
-								sessionId: row.id,
-								query,
-								caseSensitive: false,
-								limit: 8,
-							})
+						: (
+								await state.index.searchEvidence({
+									sessionId: row.id,
+									query,
+									caseSensitive: false,
+									limit: 8,
+								})
+							).filter((hit) => !hit.turnId || !said.gone?.has(hit.turnId))
 					const drawn = indexed.find((hit) => DRAWN_EVIDENCE.has(hit.source))
 					const evidence = drawn ?? indexed[0]
 					const titleOf = (stored: string | undefined, named: boolean) =>
