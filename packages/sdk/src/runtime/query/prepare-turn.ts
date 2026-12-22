@@ -8,6 +8,7 @@ import {
 import { assertSessionLogAttribution } from '../../manager/session/attribution.js'
 import {
 	type RecordedMessage,
+	type TurnBeginDraft,
 	readEverRecordedMessageIndex,
 	readFoldedHistory,
 } from '../../manager/session/turn-recorder.js'
@@ -23,6 +24,7 @@ import { withProviderRetry } from '../../provider/retry.js'
 import { withTokenBudget } from '../../provider/token-budget.js'
 import { resolveAttachments } from '../../store/attachment/index.js'
 import type { SessionTokenBudget } from '../../store/budget/index.js'
+import { indexOfReplacedMessage, replacingPrefix } from '../../store/session-log/edit.js'
 import { foldSessionLog } from '../../store/session-log/incremental.js'
 import type { SessionLog } from '../../store/session-log/index.js'
 import { NAMZU } from '../../telemetry/attributes.js'
@@ -110,6 +112,8 @@ export interface PreparedTurn {
 	 * and is recorded when the turn begins.
 	 */
 	readonly historyIds: ReadonlyMap<Message, MessageId>
+	/** What the turn's replacing record keeps, when `replaceFrom` was asked. */
+	readonly replacing: TurnBeginDraft['replacing']
 	readonly queuedForThisRun: readonly Message[]
 	readonly selectedResumeState: SelectedResumeState | undefined
 	readonly attachmentResolutionCancelled: boolean
@@ -612,9 +616,24 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 		// from its folded history, and `params.messages` is what this turn adds.
 		// A host that still passes the whole conversation is tolerated: the part
 		// of it the log already holds is not added a second time.
-		const history: RecordedMessage[] = params.resumeFromCheckpoint
+		let history: RecordedMessage[] = params.resumeFromCheckpoint
 			? []
 			: await readFoldedHistory(storage.log)
+		let replacing: TurnBeginDraft['replacing']
+		if (params.replaceFrom && !params.resumeFromCheckpoint) {
+			const from = indexOfReplacedMessage(
+				history.map((entry) => entry.message),
+				params.replaceFrom,
+			)
+			if (from < 0)
+				throw new NamzuError({
+					code: 'invalid_config',
+					message: 'The message to replace is no longer in this conversation.',
+					details: { sessionId: params.sessionId },
+				})
+			history = history.slice(0, from)
+			replacing = replacingPrefix(history)
+		}
 		const input = params.resumeFromCheckpoint
 			? []
 			: await reconcileCallerMessages(
@@ -907,6 +926,7 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			pendingHistoryRepairs,
 			initialMessages,
 			historyIds,
+			replacing,
 			queuedForThisRun,
 			selectedResumeState,
 			attachmentResolutionCancelled,

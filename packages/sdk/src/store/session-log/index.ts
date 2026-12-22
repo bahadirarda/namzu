@@ -60,6 +60,12 @@ export {
 	foldSessionMessages,
 	withMessageId,
 } from './fold.js'
+export {
+	EDIT_COMPACTION_STRATEGY,
+	type ReplacedUserMessage,
+	indexOfReplacedMessage,
+	turnsReplacedByEdits,
+} from './edit.js'
 export { type TornTailRepair, repairRecordDraft } from './heal.js'
 export { type IncrementalFold, foldSessionLog } from './incremental.js'
 export {

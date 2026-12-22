@@ -65,6 +65,8 @@ export interface AcpInitializeResult {
 	readonly promptOptions?: boolean
 	/** True only when this host sets `pasted` ranges of a prompt apart from the person's own words. */
 	readonly promptPasted?: boolean
+	/** A prompt may carry `replaces`, the last message it takes the place of. */
+	readonly promptReplaces?: boolean
 	/**
 	 * The review modes beyond the original five (`prompt`, `plan`,
 	 * `accept-edits`, `auto`, `strict`) that this host applies per prompt:
@@ -282,6 +284,19 @@ export interface AcpSessionPromptParams {
 	 * advertises `promptPasted`; a prompt that is plain text omits it.
 	 */
 	readonly pasted?: readonly AcpPastedRange[]
+	/**
+	 * This prompt replaces the person's last message: the conversation from that
+	 * message on is left out before the turn starts, and stays in the log. Sent
+	 * only to a host that advertises `promptReplaces`.
+	 */
+	readonly replaces?: AcpPromptReplaces
+}
+
+/** The message a prompt replaces; see `ReplacedUserMessage`. */
+export interface AcpPromptReplaces {
+	readonly ordinal: number
+	readonly messageId?: string
+	readonly content: string
 }
 
 /** One pasted stretch of a prompt. */
