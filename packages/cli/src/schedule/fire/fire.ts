@@ -555,7 +555,8 @@ async function fireRun(
 				env: { ...(deps.env ?? process.env), NAMZU_HOME: paths.home },
 			}),
 		)
-		if (left) warnings.push(left)
+		// A run carried on already holds what its first part said.
+		if (left && !warnings.includes(left)) warnings.push(left)
 	}
 
 	// ── what the run may do ───────────────────────────────────────────────

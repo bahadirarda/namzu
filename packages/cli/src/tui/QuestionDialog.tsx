@@ -29,7 +29,11 @@ import {
 	BROWSER_WINDOW_QUESTION_PREFIX,
 	SCREEN_QUESTION_PREFIX,
 } from './computer-use-screen-approval.js'
-import { consentPress } from './consent-timing.js'
+import {
+	SCHEDULE_LATER_QUESTION_PREFIX,
+	SCHEDULE_RUN_QUESTION_PREFIX,
+	consentPress,
+} from './consent-timing.js'
 import { fitHints } from './key-hints.js'
 import {
 	type DialogQuestion,
@@ -102,14 +106,17 @@ interface State {
 const PREVIEW_LINES = 6
 
 /**
- * The cards that arrive by themselves, over whatever the person was typing: a project's approval
- * and what computer use asks. Each names its option that grants nothing; every other question was
+ * The cards that arrive by themselves, over whatever the person was typing: a project's approval,
+ * what computer use asks, a run of a scheduled task the model wants now, and whether an approval
+ * also holds for later runs. Each names its option that grants nothing; every other question was
  * asked for, and has none.
  */
 function safeOptionOf(questionId: string): string | undefined {
 	if (questionId === PROJECT_MCP_QUESTION_ID || questionId === FAST_MODEL_QUESTION_ID)
 		return 'later'
 	if (questionId === COMPUTER_USE_ENABLE_QUESTION_ID) return 'decline'
+	if (questionId.startsWith(SCHEDULE_RUN_QUESTION_PREFIX)) return 'no'
+	if (questionId.startsWith(SCHEDULE_LATER_QUESTION_PREFIX)) return 'once'
 	if (
 		questionId.startsWith(SCREEN_QUESTION_PREFIX) ||
 		questionId.startsWith(BROWSER_WINDOW_QUESTION_PREFIX)

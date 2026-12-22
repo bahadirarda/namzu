@@ -100,6 +100,7 @@ import { visibleScheduleMessage } from '../../schedule/visible-source.js'
 import { CLI_VERSION } from '../../version.js'
 import type { ScheduleReviewAnswer, ScheduleReviewRequest } from '../ScheduleReviewOverlay.js'
 import type { QuestionFn } from '../agent.js'
+import { SCHEDULE_RUN_QUESTION_PREFIX } from '../consent-timing.js'
 
 export interface ScheduleUi {
 	/** `NAMZU_HOME`. */
@@ -1005,7 +1006,7 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 			if (refusal) throw new Error(forSurface(refusal, target.name))
 			const answer = await ui.ask(
 				{
-					questionId: `schedule-run:${job.name}`,
+					questionId: `${SCHEDULE_RUN_QUESTION_PREFIX}${job.name}`,
 					question: visibleScheduleMessage(
 						`Run the scheduled job "${job.name}" (in ${job.folder}) once, now? The model asked. It runs on its own with the permissions you confirmed; its schedule stays as it is.`,
 					),

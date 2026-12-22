@@ -48,6 +48,7 @@ import { readState } from '../../schedule/store/state.js'
 import { storedScheduleTimeZone } from '../../schedule/time-zone.js'
 import type { ActiveRun, ScheduleJob } from '../../schedule/types.js'
 import type { PermissionFn, QuestionFn, ResumePausedParams, ScreenPermissionFn } from '../agent.js'
+import { SCHEDULE_LATER_QUESTION_PREFIX } from '../consent-timing.js'
 import { terminalDisplayText } from '../terminal-display.js'
 import { handoffContinuationNote } from '../turn-interruption.js'
 
@@ -436,7 +437,7 @@ async function offerForLater(
 		].join('\n'),
 	)
 	const choice = await choose({
-		questionId: `schedule-later:${park.runId}:${offer.token.slice(0, 16)}`,
+		questionId: `${SCHEDULE_LATER_QUESTION_PREFIX}${park.runId}:${offer.token.slice(0, 16)}`,
 		header: park.job.name,
 		question: 'Also allow it in later runs of this task?',
 		options: [

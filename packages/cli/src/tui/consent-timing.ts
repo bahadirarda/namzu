@@ -60,3 +60,11 @@ export function consentPress(shownAt: { current: number | null }, now: number): 
 	shownAt.current = now
 	return false
 }
+
+/**
+ * The two questions of scheduled tasks that arrive by themselves and grant something: a run the
+ * model wants now, and whether an approval also holds for later runs. Their ids start with these,
+ * so the question card waits out the same window before it takes a yes.
+ */
+export const SCHEDULE_RUN_QUESTION_PREFIX = 'schedule-run:'
+export const SCHEDULE_LATER_QUESTION_PREFIX = 'schedule-later:'
