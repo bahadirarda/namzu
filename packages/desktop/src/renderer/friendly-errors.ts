@@ -489,11 +489,17 @@ export function describeFailure(
 		const status = matched[2] ? Number(matched[2]) : undefined
 		const body = matched[4] ?? ''
 		if (sentence.includes('could not reach')) {
-			if (
-				status === 408 ||
-				/time[ds]? ?out/i.test(body) ||
-				/^stream idle for \d+(?:ms|s)\b/.test(body)
-			)
+			// Connected, then silent for the whole limit: nothing was unreachable or merely slow.
+			if (/^(?:(?:the )?stream (?:was )?idle for \d+(?:ms|s)\b|the stream went silent)/i.test(body))
+				return withDetails(
+					{
+						kind: 'timeout',
+						text: `No data arrived from ${name} in time, so the reply did not finish. Try again.`,
+						actions: ['try-again'],
+					},
+					message,
+				)
+			if (status === 408 || /time[ds]? ?out/i.test(body))
 				return withDetails(
 					{
 						kind: 'timeout',
