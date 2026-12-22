@@ -10,14 +10,19 @@ import {
  */
 export const NEW_PROJECT_NAME_LIMIT = 80
 export const NEW_PROJECT_BRIEF_LIMIT = 2000
+/** The most folders the form takes: the one the project works in and the ones it may also reach. */
+export const NEW_PROJECT_FOLDER_LIMIT = 8
 export const NEW_PROJECT_NAME_EXAMPLE = 'Copenhagen Trip'
 
 /** What the form sends to `createProject`. */
 export interface NewProjectInput {
 	name: string
-	/** What the person wants to work on; saved as the project's instructions. */
+	/** What the person wants to work on; saved as the project's goal in the app, not in a folder. */
 	brief?: string
-	/** Folders the person chose, each from `pickProjectFolder`. Only the first is used today. */
+	/**
+	 * Folders the person chose, each from `pickProjectFolder`. The project works in the first; it is
+	 * given the others, each after the person agreed to that in the form.
+	 */
 	folders?: string[]
 	/** The icon and colour the person picked; absent keeps the default. */
 	icon?: ProjectIcon
@@ -40,6 +45,8 @@ export function newProjectIconFrom(value: unknown): ProjectIcon | undefined {
 export interface ProjectFolderChoice {
 	path: string
 	name: string
+	/** A drive, home or system folder: it can be the folder a project works in, never an extra one. */
+	broad?: true
 }
 
 /** Why a project name is refused, in words for the person; undefined when it is fine. */
@@ -60,7 +67,7 @@ export function canCreateProject(name: string, busy = false): boolean {
 	return !busy && newProjectNameProblem(name) === undefined
 }
 
-/** The problem with the instructions text, or undefined. */
+/** The problem with the goal text, or undefined. */
 export function newProjectBriefProblem(brief: string): string | undefined {
 	return brief.length > NEW_PROJECT_BRIEF_LIMIT
 		? `Use ${NEW_PROJECT_BRIEF_LIMIT} characters or fewer.`

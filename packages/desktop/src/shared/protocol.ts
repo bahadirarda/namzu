@@ -407,6 +407,8 @@ export interface ProjectView {
 	kind?: 'folder' | 'project'
 	/** Said once, on the answer to a rename: why the folder kept its name. */
 	folderNote?: string
+	/** Said once, on the answer to a new project: what of the form could not be saved. */
+	createNote?: string
 	/**
 	 * Present only on the answer to a pick or a trust request for a broad folder: it was
 	 * not trusted, and `token` is the one-time proof to send back to `trustProject`.

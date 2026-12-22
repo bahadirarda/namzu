@@ -34,18 +34,45 @@ export function ProjectWelcomeCard({
 	)
 }
 
-/** The text the project was made with (its instructions), read once when the chat opens; none when unreadable. */
+/**
+ * The project's goal, as the app keeps it and as it changes. A project made before goals were kept
+ * there has it at the top of its instructions file, so that stands in when no goal is set.
+ */
 function useProjectGoal(projectId: string): string | undefined {
 	const [goal, setGoal] = useState<{ projectId: string; text: string }>()
 	useEffect(() => {
 		let current = true
+		// The latest answer wins: a change made while an older read is still on its way is kept.
+		let latest = 0
 		const api = typeof window === 'undefined' ? undefined : window.namzu
-		void api?.projectInstructions?.(projectId).then(
-			(view) => current && setGoal({ projectId, text: view.text }),
-			() => undefined,
-		)
+		const show = (brief: string | undefined) => {
+			const turn = ++latest
+			const put = (text: string) => {
+				if (current && turn === latest) setGoal({ projectId, text })
+			}
+			if (brief?.trim()) return put(brief)
+			const file = api?.projectInstructions?.(projectId)
+			if (!file) return put('')
+			void file.then(
+				(view) => put(view.text),
+				() => put(''),
+			)
+		}
+		const stop = api?.onEvent?.((event) => {
+			if (event.kind === 'project-settings' && event.projectId === projectId)
+				show(event.settings.brief)
+		})
+		const saved = api?.projectSettings?.(projectId)
+		if (saved) {
+			const asked = latest
+			void saved.then(
+				(settings) => latest === asked && show(settings.brief),
+				() => latest === asked && show(undefined),
+			)
+		} else show(undefined)
 		return () => {
 			current = false
+			stop?.()
 		}
 	}, [projectId])
 	return goal?.projectId === projectId ? goal.text : undefined

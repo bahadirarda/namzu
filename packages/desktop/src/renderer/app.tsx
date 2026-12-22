@@ -359,6 +359,7 @@ import {
 } from './project-draft-reuse.js'
 import { ProjectFolderStrip } from './project-folder-strip.js'
 import {
+	alreadyAddedText,
 	homeStarters,
 	newProjectFailure,
 	projectHomeHeading,
@@ -4482,11 +4483,10 @@ export function App({
 					return
 				}
 				setNewProjectOpen(false)
-				await landOnProject(item, generation)
-				if (item.alreadyAdded) {
-					notify(`“${item.name}” is already in your projects, so it was opened.`)
-					return
-				}
+				const { createNote, alreadyAdded, ...project } = item
+				await landOnProject(project, generation)
+				if (createNote) notify(createNote, { tone: 'warning' })
+				if (alreadyAdded) notify(alreadyAddedText(item.name, input), { tone: 'warning' })
 			} finally {
 				if (generation === navigation.current) setLoading(false)
 			}
@@ -9612,8 +9612,9 @@ export function App({
 									const generation = ++navigation.current
 									setLoading(true)
 									try {
-										const added = await api.trustFolder(proof)
+										const { createNote, ...added } = await api.trustFolder(proof)
 										setFolderAccess(undefined)
+										if (createNote) notify(createNote, { tone: 'warning' })
 										await landOnProject(added, generation)
 									} finally {
 										if (generation === navigation.current) setLoading(false)
