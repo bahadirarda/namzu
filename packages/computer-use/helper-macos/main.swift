@@ -462,14 +462,17 @@ private func personScopes() -> Json {
 /// stops on two quick presses, and its use of the computer: a count of keys, buttons and wheel steps, how long
 /// ago the last one was and whether one is still under way. No key is named, nothing is read of any window, and
 /// nothing is sent.
-func liveEscapesReply() -> Json {
+/// With `renew`, the session also renews the lease of what it holds, and is told whether that is still held.
+func liveEscapesReply(_ req: Json = [:]) -> Json {
     escapeWatcher.start()
-    return [
+    var reply: Json = [:]
+    if let lease = liveDragToken(req["renew"]) { reply["held"] = liveHolds.renew(lease) }
+    return reply.merging([
         "escapes": escapeWatcher.keyboardCount, "actions": personActionRevision(),
         "actionAgeMs": milliseconds(secondsSincePersonAction()),
         "acting": personActedWithin(personSettle) || personHoldsInput() || personHoldsKey(),
         "scopes": personScopes(),
-    ]
+    ]) { $1 }
 }
 
 /// How long the person's own key, button or wheel input has to be over before a live input goes out. the live session adds
@@ -1974,10 +1977,11 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
         try check()
         guard latest.matches(target) else { target = latest; continue }
         snapshots.invalidate(entry.id)
-        events[0].postToPid(entry.pid)
+        guard heldKeys.down(events[0], release: events[1], send: { $0.postToPid(entry.pid) })
+        else { throw visualFailure("visual_event") }
         usleep(28_000)
         // Never leave the button down, whatever changed in the meantime.
-        events[1].postToPid(entry.pid)
+        heldKeys.up(events[1])
         return ProcessInfo.processInfo.systemUptime
     }
     throw visualFailure("visual_surface")
@@ -2106,10 +2110,11 @@ private func pressSurfacePoint(in entry: WindowEntry, point: CGPoint, name: Stri
         catch { throw visualFailure("visual_event") }
         try check()
         snapshots.invalidate(entry.id)
-        events[0].postToPid(entry.pid)
+        guard heldKeys.down(events[0], release: events[1], send: { $0.postToPid(entry.pid) })
+        else { throw visualFailure("visual_event") }
         usleep(28_000)
         // Never leave the button down, whatever changed in the meantime.
-        events[1].postToPid(entry.pid)
+        heldKeys.up(events[1])
         return ProcessInfo.processInfo.systemUptime
     }
     throw visualFailure("visual_surface")
@@ -2331,6 +2336,7 @@ let liveClickNeutralCommands: Set<String> = [
     "permissions", "windows", "displays", "presence", "snapshot", "seq", "wait_change", "identity", "resolve",
     "capture_window", "sample_focused_window", "selfcheck", "locate_app_icon", "draft_boundary", "live_click",
     "live_escapes", "live_drag_stop", "live_target", "live_person", "shortcuts_taken",
+    "live_hold", "live_move", "live_release",
 ]
 
 /// The key for one character on a keyboard layout, with the shift and option it needs.
@@ -3420,7 +3426,8 @@ private func liveDragReply(_ req: Json) throws -> Json {
     try check()
     let pasteboard = dragPasteboardCount(), moves = physicalInputRevision(), escapes = escapeWatcher.count
     snapshots.invalidate(entry.id)
-    down.postToPid(entry.pid)
+    guard heldKeys.down(down, release: lastResort, send: { $0.postToPid(entry.pid) })
+    else { throw visualFailure("visual_event") }
     var at = first, lifted = false
     // The button comes up where `point` is, made now so that it is the latest event. Should that fail, the up made
     // before the button went down lifts it where it went down: never leave it down.
@@ -3429,7 +3436,7 @@ private func liveDragReply(_ req: Json) throws -> Json {
         lifted = true
         let up = (try? windowEvent(button.up, at: point, in: entry, button: button, flags: flags, clickCount: 1,
                                    pressure: 0)) ?? lastResort
-        up.postToPid(entry.pid)
+        heldKeys.up(lastResort, as: up)
     }
     defer { lift(at) }
     let cut = HelperError(code: "drag_cut", message: "The drag stopped partway. Its button was lifted.")
@@ -3489,6 +3496,284 @@ private func liveDragReply(_ req: Json) throws -> Json {
     } while ProcessInfo.processInfo.systemUptime < settle
     guard dragPasteboardCount() == pasteboard else { throw system }
     return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
+}
+
+/// Puts a key, a modifier or a mouse button down for a live session and leaves it down. The checks of a pressed key
+/// or a click run before it goes down, and `LiveHolds` says when it comes up. `lease` names the session's holds,
+/// which it renews with `live_escapes`.
+private func liveHoldReply(_ req: Json) throws -> Json {
+    guard let lease = liveDragToken(req["lease"]), let connection = intOf(req["connection"]) else {
+        throw HelperError(code: "bad_request", message: "A lease is required.")
+    }
+    return req["button"] == nil ? try holdKey(req, lease: lease, connection: connection)
+        : try holdButton(req, lease: lease, connection: connection)
+}
+
+/// The key is named, and checked, as for `live_key`. A modifier and a key that macOS or another app could want go
+/// out as a keyboard sends them, for the whole system. While the session's own bar has the keyboard they go to the
+/// app alone.
+private func holdKey(_ req: Json, lease: Int, connection: Int) throws -> Json {
+    guard let request = liveInputRequest(req, wheel: false), let pid = request.pid,
+          request.code != nil || request.character != nil, let take = takesKeyboard(req), let editor = isEditor(req),
+          intOf(req["version"]) == liveKeyboardVersion else {
+        throw HelperError(code: "bad_request", message: "A key, the window in front and a deadline are required.")
+    }
+    let id = request.hwnd
+    let mark = personMarkNow()
+    if let chosen = request.chosen, chosen != mark.actions { throw visualFailure("visual_input") }
+    var inputs = try liveInputGuard(request, keyboard: pid, since: mark)
+    let still = liveInputStill(request, keyboard: pid, since: mark)
+    if take, let id, pid != getpid(), !request.exclude.contains(pid) {
+        try inputs()
+        try takeKeyboard(id, pid, passing: request.exclude, legacy: false, unchanged: inputs)
+        inputs = try liveInputGuard(request, keyboard: pid, since: mark)
+        try inputs()
+    }
+    func target() throws -> KeyTarget {
+        try keyTarget(id, pid, passing: request.exclude, editor: editor, legacy: false)
+    }
+    if editor { readEditor(pid) }
+    try inputs()
+    var mask = flagsOf(request.flags).union(liveHolds.flags)
+    let code: Int
+    if let character = request.character {
+        guard let key = layoutKeys.key(for: character, command: mask.contains(.maskCommand)) else {
+            throw HelperError(code: "key_unavailable", message: "The keyboard layout has no key for that.")
+        }
+        code = key.code
+        mask.formUnion(flagsOf(key.flags))
+    } else {
+        code = request.code ?? 0
+    }
+    // Escape stops the session and Caps Lock changes a setting: neither is held.
+    guard code != 53, code != 57 else {
+        throw HelperError(code: "key_unavailable", message: "That key cannot be held.")
+    }
+    var reply: Json = ["done": true]
+    reply["hwnd"] = id
+    if liveHolds.codes.contains(code), liveHolds.use(lease) { return reply }
+    // Without a window there is nothing to hold a key in, but a modifier still works.
+    let flag = modifierKeyFlags[code] ?? []
+    guard id != nil || !flag.isEmpty else { throw visualFailure("visual_owner") }
+    try inputs()
+    let aim = try target()
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: false)
+    else { throw visualFailure("visual_event") }
+    if !flag.isEmpty {
+        down.type = .flagsChanged
+        up.type = .flagsChanged
+        down.flags = liveHolds.flags.union(flag)
+    } else {
+        down.flags = mask.union(down.flags.intersection([.maskSecondaryFn, .maskNumericPad]))
+    }
+    let toApp = aim.route == .app
+    let send: (CGEvent) -> Void = { event in
+        if toApp { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
+    }
+    let exclude = request.exclude
+    // A modifier stays as the keyboard moves, as its own presses move it. Any other key stays only where it went
+    // down. A password field or a macOS prompt that takes the keyboard lets either go.
+    let stands: () -> Bool = {
+        let owner = keyboardPid().flatMap { exclude.contains($0) ? nil : $0 } ?? pid
+        guard !protectedPointOwners.contains(bundleOf(owner) ?? ""),
+              (try? requireNoSecureInput(pid, exclude: exclude)) != nil else { return false }
+        return !flag.isEmpty || aim.stands()
+    }
+    if let id { snapshots.invalidate(id) }
+    // The lookup above can have taken a while.
+    try still(false)
+    try aim.require()
+    guard liveHolds.press(HeldLiveKey(code: code, flag: flag, up: up, send: send, pid: toApp ? pid : nil,
+                                      stands: stands), down: down, lease: lease, connection: connection)
+    else { throw visualFailure("visual_event") }
+    // Answered once the system has read it, so that it is older than what the next input asks of the person.
+    if !toApp { usleep(120_000) }
+    return reply
+}
+
+/// The button goes down where a live drag's would, after the same checks, and to the window's app alone.
+private func holdButton(_ req: Json, lease: Int, connection: Int) throws -> Json {
+    guard let request = liveInputRequest(req, wheel: true, click: true), let point = request.point,
+          let scale = request.scale, let id = request.hwnd else {
+        throw HelperError(code: "bad_request", message: "A point, its window and a deadline are required.")
+    }
+    try requireNotStopped(request)
+    guard !liveHolds.buttonDown else { throw visualFailure("visual_held") }
+    let button = request.button, flags = flagsOf(request.flags).union(liveHolds.flags)
+    let inputs = try liveInputGuard(request)
+    guard let entry = listWindowEntries().first(where: { $0.bounds.contains(point) }), entry.id == id else {
+        throw visualFailure("visual_owner")
+    }
+    let deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 1)
+    func check() throws {
+        try requireNotStopped(request)
+        guard entry.pid != getpid(), !request.exclude.contains(entry.pid), mainScale() == scale,
+              visibleAt(point, entry) else { throw visualFailure("visual_owner") }
+        guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else { throw visualFailure("visual_surface") }
+        try inputs()
+        guard pointerStill(for: 0.25) else { throw visualFailure("visual_input") }
+    }
+    try check()
+    if coveredByAnotherApp(point, entry) { throw visualFailure("visual_path") }
+    prepareWindowForPress(entry)
+    func read() throws -> PointTarget {
+        try pointTarget(at: point, in: entry, name: "", strict: false, deadline: deadline)
+    }
+    var target = try read(), settled = false
+    for _ in 0..<3 {
+        let latest = try read()
+        try check()
+        if latest.matches(target) { settled = true; break }
+        target = latest
+    }
+    guard settled else { throw visualFailure("visual_surface") }
+    let down: CGEvent, up: CGEvent
+    do {
+        down = try windowEvent(button.down, at: point, in: entry, button: button, flags: flags, clickCount: 1, pressure: 1)
+        up = try windowEvent(button.up, at: point, in: entry, button: button, flags: flags, clickCount: 1, pressure: 0)
+    } catch { throw visualFailure("visual_event") }
+    try check()
+    let pasteboard = dragPasteboardCount()
+    snapshots.invalidate(entry.id)
+    guard liveHolds.grab(HeldLiveButton(button: button, entry: entry, at: point, up: up, startUp: up,
+                                        send: { $0.postToPid(entry.pid) }, pasteboard: pasteboard,
+                                        stands: { visibleAt($0, entry) && mainScale() == scale }),
+                         down: down, lease: lease, connection: connection)
+    else { throw visualFailure("visual_event") }
+    return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
+}
+
+/// The pointer of a live session goes to a point of one window. With `lease`, the button held under it moves there
+/// as it is told, in `ms` or at the helper's own pace. Without one, the window's app is told that a pointer is over
+/// that point, so that it can show what it shows on hover. The person's pointer never moves.
+private func liveMoveReply(_ req: Json) throws -> Json {
+    let ms = req["ms"] == nil ? 0 : intOf(req["ms"]) ?? -1
+    guard let request = liveInputRequest(req, wheel: true, click: true), let point = request.point,
+          let scale = request.scale, let id = request.hwnd, (0...liveDragMaxLegMs).contains(ms) else {
+        throw HelperError(code: "bad_request", message: "A point, its window and a deadline are required.")
+    }
+    try requireNotStopped(request)
+    if let raw = req["lease"] {
+        guard let lease = liveDragToken(raw) else {
+            throw HelperError(code: "bad_request", message: "A lease is a whole number.")
+        }
+        return try moveHeldButton(request, to: point, lease: lease, ms: ms)
+    }
+    guard !liveHolds.buttonDown else { throw visualFailure("visual_held") }
+    let inputs = try liveInputGuard(request)
+    guard let entry = pressWindow(at: point, passing: request.exclude), entry.id == id else {
+        throw visualFailure("visual_owner")
+    }
+    func check() throws {
+        try requireNotStopped(request)
+        guard entry.pid != getpid(), !request.exclude.contains(entry.pid), mainScale() == scale,
+              takesPress(point, entry, passing: request.exclude) else { throw visualFailure("visual_owner") }
+        guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else { throw visualFailure("visual_surface") }
+        try inputs()
+        // Their own pointer, while it moves, says where the pointer is.
+        guard pointerStill(for: 0.25) else { throw visualFailure("visual_input") }
+    }
+    try check()
+    let event: CGEvent
+    do {
+        event = try windowEvent(.mouseMoved, at: point, in: entry, button: .left, flags: flagsOf(request.flags),
+                                clickCount: 0, pressure: 0)
+    } catch { throw visualFailure("visual_event") }
+    try check()
+    event.postToPid(entry.pid)
+    return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
+}
+
+/// One leg of a held button, inside its window, with a live drag's checks before it starts and before each step.
+/// What stops it partway lifts the button and answers as a live drag does.
+private func moveHeldButton(_ request: LiveInputRequest, to point: CGPoint, lease: Int, ms: Int) throws -> Json {
+    guard let held = liveHolds.button(lease), liveHolds.use(lease) else { throw visualFailure("visual_released") }
+    let entry = held.entry, button = held.button, path = [held.at, point]
+    let flags = flagsOf(request.flags).union(liveHolds.flags)
+    let inputs = try liveInputGuard(request)
+    liveHolds.move(true)
+    defer { liveHolds.move(false) }
+    func covered(_ points: [CGPoint], passing: inout Set<Int>) -> Bool {
+        guard let covers = liveDragCovers(points, in: entry, windows: screenWindows()) else { return true }
+        for (window, at) in covers where !passing.contains(window.id) {
+            if !window.bounds.contains(entry.bounds), coveredByAnotherApp(at, entry) { return true }
+            passing.insert(window.id)
+        }
+        return false
+    }
+    var passing = Set<Int>()
+    guard entry.id == request.hwnd, visibleAt(held.at, entry), mainScale() == request.scale else {
+        throw visualFailure("visual_owner")
+    }
+    guard liveDragPathVisible(path, in: entry, windows: listWindowEntries()),
+          !covered(liveDragSamples(path), passing: &passing) else { throw visualFailure("visual_path") }
+    guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else { throw visualFailure("visual_surface") }
+    try inputs()
+    guard pointerStill(for: 0.25) else { throw visualFailure("visual_input") }
+    let moves = physicalInputRevision(), escapes = escapeWatcher.count
+    let cut = HelperError(code: "drag_cut", message: "The drag stopped partway. Its button was lifted.")
+    let byPerson = HelperError(code: "drag_input", message: "The person's own input stopped the drag. Its button was lifted.")
+    let stopped = HelperError(code: "drag_stopped", message: "The drag was stopped partway. Its button was lifted.")
+    let system = HelperError(code: "drag_system", message: "The drag began a drag-and-drop session. Its button was lifted where it went down.")
+    func during(_ at: CGPoint) throws {
+        guard dragPasteboardCount() == held.pasteboard else { throw system }
+        if let stop = request.stop, liveDragStops.stopped(stop) { throw stopped }
+        guard physicalInputRevision() == moves, escapes == escapeWatcher.count else { throw byPerson }
+        guard sessionOnConsole() else { throw cut }
+        guard inputClearForPress(), !personHoldsKey() else { throw byPerson }
+        guard visibleAt(at, entry), mainScale() == request.scale, !covered([at], passing: &passing) else { throw cut }
+    }
+    do {
+        try walkLiveDrag(path, legs: liveDragLegTimes(path, durations: [ms]),
+                         now: { ProcessInfo.processInfo.systemUptime },
+                         sleep: { if $0 > 0 { usleep(useconds_t(min($0, 1) * 1_000_000)) } },
+                         check: during) { step in
+            guard let event = try? windowEvent(button.dragged, at: step.point, in: entry, button: button, flags: flags,
+                                               clickCount: 1, pressure: 1, delta: (step.dx, step.dy)),
+                  let up = try? windowEvent(button.up, at: step.point, in: entry, button: button, flags: flags,
+                                            clickCount: 1, pressure: 0),
+                  liveHolds.step(lease, event, at: step.point, up: up) else { throw cut }
+        }
+        roundTrip(entry.pid)
+        try during(point)
+    } catch let error as HelperError where error.code == system.code {
+        liveHolds.releaseButton(atStart: true)
+        throw system
+    } catch let error as HelperError where error.code == stopped.code {
+        liveHolds.releaseAll()
+        throw stopped
+    } catch let error as HelperError where error.code == byPerson.code {
+        liveHolds.releaseButton()
+        throw byPerson
+    } catch {
+        liveHolds.releaseButton()
+        throw cut
+    }
+    return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
+}
+
+/// Lets go of everything held, the button first. Nothing is checked: letting go is always right. A drag that
+/// began a drag-and-drop session of the system is lifted where it went down and answered as a live drag does.
+private func liveReleaseReply(_ req: Json) throws -> Json {
+    guard intOf(req["version"]) == 1 else {
+        throw HelperError(code: "bad_request", message: "A release has a version.")
+    }
+    let system = HelperError(code: "drag_system", message: "The drag began a drag-and-drop session. Its button was lifted where it went down.")
+    let button = liveHolds.locked { liveHolds.pressed }
+    let began = button.map { dragPasteboardCount() != $0.pasteboard } ?? false
+    let released = liveHolds.releaseAll(atStart: began)
+    if let button {
+        // The app may begin a drag-and-drop session while it handles the last steps or the release.
+        let settle = ProcessInfo.processInfo.systemUptime + liveDragSettleSeconds
+        while !began, ProcessInfo.processInfo.systemUptime < settle {
+            guard dragPasteboardCount() == button.pasteboard else { throw system }
+            usleep(useconds_t(liveDragStepSeconds * 2 * 1_000_000))
+        }
+    }
+    if released.system { usleep(120_000) }
+    if began { throw system }
+    return ["done": true, "released": released.count]
 }
 
 private func pressVisualPointReply(_ req: Json) throws -> Json {
@@ -3934,7 +4219,9 @@ func clickReply(_ req: Json, verifyPointOwner: Bool = false) throws -> Json {
         let destination = CGPoint(x: tx.doubleValue, y: ty.doubleValue)
         try verifyPoint(destination)
         try verifyPoint(at)
-        post(CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: at, mouseButton: cgButton), pid: pid)
+        let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: at, mouseButton: cgButton)
+        let lift = CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: at, mouseButton: cgButton)
+        if let down, let lift { _ = heldKeys.down(down, release: lift, send: { post($0, pid: pid) }) }
         let steps = 12
         for i in 1...steps {
             let t = Double(i) / Double(steps)
@@ -3942,17 +4229,19 @@ func clickReply(_ req: Json, verifyPointOwner: Bool = false) throws -> Json {
             post(CGEvent(mouseEventSource: nil, mouseType: dragType, mouseCursorPosition: p, mouseButton: cgButton), pid: pid)
             Thread.sleep(forTimeInterval: 0.012)
         }
-        post(CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: destination, mouseButton: cgButton), pid: pid)
+        if let lift {
+            heldKeys.up(lift, as: CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: destination,
+                                          mouseButton: cgButton))
+        }
         return ["done": true]
     }
     try verifyPoint(at)
     for n in 1...count {
         let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: at, mouseButton: cgButton)
         down?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
-        post(down, pid: pid)
         let up = CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: at, mouseButton: cgButton)
         up?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
-        post(up, pid: pid)
+        if let down, let up, heldKeys.down(down, release: up, send: { post($0, pid: pid) }) { heldKeys.up(up) }
         Thread.sleep(forTimeInterval: 0.03)
     }
     return ["done": true]
@@ -4237,11 +4526,12 @@ final class HeldKeys {
         return true
     }
 
-    /// Lets the key go. Nothing when a stop already did.
-    func up(_ release: CGEvent) {
+    /// Lets the key go. Nothing when a stop already did. `current` goes out in place of the release kept, as a
+    /// button's does from where the pointer is by then.
+    func up(_ release: CGEvent, as current: CGEvent? = nil) {
         lock.lock(); defer { lock.unlock() }
         guard let at = held.lastIndex(where: { $0.up === release }) else { return }
-        held.remove(at: at).send(release)
+        held.remove(at: at).send(current ?? release)
     }
 
     /// Lets every key go, the last one first, and keeps any other from going down.
@@ -4256,15 +4546,410 @@ let heldKeys = HeldKeys()
 
 /// Ends the helper with nothing left down.
 func stopHelper() -> Never {
+    liveHolds.close()
     heldKeys.stop()
     exit(0)
 }
 
+// MARK: - Holds
+
+/// A hold stands this long after the session last renewed it.
+let liveHoldLeaseSeconds = 3.0
+/// And this long without an input that uses it, renewals aside.
+let liveHoldIdleSeconds = 30.0
+/// For this long after the helper itself posted to the whole system, what the HID counters gained is not read as
+/// the person's.
+let liveHoldOwnPostSeconds = 0.12
+/// How often what is held is looked after.
+let liveHoldWatchSeconds = 0.02
+
+/// What the holds read of the Mac. Each is a closure, so that their rules can be run without its input.
+struct HoldProbes {
+    var now: () -> TimeInterval
+    /// Presses of the person's Escape key.
+    var escapes: () -> Int
+    /// The person's keys, buttons and wheel, and apart from them the pointer's movement.
+    var actions: () -> UInt64
+    var moves: () -> UInt64
+    /// A key, button or modifier of the person's is down. Given what the helper holds, which is not theirs.
+    var personHolds: (_ codes: Set<Int>, _ flags: CGEventFlags) -> Bool
+    var personFlags: () -> CGEventFlags
+    var onConsole: () -> Bool
+    var pasteboard: () -> Int
+}
+
+private let modifierStateFlags: CGEventFlags =
+    [.maskShift, .maskCommand, .maskAlternate, .maskControl, .maskSecondaryFn]
+
+private let liveHoldProbes = HoldProbes(
+    now: { ProcessInfo.processInfo.systemUptime },
+    escapes: { escapeWatcher.keyboardCount },
+    actions: { personActionRevision() },
+    moves: { UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved)) },
+    personHolds: { codes, flags in
+        (0..<128).contains { code in
+            !(54...63).contains(code) && !codes.contains(code) &&
+                CGEventSource.keyState(.hidSystemState, key: CGKeyCode(code))
+        } || [CGMouseButton.left, .right, .center].contains { CGEventSource.buttonState(.hidSystemState, button: $0) } ||
+            !CGEventSource.flagsState(.hidSystemState).intersection(modifierStateFlags).subtracting(flags).isEmpty
+    },
+    personFlags: { CGEventSource.flagsState(.hidSystemState).intersection(modifierStateFlags) },
+    onConsole: { sessionOnConsole() },
+    pasteboard: { dragPasteboardCount() })
+
+/// A key or modifier the helper holds down.
+struct HeldLiveKey {
+    let code: Int
+    /// Empty for a key that is not a modifier.
+    let flag: CGEventFlags
+    let up: CGEvent
+    let send: (CGEvent) -> Void
+    /// The process it went to alone, or nil when it went out for the whole system, as a keyboard sends it.
+    let pid: pid_t?
+    /// Whether what it went down for still takes it. Asked outside the holds' lock, as an app can be slow.
+    let stands: () -> Bool
+}
+
+/// The mouse button the helper holds down in one window.
+struct HeldLiveButton {
+    let button: LiveButton
+    let entry: WindowEntry
+    var at: CGPoint
+    /// Lifts the button where it is now, and `startUp` where it went down.
+    var up: CGEvent
+    let startUp: CGEvent
+    let send: (CGEvent) -> Void
+    /// The drag pasteboard's count when it went down.
+    let pasteboard: Int
+    /// Whether the window still shows at the point. Asked outside the holds' lock.
+    let stands: (CGPoint) -> Bool
+}
+
+/// Everything a live session holds down between its requests. The helper owns each hold: it comes up at the
+/// session's release, when the lease the session renews runs out, when nothing has used it for a while, at Escape,
+/// at the person's own key, click or wheel (a button also when they move their pointer), when the window or the
+/// keyboard it went to is gone, when a password field or a macOS prompt takes the keyboard, when the screen locks,
+/// when the connection that asked for it ends and when the helper stops. A button comes up first, then the keys,
+/// the last one first. All posting is done under one lock, so nothing goes out after its release.
+final class LiveHolds {
+    private let lock = NSLock()
+    private var keys: [HeldLiveKey] = []
+    private(set) var pressed: HeldLiveButton?
+    private var lease = 0, connection = 0
+    private var renewed: TimeInterval = 0, used: TimeInterval = 0, ownUntil: TimeInterval = 0
+    private var escapes = 0, actions: UInt64 = 0, moves: UInt64 = 0
+    /// Connections that ended: a request of theirs still running puts nothing down.
+    private var ended = Set<Int>()
+    private var closed = false, watching = false, moving = false
+    private var changes = 0
+    private let probes: HoldProbes
+    private let watches: Bool
+    private let record: (Json?) -> Void
+
+    init(probes: HoldProbes, watches: Bool = true, record: @escaping (Json?) -> Void) {
+        self.probes = probes
+        self.watches = watches
+        self.record = record
+    }
+
+    private var empty: Bool { keys.isEmpty && pressed == nil }
+    private var held: CGEventFlags { keys.reduce(into: CGEventFlags()) { $0.formUnion($1.flag) } }
+    func locked<T>(_ body: () -> T) -> T {
+        lock.lock(); defer { lock.unlock() }
+        return body()
+    }
+
+    var holding: Bool { locked { !empty } }
+    var buttonDown: Bool { locked { pressed != nil } }
+    /// The modifiers and the key codes held, so that they are not read as the person's.
+    var flags: CGEventFlags { locked { held } }
+    var codes: Set<Int> { locked { Set(keys.map(\.code)) } }
+
+    func holds(_ lease: Int) -> Bool { locked { !empty && lease == self.lease } }
+    func button(_ lease: Int) -> HeldLiveButton? { locked { lease == self.lease ? pressed : nil } }
+
+    /// The session is still there for this lease.
+    func renew(_ lease: Int) -> Bool {
+        locked {
+            guard !empty, lease == self.lease else { return false }
+            renewed = probes.now()
+            return true
+        }
+    }
+
+    /// An input relies on what this lease holds.
+    func use(_ lease: Int) -> Bool {
+        locked {
+            guard !empty, lease == self.lease else { return false }
+            used = probes.now()
+            return true
+        }
+    }
+
+    /// The helper is about to post to the whole system, or just did.
+    func ownPost() { locked { ownUntil = probes.now() + liveHoldOwnPostSeconds } }
+
+    /// Before anything more goes down: what another lease or connection holds comes up first, and nothing goes down
+    /// once the helper is stopping or the client is gone.
+    private func admit(_ lease: Int, _ connection: Int) -> Bool {
+        guard !closed, !ended.contains(connection) else { return false }
+        if !empty && (lease != self.lease || connection != self.connection) { releaseLocked() }
+        if empty { (escapes, actions, moves) = (probes.escapes(), probes.actions(), probes.moves()) }
+        (self.lease, self.connection) = (lease, connection)
+        (renewed, used) = (probes.now(), probes.now())
+        return true
+    }
+
+    func press(_ key: HeldLiveKey, down: CGEvent, lease: Int, connection: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard admit(lease, connection) else { return false }
+        keys.append(key)
+        changes += 1
+        // Written before it goes out, so that a next start knows of it whatever happens to this process.
+        save()
+        if key.pid == nil { ownUntil = probes.now() + liveHoldOwnPostSeconds }
+        key.send(down)
+        startWatching()
+        return true
+    }
+
+    func grab(_ button: HeldLiveButton, down: CGEvent, lease: Int, connection: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard admit(lease, connection), pressed == nil else { return false }
+        moves = probes.moves()
+        pressed = button
+        changes += 1
+        save()
+        button.send(down)
+        startWatching()
+        return true
+    }
+
+    /// A move of the held button begins or ends. While it runs, it looks after the window itself.
+    func move(_ on: Bool) {
+        locked {
+            moving = on
+            if !on { save() }
+        }
+    }
+
+    /// One step of the held button. False, with nothing posted, once the button came up.
+    func step(_ lease: Int, _ event: CGEvent, at point: CGPoint, up: CGEvent) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard lease == self.lease, var button = pressed else { return false }
+        (button.at, button.up) = (point, up)
+        pressed = button
+        used = probes.now()
+        button.send(event)
+        return true
+    }
+
+    @discardableResult
+    private func releaseButtonLocked(atStart: Bool = false) -> Bool {
+        guard let button = pressed else { return false }
+        pressed = nil
+        changes += 1
+        button.send(atStart ? button.startUp : button.up)
+        save()
+        return true
+    }
+
+    @discardableResult
+    private func releaseLocked(atStart: Bool = false) -> (count: Int, system: Bool) {
+        var count = releaseButtonLocked(atStart: atStart) ? 1 : 0
+        guard !keys.isEmpty else { return (count, false) }
+        // What the person holds themselves stays in the flags of each release.
+        let theirs = probes.personFlags().subtracting(held)
+        var system = false
+        while let key = keys.popLast() {
+            key.up.flags = theirs.union(held)
+            if key.pid == nil {
+                system = true
+                ownUntil = probes.now() + liveHoldOwnPostSeconds
+            }
+            key.send(key.up)
+            count += 1
+        }
+        changes += 1
+        save()
+        return (count, system)
+    }
+
+    /// Lets everything go. `system`: something of it had gone out for the whole system.
+    @discardableResult
+    func releaseAll(atStart: Bool = false) -> (count: Int, system: Bool) { locked { releaseLocked(atStart: atStart) } }
+
+    func releaseButton(atStart: Bool = false) { locked { _ = releaseButtonLocked(atStart: atStart) } }
+
+    func connectionEnded(_ connection: Int) {
+        locked {
+            ended.insert(connection)
+            if connection == self.connection { releaseLocked() }
+        }
+    }
+
+    /// Lets everything go and keeps anything more from going down, as the helper ends.
+    func close() {
+        locked {
+            closed = true
+            releaseLocked()
+        }
+    }
+
+    /// One look at what is held, by the rules above.
+    func tick() {
+        lock.lock()
+        guard !empty else { lock.unlock(); return }
+        let now = probes.now()
+        var all = now - renewed > liveHoldLeaseSeconds || now - used > liveHoldIdleSeconds ||
+            !probes.onConsole() || probes.escapes() != escapes
+        var theirPointer = false
+        let acted = probes.actions(), moved = probes.moves()
+        if now >= ownUntil {
+            all = all || acted != actions
+            theirPointer = moved != moves
+        }
+        (actions, moves) = (acted, moved)
+        all = all || probes.personHolds(Set(keys.map(\.code)), held)
+        if all {
+            releaseLocked()
+            lock.unlock()
+            return
+        }
+        // Their pointer moving takes the button and leaves the keys.
+        if theirPointer { releaseButtonLocked() }
+        let keysNow = keys, buttonNow = moving ? nil : pressed, seen = changes
+        lock.unlock()
+        let keyLost = keysNow.contains { !$0.stands() }
+        var buttonLost = false, system = false
+        if let button = buttonNow {
+            system = probes.pasteboard() != button.pasteboard
+            buttonLost = system || !button.stands(button.at)
+        }
+        guard keyLost || buttonLost else { return }
+        lock.lock(); defer { lock.unlock() }
+        guard seen == changes else { return }
+        if keyLost { releaseLocked(atStart: system) } else if !moving { releaseButtonLocked(atStart: system) }
+    }
+
+    private func startWatching() {
+        guard watches, !watching else { return }
+        watching = true
+        let thread = Thread { [self] in
+            while true {
+                Thread.sleep(forTimeInterval: liveHoldWatchSeconds)
+                tick()
+                lock.lock()
+                if empty || closed {
+                    watching = false
+                    lock.unlock()
+                    return
+                }
+                lock.unlock()
+            }
+        }
+        thread.name = "namzu-hold-watch"
+        thread.start()
+    }
+
+    /// What is down, for a helper that starts after this one ended without letting go.
+    private func save() {
+        guard !empty else { return record(nil) }
+        var out: Json = ["keys": keys.map { key -> Json in
+            var entry: Json = ["code": key.code, "flag": key.flag.rawValue]
+            if let pid = key.pid { entry["pid"] = Int(pid) }
+            return entry
+        }]
+        if let button = pressed {
+            out["button"] = ["button": button.button.number, "pid": Int(button.entry.pid),
+                             "x": Double(button.at.x), "y": Double(button.at.y)] as Json
+        }
+        record(out)
+    }
+}
+
+let liveHoldRecords = NSTemporaryDirectory() + "namzu-holds"
+
+func writeHoldRecord(_ held: Json?, in directory: String) {
+    let path = directory + "/\(getpid()).json"
+    guard let held, let data = try? JSONSerialization.data(withJSONObject: held) else {
+        unlink(path)
+        return
+    }
+    try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true,
+                                             attributes: [.posixPermissions: 0o700])
+    try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+}
+
+/// Lets go of what a helper that ended without doing so, as by a crash, may have left down, from the record it kept.
+/// A key that went to one app is released to it. One that went out for the whole system is released where the system
+/// still reads it as down.
+@discardableResult
+func releaseLeftHolds(in directory: String, helperAlive: (pid_t) -> Bool, appAlive: (pid_t) -> Bool,
+                      down: (Int, CGEventFlags) -> Bool, flags: () -> CGEventFlags,
+                      post: (CGEvent, pid_t?) -> Void) -> Int {
+    var count = 0
+    for name in (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [] where name.hasSuffix(".json") {
+        guard let helper = pid_t(name.dropLast(5)), helper != getpid(), !helperAlive(helper) else { continue }
+        let path = directory + "/" + name
+        defer { unlink(path) }
+        guard let data = FileManager.default.contents(atPath: path),
+              let held = (try? JSONSerialization.jsonObject(with: data)) as? Json else { continue }
+        if let button = held["button"] as? Json, let pid = intOf(button["pid"]).map({ pid_t($0) }), appAlive(pid),
+           let number = intOf(button["button"]), let x = button["x"] as? Double, let y = button["y"] as? Double,
+           let up = CGEvent(mouseEventSource: nil, mouseType: number == 0 ? .leftMouseUp : number == 1 ? .rightMouseUp : .otherMouseUp,
+                            mouseCursorPosition: CGPoint(x: x, y: y),
+                            mouseButton: number == 0 ? .left : number == 1 ? .right : .center) {
+            post(up, pid)
+            count += 1
+        }
+        for key in (held["keys"] as? [Json] ?? []).reversed() {
+            guard let code = intOf(key["code"]), (0...127).contains(code),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: false) else { continue }
+            let flag = CGEventFlags(rawValue: (key["flag"] as? NSNumber)?.uint64Value ?? 0)
+            if !flag.isEmpty { up.type = .flagsChanged }
+            if let pid = intOf(key["pid"]).map({ pid_t($0) }) {
+                guard appAlive(pid) else { continue }
+                up.flags = []
+                post(up, pid)
+            } else {
+                guard down(code, flag) else { continue }
+                up.flags = flags().subtracting(flag)
+                post(up, nil)
+            }
+            count += 1
+        }
+    }
+    return count
+}
+
+/// What the last helper may have left down, read before this one takes requests.
+func releaseLeftHoldsAtStart() {
+    releaseLeftHolds(
+        in: liveHoldRecords,
+        helperAlive: { pid in
+            guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+            return app.bundleIdentifier == Bundle.main.bundleIdentifier
+        },
+        appAlive: { kill($0, 0) == 0 },
+        down: { code, flag in
+            CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(code)) ||
+                (!flag.isEmpty && !CGEventSource.flagsState(.combinedSessionState).intersection(flag).isEmpty)
+        },
+        flags: { CGEventSource.flagsState(.combinedSessionState).intersection(modifierStateFlags) },
+        post: { event, pid in
+            if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
+        })
+}
+
+let liveHolds = LiveHolds(probes: liveHoldProbes, record: { writeHoldRecord($0, in: liveHoldRecords) })
+
 /// The down and up of each modifier in `flags`, in the order they go down, and what is held once all of them are.
 /// Each modifier names its left key, as in the live session. Nil when an event could not be made.
 private func modifierKeys(_ flags: CGEventFlags) -> (held: CGEventFlags, keys: [(down: CGEvent, up: CGEvent)])? {
-    var held: CGEventFlags = [], keys: [(down: CGEvent, up: CGEvent)] = []
-    for key in chordKeys where flags.contains(key.flag) {
+    // One that a live session holds is down already: it is neither pressed nor let go here.
+    var held = liveHolds.flags, keys: [(down: CGEvent, up: CGEvent)] = []
+    for key in chordKeys where flags.contains(key.flag) && !held.contains(key.flag) {
         guard let press = CGEvent(keyboardEventSource: nil, virtualKey: key.code, keyDown: true),
               let release = CGEvent(keyboardEventSource: nil, virtualKey: key.code, keyDown: false) else { return nil }
         press.type = .flagsChanged
@@ -4281,7 +4966,8 @@ private func modifierKeys(_ flags: CGEventFlags) -> (held: CGEventFlags, keys: [
 /// count as the person's.
 private func awaitReleased(_ code: Int) {
     let released = ProcessInfo.processInfo.systemUptime + 0.1
-    while !heldModifiers().isEmpty || CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(code)),
+    while !personModifiers().isEmpty ||
+          (CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(code)) && !liveHolds.codes.contains(code)),
           ProcessInfo.processInfo.systemUptime < released { usleep(1_000) }
 }
 
@@ -4313,6 +4999,9 @@ private func postChord(code: Int, flags: CGEventFlags, ready: () throws -> Void,
     var pressed: [CGEvent] = []
     // Never leave a key down, whatever changed in the meantime.
     func release() { for event in pressed.reversed() { heldKeys.up(event) } }
+    // What goes out for the whole system here is not the person's to what is held.
+    liveHolds.ownPost()
+    defer { liveHolds.ownPost() }
     do {
         try ready()
         for key in keys {
@@ -4405,6 +5094,15 @@ func heldModifiers() -> [String] {
     let names: [(CGEventFlags, String)] = [(.maskShift,"shift"), (.maskCommand,"command"),
         (.maskAlternate,"option"), (.maskControl,"control"), (.maskSecondaryFn,"fn")]
     return names.compactMap { flags.contains($0.0) ? $0.1 : nil }
+}
+
+/// The modifiers down that the helper does not hold itself.
+func personModifiers() -> [String] {
+    let own = liveHolds.flags
+    let names: [(CGEventFlags, String)] = [(.maskShift,"shift"), (.maskCommand,"command"),
+        (.maskAlternate,"option"), (.maskControl,"control"), (.maskSecondaryFn,"fn")]
+    let held = heldModifiers()
+    return names.compactMap { held.contains($0.1) && !own.contains($0.0) ? $0.1 : nil }
 }
 
 // Host observation time after acquisition, independent of wall-clock changes.
@@ -4845,11 +5543,13 @@ private func inputClearForPress() -> Bool {
     return !personHoldsInput()
 }
 
-/// Any other key the person has down. Only hardware reaches this state, so nothing the helper posts counts.
+/// Any other key the person has down. Only hardware reaches this state, so nothing the helper posts counts, and a
+/// key it holds is left out in any case.
 private func personHoldsKey() -> Bool {
+    let own = liveHolds.codes
     // Modifiers and Caps Lock are read as flags.
-    (0..<128).contains { code in
-        !(54...63).contains(code) && CGEventSource.keyState(.hidSystemState, key: CGKeyCode(code))
+    return (0..<128).contains { code in
+        !(54...63).contains(code) && !own.contains(code) && CGEventSource.keyState(.hidSystemState, key: CGKeyCode(code))
     }
 }
 
@@ -4858,7 +5558,7 @@ private func personHoldsInput() -> Bool {
     CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(53)) ||
         CGEventSource.buttonState(.hidSystemState, button: .left) ||
         CGEventSource.buttonState(.hidSystemState, button: .right) ||
-        CGEventSource.buttonState(.hidSystemState, button: .center) || !heldModifiers().isEmpty
+        CGEventSource.buttonState(.hidSystemState, button: .center) || !personModifiers().isEmpty
 }
 
 private func appIconChildren(_ el: AXUIElement) throws -> [AXUIElement] {
@@ -6242,9 +6942,32 @@ private func clearDraft(_ req: Json) throws -> Json {
 /// Commands that read or act on one window's controls. For a window of the helper's own they run on the main thread.
 let controlCommands: Set<String> = ["snapshot", "act", "invoke_visible", "press_at_point", "resolve", "identity", "scroll", "click", "click_foreground_window", "type", "key"]
 
+/// Commands from outside a live session's inputs that act: what a session holds comes up before one runs.
+private let holdEndingCommands: Set<String> = [
+    "commit_draft_focus", "clear_draft", "insert_terminal_draft", "press_app_icon", "act", "invoke_visible",
+    "press_at_point", "press_visual_point", "press_point", "focus", "scroll", "click", "click_foreground_window",
+    "type", "key",
+]
+
+/// What a live input may do beside what is held. `holding` names the lease it relies on: once that was let go, the
+/// input is not what was planned. Text and system shortcuts never go out while anything is held, and no other click
+/// or drag while a button is.
+private func requireHoldsAllow(_ cmd: String, _ req: Json) throws {
+    switch cmd {
+    case "live_text", "live_hotkey": guard !liveHolds.holding else { throw visualFailure("visual_held") }
+    case "live_click", "live_drag": guard !liveHolds.buttonDown else { throw visualFailure("visual_held") }
+    case "live_key", "live_scroll": break
+    default: return
+    }
+    if let lease = liveDragToken(req["holding"]), !liveHolds.use(lease) { throw visualFailure("visual_released") }
+}
+
 func dispatch(_ cmd: String, _ req: Json) throws -> Json {
     // A key, text, wheel input or any other command that can act ends a run of live clicks.
     if !liveClickNeutralCommands.contains(cmd) { liveClicks.reset() }
+    // The wait lets the system read the release before the command reads the person's input.
+    if holdEndingCommands.contains(cmd), liveHolds.releaseAll().system { usleep(120_000) }
+    try requireHoldsAllow(cmd, req)
     if controlCommands.contains(cmd), ownWindows.contains(intOf(req["hwnd"])) {
         return try onMain { try dispatchNow(cmd, req) }
     }
@@ -6266,7 +6989,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "windows": return windowsReply()
     case "displays": return displaysReply()
     case "presence": return presenceReply()
-    case "live_escapes": return liveEscapesReply()
+    case "live_escapes": return liveEscapesReply(req)
     case "snapshot": return try snapshotReply(req)
     case "seq": return try seqReply(req)
     case "wait_change": return try waitReply(req)
@@ -6286,6 +7009,9 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "live_click": return try liveClickReply(req)
     case "live_drag": return try liveDragReply(req)
     case "live_drag_stop": return try liveDragStopReply(req)
+    case "live_hold": return try liveHoldReply(req)
+    case "live_move": return try liveMoveReply(req)
+    case "live_release": return try liveReleaseReply(req)
     case "live_scroll": return try liveScrollReply(req)
     case "focus": return try focusReply(req)
     case "scroll": return try scrollReply(req)
@@ -6322,7 +7048,7 @@ func opLimitSeconds(_ cmd: String, _ req: Json) -> Double {
     case "type": return 15 + Double((req["text"] as? String)?.count ?? 0) * 0.01
     // A second of checks, at most 10 seconds of legs, the checks before each step and the watch after the release.
     // The host waits as long.
-    case "live_drag": return 16
+    case "live_drag", "live_move": return 16
     default: return 12
     }
 }
@@ -6330,7 +7056,16 @@ func opLimitSeconds(_ cmd: String, _ req: Json) -> Double {
 final class Connection {
     let fd: Int32
     private let writeLock = NSLock()
-    init(_ fd: Int32) { self.fd = fd }
+    private static let serialLock = NSLock()
+    private static var serial = 0
+    /// Names this connection to what is held for it.
+    private let number: Int
+    init(_ fd: Int32) {
+        self.fd = fd
+        Connection.serialLock.lock(); defer { Connection.serialLock.unlock() }
+        Connection.serial += 1
+        number = Connection.serial
+    }
 
     func send(_ obj: Json) {
         var obj = obj
@@ -6361,7 +7096,7 @@ final class Connection {
             while let nl = buffer.firstIndex(of: 10) {
                 let line = buffer.subdata(in: buffer.startIndex..<nl)
                 buffer.removeSubrange(buffer.startIndex...nl)
-                guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? Json else { continue }
+                guard var obj = (try? JSONSerialization.jsonObject(with: line)) as? Json else { continue }
                 let id = obj["id"] ?? 0
                 let cmd = (obj["cmd"] as? String) ?? ""
                 if cmd == "quit" { break readLoop }
@@ -6369,10 +7104,12 @@ final class Connection {
                     send(["id": id, "ok": true])
                     stopHelper()
                 }
+                // What goes down stays for as long as this connection does, never one the client names.
+                if cmd == "live_hold" { obj["connection"] = number }
                 // No request may leave its client without an answer: whatever one is stuck on, the client
                 // gets `op_timeout` when the limit passes, and the loop above keeps reading.
                 let once = ReplyOnce()
-                queue.async {
+                queue.async { [obj] in
                     var reply: Json
                     do {
                         reply = try dispatch(cmd, obj)
@@ -6393,6 +7130,8 @@ final class Connection {
                 }
             }
         }
+        // The engine ended, its process died or it closed the connection.
+        liveHolds.connectionEnded(number)
         close(fd)
     }
 }
@@ -6400,6 +7139,18 @@ final class Connection {
 var activeConnections = 0
 var lastActivity = Date()
 let connectionLock = NSLock()
+
+/// Lets everything held go before the Mac or its screen sleeps, as another user takes the screen and as the desktop
+/// or the displays change.
+func watchForHoldEnds() {
+    let release: @Sendable (Notification) -> Void = { _ in liveHolds.releaseAll() }
+    for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+                 NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+        _ = NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: nil, using: release)
+    }
+    _ = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                               object: nil, queue: nil, using: release)
+}
 
 func startServer() {
     guard !socketPath.isEmpty else {
@@ -7626,6 +8377,10 @@ let stopSignals = [SIGTERM, SIGINT, SIGHUP].map { number -> DispatchSourceSignal
 }
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
+// Every way out that runs this process's own code lets go of what is held.
+atexit { liveHolds.close() }
+watchForHoldEnds()
+releaseLeftHoldsAtStart()
 startServer()
 application.run()
 #endif

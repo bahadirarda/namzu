@@ -31,7 +31,7 @@ function line(value: unknown, max = MAX_WORDS): string | undefined {
 	return clean ? [...clean].slice(0, max).join('') : undefined
 }
 
-function describe(input: Exclude<LiveInputRequest, { kind: 'text' }>): string {
+function describe(input: Exclude<LiveInputRequest, { kind: 'text' | 'release' }>): string {
 	const held = input.modifiers.length ? `${input.modifiers.join('+')}+` : ''
 	switch (input.kind) {
 		case 'click':
@@ -43,6 +43,10 @@ function describe(input: Exclude<LiveInputRequest, { kind: 'text' }>): string {
 		case 'hotkey':
 			return `system shortcut ${input.name}`
 		case 'drag':
+			return `${held}drag`
+		case 'hold':
+			return `${held}hold ${'key' in input ? input.key : `${input.button} button`}`
+		case 'move':
 			return `${held}drag`
 	}
 }
@@ -105,6 +109,9 @@ export class LiveRecap {
 
 	/** An input is about to be handed on. Returns where to say how it went. */
 	sending(input: LiveInputRequest): (status: LiveInputReply['status']) => void {
+		// Letting go and showing the pointer over something leave nothing to take over.
+		if (input.kind === 'release' || (input.kind === 'move' && input.lease === undefined))
+			return () => {}
 		const step: Step =
 			input.kind === 'text' ? { what: '', typed: input.text } : { what: describe(input) }
 		this.pending.add(step)

@@ -867,8 +867,15 @@ export class ControlBar {
 				// The same conversation a live input goes to.
 				const target = p.sharedTaskTarget
 				if (!current() || !target?.current()) return
-				const count = await this.options.operator.computerLiveEscapes(target.sessionId, screenId)
+				// The same reading renews what the session holds down, and says whether it still is.
+				const lease = shared.holdLease
+				const count = await this.options.operator.computerLiveEscapes(
+					target.sessionId,
+					screenId,
+					...(lease === undefined ? [] : [lease]),
+				)
 				const activity = this.options.operator.takeLivePerson?.(screenId)
+				if (lease !== undefined && activity?.held === false && current()) shared.holdsLost(lease)
 				// Only a session that acts on its own has anything planned that their input overtakes.
 				const acts = this.options.fullAccess?.() === true
 				if (acts && activity && count !== undefined && current()) {
@@ -1299,6 +1306,8 @@ export class ControlBar {
 			if (preview) this.pointer.show({ kind: 'move', ...preview })
 			return current
 		}
+		// Where the drawn pointer holds its button down, while it does.
+		let buttonAt: { readonly x: number; readonly y: number } | undefined
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
 			clickResult,
@@ -1330,17 +1339,29 @@ export class ControlBar {
 								(input.kind !== 'text' ||
 									input.window === undefined ||
 									liveTextWindow(input.window))
-							if (!liveScreen || !target || !open())
+							// Letting go asks nothing of the screen or the grant.
+							const release = input.kind === 'release'
+							if (!liveScreen || !target || (!release && !open()))
 								// Before the engine is asked for anything: nothing went out.
 								throw new LiveInputNotSent('The shared screen changed.')
+							if (release) {
+								buttonAt = undefined
+								this.pointer.pressed = false
+								return this.options.operator.computerLiveInput(target.sessionId, liveScreen, input)
+							}
 							// The virtual pointer shows where a click or scroll goes, or where a drag starts, as
 							// the live service's pointer stays in view while it works. The person's own pointer stays put.
 							const from =
-								input.kind === 'click' || input.kind === 'scroll'
+								input.kind === 'click' ||
+								input.kind === 'scroll' ||
+								(input.kind === 'hold' && 'x' in input)
 									? input
 									: input.kind === 'drag'
 										? input.path[0]
 										: undefined
+							// A held button's move: the pointer goes along with it, from where it holds the button.
+							const leg = input.kind === 'move' && input.lease !== undefined ? input : undefined
+							const to = leg && display.pointerPoint({ x: leg.x, y: leg.y })
 							const at = from && display.pointerPoint({ x: from.x, y: from.y })
 							const last = input.kind === 'drag' ? input.path.at(-1) : undefined
 							const end = last && display.pointerPoint({ x: last.x, y: last.y })
@@ -1389,6 +1410,7 @@ export class ControlBar {
 							// it is. The input still answers its own request.
 							const stop = () => {
 								for (const step of steps) clearTimeout(step)
+								buttonAt = undefined
 								this.pointer.pressed = false
 								void this.options.operator
 									.computerLiveStop(target.sessionId, liveScreen, input.expiresAt)
@@ -1399,6 +1421,16 @@ export class ControlBar {
 							let reply: LiveInputReply
 							const went = recap.sending(input)
 							if (input.kind === 'click' && at) this.pointer.pressed = true
+							const held = buttonAt
+							if (leg && to && held) {
+								moved = true
+								this.pointer.pressed = true
+								this.pointer.show(
+									{ kind: 'drag', x: to.x, y: to.y },
+									false,
+									dragArrivals([held, to], [leg.ms ?? 0])[0],
+								)
+							}
 							try {
 								reply = await this.options.operator.computerLiveInput(
 									target.sessionId,
@@ -1407,6 +1439,7 @@ export class ControlBar {
 								)
 								went(reply.status)
 							} catch (error) {
+								buttonAt = undefined
 								this.pointer.pressed = false
 								went(error instanceof LiveInputNotSent ? 'refused' : 'uncertain')
 								throw error
@@ -1418,15 +1451,26 @@ export class ControlBar {
 								// A drag that went out ends where its button came up.
 								if (input.kind === 'drag') {
 									if (end) this.pointer.show({ kind: 'drag', x: end.x, y: end.y }, true)
+								} else if (input.kind === 'hold' && at) {
+									buttonAt = at
+									this.pointer.show({ kind: 'drag', x: at.x, y: at.y }, true)
+								} else if (leg && to) {
+									buttonAt = to
+									this.pointer.show({ kind: 'drag', x: to.x, y: to.y }, true)
 								} else if (at)
 									this.pointer.show(
 										{ kind: input.kind === 'scroll' ? 'scroll' : 'click', x: at.x, y: at.y },
 										true,
 									)
-							} else if (reply.status === 'refused' && moved && at)
+							} else {
+								const back = at ?? held
 								// Nothing of a refused drag happened: back to where it would have started.
-								this.pointer.show({ kind: 'move', x: at.x, y: at.y })
-							this.pointer.pressed = false
+								if (reply.status === 'refused' && moved && back)
+									this.pointer.show({ kind: 'move', x: back.x, y: back.y })
+								// A held button that did not move as told comes up.
+								if (leg) buttonAt = undefined
+							}
+							this.pointer.pressed = buttonAt !== undefined
 							return reply
 						},
 						idle: () => live.whenIdle(),

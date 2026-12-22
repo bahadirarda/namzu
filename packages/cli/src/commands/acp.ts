@@ -1,4 +1,5 @@
 import {
+	LIVE_DRAG_MAX_LEG_MS,
 	LIVE_DRAG_MAX_TOTAL_MS,
 	LIVE_HOTKEYS,
 	type LiveHotkey,
@@ -847,6 +848,8 @@ export interface CliAcpRuntime {
 		screenId: string,
 		/** Also gets the person's own keys, buttons and wheel, from the same reading. */
 		onPerson?: (activity: LivePersonActivity) => void,
+		/** The lease of what the session holds down: this read renews it. */
+		renew?: number,
 	): Promise<number | undefined>
 	/**
 	 * The small model's commit message for a conversation's changed files, or undefined when it has
@@ -3592,6 +3595,17 @@ export function createCliAcpRuntime(
 			const screen = liveScreens.get(sessionId)
 			const parsed = liveInputOf(input)
 			const now = Date.now()
+			// Letting go is always right: a release asks for no live screen, grant or time. The screen it
+			// held under may be gone.
+			if (parsed?.kind === 'release') {
+				const send = records.get(sessionId)?.session.liveInput
+				if (!send) return { status: 'sent' }
+				try {
+					return await send(parsed as LiveSessionInput, AbortSignal.timeout(CLAIMED_INPUT_MS))
+				} catch {
+					return { status: 'uncertain' }
+				}
+			}
 			if (
 				closed ||
 				!runtimeOptions.computerUse ||
@@ -3609,7 +3623,7 @@ export function createCliAcpRuntime(
 			// for its legs, and its signal ending then stops it partway, so its limit leaves room for its legs.
 			// Any other input is only kept from going out; one that went out is answered as it comes.
 			const stopper = liveInputStop(sessionId, parsed.expiresAt)
-			const drag = parsed.kind === 'drag'
+			const drag = parsed.kind === 'drag' || (parsed.kind === 'move' && parsed.lease !== undefined)
 			const signal = AbortSignal.any([
 				screen.stop.signal,
 				AbortSignal.timeout(
@@ -3635,7 +3649,7 @@ export function createCliAcpRuntime(
 					return await send(
 						{ ...parsed, exclude: [...parsed.exclude, process.pid] } as LiveSessionInput,
 						signal,
-						...(drag ? [] : [stopper.signal]),
+						...(parsed.kind === 'drag' ? [] : [stopper.signal]),
 					)
 				} catch {
 					return { status: 'uncertain' }
@@ -3666,7 +3680,7 @@ export function createCliAcpRuntime(
 		async computerLiveEnd(sessionId, screenId) {
 			if (liveScreens.get(sessionId)?.id === screenId) clearLiveScreen(sessionId)
 		},
-		async computerLiveEscapes(sessionId, screenId, onPerson) {
+		async computerLiveEscapes(sessionId, screenId, onPerson, renew) {
 			const screen = liveScreens.get(sessionId)
 			if (
 				closed ||
@@ -3681,6 +3695,8 @@ export function createCliAcpRuntime(
 			return read(
 				screen ? AbortSignal.any([screen.stop.signal, deadline]) : deadline,
 				onPerson,
+				// Only the screen that is shared now keeps anything held.
+				screen ? renew : undefined,
 			).catch(() => undefined)
 		},
 		async computerScreenVoice(sessionId, sdp, question, cwd, resume) {
@@ -5149,8 +5165,8 @@ export const acpCommand: CommandDef = {
 	},
 }
 
-/** A live key, system shortcut, text, click, wheel input or drag exactly as the desktop sends it, or
- * undefined. */
+/** A live key, system shortcut, text, click, wheel input, drag, hold, pointer move or release exactly
+ * as the desktop sends it, or undefined. */
 function liveInputOf(value: unknown):
 	| (
 			| {
@@ -5170,9 +5186,45 @@ function liveInputOf(value: unknown):
 					continues?: true
 					/** Only for the system search that a shortcut of the session opened. */
 					search?: true
+					holding?: number
+			  }
+			| {
+					kind: 'hold'
+					key: string
+					lease: number
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+			  }
+			| {
+					kind: 'hold'
+					button: 'left' | 'right' | 'middle'
+					x: number
+					y: number
+					lease: number
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+			  }
+			| {
+					kind: 'move'
+					x: number
+					y: number
+					ms?: number
+					lease?: number
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+			  }
+			| {
+					kind: 'release'
+					modifiers: []
+					expiresAt: number
+					exclude: number[]
 			  }
 			| {
 					kind: 'scroll'
+					holding?: number
 					x: number
 					y: number
 					dy: number
@@ -5197,6 +5249,7 @@ function liveInputOf(value: unknown):
 					x: number
 					y: number
 					button?: 'right' | 'middle'
+					holding?: number
 					modifiers: LiveModifierName[]
 					expiresAt: number
 					exclude: number[]
@@ -5214,10 +5267,13 @@ function liveInputOf(value: unknown):
 	| undefined {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return
 	const input = value as Record<string, unknown>
-	const { kind, modifiers, expiresAt, exclude, continues, search } = input
+	const { kind, modifiers, expiresAt, exclude, continues, search, holding } = input
 	/** A mark only a key or a text carries, and only as `true`. */
 	const marked = (name: 'continues' | 'search') =>
 		!(name in input) || (input[name] === true && (kind === 'key' || kind === 'text'))
+	/** The name of what is held, a whole number from 1. */
+	const lease = (value: unknown): value is number =>
+		Number.isSafeInteger(value) && Number(value) > 0
 	const names: readonly LiveModifierName[] = ['command', 'control', 'option', 'shift', 'fn']
 	if (
 		!Array.isArray(modifiers) ||
@@ -5230,22 +5286,74 @@ function liveInputOf(value: unknown):
 		exclude.length > 4 ||
 		!exclude.every((pid) => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) ||
 		!marked('continues') ||
-		!marked('search')
+		!marked('search') ||
+		// Only a key, a click or a wheel input says what it relies on being held.
+		('holding' in input &&
+			!(lease(holding) && (kind === 'key' || kind === 'click' || kind === 'scroll')))
 	)
 		return
 	const common = {
 		modifiers: modifiers as LiveModifierName[],
 		expiresAt,
 		exclude: exclude as number[],
+		...(lease(holding) ? { holding } : {}),
 	}
 	const marks = {
 		...(continues ? { continues: true as const } : {}),
 		...(search ? { search: true as const } : {}),
 	}
 	const keys = Object.keys(input)
-		.filter((name) => name !== 'continues' && name !== 'search')
+		.filter((name) => name !== 'continues' && name !== 'search' && name !== 'holding')
 		.sort()
 		.join(',')
+	const point = (x: unknown, y: unknown): boolean =>
+		typeof x === 'number' &&
+		typeof y === 'number' &&
+		Number.isFinite(x) &&
+		Number.isFinite(y) &&
+		Math.max(Math.abs(x), Math.abs(y)) <= 131072
+	const liveKeyName = (key: unknown): key is string =>
+		typeof key === 'string' && (/^[a-z0-9_]{1,16}$/u.test(key) || oneLiveCharacter(key))
+	if (kind === 'release')
+		return keys === 'exclude,expiresAt,kind,modifiers' && !modifiers.length
+			? { kind, modifiers: [], expiresAt, exclude: exclude as number[] }
+			: undefined
+	if (kind === 'hold') {
+		if (!lease(input.lease)) return
+		if (keys === 'exclude,expiresAt,key,kind,lease,modifiers')
+			return liveKeyName(input.key)
+				? { kind, key: input.key, lease: input.lease, ...common }
+				: undefined
+		const { button, x, y } = input
+		return keys === 'button,exclude,expiresAt,kind,lease,modifiers,x,y' &&
+			(button === 'left' || button === 'right' || button === 'middle') &&
+			point(x, y)
+			? { kind, button, x: x as number, y: y as number, lease: input.lease, ...common }
+			: undefined
+	}
+	if (kind === 'move') {
+		const { x, y, ms } = input
+		const known = keys
+			.split(',')
+			.filter((name) => name !== 'ms' && name !== 'lease')
+			.join(',')
+		if (
+			known !== 'exclude,expiresAt,kind,modifiers,x,y' ||
+			!point(x, y) ||
+			('lease' in input && !lease(input.lease)) ||
+			('ms' in input &&
+				!(Number.isSafeInteger(ms) && Number(ms) >= 0 && Number(ms) <= LIVE_DRAG_MAX_LEG_MS))
+		)
+			return
+		return {
+			kind,
+			x: x as number,
+			y: y as number,
+			...(typeof ms === 'number' ? { ms } : {}),
+			...(lease(input.lease) ? { lease: input.lease } : {}),
+			...common,
+		}
+	}
 	if (kind === 'hotkey') {
 		const name = LIVE_HOTKEYS.find((known) => known === input.name)
 		if (keys !== 'exclude,expiresAt,kind,modifiers,name' || modifiers.length || !name) return

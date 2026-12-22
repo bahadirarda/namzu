@@ -56,7 +56,10 @@ const RESULT_CODES: ReadonlySet<string> = new Set([
  * success, and the host's clock only on success. It never carries words. A click's receipt never
  * carries the host's own code either: its status alone picks the code.
  */
-function wireResult({ commandId, status, code, timestamp }: ScreenClickResult, native: boolean) {
+function wireResult(
+	{ commandId, status, code, timestamp, output }: ScreenClickResult,
+	native: boolean,
+) {
 	if (status === 'succeeded')
 		return {
 			command_id: commandId,
@@ -75,6 +78,7 @@ function wireResult({ commandId, status, code, timestamp }: ScreenClickResult, n
 		command_id: commandId,
 		status,
 		code: native && code && RESULT_CODES.has(code) ? code : fallback,
+		...(native && output ? { output } : {}),
 	}
 }
 

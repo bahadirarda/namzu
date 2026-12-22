@@ -8,6 +8,8 @@ export interface PersonActivity {
 	readonly ageMs: number
 	/** One is under way, or was a moment ago. */
 	readonly acting: boolean
+	/** Whether what the reading renewed is still held. Absent where nothing was renewed. */
+	readonly held?: boolean
 	/** The same by kind of input, with pointer movement, when the helper says. */
 	readonly scopes?: Readonly<Record<PersonScope, PersonCount>>
 }

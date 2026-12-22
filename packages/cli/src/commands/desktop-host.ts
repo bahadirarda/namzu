@@ -1524,7 +1524,13 @@ export function createDesktopHostExtensions(
 					// Asked several times a second while a voice session is live. The live screen's own id is
 					// the gate, so no conversation is read for it; the answer is only counts and an age.
 					'namzu/computer/live-escapes': async (params: Record<string, unknown>) => {
-						if (Object.keys(params).some((key) => !['sessionId', 'screenId'].includes(key)))
+						const { renew } = params
+						if (
+							Object.keys(params).some(
+								(key) => !['sessionId', 'screenId', 'renew'].includes(key),
+							) ||
+							(renew !== undefined && !(Number.isSafeInteger(renew) && Number(renew) > 0))
+						)
 							throw new Error('Invalid live screen.')
 						let person: LivePersonActivity | undefined
 						const escapes = await computerLiveEscapes(
@@ -1533,6 +1539,7 @@ export function createDesktopHostExtensions(
 							(activity) => {
 								person = activity
 							},
+							renew as number | undefined,
 						)
 						return {
 							...(escapes === undefined ? {} : { escapes }),

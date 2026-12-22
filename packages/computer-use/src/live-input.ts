@@ -9,8 +9,8 @@ export const LIVE_HOTKEYS: readonly LiveHotkey[] = ['space_left', 'space_right',
 export type LiveButton = 'left' | 'right' | 'middle'
 
 /**
- * One key, system shortcut, text, click, wheel input or drag a live voice session asked for, outside any
- * model turn.
+ * One key, system shortcut, text, click, wheel input, drag, hold, pointer move or release a live voice
+ * session asked for, outside any model turn.
  * `key` uses the key names of the `key` action (`return`, `page_down`, `f13`, `help`). One character
  * (`t`, `?`, `ö`) is found on the keyboard layout selected when the key goes out, with the shift or
  * option it needs there, so it types that character whatever the layout. A modifier name alone
@@ -37,6 +37,8 @@ export type LiveInput =
 			readonly modifiers: readonly LiveModifier[]
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
+			/** The lease of what is held for it. Refused (`visual_released`) once that was let go. */
+			readonly holding?: number
 			/** True for an app that must not take this input, by the name the host reports for it. */
 			readonly refuseApp: (app: string) => boolean
 			/** True for an editor that can hold a terminal: the key goes out only once the helper sees that
@@ -91,11 +93,15 @@ export type LiveInput =
 			readonly modifiers: readonly LiveModifier[]
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
+			/** As for a key. */
+			readonly holding?: number
 			/** True for an app that must not take this input, by the name the host reports for it. */
 			readonly refuseApp: (app: string) => boolean
 	  }
 	| {
 			readonly kind: 'scroll'
+			/** As for a key. */
+			readonly holding?: number
 			readonly x: number
 			readonly y: number
 			readonly dy: number
@@ -130,6 +136,73 @@ export type LiveInput =
 			readonly exclude: readonly number[]
 			/** True for an app that must not take this input, by the name the host reports for it. */
 			readonly refuseApp: (app: string) => boolean
+	  }
+	| {
+			/**
+			 * Puts a key or a modifier down and leaves it down, after the checks of a pressed key. It goes out
+			 * as from a keyboard, or to the app alone while the session's own bar has the keyboard. The helper
+			 * owns the hold and lets it go by itself: see `release`.
+			 */
+			readonly kind: 'hold'
+			/** As for a `key`. Escape is never held. */
+			readonly key: string
+			/**
+			 * Names the session's holds, a whole number from 1. The session keeps them by renewing it, with
+			 * `liveEscapes`, more often than every three seconds.
+			 */
+			readonly lease: number
+			readonly modifiers: readonly LiveModifier[]
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+			/** True for an app that must not take this input, by the name the host reports for it. */
+			readonly refuseApp: (app: string) => boolean
+			/** As for a key. */
+			readonly mayHoldTerminal?: (app: string) => boolean
+	  }
+	| {
+			/** Puts a mouse button down in the window at the point, after the checks of a drag, and leaves it
+			 * down. `move` drags it and `release` lets it go. */
+			readonly kind: 'hold'
+			readonly button: LiveButton
+			readonly x: number
+			readonly y: number
+			readonly lease: number
+			readonly modifiers: readonly LiveModifier[]
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+			readonly refuseApp: (app: string) => boolean
+	  }
+	| {
+			/**
+			 * Takes the session's pointer to a point, the person's own staying where it is. With `lease` the
+			 * button held under it is dragged there, inside its window; what stops it partway answers as a
+			 * drag does, its button lifted. Without one the window's app is told that a pointer is over the
+			 * point, so that it can show what it shows on hover.
+			 */
+			readonly kind: 'move'
+			readonly x: number
+			readonly y: number
+			/** How long the drag takes to get there, 0 to 5000. Absent or 0, the helper's own pace. */
+			readonly ms?: number
+			readonly lease?: number
+			readonly modifiers: readonly LiveModifier[]
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+			readonly refuseApp: (app: string) => boolean
+	  }
+	| {
+			/**
+			 * Lets go of everything held, a button first and then the keys, the last one first. Nothing is
+			 * checked first. The helper does the same on its own when the lease runs out, when nothing used
+			 * the holds for half a minute, at Escape, at the person's own key, click or wheel (a button also
+			 * when they move their pointer), when the window or keyboard they went to is gone, when a password
+			 * field or a macOS prompt takes the keyboard, when the screen locks or sleeps, when the desktop or
+			 * the displays change, when its client's connection ends and when it stops.
+			 */
+			readonly kind: 'release'
+			readonly modifiers: readonly []
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
 	  }
 
 /** One left click of a live session's turn, for a point that is not on an ordinary window. */
@@ -224,6 +297,8 @@ export interface LivePersonActivity {
 	readonly actions: number
 	readonly ageMs: number
 	readonly acting: boolean
+	/** Whether what the reading renewed is still held. Absent where nothing was renewed. */
+	readonly held?: boolean
 	/** The same input by kind, pointer movement included, when the helper tells them apart: `pointer`
 	 * is movement alone, `keyboard` keys and modifiers, `all` what has a button or the wheel. */
 	readonly scopes?: Readonly<Record<'pointer' | 'keyboard' | 'all', LivePersonCount>>

@@ -312,6 +312,9 @@ function screenSignalEnabled(options: SubprocessComputerUseHostOptions): boolean
 	return !screenSignalDisabledByEnv(options.env ?? process.env)
 }
 
+/** A live input that is checked and sent. A release is neither: see `releaseLiveHolds`. */
+type LiveSend = Exclude<LiveInput, { readonly kind: 'release' }>
+
 /**
  * Subprocess-backed ComputerUseHost. Delegates platform-specific work to
  * adapters that spawn system CLIs (`screencapture`, `osascript`, `xdotool`,
@@ -347,6 +350,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	private activeTurn: string | undefined
 	/** True while a live drag is out: its button is down, so no other live input may go in between. */
 	private liveDragging = false
+	/** A live session may hold a key or a button through the helper. */
+	private liveHolding = false
 	/** The ordinary window the last live click went to, and what had the keyboard then. The click reaches the
 	 * window's app only, so another app can stay in front, where a person's click would have moved it. */
 	private liveClicked:
@@ -736,11 +741,13 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	async liveEscapes(
 		signal?: AbortSignal,
 		onPerson?: (activity: LivePersonActivity) => void,
+		/** The lease of what the session holds: this read renews it, and says whether it is still held. */
+		renew?: number,
 	): Promise<number | undefined> {
 		const helper = this.macHelper?.host
 		if (!helper || this._capabilities.displayServer !== 'darwin') return
 		try {
-			return await helper.liveEscapes(signal, onPerson)
+			return await helper.liveEscapes(signal, onPerson, renew)
 		} catch {
 			return
 		}
@@ -761,12 +768,16 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	 *
 	 * `cancel` ends an input, as an interruption does: one not yet written to the helper does not go out,
 	 * and the helper is told to post nothing more of one it has. A drag stops when its `signal` ends.
+	 *
+	 * A `hold` stays down until a `release`, or until the helper lets it go by its own rules. A `release` is
+	 * never refused: letting go is always right.
 	 */
 	async liveInput(
 		input: LiveInput,
 		signal: AbortSignal,
 		cancel?: AbortSignal,
 	): Promise<LiveInputOutcome> {
+		if (input.kind === 'release') return this.releaseLiveHolds()
 		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
 		// An input the person's own keys or buttons held up is refused, never sent after them: it was
 		// aimed before they used the computer.
@@ -786,9 +797,26 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	 * screen is another one now.
 	 */
 	forgetLiveTargets(): void {
+		if (this.liveHolding) void this.releaseLiveHolds()
 		this.liveClicked = undefined
 		this.liveTyped = undefined
 		this.liveSearch = undefined
+	}
+
+	/** Has the helper let go of everything a live session holds. Nothing is checked first. */
+	private async releaseLiveHolds(): Promise<LiveInputOutcome> {
+		this.liveHolding = false
+		const helper = this.macHelper?.host
+		// Without a connection to it, the helper has let go already.
+		if (!helper || this._capabilities.displayServer !== 'darwin') return { status: 'sent' }
+		try {
+			await helper.liveRelease()
+			return { status: 'sent' }
+		} catch (error) {
+			return error instanceof A11yError && error.code === 'drag_system'
+				? { status: 'uncertain', cause: error.code }
+				: { status: 'uncertain' }
+		}
 	}
 
 	/**
@@ -819,18 +847,18 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	private async sendLiveInput(
-		input: LiveInput,
+		input: LiveSend,
 		signal: AbortSignal,
 		surface: undefined,
 		cancel: AbortSignal | undefined,
 	): Promise<LiveInputOutcome>
 	private async sendLiveInput(
-		input: LiveInput,
+		input: LiveSend,
 		signal: AbortSignal,
 		surface: { readonly label: string; readonly claim?: () => boolean },
 	): Promise<LiveInputOutcome | { readonly status: 'window' }>
 	private async sendLiveInput(
-		input: LiveInput,
+		input: LiveSend,
 		signal: AbortSignal,
 		/** The turn's own click, for a surface only. */
 		surface?: { readonly label: string; readonly claim?: () => boolean },
@@ -899,7 +927,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			const front = keyboardOf(seen)
 			// A shortcut still works in an app without a window, as one that opens a window. The helper refuses
 			// every other key there.
-			const bare = input.kind === 'key' ? seen.windowless : undefined
+			const bare = input.kind === 'key' || input.kind === 'hold' ? seen.windowless : undefined
 			const had = front ? String(front.windowId) : undefined
 			const clicked = this.liveClicked
 			const meant = 'search' in input && input.search === true
@@ -1017,6 +1045,82 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				)
 				// What was clicked before no longer says where the keyboard is.
 				this.liveClicked = undefined
+			} else if (input.kind === 'hold' && 'key' in input) {
+				const { liveKeyOf } = await import('./adapters/darwin.js')
+				const key = liveKeyOf(input.key)
+				if (!key) return refused('key')
+				const target = await keyboardTarget()
+				if (!target) return refused('owner')
+				// Marked before it is written: from then on something may be down.
+				const held = () => {
+					const going = write()
+					if (going) this.liveHolding = true
+					return going
+				}
+				await helper.liveHold(
+					{
+						lease: input.lease,
+						...(target.windowId ? { windowId: target.windowId } : {}),
+						pid: target.pid,
+						...(target.take ? { take: true } : {}),
+						...(target.editor ? { editor: true } : {}),
+						...(target.actions !== undefined ? { actionRevision: target.actions } : {}),
+						...('character' in key ? { character: key.character } : { code: key.code }),
+						flags,
+						expiresAt: input.expiresAt,
+						exclude: input.exclude,
+					},
+					held,
+					stop,
+				)
+				if (target.take) this.liveClicked = undefined
+			} else if (input.kind === 'hold' || input.kind === 'move') {
+				const { x, y } = input
+				if (input.kind === 'hold' && !LIVE_BUTTONS.includes(input.button)) return refused('button')
+				const { scaleFactor } = await read(() => this.getDisplayGeometry())
+				const target = await read(() =>
+					helper.liveTarget({ x, y, scale: scaleFactor, exclude: input.exclude }, signal),
+				)
+				if (
+					!target ||
+					target.pids.some((pid) => input.exclude.includes(pid)) ||
+					target.apps.some((app) => input.refuseApp?.(app) !== false)
+				)
+					return refused('owner')
+				const at = {
+					windowId: target.windowId,
+					x,
+					y,
+					scale: scaleFactor,
+					flags,
+					expiresAt: input.expiresAt,
+					exclude: input.exclude,
+				}
+				if (input.kind === 'move') {
+					await helper.liveMove(
+						{
+							...at,
+							...(input.ms ? { ms: input.ms } : {}),
+							...(input.lease !== undefined ? { lease: input.lease } : {}),
+						},
+						write,
+						stop,
+					)
+					return { status: 'sent' }
+				}
+				this.liveClicked = undefined
+				const down = await helper.liveHold(
+					{ ...at, button: input.button, lease: input.lease },
+					() => {
+						const going = write()
+						if (going) this.liveHolding = true
+						return going
+					},
+					stop,
+				)
+				return down.hwnd !== undefined && down.pid !== undefined
+					? { status: 'sent', hwnd: down.hwnd, pid: down.pid }
+					: { status: 'sent' }
 			} else if (input.kind === 'key') {
 				const { liveKeyOf } = await import('./adapters/darwin.js')
 				// A character goes to the helper, which finds it on the layout selected when it presses.
@@ -1035,6 +1139,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						...(target.actions !== undefined ? { actionRevision: target.actions } : {}),
 						...('character' in key ? { character: key.character } : { code: key.code }),
 						flags,
+						...(input.holding !== undefined ? { holding: input.holding } : {}),
 						expiresAt: input.expiresAt,
 						exclude: input.exclude,
 					},
@@ -1118,6 +1223,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 							scale: scaleFactor,
 							...(button && button !== 'left' ? { button } : {}),
 							flags,
+							...(input.holding !== undefined ? { holding: input.holding } : {}),
 							...(surface ? { label: surface.label } : {}),
 							expiresAt: input.expiresAt,
 							exclude: input.exclude,
@@ -1149,6 +1255,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						dy: input.dy,
 						dx: input.dx,
 						flags,
+						...(input.holding !== undefined ? { holding: input.holding } : {}),
 						expiresAt: input.expiresAt,
 						exclude: input.exclude,
 					},
@@ -1187,7 +1294,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			// stopped it.
 			if (
 				error instanceof A11yError &&
-				input.kind === 'drag' &&
+				(input.kind === 'drag' || input.kind === 'move') &&
 				LIVE_DRAG_STOPS.includes(error.code)
 			)
 				return { status: 'uncertain', cause: error.code }
@@ -1771,6 +1878,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		if (turnId === this.activeTurn) return
 		this.clearTurn()
 		this.activeTurn = turnId
+		if (this.liveHolding) void this.releaseLiveHolds()
 		this.liveClicked = undefined
 		if (this._capabilities.displayServer === 'darwin' && this.options.onIntervention) {
 			if (this.ladder) this.interventionAbort = new AbortController()

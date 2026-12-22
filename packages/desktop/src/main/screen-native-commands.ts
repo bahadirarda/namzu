@@ -22,21 +22,23 @@ export type NativeCommand =
 	  }
 	/** Types text where the keyboard is. A line break is the Return key. */
 	| { readonly type: 'type'; readonly text: string }
+	/** Puts a key down until `release`: a modifier, or any other key but Escape. */
 	| { readonly type: 'hold'; readonly modifier: NativeModifier; readonly label: string }
+	| { readonly type: 'hold'; readonly key: string; readonly label: string }
 	| { readonly type: 'release' }
 	| { readonly type: 'scroll'; readonly dy: number; readonly dx: number }
 	/** A click where the last absolute move put the pointer sends one. Repeated at the
 	 * same place it becomes a double or triple click, as the helper counts it. */
 	| { readonly type: 'click'; readonly button: NativeButton }
 	/** Places the live session's own pointer; the person's cursor does not move. The events layer
-	 * reads the position, so here it is only answered, or recorded as a point of a drag. */
+	 * reads the position. While a button is held it is dragged there. */
 	| {
 			readonly type: 'move'
 			/** How long the move takes as a leg of a drag. Absent, the helper sets the pace. */
 			readonly ms?: number
 	  }
-	/** Holds a button where the pointer is. Nothing is pressed here: the moves
-	 * after it are recorded, and release sends the whole drag at once. */
+	/** Puts a button down where the pointer is and keeps it down: the moves
+	 * after it drag it, and release lets it go. */
 	| { readonly type: 'drag'; readonly button: NativeButton }
 	/** The model ends the voice session. */
 	| { readonly type: 'hangup' }
@@ -250,9 +252,11 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 		case 'computer.hold': {
 			const key = keyOf(command)
 			if ('invalid' in key) return key
-			if (!('modifier' in key))
-				return { invalid: `Only a modifier key can be held. Use press ${key.label}.` }
-			return { type: 'hold', ...key }
+			if ('modifier' in key) return { type: 'hold', ...key }
+			// Escape stops the session, so it is never held.
+			return key.key === 'escape'
+				? { invalid: 'Escape cannot be held. Use press escape.' }
+				: { type: 'hold', key: key.key, label: key.label }
 		}
 		case 'computer.release':
 			return exactly(command, 'type')
@@ -333,14 +337,18 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 }
 
 /**
- * The modifier keys a live session holds. They are applied to each key and wheel input until it
- * sends release, so nothing is ever left down in an app: no event goes out for a hold itself.
+ * The keys a live session holds, by the names it used. With Full access the helper has each one really
+ * down and lets it go on its own when this session stops renewing it; this is what the session knows of
+ * it. Without it, a modifier is only applied to later input and nothing goes out for the hold itself.
  */
 export class NativeKeyboard {
-	private readonly held = new Map<string, NativeModifier>()
+	private readonly held = new Map<
+		string,
+		{ readonly key: string; readonly modifier?: NativeModifier }
+	>()
 
-	hold(label: string, modifier: NativeModifier): void {
-		this.held.set(label, modifier)
+	hold(label: string, modifier: NativeModifier | undefined, key: string = modifier ?? label): void {
+		this.held.set(label, { key, ...(modifier ? { modifier } : {}) })
 	}
 
 	/** False when nothing was held. */
@@ -351,18 +359,18 @@ export class NativeKeyboard {
 	}
 
 	holding(key: string): boolean {
-		return this.held.has(key) || [...this.held.values()].includes(key as NativeModifier)
+		return this.held.has(key) || [...this.held.values()].some((held) => held.key === key)
 	}
 
 	modifiers(extra: readonly NativeModifier[] = []): NativeModifier[] {
 		const order: NativeModifier[] = ['command', 'control', 'option', 'shift', 'fn']
-		const wanted = new Set([...this.held.values(), ...extra])
+		const wanted = new Set([...[...this.held.values()].map((held) => held.modifier), ...extra])
 		return order.filter((modifier) => wanted.has(modifier))
 	}
 
-	/** By the names the session used, for `held_modifiers`. */
+	/** The held modifiers by the names the session used, for `held_modifiers`. */
 	names(): string[] {
-		return [...this.held.keys()]
+		return [...this.held].flatMap(([label, held]) => (held.modifier ? [label] : []))
 	}
 
 	get empty(): boolean {

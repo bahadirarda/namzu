@@ -24,6 +24,8 @@ export type ScreenClickResult = {
 	/** the live service's reason for anything but success: `invalid_command`, `execution_failed`, `user_input`…
 	 * A click's receipt has none; the peer gives it the one its status calls for. */
 	readonly code?: ScreenResultCode
+	/** Why it did not run, in one plain sentence, where the host refused the input itself. */
+	readonly output?: string
 	/** Modifier keys still held after a native command, by the live service's names. Only a native command's
 	 * result has it, also when it is empty. */
 	readonly held?: readonly string[]
@@ -62,6 +64,8 @@ export type LiveInputRequest =
 			readonly continues?: true
 			/** Meant for the system search a shortcut of this session opened: that search or nothing. */
 			readonly search?: true
+			/** As for a click. */
+			readonly holding?: number
 	  }
 	| {
 			/** Typed into the field that has the keyboard, as Unicode. No control characters. */
@@ -84,6 +88,8 @@ export type LiveInputRequest =
 			readonly button?: 'left' | 'right' | 'middle'
 			readonly modifiers: readonly LiveModifierName[]
 			readonly expiresAt: number
+			/** The name of what is held for it: not sent once that was let go. */
+			readonly holding?: number
 	  }
 	| {
 			readonly kind: 'scroll'
@@ -93,10 +99,13 @@ export type LiveInputRequest =
 			readonly dx: number
 			readonly modifiers: readonly LiveModifierName[]
 			readonly expiresAt: number
+			/** As for a click. */
+			readonly holding?: number
 	  }
 	| {
 			/** One drag inside one window, sent whole: the button goes down at the first point, passes
-			 * each later one and comes up at the last. Points of the shared screen, like a click's. */
+			 * each later one and comes up at the last. Points of the shared screen, like a click's. A
+			 * voice session drags with a held button instead. */
 			readonly kind: 'drag'
 			/** 2 to 32 points. */
 			readonly path: readonly { readonly x: number; readonly y: number }[]
@@ -109,8 +118,45 @@ export type LiveInputRequest =
 			/** Bounds when the drag may start, not how long it lasts. */
 			readonly expiresAt: number
 	  }
+	| {
+			/** Puts a key or modifier down and leaves it down. The helper lets it go on its own when the
+			 * lease is not renewed, among other ends. */
+			readonly kind: 'hold'
+			readonly key: string
+			/** Names what the session holds. */
+			readonly lease: number
+			readonly modifiers: readonly LiveModifierName[]
+			readonly expiresAt: number
+	  }
+	| {
+			/** As for a held key, a mouse button at a point of the shared screen. */
+			readonly kind: 'hold'
+			readonly button: 'left' | 'right' | 'middle'
+			readonly x: number
+			readonly y: number
+			readonly lease: number
+			readonly modifiers: readonly LiveModifierName[]
+			readonly expiresAt: number
+	  }
+	| {
+			/** The session's pointer to a point. With a lease its held button is dragged there, in `ms`
+			 * or at the helper's pace; without one the app under it sees a pointer, for hover. */
+			readonly kind: 'move'
+			readonly x: number
+			readonly y: number
+			readonly ms?: number
+			readonly lease?: number
+			readonly modifiers: readonly LiveModifierName[]
+			readonly expiresAt: number
+	  }
+	| {
+			/** Lets go of everything held. Never refused for a screen or a grant that changed. */
+			readonly kind: 'release'
+			readonly modifiers: readonly []
+			readonly expiresAt: number
+	  }
 
-/** `refused` means nothing was sent. `uncertain` means the input may have gone out; for a drag the
+/** `refused` means nothing was sent. `uncertain` means the input may have gone out; for a drag move the
  * engine stopped partway, its `cause` says what stopped it (`drag_input` for the person's own input
  * or Escape, `drag_stopped` for a stop the session asked for, `drag_cut`, `drag_system`), and the
  * button was let go before the answer. */

@@ -1785,10 +1785,12 @@ export function liveInputRefused(
 		readonly browserWindows: 'look' | 'ask' | 'act'
 	},
 ): boolean {
+	// Letting go of what is held reaches no new app.
+	if (input.kind === 'release') return false
 	// A system shortcut is for macOS, but the app that has the keyboard can take it too.
 	if (input.kind === 'hotkey') return !liveShortcutAllowed(app, rules.deniedApps)
-	if (input.kind === 'scroll' || input.kind === 'click' || input.kind === 'drag')
-		return !liveWheelAllowed(app, rules.deniedApps)
+	// A held button, a drag and the pointer are asked about as a click is, a held key as a pressed one.
+	if (input.kind !== 'text' && !('key' in input)) return !liveWheelAllowed(app, rules.deniedApps)
 	const keys = input.kind === 'text' ? 'text' : [...input.modifiers, input.key].join('+')
 	return !liveKeyAllowed(app, keys, {
 		deniedApps: rules.deniedApps,
@@ -1859,6 +1861,8 @@ export interface AgentSession {
 		signal: AbortSignal,
 		/** Also gets the person's own keys, buttons and wheel, from the same reading. */
 		onPerson?: (activity: LivePersonActivity) => void,
+		/** The lease of what the session holds down: this read renews it. */
+		renew?: number,
 	) => Promise<number | undefined>
 	/**
 	 * What changed in the work still going since the previous call: a workflow
@@ -9125,6 +9129,11 @@ export async function createAgentSession(
 					liveInput: async (input: LiveSessionInput, signal: AbortSignal, cancel?: AbortSignal) => {
 						const live = computerUseLive
 						const unavailable = { status: 'refused', cause: 'unavailable' } as const
+						// A release asks no rule first: what is held comes up whatever changed since.
+						if (input.kind === 'release') {
+							const host = computerUseHost
+							return host ? host.liveInput(input, signal) : ({ status: 'sent' } as const)
+						}
 						const allowed = () =>
 							live?.wanted() === true &&
 							(options.readForegroundPolicy?.() ?? options.foregroundPolicy) !== 'never'
@@ -9141,7 +9150,9 @@ export async function createAgentSession(
 							{
 								...input,
 								refuseApp: (app) => !allowed() || liveInputRefused(input, app, rules),
-								...(input.kind === 'key' || input.kind === 'text'
+								...(input.kind === 'key' ||
+								input.kind === 'text' ||
+								(input.kind === 'hold' && 'key' in input)
 									? { mayHoldTerminal: liveEditorMayHoldTerminal }
 									: {}),
 							} as LiveInput,
@@ -9154,10 +9165,11 @@ export async function createAgentSession(
 					liveEscapes: async (
 						signal: AbortSignal,
 						onPerson?: (activity: LivePersonActivity) => void,
+						renew?: number,
 					) => {
 						const host = computerUseHost
 						if (!host || !computerUseLive.ready() || signal.aborted) return
-						return host.liveEscapes(signal, onPerson)
+						return host.liveEscapes(signal, onPerson, renew)
 					},
 				}
 			: {}),

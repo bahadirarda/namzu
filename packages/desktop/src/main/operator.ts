@@ -843,7 +843,7 @@ class FolderKept extends Error {
 /** The person's input as the engine reports it, or nothing where any part of it cannot be read. */
 function personActivity(value: unknown): PersonActivity | undefined {
 	if (!value || typeof value !== 'object') return
-	const { actions, ageMs, acting, scopes } = value as Record<string, unknown>
+	const { actions, ageMs, acting, scopes, held } = value as Record<string, unknown>
 	const count = (n: unknown): n is number =>
 		typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 	if (!count(actions) || !count(ageMs) || typeof acting !== 'boolean') return
@@ -856,6 +856,7 @@ function personActivity(value: unknown): PersonActivity | undefined {
 		actions,
 		ageMs,
 		acting,
+		...(typeof held === 'boolean' ? { held } : {}),
 		// An engine that does not tell them apart, or only partly, says nothing of the kinds.
 		...(kinds.length === PERSON_SCOPES.length
 			? { scopes: Object.fromEntries(kinds) as PersonActivity['scopes'] }
@@ -7418,10 +7419,12 @@ export class Operator {
 		input: LiveInputRequest,
 	): Promise<LiveInputReply> {
 		const session = this.conversations.get(id)
+		// Letting go of what is held is never refused for a grant that ended.
+		const release = input.kind === 'release'
 		if (
 			!session?.computerSession ||
-			!session.computerFullAccess ||
-			this.options.screenTaskFullAccess?.() !== true ||
+			(!release && !session.computerFullAccess) ||
+			(!release && this.options.screenTaskFullAccess?.() !== true) ||
 			session.computerClosing ||
 			session.needsLoad ||
 			!screenId
@@ -7490,14 +7493,23 @@ export class Operator {
 	}
 	/** How many times the person pressed Escape on the keyboard, for a live voice session's stop. Only a
 	 * count, and undefined whenever it cannot be read, so a missed reading never stops anything. */
-	async computerLiveEscapes(id: string, screenId: string): Promise<number | undefined> {
+	async computerLiveEscapes(
+		id: string,
+		screenId: string,
+		/** The lease of what the live session holds down: this read renews it. */
+		renew?: number,
+	): Promise<number | undefined> {
 		const session = this.conversations.get(id)
 		if (!session?.computerSession || session.computerClosing || session.needsLoad || !screenId)
 			return
 		try {
 			const reply = (await session.client.request(
 				'namzu/computer/live-escapes',
-				{ sessionId: session.runtimeSessionId, screenId },
+				{
+					sessionId: session.runtimeSessionId,
+					screenId,
+					...(renew === undefined ? {} : { renew }),
+				},
 				2_000,
 			)) as unknown
 			if (reply && typeof reply === 'object' && 'person' in reply) {

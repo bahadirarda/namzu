@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { panelActionWarning } from '@namzu/sdk'
 import {
 	COMMAND_SETTLE_MS,
@@ -39,14 +39,9 @@ import {
 import { DONE, DROPPED, LiveTyping, typedKey } from './live-typing.js'
 import type { PersonUse } from './person-stretch.js'
 import {
-	MAX_DRAG_LEG_MS,
-	MAX_DRAG_MS,
-	MAX_DRAG_POINTS,
 	MAX_NATIVE_WAIT_MS,
-	type NativeButton,
 	type NativeCommand,
 	NativeKeyboard,
-	type NativeModifier,
 	parseNativeCommand,
 } from './screen-native-commands.js'
 import { screenReply } from './screen-replies.js'
@@ -72,6 +67,15 @@ const MAX_OPENED_COMMANDS = 256
 /** Commands this session has answered, so that none is answered twice. */
 const MAX_ANSWERED_COMMANDS = 1024
 const MAX_ACTIONS_PER_UTTERANCE = 16
+/** Commands that place the session's pointer or act where it is. */
+const POINTS: ReadonlySet<string> = new Set([
+	'computer.move',
+	'computer.click',
+	'computer.scroll',
+	'computer.drag',
+])
+/** What never runs while a button is held. */
+const POINTER_OR_TEXT: ReadonlySet<string> = new Set(['click', 'drag', 'type', 'hotkey'])
 /** The native commands that press, type or scroll, none of which goes out while the person does. */
 const SENDS_INPUT: ReadonlySet<string> = new Set([
 	'click',
@@ -81,9 +85,6 @@ const SENDS_INPUT: ReadonlySet<string> = new Set([
 	'type',
 	'drag',
 ])
-/** How long a drag waits for its release before it is dropped, unsent. */
-const DRAG_RECORD_MS = 15_000
-
 /** The native commands of one packet, as the session sent them together. Once one of them does not
  * succeed, the rest do not run. */
 interface NativePacket {
@@ -96,38 +97,14 @@ interface NativePacket {
 	readonly scene: number
 }
 
-/** A drag from its computer.drag to its release. Nothing of it is sent before the release, which
- * sends all of it at once, so no button is ever left down between commands. */
-interface DragRecording {
-	/** The events layer's number for it. */
-	readonly drag: number
-	readonly button: NativeButton
-	readonly start: DisplayPoint
-	/** Each point after the start, and how long the leg to it takes; 0 leaves the pace to the helper.
-	 * A wait's leg holds still until its time, `until` in monotonic seconds, with `ms` the most that
-	 * can be, as it was when the wait came. */
-	readonly legs: { readonly point: DisplayPoint; readonly ms: number; readonly until?: number }[]
-	readonly modifiers: readonly NativeModifier[]
-	/** `scene` of the packet that began it. */
-	readonly scene: number
-	/** The drag, then each move, sleep or wait of it, answered in this order once it is settled. */
-	readonly ids: string[]
-	/** Every packet a command of it came in. A drag that is not sent stops the rest of each. */
-	readonly packets: Set<NativePacket>
-	ms: number
-	readonly timer: ReturnType<typeof setTimeout>
-}
-
-/** What came of a drag that was sent, or might have been. `unknown` may have gone out, so neither the
- * drag nor its moves are answered. */
-type DragOutcome = NativeAnswer | { readonly status: 'unknown' }
-
 /** A native command's answer in the live service's terms: a status and, unless it succeeded, a code. No words. */
 type NativeAnswer =
 	| { readonly status: 'succeeded' }
 	| {
 			readonly status: Exclude<ScreenClickResult['status'], 'succeeded'>
 			readonly code: NonNullable<ScreenClickResult['code']>
+			/** Why nothing ran, where the input itself was refused. */
+			readonly output?: string
 	  }
 
 // A late "do not send" clause can arrive as a correction before any job
@@ -555,7 +532,13 @@ export class ScreenVoice {
 	/** Aborted when the reply its native commands belong to is interrupted. */
 	private nativeEpochStop = new AbortController()
 	private readonly nativeStop = new AbortController()
-	private drag?: DragRecording
+	/** Names what the helper holds down for this session, while anything is down or on its way there.
+	 * It is renewed with each reading of the Escape key; the helper lets go of what is not. */
+	private lease?: number
+	/** The mouse button held, by the events layer's number of the drag it began. */
+	private button?: { readonly drag: number }
+	/** A release under way, which the next input waits for. */
+	private releasing?: Promise<unknown>
 	voiceNote?: ControlBarState['voiceNote']
 	view?: ControlBarState
 	constructor(private readonly host: Output) {}
@@ -619,8 +602,8 @@ export class ScreenVoice {
 						// After the native commands before it, as the session sent them.
 						dragEnded: (drag) => {
 							this.nativeChain = this.nativeChain
-								.then(() => {
-									if (this.drag?.drag === drag) this.dropDrag()
+								.then(async () => {
+									if (this.button?.drag === drag) await this.letGo()
 								})
 								.catch(() => {})
 						},
@@ -867,7 +850,7 @@ export class ScreenVoice {
 		if (
 			!this.events.idle ||
 			this.queuedNative.size ||
-			this.drag ||
+			this.button ||
 			this.pendingBoundary ||
 			this.heldSkips.length
 		) {
@@ -918,6 +901,7 @@ export class ScreenVoice {
 	taskEffect() {
 		this.events?.sceneChanged()
 		this.effectObserved()
+		void this.letGo()
 	}
 	/** An effect of the model's own input: what it planned on the picture before it still runs. */
 	private ownEffect(ownClick = false) {
@@ -2586,34 +2570,55 @@ export class ScreenVoice {
 		return true
 	}
 
-	/** The interrupted reply's native commands do not run, a sleep or wait of it ends, and its held keys
-	 * are let go. Holds are only applied to later input, so letting them go sends nothing. */
-	/** Nothing queued from before runs. After a picture gap that is stale_context answers
-	 * the commands it drops while it waits for a new frame; otherwise the person interrupted. */
+	/** The lease to renew, while the helper has something down for this session. */
+	get holdLease(): number | undefined {
+		return this.keyboard.empty && !this.button ? undefined : this.lease
+	}
+
+	/** The helper says it let go of what this lease held, on its own. */
+	holdsLost(lease: number) {
+		if (this.lease !== lease) return
+		this.events?.endDrag()
+		// Asked for all the same: it sends nothing, and the drawn pointer comes up.
+		void this.letGo()
+	}
+
+	/** Lets go of everything held, here and in the helper. Nothing is checked: letting go is always
+	 * right. */
+	private letGo(): Promise<unknown> {
+		this.keyboard.release()
+		this.button = undefined
+		if (this.lease === undefined) return this.releasing ?? Promise.resolve()
+		this.lease = undefined
+		return this.sendRelease()
+	}
+
+	private sendRelease(): Promise<unknown> {
+		const input = this.host.liveInput
+		if (!input) return Promise.resolve()
+		const release = input(
+			{ kind: 'release', modifiers: [], expiresAt: Date.now() + 4000 },
+			// Nothing stops a release, the end of the session least of all.
+			new AbortController().signal,
+		)
+			// A release that did not arrive leaves the helper's lease to run out.
+			.catch(() => undefined)
+			.finally(() => {
+				if (this.releasing === release) this.releasing = undefined
+			})
+		this.releasing = release
+		return release
+	}
+
+	/** Nothing queued from before runs, and what is held is let go. After a picture gap that is
+	 * stale_context answers the commands it drops while it waits for a new frame; otherwise
+	 * the person interrupted. */
 	private endNativeEpoch(why: 'interrupted' | 'stale' = 'interrupted') {
-		// A recording drag is dropped unsent, answered like the commands this kept from running.
-		if (why === 'stale') this.dropDrag('skipped', 'stale_context')
-		else this.dropDrag('interrupted', 'user_input')
 		this.events?.endDrag()
 		this.nativeEpoch++
 		this.nativeEpochStop.abort(why)
 		this.nativeEpochStop = new AbortController()
-		this.keyboard.release()
-	}
-
-	/** Ends the recording drag, if any, without sending anything of it, and answers what it recorded. */
-	private dropDrag(
-		status: 'failed' | 'interrupted' | 'skipped' = 'failed',
-		code: NonNullable<ScreenClickResult['code']> = 'execution_failed',
-	) {
-		const drag = this.drag
-		if (!drag) return
-		this.drag = undefined
-		clearTimeout(drag.timer)
-		this.noteNative('drag', 'Unsent')
-		// What came after it in the same packets acted on a drag that did not happen: it does not run.
-		for (const packet of drag.packets) packet.broken = true
-		for (const id of drag.ids) this.answerNative(id, status, code)
+		void this.letGo()
 	}
 
 	/** Answers one native command in the live service's shape. True when it succeeded. */
@@ -2621,10 +2626,11 @@ export class ScreenVoice {
 		id: string,
 		status: ScreenClickResult['status'],
 		code?: ScreenClickResult['code'],
+		output?: string,
 	): boolean {
 		// Whatever does not succeed lets go of the held keys, so that no later input carries them by
 		// surprise. The result says so, as it lists what is still held.
-		if (status !== 'succeeded') this.keyboard.release()
+		if (status !== 'succeeded') void this.letGo()
 		const sessionId = this.sessionId
 		if (!sessionId || this.closed) return status === 'succeeded'
 		this.sendAnswer({
@@ -2633,7 +2639,7 @@ export class ScreenVoice {
 			status,
 			...(status === 'succeeded'
 				? { timestamp: monotonicSeconds() }
-				: { code: code ?? 'execution_failed' }),
+				: { code: code ?? 'execution_failed', ...(output ? { output } : {}) }),
 			held: this.keyboard.names(),
 		})
 		return status === 'succeeded'
@@ -2651,7 +2657,9 @@ export class ScreenVoice {
 		const epoch = this.nativeEpoch
 		const stop = this.nativeEpochStop.signal
 		const packet: NativePacket = { broken: false, scene: this.sceneRevision }
-		for (const command of commands) {
+		for (const [index, command] of commands.entries()) {
+			// A move that another command of its packet goes on from is only where that one starts.
+			const passing = POINTS.has(String(commands[index + 1]?.command.type))
 			this.queuedNative.add(command.id)
 			this.nativeChain = this.nativeChain
 				.then(async () => {
@@ -2661,13 +2669,12 @@ export class ScreenVoice {
 						// shortcut without its held key is another key, and text after a click that was not
 						// made goes to another field.
 						packet.broken = true
-						if (this.drag && command.drag === this.drag.drag) this.dropDrag()
 						this.answerNative(command.id, 'interrupted', 'user_input')
 						return
 					}
 					this.shortcutSent = undefined
 					this.waitedOut = false
-					const done = await this.executeNative(command, epoch, stop, packet)
+					const done = await this.executeNative(command, epoch, stop, packet, passing)
 					if (this.waitedOut) packet.outdated = true
 					if (!done) packet.broken = true
 					// What the model types after the system search opened goes into it. Another desktop shows other
@@ -2693,10 +2700,14 @@ export class ScreenVoice {
 		epoch: number,
 		stop: AbortSignal,
 		packet: NativePacket,
+		passing: boolean,
 	): Promise<boolean> {
 		const signal = this.nativeStop.signal
-		const answer = (status: ScreenClickResult['status'], code?: ScreenClickResult['code']) =>
-			this.answerNative(id, status, code)
+		const answer = (
+			status: ScreenClickResult['status'],
+			code?: ScreenClickResult['code'],
+			output?: string,
+		) => this.answerNative(id, status, code, output)
 		const parsed = parseNativeCommand(command)
 		if (!parsed || 'invalid' in parsed) this.host.turnIssue?.('voiceNativeInvalid')
 		const unsent = (...result: Parameters<typeof answer>) => {
@@ -2712,7 +2723,7 @@ export class ScreenVoice {
 				this.noteNative(parsed.type, 'Unsent')
 			return answer(...result)
 		}
-		// A drawing sends no input, so it neither ends a drag nor waits for one.
+		// A drawing sends no input, so a held button does not stop it.
 		if (
 			parsed &&
 			!('invalid' in parsed) &&
@@ -2738,30 +2749,14 @@ export class ScreenVoice {
 			this.host.turnIssue?.(shown ? 'voiceDrawn' : 'voiceDrawFailed')
 			return shown ? answer('succeeded') : answer('failed', 'execution_failed')
 		}
-		// A drag the events layer saw end before this command, with no release, is dropped unsent. If it
-		// had a command in this packet, this one and the rest of the packet do not run.
-		if (this.drag && during !== this.drag.drag) this.dropDrag()
 		const broken = packet.broken
-		const recording = this.drag
-		if (recording) {
-			const step = parsed && !('invalid' in parsed) && !broken ? parsed : undefined
-			if (step?.type === 'release') return this.releaseDrag(recording, id, epoch, stop, signal)
-			if (step?.type === 'move' || step?.type === 'sleep' || step?.type === 'wait') {
-				if (this.recordDrag(recording, id, step, pointer)) {
-					recording.packets.add(packet)
-					return true
-				}
-				this.dropDrag()
-				return answer('failed', 'execution_failed')
-			}
-			// Anything else while the button would be held does not run, and the drag is not sent.
-			this.dropDrag()
-			if (step) return unsent('failed', 'execution_failed')
-		}
 		if (!parsed || 'invalid' in parsed) return answer('failed', 'invalid_command')
-		// Letting go sends nothing, so it always succeeds, even after an interruption or with nothing held.
+		// Letting go always succeeds, even after an interruption or with nothing held.
 		if (parsed.type === 'release') {
-			this.keyboard.release()
+			const dragged = !!this.button
+			await this.letGo()
+			// What the button did shows in the next picture.
+			if (dragged) this.ownEffect(true)
 			return answer('succeeded')
 		}
 		const interrupted = () => epoch !== this.nativeEpoch || stop.aborted
@@ -2820,10 +2815,23 @@ export class ScreenVoice {
 			return unsent('skipped', 'stale_context')
 		}
 		const waiting = AbortSignal.any([signal, stop])
+		// While a button is down only its moves, pauses, keys, the wheel and letting go go with it.
+		if (this.button && POINTER_OR_TEXT.has(parsed.type)) {
+			await typing?.ended(waiting)
+			return unsent('failed', 'invalid_command')
+		}
 		switch (parsed.type) {
-			case 'hold':
-				this.keyboard.hold(parsed.label, parsed.modifier)
-				return answer('succeeded')
+			case 'hold': {
+				const modifier = 'modifier' in parsed ? parsed.modifier : undefined
+				// Where nothing is sent for it, only a modifier can be applied to later input.
+				if (!this.host.direct || !this.host.liveInput) {
+					if (!modifier) return answer('failed', 'invalid_command')
+					this.keyboard.hold(parsed.label, modifier)
+					return answer('succeeded')
+				}
+				if (this.keyboard.holding(modifier ?? parsed.label)) return answer('succeeded')
+				break
+			}
 			case 'hangup': {
 				// Every command before it has been answered, in order. Answer this one, then end the
 				// session as the stop button does, once the answer is on its way.
@@ -2837,10 +2845,18 @@ export class ScreenVoice {
 				if (this.host.direct) this.host.turnPointer?.(parsed.degrees)
 				return answer('succeeded')
 			case 'move':
-				// Only the session's own pointer moves, so there is nothing to send.
-				if (pointer && this.host.direct) this.host.hover?.(pointer)
-				if (!pointer) this.host.turnIssue?.('voiceNativeCausePointer')
-				return pointer ? answer('succeeded') : answer('failed', 'execution_failed')
+				if (!pointer) {
+					this.host.turnIssue?.('voiceNativeCausePointer')
+					return answer('failed', 'execution_failed')
+				}
+				// A held button is dragged there. Otherwise only the session's own pointer moves, and the
+				// app under it is told of it so that it can show what it shows on hover.
+				if (this.button) break
+				if (this.host.direct) {
+					this.host.hover?.(pointer)
+					if (!passing) await this.hoverAt(pointer, stop, signal, packet.scene)
+				}
+				return answer('succeeded')
 			case 'sleep':
 				await pause(parsed.ms, waiting)
 				return interrupted() ? stopped() : answer('succeeded')
@@ -2874,27 +2890,10 @@ export class ScreenVoice {
 					return unsent('failed', 'execution_failed')
 				}
 				break
-			case 'drag': {
+			case 'drag':
 				if (!pointer || !this.host.liveInput || !this.host.direct)
 					return unsent('failed', 'execution_failed')
-				// Nothing is pressed yet. The moves after it are its path; release sends it whole.
-				const drag: DragRecording = {
-					drag: during ?? 0,
-					button: parsed.button,
-					start: pointer,
-					legs: [],
-					modifiers: this.keyboard.modifiers(),
-					scene: packet.scene,
-					ids: [id],
-					packets: new Set([packet]),
-					ms: 0,
-					timer: setTimeout(() => {
-						if (this.drag === drag) this.dropDrag()
-					}, DRAG_RECORD_MS),
-				}
-				this.drag = drag
-				return true
-			}
+				break
 		}
 		const reply = await this.sendNative(id, parsed, pointer, epoch, stop, signal, packet.scene)
 		if (!reply) {
@@ -2909,9 +2908,35 @@ export class ScreenVoice {
 			// What a task changed meanwhile is looked at again, as after the person's input.
 			if (reply.code === 'stale_context' && packet.scene !== this.sceneRevision)
 				packet.outdated = true
-			return answer(reply.status, reply.code)
+			return answer(reply.status, reply.code, reply.output)
+		}
+		if (parsed.type === 'hold' || parsed.type === 'drag') {
+			// Let go of while it was on its way down.
+			if (epoch !== this.nativeEpoch || stop.aborted) return stopped()
+			if (parsed.type === 'drag') this.button = { drag: during ?? 0 }
+			else if ('modifier' in parsed) this.keyboard.hold(parsed.label, parsed.modifier)
+			else this.keyboard.hold(parsed.label, undefined, parsed.key)
 		}
 		return answer('succeeded')
+	}
+
+	/** Tells the app under the session's pointer that a pointer is there. The move is done either way. */
+	private async hoverAt(
+		pointer: DisplayPoint,
+		stop: AbortSignal,
+		signal: AbortSignal,
+		scene: number,
+	): Promise<void> {
+		const input = this.host.liveInput
+		if (!input || this.host.working?.()) return
+		const expiresAt = Date.now() + 4000
+		const placed = scene === this.sceneRevision ? this.host.locate?.(pointer, expiresAt) : undefined
+		if (!placed?.current()) return
+		await this.releasing
+		await input(
+			{ kind: 'move', x: placed.x, y: placed.y, modifiers: this.keyboard.modifiers(), expiresAt },
+			AbortSignal.any([signal, stop]),
+		).catch(() => undefined)
 	}
 
 	/** Types where the keyboard is: no field is looked for or checked, and
@@ -2930,9 +2955,10 @@ export class ScreenVoice {
 		const answer = async (
 			status: ScreenClickResult['status'],
 			code?: ScreenClickResult['code'],
+			output?: string,
 		) => {
 			await typing.ended(waiting)
-			return this.answerNative(id, status, code)
+			return this.answerNative(id, status, code, output)
 		}
 		const note = (word: 'Unsent' | 'Refused' | 'Uncertain' | 'Typed') =>
 			this.host.turnIssue?.(word === 'Typed' ? 'voiceTextTyped' : `voiceNativeText${word}`)
@@ -3031,7 +3057,7 @@ export class ScreenVoice {
 			}
 			this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
 			const refusal = await this.refused(reply.cause, stop, signal)
-			return answer(refusal.status, refusal.code)
+			return answer(refusal.status, refusal.code, refusal.output)
 		}
 	}
 
@@ -3078,182 +3104,6 @@ export class ScreenVoice {
 		this.host.turnIssue?.(`voiceNative${kind}${outcome}`)
 	}
 
-	/** Adds a move, sleep or wait to the recording drag. Its answer waits for the release. False when
-	 * it cannot be part of the drag: a move outside the picture, or a drag too long. */
-	private recordDrag(
-		drag: DragRecording,
-		id: string,
-		step: Extract<NativeCommand, { type: 'move' | 'sleep' | 'wait' }>,
-		pointer: DisplayPoint | undefined,
-	): boolean {
-		const point = step.type === 'move' ? pointer : (drag.legs.at(-1)?.point ?? drag.start)
-		if (!point) return false
-		// A pause keeps the button down where it is, as in the live session: a leg that stays still. A wait holds
-		// until its time, which the release works out from the legs before it; until then it counts for
-		// as long as it could take.
-		const ms =
-			step.type === 'move'
-				? (step.ms ?? 0)
-				: step.type === 'sleep'
-					? Math.ceil(step.ms)
-					: Math.max(0, Math.ceil((step.timestamp - monotonicSeconds()) * 1000))
-		const leg = step.type === 'move' || ms > 0
-		if (
-			ms > MAX_DRAG_LEG_MS ||
-			drag.ms + ms > MAX_DRAG_MS ||
-			(leg && drag.legs.length + 2 > MAX_DRAG_POINTS)
-		)
-			return false
-		if (leg)
-			drag.legs.push({ point, ms, ...(step.type === 'wait' ? { until: step.timestamp } : {}) })
-		drag.ms += ms
-		drag.ids.push(id)
-		return true
-	}
-
-	/** Sends the recorded drag as one input, then lets go of the held keys, as release always does.
-	 * The drag and each command of it are answered first, in the order they came; one that may have
-	 * gone out is not answered, as an uncertain click is not. The release itself always succeeds: the
-	 * helper lifted the button before it answered, and the keys are let go here. True only when the
-	 * drag succeeded too, so that nothing after it in the packet acts on a drag that did not happen. */
-	private async releaseDrag(
-		drag: DragRecording,
-		id: string,
-		epoch: number,
-		stop: AbortSignal,
-		signal: AbortSignal,
-	): Promise<boolean> {
-		this.drag = undefined
-		clearTimeout(drag.timer)
-		const outcome = await this.sendDrag(drag, epoch, stop, signal)
-		// The session ended: nothing is answered.
-		if (!outcome) {
-			this.keyboard.release()
-			return false
-		}
-		if (outcome.status === 'succeeded')
-			for (const recorded of drag.ids) this.answerNative(recorded, 'succeeded')
-		// One that may have run is interrupted, which is not sent again unasked.
-		else if (outcome.status === 'unknown')
-			for (const recorded of drag.ids) this.answerNative(recorded, 'interrupted', 'user_input')
-		else for (const recorded of drag.ids) this.answerNative(recorded, outcome.status, outcome.code)
-		this.keyboard.release()
-		const released = this.answerNative(id, 'succeeded')
-		return outcome.status === 'succeeded' && released
-	}
-
-	/** Undefined when nothing can be said because the session ended. */
-	private async sendDrag(
-		drag: DragRecording,
-		epoch: number,
-		stop: AbortSignal,
-		signal: AbortSignal,
-	): Promise<DragOutcome | undefined> {
-		const unavailable = { status: 'failed', code: 'execution_failed' } as const
-		const input = this.host.liveInput
-		if (!input || !this.host.direct) {
-			this.noteNative('drag', 'Unsent')
-			return unavailable
-		}
-		// As for a click: a task or click from before it goes first.
-		await new Promise<void>((resolve) => setImmediate(resolve))
-		if (this.host.working?.()) await Promise.race([this.host.idle?.(), pause(3000, signal)])
-		if (this.closed || signal.aborted) return
-		if (epoch !== this.nativeEpoch || stop.aborted || this.host.working?.())
-			this.noteNative('drag', 'Unsent')
-		if (epoch !== this.nativeEpoch || stop.aborted) {
-			const [status, code] = nativeStopped(stop)
-			return { status, code }
-		}
-		if (this.host.working?.()) return unavailable
-		// A task changed the screen while the drag waited.
-		if (drag.scene !== this.sceneRevision) {
-			this.noteNative('drag', 'Unsent')
-			return { status: 'skipped', code: 'stale_context' }
-		}
-		const expiresAt = Date.now() + 4000
-		const path: { x: number; y: number }[] = []
-		for (const point of [drag.start, ...drag.legs.map((leg) => leg.point)]) {
-			const placed = this.host.locate?.(point, expiresAt)
-			if (!placed || !placed.current()) {
-				this.noteNative('drag', 'Unsent')
-				return { status: 'skipped', code: 'stale_context' }
-			}
-			path.push({ x: placed.x, y: placed.y })
-		}
-		// With no move the button goes down and comes up where it is.
-		const [start] = path
-		if (start && path.length === 1) path.push({ ...start })
-		// A wait holds the button until its time: what is left of it once the legs
-		// before it are done. The legs at the helper's own pace take a moment more, which is not counted.
-		const now = monotonicSeconds()
-		let before = 0
-		const durations = drag.legs.map(({ ms, until }) => {
-			const leg =
-				until === undefined
-					? ms
-					: Math.min(ms, Math.max(0, Math.ceil((until - now) * 1000) - before))
-			before += leg
-			return leg
-		})
-		const request: LiveInputRequest = {
-			kind: 'drag',
-			path,
-			durations: durations.length ? durations : [0],
-			...(drag.button === 'left' ? {} : { button: drag.button }),
-			modifiers: drag.modifiers,
-			expiresAt,
-		}
-		let reply: LiveInputReply
-		try {
-			// An interruption or a picture gap stops the drag where it is stops a command
-			// under way; so does the session ending.
-			reply = await input(request, AbortSignal.any([signal, stop]))
-		} catch (error) {
-			if (this.closed) return
-			// Refused before the engine was asked: nothing went out.
-			if (error instanceof LiveInputNotSent) {
-				this.noteNative('drag', 'Unsent')
-				return unavailable
-			}
-			// Anything else may come after the drag went out: it is not answered, and every older
-			// picture and point is stale, as after a drag that may have run.
-			this.noteNative('drag', 'Uncertain')
-			this.ownEffect()
-			return { status: 'unknown' }
-		}
-		if (this.closed) return
-		this.noteNative(
-			'drag',
-			reply.status === 'sent' ? 'Sent' : reply.status === 'uncertain' ? 'Uncertain' : 'Refused',
-		)
-		// A drag that went out, or may have, makes every older picture and point stale, as a click does.
-		if (reply.status !== 'refused') this.ownEffect()
-		// It ran to its end before any stop reached it.
-		if (reply.status === 'sent') {
-			this.search = undefined
-			return { status: 'succeeded' }
-		}
-		if (reply.status === 'uncertain') {
-			// Its button went down, so part of it may have run: it is never answered as one that did not
-			// run. The person's own pointer, keys or Escape stopped it under way, or they interrupted the
-			// reply: interrupted, which is not sent again unless they ask answers a command it
-			// stops under way.
-			if (reply.cause === 'drag_input' || (stop.aborted && stop.reason !== 'stale'))
-				return { status: 'interrupted', code: 'user_input' }
-			// Anything else, a picture gap among them, may have moved something partway or all the way:
-			// nothing is answered, so nothing invites a repeat, and the next picture shows what it did.
-			return { status: 'unknown' }
-		}
-		// Stopped before anything was sent.
-		if (stop.aborted) {
-			const [status, code] = nativeStopped(stop)
-			return { status, code }
-		}
-		this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
-		return this.refused(reply.cause, stop, signal)
-	}
-
 	/** How an input the engine sent nothing of is answered. One kept back for the person's own key or button
 	 * is answered once they let go, as planned on a picture that is no longer current. */
 	private async refused(
@@ -3276,7 +3126,10 @@ export class ScreenVoice {
 	/** Undefined when nothing can be said: the input may have gone out, or the session ended. */
 	private async sendNative(
 		id: string,
-		command: Extract<NativeCommand, { type: 'press' | 'hotkey' | 'scroll' | 'click' }>,
+		command: Extract<
+			NativeCommand,
+			{ type: 'press' | 'hotkey' | 'scroll' | 'click' | 'hold' | 'drag' | 'move' }
+		>,
 		pointer: DisplayPoint | undefined,
 		epoch: number,
 		stop: AbortSignal,
@@ -3284,9 +3137,12 @@ export class ScreenVoice {
 		scene: number,
 	): Promise<NativeAnswer | undefined> {
 		const unavailable = { status: 'failed', code: 'execution_failed' } as const
+		// A held key is noted as a key, a held button and its moves as a drag.
+		const noted =
+			command.type === 'hold' ? 'press' : command.type === 'move' ? 'drag' : command.type
 		const input = this.host.liveInput
 		if (!input || !this.host.direct) {
-			this.noteNative(command.type, 'Unsent')
+			this.noteNative(noted, 'Unsent')
 			return unavailable
 		}
 		// A click or task from the same packet is admitted in this turn of the event loop. Let it start,
@@ -3294,45 +3150,57 @@ export class ScreenVoice {
 		await new Promise<void>((resolve) => setImmediate(resolve))
 		if (this.host.working?.()) await Promise.race([this.host.idle?.(), pause(3000, signal)])
 		if (this.closed || signal.aborted) return
-		if (epoch !== this.nativeEpoch || this.host.working?.()) this.noteNative(command.type, 'Unsent')
+		if (epoch !== this.nativeEpoch || this.host.working?.()) this.noteNative(noted, 'Unsent')
 		if (epoch !== this.nativeEpoch) {
 			const [status, code] = nativeStopped(stop)
 			return { status, code }
 		}
 		if (this.host.working?.()) return unavailable
+		await this.releasing
 		// Room for the engine to build the conversation the first time; the helper's own deadline stays short.
 		const expiresAt = Date.now() + 4000
 		let request: LiveInputRequest
-		if (command.type === 'scroll' || command.type === 'click') {
+		// What is held goes with this input, so the helper refuses it once that was let go.
+		const holding = this.holdLease
+		const relies = holding === undefined ? {} : { holding }
+		const lease = holding ?? randomInt(1, 2 ** 47)
+		if (
+			command.type === 'scroll' ||
+			command.type === 'click' ||
+			command.type === 'drag' ||
+			command.type === 'move'
+		) {
 			// A task that ran meanwhile may have put something else at that point.
 			const placed =
 				scene === this.sceneRevision ? pointer && this.host.locate?.(pointer, expiresAt) : undefined
 			if (!placed || !placed.current()) {
-				this.noteNative(command.type, 'Unsent')
+				this.noteNative(noted, 'Unsent')
 				return { status: 'skipped', code: 'stale_context' }
 			}
+			const at = { x: placed.x, y: placed.y, modifiers: this.keyboard.modifiers(), expiresAt }
 			request =
 				command.type === 'click'
 					? {
 							kind: 'click',
-							x: placed.x,
-							y: placed.y,
+							...at,
 							...(command.button === 'left' ? {} : { button: command.button }),
-							// Held keys go with the click, as the live service's shift-click or command-click.
-							modifiers: this.keyboard.modifiers(),
-							expiresAt,
+							...relies,
 						}
-					: {
-							kind: 'scroll',
-							x: placed.x,
-							y: placed.y,
-							dy: command.dy,
-							dx: command.dx,
-							modifiers: this.keyboard.modifiers(),
-							expiresAt,
-						}
+					: command.type === 'scroll'
+						? { kind: 'scroll', ...at, dy: command.dy, dx: command.dx, ...relies }
+						: command.type === 'drag'
+							? { kind: 'hold', button: command.button, ...at, lease }
+							: { kind: 'move', ...at, ...(command.ms ? { ms: command.ms } : {}), lease }
 		} else if (command.type === 'hotkey') {
 			request = { kind: 'hotkey', name: command.name, modifiers: [], expiresAt }
+		} else if (command.type === 'hold') {
+			request = {
+				kind: 'hold',
+				key: 'modifier' in command ? command.modifier : command.key,
+				lease,
+				modifiers: this.keyboard.modifiers(),
+				expiresAt,
+			}
 		} else {
 			request = {
 				kind: 'key',
@@ -3340,13 +3208,15 @@ export class ScreenVoice {
 				modifiers: this.keyboard.modifiers(command.modifiers),
 				expiresAt,
 				...this.meantForSearch(id),
+				...relies,
 			}
 		}
 		// A click or a system shortcut that went out, or may have, makes every older picture and point stale, as
 		// a task's effect does. What the model planned on the picture before a click still runs. So does what it
 		// types into the system search, which only opens on top; another desktop shows other windows.
 		const changed = () => {
-			if (command.type === 'click') this.ownEffect(true)
+			if (command.type === 'click' || command.type === 'drag' || command.type === 'move')
+				this.ownEffect(true)
 			else if (command.type === 'hotkey') this.ownEffect(command.name === 'spotlight')
 		}
 		// A shortcut that did not show its effect is answered as failed where trying again is safe: the search
@@ -3356,6 +3226,8 @@ export class ScreenVoice {
 			command.type === 'hotkey' && (command.name === 'spotlight' || cause === 'unchanged')
 				? unavailable
 				: undefined
+		// Named before it goes down, so that whatever lets go from here on reaches it.
+		if (request.kind === 'hold') this.lease = request.lease
 		let reply: LiveInputReply
 		try {
 			// An interruption or Escape keeps an input that still waits from going out.
@@ -3364,15 +3236,18 @@ export class ScreenVoice {
 			if (this.closed) return
 			// Refused before the engine was asked: nothing went out.
 			if (error instanceof LiveInputNotSent) {
-				this.noteNative(command.type, 'Unsent')
+				this.noteNative(noted, 'Unsent')
 				return unavailable
 			}
 			// Anything else may come after the input went out, a lost connection among them: it is not answered.
 			this.shortcutSent = id
-			this.noteNative(command.type, 'Uncertain')
+			this.noteNative(noted, 'Uncertain')
 			changed()
 			return unknown()
 		}
+		// It was let go of before it arrived, so it is asked for once more.
+		if (request.kind === 'hold' && reply.status !== 'refused' && this.lease !== request.lease)
+			void this.sendRelease()
 		// An engine from before this says only that a shortcut went out, not what it did: not known.
 		const silent =
 			command.type === 'hotkey' &&
@@ -3385,7 +3260,7 @@ export class ScreenVoice {
 		}
 		if (reply.status !== 'refused') this.shortcutSent = id
 		this.noteNative(
-			command.type,
+			noted,
 			reply.status === 'sent' ? 'Sent' : reply.status === 'uncertain' ? 'Uncertain' : 'Refused',
 		)
 		if (reply.status !== 'refused') {
@@ -3406,6 +3281,7 @@ export class ScreenVoice {
 		}
 		if (reply.status === 'sent') return { status: 'succeeded' }
 		// The click path never answers an uncertain press, so that nothing invites a retry.
+		// A drag the person or Escape stopped under way is uncertain like any other: not sent again.
 		if (reply.status === 'uncertain') return silent ? undefined : unknown(reply.cause)
 		if (stop.aborted) {
 			const [status, code] = nativeStopped(stop)
@@ -3423,10 +3299,8 @@ export class ScreenVoice {
 		if (this.draft) this.draft.command = undefined
 		if (this.proposal) this.proposal.command = undefined
 		this.nativeStop.abort()
-		// Nothing of a recording drag was sent, and nothing is answered once the session ends.
-		clearTimeout(this.drag?.timer)
-		this.drag = undefined
-		this.keyboard.release()
+		// Whatever is held comes up with the session.
+		void this.letGo()
 		this.pendingEdit = undefined
 		this.closed = true
 		this.settleConnection(false)
@@ -3496,5 +3370,25 @@ function nativeRefusal(cause: string): Exclude<NativeAnswer, { status: 'succeede
 		return { status: 'interrupted', code: 'user_input' }
 	if (cause === 'frame' || cause === 'visual_frame')
 		return { status: 'skipped', code: 'stale_context' }
-	return { status: 'failed', code: 'execution_failed' }
+	return { status: 'failed', code: 'execution_failed', output: refusalSentence(cause) }
+}
+
+/** What the model is told of a refused input. A cause is named only where the helper established it. */
+function refusalSentence(cause: string): string {
+	switch (cause.replace(/^visual_/u, '')) {
+		case 'held':
+			return 'Not while a key or button is held. Release it first.'
+		case 'released':
+			return 'What was held has already been let go.'
+		case 'secure':
+			return 'A password or other secure field has the keyboard, so no keys or text can go there.'
+		case 'terminal':
+			return 'A terminal inside the editor has the keyboard, so no keys or text go there.'
+		case 'surface':
+			return 'That surface is protected or cannot take this input.'
+		case 'accessibility_denied':
+			return 'Accessibility is turned off for Namzu Computer Use on this Mac.'
+		default:
+			return 'The target could not take the input.'
+	}
 }

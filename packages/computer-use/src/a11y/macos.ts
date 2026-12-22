@@ -607,14 +607,27 @@ export class MacA11yHost extends WindowsA11yHost {
 	async liveEscapes(
 		signal?: AbortSignal,
 		onPerson?: (activity: LivePersonActivity) => void,
+		/** The lease of what is held, renewed by this read. */
+		renew?: number,
 	): Promise<number | undefined> {
-		const reply = await this.request('live_escapes', {}, 1_000, signal)
-		const { escapes, actions, actionAgeMs, acting } = reply
+		const reply = await this.request(
+			'live_escapes',
+			renew === undefined ? {} : { renew },
+			1_000,
+			signal,
+		)
+		const { escapes, actions, actionAgeMs, acting, held } = reply
 		const count = (value: unknown): value is number =>
 			typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 		if (count(actions) && count(actionAgeMs) && typeof acting === 'boolean') {
 			const scopes = personScopes(reply.scopes)
-			onPerson?.({ actions, ageMs: actionAgeMs, acting, ...(scopes ? { scopes } : {}) })
+			onPerson?.({
+				actions,
+				ageMs: actionAgeMs,
+				acting,
+				...(typeof held === 'boolean' ? { held } : {}),
+				...(scopes ? { scopes } : {}),
+			})
 		}
 		return count(escapes) ? escapes : undefined
 	}
@@ -919,6 +932,8 @@ export class MacA11yHost extends WindowsA11yHost {
 	 */
 	async liveKey(
 		request: {
+			/** The lease of what is held for it. */
+			readonly holding?: number
 			readonly windowId?: string
 			readonly pid: number
 			readonly flags: readonly LiveModifier[]
@@ -1092,6 +1107,8 @@ export class MacA11yHost extends WindowsA11yHost {
 	 */
 	async liveClick(
 		request: {
+			/** The lease of what is held for it. */
+			readonly holding?: number
 			readonly windowId: string
 			readonly x: number
 			readonly y: number
@@ -1194,6 +1211,8 @@ export class MacA11yHost extends WindowsA11yHost {
 	/** A wheel input in pixels at a point, physical pixels of the window list, for the window seen there. */
 	async liveScroll(
 		request: {
+			/** The lease of what is held for it. */
+			readonly holding?: number
 			readonly windowId: string
 			readonly x: number
 			readonly y: number
@@ -1220,6 +1239,104 @@ export class MacA11yHost extends WindowsA11yHost {
 		)
 		if (reply.done !== true || reply.hwnd !== hwnd)
 			throw new A11yError('bad_reply', 'The helper could not confirm wheel delivery.')
+	}
+
+	/**
+	 * Puts a key or a mouse button down under `lease` and leaves it down. A key names what has the keyboard
+	 * as for `liveKey`; a button names a point and its window as for `liveClick`. The helper owns the hold
+	 * and lets it go on its own when the lease is not renewed. The reply is awaited even if the input is
+	 * stopped, as the hold may be down by then.
+	 */
+	async liveHold(
+		request: {
+			readonly lease: number
+			readonly windowId?: string
+			readonly flags: readonly LiveModifier[]
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+		} & (
+			| {
+					readonly pid: number
+					readonly take?: boolean
+					readonly editor?: boolean
+					readonly actionRevision?: number
+					readonly code?: number
+					readonly character?: string
+			  }
+			| {
+					readonly button: LiveButton
+					readonly x: number
+					readonly y: number
+					readonly scale: number
+			  }
+		),
+		beforeSend?: () => boolean,
+		stop?: AbortSignal,
+	): Promise<{ readonly hwnd?: number; readonly pid?: number }> {
+		const { windowId, ...rest } = request
+		const hwnd = windowId === undefined ? undefined : cgWindowId(windowId)
+		const reply = await this.stoppableInput(
+			'live_hold',
+			{
+				version: 'button' in request ? 1 : LIVE_KEYBOARD_VERSION,
+				...(hwnd === undefined ? {} : { hwnd }),
+				...rest,
+			},
+			3_000,
+			undefined,
+			beforeSend,
+			stop,
+		)
+		if (reply.done !== true || reply.hwnd !== hwnd)
+			throw new A11yError('bad_reply', 'The helper could not confirm the hold.')
+		const { pid } = reply
+		return {
+			...(hwnd === undefined ? {} : { hwnd }),
+			...(typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? { pid } : {}),
+		}
+	}
+
+	/**
+	 * The session's pointer to a point of the window seen there. With `lease` the button held under it is
+	 * dragged there, and `drag_input`, `drag_stopped`, `drag_cut` and `drag_system` say it stopped partway
+	 * with its button lifted. Without one the window's app gets a pointer movement, for what it shows on
+	 * hover. The person's pointer never moves.
+	 */
+	async liveMove(
+		request: {
+			readonly windowId: string
+			readonly x: number
+			readonly y: number
+			readonly scale: number
+			readonly ms?: number
+			readonly lease?: number
+			readonly flags: readonly LiveModifier[]
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+		},
+		beforeSend?: () => boolean,
+		stop?: AbortSignal,
+	): Promise<void> {
+		const { windowId, ...rest } = request
+		const hwnd = cgWindowId(windowId)
+		const reply = await this.stoppableInput(
+			'live_move',
+			{ version: 1, hwnd, ...rest },
+			// A held button's leg can take as long as a whole drag.
+			LIVE_DRAG_REQUEST_MS,
+			undefined,
+			beforeSend,
+			stop,
+		)
+		if (reply.done !== true || reply.hwnd !== hwnd)
+			throw new A11yError('bad_reply', 'The helper could not confirm the pointer move.')
+	}
+
+	/** Lets go of everything held, the button first. `drag_system` says a drag-and-drop session began. */
+	async liveRelease(): Promise<void> {
+		const reply = await this.request('live_release', { version: 1 }, 3_000)
+		if (reply.done !== true)
+			throw new A11yError('bad_reply', 'The helper could not confirm the release.')
 	}
 
 	/** `actionsOnly`: moving the mouse before the press does not put it off. */
