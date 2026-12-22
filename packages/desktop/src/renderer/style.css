@@ -1589,7 +1589,6 @@ pre {
 	min-height: 36px;
 	padding: 4px 8px 4px 14px;
 	border-bottom: 1px solid var(--border);
-	background: color-mix(in srgb, var(--foreground) 3%, transparent);
 	color: color-mix(in srgb, var(--contrast-foreground) 72%, transparent);
 }
 .chat-markdown .chat-markdown-codeblock {

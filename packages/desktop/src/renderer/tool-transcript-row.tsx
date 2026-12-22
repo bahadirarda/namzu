@@ -94,6 +94,19 @@ function focusVisible(target: HTMLElement): boolean {
 }
 
 /** The verb of a row's words stands apart so the open block can mute it: "Read" in "Read notes.txt". */
+/**
+ * How the headlines the app writes open when they already say how a row ended: "Couldn’t edit x",
+ * "Cancelled read of x", "Command interrupted". The status word beside one would say it twice, so it
+ * stays for screen readers only. "Waiting" keeps its word: it also says what the row waits for.
+ */
+const OUTCOME_SAID: Partial<Record<string, RegExp>> = {
+	failed: /^(?:Couldn’t |Failed to |Command failed)/,
+	cancelled: /^(?:Cancelled |Command cancelled)/,
+	interrupted: /^(?:Interrupted |Command interrupted)/,
+	skipped: /^(?:Skipped |Command skipped)/,
+	declined: /^(?:Declined |Command declined)/,
+}
+
 function VerbAndObject({
 	text,
 	verb,
@@ -318,8 +331,12 @@ export function ToolTranscriptRow({
 	// separate badge would say it twice, so it stays for screen readers only.
 	// A finished command opens as input and output, and its row says "Failed" itself.
 	const step = Boolean(shell && !shell.background && !shell.notice && !liveOutput)
+	// The same goes for a headline the app wrote that opens with how the row ended. A step named in the
+	// model's own words (`verb` is set for those) says what it was for, not how it went.
+	const outcomeSaid = verb === undefined && Boolean(OUTCOME_SAID[state]?.test(lead ?? label))
 	const quietStatus =
 		quietCompleted ||
+		outcomeSaid ||
 		(state === 'failed' && kind === 'command' && Boolean(tail || (shell && !step)))
 	const trailing = (
 		<>

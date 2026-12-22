@@ -197,13 +197,9 @@
 	padding: var(--turn-block-gap) 0;
 	border-left: 0;
 }
-/* The open block of steps: one box with a hairline edge. A row is --turn-block-row high, rows are divided by a
-   hairline, and the text starts --turn-block-inset in. The verb is muted and what it acted on is the text colour. */
-.normal-transcript .activity-block {
-	overflow: hidden;
-	border: 1px solid var(--turn-edge);
-	border-radius: var(--turn-block-radius);
-}
+/* The open steps: indented lines, with no box around them and no rules between them. A row is
+   --turn-block-row high and its text starts --turn-block-inset in. The verb is muted and what it acted on
+   is the text colour. */
 .normal-transcript .activity-block .tool-trigger {
 	min-height: var(--turn-block-row);
 	padding: 0 var(--turn-block-inset);
@@ -216,13 +212,6 @@
 .normal-transcript .activity-block .tool {
 	--tool-indent: var(--turn-block-inset);
 }
-.normal-transcript
-	.activity-block
-	:is(.tool-list, .tool-group, .reasoning, .message.commentary)
-	+ :is(.tool-list, .tool-group, .reasoning, .message.commentary),
-.normal-transcript .activity-block .tool-group .tool-group-entries {
-	border-top: 1px solid var(--turn-edge);
-}
 .normal-transcript .activity-block .tool-verb {
 	color: var(--muted-foreground);
 }
@@ -233,9 +222,6 @@
 .normal-transcript .activity-block > :is(.reasoning, .message) {
 	margin: 0;
 	padding: 8px var(--turn-block-inset);
-}
-.normal-transcript .activity-block > * + * {
-	border-top: 1px solid var(--turn-edge);
 }
 .normal-transcript .activity-block .message .message-text {
 	color: var(--foreground);
