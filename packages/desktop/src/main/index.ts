@@ -299,6 +299,7 @@ import {
 	DESKTOP_TOOL_SERVERS_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
 } from './required-extensions.js'
+import { restartHolds } from './restart-holds.js'
 import { restoreProjects } from './restore-projects.js'
 import type { RuntimeCommand } from './rpc-client.js'
 import { RunningReplyGuard } from './running-reply-guard.js'
@@ -2216,7 +2217,24 @@ async function lookBeforeRestart(): Promise<void> {
 			timer = setTimeout(resolve, 3_000)
 		}),
 	]).finally(() => clearTimeout(timer))
-	await Promise.all([lookAtScheduledRuns(), threads])
+	await Promise.all([lookAtScheduledRuns(), threads, closeEmptyQuickEntry()])
+}
+/**
+ * The Quick Entry box stays, hidden, when the person clicks elsewhere. One with nothing in it keeps
+ * nothing, so it closes and holds no restart. A box that does not answer is taken to hold words.
+ */
+async function closeEmptyQuickEntry(): Promise<void> {
+	const window = quickEntryWindow
+	if (!window || window.isDestroyed() || window.isVisible() || window.webContents.isLoading())
+		return
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const empty = await Promise.race([
+		window.webContents.executeJavaScript('window.holdsNothing()').catch(() => false),
+		new Promise<false>((resolve) => {
+			timer = setTimeout(() => resolve(false), 1_000)
+		}),
+	]).finally(() => clearTimeout(timer))
+	if (empty === true && quickEntryWindow === window && !window.isVisible()) closeQuickEntry()
 }
 async function countScheduledRuns(jobs: readonly ScheduleJobSummaryAnswer[] | null) {
 	// The scheduler could not be read: the last count stands. Zero would claim that nothing runs.
@@ -5827,20 +5845,21 @@ const updates: UpdateController = new UpdateController({
 	mainBlockers: () => {
 		// A closed window can no longer be busy.
 		updates.retainWindows(windows.entries().map(([id]) => id))
-		return [
-			...operator.updateBlockers(),
-			...(terminals.inUse() ? (['terminal-open'] as const) : []),
-			...(engineUpdates.busy ? (['program-update'] as const) : []),
-			// A scheduled run waiting for an answer holds its card, and what is written on it.
-			...(waitingRuns.length > 0 ? (['permission-pending'] as const) : []),
-			...(controlBarRunning || windows.entries().some(([id]) => voiceInput.has(id))
-				? (['voice-active'] as const)
-				: []),
-			...(working.bar?.unsent ? (['control-bar-unsent'] as const) : []),
-			...(recording.holdsRecording ? (['recording-open'] as const) : []),
-			// Quick Entry saves nothing: it holds while it is open and until a window has its line.
-			...(quickEntryWindow || pendingEntries.hasLines ? (['typing-unsaved'] as const) : []),
-		]
+		const box = quickEntryWindow?.isDestroyed() ? undefined : quickEntryWindow
+		const boxOnScreen = box?.isVisible() === true
+		return restartHolds({
+			engine: operator.updateBlockers(),
+			commitUnderWay: operator.commitUnderWay,
+			terminalInUse: terminals.inUse(),
+			programUpdating: engineUpdates.busy,
+			scheduledRunWaiting: waitingRuns.length > 0,
+			voiceUnderWay: controlBarRunning || windows.entries().some(([id]) => voiceInput.has(id)),
+			controlBarUnsent: working.bar?.unsent === true,
+			recordingHeld: recording.holdsRecording,
+			quickEntryOpen: boxOnScreen,
+			// A hidden box that is still there has words: an empty one was closed by the look above.
+			quickEntryUnsent: (box !== undefined && !boxOnScreen) || pendingEntries.holdsQuickEntry,
+		})
 	},
 	shutdown: () => shutdown(true),
 	// Unpacks the downloaded update beside the install while the app runs; only an installed Windows copy.

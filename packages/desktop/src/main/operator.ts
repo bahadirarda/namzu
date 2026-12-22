@@ -6609,6 +6609,11 @@ export class Operator {
 		if (project.client !== client) return null
 		return readCommitPreview(result) ?? null
 	}
+	private commits = 0
+	/** A commit is being made: its hooks may take minutes, and ending the engine would cut it. */
+	get commitUnderWay(): boolean {
+		return this.commits > 0
+	}
 	/** Commits the files the person confirmed. The host never pushes and never skips a hook. */
 	async commit(sessionId: string, request: CommitRequestView): Promise<CommitOutcomeView> {
 		const session = this.namzuConversation(sessionId, 'be committed')
@@ -6627,17 +6632,22 @@ export class Operator {
 			request.fingerprints === null
 		)
 			throw new Error('Invalid commit request.')
-		const result = await project.client.request(
-			COMMIT_METHOD,
-			{
-				paths: request.paths,
-				message: request.message,
-				fingerprints: request.fingerprints,
-				...(typeof request.head === 'string' ? { head: request.head } : {}),
-				sessionId: session.runtimeSessionId,
-			},
-			120_000,
-		)
+		this.commits += 1
+		const result = await project.client
+			.request(
+				COMMIT_METHOD,
+				{
+					paths: request.paths,
+					message: request.message,
+					fingerprints: request.fingerprints,
+					...(typeof request.head === 'string' ? { head: request.head } : {}),
+					sessionId: session.runtimeSessionId,
+				},
+				120_000,
+			)
+			.finally(() => {
+				this.commits -= 1
+			})
 		const read = readCommitOutcome(result)
 		if (!read) throw new Error('Namzu returned an unreadable answer to the commit.')
 		// Said to every window: any of them may be showing this project's checks.
@@ -9373,6 +9383,7 @@ export class Operator {
 			found.push('background work')
 		if (this.threadsAtWorkTotal() > 0) found.push('threads of a project')
 		if (this.askingSide.size > 0) found.push('a side chat')
+		if (this.commitUnderWay) found.push('a commit')
 		if (this.options.terminalsInUse?.()) found.push('a terminal you used')
 		for (const name of await this.runningScheduledTasks())
 			found.push(`the scheduled task “${name}”`)

@@ -180,9 +180,12 @@ export class PendingQueue {
 		else this.addLine(item.text)
 	}
 
-	/** A line typed into Quick Entry that no window has taken yet. */
-	get hasLines(): boolean {
-		return this.lines.length > 0
+	/**
+	 * A Quick Entry message that only memory holds: none has taken it, a window still has it on the
+	 * way or kept it after it failed, or the window that had it closed.
+	 */
+	get holdsQuickEntry(): boolean {
+		return this.lines.length > 0 || this.held.size > 0 || this.unsent.length > 0
 	}
 
 	addVoice(): void {

@@ -57,6 +57,7 @@ const edited=(type)=>{
 const say=(text)=>{problem.textContent=text||'';problem.hidden=!text}
 const grow=()=>{line.style.height='auto';line.style.height=Math.min(line.scrollHeight,176)+'px'}
 const empty=()=>!line.value.trim()&&!files.length
+window.holdsNothing=empty
 const showWhere=()=>{where.textContent=destination?destination.label:''}
 window.showDestination=(next)=>{
  current=next

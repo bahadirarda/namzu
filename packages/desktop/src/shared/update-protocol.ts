@@ -5,6 +5,7 @@ export type UpdateBlocker =
 	| 'background-work'
 	| 'thread-working'
 	| 'scheduled-run-working'
+	| 'commit-running'
 	| 'dialog-open'
 	| 'typing-unsaved'
 	| 'computer-session'
@@ -106,6 +107,7 @@ export const updateBlockerText: Record<UpdateBlocker, string> = {
 	'background-work': 'Background work is still running',
 	'thread-working': 'A project’s thread is still working',
 	'scheduled-run-working': 'A scheduled task is still running',
+	'commit-running': 'A commit is still running',
 	'dialog-open': 'A dialog is open',
 	'typing-unsaved': 'You are typing',
 	'computer-session': 'A Pal’s computer is open',

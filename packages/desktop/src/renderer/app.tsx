@@ -8301,7 +8301,6 @@ export function App({
 		}
 		return missing
 	}
-	useUnsavedWork(quickEntry !== null)
 	const voiceRequested = useRef(false)
 	const voiceRef = useRef({ voice, listening, hasConversation: Boolean(sessionId) })
 	voiceRef.current = { voice, listening, hasConversation: Boolean(sessionId) }
