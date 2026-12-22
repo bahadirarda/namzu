@@ -399,7 +399,7 @@ import { retryableReply } from './retry-reply.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
-import { runOpeningNotice } from './schedule-project.js'
+import { RUN_RESTORED, runOpeningNotice } from './schedule-project.js'
 import { resultRows } from './scheduled-results-model.js'
 import { useScheduledResults } from './scheduled-results.js'
 import { ScheduledRunDock } from './scheduled-run-ask.js'
@@ -1577,6 +1577,7 @@ export function App({
 		try {
 			const opening = await api.openScheduledRun(result.sessionId, result.folder)
 			if (opening.kind !== 'opened') return void unopened(opening)
+			if (opening.restored) notify(RUN_RESTORED)
 			updateProject(opening.project)
 			setRailSection(null)
 			await openConversation(opening.conversation)
@@ -8252,6 +8253,7 @@ export function App({
 		void api.openScheduledRun(noticeConversation, run?.folder).then(
 			(opening) => {
 				if (opening.kind !== 'opened') return unopened(opening)
+				if (opening.restored) notify(RUN_RESTORED)
 				updateProject(opening.project)
 				setRailSection(null)
 				openConversationRef.current(opening.conversation)

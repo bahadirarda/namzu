@@ -140,6 +140,18 @@ export function withoutCommands(message: string): string {
 			'. Sign in to a model service in Namzu first, then try again',
 		)
 		.replace(/ follow it with `namzu schedule history [^`]*`\./g, ' its runs show on this page.')
+		.replace(
+			/unmatched: allow with execution on the host lets .*$/s,
+			'This task may run any call without asking, which only the terminal can confirm. Change it there.',
+		)
+		.replace(
+			/ \(the job's expiry; give a new one with expires, or never to remove it\)/g,
+			' (the task’s end date; remove the end date, or change it in the terminal)',
+		)
+		.replace(
+			/; name it again with --deliver-to/g,
+			'; this task hands its results to a conversation in its own folder, so keep that folder',
+		)
 		.replace(/(^|\s)--when:/g, '$1The schedule:')
 		.replace(/(^|\s)--watch:/g, '$1The watch:')
 		.replace(/(^|\s)--model\b/g, '$1the model')

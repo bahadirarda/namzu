@@ -319,6 +319,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsScheduleAllowed(): boolean {
 		return this.scheduleAllowed
 	}
+	private scheduleEditing = false
+	/** A host that predates changing a task from its form does not list `namzu/schedule/edit/*`. */
+	supportsScheduleEdit(): boolean {
+		return this.scheduleEditing
+	}
 	private scheduleResultReading = false
 	supportsScheduleResults(): boolean {
 		return this.scheduleResultReading
@@ -689,6 +694,7 @@ export class RuntimeClient extends EventEmitter {
 		this.scheduleConfirmation = offers('scheduleConfirm')
 		this.scheduleAsking = offers('scheduleAsk')
 		this.scheduleAllowed = offers('scheduleAllowed')
+		this.scheduleEditing = offers('scheduleEdit')
 		this.scheduleResultReading = offers('scheduleResults')
 		this.standingInstructions = offers('standingInstructions')
 		this.savedMemory = offers('savedMemory')

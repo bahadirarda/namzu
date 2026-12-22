@@ -699,6 +699,25 @@
 .schedule-allowed-said:not(:empty) {
 	margin-top: 8px;
 }
+.schedule-waiting-at {
+	display: block;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: 16px;
+}
+.schedule-check {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.schedule-check input {
+	flex: none;
+	margin: 0;
+	accent-color: var(--primary);
+}
+.schedule-edit-ask {
+	margin-inline-end: auto;
+}
 .schedule-history-at {
 	flex: none;
 	color: var(--muted-foreground);

@@ -4,6 +4,7 @@ import { Tabs } from '@base-ui/react/tabs'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { DesktopApi, ScheduledRunOpening } from '../shared/protocol.js'
 import type {
+	ScheduleEditSource,
 	ScheduleHistoryAnswer,
 	ScheduleJobDetailAnswer,
 	ScheduleJobSummaryAnswer,
@@ -32,6 +33,7 @@ import {
 } from './icons.js'
 import { notify } from './notify.js'
 import { plainErrorText } from './plain-error.js'
+import { EditDialog } from './schedule-edit.js'
 import {
 	type Chip,
 	FREQUENCIES,
@@ -61,12 +63,14 @@ import {
 	scheduleParts,
 	sentence,
 	slugName,
+	stamp,
 	statusChip,
 } from './schedule-model.js'
 import {
 	ALL_PROJECTS_LABEL,
 	NO_PROJECT_LABEL,
 	type ProjectScope,
+	RUN_RESTORED,
 	jobsInScope,
 	runOpeningNotice,
 	scopeLabel,
@@ -76,6 +80,7 @@ import {
 	type ConfirmReview,
 	confirmScheduleJob,
 	createScheduleJob,
+	dropScheduleEdit,
 	reviewScheduleConfirm,
 	runScheduleAction,
 	useSchedule,
@@ -97,6 +102,9 @@ type Bridge = Pick<
 	| 'scheduleAnswer'
 	| 'scheduleForget'
 	| 'scheduleConfirm'
+	| 'scheduleEditReview'
+	| 'scheduleEditSave'
+	| 'scheduleEditDrop'
 	| 'pickFolder'
 > &
 	Partial<Pick<DesktopApi, 'providers'>>
@@ -190,6 +198,13 @@ export function SchedulePage({
 	// That task, until its confirmation is answered: cancelling there takes it away again.
 	const [discardable, setDiscardable] = useState<string>()
 	const [removing, setRemoving] = useState<ScheduleJobSummaryAnswer>()
+	// The task being changed; with a `source` it is a suggested or waiting change being looked at.
+	const [editing, setEditing] = useState<{
+		job: ScheduleJobSummaryAnswer
+		source?: WaitingChange
+	}>()
+	// Counts closed edits, so an open task page reads itself again.
+	const [edited, setEdited] = useState(0)
 	const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
 	const returnTo = useRef<HTMLElement | null>(null)
 	const now = new Date()
@@ -236,10 +251,15 @@ export function SchedulePage({
 		onCreateWithNamzu(
 			`Set up a scheduled task from the “${t.title}” template. It should run ${t.when.charAt(0).toLowerCase()}${t.when.slice(1)} (${t.cron}) and do this: ${t.prompt} Ask me which folder it works in and anything else that is missing, then set it up so I can confirm it.`,
 		)
-	const edit = (job: ScheduleJobSummaryAnswer) =>
+	const askToEdit = (job: ScheduleJobSummaryAnswer) =>
 		onCreateWithNamzu(
 			`I want to change the scheduled task “${job.name}”. Ask me what should change (its instructions, when it runs or anything else), then update it so I can confirm it again.`,
 		)
+	const edit = (job: ScheduleJobSummaryAnswer, source?: WaitingChange) => {
+		if (!api.scheduleEditReview) return askToEdit(job)
+		rememberFocus()
+		setEditing({ job, ...(source ? { source } : {}) })
+	}
 	const review = (job: ScheduleJobSummaryAnswer) => {
 		rememberFocus()
 		setConfirming(job)
@@ -248,6 +268,7 @@ export function SchedulePage({
 		const opening = await onOpenSession(sessionId, folder).catch(() => undefined)
 		const said = runOpeningNotice(opening)
 		if (said) notify(said, { tone: 'warning' })
+		else if (opening?.kind === 'opened' && opening.restored) notify(RUN_RESTORED)
 	}
 
 	const scopedJobs = jobsInScope(jobs, projectRefs, activeScope)
@@ -273,6 +294,7 @@ export function SchedulePage({
 								)
 						}}
 						onRun={(job) => void act(job, 'run', `${job.name} is queued and starts shortly.`)}
+						version={edited}
 						onEdit={edit}
 						onReview={review}
 						onDelete={setRemoving}
@@ -550,6 +572,23 @@ export function SchedulePage({
 						// Cancelled right after the form and removed: its page has nothing left to show.
 						if (!kept && confirming.id === discardable && openId === confirming.id)
 							setOpenId(undefined)
+					}}
+				/>
+			)}
+			{editing && (
+				<EditDialog
+					api={api}
+					job={jobs.find((job) => job.id === editing.job.id) ?? editing.job}
+					{...(editing.source ? { source: editing.source } : {})}
+					folders={folders}
+					returnFocus={() => returnTo.current}
+					onClose={() => {
+						setEditing(undefined)
+						setEdited((count) => count + 1)
+					}}
+					onAskNamzu={() => {
+						setEditing(undefined)
+						askToEdit(editing.job)
 					}}
 				/>
 			)}
@@ -1272,11 +1311,131 @@ function AllowedRules({
 	)
 }
 
+/** A change somebody else wrote, waiting for the person: a run's suggestion or a held edit. */
+type WaitingChange = Exclude<ScheduleEditSource, { changes: unknown }>
+
+const SUGGESTED_FIELDS = { prompt: 'instructions', when: 'schedule', budget: 'limits' } as const
+
+const NOTE_FROM = {
+	cli: 'from the terminal',
+	tui: 'from the terminal',
+	desktop: 'from you',
+	tool: 'from a conversation',
+	run: 'from a run',
+} as const
+
+/** What waits for an answer: suggestions from runs, and a change held until a run ended. */
+function WaitingChanges({
+	api,
+	job,
+	detail,
+	now,
+	onReview,
+	onChanged,
+}: {
+	api: Bridge
+	job: ScheduleJobSummaryAnswer
+	detail: ScheduleJobDetailAnswer | undefined
+	now: Date
+	onReview: (source: WaitingChange) => void
+	onChanged: () => void
+}) {
+	const [working, setWorking] = useState(false)
+	const [failure, setFailure] = useState<string>()
+	const heading = useRef<HTMLHeadingElement>(null)
+	const held = detail?.pendingEdit
+	const proposals = detail?.proposals ?? []
+	if (!held && proposals.length === 0 && !failure) return null
+	const drop = async (source: WaitingChange) => {
+		setWorking(true)
+		setFailure(undefined)
+		const result = await dropScheduleEdit(api, job.id, source)
+		setWorking(false)
+		if (result.ok) notify(result.message, { tone: 'success' })
+		else setFailure(result.message)
+		// The button goes with its row; the keyboard stays in this section.
+		heading.current?.focus()
+		onChanged()
+	}
+	const rows = [
+		...(held
+			? [
+					{
+						key: 'held',
+						source: { pending: true } as WaitingChange,
+						what: held.stale
+							? 'A change written while a run was going. The task has changed since, so it no longer applies.'
+							: job.activeRun
+								? 'A change is waiting for the run to end.'
+								: 'A change written while a run was going is ready.',
+						at: stamp(held.stagedAt, now),
+						usable: !held.stale && !job.activeRun,
+					},
+				]
+			: []),
+		...proposals.map((item) => ({
+			key: item.id,
+			source: { proposal: item.id } as WaitingChange,
+			what: `A run suggests changing the ${item.fields.map((field) => SUGGESTED_FIELDS[field]).join(' and ') || 'task'}: ${item.reason}`,
+			at: stamp(item.at, now),
+			usable: true,
+		})),
+	]
+	return (
+		<section aria-labelledby="schedule-waiting">
+			<h3 id="schedule-waiting" ref={heading} tabIndex={-1}>
+				Waiting for you
+			</h3>
+			{rows.length > 0 && (
+				<div className="schedule-box schedule-history">
+					<ul>
+						{rows.map((row) => (
+							<li key={row.key}>
+								<span className="schedule-allowed-text">
+									{row.what}
+									<span className="schedule-waiting-at">{row.at}</span>
+								</span>
+								{row.usable && (
+									<button
+										type="button"
+										className="schedule-secondary"
+										aria-label={`Review: ${row.what}`}
+										disabled={working}
+										onClick={() => onReview(row.source)}
+									>
+										Review
+									</button>
+								)}
+								<button
+									type="button"
+									className="schedule-secondary"
+									aria-label={`Discard: ${row.what}`}
+									disabled={working}
+									onClick={() => void drop(row.source)}
+								>
+									Discard
+								</button>
+							</li>
+						))}
+					</ul>
+				</div>
+			)}
+			{failure && (
+				<p className="schedule-problem" role="alert">
+					<TriangleAlertIcon aria-hidden="true" />
+					{failure}
+				</p>
+			)}
+		</section>
+	)
+}
+
 function DetailPage({
 	api,
 	job,
 	now,
 	busy,
+	version,
 	onBack,
 	onToggle,
 	onRun,
@@ -1289,10 +1448,12 @@ function DetailPage({
 	job: ScheduleJobSummaryAnswer
 	now: Date
 	busy: boolean
+	/** Changes when an edit was closed: the page reads the task again. */
+	version: number
 	onBack: () => void
 	onToggle: (job: ScheduleJobSummaryAnswer) => void
 	onRun: (job: ScheduleJobSummaryAnswer) => void
-	onEdit: (job: ScheduleJobSummaryAnswer) => void
+	onEdit: (job: ScheduleJobSummaryAnswer, source?: WaitingChange) => void
 	onReview: (job: ScheduleJobSummaryAnswer) => void
 	onDelete: (job: ScheduleJobSummaryAnswer) => void
 	onOpenSession: (sessionId: string, folder: string | undefined) => void
@@ -1314,6 +1475,7 @@ function DetailPage({
 	useEffect(() => {
 		void fingerprint
 		void changed
+		void version
 		let current = true
 		Promise.all([
 			api.scheduleJob?.(job.id) ?? Promise.resolve(null),
@@ -1330,7 +1492,7 @@ function DetailPage({
 		return () => {
 			current = false
 		}
-	}, [api, job.id, fingerprint, more, changed])
+	}, [api, job.id, fingerprint, more, changed, version])
 	const back = useRef(onBack)
 	back.current = onBack
 	useEffect(() => {
@@ -1350,7 +1512,10 @@ function DetailPage({
 		[history],
 	)
 	const last = runs[0]
-	const rows = (history?.entries ?? []).map((entry) => historyRow(entry, now))
+	const rows = (history?.entries ?? []).map((entry) => ({
+		...historyRow(entry, now),
+		sessionId: entry.kind === 'run' ? entry.sessionId : undefined,
+	}))
 	const heldBanner = job.state === 'held'
 	const blocked = blockedNotice(job)
 	return (
@@ -1425,6 +1590,15 @@ function DetailPage({
 			)}
 			<div className="schedule-columns">
 				<div className="schedule-sections">
+					<WaitingChanges
+						key={job.id}
+						api={api}
+						job={job}
+						detail={detail}
+						now={now}
+						onReview={(source) => onEdit(job, source)}
+						onChanged={() => setChanged((count) => count + 1)}
+					/>
 					<section aria-labelledby="schedule-runs">
 						<h3 id="schedule-runs">Runs</h3>
 						<div className="schedule-box">
@@ -1469,6 +1643,16 @@ function DetailPage({
 											<ChipView chip={row.chip} />
 											<span className="schedule-history-text">{row.text}</span>
 											<span className="schedule-history-at">{row.at}</span>
+											{row.sessionId && (
+												<button
+													type="button"
+													className="schedule-link"
+													aria-label={`Open the run of ${row.at}`}
+													onClick={() => row.sessionId && onOpenSession(row.sessionId, job.folder)}
+												>
+													Open
+												</button>
+											)}
 										</li>
 									))}
 								</ul>
@@ -1491,7 +1675,7 @@ function DetailPage({
 									</p>
 									{detail.promptTruncated && <p className="schedule-quiet">Shown in part.</p>}
 									<button type="button" className="schedule-secondary" onClick={() => onEdit(job)}>
-										Edit instructions
+										{detail.prompt ? 'Edit instructions' : 'Edit'}
 									</button>
 								</>
 							) : (
@@ -1499,6 +1683,25 @@ function DetailPage({
 							)}
 						</div>
 					</section>
+					{detail?.notes && (
+						<section aria-labelledby="schedule-notes">
+							<h3 id="schedule-notes">Notes for the next run</h3>
+							<div className="schedule-box schedule-history">
+								<ul>
+									{detail.notes.map((note) => (
+										<li key={note.id}>
+											<span className="schedule-allowed-text">
+												{note.text}
+												<span className="schedule-waiting-at">
+													{NOTE_FROM[note.surface]}, {stamp(note.at, now)}
+												</span>
+											</span>
+										</li>
+									))}
+								</ul>
+							</div>
+						</section>
+					)}
 					<AllowedRules
 						key={job.id}
 						api={api}

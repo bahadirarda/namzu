@@ -62,7 +62,7 @@ import {
 	scriptShellUnavailableReason,
 } from './script-shell.js'
 import { computeProjectDigest } from './store/digest.js'
-import { JOB_NAME, jobSecurityDigest, steeringDigest } from './store/jobs.js'
+import { JOB_NAME, jobSecurityDigest, stableStringify, steeringDigest } from './store/jobs.js'
 import { readState, timeOver } from './store/state.js'
 import { storedScheduleTimeZone } from './time-zone.js'
 import type { ConfirmationSurface, ScheduleBudget, ScheduleJob, ScheduleRunKind } from './types.js'
@@ -729,6 +729,11 @@ export function confirmJob(
  * its id, name, creation, revision and state. The caller confirms it again
  * and writes it with `updateJob`, so its history carries on.
  */
+function sameRules(before: ScheduleJob['permissions'], after: ScheduleJob['permissions']): boolean {
+	const what = ({ preset: _, ...rest }: ScheduleJob['permissions']) => stableStringify(rest)
+	return what(before) === what(after)
+}
+
 export function editedJob(current: ScheduleJob, rebuilt: ScheduleJob): ScheduleJob {
 	return {
 		...current,
@@ -752,7 +757,11 @@ export function editedJob(current: ScheduleJob, rebuilt: ScheduleJob): ScheduleJ
 		schedule: rebuilt.schedule,
 		watch: rebuilt.watch,
 		expiresAt: rebuilt.expiresAt,
-		permissions: rebuilt.permissions,
+		// An edit that names no permissions rebuilds them from their rules, which drops the name of the
+		// set they came from. Nothing about them changed, so the task keeps what it had.
+		permissions: sameRules(current.permissions, rebuilt.permissions)
+			? current.permissions
+			: rebuilt.permissions,
 		budget: rebuilt.budget,
 		// Keep an older pure script's real (unused) model field across edits,
 		// so a fresh confirmation still binds that field. New scripts omit it.

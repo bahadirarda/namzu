@@ -1274,6 +1274,7 @@ function startScheduledRunNotices(): void {
 			}
 		},
 		now: () => Date.now(),
+		ran: (sessionIds) => operator.markScheduledRunsUnread(sessionIds),
 		deliver: (found) => {
 			const settings = settingsStore.get()
 			// Settings > Notifications: a kind set to Off is neither a banner nor a notice here. Left out
@@ -2545,6 +2546,9 @@ function register(): void {
 		'scheduleConfirm',
 		'scheduleAnswer',
 		'scheduleForget',
+		'scheduleEditReview',
+		'scheduleEditSave',
+		'scheduleEditDrop',
 		'removeProject',
 		'archiveProjectChats',
 		'setProjectPinned',
@@ -3964,6 +3968,15 @@ function register(): void {
 			operator.scheduleAnswer(id, token, answer, feedback, later),
 	)
 	handle('scheduleForget', (id: unknown, key: unknown) => operator.scheduleForget(id, key))
+	handle('scheduleEditReview', (id: unknown, source: unknown) =>
+		operator.scheduleEditReview(id, source),
+	)
+	handle('scheduleEditSave', (id: unknown, source: unknown, token: unknown, at: unknown) =>
+		operator.scheduleEditSave(id, source, token, at),
+	)
+	handle('scheduleEditDrop', (id: unknown, source: unknown) =>
+		operator.scheduleEditDrop(id, source),
+	)
 	// The Extensions page: only the methods the page uses go through, and adding a package is only ever
 	// the file the person picked in the native dialog, never a path the page names.
 	handle('extensionsCall', (method: string, params?: Record<string, unknown>) => {

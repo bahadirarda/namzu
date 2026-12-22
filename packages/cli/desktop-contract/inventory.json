@@ -232,6 +232,11 @@
     "scheduleAllowed": [
       "namzu/schedule/allowed/remove"
     ],
+    "scheduleEdit": [
+      "namzu/schedule/edit/review",
+      "namzu/schedule/edit/save",
+      "namzu/schedule/edit/drop"
+    ],
     "scheduleResults": [
       "namzu/schedule/results"
     ],
@@ -756,7 +761,7 @@
           "ScheduleJobSummaryAnswer": "557b3635f95bd559",
           "ScheduleProblemAnswer": "d8ea9f18a81eeb7c",
           "ScheduleJobsAnswer": "ff121f5486a1b1f6",
-          "ScheduleJobDetailAnswer": "134fcf4ba2c5707f",
+          "ScheduleJobDetailAnswer": "0e12a48e5f84ba6d",
           "ScheduleJobAnswer": "e85950029de50528",
           "ScheduleHistoryEntryAnswer": "e02bd2452c0fad91",
           "ScheduleHistoryAnswer": "78476d665b5a4321",
@@ -813,6 +818,23 @@
           "SCHEDULE_FEEDBACK_MAX",
           "ScheduleAsk",
           "ScheduleAskAnswer"
+        ]
+      },
+      "src/commands/desktop-host-schedule-edit.ts": {
+        "mirroredBy": "packages/desktop/src/shared/schedule-protocol.ts",
+        "digests": {
+          "SCHEDULE_EDIT_REVIEW_METHOD": "c952dcb6f6ba7600",
+          "SCHEDULE_EDIT_SAVE_METHOD": "63b942588426e6e4",
+          "SCHEDULE_EDIT_DROP_METHOD": "f212efcc13971653",
+          "ScheduleEditChanges": "76e354453976fe57",
+          "ScheduleEditReviewAnswer": "51703ba8e9ae8d0e"
+        },
+        "names": [
+          "SCHEDULE_EDIT_REVIEW_METHOD",
+          "SCHEDULE_EDIT_SAVE_METHOD",
+          "SCHEDULE_EDIT_DROP_METHOD",
+          "ScheduleEditChanges",
+          "ScheduleEditReviewAnswer"
         ]
       }
     }

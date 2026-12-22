@@ -14,6 +14,7 @@ import {
 } from './conversation-actions.js'
 import {
 	ArchiveIcon,
+	ClockIcon,
 	LoaderCircleIcon,
 	PinIcon,
 	PinOffIcon,
@@ -127,7 +128,13 @@ export function ThreadCard({
 		backgroundRunning: work.state === 'known' ? work.runningCount : 0,
 	})
 	const status =
-		[conversation.pinned ? 'Pinned' : undefined, threadStatus, workText, stateText]
+		[
+			conversation.pinned ? 'Pinned' : undefined,
+			conversation.scheduled ? 'Scheduled run' : undefined,
+			threadStatus,
+			workText,
+			stateText,
+		]
 			.filter(Boolean)
 			.join('; ') || undefined
 	const archiveButton = checkbox ? undefined : rowActions?.archive
@@ -210,6 +217,9 @@ export function ThreadCard({
 							<span className="conversation-row-project" title={projectLabel}>
 								{projectLabel}
 							</span>
+						)}
+						{conversation.scheduled && (
+							<ClockIcon className="conversation-row-scheduled" aria-hidden="true" />
 						)}
 						{conversation.pinned && <PinIcon className="conversation-row-pin" aria-hidden="true" />}
 						<span className="conversation-row-state">

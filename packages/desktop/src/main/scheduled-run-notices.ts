@@ -124,6 +124,11 @@ export interface ScheduledNoticeHost {
 	now(): number
 	/** Shows the notice, in the app and, when it should, as a system notification. */
 	deliver(notices: ScheduledRunNotice[]): void
+	/**
+	 * The conversations of runs that just ended or began to wait, whether or not the task asks to
+	 * be told: they have something new to read.
+	 */
+	ran?(sessionIds: string[]): void
 }
 
 /**
@@ -160,6 +165,7 @@ export class ScheduledRunNotices {
 		const memory: ScheduledNoticeMemory = this.memory ?? { mark: this.host.now(), seen: [] }
 		const seen = new Set(memory.seen)
 		const found: ScheduledRunNotice[] = []
+		const ran: string[] = []
 		let mark = memory.mark
 		// The first look at task states, ever or since an update, only records them.
 		const quiet = first || memory.stopped === undefined
@@ -201,6 +207,7 @@ export class ScheduledRunNotices {
 							at: this.host.now(),
 						})
 				}
+				if (!seen.has(key) && !first && waiting.sessionId) ran.push(waiting.sessionId)
 				seen.add(key)
 			}
 			const last = job.lastRun
@@ -213,6 +220,7 @@ export class ScheduledRunNotices {
 			if (ended > mark || !seen.has(key)) {
 				const said = runSentence(last.status, last.refusedCalls)
 				const fresh = !first && ended > memory.mark && !seen.has(key)
+				if (fresh && last.sessionId) ran.push(last.sessionId)
 				// A run stopped at changed settings is told by the task's own notice.
 				const told = last.status === 'blocked-config' && job.blocked?.kind === 'settings'
 				if (
@@ -252,6 +260,7 @@ export class ScheduledRunNotices {
 		this.looked = true
 		this.memory = next
 		if (changed) this.host.save(next)
+		if (ran.length > 0) this.host.ran?.(ran)
 		if (found.length > 0) this.host.deliver(found)
 	}
 }

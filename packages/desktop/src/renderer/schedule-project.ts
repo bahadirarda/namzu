@@ -65,10 +65,13 @@ export function scopeLabel(scope: ProjectScope, projects: readonly ScheduleProje
 }
 
 /** What to tell the person when a run's conversation did not open; `undefined` when it did. */
+/** Said when opening a run had to bring its conversation back out of the archive. */
+export const RUN_RESTORED = 'It had been put in the archive, so it is back in your list.'
+
 export function runOpeningNotice(opening: ScheduledRunOpening | undefined): string | undefined {
 	if (opening?.kind === 'opened') return undefined
 	if (opening?.kind === 'not-a-project')
-		return 'This run’s conversation is kept with the task’s folder, which is not a project in this window. Add that folder as a project to open it.'
+		return `This run’s conversation is kept with the task’s folder, which is not a project in this window. Add that folder as a project to open it: ${opening.folder}`
 	if (opening?.kind === 'folder-gone')
 		return 'The folder this task works in is not on this computer any more, so the run’s conversation can’t be opened. What the run answered is still shown with the task.'
 	return 'This run’s conversation is not kept any more. What the run answered is still shown with the task.'

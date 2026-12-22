@@ -413,6 +413,9 @@ const api: DesktopApi = {
 	scheduleAnswer: (id, token, answer, feedback, later) =>
 		invoke('scheduleAnswer', id, token, answer, feedback, later),
 	scheduleForget: (id, key) => invoke('scheduleForget', id, key),
+	scheduleEditReview: (id, source) => invoke('scheduleEditReview', id, source),
+	scheduleEditSave: (id, source, token, at) => invoke('scheduleEditSave', id, source, token, at),
+	scheduleEditDrop: (id, source) => invoke('scheduleEditDrop', id, source),
 	extensionsCall: (method, params) => invoke('extensionsCall', method, params),
 	extensionsAddFromFile: (locale, opened) => invoke('extensionsAddFromFile', locale, opened),
 	extensionsHasOpenedFile: () => invoke('extensionsHasOpenedFile'),

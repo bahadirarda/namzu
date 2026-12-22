@@ -162,10 +162,20 @@ export interface ScheduleJobDetailAnswer extends ScheduleJobSummaryAnswer {
 	pausedAt?: string
 	/** What approvals allowed for later runs, each with the key that takes it back. Absent when none. */
 	allowed?: { key: string; words: string }[]
+	/**
+	 * The schedule as `schedule edit --when` reads it back, for the edit form; absent for a watch,
+	 * which is not a time.
+	 */
+	when?: string
+	/** The task's end date, when it has one. */
+	expiresAt?: string
 	/** Notes a person left for the next run, oldest first, text bounded. Absent when there are none. */
 	notes?: ScheduleNoteAnswer[]
-	/** An edit staged while a run was in progress, waiting for its confirmation. Absent when none. */
-	pendingEdit?: { stagedAt: string; baseRevision: number; words: number }
+	/**
+	 * An edit staged while a run was in progress, waiting for its confirmation. `stale`: the task
+	 * was changed since, so it no longer applies. Absent when none.
+	 */
+	pendingEdit?: { stagedAt: string; baseRevision: number; words: number; stale?: true }
 	/** Changes the job's own runs suggested and nobody has answered; nothing has changed. Absent when none. */
 	proposals?: ScheduleProposalAnswer[]
 }
@@ -470,6 +480,42 @@ function madeWith(
 	return { made: created.by === 'desktop' ? 'form' : 'conversation' }
 }
 
+/** A spec in the words the schedule parser reads again, so an unchanged form changes nothing. */
+function whenOf(job: ScheduleJob): string | undefined {
+	const spec = job.schedule
+	switch (spec.kind) {
+		case 'cron':
+			return spec.expr
+		case 'manual':
+			return 'manual'
+		case 'every': {
+			const units: [number, string][] = [
+				[86_400_000, 'd'],
+				[3_600_000, 'h'],
+				[60_000, 'm'],
+				[1_000, 's'],
+			]
+			const [size, unit] = units.find(([ms]) => spec.everyMs % ms === 0) ?? [1_000, 's']
+			return `every ${Math.round(spec.everyMs / size)}${unit}`
+		}
+		case 'at': {
+			const parts = new Intl.DateTimeFormat('en-CA', {
+				timeZone: spec.tz ?? hostTimeZone(),
+				year: 'numeric',
+				month: '2-digit',
+				day: '2-digit',
+				hour: '2-digit',
+				minute: '2-digit',
+				hourCycle: 'h23',
+			}).formatToParts(new Date(spec.at))
+			const part = (type: string) => parts.find((item) => item.type === type)?.value ?? ''
+			return `at ${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}`
+		}
+		case 'watch':
+			return undefined
+	}
+}
+
 function detailOf(
 	job: ScheduleJob,
 	state: ScheduleJobState,
@@ -544,6 +590,8 @@ function detailOf(
 		pauseAfterFailures: job.failurePolicy.pauseAfterFailures,
 		...(job.confirmation ? { confirmedAt: job.confirmation.at } : {}),
 		...(allowed.length > 0 ? { allowed } : {}),
+		...(whenOf(job) !== undefined ? { when: whenOf(job) } : {}),
+		...(job.expiresAt ? { expiresAt: job.expiresAt } : {}),
 		counters: {
 			runs: state.counters.runs,
 			failures: state.counters.failures,
@@ -580,6 +628,7 @@ function detailOf(
 						stagedAt: staged.at,
 						baseRevision: staged.baseRevision,
 						words: staged.argv.length,
+						...(staged.baseRevision !== job.revision ? { stale: true as const } : {}),
 					},
 				}
 			: {}),

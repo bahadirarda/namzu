@@ -127,6 +127,12 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	scheduleAsk: ['namzu/schedule/ask', 'namzu/schedule/answer'],
 	/** Take back a rule that an approval of a waiting run added to its task. */
 	scheduleAllowed: ['namzu/schedule/allowed/remove'],
+	/** Change a task from its form: a review of what saving would confirm, the save, and discarding a proposal. */
+	scheduleEdit: [
+		'namzu/schedule/edit/review',
+		'namzu/schedule/edit/save',
+		'namzu/schedule/edit/drop',
+	],
 	/** The results a scheduled task posted to the conversation it was made in. Read only. */
 	scheduleResults: ['namzu/schedule/results'],
 	standingInstructions: ['namzu/instructions/get', 'namzu/instructions/set'],

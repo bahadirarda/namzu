@@ -1001,6 +1001,41 @@ export function cronFor(options: {
 	}
 }
 
+export interface WhenForm {
+	frequency: Frequency
+	time: string
+	weekday: number
+	date: string
+	custom: string
+}
+
+/**
+ * The form's controls for a schedule line the engine reads back: the control that would write the
+ * same line, or the line itself under Custom, so a schedule the form cannot express is never lost.
+ */
+export function formOfWhen(when: string, today: string): WhenForm {
+	const form: WhenForm = {
+		frequency: 'custom',
+		time: '09:00',
+		weekday: 1,
+		date: today,
+		custom: when,
+	}
+	if (when === 'manual') return { ...form, frequency: 'manual' }
+	if (when === '0 * * * *') return { ...form, frequency: 'hourly' }
+	const two = (n: string) => n.padStart(2, '0')
+	const once = /^at (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})$/.exec(when)
+	if (once?.[1] && once[2]) return { ...form, frequency: 'once', date: once[1], time: once[2] }
+	const cron = /^([0-5]?\d) ([01]?\d|2[0-3]) (\*|1) \* (\*|1-5|[0-6])$/.exec(when)
+	if (!cron) return form
+	const [, minute = '0', hour = '0', day = '*', week = '*'] = cron
+	const time = `${two(hour)}:${two(minute)}`
+	if (day === '1') return week === '*' ? { ...form, frequency: 'monthly', time } : form
+	if (week === '*') return { ...form, frequency: 'daily', time }
+	if (week === '1-5') return { ...form, frequency: 'weekdays', time }
+	return { ...form, frequency: 'weekly', time, weekday: Number(week) }
+}
+
 /** What the form still needs, in one plain line; undefined when it can be sent. */
 export function createProblem(form: {
 	name: string

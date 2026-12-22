@@ -147,6 +147,8 @@ import type {
 	ScheduleConfirmReviewAnswer,
 	ScheduleCreateAnswer,
 	ScheduleCreateRequest,
+	ScheduleEditReviewAnswer,
+	ScheduleEditSource,
 	ScheduleHistoryAnswer,
 	ScheduleJobAnswer,
 	ScheduleJobsView,
@@ -473,7 +475,13 @@ export interface ConversationUnreadView {
 }
 /** What opening a scheduled task's run came to. */
 export type ScheduledRunOpening =
-	| { kind: 'opened'; conversation: ConversationView; project: ProjectView }
+	| {
+			kind: 'opened'
+			conversation: ConversationView
+			project: ProjectView
+			/** It was in the archive and opening it brought it back to the list. */
+			restored?: true
+	  }
 	/** The task works in a real folder that is not a project in this window. */
 	| { kind: 'not-a-project'; folder: string }
 	/** The task's folder is not on this computer any more. */
@@ -493,6 +501,8 @@ export interface ConversationView {
 	palGreeting?: { id: string; text: string }
 	/** Desktop-local: pinned conversations lead their lists. */
 	pinned?: true
+	/** A scheduled run made this conversation. Set for windows only; never saved. */
+	scheduled?: true
 	/**
 	 * The project's Overview: the one conversation that coordinates it and starts its threads. It is
 	 * listed on its own row at the top of the project, not among the ordinary conversations.
@@ -2237,6 +2247,20 @@ export interface DesktopApi {
 	): Promise<ScheduleActionAnswer | null>
 	/** Takes back one rule a task allows without asking; null where the engine cannot. */
 	scheduleForget?(id: string, key: string): Promise<ScheduleActionAnswer | null>
+	/** What changing a task would confirm; writes nothing. Null where the engine cannot change one. */
+	scheduleEditReview?(
+		id: string,
+		source: ScheduleEditSource,
+	): Promise<ScheduleEditReviewAnswer | null>
+	/** Saves exactly the reviewed change and confirms the task. */
+	scheduleEditSave?(
+		id: string,
+		source: ScheduleEditSource,
+		token: string,
+		at: string,
+	): Promise<ScheduleActionAnswer | null>
+	/** Discards a suggested or waiting change. */
+	scheduleEditDrop?(id: string, source: ScheduleEditSource): Promise<ScheduleActionAnswer | null>
 	/**
 	 * One call of the engine's `namzu/extensions/*` group, for the Extensions page. Only the methods in
 	 * `EXTENSION_BRIDGE_METHODS` go through; a refusal the person can read comes back as `{ error }`.

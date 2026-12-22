@@ -124,6 +124,30 @@ export interface ScheduleJobDetailAnswer extends ScheduleJobSummaryAnswer {
 	pausedAt?: string
 	/** What approvals allowed for later runs; each `key` takes its rule back. Absent when none. */
 	allowed?: { key: string; words: string }[]
+	/** The schedule as the engine reads it back, for the edit form; absent for a watch. */
+	when?: string
+	expiresAt?: string
+	/** Notes left for the next run, oldest first. Absent when there are none. */
+	notes?: ScheduleNoteAnswer[]
+	/** A change held until a run ended. `stale`: the task changed since, so it no longer applies. */
+	pendingEdit?: { stagedAt: string; stale?: true }
+	/** Changes the task's own runs suggested and nobody has answered; nothing has changed. */
+	proposals?: ScheduleProposalAnswer[]
+}
+
+export interface ScheduleNoteAnswer {
+	id: string
+	text: string
+	at: string
+	surface: 'cli' | 'tui' | 'desktop' | 'tool' | 'run'
+}
+
+export interface ScheduleProposalAnswer {
+	id: string
+	at: string
+	reason: string
+	/** Which fields it would change, never their values. */
+	fields: ('prompt' | 'when' | 'budget')[]
 }
 
 export interface ScheduleJobAnswer {
@@ -459,7 +483,56 @@ function bool(value: unknown): boolean {
 	return value === true
 }
 
-/** One job; undefined when the answer is not one. */
+/** An id the engine gave a note or a proposal; anything else is not listed. */
+const recordId = (value: unknown): string | undefined => {
+	const id = text(value, 100)
+	return id && /^[A-Za-z0-9_-]+$/.test(id) ? id : undefined
+}
+
+function readWaiting(
+	j: Record<string, unknown>,
+): Pick<ScheduleJobDetailAnswer, 'when' | 'expiresAt' | 'notes' | 'pendingEdit' | 'proposals'> {
+	const when = text(j.when, 200)
+	const expiresAt = isoTime(j.expiresAt)
+	const notes = (Array.isArray(j.notes) ? j.notes : []).slice(0, 20).flatMap((item) => {
+		const r = record(item)
+		const id = recordId(r?.id)
+		const body = block(r?.text, 2_048)
+		const at = isoTime(r?.at)
+		const surface = (['cli', 'tui', 'desktop', 'tool', 'run'] as const).find(
+			(v) => v === r?.surface,
+		)
+		return id && body && at && surface ? [{ id, text: body, at, surface }] : []
+	})
+	const staged = record(j.pendingEdit)
+	const stagedAt = isoTime(staged?.stagedAt)
+	const proposals = (Array.isArray(j.proposals) ? j.proposals : []).slice(0, 10).flatMap((item) => {
+		const r = record(item)
+		const id = recordId(r?.id)
+		const at = isoTime(r?.at)
+		const reason = text(r?.reason, 500)
+		if (!r || !id || !at || !reason) return []
+		const fields = (['prompt', 'when', 'budget'] as const).filter(
+			(field) => Array.isArray(r.fields) && r.fields.includes(field),
+		)
+		return [{ id, at, reason, fields }]
+	})
+	return {
+		...(when ? { when } : {}),
+		...(expiresAt ? { expiresAt } : {}),
+		...(notes.length > 0 ? { notes } : {}),
+		...(stagedAt
+			? {
+					pendingEdit: {
+						stagedAt,
+						...(staged?.stale === true ? { stale: true as const } : {}),
+					},
+				}
+			: {}),
+		...(proposals.length > 0 ? { proposals } : {}),
+	}
+}
+
 /** The rules a person can take back; one that cannot be named is not listed. */
 function readAllowed(value: unknown): Pick<ScheduleJobDetailAnswer, 'allowed'> {
 	if (!Array.isArray(value)) return {}
@@ -472,6 +545,7 @@ function readAllowed(value: unknown): Pick<ScheduleJobDetailAnswer, 'allowed'> {
 	return allowed.length > 0 ? { allowed } : {}
 }
 
+/** One job; undefined when the answer is not one. */
 export function readScheduleJob(value: unknown): ScheduleJobAnswer | undefined {
 	const r = record(value)
 	const j = record(r?.job)
@@ -577,6 +651,7 @@ export function readScheduleJob(value: unknown): ScheduleJobAnswer | undefined {
 			},
 			...(pausedAt ? { pausedAt } : {}),
 			...readAllowed(j.allowed),
+			...readWaiting(j),
 		},
 	}
 }
@@ -977,4 +1052,79 @@ export function readScheduleAsk(value: unknown): ScheduleAskAnswer | undefined {
 			...(answered ? { answered } : {}),
 		},
 	}
+}
+
+/**
+ * Changing a task. The request names only what the person changed; the engine keeps the rest as the
+ * task has it, shows what saving would confirm, and saves with the token of what was shown. The same
+ * two steps apply a change a run proposed or one held until a run ended. The types mirror
+ * `packages/cli/src/commands/desktop-host-schedule-edit.ts`.
+ */
+export const SCHEDULE_EDIT_REVIEW_METHOD = 'namzu/schedule/edit/review'
+export const SCHEDULE_EDIT_SAVE_METHOD = 'namzu/schedule/edit/save'
+export const SCHEDULE_EDIT_DROP_METHOD = 'namzu/schedule/edit/drop'
+
+export interface ScheduleEditChanges {
+	prompt?: string
+	/** A cron line, a phrase the schedule parser reads, or `manual`. */
+	when?: string
+	/** An absolute folder. */
+	folder?: string
+	/** `provider/model`. */
+	model?: string
+	/** Replaces the task's own rules with one of the two sets the form offers. */
+	access?: 'read-only' | 'edit-in-folder'
+	notifyFinished?: boolean
+	/** Takes the end date off. */
+	noEndDate?: true
+}
+
+export type ScheduleEditSource =
+	| { changes: ScheduleEditChanges }
+	| { proposal: string }
+	| { pending: true }
+
+const EDIT_TEXT: Readonly<Record<string, number>> = {
+	prompt: 8_000,
+	when: 200,
+	folder: 1_024,
+	model: 200,
+}
+
+/** True for one source of a change the engine will take; the app checks before it sends anything. */
+export function isScheduleEditSource(value: unknown): value is ScheduleEditSource {
+	const r = record(value)
+	if (!r || Object.keys(r).length !== 1) return false
+	if (r.pending !== undefined) return r.pending === true
+	if (r.proposal !== undefined) return recordId(r.proposal) === r.proposal
+	const changes = record(r.changes)
+	if (!changes || Object.keys(changes).length === 0) return false
+	return Object.entries(changes).every(([key, item]) => {
+		if (key === 'access') return (SCHEDULE_CREATE_ACCESS as readonly unknown[]).includes(item)
+		if (key === 'notifyFinished') return typeof item === 'boolean'
+		if (key === 'noEndDate') return item === true
+		const max = EDIT_TEXT[key]
+		return max !== undefined && typeof item === 'string' && item.length <= max
+	})
+}
+
+export interface ScheduleEditReviewAnswer {
+	v: 1
+	ok: boolean
+	/** The reason, when `ok` is false. */
+	message: string
+	name?: string
+	/** What the person reads before saving, as plain text. */
+	review?: string
+	/** Sent back to save; it covers what was shown and the task's revision. */
+	token?: string
+	/** When the review was made; sent back to save. */
+	at?: string
+}
+
+export function readScheduleEditReview(value: unknown): ScheduleEditReviewAnswer | undefined {
+	const answer = readScheduleConfirmReview(value)
+	if (!answer?.ok) return answer
+	const at = isoTime(record(value)?.at)
+	return at ? { ...answer, at } : undefined
 }
