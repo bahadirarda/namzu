@@ -26,6 +26,8 @@ export function neighbourAfterRemoval(
 export interface AttachmentDetail {
 	note: string
 	title?: string
+	/** The name is words, not a file name: it is cut at its end, not in its middle. */
+	words?: boolean
 	action?: { label: string; onClick: () => void }
 }
 
@@ -145,7 +147,11 @@ function AttachmentItem({
 				</button>
 			) : detail ? (
 				<span className="attachment-name" title={detail.title ?? attachment.name}>
-					<AttachmentFileName name={attachment.name} />
+					{detail.words ? (
+						<span>{attachment.name}</span>
+					) : (
+						<AttachmentFileName name={attachment.name} />
+					)}
 					<small>{detail.note}</small>
 				</span>
 			) : (

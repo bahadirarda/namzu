@@ -8,6 +8,7 @@ import { createClickGuard } from './approval-gate.js'
 import { useCardDraft } from './card-drafts.js'
 import { MarkdownContent } from './message.js'
 import { planApprovalResponse } from './plan-approval-card-model.js'
+import { QuoteSelection } from './quote-selection.js'
 import './composer-approval.css'
 import './composer-question.css'
 import './composer-plan-approval.css'
@@ -44,8 +45,18 @@ export function ComposerPlanApproval({
 		}
 	}
 
+	/** A selected passage of the plan goes into what the person says should change. */
+	const quote = (passage: string) =>
+		setFeedback((written) =>
+			`${written.trim() ? `${written.trimEnd()}\n` : ''}${passage.replace(/^/gm, '> ')}\n`.slice(
+				0,
+				QUESTION_TEXT_MAX,
+			),
+		)
+
 	return (
 		<section className="approval-surface question-surface" aria-label="Plan approval">
+			<QuoteSelection within=".plan-approval-preview" onQuote={quote} />
 			<div className="approval-card">
 				<header className="approval-head">
 					<h3 className="approval-title">Review {card.name}</h3>

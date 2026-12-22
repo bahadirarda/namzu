@@ -237,6 +237,7 @@ import {
 	type LineReference,
 	formatReferenceDraft,
 	liveReference,
+	quoteReference,
 	readReferenceDraft,
 	referenceKey,
 	relativeToProject,
@@ -388,6 +389,7 @@ import { ProjectsPage } from './projects-page.js'
 import { wslStoppedHint } from './provider-connections-model.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { quickEntryReadyToSend } from './quick-entry-ready.js'
+import { QuoteSelection } from './quote-selection.js'
 import { reconnectFailure } from './reconnect-outcome.js'
 import { RecordingReview } from './record-review.js'
 import { RenameConversationDialog } from './rename-conversation-dialog.js'
@@ -8715,6 +8717,23 @@ export function App({
 		changeDraft(draftOwner, value)
 		selectLine(lineSelection.id)
 	}
+	/** A selected passage of the conversation, added to the draft as a marked quote. */
+	const quotePassage = (passage: string) => {
+		if (editingQueue.current.has(draftOwner)) return
+		const { text, references } = readReferenceDraft(draftsRef.current[draftOwner] ?? '')
+		const quote = quoteReference(passage)
+		const key = referenceKey(quote)
+		const value = formatReferenceDraft(text, [
+			...references.filter((reference) => referenceKey(reference) !== key),
+			quote,
+		])
+		if (value.length > 50_000) {
+			announce('Keep this draft under 50,000 characters.')
+			return
+		}
+		changeDraft(draftOwner, value)
+		input.current?.focus()
+	}
 	const lineFeedback =
 		draftReadable && !cliSurface && !loading && !restoringTabs && !replacingTabs && !frozen
 			? {
@@ -11471,6 +11490,18 @@ export function App({
 								</Button>
 							)}
 							{!online && <output className="composer-offline">{OFFLINE_LINE}</output>}
+							{sessionId &&
+								draftReadable &&
+								!cliSurface &&
+								!loading &&
+								!restoringTabs &&
+								!replacingTabs &&
+								!frozen && (
+									<QuoteSelection
+										within=".chat-stage .message-body, .chat-stage .message-bubble"
+										onQuote={quotePassage}
+									/>
+								)}
 							<Composer
 								modelMenuRequest={modelMenuRequest}
 								slashHandlers={slashHandlers}

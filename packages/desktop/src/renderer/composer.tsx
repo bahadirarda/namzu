@@ -101,6 +101,8 @@ import {
 } from './icons.js'
 import {
 	type LineReference,
+	QUOTE_LIMIT,
+	QUOTE_SHORTENED,
 	formatReferenceDraft,
 	readReferenceDraft,
 	referenceKey,
@@ -1296,12 +1298,21 @@ export function Composer({
 												disabled={sending || draftDisabled}
 												fallbackFocus={inputRef}
 												label={
-													references.some((reference) => reference.live)
-														? 'Referenced files'
+													references.some((reference) => reference.live || reference.quote)
+														? 'Referenced files and quotes'
 														: undefined
 												}
 												describe={(id) => {
 													const reference = references.find((item) => referenceKey(item) === id)
+													if (reference?.quote)
+														return {
+															note: reference.excerpt.endsWith(QUOTE_SHORTENED)
+																? `Quote, shortened to ${QUOTE_LIMIT.toLocaleString('en-US')} characters`
+																: 'Quote',
+															title: reference.excerpt,
+															words: true,
+															openable: false,
+														}
 													if (!reference?.live) return undefined
 													const { live, path } = reference
 													return {
