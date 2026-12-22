@@ -315,6 +315,26 @@ function screenSignalEnabled(options: SubprocessComputerUseHostOptions): boolean
 /** A live input that is checked and sent. A release is neither: see `releaseLiveHolds`. */
 type LiveSend = Exclude<LiveInput, { readonly kind: 'release' }>
 
+/** See `SubprocessComputerUseHost.live`. */
+interface LiveMemory {
+	/** The ordinary window the last live click went to, and what had the keyboard then. The click reaches the
+	 * window's app only, so another app can stay in front, where a person's click would have moved it. */
+	clicked?:
+		| {
+				readonly windowId: string
+				readonly pid: number
+				readonly apps: readonly string[]
+				readonly front?: string
+				/** The person's keys, buttons and wheel at the click. Once they act, it says nothing. */
+				readonly actions?: number
+		  }
+		| undefined
+	/** Where the last live key or text went. */
+	typed?: { readonly pid: number; readonly windowId?: string } | undefined
+	/** The system search a live shortcut opened. */
+	search?: { readonly pid: number; readonly windowId: string } | undefined
+}
+
 /**
  * Subprocess-backed ComputerUseHost. Delegates platform-specific work to
  * adapters that spawn system CLIs (`screencapture`, `osascript`, `xdotool`,
@@ -352,26 +372,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	private liveDragging = false
 	/** The leases something may be held under through the helper, until a release of each is confirmed. */
 	private readonly liveLeases = new Set<number>()
-	/** Counts the times what live input had clicked and typed into was forgotten. */
-	private liveForgotten = 0
-	/** The ordinary window the last live click went to, and what had the keyboard then. The click reaches the
-	 * window's app only, so another app can stay in front, where a person's click would have moved it. */
-	private liveClicked:
-		| {
-				readonly windowId: string
-				readonly pid: number
-				readonly apps: readonly string[]
-				readonly front?: string
-				/** The person's keys, buttons and wheel at the click. Once they act, it says nothing. */
-				readonly actions?: number
-		  }
-		| undefined
-	/** The process and window that took the last live key or text, for the rest of a text that goes on
-	 * (`continues`). */
-	private liveTyped: { readonly pid: number; readonly windowId?: string } | undefined
-	/** The system search as a shortcut of a live session last left it with the keyboard, for input meant for
-	 * it (`search`). */
-	private liveSearch: { readonly pid: number; readonly windowId: string } | undefined
+	/** What live input has clicked, typed into and opened. Another object takes its place when that stops
+	 * being this session's to use: an input still out keeps the one it began with, and goes out no more. */
+	private live: LiveMemory = {}
 	private windowSampling: WindowSampling | undefined
 	private authorizedSampleWindow: WindowInfo | undefined
 	private samplingInFlight = false
@@ -783,15 +786,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
 		// An input the person's own keys or buttons held up is refused, never sent after them: it was
 		// aimed before they used the computer.
-		const send = async () => {
-			const forgotten = this.liveForgotten
-			try {
-				return await this.sendLiveInput(input, signal, undefined, cancel)
-			} finally {
-				// What was forgotten while this input was out stays forgotten.
-				if (forgotten !== this.liveForgotten) this.dropLiveTargets()
-			}
-		}
+		const send = () => this.sendLiveInput(input, signal, undefined, cancel)
 		if (input.kind !== 'drag') return send()
 		// Taken before the first await, so an input asked for while this drag is checked waits for nothing.
 		this.liveDragging = true
@@ -804,18 +799,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 
 	/**
 	 * Forgets what earlier live input clicked, typed into or opened, as when the session that shares the
-	 * screen is another one now, and lets go of what it holds.
+	 * screen is another one now, and lets go of what it holds. An input still on its way does not go out.
 	 */
 	forgetLiveTargets(): void {
 		this.releaseLiveLeases()
-		this.liveForgotten += 1
-		this.dropLiveTargets()
-	}
-
-	private dropLiveTargets(): void {
-		this.liveClicked = undefined
-		this.liveTyped = undefined
-		this.liveSearch = undefined
+		this.live = {}
 	}
 
 	/** Releases each lease by its own name, so that nothing held after this is let go with them. */
@@ -884,6 +872,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		cancel?: AbortSignal,
 	): Promise<LiveInputOutcome | { readonly status: 'window' }> {
 		const refused = (cause: string): LiveInputOutcome => ({ status: 'refused', cause })
+		// Taken before the first await: what this input learns and reads is this one's alone.
+		const live = this.live
 		const helper = this.macHelper?.host
 		if (!helper || this._capabilities.displayServer !== 'darwin' || this.neverTakeInput())
 			return refused('unavailable')
@@ -909,6 +899,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				? undefined
 				: signal
 		const write = () => {
+			// Forgotten, or a turn began, since it was asked for: it is no longer this session's to send.
+			if (live !== this.live || (!surface && this.activeTurn !== undefined)) return false
 			if (cancel?.aborted || stop?.aborted || surface?.claim?.() === false) return false
 			written = true
 			return true
@@ -928,7 +920,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		/** What a key or shortcut did beyond going out, for the outcome. */
 		let effect: MacLiveKeyEffect = {}
 		const took = ({ search, desktop }: MacLiveKeyEffect) => {
-			if (search) this.liveSearch = search
+			if (search) live.search = search
 			effect = {
 				...(search ? { search } : {}),
 				...(desktop ? { desktop } : {}),
@@ -948,9 +940,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			// every other key there.
 			const bare = input.kind === 'key' || input.kind === 'hold' ? seen.windowless : undefined
 			const had = front ? String(front.windowId) : undefined
-			const clicked = this.liveClicked
+			const clicked = live.clicked
 			const meant = 'search' in input && input.search === true
-			const search = this.liveSearch
+			const search = live.search
 			const target:
 				| {
 						readonly windowId?: string
@@ -991,7 +983,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				!(
 					'continues' in input &&
 					input.continues &&
-					(target.pid !== this.liveTyped?.pid || target.windowId !== this.liveTyped.windowId)
+					(target.pid !== live.typed?.pid || target.windowId !== live.typed.windowId)
 				) &&
 				target.apps.every((app) => input.refuseApp?.(app) === false)
 				? {
@@ -1034,8 +1026,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					write,
 					stop,
 				)
-				if (target.take) this.liveClicked = undefined
-				this.liveTyped = { pid: target.pid, windowId: target.windowId }
+				if (target.take) live.clicked = undefined
+				live.typed = { pid: target.pid, windowId: target.windowId }
 				return typed === input.text.length ? { status: 'sent' } : { status: 'uncertain' }
 			}
 			if (input.kind === 'hotkey') {
@@ -1053,7 +1045,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				)
 					return refused('owner')
 				const windowId = 'windowId' in has ? String(has.windowId) : undefined
-				if (name === 'spotlight') this.liveSearch = undefined
+				if (name === 'spotlight') live.search = undefined
 				took(
 					await helper.liveHotkey(
 						{ name, pid: has.pid, ...(windowId ? { windowId } : {}), expiresAt, exclude },
@@ -1063,7 +1055,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					),
 				)
 				// What was clicked before no longer says where the keyboard is.
-				this.liveClicked = undefined
+				live.clicked = undefined
 			} else if (input.kind === 'hold' && 'key' in input) {
 				const { liveKeyOf } = await import('./adapters/darwin.js')
 				const key = liveKeyOf(input.key)
@@ -1093,7 +1085,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					held,
 					stop,
 				)
-				if (target.take) this.liveClicked = undefined
+				if (target.take) live.clicked = undefined
 			} else if (input.kind === 'hold' || input.kind === 'move') {
 				const { x, y } = input
 				if (input.kind === 'hold' && !LIVE_BUTTONS.includes(input.button)) return refused('button')
@@ -1128,7 +1120,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					)
 					return { status: 'sent' }
 				}
-				this.liveClicked = undefined
+				live.clicked = undefined
 				const down = await helper.liveHold(
 					{
 						...at,
@@ -1173,8 +1165,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					stop,
 				)
 				took(done)
-				if (target.take) this.liveClicked = undefined
-				this.liveTyped = {
+				if (target.take) live.clicked = undefined
+				live.typed = {
 					pid: target.pid,
 					...(target.windowId ? { windowId: target.windowId } : {}),
 				}
@@ -1239,7 +1231,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				if (input.kind === 'click') {
 					// What had the keyboard before it, to tell later whether anything else came to the front.
 					const before = await helper.presence(signal).catch(() => undefined)
-					this.liveClicked = undefined
+					live.clicked = undefined
 					const clicked = await helper.liveClick(
 						{
 							windowId: target.windowId,
@@ -1259,7 +1251,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					)
 					const had = before && keyboardOf(before)
 					if (before && clicked.pid !== undefined && !surface)
-						this.liveClicked = {
+						live.clicked = {
 							windowId: String(clicked.hwnd),
 							pid: clicked.pid,
 							apps: target.apps,
@@ -1903,8 +1895,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		if (turnId === this.activeTurn) return
 		this.clearTurn()
 		this.activeTurn = turnId
-		this.releaseLiveLeases()
-		this.liveClicked = undefined
+		this.forgetLiveTargets()
 		if (this._capabilities.displayServer === 'darwin' && this.options.onIntervention) {
 			if (this.ladder) this.interventionAbort = new AbortController()
 			this.unwatchIntervention = this.ladder?.watchIntervention(

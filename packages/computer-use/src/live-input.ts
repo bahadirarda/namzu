@@ -332,8 +332,11 @@ export interface LivePersonActivity {
 	/** What the lease that the reading renewed still holds. Absent where nothing was renewed. */
 	readonly held?: LiveHeld
 	/** The same input by kind, pointer movement included, when the helper tells them apart: `pointer`
-	 * is movement alone, `keyboard` keys and modifiers, `all` what has a button or the wheel. */
-	readonly scopes?: Readonly<Record<'pointer' | 'keyboard' | 'all', LivePersonCount>>
+	 * is movement alone, `keyboard` keys and modifiers, `all` what has a button or the wheel. `wheel`,
+	 * where the helper counts it, is the part of `all` that is the wheel. */
+	readonly scopes?: Readonly<
+		Record<'pointer' | 'keyboard' | 'all', LivePersonCount> & { wheel?: LivePersonCount }
+	>
 }
 
 /** A count of one kind of the person's input that only grows, and how long ago the last one was. */
