@@ -5,7 +5,7 @@ import type {
 	ConfigSettingsView,
 } from '../shared/config-settings-protocol.js'
 import { environmentNote, layerNote, turnedOffNote } from '../shared/config-settings-values.js'
-import { pageHeadings, placementOfPath } from '../shared/settings-placement.js'
+import { isAdvancedHeading, pageHeadings, placementOfPath } from '../shared/settings-placement.js'
 import type { SettingsSection } from '../shared/settings-protocol.js'
 import {
 	AutoModeEditor,
@@ -116,10 +116,21 @@ export function ConfigSettingsGroup({
 				{block?.after}
 			</>
 		)
+		const body = block?.card === false ? content : <SettingsCard>{content}</SettingsCard>
+		if (isAdvancedHeading(section, heading))
+			return (
+				<details key={heading} className="settings-advanced">
+					<summary>
+						<h2 className="settings-section-title">{heading}</h2>
+						<span className="settings-note">Advanced</span>
+					</summary>
+					{body}
+				</details>
+			)
 		return (
 			<Fragment key={heading}>
 				{showHeading && <h2 className="settings-section-title">{heading}</h2>}
-				{block?.card === false ? content : <SettingsCard>{content}</SettingsCard>}
+				{body}
 			</Fragment>
 		)
 	}
@@ -204,7 +215,6 @@ function optionalConfigHelp(descriptor: ConfigSettingDescriptor): boolean {
 	if (kind !== 'toggle') return false
 	return (
 		section === 'appearance' ||
-		(section === 'terminal' && descriptor.path !== 'tui.respondToShellCommands') ||
 		[
 			'modelCatalogueRefresh',
 			'closingSummary',

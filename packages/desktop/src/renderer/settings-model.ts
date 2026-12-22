@@ -46,7 +46,7 @@ export const SETTINGS_SECTION_SUBTITLES: Record<SettingsSection, string> = {
 	privacy: 'Screen recording, history and data sharing.',
 	plugins: 'Extensions, skills, tool servers and hooks.',
 	projects: 'Project folders and trust.',
-	terminal: 'Settings for the terminal app and command line.',
+	terminal: 'The terminal tabs in this app.',
 	keyboard: 'App and system shortcuts.',
 	desktop: 'How Namzu starts, stays awake, speaks and updates.',
 	about: 'Versions, system details and data folders.',

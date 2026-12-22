@@ -1899,7 +1899,11 @@ select.settings-config-input {
 	cursor: pointer;
 	font-size: 13px;
 }
-.settings-advanced p {
+.settings-advanced summary > h2 {
+	display: inline-block;
+	margin-inline-end: 8px;
+}
+.settings-advanced > p {
 	margin: 8px 0;
 	font-size: 13px;
 	opacity: 0.8;
