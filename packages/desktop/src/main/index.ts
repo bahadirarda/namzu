@@ -5790,26 +5790,9 @@ async function answerAboutUpdates(): Promise<void> {
 	else if (choice === 'keep-running' && updates.state.status === 'ready') updates.cancel()
 	else if (choice === 'programs') openUpdateSettings()
 }
-/** Settings on the update page, in the window in front; a window is opened when there is none. */
+/** Settings on the update page, in the window in front; one opened for it goes there too. */
 function openUpdateSettings(): void {
-	const target =
-		BrowserWindow.getFocusedWindow() ??
-		windows
-			.entries()
-			.map(([, window]) => window)
-			.find((window) => !window.isDestroyed())
-	if (!target) {
-		showMainWindow()
-		return
-	}
-	if (target.isMinimized()) target.restore()
-	target.show()
-	target.focus()
-	target.webContents.send('namzu:event', {
-		kind: 'open-settings',
-		section: 'desktop',
-		focusId: 'version',
-	} satisfies DesktopEvent)
+	runMenuCommand('open-updates')
 }
 /** What the menu's update row says now; the menu is rebuilt only when that changes. */
 let updateMenuLabel: string | undefined
