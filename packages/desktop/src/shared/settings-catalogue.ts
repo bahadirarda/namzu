@@ -776,6 +776,17 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		],
 	},
 	{
+		id: 'screen-task-voice-sounds',
+		key: 'screenTaskVoiceSounds',
+		owner: 'desktop',
+		label: 'Voice sounds',
+		description: 'A short sound tells when the bar starts and stops listening.',
+		control: toggle,
+		default: true,
+		appliesWhen: 'now',
+		keywords: ['computer use', 'voice', 'microphone', 'sound', 'listening', 'cue'],
+	},
+	{
 		id: 'screen-recording-voice',
 		key: 'screenRecordingVoice',
 		owner: 'desktop',

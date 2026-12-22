@@ -67,6 +67,8 @@ export interface DesktopSettings {
 	screenTaskFullAccess: boolean
 	/** After an explicit mic click, send on pauses and keep listening until muted. */
 	screenTaskContinuousVoice: boolean
+	/** A short sound tells when the Computer Use bar starts and stops listening. */
+	screenTaskVoiceSounds?: boolean
 	/**
 	 * Draw windows with the graphics card. Turn it off when windows flicker, go blank or crash at
 	 * start; it is read once, before the app is ready, so a change applies on the next start.

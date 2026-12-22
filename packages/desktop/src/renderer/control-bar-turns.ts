@@ -472,7 +472,9 @@ export class MicrophoneTurns {
 }
 
 /** Preload the level meter during negotiation, without opening a device.
- * Only the peer can connect the existing microphone after both senders attach. */
+ * Only the peer can connect the existing microphone after both senders attach. It connects again
+ * when another microphone takes its place. While `held`, what the microphone hears is not sent, so
+ * it counts as quiet: speech from before can settle and nothing new is heard. */
 export function prepareMicrophoneObserver(
 	lifetime: AbortSignal,
 	feedback?: ScreenVoiceFeedback,
@@ -480,6 +482,7 @@ export function prepareMicrophoneObserver(
 	onBuffer?: (quiet: boolean) => void,
 	onSilentInput?: () => void,
 	onTurnHealth?: (stage: TurnHealth) => void,
+	held?: () => boolean,
 ) {
 	if (lifetime.aborted || typeof AudioContext === 'undefined') return
 	let context: AudioContext | undefined
@@ -531,10 +534,15 @@ export function prepareMicrophoneObserver(
 					const at = seconds * 1000
 					const age = clock.currentTime * 1000 - at
 					if (age < 0) return
-					const active = turns.sample(level, at)
+					const paused = held?.() === true
+					const active = turns.sample(paused ? 0 : level, at)
 					if (at > interruptedAt && age < QUIET_MS && Number.isFinite(level) && level >= 0) {
 						// A live frame may be silent. It never grants a turn.
-						onBuffer?.(level < INPUT_LEVEL)
+						onBuffer?.(paused || level < INPUT_LEVEL)
+						if (paused) {
+							zeroSince = undefined
+							return
+						}
 						// Detect digital silence separately from quiet speech. A zero
 						// stream alone does not identify a device or permission error.
 						if (reportSilence) {
@@ -557,13 +565,19 @@ export function prepareMicrophoneObserver(
 				unavailable?.()
 			})
 		return (mic: MediaStreamTrack) => {
-			if (closed || track) return
+			if (closed || track === mic) return
 			try {
+				if (track) {
+					// The turn heard on the old microphone ends with it.
+					track.removeEventListener?.('mute', interrupt)
+					track.removeEventListener?.('unmute', interrupt)
+					source?.disconnect()
+					interrupt()
+				} else clock.addEventListener('statechange', interrupt, { signal: lifetime })
 				track = mic
 				source = clock.createMediaStreamSource(new MediaStream([mic]))
 				mic.addEventListener('mute', interrupt, { signal: lifetime })
 				mic.addEventListener('unmute', interrupt, { signal: lifetime })
-				clock.addEventListener('statechange', interrupt, { signal: lifetime })
 				if (node) source.connect(node)
 				return (purpose?: 'observe' | 'command' | 'retire' | 'typed') => {
 					if (!live()) return

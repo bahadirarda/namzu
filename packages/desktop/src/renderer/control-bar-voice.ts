@@ -20,6 +20,7 @@ import {
 	VoiceCapture,
 	browserEnvironment,
 } from './voice-capture.js'
+import { VOICE_CUE_MS, playVoiceCue } from './voice-cue.js'
 
 export type ControlBarVoicePhase = 'off' | 'starting' | 'listening' | 'transcribing'
 
@@ -29,11 +30,17 @@ interface VoiceCallbacks {
 	fullAccess?: boolean
 	feedbackBlocked?: boolean
 	feedbackResult?: string
+	/** False when the person switched the voice sounds off. */
+	sounds?: boolean
+	/** The person is typing in the bar. */
+	typing?: boolean
 	onActivity?(activity?: ScreenVoiceActivity): void
 	onLevel?(height: number): void
 	onTranscript(text: string, dictation?: number): void
 	onRepeat?(): void
 	onScreenShare?(active: boolean): void
+	/** The microphone in use delivers nothing for a moment, or does again. */
+	onMicrophone?(away: boolean): void
 	/** Seconds until the next attempt to reconnect, 0 while one is under way, nothing once over. */
 	onReconnect?(seconds: number | undefined): void
 	onError(message: string, needsSetup: boolean): void
@@ -72,6 +79,12 @@ interface CaptureRun {
 	/** Attempts to reconnect since the last connection that held. */
 	attempts: number
 	listeningSince?: number
+	/** Listening has begun: its end is to be heard. */
+	heard?: boolean
+	/** The microphone delivers nothing for now. */
+	away?: boolean
+	/** The start sound is playing and the microphone is held back until it is over. */
+	cueing?: ReturnType<typeof setTimeout>
 	/** Counting down to the next attempt. */
 	waiting?: boolean
 	retry?: ReturnType<typeof setTimeout>
@@ -180,10 +193,10 @@ const FINAL_REFUSALS: readonly string[] = [
 	messages.screenAccess,
 ]
 
-/** Why the shared display or the microphone can no longer serve a new connection. */
+/** Why the shared display can no longer serve a new connection. A microphone that went away is
+ * opened again by the connection that takes over. */
 function sourceLost(run: CaptureRun): string | undefined {
 	if (run.screen?.getVideoTracks()[0]?.readyState === 'ended') return SCREEN_ENDED
-	if (run.microphone?.getAudioTracks()[0]?.readyState === 'ended') return NO_INPUT
 	return undefined
 }
 
@@ -213,6 +226,9 @@ function withBoundary<Size extends object>(
 /** Mounting the bar only subscribes to failures. A button press starts one capture. */
 export class ControlBarVoiceController {
 	private current: CaptureRun | undefined
+	private typing = false
+	/** Until when the end sound still plays. */
+	private soundEnds = 0
 
 	constructor(
 		private readonly api: ControlBarVoiceApi,
@@ -220,7 +236,64 @@ export class ControlBarVoiceController {
 			onPhase(phase: ControlBarVoicePhase): void
 		},
 		private readonly environment: () => CaptureEnvironment = browserEnvironment,
+		private readonly play: (kind: 'start' | 'end') => boolean = playVoiceCue,
 	) {}
+
+	/** The person is typing, or no longer is. Nothing from the microphone is sent while they do. */
+	hold = (typing: boolean): void => {
+		if (typing === this.typing) return
+		this.typing = typing
+		if (this.current) this.applyHold(this.current)
+	}
+
+	/** Milliseconds the end sound still needs, for a window that is about to close. */
+	cueLeft = (): number => Math.max(0, Math.ceil(this.soundEnds - performance.now()))
+
+	private held(run: CaptureRun): boolean {
+		return this.typing || run.cueing !== undefined
+	}
+
+	private applyHold(run: CaptureRun): void {
+		// What was said before the typing and not yet used goes with it.
+		run.peer?.hold(this.held(run), this.typing)
+		// A level, a wait or a counter from before says nothing about what is sent now.
+		if (this.typing) run.feedback?.reset()
+		run.resetAudioCheck?.()
+	}
+
+	/** Listening begins. The first time, the start sound plays with the microphone held back until it
+	 * is over, and only then does the bar say that it listens. */
+	private listen(run: CaptureRun): void {
+		const first = !run.heard
+		run.heard = true
+		if (!first || this.callbacks.sounds === false || !this.play('start')) {
+			this.callbacks.onPhase('listening')
+			return
+		}
+		run.cueing = setTimeout(() => {
+			run.cueing = undefined
+			if (this.current !== run) return
+			this.applyHold(run)
+			this.callbacks.onPhase('listening')
+		}, VOICE_CUE_MS)
+		this.applyHold(run)
+	}
+
+	private microphoneAway(run: CaptureRun, away: boolean): void {
+		if (!!run.away === away) return
+		run.away = away
+		this.callbacks.onMicrophone?.(away)
+	}
+
+	/** The end sound, once, and only for a run that was listening. */
+	private hush(run: CaptureRun): void {
+		clearTimeout(run.cueing)
+		run.cueing = undefined
+		if (!run.heard) return
+		run.heard = false
+		if (this.callbacks.sounds !== false && this.play('end'))
+			this.soundEnds = performance.now() + VOICE_CUE_MS
+	}
 
 	connect(): () => void {
 		const unsubscribe = this.api.onVoiceFailed((message) => {
@@ -294,6 +367,9 @@ export class ControlBarVoiceController {
 				track.stop()
 			}
 		run.capture?.stop()
+		// After the microphone is let go of, so that the sound is never sent.
+		this.hush(run)
+		this.microphoneAway(run, false)
 		if (run.attempts) this.callbacks.onReconnect?.(undefined)
 		if (run.shareScreen) this.callbacks.onScreenShare?.(false)
 		// An idle picker alone cannot tell us why a live share ended. Report
@@ -454,7 +530,7 @@ export class ControlBarVoiceController {
 			checking = true
 			// WebRTC can suppress silence indefinitely. Never make someone speak
 			// in order to see Listening. Check progress if input is already active.
-			if (baseline && activeInput) {
+			if (baseline && activeInput && !this.held(run)) {
 				const now = await peer.microphoneCounters()
 				if (signal.aborted) return
 				if (
@@ -474,7 +550,7 @@ export class ControlBarVoiceController {
 			run.listeningSince = performance.now()
 			if (run.attempts) this.callbacks.onReconnect?.(undefined)
 			this.observeScreenAudio(run, peer, signal)
-			this.callbacks.onPhase('listening')
+			this.listen(run)
 			this.api.screenVoiceHealth?.('listening')
 		}
 	}
@@ -499,7 +575,8 @@ export class ControlBarVoiceController {
 			run.shareScreen &&
 			!signal.aborted &&
 			!run.asking &&
-			!run.screenStalled
+			!run.screenStalled &&
+			!this.held(run)
 		const check = async (sample: Activity, started: number) => {
 			try {
 				const after = await peer.microphoneCounters()
@@ -583,6 +660,9 @@ export class ControlBarVoiceController {
 		run.resetAudioCheck = undefined
 		run.retireTurn = undefined
 		run.typedTurn = undefined
+		clearTimeout(run.cueing)
+		run.cueing = undefined
+		this.microphoneAway(run, false)
 		this.callbacks.onActivity?.(undefined)
 		this.callbacks.onPhase('starting')
 		const wait = Math.min(2 ** (run.attempts - 1), RECONNECT_LONGEST_S)
@@ -627,8 +707,9 @@ export class ControlBarVoiceController {
 
 	private send(run: CaptureRun, samples: Float32Array): void {
 		if (this.current !== run) return
+		// Silence keeps the host's timing while nothing of the microphone is to be sent.
 		const sent = this.api
-			.voiceAudio(samples)
+			.voiceAudio(this.held(run) ? new Float32Array(samples.length) : samples)
 			.catch((error) => this.fail(run, failureMessage(error)))
 		run.pending.add(sent)
 		void sent.then(() => run.pending.delete(sent))
@@ -681,7 +762,11 @@ export class ControlBarVoiceController {
 			run.screenEvents = new AbortController()
 			run.feedback = new ScreenVoiceFeedback(
 				() =>
-					this.current === run && run.listening && !run.asking && !this.callbacks.feedbackBlocked,
+					this.current === run &&
+					run.listening &&
+					!run.asking &&
+					!this.held(run) &&
+					!this.callbacks.feedbackBlocked,
 				(activity) => {
 					if (activity === 'unanswered' && run.turnAccess === true) reviewOnly = true
 					if (!run.screenStalled) this.callbacks.onActivity?.(activity)
@@ -785,6 +870,7 @@ export class ControlBarVoiceController {
 							reportTurnHealth(stage)
 						else meterStage = stage
 					},
+					() => this.held(run),
 				)
 			: undefined
 		let warned = false
@@ -826,6 +912,9 @@ export class ControlBarVoiceController {
 				if (run.shareScreen && !recent) noMeter()
 				this.syncAccess(this.callbacks.fullAccess)
 				if (run.turnAccess !== undefined) microphoneTurn = recent
+			},
+			microphoneAway: (away) => {
+				if (this.current === run) this.microphoneAway(run, away)
 			},
 			signal: (offer) => {
 				run.hostStarted = true
@@ -975,10 +1064,13 @@ export class ControlBarVoiceController {
 						? 'No transcript arrived. Try again or choose On this device.'
 						: reason === 'microphone-muted'
 							? 'The microphone stayed muted. Check your input device and start listening again.'
-							: 'The voice connection was interrupted. Try again or choose On this device.',
+							: reason === 'microphone-lost'
+								? 'The microphone was disconnected. Connect one and start listening again.'
+								: 'The voice connection was interrupted. Try again or choose On this device.',
 				)
 			},
 		})
+		if (this.held(run)) run.peer.hold(true, this.typing)
 		run.selecting = undefined
 		if (screen && run.screenEvents) {
 			const video = screen.getVideoTracks()[0]
@@ -1015,7 +1107,7 @@ export class ControlBarVoiceController {
 		if (this.current !== run || run.generation !== generation) return
 		run.listening = true
 		if (run.screenEvents) return await this.startScreenAudio(run, run.peer, run.screenEvents.signal)
-		this.callbacks.onPhase('listening')
+		this.listen(run)
 	}
 
 	private async start(
@@ -1100,7 +1192,7 @@ export class ControlBarVoiceController {
 			await run.capture.start()
 			if (this.current !== run) return
 			run.listening = true
-			this.callbacks.onPhase('listening')
+			this.listen(run)
 		} catch (error) {
 			this.fail(
 				run,
@@ -1120,6 +1212,7 @@ export class ControlBarVoiceController {
 		if (!run.listening || run.continuous) return this.end('endMicToggle')
 		run.listening = false
 		run.capture?.stop()
+		this.hush(run)
 		this.callbacks.onPhase('transcribing')
 		let text: string
 		try {
@@ -1157,8 +1250,12 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 				get feedbackBlocked() {
 					return latest.current.feedbackBlocked
 				},
+				get sounds() {
+					return latest.current.sounds
+				},
 				onActivity: (activity) => latest.current.onActivity?.(activity),
 				onReconnect: (seconds) => latest.current.onReconnect?.(seconds),
+				onMicrophone: (away) => latest.current.onMicrophone?.(away),
 				onLevel: (height) => latest.current.onLevel?.(height),
 				onPhase: setPhase,
 				onScreenShare: setSharingScreen,
@@ -1169,6 +1266,7 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 		[api],
 	)
 	useEffect(() => voice.connect(), [voice])
+	useEffect(() => voice.hold(callbacks.typing === true), [voice, callbacks.typing])
 	useEffect(() => {
 		// The host publishes accepted replies and task progress after validating the command.
 		if (callbacks.feedbackBlocked || callbacks.feedbackResult) voice.resetFeedback()
@@ -1183,7 +1281,10 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 		voice.syncAccess(callbacks.fullAccess)
 	}, [voice, callbacks.fullAccess])
 	// Optional: a view that has no live session to type into has none of this.
-	const typing: { type?: (draft: string) => Promise<boolean> } = { type: voice.type }
+	const typing: { type?: (draft: string) => Promise<boolean>; cueLeft?: () => number } = {
+		type: voice.type,
+		cueLeft: voice.cueLeft,
+	}
 	return {
 		phase,
 		sharingScreen,

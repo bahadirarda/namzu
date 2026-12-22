@@ -25,6 +25,8 @@ export interface ControlBarState {
 	/** The permission mode currently in effect for this panel. */
 	fullAccess?: boolean
 	continuous?: boolean
+	/** False when the person switched the voice sounds off. */
+	voiceSounds?: false
 	shareScreenAvailable?: boolean
 	docked?: boolean
 	/** Physical gap in the camera strip, in logical screen points. */

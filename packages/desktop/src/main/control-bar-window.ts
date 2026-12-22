@@ -193,6 +193,8 @@ interface ControlOptions {
 	accepted(): boolean
 	computerAllowed(projectId: string): boolean
 	continuous(): boolean
+	/** Whether the bar makes a sound when it starts and stops listening. On when absent. */
+	voiceSounds?(): boolean
 	fullAccess?(): boolean
 	screenIssue?(code: string): void
 	voiceHealth?(operation: VoiceDiagnosticOperation): void
@@ -1881,6 +1883,7 @@ export class ControlBar {
 				? { result: undefined }
 				: {}),
 			continuous: this.options.continuous(),
+			...(this.options.voiceSounds?.() === false ? { voiceSounds: false as const } : {}),
 			shareScreenAvailable: this.canShare(p),
 			fullAccess: this.options.fullAccess?.() === true,
 			docked,

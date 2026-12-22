@@ -99,7 +99,17 @@ export function ControlTaskQueue({
 	sending,
 	ready,
 	start,
-}: QueueProps & { sending: boolean; ready: boolean; start(text: string): Promise<boolean> }) {
+	onTyping,
+	onComposing,
+}: QueueProps & {
+	sending: boolean
+	ready: boolean
+	start(text: string): Promise<boolean>
+	/** The person changed this editor's text. */
+	onTyping?(text: string): void
+	/** An input method is composing a character in it. */
+	onComposing?(composing: boolean, text: string): void
+}) {
 	const { tasks, draft, editing } = queue
 	const editor = useRef<HTMLTextAreaElement>(null)
 	useEffect(() => {
@@ -170,10 +180,17 @@ export function ControlTaskQueue({
 					maxLength={REQUEST_LIMIT}
 					aria-label={editing === undefined ? 'Next task' : 'Edit queued task'}
 					placeholder="Next task"
-					onChange={(e) => dispatch({ type: 'draft', text: e.target.value })}
+					onChange={(e) => {
+						dispatch({ type: 'draft', text: e.target.value })
+						onTyping?.(e.target.value)
+					}}
+					onCompositionStart={(e) => onComposing?.(true, e.currentTarget.value)}
+					onCompositionEnd={(e) => onComposing?.(false, e.currentTarget.value)}
+					onBlur={() => onComposing?.(false, '')}
 					onKeyDown={(event) => {
 						if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
 						event.preventDefault()
+						onTyping?.('')
 						dispatch({ type: 'save' })
 					}}
 				/>
@@ -185,7 +202,10 @@ export function ControlTaskQueue({
 				<button
 					type="button"
 					disabled={sending || !draft.trim()}
-					onClick={() => dispatch({ type: 'save' })}
+					onClick={() => {
+						onTyping?.('')
+						dispatch({ type: 'save' })
+					}}
 				>
 					{editing === undefined ? 'Add' : 'Save'}
 				</button>

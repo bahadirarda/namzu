@@ -1071,6 +1071,7 @@ export function ScreenTaskRows({
 		['screen-task-notch', 'screenTaskNotch'],
 		['screen-task-full-access', 'screenTaskFullAccess'],
 		['screen-task-continuous-voice', 'screenTaskContinuousVoice'],
+		['screen-task-voice-sounds', 'screenTaskVoiceSounds'],
 	] as const
 	return (
 		<>

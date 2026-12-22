@@ -1834,6 +1834,7 @@ const settingsStore = new DesktopSettingsStore({
 			settings.screenTaskContinuousVoice !== previous.screenTaskContinuousVoice
 		)
 			working.bar?.preferencesChanged()
+		if (settings.screenTaskVoiceSounds !== previous.screenTaskVoiceSounds) working.bar?.refresh()
 		if (previous.voiceInputAccepted && !settings.voiceInputAccepted) working.bar?.interruptVoice()
 		if (settings.restoreTerminals !== previous.restoreTerminals) terminals.settingsChanged()
 		if (settings.autoDownloadUpdates !== previous.autoDownloadUpdates) updates.autoDownloadChanged()
@@ -2982,6 +2983,7 @@ function register(): void {
 			prepareMacTerminalDraft(input, { signal, env: { ...process.env, NAMZU_HOME: namzuHome() } }),
 		listening: localListening,
 		continuous: () => settingsStore.get().screenTaskContinuousVoice,
+		voiceSounds: () => settingsStore.get().screenTaskVoiceSounds !== false,
 		fullAccess: () => settingsStore.get().screenTaskFullAccess,
 		screenIssue: (operation) => diagnostics.record('screen_voice_rejected', { operation }),
 		voiceHealth: (operation) => {

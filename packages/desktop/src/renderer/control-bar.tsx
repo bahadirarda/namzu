@@ -124,6 +124,44 @@ const activityStatus: Record<ScreenVoiceActivity, string> = {
 
 const emptyDraft = { text: '', typed: false }
 
+/** A pause this long ends the typing: a draft left in the field does not hold the microphone. */
+const TYPING_PAUSE_MS = 3_000
+
+/** Whether the person is typing in the bar now. Focus and a draft that only stands there are not
+ * typing, and a character an input method is composing is. */
+function useTyping() {
+	const [typing, setTyping] = useState(false)
+	const pause = useRef<ReturnType<typeof setTimeout>>(undefined)
+	const composing = useRef(false)
+	const [events] = useState(() => {
+		const stop = () => {
+			clearTimeout(pause.current)
+			composing.current = false
+			setTyping(false)
+		}
+		const typed = (text: string) => {
+			if (!text && !composing.current) return stop()
+			clearTimeout(pause.current)
+			setTyping(true)
+			if (!composing.current) pause.current = setTimeout(stop, TYPING_PAUSE_MS)
+		}
+		const compose = (active: boolean, text: string) => {
+			composing.current = active
+			typed(text)
+		}
+		return { stop, typed, compose }
+	})
+	useEffect(() => {
+		// Typing in another window is not typing here.
+		window.addEventListener('blur', events.stop)
+		return () => {
+			window.removeEventListener('blur', events.stop)
+			clearTimeout(pause.current)
+		}
+	}, [events])
+	return { typing, ...events }
+}
+
 function ControlBar({ api }: { api: ControlBarApi }) {
 	const [state, setState] = useState<ControlBarState>()
 	useEffect(() => watchControlBar(api, setState), [api])
@@ -140,6 +178,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		setEditor((value) => (value.text.trim() === text ? emptyDraft : value))
 	const hasDraft = !!draft.trim()
 	useEffect(() => api.draftPresence(hasDraft), [api, hasDraft])
+	const keys = useTyping()
 	// What was typed and not sent is there again when the bar is opened again.
 	const ready = !!state
 	const restored = useRef(false)
@@ -170,6 +209,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	/** A live screen session is reconnecting: seconds to the next attempt, 0 during one. */
 	const [reconnect, setReconnect] = useState<number>()
 	const reconnecting = reconnect !== undefined
+	const [microphoneAway, setMicrophoneAway] = useState(false)
 	const tasks = useControlQueue()
 	const { queue, dispatch } = tasks
 	/** A problem the person has to act on. It stays until they dismiss it or try again. */
@@ -227,6 +267,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			setIssue({ message, sendFailed: true })
 			return false
 		} finally {
+			// The words are on their way: the microphone is heard again after them.
+			if (!voiceRequest) keys.stop()
 			inFlight.current = false
 			setSending(false)
 		}
@@ -245,8 +287,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		fullAccess: state?.fullAccess,
 		feedbackBlocked: busy || sending || hasDraft,
 		feedbackResult: state?.voiceNote?.id ?? state?.replyId ?? state?.result ?? state?.error,
+		sounds: state?.voiceSounds !== false,
+		typing: keys.typing,
 		onActivity: setActivity,
 		onReconnect: setReconnect,
+		onMicrophone: setMicrophoneAway,
 		onLevel: (height) => bar.current?.style.setProperty('--mic-level', String(height)),
 		onTranscript: (text, dictation) => {
 			if (document.hidden) return
@@ -268,6 +313,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		},
 	})
 	const dictating = voice.phase !== 'off'
+	// Nothing of the microphone is sent while the person types, or while it delivers nothing.
+	const paused = (keys.typing || microphoneAway) && continuous && voice.phase === 'listening'
 	const canType =
 		!!state &&
 		!asking &&
@@ -323,6 +370,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const ask = async () => {
 		if (!canAsk || inFlight.current || document.hidden) return
 		setIssue(undefined)
+		keys.stop()
 		if (!liveAsk) return question.ask(draft)
 		inFlight.current = true
 		setLiveQuestion(true)
@@ -439,13 +487,15 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						? work
 						: sending
 							? 'Sending…'
-							: continuous && voice.phase === 'listening'
-								? voice.sharingScreen && activity
-									? activityStatus[activity]
-									: 'Listening'
-								: voice.phase === 'starting' && voice.sharingScreen
-									? 'Starting voice…'
-									: voiceStatus[voice.phase]
+							: paused
+								? 'Voice paused'
+								: continuous && voice.phase === 'listening'
+									? voice.sharingScreen && activity
+										? activityStatus[activity]
+										: 'Listening'
+									: voice.phase === 'starting' && voice.sharingScreen
+										? 'Starting voice…'
+										: voiceStatus[voice.phase]
 	// Keep the same native editor focused while the label occupies its space.
 	// Typing a correction replaces the label without intercepting keys or IME.
 	const notch = state?.notch
@@ -462,7 +512,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				? 'Display and microphone stay on. Nothing is sent until voice reconnects.'
 				: voice.phase === 'starting'
 					? 'Starting display and microphone sharing with ChatGPT…'
-					: 'Sharing your entire display and microphone with ChatGPT'
+					: paused
+						? 'Sharing your entire display with ChatGPT. Voice paused.'
+						: 'Sharing your entire display and microphone with ChatGPT'
 			: undefined
 	const mic = voice.sharingScreen
 		? 'Mute microphone and stop screen sharing'
@@ -480,9 +532,15 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			type="button"
 			aria-label={mic}
 			aria-pressed={dictating}
-			title={liveAudio && activity === 'audio' ? `Audio detected · ${mic}` : mic}
+			title={
+				paused
+					? `Voice paused · ${mic}`
+					: liveAudio && activity === 'audio'
+						? `Audio detected · ${mic}`
+						: mic
+			}
 			className="control-action control-mic"
-			data-active={notch ? voice.phase === 'listening' : dictating}
+			data-active={!paused && (notch ? voice.phase === 'listening' : dictating)}
 			disabled={!state || (sending && !voice.sharingScreen)}
 			onClick={() => {
 				setIssue(undefined)
@@ -499,7 +557,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		>
 			{!continuous && dictating ? (
 				<span className="control-square" aria-hidden="true" />
-			) : busy && !dictating ? (
+			) : paused || (busy && !dictating) ? (
 				<MicOff className="size-4" aria-hidden="true" />
 			) : !notchMeter && liveAudio && activity === 'audio' ? (
 				<AudioLines className="control-wave size-4" aria-hidden="true" />
@@ -531,13 +589,15 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			? 'Checking…'
 			: working
 				? 'Working…'
-				: status === 'Starting voice…' || status === voiceStatus.starting
-					? 'Starting…'
-					: status === activityStatus.screenStalled
-						? 'Screen paused'
-						: status === activityStatus.stalled
-							? 'Restart voice'
-							: status
+				: status === 'Voice paused'
+					? 'Paused'
+					: status === 'Starting voice…' || status === voiceStatus.starting
+						? 'Starting…'
+						: status === activityStatus.screenStalled
+							? 'Screen paused'
+							: status === activityStatus.stalled
+								? 'Restart voice'
+								: status
 	const notchStyle = notch
 		? ({
 				'--notch-width': `${notch.width}px`,
@@ -596,7 +656,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						<output
 							className="control-status"
 							title={statusTitle}
-							data-listening={listening}
+							data-listening={listening && !paused}
 							data-meter={notchMeter || undefined}
 							data-working={working}
 						>
@@ -634,7 +694,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						onChange={(event) => {
 							setEditor({ text: event.target.value, typed: true })
 							setIssue((value) => (value?.voice ? value : undefined))
+							keys.typed(event.target.value)
 						}}
+						onCompositionStart={(event) => keys.compose(true, event.currentTarget.value)}
+						onCompositionEnd={(event) => keys.compose(false, event.currentTarget.value)}
+						onBlur={keys.stop}
 						onKeyDown={(event) => {
 							if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
 							event.preventDefault()
@@ -651,7 +715,10 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						onClick={() => {
 							voice.cancel()
 							question.cancel()
-							api.close()
+							// The window goes with the sound it is making, so it waits for its end.
+							const wait = voice.cueLeft?.() ?? 0
+							if (wait) setTimeout(() => api.close(), wait)
+							else api.close()
 						}}
 					>
 						<XIcon className="size-4" aria-hidden="true" />
@@ -679,7 +746,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					)}
 					{!asking &&
 						!reconnecting &&
-						((busy && continuous) || (!busy && voice.sharingScreen && canSend)) &&
+						((busy && continuous) || (!busy && (voice.sharingScreen || paused) && canSend)) &&
 						microphone}
 					{canAsk && (
 						<button
@@ -776,6 +843,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						ready={available && !draft && (!dictating || continuous)}
 						sending={sending}
 						start={send}
+						onTyping={keys.typed}
+						onComposing={keys.compose}
 					/>
 				)}
 				{taskError === TASK_STOPPED && (
