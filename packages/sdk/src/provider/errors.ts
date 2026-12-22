@@ -89,6 +89,8 @@ export class ProviderRequestError extends Error {
 	public readonly shouldRetry?: boolean
 	/** The part of the network path the request tripped on, when known; see {@link ProviderRequestErrorInit.transport}. */
 	public readonly transport?: TransportCause
+	/** Set by the runtime, which is what saw the attempt's output; see {@link ProviderErrorInfo.replayRisk}. */
+	public replayRisk?: ProviderErrorInfo['replayRisk']
 
 	constructor(init: ProviderRequestErrorInit) {
 		super(buildProviderErrorMessage(init))

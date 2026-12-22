@@ -102,7 +102,11 @@ import {
 import { REFUSED_HEADLESS_NOTICE, describeModelRefusal } from '../tui/model-refusal.js'
 import { handedBackLines } from '../tui/outcome-line.js'
 import { hostCommandNames } from '../tui/slashCommands.js'
-import { describeTurnInterruption, retryAfterMs } from '../tui/turn-interruption.js'
+import {
+	NOT_ASKED_AGAIN,
+	describeTurnInterruption,
+	retryAfterMs,
+} from '../tui/turn-interruption.js'
 import { expandHeadlessCommand } from '../user-commands/store.js'
 import { CLI_VERSION } from '../version.js'
 import { browserSessionOptions, headlessBrowser } from './exec-browser.js'
@@ -1030,6 +1034,10 @@ async function execPrint(
 		(stop.paused.providerError || stop.paused.failure)
 	) {
 		const paused = stop.paused
+		if (paused.providerError?.replayRisk === 'hosted_tool') {
+			stop.failed = `${stop.failed}\n${NOT_ASKED_AGAIN}`
+			break
+		}
 		const asked = retryAfterMs(paused)
 		const decision = pauseWait({
 			waited: waits,

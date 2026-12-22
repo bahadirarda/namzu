@@ -1137,9 +1137,17 @@ export class HttpProvider implements LLMProvider {
 							}
 							break
 						}
-						case 'content_block_stop':
-							// Nothing to emit — aggregation is consumer-side.
+						case 'content_block_stop': {
+							// A tool call is complete here. Saying so lets the engine run it
+							// even when the connection drops before the reply ends.
+							const idx = event.index ?? 0
+							const active = activeTools.get(idx)
+							if (active) {
+								activeTools.delete(idx)
+								yield { id: messageId, delta: { toolCallEnd: { index: idx, id: active.id } } }
+							}
 							break
+						}
 						case 'message_delta': {
 							if (event.delta?.stop_reason) {
 								yield {

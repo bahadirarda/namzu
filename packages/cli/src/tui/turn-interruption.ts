@@ -8,6 +8,9 @@ import { terminalDisplayText } from './terminal-display.js'
 
 export type Interruption = Extract<AgentEvent, { kind: 'error' | 'paused' }>
 
+/** Why a cut reply is not sent again on its own once the service has run a tool in it. */
+export const NOT_ASKED_AGAIN = 'A web search had already run, so Namzu did not ask again.'
+
 /**
  * A completed event can carry a resource or policy stop without an error event.
  * Budget admission includes reservations: refusal is not proof of money or

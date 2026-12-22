@@ -6,6 +6,7 @@ import { formatSpan, localEndpoint, productName } from './person-terms.js'
 import { terminalDisplayText } from './terminal-display.js'
 import {
 	type Interruption,
+	NOT_ASKED_AGAIN,
 	describeTurnInterruption,
 	detailLabel,
 	retryAfterMs,
@@ -184,9 +185,11 @@ function refusedCertificate(event: Interruption): boolean {
 /**
  * A pause that passes by itself: the provider could not be reached or had
  * trouble on its side, and nothing about the failure says another try meets
- * the same refusal. A refused certificate is not one of these.
+ * the same refusal. A refused certificate is not one of these, and neither is
+ * a reply the service had already run a tool in: only the person sends it again.
  */
 export function isSelfMending(event: Interruption): boolean {
+	if (event.providerError?.replayRisk === 'hosted_tool') return false
 	const kind = classifyInterruption(event)
 	return (kind === 'network' || kind === 'server') && !refusedCertificate(event)
 }
@@ -478,7 +481,10 @@ export function describePlainInterruption(
 			isSelfMending(event)
 				? selfMendingPause(what)
 				: pauseSentence(
-						wait === undefined ? stem(what) : `${stem(what)}. Wait about ${formatSpan(wait)}`,
+						[
+							wait === undefined ? stem(what) : `${stem(what)}. Wait about ${formatSpan(wait)}`,
+							...(event.providerError?.replayRisk === 'hosted_tool' ? [NOT_ASKED_AGAIN] : []),
+						].join('. '),
 					),
 		)
 	} else if (kind === 'unknown' && vendor) {

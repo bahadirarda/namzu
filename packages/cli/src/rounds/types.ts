@@ -172,6 +172,8 @@ export interface HandoffPark<Trigger extends string = string> {
 		readonly label: string
 	}
 	readonly autoResume?: { readonly attempt: number; readonly at: number }
+	/** Part of the cut reply is on screen: continuing writes it again, and says so first. */
+	readonly cutReply?: true
 }
 
 export interface QueuePause {

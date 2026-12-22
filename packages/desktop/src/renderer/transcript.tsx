@@ -98,6 +98,21 @@ import { type WorkDisclosureChoices, workDisclosureKey } from './workspace-prese
 import './transcript-motion.css'
 import './transcript-rhythm.css'
 
+/** Under a reply the connection cut in the middle; it promises the rest only once that has begun. */
+function cutOffNote(
+	thread: ThreadState,
+	entry: Extract<TimelineEntry, { kind: 'message' }>,
+): string {
+	const again = thread.timeline.some(
+		(other) =>
+			other.kind === 'message' &&
+			other.turn === entry.turn &&
+			other.index > entry.index &&
+			thread.messages[other.index]?.role === 'assistant',
+	)
+	return again ? 'This reply was cut off. It starts again below.' : 'This reply was cut off.'
+}
+
 /** A reply is settled once it stops streaming; only then are its file references looked up. */
 function replySettled(
 	thread: ThreadState,
@@ -210,6 +225,7 @@ function Entry({
 					</div>
 				)}
 				{settled && <ReplySources citations={message.citations} />}
+				{message.cutOff && <p className="notice">{cutOffNote(thread, entry)}</p>}
 			</div>
 		)
 	return message?.text.trim() || message?.attachments?.length ? (
@@ -255,6 +271,7 @@ function Entry({
 				</div>
 			)}
 			{message.role === 'assistant' && settled && <ReplySources citations={message.citations} />}
+			{message.cutOff && <p className="notice">{cutOffNote(thread, entry)}</p>}
 			{message.unsent && (
 				<div className="unsent-row">
 					<span className="unsent-mark">Not sent</span>

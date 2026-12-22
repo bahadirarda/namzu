@@ -68,7 +68,7 @@ export async function collectChatCompletion(
 ): Promise<ChatCompletionResponse> {
 	let id = ''
 	const model = ''
-	const text = new StreamTextAccumulator()
+	let text = new StreamTextAccumulator()
 	let replayState: unknown
 	let finishReason: ChatCompletionResponse['finishReason'] = 'stop'
 	let finishDetail: ChatCompletionResponse['finishDetail']
@@ -86,7 +86,7 @@ export async function collectChatCompletion(
 		{ id: string; name: string; argsBuf: string; unreadable?: boolean }
 	>()
 	// Places a fragment that came without an index; see `ToolCallIndexer`.
-	const toolIndexer = new ToolCallIndexer()
+	let toolIndexer = new ToolCallIndexer()
 	// Same bucketing rule the turn loop uses (`runtime/query/iteration/
 	// stream-turn.ts`), so a message assembled here and a message assembled
 	// there carry the same blocks in the same order.
@@ -98,6 +98,21 @@ export async function collectChatCompletion(
 	for await (const chunk of stream) {
 		if (chunk.error) {
 			throw new Error(chunk.error)
+		}
+		// The attempt so far was dropped and the request starts over, on the
+		// same provider or the next one. Its usage was spent, so that stays.
+		if (chunk.retry?.restart || chunk.fallback?.restart) {
+			id = ''
+			text = new StreamTextAccumulator()
+			toolBuckets.clear()
+			toolIndexer = new ToolCallIndexer()
+			reasoningBuckets.clear()
+			replayState = undefined
+			finishReason = 'stop'
+			finishDetail = undefined
+			refusal = undefined
+			if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
+			continue
 		}
 		if (!id && chunk.id) id = chunk.id
 		if (chunk.replayState !== undefined) replayState = chunk.replayState

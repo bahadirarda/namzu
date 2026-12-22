@@ -1755,6 +1755,12 @@ type StreamState = {
 	text: string
 	/** Where the reply being streamed began in `text`, so a restarted stream can cut it back. */
 	messageTextStart?: number
+	/** The rows the reply being streamed was drawn in, so a restarted stream can drop them all. */
+	replyRows?: string[]
+	/** The last reply is complete: the next text begins another. */
+	messageEnded?: boolean
+	/** The last complete reply had put text on screen. */
+	endedWithText?: boolean
 	/** Exact provider-visible conversation state returned by the settled kernel run. */
 	conversationMessages?: readonly Message[]
 	/** The kernel's record of what the turn changed and checked, for a goal round's bookkeeping. */
@@ -8045,7 +8051,11 @@ function AppBody({
 				st.releaseTimer = undefined
 			}
 			if (!st.pending || st.pending.length === 0) return
-			const id = st.assistantId ?? pushMessage('assistant', '', true)
+			let id = st.assistantId
+			if (!id) {
+				id = pushMessage('assistant', '', true)
+				st.replyRows = [...(st.replyRows ?? []), id]
+			}
 			st.assistantId = id
 			appendToMessage(id, st.pending)
 			st.pending = ''
@@ -10243,6 +10253,8 @@ function AppBody({
 				}
 				return true
 			}
+			const cutReply =
+				handoffParkRef.current?.turnId === active.turnId && handoffParkRef.current.cutReply
 			setHandoffPark(null)
 			pausedTurnMayBeWaitingRef.current = false
 			const ac = new AbortController()
@@ -10306,6 +10318,7 @@ function AppBody({
 				// Said once the turn really continues: a scheduled park can still
 				// be left waiting or abandoned above.
 				if (!resume?.automatic) pushMessage('system', PAUSED_TURN_LINES.resuming)
+				if (cutReply) pushSystem('notice', DROPPED_REPLY_NOTICE)
 				for await (const event of session.resumePaused({
 					turnId: active.turnId,
 					signal: ac.signal,
@@ -13689,19 +13702,26 @@ function AppBody({
 				st.streamedChars = 0
 				setTurnTokens(st.reportedOutputTokens ?? 0)
 				discardThinking()
-				const abandoned = st.assistantId
+				const abandoned = new Set(st.replyRows)
+				if (st.assistantId) abandoned.add(st.assistantId)
+				st.replyRows = []
 				st.assistantId = null
 				// Parts of it already printed cannot be taken back: that reply stays as
 				// it was written and the new attempt follows it.
-				if (abandoned)
+				if (abandoned.size > 0)
 					setMessages((prev) =>
-						voidReply(prev, abandoned, () => ({
-							id: nextId(),
-							role: 'system',
-							content: DROPPED_REPLY_NOTICE,
-							glyph: systemRowStyle('notice').glyph,
-							glyphColor: systemRowStyle('notice').color,
-						})),
+						voidReply(
+							prev,
+							abandoned,
+							() => ({
+								id: nextId(),
+								role: 'system',
+								content: DROPPED_REPLY_NOTICE,
+								glyph: systemRowStyle('notice').glyph,
+								glyphColor: systemRowStyle('notice').color,
+							}),
+							settledRef.current,
+						),
 					)
 			}
 			if (event.kind === 'provider-fallback') {
@@ -13833,8 +13853,9 @@ function AppBody({
 						}
 					}
 					setThinking(null)
-					if (st.messageTextStart === undefined || (st.assistantId === null && !st.pending)) {
+					if (st.messageTextStart === undefined || st.messageEnded) {
 						st.messageTextStart = st.text.length
+						st.messageEnded = false
 					}
 					st.text += event.text
 					// Arrived text is drawn at once when the last redraw was long enough ago,
@@ -14120,6 +14141,13 @@ function AppBody({
 				case 'stream-progress':
 					// Arguments being written, or the message finished: thinking is over.
 					setThinking(null)
+					if (event.ended) {
+						// The whole message is here: draw it, and start counting rows for the next.
+						flushStream(st)
+						st.endedWithText = st.assistantId !== null || (st.replyRows?.length ?? 0) > 0
+						st.replyRows = []
+						st.messageEnded = true
+					}
 					break
 				case 'reasoning': {
 					if (event.done) {
@@ -14535,6 +14563,11 @@ function AppBody({
 						})
 					} else {
 						const pauseText = describePlainInterruption(event, plainOptions())
+						const risk = event.providerError?.replayRisk
+						const cutReply =
+							risk === 'shown_text' || (risk === 'hosted_tool' && st.endedWithText)
+								? ({ cutReply: true } as const)
+								: {}
 						// Enter on an empty composer continues it, like a tool's pause;
 						// typing a new message moves on and /resume stays available.
 						// A connection that would not hold passes by itself, so the pause
@@ -14560,11 +14593,12 @@ function AppBody({
 									attempt,
 									at: Date.now() + autoResumeDelayMs(attempt),
 								},
+								...cutReply,
 							})
 						} else {
 							selfMendingPauseRowRef.current.forget()
 							pushSystem('warning', pauseText)
-							setHandoffPark({ turnId: event.turnId })
+							setHandoffPark({ turnId: event.turnId, ...cutReply })
 						}
 					}
 					break
