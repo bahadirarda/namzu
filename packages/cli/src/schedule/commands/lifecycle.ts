@@ -23,16 +23,11 @@ import { renewalsSaved } from '../../renewal-state.js'
 import { CLI_VERSION } from '../../version.js'
 import { allowedRules, forgetAllowed } from '../allow-later.js'
 import { settingsChanges, settingsRefusal } from '../blocked.js'
-import {
-	MANUAL_KEY_PREFIX,
-	ScheduleDaemon,
-	appendRunRecord,
-	noSessionStartGraceMs,
-} from '../daemon/daemon.js'
+import type { ScheduleDaemon } from '../daemon/daemon.js'
 import { ANSWER_TIMEOUT_MS, callEndpoint, readEndpoint } from '../daemon/endpoint.js'
 import { abandonParkedTurn, sessionFacts, sessionLeaseLive } from '../daemon/sessions.js'
 import { callsLine } from '../fire/calls.js'
-import { type FireDependencies, runFire } from '../fire/fire.js'
+import type { FireDependencies } from '../fire/fire.js'
 import { isFinal, readRunResult } from '../fire/result.js'
 import type { SchedulePaths } from '../paths.js'
 import { resumeCommand } from '../resume-command.js'
@@ -299,6 +294,8 @@ export async function performRemove(
 				return { ok: false, message: `${job.name}: ${abandoned.reason}; not removed` }
 			}
 		}
+		// Loaded before the job goes: nothing may fail between the two.
+		const recording = parked ? await daemonCode() : undefined
 		deleteJob(paths, job.id)
 		if (force && state.deliveryPending?.length) {
 			writeState(paths, {
@@ -307,8 +304,8 @@ export async function performRemove(
 				lastDeliveryIssue: undefined,
 			})
 		}
-		if (parked) {
-			appendRunRecord(
+		if (parked && recording) {
+			recording.appendRunRecord(
 				paths,
 				job.id,
 				parked,
@@ -448,6 +445,7 @@ export async function askRunNow(
 		}
 	if (!sent) return { kind: 'nobody' }
 	// The answer was lost or is late: the run is looked for under the name it was asked with.
+	const { MANUAL_KEY_PREFIX } = await daemonCode()
 	const key = `${MANUAL_KEY_PREFIX}${runId}`
 	const state = readState(paths, jobId)
 	const taken =
@@ -465,11 +463,18 @@ export function pastEndMessage(job: Pick<ScheduleJob, 'name'>): string {
 	return `${job.name} is past its end date, so it cannot be run. Give it a later end date first.`
 }
 
+/**
+ * The scheduler's own code is large and no first screen needs it, while the terminal app reads this
+ * module at start: it is loaded by the step that uses it.
+ */
+const daemonCode = () => import('../daemon/daemon.js')
+
 /** The epoch a foreground `run-now` records its run under. */
 const FOREGROUND_EPOCH = 'foreground'
 
 /** A daemon that starts nothing: it records and settles a foreground run as a scheduler would. */
-function foregroundRecorder(paths: SchedulePaths): ScheduleDaemon {
+async function foregroundRecorder(paths: SchedulePaths): Promise<ScheduleDaemon> {
+	const { ScheduleDaemon } = await daemonCode()
 	return new ScheduleDaemon({
 		paths,
 		log: NOOP_LOGGER,
@@ -501,7 +506,7 @@ export async function settleAnsweredPark(
 ): Promise<ScheduleJobState | undefined> {
 	const endpoint = readEndpoint(paths.endpoint)
 	if (endpoint && (await callEndpoint(endpoint, 'reload'))) return readState(paths, jobId)
-	const recorder = foregroundRecorder(paths)
+	const recorder = await foregroundRecorder(paths)
 	if (!(await recorder.claimOwnership())) return readState(paths, jobId)
 	try {
 		return await recorder.reconcileJob(jobId)
@@ -545,7 +550,9 @@ export async function runNowCommand(
 		// Hold its fenced lease through admission so it cannot dispatch between
 		// our active-run check and state write. Release before running the child:
 		// a daemon starting afterwards adopts this recorded foreground run.
-		const recorder = foregroundRecorder(paths)
+		const { MANUAL_KEY_PREFIX, appendRunRecord, noSessionStartGraceMs } = await daemonCode()
+		const { runFire } = await import('../fire/fire.js')
+		const recorder = await foregroundRecorder(paths)
 		if (!(await recorder.claimOwnership())) {
 			ctx.formatter.error({
 				message:

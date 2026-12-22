@@ -43,7 +43,6 @@ import {
 	parseArgs,
 	parseCount,
 } from '../../schedule/commands/args.js'
-import { askRunNow, disallow, pauseJob, runNowUnknown } from '../../schedule/commands/lifecycle.js'
 import {
 	blockedWords,
 	displayState,
@@ -101,6 +100,9 @@ import type { QuestionFn } from '../agent.js'
 import { type SessionLoopScheduler, describeLoops } from './loop-host.js'
 import { openRunWords, serviceHomeNote } from './open-run.js'
 import { splitWords } from './split-words.js'
+
+/** The scheduler's own steps, loaded when one is taken: no first screen needs them. */
+const lifecycle = () => import('../../schedule/commands/lifecycle.js')
 
 export interface ScheduleCommandContext {
 	readonly home: string
@@ -851,7 +853,7 @@ export async function runScheduleCommand(
 					say(`${job.name} changed since it was confirmed: /schedule confirm ${job.name}`)
 					return
 				}
-				const answer = pauseJob(paths, job, verb === 'resume')
+				const answer = (await lifecycle()).pauseJob(paths, job, verb === 'resume')
 				say(answer.message)
 				return
 			}
@@ -863,7 +865,7 @@ export async function runScheduleCommand(
 				}
 				const where = locate(ref)
 				if (!where) return
-				say(disallow(where.at.paths, where.job.id, number, 'tui').message)
+				say((await lifecycle()).disallow(where.at.paths, where.job.id, number, 'tui').message)
 				return
 			}
 			case 'run': {
@@ -871,14 +873,14 @@ export async function runScheduleCommand(
 				if (!where) return
 				const { job } = where
 				const paths = where.at.paths
-				const asked = await askRunNow(paths, job.id)
+				const asked = await (await lifecycle()).askRunNow(paths, job.id)
 				say(
 					asked.kind === 'answered'
 						? asked.ok
 							? `${job.name} queued; /schedule shows it running.`
 							: asked.message
 						: asked.kind === 'unknown'
-							? runNowUnknown(job.name)
+							? (await lifecycle()).runNowUnknown(job.name)
 							: `The scheduler is not running; run it here with: namzu schedule run ${job.name}`,
 				)
 				return

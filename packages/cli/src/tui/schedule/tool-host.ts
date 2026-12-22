@@ -52,7 +52,6 @@ import {
 	describeChanges,
 	permissionsChanged,
 } from '../../schedule/changes.js'
-import { pauseJob, queueRunNow, runNowRefusal } from '../../schedule/commands/lifecycle.js'
 import { callEndpoint, readEndpoint } from '../../schedule/daemon/endpoint.js'
 import { callsCount } from '../../schedule/fire/calls.js'
 import { readRunResult } from '../../schedule/fire/result.js'
@@ -101,6 +100,9 @@ import { CLI_VERSION } from '../../version.js'
 import type { ScheduleReviewAnswer, ScheduleReviewRequest } from '../ScheduleReviewOverlay.js'
 import type { QuestionFn } from '../agent.js'
 import { SCHEDULE_RUN_QUESTION_PREFIX } from '../consent-timing.js'
+
+/** The scheduler's own steps, loaded when one is taken: no first screen needs them. */
+const lifecycle = () => import('../../schedule/commands/lifecycle.js')
 
 export interface ScheduleUi {
 	/** `NAMZU_HOME`. */
@@ -1001,7 +1003,7 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 			const target = findJob(paths(), job.name)
 			// Said before asking: a question about a run that cannot start would be a wasted one.
 			const refusal =
-				runNowRefusal(paths(), target) ??
+				(await lifecycle()).runNowRefusal(paths(), target) ??
 				((await schedulerAnswers(paths())) ? undefined : noScheduler(target.name))
 			if (refusal) throw new Error(forSurface(refusal, target.name))
 			const answer = await ui.ask(
@@ -1034,7 +1036,7 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 				throw new Error(
 					`"${job.name}" changed since you were asked, so it was not queued. Ask again.`,
 				)
-			const answer = await queueRunNow(paths(), job)
+			const answer = await (await lifecycle()).queueRunNow(paths(), job)
 			if (!answer.ok) throw new Error(forSurface(answer.message, job.name))
 			return {
 				message: `"${job.name}" is queued to run now. It has not finished; its result will be in its history.`,
@@ -1083,7 +1085,7 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 			const job = findJob(paths(), ref)
 			// Already off: whoever switched it off, and why, stays on record.
 			if (job.state === 'paused') return
-			const answer = pauseJob(paths(), job, false, { by: 'tool' })
+			const answer = (await lifecycle()).pauseJob(paths(), job, false, { by: 'tool' })
 			if (!answer.ok) throw new Error(answer.message)
 			ui.say(
 				`The model paused the scheduled job ${job.name}. /schedule resume ${job.name} starts it again.`,
@@ -1091,7 +1093,7 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 		},
 
 		async resume(ref) {
-			const answer = pauseJob(paths(), ref, true, { by: 'tool' })
+			const answer = (await lifecycle()).pauseJob(paths(), ref, true, { by: 'tool' })
 			if (!answer.ok) throw new Error(answer.message)
 		},
 

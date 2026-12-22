@@ -6,7 +6,6 @@
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describeSchedule, hostTimeZone } from '@namzu/sdk'
-import { pauseJob, performRemove, queueRunNow } from '../../schedule/commands/lifecycle.js'
 import { foldHistory, readHistory } from '../../schedule/store/history.js'
 import { confirmationHolds, readJob } from '../../schedule/store/jobs.js'
 import { readState } from '../../schedule/store/state.js'
@@ -19,6 +18,9 @@ import {
 } from './host-commands.js'
 import { openRunWords, serviceHomeNote } from './open-run.js'
 import type { EditField, ScreenEffect, ScreenJob } from './screen.js'
+
+/** The scheduler's own steps, loaded when one is taken: no first screen needs them. */
+const lifecycle = () => import('../../schedule/commands/lifecycle.js')
 
 export interface ScreenActionResult {
 	/** Shown on the screen. */
@@ -157,12 +159,13 @@ export async function runScreenEffect(
 						'It has finished. Give it a new time (e) to schedule it again, or run it once (r).',
 				}
 			// Switching off always works; switching on goes through the confirmation it needs.
-			if (job.state === 'active') return { notice: pauseJob(paths, job).message }
+			if (job.state === 'active')
+				return { notice: (await lifecycle()).pauseJob(paths, job).message }
 			if (job.state !== 'paused' || entry.needsConfirm || !confirmationHolds(job)) return confirm()
-			return { notice: pauseJob(paths, job, true).message }
+			return { notice: (await lifecycle()).pauseJob(paths, job, true).message }
 		}
 		case 'run':
-			return { notice: (await queueRunNow(paths, job)).message }
+			return { notice: (await (await lifecycle()).queueRunNow(paths, job)).message }
 		case 'confirm':
 			return confirm()
 		case 'apply':
@@ -176,7 +179,7 @@ export async function runScreenEffect(
 			// The question named what would be lost; anything new since then is asked about again.
 			if (busy && !entry.state.activeRun && !entry.state.deliveryPending?.length)
 				return { notice: 'A run started meanwhile. Press d again to remove it.' }
-			return { notice: (await performRemove(paths, job, state, busy)).message }
+			return { notice: (await (await lifecycle()).performRemove(paths, job, state, busy)).message }
 		}
 		case 'open':
 			return openRun(ctx, entry, effect.runId)

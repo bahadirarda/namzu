@@ -34,8 +34,8 @@ import {
 	startableByHand,
 } from '../schedule/store/state.js'
 import type { ScheduleHistoryRecord, ScheduleJob, ScheduleJobState } from '../schedule/types.js'
-import { withoutCommands } from './desktop-host-schedule-actions.js'
 import { serviceReason } from './desktop-host-schedule-service.js'
+import { withoutCommands } from './desktop-host-schedule-words.js'
 
 export { type DigestReader, settingsChanges }
 
