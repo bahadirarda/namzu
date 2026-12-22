@@ -9,7 +9,7 @@ Signing in to Claude or ChatGPT at a local terminal now finishes by itself: appr
 - ChatGPT: before, you copied a one-time code into the web page. Now the browser opens ChatGPT's sign-in page and returns to Namzu, on port 1455 or 1457. The one-time code is one key away (tab on the sign-in screen, `c` then enter in `namzu auth login codex`) and is still what you get over SSH, without a terminal, with `--no-browser`, and when no browser can be started.
 - Claude: before, Claude showed a code that you pasted back. Now the browser returns to Namzu on a local port. The code page is one key away in the same way, and is still what you get over SSH, without a terminal, with `--no-browser`, and when no browser can be started.
 
-While Namzu waits for the browser you can also paste the whole address it ended on, or the code.
+While Namzu waits for the browser you can also paste the whole address it ended on, or the code. Pasting the sign-in address itself or a stray word does not end the attempt. On Linux with no display, Namzu uses the code way, as over SSH.
 
 **Not yet confirmed against the real services.** Neither browser sign-in has been tried with a real account from Namzu. In particular, it is not proven that Claude's server accepts a `localhost` return address for this client. If its page refuses, press tab (or type `c`) to use the code page.
 

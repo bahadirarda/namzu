@@ -124,8 +124,8 @@ export function codexBrowserView(start: {
 	return {
 		url: start.url,
 		lead: start.listening
-			? `${opened(start.browserOpened)}; Namzu continues by itself. If it ends on a page that does not load, paste that address (or the code) below.`
-			: 'Ports 1455 and 1457 are in use, so Namzu cannot hear the browser. Approve the sign-in, then paste the address it ends on (or the code) below.',
+			? `${opened(start.browserOpened)}; Namzu continues by itself. If it ends on a page that does not load, paste that address (or the code) below and press enter.`
+			: 'Ports 1455 and 1457 are in use, so Namzu cannot hear the browser. Approve the sign-in, then paste the address it ends on (or the code) below and press enter.',
 		paste: true,
 		switchHint: 'tab use a one-time code',
 	}

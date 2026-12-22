@@ -38,11 +38,7 @@ import {
 	codexCredentialStillWorks,
 	requestCodexRefresh,
 } from './codex-oauth.js'
-import {
-	type CodexOAuthCredential,
-	codexCredentialFromTokens,
-	readCodexCredentialFile,
-} from './harness-credentials.js'
+import { type CodexOAuthCredential, readCodexCredentialFile } from './harness-credentials.js'
 import { CredentialRefreshRejectedError, CredentialWithdrawnError } from './oauth.js'
 import {
 	LOCK_ATTEMPTS,
@@ -170,18 +166,7 @@ export function createCodexHomeReader(
 			return resolved(
 				await spendAndSave(
 					{ lockPath: path, refreshToken: current.refreshToken ?? '' },
-					async () => {
-						const refreshed = await requestCodexRefresh(current, options)
-						// The refresh call stamps the successor with the account it was asked
-						// for, so a token that names another account is only visible in its claims.
-						const claimed = codexCredentialFromTokens({ accessToken: refreshed.accessToken })
-						if (claimed && claimed.accountId !== current.accountId) {
-							throw withdrawn(
-								'The refreshed sign-in belongs to a different account. Add this account again.',
-							)
-						}
-						return refreshed
-					},
+					() => requestCodexRefresh(current, options),
 					(refreshed) => publish(path, current, refreshed, now),
 				),
 			)

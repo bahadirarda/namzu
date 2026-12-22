@@ -462,6 +462,8 @@ export function parsePastedInput(input: string): {
 	if (/^https?:\/\//i.test(value)) {
 		try {
 			const url = new URL(value)
+			// The sign-in address itself, not the one the browser finished on: it carries `code=true`.
+			if (url.searchParams.has('code_challenge')) return {}
 			return {
 				code: url.searchParams.get('code') ?? undefined,
 				state: url.searchParams.get('state') ?? undefined,

@@ -49,6 +49,7 @@ import {
 	beginCodexBrowserLogin,
 	beginCodexDeviceLogin,
 	beginSubscriptionLogin,
+	browserReturnsHere,
 	clearAllStoredApiKeys,
 	clearAllStoredCredentials,
 	clearStoredApiKey,
@@ -59,7 +60,6 @@ import {
 	credentialsPath,
 	googleApiKeyPath,
 	isApiKeyLogoutTarget,
-	isRemoteShell,
 	listStoredApiKeyProviders,
 	locateStoredCodexCredential,
 	locateStoredSubscriptionCredential,
@@ -302,7 +302,7 @@ export const loginCommand: CommandDef = {
 		const print = (text: string) => ctx.formatter.print({ text })
 		const interactive = process.stdin.isTTY === true
 		// The browser can return here only from a browser on this machine.
-		const local = interactive && !flags.noBrowser && !isRemoteShell()
+		const local = interactive && !flags.noBrowser && browserReturnsHere()
 
 		if (flags.provider === 'codex') {
 			return runCodexLogin({ print, flags, input: process.stdin, local })

@@ -18,12 +18,16 @@ async function currentCodex(
 	const accessToken = detected.apiKey ?? ''
 	if (!codexCredentialIsDue({ accessToken, expiresAt: codex.expiresAt })) return detected
 	const current = await readCurrentCodexCredential(detected, signal)
-	if (!current) throw new CredentialWithdrawnError()
+	if (!current) {
+		throw new CredentialWithdrawnError(
+			'You are signed out of ChatGPT. Run /login to sign in again.',
+		)
+	}
 	return {
 		...detected,
 		apiKey: current.accessToken,
 		codex: {
-			origin: codex.origin,
+			...codex,
 			accountId: current.accountId,
 			expiresAt: codexCredentialFromTokens(current)?.expiresAt,
 		},

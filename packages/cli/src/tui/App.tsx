@@ -300,6 +300,7 @@ import {
 	beginCodexBrowserLogin,
 	beginCodexDeviceLogin,
 	beginSubscriptionLogin,
+	browserReturnsHere,
 	clearAllStoredApiKeys,
 	clearAllStoredCredentials,
 	clearStoredApiKey,
@@ -311,7 +312,6 @@ import {
 	describeAutomaticChoice,
 	googleApiKeyPath,
 	isApiKeyLogoutTarget,
-	isRemoteShell,
 	listStoredApiKeyProviders,
 	m365CredentialPath,
 	parsePastedInput,
@@ -359,6 +359,7 @@ import {
 	loadResumableConversation,
 	openSessions,
 	readConversationRecords,
+	recordAccountBound,
 	recordGeneratedTitle,
 	recordPermissionMode,
 	requireWritableConversation,
@@ -8542,7 +8543,7 @@ function AppBody({
 			cancelPendingLogin()
 			setPickerSignIn(null)
 			setPickerNotice(null)
-			const local = !attempt.useCode && !isRemoteShell()
+			const local = !attempt.useCode && browserReturnsHere()
 			const conclude = async (
 				outcome: LoginOutcome | CodexDeviceLoginOutcome,
 				signedIn: 'anthropic' | 'codex',
@@ -8812,6 +8813,22 @@ function AppBody({
 			}
 			const session = previousSessionRef.current
 			if (!session?.hasProvider || session === before) return
+			// Recorded now: quitting before the next message would otherwise resume on the old account.
+			if (olderAccount && (boundBefore?.id === olderAccount || recordedBefore === olderAccount)) {
+				try {
+					const sessions = sessionsRef.current
+					const scope = scopeRef.current
+					if (sessions && scope) {
+						await recordAccountBound(sessions, scope.sessionId, {
+							accountId: `${signedIn}:default`,
+							provider: signedIn,
+							reason: 'user_switch',
+						})
+					}
+				} catch {
+					// The next reply records it.
+				}
+			}
 			let endedAccount: string | undefined
 			if (olderAccount) {
 				try {
@@ -8888,12 +8905,21 @@ function AppBody({
 				}
 				if (signal?.aborted) return
 				if (signedOut) {
-					// The conversation goes on with the other program's sign-in, where there is one.
+					// The session is built again, so that nothing in it keeps the removed sign-in: a
+					// fallback holds its token. It goes on with the other program's sign-in where there
+					// is one. A primary with nothing else is left as it is and says so at its next reply.
 					const back = signedOut.filter((id) => hasBorrowedSignIn(findDetected(probe.detected, id)))
 					const prefs = savedPrefsRef.current
-					if (back.length === 0 || !prefs || !previousSessionRef.current?.hasProvider) return
 					setDetected(probe.detected)
-					if (prefs.providers.some((member) => back.some((id) => id === member.id))) {
+					if (!prefs || !previousSessionRef.current?.hasProvider) return
+					const gone = (id: string) => signedOut.some((out) => out === id)
+					const [primary, ...fallbacks] = prefs.providers
+					if (
+						!primary ||
+						!gone(primary.id) ||
+						back.some((id) => id === primary.id) ||
+						fallbacks.some((member) => gone(member.id))
+					) {
 						await hydrateSession(prefs, probe.detected, {
 							signal: appLifetime.signal,
 							keepEffort: true,

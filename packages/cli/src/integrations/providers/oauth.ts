@@ -53,6 +53,7 @@ import { OAUTH_CLIENT_ID, OAUTH_SCOPES, OAUTH_TOKEN_URL } from './identity.js'
 import { type AgentOAuthCredential, readAgentKeychainCredential } from './keychain.js'
 import {
 	SignInRenewalError,
+	noteDeadGrant,
 	renewSignIn,
 	renewalLockPath,
 	spendAndSave,
@@ -150,7 +151,7 @@ export interface OAuthMetadata {
 export class CredentialWithdrawnError extends Error {
 	override readonly name = 'CredentialWithdrawnError'
 
-	constructor(message = 'The subscription credential was removed while it was being refreshed.') {
+	constructor(message = 'You are signed out of Claude. Run /login to sign in again.') {
 		super(message)
 	}
 }
@@ -169,8 +170,8 @@ export class CredentialRefreshRejectedError extends Error {
 	override readonly name = 'CredentialRefreshRejectedError'
 	readonly code = 'invalid_grant' as const
 
-	constructor() {
-		super('The subscription refresh token is no longer usable. Sign in again with /login.')
+	constructor(service: 'Claude' | 'ChatGPT' = 'Claude') {
+		super(`${service} did not accept your sign-in. Run /login to sign in again.`)
 	}
 }
 
@@ -219,9 +220,18 @@ export async function ensureFreshAnthropicCredential(
 	const lockPath =
 		origin === 'keychain' ? undefined : renewalLockPath('claude', { source: sourcePath })
 
+	// A record that is gone was signed out: the copy in memory must not be spent. The Keychain entry
+	// is only borrowed, and a stopped distribution is not read at all.
+	const readOwned = (): AgentOAuthCredential => {
+		const record = read()
+		if (record) return record
+		if (origin === 'keychain' || wslDistro) return held
+		throw new CredentialWithdrawnError()
+	}
+
 	const renew = async (): Promise<AgentOAuthCredential> => {
 		// Read with the lock held: another process may have renewed it a moment ago.
-		let current = read() ?? held
+		let current = readOwned()
 		for (let attempt = 0; ; attempt++) {
 			if (!anthropicCredentialIsDue(current) || !current.refreshToken) return current
 			// A refresh may rotate the grant. Spend it only while the successor can be written;
@@ -257,6 +267,8 @@ export async function ensureFreshAnthropicCredential(
 				const latest = read()
 				if (!latest) throw error
 				if (sameOAuthCredential(latest, current)) {
+					// So that the next start does not put this sign-in ahead of one that works.
+					if (origin === 'stored') noteDeadGrant('claude', spent.refreshToken as string)
 					onRejected?.(current, error)
 					throw error
 				}
@@ -272,7 +284,7 @@ export async function ensureFreshAnthropicCredential(
 		lockPath,
 		signal,
 		stillUsable: () => {
-			const current = read() ?? held
+			const current = readOwned()
 			return stillWorks(current) ? current : undefined
 		},
 		run: renew,

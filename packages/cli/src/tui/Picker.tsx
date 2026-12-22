@@ -792,9 +792,12 @@ export function Picker({
 				setLoginEntry((current) => ({
 					...entry,
 					...(current?.view ? { view: current.view } : {}),
+					// Emptied: the next paste would otherwise be added to the refused one, unseen.
+					value: '',
 					status: 'typing',
-					problem:
-						'That value could not finish this sign-in. Check the address or code and try again.',
+					problem: entry.value.includes('code_challenge=')
+						? 'That is the sign-in address. Open it in your browser.'
+						: 'That value could not finish this sign-in. Check the address or code and try again.',
 				}))
 				return
 			}

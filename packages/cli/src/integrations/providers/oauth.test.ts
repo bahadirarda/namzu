@@ -141,6 +141,12 @@ function respondWithFreshToken(): void {
 describe('a refreshed credential is written back to its own store', () => {
 	it("to namzu's own store when that is where it came from", async () => {
 		respondWithFreshToken()
+		readStored.mockReturnValueOnce({
+			accessToken: 'cc-stale',
+			refreshToken: 'rt',
+			expiresAt: 0,
+			scopes: ['account:read'],
+		} as never)
 		await ensureFreshAnthropicToken('cc-stale', {
 			refreshToken: 'rt',
 			expiresAt: Date.now() - 1000,
@@ -263,6 +269,11 @@ describe('a refreshed credential is written back to its own store', () => {
 			},
 		})
 
+		readStored.mockReturnValueOnce({
+			accessToken: 'cc-stale',
+			refreshToken: 'rt',
+			expiresAt: 0,
+		} as never)
 		const token = await ensureFreshAnthropicToken('cc-stale', {
 			refreshToken: 'rt',
 			expiresAt: 0,
@@ -280,6 +291,11 @@ describe('a refreshed credential is written back to its own store', () => {
 			current: null,
 		} as never)
 
+		readStored.mockReturnValueOnce({
+			accessToken: 'cc-stale',
+			refreshToken: 'rt',
+			expiresAt: 0,
+		} as never)
 		await expect(
 			ensureFreshAnthropicToken('cc-stale', {
 				refreshToken: 'rt',
@@ -309,6 +325,11 @@ describe('a refreshed credential is written back to its own store', () => {
 		writeStored.mockImplementationOnce(() => {
 			throw new Error('could not prove the file private')
 		})
+		readStored.mockReturnValueOnce({
+			accessToken: 'cc-stale',
+			refreshToken: 'rt',
+			expiresAt: 0,
+		} as never)
 		await expect(
 			ensureFreshAnthropicToken('cc-stale', {
 				refreshToken: 'rt',
@@ -405,7 +426,7 @@ describe('refreshAgentOAuthToken', () => {
 
 		expect(error).toBeInstanceOf(CredentialRefreshRejectedError)
 		expect(error).toMatchObject({ code: 'invalid_grant' })
-		expect(String(error)).toContain('Sign in again with /login')
+		expect(String(error)).toContain('Run /login to sign in again')
 		expect(String(error)).not.toContain(secret)
 		expect(String(error)).not.toContain('rt-secret')
 	})
@@ -796,6 +817,11 @@ describe('ensureFreshAnthropicToken', () => {
 				}) as unknown as Response) as typeof fetch,
 		)
 
+		readStored.mockReturnValueOnce({
+			accessToken: 'cc-stale',
+			refreshToken: 'rt-cancelled',
+			expiresAt: 0,
+		} as never)
 		await expect(
 			ensureFreshAnthropicToken(
 				'cc-stale',

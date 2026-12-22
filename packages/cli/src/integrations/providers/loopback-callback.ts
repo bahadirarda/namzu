@@ -16,6 +16,8 @@ import { type IncomingMessage, type ServerResponse, createServer } from 'node:ht
 export const SIGN_IN_WAIT_MS = 10 * 60_000
 
 const MAX_CALLBACK_URL_LENGTH = 8_192
+/** Shorter than any code these services hand out. */
+const MIN_BARE_CODE_LENGTH = 16
 
 export type CallbackAnswer =
 	| { readonly kind: 'code'; readonly code: string }
@@ -43,6 +45,19 @@ export interface LoopbackCallbackOptions {
 /** A login over SSH: a browser on the person's machine cannot reach a listener here. */
 export function isRemoteShell(env: NodeJS.ProcessEnv = process.env): boolean {
 	return Boolean(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY)
+}
+
+/**
+ * Whether a browser here can come back to a listener: not over SSH, and not on a Linux with no
+ * display, where `xdg-open` starts and opens nothing. WSL uses the Windows browser.
+ */
+export function browserReturnsHere(
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+): boolean {
+	if (isRemoteShell(env)) return false
+	if (platform !== 'linux' || env.WSL_DISTRO_NAME || env.WSL_INTEROP) return true
+	return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY)
 }
 
 /** Compare two opaque values in constant time. */
@@ -268,6 +283,8 @@ export function browserAttempt<Outcome>(options: {
 		submit: (input) => {
 			const parsed = options.parse(input)
 			if (!parsed.code) return false
+			// A stray word is not a code, and trying it would end the attempt.
+			if (parsed.state === undefined && parsed.code.length < MIN_BARE_CODE_LENGTH) return false
 			if (parsed.state !== undefined && !sameState(parsed.state, options.state)) return false
 			const code = parsed.code
 			if (!taken) gotCode()

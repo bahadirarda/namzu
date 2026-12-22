@@ -3968,6 +3968,15 @@ export async function createAgentSession(
 								accountId: resolved.accountId,
 								...(resolved.expiresAt !== undefined ? { expiresAt: resolved.expiresAt } : {}),
 								origin: 'stored' as const,
+								reread: async (signal: AbortSignal) => {
+									const next = await (
+										accountsHandle as NonNullable<typeof accountsHandle>
+									).registry.resolve(found.id, signal)
+									return {
+										accessToken: next.accessToken,
+										...(next.accountId === undefined ? {} : { accountId: next.accountId }),
+									}
+								},
 							},
 						}
 					: {}),

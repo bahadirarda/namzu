@@ -70,6 +70,9 @@ export function explainFailure(
 	if (err instanceof StartupRefusal) return `${couldNot} ${err.message}`
 	// A settings file Windows would not let Namzu make private or replace: the reason and the step.
 	if (err instanceof UserConfigWriteError) return `${couldNot} ${err.sentence(homePath)}`
+	// Its `code` field would otherwise hide the one sentence the person needs.
+	if (err instanceof Error && err.name === 'CredentialRefreshRejectedError')
+		return `${couldNot} ${err.message}`
 	if (err instanceof SignInNotStartedError) return `${couldNot} ${homePath(err.message)}`
 	if (err instanceof CredentialStoreError)
 		return `${couldNot} Namzu could not confirm that the file is private to your account, so it did not write it${err.transient ? '; Windows did not answer, so try again in a moment' : '; another account has access that Namzu cannot remove'}. Details: ${homePath(err.message)}${/[.!?]$/.test(err.message) ? '' : '.'}`

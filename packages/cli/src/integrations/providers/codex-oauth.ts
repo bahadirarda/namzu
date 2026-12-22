@@ -17,6 +17,7 @@ import {
 import {
 	CHATGPT_NOT_RENEWED,
 	SignInRenewalError,
+	noteDeadGrant,
 	renewSignIn,
 	renewalLockPath,
 	spendAndSave,
@@ -127,7 +128,7 @@ export async function requestCodexRefresh(
 		if (response.status === 400 || response.status === 401) {
 			const failure = await refreshResponseBody(response, limit)
 			if (DEAD_GRANT_CODES.has(asRecord(failure?.error)?.code ?? failure?.error)) {
-				throw new CredentialRefreshRejectedError()
+				throw new CredentialRefreshRejectedError('ChatGPT')
 			}
 		}
 		if (response.status === 408 || response.status === 429 || response.status >= 500) {
@@ -145,6 +146,15 @@ export async function requestCodexRefresh(
 	}
 	const accessToken = body.access_token
 	const refreshToken = body.refresh_token
+	// The credential below is stamped with the account asked for, so a token that names another
+	// account is only visible in its claims.
+	const claimed =
+		typeof accessToken === 'string' ? codexCredentialFromTokens({ accessToken }) : null
+	if (claimed && claimed.accountId !== current.accountId) {
+		throw new CredentialWithdrawnError(
+			'The refreshed sign-in belongs to a different account. Add this account again.',
+		)
+	}
 	const refreshed =
 		typeof accessToken === 'string'
 			? codexCredentialFromTokens({
@@ -219,6 +229,9 @@ export async function ensureFreshStoredCodexCredential(
 				}
 				if (!(error instanceof CredentialRefreshRejectedError)) throw error
 				const latest = readStoredCodexCredential(home)
+				if (latest && sameCodexCredential(latest, current)) {
+					noteDeadGrant('chatgpt', spent.refreshToken ?? '', home)
+				}
 				if (!latest || sameCodexCredential(latest, current)) throw error
 				if (!codexCredentialIsDue(latest, now)) return latest
 				if (attempt === 1 || !latest.refreshToken || latest.refreshToken === current.refreshToken) {
@@ -251,7 +264,11 @@ function publishRefreshed(
 		throw new CredentialPublicationError({ cause: error })
 	}
 	if (!result.replaced) {
-		if (!result.current) throw new CredentialWithdrawnError()
+		if (!result.current) {
+			throw new CredentialWithdrawnError(
+				'You are signed out of ChatGPT. Run /login to sign in again.',
+			)
+		}
 		return result.current
 	}
 	return refreshed

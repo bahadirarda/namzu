@@ -54,6 +54,7 @@ import {
 	type ProviderRegistryEntry,
 	replaceCustomProviderEntries,
 } from './registry.js'
+import { isDeadGrant } from './sign-in-renewal.js'
 import { windowsHomeForDiscovery } from './windows-home.js'
 import { type WslLookup, noteWslPath, sharedWslHomes } from './wsl-credentials.js'
 
@@ -139,6 +140,10 @@ export interface DetectedProvider {
 		readonly accountId: string
 		readonly expiresAt?: number
 		readonly origin: 'codex-file' | 'stored'
+		/** Set for an `/auth` account: its current token, from its own folder. */
+		readonly reread?: (
+			signal: AbortSignal,
+		) => Promise<{ readonly accessToken: string; readonly accountId?: string }>
 	}
 	/** Exact owner file and optional Google Cloud billing project, never a Namzu project ID. */
 	readonly gemini?: {
@@ -219,15 +224,20 @@ export function signedInSubscriptionProviders(
 
 const DEFAULT_PROBE_TIMEOUT_MS = 300
 
-/** Whether a sign-in Namzu stored can still be used: it has not ended, or it can be renewed. */
+/**
+ * Whether a sign-in Namzu stored can still be used: it has not ended, or it can be renewed with a
+ * grant the service has not refused.
+ */
 function canStillSignIn(
+	kind: 'claude' | 'chatgpt',
 	credential: { readonly expiresAt?: number; readonly refreshToken?: string } | null,
+	home: string | undefined,
 ): boolean {
 	return (
 		credential !== null &&
 		(credential.expiresAt === undefined ||
 			credential.expiresAt - Date.now() > 60_000 ||
-			credential.refreshToken !== undefined)
+			(credential.refreshToken !== undefined && !isDeadGrant(kind, credential.refreshToken, home)))
 	)
 }
 
@@ -301,9 +311,11 @@ export async function discoverProviders(
 	// ended and cannot be renewed, and Namzu Desktop's sign-in on the Windows side, which this
 	// terminal only reads and which nobody signed in to here.
 	const storedClaudeAt = storedCredential ? locateStoredSubscriptionCredential(opts.home) : null
-	const storedClaudeFirst = canStillSignIn(storedCredential) && !storedClaudeAt?.shared
+	const storedClaudeFirst =
+		canStillSignIn('claude', storedCredential, opts.home) && !storedClaudeAt?.shared
 	const storedCodexAt = storedCodexCredential ? locateStoredCodexCredential(opts.home) : null
-	const storedCodexFirst = canStillSignIn(storedCodexCredential) && !storedCodexAt?.shared
+	const storedCodexFirst =
+		canStillSignIn('chatgpt', storedCodexCredential, opts.home) && !storedCodexAt?.shared
 	// One read for every provider that accepts a typed key, not one per provider.
 	const storedApiKeys: Readonly<Record<string, string>> = opts.skipStored
 		? {}

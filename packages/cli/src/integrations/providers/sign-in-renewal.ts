@@ -16,11 +16,12 @@
  */
 
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { AccountLockError, withAccountLock } from '@namzu/sdk'
 
-import { trackRenewal } from '../../renewal-state.js'
+import { trackRenewal, unsavedAnswers } from '../../renewal-state.js'
 import { namzuHomePath } from '../state/home.js'
 import { CredentialStoreError } from './credential-store.js'
 
@@ -62,6 +63,44 @@ export function renewalLockPath(
 		? `-${createHash('sha256').update(options.source).digest('hex').slice(0, 16)}`
 		: ''
 	return join(namzuHomePath(options.home), 'secrets', `${kind}-sign-in${tag}.refresh.lock`)
+}
+
+function deadGrantPath(kind: 'claude' | 'chatgpt', home?: string): string {
+	return join(namzuHomePath(home), 'secrets', `${kind}-sign-in.refused`)
+}
+
+function digest(value: string): string {
+	return createHash('sha256').update(value).digest('hex')
+}
+
+/**
+ * Remember, across launches, that the service refused the stored sign-in's refresh token for good.
+ * Only a digest is kept, so a new sign-in does not match it.
+ */
+export function noteDeadGrant(
+	kind: 'claude' | 'chatgpt',
+	refreshToken: string,
+	home?: string,
+): void {
+	const path = deadGrantPath(kind, home)
+	try {
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+		writeFileSync(path, digest(refreshToken), { mode: 0o600 })
+	} catch {
+		// Without the note the next launch tries the grant once more, which is all it costs.
+	}
+}
+
+export function isDeadGrant(
+	kind: 'claude' | 'chatgpt',
+	refreshToken: string,
+	home?: string,
+): boolean {
+	try {
+		return readFileSync(deadGrantPath(kind, home), 'utf8') === digest(refreshToken)
+	} catch {
+		return false
+	}
 }
 
 /** Give the caller back at its cancel; the work goes on. */
@@ -128,10 +167,17 @@ function storeRefusal(error: unknown): CredentialStoreError | undefined {
 	return cause instanceof CredentialStoreError ? cause : undefined
 }
 
-/** Whether the store was only busy, so that asking again is worth it. */
+/** A file system failure, bare or as the cause: the other products' files are written without the store. */
+function fileFailure(error: unknown): boolean {
+	const cause = (error as Error | null)?.cause ?? error
+	return typeof (cause as NodeJS.ErrnoException | null)?.syscall === 'string'
+}
+
+/** Whether the failure may pass, so that asking again is worth it. */
 function mayPass(error: unknown): boolean {
 	const refusal = storeRefusal(error)
-	return refusal !== undefined && (refusal.transient || refusal.reason === 'lock-held')
+	if (refusal === undefined) return fileFailure(error)
+	return refusal.transient || refusal.reason === 'lock-held'
 }
 
 async function insist<T>(operation: () => T, pauses: readonly number[]): Promise<T> {
@@ -165,9 +211,6 @@ export async function storeProblem(check: () => void): Promise<SignInRenewalErro
 	}
 }
 
-/** Answers that could not be saved yet, by the sign-in and the refresh token they were got with. */
-const unsavedAnswers = new Map<string, () => unknown>()
-
 /**
  * Send the renewal request and save its answer, whatever the caller does meanwhile. `save` compares
  * what is stored and writes; a store that is only busy is tried again. An answer the store still
@@ -191,7 +234,7 @@ export function spendAndSave<Answer, T>(
 			if (id) unsavedAnswers.delete(id)
 			return saved
 		} catch (error) {
-			if (id && storeRefusal(error)) unsavedAnswers.set(id, write)
+			if (id && (storeRefusal(error) || fileFailure(error))) unsavedAnswers.set(id, write)
 			throw error
 		}
 	}
