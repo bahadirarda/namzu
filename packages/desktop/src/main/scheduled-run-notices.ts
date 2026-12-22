@@ -63,7 +63,11 @@ function stopsOf(job: ScheduleJobSummaryAnswer): TaskStop[] {
 				'needs-you',
 				'Cannot run: its folder’s settings changed. Review and confirm it.',
 			)
-		if (job.blocked?.kind === 'watch') stop('watch', 'failed', 'Its watch is on hold.', true)
+		if (job.blocked?.kind === 'watch') {
+			if (job.blocked.confirm)
+				stop('watch', 'needs-you', 'Cannot watch: its tool server changed. Review and confirm it.')
+			else stop('watch', 'failed', 'Its watch is on hold.', true)
+		}
 		if (job.blocked?.kind === 'gate')
 			stop('gate', 'failed', 'Its check cannot start, so it is not running.', true)
 	}

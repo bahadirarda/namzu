@@ -84,7 +84,9 @@ export function blockedNotice(
 ): { chip: Chip; banner: string; line: string; review: boolean } | undefined {
 	const blocked = job.blocked
 	if (!blocked || (job.state !== 'active' && job.state !== 'paused')) return undefined
-	const because = blocked.detail ? ` ${blocked.detail.replace(/[.\s]+$/, '')}.` : ''
+	// The engine's line, without the words the banner has already said.
+	const why = blocked.detail?.replace(/^the gate could not start: /i, '').replace(/[.\s]+$/, '')
+	const because = why ? ` ${sentence(why)}.` : ''
 	switch (blocked.kind) {
 		case 'settings': {
 			const banner = `This folder’s Namzu settings changed since you confirmed the task${blocked.detail ? ` (${blocked.detail})` : ''}. It does not run until you confirm it again.`
@@ -96,6 +98,16 @@ export function blockedNotice(
 			}
 		}
 		case 'watch': {
+			if (blocked.confirm) {
+				const banner =
+					'The tool server this task watches changed since you confirmed it. It does not watch until you confirm it again.'
+				return {
+					chip: { label: 'Watch on hold', tone: 'bad', title: banner },
+					banner,
+					line: 'Its watched tool server changed. Review and confirm it.',
+					review: true,
+				}
+			}
 			const banner = `It is not watching right now.${because} Namzu keeps trying.`
 			return {
 				chip: { label: 'Watch on hold', tone: 'warn', title: banner },
@@ -114,6 +126,11 @@ export function blockedNotice(
 			}
 		}
 	}
+}
+
+/** The next time the task will run; none while a changed setting would stop that run. */
+export function nextRunAt(job: ScheduleJobSummaryAnswer): string | undefined {
+	return job.state === 'active' && job.blocked?.kind !== 'settings' ? job.nextFireAt : undefined
 }
 
 /** The small chips Namzu adds beside the status: what the task is made of, and what it needs. */
@@ -343,8 +360,8 @@ export function metaLines(job: ScheduleJobSummaryAnswer, now: Date): MetaLine[] 
 			tone: 'warn',
 		})
 	else if (job.activeRun?.status === 'running') lines.push({ icon: 'clock', text: 'Running now' })
-	if (job.nextFireAt && job.state === 'active')
-		lines.unshift({ icon: 'clock', text: `Next run ${futureTime(job.nextFireAt, now)}` })
+	const next = nextRunAt(job)
+	if (next) lines.unshift({ icon: 'clock', text: `Next run ${futureTime(next, now)}` })
 	if (job.lastRun) {
 		const why =
 			(job.lastRun.status === 'skipped' || isLostRun(job.lastRun)) && job.lastRun.reason
@@ -636,13 +653,14 @@ const UNMATCHED = {
 
 /** The Details column: when, folder, permissions, gate, budget, failures, notices, model, made. */
 export function detailRows(job: ScheduleJobDetailAnswer, now: Date): DetailRow[] {
+	const upcoming = nextRunAt(job)
 	const rows: DetailRow[] = []
 	rows.push({
 		label: 'When',
 		lines: [
 			{ text: sentence(job.schedule) },
 			{
-				text: `${job.tz}${job.nextFireAt && job.state === 'active' ? ` · next ${futureTime(job.nextFireAt, now)}` : ''}`,
+				text: `${job.tz}${upcoming ? ` · next ${futureTime(upcoming, now)}` : ''}`,
 				muted: true,
 			},
 		],

@@ -43,6 +43,8 @@ export interface ScheduleBlockedAnswer {
 	kind: 'settings' | 'watch' | 'gate'
 	/** What changed, or why, in one line. */
 	detail?: string
+	/** A watch whose server changed: reviewing and confirming the task puts it right. */
+	confirm?: true
 }
 
 export interface ScheduleJobSummaryAnswer {
@@ -308,7 +310,13 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 		...(r.kind === 'script' || r.kind === 'script+agent' ? { kind: r.kind } : {}),
 		...(r.gated === true ? { gated: true as const } : {}),
 		...(blockedKind
-			? { blocked: { kind: blockedKind, ...(blockedDetail ? { detail: blockedDetail } : {}) } }
+			? {
+					blocked: {
+						kind: blockedKind,
+						...(blockedDetail ? { detail: blockedDetail } : {}),
+						...(blocked?.confirm === true ? { confirm: true as const } : {}),
+					},
+				}
 			: {}),
 		...(r.form === true ? { form: true as const } : {}),
 		...(notify

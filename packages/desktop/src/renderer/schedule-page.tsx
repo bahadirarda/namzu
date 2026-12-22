@@ -54,6 +54,7 @@ import {
 	listView,
 	metaLines,
 	needsAttention,
+	nextRunAt,
 	runButtonLabel,
 	runFacts,
 	runStatus,
@@ -1291,7 +1292,7 @@ function DetailPage({
 						))}
 						<span>
 							{sentence(job.schedule)}
-							{job.nextFireAt && job.state === 'active'
+							{nextRunAt(job)
 								? ` · ${metaLines(job, now).find((line) => line.text.startsWith('Next run'))?.text ?? ''}`
 								: ''}
 						</span>

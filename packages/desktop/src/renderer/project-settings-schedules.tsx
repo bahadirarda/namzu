@@ -4,7 +4,7 @@ import type { ScheduleJobSummaryAnswer } from '../shared/schedule-protocol.js'
 import { notify } from './notify.js'
 import { ProjectGroup } from './project-settings-group.js'
 import type { ProjectSectionProps } from './project-settings-sections.js'
-import { controlsFor, scheduleParts, statusChip } from './schedule-model.js'
+import { blockedNotice, controlsFor, scheduleParts, statusChip } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { ChipView, ConfirmDialog, CreateDialog, Switch } from './schedule-page.js'
 import { jobsInScope } from './schedule-project.js'
@@ -109,6 +109,7 @@ export function ProjectSettingsSchedules({ projectId, close }: ProjectSectionPro
 						{jobs.map((job) => {
 							const controls = controlsFor(job)
 							const parts = scheduleParts(job)
+							const blocked = blockedNotice(job)
 							return (
 								<li key={job.id} className="project-schedules-row" data-state={job.state}>
 									<button
@@ -119,6 +120,7 @@ export function ProjectSettingsSchedules({ projectId, close }: ProjectSectionPro
 									>
 										<span className="project-schedules-name">{job.name}</span>
 										<ChipView chip={statusChip(job)} />
+										{blocked && <ChipView chip={blocked.chip} />}
 										<span className="project-schedules-when">{parts.when}</span>
 									</button>
 									<div className="project-schedules-controls">
