@@ -36,12 +36,22 @@ export function isAutoResumable(event: SessionEvent): event is Paused {
 	return asked === undefined || asked <= AUTO_RESUME_MAX_ASKED_MS
 }
 
-/** A pause nothing will resume on its own because a tool ran says so in the words the screen shows. */
+/**
+ * A paused turn's words, for a live view and for saved history: one nothing will resume on its
+ * own because a tool ran says so.
+ */
+export function pausedWords(message: string, replayRisk: unknown): string {
+	return replayRisk === 'hosted_tool'
+		? `${message.replace(/[.\s]+$/u, '')}. ${NOT_ASKED_AGAIN}`
+		: message
+}
+
 function withRefusalToRepeat(event: SessionEvent): SessionEvent {
 	if (event.type !== 'turn_paused' || !event.failure) return event
-	if (event.providerError?.replayRisk !== 'hosted_tool') return event
-	const message = `${event.failure.message.replace(/[.\s]+$/u, '')}. ${NOT_ASKED_AGAIN}`
-	return { ...event, failure: { ...event.failure, message } }
+	const message = pausedWords(event.failure.message, event.providerError?.replayRisk)
+	return message === event.failure.message
+		? event
+		: { ...event, failure: { ...event.failure, message } }
 }
 
 /** The wait before automatic resume number `attempt` (0 for the first); the provider's own delay wins when longer. */

@@ -151,6 +151,7 @@ import {
 	readSkillFile,
 	skillFiles,
 } from '../skills/desktop-catalog.js'
+import { pausedWords } from './acp-auto-resume.js'
 import { ANSWER_QUESTION_METHOD } from './acp-desktop-question.js'
 import type { CliHarnessRuntime } from './acp-harness.js'
 import type { CliAcpRuntime } from './acp.js'
@@ -976,9 +977,12 @@ function historyWork(
 				turn.status = 'paused'
 				turn.reason = 'paused'
 				turn.failure = toAcpTurnFailure(record)
-				turn.error = (record.failure?.message || (record.providerError ? record.reason : undefined))
+				const words = (
+					record.failure?.message || (record.providerError ? record.reason : undefined)
+				)
 					?.trim()
-					.slice(0, 4000)
+					.slice(0, 3900)
+				turn.error = words && pausedWords(words, record.providerError?.replayRisk)
 			} else if (record.type === 'turn_resuming') {
 				turn.status = 'interrupted'
 				turn.reason = 'interrupted'
