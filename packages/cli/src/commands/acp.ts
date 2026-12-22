@@ -4488,7 +4488,9 @@ export function createCliAcpRuntime(
 										draws?.ink,
 									),
 									...(standing ? [standing] : []),
-									...(resume ? [screenResumeInstructions(resume)] : []),
+									...(resume
+										? [screenResumeInstructions(resume, computerSessions.get(sessionId) === 'full')]
+										: []),
 								].join('\n'),
 								resume?.unfinished ? screenResumeBrief : undefined,
 								// the live session opens every session at this level, and lists the function keys it can press.
