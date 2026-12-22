@@ -158,6 +158,13 @@ export class ScreenVoiceFeedback {
 			this.set('stalled')
 	}
 
+	/** A command came back: what was heard has its reply, though no words came. */
+	answered() {
+		// Still being said: no wait starts once it falls quiet. What is said after a pause waits anew.
+		if (this.state === 'audio') this.suppressReply = true
+		else if (this.state) this.reset()
+	}
+
 	reset() {
 		this.meter(0)
 		clearTimeout(this.timer)

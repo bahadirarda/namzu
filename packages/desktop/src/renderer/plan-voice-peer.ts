@@ -53,8 +53,8 @@ const RESULT_CODES: ReadonlySet<string> = new Set([
 
 /**
  * One result in the live service's shape: the command, its status, a code of the live service's set for anything but
- * success, and the host's clock only on success. It never carries words. A click's receipt never
- * carries the host's own code either: its status alone picks the code.
+ * success, and the host's clock only on success. Only a native command's result carries words. A
+ * click's receipt never carries the host's own code either: its status alone picks the code.
  */
 function wireResult(
 	{ commandId, status, code, timestamp, output }: ScreenClickResult,
@@ -67,6 +67,8 @@ function wireResult(
 			...(typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp >= 0
 				? { timestamp }
 				: {}),
+			// What the person did to the drawings meanwhile, which only this result can tell.
+			...(native && output ? { output } : {}),
 		}
 	const fallback =
 		status === 'interrupted'
@@ -441,6 +443,8 @@ export class PlanVoicePeer {
 	private screenDisconnectTimer?: ReturnType<typeof setTimeout>
 	private stopMicrophoneWatch?: () => void
 	private stopDeviceWatch?: () => void
+	/** Looks at the default microphone again, as when the devices change. */
+	private followDefault?: () => void
 	private microphoneSender?: RTCRtpSender
 	/** Where the microphone is attached. */
 	private audioSender?: RTCRtpSender
@@ -569,7 +573,11 @@ export class PlanVoicePeer {
 			})
 		}
 		devices.addEventListener('devicechange', changed)
-		this.stopDeviceWatch = () => devices.removeEventListener('devicechange', changed)
+		this.followDefault = changed
+		this.stopDeviceWatch = () => {
+			this.followDefault = undefined
+			devices.removeEventListener('devicechange', changed)
+		}
 		// One taken over from a lost connection may have been left behind meanwhile.
 		changed()
 	}
@@ -642,9 +650,18 @@ export class PlanVoicePeer {
 			release(stream)
 			return again(MICROPHONE_RETRY_MS)
 		}
+		// The default can change again while this one opens, and that change is not waited for twice.
+		const latest = current && (await defaultMicrophone())
+		if (this.closed || this.replacement !== wait) return release(stream)
+		if (current && latest && latest.key !== current.key) {
+			release(stream)
+			return again(0)
+		}
 		this.endReplacement()
 		if (current) openedOn.set(stream, current.key)
 		await this.useMicrophone(stream, next, withScreen)
+		// One that came while it was put in place.
+		if (!this.closed) this.followDefault?.()
 	}
 
 	/** Puts another microphone in the old one's place: the sender, the watch and the turn meter. */

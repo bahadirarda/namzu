@@ -34,7 +34,8 @@ const panel: ControlBarApi = {
 		return call('send', text, dictation)
 	},
 	close: () => ipcRenderer.send('control-bar:close'),
-	draftPresence: (present) => ipcRenderer.send('control-bar:draft-presence', present === true),
+	draftPresence: (present, typing) =>
+		ipcRenderer.send('control-bar:draft-presence', present === true, typing === true),
 	keepDraft: (text) => ipcRenderer.send('control-bar:draft', text),
 	stop: () => ipcRenderer.send('control-bar:stop'),
 	resize: (height) => ipcRenderer.send('control-bar:resize', height),
@@ -68,6 +69,7 @@ const panel: ControlBarApi = {
 					listen<ScreenInspection>('control-bar:screen-inspect', listener),
 				onScreenClickResult: (listener) =>
 					listen<ScreenClickResult>('control-bar:screen-click-result', listener),
+				onScreenVoiceActed: (listener) => listen<void>('control-bar:screen-voice-acted', listener),
 				onScreenInputNotice: (listener) =>
 					listen<ScreenInputNotice>('control-bar:screen-input-notice', listener),
 				screenPictureGap: (sessionId) =>
@@ -80,6 +82,8 @@ const panel: ControlBarApi = {
 				onScreenVoiceLost: (listener) => listen('control-bar:screen-voice-lost', listener),
 				screenVoiceAsk: (text: string) => call<ScreenInput>('screen-voice-ask', text),
 				screenVoiceType: (text: string) => call<ScreenInput>('screen-voice-type', text),
+				screenVoiceTyped: (eventId: string) =>
+					ipcRenderer.send('control-bar:screen-voice-typed', eventId),
 				onScreenVoiceAnswer: (listener) =>
 					listen<{ eventId: string; answered: boolean }>(
 						'control-bar:screen-voice-answer',

@@ -496,6 +496,7 @@ export class ControlBarVoiceController {
 		const request = await this.api.screenVoiceType(text)
 		if (!active() || signal.aborted || run.peer !== peer) return false
 		if (request.text !== text || !peer.type(request)) return false
+		this.api.screenVoiceTyped?.(request.eventId)
 		run.feedback?.reset()
 		run.typedTurn?.()
 		return true
@@ -1091,6 +1092,14 @@ export class ControlBarVoiceController {
 			})
 			if (unsubscribeClick)
 				run.screenEvents.signal.addEventListener('abort', () => unsubscribeClick(), {
+					once: true,
+				})
+			// A command that ran is the reply to what was said, also with no words and nothing shown.
+			const unsubscribeActed = this.api.onScreenVoiceActed?.(() => {
+				if (this.current === run) run.feedback?.answered()
+			})
+			if (unsubscribeActed)
+				run.screenEvents.signal.addEventListener('abort', () => unsubscribeActed(), {
 					once: true,
 				})
 			const unsubscribeNotice = this.api.onScreenInputNotice?.((notice) => {

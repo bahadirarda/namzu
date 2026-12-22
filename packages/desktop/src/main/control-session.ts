@@ -114,6 +114,7 @@ function windowCause(result: string | undefined): UnverifiedVoiceCause {
 }
 
 const uncertainPress = 'I couldn’t verify the click. Check the control before trying again.'
+const unfinishedTask = 'The task could not finish.'
 
 /** Refusals and unconfirmed actions of a window report. A live session says nothing of them on the
  * bar: the voice model gets the result and looks again, and the cause is recorded. */
@@ -492,7 +493,7 @@ export class ControlSession {
 				this.host.settled?.()
 				this.paint({
 					running: false,
-					...(this.live && !this.fieldDraft ? {} : { error: this.unverifiedInput() }),
+					...(this.live ? {} : { error: this.unverifiedInput() }),
 				})
 				this.noteUnverified('voiceReceiptInterrupted')
 				this.host.finished?.('unverified')
@@ -510,12 +511,19 @@ export class ControlSession {
 				(stopReason === 'cancelled'
 					? TASK_STOPPED
 					: stopReason !== 'end_turn'
-						? 'The task could not finish.'
+						? unfinishedTask
 						: warning)
 			// Cursor, inline result and recall share one admission decision.
 			if (issue) {
 				this.host.settled?.()
-				const quiet = this.live && (issue === warning || liveRepeatRefusals.has(issue))
+				// Nor how a task ended, stopped or not: the person knows they stopped it, and the model hears
+				// the rest.
+				const quiet =
+					this.live &&
+					(issue === warning ||
+						issue === TASK_STOPPED ||
+						issue === unfinishedTask ||
+						liveRepeatRefusals.has(issue))
 				this.paint({ running: false, ...(quiet ? {} : { error: issue }) })
 				this.host.finished?.('failed')
 				return
@@ -525,7 +533,7 @@ export class ControlSession {
 				this.host.settled?.()
 				this.paint({
 					running: false,
-					...(this.live && !this.fieldDraft
+					...(this.live
 						? {}
 						: {
 								error: this.selection ? this.unverifiedInput() : 'The task ended without a result.',

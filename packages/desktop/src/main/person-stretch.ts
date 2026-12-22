@@ -36,6 +36,11 @@ export interface PersonUse {
 	}[]
 }
 
+/** How far the helper's time of a press may be from this app's own reading of it. */
+const OWN_PRESS_SECONDS = 0.15
+/** As long as a panel may be dragged. */
+const OWN_PRESS_LONGEST_SECONDS = 31
+
 type ScopeUse = Partial<Record<PersonScope, { since: number; latest: number; count: number }>>
 
 /**
@@ -58,6 +63,11 @@ export class PersonStretch {
 		| { since: number; latest: number; actions: number; escapes: number; scopes: ScopeUse }
 		| undefined
 
+	/** Input no newer than this begins no stretch. */
+	private floor = Number.NEGATIVE_INFINITY
+	/** While the person presses a control of this app's own, and a moment either side. */
+	private own?: { readonly from: number; until: number }
+
 	constructor(
 		private readonly on: {
 			readonly began: () => void
@@ -67,6 +77,22 @@ export class PersonStretch {
 		},
 		private readonly seconds: () => number = monotonicSeconds,
 	) {}
+
+	/** Words typed in the bar were sent. The stretch that typed them is over without being told, and
+	 * their next action begins a new one. */
+	restart(): void {
+		this.open = undefined
+		this.floor = this.seconds()
+	}
+
+	/** The person's button went down on a control of this app's own, or came up: that press is no use
+	 * of what the session acts on. */
+	ownPress(down: boolean): void {
+		const now = this.seconds()
+		// A release that is never seen does not excuse what comes long after.
+		if (down) this.own = { from: now - OWN_PRESS_SECONDS, until: now + OWN_PRESS_LONGEST_SECONDS }
+		else if (this.own) this.own.until = Math.min(this.own.until, now + OWN_PRESS_SECONDS)
+	}
 
 	/** `escapes`: the Escape presses counted so far, read with `person`. */
 	read(person: PersonActivity, escapes: number): void {
@@ -78,7 +104,8 @@ export class PersonStretch {
 		const now = this.seconds()
 		const at = now - person.ageMs / 1000
 		if (!this.open) {
-			if (!more) return
+			if (!more || at <= this.floor) return
+			if (this.own && at >= this.own.from && at <= this.own.until) return
 			this.open = { since: at, latest: at, actions: 0, escapes: 0, scopes: {} }
 			this.on.began()
 		} else if (more || person.acting) this.on.continued()

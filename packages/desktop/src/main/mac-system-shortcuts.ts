@@ -16,6 +16,11 @@ const KEYS: Readonly<Record<string, string>> = {
 	Insert: 'help',
 }
 
+/** Keys an accelerator can name that a Mac keyboard has no code for. */
+const NOT_ON_A_MAC = /^F2[1-4]$/
+
+const onAMac = (accelerator: string) => !NOT_ON_A_MAC.test(accelerator.split('+').at(-1) ?? '')
+
 function macShortcut(accelerator: string): MacShortcut {
 	const parts = accelerator.split('+')
 	const key = parts.pop() as string
@@ -44,6 +49,8 @@ export class MacSystemShortcuts {
 		const taken = this.known.get(accelerator)
 		if (taken === false) return
 		const keys = shortcutLabel(accelerator, true)
+		if (!onAMac(accelerator))
+			return `${keys} cannot be used on this Mac, so it is not registered. Choose other keys.`
 		return taken
 			? `${keys} is a macOS shortcut, so it is not registered. Choose other keys.`
 			: `${keys} is not registered yet. It is once Namzu Computer Use is set up and can tell that macOS does not use these keys.`
@@ -51,10 +58,13 @@ export class MacSystemShortcuts {
 
 	/** Asks about the keys not known yet. True when something was learned. */
 	async check(accelerators: readonly string[]): Promise<boolean> {
-		const asked = [...new Set(accelerators)].filter(
+		const fresh = [...new Set(accelerators)].filter(
 			(keys) => isAccelerator(keys) && !this.known.has(keys) && !this.asking.has(keys),
 		)
-		if (!asked.length) return false
+		// Decided here: one key the helper cannot name would fail the question about all the others.
+		for (const keys of fresh) if (!onAMac(keys)) this.known.set(keys, true)
+		const asked = fresh.filter(onAMac)
+		if (!asked.length) return fresh.length > 0
 		for (const keys of asked) this.asking.add(keys)
 		try {
 			const taken = await this.read(asked.map(macShortcut))

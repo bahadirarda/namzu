@@ -3,6 +3,9 @@ import type { TaskOutcome } from './control-session.js'
 
 const KEPT_STEPS = 12
 const MAX_WORDS = 600
+/** What the person typed is kept whole: a successor goes on with it, and its end can be what limits
+ * it. The bar takes no more than this. */
+const MAX_TYPED = 4000
 const TYPED_EXCERPT = 80
 /** A command this close before the loss means the work was probably still going. */
 const RECENT_MS = 15_000
@@ -78,12 +81,12 @@ export class LiveRecap {
 
 	/** A typed question the session has not answered yet. */
 	asked(question: string): void {
-		this.question = line(question)
+		this.question = line(question, MAX_TYPED)
 	}
 
 	/** Words the person typed for the live work. */
 	requested(text: string): void {
-		this.request = line(text)
+		this.request = line(text, MAX_TYPED)
 		this.touch()
 	}
 

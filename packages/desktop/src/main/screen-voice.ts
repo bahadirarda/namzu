@@ -352,6 +352,8 @@ interface Output {
 	clickResult?(result: ScreenClickResult): void
 	/** Tells the live model that the person used the computer, once for each stretch of use. */
 	inputNotice?(notice: ScreenInputNotice): void
+	/** A native command got its result: the service was answered, whether or not anything is shown. */
+	acted?(): void
 	/** One key or wheel input on the shared screen, outside any task. Present with Full access only. */
 	liveInput?(input: LiveInputRequest, signal: AbortSignal): Promise<LiveInputReply>
 	/** Settles once no task or click of this session is running. */
@@ -517,6 +519,8 @@ export class ScreenVoice {
 	private sceneRevision = 0
 	/** The commands whose label is shown while its words arrive. */
 	private readonly previews = new Set<string>()
+	/** Labels that were still arriving when the person closed the panel they are on. */
+	private readonly closedLabels = new Set<string>()
 	/** Where the pen, highlighter and eraser are. */
 	private readonly ink = new LiveInk()
 	/** Native commands whose turn has come and is not over. */
@@ -552,8 +556,10 @@ export class ScreenVoice {
 	private lease?: number
 	/** The mouse button held, by the events layer's number of the drag it began. */
 	private button?: { readonly drag: number }
+	/** The drag whose press or move did not succeed, until its release. */
+	private refusedDrag?: number
 	/** A release under way, which the next input waits for. */
-	private releasing?: Promise<unknown>
+	private releasing?: Promise<boolean>
 	voiceNote?: ControlBarState['voiceNote']
 	view?: ControlBarState
 	constructor(private readonly host: Output) {}
@@ -1470,6 +1476,7 @@ export class ScreenVoice {
 	) {
 		if (!label) return this.dropPreview(id)
 		if (this.closed || this.answeredCommands.has(id) || !this.host.preview) return
+		if (this.closedLabels.has(id)) return
 		this.previews.add(id)
 		const key = previewKey(id)
 		this.host.preview(
@@ -1524,6 +1531,11 @@ export class ScreenVoice {
 			]
 			return
 		}
+		if (change.kind === 'closed')
+			for (const key of change.keys) {
+				const id = previewed(key)
+				if (id !== undefined && this.previews.delete(id)) this.closedLabels.add(id)
+			}
 		const note =
 			change.kind === 'closed'
 				? 'The person closed a panel you drew, with the labels on it.'
@@ -1733,9 +1745,9 @@ export class ScreenVoice {
 				if (this.host.targetIssue?.()) return
 				const text = screenReply(value.kind === 'reply' ? value.text : value.question)
 				this.answerCommand(this.answeringCommand, 'succeeded')
-				// A reply that claims what nothing confirmed is not shown.
-				if (!text || panelActionWarning(text)) return
-				this.voiceNote = { id: randomUUID(), text }
+				if (!text) return
+				// In place of a reply that claims what nothing confirmed, what to check is said.
+				this.voiceNote = { id: randomUUID(), text: panelActionWarning(text) ?? text }
 				this.host.refresh()
 				return
 			}
@@ -2088,8 +2100,9 @@ export class ScreenVoice {
 			this.noteDraft(reason)
 			this.settleDraft(command, unsent ? 'failed' : undefined)
 			this.reset()
-			if (this.host.available() && !this.host.working?.())
-				this.view = { running: false, error: draftRefusal(reason) }
+			const line = this.draftLine(reason)
+			if (line && this.host.available() && !this.host.working?.())
+				this.view = { running: false, error: line }
 			this.host.refresh()
 		}
 		// While the field check runs, a press may be on its way: an expiry then is never answered.
@@ -2297,6 +2310,18 @@ export class ScreenVoice {
 		this.noteDraft(`voiceDraftAnswered.${status}`)
 	}
 
+	/** What the bar says of a draft that did not go in. With actions of its own, only what the person has
+	 * to set right on the Mac: the model has the result of the rest, and the cause is recorded. */
+	private draftLine(reason: VoiceTurnIssue): string | undefined {
+		if (
+			this.automaticActions &&
+			reason !== 'voiceDraftPermissions' &&
+			reason !== 'voiceDraftHelper'
+		)
+			return
+		return draftRefusal(reason)
+	}
+
 	private noteDraft(word: VoiceDraftRoute | DraftRefusal) {
 		try {
 			this.host.draftRoute?.(word)
@@ -2315,9 +2340,13 @@ export class ScreenVoice {
 		const error = text && panelActionWarning(text)
 		if (!text || error) {
 			this.last = undefined
-			// The person who typed a question is told that it got no answer. A spoken reply that cannot
-			// be shown, or that claims what nothing confirmed, is left out.
-			this.view = asked ? { running: false, error: error || 'Please ask again.' } : undefined
+			// A claim nothing confirmed is left out, and what to check is said in its place. The person who
+			// typed a question is told that it got no answer.
+			this.view = error
+				? { running: false, error }
+				: asked
+					? { running: false, error: 'Please ask again.' }
+					: undefined
 		} else if (value.kind === 'clarify') {
 			this.last = undefined
 			this.view = { running: false, result: text, replyId: randomUUID() }
@@ -2329,7 +2358,7 @@ export class ScreenVoice {
 			const warning = joined && panelActionWarning(joined)
 			if (warning) {
 				this.last = undefined
-				this.view = asked ? { running: false, error: warning } : undefined
+				this.view = { running: false, error: warning }
 			} else {
 				this.last = { at, text: result, turn: this.startedTurn }
 				this.view = { running: false, result, replyId: randomUUID() }
@@ -2433,13 +2462,13 @@ export class ScreenVoice {
 			const reason = selectionCurrent(point) ? draftIssue(error) : 'voiceDraftStale'
 			this.host.turnIssue?.(reason)
 			this.reset()
-			this.view = {
-				running: false,
-				error:
-					text === undefined
-						? 'I couldn’t verify the focused draft. Nothing was cleared.'
-						: draftRefusal(reason),
-			}
+			const line = this.draftLine(reason)
+			if (line)
+				this.view = {
+					running: false,
+					error:
+						text === undefined ? 'I couldn’t verify the focused draft. Nothing was cleared.' : line,
+				}
 			this.host.refresh()
 		}
 	}
@@ -2639,34 +2668,39 @@ export class ScreenVoice {
 		return this.keyboard.empty && !this.button ? undefined : this.lease
 	}
 
-	/** The helper says it let go of what this lease held, on its own. */
+	/** The helper says it let go of what this lease held, on its own. What waits was planned with it
+	 * held, and without it a key is another key: none of that runs. */
 	holdsLost(lease: number) {
 		if (this.lease !== lease) return
-		this.events?.endDrag()
-		// Asked for all the same: it sends nothing, and the drawn pointer comes up.
-		void this.letGo()
+		this.endCommands('interrupted')
 	}
 
 	/** Lets go of everything held, here and in the helper. Nothing is checked: letting go is always
-	 * right. */
-	private letGo(): Promise<unknown> {
+	 * right. False where it is not known to be let go of as asked. */
+	private letGo(): Promise<boolean> {
 		this.keyboard.release()
 		this.button = undefined
-		if (this.lease === undefined) return this.releasing ?? Promise.resolve()
+		const lease = this.lease
+		if (lease === undefined) return this.releasing ?? Promise.resolve(true)
 		this.lease = undefined
-		return this.sendRelease()
+		return this.sendRelease(lease)
 	}
 
-	private sendRelease(): Promise<unknown> {
+	/** Names the lease, so that one that arrives late lifts nothing held since, by this session or
+	 * another. */
+	private sendRelease(lease: number): Promise<boolean> {
 		const input = this.host.liveInput
-		if (!input) return Promise.resolve()
-		const release = input(
-			{ kind: 'release', modifiers: [], expiresAt: Date.now() + 4000 },
+		if (!input) return Promise.resolve(true)
+		const release: Promise<boolean> = input(
+			{ kind: 'release', lease, modifiers: [], expiresAt: Date.now() + 4000 },
 			// Nothing stops a release, the end of the session least of all.
 			new AbortController().signal,
 		)
 			// A release that did not arrive leaves the helper's lease to run out.
-			.catch(() => undefined)
+			.then(
+				(reply) => reply.status === 'sent',
+				() => false,
+			)
 			.finally(() => {
 				if (this.releasing === release) this.releasing = undefined
 			})
@@ -2674,15 +2708,21 @@ export class ScreenVoice {
 		return release
 	}
 
-	/** Nothing queued from before runs, and what is held is let go. After a picture gap that is
-	 * stale_context answers the commands it drops while it waits for a new frame; otherwise
-	 * the person interrupted. */
-	private endNativeEpoch(why: 'interrupted' | 'stale' = 'interrupted') {
+	/** Nothing queued from before runs, and what is held is let go. */
+	private endCommands(why: 'interrupted' | 'stale') {
 		this.events?.endDrag()
+		this.refusedDrag = undefined
 		this.nativeEpoch++
 		this.nativeEpochStop.abort(why)
 		this.nativeEpochStop = new AbortController()
 		void this.letGo()
+	}
+
+	/** Nothing queued from before runs, and what is held is let go. After a picture gap that is
+	 * stale_context answers the commands it drops while it waits for a new frame; otherwise
+	 * the person interrupted. */
+	private endNativeEpoch(why: 'interrupted' | 'stale' = 'interrupted') {
+		this.endCommands(why)
 		// A stroke under way ends where it is, and every tool starts again.
 		this.ink.reset()
 		this.host.stopInk?.()
@@ -2700,6 +2740,7 @@ export class ScreenVoice {
 		if (status !== 'succeeded') void this.letGo()
 		const sessionId = this.sessionId
 		if (!sessionId || this.closed) return status === 'succeeded'
+		this.host.acted?.()
 		const told = [...this.drawingNotes, ...(output ? [output] : [])].join(' ')
 		this.drawingNotes = []
 		this.sendAnswer({
@@ -2739,9 +2780,15 @@ export class ScreenVoice {
 						// shortcut without its held key is another key, and text after a click that was not
 						// made goes to another field.
 						packet.broken = true
+						this.noteFailedDrag(command)
 						this.answerNative(command.id, 'interrupted', 'user_input')
 						return
 					}
+					const { type, name } = command.command
+					// A drag whose press or move did not succeed: what comes with it, in this message or a later
+					// one, was planned on it having happened.
+					const failedDrag = command.drag !== undefined && command.drag === this.refusedDrag
+					if (failedDrag) packet.broken = true
 					this.shortcutSent = undefined
 					this.waitedOut = false
 					this.nativeRunning++
@@ -2749,10 +2796,17 @@ export class ScreenVoice {
 						() => this.nativeRunning--,
 					)
 					if (this.waitedOut) packet.outdated = true
-					if (!done) packet.broken = true
+					if (!done) {
+						packet.broken = true
+						this.noteFailedDrag(command)
+					}
+					// Its release succeeds all the same, and nothing after it runs either.
+					if (failedDrag && type === 'computer.release') {
+						this.refusedDrag = undefined
+						packet.broken = true
+					}
 					// What the model types after the system search opened goes into it. Another desktop shows other
 					// windows, and after a search that did not open its words would go to the app behind it.
-					const { type, name } = command.command
 					// One that an interruption or the person kept from going out changed nothing, so what the next
 					// reply plans stays good.
 					const unsent = (stop.aborted || packet.outdated) && this.shortcutSent !== command.id
@@ -2765,6 +2819,12 @@ export class ScreenVoice {
 					this.answerNative(command.id, 'interrupted', 'user_input')
 				})
 		}
+	}
+
+	private noteFailedDrag({ command, drag }: NativeReady) {
+		if (drag === undefined) return
+		if (command.type === 'computer.drag' || command.type === 'computer.move')
+			this.refusedDrag = drag
 	}
 
 	/** True when the command succeeded. */
@@ -2825,6 +2885,8 @@ export class ScreenVoice {
 				const [status, code] = nativeStopped(stop)
 				return answer(status, code)
 			}
+			// Its panel is gone, so it is not put up again on nothing. The result says it was closed.
+			if (this.closedLabels.delete(id)) return answer('succeeded')
 			const takes = this.previews.has(id) ? previewKey(id) : undefined
 			const shown =
 				!!picture &&
@@ -2845,10 +2907,11 @@ export class ScreenVoice {
 		// Letting go always succeeds, even after an interruption or with nothing held.
 		if (parsed.type === 'release') {
 			const dragged = !!this.button
-			await this.letGo()
+			const released = await this.letGo()
 			// What the button did shows in the next picture.
 			if (dragged) this.ownEffect(true)
-			return answer('succeeded')
+			// What is still down, or where a drag ended, is not known: nothing that follows it runs.
+			return released ? answer('succeeded') : answer('interrupted', 'user_input')
 		}
 		const interrupted = () => epoch !== this.nativeEpoch || stop.aborted
 		const stopped = () => {
@@ -2898,6 +2961,7 @@ export class ScreenVoice {
 		if (
 			outdated &&
 			(parsed.type === 'press' ||
+				parsed.type === 'hold' ||
 				parsed.type === 'scroll' ||
 				parsed.type === 'click' ||
 				parsed.type === 'drag')
@@ -3355,7 +3419,7 @@ export class ScreenVoice {
 		}
 		// It was let go of before it arrived, so it is asked for once more.
 		if (request.kind === 'hold' && reply.status !== 'refused' && this.lease !== request.lease)
-			void this.sendRelease()
+			void this.sendRelease(request.lease)
 		// An engine from before this says only that a shortcut went out, not what it did: not known.
 		const silent =
 			command.type === 'hotkey' &&
@@ -3423,6 +3487,11 @@ export class ScreenVoice {
 /** A drawing's name the model cannot use, for the preview of one command. */
 function previewKey(commandId: string): string {
 	return `preview/${commandId}`
+}
+
+/** The command whose preview a drawing's name is, where it is one. */
+function previewed(key: string): string | undefined {
+	return key.startsWith('preview/') ? key.slice('preview/'.length) : undefined
 }
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {

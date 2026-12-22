@@ -544,6 +544,8 @@ export class ScreenVoiceEvents {
 	private clickCapture: unknown
 	/** The size of the picture on screen with the packet at hand, as the renderer measured it. */
 	private measured?: LivePictureSize
+	/** The packet being read now, or the last one that was. */
+	private reading?: CommandBatch
 	/** The drag recording from its computer.drag to its release, 0 when none is. While one records,
 	 * every move is a point of its path, wherever it comes in a packet. */
 	private dragging = 0
@@ -1154,6 +1156,7 @@ export class ScreenVoiceEvents {
 		// streamed name may arrive after the speaker has started another one.
 		const namingPointer = !!this.pointer
 		const priorId = this.active?.id
+		this.reading = batch
 		for (const update of updates) {
 			const failure = this.update(update, batch, picture, livePicture, missingTurn && measured)
 			if (failure === 'limit' || failure === 'interrupted') return this.fail(failure)
@@ -1566,6 +1569,9 @@ export class ScreenVoiceEvents {
 	private showInk(active: ActiveCommand) {
 		const ink = active.ink
 		if (!ink || active.discard) return
+		// The commands before it in this packet are handed over only after it was read: a stroke goes on
+		// from where they leave the tool, so it waits for them.
+		if (this.reading?.natives.length) return
 		const { command, points, text, picture } = ink
 		const given = Array.isArray(command.points) ? command.points : []
 		const words = `${typeof command.text === 'string' ? command.text : ''}${text}`

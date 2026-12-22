@@ -19,6 +19,7 @@ import {
 	SCREEN_TYPED_BYTES,
 	SCREEN_VOICE_HEALTH_STAGES,
 	type ScreenClickResult,
+	type ScreenInput,
 	type ScreenInputNotice,
 	type ScreenVoiceHealthStage,
 	liveTextWindow,
@@ -65,7 +66,7 @@ import {
 	ScreenVoice,
 	type VoiceTurnIssue,
 } from './screen-voice.js'
-import { isControlCorrection } from './voice-endpointing.js'
+import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
 // Recheck every local label form at acceptance, including the app-first and
@@ -318,6 +319,8 @@ export function activityTitle(view: PillView): string {
 // The renderer either sends from its transcript callback or releases the offer.
 // Expire the offer as well in case the panel stalls or has no listener.
 const DICTATION_TTL_MS = 2000
+/** How long after its last command a direct live run is over. */
+const LIVE_QUIET_MS = 8_000
 /** How long the model's name for its work waits before the bar shows it, as in the live session. */
 const TITLE_REVEAL_MS = 500
 const TITLE_MAX_CHARS = 80
@@ -383,7 +386,14 @@ interface Panel {
 	recap?: LiveRecap
 	/** One streamed aim can precede its own operator prompt. */
 	pendingAim?: () => boolean
+	/** The person is typing in the bar. A draft that only stands there is not. */
 	drafting?: boolean
+	/** Typed words the live session was asked to take, until the bar says they went out. */
+	typed?: ScreenInput
+	/** Reads the person's use of the computer for the live session. */
+	person?: PersonStretch
+	/** Ends the name of a direct live run once no command has come for a while. */
+	quiet?: ReturnType<typeof setTimeout>
 	plan?: {
 		server: PlanVoiceServer
 		input: PlanVoiceInput
@@ -423,7 +433,11 @@ export class ControlBar {
 	private panel?: Panel
 	private readonly ink = new ControlInk()
 	/** What the live voice model writes on the screen. It stays until the model or the person clears it. */
-	private readonly board = new LiveBoard((change) => this.panel?.shared?.drawingChanged(change))
+	private readonly board = new LiveBoard(
+		(change) => this.panel?.shared?.drawingChanged(change),
+		// A panel the person tidies away is this app's own, not what the session works on.
+		(down) => this.panel?.person?.ownPress(down),
+	)
 	private readonly pointer = new ControlPointer()
 	private readonly url: string
 	/** Words not yet sent, by project, so that closing the bar loses none. Kept in memory only. */
@@ -463,6 +477,19 @@ export class ControlBar {
 		call('state', (p) => this.snapshot(p, p.session.state))
 		call('send', (p, text, dictation) => {
 			if (p.question) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+			// Outside a live screen session, typed words that stop or correct the work under way stop it,
+			// as before. In one they are an ordinary message to it.
+			if (
+				dictation === undefined &&
+				!p.shared &&
+				typeof text === 'string' &&
+				(p.session.state.running || p.plan?.replies.view?.running) &&
+				(isControlStop(text) || isControlCorrection(text))
+			) {
+				p.dictation.clear()
+				this.stop()
+				return
+			}
 			if (p.shared?.view?.running) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			if (dictation === undefined) p.shared?.skip()
 			if (p.plan?.replies.view?.running) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
@@ -679,9 +706,19 @@ export class ControlBar {
 				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.typedLimit)
 			const request = p.shared.type(text.trim())
 			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
-			p.recap?.requested(request.text)
+			// Not yet something a successor may go on with: the bar has still to send it.
+			p.typed = request
+			// The keys that typed this are not a use of the computer the model has to hear of. What the
+			// person does after them is.
+			p.person?.restart()
 			this.forgetWorkTitle(p)
 			return request
+		})
+		on('screen-voice-typed', (p, eventId) => {
+			const typed = p.typed
+			if (!typed || typed.eventId !== eventId || !p.shared?.signaled) return
+			p.typed = undefined
+			p.recap?.requested(typed.text)
 		})
 		call('screen-question-start', (p, sdp, text) => this.askScreen(p, sdp, text))
 		on('screen-question-event', (p, event) => {
@@ -726,6 +763,13 @@ export class ControlBar {
 					p.recap?.titled(raw.title)
 					this.nameWork(p, raw.title)
 				}
+			if (
+				raw &&
+				typeof raw === 'object' &&
+				'type' in raw &&
+				(raw.type === 'computer.commands' || raw.type === 'computer.label.updated')
+			)
+				this.watchWork(p)
 			// Before the command is read: what it was planned on may be from before the picture was back.
 			if (picture) p.shared.pictureSince(pictureBoundary(size))
 			p.shared.receive(raw, turn, picture, reviewOnly === true)
@@ -793,9 +837,10 @@ export class ControlBar {
 			)
 		}
 		on('voice-release', (p, id) => p.dictation.release(id))
-		on('draft-presence', (p, present) => {
+		on('draft-presence', (p, present, typing) => {
 			if (!p.visible || !p.window.isVisible() || typeof present !== 'boolean') return
-			p.drafting = present
+			// Only typing keeps the live session from acting. A draft left in the field does not.
+			p.drafting = typeof typing === 'boolean' ? typing : present
 			if (present) p.session.prepare()
 			else if (!p.voice.active && !p.plan && !p.shared && !p.reconnect && !p.question)
 				p.session.discardPreparation()
@@ -853,6 +898,7 @@ export class ControlBar {
 			return count
 		}
 		const awaitingSuccessor = () => this.panel === p && (lostNow || lostBefore || !!p.reconnect)
+		p.person = person
 		const escapes = new EscapeStop(
 			async () => {
 				// While a successor is awaited, Escape is all that is read: it ends voice.
@@ -934,6 +980,8 @@ export class ControlBar {
 		p.sharedReady = undefined
 		p.reconnect = undefined
 		p.recap = undefined
+		p.typed = undefined
+		p.person = undefined
 		plan?.replies.close()
 		plan?.server.close()
 		this.forgetWorkTitle(p)
@@ -948,6 +996,8 @@ export class ControlBar {
 		const shared = p.shared
 		if (!shared) return
 		p.reconnect ??= { sessionId: p.sharedTaskTarget?.sessionId }
+		// Words the bar has not sent are not part of the work a successor takes over.
+		p.typed = undefined
 		// First, so that what this stops is counted as unsure.
 		p.recap?.lose()
 		if (shared.signaled) this.voiceOperation(p, 'voiceSessionClosed')
@@ -1310,9 +1360,15 @@ export class ControlBar {
 		}
 		// Where the drawn pointer holds its button down, while it does.
 		let buttonAt: { readonly x: number; readonly y: number } | undefined
+		/** The conversation what is held went to. */
+		let holdTarget: Panel['sharedTaskTarget']
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
 			clickResult,
+			acted: () => {
+				if (visible() && p.shared === shared && shared.signaled)
+					p.window.webContents.send('control-bar:screen-voice-acted')
+			},
 			inputNotice: (notice: ScreenInputNotice) => {
 				if (
 					visible() &&
@@ -1342,15 +1398,21 @@ export class ControlBar {
 									input.window === undefined ||
 									liveTextWindow(input.window))
 							// Letting go asks nothing of the screen or the grant.
-							const release = input.kind === 'release'
-							if (!liveScreen || !target || (!release && !open()))
+							if (input.kind === 'release') {
+								// To where the hold went, also once another conversation is the target.
+								const held = holdTarget ?? target
+								if (!liveScreen || !held) throw new LiveInputNotSent('The shared screen changed.')
+								// A late one of a replaced session says nothing of what is drawn now.
+								if (p.shared === shared) {
+									buttonAt = undefined
+									this.pointer.pressed = false
+								}
+								return this.options.operator.computerLiveInput(held.sessionId, liveScreen, input)
+							}
+							if (!liveScreen || !target || !open())
 								// Before the engine is asked for anything: nothing went out.
 								throw new LiveInputNotSent('The shared screen changed.')
-							if (release) {
-								buttonAt = undefined
-								this.pointer.pressed = false
-								return this.options.operator.computerLiveInput(target.sessionId, liveScreen, input)
-							}
+							if (input.kind === 'hold') holdTarget = target
 							// The virtual pointer shows where a click or scroll goes, or where a drag starts, as
 							// the live service's pointer stays in view while it works. The person's own pointer stays put.
 							const from =
@@ -1949,7 +2011,8 @@ export class ControlBar {
 			fullAccess: this.options.fullAccess?.() === true,
 			docked,
 			...(p.position.notch ? { notch: p.position.notch } : {}),
-			...(p.title && state.running ? { title: p.title } : {}),
+			// A live session also acts on its own, with no task that would count as running.
+			...(p.title && (state.running || p.shared) ? { title: p.title } : {}),
 			...(this.drafts.has(p.projectId) ? { draft: this.drafts.get(p.projectId) } : {}),
 			...(p.helperNeeded ? { helperNeeded: p.helperNeeded } : {}),
 			...(this.options.stopKeys?.() ? { stopKeys: this.options.stopKeys() } : {}),
@@ -2085,7 +2148,19 @@ export class ControlBar {
 		p.naming = naming
 	}
 
+	/** A direct live run has no end of its own: its name goes once no command has come for a while. */
+	private watchWork(p: Panel) {
+		clearTimeout(p.quiet)
+		p.quiet = setTimeout(() => {
+			p.quiet = undefined
+			if (this.panel === p && !p.session.state.running) this.forgetWorkTitle(p)
+		}, LIVE_QUIET_MS)
+		p.quiet.unref?.()
+	}
+
 	private forgetWorkTitle(p: Panel) {
+		clearTimeout(p.quiet)
+		p.quiet = undefined
 		clearTimeout(p.naming?.timer)
 		p.naming = undefined
 		if (p.title === undefined) return

@@ -65,7 +65,8 @@ export interface ControlBarApi
 	state(): Promise<ControlBarState>
 	onState(listener: (state: ControlBarState) => void): () => void
 	send(text: string, dictation?: number): Promise<void>
-	draftPresence(present: boolean): void
+	/** Whether a draft stands in the field, and whether the person is typing now. */
+	draftPresence(present: boolean, typing?: boolean): void
 	/** The unsent words, to be there when the bar is opened again. */
 	keepDraft?(text: string): void
 	close(): void
