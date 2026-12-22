@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync }
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { filesRead, mergeChunks, nameByContent, startGroups } from './bundle-merge.mjs'
 import { applyEdits, asciiRegexEdits } from './bundle-edits.mjs'
 import { productionDefine } from './bundle-options.mjs'
 import { external } from './externals.mjs'
@@ -220,6 +221,8 @@ const START_MODULES = [
 	'src/tui/index.tsx',
 ]
 const START_MAX_BYTES = 12_250_000
+// The same start, counted in files once the chunks read together are joined.
+const START_MAX_FILES = 80
 // Bundled code the first screen has no use for: the library each is in, and who loads it.
 const NOT_BUNDLED_IN_START = [
 	[/node_modules\/undici\//, 'undici is loaded by the first socket or proxy that needs it'],
@@ -237,6 +240,38 @@ const NOT_IMPORTED_BY_START = new Map([
 	['http', 'importing it loads the HTTP client: use `require`, or `nodeHttp()` in the SDK'],
 ])
 const startBytes = checkStart(result.metafile.outputs)
+
+// Then the start's many chunks are joined into fewer files.
+const outputOf = (module) => {
+	const found = Object.keys(result.metafile.outputs).find(
+		(path) => result.metafile.outputs[path].entryPoint === module,
+	)
+	if (found === undefined) throw new Error(`${module} is not loaded on its own any more.`)
+	return found
+}
+const groups = startGroups(result.metafile.outputs, {
+	before: [outputOf('src/bin.ts')],
+	steps: [
+		[outputOf('src/bin-main.ts')],
+		[outputOf('src/cli-runtime.ts')],
+		[outputOf('src/config/session-options.ts')],
+		[outputOf('src/tui/index.tsx')],
+	],
+	commands: Object.entries(result.metafile.outputs)
+		.filter(([, output]) =>
+			/^src\/(commands|schedule\/commands|integrations\/auto-update)\//.test(output.entryPoint ?? ''),
+		)
+		.map(([path]) => path),
+})
+await mergeChunks({ pkgDir, outDir, outputs: result.metafile.outputs, groups })
+const renamed = nameByContent(outDir)
+const startFiles = filesRead(
+	['src/bin.ts', ...START_MODULES].map((module) => renamed(resolve(pkgDir, outputOf(module)))),
+).size
+if (startFiles > START_MAX_FILES)
+	throw new Error(
+		`The interactive start reads ${startFiles} files; the limit is ${START_MAX_FILES}. Node resolves and links each one: see startGroups in bundle-merge.mjs, or raise START_MAX_FILES on purpose.`,
+	)
 
 function checkStart(outputs) {
 	const files = new Set()
@@ -335,5 +370,5 @@ const officeResult = await build({
 mkdirSync(outDir, { recursive: true })
 const files = Object.keys(result.metafile.outputs).filter((p) => p.endsWith('.js')).length
 process.stdout.write(
-	`bundled ${files} files (${rewritten} resolve their dist root; the start reads ${startBytes} bytes)\n`,
+	`bundled ${files} files (${rewritten} resolve their dist root; the start reads ${startBytes} bytes in ${startFiles} files)\n`,
 )
