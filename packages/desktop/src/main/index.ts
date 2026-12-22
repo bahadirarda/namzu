@@ -290,6 +290,7 @@ import {
 	DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 	DESKTOP_PROJECT_THREADS_CAPABILITY,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
+	DESKTOP_TOOL_SERVERS_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
 } from './required-extensions.js'
 import { restoreProjects } from './restore-projects.js'
@@ -1040,6 +1041,8 @@ const command: RuntimeCommand = {
 		DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 		// This app draws a JPEG computer frame.
 		DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
+		// This app names the tool servers a conversation is working without.
+		DESKTOP_TOOL_SERVERS_CAPABILITY,
 		...(process.platform === 'darwin' ? [COMPUTER_ICON_PREVIEW] : []),
 		PLAN_APPROVAL_CAPABILITY,
 	],

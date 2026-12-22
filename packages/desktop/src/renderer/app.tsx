@@ -454,6 +454,7 @@ import {
 } from './terminal-request.js'
 import type { ThreadRowActions } from './thread-card.js'
 import { ThreadPane } from './thread-pane.js'
+import { ToolServersNotice } from './tool-servers-notice.js'
 import { isWorkflowTool } from './tool-transcript-presentation.js'
 import { CONTINUE_STOPPED_PROMPT, turnEndTime } from './transcript-layout.js'
 import { Transcript } from './transcript.js'
@@ -9289,6 +9290,12 @@ export function App({
 			if (!loading) void act(newConversation)
 		}
 	}
+	// The tool servers the latest reply ran without. Their rows are read only while the line shows.
+	const missingServers = thread.missingToolServers
+	const missingKey = missingServers ? `${sessionId}\n${missingServers.join('\n')}` : ''
+	const [dismissedServers, setDismissedServers] = useState('')
+	const serversMissingShown = missingKey !== '' && dismissedServers !== missingKey
+	const missingRead = useMcpServers(api, serversMissingShown ? gitProjectId : undefined)
 	// The plus menu lists a project's tool servers; they are read the first time that menu opens.
 	const [toolServersWanted, setToolServersWanted] = useState(false)
 	const composerServers = useMcpServers(
@@ -11000,6 +11007,22 @@ export function App({
 						text={`This task ran on ${activeProviders.runSignedOut.label}, which needs signing in. Sign in again, or choose another model, to continue it.`}
 						onSignIn={() => openSettings('models', 'models')}
 						onSwitch={() => setModelMenuRequest((count) => count + 1)}
+					/>
+				)}
+				{serversMissingShown && missingServers && !pal && (
+					<ToolServersNotice
+						// What Retry found holds until the next message, which reports the servers again.
+						key={`${missingKey}\n${thread.turn}`}
+						missing={missingServers}
+						view={missingRead.view}
+						{...(missingRead.rowActions
+							? {
+									onTest: (name: string) =>
+										missingRead.rowActions?.run(name, 'test') ?? Promise.resolve(null),
+								}
+							: {})}
+						onManage={() => openCustomize('connectors')}
+						onDismiss={() => setDismissedServers(missingKey)}
 					/>
 				)}
 				{replacedNotice && !error && replacedShown && (

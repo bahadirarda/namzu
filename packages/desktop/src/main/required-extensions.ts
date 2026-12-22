@@ -66,6 +66,13 @@ export const DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY = 'namzu/microsoft-sign-in'
  */
 export const DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY = 'namzu/computer-frame-jpeg'
 
+/**
+ * Named at `initialize` by every app that shows which tool servers a conversation is working
+ * without. An engine that does not see it refuses the conversation instead, so an older app never
+ * runs short of tools unseen.
+ */
+export const DESKTOP_TOOL_SERVERS_CAPABILITY = 'namzu/tool-servers'
+
 export function desktopInitializeParams(clientVersion?: string, added: readonly string[] = []) {
 	return {
 		protocolVersion: 1,

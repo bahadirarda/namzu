@@ -148,6 +148,8 @@ export interface ThreadState {
 	}[]
 	error?: string
 	retryLastTurnUnavailable?: string
+	/** Tool servers the latest reply ran without. */
+	missingToolServers?: string[]
 	retry?: DesktopTurnRetry
 	retryNotice?: string
 	/** A new message may close this provider-stopped turn and go on; see `DesktopRetryStatus.closable`. */
@@ -1013,6 +1015,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		}
 		return { ...thread, undo }
 	}
+	if (event.kind === 'tool-servers')
+		return { ...thread, missingToolServers: event.missing.length ? event.missing : undefined }
 	if (event.kind === 'retry-status')
 		return {
 			...thread,

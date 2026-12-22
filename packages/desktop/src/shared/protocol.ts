@@ -1287,6 +1287,8 @@ export type DesktopEvent = (
 			/** With `computer-paused`: the plain words that say why Namzu waits (one source, the engine's). */
 			line?: string
 	  }
+	/** The tool servers the conversation is working without, sent before each reply. */
+	| { kind: 'tool-servers'; sessionId: string; missing: string[] }
 	/** What the model saw after a computer action, small, with where a click landed. */
 	| { kind: 'computer-backend'; sessionId: string; backend: ComputerBackendView }
 	| { kind: 'computer-frame'; sessionId: string; frame: ComputerFrameView }

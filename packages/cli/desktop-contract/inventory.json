@@ -24,7 +24,8 @@
         "namzu/workflows",
         "namzu/project-threads",
         "namzu/microsoft-sign-in",
-        "namzu/computer-frame-jpeg"
+        "namzu/computer-frame-jpeg",
+        "namzu/tool-servers"
       ],
       "clientInfoName": "namzu-desktop"
     },
@@ -454,6 +455,10 @@
       {
         "name": "namzu/session/computer-frame",
         "from": "cli COMPUTER_FRAME_NOTIFICATION"
+      },
+      {
+        "name": "namzu/session/tool-servers",
+        "from": "cli TOOL_SERVERS_NOTIFICATION"
       },
       {
         "name": "namzu/session/activity",

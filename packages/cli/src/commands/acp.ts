@@ -302,6 +302,12 @@ import {
 	sentProjectFolders,
 } from './desktop-project-folders.js'
 import { createTitleFeed } from './desktop-title-feed.js'
+import {
+	TOOL_SERVERS_CAPABILITY,
+	TOOL_SERVERS_NOTIFICATION,
+	missingToolServers,
+	missingToolServersNote,
+} from './desktop-tool-servers.js'
 import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
 import {
 	type DesktopWorkflowRun,
@@ -2496,7 +2502,10 @@ export function createCliAcpRuntime(
 					await closeCandidate()
 					throw new Error(hint)
 				}
-				if (candidate.mcpFailed.length > 0) {
+				// An app that shows which server is missing goes on without it. Every other client, and a
+				// Pal, which works with nobody reading, is refused rather than run short unseen.
+				const goesOnWithout = !palBinding && showsMissingToolServers()
+				if (candidate.mcpFailed.length > 0 && !goesOnWithout) {
 					mcpFailures.set(
 						mcpKey(cwd),
 						candidate.mcpFailed.map(({ name, reason }) => ({
@@ -2702,6 +2711,24 @@ export function createCliAcpRuntime(
 
 	// A name an earlier host kept for a conversation that is not open here is written now.
 	if (runtimeOptions.announce) void heldNames.applyStored().catch(() => {})
+
+	function showsMissingToolServers(): boolean {
+		return (
+			runtimeOptions.announce !== undefined &&
+			runtimeOptions.clientOffers?.(TOOL_SERVERS_CAPABILITY) === true
+		)
+	}
+
+	/** Tells the app what this reply runs without and returns the words the model gets about it. */
+	function reportMissingToolServers(
+		sessionId: string,
+		record: AcpRuntimeRecord,
+	): string | undefined {
+		if (record.ownedPal || !showsMissingToolServers()) return undefined
+		const missing = missingToolServers(record.session)
+		runtimeOptions.announce?.(TOOL_SERVERS_NOTIFICATION, { sessionId, missing })
+		return missingToolServersNote(missing)
+	}
 
 	async function retryPluginMcpServers(record: AcpRuntimeRecord): Promise<void> {
 		const pending = record.pluginMcpRetries
@@ -2933,6 +2960,7 @@ export function createCliAcpRuntime(
 			try {
 				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
 					await retryPluginMcpServers(record)
+				const toolServerNote = reportMissingToolServers(sessionId, record)
 				let stopReason: string | undefined
 				let failureMessage: string | undefined
 				let settledHistory: readonly Message[] | undefined
@@ -3170,6 +3198,7 @@ export function createCliAcpRuntime(
 				await record.workflowRecovery
 				const orphans = record.orphanNotices ?? []
 				const hostNotes = [
+					...(toolServerNote ? [toolServerNote] : []),
 					// The text a wake turn carries as its message is not said twice.
 					...(monitorSnapshot.text && !jobWake ? [monitorSnapshot.text] : []),
 					// What a thread or teammate said to this conversation, unless the wake carries it as its message.
@@ -3452,7 +3481,11 @@ export function createCliAcpRuntime(
 				const undoNote = undoNotes.get(sessionId)?.join('\n\n')
 				undoNotes.delete(sessionId)
 				// The turn's last result is the tool saying it needed someone; read alone it looks final.
-				const note = [undoNote, handoff ? handoffContinuationNote(handoff.reason) : undefined]
+				const note = [
+					undoNote,
+					handoff ? handoffContinuationNote(handoff.reason) : undefined,
+					reportMissingToolServers(sessionId, record),
+				]
 					.filter(Boolean)
 					.join('\n\n')
 				for await (const event of record.session.resumePaused({
@@ -4641,8 +4674,10 @@ export function createCliAcpRuntime(
 			const connected = new Set<string>()
 			const key = mcpKey(requestedCwd)
 			const pluginFailed = new Map<string, string>()
+			const ownFailed = new Map<string, string>()
 			for (const record of records.values()) {
 				if (mcpKey(record.cwd) !== key) continue
+				for (const item of record.session.mcpFailed) ownFailed.set(item.name, item.reason)
 				for (const server of record.session.mcpStatus?.().connected ?? [])
 					connected.add(server.name)
 				// A plugin's remote server that did not answer: shown as failed, and it never
@@ -4655,6 +4690,9 @@ export function createCliAcpRuntime(
 				connected: [...connected],
 				failed: [
 					...(mcpFailures.get(key) ?? []),
+					...[...ownFailed]
+						.filter(([name]) => !mcpFailures.get(key)?.some((item) => item.name === name))
+						.map(([name, reason]) => ({ name, reason })),
 					...[...pluginFailed].map(([name, reason]) => ({ name, reason })),
 				],
 			}

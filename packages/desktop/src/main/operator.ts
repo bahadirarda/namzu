@@ -363,6 +363,10 @@ import {
 	countThreadsWorking,
 } from '../shared/thread-work.js'
 import { TITLE_NOTIFICATION, readTitleNotice } from '../shared/title-protocol.js'
+import {
+	TOOL_SERVERS_NOTIFICATION,
+	readToolServersNotice,
+} from '../shared/tool-servers-protocol.js'
 import { readUndoPreview, readUndoResult, readUndoStatus } from '../shared/undo-protocol.js'
 import type { UpdateBlocker } from '../shared/update-protocol.js'
 import { USAGE_NOTIFICATION, readUsageNotice } from '../shared/usage-protocol.js'
@@ -13087,6 +13091,11 @@ export class Operator {
 						? { line: pausedLineText(params.line) }
 						: {}),
 				})
+		} else if (frame.method === TOOL_SERVERS_NOTIFICATION) {
+			const notice = readToolServersNotice(frame.params)
+			const session = notice ? this.runtimeSession(project, notice.sessionId) : undefined
+			if (notice && session)
+				this.emit({ kind: 'tool-servers', sessionId: session.view.id, missing: notice.missing })
 		} else if (frame.method === COMPUTER_BACKEND_NOTIFICATION) {
 			const on = readComputerBackend(frame.params)
 			const session = on ? this.runtimeSession(project, on.sessionId) : undefined
