@@ -63,7 +63,7 @@ import {
 } from './script-shell.js'
 import { computeProjectDigest } from './store/digest.js'
 import { JOB_NAME, jobSecurityDigest, steeringDigest } from './store/jobs.js'
-import { timeOver } from './store/state.js'
+import { readState, timeOver } from './store/state.js'
 import { storedScheduleTimeZone } from './time-zone.js'
 import type { ConfirmationSurface, ScheduleBudget, ScheduleJob, ScheduleRunKind } from './types.js'
 import { jobFormatVersion } from './types.js'
@@ -623,10 +623,24 @@ export function buildJob(
 		retention: { keepSessions: request.keepSessions ?? DEFAULT_KEEP_SESSIONS },
 		state: 'pending-confirmation',
 		approvalTtlMs: request.approvalTtlMs ?? DEFAULT_APPROVAL_TTL_MS,
-		...(request.approvalTtlChosen ? { approvalTtlChosen: true } : {}),
+		...(request.approvalTtlMs === undefined
+			? { approvalTtlChosen: false }
+			: request.approvalTtlChosen !== undefined
+				? { approvalTtlChosen: request.approvalTtlChosen }
+				: {}),
 		projectDigest: computeProjectDigest(folder.canonical),
 		confirmation: null,
 	}
+}
+
+/** Whether the run of a one-time job's own time is queued, running or waiting for a person. */
+function owesOneTimeRun(paths: SchedulePaths, job: ScheduleJob): boolean {
+	if (job.schedule.kind !== 'at') return false
+	const at = Date.parse(job.schedule.at)
+	const state = readState(paths, job.id)
+	return [state.queued, state.activeRun].some(
+		(run) => run?.scheduledFor !== undefined && Date.parse(run.scheduledFor) === at,
+	)
 }
 
 /**
@@ -669,8 +683,14 @@ export function confirmJob(
 	}
 	const at = now.toISOString()
 	// A confirmation that arrives after the job's time does not switch on something that would
-	// then sit with no next run, or fire long after the person thought it would.
-	const over = timeOver(job, now) !== undefined
+	// then sit with no next run, or fire long after the person thought it would. A one-time run
+	// that came due at that time and has not finished is not over: confirming keeps it.
+	const ended = timeOver(job, now)
+	const over =
+		ended !== undefined &&
+		!(ended === 'one-time' && options.paths && owesOneTimeRun(options.paths, job))
+	// Confirming a task that was off does not change who switched it off, or when.
+	const wasOff = job.state === 'paused'
 	const trusted: ScheduleJob = {
 		...job,
 		trust: {
@@ -683,7 +703,12 @@ export function confirmJob(
 	return {
 		...trusted,
 		state: over ? 'expired' : options.paused ? 'paused' : 'active',
-		...(options.paused && !over ? { pausedAt: at, pausedBy: 'operator' as const } : {}),
+		...(options.paused && !over
+			? {
+					pausedAt: (wasOff && job.pausedAt) || at,
+					pausedBy: (wasOff && job.pausedBy) || ('operator' as const),
+				}
+			: {}),
 		confirmation: {
 			at,
 			surface,

@@ -16,12 +16,16 @@ export const LEGACY_APPROVAL_TTL_MS = 7 * 24 * 60 * 60_000
 
 type ApprovalJob = Pick<ScheduleJob, 'approvalTtlMs' | 'approvalTtlChosen'>
 
-/** Whether the person set this job's time themselves. */
+/**
+ * Whether the person set this job's time themselves. `approvalTtlChosen: false` marks a time this
+ * version filled in. A job without the marker is older: its 7 days were the default then, and any
+ * other time, today's default included, was typed by a person.
+ */
 function chosen(job: ApprovalJob): boolean {
 	if (job.approvalTtlChosen) return true
-	return (
-		job.approvalTtlMs !== DEFAULT_APPROVAL_TTL_MS && job.approvalTtlMs !== LEGACY_APPROVAL_TTL_MS
-	)
+	if (job.approvalTtlMs === LEGACY_APPROVAL_TTL_MS) return false
+	// An older namzu that edits a job keeps the marker and may change the time under it.
+	return !(job.approvalTtlChosen === false && job.approvalTtlMs === DEFAULT_APPROVAL_TTL_MS)
 }
 
 /** How long this job's runs wait for a person. Read where it is used; the job file is not rewritten. */

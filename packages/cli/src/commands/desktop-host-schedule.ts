@@ -26,6 +26,7 @@ import { readPendingEdit } from '../schedule/store/pending-edit.js'
 import { isOpen, readProposals } from '../schedule/store/proposals.js'
 import { emptyState, nextFireOf, readState } from '../schedule/store/state.js'
 import type { ScheduleHistoryRecord, ScheduleJob, ScheduleJobState } from '../schedule/types.js'
+import { movedWatchPin } from '../schedule/watch/connector.js'
 import { withoutCommands } from './desktop-host-schedule-actions.js'
 import { serviceReason } from './desktop-host-schedule-service.js'
 
@@ -94,6 +95,8 @@ export interface ScheduleBlockedAnswer {
 	kind: 'settings' | 'watch' | 'gate'
 	/** What changed, or why, in one line. */
 	detail?: string
+	/** A watch whose server changed: reviewing and confirming the task in the app puts it right. */
+	confirm?: true
 }
 
 export interface ScheduleProblemAnswer {
@@ -295,18 +298,27 @@ export function settingsChanges(job: ScheduleJob, digest = computeProjectDigest)
 	return projectDigestChanges(job.projectDigest, digest(job.folder.canonical))
 }
 
+/** A folder's settings digest, not older than `since`. */
+type DigestReader = (folder: string, since?: number) => ReturnType<typeof computeProjectDigest>
+
 function blockedOf(
 	job: ScheduleJob,
 	state: ScheduleJobState,
-	digest: typeof computeProjectDigest,
+	digest: DigestReader,
 ): ScheduleBlockedAnswer | undefined {
-	const changed = settingsChanges(job, digest)
+	// What was read before the task's last confirmation says nothing about it.
+	const confirmedAt = Date.parse(job.confirmation?.at ?? '') || 0
+	const changed = settingsChanges(job, (folder) => digest(folder, confirmedAt))
 	if (changed.length > 0) return { kind: 'settings', detail: line(changed.join(', '), 300) }
 	if (job.state !== 'active') return undefined
 	const watch = state.watch?.status
 	if (job.schedule.kind === 'watch' && watch?.kind === 'held')
-		return { kind: 'watch', ...(watch.reason ? { detail: line(watch.reason, 300) } : {}) }
-	if ((state.counters.gateStartFailures ?? 0) >= GATE_START_FAILURES_BEFORE_NOTICE) {
+		return {
+			kind: 'watch',
+			...(watch.reason ? { detail: line(withoutCommands(watch.reason), 300) } : {}),
+			...(movedWatchPin(job) ? { confirm: true as const } : {}),
+		}
+	if (job.gate && (state.counters.gateStartFailures ?? 0) >= GATE_START_FAILURES_BEFORE_NOTICE) {
 		const reason = state.lastRun?.reason
 		return {
 			kind: 'gate',
@@ -321,7 +333,7 @@ function summaryOf(
 	state: ScheduleJobState,
 	now: Date,
 	paths: SchedulePaths,
-	digest: typeof computeProjectDigest,
+	digest: DigestReader,
 ): ScheduleJobSummaryAnswer {
 	const tz = tzOf(job)
 	const next = nextFireOf(job, state, now)
@@ -404,7 +416,7 @@ function detailOf(
 	state: ScheduleJobState,
 	now: Date,
 	paths: SchedulePaths,
-	digest: typeof computeProjectDigest,
+	digest: DigestReader,
 ): ScheduleJobDetailAnswer {
 	const notes = readNotes(paths, job.id)
 	const staged = readPendingEdit(paths, job.id)
@@ -586,9 +598,11 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 	// The list is read every few seconds and by three readers; a folder's settings are hashed
 	// once for all of them within a short while.
 	const digests = new Map<string, { at: number; digest: ReturnType<typeof computeProjectDigest> }>()
-	const digest: typeof computeProjectDigest = (folder) => {
+	const digest: DigestReader = (folder, since = 0) => {
 		const kept = digests.get(folder)
-		if (kept && now() - kept.at < DIGEST_FRESH_MS) return kept.digest
+		// An age below zero is a clock put back, which says nothing about how old the read is.
+		const age = kept ? now() - kept.at : 0
+		if (kept && age >= 0 && age < DIGEST_FRESH_MS && kept.at >= since) return kept.digest
 		const fresh = computeProjectDigest(folder)
 		digests.set(folder, { at: now(), digest: fresh })
 		return fresh

@@ -239,7 +239,10 @@ export interface ScheduleJob {
 	readonly pausedBy?: 'operator' | 'auto-failure-streak' | 'auto-event-rate' | 'tool' | 'run'
 	/** How long a run may stay parked on a decision before it is abandoned. */
 	readonly approvalTtlMs: number
-	/** The person set {@link approvalTtlMs} themselves; kept even when it equals an old default. */
+	/**
+	 * `true`: the person set {@link approvalTtlMs} themselves, kept even when it equals a default.
+	 * `false`: it is the default filled in. Absent on an older job, see `approval.ts`.
+	 */
 	readonly approvalTtlChosen?: boolean
 	readonly projectDigest: ProjectDigest
 	/** Null until confirmed on a terminal or in the TUI. */

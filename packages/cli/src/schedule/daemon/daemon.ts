@@ -970,10 +970,13 @@ export class ScheduleDaemon {
 			session !== undefined &&
 			nextTimeEndsWait(job) &&
 			!(await sessionLeaseLive(session, now))
+		// The ask was already declined for want of an answer, the computer having slept past both
+		// times or the folder being busy: the time due now waits for that run instead of being skipped.
+		const declined = waiting?.answer?.kind === 'unanswered' && nextTimeEndsWait(job)
 		const evaluationState: ScheduleEvaluationState = {
 			...(state.lastEvaluatedAt ? { lastEvaluatedAt: state.lastEvaluatedAt } : {}),
 			...(state.jobRevision !== undefined ? { jobRevision: state.jobRevision } : {}),
-			...(state.activeRun && !yields
+			...(state.activeRun && !yields && !declined
 				? { activeRun: { status: state.activeRun.status } }
 				: state.queued || this.#manual.some((m) => m.jobId === job.id)
 					? { activeRun: { status: 'queued' as const } }

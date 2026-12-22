@@ -56,7 +56,7 @@ import { TIME_OVER_NOTE, readState, restartFailureStreak } from '../store/state.
 import { storedScheduleTimeZone } from '../time-zone.js'
 import type { ScheduleJob, ScheduleRunKind, SessionDelivery } from '../types.js'
 import { visibleScheduleMessage } from '../visible-source.js'
-import { folderMcpServers } from '../watch/connector.js'
+import { folderMcpServers, movedWatchPin } from '../watch/connector.js'
 import { describeServer, serverSpecDigest } from '../watch/server.js'
 import {
 	type ParsedArgs,
@@ -765,7 +765,9 @@ function requestFrom(
 			: base
 				? {
 						approvalTtlMs: base.approvalTtlMs,
-						...(base.approvalTtlChosen ? { approvalTtlChosen: true } : {}),
+						...(base.approvalTtlChosen !== undefined
+							? { approvalTtlChosen: base.approvalTtlChosen }
+							: {}),
 					}
 				: {}),
 		createdBy: base?.createdBy ?? { surface: 'cli' },
@@ -993,7 +995,7 @@ function deliveryWaiverLines(paths: SchedulePaths, job: ScheduleJob): string[] {
 export function confirmationReview(
 	paths: SchedulePaths,
 	current: ScheduleJob,
-): { sections: string[]; warning?: string } {
+): { sections: string[]; warning?: string; watch?: ScheduleJob['watch'] } {
 	if (
 		!current.delivery &&
 		pendingSourceRunIds(paths, current.id).some(
@@ -1003,22 +1005,33 @@ export function confirmationReview(
 		throw new JobRequestError(
 			'a pending source result has not been reviewed for waiver; run schedule edit with --delivery none again',
 		)
-	return confirmationSections(paths, current, [
+	// A watched server whose definition changed is shown, and pinned, as it is now: confirming with
+	// the old pin would leave the watch on hold for good.
+	const watch = movedWatchPin(current)
+	const shown = confirmationSections(paths, watch ? { ...current, watch } : current, [
 		...changesSinceConfirmed(readHistory(paths, current.id)),
 		...deliveryWaiverLines(paths, current),
 	])
+	return watch ? { ...shown, watch } : shown
 }
 
-/** Records a person's confirmation made in Desktop: the same update the terminal and the TUI make. */
-export function confirmJobFromDesktop(paths: SchedulePaths, current: ScheduleJob): ScheduleJob {
+/**
+ * Records a person's confirmation made in Desktop: the same update the terminal and the TUI make.
+ * `watch` is the server pin the review showed, when it differs from the stored one.
+ */
+export function confirmJobFromDesktop(
+	paths: SchedulePaths,
+	current: ScheduleJob,
+	watch?: ScheduleJob['watch'],
+): ScheduleJob {
 	const now = new Date()
-	const next = updateJob(paths, current.id, current.revision, (job) => {
-		// Confirming is not switching on: a task that was off stays off, for the reason it was.
-		const confirmed = confirmJob(job, 'desktop', now, { paused: job.state === 'paused', paths })
-		return confirmed.state === 'paused'
-			? { ...confirmed, pausedAt: job.pausedAt, pausedBy: job.pausedBy }
-			: confirmed
-	})
+	const next = updateJob(paths, current.id, current.revision, (job) =>
+		// Confirming is not switching on: a task that was off stays off.
+		confirmJob(watch ? { ...job, watch } : job, 'desktop', now, {
+			paused: job.state === 'paused',
+			paths,
+		}),
+	)
 	restartFailureStreak(paths, next.id)
 	appendHistory(paths, next.id, {
 		v: 1,

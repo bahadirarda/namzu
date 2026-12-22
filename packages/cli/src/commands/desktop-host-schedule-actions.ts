@@ -35,6 +35,7 @@ import {
 	readJob,
 } from '../schedule/store/jobs.js'
 import { TIME_OVER_NOTE, readState } from '../schedule/store/state.js'
+import { movedWatchPin } from '../schedule/watch/connector.js'
 import { daemonCameUp, serviceReason } from './desktop-host-schedule-service.js'
 import { SCHEDULE_JOB_ID, settingsChanges } from './desktop-host-schedule.js'
 import type { CommandContext } from './types.js'
@@ -122,6 +123,11 @@ export function withoutCommands(message: string): string {
 			'; confirm it on the Scheduled tasks page first',
 		)
 		.replace(
+			/; run namzu schedule confirm [\w.-]+ to confirm it again/g,
+			'; review and confirm it on the Scheduled tasks page',
+		)
+		.replace(/; resume it with namzu schedule resume [\w.-]+/g, '; turn it on again')
+		.replace(
 			/; run namzu schedule confirm [\w.-]+/g,
 			'; review and confirm it on the Scheduled tasks page',
 		)
@@ -141,10 +147,15 @@ export function withoutCommands(message: string): string {
 
 /** The preview as a person in Desktop reads it: the one terminal command it names is dropped, its sentence stays. */
 function reviewText(
-	shown: { sections: string[]; warning?: string },
+	shown: ReturnType<typeof confirmationReview>,
 	settings: readonly string[],
 ): string {
 	return [
+		...(shown.watch
+			? [
+					`The tool server this task watches changed since it was confirmed. Confirming accepts it as it is now: ${shown.watch.serverSummary}.`,
+				]
+			: []),
 		...(settings.length > 0
 			? [
 					`The folder’s Namzu settings changed since you confirmed this task: ${settings.join(', ')}. Confirming accepts them as they are now.`,
@@ -167,11 +178,24 @@ function jobIdOf(params: unknown): string {
 	return id
 }
 
-function confirmToken(job: NonNullable<ReturnType<typeof readJob>>, review: string): string {
+function confirmToken(
+	job: NonNullable<ReturnType<typeof readJob>>,
+	review: string,
+	watch?: { serverDigest: string },
+): string {
 	// The folder's settings are pinned by confirming, so the token covers them as they were shown.
 	const settings = job.workspace === 'none' ? null : computeProjectDigest(job.folder.canonical)
 	return createHash('sha256')
-		.update(JSON.stringify([job.id, job.revision, jobSecurityDigest(job), review, settings]))
+		.update(
+			JSON.stringify([
+				job.id,
+				job.revision,
+				jobSecurityDigest(job),
+				review,
+				settings,
+				watch?.serverDigest ?? null,
+			]),
+		)
 		.digest('hex')
 }
 
@@ -378,7 +402,14 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 			): Promise<ScheduleConfirmReviewAnswer> => {
 				const { paths, job } = target(params)
 				const settings = settingsChanges(job)
-				if (job.state !== 'pending-confirmation' && confirmationHolds(job) && !settings.length)
+				const moved =
+					(job.state === 'active' || job.state === 'paused') && movedWatchPin(job) !== undefined
+				if (
+					job.state !== 'pending-confirmation' &&
+					confirmationHolds(job) &&
+					!settings.length &&
+					!moved
+				)
 					return { v: 1, ok: false, message: `${job.name} is already confirmed.` }
 				try {
 					const shown = confirmationReview(paths, job)
@@ -389,7 +420,7 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 						message: '',
 						name: job.name,
 						review,
-						token: confirmToken(job, review),
+						token: confirmToken(job, review, shown.watch),
 					}
 				} catch (error) {
 					if (error instanceof JobRequestError)
@@ -409,12 +440,12 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				try {
 					const shown = confirmationReview(paths, job)
 					const review = reviewText(shown, settingsChanges(job))
-					if (confirmToken(job, review) !== token)
+					if (confirmToken(job, review, shown.watch) !== token)
 						return answer({
 							ok: false,
 							message: `${job.name} changed since you looked at it. Review it again before confirming.`,
 						})
-					const next = confirmJobFromDesktop(paths, job)
+					const next = confirmJobFromDesktop(paths, job, shown.watch)
 					return answer({
 						ok: true,
 						message:

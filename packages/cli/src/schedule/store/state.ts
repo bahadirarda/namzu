@@ -32,13 +32,15 @@ export function writeState(paths: SchedulePaths, state: ScheduleJobState): void 
 
 /**
  * A person who resumes, edits or confirms a job is saying "try again", so the
- * run of failures that paused it (or was heading there) starts over. Only the
- * streak is cleared; the lifetime failure count stays as history.
+ * run of failures that paused it (or was heading there) starts over, and so does
+ * the count of starts its gate could not make: the gate may be another one now,
+ * or gone. The lifetime failure count stays as history.
  */
 export function restartFailureStreak(paths: SchedulePaths, jobId: string): void {
 	const kept = readState(paths, jobId)
-	if (kept.counters.failureStreak === 0) return
-	writeState(paths, { ...kept, counters: { ...kept.counters, failureStreak: 0 } })
+	const { gateStartFailures, ...counters } = kept.counters
+	if (counters.failureStreak === 0 && !gateStartFailures) return
+	writeState(paths, { ...kept, counters: { ...counters, failureStreak: 0 } })
 }
 
 type Timed = Pick<ScheduleJob, 'schedule' | 'expiresAt'>

@@ -424,7 +424,9 @@ export function updateRequest(
 		keepSessions: current.retention.keepSessions,
 		pauseAfterFailures: current.failurePolicy.pauseAfterFailures,
 		approvalTtlMs: current.approvalTtlMs,
-		...(current.approvalTtlChosen ? { approvalTtlChosen: true } : {}),
+		...(current.approvalTtlChosen !== undefined
+			? { approvalTtlChosen: current.approvalTtlChosen }
+			: {}),
 		createdBy: current.createdBy,
 		...(current.delivery ? { delivery: current.delivery } : {}),
 		...(current.deliveryWaiverRunIds?.length
