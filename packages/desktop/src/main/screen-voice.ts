@@ -89,8 +89,12 @@ const repeatWhenIdle = 'Please repeat that request when the current task is done
  * succeed, the rest do not run. */
 interface NativePacket {
 	broken: boolean
-	/** It broke because the person used the computer: the rest is looked at again, not failed. */
+	/** It broke because the person used the computer, or its picture no longer counted: the rest is
+	 * looked at again, not failed. */
 	outdated?: boolean
+	/** How many task effects had been seen when it arrived. A pointer command goes out only while that
+	 * still holds. */
+	readonly scene: number
 }
 
 /** A drag from its computer.drag to its release. Nothing of it is sent before the release, which
@@ -105,6 +109,8 @@ interface DragRecording {
 	 * can be, as it was when the wait came. */
 	readonly legs: { readonly point: DisplayPoint; readonly ms: number; readonly until?: number }[]
 	readonly modifiers: readonly NativeModifier[]
+	/** `scene` of the packet that began it. */
+	readonly scene: number
 	/** The drag, then each move, sleep or wait of it, answered in this order once it is settled. */
 	readonly ids: string[]
 	/** Every packet a command of it came in. A drag that is not sent stops the rest of each. */
@@ -373,6 +379,8 @@ interface Output {
 	/** Settles once no task or click of this session is running. */
 	idle?(): Promise<void>
 	answered?(eventId: string, answered: boolean): void
+	/** A typed question ended before the service had taken it. */
+	rejected?(eventId: string): void
 	inspect?(request: ScreenInspection): void
 	available(): boolean
 	refresh(): void
@@ -509,6 +517,11 @@ export class ScreenVoice {
 	/** Text commands whose answer waits for the person to finish speaking, and how each is answered. */
 	private heldSkips: { id: string; answer: TextSkip }[] = []
 	private readonly answeredCommands = new Set<string>()
+	/** Native commands waiting for their turn, and those of them the service has cancelled. */
+	private readonly queuedNative = new Set<string>()
+	private readonly cancelledNative = new Set<string>()
+	/** Counts the effects seen of what the host ran, after which an earlier point says nothing. */
+	private sceneRevision = 0
 	/** The commands whose label is shown while its words arrive. */
 	private readonly previews = new Set<string>()
 	/** Commands that have already reopened the utterance they came with. */
@@ -615,6 +628,11 @@ export class ScreenVoice {
 			failed: (reason) => this.fail(reason),
 			checking: () => this.host.refresh(),
 			cancelled: (id) => {
+				// One that still waits for its turn is left out of it, and nothing else stops.
+				if (this.queuedNative.has(id)) {
+					this.cancelledNative.add(id)
+					return false
+				}
 				// A held answer of a command that never ran is all there is to withdraw.
 				const held = this.heldSkips.findIndex((skip) => skip.id === id)
 				if (held >= 0) this.heldSkips.splice(held, 1)
@@ -628,19 +646,7 @@ export class ScreenVoice {
 				this.showRejection(issue, explanation)
 				this.host.refresh()
 			},
-			interrupted: () => {
-				this.endNativeEpoch()
-				this.releaseHeld('user_input')
-				if (this.question) return this.endQuestion('voiceQuestionInterrupted')
-				// A NACK can arrive before quiet or without a meter reading.
-				// Retire the interrupted serial even if the peer changes command IDs.
-				this.lastTurn = Math.max(this.lastTurn, this.startedTurn, this.beganSpeaking, this.speaking)
-				this.actedTurn = 0
-				this.consumeTurn()
-				this.startedTurn = 0
-				this.host.interrupt?.()
-				this.clearPresentation()
-			},
+			interrupted: () => this.interrupted(),
 			unknownCommand: (name) => this.host.turnIssue?.(name),
 			unrecognized: (cause) => {
 				this.host.turnIssue?.(cause)
@@ -824,6 +830,7 @@ export class ScreenVoice {
 				: undefined
 		this.host.refresh()
 		if (question.accepted) this.host.answered?.(question.id, false)
+		else this.host.rejected?.(question.id)
 	}
 	/** The acknowledgement identifies the input, not any later action. Keep this
 	 * turn read-only even if a microphone turn overlaps the reply. */
@@ -853,10 +860,11 @@ export class ScreenVoice {
 		return { sessionId: this.sessionId, eventId, text }
 	}
 
-	private finishQuestion(value?: LiveIntent) {
+	/** True when the answer was taken and is shown. */
+	private finishQuestion(value?: LiveIntent): boolean {
 		this.consumeTurn()
 		this.startedTurn = 0
-		if (!this.question?.accepted) return
+		if (!this.question?.accepted) return false
 		const { id } = this.question
 		clearTimeout(this.timer)
 		this.question = undefined
@@ -866,7 +874,9 @@ export class ScreenVoice {
 			this.showAnswer(value)
 		else this.view = { running: false, error: error || 'No answer received. No action was taken.' }
 		this.host.refresh()
-		this.host.answered?.(id, !!this.view?.result)
+		const shown = !!this.view?.result
+		this.host.answered?.(id, shown)
+		return shown
 	}
 	private retirePoints() {
 		this.discardBoundary(true)
@@ -877,18 +887,58 @@ export class ScreenVoice {
 	 * effect leaves the video stream and an independent utterance intact. */
 	effectObserved(ownClick = false) {
 		if (this.closed || !this.events) return
+		if (!ownClick) this.sceneRevision++
 		this.events.retirePictures(ownClick)
 		this.retirePoints()
+	}
+	/** An effect of the model's own input: what it planned on the picture before it still runs. */
+	private ownEffect(ownClick = false) {
+		const scene = this.sceneRevision
+		this.effectObserved(ownClick)
+		this.sceneRevision = scene
 	}
 	/** The person pressed Escape on the keyboard: nothing queued from before runs and every hold is let
 	 * go, as for an interruption. Twice in quick succession the control bar also stops the session. */
 	escapePressed(twice: boolean) {
 		if (this.closed) return
 		this.loseSearch()
-		this.endNativeEpoch()
+		// The command still arriving is dropped, and answered as interrupted when it ends.
+		this.events?.interrupt()
+		this.interrupted()
 		// A label still arriving stops being shown as it does.
 		this.events?.endPreview()
 		this.host.turnIssue?.(twice ? 'voiceEscapeStop' : 'voiceEscape')
+	}
+	/** What the session was doing ends: nothing queued or held from before runs, and the utterance it
+	 * came from is spent. */
+	private interrupted() {
+		this.endNativeEpoch()
+		// A step still waiting for the end of speech is stopped too, not asked for again.
+		const waiting = this.pendingBoundary?.commandId
+		this.discardBoundary()
+		this.skipCommand(waiting, 'user_input')
+		this.releaseHeld('user_input')
+		if (this.question) return this.endQuestion('voiceQuestionInterrupted')
+		// A NACK can arrive before quiet or without a meter reading.
+		// Retire the interrupted serial even if the peer changes command IDs.
+		this.lastTurn = Math.max(this.lastTurn, this.startedTurn, this.beganSpeaking, this.speaking)
+		this.actedTurn = 0
+		this.consumeTurn()
+		this.startedTurn = 0
+		this.host.interrupt?.()
+		this.clearPresentation()
+	}
+	/** Until a picture of the current screen is measured, nothing that types or points runs. */
+	awaitPicture() {
+		this.events?.awaitPicture()
+	}
+	/** The command was answered elsewhere, as by the task or click it started. */
+	noteAnswered(commandId: string) {
+		if (this.answeredCommands.has(commandId)) return
+		if (this.answeredCommands.size >= MAX_ANSWERED_COMMANDS)
+			this.answeredCommands.delete(this.answeredCommands.values().next().value as string)
+		this.answeredCommands.add(commandId)
+		this.events?.forget(commandId)
 	}
 	/** The person presses, types or scrolls. As in the live session: what the model planned before does not run,
 	 * held keys are let go and older pictures no longer count. */
@@ -1321,6 +1371,8 @@ export class ScreenVoice {
 			this.answeredCommands.delete(this.answeredCommands.values().next().value as string)
 		this.answeredCommands.add(result.commandId)
 		this.host.clickResult?.(result)
+		// Nothing asks about its planning again; its id is what keeps it from running twice.
+		this.events?.forget(result.commandId)
 	}
 	private showPreview(
 		id: string,
@@ -1357,8 +1409,11 @@ export class ScreenVoice {
 		const pendingEdit = this.pendingEdit
 		this.pendingEdit = undefined
 		if (this.question) {
-			this.answerCommand(this.answeringCommand, 'succeeded')
-			return this.finishQuestion(value)
+			// A question only reads: anything but its shown answer did not run.
+			const command = this.answeringCommand
+			this.claimed = true
+			this.answerCommand(command, this.finishQuestion(value) ? 'succeeded' : 'failed')
+			return
 		}
 		if (this.lateQuestion) {
 			this.lateQuestion = false
@@ -1383,6 +1438,8 @@ export class ScreenVoice {
 			// The same action again on the same utterance is the model repeating itself.
 			fresh = false
 			priorTurn = this.startedTurn
+			// Its action already ran: it is never answered as one that did not.
+			this.claimed = true
 		}
 		this.reopenedTurn = 0
 		this.lastTurn = Math.max(this.lastTurn, this.startedTurn)
@@ -1393,6 +1450,7 @@ export class ScreenVoice {
 			this.lastTurn = Math.max(this.lastTurn, selection.turn)
 		if (value.kind === 'stop') {
 			if (fresh || !this.host.direct) {
+				this.endNativeEpoch()
 				this.host.interrupt?.()
 				this.releaseHeld('user_input')
 				this.clearPresentation()
@@ -2316,7 +2374,7 @@ export class ScreenVoice {
 		this.host.draftStage?.(verified ? 'voiceDraftVerified' : 'voiceDraftUnverified')
 		if (verified) {
 			this.search = undefined
-			this.effectObserved()
+			this.ownEffect()
 		}
 		this.view = verified
 			? {
@@ -2540,10 +2598,16 @@ export class ScreenVoice {
 		}
 		const epoch = this.nativeEpoch
 		const stop = this.nativeEpochStop.signal
-		const packet: NativePacket = { broken: false }
-		for (const command of commands)
+		const packet: NativePacket = { broken: false, scene: this.sceneRevision }
+		for (const command of commands) {
+			this.queuedNative.add(command.id)
 			this.nativeChain = this.nativeChain
 				.then(async () => {
+					this.queuedNative.delete(command.id)
+					if (this.cancelledNative.delete(command.id)) {
+						this.answerNative(command.id, 'interrupted', 'user_input')
+						return
+					}
 					this.shortcutSent = undefined
 					this.waitedOut = false
 					const done = await this.executeNative(command, epoch, stop, packet)
@@ -2563,11 +2627,12 @@ export class ScreenVoice {
 					// What went wrong may have come after its input: never said to be unrun.
 					this.answerNative(command.id, 'interrupted', 'user_input')
 				})
+		}
 	}
 
 	/** True when the command succeeded. */
 	private async executeNative(
-		{ id, command, pointer, picture, drag: during, typing }: NativeReady,
+		{ id, command, pointer, picture, drag: during, typing, blind }: NativeReady,
 		epoch: number,
 		stop: AbortSignal,
 		packet: NativePacket,
@@ -2662,13 +2727,20 @@ export class ScreenVoice {
 			packet.outdated = true
 			return released ? unsent('skipped', 'stale_context') : unsent('interrupted', 'user_input')
 		}
-		// Nothing planned before the person used the computer is sent.
+		// Nothing planned before the person used the computer, or before a gap in the picture, is sent,
+		// and nothing that arrived while there was none to plan it on.
 		// A move only places the session's pointer, but on a place that may be gone.
 		if (
 			(parsed.type === 'move' || SENDS_INPUT.has(parsed.type)) &&
-			this.events?.plannedBeforePerson(id)
-		)
+			(blind ||
+				this.events?.plannedBeforePerson(id) ||
+				// A pointer command is already placed on no picture from before a gap.
+				((parsed.type === 'press' || parsed.type === 'hotkey' || parsed.type === 'type') &&
+					this.events?.plannedBeforeGap(id)))
+		) {
+			packet.outdated = true
 			return unsent('skipped', 'stale_context')
+		}
 		// Planned before a system shortcut that left something else to act on: the model looks again first.
 		const outdated = this.events?.plannedBeforeShortcut(id) === true
 		if (
@@ -2677,8 +2749,10 @@ export class ScreenVoice {
 				parsed.type === 'scroll' ||
 				parsed.type === 'click' ||
 				parsed.type === 'drag')
-		)
+		) {
+			packet.outdated = true
 			return unsent('skipped', 'stale_context')
+		}
 		const waiting = AbortSignal.any([signal, stop])
 		switch (parsed.type) {
 			case 'hold':
@@ -2745,6 +2819,7 @@ export class ScreenVoice {
 					start: pointer,
 					legs: [],
 					modifiers: this.keyboard.modifiers(),
+					scene: packet.scene,
 					ids: [id],
 					packets: new Set([packet]),
 					ms: 0,
@@ -2756,7 +2831,7 @@ export class ScreenVoice {
 				return true
 			}
 		}
-		const reply = await this.sendNative(id, parsed, pointer, epoch, stop, signal)
+		const reply = await this.sendNative(id, parsed, pointer, epoch, stop, signal, packet.scene)
 		if (!reply) {
 			// The input may have gone out: answered as interrupted, which is not sent again unasked.
 			// Nothing more of this reply runs on top of it.
@@ -2765,7 +2840,12 @@ export class ScreenVoice {
 			if (parsed.type === 'press') this.events?.shortcutChanged()
 			return false
 		}
-		if ('code' in reply) return answer(reply.status, reply.code)
+		if ('code' in reply) {
+			// What a task changed meanwhile is looked at again, as after the person's input.
+			if (reply.code === 'stale_context' && packet.scene !== this.sceneRevision)
+				packet.outdated = true
+			return answer(reply.status, reply.code)
+		}
 		return answer('succeeded')
 	}
 
@@ -2800,8 +2880,10 @@ export class ScreenVoice {
 		}
 		const outdatedNow = () =>
 			this.events?.plannedBeforeShortcut(id) === true ||
-			this.events?.plannedBeforePerson(id) === true
+			this.events?.plannedBeforePerson(id) === true ||
+			this.events?.plannedBeforeGap(id) === true
 		if (outdated || (epoch === this.nativeEpoch && !waiting.aborted && outdatedNow())) {
+			this.waitedOut = true
 			note('Unsent')
 			return answer('skipped', 'stale_context')
 		}
@@ -2840,6 +2922,7 @@ export class ScreenVoice {
 			if ((this.events?.plannedAt(id) ?? dated) < dated && outdatedNow()) {
 				note(sent ? 'Uncertain' : 'Unsent')
 				if (sent) return answer('interrupted', 'user_input')
+				this.waitedOut = true
 				return answer('skipped', 'stale_context')
 			}
 			const key = typedKey(piece)
@@ -3018,6 +3101,11 @@ export class ScreenVoice {
 			return { status, code }
 		}
 		if (this.host.working?.()) return unavailable
+		// A task changed the screen while the drag waited.
+		if (drag.scene !== this.sceneRevision) {
+			this.noteNative('drag', 'Unsent')
+			return { status: 'skipped', code: 'stale_context' }
+		}
 		const expiresAt = Date.now() + 4000
 		const path: { x: number; y: number }[] = []
 		for (const point of [drag.start, ...drag.legs.map((leg) => leg.point)]) {
@@ -3066,7 +3154,7 @@ export class ScreenVoice {
 			// Anything else may come after the drag went out: it is not answered, and every older
 			// picture and point is stale, as after a drag that may have run.
 			this.noteNative('drag', 'Uncertain')
-			this.effectObserved()
+			this.ownEffect()
 			return { status: 'unknown' }
 		}
 		if (this.closed) return
@@ -3075,7 +3163,7 @@ export class ScreenVoice {
 			reply.status === 'sent' ? 'Sent' : reply.status === 'uncertain' ? 'Uncertain' : 'Refused',
 		)
 		// A drag that went out, or may have, makes every older picture and point stale, as a click does.
-		if (reply.status !== 'refused') this.effectObserved()
+		if (reply.status !== 'refused') this.ownEffect()
 		// It ran to its end before any stop reached it.
 		if (reply.status === 'sent') {
 			this.search = undefined
@@ -3128,6 +3216,7 @@ export class ScreenVoice {
 		epoch: number,
 		stop: AbortSignal,
 		signal: AbortSignal,
+		scene: number,
 	): Promise<NativeAnswer | undefined> {
 		const unavailable = { status: 'failed', code: 'execution_failed' } as const
 		const input = this.host.liveInput
@@ -3150,7 +3239,9 @@ export class ScreenVoice {
 		const expiresAt = Date.now() + 4000
 		let request: LiveInputRequest
 		if (command.type === 'scroll' || command.type === 'click') {
-			const placed = pointer && this.host.locate?.(pointer, expiresAt)
+			// A task that ran meanwhile may have put something else at that point.
+			const placed =
+				scene === this.sceneRevision ? pointer && this.host.locate?.(pointer, expiresAt) : undefined
 			if (!placed || !placed.current()) {
 				this.noteNative(command.type, 'Unsent')
 				return { status: 'skipped', code: 'stale_context' }
@@ -3190,8 +3281,8 @@ export class ScreenVoice {
 		// a task's effect does. What the model planned on the picture before a click still runs. So does what it
 		// types into the system search, which only opens on top; another desktop shows other windows.
 		const changed = () => {
-			if (command.type === 'click') this.effectObserved(true)
-			else if (command.type === 'hotkey') this.effectObserved(command.name === 'spotlight')
+			if (command.type === 'click') this.ownEffect(true)
+			else if (command.type === 'hotkey') this.ownEffect(command.name === 'spotlight')
 		}
 		// A shortcut that did not show its effect is answered as failed where trying again is safe: the search
 		// only ever opens, and a desktop that surely did not change was not there to go to. One that may have
@@ -3241,7 +3332,7 @@ export class ScreenVoice {
 			// The keys went to another desktop: as after the named shortcut, the rest is looked at again.
 			if (reply.status === 'sent' && reply.desktop) {
 				this.events?.shortcutChanged()
-				this.effectObserved()
+				this.ownEffect()
 			}
 		} else if (reply.status === 'sent' && command.type !== 'scroll') {
 			// The system search shortcut leaves typing to the search it opened; after a click or another

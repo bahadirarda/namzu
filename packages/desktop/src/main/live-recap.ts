@@ -115,6 +115,19 @@ export class LiveRecap {
 		this.resumedAt = this.now()
 	}
 
+	/** The person stopped the work, by Escape or by saying so. Nothing of it is gone on with: what may
+	 * have happened stays as history. */
+	stopped(): void {
+		for (const step of this.pending) this.keep(this.unsure, step)
+		this.pending.clear()
+		if (this.task) this.keep(this.unsure, { what: `task the person stopped: ${this.task}` })
+		this.task = undefined
+		this.question = undefined
+		this.unfinished = false
+		this.activeAt = Number.NEGATIVE_INFINITY
+		this.resumedAt = undefined
+	}
+
 	/** The session was lost: what was under way may or may not have happened. */
 	lose(): void {
 		const now = this.now()

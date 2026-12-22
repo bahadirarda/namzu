@@ -205,6 +205,9 @@ export interface NativeReady {
 	readonly picture?: LivePictureSize
 	/** The words of a typing command that started while they still stream. */
 	readonly typing?: LiveTyping
+	/** It arrived while there was no picture of the current screen: after a gap, or before a successor's
+	 * first one. */
+	readonly blind?: true
 }
 
 /** How a safety check can end without allowing the action. `expired` is a check that never finished. */
@@ -529,6 +532,8 @@ export class ScreenVoiceEvents {
 	private shortcutFloor = 0
 	/** When the person last used the computer. */
 	private personFloor = 0
+	private gapFloor = 0
+	private blind = false
 	/** The picture time of each native command that says one: the earliest of its updates. */
 	private readonly captured = new Map<string, number>()
 	/** The newest picture time any native command said, and what that was when a command without one came. */
@@ -633,7 +638,34 @@ export class ScreenVoiceEvents {
 
 	/** Whether anything since the session began has outdated what was planned before it. */
 	get boundaries(): boolean {
-		return this.shortcutFloor > 0 || this.personFloor > 0
+		return this.shortcutFloor > 0 || this.personFloor > 0 || this.gapFloor > 0
+	}
+
+	/** Whether this native command was planned before the last gap in the picture. */
+	plannedBeforeGap(id: string): boolean {
+		return this.plannedBefore(id, this.gapFloor)
+	}
+
+	/** Native commands that arrive before the next measured picture are marked `blind`. */
+	awaitPicture(): void {
+		this.blind = true
+	}
+
+	/** An answered command is never planned again. */
+	forget(id: string): void {
+		this.planned.delete(id)
+		this.captured.delete(id)
+		this.untimed.delete(id)
+	}
+
+	/** The service's work was interrupted: nothing planned on an earlier picture places a pointer, and
+	 * the command still arriving is dropped and answered as interrupted when it ends. */
+	interrupt(): void {
+		if (this.phase === 'closed') return
+		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
+		this.nativeFloor = this.pictureFloor
+		this.discardActive()
+		if (this.active) this.active.interrupted = true
 	}
 
 	/** The picture time this native command said, if it said one. */
@@ -817,6 +849,8 @@ export class ScreenVoiceEvents {
 
 	pictureGap() {
 		this.requireLocalPicture = true
+		this.gapFloor = Date.now()
+		this.blind = true
 		this.retirePictures()
 	}
 
@@ -897,6 +931,7 @@ export class ScreenVoiceEvents {
 	) {
 		if (this.phase === 'closed') return
 		this.measured = size
+		if (size) this.blind = false
 		if (this.review && performance.now() >= this.review.deadline) this.endReview('expired')
 		// An overdue ready update can reach the event loop before its timer.
 		if (
@@ -1097,7 +1132,12 @@ export class ScreenVoiceEvents {
 		}
 		// Native commands run in order, each answered on its own. The text intents of the same
 		// packet are published below, in the same turn of the event loop.
-		if (batch.natives.length && this.isReady()) this.options.native?.(batch.natives)
+		if (batch.natives.length && this.isReady())
+			this.options.native?.(
+				this.blind
+					? batch.natives.map((native) => ({ ...native, blind: true as const }))
+					: batch.natives,
+			)
 		this.dragOver(batch)
 		// Only a standalone ready request can affect the current sender. It
 		// cannot consume a local utterance or authorize a neighboring command.
@@ -1578,6 +1618,7 @@ export class ScreenVoiceEvents {
 			this.seen.set(id, 'reserved')
 			batch.completed++
 			batch.atomicInspect = true
+			this.displaceInspect(batch)
 			batch.inspect = { id, capture: update.input_video_capture_ntp_ms }
 			return
 		}
@@ -1852,6 +1893,7 @@ export class ScreenVoiceEvents {
 			if (Object.keys(update.command).length !== 1) return 'screenEnvelope'
 			const capture = update.input_video_capture_ntp_ms
 			const same = active.captureNtp === undefined || active.captureNtp === capture
+			this.displaceInspect(batch)
 			batch.inspect = { id, capture: !active.discard && same ? capture : undefined }
 			return
 		}
@@ -2120,6 +2162,11 @@ export class ScreenVoiceEvents {
 	private end(reason: ScreenVoiceFailure) {
 		this.close()
 		this.options.failed(reason)
+	}
+
+	/** Only one detail request can be looked at: an earlier one of the same packet is answered now. */
+	private displaceInspect(batch: CommandBatch) {
+		if (batch.inspect) this.skipTexts([batch.inspect.id], 'execution_failed')
 	}
 
 	/** Stop displaying the active command while still consuming its remaining wire updates. */

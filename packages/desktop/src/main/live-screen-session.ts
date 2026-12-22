@@ -414,6 +414,14 @@ export class LiveScreenSession {
 				outcome === 'reported' ||
 				outcome === 'delivered' ||
 				(outcome === 'activated' && !path && !located && !next.point)
+			// Stopped, as by Escape that the engine read first: nothing of what waited is asked for again.
+			if (outcome === 'cancelled' && !next.replace) {
+				const queued = next.point
+				if (queued?.clickId && !queued.following)
+					this.cut({ sessionId: queued.screenId, commandId: queued.clickId })
+				if (next.command) this.cut(next.command)
+				return this.host.expired()
+			}
 			// The queued press depended on one that did not happen. It was never sent.
 			if (outcome === 'refused' && !next.replace) this.skipQueuedClick(next.point)
 			if (next.replace ? outcome !== 'cancelled' : !completed) {

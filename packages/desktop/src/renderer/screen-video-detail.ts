@@ -12,6 +12,8 @@ const LIVE_PIXELS = 768 * 32 * 32
 const RECORDED_PICTURES = 1024
 /** A frame taken this shortly before a size was last seen may already have the next one. */
 const SIZE_CHANGE_MARGIN_MS = 100
+/** A change of scale that shows no other size this long after it was applied changed nothing. */
+const SIZE_SETTLE_MS = 1000
 
 /** Keep the live encoder and the granted display track on the same frame budget. The encoder lowers
  * its own rate when the Mac or the network cannot keep up. */
@@ -31,16 +33,43 @@ export function liveBitrate(width: number, height: number, scale: number): numbe
 export class PictureRecord {
 	private readonly spans: { from: number; to: number; width: number; height: number }[] = []
 	private readonly counts: { at: number; frames: number }[]
+	/** A change of scale that no report shows yet, and when the sender took it. */
+	private change?: { readonly at: number; applied?: number }
 
 	/** `since` is when the display was attached: nothing was sent before it. */
 	constructor(private readonly since: number) {
 		this.counts = [{ at: since, frames: 0 }]
 	}
 
+	/** The sender's scale is about to change: until a report shows it, what it sends has no known size. */
+	changing(at: number) {
+		const last = this.spans.at(-1)
+		if (!last) return
+		if (!this.change) last.to = at
+		this.change = { at: this.change?.at ?? at }
+	}
+
+	/** The sender has taken the change, or refused it. */
+	applied(at: number) {
+		if (this.change) this.change.applied = at
+	}
+
+	/** Whether the size of what is sent now is known. */
+	get settled() {
+		return !this.change
+	}
+
 	/** One verified sender report, read at `at`. */
 	note(at: number, width: number, height: number, frames: number) {
 		const last = this.spans.at(-1)
-		if (last && last.width === width && last.height === height) last.to = at
+		const same = !!last && last.width === width && last.height === height
+		const applied = this.change?.applied
+		if (this.change) {
+			if (!same || (applied !== undefined && at - applied >= SIZE_SETTLE_MS)) {
+				this.change = undefined
+				this.spans.push({ from: at, to: at, width, height })
+			}
+		} else if (same) last.to = at
 		else this.spans.push({ from: last ? at : this.since, to: at, width, height })
 		if (frames > (this.counts.at(-1)?.frames ?? 0)) this.counts.push({ at, frames })
 		while ((this.counts[1]?.frames ?? Number.POSITIVE_INFINITY) <= frames - RECORDED_PICTURES)
@@ -55,7 +84,11 @@ export class PictureRecord {
 		for (let index = this.spans.length - 1; index >= 0; index--) {
 			const span = this.spans[index]
 			if (!span || captured < span.from) continue
-			if (index === this.spans.length - 1 || captured <= span.to - SIZE_CHANGE_MARGIN_MS)
+			const latest = index === this.spans.length - 1
+			if (
+				(latest && !this.change) ||
+				captured <= (latest ? (this.change?.at ?? span.to) : span.to) - SIZE_CHANGE_MARGIN_MS
+			)
 				return { width: span.width, height: span.height }
 			return
 		}
@@ -100,6 +133,8 @@ export class ScreenVideoDetail {
 	private profile?: { normal: number; detail: number }
 	private deadline?: ReturnType<typeof setTimeout>
 	private changing = false
+	/** The sender's bitrate cap before the boost that is out. */
+	private capBefore?: number
 	/** Pictures at the detail size are going out in the current boost. */
 	private sharp = false
 	/** The inspect request waiting for the service to report a sharper picture. */
@@ -120,6 +155,8 @@ export class ScreenVideoDetail {
 		private readonly connected: () => boolean,
 		/** The sender's bitrate cap at a scale, where this session set one. */
 		private readonly bitrate?: (scale: number) => number | undefined,
+		/** Told as the scale is about to change and once the sender has answered. */
+		private readonly rescaled?: (step: 'changing' | 'applied') => void,
 	) {}
 
 	/** Bootstrap and track attachment can finish in either order. */
@@ -272,9 +309,17 @@ export class ScreenVideoDetail {
 					)
 						return
 					encoding.scaleResolutionDownBy = scale
-					const bitrate = this.bitrate?.(scale)
+					const before = encoding.maxBitrate
+					// Back from a boost, the cap is exactly what it was before it.
+					const bitrate = (boost ? undefined : this.capBefore) ?? this.bitrate?.(scale)
 					if (bitrate !== undefined) encoding.maxBitrate = bitrate
-					await this.sender.setParameters(parameters)
+					if (boost) this.capBefore = before
+					this.rescaled?.('changing')
+					try {
+						await this.sender.setParameters(parameters)
+					} finally {
+						this.rescaled?.('applied')
+					}
 					applied = true
 					if (boost && this.waiting) {
 						this.waiting.from = Date.now()

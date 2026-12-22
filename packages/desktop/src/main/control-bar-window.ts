@@ -754,6 +754,8 @@ export class ControlBar {
 	/** As in the live session: one Escape on the keyboard interrupts what the live session was doing, two within a
 	 * second stop it, as the stop button does. An Escape the session itself sends never counts. */
 	private watchEscapes(p: Panel, shared: ScreenVoice, screenId: string) {
+		// The count goes on where a watcher of an earlier session left it.
+		const counted = p.escapes?.handOver()
 		p.escapes?.stop()
 		const current = () => this.panel === p && p.shared === shared && shared.signaled
 		// Read with the same helper request: the person using the computer makes the model look again.
@@ -785,6 +787,8 @@ export class ControlBar {
 				single: () => {
 					if (p.reconnect && this.panel === p) return this.interruptVoice()
 					if (!current()) return
+					// A successor is not to go on with what was stopped here.
+					p.recap?.stopped()
 					// A task stops with everything else, and the model hears that it was interrupted.
 					p.live?.escape()
 					shared.escapePressed(false)
@@ -799,7 +803,7 @@ export class ControlBar {
 			},
 		)
 		p.escapes = escapes
-		escapes.start()
+		escapes.start(counted)
 	}
 
 	private cancelVoice(p: Panel) {
@@ -1078,6 +1082,8 @@ export class ControlBar {
 		const resume = p.reconnect ? recap.brief() : undefined
 		let effectVerified = false
 		const clickResult = (result: ScreenClickResult) => {
+			// A command answered here is over: a later cancellation of it stops nothing else.
+			shared.noteAnswered(result.commandId)
 			// A result tells of something that already happened: a changed display never holds it back.
 			if (visible() && p.shared === shared && shared.signaled && result.sessionId === screenId) {
 				// A native command's result lists the held keys, and a text command's carries its code or its
@@ -1452,6 +1458,15 @@ export class ControlBar {
 					},
 				}
 			},
+			rejected: (eventId) => {
+				if (p.shared !== shared) return
+				recap.answeredQuestion()
+				if (!p.window.isDestroyed())
+					p.window.webContents.send('control-bar:screen-voice-answer', {
+						eventId,
+						answered: false,
+					})
+			},
 			answered: (eventId, answered) => {
 				if (p.shared === shared) recap.answeredQuestion()
 				if (p.shared === shared && !p.window.isDestroyed())
@@ -1537,6 +1552,7 @@ export class ControlBar {
 				return accepted
 			},
 			interrupt: () => {
+				recap.stopped()
 				live.interrupt()
 				this.clearPresentation(p, this.heldPointer())
 				this.ink.clear()
@@ -1617,6 +1633,8 @@ export class ControlBar {
 			screenId = answer.id
 			draftsEnabled = answer.terminalDraft === true
 			shared.attach(answer.id)
+			// A successor starts before it has a picture: keys and text wait for one.
+			if (resume) shared.awaitPicture()
 			if (direct) this.watchEscapes(p, shared, answer.id)
 			if (this.options.voiceHealth)
 				void shared.connected.then((verified) => {
@@ -2230,6 +2248,7 @@ export class ControlBar {
 		this.clearPresentation(p, this.heldPointer())
 		this.ink.clear()
 		this.board.clear()
+		p.recap?.stopped()
 		p.live?.interrupt()
 		p.shared?.skip()
 		if (p.plan?.replies.view?.running) {

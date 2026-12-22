@@ -8,6 +8,12 @@ export const ESCAPE_READ_MS = 100
  * reading any window, and reports each new press. Two within {@link ESCAPE_STOP_MS} are a stop. One
  * reading after another, never two at once; a reading that fails or is absent changes nothing.
  */
+export interface EscapeCount {
+	readonly last: number | undefined
+	readonly pressedAt: number | undefined
+	readonly readAt: number | undefined
+}
+
 export class EscapeStop {
 	private last: number | undefined
 	private pressedAt: number | undefined
@@ -21,8 +27,19 @@ export class EscapeStop {
 		private readonly now: () => number = () => performance.now(),
 	) {}
 
-	start() {
+	/** What a watcher that takes over needs, so that it neither misses a press nor forgets the first of
+	 * two. */
+	handOver(): EscapeCount {
+		return { last: this.last, pressedAt: this.pressedAt, readAt: this.readAt }
+	}
+
+	start(from?: EscapeCount) {
 		if (this.running) return
+		if (from) {
+			this.last = from.last
+			this.pressedAt = from.pressedAt
+			this.readAt = from.readAt
+		}
 		this.running = true
 		this.schedule()
 	}

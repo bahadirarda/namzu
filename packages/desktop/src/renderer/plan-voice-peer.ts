@@ -364,6 +364,8 @@ export class PlanVoicePeer {
 	private attachedAt = 0
 	/** The captured size the live sender's bitrate cap is worked out for, where it was set. */
 	private liveSource?: PictureSize
+	/** The sender's bitrate cap as negotiated, before this session lowered it. */
+	private bitrateCeiling?: number
 	/** Inspect requests still waiting for their sharp picture. */
 	private readonly inspecting = new Set<string>()
 	/** Retire IDs in place so that a replay cannot create a second receipt. */
@@ -377,6 +379,8 @@ export class PlanVoicePeer {
 	private readonly early = new Map<string, ScreenClickResult>()
 	/** Command IDs this peer already answered. A command is answered at most once, whoever asks. */
 	private answered?: Set<string>
+	/** Command IDs whose first complete command was one this client knows. */
+	private readonly admitted = new Set<string>()
 	/** Commands that began with a type this client does not know, until they are complete. */
 	private readonly refusing = new Set<string>()
 	/** The inputs this peer sent that the service answers by their id, newest last. */
@@ -537,8 +541,14 @@ export class PlanVoicePeer {
 				video.sender,
 				videoTrack,
 				() => !this.closed && channel.readyState === 'open' && !this.screenUnavailable(pc),
-				(scale) =>
-					this.liveSource && liveBitrate(this.liveSource.width, this.liveSource.height, scale),
+				(scale) => {
+					const source = this.liveSource
+					if (!source) return
+					const bitrate = liveBitrate(source.width, source.height, scale)
+					// A negotiated cap holds for the sharper picture too.
+					return Math.min(this.bitrateCeiling ?? bitrate, bitrate)
+				},
+				(step) => this.picture?.record[step](Date.now()),
 			)
 		}
 		const answer = await this.options.signal(sdp)
@@ -1034,7 +1044,8 @@ export class PlanVoicePeer {
 			event === undefined && settledCapture !== undefined
 				? [screenCaptureTime(settledCapture)]
 				: packetCaptures(event)
-		if (!captures.length) return { width: sent.width, height: sent.height }
+		if (!captures.length)
+			return record.settled ? { width: sent.width, height: sent.height } : undefined
 		const sizes = captures.map((captured) => record.sizeOf(captured))
 		const [size] = sizes
 		if (!size || sizes.some((s) => s?.width !== size.width || s.height !== size.height)) return
@@ -1164,6 +1175,7 @@ export class PlanVoicePeer {
 		if (scale > 1) encoding.scaleResolutionDownBy = scale
 		this.liveSource = { width, height }
 		const bitrate = liveBitrate(width, height, scale)
+		this.bitrateCeiling = encoding.maxBitrate
 		encoding.maxBitrate = Math.min(encoding.maxBitrate ?? bitrate, bitrate)
 	}
 
@@ -1248,6 +1260,7 @@ export class PlanVoicePeer {
 			if (command.type === 'computer.text') {
 				// Only the most recent ones can still be answered; an older one is simply forgotten.
 				if (texts && !texts.has(id)) {
+					if (!receipts.has(id)) this.admitted.add(id)
 					if (texts.size >= MAX_TEXT_RECEIPTS) texts.delete(texts.values().next().value as string)
 					texts.add(id)
 					this.answerEarly(id)
@@ -1262,7 +1275,9 @@ export class PlanVoicePeer {
 			const native =
 				NATIVE_SCREEN_COMMANDS.has(command.type) ||
 				(command.type === 'computer.move' && this.nativeReceipts !== undefined)
-			const eligible = known && this.ready && this.connectedScreen()
+			if (known) this.admitted.add(id)
+			// One that comes before the session is ready is still answered, as skipped or interrupted.
+			const eligible = known && this.connectedScreen()
 			receipts.set(id, eligible ? 'pending' : 'retired')
 			if (eligible && native) this.nativeReceipts?.add(id)
 			this.answerEarly(id)
@@ -1298,6 +1313,11 @@ export class PlanVoicePeer {
 			if (op === 'cancelled') this.refusing.delete(id)
 			if (op === 'begin' && unsupportedScreenCommand(type)) this.refusing.add(id)
 			if (op !== 'ready') continue
+			// An id is answered for the command it first named, never for a later one that reuses it.
+			if (this.admitted.has(id)) {
+				this.refusing.delete(id)
+				continue
+			}
 			// One that began as unknown is answered so, whatever it ends with.
 			if (!this.refusing.delete(id) && !unsupportedScreenCommand(command?.type)) continue
 			if (!this.ready || this.closed || !this.channel) return
@@ -1472,7 +1492,10 @@ export class PlanVoicePeer {
 	 * gap or a muted track never holds it back: only a peer or channel that is gone does. The ordered
 	 * channel holds it over a short disconnect. */
 	private sendResult(result: ScreenClickResult, native: boolean) {
-		if (!this.ready || this.closed || this.screenOnly || this.channel?.readyState !== 'open') return
+		// Before the session is ready, only that a command did not run can be told.
+		const unrun = result.status === 'skipped' || result.status === 'interrupted'
+		if ((!this.ready && !unrun) || this.closed || this.screenOnly) return
+		if (this.channel?.readyState !== 'open') return
 		if (this.screen?.getTracks()[0]?.readyState === 'ended') return
 		// Held keys always go with a native result, also when empty sends them, so the model
 		// sees them let go.
