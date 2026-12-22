@@ -1868,6 +1868,8 @@ export class ControlBar {
 				if (byPerson) recap.stopped()
 				else recap.interrupted()
 				live.interrupt()
+				// As the Stop button: also a task the bar runs that the live session did not start.
+				if (byPerson) taskSession.stop()
 				this.clearPresentation(p, this.heldPointer())
 				this.ink.clear()
 			},
