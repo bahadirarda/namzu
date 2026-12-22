@@ -14,6 +14,7 @@ import {
 } from '../../config/user-config.js'
 import { canonicalProjectPath } from '../../permissions/canonical-project.js'
 import type { McpServerSpec } from './servers.js'
+import { forgetMcpServerSwitch } from './switch.js'
 
 export const LOCAL_MCP_KEY = 'localMcpServers'
 
@@ -75,8 +76,21 @@ export function addUserMcpServer(
 		if (readUserMcpServers(opts).some((entry) => entry.name === name)) {
 			throw new Error(`server "${name}" already exists in ${userConfigPath(opts)}`)
 		}
+		// A server added now starts on, also under a name that was switched off before.
+		forgetSwitch(name, opts)
 		return setUserConfigValue([...serverPath(opts), name], spec, opts)
 	}, opts)
+}
+
+/** Drops the switch of a server of the user's own file, or of their private ones for a project. */
+function forgetSwitch(name: string, opts: McpConfigOptions): void {
+	forgetMcpServerSwitch(
+		dirname(userConfigPath(opts)),
+		opts.project === undefined
+			? { origin: 'your-config' }
+			: { origin: 'this-project', folder: opts.project },
+		name,
+	)
 }
 
 /**
@@ -88,10 +102,12 @@ export function removeUserMcpServer(name: string, opts: McpConfigOptions = {}): 
 	return withUserConfigLock(() => {
 		const path = serverPath(opts)
 		const removed = deleteUserConfigValue([...path, name], opts)
-		if (removed)
+		if (removed) {
+			forgetSwitch(name, opts)
 			rewriteStateFileBackups(dirname(file), 'config.yaml', (text) =>
 				withoutServer(text, path, name),
 			)
+		}
 		return removed
 	}, opts)
 }

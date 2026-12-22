@@ -41,7 +41,9 @@ import {
 	approveListedAnyMcpServers,
 	listAllMcpServers,
 	pluginConfigFor,
+	switchListedMcpServer,
 } from '../integrations/mcp/all-servers.js'
+import { readMcpSwitches } from '../integrations/mcp/switch.js'
 import {
 	checkUserMcpServerSave,
 	listEntryForUserMcpServer,
@@ -233,13 +235,17 @@ const DRAWN_EVIDENCE: ReadonlySet<string> = new Set([
 /** The user file's tool servers as the Settings form reads them: the file and the entries, no secrets. */
 function userServersAnswer(name?: string) {
 	const forms = readUserMcpServerForms()
+	const switches = readMcpSwitches(resolveNamzuHome())
 	return {
 		file: userConfigPath(),
 		// The list carries no arguments and no address path (either may hold a key); the one entry
 		// being edited is read whole, by name.
 		servers:
 			name === undefined
-				? forms.map(listEntryForUserMcpServer)
+				? forms.map((form) => ({
+						...listEntryForUserMcpServer(form),
+						...(switches.isOff({ origin: 'your-config' }, form.name) ? { off: true } : {}),
+					}))
 				: forms.filter((f) => f.name === name),
 	}
 }
@@ -3267,6 +3273,33 @@ export function createDesktopHostExtensions(
 				plugins: pluginConfigFor(cwd),
 				decorate: mcpActions.row,
 			})
+		},
+		/**
+		 * The person's switch for one listed server. It writes the list of switched-off servers and
+		 * nothing else: no server is started or contacted. An open conversation is built again for it
+		 * at its next message, once it has no background work.
+		 */
+		'namzu/mcp/set-enabled': async (params: Record<string, unknown>) => {
+			if (pal()) throw new Error('Pals do not change the host settings.')
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Object.keys(params).some((key) => !['name', 'origin', 'enabled'].includes(key)) ||
+				typeof params.enabled !== 'boolean'
+			)
+				throw new Error('Choose the tool server to turn on or off.')
+			const origin = (['your-config', 'this-project', 'project-file', 'plugin'] as const).find(
+				(item) => item === params.origin,
+			)
+			if (!origin) throw new Error('Choose the tool server to turn on or off.')
+			await switchListedMcpServer({
+				// A folder nobody trusted reads none of its own files.
+				cwd: isTrusted(cwd) ? cwd : undefined,
+				name: text(params, 'name', 64),
+				origin,
+				on: params.enabled,
+			})
+			return { saved: true }
 		},
 		/** Which browser the engine would drive here, for the Connected browsers table; launches nothing. */
 		'namzu/browser/status': async (params: Record<string, unknown> = {}) => {

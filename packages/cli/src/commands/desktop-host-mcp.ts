@@ -71,7 +71,7 @@ export function createDesktopMcpActions(
 	const select = async (params: Record<string, unknown>) => {
 		const name = readField(params, 'name')
 		checkTrust()
-		const { spec, fromPlugin } = await resolveMcpActionServer(name, cwd).catch(() => {
+		const { spec, fromPlugin, off } = await resolveMcpActionServer(name, cwd).catch(() => {
 			throw new Error('Effective tool server configuration could not be loaded.')
 		})
 		checkTrust()
@@ -80,7 +80,18 @@ export function createDesktopMcpActions(
 		if (fromPlugin && !pluginServerApproved(resolveNamzuHome(), fromPlugin))
 			throw new Error(mcpApprovalReason('an installed plugin', name))
 		if (!spec) throw new Error('No server with this name in effective MCP configuration.')
-		return { name, spec, fromPlugin }
+		return { name, spec, fromPlugin, off }
+	}
+	/** An open conversation takes a server up again, unless the person has it switched off. */
+	const retry = (
+		name: string,
+		spec: McpServerSpec,
+		fromPlugin: unknown,
+		off: boolean | undefined,
+	) => {
+		if (off) return
+		if (fromPlugin) retryPlugin(name)
+		else retryServer(name, spec)
 	}
 	const owned = (params: Record<string, unknown>) => {
 		const id = readField(params, 'attemptId')
@@ -94,7 +105,7 @@ export function createDesktopMcpActions(
 		attempt.owner.abort()
 	}
 	const signIn = async (params: Record<string, unknown>) => {
-		const { name, spec, fromPlugin } = await select(params)
+		const { name, spec, fromPlugin, off } = await select(params)
 		if (!spec.url || spec.command || !isSecureMcpOAuthUrl(new URL(spec.url)))
 			throw new Error('Choose an HTTP tool server that supports secure sign-in.')
 		const transport = mcpLoginTransport(name, spec, cwd)
@@ -152,8 +163,7 @@ export function createDesktopMcpActions(
 			onConnected: () => {
 				if (attempt.status.state !== 'pending') return
 				checks.set(name, { config, authorized: true })
-				if (fromPlugin) retryPlugin(name)
-				else retryServer(name, spec)
+				retry(name, spec, fromPlugin, off)
 				attempt.status = { state: 'connected' }
 			},
 			print: () => {},
@@ -202,13 +212,10 @@ export function createDesktopMcpActions(
 				return { removed }
 			},
 			'namzu/mcp/test': async (params: Record<string, unknown>) => {
-				const { name, spec, fromPlugin } = await select(params)
+				const { name, spec, fromPlugin, off } = await select(params)
 				const { reason } = await probeMcpServer(name, spec, cwd)
 				checks.set(name, { config: JSON.stringify(spec), ...(reason ? { reason } : {}) })
-				if (!reason) {
-					if (fromPlugin) retryPlugin(name)
-					else retryServer(name, spec)
-				}
+				if (!reason) retry(name, spec, fromPlugin, off)
 				return { state: reason ? 'failed' : 'connected' }
 			},
 		},
@@ -241,7 +248,8 @@ export function createDesktopMcpActions(
 			const { reason: _reason, ...base } = row
 			return {
 				...base,
-				state,
+				// A test or a sign-in of a switched-off server says what it found, and it stays off.
+				state: row.off ? 'idle' : state,
 				...(needsAuthorization
 					? { reason: 'This server needs authorization.', needsAuthorization }
 					: failure

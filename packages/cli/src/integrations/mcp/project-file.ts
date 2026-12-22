@@ -13,7 +13,9 @@ import { join } from 'node:path'
 import { temporaryNameFor } from '../../temp-name.js'
 
 import { renameResilientSync } from '@namzu/sdk'
+import { resolveNamzuHome } from '../state/home.js'
 import { PROJECT_MCP_FILE } from './shared-file.js'
+import { forgetMcpServerSwitch } from './switch.js'
 
 function readTable(path: string): {
 	whole: Record<string, unknown>
@@ -54,7 +56,13 @@ export function addProjectMcpServer(cwd: string, name: string, spec: unknown): s
 	const { whole, table } = readTable(path)
 	if (Object.hasOwn(table, name)) throw new Error(`server "${name}" already exists in ${path}`)
 	write(path, whole, { ...table, [name]: spec })
+	forgetSwitch(cwd, name)
 	return path
+}
+
+/** An entry written or taken away here starts on the next time it is there. */
+function forgetSwitch(cwd: string, name: string): void {
+	forgetMcpServerSwitch(resolveNamzuHome(), { origin: 'project-file', folder: cwd }, name)
 }
 
 /** Remove one entry. False when the file does not have it. */
@@ -64,5 +72,6 @@ export function removeProjectMcpServer(cwd: string, name: string): boolean {
 	if (!Object.hasOwn(table, name)) return false
 	const { [name]: _removed, ...rest } = table
 	write(path, whole, rest)
+	forgetSwitch(cwd, name)
 	return true
 }

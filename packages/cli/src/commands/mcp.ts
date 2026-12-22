@@ -41,6 +41,7 @@ import {
 	mcpServerSpecProblem,
 	transportFor,
 } from '../integrations/mcp/servers.js'
+import { readMcpSwitches } from '../integrations/mcp/switch.js'
 import {
 	MCP_HEADER_NAME,
 	MCP_HEADER_REFERENCE,
@@ -360,7 +361,8 @@ async function listAllServers(ctx: CommandContext): Promise<number> {
 		})
 		if (listing.error) {
 			ctx.formatter.error({ message: oneLine(listing.error) })
-			return EXIT_BAD_CONFIG
+			// With servers listed beside it, the list itself still says what is there.
+			if (listing.servers.length === 0) return EXIT_BAD_CONFIG
 		}
 		const source = (row: (typeof listing.servers)[number]): string =>
 			row.origin === 'plugin'
@@ -375,7 +377,7 @@ async function listAllServers(ctx: CommandContext): Promise<number> {
 				? ['No tool servers are configured.']
 				: listing.servers.map(
 						(row) =>
-							`  ${oneLine(row.name)}: ${source(row)}; ${STATE_WORDS[row.state] ?? row.state}${row.reason ? ` (${oneLine(row.reason)})` : ''}${row.detail ? `; ${oneLine(row.detail)}` : ''}`,
+							`  ${oneLine(row.name)}: ${source(row)}; ${row.off ? 'turned off' : (STATE_WORDS[row.state] ?? row.state)}${row.reason ? ` (${oneLine(row.reason)})` : ''}${row.detail ? `; ${oneLine(row.detail)}` : ''}`,
 					)
 		ctx.formatter.print({
 			servers: listing.servers.map(({ fingerprint: _print, ...row }) => ({
@@ -511,14 +513,24 @@ export const mcpCommand: CommandDef = {
 		try {
 			const entries = readUserMcpServers(options)
 			const file = userConfigPath()
+			// The person's switch, which the app sets: a server that is off says so here too.
+			const switches = readMcpSwitches(resolveNamzuHome())
+			const isOff = (name: string) =>
+				switches.isOff(
+					local ? { origin: 'this-project', folder: process.cwd() } : { origin: 'your-config' },
+					name,
+				)
 			if (action.kind === 'list') {
-				const servers = entries.map(summarizeUserMcpServer)
+				const servers = entries.map((entry) => ({
+					...summarizeUserMcpServer(entry),
+					...(isOff(entry.name) ? { off: true } : {}),
+				}))
 				const lines =
 					servers.length === 0
 						? ['No user tool servers are configured.']
 						: servers.map(
 								(server) =>
-									`  ${oneLine(server.name)}: ${server.transport}${server.command ? ` (${oneLine(server.command)})` : ''}${server.endpoint ? ` (${oneLine(server.endpoint)})` : ''}`,
+									`  ${oneLine(server.name)}: ${server.transport}${server.command ? ` (${oneLine(server.command)})` : ''}${server.endpoint ? ` (${oneLine(server.endpoint)})` : ''}${server.off ? ', turned off' : ''}`,
 							)
 				ctx.formatter.print({ file, servers, text: ['User tool servers:', ...lines].join('\n') })
 				return EXIT_OK
@@ -541,7 +553,7 @@ export const mcpCommand: CommandDef = {
 				ctx.formatter.print({
 					file,
 					server,
-					text: `${oneLine(server.name)}: ${server.transport} (${oneLine(detail ?? '')})\nConfig: ${oneLine(file)}`,
+					text: `${oneLine(server.name)}: ${server.transport} (${oneLine(detail ?? '')})${isOff(existing.name) ? ', turned off' : ''}\nConfig: ${oneLine(file)}`,
 				})
 				return EXIT_OK
 			}
@@ -635,17 +647,25 @@ export async function resolveMcpActionServer(
 	cwd: string,
 	options?: Parameters<typeof loadConfig>[0],
 ) {
-	const config = loadConfig({ ...options, cwd })
-	const configured = Object.hasOwn(config.mcpServers ?? {}, name)
-		? config.mcpServers?.[name]
-		: undefined
+	const { config, toolServers } = loadConfigWithProvenance({ ...options, cwd })
+	// A server that is switched off can still be tested and signed in: the person asks by name.
+	const declared = toolServers?.declared
+	const configured = declared && Object.hasOwn(declared, name) ? declared[name] : undefined
 	const fromPlugin =
 		configured === undefined
 			? (await readFolderRemoteServers({ cwd, plugins: config.plugins })).servers.find(
 					(server) => server.runtimeName === name,
 				)
 			: undefined
-	return { spec: configured ?? fromPlugin?.spec, fromPlugin }
+	const off =
+		configured !== undefined
+			? toolServers?.off.includes(name) === true
+			: fromPlugin !== undefined &&
+				readMcpSwitches(resolveNamzuHome()).isOff(
+					{ origin: 'plugin', pluginId: fromPlugin.pluginId },
+					name,
+				)
+	return { spec: configured ?? fromPlugin?.spec, fromPlugin, off }
 }
 
 export function mcpLoginTransport(name: string, spec: McpServerSpec, cwd: string) {
@@ -710,11 +730,12 @@ async function testMcpServer(
 		// `mcp list/get` intentionally read the user file for repair. A test
 		// instead checks what a new session would run, including project,
 		// selected-profile and managed overrides.
-		const { config, provenance } = loadConfigWithProvenance({
+		const { config, provenance, toolServers } = loadConfigWithProvenance({
 			...commandConfigOptions(ctx),
 			cwd: trust.cwd,
 		})
-		selected = Object.hasOwn(config.mcpServers ?? {}, name) ? config.mcpServers?.[name] : undefined
+		const declared = toolServers?.declared
+		selected = declared && Object.hasOwn(declared, name) ? declared[name] : undefined
 		if (selected === undefined) {
 			if (
 				!customisationLocked('servers') &&

@@ -476,6 +476,7 @@ import {
 	connectMcpServers,
 	startMcpServers,
 } from '../integrations/mcp/servers.js'
+import { readMcpSwitches } from '../integrations/mcp/switch.js'
 import { type MonitorInbox, createMonitorInbox } from '../integrations/monitors/inbox.js'
 import { MONITOR_WEB_ACCESS_HINT } from '../integrations/monitors/web-access-hint.js'
 import { collectOutstanding } from '../integrations/outstanding/collect.js'
@@ -7487,11 +7488,18 @@ export async function createAgentSession(
 	if (pluginRuntime) toolsets.push(...pluginRuntime.manager.toolsets)
 	// Remote tool servers of installed plugins: in the roster from the start, connected only
 	// while their plugin is on and the person approved them (`mcp-approvals.json`, `plugins`).
+	// A server the person switched off is not part of the session at all. Read once, when the
+	// session is built, so a switch never reaches into a reply that is running.
+	const remoteSwitches = readMcpSwitches(resolveNamzuHome())
+	const remoteServers = (pluginRuntime?.remoteServers() ?? []).filter(
+		(server) =>
+			!remoteSwitches.isOff({ origin: 'plugin', pluginId: server.pluginId }, server.runtimeName),
+	)
 	const pluginRemote =
-		pluginRuntime && pluginRuntime.remoteServers().length > 0
+		pluginRuntime && remoteServers.length > 0
 			? createPluginRemoteHost({
 					home: resolveNamzuHome(),
-					servers: pluginRuntime.remoteServers(),
+					servers: remoteServers,
 					isOn: (installId) => pluginRuntime.isInstalledOn(installId),
 					start: mcpStart,
 				})

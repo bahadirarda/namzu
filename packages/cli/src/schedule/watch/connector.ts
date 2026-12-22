@@ -4,7 +4,7 @@
  * Nothing else the server offers is used, and no tool of it is ever called.
  */
 
-import { loadConfig } from '../../config/load.js'
+import { loadConfig, loadConfigWithProvenance } from '../../config/load.js'
 import type {
 	McpServerSpec,
 	McpServersConfig,
@@ -26,6 +26,15 @@ export interface McpWatchConnectorDependencies {
 /** The servers a folder's configuration declares, as a job there would be given them. */
 export function folderMcpServers(folder: string): McpServersConfig | undefined {
 	return loadConfig({ cwd: folder }).mcpServers as McpServersConfig | undefined
+}
+
+/** Whether the folder still defines this server and the person has it switched off. */
+function switchedOff(folder: string, name: string): boolean {
+	try {
+		return loadConfigWithProvenance({ cwd: folder }).toolServers?.off.includes(name) === true
+	} catch {
+		return false
+	}
 }
 
 /**
@@ -68,7 +77,10 @@ export function mcpWatchConnector(deps: McpWatchConnectorDependencies = {}): Wat
 			if (!definition) {
 				return {
 					ok: false,
-					reason: `the tool server "${spec.server}" is no longer configured for ${job.folder.canonical}`,
+					reason:
+						!deps.servers && switchedOff(job.folder.canonical, spec.server)
+							? `the tool server "${spec.server}" is turned off; turn it on to watch it again`
+							: `the tool server "${spec.server}" is no longer configured for ${job.folder.canonical}`,
 				}
 			}
 			if (serverSpecDigest(definition) !== job.watch.serverDigest) {

@@ -67,6 +67,7 @@ import { usesChatGPTService } from '../integrations/decision/subscription.js'
 import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
+import { readMcpSwitches } from '../integrations/mcp/switch.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
 import {
 	CodexSignInExpiredError,
@@ -2652,7 +2653,7 @@ export function createCliAcpRuntime(
 					...(projectCtx.config.permissionSettings
 						? { permissionSettings: projectCtx.config.permissionSettings }
 						: {}),
-					settingsStamp: conversationStamp(projectCtx.config),
+					settingsStamp: builtFrom(projectCtx.config),
 					keysStamp,
 					turnPolicy: {
 						begin: () => {
@@ -2823,6 +2824,13 @@ export function createCliAcpRuntime(
 		return waitForOperation(construction, signal)
 	}
 
+	/**
+	 * What a conversation is built from: its settings, and the switches of plugins' tool servers,
+	 * which no setting carries (a switched-off server of the files is already left out of them).
+	 */
+	const builtFrom = (config: CommandContext['config']): string =>
+		`${conversationStamp(config)}\n${readMcpSwitches(resolveNamzuHome()).pluginStamp}`
+
 	/** Close an idle conversation; its next message builds it again. */
 	const retireRecord = async (sessionId: string, record: AcpRuntimeRecord): Promise<void> => {
 		if (record.retrySettings) retryCarry.set(sessionId, record.retrySettings)
@@ -2878,7 +2886,7 @@ export function createCliAcpRuntime(
 					bootstrapCtx,
 					record.cwd,
 				).config
-				if (conversationStamp(config) === record.settingsStamp) return
+				if (builtFrom(config) === record.settingsStamp) return
 			} catch {
 				// A config file that cannot be read just now leaves the conversation as it is.
 				return

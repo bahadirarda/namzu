@@ -10,9 +10,12 @@ import { approveShownPluginMcpServers } from './project-approval.js'
 import {
 	type LiveMcpStatus,
 	type McpServerListing,
+	type McpServerRow,
 	approveListedMcpServers,
 	listMcpServers,
 } from './server-listing.js'
+import { readMcpSwitches, setMcpServerSwitch } from './switch.js'
+import { readUserMcpServers } from './user-config.js'
 
 /**
  * Every tool server this folder knows: the user's own, the project's, and the
@@ -37,17 +40,74 @@ export async function listAllMcpServers(options: {
 	const rows = pluginRemoteRows(resolveNamzuHome(), remote.servers, live).filter(
 		(row) => !taken.has(row.name),
 	)
-	const specs = new Map(remote.servers.map((server) => [server.runtimeName, server.spec]))
+	const byName = new Map(remote.servers.map((server) => [server.runtimeName, server]))
+	const switches = readMcpSwitches(resolveNamzuHome())
 	return {
 		...base,
+		...(switches.problem ? { error: switches.problem.slice(0, 300) } : {}),
 		servers: [
 			...base.servers,
-			...rows.map((row) => {
-				const spec = specs.get(row.name)
-				return spec ? (options.decorate?.(row, spec) ?? row) : row
+			...rows.map((listed) => {
+				const server = byName.get(listed.name)
+				const off =
+					server !== undefined &&
+					switches.isOff({ origin: 'plugin', pluginId: server.pluginId }, listed.name)
+				const row: McpServerRow = off
+					? {
+							...listed,
+							off: true,
+							state: listed.state === 'waiting' ? listed.state : 'idle',
+						}
+					: listed
+				return server?.spec ? (options.decorate?.(row, server.spec) ?? row) : row
 			}),
 		],
 	}
+}
+
+/**
+ * Turns a listed server on or off. The switch is written for where this folder defines the server,
+ * found again here, so a name alone never decides it. Nothing is started or contacted.
+ */
+export async function switchListedMcpServer(options: {
+	/** The project's folder, and only a trusted one: without it just the person's own servers. */
+	readonly cwd: string | undefined
+	readonly name: string
+	readonly origin: McpServerRow['origin']
+	readonly on: boolean
+}): Promise<void> {
+	const { cwd, name, origin, on } = options
+	const gone = () =>
+		new Error('That tool server is no longer set up there. Look at the list again.')
+	const home = resolveNamzuHome()
+	if (cwd === undefined) {
+		if (origin !== 'your-config') throw new Error('Trust this folder first.')
+		if (!readUserMcpServers().some((server) => server.name === name)) throw gone()
+		setMcpServerSwitch(home, { origin }, name, on)
+		return
+	}
+	const listing = await listAllMcpServers({
+		cwd,
+		live: { connected: [], failed: [] },
+		plugins: pluginConfigFor(cwd),
+	})
+	const row = listing.servers.find((entry) => entry.name === name && entry.origin === origin)
+	if (!row) throw gone()
+	if (row.fixed)
+		throw new Error('Your organisation sets this tool server, so it can’t be turned off here.')
+	if (origin === 'plugin') {
+		const remote = await readFolderRemoteServers({ cwd, plugins: pluginConfigFor(cwd) })
+		const server = remote.servers.find((entry) => entry.runtimeName === name)
+		if (!server) throw gone()
+		setMcpServerSwitch(home, { origin, pluginId: server.pluginId }, name, on)
+		return
+	}
+	setMcpServerSwitch(
+		home,
+		origin === 'your-config' ? { origin } : { origin, folder: cwd },
+		name,
+		on,
+	)
 }
 
 /**
