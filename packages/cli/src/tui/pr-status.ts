@@ -128,44 +128,11 @@ const PR_CHECK_FIELDS = `${PR_FIELDS},headRefOid,mergeable,statusCheckRollup`
 /** `gh pr view` hands over this many checks at most; a full list may have left a failure out. */
 const ROLLUP_PAGE = 100
 
-/** The workflow run a check of GitHub Actions belongs to; nothing else says what replaced what. */
-const workflowRun = (check: Record<string, unknown>): string | undefined =>
-	/\/actions\/runs\/(\d+)\//u.exec(String(check.detailsUrl ?? ''))?.[1]
-
-const checkName = (check: Record<string, unknown>): string =>
-	JSON.stringify([check.__typename, check.workflowName, check.name, check.context])
-
-/**
- * Whether a later workflow run of the same job took this check's place: one that started after it
- * ended, or any later one when it was cancelled. Jobs of one run that share a name (a matrix may)
- * are separate checks, so none of them hides another's failure.
- */
-function replaced(
-	check: Record<string, unknown>,
-	all: readonly Record<string, unknown>[],
-): boolean {
-	const run = workflowRun(check)
-	if (!run) return false
-	const cancelled = check.conclusion === 'CANCELLED'
-	if (!cancelled && check.status !== 'COMPLETED') return false
-	const from = String((cancelled ? check.startedAt : check.completedAt) ?? '')
-	if (!from) return false
-	const name = checkName(check)
-	return all.some((other) => {
-		const later = workflowRun(other)
-		return (
-			later !== undefined &&
-			later !== run &&
-			checkName(other) === name &&
-			String(other.startedAt ?? '') >= from
-		)
-	})
-}
-
 /**
  * One word for `statusCheckRollup`: failing beats running, and passing is said only when nothing else
  * is true of any check. Undefined when the answer cannot carry a claim (cancelled, unrecognised or cut
- * off). A check that a later run replaced does not count.
+ * off). Every check counts: nothing in the answer says that one took another's place, and two
+ * workflows can show the same names.
  */
 export function rollupChecks(
 	rollup: unknown,
@@ -175,7 +142,6 @@ export function rollupChecks(
 	const checks = rollup as readonly Record<string, unknown>[]
 	const verdicts = new Set<'passing' | 'failing' | 'pending' | 'skipped' | 'unsure'>()
 	for (const check of checks) {
-		if (replaced(check, checks)) continue
 		// A check run has a status and then a conclusion; a commit status has a state only.
 		const word = String(
 			check.state ?? (check.status === 'COMPLETED' ? check.conclusion : check.status) ?? '',

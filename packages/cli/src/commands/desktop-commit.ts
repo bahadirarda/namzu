@@ -274,6 +274,9 @@ const IN_PROGRESS = [
 	'rebase-apply',
 ]
 
+/** A file name as git takes it: that name and nothing a pattern would match. */
+const literal = (path: string): string => `:(literal)${path}`
+
 export function createProjectCommit(options: ProjectCommitOptions): ProjectCommit {
 	const git = options.git ?? execGit
 	const exists =
@@ -447,6 +450,19 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 				throw new CommitRefused(`${path} changed since you looked. Check again.`)
 		const all = [...new Set(chosen.flatMap(names))]
 		refuseProtected(all)
+		// Git reads every name it is given from the folder, so a file put back under a renamed one's
+		// old name would go in unticked. `ls-files` also lists an ignored one, and not a change of case.
+		const left = chosen.flatMap(({ oldPath }) =>
+			oldPath && !paths.includes(oldPath) ? [oldPath] : [],
+		)
+		if (left.length > 0) {
+			const others = await text(['ls-files', '--others', '-z', '--', ...left.map(literal)], cwd)
+			const back = others.split('\0').find((name) => left.includes(name))
+			if (back)
+				throw new CommitRefused(
+					`${back} was renamed, and another file has that name now. Tick it too, or move it away.`,
+				)
+		}
 		// A name that was a file and is now a folder, or the other way round, would take what is
 		// staged under it along.
 		for (const entry of status) {
@@ -608,7 +624,6 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 				// Writing it takes a moment; what is committed is still what was shown.
 				;({ chosen, all } = await confirm(cwd, paths, fingerprints, request.head))
 			}
-			const literal = (path: string): string => `:(literal)${path}`
 			const fresh = chosen.filter((entry) => entry.untracked).map((entry) => literal(entry.path))
 			let staged = false
 			try {
@@ -640,7 +655,7 @@ async function diffOf(cwd: string, files: readonly StatusEntry[], git: GitExec):
 	const tracked = files
 		.filter((file) => file.state !== 'added')
 		.flatMap((file) => (file.oldPath ? [file.oldPath, file.path] : [file.path]))
-		.map((path) => `:(literal)${path}`)
+		.map(literal)
 	let diff = ''
 	if (tracked.length > 0) {
 		try {
