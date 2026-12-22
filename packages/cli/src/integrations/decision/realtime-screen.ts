@@ -97,6 +97,9 @@ export interface ScreenSessionOptions {
 	readonly hotkeys?: readonly ScreenHotkey[]
 	/** Commands beyond the standard set that this client runs. Only `hangup` exists here. */
 	readonly extensions?: readonly 'hangup'[]
+	/** What this client declares it can do with drawings beyond the standard shapes. It draws no
+	 * freehand ink and opens no canvas, so only clearing is listed. */
+	readonly drawing?: readonly 'annotations.clear'[]
 }
 
 /** Signaling only. The local peer owns all media and the credential stays here. */
@@ -118,6 +121,8 @@ export async function signalScreenSession(
 	if (!hotkeys.every((name) => SCREEN_HOTKEYS.includes(name))) invalid()
 	const extensions = [...new Set(options?.extensions ?? [])]
 	if (!extensions.every((name) => name === 'hangup')) invalid()
+	const drawing = [...new Set(options?.drawing ?? [])]
+	if (!drawing.every((name) => name === 'annotations.clear')) invalid()
 	const session = {
 		type: 'skydive',
 		computer: {
@@ -130,7 +135,7 @@ export async function signalScreenSession(
 						: 'linux',
 			...(effort ? { reasoning_effort: effort } : {}),
 			keyboard: { keys: [...keys], symbolic_hotkeys: hotkeys },
-			drawing: { supported: [] },
+			drawing: { supported: drawing },
 			previews: [],
 			timing: { sleep_mode: 'relative', client_monotonic: true, client_action_freshness: true },
 			command_extensions: extensions,

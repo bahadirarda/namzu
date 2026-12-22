@@ -1,5 +1,6 @@
 import { type Hash, createHash } from 'node:crypto'
 import type { ScreenInspection } from '../shared/control-bar-voice.js'
+import { sentScreenCapture } from '../shared/screen-capture-time.js'
 import {
 	DRAWING_SCREEN_COMMANDS,
 	INERT_SCREEN_COMMANDS,
@@ -38,7 +39,6 @@ import {
 const MAX_EVENT_LENGTH = 65_536
 const MAX_UPDATES = 64
 const MAX_TEXT_LENGTH = 4096
-const MAX_COMMANDS = 1024
 const PARTIAL_TIMEOUT_MS = 15_000
 /** How long a move and click wait for a name to begin before they run. */
 const COMMAND_TYPE = SCREEN_TEXT_COMMAND
@@ -233,7 +233,7 @@ interface ScreenVoiceEventsOptions {
 	readonly result: (value: LiveIntent, clickId?: string) => void
 	/** Names the command whose intent `result` publishes next. */
 	readonly publishing?: (commandId: string) => void
-	/** Complete text commands of the session that were dropped before anything ran, so each can be
+	/** Complete commands of the session that were dropped before anything ran, so each can be
 	 * answered, with the code that says why (see `TextSkip`). */
 	readonly skipped?: (commandIds: readonly string[], answer: TextSkip) => void
 	/** The service refused the open typed question, named by its event id, as too large. True when it
@@ -267,6 +267,8 @@ interface ActiveCommand {
 	readonly type: string
 	readonly beganAfterResult: boolean
 	readonly native?: boolean
+	/** A command this host does not know. It is consumed; the renderer answers it as invalid. */
+	readonly unknown?: boolean
 	/** The words of a typing command that are already on their way to the keyboard. */
 	typing?: LiveTyping
 	text: string
@@ -364,13 +366,14 @@ function namedPointer(text: string, hint: PointerHint) {
 }
 
 /**
- * How a text command that never ran is answered, in the live service's codes. `stale_context` (skipped) only when
+ * How a command that never ran is answered, in the live service's codes. `user_input` (interrupted) when the
+ * person or the service stopped it. `stale_context` (skipped) only when
  * its picture was not current, so that the same request from the current picture can run.
  * `invalid_command` (failed) when the command itself could not be read as one this host runs.
  * `execution_failed` (failed) for any other refusal: nothing ran, and the same command would be refused
  * again.
  */
-export type TextSkip = 'stale_context' | 'execution_failed' | 'invalid_command'
+export type TextSkip = 'stale_context' | 'execution_failed' | 'invalid_command' | 'user_input'
 
 /** The answer for a text refused for this cause. Without a cause, nothing but its picture refused it. */
 export function textSkip(cause: ScreenIntentIssue | undefined): TextSkip {
@@ -425,6 +428,9 @@ interface ExpiredCommand {
 	readonly type: string
 	readonly fragments: Hash
 	length: number
+	/** Whoever answers it is not the parser: its typer, or for an unknown command the renderer. */
+	readonly answeredElsewhere?: boolean
+	readonly unknown?: boolean
 }
 
 /** Admit only complete, sequential intent commands from the negotiated screen-and-mic session. */
@@ -559,7 +565,7 @@ export class ScreenVoiceEvents {
 			// It moves no pointer and is no part of a drag. It only needs the picture it was placed on.
 			const capture = update.input_video_capture_ntp_ms
 			const current =
-				capture === undefined || recentScreenCapture(capture, this.nativeFloor) !== undefined
+				capture === undefined || sentScreenCapture(capture, this.nativeFloor) !== undefined
 			batch.natives.push({
 				id,
 				command,
@@ -709,7 +715,9 @@ export class ScreenVoiceEvents {
 			this.pointer.size = undefined
 			this.pointer.context = undefined
 			this.pointer.pair = undefined
+			const click = this.pointer.clickId
 			this.pointer.clickId = undefined
+			if (click) this.skipTexts([click])
 		}
 	}
 
@@ -903,6 +911,15 @@ export class ScreenVoiceEvents {
 			this.nativeFloor = this.pictureFloor
 			this.discardActive()
 			this.options.interrupted?.()
+			// Nothing else of the packet runs either. The renderer drops the one the service cancelled.
+			this.skipTexts(
+				[
+					...batch.texts,
+					...batch.natives.map(({ id }) => id),
+					...(batch.inspect ? [batch.inspect.id] : []),
+				],
+				'user_input',
+			)
 			return
 		}
 		// Native commands run in order, each answered on its own. The text intents of the same
@@ -919,7 +936,7 @@ export class ScreenVoiceEvents {
 			!batch.inert
 		) {
 			const ntp = batch.inspect.capture
-			const captured = recentScreenCapture(ntp, this.pictureFloor)
+			const captured = sentScreenCapture(ntp, this.pictureFloor)
 			if (
 				this.reviewing ||
 				!this.inspectAvailable ||
@@ -927,6 +944,10 @@ export class ScreenVoiceEvents {
 				captured === undefined
 			) {
 				if (batch.atomicInspect) this.diagnose('screenDroppedInspect')
+				this.skipTexts(
+					[batch.inspect.id],
+					captured === undefined ? 'stale_context' : 'execution_failed',
+				)
 				return
 			}
 			this.pictureFloor = captured
@@ -937,6 +958,8 @@ export class ScreenVoiceEvents {
 			})
 			return
 		}
+		// A detail request that does not stand alone is never forwarded.
+		if (batch.inspect) this.skipTexts([batch.inspect.id], 'execution_failed')
 		if (batch.atomicInspect && this.options.interrupted) {
 			// An atomic detail request sharing a packet is not standalone. Never
 			// forward a neighboring answer or let a partial finish as an action.
@@ -947,8 +970,9 @@ export class ScreenVoiceEvents {
 		}
 		// A task must stand alone, including when a neighboring command crosses
 		// the batch boundary. Never dispatch it before checking the whole batch.
+		// A command this host does not know takes nothing from its neighbours while it streams.
 		const mixedTask =
-			(batch.completed > 1 || this.active !== undefined) &&
+			(batch.completed > 1 || (this.active !== undefined && !this.active.unknown)) &&
 			batch.results.some(({ value }) => value.kind !== 'reply' && value.kind !== 'clarify')
 		// A completed task and a later text command can straddle a video gap.
 		// Never publish that task; preserve only the subsequent read-only answer.
@@ -1166,6 +1190,7 @@ export class ScreenVoiceEvents {
 			recentScreenCapture(this.pointer?.move?.input_video_capture_ntp_ms, this.pictureFloor)
 		if (capture !== undefined) this.pictureFloor = Math.max(this.pictureFloor, capture)
 		batch.unrecognized = this.pointer?.rejection ?? 'voiceIntentPoint'
+		if (this.pointer?.clickId) this.skipTexts([this.pointer.clickId], 'execution_failed')
 		this.discardActive()
 		batch.recovered ??= 'screenDroppedPointer'
 		batch.inert = true
@@ -1176,7 +1201,6 @@ export class ScreenVoiceEvents {
 		if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(id))
 			return this.protocol('screenCommandId')
 		if (this.seen.has(id)) return this.protocol('screenReplay')
-		if (this.seen.size >= MAX_COMMANDS) return this.fail('limit')
 		this.seen.set(id, 'reserved')
 		return id
 	}
@@ -1205,7 +1229,9 @@ export class ScreenVoiceEvents {
 			this.seen.set(pointer.moveId, 'droppedTask')
 			if (pointer.clickId) this.seen.set(pointer.clickId, 'droppedTask')
 		}
-		if (active) this.retirePartial(active.id, active.type, active.text)
+		if (pointer?.clickId) this.skipTexts([pointer.clickId])
+		if (active)
+			this.retirePartial(active.id, active.type, active.text, !!active.typing, active.unknown)
 		// A delayed click or name may not have an ID yet. Keep it attached to
 		// the expired picture instead of interpreting it as a new utterance.
 		const capture =
@@ -1221,13 +1247,21 @@ export class ScreenVoiceEvents {
 		this.options.unrecognized?.(pointer ? 'voiceIntentPointerTimeout' : 'voiceIntentPartial')
 	}
 
-	private retirePartial(id: string, type: string, text: string) {
+	private retirePartial(
+		id: string,
+		type: string,
+		text: string,
+		answeredElsewhere = false,
+		unknown = false,
+	) {
 		// Compare exactly the JS string's code units, even if a surrogate pair
 		// straddles a packet boundary. Do not keep the old draft in the ID map.
 		this.seen.set(id, {
 			type,
 			length: text.length,
 			fragments: createHash('sha256').update(text, 'utf16le'),
+			...(answeredElsewhere || unknown ? { answeredElsewhere: true } : {}),
+			...(unknown ? { unknown: true } : {}),
 		})
 	}
 
@@ -1255,6 +1289,7 @@ export class ScreenVoiceEvents {
 		batch.expired++
 		batch.inert = true
 		if (update.op === 'delta') {
+			if (expired.unknown) return
 			if (
 				expired.type !== COMMAND_TYPE ||
 				update.field !== 'text' ||
@@ -1286,6 +1321,7 @@ export class ScreenVoiceEvents {
 		if (expired.type === INSPECT_TYPE && Object.keys(command).length !== 1) return 'screenEnvelope'
 		this.seen.set(id, 'reserved')
 		batch.completed++
+		if (!expired.answeredElsewhere) this.skipTexts([id])
 	}
 
 	private update(
@@ -1336,7 +1372,6 @@ export class ScreenVoiceEvents {
 		) {
 			if (Object.keys(update.command).length !== 1) return 'screenEnvelope'
 			if (this.seen.has(id)) return 'screenReplay'
-			if (this.seen.size >= MAX_COMMANDS) return 'limit'
 			this.seen.set(id, 'reserved')
 			batch.completed++
 			batch.atomicInspect = true
@@ -1350,7 +1385,6 @@ export class ScreenVoiceEvents {
 		if (label && record(update.command) && this.runsNative('computer.label')) {
 			if (this.active?.id !== id) {
 				if (this.seen.has(id)) return 'screenReplay'
-				if (this.seen.size >= MAX_COMMANDS) return 'limit'
 				this.seen.set(id, 'reserved')
 				this.queueNative(id, update.command, batch, update)
 				return
@@ -1362,7 +1396,6 @@ export class ScreenVoiceEvents {
 		else if (label && record(update.command)) {
 			if (this.active && (!this.options.interrupted || this.reviewing)) return 'screenLabelOverlap'
 			if (this.seen.has(id)) return 'screenReplay'
-			if (this.seen.size >= MAX_COMMANDS) return 'limit'
 			batch.label = true
 			const { text, at } = update.command
 			if (
@@ -1382,13 +1415,20 @@ export class ScreenVoiceEvents {
 				batch.recovered ??= 'screenDroppedLabel'
 				batch.inert = true
 				batch.unrecognized ??= 'voiceIntentBatch'
+				this.skipTexts([id], 'execution_failed')
 				return
 			}
-			if (this.reviewing) return
+			if (this.reviewing) {
+				this.skipTexts([id], 'execution_failed')
+				return
+			}
 			const reply = parseVoiceIntent(JSON.stringify({ kind: 'reply', text }))
 			if (reply?.kind === 'reply' && !/^[\[{]/u.test(reply.text))
 				batch.results.push({ id, value: reply })
-			else batch.unrecognized ??= 'voiceIntentReply'
+			else {
+				batch.unrecognized ??= 'voiceIntentReply'
+				this.skipTexts([id], 'execution_failed')
+			}
 			return
 		}
 		if (update.op === 'begin') {
@@ -1412,10 +1452,23 @@ export class ScreenVoiceEvents {
 					!NATIVE_SCREEN_COMMANDS.has(type))
 			) {
 				this.options.unknownCommand?.(unknownCommandName(type))
-				return 'screenCommandType'
+				if (typeof type !== 'string' || !droppableScreenCommand(type)) return 'screenCommandType'
+				// A command this host does not know is consumed to its end and answered as invalid. It
+				// changes no turn, picture or neighbouring command.
+				this.seen.set(id, 'reserved')
+				this.active = {
+					id,
+					type,
+					unknown: true,
+					captureNtp: update.input_video_capture_ntp_ms,
+					beganLive: false,
+					beganAfterResult: batch.completed > 0,
+					text: '',
+					discard: true,
+				}
+				return
 			}
 			const native = this.runsNative(type)
-			if (this.seen.size >= MAX_COMMANDS) return 'limit'
 			if (expired && type === COMMAND_TYPE) {
 				this.retirePartial(id, type, '')
 				batch.expired++
@@ -1468,7 +1521,6 @@ export class ScreenVoiceEvents {
 			if (this.runsNative(command.type)) {
 				if ('append' in update || 'field' in update || 'command_type' in update)
 					return 'screenEnvelope'
-				if (this.seen.size >= MAX_COMMANDS) return 'limit'
 				this.seen.set(id, 'reserved')
 				this.queueNative(id, command, batch, update)
 				return
@@ -1495,13 +1547,22 @@ export class ScreenVoiceEvents {
 					return 'screenEnvelope'
 				if (command.text.length > MAX_TEXT_LENGTH) return 'limit'
 			}
-			if (this.seen.size >= MAX_COMMANDS) return 'limit'
 			if (unfamiliar) this.options.unknownCommand?.(unknownCommandName(command.type))
 			this.seen.set(id, 'droppedTask')
-			const captured = recentScreenCapture(update.input_video_capture_ntp_ms, this.pictureFloor)
+			const captured = sentScreenCapture(update.input_video_capture_ntp_ms, this.pictureFloor)
 			if (captured !== undefined) this.pictureFloor = captured
 			batch.completed++
 			batch.inert = true
+			// An unfamiliar one is answered by the renderer, as invalid.
+			if (!unfamiliar)
+				this.skipTexts(
+					[id],
+					expired
+						? 'stale_context'
+						: command.type === 'computer.task.activate'
+							? 'invalid_command'
+							: 'execution_failed',
+				)
 			if (expired) {
 				batch.expired++
 				return
@@ -1520,6 +1581,7 @@ export class ScreenVoiceEvents {
 			return
 		}
 		if (update.op === 'delta') {
+			if (active.unknown) return
 			// A label streams its words too. They are drawn whole, from the complete command.
 			if (
 				(active.type !== COMMAND_TYPE && active.type !== 'computer.label') ||
@@ -1535,6 +1597,10 @@ export class ScreenVoiceEvents {
 		}
 		if (!record(update.command)) return 'screenEnvelope'
 		if (update.command.type !== active.type) return 'screenCommandType'
+		if (active.unknown) {
+			this.clearActive()
+			return
+		}
 		if (active.typing && !active.discard && active.text === update.command.text) {
 			// Its words are already on their way to the keyboard, so whoever types them answers it.
 			const text = typedText(active.text)
@@ -1561,6 +1627,14 @@ export class ScreenVoiceEvents {
 		if (active.type !== COMMAND_TYPE) {
 			batch.inert = true
 			if (!active.discard) batch.unrecognized ??= 'voiceIntentCommand'
+			this.skipTexts(
+				[id],
+				active.interrupted
+					? 'user_input'
+					: active.type === 'computer.task.activate'
+						? 'invalid_command'
+						: 'execution_failed',
+			)
 			return
 		}
 		if (typeof update.command.text !== 'string' || !update.command.text) return 'screenEnvelope'
@@ -1568,7 +1642,12 @@ export class ScreenVoiceEvents {
 		if (active.text && active.text !== update.command.text) return 'screenMismatch'
 		const hint = this.pointer
 		this.clearPointer()
-		if (active.discard) return
+		if (active.discard) {
+			// Words already on their way to the keyboard are answered by whoever types them.
+			if (!active.typing)
+				this.skipTexts([id], active.interrupted ? 'user_input' : 'execution_failed')
+			return
+		}
 		batch.texts.push(id)
 		// An unscoped begin can acquire a capture timestamp only at ready.
 		// Do not let a stale frame authorize a task through that path.
@@ -1770,7 +1849,6 @@ export class ScreenVoiceEvents {
 	/** Nothing of these ran. Each is answered once, like any command a the live session session skips. */
 	private skipTexts(ids: readonly string[], answer: TextSkip = 'stale_context') {
 		if (!ids.length || !this.options.interrupted || !this.isReady()) return
-		if (this.options.questionPending?.()) return
 		try {
 			this.options.skipped?.(ids, answer)
 		} catch {

@@ -509,7 +509,14 @@ export class ControlBar {
 				if (isSharedLabelClick(task) && !p.sharedTaskTarget?.current())
 					throw new ExpectedHostAnswer(changedScreenTarget)
 				// The user selected this exact proposal. Tool review still applies.
-				if (!(await p.live?.reviewed(task, typeof offer === 'object' ? offer.point : undefined)))
+				const command = replies.takeApprovedCommand()
+				if (
+					!(await p.live?.reviewed(
+						task,
+						typeof offer === 'object' ? offer.point : undefined,
+						command,
+					))
+				)
 					throw new ExpectedHostAnswer('This request is no longer available.')
 			}
 			return
@@ -990,13 +997,8 @@ export class ControlBar {
 		const taskSession = p.session
 		let effectVerified = false
 		const clickResult = (result: ScreenClickResult) => {
-			if (
-				visible() &&
-				p.shared === shared &&
-				shared.signaled &&
-				p.sharedTaskTarget?.current() &&
-				result.sessionId === screenId
-			) {
+			// A result tells of something that already happened: a changed display never holds it back.
+			if (visible() && p.shared === shared && shared.signaled && result.sessionId === screenId) {
 				// A native command's result lists the held keys, and a text command's carries its code or its
 				// clock; only a click's receipt has none of these.
 				const click =

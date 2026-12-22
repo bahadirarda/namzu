@@ -204,18 +204,22 @@ export class LiveScreenSession {
 				return false
 			}
 			const pending = this.next
+			let expiredPending: typeof pending
 			if (pending && !replace) {
 				const expired =
 					performance.now() >= pending.deadline ||
 					(pending.point && Date.now() >= pending.point.expiresAt)
 				if (pending.replace || !expired) return false
-				this.skipQueuedClick(pending.point)
+				expiredPending = pending
 			}
 			// The continuation occupies the same single slot as a follow-up.
 			// A correction withdraws it before asking the host to cancel.
 			if (this.path?.remaining.length && !replace && performance.now() < this.path.deadline)
 				return false
 			if (replace || this.path?.remaining.length) this.finishNavigation(false)
+			// What waited in the slot never ran. A correction withdrew it; otherwise its time passed.
+			if (expiredPending) this.withdraw(expiredPending)
+			else if (pending?.command) this.cut(pending.command)
 			this.next = {
 				task,
 				named: !!plan && this.host.navigation,
@@ -242,7 +246,7 @@ export class LiveScreenSession {
 
 	/** A person already approved this exact proposal. Own it for interruption
 	 * and completion just like a direct turn, without granting direct mode. */
-	async reviewed(task: string, point?: LiveScreenPoint) {
+	async reviewed(task: string, point?: LiveScreenPoint, command?: TextCommand) {
 		// An approved route keeps the same verified steps it would take without a card.
 		const automatic = this.host.navigation === true && this.host.current()
 		const plan = automatic ? navigation(task) : undefined
@@ -256,9 +260,11 @@ export class LiveScreenSession {
 			this.host.reviewing() ||
 			((plan || point) && !this.host.sameTarget()) ||
 			(point && !selectionCurrent(point))
-		)
+		) {
+			if (command) this.never(command)
 			return false
-		await this.begin(plan ? this.start(plan) : task, point)
+		}
+		await this.begin(plan ? this.start(plan, command) : task, point, plan ? undefined : command)
 		return true
 	}
 
@@ -338,7 +344,16 @@ export class LiveScreenSession {
 		// answers once it completes, or as failed when its very first step was refused.
 		const done = status ?? (outcome === 'activated' && !path ? 'succeeded' : undefined)
 		if (command && done) this.answer(command, done)
-		if (path?.first && outcome === 'refused' && path.command) this.answer(path.command, 'failed')
+		else if (command) this.cut(command)
+		// What may have run only in part is an interruption, which is not sent again unasked.
+		if (click && !status) {
+			if (outcome !== 'activated') this.cut(click)
+			else if (this.host.sameTarget()) this.host.clickResult?.({ ...click, status: 'succeeded' })
+		}
+		if (path?.first && outcome === 'refused' && path.command) {
+			this.answer(path.command, 'failed')
+			path.command = undefined
+		}
 		if (path && this.path === path) {
 			const app = path.app ?? activatedApp
 			const verified =
@@ -390,16 +405,21 @@ export class LiveScreenSession {
 				(outcome === 'activated' && !path && !located && !next.point)
 			// The queued press depended on one that did not happen. It was never sent.
 			if (outcome === 'refused' && !next.replace) this.skipQueuedClick(next.point)
-			if (next.replace ? outcome !== 'cancelled' : !completed) return this.host.expired()
+			if (next.replace ? outcome !== 'cancelled' : !completed) {
+				if (next.command) this.never(next.command)
+				return this.host.expired()
+			}
 			if (performance.now() >= next.deadline || (next.point && !selectionCurrent(next.point))) {
-				this.skipQueuedClick(next.point)
+				this.withdraw(next)
 				return this.host.expired()
 			}
 			if (
 				(next.named && !this.host.navigation) ||
 				!this.submit(next.task, false, next.point, next.command)
-			)
+			) {
+				if (next.command) this.never(next.command)
 				this.host.expired()
+			}
 		})
 	}
 
@@ -411,22 +431,44 @@ export class LiveScreenSession {
 		}
 	}
 
-	private finishNavigation(complete: boolean) {
+	private finishNavigation(complete: boolean, silent = false) {
 		const path = this.path
 		if (!path) return
 		this.path = undefined
 		this.stage(complete ? 'complete' : 'stopped')
-		if (complete && path.command) this.answer(path.command, 'succeeded')
+		if (!path.command || silent) return
+		if (complete) this.answer(path.command, 'succeeded')
+		else this.cut(path.command)
 	}
 
-	/** One result for the text command, only while the same screen is shared. An uncertain or
-	 * cancelled task gets none, so that it never invites an automatic retry. A refused step is
+	/** A queued request that never started. */
+	private withdraw(next: NonNullable<LiveScreenSession['next']>) {
+		this.skipQueuedClick(next.point)
+		if (next.command) this.never(next.command)
+	}
+
+	/** Its task never started. With an input of the command already out, it is not said to be unrun. */
+	private never(command: TextCommand) {
+		if (command.inputSent) return this.cut(command)
+		if (this.closed || !this.host.sameTarget()) return
+		const { sessionId, commandId } = command
+		this.host.clickResult?.({ sessionId, commandId, status: 'skipped', code: 'stale_context' })
+	}
+
+	/** Stopped, or ended with no result: it may have run in part, so it is answered as interrupted,
+	 * which the model does not send again unless asked. */
+	private cut({ sessionId, commandId }: TextCommand) {
+		if (this.closed || !this.host.sameTarget()) return
+		this.host.clickResult?.({ sessionId, commandId, status: 'interrupted', code: 'user_input' })
+	}
+
+	/** One result for the text command, only while the same screen is shared. A refused step is
 	 * failed with execution_failed: nothing went out, so another way is safe to try. A command one of
-	 * whose inputs went out before its task (`inputSent`) gets none for a refused step either. Only a
+	 * whose inputs went out before its task (`inputSent`) is answered as interrupted instead. Only a
 	 * step that ran has a clock. */
 	private answer(command: TextCommand, status: 'succeeded' | 'failed') {
 		if (this.closed || !this.host.sameTarget()) return
-		if (status === 'failed' && command.inputSent) return
+		if (status === 'failed' && command.inputSent) return this.cut(command)
 		this.host.clickResult?.({
 			sessionId: command.sessionId,
 			commandId: command.commandId,
@@ -486,15 +528,17 @@ export class LiveScreenSession {
 			for (const commandId of ended.commandIds) commandIds.add(commandId)
 		const sessionId = this.sessionId
 		// Forgotten before the task is stopped, so that its end answers nothing more.
-		this.interrupt()
+		this.interrupt(true)
 		if (this.closed || !this.host.sameTarget()) return
 		for (const commandId of commandIds)
 			this.host.clickResult?.({ sessionId, commandId, status: 'interrupted', code: 'user_input' })
 	}
 
 	clearPending() {
+		const next = this.next
 		this.next = undefined
 		this.finishNavigation(false)
+		if (next) this.withdraw(next)
 	}
 
 	pictureGap() {
@@ -505,24 +549,37 @@ export class LiveScreenSession {
 		}
 	}
 
-	private reset() {
+	/** `silent` when the caller answers the commands itself, or nobody is left to hear. */
+	private reset(silent = false) {
+		const { click, command } = this
 		this.revision++
 		this.located = false
 		this.click = undefined
 		this.command = undefined
 		this.running = false
-		this.clearPending()
+		const next = this.next
+		this.next = undefined
+		if (!silent) {
+			if (click) this.cut(click)
+			if (command) this.cut(command)
+			// The queued one never ran, but what stopped this asks for nothing again.
+			const queued = next?.point
+			if (queued?.clickId && !queued.following)
+				this.cut({ sessionId: queued.screenId, commandId: queued.clickId })
+			if (next?.command) this.cut(next.command)
+		}
+		this.finishNavigation(false, silent)
 		this.wakeIdle()
 	}
 
-	interrupt() {
+	interrupt(silent = false) {
 		const owned = this.running
-		this.reset()
+		this.reset(silent)
 		if (owned && this.host.busy()) this.host.halt()
 	}
 
 	close() {
 		this.closed = true
-		this.interrupt()
+		this.interrupt(true)
 	}
 }

@@ -3694,6 +3694,7 @@ export function createCliAcpRuntime(
 									reasoningEffort: 'xhigh',
 									keys: liveScreenKeys(),
 									extensions: ['hangup'],
+									drawing: ['annotations.clear'],
 									...(computerSessions.get(sessionId) === 'full' && process.platform === 'darwin'
 										? { hotkeys: ['space_left', 'space_right'] as const }
 										: {}),

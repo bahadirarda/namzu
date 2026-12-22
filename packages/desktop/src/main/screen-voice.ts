@@ -414,6 +414,8 @@ export class ScreenVoice {
 	private notice?: { view: ControlBarState; timer: ReturnType<typeof setTimeout> }
 	private proposal?: {
 		id: string
+		/** The text command it came from, answered when it runs or goes away. */
+		command?: TextCommand
 		task: string
 		expires: number
 		point?: LiveScreenPoint
@@ -422,6 +424,8 @@ export class ScreenVoice {
 	}
 	private draft?: {
 		id: string
+		/** The text command it came from, answered once the draft ends. */
+		command?: TextCommand
 		controller: AbortController
 		expires: number
 		permit?: DraftPermit | ClearPermit
@@ -473,6 +477,10 @@ export class ScreenVoice {
 	/** The text command whose intent is being published, then presented. */
 	private publishing?: string
 	private answering?: string
+	/** Whether something took over answering the command being presented. */
+	private claimed = false
+	/** The command of the proposal just approved, for whoever runs it. */
+	private approved?: TextCommand
 	/** An input of the command being answered already went out. */
 	private answeringSent = false
 	/** Text commands whose answer waits for the person to finish speaking, and how each is answered. */
@@ -573,6 +581,7 @@ export class ScreenVoice {
 			},
 			interrupted: () => {
 				this.endNativeEpoch()
+				this.releaseHeld('user_input')
 				if (this.question) return this.endQuestion('voiceQuestionInterrupted')
 				// A NACK can arrive before quiet or without a meter reading.
 				// Retire the interrupted serial even if the peer changes command IDs.
@@ -649,9 +658,9 @@ export class ScreenVoice {
 				this.answering = this.publishing
 				this.publishing = undefined
 				// The model already sent a newer action, so a held answer would only invite a repeat.
-				if (value.kind !== 'reply' && value.kind !== 'clarify') this.dropHeldSkips()
+				if (value.kind !== 'reply' && value.kind !== 'clarify') this.supersedeHeldSkips()
 				try {
-					this.present(value, clickId)
+					this.presented(() => this.present(value, clickId), clickId)
 				} finally {
 					this.answering = undefined
 				}
@@ -1030,6 +1039,7 @@ export class ScreenVoice {
 		picture?: LivePictureSize,
 		point?: LiveScreenPoint,
 	) {
+		this.discardBoundary(true)
 		const budget =
 			value.kind === 'draft' && point
 				? Math.min(COMMAND_SETTLE_MS, point.expiresAt - Date.now())
@@ -1112,6 +1122,7 @@ export class ScreenVoice {
 		const priorTurn = this.lastTurn
 		this.lastTurn = pending.turn
 		this.presentKey = pending.key
+		this.discardBoundary()
 		this.reset()
 		this.host.speechBoundary?.(drop ? 'voiceBoundaryDrop' : 'voiceBoundaryQuiet')
 		if (drop && !picture) this.host.liveLaunch?.()
@@ -1126,23 +1137,79 @@ export class ScreenVoice {
 		this.answering = commandId
 		this.answeringSent = inputSent
 		try {
-			act()
+			this.presented(act)
 		} finally {
 			this.answering = previous
 			this.answeringSent = previousSent
 		}
 	}
+	/** Runs what a text command asked for. A command nothing answered or took over ran nothing, and is
+	 * answered so here: every command gets exactly one answer. */
+	private presented(act: () => void, clickId?: string) {
+		const command = this.answeringCommand
+		this.claimed = false
+		act()
+		if (!command || this.claimed || this.holds(command.commandId)) return
+		this.answerCommand(command, 'failed')
+		if (clickId)
+			this.sendAnswer({
+				sessionId: command.sessionId,
+				commandId: clickId,
+				status: 'failed',
+				code: 'execution_failed',
+			})
+	}
 	/** One result for a text command answers each command: done, or certainly not run. A
-	 * command one of whose inputs already went out is never answered as not run: it stays unanswered. */
+	 * command one of whose inputs already went out is never answered as not run, but as interrupted,
+	 * which the model does not send again unless asked. */
 	private answerCommand(command: TextCommand | undefined, status: 'succeeded' | 'failed') {
 		if (!command || this.closed || command.sessionId !== this.sessionId) return
-		if (status === 'failed' && command.inputSent) return this.noteDraft('voiceDraftUnanswered')
+		if (status === 'failed' && command.inputSent) return this.cutCommand(command)
 		const { sessionId, commandId } = command
 		this.sendAnswer(
 			status === 'failed'
 				? { sessionId, commandId, status, code: 'execution_failed' }
 				: { sessionId, commandId, status, timestamp: monotonicSeconds() },
 		)
+	}
+
+	/** It may have run in part, or the person or the reply stopped it. */
+	private cutCommand(command: TextCommand | undefined) {
+		if (!command || this.closed || command.sessionId !== this.sessionId) return
+		const { sessionId, commandId } = command
+		this.sendAnswer({ sessionId, commandId, status: 'interrupted', code: 'user_input' })
+	}
+
+	/** Whether this command still waits for something that answers it. */
+	private holds(commandId: string) {
+		return (
+			this.answeredCommands.has(commandId) ||
+			this.heldSkips.some((held) => held.id === commandId) ||
+			this.pendingBoundary?.commandId === commandId ||
+			this.draft?.command?.commandId === commandId ||
+			this.proposal?.command?.commandId === commandId
+		)
+	}
+
+	/** Answers the command of a draft or proposal that will not run, and forgets it. `execution_failed`
+	 * when something else took its place, `user_input` when the person or the reply stopped it. */
+	private releaseHeld(why: TextSkip = 'execution_failed') {
+		for (const held of [this.draft, this.proposal]) {
+			const command = held?.command
+			if (!held || !command) continue
+			held.command = undefined
+			if (why === 'user_input') this.cutCommand(command)
+			else if (why === 'execution_failed') this.answerCommand(command, 'failed')
+			else if (command.inputSent) this.cutCommand(command)
+			else this.answerSkip(command.commandId, why)
+		}
+	}
+
+	/** The command of the proposal `takeProposal` just returned as approved. */
+	takeApprovedCommand(): TextCommand | undefined {
+		const command = this.approved
+		this.approved = undefined
+		return command
 	}
 
 	/**
@@ -1157,7 +1224,7 @@ export class ScreenVoice {
 		this.host.clickResult?.(result)
 	}
 	private consumeTurn() {
-		this.discardBoundary()
+		this.discardBoundary(true)
 		this.selectionStart = undefined
 		this.launchTurn = 0
 		this.pendingEdit = undefined
@@ -1171,7 +1238,10 @@ export class ScreenVoice {
 		this.drawingRevision++
 		const pendingEdit = this.pendingEdit
 		this.pendingEdit = undefined
-		if (this.question) return this.finishQuestion(value)
+		if (this.question) {
+			this.answerCommand(this.answeringCommand, 'succeeded')
+			return this.finishQuestion(value)
+		}
 		if (this.lateQuestion) {
 			this.lateQuestion = false
 			this.host.turnIssue?.('voiceQuestionLate')
@@ -1206,8 +1276,10 @@ export class ScreenVoice {
 		if (value.kind === 'stop') {
 			if (fresh || !this.host.direct) {
 				this.host.interrupt?.()
+				this.releaseHeld('user_input')
 				this.clearPresentation()
 			}
+			this.answerCommand(this.answeringCommand, 'succeeded')
 			return
 		}
 		// A screen decision belongs to the display and session that supplied
@@ -1357,6 +1429,7 @@ export class ScreenVoice {
 			if (value.kind === 'reply' || value.kind === 'clarify') {
 				if (this.host.targetIssue?.()) return
 				const text = screenReply(value.kind === 'reply' ? value.text : value.question)
+				this.answerCommand(this.answeringCommand, 'succeeded')
 				this.voiceNote = {
 					id: randomUUID(),
 					text: text ? panelActionWarning(text) || text : 'Please ask again.',
@@ -1377,7 +1450,10 @@ export class ScreenVoice {
 					(point
 						? this.host.steer?.(value.task, false, point)
 						: this.host.steer?.(value.task, value.kind === 'correct'))
-				if (accepted) this.acted()
+				if (accepted) {
+					this.claimed = true
+					this.acted()
+				}
 				if (!accepted) {
 					this.host.issue?.('screenTaskBlocked')
 					this.voiceNote = { id: randomUUID(), text: repeatWhenIdle }
@@ -1505,7 +1581,7 @@ export class ScreenVoice {
 			this.currentTurn === this.startedTurn &&
 			screenReply(value.text) === previous
 		)
-			return
+			return this.answerCommand(this.answeringCommand, 'succeeded')
 		// An early task cannot erase the last readable answer.
 		if (!(this.host.direct && this.speaking && value.kind === 'task' && this.view?.result))
 			this.reset()
@@ -1559,9 +1635,12 @@ export class ScreenVoice {
 					? this.host.point?.(value.x, value.y, current)
 					: this.host.mark?.(value.mark, current))
 			this.last = undefined
+			const command = this.answeringCommand
 			if (shown instanceof Promise) {
+				this.claimed = true
 				this.host.refresh()
 				const finish = (visible: boolean) => {
+					this.answerCommand(command, visible ? 'succeeded' : 'failed')
 					if (!current()) return
 					this.view = visible
 						? { running: false, replyId: randomUUID() }
@@ -1571,6 +1650,7 @@ export class ScreenVoice {
 				void shown.then(finish, () => finish(false))
 				return
 			}
+			this.answerCommand(command, shown ? 'succeeded' : 'failed')
 			this.view = shown
 				? { running: false, replyId: randomUUID() }
 				: { running: false, error: 'I couldn’t locate that on the shared screen.' }
@@ -1581,6 +1661,7 @@ export class ScreenVoice {
 			return this.offerTask(value, point, fresh, priorTurn)
 		}
 		this.showAnswer(value, previous)
+		this.answerCommand(this.answeringCommand, 'succeeded')
 		this.host.refresh()
 	}
 
@@ -1599,6 +1680,8 @@ export class ScreenVoice {
 			const accepted = point
 				? this.host.dispatch?.(value.task, point)
 				: this.host.dispatch?.(value.task)
+			// Accepted, or nobody can say: whoever runs it answers it.
+			if (accepted !== false) this.claimed = true
 			if (accepted) return this.acted()
 			// Only an explicit refusal proves the host neither started nor queued
 			// the click. Missing or uncertain execution results are not refusals.
@@ -1639,11 +1722,13 @@ export class ScreenVoice {
 		const renew = this.renewal(value, point)
 		const expires =
 			performance.now() + (point ? (renew ? reviewMs : point.expiresAt - Date.now()) : 30000)
-		this.proposal = { id, task: value.task, expires, point, renew }
+		const command = this.answeringCommand
+		this.proposal = { id, task: value.task, expires, point, renew, ...(command ? { command } : {}) }
 		this.timer = setTimeout(
 			() => {
 				if (this.proposal?.id !== id) return
 				const location = this.proposal.point
+				this.releaseHeld('stale_context')
 				this.skip()
 				if (location && !this.closed && this.host.available()) {
 					this.view = {
@@ -1713,7 +1798,13 @@ export class ScreenVoice {
 		const id = randomUUID()
 		const controller = new AbortController()
 		const remaining = Math.max(0, point.expiresAt - Date.now())
-		this.draft = { id, controller, expires: performance.now() + remaining }
+		// An input may go out from here on, so a draft replaced midway is never said to be unrun.
+		this.draft = {
+			id,
+			controller,
+			expires: performance.now() + remaining,
+			...(command ? { command: { ...command, inputSent: true as const } } : {}),
+		}
 		/**
 		 * Ends the draft with nothing more sent. Only a draft none of whose input went out (`unsent`) is
 		 * answered, as failed, so the session may take another way. Any other is left unanswered, so that
@@ -1795,17 +1886,24 @@ export class ScreenVoice {
 			const prepare = this.host.prepareDraft
 			// A drawn editor never falls back to the ordinary typing path.
 			if (reviewed && !prepare) return refuse('voiceDraftUnavailable', unsent)
+			// The next holder of the command takes it over.
+			if (this.draft) this.draft.command = undefined
 			this.reset()
 			if (reviewed) {
 				if (prepare)
-					void this.previewDraft(
-						text,
-						point,
-						prepare,
-						boundary.stamp,
-						!value.prose || atCaret,
-						terminal ? undefined : value.app,
-						!boundary.atEnd,
+					this.answerAs(
+						command?.commandId,
+						() =>
+							void this.previewDraft(
+								text,
+								point,
+								prepare,
+								boundary.stamp,
+								!value.prose || atCaret,
+								terminal ? undefined : value.app,
+								!boundary.atEnd,
+							),
+						!unsent,
 					)
 				return
 			}
@@ -1919,10 +2017,13 @@ export class ScreenVoice {
 		this.host.refresh()
 	}
 
-	/** Answers a draft's command, or notes that it stays unanswered because an input of it may have gone out. */
+	/** Answers a draft's command. Without a status an input of it may have gone out: interrupted. */
 	private settleDraft(command: TextCommand | undefined, status?: 'succeeded' | 'failed') {
 		if (!command || this.closed || command.sessionId !== this.sessionId) return
-		if (!status) return this.noteDraft('voiceDraftUnanswered')
+		if (!status) {
+			this.noteDraft('voiceDraftUnanswered')
+			return this.cutCommand(command)
+		}
 		this.answerCommand(command, status)
 		this.noteDraft(`voiceDraftAnswered.${status}`)
 	}
@@ -1993,13 +2094,21 @@ export class ScreenVoice {
 		/** Known content or a placeholder follows the caret: this is not an append. */
 		beforeContent = false,
 	) {
+		const command = this.answeringCommand
 		this.reset()
 		this.last = undefined
 		const controller = new AbortController()
 		const id = `voice-proposal:${randomUUID()}`
-		this.draft = { id, controller, expires: performance.now() + 18000 }
+		this.draft = {
+			id,
+			controller,
+			expires: performance.now() + 18000,
+			...(command ? { command } : {}),
+		}
 		this.timer = setTimeout(() => {
-			if (this.draft?.id === id) this.skip()
+			if (this.draft?.id !== id) return
+			this.releaseHeld('stale_context')
+			this.skip()
 		}, 18000)
 		this.view = {
 			running: true,
@@ -2071,6 +2180,8 @@ export class ScreenVoice {
 	}
 	private async applyDraft(id: string, permit: DraftPermit | ClearPermit, signal: AbortSignal) {
 		const clearing = 'clear' in permit
+		const command = this.draft?.id === id ? this.draft.command : undefined
+		if (this.draft?.id === id) this.draft.command = undefined
 		let verified = false
 		try {
 			if (this.draftCurrent(id))
@@ -2080,6 +2191,8 @@ export class ScreenVoice {
 		} finally {
 			await permit.close().catch(() => {})
 		}
+		if (verified) this.answerCommand(command, 'succeeded')
+		else this.cutCommand(command)
 		if (this.draft?.id !== id) return
 		this.reset()
 		this.host.draftStage?.(verified ? 'voiceDraftVerified' : 'voiceDraftUnverified')
@@ -2120,15 +2233,30 @@ export class ScreenVoice {
 		}
 		const offer = this.proposal
 		if (!offer || offer.id !== id) return
+		const command = offer.command
+		this.approved = undefined
+		// Approved, its command goes with it; dismissed, the person stopped it.
+		if (allow === true) offer.command = undefined
+		else this.releaseHeld('user_input')
 		this.skip()
-		if (allow === true && performance.now() < offer.expires && this.host.available()) {
-			if (!offer.point) return offer.task
+		if (allow !== true) return
+		if (performance.now() < offer.expires && this.host.available()) {
+			if (!offer.point) {
+				this.approved = command
+				return offer.task
+			}
 			const point = offer.renew ? offer.renew() : offer.point
-			if (point && selectionCurrent(point)) return { task: offer.task, point }
+			if (point && selectionCurrent(point)) {
+				this.approved = command
+				return { task: offer.task, point }
+			}
 		}
+		if (command?.inputSent) this.cutCommand(command)
+		else if (command) this.answerSkip(command.commandId)
 	}
 	private reset() {
-		this.discardBoundary()
+		this.discardBoundary(true)
+		this.releaseHeld()
 		this.clearNotice()
 		this.drawingRevision++
 		this.voiceNote = undefined
@@ -2141,6 +2269,7 @@ export class ScreenVoice {
 	}
 	skip() {
 		if (this.question) return this.endQuestion('voiceQuestionSkipped')
+		this.releaseHeld('user_input')
 		this.consumeTurn()
 		this.events?.discardActive()
 		this.clearPresentation()
@@ -2157,17 +2286,18 @@ export class ScreenVoice {
 		if (wasShowing) this.host.refresh()
 		this.host.failed(reason)
 	}
-	/** A text command that never ran is answered the way the live session answers one: skipped with stale_context
+	/** A command that never ran is answered the way the live session answers one: skipped with stale_context
 	 * when its picture was not current, otherwise failed with the code that says why (see `TextSkip`).
 	 * Nothing ran, so a resend cannot repeat an action. While the person is still speaking the answer
 	 * waits for quiet, so the resend comes with the finished utterance and a current picture. */
 	private skipCommand(id: string | undefined, answer: TextSkip = 'stale_context') {
-		if (!id || this.closed || this.question || !this.host.clickResult) return
+		if (!id || this.closed || !this.host.clickResult) return
 		if (this.answeredCommands.has(id) || this.heldSkips.some((held) => held.id === id)) return
-		if (!this.speaking) return this.answerSkip(id, answer)
+		// Stopped by the person or the reply: nothing to wait for, since it is not asked for again.
+		if (!this.speaking || answer === 'user_input') return this.answerSkip(id, answer)
 		if (this.heldSkips.length >= MAX_HELD_SKIPS) {
-			this.heldSkips.shift()
-			this.heldIssue('skipDropped')
+			const oldest = this.heldSkips.shift()
+			if (oldest && this.answerSkip(oldest.id, 'user_input')) this.heldIssue('skipDropped')
 		}
 		this.heldSkips.push({ id, answer })
 		this.heldIssue('skipHeld')
@@ -2180,16 +2310,17 @@ export class ScreenVoice {
 			this.skipTimer = setTimeout(() => this.flushHeldWhenIdle(tries + 1), SKIP_HOLD_MS)
 			return
 		}
-		// A command that streams this long has replaced what was held, or the session is gone.
-		if (this.events && !this.events.idle) return this.dropHeldSkips()
+		// A command that streams this long has replaced what was held.
+		if (this.events && !this.events.idle) return this.supersedeHeldSkips()
 		this.flushSkips()
 	}
-	private dropHeldSkips() {
+	/** A newer command replaced these: each is answered so that it is not asked for again. */
+	private supersedeHeldSkips() {
 		clearTimeout(this.skipTimer)
 		this.skipTimer = undefined
-		const dropped = this.heldSkips.filter(({ id }) => !this.answeredCommands.has(id)).length
+		const held = this.heldSkips
 		this.heldSkips = []
-		for (let i = 0; i < dropped; i++) this.heldIssue('skipDropped')
+		for (const { id } of held) if (this.answerSkip(id, 'user_input')) this.heldIssue('skipDropped')
 	}
 	private flushSkips() {
 		clearTimeout(this.skipTimer)
@@ -2220,7 +2351,8 @@ export class ScreenVoice {
 		this.sendAnswer({
 			sessionId,
 			commandId: id,
-			status: answer === 'stale_context' ? 'skipped' : 'failed',
+			status:
+				answer === 'stale_context' ? 'skipped' : answer === 'user_input' ? 'interrupted' : 'failed',
 			code: answer,
 		})
 		return true
@@ -2304,7 +2436,8 @@ export class ScreenVoice {
 				})
 				.catch(() => {
 					packet.broken = true
-					this.keyboard.release()
+					// What went wrong may have come after its input: never said to be unrun.
+					this.answerNative(command.id, 'interrupted', 'user_input')
 				})
 	}
 
@@ -2484,8 +2617,9 @@ export class ScreenVoice {
 		}
 		const reply = await this.sendNative(id, parsed, pointer, epoch, stop, signal)
 		if (!reply) {
-			// Unanswered: the input may have gone out. Nothing more of this reply runs on top of it.
-			this.keyboard.release()
+			// The input may have gone out: answered as interrupted, which is not sent again unasked.
+			// Nothing more of this reply runs on top of it.
+			answer('interrupted', 'user_input')
 			// A key can be the shortcut that opens the system search, or closes it.
 			if (parsed.type === 'press') this.events?.shortcutChanged()
 			return false
@@ -2693,8 +2827,10 @@ export class ScreenVoice {
 		}
 		if (outcome.status === 'succeeded')
 			for (const recorded of drag.ids) this.answerNative(recorded, 'succeeded')
-		else if (outcome.status !== 'unknown')
-			for (const recorded of drag.ids) this.answerNative(recorded, outcome.status, outcome.code)
+		// One that may have run is interrupted, which is not sent again unasked.
+		else if (outcome.status === 'unknown')
+			for (const recorded of drag.ids) this.answerNative(recorded, 'interrupted', 'user_input')
+		else for (const recorded of drag.ids) this.answerNative(recorded, outcome.status, outcome.code)
 		this.keyboard.release()
 		const released = this.answerNative(id, 'succeeded')
 		return outcome.status === 'succeeded' && released
@@ -2931,7 +3067,12 @@ export class ScreenVoice {
 	}
 
 	close() {
-		this.dropHeldSkips()
+		// The session ends: nothing more is answered.
+		clearTimeout(this.skipTimer)
+		this.skipTimer = undefined
+		for (const _ of this.heldSkips.splice(0)) this.heldIssue('skipDropped')
+		if (this.draft) this.draft.command = undefined
+		if (this.proposal) this.proposal.command = undefined
 		this.nativeStop.abort()
 		// Nothing of a recording drag was sent, and nothing is answered once the session ends.
 		clearTimeout(this.drag?.timer)

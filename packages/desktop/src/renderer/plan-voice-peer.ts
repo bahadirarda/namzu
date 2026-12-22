@@ -4,7 +4,7 @@ import type {
 	ScreenInputNotice,
 	ScreenInspection,
 } from '../shared/control-bar-voice.js'
-import { recentScreenCapture } from '../shared/screen-capture-time.js'
+import { screenCaptureTime, sentScreenCapture } from '../shared/screen-capture-time.js'
 import {
 	NATIVE_SCREEN_COMMANDS,
 	SCREEN_ERROR_INPUT,
@@ -13,7 +13,15 @@ import {
 	type ScreenInputKind,
 	unsupportedScreenCommand,
 } from '../shared/screen-command-types.js'
-import { SCREEN_MAX_FPS, ScreenVideoDetail, sentVideoEdge } from './screen-video-detail.js'
+import {
+	type DetailOutcome,
+	PictureRecord,
+	SCREEN_MAX_FPS,
+	ScreenVideoDetail,
+	liveBitrate,
+	liveScale,
+	sentVideoEdge,
+} from './screen-video-detail.js'
 import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
 
 type PlanVoiceFailure = 'no-transcript' | 'microphone-muted'
@@ -74,11 +82,6 @@ interface SentInput {
 	readonly at: number
 	/** Not yet accepted by the service: a typed question, or a result that did not succeed. */
 	pending: boolean
-}
-
-interface PendingCancellation {
-	late: Promise<boolean>
-	result?: ScreenClickResult
 }
 
 interface PlanVoiceOptions {
@@ -173,7 +176,10 @@ interface PictureBinding {
 	sender: RTCRtpSender
 	track: MediaStreamTrack
 	mic: MediaStreamTrack
+	/** The size of the captured picture. It is sent at this size, or at the live size. */
 	expected: PictureSize
+	/** The sizes really sent, by when. A command's picture is read from here. */
+	record: PictureRecord
 	sent: NonNullable<ReturnType<typeof sentPicture>>
 	checkedAt: number
 	recovery?: { primed: boolean }
@@ -202,9 +208,36 @@ function freshPicturePacket(event: unknown, floor: number): boolean {
 				return update.field === 'text' && typeof update.append === 'string' && !!update.append
 			return (
 				(update.op === 'ready' || update.op === 'begin' || update.op === 'delta') &&
-				recentScreenCapture(update.input_video_capture_ntp_ms, floor) !== undefined
+				sentScreenCapture(update.input_video_capture_ntp_ms, floor) !== undefined
 			)
 		})
+	)
+}
+
+/** The capture times a command packet was planned on. */
+function packetCaptures(event: unknown): number[] {
+	if (!event || typeof event !== 'object' || !('updates' in event)) return []
+	const { updates } = event
+	if (!Array.isArray(updates) || updates.length > MAX_UPDATES) return []
+	return updates.flatMap((update) => {
+		const captured = screenCaptureTime(update?.input_video_capture_ntp_ms)
+		return captured === undefined ? [] : [captured]
+	})
+}
+
+/** The size the live picture is sent at, when this session makes it smaller. */
+function liveSize(full: PictureSize): PictureSize | undefined {
+	const scale = liveScale(full.width, full.height)
+	return scale > 1 ? { width: full.width / scale, height: full.height / scale } : undefined
+}
+
+/** Whether a sent frame has one of the two sizes this session sends: the captured one, or the live
+ * one, which the encoder rounds. */
+function knownSize(sent: PictureSize, full: PictureSize): boolean {
+	if (sent.width === full.width && sent.height === full.height) return true
+	const live = liveSize(full)
+	return (
+		!!live && Math.abs(sent.width - live.width) <= 2 && Math.abs(sent.height - live.height) <= 2
 	)
 }
 
@@ -284,7 +317,7 @@ function initialPicture(
 		if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1)
 			return
 		const expected = { width, height }
-		if (sent.width === width && sent.height === height) return { expected }
+		if (knownSize(sent, expected)) return { expected }
 		if (
 			sent.width < width &&
 			sent.height < height &&
@@ -310,12 +343,21 @@ export class PlanVoicePeer {
 	private readonly screenOnly: boolean
 	private detail?: ScreenVideoDetail
 	private screenSession?: string
+	/** When the display was attached to the sender. Nothing was sent before it. */
+	private attachedAt = 0
+	/** The captured size the live sender's bitrate cap is worked out for, where it was set. */
+	private liveSource?: PictureSize
+	/** Inspect requests still waiting for their sharp picture. */
+	private readonly inspecting = new Set<string>()
 	/** Retire IDs in place so that a replay cannot create a second receipt. */
-	private clickReceipts?: Map<string, 'pending' | 'retired' | PendingCancellation>
+	private clickReceipts?: Map<string, 'pending' | 'retired'>
 	/** The receipts above that belong to a keyboard, wheel or timing command. */
 	private nativeReceipts?: Set<string>
 	/** Text commands this peer saw complete. One is answered only when the host skipped it. */
 	private textReceipts?: Set<string>
+	/** Results that came before their command was complete: the words of a typing command run while
+	 * they still stream. Each is sent when the command ends. */
+	private readonly early = new Map<string, ScreenClickResult>()
 	/** Command IDs this peer already answered. A command is answered at most once, whoever asks. */
 	private answered?: Set<string>
 	/** The inputs this peer sent that the service answers by their id, newest last. */
@@ -467,6 +509,8 @@ export class PlanVoicePeer {
 				video.sender,
 				videoTrack,
 				() => !this.closed && channel.readyState === 'open' && !this.screenUnavailable(pc),
+				(scale) =>
+					this.liveSource && liveBitrate(this.liveSource.width, this.liveSource.height, scale),
 			)
 		}
 		const answer = await this.options.signal(sdp)
@@ -702,8 +746,10 @@ export class PlanVoicePeer {
 						mic,
 						sent,
 						checkedAt,
+						record: new PictureRecord(this.attachedAt),
 						...initial,
 					}
+					binding.record.note(Date.now(), sent.width, sent.height, sent.framesSent)
 					if (this.samePictureSource(binding)) this.picture = binding
 				}
 				return
@@ -839,6 +885,7 @@ export class PlanVoicePeer {
 			const tracks = this.screen?.getTracks()
 			const { width, height, displaySurface } = track.getSettings()
 			const { encodings } = sender.getParameters()
+			const scale = encodings[0]?.scaleResolutionDownBy ?? 1
 			return (
 				tracks?.length === 1 &&
 				tracks[0] === track &&
@@ -849,7 +896,7 @@ export class PlanVoicePeer {
 				height === expected.height &&
 				encodings.length === 1 &&
 				encodings[0].active === true &&
-				(encodings[0].scaleResolutionDownBy ?? 1) === 1
+				(scale === 1 || Math.abs(scale - liveScale(expected.width, expected.height)) < 0.01)
 			)
 		} catch {
 			return false
@@ -884,7 +931,6 @@ export class PlanVoicePeer {
 	private suspendPicture() {
 		const binding = this.picture
 		if (!binding) return
-		this.retireClicks()
 		if (!this.samePictureSource(binding)) return this.discardPicture()
 		const entering = !binding.recovery
 		binding.recovery = { primed: false }
@@ -936,7 +982,7 @@ export class PlanVoicePeer {
 		const binding = this.picture
 		if (!binding || !this.ready || this.closed || this.screenOnly || !this.screenSession) return
 		if (!this.pictureSourceReady(binding) || binding.recovery) return
-		const { sent, checkedAt, capturedAfter } = binding
+		const { sent, checkedAt, capturedAfter, record } = binding
 		if (performance.now() - checkedAt > MAX_PICTURE_CHECK_AGE_MS) {
 			this.suspendPicture()
 			return
@@ -946,11 +992,21 @@ export class PlanVoicePeer {
 		if (
 			capturedAfter !== undefined &&
 			(event === undefined && settledCapture !== undefined
-				? recentScreenCapture(settledCapture, capturedAfter) === undefined
+				? sentScreenCapture(settledCapture, capturedAfter) === undefined
 				: !freshPicturePacket(event, capturedAfter))
 		)
 			return
-		return { width: sent.width, height: sent.height }
+		// The size is the one of the picture the command was planned on, which a sharper
+		// inspect picture or the normal one may have been.
+		const captures =
+			event === undefined && settledCapture !== undefined
+				? [screenCaptureTime(settledCapture)]
+				: packetCaptures(event)
+		if (!captures.length) return { width: sent.width, height: sent.height }
+		const sizes = captures.map((captured) => record.sizeOf(captured))
+		const [size] = sizes
+		if (!size || sizes.some((s) => s?.width !== size.width || s.height !== size.height)) return
+		return size
 	}
 
 	private schedulePictureCheck(binding: PictureBinding) {
@@ -980,16 +1036,25 @@ export class PlanVoicePeer {
 					recovery &&
 					!recovery.primed &&
 					sent &&
-					previous.width !== binding.expected.width &&
-					sent.width === binding.expected.width &&
-					sent.height === binding.expected.height &&
+					!knownSize(previous, binding.expected) &&
+					knownSize(sent, binding.expected) &&
 					sent.framesSent > previous.framesSent
+				// This session's own change between the live picture and the sharper one. The
+				// record keeps which size each picture had.
+				const rescaled =
+					!!sent &&
+					(sent.width !== previous.width || sent.height !== previous.height) &&
+					knownSize(previous, binding.expected) &&
+					knownSize(sent, binding.expected)
 				if (
 					!sent ||
-					(!reachingFull && (sent.width !== previous.width || sent.height !== previous.height)) ||
+					(!reachingFull &&
+						!rescaled &&
+						(sent.width !== previous.width || sent.height !== previous.height)) ||
 					sent.source !== previous.source ||
 					sent.ssrc !== previous.ssrc ||
 					(sent.resizes !== previous.resizes &&
+						!rescaled &&
 						!(
 							reachingFull &&
 							typeof sent.resizes === 'number' &&
@@ -1004,15 +1069,12 @@ export class PlanVoicePeer {
 					MAX_PICTURE_CHECK_AGE_MS
 				binding.sent = sent
 				binding.checkedAt = checkedAt
+				binding.record.note(Date.now(), sent.width, sent.height, sent.framesSent)
 				if (!this.pictureSourceReady(binding)) return this.schedulePictureCheck(binding)
 				if (timedOut) this.suspendPicture()
 				else if (recovery && recovery === binding.recovery) {
 					// Establish a baseline after recovery, then require a later sent frame.
-					if (
-						!recovery.primed &&
-						sent.width === binding.expected.width &&
-						sent.height === binding.expected.height
-					) {
+					if (!recovery.primed && knownSize(sent, binding.expected)) {
 						recovery.primed = true
 						binding.capturedAfter = Math.max(binding.capturedAfter ?? 0, Date.now())
 					} else if (recovery.primed && sent.framesSent > previous.framesSent)
@@ -1030,6 +1092,7 @@ export class PlanVoicePeer {
 	}
 
 	private async attachVideo(video: RTCRtpTransceiver, videoTrack: MediaStreamTrack) {
+		this.attachedAt = Date.now()
 		try {
 			await video.sender.replaceTrack(videoTrack)
 		} catch {
@@ -1041,18 +1104,35 @@ export class PlanVoicePeer {
 			try {
 				const parameters = video.sender.getParameters()
 				parameters.degradationPreference = 'maintain-resolution'
-				// On macOS the H.264 encoder can stop after one frame even as a
-				// low-rate display track advances. Bound the sender as well as the
-				// track. Never loosen a negotiated cap or change the image scale.
+				// The live picture is the live service's: a long edge near 1024 at up to 60 a second,
+				// with a bitrate to match. Never loosen a negotiated cap. The encoder lowers
+				// the rate by itself when the Mac or the network cannot keep up.
 				if (!this.screenOnly && this.options.screenFlow && parameters.encodings?.length === 1) {
 					const encoding = parameters.encodings[0]
 					encoding.maxFramerate = Math.min(encoding.maxFramerate ?? SCREEN_MAX_FPS, SCREEN_MAX_FPS)
+					this.limitPicture(encoding, videoTrack)
 				}
 				await video.sender.setParameters(parameters)
 			} catch {
 				// The existing video sender is still usable.
 			}
 		}
+	}
+
+	private limitPicture(encoding: RTCRtpEncodingParameters, track: MediaStreamTrack) {
+		let width: number
+		let height: number
+		try {
+			;({ width = 0, height = 0 } = track.getSettings())
+		} catch {
+			return
+		}
+		if (width < 1 || height < 1) return
+		const scale = Math.max(encoding.scaleResolutionDownBy ?? 1, liveScale(width, height))
+		if (scale > 1) encoding.scaleResolutionDownBy = scale
+		this.liveSource = { width, height }
+		const bitrate = liveBitrate(width, height, scale)
+		encoding.maxBitrate = Math.min(encoding.maxBitrate ?? bitrate, bitrate)
 	}
 
 	/** One attempt on the already visible live share. Never retry or switch peers. */
@@ -1089,47 +1169,28 @@ export class PlanVoicePeer {
 		}
 	}
 
-	private retireClicks() {
-		const receipts = this.clickReceipts
-		if (receipts) for (const id of receipts.keys()) receipts.set(id, 'retired')
-	}
-
-	/** Only hold existing result notifications, never input or executable work.
-	 * A later NACK, closed peer or repeated ID still permanently retires them. */
-	private checkCancellation(id: unknown, verified: undefined | Promise<boolean>) {
-		const receipts = this.clickReceipts
-		const late = verified?.catch(() => {
-			if (!this.closed) this.lost()
-			return false
-		})
-		if (!receipts || !late || typeof id !== 'string' || receipts.get(id) !== 'retired') {
-			this.retireClicks()
-			this.detail?.interrupt()
-			return
+	/** The service no longer wants an answer to the one command it names. Nothing else is touched:
+	 * every other command is still answered. A cancellation the host cannot place as late ends the
+	 * sharper inspect picture too. */
+	private cancel(id: unknown, verified: undefined | Promise<boolean>) {
+		if (typeof id === 'string') {
+			if (this.clickReceipts?.has(id)) this.clickReceipts.set(id, 'retired')
+			this.textReceipts?.delete(id)
 		}
-		for (const [key, receipt] of receipts) {
-			if (receipt === 'retired') continue
-			const check: PendingCancellation =
-				receipt === 'pending'
-					? { late }
-					: {
-							late: Promise.all([receipt.late, late]).then(([a, b]) => a && b),
-							result: receipt.result,
-						}
-			receipts.set(key, check)
-			void check.late.then((keep) => {
-				if (this.clickReceipts !== receipts || receipts.get(key) !== check) return
-				receipts.set(key, keep ? 'pending' : 'retired')
-				if (keep && check.result) this.clickResult(check.result)
-			})
-		}
-		void late.then((keep) => {
-			if (!keep && this.clickReceipts === receipts) this.detail?.interrupt()
-		})
+		if (!verified) return this.detail?.interrupt()
+		void verified.then(
+			(late) => {
+				if (!late && !this.closed) this.detail?.interrupt()
+			},
+			() => {
+				if (!this.closed) this.lost()
+			},
+		)
 	}
 
 	/** Main alone validates the ordered stream and decides an outcome. Here we
-	 * only remember which atomic left-click IDs this exact peer could answer. */
+	 * only remember which completed commands this exact peer could answer. A gap,
+	 * an interruption or a mute never takes that away: each is answered once. */
 	private observeClicks(updates: unknown) {
 		const receipts = this.clickReceipts
 		if (!receipts) return
@@ -1137,39 +1198,54 @@ export class PlanVoicePeer {
 			this.clickReceipts = undefined
 			return
 		}
-		let cancelled = false
 		for (const update of updates) {
 			if (!update || typeof update !== 'object') continue
 			const { op, command_id: id, command } = update
-			if (op === 'cancelled') cancelled = true
 			if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(id)) continue
-			const texts = this.textReceipts
-			if (op === 'ready' && command?.type === 'computer.text' && texts && !texts.has(id)) {
-				// Only the most recent ones can still be skipped; an older one is simply forgotten.
-				if (texts.size >= MAX_TEXT_RECEIPTS) texts.delete(texts.values().next().value as string)
-				texts.add(id)
+			if (op === 'cancelled') {
+				if (receipts.has(id)) receipts.set(id, 'retired')
+				this.textReceipts?.delete(id)
+				this.early.delete(id)
+				continue
 			}
+			if (op !== 'ready' || typeof command?.type !== 'string') continue
+			const texts = this.textReceipts
+			if (command.type === 'computer.text') {
+				// Only the most recent ones can still be answered; an older one is simply forgotten.
+				if (texts && !texts.has(id)) {
+					if (texts.size >= MAX_TEXT_RECEIPTS) texts.delete(texts.values().next().value as string)
+					texts.add(id)
+					this.answerEarly(id)
+				}
+				continue
+			}
+			// A repeated id retires its receipt: a replay can never create a second one.
 			if (receipts.has(id)) {
 				receipts.set(id, 'retired')
 				continue
 			}
-			if (receipts.size >= MAX_COMMANDS) continue
+			const oldest = receipts.size >= MAX_COMMANDS ? receipts.keys().next().value : undefined
+			if (oldest !== undefined) {
+				receipts.delete(oldest)
+				this.nativeReceipts?.delete(oldest)
+			}
+			const known = command.type.startsWith('computer.') && !unsupportedScreenCommand(command.type)
 			// Where native commands run, a move is answered too answers one.
 			const native =
-				typeof command?.type === 'string' &&
-				(NATIVE_SCREEN_COMMANDS.has(command.type) ||
-					(command.type === 'computer.move' && this.nativeReceipts !== undefined))
-			const eligible =
-				op === 'ready' &&
-				// Every click with a button is answered, also one the host refuses, so that the model
-				// hears why instead of waiting on a command that may have run.
-				(native || (command?.type === 'computer.click' && typeof command.button === 'string')) &&
-				this.ready &&
-				this.connectedScreen()
+				NATIVE_SCREEN_COMMANDS.has(command.type) ||
+				(command.type === 'computer.move' && this.nativeReceipts !== undefined)
+			const eligible = known && this.ready && this.connectedScreen()
 			receipts.set(id, eligible ? 'pending' : 'retired')
 			if (eligible && native) this.nativeReceipts?.add(id)
+			this.answerEarly(id)
 		}
-		if (cancelled) this.retireClicks()
+	}
+
+	private answerEarly(id: string) {
+		const result = this.early.get(id)
+		if (!result) return
+		this.early.delete(id)
+		this.clickResult(result)
 	}
 
 	/** Every command gets a result, as in the live session. One the host never runs is answered at once, as
@@ -1303,35 +1379,31 @@ export class PlanVoicePeer {
 		const byPerson = status === 'interrupted' && result.code === 'user_input'
 		if (this.textReceipts?.delete(commandId)) {
 			// A text command is answered once answers each command: done, certainly not
-			// run, or skipped for a stale context. One whose effect is unknown is never answered.
+			// run, skipped for a stale context, or interrupted.
 			if (status === 'skipped')
 				this.sendResult({ sessionId, commandId, status, code: 'stale_context' }, true)
 			else if (status === 'succeeded' || status === 'failed' || byPerson)
 				this.sendResult(result, true)
 			return
 		}
-		// A click the host ran as a native command, after a move, answers with its code and the held keys too.
-		const native = this.nativeReceipts?.has(commandId) === true || Array.isArray(result.held)
-		const receipt = receipts.get(commandId)
-		if (typeof receipt === 'object') {
-			receipt.result ??= native || byPerson ? result : { sessionId, commandId, status }
+		if (Array.isArray(result.held) && !receipts.has(commandId) && !this.answered?.has(commandId)) {
+			if (this.early.size >= MAX_TEXT_RECEIPTS)
+				this.early.delete(this.early.keys().next().value as string)
+			this.early.set(commandId, result)
 			return
 		}
-		if (receipt !== 'pending') return
+		// A click the host ran as a native command, after a move, answers with its code and the held keys too.
+		const native = this.nativeReceipts?.has(commandId) === true || Array.isArray(result.held)
+		if (receipts.get(commandId) !== 'pending') return
 		receipts.set(commandId, 'retired')
 		if (
-			!this.ready ||
-			this.closed ||
-			this.screenOnly ||
-			!this.channel ||
-			!this.connectedScreen() ||
-			(status !== 'succeeded' &&
-				status !== 'failed' &&
-				status !== 'skipped' &&
-				(status !== 'interrupted' || !(native || byPerson)))
+			status !== 'succeeded' &&
+			status !== 'failed' &&
+			status !== 'skipped' &&
+			(status !== 'interrupted' || !(native || byPerson))
 		)
 			return
-		this.sendResult(result, native)
+		this.sendResult(native || byPerson ? result : { sessionId, commandId, status }, native)
 	}
 
 	/** Tells the live model that the person used the computer, in the live service's shape. The host sends it once
@@ -1367,22 +1439,12 @@ export class PlanVoicePeer {
 		this.screenHealth('inputNoticeSent')
 	}
 
-	/** Sends one result in the live service's shape, only while this peer's picture and microphone are live. */
+	/** Sends one result in the live service's shape. A result tells of something that already happened, so a
+	 * gap or a muted track never holds it back: only a peer or channel that is gone does. The ordered
+	 * channel holds it over a short disconnect. */
 	private sendResult(result: ScreenClickResult, native: boolean) {
-		if (!this.ready || this.closed || this.screenOnly || !this.channel || !this.connectedScreen())
-			return
-		const video = this.screen?.getTracks()[0]
-		const mic = this.capture?.getAudioTracks()[0]
-		if (
-			video?.kind !== 'video' ||
-			!video.enabled ||
-			video.muted ||
-			video.readyState !== 'live' ||
-			!mic?.enabled ||
-			mic.muted ||
-			mic.readyState !== 'live'
-		)
-			return
+		if (!this.ready || this.closed || this.screenOnly || this.channel?.readyState !== 'open') return
+		if (this.screen?.getTracks()[0]?.readyState === 'ended') return
 		// Held keys always go with a native result, also when empty sends them, so the model
 		// sees them let go.
 		this.sendResults(
@@ -1392,24 +1454,48 @@ export class PlanVoicePeer {
 		)
 	}
 
-	/** Only the original peer can answer this inspect request. A change in
-	 * encoder settings does not prove that a particular frame was received. */
+	/** Only the original peer can answer this inspect request, once: when a sharper picture has left
+	 * the sender, or with the reason none did. A sent picture still does not prove it was received. */
 	inspect(request: ScreenInspection): void {
+		const { commandId } = request
 		if (
 			!this.screenSession ||
 			request.sessionId !== this.screenSession ||
 			!this.detail ||
 			this.closed ||
-			this.channel?.readyState !== 'open'
+			this.channel?.readyState !== 'open' ||
+			this.inspecting.has(commandId) ||
+			this.answered?.has(commandId)
 		)
 			return
 		// Do not let a temporary inspect boost mask a lower-resolution source.
 		if (this.picture && !this.samePictureSource(this.picture)) this.discardPicture()
 		this.detail.inspect(null)
-		const code = this.detail.inspect(request.captureNtp)
+		this.inspecting.add(commandId)
+		const code = this.detail.inspect(request.captureNtp, (outcome) =>
+			this.answerInspect(commandId, outcome),
+		)
 		if (!code) return
+		this.inspecting.delete(commandId)
 		// No retries on another channel or on a later session.
-		this.sendResults({ command_id: request.commandId, status: 'skipped', code }, 'inspect')
+		this.sendResults({ command_id: commandId, status: 'skipped', code }, 'inspect')
+	}
+
+	private answerInspect(commandId: string, outcome: DetailOutcome) {
+		if (!this.inspecting.delete(commandId) || this.closed || this.channel?.readyState !== 'open')
+			return
+		this.sendResults(
+			outcome === 'sent'
+				? { command_id: commandId, status: 'succeeded' }
+				: outcome === 'stale'
+					? { command_id: commandId, status: 'skipped', code: 'stale_context' }
+					: {
+							command_id: commandId,
+							status: 'failed',
+							code: outcome === 'timeout' ? 'inspection_timeout' : 'execution_failed',
+						},
+			'inspect',
+		)
 	}
 
 	/** Only user transcript progress from the authenticated host can extend a pending deadline. */
@@ -1448,7 +1534,6 @@ export class PlanVoicePeer {
 				this.lost()
 				return
 			}
-			this.retireClicks()
 			this.suspendPicture()
 			if (this.closed) return
 			this.detail?.interrupt()
@@ -1545,10 +1630,8 @@ export class PlanVoicePeer {
 					this.sentInputs = new Map()
 					this.screenSession = event.session.id
 				}
-				if (event.type === 'computer.input.nack' || event.type === 'computer.safety.started') {
-					this.retireClicks()
+				if (event.type === 'computer.input.nack' || event.type === 'computer.safety.started')
 					this.detail?.interrupt()
-				}
 				if (event.type === 'computer.command.cancelled') {
 					// A late cancellation for a retired answer cannot clear a newer
 					// partial's protection against resuming across a disconnect.
@@ -1558,7 +1641,7 @@ export class PlanVoicePeer {
 						event.command_id === this.screenCommandPending
 					)
 						this.screenCommandPending = false
-					this.checkCancellation(
+					this.cancel(
 						'command_id' in event ? event.command_id : undefined,
 						this.options.event(event),
 					)

@@ -45,16 +45,12 @@ export const NATIVE_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 	'computer.hangup',
 ])
 
-/** A command type the host can drop: opaque, never an intent. Lifecycle, safety and interruption
- * names in a command envelope are not commands, and stay protocol errors. */
+/** A command type the host can drop: opaque, never an intent. Anything with the shape of a command
+ * name counts, so that one this host does not know is answered instead of ending the session. It is
+ * never read as a safety outcome, an approval or a lifecycle event: those are event types of their
+ * own, not commands. */
 export function droppableScreenCommand(type: string): boolean {
-	return (
-		type.length <= 128 &&
-		/^computer\.[a-z][a-zA-Z0-9_]*(?:\.[a-z][a-zA-Z0-9_]*)*$/u.test(type) &&
-		!/\.(?:safety|confirm|cancel|review|permission|approval|session|command|input|nack|interrupt|error|hangup|stop|finish)/iu.test(
-			type,
-		)
-	)
+	return type.length <= 128 && /^computer\.[a-z][a-zA-Z0-9_]*(?:\.[a-z][a-zA-Z0-9_]*)*$/u.test(type)
 }
 
 /** A command the host never runs in any form. Every command gets a result, so this one is answered

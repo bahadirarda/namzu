@@ -77,14 +77,21 @@ function textUpdate(update: unknown) {
 	)
 }
 
-export const SCREEN_CAPTURE: DisplayMediaStreamOptions = {
-	audio: false,
-	video: {
-		frameRate: { ideal: 3, max: SCREEN_MAX_FPS },
-		width: { ideal: 2720 },
-		height: { ideal: 2720 },
-	},
+/** A typed question reads one still screen: a few pictures a second are enough. */
+const QUESTION_FRAME_RATE = { ideal: 3, max: 5 }
+/** A live conversation follows the screen as it changes. The capture cannot be
+ * raised later, so it is asked for at this rate from the start. */
+const LIVE_FRAME_RATE = { ideal: SCREEN_MAX_FPS, max: SCREEN_MAX_FPS }
+
+function displayRequest(frameRate: MediaTrackConstraints['frameRate']): DisplayMediaStreamOptions {
+	return {
+		audio: false,
+		video: { frameRate, width: { ideal: 2720 }, height: { ideal: 2720 } },
+	}
 }
+
+export const SCREEN_CAPTURE = displayRequest(QUESTION_FRAME_RATE)
+const LIVE_SCREEN_CAPTURE = displayRequest(LIVE_FRAME_RATE)
 /** Preserve the source aspect ratio while keeping the capture affordable to encode. */
 export function screenCaptureSize(
 	width: number,
@@ -123,16 +130,16 @@ export function constrainScreenCapture(
 	const constraints = {
 		width: { ideal: size.width, max: size.width },
 		height: { ideal: size.height, max: size.height },
-		frameRate: { ideal: 3, max: SCREEN_MAX_FPS },
+		frameRate: mode === 'voice' ? LIVE_FRAME_RATE : QUESTION_FRAME_RATE,
 	}
 	const normal = () => track.applyConstraints(constraints).catch(() => {})
 	if (mode !== 'voice') return normal()
-	// Only a live conversation needs frequent pictures while the display is still.
+	// Only a live conversation needs new pictures while the display is still.
 	// A minimum is allowed on the granted track, never in the initial capture request.
 	return track
 		.applyConstraints({
 			...constraints,
-			frameRate: { ...constraints.frameRate, min: 2 },
+			frameRate: { ...LIVE_FRAME_RATE, min: 2 },
 		})
 		.catch(() => {
 			if (track.readyState !== 'ended') return normal()
@@ -496,7 +503,7 @@ export class ControlBarVoiceController {
 						return
 					}
 					try {
-						screen = await navigator.mediaDevices.getDisplayMedia(SCREEN_CAPTURE)
+						screen = await navigator.mediaDevices.getDisplayMedia(LIVE_SCREEN_CAPTURE)
 						if (this.current !== run) {
 							for (const track of screen.getTracks()) track.stop()
 							return
@@ -862,19 +869,10 @@ export class ControlBarVoiceController {
 					})
 					if (unsubscribe)
 						run.screenEvents.signal.addEventListener('abort', () => unsubscribe(), { once: true })
+					// A result tells of something that already happened: only the session that
+					// asked for it limits where it goes, never a gap, a mute or a typed question.
 					const unsubscribeClick = this.api.onScreenClickResult?.((result) => {
-						if (
-							this.current === run &&
-							run.listening &&
-							!run.asking &&
-							this.callbacks.continuous === true &&
-							this.callbacks.screenShareAvailable === true &&
-							!document.hidden &&
-							video.readyState === 'live' &&
-							video.enabled &&
-							!video.muted
-						)
-							run.peer?.clickResult(result)
+						if (this.current === run) run.peer?.clickResult(result)
 					})
 					if (unsubscribeClick)
 						run.screenEvents.signal.addEventListener('abort', () => unsubscribeClick(), {

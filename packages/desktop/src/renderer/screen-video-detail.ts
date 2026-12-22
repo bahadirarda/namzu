@@ -1,10 +1,70 @@
-import { recentScreenCapture } from '../shared/screen-capture-time.js'
+import { sentScreenCapture } from '../shared/screen-capture-time.js'
 
 const DETAIL_EDGE = 2720
 const DETAIL_MS = 3000
+/** How often a boost is checked for its first sharp picture. */
+const DETAIL_SENT_MS = 100
+/** The normal live picture sends it: a long edge of 1024 and at most 768 patches of
+ * 32 by 32 pixels. */
+const LIVE_EDGE = 1024
+const LIVE_PIXELS = 768 * 32 * 32
+/** How many sent pictures stay on record, as many remembers. */
+const RECORDED_PICTURES = 1024
+/** A frame taken this shortly before a size was last seen may already have the next one. */
+const SIZE_CHANGE_MARGIN_MS = 100
 
-/** Keep the live encoder and the granted display track on the same frame budget. */
-export const SCREEN_MAX_FPS = 5
+/** Keep the live encoder and the granted display track on the same frame budget. The encoder lowers
+ * its own rate when the Mac or the network cannot keep up. */
+export const SCREEN_MAX_FPS = 60
+
+/** How much the sender makes a captured picture smaller. It never makes one larger. */
+export function liveScale(width: number, height: number): number {
+	return Math.max(1, Math.max(width, height) / LIVE_EDGE, Math.sqrt((width * height) / LIVE_PIXELS))
+}
+
+/** the live service's cap at its frame rate: four bits for each pixel sent, at least 500 kbit/s. */
+export function liveBitrate(width: number, height: number, scale: number): number {
+	return Math.max(500_000, Math.round((width / scale) * (height / scale) * 4))
+}
+
+/** The pictures really sent on one sender: the size each had, by when it was sent. */
+export class PictureRecord {
+	private readonly spans: { from: number; to: number; width: number; height: number }[] = []
+	private readonly counts: { at: number; frames: number }[]
+
+	/** `since` is when the display was attached: nothing was sent before it. */
+	constructor(private readonly since: number) {
+		this.counts = [{ at: since, frames: 0 }]
+	}
+
+	/** One verified sender report, read at `at`. */
+	note(at: number, width: number, height: number, frames: number) {
+		const last = this.spans.at(-1)
+		if (last && last.width === width && last.height === height) last.to = at
+		else this.spans.push({ from: last ? at : this.since, to: at, width, height })
+		if (frames > (this.counts.at(-1)?.frames ?? 0)) this.counts.push({ at, frames })
+		while ((this.counts[1]?.frames ?? Number.POSITIVE_INFINITY) <= frames - RECORDED_PICTURES)
+			this.counts.shift()
+		while (this.spans.length > 1 && (this.spans[0]?.to ?? at) < (this.counts[0]?.at ?? 0))
+			this.spans.shift()
+	}
+
+	/** The size of the picture taken at `captured`, when it is one of the pictures on record. */
+	sizeOf(captured: number | undefined): { width: number; height: number } | undefined {
+		if (captured === undefined || captured < (this.counts[0]?.at ?? captured)) return
+		for (let index = this.spans.length - 1; index >= 0; index--) {
+			const span = this.spans[index]
+			if (!span || captured < span.from) continue
+			if (index === this.spans.length - 1 || captured <= span.to - SIZE_CHANGE_MARGIN_MS)
+				return { width: span.width, height: span.height }
+			return
+		}
+	}
+}
+
+/** How an inspect request ended: a sharper picture went out, none did in time, its picture no
+ * longer counts, or this sender cannot make one now. */
+export type DetailOutcome = 'sent' | 'timeout' | 'stale' | 'unavailable'
 
 /** The measured frame can be smaller than either the source or the requested encoding. */
 export function sentVideoEdge(report: RTCStatsReport): number | undefined {
@@ -22,6 +82,14 @@ export function sentVideoEdge(report: RTCStatsReport): number | undefined {
 	}
 }
 
+/** The width of the latest picture that left the sender. */
+function sentVideoWidth(report: RTCStatsReport): number | undefined {
+	for (const entry of report.values()) {
+		const stats: RTCOutboundRtpStreamStats = entry
+		if (stats.type === 'outbound-rtp' && stats.kind === 'video') return stats.frameWidth
+	}
+}
+
 /** Restrict changes to the one already authorized sender. No new track, pixels,
  * permission, microphone or action. A scale request is not a delivery receipt. */
 export class ScreenVideoDetail {
@@ -32,11 +100,18 @@ export class ScreenVideoDetail {
 	private profile?: { normal: number; detail: number }
 	private deadline?: ReturnType<typeof setTimeout>
 	private changing = false
+	/** The inspect request waiting for its first sharp picture. */
+	private waiting?: {
+		done: (outcome: DetailOutcome) => void
+		timer?: ReturnType<typeof setTimeout>
+	}
 
 	constructor(
 		private readonly sender: RTCRtpSender,
 		private readonly track: MediaStreamTrack,
 		private readonly connected: () => boolean,
+		/** The sender's bitrate cap at a scale, where this session set one. */
+		private readonly bitrate?: (scale: number) => number | undefined,
 	) {}
 
 	/** Bootstrap and track attachment can finish in either order. */
@@ -46,28 +121,62 @@ export class ScreenVideoDetail {
 
 	/** The host alone confirms the session id and capability (null), then
 	 * forwards the capture time of each accepted detail request. The only
-	 * synchronous results are known reasons to skip, never delivery receipts. */
-	inspect(ntp: number | null): 'no_more_detail' | 'inspection_pending' | undefined {
+	 * synchronous results are known reasons to skip, never delivery receipts.
+	 * Every other request ends in `done`, once. */
+	inspect(
+		ntp: number | null,
+		done?: (outcome: DetailOutcome) => void,
+	): 'no_more_detail' | 'inspection_pending' | undefined {
 		if (this.closed) return
 		if (ntp === null) {
 			this.enabled = true
 			return
 		}
-		if (!this.enabled || !this.started || !this.available()) return
-		const captured = recentScreenCapture(ntp, this.floor)
-		if (captured === undefined) return
+		const unable = (outcome: DetailOutcome) => {
+			done?.(outcome)
+			return undefined
+		}
+		if (!this.enabled || !this.started || !this.available()) return unable('unavailable')
+		const captured = sentScreenCapture(ntp, this.floor)
+		if (captured === undefined) return unable('stale')
 		this.floor = captured
 		// A duplicate or overlapping request must never extend a boost.
 		if (this.deadline !== undefined) return 'inspection_pending'
-		if (this.changing) return
+		if (this.changing) return unable('unavailable')
 		// Negotiating inspect does not guarantee a later request. Keep the original
 		// quality for the first answer and read the current scale only on demand.
 		const profile = this.readProfile()
-		if (!profile) return
+		if (!profile) return unable('unavailable')
 		if (profile.normal <= profile.detail) return 'no_more_detail'
 		this.profile = profile
+		this.waiting = done && { done }
 		this.deadline = setTimeout(() => this.restore(), DETAIL_MS)
 		void this.apply()
+	}
+
+	/** Watches the sender until a picture at the detail size has gone out. */
+	private watchSent(scale: number) {
+		const waiting = this.waiting
+		if (!waiting) return
+		waiting.timer = setTimeout(async () => {
+			try {
+				const { width = 0 } = this.track.getSettings()
+				const edge = sentVideoWidth(await this.sender.getStats())
+				if (this.waiting !== waiting) return
+				if (edge !== undefined && edge >= width / scale - 2) return this.finish('sent')
+			} catch {
+				// A failed report says nothing either way; the deadline ends the wait.
+			}
+			if (this.waiting === waiting) this.watchSent(scale)
+		}, DETAIL_SENT_MS)
+	}
+
+	private finish(outcome: DetailOutcome) {
+		const waiting = this.waiting
+		if (!waiting) return
+		this.waiting = undefined
+		clearTimeout(waiting.timer)
+		waiting.done(outcome)
 	}
 
 	private available() {
@@ -129,8 +238,11 @@ export class ScreenVideoDetail {
 					)
 						return
 					encoding.scaleResolutionDownBy = scale
+					const bitrate = this.bitrate?.(scale)
+					if (bitrate !== undefined) encoding.maxBitrate = bitrate
 					await this.sender.setParameters(parameters)
 					applied = true
+					if (boost) this.watchSent(scale)
 					return
 				} catch {
 					// The existing stream remains usable if the codec refuses the request.
@@ -142,6 +254,7 @@ export class ScreenVideoDetail {
 				// A rejected request is no longer pending. Nothing changed to restore.
 				clearTimeout(this.deadline)
 				this.deadline = undefined
+				this.finish('unavailable')
 			} else if (!this.closed && (this.deadline !== undefined) !== boost) {
 				// A pending transaction can settle after cancellation or timeout.
 				void this.apply()
@@ -153,6 +266,7 @@ export class ScreenVideoDetail {
 		if (this.deadline === undefined) return
 		clearTimeout(this.deadline)
 		this.deadline = undefined
+		this.finish('timeout')
 		void this.apply()
 	}
 
@@ -164,5 +278,8 @@ export class ScreenVideoDetail {
 	close() {
 		this.closed = true
 		clearTimeout(this.deadline)
+		// The session is over: nothing is answered.
+		clearTimeout(this.waiting?.timer)
+		this.waiting = undefined
 	}
 }

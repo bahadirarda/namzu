@@ -1,3 +1,4 @@
+import { sentScreenCapture } from '../shared/screen-capture-time.js'
 import { type DisplayPoint, recentScreenCapture } from './live-screen-point.js'
 import { moveMilliseconds } from './screen-native-commands.js'
 
@@ -123,7 +124,7 @@ function placeMove(
 	if (!command) return
 	const captureNtp = update.input_video_capture_ntp_ms
 	if (typeof captureNtp !== 'number') return
-	const capturedAt = recentScreenCapture(captureNtp, floor)
+	const capturedAt = sentScreenCapture(captureNtp, floor)
 	if (capturedAt === undefined) return
 	// An offset counts only from a point measured on a picture of the same size.
 	const base =
