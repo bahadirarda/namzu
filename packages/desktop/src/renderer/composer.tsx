@@ -1507,6 +1507,8 @@ export function Composer({
 													event.key === 'Escape' &&
 													draft === ''
 												) {
+													// The key took the suggestion away; it stops nothing as well.
+													event.preventDefault()
 													setSpentSuggestion(suggestionShown)
 													return
 												}

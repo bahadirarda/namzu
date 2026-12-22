@@ -115,6 +115,7 @@ import {
 } from './background-tasks-pane.js'
 import { type LinkClick, decideBrowserLink, matchingPersonTab } from './browser-link-routing.js'
 import { forgetCardDrafts } from './card-drafts.js'
+import { escapeAnswersCard, forwardedEscape } from './card-escape.js'
 import { createCatalogueWait } from './catalogue-wait.js'
 import { ChangesPanel } from './changes-panel.js'
 import { ChangesHeaderSlot } from './changes-review/header-store.js'
@@ -8177,10 +8178,13 @@ export function App({
 	)
 	/** A message this window drew is in this conversation, so it is not an empty one. */
 	const drawnHere = outgoing.some((item) => item.owner === draftOwner && !arrived(item, thread))
-	// Escape, for a message whose reply has not started.
-	const stopSendingRef = useRef(() => {})
-	stopSendingRef.current = () => {
-		if (sendingHere) stopReply(draftOwner)
+	// Escape stops through the same function as the Stop button: the reply, or a message whose reply
+	// has not started.
+	const escapeStopRef = useRef(() => {})
+	escapeStopRef.current = () => {
+		if (thread.running && !loading && !restoringTabs) {
+			if (!isStopping(stopRequests, sessionId, thread)) stopReply(draftOwner)
+		} else if (sendingHere) stopReply(draftOwner)
 	}
 
 	latestSend.current = send
@@ -8756,7 +8760,7 @@ export function App({
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
 			if (!context.current.focused || context.current.frozen || !commandKeyAllowed(event)) return
-			if (event.defaultPrevented) return
+			if (event.defaultPrevented || forwardedEscape(event)) return
 			// The dialog owns the keyboard while it is open: nothing behind it reacts.
 			if (settingsOpenRef.current) return
 			const target = event.target instanceof HTMLElement ? event.target : undefined
@@ -8827,9 +8831,11 @@ export function App({
 				if (sideOpen) setSideOpen(false)
 				else if (detailsOpen && paneLayout.maximised)
 					updatePaneLayout((value) => setMaximised(value, undefined))
-				else if (thread.running && !loading && !restoringTabs && !pageOpen)
-					void act(() => api.cancel(sessionId))
-				else if (!pageOpen) stopSendingRef.current()
+				else if (!pageOpen && !renamingConversation && !removingConversation) {
+					// A held key answers one card and no more: what it repeats never stops the reply.
+					if (event.repeat || deletingConversation) return
+					if (!escapeAnswersCard(paneRoot.current)) escapeStopRef.current()
+				}
 				return
 			}
 			// Dialogs own the keyboard, and a chord only means an action when it is not AltGr or IME input.
@@ -8867,8 +8873,6 @@ export function App({
 		paneLayout.maximised,
 		updatePaneLayout,
 		sessionId,
-		thread.running,
-		restoringTabs,
 		act,
 		newConversation,
 		openProject,

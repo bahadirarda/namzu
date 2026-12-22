@@ -45,7 +45,18 @@ export function ComposerPlanApproval({
 	}
 
 	return (
-		<section className="approval-surface question-surface" aria-label="Plan approval">
+		<section
+			className="approval-surface question-surface"
+			aria-label="Plan approval"
+			onKeyDown={(event) => {
+				// Esc answers nothing here by itself: a plan is turned down with words, so it goes to the
+				// box for them and the reply keeps running.
+				if (event.key !== 'Escape') return
+				event.preventDefault()
+				event.stopPropagation()
+				event.currentTarget.querySelector('textarea')?.focus()
+			}}
+		>
 			<div className="approval-card">
 				<header className="approval-head">
 					<h3 className="approval-title">Review {card.name}</h3>
