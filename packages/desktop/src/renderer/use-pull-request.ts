@@ -63,7 +63,7 @@ export function pullRequestState(found: ProjectBranchView, running: boolean): Pu
 	return {}
 }
 
-/** Commits made from this window, by project: each one moves what the checks were about. */
+/** Commits made from the app, by project: each one moves what the checks were about. */
 const commitsMade = new Map<string, number>()
 const commitListeners = new Set<() => void>()
 

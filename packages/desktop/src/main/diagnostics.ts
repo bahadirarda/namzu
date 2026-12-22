@@ -445,6 +445,7 @@ const OPERATIONS = new Set([
 	'reportInView',
 	'setHistoryState',
 	'setQuickEntryDestination',
+	'holdQuickEntries',
 	'diagnostics',
 	'settings',
 	'setSettings',

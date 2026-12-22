@@ -3855,6 +3855,7 @@ export class Operator {
 			event.kind !== 'terminals' &&
 			event.kind !== 'pal-deleted' &&
 			event.kind !== 'project-removed' &&
+			event.kind !== 'project-committed' &&
 			event.kind !== 'project-files-changed' &&
 			event.kind !== 'settings' &&
 			event.kind !== 'open-settings' &&
@@ -6585,6 +6586,8 @@ export class Operator {
 		)
 		const read = readCommitOutcome(result)
 		if (!read) throw new Error('Namzu returned an unreadable answer to the commit.')
+		// Said to every window: any of them may be showing this project's checks.
+		if (read.ok) this.emit({ kind: 'project-committed', projectId: session.view.projectId })
 		return read
 	}
 	async projectGit(projectId: string): Promise<ProjectGitView | null> {

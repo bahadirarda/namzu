@@ -54,6 +54,7 @@ import type {
 	DraftSettings,
 	ForkPrompt,
 	HarnessView,
+	HeldQuickEntry,
 	HumanComputerView,
 	JobView,
 	MenuCommand,
@@ -393,6 +394,7 @@ import { quickEntryReadyToSend } from './quick-entry-ready.js'
 import {
 	QuickEntryUnsent,
 	dropUnsent,
+	holdOnTheWay,
 	keepUnsent,
 	setUnsentMissing,
 	useUnsentQuickEntries,
@@ -3428,6 +3430,10 @@ export function App({
 		)
 		return api.onEvent((event: DesktopEvent) => {
 			if (event.kind === 'workspace' || event.kind === 'project-files-changed') return
+			if (event.kind === 'project-committed') {
+				noteProjectCommit(event.projectId)
+				return
+			}
 			if (event.kind === 'pending-entry') {
 				pullPendingRef.current()
 				return
@@ -7771,7 +7777,17 @@ export function App({
 		await attached.reload(from)
 	}
 	const online = useOnline()
-	const [heldSend, setHeldSend] = useState<string | undefined>()
+	// A send kept for the connection is the one the person pressed: these words, these files, this way.
+	const [heldSend, setHeldSend] = useState<{
+		owner: string
+		delivery: 'current' | 'queue'
+		request: string
+	}>()
+	const sendRequest = JSON.stringify([
+		draft,
+		attached.get(draftOwner).map((file) => file.id),
+		cliSurface,
+	])
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
 		async () => undefined,
 	)
@@ -7821,7 +7837,7 @@ export function App({
 				providerVia: activeProviders.available.find((item) => item.id === choice.provider)?.via,
 			})
 		) {
-			setHeldSend(draftOwner)
+			setHeldSend({ owner: draftOwner, delivery, request: sendRequest })
 			return
 		}
 		const owner = draftOwner
@@ -7963,12 +7979,19 @@ export function App({
 	latestSend.current = send
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
-		const step = releaseHeld({ online, held: heldSend, draftOwner })
-		if (step === 'send') {
+		if (!heldSend) return
+		const step = releaseHeld({ online, held: heldSend.owner, draftOwner })
+		// Files still being read say nothing yet about whether they are the same.
+		if (heldSend.owner !== draftOwner || !attached.loaded) return
+		if (heldSend.request !== sendRequest) {
 			setHeldSend(undefined)
-			void act(() => latestSend.current())
+			if (draft.trim() || attached.get(draftOwner).length)
+				notify('You changed this message, so it won’t send by itself. Send it when it’s ready.')
+		} else if (step === 'send') {
+			setHeldSend(undefined)
+			void act(() => latestSend.current(heldSend.delivery))
 		}
-	}, [online, heldSend, draftOwner])
+	}, [online, heldSend, draftOwner, sendRequest, attached.loaded])
 
 	// Quick Entry: what the global box sent starts a conversation of its own, where the box said it
 	// would. The steps wait for each render in between, and only that conversation is filled or sent.
@@ -8043,6 +8066,9 @@ export function App({
 						typeof entry === 'string' ? { text: entry } : entry,
 					),
 				)
+				// Says again what waits behind the one being sent.
+				if (pending.quickEntries.length) setQuickRetries((count) => count + 1)
+				for (const entry of pending.unsent ?? []) keepUnsent(entry)
 				if (pending.computerUse) {
 					computerUseRequested.current = true
 					// Dropped when it cannot open soon, so that it does not open much later by itself.
@@ -8068,6 +8094,20 @@ export function App({
 	useEffect(() => {
 		pullPendingRef.current()
 	}, [])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the queue is a ref; the count says it changed.
+	useEffect(() => {
+		const waiting: HeldQuickEntry[] = quickQueue.current.map((item) => ({ item, onTheWay: true }))
+		if (quickEntry) {
+			const { item, stage, target } = quickEntry
+			waiting.unshift({
+				item,
+				onTheWay: true,
+				...(target ? { target } : {}),
+				...(target && stage !== 'send' && item.files ? { missing: item.files } : {}),
+			})
+		}
+		holdOnTheWay(group.id, waiting, api?.holdQuickEntries)
+	}, [api, group.id, quickEntry, quickRetries])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the draft writer, the attachments and the notice are fresh closures each render; the stages drive this.
 	useEffect(() => {
 		if (!quickEntry) {
@@ -11870,16 +11910,10 @@ export function App({
 						load={() =>
 							api.commitPreview?.(commitFor.sessionId, commitFor.paths) ?? Promise.resolve(null)
 						}
-						run={(request) => {
-							const owner = commitFor.sessionId
-							const made =
-								api.commit?.(owner, request) ??
-								Promise.reject(new Error('This engine cannot commit from here.'))
-							return made.then((outcome) => {
-								if (outcome.ok && project) noteProjectCommit(project.id)
-								return outcome
-							})
-						}}
+						run={(request) =>
+							api.commit?.(commitFor.sessionId, request) ??
+							Promise.reject(new Error('This engine cannot commit from here.'))
+						}
 						onClose={() => setCommitFor(undefined)}
 						returnFocus={() => commitTrigger.current}
 					/>

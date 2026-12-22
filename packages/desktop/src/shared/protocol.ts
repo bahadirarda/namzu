@@ -1365,6 +1365,8 @@ export type DesktopEvent = (
 			/** A system notification already told it in a focused app: the window adds none. */
 			bannered?: true
 	  }
+	/** A commit was made from the app: what was judged about the project's old commit no longer holds. */
+	| { kind: 'project-committed'; projectId: string }
 	/** A global shortcut, a menu or the tray left something for the window to pick up (`takePendingEntries`). */
 	| { kind: 'pending-entry' }
 	/** The folder chooser returned a folder: what follows is the app's own work, so the screen shows it is busy. */
@@ -1565,6 +1567,17 @@ export interface QuickEntryItem {
 	 * window had said yet, and the window then chooses as New conversation does.
 	 */
 	projectId?: string | null
+}
+
+/** A Quick Entry message a window still has: neither sent nor discarded. */
+export interface HeldQuickEntry {
+	item: QuickEntryItem
+	/** The conversation made for it, which has the words in its message box. */
+	target?: string
+	/** The files that conversation did not take. */
+	missing?: AttachmentInput[]
+	/** It was still on its way, not refused, when the window said so. */
+	onTheWay?: true
 }
 
 /** What a menu or tray row asks of the app window; the window does it the way its own buttons do. */
@@ -2659,7 +2672,11 @@ export interface DesktopApi {
 		computerUse?: true
 		/** Menu and tray rows the person chose, oldest first. */
 		commands?: MenuCommand[]
+		/** Quick Entry messages a window that closed still had. */
+		unsent?: HeldQuickEntry[]
 	}>
+	/** Says what this window still has of Quick Entry, so that closing it loses none of it. */
+	holdQuickEntries?(entries: HeldQuickEntry[]): Promise<void>
 	/** Whether Back and Forward have somewhere to go, for their menu rows. */
 	setHistoryState?(back: boolean, forward: boolean): Promise<void>
 	/** Where a new conversation from here would be, for Quick Entry to show: a project, or none. */

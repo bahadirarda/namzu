@@ -1,32 +1,53 @@
 /**
  * Quick Entry messages that did not go. The box has closed by then, so each one is kept here with
  * its own way on until the person sends or discards it: a notice that leaves, or that a second one
- * replaces, would take the words and files with it. Kept for the window, not for one pane.
+ * replaces, would take the words and files with it. Kept for the window, not for one pane; the app
+ * has a copy, so that closing the window hands them to another.
  */
 import { useState, useSyncExternalStore } from 'react'
-import type { AttachmentInput, QuickEntryItem } from '../shared/protocol.js'
+import type { AttachmentInput, DesktopApi, HeldQuickEntry } from '../shared/protocol.js'
 import { copyPlainText } from './copy-button.js'
 import { Button } from './ui/button.js'
 
-export interface UnsentQuickEntry {
+export interface UnsentQuickEntry extends HeldQuickEntry {
 	key: number
-	item: QuickEntryItem
-	/** The conversation made for it, which has the words in its message box. */
-	target?: string
-	/** The files that conversation did not take. */
-	missing?: AttachmentInput[]
 }
 
 let kept: readonly UnsentQuickEntry[] = []
 let count = 0
 const listeners = new Set<() => void>()
+/** What each pane has taken and not sent yet. */
+const onTheWay = new Map<string, readonly HeldQuickEntry[]>()
+let holder: DesktopApi['holdQuickEntries']
+let told = false
+
+function tell(): void {
+	const held = [...kept.map(({ key: _key, ...entry }) => entry), ...[...onTheWay.values()].flat()]
+	if (!held.length && !told) return
+	told = held.length > 0
+	void holder?.(held).catch(() => undefined)
+}
 
 function set(next: readonly UnsentQuickEntry[]): void {
 	kept = next
+	tell()
 	for (const listener of listeners) listener()
 }
 
-export function keepUnsent(entry: Omit<UnsentQuickEntry, 'key'>): void {
+/** A pane says what it has on the way; `hold` is how the app is told of everything kept. */
+export function holdOnTheWay(
+	pane: string,
+	entries: readonly HeldQuickEntry[],
+	hold: DesktopApi['holdQuickEntries'],
+): void {
+	holder = hold
+	if (!entries.length && !onTheWay.has(pane)) return
+	if (entries.length) onTheWay.set(pane, entries)
+	else onTheWay.delete(pane)
+	tell()
+}
+
+export function keepUnsent(entry: HeldQuickEntry): void {
 	count += 1
 	set([...kept, { ...entry, key: count }])
 }
@@ -63,7 +84,11 @@ function wordsOf({ item, missing }: UnsentQuickEntry): string {
 	return [item.text, ...pasted].filter(Boolean).join('\n\n')
 }
 
-function sentence({ target, missing }: UnsentQuickEntry): string {
+function sentence({ target, missing, onTheWay }: UnsentQuickEntry): string {
+	if (onTheWay)
+		return target
+			? 'Your Quick Entry message wasn’t sent before its window closed. Its words are in the message box of its own conversation.'
+			: 'Your Quick Entry message wasn’t sent before its window closed.'
 	if (!target)
 		return 'Your Quick Entry message wasn’t sent: no conversation could be opened for it.'
 	if (missing?.length)

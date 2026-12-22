@@ -80,6 +80,7 @@ import type {
 	DesktopSendOptions,
 	DesktopUndoOptions,
 	DraftSettings,
+	HeldQuickEntry,
 	MenuCommand,
 	PalChanges,
 	PalComputerInput,
@@ -3304,6 +3305,9 @@ function register(): void {
 	})
 	handle('startNewTrustedFolders', () => engineTrustList.startNewList())
 	handleWindow('takePendingEntries', ({ id }) => pendingEntries.take(Date.now(), id))
+	handleWindow('holdQuickEntries', ({ id }, entries: unknown) => {
+		if (Array.isArray(entries)) pendingEntries.hold(id, entries as HeldQuickEntry[])
+	})
 	handleWindow('setQuickEntryDestination', ({ id }, projectId: unknown) => {
 		if (projectId !== null && (typeof projectId !== 'string' || projectId.length > 400)) return
 		quickDestinations.set(id, projectId)
@@ -5346,6 +5350,8 @@ async function createWindow(
 		if (details.isMainFrame && !details.isSameDocument) {
 			localSpeechRouting.cancelWindow(windowId)
 			voiceInput.stopWindow(windowId)
+			// What the old page had of Quick Entry goes to the new one.
+			pendingEntries.leave(windowId)
 			// The old document's views are gone; the new one attaches afresh and may take the keyboard.
 			terminals.releaseWindow(windowId)
 			browserPanes.get(windowId)?.hide()
@@ -5458,7 +5464,20 @@ async function createWindow(
 		windows.remove(windowId)
 		historyStates.delete(windowId)
 		quickDestinations.delete(windowId)
-		pendingEntries.release(windowId)
+		// What this window still had of Quick Entry shows in the one in front, or in the next opened.
+		if (pendingEntries.release(windowId)) {
+			const other = pickWindowTarget(
+				windows.entries(),
+				windowFocusOrder,
+				workspace.pendingNativeWindows(),
+			)
+			try {
+				if (other && !other.isDestroyed())
+					other.webContents.send('namzu:event', { kind: 'pending-entry' })
+			} catch (error) {
+				diagnostics.record('renderer_failed', { error })
+			}
+		}
 		// A box kept out of sight is not a reason to stay running.
 		if (!staysRunningWithoutWindows() && windows.entries().length === 0) closeQuickEntry()
 		if (process.platform === 'darwin' && windows.entries().length === 0 && !quitting)

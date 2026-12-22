@@ -10,7 +10,12 @@ import {
 	unsupportedPictureMessage,
 } from '../shared/attachment-limits.js'
 import { shortFileName } from '../shared/format-size.js'
-import type { AttachmentInput, MenuCommand, QuickEntryItem } from '../shared/protocol.js'
+import type {
+	AttachmentInput,
+	HeldQuickEntry,
+	MenuCommand,
+	QuickEntryItem,
+} from '../shared/protocol.js'
 
 /** A menu or tray row that no window took in this long is dropped, so it never acts later by itself. */
 export const MENU_COMMAND_KEPT_MS = 60_000
@@ -74,6 +79,8 @@ export interface PendingEntries {
 	computerUse?: true
 	/** Menu and tray rows the person chose, oldest first. */
 	commands?: MenuCommand[]
+	/** Quick Entry messages a window that closed still had. */
+	unsent?: HeldQuickEntry[]
 }
 
 /**
@@ -85,6 +92,10 @@ export class PendingQueue {
 	private voice = false
 	private computerUse = false
 	private commands: { command: MenuCommand; at: number }[] = []
+	/** What each window says it still has of Quick Entry. */
+	private readonly held = new Map<string, HeldQuickEntry[]>()
+	/** What windows that are gone still had. */
+	private unsent: HeldQuickEntry[] = []
 	/** The window what waits was meant for; none while that window is still opening. */
 	private owner: string | undefined
 
@@ -93,9 +104,25 @@ export class PendingQueue {
 		this.owner = windowId
 	}
 
-	/** That window closed before it asked: the next to ask takes what waits. */
-	release(windowId: string): void {
+	/** What a window has now; each call replaces the one before. */
+	hold(windowId: string, entries: HeldQuickEntry[]): void {
+		if (entries.length) this.held.set(windowId, entries)
+		else this.held.delete(windowId)
+	}
+
+	/** That window closed: the next to ask takes what waited for it and what it still had. */
+	release(windowId: string): boolean {
 		if (this.owner === windowId) this.owner = undefined
+		return this.leave(windowId)
+	}
+
+	/** The page holding them is gone. Returns whether it had anything. */
+	leave(windowId: string): boolean {
+		const left = this.held.get(windowId)
+		if (!left) return false
+		this.held.delete(windowId)
+		this.unsent.push(...left)
+		return true
 	}
 
 	/** Keep a line from Quick Entry; returns whether anything was kept. */
@@ -136,7 +163,9 @@ export class PendingQueue {
 			quickEntries: this.lines,
 			voice: this.voice,
 			...(this.computerUse ? { computerUse: true as const } : {}),
+			...(this.unsent.length ? { unsent: this.unsent } : {}),
 		}
+		this.unsent = []
 		this.lines = []
 		this.voice = false
 		this.computerUse = false
