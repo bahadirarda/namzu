@@ -177,6 +177,8 @@ export interface PickerProps {
 	 * that needed it instead of to whichever happens to be listed first.
 	 */
 	readonly keyEntryFor?: ProviderId | null
+	/** A sign-in the person already named after `/login`: it starts with the screen. */
+	readonly startSignInFor?: SubscriptionProviderId | null
 	/**
 	 * Why this picker is open, printed on it.
 	 *
@@ -436,6 +438,7 @@ export function Picker({
 	onLoginComplete,
 	verify = verifyCredential,
 	keyEntryFor,
+	startSignInFor,
 	notice,
 	cancelExits = false,
 }: PickerProps) {
@@ -854,6 +857,12 @@ export function Picker({
 		startSignIn(path.entry)
 	}
 
+	// A service named after `/login`: its sign-in starts with the screen.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: started once per request; `startSignIn` is a new function on every render.
+	useEffect(() => {
+		if (startSignInFor) startSignIn(PROVIDER_REGISTRY[startSignInFor])
+	}, [startSignInFor])
+
 	useInput((input, key) => {
 		if (loginEntry) {
 			if (key.escape) {
@@ -974,16 +983,14 @@ export function Picker({
 		// own choices, so the cursor indexes those rather than these rows, and a
 		// key read through it would name a provider nobody chose.
 		// `l` starts a Namzu-owned subscription sign-in from the general provider
-		// screen as well as the empty one. The already-signed-in choice deliberately
-		// omits it: external auth exists there, and a newly stored credential would
-		// lose to that external source on the required discovery re-read.
+		// screen, the empty one and the choice between sign-ins already here: a new
+		// sign-in is used ahead of the ones borrowed from other programs.
 		const loginTarget = keyEntryFor ? PROVIDER_REGISTRY[keyEntryFor] : undefined
 		// Sign-in is an alternative to every provider source, including an API key
 		// or local server that discovery happened to find. Hiding `l` on a
 		// populated first-run list made those optional sources act like a decision
 		// the operator had already made. The model step remains model-only.
-		const canLogin =
-			onLogin !== undefined && modelPhase === null && selectionKind !== 'signed-in-subscription'
+		const canLogin = onLogin !== undefined && modelPhase === null
 		if (canLogin && (input === 'l' || input === 'L')) {
 			invalidateOperation()
 			setLoginPhase(true)
@@ -1563,9 +1570,7 @@ export function Picker({
 						},
 					]
 				: []),
-			...(onLogin && selectionKind !== 'signed-in-subscription'
-				? [{ text: 'l create a Namzu sign-in', short: 'l sign-in', rank: 3 }]
-				: []),
+			...(onLogin ? [{ text: 'l create a Namzu sign-in', short: 'l sign-in', rank: 3 }] : []),
 			...(onSetup ? [{ text: 's provider setup', short: 's setup', rank: 3 }] : []),
 			cancelExits
 				? { text: 'esc or ctrl+c exit', short: 'esc exit', rank: 5 }

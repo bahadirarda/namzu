@@ -2033,6 +2033,8 @@ export interface AgentSession {
 	/** True when `compaction.clearStaleResultsAfterIdle` is on (the default); absent in a host that does not offer it. */
 	readonly clearStaleResultsAfterIdle?: boolean
 	readonly errorHint: string | null
+	/** What the primary provider authenticates with, for the words of a refusal. */
+	readonly credentialKind?: 'sign-in' | 'key' | 'helper'
 	/**
 	 * WHY there is no provider, for a caller that has to act differently on the
 	 * two answers. `null` when there is one.
@@ -8108,6 +8110,11 @@ export async function createAgentSession(
 		},
 		providerSummary: entry.id === 'anthropic' ? withEndpointHost(entry.label) : entry.label,
 		modelSummary: model,
+		credentialKind: det?.keyHelper
+			? 'helper'
+			: limitsKindOf(primary.id, det) === 'sign-in' || det?.oauth
+				? 'sign-in'
+				: 'key',
 		providerId: entry.id,
 		get autoRoute() {
 			return lastAutoRoute

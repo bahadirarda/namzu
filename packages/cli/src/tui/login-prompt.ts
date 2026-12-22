@@ -85,17 +85,68 @@ export function describeCodexDeviceLoginStart(start: {
  */
 export function describeLoginOutcome(
 	outcome: LoginOutcome,
-	hints: { readonly retry?: string; readonly remove?: string } = {},
+	hints: {
+		readonly retry?: string
+		readonly remove?: string
+		/** A whole sentence, for a screen where no command can be typed. */
+		readonly again?: string
+	} = {},
 ): string {
 	if (!outcome.ok) {
-		return `${outcome.reason}\n\nRun ${hints.retry ?? '/login'} to try again.`
+		return `${outcome.reason}\n\n${hints.again ?? `Run ${hints.retry ?? '/login'} to try again.`}`
 	}
 	return [
 		'Signed in. The credential is stored on this machine, readable only by your account:',
 		`  ${outcome.storedAt}`,
 		'',
-		`namzu will refresh it as it expires, and will find it again next time it starts. Run ${hints.remove ?? '/logout'} to remove it.`,
+		`Namzu renews it as it expires and uses it before a Claude Code or Codex sign-in on this computer. Run ${hints.remove ?? '/logout'} to remove it and go back to that sign-in.`,
 	].join('\n')
+}
+
+/** The program whose sign-in Namzu borrows for a provider. */
+export function borrowedSignInOwner(provider: 'anthropic' | 'codex'): string {
+	return provider === 'anthropic' ? 'Claude Code' : 'Codex'
+}
+
+/**
+ * The one line a person keeps after signing in: who was signed in, and which model answers now.
+ */
+export function describeSignedIn(signedIn: {
+	readonly provider: 'anthropic' | 'codex'
+	readonly model: string
+	/** Named when the conversation stays on another service than the one signed in to. */
+	readonly staysOn?: string
+	/** The `/auth` account this conversation stopped using. */
+	readonly endedAccount?: string
+	/** A helper command's key is used for this provider, ahead of any sign-in. */
+	readonly helperWins?: boolean
+	/** Another program on this computer is signed in too, so signing out goes back to it. */
+	readonly borrowedToo?: boolean
+}): string {
+	const { provider, model } = signedIn
+	const who = provider === 'anthropic' ? 'Claude' : 'ChatGPT'
+	const parts = [
+		signedIn.staysOn
+			? `Signed in to ${who}. This conversation stays on ${model} from ${signedIn.staysOn}; /model switches.`
+			: `Signed in to ${who}. Using ${model}.`,
+	]
+	if (signedIn.endedAccount) {
+		parts.push(`The /auth account ${signedIn.endedAccount} is no longer used here.`)
+	}
+	if (signedIn.helperWins) {
+		parts.push('Your apiKeyHelper key is still used instead of this sign-in.')
+	}
+	if (signedIn.borrowedToo) {
+		const word = provider === 'anthropic' ? 'claude' : 'codex'
+		parts.push(`/logout ${word} goes back to the ${borrowedSignInOwner(provider)} sign-in.`)
+	}
+	return parts.join(' ')
+}
+
+/** Said after signing out when a borrowed sign-in takes over again. */
+export function describeBorrowedAgain(provider: 'anthropic' | 'codex'): string {
+	const who = provider === 'anthropic' ? 'Claude' : 'ChatGPT'
+	return `Namzu uses the ${borrowedSignInOwner(provider)} sign-in on this computer for ${who} again.`
 }
 
 /** What the operator reads after asking namzu to forget the credential. */
@@ -118,7 +169,7 @@ export function describeProviderLogout(
 	}
 	const label = provider === 'anthropic' ? 'Claude' : 'Codex'
 	return removed
-		? `Removed Namzu’s stored ${label} subscription credential at ${path}. Other stored subscriptions were kept. A reply that is running is not interrupted; a later reply using ${label} may ask you to sign in again.\n\nSigning out here does not revoke anything at the provider, and credentials owned by other tools on this machine were not changed.`
+		? `Removed Namzu’s stored ${label} subscription credential at ${path}. Other stored subscriptions were kept. A reply that is running is not interrupted. If ${borrowedSignInOwner(provider)} is signed in on this computer, Namzu uses that sign-in again; if not, a later reply using ${label} asks you to sign in.\n\nSigning out here does not revoke anything at the provider, and credentials owned by other tools on this machine were not changed.`
 		: `There was no Namzu-owned ${label} subscription credential to remove. Credentials from the environment or another tool on this machine were not changed.`
 }
 
@@ -145,7 +196,7 @@ export function describeAllCredentialsLogout(
 ): string {
 	const keys = apiKeysFile ? `, ${apiKeysFile}` : ''
 	return removed
-		? `Removed Namzu’s stored credentials from ${credentialsPath}${keys} and ${googleKeyPath} for future launches. A reply that is running is not interrupted; a Google sign-in already open in Namzu can still use its key until Namzu exits. Credentials from the environment or other tools were not changed.`
+		? `Removed Namzu’s stored credentials from ${credentialsPath}${keys} and ${googleKeyPath} for future launches. A reply that is running is not interrupted; a Google sign-in already open in Namzu can still use its key until Namzu exits. Credentials from the environment or other tools were not changed, and Namzu uses a Claude Code or Codex sign-in on this computer again.`
 		: `There were no Namzu-owned credentials to remove from ${credentialsPath}${keys} or ${googleKeyPath}. Credentials from the environment or other tools were not changed.`
 }
 

@@ -113,7 +113,7 @@ describe('an error in the terminal app', () => {
 			}),
 		)
 		expect(text).toBe(
-			'OpenAI did not accept your API key. Check it in /setup, or pick another provider with /model.',
+			'OpenAI did not accept your API key. Run /model, press p, then k to enter a new one.',
 		)
 		expectPlain(text)
 	})

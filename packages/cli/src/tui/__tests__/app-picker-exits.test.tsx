@@ -542,7 +542,7 @@ describe('first-run signed-in subscriptions', () => {
 		harness.stdin.write('\r')
 		await vi.waitFor(() => expect(constructed).toEqual(['anthropic']))
 		expect(harness.lastFrame()).toContain('Choose a signed-in subscription')
-		expect(harness.lastFrame()).not.toContain('l create a Namzu sign-in')
+		expect(harness.lastFrame()).toContain('l create a Namzu sign-in')
 		candidate.resolve(sessionFixture('claude-device-session'))
 		await frameShows(harness.lastFrame, 'Set model to a-model for this conversation')
 
@@ -2527,7 +2527,7 @@ describe('subscription selection from the ready TUI', () => {
 
 			await vi.waitFor(() => expect(completeWithPastedCode).toHaveBeenCalledWith('copied-code'))
 			await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1))
-			await frameShows(harness.lastFrame, 'Set model to a-model for this conversation')
+			await frameShows(harness.lastFrame, 'Signed in to Claude. Using a-model.')
 			expect(harness.lastFrame()).not.toContain('copied-code')
 		},
 	)

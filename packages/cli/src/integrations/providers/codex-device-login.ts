@@ -3,7 +3,7 @@
 import { writeStoredCodexCredential } from '../credentials/index.js'
 import { credentialWorkFolder, credentialsPath } from './credential-store.js'
 import { type CodexOAuthCredential, codexCredentialFromTokens } from './harness-credentials.js'
-import { reportStoreFailure, requireSignInStorage } from './store-failure.js'
+import { SignInNotStartedError, reportStoreFailure, requireSignInStorage } from './store-failure.js'
 
 export const CODEX_OAUTH_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
 export const CODEX_AUTH_ORIGIN = 'https://auth.openai.com'
@@ -65,29 +65,49 @@ async function parseJson(
 	return value
 }
 
+/** The first request of a sign-in may take this long, its body included. */
+const START_LIMIT_MS = 30_000
+
+/** Why ChatGPT gave no code, from the status alone: a body is never shown. */
+function refusedStart(status: number): string {
+	return status === 408 || status === 429 || status >= 500
+		? 'ChatGPT is busy or having problems just now. Try again in a minute.'
+		: 'ChatGPT refused to start the sign-in. Device code sign-in may need to be switched on in your ChatGPT security settings; signing in with `codex login` also works.'
+}
+
 async function requestUserCode(
 	fetchFn: typeof fetch,
 	origin: string,
 	signal: AbortSignal,
 ): Promise<UserCodeResponse> {
-	const response = await withSignal(
-		fetchFn(`${origin}/api/accounts/deviceauth/usercode`, {
-			method: 'POST',
-			headers: {
-				'content-type': 'application/json',
-				accept: 'application/json',
-			},
-			body: JSON.stringify({ client_id: CODEX_OAUTH_CLIENT_ID }),
-			signal,
-		}),
-		signal,
-	)
-	if (!response.ok) {
-		throw new Error(
-			`The Codex device sign-in service refused the request (HTTP ${response.status}).`,
+	const limit = AbortSignal.timeout(START_LIMIT_MS)
+	const bounded = AbortSignal.any([signal, limit])
+	let response: Response
+	let body: Record<string, unknown>
+	try {
+		response = await withSignal(
+			fetchFn(`${origin}/api/accounts/deviceauth/usercode`, {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					accept: 'application/json',
+				},
+				body: JSON.stringify({ client_id: CODEX_OAUTH_CLIENT_ID }),
+				signal: bounded,
+			}),
+			bounded,
+		)
+		if (!response.ok) throw new SignInNotStartedError(refusedStart(response.status))
+		body = await parseJson(response, bounded)
+	} catch (error) {
+		signal.throwIfAborted()
+		if (error instanceof SignInNotStartedError) throw error
+		throw new SignInNotStartedError(
+			limit.aborted
+				? 'ChatGPT did not answer in time. Check your connection and try again.'
+				: 'Namzu could not reach ChatGPT. Check your connection and try again.',
 		)
 	}
-	const body = await parseJson(response, signal)
 	const deviceAuthId = body.device_auth_id
 	const userCode = body.user_code ?? body.usercode
 	const seconds = Number(body.interval)
@@ -151,7 +171,10 @@ async function complete(
 		if (response.status !== 403 && response.status !== 404) {
 			return {
 				ok: false,
-				reason: `The Codex device sign-in was refused (HTTP ${response.status}). Nothing was stored.`,
+				reason:
+					response.status === 408 || response.status === 429 || response.status >= 500
+						? 'ChatGPT is busy or having problems just now. Nothing was stored. Try again in a minute.'
+						: `The Codex device sign-in was refused (HTTP ${response.status}). Nothing was stored.`,
 			}
 		}
 		await delay(code.intervalMs, signal)
@@ -257,7 +280,10 @@ export async function beginCodexDeviceLogin(
 				}
 				return {
 					ok: false,
-					reason: `Could not complete Codex sign-in: ${error instanceof Error ? error.message : String(error)}`,
+					reason:
+						error instanceof TypeError
+							? 'Namzu lost the connection to ChatGPT while signing in. Nothing was stored. Check your connection and try again.'
+							: 'ChatGPT sent an answer Namzu could not use. Nothing was stored.',
 				}
 			})
 			return completion

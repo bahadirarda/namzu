@@ -219,6 +219,18 @@ export function signedInSubscriptionProviders(
 
 const DEFAULT_PROBE_TIMEOUT_MS = 300
 
+/** Whether a sign-in Namzu stored can still be used: it has not ended, or it can be renewed. */
+function canStillSignIn(
+	credential: { readonly expiresAt?: number; readonly refreshToken?: string } | null,
+): boolean {
+	return (
+		credential !== null &&
+		(credential.expiresAt === undefined ||
+			credential.expiresAt - Date.now() > 60_000 ||
+			credential.refreshToken !== undefined)
+	)
+}
+
 function storedSource(
 	location: ReturnType<typeof locateStoredSubscriptionCredential>,
 	home: string | undefined,
@@ -284,6 +296,14 @@ export async function discoverProviders(
 	const storedCodexCredential = opts.skipStored
 		? null
 		: readStoredCodexCredential(...(opts.home === undefined ? [] : [opts.home]))
+	// A sign-in the person made in Namzu comes before one borrowed from Claude Code or Codex: it
+	// is the newer choice. Two exceptions keep the borrowed one first: a stored sign-in that has
+	// ended and cannot be renewed, and Namzu Desktop's sign-in on the Windows side, which this
+	// terminal only reads and which nobody signed in to here.
+	const storedClaudeAt = storedCredential ? locateStoredSubscriptionCredential(opts.home) : null
+	const storedClaudeFirst = canStillSignIn(storedCredential) && !storedClaudeAt?.shared
+	const storedCodexAt = storedCodexCredential ? locateStoredCodexCredential(opts.home) : null
+	const storedCodexFirst = canStillSignIn(storedCodexCredential) && !storedCodexAt?.shared
 	// One read for every provider that accepts a typed key, not one per provider.
 	const storedApiKeys: Readonly<Record<string, string>> = opts.skipStored
 		? {}
@@ -415,7 +435,23 @@ export async function discoverProviders(
 				})),
 			)
 			const borrowed = ranked?.ordered[0] ?? null
-			if (ranked && borrowed) {
+			const useStored = () => {
+				if (!storedCredential || apiKey !== undefined) return
+				apiKey = storedCredential.accessToken
+				oauth = {
+					refreshToken: storedCredential.refreshToken,
+					expiresAt: storedCredential.expiresAt,
+					origin: 'stored',
+				}
+			}
+			const storedAt = storedCredential ? storedSource(storedClaudeAt, opts.home) : null
+			if (storedClaudeFirst && storedAt) {
+				useStored()
+				sources.push(storedAt)
+			}
+			// The borrowed sessions replace each other after a refusal. With Namzu's own sign-in in
+			// use they are only listed: a refusal of it must not move to another account unasked.
+			if (!storedClaudeFirst && ranked && borrowed) {
 				sessionPick = {
 					reason: ranked.reason,
 					chosen: borrowed.label,
@@ -437,40 +473,28 @@ export async function discoverProviders(
 			for (const candidate of ranked?.ordered ?? []) {
 				if (candidate !== borrowed) sources.push(candidate.source)
 			}
-			if (storedCredential) {
-				if (apiKey === undefined) {
-					apiKey = storedCredential.accessToken
-					oauth = {
-						refreshToken: storedCredential.refreshToken,
-						expiresAt: storedCredential.expiresAt,
-						origin: 'stored',
-					}
-				}
-				sources.push(storedSource(locateStoredSubscriptionCredential(opts.home), opts.home))
+			if (!storedClaudeFirst && storedAt) {
+				useStored()
+				sources.push(storedAt)
 			}
 		}
 
 		if (id === 'codex' && (storedCodexCredential || usableCodexFileCredential)) {
-			const credential = usableCodexFileCredential?.credential ?? storedCodexCredential
+			const file = storedCodexFirst ? null : usableCodexFileCredential
+			const credential = file?.credential ?? storedCodexCredential
 			if (!credential) throw new Error('unreachable')
 			apiKey = credential.accessToken
-			sources.push(
-				usableCodexFileCredential
-					? { kind: 'codex-file', path: usableCodexFileCredential.path }
-					: storedSource(locateStoredCodexCredential(opts.home), opts.home),
-			)
 			codex = {
 				accountId: credential.accountId,
 				expiresAt: credential.expiresAt,
-				origin: usableCodexFileCredential ? 'codex-file' : 'stored',
+				origin: file ? 'codex-file' : 'stored',
 			}
-			if (storedCodexCredential && usableCodexFileCredential) {
-				sources.push(storedSource(locateStoredCodexCredential(opts.home), opts.home))
-			}
+			sources.push(
+				file ? { kind: 'codex-file', path: file.path } : storedSource(storedCodexAt, opts.home),
+			)
+			if (file && storedCodexCredential) sources.push(storedSource(storedCodexAt, opts.home))
 			for (const candidate of codexFileCredentials) {
-				if (candidate !== usableCodexFileCredential) {
-					sources.push({ kind: 'codex-file', path: candidate.path })
-				}
+				if (candidate !== file) sources.push({ kind: 'codex-file', path: candidate.path })
 			}
 		}
 

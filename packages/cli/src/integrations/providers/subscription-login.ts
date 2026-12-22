@@ -318,14 +318,13 @@ async function exchange(
 			}),
 			requestSignal,
 		)
-	} catch (err) {
+	} catch {
 		if (options.signal?.aborted) return cancelled()
 		if (deadline.aborted) return timedOut()
-		// The MESSAGE of a transport error is safe (a hostname, a timeout); the
-		// body of a response is not, and there is none here.
 		return {
 			ok: false,
-			reason: `Could not reach the sign-in service (${err instanceof Error ? err.message : String(err)}). Nothing was stored.`,
+			reason:
+				'Namzu could not reach the Claude sign-in service. Nothing was stored. Check your connection and try again.',
 		}
 	}
 	if (options.signal?.aborted) return cancelled()
@@ -334,7 +333,10 @@ async function exchange(
 		// document that can contain the very thing this module must not leak.
 		return {
 			ok: false,
-			reason: `The sign-in service refused the exchange (HTTP ${res.status}). The code may have already been used, or expired. Nothing was stored.`,
+			reason:
+				res.status === 408 || res.status === 429 || res.status >= 500
+					? 'The Claude sign-in service is busy or having problems just now. Nothing was stored. Try again in a minute.'
+					: `The sign-in service refused the exchange (HTTP ${res.status}). The code may have already been used, or expired. Nothing was stored.`,
 		}
 	}
 	let data: {

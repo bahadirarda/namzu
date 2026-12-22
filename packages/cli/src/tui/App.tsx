@@ -99,7 +99,8 @@ import {
 	peerMailLabel,
 	peerMailMessage,
 } from '../integrations/peers/runtime.js'
-import { discoverProviders } from '../integrations/providers/discover.js'
+import { resetAdoptedClaudeSession } from '../integrations/providers/claude-session-pick.js'
+import { discoverProviders, findDetected } from '../integrations/providers/discover.js'
 import {
 	BackgroundJobsPanel,
 	backgroundJobOutputPageSize,
@@ -625,6 +626,7 @@ import {
 	type UserQuestion,
 	builtinToolPresenter,
 	createAgentSession,
+	credentialGap,
 	describeProviderModels,
 	probeAgentSession,
 } from './agent.js'
@@ -766,11 +768,13 @@ import {
 import {
 	describeAllCredentialsLogout,
 	describeApiKeyLogout,
+	describeBorrowedAgain,
 	describeCodexDeviceLoginStart,
 	describeLoginOutcome,
 	describeLoginStart,
 	describeM365Logout,
 	describeProviderLogout,
+	describeSignedIn,
 } from './login-prompt.js'
 import { memoryCuratedRow } from './memory-curated-row.js'
 import { type UsedMemory, memoryUsedRow, mergeUsedMemories } from './memory-used-row.js'
@@ -1734,6 +1738,16 @@ type StreamState = {
 }
 
 /** A model as a `pre_model_switch` or `post_model_switch` hook is told it: `provider/model`, or just `auto`. */
+/** Whether another program on this computer is signed in to the same service. */
+function hasBorrowedSignIn(found: DetectedProvider | null): boolean {
+	return [found?.source, ...(found?.alternatives ?? [])].some(
+		(source) =>
+			source?.kind === 'claude-file' ||
+			source?.kind === 'codex-file' ||
+			source?.kind === 'keychain',
+	)
+}
+
 function modelSwitchLabel(provider: string | undefined, model: string | null | undefined): string {
 	const name = model ?? 'unknown'
 	return provider === undefined || provider === name ? name : `${provider}/${name}`
@@ -2345,6 +2359,10 @@ function AppBody({
 	 * moment it mattered. Both refusals that route here use it.
 	 */
 	const [pickerNotice, setPickerNotice] = useState<string | null>(null)
+	// The "no key for your saved provider" row, which a later sign-in makes stale before it is seen.
+	const credentialGapRowRef = useRef<string | null>(null)
+	// The sign-in `/login <service>` asked for; the picker starts it when it opens.
+	const [pickerSignIn, setPickerSignIn] = useState<SubscriptionProviderId | null>(null)
 	const [permission, setPermission] = useState<PendingPermission | null>(null)
 	/**
 	 * The question currently on screen and the promise the tool is waiting
@@ -3841,6 +3859,8 @@ function AppBody({
 		| ((options?: {
 				readonly signal?: AbortSignal
 				readonly announce?: boolean
+				readonly signedIn?: SubscriptionProviderId
+				readonly signedOut?: readonly ('anthropic' | 'codex')[]
 		  }) => Promise<void>)
 		| null
 	>(null)
@@ -6594,6 +6614,14 @@ function AppBody({
 						apiKeysPath(),
 					),
 				)
+				if (hadClaude || hadCodex) {
+					void runProbeRef.current?.({
+						signedOut: [
+							...(hadClaude ? (['anthropic'] as const) : []),
+							...(hadCodex ? (['codex'] as const) : []),
+						],
+					})
+				}
 				return
 			}
 			try {
@@ -6612,6 +6640,9 @@ function AppBody({
 					target === 'anthropic' ? hadClaude : target === 'codex' ? hadCodex : hadGoogleKey,
 				),
 			)
+			if ((target === 'anthropic' && hadClaude) || (target === 'codex' && hadCodex)) {
+				void runProbeRef.current?.({ signedOut: [target] })
+			}
 		},
 		[pushMessage, pushSystem],
 	)
@@ -7825,6 +7856,8 @@ function AppBody({
 				 * keeps it as it is.
 				 */
 				readonly auto?: boolean
+				/** The same provider and model are rebuilt, so the chosen effort stays. */
+				readonly keepEffort?: boolean
 			} = {},
 		) => {
 			const { signal, persistSelection = false, announce = false } = options
@@ -8210,7 +8243,7 @@ function AppBody({
 			// above, so they leave the current session selection untouched. Hypermode
 			// does not depend on effort, so it survives the switch as it is, and the
 			// new model starts at its own default effort.
-			if (signal !== undefined) setReasoningEffort(undefined)
+			if (signal !== undefined && !options.keepEffort) setReasoningEffort(undefined)
 			// Re-hydration (a provider switch via /model) builds a second session;
 			// without this the first one's tool-server child processes stay alive
 			// for the rest of the TUI's life.
@@ -8436,7 +8469,7 @@ function AppBody({
 	 * working credential and no chosen provider should be.
 	 */
 	const startOrFinishLogin = useCallback(
-		async (pasted?: string) => {
+		async (pasted?: string, provider?: SubscriptionProviderId) => {
 			if (pasted !== undefined) {
 				const pending = loginRef.current
 				if (!pending) {
@@ -8451,11 +8484,12 @@ function AppBody({
 				loginRef.current = null
 				loginAbortCleanupRef.current?.()
 				loginAbortCleanupRef.current = null
-				pushMessage('system', describeLoginOutcome(outcome))
-				if (outcome.ok) {
-					setPickerInitialView('providers')
-					await runProbeRef.current?.({ announce: true })
+				if (!outcome.ok) {
+					pushMessage('system', describeLoginOutcome(outcome))
+					return
 				}
+				setPickerInitialView('providers')
+				await runProbeRef.current?.({ signedIn: 'anthropic' })
 				return
 			}
 
@@ -8465,6 +8499,7 @@ function AppBody({
 			setPickerDetected(null)
 			setPickerSelectionKind('provider-and-model')
 			setPickerInitialView('subscriptions')
+			setPickerSignIn(provider ?? null)
 			setPhase('picker')
 		},
 		[cancelPendingLogin, pushMessage],
@@ -8491,6 +8526,7 @@ function AppBody({
 		): Promise<'awaiting-input' | 'finished' | 'failed'> => {
 			if (signal.aborted) return 'failed'
 			cancelPendingLogin()
+			setPickerSignIn(null)
 			if (provider === 'codex') {
 				let start: CodexDeviceLogin
 				try {
@@ -8517,10 +8553,12 @@ function AppBody({
 				if (codexLoginRef.current !== start || signal.aborted) return 'failed'
 				codexLoginRef.current = null
 				start.cancel()
-				setPickerNotice(describeLoginOutcome(outcome))
+				setPickerNotice(
+					describeLoginOutcome(outcome, { again: 'To try again, choose that sign-in again.' }),
+				)
 				if (outcome.ok) {
 					setPickerInitialView('providers')
-					await runProbeRef.current?.({ signal, announce: true })
+					await runProbeRef.current?.({ signal, signedIn: 'codex' })
 				}
 				return 'finished'
 			}
@@ -8580,14 +8618,138 @@ function AppBody({
 			loginAbortCleanupRef.current?.()
 			loginAbortCleanupRef.current = null
 			pending.cancel()
-			setPickerNotice(describeLoginOutcome(outcome))
+			setPickerNotice(
+				describeLoginOutcome(outcome, { again: 'To try again, choose that sign-in again.' }),
+			)
 			if (outcome.ok) {
 				setPickerInitialView('providers')
-				await runProbeRef.current?.({ signal, announce: true })
+				await runProbeRef.current?.({ signal, signedIn: 'anthropic' })
 			}
 			return 'finished'
 		},
 		[],
+	)
+
+	/**
+	 * The conversation after a sign-in: the provider and model in use stay, on the new credential.
+	 * Only a conversation with nothing usable moves to the service just signed in, and saves it.
+	 */
+	const continueAfterSignIn = useCallback(
+		async (
+			probe: Awaited<ReturnType<typeof probeAgentSession>>,
+			signedIn: SubscriptionProviderId,
+			signal: AbortSignal,
+		) => {
+			resetAdoptedClaudeSession()
+			setKeyEntryFor(null)
+			// With no conversation on screen yet, "No API key found" was never seen there: not shown now.
+			const stale = credentialGapRowRef.current
+			if (stale && !previousSessionRef.current) {
+				setMessages((rows) => rows.filter((row) => row.content !== stale))
+			}
+			credentialGapRowRef.current = null
+			// A key typed for this run only is in no store, so discovery does not find it.
+			const typed = detectedRef.current.filter(
+				(item) => item.source.kind === 'session' && item.entry.id !== signedIn,
+			)
+			const available = [
+				...typed,
+				...probe.detected.filter((item) => !typed.some((key) => key.entry.id === item.entry.id)),
+			]
+			setDetected(available)
+			// Signing in ends an older `/auth` account of the same service.
+			const withoutAccount = (prefs: Preferences): Preferences => ({
+				...prefs,
+				providers: prefs.providers.map((member) => {
+					if (member.id !== signedIn || member.account === undefined) return member
+					const { account: _account, ...usual } = member
+					return usual
+				}),
+			})
+			const running = previousSessionRef.current?.hasProvider ? savedPrefsRef.current : null
+			const saved = probe.needsRepickReason ? null : probe.preferences
+			if (probe.needsRepickReason) pushMessage('system', probe.needsRepickReason)
+			const kept = [running, saved]
+				.map((prefs) => prefs && withoutAccount(prefs))
+				.find((prefs) => prefs && credentialGap(prefs, available) === null)
+			const chosen = kept ?? selectPrimaryProvider(saved ?? savedPrefsRef.current, { id: signedIn })
+			const pal = palDefinitionRef.current
+			const prefs = (pal?.model ? tuiPalPreferences(pal, chosen) : undefined) ?? chosen
+			const head = primaryProvider(prefs)
+
+			const boundBefore = sessionAccountRef.current
+			const recordedBefore = resumeAccountRef.current
+			const olderAccount = [
+				boundBefore?.id,
+				recordedBefore,
+				...(running?.providers ?? []).map((member) => member.account),
+				...(saved?.providers ?? []).map((member) => member.account),
+			].find(
+				(id): id is string =>
+					typeof id === 'string' &&
+					!isDefaultAccountId(id) &&
+					parseAccountId(id)?.provider === signedIn,
+			)
+			if (olderAccount) {
+				if (boundBefore?.id === olderAccount) sessionAccountRef.current = null
+				if (recordedBefore === olderAccount) resumeAccountRef.current = null
+				// Written into the conversation, so a resume does not go back to it.
+				accountReasonRef.current = 'user_switch'
+			}
+			const before = previousSessionRef.current
+			try {
+				if (saved?.providers.some((member) => member.id === signedIn && member.account)) {
+					writePreferences(withoutAccount(saved))
+				}
+				const current = running ? primaryProvider(running) : undefined
+				await hydrateSession(prefs, available, {
+					signal,
+					persistSelection: kept === undefined,
+					keepEffort: current?.id === head.id && current.model === head.model,
+				})
+			} catch (error) {
+				if (signal.aborted) return
+				sessionAccountRef.current = boundBefore
+				resumeAccountRef.current = recordedBefore
+				const notice = explainFailure(
+					error,
+					`Signed in, but Namzu could not start ${productName(head.id) ?? head.id}.`,
+				)
+				setPickerDetected(null)
+				setPickerSelectionKind('provider-and-model')
+				setPickerInitialView('providers')
+				pushMessage('system', notice)
+				setPickerNotice(notice)
+				setPhase('picker')
+				return
+			} finally {
+				accountReasonRef.current = null
+			}
+			const session = previousSessionRef.current
+			if (!session?.hasProvider || session === before) return
+			let endedAccount: string | undefined
+			if (olderAccount) {
+				try {
+					endedAccount = openCliAccounts({ defaultProviders: [] }).registry.get(olderAccount)?.label
+				} catch {
+					// Only its name is missing from the line.
+				}
+				endedAccount ??= parseAccountId(olderAccount)?.label
+			}
+			const found = findDetected(available, signedIn)
+			pushMessage(
+				'system',
+				describeSignedIn({
+					provider: signedIn as 'anthropic' | 'codex',
+					model: session.modelSummary ?? productName(head.id) ?? head.id,
+					...(head.id === signedIn ? {} : { staysOn: productName(head.id) ?? head.id }),
+					...(endedAccount ? { endedAccount } : {}),
+					helperWins: found?.keyHelper !== undefined,
+					borrowedToo: hasBorrowedSignIn(found),
+				}),
+			)
+		},
+		[hydrateSession, pushMessage],
 	)
 
 	const runProbe = useCallback(
@@ -8595,9 +8757,13 @@ function AppBody({
 			options: {
 				readonly signal?: AbortSignal
 				readonly announce?: boolean
+				/** The person just signed in to this service. */
+				readonly signedIn?: SubscriptionProviderId
+				/** The person just removed Namzu's own sign-in for these. */
+				readonly signedOut?: readonly ('anthropic' | 'codex')[]
 			} = {},
 		) => {
-			const { signal, announce = false } = options
+			const { signal, announce = false, signedIn: justSignedIn, signedOut } = options
 			try {
 				if (signal?.aborted) return
 				// An exact shell resume owns conversation admission before provider
@@ -8636,9 +8802,28 @@ function AppBody({
 					setStartStage('starting')
 				}
 				if (signal?.aborted) return
+				if (signedOut) {
+					// The conversation goes on with the other program's sign-in, where there is one.
+					const back = signedOut.filter((id) => hasBorrowedSignIn(findDetected(probe.detected, id)))
+					const prefs = savedPrefsRef.current
+					if (back.length === 0 || !prefs || !previousSessionRef.current?.hasProvider) return
+					setDetected(probe.detected)
+					if (prefs.providers.some((member) => back.some((id) => id === member.id))) {
+						await hydrateSession(prefs, probe.detected, {
+							signal: appLifetime.signal,
+							keepEffort: true,
+						})
+					}
+					for (const id of back) pushMessage('system', describeBorrowedAgain(id))
+					return
+				}
 				setDetected(probe.detected)
 				if (probe.keyMigrationNotice) pushMessage('system', probe.keyMigrationNotice)
 				palDefaultPreferencesRef.current = probe.preferences
+				if (justSignedIn) {
+					await continueAfterSignIn(probe, justSignedIn, signal ?? appLifetime.signal)
+					return
+				}
 				const pinnedPal = palDefinitionRef.current
 				if (pinnedPal?.model) {
 					const preferences = tuiPalPreferences(pinnedPal, probe.preferences)
@@ -8725,6 +8910,7 @@ function AppBody({
 					setPickerInitialView('providers')
 					setKeyEntryFor(probe.credentialGap.providerId)
 					pushMessage('system', probe.credentialGap.reason)
+					credentialGapRowRef.current = probe.credentialGap.reason
 					setPickerNotice(probe.credentialGap.reason)
 					setPhase('picker')
 					return
@@ -8835,7 +9021,7 @@ function AppBody({
 				)
 			}
 		},
-		[appLifetime.signal, ensureSessions, hydrateSession, pushMessage],
+		[appLifetime.signal, continueAfterSignIn, ensureSessions, hydrateSession, pushMessage],
 	)
 
 	// `startOrFinishLogin` is declared above `runProbe` and calls it, so it
@@ -12727,6 +12913,14 @@ function AppBody({
 			}
 			const plainOptions = () => ({
 				debug: debugRequested(),
+				...(previousSessionRef.current?.credentialKind && savedPrefsRef.current
+					? {
+							credential: {
+								providerId: primaryProvider(savedPrefsRef.current).id,
+								kind: previousSessionRef.current.credentialKind,
+							},
+						}
+					: {}),
 				...(scheduleLiveRef.current?.model?.model
 					? { model: scheduleLiveRef.current.model.model }
 					: {}),
@@ -17352,7 +17546,7 @@ function AppBody({
 						return
 					}
 					case 'login':
-						void startOrFinishLogin(slash.pasted)
+						void startOrFinishLogin(slash.pasted, slash.provider)
 						return
 					case 'logout': {
 						if (slash.target) {
@@ -22104,6 +22298,7 @@ function AppBody({
 							onLogin={startLoginFromPicker}
 							onLoginComplete={finishLoginFromPicker}
 							keyEntryFor={keyEntryFor}
+							startSignInFor={pickerSignIn}
 							notice={pickerNotice}
 							// The same condition `handlePickerCancel` branches on, read
 							// where it is decided rather than guessed on the screen: with no
