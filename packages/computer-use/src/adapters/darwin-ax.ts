@@ -31,6 +31,8 @@ import type {
 import {
 	PERSON_CUT_TEXT,
 	PERSON_USED_TEXT,
+	TARGET_CHANGED_TEXT,
+	TARGET_CUT_TEXT,
 	TYPING_CUT_TEXT,
 	TYPING_STOPPED_TEXT,
 } from '../presence/notice.js'
@@ -297,10 +299,11 @@ function unsentText(error: unknown): WindowInputResult | undefined {
 
 /** Text that did not all go out, in the words of its cause. */
 function typingCut({ stopped, cause, typed, total }: MacTypingStop): WindowInputResult {
-	const [before, partway] =
-		cause === 'person'
-			? [PERSON_USED_TEXT, PERSON_CUT_TEXT]
-			: [TYPING_STOPPED_TEXT, TYPING_CUT_TEXT]
+	const [before, partway] = {
+		person: [PERSON_USED_TEXT, PERSON_CUT_TEXT],
+		target: [TARGET_CHANGED_TEXT, TARGET_CUT_TEXT],
+		stop: [TYPING_STOPPED_TEXT, TYPING_CUT_TEXT],
+	}[cause]
 	if (stopped === 'before')
 		return { delivery: 'not_delivered', retrySafety: 'safe', detail: before }
 	const count = total === undefined ? '' : ` ${typed} of ${total} characters went out.`

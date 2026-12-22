@@ -45,6 +45,14 @@ export const TYPING_STOPPED_TEXT = 'Not typed: it was stopped before any of the 
 export const TYPING_CUT_TEXT =
 	'Typing was stopped, so only part of the text went out. Look at the field before the next step; do not send all of it again.'
 
+/** Text that did not start because another window or field had the keyboard by then. */
+export const TARGET_CHANGED_TEXT =
+	'Not typed: another window or field took the keyboard. Look at the window again before the next step.'
+
+/** Text that stopped partway because another window or field took the keyboard. */
+export const TARGET_CUT_TEXT =
+	'Another window or field took the keyboard, so typing stopped partway. Look at the window before the next step; do not send all of it again.'
+
 /** Said where Namzu cannot see the person's keyboard and mouse, so it cannot yield to them. */
 export const CANNOT_SEE_INPUT_LINE =
 	'Cannot see your keyboard and mouse here, so Namzu cannot tell when you are working in a window.'

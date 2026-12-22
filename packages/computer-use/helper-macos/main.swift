@@ -3227,14 +3227,18 @@ private func liveTextReply(_ req: Json) throws -> Json {
         try inputs()
     }
     /// The person first, then the target, and then what can have changed while the app answered for it.
+    var held: TypingTarget?
     func check() throws -> KeyTarget {
         try inputs()
+        // The window and the control that had the keyboard before the first character.
+        guard held?.stands() != false else { throw visualFailure("visual_owner") }
         let target = try keyTarget(id, pid, passing: exclude, editor: editor, legacy: legacy)
         try still(false)
         try target.require()
         return target
     }
     if editor { readEditor(pid) }
+    held = TypingTarget(pid)
     let aim = try check()
     // A window's app never changes, so once before the first character is enough.
     if let app = app as? String {
@@ -4323,23 +4327,93 @@ func typingPieces(_ text: String) -> [(units: [UniChar], characters: Int, moves:
     return pieces
 }
 
-/// Text posted to the process of the window it names, or without one to whatever has the keyboard. Where it stops
-/// before the end, the reply says why and how many characters went out.
+/// What text is held to: the app it goes to, with its window and, where it reports one, the control that had its
+/// keyboard when this was made.
+struct TypingTarget {
+    let pid: pid_t
+    private let window: Int?
+    private let field: AXUIElement?
+
+    init(_ pid: pid_t) {
+        self.pid = pid
+        window = focusedWindowId(pid: pid)
+        field = TypingTarget.focused(pid)
+    }
+
+    private static func focused(_ pid: pid_t) -> AXUIElement? {
+        guard let value = attr(appElement(pid), kAXFocusedUIElementAttribute as String),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    /// False once another window or control has the app's keyboard. A control the app does not name, as while it is
+    /// too busy to answer, is not taken for another one.
+    func stands() -> Bool {
+        if let window, focusedWindowId(pid: pid) != window { return false }
+        if let field, let now = TypingTarget.focused(pid), !CFEqual(now, field) { return false }
+        return true
+    }
+}
+
+/// Whether the person, from here on, pressed or scrolled over a window of `pid`, or typed while it had the keyboard.
+/// Their work in other apps does not count. `keys` is false where the helper's own keys go out for the whole system,
+/// whose count shows them too.
+private func personUses(_ pid: pid_t, keys: Bool) -> () -> Bool {
+    func count(_ kinds: [CGEventType]) -> UInt64 {
+        kinds.reduce(UInt64(0)) { $0 &+ UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) }
+    }
+    let buttons: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+    var pointed = count(buttons), typed = count([.keyDown]), used = false
+    return {
+        let pointing = count(buttons), typing = count([.keyDown])
+        if pointing != pointed, let at = CGEvent(source: nil)?.location, pressWindow(at: at)?.pid == pid { used = true }
+        if keys, typing != typed, (keyboardPid() ?? frontmostPid()) == pid { used = true }
+        (pointed, typed) = (pointing, typing)
+        return used
+    }
+}
+
+/// Text posted to the process of the window it names, or without one to whatever has the keyboard. It stops before
+/// the next piece once the call is stopped, on Escape, once another window or field has the target's keyboard or,
+/// for no window, another app comes to the front, and on the person's own use of that app. A tab or a return may
+/// move the keyboard, so what it is held to is read again after one. The reply then says why and how many characters
+/// went out.
 func typeReply(_ req: Json) throws -> Json {
     try requireAccessibility()
     guard let text = req["text"] as? String else { throw HelperError(code: "bad_request", message: "text is required") }
     let pid: pid_t? = try intOf(req["hwnd"]).map { try entryFor(windowId: $0).pid }
-    // The person's actions as of the look this text was planned on: once they act, no more of it goes out.
+    // The person's actions as of the look this text was planned on: once they acted since, none of it goes out.
     let planned = (req["actionRevision"] as? NSNumber)?.uint64Value
     if let planned { inputOwner.accepted { personActionRevision() == planned } }
+    /// The app in front and the one that has the keyboard, which text for no window goes to.
+    func keyboard() -> [pid_t?] {
+        let front = frontmostPid()
+        return [front, keyboardPid() ?? front]
+    }
+    var front: [pid_t?] = [], target: TypingTarget?, person: (() -> Bool)?
+    func note() {
+        if pid == nil { front = keyboard() }
+        guard let owner = pid ?? front[1] else {
+            (target, person) = (nil, nil)
+            return
+        }
+        if target?.pid != owner { person = personUses(owner, keys: pid != nil) }
+        target = TypingTarget(owner)
+    }
+    escapeWatcher.start()
+    let escapes = escapeWatcher.keyboardCount
+    note()
     var sent = 0, out = false
     func stopped(_ cause: String) -> Json {
         ["done": true, "stopped": out ? "partway" : "before", "cause": cause, "typed": sent, "total": text.count]
     }
-    /// Why no more of it may go out: the request was stopped, or the person acted.
+    /// Why no more of it may go out.
     func cause() -> String? {
         if inputOwner.over { return "stop" }
-        if let planned, personActionRevision() != planned { return "person" }
+        if escapeWatcher.keyboardCount != escapes || person?() == true { return "person" }
+        if !out, let planned, personActionRevision() != planned { return "person" }
+        if pid == nil, keyboard() != front { return "target" }
+        if let target, !target.stands() { return "target" }
         return nil
     }
     for piece in typingPieces(text) {
@@ -4360,9 +4434,16 @@ func typeReply(_ req: Json) throws -> Json {
                 : HelperError(code: "input_not_sent", message: "Nothing was typed: the key events could not be sent.")
         }
         inputOwner.up(events[1])
+        // The look it was planned on has done its part: from here the target says what may go on.
+        if !out { inputOwner.accepted { true } }
         out = true
         sent += piece.characters
         Thread.sleep(forTimeInterval: 0.008)
+        if piece.moves {
+            // The app moves its keyboard only once it has read the key.
+            Thread.sleep(forTimeInterval: 0.05)
+            note()
+        }
     }
     return ["done": true]
 }
@@ -7712,7 +7793,9 @@ func opLimitSeconds(_ cmd: String, _ req: Json) -> Double {
     case "wait_change": return Double(min(intOf(req["timeoutMs"]) ?? 2000, 10_000)) / 1000 + 8
     case "selftest": return 20
     case "capture_window", "sample_focused_window": return 25
-    case "type": return 15 + Double((req["text"] as? String)?.count ?? 0) * 0.01
+    case "type":
+        let text = (req["text"] as? String) ?? ""
+        return 15 + Double(text.count) * 0.01 + Double(text.filter { $0 == "\t" || $0.isNewline }.count) * 0.06
     // A second of checks, at most 10 seconds of legs, the checks before each step and the watch after the release.
     // The host waits as long.
     case "live_drag", "live_move": return 16

@@ -2014,7 +2014,10 @@ export class MacA11yHost extends WindowsA11yHost {
 				text: request.text,
 				...(request.actionRevision !== undefined ? { actionRevision: request.actionRevision } : {}),
 			},
-			10_000 + request.text.length * 4,
+			// The helper waits a moment after each tab or return before it goes on.
+			10_000 +
+				request.text.length * 4 +
+				(request.text.match(/[\t\n\v\f\r\u0085\u2028\u2029]/gu)?.length ?? 0) * 60,
 			signal,
 			beforeSend,
 		)
