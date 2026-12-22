@@ -18,6 +18,24 @@ type Api = Pick<
 
 const COMPUTER_USE = 'computerUse.enabled'
 
+/** What `attentionSignals` does here (`main/attention-signals.ts`), named as this system names it. */
+function attentionCopy(platform: string): { name: string; does: string } {
+	if (/Mac/.test(platform))
+		return {
+			name: 'Dock badge and bounce',
+			does: 'Show a count on the Dock icon and bounce it when a conversation needs you.',
+		}
+	if (/Win/.test(platform))
+		return {
+			name: 'Taskbar badge and flash',
+			does: 'Show a count on the taskbar icon and flash it when a conversation needs you.',
+		}
+	return {
+		name: 'Icon badge',
+		does: 'Show a count on the app icon when a conversation needs you.',
+	}
+}
+
 /**
  * The extras band: two switches wired to the settings they always were. A switch writes when it
  * is pressed, so closing the window at any point keeps what the person chose.
@@ -27,6 +45,7 @@ export function ExtrasBand({ api, productName }: { api: Api; productName: string
 	const config = useConfigSettings(api, Boolean(api.configSettings))
 	const notifications = desktop.settings?.attentionSignals ?? true
 	const computer = computerUseEnabled(config.view)
+	const attention = attentionCopy(typeof navigator === 'undefined' ? '' : navigator.platform)
 	return (
 		<section className="first-run-band" aria-label="Extras">
 			<h2 className="first-run-label">Extras</h2>
@@ -34,10 +53,10 @@ export function ExtrasBand({ api, productName }: { api: Api; productName: string
 				<div className="first-run-row">
 					<span className="first-run-copy">
 						<span className="first-run-name" id="first-run-notifications">
-							Notifications
+							{attention.name}
 						</span>
-						<span className="first-run-detail">
-							Show a count on the icon and flash the taskbar when a conversation needs you.
+						<span className="first-run-detail" id="first-run-notifications-detail">
+							{attention.does} Notification banners are set in Settings, under Notifications.
 						</span>
 					</span>
 					<button
@@ -46,6 +65,7 @@ export function ExtrasBand({ api, productName }: { api: Api; productName: string
 						className="first-run-switch"
 						aria-checked={notifications}
 						aria-labelledby="first-run-notifications"
+						aria-describedby="first-run-notifications-detail"
 						data-on={notifications || undefined}
 						disabled={!desktop.settings}
 						onClick={() => void desktop.change({ attentionSignals: !notifications })}
