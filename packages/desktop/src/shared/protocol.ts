@@ -959,6 +959,8 @@ export interface QueuedMessageView {
 	paused?: true
 	/** It may already have reached the engine: it is never sent again by itself. */
 	uncertain?: true
+	/** Attached files a restart could not keep, by name. */
+	lost?: string[]
 }
 /** The file change a pending edit or write would make, worked out by the CLI. `before: null` is a new file. */
 export interface PermissionPreview {
@@ -1649,7 +1651,7 @@ export interface DesktopApi {
 		title: string
 		thread: import('./projection.js').ThreadState
 	}>
-	deleteConversation?(sessionId: string): Promise<void>
+	deleteConversation?(sessionId: string, options?: { stop?: boolean }): Promise<void>
 	/** Bring an archived conversation back into the catalogue. */
 	restoreConversation?(sessionId: string): Promise<ConversationView>
 	/**
@@ -2341,6 +2343,8 @@ export interface DesktopApi {
 	/** Remove a conversation from active lists; its durable journal remains readable. */
 	removeConversation?(
 		sessionId: string,
+		/** `stop`: the person asked to stop the running reply first. */
+		options?: { stop?: boolean },
 	): Promise<{ sessionId: string; removed: true; archived: boolean }>
 	providers(projectId: string, sessionId?: string): Promise<ProviderView>
 	modelMemory?(): Promise<ModelMemory>

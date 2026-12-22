@@ -277,6 +277,7 @@ import type {
 	ProviderConnectionView,
 	ProviderTestResult,
 	ProviderView,
+	QueuedMessageView,
 	SavedToolOutput,
 	ScheduledRunOpening,
 } from '../shared/protocol.js'
@@ -469,10 +470,12 @@ import {
 	type OwnedAttachment,
 	type PendingMessage,
 	TurnLedger,
+	blocked,
 	willRun,
 } from './turn-ledger.js'
 import { readUnreadFile, writeUnreadFile } from './unread-file.js'
 import { mcpServerActionName } from './user-mcp-servers.js'
+import { WaitingMessageStore } from './waiting-messages.js'
 import { isWorkflowRunId, workflowJobRows } from './workflow-rows.js'
 
 /** The engine's answer to a load of a conversation it already holds on this connection. */
@@ -646,6 +649,8 @@ interface ConversationRecord {
 	runSettled?: Promise<void>
 	/** Set while a taken message is being made ready and the engine has not been asked yet. */
 	preparing?: SendPreparation
+	/** The message the reply being started is for, until the engine is asked: kept on disk meanwhile. */
+	starting?: PendingMessage
 	/** The settings of the last message the person sent: a turn started for a finished workflow keeps them. */
 	lastSendOptions?: NonNullable<PendingMessage['options']>
 	/** Waits for an in-flight Send now handoff before reconciling receipts. */
@@ -1121,6 +1126,8 @@ export class Operator {
 	private readonly continuing = new Set<string>()
 	private readonly backgroundWork: BackgroundWorkStatusTracker
 	private readonly desktopStore?: DesktopConversationStore
+	private readonly waitingMessages?: WaitingMessageStore
+	private waitingWriteFailed = false
 	readonly modelMemory: ModelMemoryStore
 	private readonly modelLists?: ModelListStore
 	private readonly modelReads = new Map<string, Promise<ModelRead>>()
@@ -1282,6 +1289,19 @@ export class Operator {
 				onError: (error) => diagnostics?.record('ipc_failed', { operation: 'models', error }),
 			})
 			this.desktopStore = new DesktopConversationStore(registryDirectory)
+			this.waitingMessages = new WaitingMessageStore(registryDirectory, (error) => {
+				this.diagnostics?.record('ipc_failed', { operation: 'saveDraft', error })
+				if (this.waitingWriteFailed) return
+				this.waitingWriteFailed = true
+				// Said after start-up too: the window may not be listening yet.
+				setTimeout(() => {
+					if (!this.closing)
+						this.emit({
+							kind: 'home-notice',
+							text: 'Namzu couldn’t save your waiting messages. They stay here until you quit; check that the disk has free space.',
+						})
+				}, 0).unref?.()
+			})
 			this.unreadConversations = new ConversationUnread(readUnreadFile(registryDirectory))
 			try {
 				this.savedDesktop = this.desktopStore.read()
@@ -3306,6 +3326,7 @@ export class Operator {
 			for (const sessionId of scope.sessionIds) {
 				this.conversations.delete(sessionId)
 				this.attachmentPreviews.forget(sessionId)
+				this.waitingMessages?.forget(sessionId)
 			}
 			this.attentionChanged()
 			const retiredOwners = new Set(scope.sessionIds)
@@ -3837,11 +3858,20 @@ export class Operator {
 	private withTurnLedger(record: ConversationRecord): Conversation {
 		const sessionId = record.view.id
 		const ledger = new TurnLedger(() => {
-			if (this.conversations.get(sessionId)?.turn === ledger)
-				this.emit({ kind: 'turn-state', sessionId, ledger: ledger.snapshot() })
+			const session = this.conversations.get(sessionId)
+			if (session?.turn !== ledger) return
+			this.keepWaiting(session)
+			this.emit({ kind: 'turn-state', sessionId, ledger: ledger.snapshot() })
 		})
+		const kept = record.computerSession ? [] : (this.waitingMessages?.messages(sessionId) ?? [])
+		ledger.restore(kept)
+		for (const file of kept.flatMap((message) => message.files))
+			this.attachmentFiles.set(file.view.id, file as OwnedAttachment)
 		return {
 			...record,
+			...(kept.length
+				? { projection: { ...record.projection, ...this.queueView(ledger.queue) } }
+				: {}),
 			turn: ledger,
 			get running() {
 				return ledger.running
@@ -3855,6 +3885,54 @@ export class Operator {
 			get permissions() {
 				return ledger.permissions
 			},
+		}
+	}
+	/** Puts what has not reached the engine on disk, so a quit or a crash loses none of it. */
+	private keepWaiting(session: Conversation): void {
+		if (!this.waitingMessages || session.computerSession) return
+		const { starting, turn } = session
+		this.waitingMessages.keep(session.view.id, [
+			...(starting && !turn.queue.some((row) => row.id === starting.id) ? [starting] : []),
+			...turn.queue,
+			// Sent into the reply and not read yet: after a quit nobody can say whether it arrived.
+			...[...turn.liveInputs.values()]
+				.filter((receipt) => receipt.status === 'pending')
+				.map((receipt) => ({
+					id: receipt.id,
+					createdAt: receipt.createdAt,
+					prompt: receipt.prompt,
+					files: [],
+					draftRevision: receipt.draftRevision,
+					options: receipt.options,
+					uncertainLiveInput: true,
+				})),
+		])
+	}
+	/** The message a reply is being started for has reached the engine, or has gone back to the box. */
+	private started(session: Conversation, item: PendingMessage): void {
+		if (session.starting !== item) return
+		session.starting = undefined
+		if (this.conversations.get(session.view.id) === session) this.keepWaiting(session)
+	}
+	/** The waiting messages as the window draws them. */
+	private queueView(queue: TurnLedger['queue']): {
+		queued: string[]
+		queuedItems: QueuedMessageView[]
+	} {
+		return {
+			queued: queue.map((item) => item.prompt),
+			queuedItems: queue.map((item) => ({
+				id: item.id,
+				prompt: item.prompt,
+				...(item.files.length ? { attachments: item.files.map((file) => ({ ...file.view })) } : {}),
+				...item.options,
+				...(item.lost?.length ? { lost: item.lost } : {}),
+				...(item.uncertainLiveInput
+					? { uncertain: true as const }
+					: willRun(item)
+						? {}
+						: { paused: true as const }),
+			})),
 		}
 	}
 	private emit(incoming: DesktopEvent): void {
@@ -5257,11 +5335,20 @@ export class Operator {
 			options,
 		)
 	}
+	/** A person's one "stop and archive" or "stop and delete": the reply ends before anything else. */
+	private async stopAndSettle(sessionId: string): Promise<void> {
+		const session = this.conversations.get(sessionId)
+		if (!session?.running) return
+		await this.cancel(sessionId)
+		await session.runSettled
+	}
 	async removeConversation(
 		sessionId: string,
+		options?: { stop?: boolean },
 	): Promise<{ sessionId: string; removed: true; archived: boolean }> {
 		if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 400)
 			throw new Error('Invalid conversation.')
+		if (options?.stop === true) await this.stopAndSettle(sessionId)
 		if (this.archivingConversations.has(sessionId))
 			throw new ExpectedHostAnswer('Wait for this conversation’s removal to finish.')
 		if (this.removedConversations.has(sessionId))
@@ -5293,6 +5380,9 @@ export class Operator {
 		// saved list and not yet loaded) may be dropped on the host's word that no journal exists.
 		const deadRow = unsent || !session || Boolean(session.restorePending)
 		const aliases = [...new Set([sessionId, ...(runtimeId ? [runtimeId] : [])])]
+		// Without a journal nothing brings the conversation back, so its waiting messages would be lost.
+		if (unsent && session?.queue.length)
+			throw new ExpectedHostAnswer('Send or remove the waiting message first.')
 		const project = this.project(view.projectId)
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
 		if (view.palId) {
@@ -5316,7 +5406,7 @@ export class Operator {
 				session &&
 				(session.running ||
 					session.admitting ||
-					session.queue.length ||
+					session.queue.some(willRun) ||
 					session.permissions.size ||
 					session.reattaching ||
 					session.selectionPending ||
@@ -7619,9 +7709,10 @@ export class Operator {
 	 * journals (by the engine, under the writer lease), then every Desktop record of it. A
 	 * conversation that is still working is refused, not stopped: the person stops it first.
 	 */
-	async deleteConversation(sessionId: string): Promise<void> {
+	async deleteConversation(sessionId: string, options?: { stop?: boolean }): Promise<void> {
 		if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 400)
 			throw new Error('Invalid conversation.')
+		if (options?.stop === true) await this.stopAndSettle(sessionId)
 		const live = this.conversations.get(sessionId)
 		const view =
 			live?.view ??
@@ -7644,7 +7735,7 @@ export class Operator {
 			live &&
 			(live.running ||
 				live.admitting ||
-				live.queue.length ||
+				live.queue.some(willRun) ||
 				live.permissions.size ||
 				live.reattaching ||
 				live.selectionPending)
@@ -7654,6 +7745,8 @@ export class Operator {
 			)
 		if (live && !live.hasPrompted && !live.needsHistory) {
 			// Never started: there is no journal to delete, only the row to take away.
+			// Deleting drops what waits; the person was told so.
+			while (live.queue.length) this.removeQueued(sessionId, live.queue[0]?.id as string)
 			await this.removeConversation(sessionId)
 			return
 		}
@@ -7687,6 +7780,7 @@ export class Operator {
 		if (result?.sessionId !== sessionId || result.deleted !== true)
 			throw new Error('Permanent deletion was not confirmed.')
 		this.removedConversations.set(sessionId, false)
+		this.waitingMessages?.forget(sessionId)
 		this.archivedOwners.delete(sessionId)
 		this.conversationTitles.delete(sessionId)
 		for (const [attachmentId, file] of this.attachmentFiles)
@@ -8438,6 +8532,7 @@ export class Operator {
 				history.usage,
 			),
 			partial: history.partial,
+			...this.queueView(session.queue),
 			...(waiting === true && retryNotice ? { retryNotice } : {}),
 			// The window drops an event counted no higher than what it holds.
 			revision: session.projection.revision + 1,
@@ -11801,18 +11896,7 @@ export class Operator {
 						? { retryLastTurnUnavailable: 'Update Namzu to try this saved message again.' }
 						: {}
 				: {}),
-			queued: session.queue.map((item) => item.prompt),
-			queuedItems: session.queue.map((item) => ({
-				id: item.id,
-				prompt: item.prompt,
-				...(item.files.length ? { attachments: item.files.map((file) => ({ ...file.view })) } : {}),
-				...item.options,
-				...(item.uncertainLiveInput
-					? { uncertain: true as const }
-					: willRun(item)
-						? {}
-						: { paused: true as const }),
-			})),
+			...this.queueView(session.queue),
 			...(error ? { error } : {}),
 			...(clearError ? { clearError } : {}),
 			...(restoredDraft !== undefined ? { restoredDraft } : {}),
@@ -12024,6 +12108,11 @@ export class Operator {
 	): Promise<void> {
 		const { prompt, files, options, pasted, repeatFailed, wake } = item
 		if (!wake && options) session.lastSendOptions = options
+		// Kept until the engine is asked: a quit while the reply is being made ready loses nothing.
+		if (!wake && !repeatFailed && !point && !session.computerSession) {
+			session.starting = item
+			this.keepWaiting(session)
+		}
 		const hadPrompted =
 			session.hasPrompted &&
 			(!session.view.palId ||
@@ -12186,6 +12275,7 @@ export class Operator {
 			firstPromptUnsent = false
 			session.preparing = undefined
 			preparing.sent()
+			this.started(session, item)
 			const result = (await request) as AcpSessionPromptResult
 			// Preparation can stop before the runtime emits a terminal update.
 			// Admit the response once so a cancelled/paused turn has a stable end.
@@ -12275,6 +12365,8 @@ export class Operator {
 		} finally {
 			if (session.preparing === preparing) session.preparing = undefined
 			preparing.close()
+			// While the app closes it stays kept; otherwise it is in the transcript or back in the box.
+			if (!this.closing) this.started(session, item)
 			if (
 				notSent &&
 				!this.closing &&
@@ -12331,7 +12423,8 @@ export class Operator {
 			}
 			for (const file of files) {
 				if (completed || admitted) this.attachmentFiles.delete(file.view.id)
-				else {
+				// A message still kept at a quit keeps its files with it, not in the box as well.
+				else if (session.starting !== item) {
 					file.draft = true
 					file.ownerId = session.view.id
 				}
@@ -12641,9 +12734,9 @@ export class Operator {
 			const row = session.queue.find((item) => item.id === itemId)
 			if (!row && !session.turn.liveInputs.has(itemId))
 				throw new ExpectedHostAnswer('This message has already started or was removed.')
-			if (row?.uncertainLiveInput)
+			if (row && blocked(row))
 				throw new ExpectedHostAnswer(
-					'Delivery of this message is not confirmed. Put it back in the box to send it again.',
+					'This message can’t be sent as it is. Put it back in the box to send it again.',
 				)
 		}
 		const halts = session.turn.halts
@@ -12688,7 +12781,7 @@ export class Operator {
 	/** The queued message "Send now" means: the one named, or the oldest, a waiting one before a parked one. */
 	private sendNowChoice(session: Conversation, itemId?: string) {
 		if (itemId !== undefined) return session.queue.find((item) => item.id === itemId)
-		const sendable = session.queue.filter((item) => !item.uncertainLiveInput)
+		const sendable = session.queue.filter((item) => !blocked(item))
 		return sendable.find(willRun) ?? sendable[0]
 	}
 	/** Releases the parked messages: they run in order, after the reply that runs now if there is one. */
@@ -12726,7 +12819,7 @@ export class Operator {
 		)
 			return false
 		const item = session.queue.find((row) => row.id === itemId)
-		if (!item || item.files.length > 0 || item.uncertainLiveInput) return false
+		if (!item || item.files.length > 0 || blocked(item)) return false
 		const status = await this.liveInputStatus(session, session.client, session.runtimeSessionId)
 		if (!status.available || !status.scopeId || !session.running) return false
 		// Removed or taken while the engine was asked.
@@ -13791,12 +13884,26 @@ export class Operator {
 		for (const item of this.conversations.values()) if (item.running || item.admitting) count++
 		return count
 	}
-	shutdownActivity(): { replies: number; backgroundJobs: number; threads?: number } {
+	shutdownActivity(): {
+		replies: number
+		backgroundJobs: number
+		threads?: number
+		/** Messages not sent yet; they are kept and wait for the person. */
+		waiting?: number
+	} {
 		let backgroundJobs = 0
 		for (const status of Object.values(this.backgroundWork.snapshot()))
 			if (status.state === 'known' && status.runningCount > 0) backgroundJobs += status.runningCount
 		const threads = this.threadsAtWorkTotal()
-		return { replies: this.runningReplies(), backgroundJobs, ...(threads ? { threads } : {}) }
+		let waiting = 0
+		for (const item of this.conversations.values())
+			if (!item.computerSession) waiting += item.queue.length
+		return {
+			replies: this.runningReplies(),
+			backgroundJobs,
+			...(threads ? { threads } : {}),
+			...(waiting ? { waiting } : {}),
+		}
 	}
 	async close(): Promise<void> {
 		// Before anything that may fail or hang: what was typed is on disk.

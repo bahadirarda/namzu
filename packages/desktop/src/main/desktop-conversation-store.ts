@@ -395,6 +395,10 @@ function metadata(input: unknown): Omit<DesktopConversationSnapshot, 'attachment
 		...(collapsed.length ? { collapsedSections: collapsed } : {}),
 	}
 }
+/** Checks an attachment read from disk against its own bytes; throws when they disagree. */
+export function parseSavedAttachment(input: unknown): SavedDesktopAttachment {
+	return attachment(input)
+}
 function attachment(input: unknown): SavedDesktopAttachment {
 	const value = record(input, ['ownerId', 'view', 'draft', 'image', 'text'])
 	const view = record(value.view, ['id', 'name', 'kind', 'size', 'mediaType', 'preview'])

@@ -112,11 +112,10 @@ export interface ConversationActionInput {
 }
 
 export function archiveBlockedReason(
-	input: Pick<ConversationActionInput, 'running' | 'queued' | 'permissions' | 'backgroundRunning'>,
+	input: Pick<ConversationActionInput, 'running' | 'permissions' | 'backgroundRunning'>,
 ): string | undefined {
-	if (input.running) return 'Stop the reply before archiving.'
-	if (input.permissions > 0) return 'Answer the pending approval first.'
-	if (input.queued > 0) return 'Clear the queued messages first.'
+	// A reply in progress is not a reason: the person is asked once, then it is stopped first.
+	if (!input.running && input.permissions > 0) return 'Answer the pending approval first.'
 	if (input.backgroundRunning > 0) return 'Stop the background work first.'
 	return undefined
 }
@@ -126,10 +125,9 @@ export function archiveBlockedReason(
  * stops it first.
  */
 export function deleteBlockedReason(
-	input: Pick<ConversationActionInput, 'permissions' | 'queued' | 'backgroundRunning'>,
+	input: Pick<ConversationActionInput, 'running' | 'permissions' | 'backgroundRunning'>,
 ): string | undefined {
-	if (input.permissions > 0) return 'Answer the pending approval first.'
-	if (input.queued > 0) return 'Clear the queued messages first.'
+	if (!input.running && input.permissions > 0) return 'Answer the pending approval first.'
 	if (input.backgroundRunning > 0) return 'Stop the background work first.'
 	return undefined
 }

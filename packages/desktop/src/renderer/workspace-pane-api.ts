@@ -489,8 +489,8 @@ export function createWorkspacePaneApi(
 			: {}),
 		...(removeConversation
 			? {
-					removeConversation: (id) =>
-						invoke(() => removeConversation(id), [], {
+					removeConversation: (id, options) =>
+						invoke(() => removeConversation(id, options), [], {
 							global: true,
 							serializeOwner: id,
 						}),
@@ -650,7 +650,10 @@ export function createWorkspacePaneApi(
 			? { openArchivedConversation: (id) => invoke(() => openArchivedConversation(id), []) }
 			: {}),
 		...(deleteConversation
-			? { deleteConversation: (id) => invoke(() => deleteConversation(id), [], { global: true }) }
+			? {
+					deleteConversation: (id, options) =>
+						invoke(() => deleteConversation(id, options), [], { global: true }),
+				}
 			: {}),
 		...(restoreConversation
 			? {

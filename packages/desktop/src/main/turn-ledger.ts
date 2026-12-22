@@ -23,6 +23,20 @@ export interface PendingMessage {
 	options?: Omit<DesktopSendOptions, 'attachmentIds'>
 	/** Pasted stretches of `prompt`, checked; sent only to an engine that sets them apart. */
 	pasted?: { start: number; end: number }[]
+	/** The model this message was written for, applied when it starts. */
+	route?: MessageRoute
+	/** Attached files a restart could not keep, by name. Such a message never starts as it is. */
+	lost?: string[]
+}
+
+/** The model a waiting message starts on: Auto, or one picked by hand. */
+export type MessageRoute =
+	| { auto: true }
+	| { auto?: false; provider: string; model?: string; label?: string }
+
+/** It cannot be sent as it is; the person takes its words back instead. */
+export function blocked(row: Pick<PendingMessage, 'uncertainLiveInput' | 'lost'>): boolean {
+	return row.uncertainLiveInput === true || Boolean(row.lost?.length)
 }
 
 export interface LiveInputReceipt {
@@ -248,7 +262,7 @@ export class TurnLedger {
 	resume(permissionMode: NonNullable<DesktopSendOptions['permissionMode']>): void {
 		let changed = false
 		for (const row of this.waiting) {
-			if (row.state === 'waiting' || row.uncertainLiveInput) continue
+			if (row.state === 'waiting' || blocked(row)) continue
 			row.state = 'waiting'
 			row.options = { ...resolveComposerSendOptions(row.options), permissionMode }
 			changed = true
@@ -280,9 +294,17 @@ export class TurnLedger {
 		return true
 	}
 
+	/** Messages kept from an earlier run of the app. All of them wait for the person. */
+	restore(messages: readonly PendingMessage[]): void {
+		for (const item of messages) {
+			if (this.waiting.some((row) => row.id === item.id)) continue
+			this.waiting.push({ ...item, state: item.uncertainLiveInput ? 'unverified' : 'parked' })
+		}
+	}
+
 	editQueued(id: string, text: string): boolean {
 		const row = this.waiting.find((item) => item.id === id)
-		if (!row || row.uncertainLiveInput) return false
+		if (!row || blocked(row)) return false
 		row.prompt = text
 		this.changed()
 		return true
@@ -296,15 +318,16 @@ export class TurnLedger {
 	}
 
 	/**
-	 * The message that starts next: the one named, or else the oldest that is not parked. One whose
-	 * delivery is not confirmed never starts.
+	 * The message that starts next: the one named, or else the oldest that is not parked. One that
+	 * cannot be sent as it is never starts.
 	 */
 	takeNextQueued(id?: string): QueueRow | undefined {
 		if (this.running || this.admission) return undefined
 		const index = this.waiting.findIndex((row) =>
-			id === undefined ? row.state === 'waiting' && !row.uncertainLiveInput : row.id === id,
+			id === undefined ? row.state === 'waiting' && !blocked(row) : row.id === id,
 		)
-		if (index < 0 || this.waiting[index]?.uncertainLiveInput) return undefined
+		const found = this.waiting[index]
+		if (!found || blocked(found)) return undefined
 		return this.removeQueued(index) as QueueRow | undefined
 	}
 

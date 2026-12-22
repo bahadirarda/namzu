@@ -378,7 +378,7 @@ const api: DesktopApi = {
 	readyConversation: (project, id) => invoke('readyConversation', project, id),
 	rereadScheduledConversation: (project, id, waiting) =>
 		invoke('rereadScheduledConversation', project, id, waiting),
-	removeConversation: (id) => invoke('removeConversation', id),
+	removeConversation: (id, options) => invoke('removeConversation', id, options),
 	renameConversation: (id, title) => invoke('renameConversation', id, title),
 	setConversationPinned: (id, pinned) => invoke('setConversationPinned', id, pinned),
 	askSideChat: (id, request) => invoke('askSideChat', id, request),
@@ -458,7 +458,7 @@ const api: DesktopApi = {
 	projectEditors: () => invoke('projectEditors'),
 	archivedConversations: (id, offset) => invoke('archivedConversations', id, offset),
 	openArchivedConversation: (id) => invoke('openArchivedConversation', id),
-	deleteConversation: (id) => invoke('deleteConversation', id),
+	deleteConversation: (id, options) => invoke('deleteConversation', id, options),
 	restoreConversation: (sessionId) => invoke('restoreConversation', sessionId),
 	providers: (id, sessionId) => invoke('providers', id, sessionId),
 	modelMemory: () => invoke('modelMemory'),

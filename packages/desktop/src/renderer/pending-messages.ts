@@ -73,12 +73,18 @@ export function pendingMessages(
 		...(item.attachments?.length ? { attachments: item.attachments } : {}),
 		...(item.uncertain
 			? { note: UNCONFIRMED_NOTE, editable: false, recover: true as const }
-			: item.paused
-				? { note: WAITING_NOTE, editable: true, paused: true as const }
-				: {
-						note: behindOpenRequest ? BEHIND_OPEN_REQUEST_NOTE : AFTER_REPLY_NOTE,
-						editable: true,
-					}),
+			: item.lost?.length
+				? {
+						note: `Not sent: ${item.lost.join(', ')} not kept`,
+						editable: false,
+						recover: true as const,
+					}
+				: item.paused
+					? { note: WAITING_NOTE, editable: true, paused: true as const }
+					: {
+							note: behindOpenRequest ? BEHIND_OPEN_REQUEST_NOTE : AFTER_REPLY_NOTE,
+							editable: true,
+						}),
 	}))
 	const paused = queued.some((row) => row.paused)
 	return {

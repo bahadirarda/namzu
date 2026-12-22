@@ -762,7 +762,10 @@ export function App({
 	}>()
 	// The navigation whose folder chooser is open; its busy state starts when a folder comes back.
 	const folderChoosing = useRef<number | undefined>(undefined)
-	const [removingConversation, setRemovingConversation] = useState<ConversationView>()
+	const [removingConversation, setRemovingConversation] = useState<{
+		view: ConversationView
+		running: boolean
+	}>()
 	const [movingConversations, setMovingConversations] = useState<{
 		rows: ConversationView[]
 		trigger: HTMLElement | null
@@ -3605,7 +3608,7 @@ export function App({
 				setBackgroundWork((all) => omitRecords(all, ids))
 				setDrafts((all) => omitRecords(all, ids))
 				draftsRef.current = omitRecords(draftsRef.current, ids)
-				setRemovingConversation((value) => (value?.id === id ? undefined : value))
+				setRemovingConversation((value) => (value?.view.id === id ? undefined : value))
 				if (
 					snapshotRead.current?.sessionId === id ||
 					openFlights.current.get(id)?.generation === navigation.current
@@ -5388,7 +5391,10 @@ export function App({
 	const requestConversationRemoval = (value: ConversationView, trigger: HTMLElement | null) => {
 		if (context.current.frozen || value.palId || !api.removeConversation) return
 		removalTrigger.current = trigger
-		setRemovingConversation(value)
+		setRemovingConversation({
+			view: value,
+			running: Boolean(threadsRef.current[value.id]?.running),
+		})
 	}
 	const requestConversationDeletion = (value: ConversationView, trigger: HTMLElement | null) => {
 		if (context.current.frozen || value.palId || value.overview || !api.deleteConversation) return
@@ -5405,6 +5411,17 @@ export function App({
 				? 'Its own working files, which Namzu made, are deleted too.'
 				: 'Files in the project are not touched.'
 		}`
+	}
+	/** What happens to messages that have not been sent. A thread not loaded here cannot be counted. */
+	const waitingFate = (id: string, fate: 'kept' | 'deleted') => {
+		const count = threadsRef.current[id]?.queued.length
+		if (count === 0) return ''
+		if (fate === 'kept')
+			return count === undefined ? '' : ' Messages still waiting are kept and not sent.'
+		if (count === undefined) return ' Any message still waiting in it is deleted too.'
+		return count === 1
+			? ' The message still waiting is deleted too.'
+			: ` The ${count} messages still waiting are deleted too.`
 	}
 	// Archives and offers Undo through the same host path whether a menu, a shortcut or a row button asked.
 	const archiveBatch = useRef<ArchiveBatch | undefined>(undefined)
@@ -5468,9 +5485,9 @@ export function App({
 		else if (!after && archiveNoticeId.current) dismissNotice(archiveNoticeId.current)
 		if (!after) archiveNoticeId.current = ''
 	}
-	const archiveConversation = async (value: ConversationView, report = true) => {
+	const archiveConversation = async (value: ConversationView, report = true, stop = false) => {
 		if (!api.removeConversation) throw new Error('Conversation removal is unavailable.')
-		const result = await api.removeConversation(value.id)
+		const result = await api.removeConversation(value.id, stop ? { stop } : undefined)
 		if (result.sessionId !== value.id || result.removed !== true)
 			throw new Error('Conversation removal was not confirmed. Try again.')
 		if (!result.archived) return false
@@ -5511,7 +5528,9 @@ export function App({
 	// A row's Archive button: with an Undo path there is nothing to confirm, so it archives at once.
 	const archiveConversationNow = (value: ConversationView, trigger: HTMLElement | null) => {
 		if (context.current.frozen || value.palId || !api.removeConversation) return
-		if (!api.restoreConversation) return requestConversationRemoval(value, trigger)
+		// Stopping a reply that is running is asked about first.
+		if (!api.restoreConversation || threadsRef.current[value.id]?.running)
+			return requestConversationRemoval(value, trigger)
 		void act(() => confirmedRemoval(() => archiveConversation(value)))
 	}
 	const requestProjectRemoval = (value: ProjectView, trigger: HTMLElement | null) => {
@@ -5792,7 +5811,8 @@ export function App({
 								permissions: live.permissions.length,
 							}
 						: input
-					if (action === 'archive' && archiveBlockedReason(activity)) {
+					// Several at once never stop a reply.
+					if (action === 'archive' && (activity.running || archiveBlockedReason(activity))) {
 						if (activity.running && activity.permissions === 0) running += 1
 						else other += 1
 						continue
@@ -10399,46 +10419,56 @@ export function App({
 						)}
 						{removingConversation && (
 							<ConfirmRemovalDialog
-								key={`remove-conversation:${removingConversation.id}`}
-								title="Archive this conversation?"
-								description="It leaves your sidebar. Its history stays saved on this computer."
-								actionLabel="Archive"
-								pendingLabel="Archiving…"
+								key={`remove-conversation:${removingConversation.view.id}`}
+								title={
+									removingConversation.running ? 'Stop and archive?' : 'Archive this conversation?'
+								}
+								description={`${
+									removingConversation.running
+										? `“${removingConversation.view.title || 'Untitled'}” is still working. Namzu stops the reply, then archives it. `
+										: ''
+								}It leaves your sidebar. Its history stays saved on this computer.${waitingFate(removingConversation.view.id, 'kept')}`}
+								actionLabel={removingConversation.running ? 'Stop and archive' : 'Archive'}
+								pendingLabel={removingConversation.running ? 'Stopping…' : 'Archiving…'}
 								onClose={() => setRemovingConversation(undefined)}
 								returnFocus={removalReturnFocus}
-								onConfirm={() => confirmedRemoval(() => archiveConversation(removingConversation))}
+								onConfirm={() =>
+									confirmedRemoval(() =>
+										archiveConversation(
+											removingConversation.view,
+											true,
+											removingConversation.running,
+										),
+									)
+								}
 							/>
 						)}
 
 						{deletingConversation && (
 							<ConfirmRemovalDialog
-								key={`delete-conversation:${deletingConversation.view.id}:${deletingConversation.running}`}
+								key={`delete-conversation:${deletingConversation.view.id}`}
 								title={
-									deletingConversation.running
-										? 'This conversation is still working'
-										: 'Delete this conversation?'
+									deletingConversation.running ? 'Stop and delete?' : 'Delete this conversation?'
 								}
-								description={
+								description={`${
 									deletingConversation.running
-										? `“${deletingConversation.view.title || 'Untitled'}” is still working. Stop it, then delete it.`
-										: deleteConversationBody(deletingConversation.view)
-								}
-								actionLabel={deletingConversation.running ? 'Stop' : 'Delete'}
+										? `“${deletingConversation.view.title || 'Untitled'}” is still working. Namzu stops the reply first. `
+										: ''
+								}${deleteConversationBody(deletingConversation.view)}${waitingFate(deletingConversation.view.id, 'deleted')}`}
+								actionLabel={deletingConversation.running ? 'Stop and delete' : 'Delete'}
 								pendingLabel={deletingConversation.running ? 'Stopping…' : 'Deleting…'}
-								failureAction={deletingConversation.running ? 'stop it' : 'delete it'}
-								tone={deletingConversation.running ? 'neutral' : 'destructive'}
+								failureAction="delete it"
 								onClose={() => setDeletingConversation(undefined)}
 								returnFocus={removalReturnFocus}
 								onConfirm={() =>
 									confirmedRemoval(async () => {
 										const id = deletingConversation.view.id
-										if (deletingConversation.running) {
-											await api.cancel(id)
-											return
-										}
 										if (!api.deleteConversation)
 											throw new Error('Deleting a conversation is unavailable.')
-										await api.deleteConversation(id)
+										await api.deleteConversation(
+											id,
+											deletingConversation.running ? { stop: true } : undefined,
+										)
 										withdrawFromArchiveNotice(id)
 										notify('Conversation deleted', { tone: 'success' })
 									})
@@ -10448,7 +10478,7 @@ export function App({
 						{deletingArchived && (
 							<ConfirmRemovalDialog
 								title="Delete this conversation?"
-								description={deleteConversationBody(deletingArchived)}
+								description={`${deleteConversationBody(deletingArchived)}${waitingFate(deletingArchived.id, 'deleted')}`}
 								actionLabel="Delete"
 								pendingLabel="Deleting…"
 								failureAction="delete it"
