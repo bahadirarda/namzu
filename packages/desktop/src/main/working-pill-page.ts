@@ -105,10 +105,12 @@ button:focus-visible {outline:2px solid var(--light);outline-offset:1px}
   border-top:1px solid var(--line);padding-top:10px;max-height:calc(100vh - 162px);
   display:flex;flex-direction:column;overflow-wrap:anywhere;
 }
-.question {overflow:auto;scrollbar-width:thin}
+.question {overflow:auto}
+::-webkit-scrollbar {width:6px}
+::-webkit-scrollbar-thumb {background:color-mix(in srgb,var(--fg) 35%,transparent);border-radius:3px}
 .q {font-weight:600;font-size:14px}
 .d {color:var(--subtle);margin-top:4px}
-.w {color:#ffcf82;margin-top:4px;max-height:40px;overflow:auto;scrollbar-width:thin;flex:none}
+.w {color:#ffcf82;margin-top:4px;max-height:40px;overflow:auto;flex:none}
 .btns {display:flex;gap:6px;margin-top:12px;justify-content:flex-end}
 .allow {background:#85f7ad;color:#0c2e1a;border-color:transparent}
 .allow:hover {background:#a9ffc6}

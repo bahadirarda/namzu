@@ -23,7 +23,6 @@
 	margin: 16px 16px 16px 8px;
 	max-height: calc(100% - 32px);
 	overflow-y: auto;
-	scrollbar-width: thin;
 	animation: pal-context-arrive 180ms var(--motion-ease) both;
 }
 .pal-context-body {
@@ -550,8 +549,8 @@
 	min-height: 32px;
 	padding: 6px;
 	text-align: left;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	font-weight: var(--weight-text);
 	transition: background-color 150ms var(--motion-ease);
 }

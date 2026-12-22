@@ -133,8 +133,6 @@
 	overflow-x: auto;
 	overflow-y: hidden;
 	padding-bottom: 4px;
-	scrollbar-width: thin;
-	scrollbar-color: var(--border) transparent;
 }
 .attachment-tray-row > .attachment-item {
 	flex: none;

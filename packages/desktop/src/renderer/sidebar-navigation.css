@@ -13,8 +13,8 @@
 	background: transparent;
 	text-align: left;
 	font: inherit;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	color: var(--sidebar-foreground);
 	cursor: pointer;
 }
@@ -93,20 +93,21 @@
 .sidebar-project-heading {
 	position: relative;
 }
+/* The "…" takes room only while it can be used, so at rest the project's name has the whole row. */
 .sidebar-project-heading .sidebar-project-more {
+	display: none;
 	flex: none;
 	margin-right: var(--frame-row-action-inset);
-	visibility: hidden;
 	transition: none;
 }
 .sidebar-project-heading:hover .sidebar-project-more,
 .sidebar-project-heading:has(:focus-visible) .sidebar-project-more,
 .sidebar-project-heading[data-menu-open] .sidebar-project-more {
-	visibility: visible;
+	display: inline-flex;
 }
 @media (hover: none) {
 	.sidebar-project-heading .sidebar-project-more {
-		visibility: visible;
+		display: inline-flex;
 	}
 }
 .sidebar-project-heading .sidebar-project-toggle {
@@ -154,8 +155,8 @@
 	margin: 0;
 	padding: 0 var(--frame-row-padding) 0 0;
 	gap: var(--frame-row-gap);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	font-weight: var(--weight-text);
 	background: transparent;
 	transition: color var(--dur-quick) var(--ease-out);
@@ -198,6 +199,9 @@
 	transform: scale(1);
 }
 
+.sidebar-project-heading .project-row > .sidebar-project-name {
+	flex: 1 1 auto;
+}
 .sidebar-project-name {
 	min-width: 0;
 	flex: 1;
@@ -220,8 +224,10 @@
  */
 .sidebar-project-attention {
 	display: inline-flex;
+	/* Gives way before the project's name, down to its mark and the start of its words. */
+	min-width: min(40%, 5rem);
 	max-width: 50%;
-	flex: none;
+	flex: 0 999999 auto;
 	align-items: center;
 	gap: 4px;
 	margin-inline-start: 6px;
@@ -316,8 +322,8 @@
 
 .sidebar-project-list .conversation-row-title,
 .sidebar-recent-list .conversation-row-title {
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 /*
  * The title's line box is centred on the row, but its letters are not: Segoe UI puts the x-height
@@ -337,25 +343,6 @@
 	}
 }
 
-.sidebar-project-list .conversation-row-state,
-.sidebar-recent-list .conversation-row-state {
-	min-width: 28px;
-	justify-content: flex-end;
-}
-
-.sidebar-project-list .conversation-age,
-.sidebar-recent-list .conversation-age {
-	opacity: 0;
-	/* Appears and disappears with the hover buttons' slot, in the same frame. */
-	transition: none;
-}
-
-.sidebar-project-list .sidebar-conversation-button:hover .conversation-age,
-.sidebar-project-list .sidebar-conversation-button:focus-visible .conversation-age,
-.sidebar-recent-list .sidebar-conversation-button:hover .conversation-age,
-.sidebar-recent-list .sidebar-conversation-button:focus-visible .conversation-age {
-	opacity: 1;
-}
 .sidebar-recents {
 	padding-bottom: 16px;
 }
@@ -443,8 +430,8 @@
 		calc(var(--frame-row-padding) + var(--frame-icon-slot) + var(--frame-row-gap));
 	border-radius: var(--frame-row-radius);
 	color: var(--sidebar-muted-foreground);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	text-align: left;
 	cursor: pointer;
 	transition: background-color var(--dur-quick) var(--ease-out), color var(--dur-quick)
@@ -470,9 +457,7 @@
 	}
 	:root:not([data-motion="full"]) .sidebar-project-heading,
 	:root:not([data-motion="full"]) .sidebar-project-list .sidebar-conversation-button,
-	:root:not([data-motion="full"]) .sidebar-project-list .conversation-age,
 	:root:not([data-motion="full"]) .sidebar-recent-list .sidebar-conversation-button,
-	:root:not([data-motion="full"]) .sidebar-recent-list .conversation-age,
 	:root:not([data-motion="full"]) .sidebar-list-disclosure > button,
 	:root:not([data-motion="full"]) .sidebar-project-heading .project-row,
 	:root:not([data-motion="full"]) .sidebar-project-folder > svg,
@@ -495,7 +480,7 @@
 
 /*
  * Same grid as an ordinary project row: the folder glyph in the toggle's 28px column, then the name
- * at 13px. The warning and the buttons sit under the name, in the muted style, aligned to its start.
+ * at the rows' size. The warning and the buttons sit under the name, in the muted style, aligned to its start.
  */
 .sidebar-project-missing {
 	--missing-name-start: calc(var(--frame-label-start) - var(--frame-row-inset));
@@ -515,8 +500,8 @@
 	height: var(--frame-row-height);
 	/* The glyph sits in the same 16px slot as an ordinary row's, so the name starts where theirs does. */
 	padding: 0 var(--frame-row-padding);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	color: var(--sidebar-muted-foreground);
 }
 .sidebar-project-missing-name svg {
@@ -557,17 +542,28 @@
 .sidebar-recents-body .sidebar-empty-note {
 	padding-inline: calc(var(--frame-label-start) - var(--frame-row-inset)) var(--frame-row-padding);
 }
-/* The project a Recents row belongs to, so the same title in two projects is two rows. */
+/*
+ * The project a Recents row belongs to, so the same title in two projects is two rows. It gives way
+ * before the title does: a long one shrinks first, down to a quarter of the row, and a short one is
+ * shown whole.
+ */
+.sidebar-recent-list .conversation-row-title {
+	flex: 1 1 auto;
+}
 .conversation-row-project {
-	flex: 0 1 auto;
-	min-width: 0;
-	max-width: 38%;
+	flex: 0 999999 auto;
+	min-width: min(25%, 5rem);
+	max-width: min(40%, 14ch);
 	overflow: hidden;
 	color: var(--sidebar-muted-foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+.conversation-row-project[data-short] {
+	flex: none;
+	min-width: 0;
 }
 /* With no project yet the section offers the same Add new project choice as the + beside its title, as a row. */
 .sidebar-navigation .sidebar-add-project-row,
@@ -581,8 +577,8 @@
 	padding: 0 var(--frame-row-padding);
 	border-radius: var(--frame-row-radius);
 	color: var(--sidebar-muted-foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .sidebar-add-project-row svg {
 	width: var(--frame-icon-slot);
@@ -618,9 +614,9 @@
 }
 .sidebar-day-heading > h3 {
 	margin: 0;
-	font-size: var(--text-caption);
+	font-size: var(--text-small);
 	font-weight: var(--weight-control);
-	line-height: var(--leading-caption);
+	line-height: var(--leading-small);
 	color: var(--sidebar-muted-foreground);
 }
 

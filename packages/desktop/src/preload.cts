@@ -601,6 +601,10 @@ const api: DesktopApi = {
 		return () => ipcRenderer.removeListener('namzu:event', handler)
 	},
 }
+// Main says whether this window has the keyboard; the styles mute the accents of one that does not.
+ipcRenderer.on('namzu:window-active', (_event, active: unknown) => {
+	document.documentElement?.toggleAttribute('data-window-inactive', active === false)
+})
 contextBridge.exposeInMainWorld('namzu', api)
 // Report failures without transferring error text, stacks, URLs or page content.
 window.addEventListener('error', (event) => {

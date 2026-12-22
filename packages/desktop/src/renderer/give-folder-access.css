@@ -3,13 +3,8 @@
 	width: min(520px, 100%);
 }
 .grant-folder-path {
-	box-sizing: border-box;
 	margin: 12px 0 0;
-	padding: 8px 12px;
 	overflow: hidden;
-	border: 1px solid var(--border);
-	border-radius: var(--radius-lg, 8px);
-	background: var(--muted);
 	font-family: var(--font-mono, ui-monospace, monospace);
 	font-size: var(--text-small);
 	line-height: var(--leading-small);

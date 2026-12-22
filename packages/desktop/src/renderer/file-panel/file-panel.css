@@ -559,8 +559,8 @@
 	padding: 0 8px;
 	border-radius: var(--radius-control);
 	color: var(--foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	text-align: left;
 	cursor: pointer;
 }

@@ -1,6 +1,7 @@
 @import "./theme.css";
 @import "./subagent-pane.css";
 @import "./appearance-prefs.css";
+@import "./window-inactive.css";
 @import "./menu.css";
 @import "./dialog.css";
 
@@ -55,6 +56,7 @@ pre {
 /* Scrollbar styling */
 ::-webkit-scrollbar {
 	width: var(--app-scrollbar-width);
+	height: var(--app-scrollbar-width);
 }
 
 ::-webkit-scrollbar-track {
@@ -383,8 +385,8 @@ pre {
 	   left edge of the rows' icon slot. */
 	margin: 0;
 	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
 	letter-spacing: 0.01em;
 	font-weight: var(--weight-control);
 }
@@ -403,8 +405,8 @@ pre {
 	padding: 0 var(--frame-row-padding);
 	border-radius: var(--frame-row-radius);
 	text-align: left;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	color: var(--sidebar-foreground);
 	cursor: pointer;
 }
@@ -463,8 +465,8 @@ pre {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	font-weight: var(--weight-text);
 }
 .conversation-row-state {
@@ -475,14 +477,6 @@ pre {
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
-}
-.conversation-age {
-	opacity: 0;
-	transition: opacity var(--dur-quick);
-}
-.conversations button:hover .conversation-age,
-.conversations button:focus-visible .conversation-age {
-	opacity: 1;
 }
 /* The three starters: a centred group of 320 by 40 rows, 12 apart, 24 under the heading. Each has a hairline
    edge, no fill at rest and a faint one under the pointer, its icon 12 in and its label 8 after the icon. A
@@ -893,7 +887,7 @@ pre {
 	height: 6px;
 	flex: none;
 	border-radius: 50%;
-	background: var(--primary);
+	background: var(--running);
 	animation: status-pulse 1.5s ease-in-out infinite;
 }
 .working {
@@ -1568,8 +1562,6 @@ pre {
 	border-radius: var(--radius-card);
 	background: var(--muted);
 	padding: 0.8rem 0.9rem;
-	scrollbar-width: thin;
-	scrollbar-color: color-mix(in srgb, var(--border) 78%, transparent) transparent;
 }
 
 .chat-markdown pre code {
@@ -1580,15 +1572,6 @@ pre {
 	padding: 0;
 }
 
-.chat-markdown pre::-webkit-scrollbar {
-	height: 7px;
-}
-
-.chat-markdown pre::-webkit-scrollbar-thumb {
-	border-radius: var(--radius-pill);
-	background: color-mix(in srgb, var(--border) 78%, transparent);
-}
-
 .chat-markdown .chat-markdown-codeblock-header {
 	display: flex;
 	align-items: center;
@@ -1597,7 +1580,6 @@ pre {
 	min-height: 36px;
 	padding: 4px 8px 4px 14px;
 	border-bottom: 1px solid var(--border);
-	background: color-mix(in srgb, var(--foreground) 3%, transparent);
 	color: color-mix(in srgb, var(--contrast-foreground) 72%, transparent);
 }
 .chat-markdown .chat-markdown-codeblock {
@@ -1670,8 +1652,6 @@ pre {
 	overscroll-behavior-x: contain;
 	border: 1px solid var(--border);
 	border-radius: var(--radius-card);
-	scrollbar-width: thin;
-	scrollbar-color: color-mix(in srgb, var(--border) 78%, transparent) transparent;
 }
 .chat-markdown .table-scroll:focus-visible {
 	background-color: var(--focus-tint);

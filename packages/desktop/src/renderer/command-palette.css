@@ -36,8 +36,8 @@
 	color: var(--foreground);
 	box-shadow: var(--shadow-dialog);
 	font-family: var(--font-sans);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	outline: none;
 	opacity: 1;
 	transform: translateY(0) scale(1);
@@ -110,8 +110,6 @@
 	overflow-x: hidden;
 	overflow-y: auto;
 	overscroll-behavior: contain;
-	scrollbar-width: thin;
-	scrollbar-color: var(--app-scrollbar-thumb) transparent;
 	padding: 8px var(--palette-list-inset);
 	outline: none;
 }
@@ -128,8 +126,8 @@
 	padding: 0 var(--palette-row-inset);
 	margin-bottom: var(--palette-caption-gap);
 	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
 	font-weight: var(--weight-text);
 }
 .command-palette-item {

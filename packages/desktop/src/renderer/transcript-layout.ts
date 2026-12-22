@@ -1,5 +1,7 @@
 import type { ThreadState, TimelineEntry } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
+import { isDecisionTool } from './decision-model.js'
+import { isTaskEntry, isToolLoadEntry } from './plan-row.js'
 import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
 import { savedSkillOfTool } from './skill-save-card-model.js'
 import { type ThreadStep, threadPhrase } from './thread-tool-words.js'
@@ -12,8 +14,12 @@ import {
 
 export interface TranscriptSegment {
 	user: TimelineEntry[]
+	/** One run of the model's steps: its actions and thoughts since it last wrote. */
 	activity: TimelineEntry[]
+	/** What stands on the screen under that run, in order: the messages the model wrote, and cards. */
 	answer: TimelineEntry[]
+	/** The part of `answer` that closes the reply. The rest are notes written while it worked. */
+	closing: TimelineEntry[]
 	/** The execution turn this stretch belongs to; a woken turn is merged into the turn before it. */
 	turn?: number
 }
@@ -223,11 +229,12 @@ export function actionRunLabel(
 	actions: RunAction[],
 	live: boolean,
 	full = false,
-	failedCommands = 0,
+	failures = 0,
 ): string {
 	const subjects = new Map<RunCategory, Set<string>>()
 	const counts = new Map<RunCategory, number>()
 	let declined = 0
+	let skipped = 0
 	const skillNames = new Set<string>()
 	const withSkill = actions.some((action) => action.kind === 'skill' && action.state !== 'declined')
 	for (const action of actions) {
@@ -236,6 +243,19 @@ export function actionRunLabel(
 			declined += 1
 			continue
 		}
+		if (action.state === 'skipped') {
+			skipped += 1
+			continue
+		}
+		// A command or a subagent that failed did run. Anything else that failed changed and read
+		// nothing, so it is not counted as done.
+		if (
+			action.state === 'failed' &&
+			!action.finished &&
+			action.kind !== 'command' &&
+			action.kind !== 'delegate'
+		)
+			continue
 		// Beside a skill, files it made and changed are one count: "wrote 1 file".
 		const category: RunCategory = action.finished
 			? action.finished === 'command'
@@ -284,8 +304,16 @@ export function actionRunLabel(
 	}
 	// A folded run must not read as all done when some of it failed.
 	if (declined) phrases.push(declined === 1 ? 'declined an action' : `declined ${declined} actions`)
+	if (skipped) phrases.push(skipped === 1 ? 'skipped an action' : `skipped ${skipped} actions`)
 	// The count is the header's own (`turnAttention`), so a label and a header never disagree.
-	if (failedCommands) phrases.push(`${failedCommands} failed`)
+	if (failures)
+		phrases.push(
+			phrases.length
+				? `${failures} failed`
+				: failures === 1
+					? '1 action failed'
+					: `${failures} actions failed`,
+		)
 	const text = phrases.join(', ')
 	return text.charAt(0).toUpperCase() + text.slice(1)
 }
@@ -331,7 +359,55 @@ export function splitActivity(
 	return parts
 }
 
-/** Group activity only when the admitted events actually distinguish it. */
+/**
+ * The messages written while the work went on: tagged as a progress note, or followed by an action
+ * before the person spoke again. Keeping the task list and loading a tool are bookkeeping, so a
+ * message followed only by those is still the answer.
+ */
+function progressNotes(thread: ThreadState, entries: TimelineEntry[]): Set<TimelineEntry> {
+	const notes = new Set<TimelineEntry>()
+	let followed = false
+	for (let index = entries.length - 1; index >= 0; index--) {
+		const entry = entries[index] as TimelineEntry
+		if (entry.kind === 'message') {
+			const message = thread.messages[entry.index]
+			if (message?.role === 'user') followed = false
+			else if (followed || message?.phase === 'commentary') notes.add(entry)
+		} else if (entry.kind === 'reasoning') {
+			if (thread.reasoning[entry.id]?.text.trim()) followed = true
+		} else if (entry.kind === 'tool') {
+			const tool = thread.tools[entry.id]
+			// A card stands beside the reply; it does not turn the words before it into a note.
+			if (
+				tool &&
+				!isCardTool(tool) &&
+				!isTaskEntry(thread, entry) &&
+				!isToolLoadEntry(thread, entry)
+			)
+				followed = true
+		}
+	}
+	return notes
+}
+
+/**
+ * A saved skill, a created task or a workflow run is a card the person should see, so it stays out
+ * of the folded work, and so does a question or a plan they decided on. A subagent the reply
+ * started is not a card: it is one more row of the work.
+ */
+function isCardTool(tool: ThreadState['tools'][string]): boolean {
+	return Boolean(
+		isDecisionTool(tool) ||
+			savedSkillOfTool(tool) ||
+			scheduleCreatedOfTool(tool) ||
+			isWorkflowTool(tool),
+	)
+}
+
+/**
+ * A turn as the screen reads it: what the model wrote stays where it wrote it, and each run of its
+ * steps between two messages is one group of work.
+ */
 export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 	const groups = new Map<number, TimelineEntry[]>()
 	for (const entry of thread.timeline) {
@@ -340,58 +416,52 @@ export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 		groups.set(entry.turn, entries)
 	}
 	const built = [...groups].map(([turn, entries]) => {
+		const notes = progressNotes(thread, entries)
+		// The first call that keeps the task list is where the plan is drawn; the later ones show nothing.
+		const planAt = entries.find((entry) => isTaskEntry(thread, entry))
 		const segments: TranscriptSegment[] = []
 		let user: TimelineEntry[] = []
-		let work: TimelineEntry[] = []
+		let activity: TimelineEntry[] = []
+		let answer: TimelineEntry[] = []
 		const append = () => {
-			if (!user.length && !work.length) return
-			const hasActivity = work.some(
-				(entry) => entry.kind !== 'message' || thread.messages[entry.index]?.phase === 'commentary',
-			)
-			if (!hasActivity) {
-				segments.push({ user, activity: [], answer: work, turn })
-			} else {
-				// An answer is a suffix: never move it across a later thought/tool event.
-				let split = work.length
-				while (split > 0) {
-					const entry = work[split - 1]
-					if (entry?.kind !== 'message') break
-					const message = thread.messages[entry.index]
-					if (!message || message.role !== 'assistant' || message.phase === 'commentary') break
-					split -= 1
-				}
-				segments.push({ user, activity: work.slice(0, split), answer: work.slice(split), turn })
-			}
+			if (!user.length && !activity.length && !answer.length) return
+			const closing = answer.filter((entry) => !notes.has(entry))
+			segments.push({ user, activity, answer, closing, turn })
 			user = []
-			work = []
+			activity = []
+			answer = []
 		}
 		for (const entry of entries) {
 			if (entry.kind === 'message' && thread.messages[entry.index]?.role === 'user') {
-				if (work.length) append()
+				if (activity.length || answer.length) append()
 				user.push(entry)
+				continue
+			}
+			if (entry.kind === 'message') {
+				const message = thread.messages[entry.index]
+				if (message?.text.trim() || message?.attachments?.length) answer.push(entry)
+				continue
+			}
+			if (entry.kind === 'shortened') {
+				append()
+				segments.push({ user: [], activity: [], answer: [entry], closing: [], turn })
 				continue
 			}
 			if (entry.kind === 'tool') {
 				const tool = thread.tools[entry.id]
 				if (!tool) continue
-				// A saved skill, a created task or a workflow run is a card the person should see, so it
-				// stays out of the folded work. A subagent the reply started is not a card: it is one more
-				// row of the work, so the rows of a stretch of work are one group.
-				if (savedSkillOfTool(tool) || scheduleCreatedOfTool(tool) || isWorkflowTool(tool)) {
-					if (work.length || user.length) append()
-					segments.push({ user: [], activity: [], answer: [entry], turn })
+				if (isCardTool(tool)) {
+					append()
+					segments.push({ user: [], activity: [], answer: [entry], closing: [entry], turn })
 					continue
 				}
-				work.push(entry)
+			} else if (!thread.reasoning[entry.id]?.text.trim() && !thread.reasoning[entry.id]?.kept)
 				continue
-			}
-			if (entry.kind === 'reasoning') {
-				if (thread.reasoning[entry.id]?.text.trim() || thread.reasoning[entry.id]?.kept)
-					work.push(entry)
-				continue
-			}
-			const message = thread.messages[entry.index]
-			if (message?.text.trim() || message?.attachments?.length) work.push(entry)
+			// Work that shows under a message starts the next run; a row nobody sees does not split one.
+			const unseen =
+				isToolLoadEntry(thread, entry) || (isTaskEntry(thread, entry) && entry !== planAt)
+			if (answer.length && !unseen) append()
+			activity.push(entry)
 		}
 		append()
 		return { turn, segments }
@@ -420,8 +490,13 @@ export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 		lastTurn,
 		segments,
 		user: segments.flatMap((segment) => segment.user),
-		activity: segments.flatMap((segment) => segment.activity),
-		answer: segments.flatMap((segment) => segment.answer),
+		// The turn as a whole: everything done or noted on the way, and the reply it came to.
+		activity: segments.flatMap((segment) => [
+			...segment.activity,
+			...segment.answer.filter((entry) => !segment.closing.includes(entry)),
+		]),
+		answer: segments.flatMap((segment) => segment.closing),
+		closing: segments.flatMap((segment) => segment.closing),
 	}))
 }
 
@@ -508,6 +583,8 @@ export function stoppedWorkSummary(thread: ThreadState): string | undefined {
 		if (entry.kind !== 'tool' || entry.turn !== thread.turn) continue
 		const tool = thread.tools[entry.id]
 		if (!tool) continue
+		// A question set aside or a plan sent back is the person's choice, not an action that failed.
+		if (tool.facts?.kind === 'questions' || tool.facts?.kind === 'plan') continue
 		if (tool.status === 'pending' || tool.historicalStatus === 'skipped') unfinished++
 		else if (tool.status === 'failed') failed++
 		else finished++
@@ -620,8 +697,8 @@ export function dateSeparatorLabel(at: number, locale?: string | string[]): stri
 }
 
 /**
- * Whether a Worked block is open: the person's saved choice always wins; without one it is open
- * while the reply is being written and folds to its "Worked for" line when the reply ends.
+ * Whether a run of work is open: the person's saved choice always wins; without one it is open only
+ * while `live` asks for it.
  */
 export function workBlockOpen(saved: boolean | undefined, live: boolean): boolean {
 	return saved ?? live
@@ -658,8 +735,11 @@ export function replyClock(
 	live: boolean,
 ): ReplyClock | undefined {
 	if (live) return undefined
-	// A steering message ends the earlier segment; only the reply's last segment closes it.
-	const answer = group.segments.at(-1)?.answer ?? []
+	// A steering message ends the earlier part; only what answers the newest message closes the reply.
+	let from = 0
+	for (let index = 0; index < group.segments.length; index++)
+		if (group.segments[index]?.user.length) from = index
+	const answer = group.segments.slice(from).flatMap((segment) => segment.closing)
 	for (let index = answer.length - 1; index >= 0; index--) {
 		const entry = answer[index]
 		const message = entry?.kind === 'message' ? thread.messages[entry.index] : undefined

@@ -1,6 +1,7 @@
 import { type RefObject, useLayoutEffect, useRef } from 'react'
 import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/projection.js'
 import { COMPACTING_TEXT, compactedText } from './context-ring.js'
+import { isDecisionTool } from './decision-model.js'
 import { reducedMotion } from './motion-setting.js'
 import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
@@ -8,6 +9,7 @@ import {
 	actionRunLabel,
 	elapsedLabel,
 	runActionOf,
+	thoughtLabel,
 	transcriptOutcome,
 	turnDurationMs,
 } from './transcript-layout.js'
@@ -137,10 +139,10 @@ export function statedStage(text: string, finished: boolean): string | undefined
 	return sentence ? clipStage(sentence) : undefined
 }
 
-/** The entries a person can see in this turn, in order. */
-function drawnEntries(thread: ThreadState): TimelineEntry[] {
-	return thread.timeline.filter((entry) => {
-		if (entry.turn !== thread.turn) return false
+/** What the person can see of the model's work and words in this turn, in order. */
+function drawnEntries(thread: ThreadState): Exclude<TimelineEntry, { kind: 'shortened' }>[] {
+	return thread.timeline.filter((entry): entry is Exclude<TimelineEntry, { kind: 'shortened' }> => {
+		if (entry.turn !== thread.turn || entry.kind === 'shortened') return false
 		if (entry.kind === 'tool') return Boolean(thread.tools[entry.id])
 		if (entry.kind === 'reasoning') return Boolean(thread.reasoning[entry.id]?.text.trim())
 		const message = thread.messages[entry.index]
@@ -298,10 +300,35 @@ export function turnStepCount(thread: ThreadState, turn: number): number {
 			entry.turn === turn &&
 			entry.kind === 'tool' &&
 			!isTaskEntry(thread, entry) &&
-			!isToolLoadEntry(thread, entry)
+			!isToolLoadEntry(thread, entry) &&
+			!isDecisionEntry(thread, entry)
 		)
 			steps++
 	return steps
+}
+
+function isDecisionEntry(thread: ThreadState, entry: TimelineEntry): boolean {
+	if (entry.kind !== 'tool') return false
+	const tool = thread.tools[entry.id]
+	return Boolean(tool && isDecisionTool(tool))
+}
+
+/** The actions among `entries` in the words of a group of steps; a refused one only when asked for. */
+function sentenceOf(
+	thread: ThreadState,
+	entries: readonly TimelineEntry[],
+	declined = false,
+): string {
+	const actions = entries.flatMap((entry) => {
+		if (entry.kind !== 'tool' || isTaskEntry(thread, entry) || isToolLoadEntry(thread, entry))
+			return []
+		// A question or a plan has its own row outside the work; the sentence does not count it.
+		if (isDecisionEntry(thread, entry)) return []
+		const presentation = toolTranscriptPresentation(thread, entry.id)
+		if (!presentation || (!declined && presentation.state === 'declined')) return []
+		return [runActionOf(presentation)]
+	})
+	return actions.length ? actionRunLabel(actions, false) : ''
 }
 
 /**
@@ -310,19 +337,42 @@ export function turnStepCount(thread: ThreadState, turn: number): number {
  * Empty when the turn took no action.
  */
 export function turnSentence(thread: ThreadState, turn: number): string {
-	const actions = thread.timeline.flatMap((entry) => {
-		if (
-			entry.turn !== turn ||
-			entry.kind !== 'tool' ||
-			isTaskEntry(thread, entry) ||
-			isToolLoadEntry(thread, entry)
-		)
-			return []
-		const presentation = toolTranscriptPresentation(thread, entry.id)
-		if (!presentation || presentation.state === 'declined') return []
-		return [runActionOf(presentation)]
-	})
-	return actions.length ? actionRunLabel(actions, false) : ''
+	return sentenceOf(
+		thread,
+		thread.timeline.filter((entry) => entry.turn === turn),
+	)
+}
+
+/**
+ * The closed line of one run of steps among several: what that run did. The last run of a finished
+ * turn also carries what the turn came to, when it did not simply end well (`outcome`), and how long
+ * it took (`took`, for the tooltip).
+ */
+export function runParts(
+	thread: ThreadState,
+	turn: number,
+	entries: readonly TimelineEntry[],
+	last: boolean,
+): { text: string; added?: number; outcome?: string; took?: string } {
+	const thought = entries.find((entry) => entry.kind === 'reasoning')
+	const text =
+		sentenceOf(thread, entries) ||
+		sentenceOf(thread, entries, true) ||
+		(thought?.kind === 'reasoning'
+			? ((thread.reasoning[thought.id] && thoughtLabel(thread.reasoning[thought.id])) ?? 'Thought')
+			: 'Worked')
+	const added = turnChanges({ timeline: [...entries], tools: thread.tools }).get(turn)?.added
+	const parts = { text, ...(added ? { added } : {}) }
+	if (!last) return parts
+	const milliseconds = turnDurationMs(thread, turn)
+	const took =
+		milliseconds === undefined || milliseconds < 1000 ? undefined : elapsedLabel(milliseconds)
+	const label = turnActivityLabel(thread, turn)
+	return {
+		...parts,
+		...(took ? { took } : {}),
+		...(/^(Worked|Work details)/.test(label) ? {} : { outcome: label }),
+	}
 }
 
 /**
@@ -426,14 +476,16 @@ export function createTranscriptEntryMotion(node: HTMLElement) {
 	return {
 		update(thread: ThreadState, enabled = true) {
 			const entries = thread.timeline.filter((entry) =>
-				entry.kind === 'message'
-					? Boolean(
-							thread.messages[entry.index]?.text.trim() ||
-								thread.messages[entry.index]?.attachments?.length,
-						)
-					: entry.kind === 'reasoning'
-						? Boolean(thread.reasoning[entry.id]?.text.trim())
-						: Boolean(thread.tools[entry.id]),
+				entry.kind === 'shortened'
+					? true
+					: entry.kind === 'message'
+						? Boolean(
+								thread.messages[entry.index]?.text.trim() ||
+									thread.messages[entry.index]?.attachments?.length,
+							)
+						: entry.kind === 'reasoning'
+							? Boolean(thread.reasoning[entry.id]?.text.trim())
+							: Boolean(thread.tools[entry.id]),
 			)
 			const keys = entries.map(transcriptEntryKey)
 			const history = historyState(node)
@@ -728,9 +780,8 @@ export function liveStepMs(thread: ThreadState, now: number): number | undefined
 export const LIVE_STEPS_SHOWN = 2
 
 /**
- * The last actions of a live turn kept in view under the status line, and how many came before them.
- * The action the header names is left out, so a running step is drawn once; with nothing finished
- * there is no tail.
+ * The last actions of a live turn besides the one its line names, and how many came before them.
+ * The screen no longer draws this tail: what the model writes between steps is in view instead.
  */
 export function liveRecentSteps(
 	thread: ThreadState,

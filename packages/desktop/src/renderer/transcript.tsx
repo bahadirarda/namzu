@@ -23,6 +23,8 @@ import {
 import { AttachmentList } from './attachment-list.js'
 import { AttachmentSessionContext } from './attachment-picture.js'
 import { ReplySources } from './citation-pill.js'
+import { compactedText } from './context-ring.js'
+import { isDecisionTool } from './decision-model.js'
 import { type FinishedWork, finishedWorkBefore } from './finished-work-model.js'
 import { FinishedWorkRow } from './finished-work-row.js'
 import { FoldChevron } from './fold-chevron.js'
@@ -39,6 +41,7 @@ import { OutputChips, TurnOutputs, useTurnOutputCards } from './output-card.js'
 import { PalMessageReceipts, palMessageSends } from './pal-message-receipts.js'
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
+import { PersonText } from './person-text.js'
 import { PlanBox, PlanRow, PlanTouched } from './plan-row-view.js'
 import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
 import { ProviderNameContext } from './provider-name-context.js'
@@ -70,16 +73,14 @@ import { turnInputsUnchanged } from './transcript-memo.js'
 import {
 	foldParts,
 	livePhaseLabel,
-	liveRecentSteps,
 	liveStatus,
 	liveStep,
 	liveStepMs,
 	narrationBeingWritten,
+	runParts,
 	slowStepLabel,
 	transcriptEntryKey,
 	turnActiveMs,
-	turnActivityLabel,
-	turnSentence,
 	useTranscriptEntryMotion,
 	useTranscriptPhaseMotion,
 } from './transcript-motion.js'
@@ -137,6 +138,12 @@ function Entry({
 	/** The reply's action row is drawn after the cards the reply made, not here. */
 	footerBelow?: boolean
 }) {
+	if (entry.kind === 'shortened')
+		return (
+			<p className="transcript-shortened" data-transcript-entry-key={transcriptEntryKey(entry)}>
+				{compactedText(entry)}
+			</p>
+		)
 	if (entry.kind === 'tool') {
 		const tool = thread.tools[entry.id]
 		return tool ? (
@@ -177,6 +184,8 @@ function Entry({
 		return (
 			<div
 				className="message-part"
+				role={message.phase === 'commentary' ? 'group' : undefined}
+				aria-label={message.phase === 'commentary' ? 'Progress update' : undefined}
 				title={
 					quiet || !showTime ? timeDescription(message.time, timeRoleOf(message.role)) : undefined
 				}
@@ -222,12 +231,18 @@ function Entry({
 				/>
 			) : null}
 			{/* A message of attachments alone has no bubble. */}
-			{(message.text.trim() || message.role !== 'user') && (
+			{message.role === 'user' ? (
+				message.text.trim() && (
+					<MessageContent className="message-bubble">
+						<PersonText text={message.text} />
+					</MessageContent>
+				)
+			) : (
 				<MessageContent
-					className={message.role === 'user' ? 'message-bubble' : 'message-body'}
+					className="message-body"
 					text={message.text}
-					markdown={message.role === 'assistant'}
-					settled={settled && message.role === 'assistant'}
+					markdown
+					settled={settled}
 					afterBlock={afterBlock}
 				/>
 			)}
@@ -349,6 +364,7 @@ function ToolRun({
 	const states = presentations.map((item) => item.state)
 	const actions = presentations.map(runActionOf)
 	const attention = turnAttention(thread, entries)
+	const failures = attention.failedCommands + (attention.failedActions ?? 0)
 	const lookups = presentations.length > 0 && presentations.every((item) => item.kind === 'lookup')
 	const label = lookups
 		? toolGroupLabel(
@@ -358,9 +374,9 @@ function ToolRun({
 				active,
 				states,
 			)
-		: actionRunLabel(actions, live, false, attention.failedCommands)
+		: actionRunLabel(actions, live, false, failures)
 	// The short line hides some kinds; the tooltip lists them all.
-	const fullLabel = lookups ? label : actionRunLabel(actions, live, true, attention.failedCommands)
+	const fullLabel = lookups ? label : actionRunLabel(actions, live, true, failures)
 	const Icon = actionIcon(actionRunKind(actions))
 	// A run the person watched work stays open when it ends, however long it grew.
 	const watched = useRef(false)
@@ -419,7 +435,6 @@ function ActivityEntries({
 	workDisclosures,
 	onWorkDisclosureChange,
 	hiddenReasoningId,
-	streamingMessage,
 	foldSentence,
 }: {
 	entries: TimelineEntry[]
@@ -430,8 +445,6 @@ function ActivityEntries({
 	foldSentence?: string
 	/** The reasoning row the status line stands in for. */
 	hiddenReasoningId?: string
-	/** The narration message being written. */
-	streamingMessage?: number
 	workDisclosures?: WorkDisclosureChoices
 	onWorkDisclosureChange?: (key: string, open: boolean) => void
 }) {
@@ -447,15 +460,7 @@ function ActivityEntries({
 	)
 	return parts.map((part, index) => {
 		if ('entry' in part)
-			return (
-				<Entry
-					key={entryKey(part.entry)}
-					entry={part.entry}
-					thread={thread}
-					quiet
-					streaming={part.entry.kind === 'message' && part.entry.index === streamingMessage}
-				/>
-			)
+			return <Entry key={entryKey(part.entry)} entry={part.entry} thread={thread} quiet />
 		const first = part.run[0]
 		if (!first) return null
 		// One action is just its row; the summary starts at two.
@@ -482,6 +487,7 @@ export const SHOWN_ELAPSED_MS = 10_000
 
 function hasPublicActivity(entries: TimelineEntry[], thread: ThreadState): boolean {
 	return entries.some((entry) => {
+		if (entry.kind === 'shortened') return false
 		if (entry.kind === 'tool')
 			return Boolean(thread.tools[entry.id]) && !isToolLoadEntry(thread, entry)
 		if (entry.kind === 'reasoning')
@@ -491,11 +497,43 @@ function hasPublicActivity(entries: TimelineEntry[], thread: ThreadState): boole
 	})
 }
 
+/**
+ * Words of the model, a question or a plan put to the person, or a shortening: the run before it
+ * takes no more steps.
+ */
+function endsRun(thread: ThreadState, entry: TimelineEntry): boolean {
+	if (entry.kind === 'tool') {
+		const tool = thread.tools[entry.id]
+		return Boolean(tool && isDecisionTool(tool))
+	}
+	return entry.kind === 'message' || entry.kind === 'shortened'
+}
+
+/**
+ * Whether a run of work has rows of its own: loading a tool and keeping the plan are not, and a
+ * thought a relaunch restored without its text shows nothing.
+ */
+function hasRunRows(entries: TimelineEntry[], thread: ThreadState): boolean {
+	return entries.some((entry) => {
+		if (entry.kind === 'tool')
+			return (
+				Boolean(thread.tools[entry.id]) &&
+				!isToolLoadEntry(thread, entry) &&
+				!isTaskEntry(thread, entry)
+			)
+		return entry.kind === 'reasoning' && Boolean(thread.reasoning[entry.id]?.text.trim())
+	})
+}
+
+/** One run of the model's steps: one line, closed once it is done, with its rows behind it. */
 function TurnActivity({
 	thread,
 	turn,
 	entries,
 	ownsTurnSummary,
+	sole,
+	folded,
+	drawsPlan,
 	disclosureKey,
 	workDisclosures,
 	onWorkDisclosureChange,
@@ -511,9 +549,16 @@ function TurnActivity({
 	/** The latest turn that touched the plan; only it draws the plan itself. */
 	planTurn?: number
 	onOpenTasks?: () => void
-	/** The reply text has started, so this work is done even though the turn is still running. */
+	/** The model has written since, so this run is done even though the turn is still running. */
 	answered: boolean
+	/** The turn's newest run: it holds the live line, and afterwards what the turn came to. */
 	ownsTurnSummary: boolean
+	/** The turn's only run, so its line can speak for the whole turn. */
+	sole: boolean
+	/** It has a line of its own; otherwise only the plan is drawn here. */
+	folded: boolean
+	/** The plan of this turn is drawn here. */
+	drawsPlan: boolean
 	disclosureKey?: string
 	workDisclosures?: WorkDisclosureChoices
 	onWorkDisclosureChange?: (key: string, open: boolean) => void
@@ -522,50 +567,37 @@ function TurnActivity({
 }) {
 	const live = thread.running && thread.stopReason === undefined && thread.turn === turn
 	// The task tools' rows fold into one plan row, drawn where the first of them was.
-	const planAt = entries.findIndex((entry) => isTaskEntry(thread, entry))
+	const planAt = drawsPlan ? entries.findIndex((entry) => isTaskEntry(thread, entry)) : -1
 	const planKey = workDisclosureKey(turn, 'plan')
-	// While the turn runs, its plan stands in the flow under the person's message, outside the fold;
-	// when the answer lands it folds into the work block.
-	// Only the block that owns the clock names the stage, and only until the answer starts.
+	// Only the newest run names the stage, and only until the model writes again.
 	const liveLine = live && ownsTurnSummary && !answered
 	const status = liveLine ? liveStatus(thread) : undefined
-	// It stays in the flow until every step is done, so a plan with steps left is not folded away by the reply.
-	const planOutside = ownsTurnSummary && planAt >= 0 && planTurn === turn && thread.tasks.length > 0
+	// The plan stands in the flow, outside the fold, so a plan with steps left is not folded away.
+	const planOutside = planAt >= 0 && planTurn === turn && thread.tasks.length > 0
 	const stage = status?.stage
-	const streamingMessage = status ? narrationBeingWritten(thread) : undefined
-	// Open while the reply is written, folded once it ends; a choice the person made always wins.
+	// Closed unless delegated work keeps it open; a choice the person made always wins.
 	const [chosenOpen, setChosenOpen] = useState<boolean>()
 	const controlled = !!disclosureKey && !!onWorkDisclosureChange
 	const savedOpen = disclosureKey ? workDisclosures?.[disclosureKey] : undefined
 	// While the turn is live the header is its one line: the step it is on in the kernel's words,
 	// or what the stage says when no action is running yet.
 	const step = liveLine ? liveStep(thread, entries) : undefined
-	// A finished turn's line says what the work was, then the time apart from it.
-	const fold = ownsTurnSummary && !live && !liveLine ? foldParts(thread, turn) : undefined
-	// The reply has started but the turn goes on (background work it waits for): the line says what
-	// the work was, as a finished turn's does, not a bare "Working" that points at nothing.
-	const workSentence =
-		ownsTurnSummary && live && !liveLine && answered ? turnSentence(thread, turn) : ''
+	// A finished turn with one run says what the whole turn was, then the time apart from it. A run
+	// among several says what that run did, and the last one what the turn came to.
+	const fold = ownsTurnSummary && sole && !live ? foldParts(thread, turn) : undefined
+	const run =
+		liveLine || fold ? undefined : runParts(thread, turn, entries, ownsTurnSummary && !live)
 	const baseLabel = liveLine
 		? (step?.label ?? stage?.text ?? 'Working')
-		: ownsTurnSummary
-			? live
-				? workSentence || turnActivityLabel(thread, turn)
-				: (fold?.text ?? '')
-			: 'Earlier work'
-	const attentionNow = attentionFlags(turnAttention(thread, entries))
-	// A failed, refused or skipped action of this turn is bad news that stays in view even while the line is the whole display.
-	const badStep =
-		liveLine &&
-		entries.some((entry) => {
-			if (entry.kind !== 'tool') return false
-			const state = toolTranscriptPresentation(thread, entry.id)?.state
-			return state === 'failed' || state === 'declined' || state === 'skipped'
-		})
-	// Bad news is said in the header, so a finished turn never looks fine while a command failed.
-	const flags = live ? [] : attentionNow
+		: ((fold ?? run)?.text ?? '')
+	const took = fold?.took ?? run?.took
+	const added = fold?.added ?? run?.added
+	const sentence = fold ? fold.sentence : Boolean(run)
+	// Bad news is said on the line, while the work runs and after it, so it never looks fine while a
+	// command failed. It opens nothing by itself: a first red test run is part of the work.
+	const flags = attentionFlags(turnAttention(thread, entries))
 	// The turn's clock leaves out the time it spent waiting for the person.
-	const activeMs = live && ownsTurnSummary ? turnActiveMs(thread, turn, now) : undefined
+	const activeMs = liveLine ? turnActiveMs(thread, turn, now) : undefined
 	// A clock on a line that has just begun is noise: it shows once the work has gone on for ten seconds.
 	const elapsed =
 		activeMs === undefined || activeMs < SHOWN_ELAPSED_MS ? undefined : elapsedLabel(activeMs)
@@ -588,33 +620,64 @@ function TurnActivity({
 		entries.some(
 			(entry) => entry.kind === 'tool' && thread.tools[entry.id]?.childStatus === 'running',
 		)
-	const blockOpen = workBlockOpen(
-		controlled ? savedOpen : chosenOpen,
-		live && !answered && (attentionNow.length > 0 || badStep || delegatedWork),
-	)
+	const blockOpen = workBlockOpen(controlled ? savedOpen : chosenOpen, liveLine && delegatedWork)
 	const setBlockOpen = (open: boolean) => {
 		if (disclosureKey && onWorkDisclosureChange) onWorkDisclosureChange(disclosureKey, open)
 		else setChosenOpen(open)
 	}
-	// While the block is folded under the live line, its last actions stay in view.
-	const recent = liveLine && !blockOpen ? liveRecentSteps(thread, entries) : undefined
+	const rows = {
+		thread,
+		turn,
+		// A run the model has written after takes no more actions, though its turn still works.
+		turnLive: liveLine,
+		workDisclosures,
+		onWorkDisclosureChange,
+		hiddenReasoningId: status?.hiddenReasoningId,
+	}
+	const plan =
+		planTurn === turn ? (
+			<PlanRow
+				tasks={thread.tasks}
+				turnLive={live}
+				open={planKey ? workDisclosures?.[planKey] : undefined}
+				onOpenChange={
+					planKey && onWorkDisclosureChange
+						? (open) => onWorkDisclosureChange(planKey, open)
+						: undefined
+				}
+				onOpenTasks={onOpenTasks}
+			/>
+		) : (
+			<PlanTouched />
+		)
+	const planBox = planOutside && (
+		<PlanBox tasks={thread.tasks} turnLive={live} onOpenTasks={onOpenTasks} />
+	)
+	if (!folded)
+		return (
+			<>
+				{planBox}
+				{planAt >= 0 && !planOutside && plan}
+				<RedirectNotes thread={thread} entries={entries} />
+			</>
+		)
 	return (
 		<>
-			{planOutside && <PlanBox tasks={thread.tasks} turnLive={live} onOpenTasks={onOpenTasks} />}
+			{planBox}
 			<Collapsible
 				className="turn-activity"
-				// Fold when the answer arrives, not after it: folding later shrinks the page under a reader at the end.
-				// The work stays behind the line unless something failed or was refused: that stays in view.
+				// Fold when the model writes, not after it: folding later shrinks the page under a reader at the end.
 				open={blockOpen}
 				onOpenChange={setBlockOpen}
 				data-activity-turn={turn}
-				// No choice yet, so any fold is the work finishing: it settles at once, in the same frame the answer lands.
+				// No choice yet, so any fold is the work finishing: it settles at once, in the same frame the words land.
 				data-automatic={(controlled ? savedOpen : chosenOpen) === undefined ? '' : undefined}
 			>
 				<CollapsibleTrigger
 					className="activity-trigger"
 					aria-label={[
-						elapsed ? `${label} for ${elapsed}` : fold?.took ? `${label} · ${fold.took}` : label,
+						elapsed ? `${label} for ${elapsed}` : took ? `${label} · ${took}` : label,
+						...(run?.outcome ? [run.outcome] : []),
 						...flags.map((flag) => flag.text),
 					].join('. ')}
 					title={
@@ -622,13 +685,13 @@ function TurnActivity({
 							? 'How long this work took'
 							: live
 								? undefined
-								: [timeDescription(savedTime), fold?.took ? `Took ${fold.took}` : undefined]
+								: [timeDescription(savedTime), took ? `Took ${took}` : undefined]
 										.filter(Boolean)
 										.join('. ') || undefined
 					}
 					data-duration-source={savedDuration ? 'recorded-runtime' : undefined}
-					data-live={live ? '' : undefined}
-					data-sentence={fold?.sentence || workSentence ? '' : undefined}
+					data-live={liveLine ? '' : undefined}
+					data-sentence={sentence ? '' : undefined}
 				>
 					<span className="activity-text">
 						{liveLine && (
@@ -640,21 +703,22 @@ function TurnActivity({
 						<PhaseLabel label={label} animate={animate} />
 						{/* Owner decision (2026-12-06): one time on the line, the turn's total; a running
 						    step has no clock of its own. */}
-						{elapsed && (
-							<span className="turn-activity-elapsed">
-								{liveLine || workSentence ? `· ${elapsed}` : `for ${elapsed}`}
-							</span>
-						)}
+						{elapsed && <span className="turn-activity-elapsed">· {elapsed}</span>}
 						{fold?.duration && (
 							<span className="turn-activity-elapsed" aria-hidden="true">
 								· {fold.duration}
 							</span>
 						)}
-						{fold?.added ? (
+						{added ? (
 							<span className="turn-activity-added" data-tone="added">
-								+{fold.added}
+								+{added}
 							</span>
 						) : null}
+						{run?.outcome && (
+							<span className="turn-activity-elapsed" aria-hidden="true">
+								· {run.outcome}
+							</span>
+						)}
 						<AttentionFlags flags={flags} />
 					</span>
 					<FoldChevron />
@@ -664,80 +728,36 @@ function TurnActivity({
 						<div className="activity-block">
 							{planAt < 0 || planOutside ? (
 								<ActivityEntries
-									foldSentence={fold?.sentence ? fold.text : undefined}
+									{...rows}
 									entries={entries}
-									thread={thread}
-									turn={turn}
-									turnLive={live}
-									workDisclosures={workDisclosures}
-									onWorkDisclosureChange={onWorkDisclosureChange}
-									hiddenReasoningId={status?.hiddenReasoningId}
-									streamingMessage={streamingMessage}
+									foldSentence={fold?.sentence ? fold.text : run?.text}
 								/>
 							) : (
 								<>
-									<ActivityEntries
-										entries={entries.slice(0, planAt)}
-										thread={thread}
-										turn={turn}
-										turnLive={live}
-										workDisclosures={workDisclosures}
-										onWorkDisclosureChange={onWorkDisclosureChange}
-										hiddenReasoningId={status?.hiddenReasoningId}
-										streamingMessage={streamingMessage}
-									/>
-									{planTurn === turn ? (
-										<PlanRow
-											tasks={thread.tasks}
-											turnLive={live}
-											open={planKey ? workDisclosures?.[planKey] : undefined}
-											onOpenChange={
-												planKey && onWorkDisclosureChange
-													? (open) => onWorkDisclosureChange(planKey, open)
-													: undefined
-											}
-											onOpenTasks={onOpenTasks}
-										/>
-									) : (
-										<PlanTouched />
-									)}
-									<ActivityEntries
-										entries={entries.slice(planAt)}
-										thread={thread}
-										turn={turn}
-										turnLive={live}
-										workDisclosures={workDisclosures}
-										onWorkDisclosureChange={onWorkDisclosureChange}
-										hiddenReasoningId={status?.hiddenReasoningId}
-										streamingMessage={streamingMessage}
-									/>
+									<ActivityEntries {...rows} entries={entries.slice(0, planAt)} />
+									{plan}
+									<ActivityEntries {...rows} entries={entries.slice(planAt)} />
 								</>
 							)}
 						</div>
 					</div>
 				</CollapsiblePanel>
 			</Collapsible>
-			{recent && recent.shown.length > 0 && (
-				<div className="live-steps" data-live-steps="">
-					{recent.more > 0 && (
-						<button type="button" className="live-steps-more" onClick={() => setBlockOpen(true)}>
-							{recent.more} more {recent.more === 1 ? 'step' : 'steps'}
-						</button>
-					)}
-					{recent.shown.map((entry) => (
-						<Entry key={entryKey(entry)} entry={entry} thread={thread} quiet />
-					))}
-				</div>
-			)}
-			{redirectNotes(thread, entries).map((note) => (
-				// What the person typed when they declined, so it is drawn as their own message.
-				<Message key={note.id} from="user" className="message user redirect-note">
-					<span className="redirect-note-lead">You asked Namzu to do this instead:</span>
-					<MessageContent className="message-bubble" text={note.text} />
-				</Message>
-			))}
+			<RedirectNotes thread={thread} entries={entries} />
 		</>
 	)
+}
+
+/** What the person typed when they declined, so it is drawn as their own message. */
+function RedirectNotes({ thread, entries }: { thread: ThreadState; entries: TimelineEntry[] }) {
+	return redirectNotes(thread, entries).map((note) => (
+		<Message key={note.id} from="user" className="message user redirect-note">
+			<span className="redirect-note-lead">You asked Namzu to do this instead:</span>
+			<MessageContent className="message-bubble">
+				<PersonText text={note.text} />
+			</MessageContent>
+		</Message>
+	))
 }
 
 /** The words a person typed when they declined a change and said what to do instead. */
@@ -752,18 +772,38 @@ export function redirectNotes(
 	})
 }
 
+/**
+ * Says a new failure or refusal of the running turn to a screen reader, wherever focus is: the
+ * flag on the work line is silent until someone goes there. Apart from the step's words and the
+ * clock, so it speaks only when the flags change.
+ */
+function FailureAnnouncement({ thread }: { thread: ThreadState }) {
+	const flags =
+		thread.running && thread.stopReason === undefined
+			? attentionFlags(
+					turnAttention(
+						thread,
+						thread.timeline.filter((entry) => entry.turn === thread.turn),
+					),
+				)
+			: []
+	return (
+		<output className="transcript-visually-hidden" aria-live="polite">
+			{flags.map((flag) => flag.text).join('. ')}
+		</output>
+	)
+}
+
 function LiveStatus({
 	thread,
 	animate,
 	now,
 	visuallyHidden,
-	showElapsed,
 }: {
 	thread: ThreadState
 	animate: boolean
 	now: number
 	visuallyHidden: boolean
-	showElapsed: boolean
 }) {
 	const phase = threadPhase(thread)
 	// With no work header above it, a running action is named in the status itself.
@@ -813,7 +853,7 @@ function LiveStatus({
 			<span className="working-label transcript-phase-label" aria-hidden="true">
 				<span className="transcript-phase-text">{label ?? retained.current}</span>
 			</span>
-			{total !== undefined && showElapsed && !visuallyHidden && (
+			{total !== undefined && !visuallyHidden && (
 				<span className="working-elapsed" aria-hidden="true">
 					{elapsedLabel(total)}
 				</span>
@@ -941,13 +981,12 @@ const TurnGroupView = memo(function TurnGroupView({
 	const failure = described && unsentTurn ? withoutSavedClaim(described) : described
 	const retry = turn?.stopReason === 'error' && failure?.actions.includes('try-again')
 	const clock = replyClock(thread, group, live)
-	const answerMessages = group.segments
-		.flatMap((segment) => segment.answer)
-		.flatMap((entry) =>
-			entry.kind === 'message'
-				? [{ index: entry.index, text: thread.messages[entry.index]?.text ?? '' }]
-				: [],
-		)
+	// A file's card hangs under the reply that came to it, never under a note written on the way.
+	const answerMessages = group.closing.flatMap((entry) =>
+		entry.kind === 'message'
+			? [{ index: entry.index, text: thread.messages[entry.index]?.text ?? '' }]
+			: [],
+	)
 	const outputs = useTurnOutputCards(thread, group.turn, changes, answerMessages)
 	// Owner decision (2026-12-06): with cards under the reply, its action row comes after them. Chips sit inside the reply, so they do not move it.
 	const footerBelow =
@@ -969,7 +1008,6 @@ const TurnGroupView = memo(function TurnGroupView({
 		actions,
 		clock,
 		footerBelow,
-		live,
 		animate,
 		now,
 		planTurn,
@@ -1073,7 +1111,6 @@ function replyColumns({
 	actions,
 	clock,
 	footerBelow,
-	live,
 	animate,
 	now,
 	planTurn,
@@ -1092,7 +1129,6 @@ function replyColumns({
 	actions: Record<string, ReactNode>
 	clock: ReturnType<typeof replyClock>
 	footerBelow: boolean
-	live: boolean
 	animate: boolean
 	now: number
 	planTurn?: number
@@ -1104,6 +1140,14 @@ function replyColumns({
 	threadCards: boolean
 }): TranscriptColumn[] {
 	const clockEntry = clock?.at === 'answer' ? clock.entry : undefined
+	const streamingMessage = narrationBeingWritten(thread)
+	// Where each turn first touched its plan: the run that holds that call draws it.
+	const planEntries = new Map<number, TimelineEntry>()
+	for (const segment of group.segments)
+		for (const entry of segment.activity) {
+			const turn = segment.turn ?? group.turn
+			if (!planEntries.has(turn) && isTaskEntry(thread, entry)) planEntries.set(turn, entry)
+		}
 	const columns: TranscriptColumn[] = []
 	const push = (side: 'user' | 'assistant', piece: ColumnPiece) => {
 		const last = columns.at(-1)
@@ -1115,16 +1159,31 @@ function replyColumns({
 		const started = threadCards ? startedThreads(segment.activity, thread) : []
 		const suggested = threadCards ? suggestionsIn(segment.activity, thread) : []
 		if (started.length === 0 && suggested.length === 0)
-			return { started, suggested, entries: segment.activity, shown: true }
+			return { started, suggested, entries: segment.activity }
 		const carded = new Set([...started, ...suggested].map((item) => item.entry))
-		const entries = segment.activity.filter((entry) => !carded.has(entry))
-		const turn = segment.turn ?? group.turn
-		// While the turn runs its status line stays, whatever is left of the work behind it.
-		const running = thread.running && thread.stopReason === undefined && thread.turn === turn
-		return { started, suggested, entries, shown: running || hasPublicActivity(entries, thread) }
+		return { started, suggested, entries: segment.activity.filter((entry) => !carded.has(entry)) }
 	}
+	const turnOf = (segment: (typeof group.segments)[number]) => segment.turn ?? group.turn
+	const works = group.segments.map(workOf)
+	// A run whose every call is drawn as a card still holds the live line while its turn works.
+	const folded = group.segments.map((segment, index) => {
+		const work = works[index] as ReturnType<typeof workOf>
+		if (hasRunRows(work.entries, thread)) return true
+		const running =
+			thread.running && thread.stopReason === undefined && thread.turn === turnOf(segment)
+		const carded = work.started.length > 0 || work.suggested.length > 0
+		return running && carded && segment.answer.length === 0
+	})
+	// A thought a relaunch restored without its text keeps the turn's work line, when it has no other.
 	group.segments.forEach((segment, index) => {
-		const segmentTurn = segment.turn ?? group.turn
+		const another = group.segments.some(
+			(other, at) => folded[at] && turnOf(other) === turnOf(segment),
+		)
+		if (!another && works[index]?.entries.some((entry) => entry.kind === 'reasoning'))
+			folded[index] = true
+	})
+	group.segments.forEach((segment, index) => {
+		const segmentTurn = turnOf(segment)
 		const segmentKey = segment.user[0]
 			? entryKey(segment.user[0])
 			: segment.activity[0]
@@ -1144,9 +1203,10 @@ function replyColumns({
 					</Fragment>
 				),
 			})
-		const work = workOf(segment)
-		const carded = work.started.length > 0 || work.suggested.length > 0
-		if (work.shown && (carded || hasPublicActivity(segment.activity, thread)))
+		const work = works[index] as ReturnType<typeof workOf>
+		const drawsPlan = segment.activity.some((entry) => entry === planEntries.get(segmentTurn))
+		const redirected = redirectNotes(thread, work.entries).length > 0
+		if (folded[index] || drawsPlan || redirected)
 			push('assistant', {
 				key: `${segmentKey}:activity`,
 				node: (
@@ -1163,13 +1223,23 @@ function replyColumns({
 						workDisclosures={workDisclosures}
 						onWorkDisclosureChange={onWorkDisclosureChange}
 						ownsTurnSummary={
-							!group.segments.slice(index + 1).some((later) => {
-								if ((later.turn ?? group.turn) !== segmentTurn) return false
-								const after = workOf(later)
-								return after.shown && hasPublicActivity(later.activity, thread)
-							})
+							!group.segments.some(
+								(later, at) => at > index && folded[at] && turnOf(later) === segmentTurn,
+							)
 						}
-						answered={hasPublicActivity(segment.answer, thread)}
+						sole={
+							!group.segments.some(
+								(other, at) => at !== index && folded[at] && turnOf(other) === segmentTurn,
+							)
+						}
+						folded={folded[index] as boolean}
+						drawsPlan={drawsPlan}
+						answered={group.segments.some(
+							(later, at) =>
+								at >= index &&
+								turnOf(later) === segmentTurn &&
+								later.answer.some((entry) => endsRun(thread, entry)),
+						)}
 						animate={animate}
 						now={now}
 						planTurn={planTurn}
@@ -1224,7 +1294,10 @@ function replyColumns({
 			const finished = entry.kind === 'message' ? finishedBefore.get(entry.index) : undefined
 			push('assistant', {
 				key: entryKey(entry),
-				...(entry.kind === 'message' && thread.messages[entry.index]?.role === 'assistant'
+				// The reply's one action row follows its answer, never a note written on the way.
+				...(entry.kind === 'message' &&
+				thread.messages[entry.index]?.role === 'assistant' &&
+				segment.closing.includes(entry)
 					? { text: entry }
 					: {}),
 				node: (
@@ -1240,6 +1313,7 @@ function replyColumns({
 							thread={thread}
 							action={actions[entryKey(entry)]}
 							part
+							streaming={entry.kind === 'message' && entry.index === streamingMessage}
 							chips={
 								entry.kind === 'message' ? outputs.chips.byMessage.get(entry.index) : undefined
 							}
@@ -1473,24 +1547,21 @@ export function Transcript({
 		[timeline, tools, showsChanges],
 	)
 	const separators = dateSeparators ? separatorTimes(groups, thread) : new Map<string, number>()
-	const hasLiveActivity =
-		thread.running &&
-		groups.some(
-			(group) =>
-				group.turn === thread.turn &&
-				group.segments.some((segment) => hasPublicActivity(segment.activity, thread)),
-		)
-	// The status line below is the one place the live step is said, unless the work header already
-	// says it: that is only so while the turn has work to show and no reply text has started.
+	// The status line below is the one place the live step is said, unless the newest run's line
+	// already says it: that is only so while the model has written nothing since.
 	const headerSaysStep =
 		thread.running &&
 		thread.stopReason === undefined &&
 		groups.some((group) => {
-			if (group.turn !== thread.turn) return false
-			const owner = [...group.segments]
-				.reverse()
-				.find((segment) => hasPublicActivity(segment.activity, thread))
-			return owner !== undefined && !hasPublicActivity(owner.answer, thread)
+			const own = group.segments.filter((segment) => (segment.turn ?? group.turn) === thread.turn)
+			let newest = -1
+			own.forEach((segment, index) => {
+				if (hasRunRows(segment.activity, thread)) newest = index
+			})
+			return (
+				newest >= 0 &&
+				!own.slice(newest).some((segment) => segment.answer.some((entry) => endsRun(thread, entry)))
+			)
 		})
 	const visuallyHidden = headerSaysStep
 	const [now, setNow] = useState(Date.now)
@@ -1590,13 +1661,8 @@ export function Transcript({
 						onEditingChange={onPendingEditingChange ?? (() => {})}
 					/>
 				)}
-				<LiveStatus
-					thread={thread}
-					animate={animate}
-					now={now}
-					visuallyHidden={visuallyHidden}
-					showElapsed={!hasLiveActivity}
-				/>
+				<LiveStatus thread={thread} animate={animate} now={now} visuallyHidden={visuallyHidden} />
+				<FailureAnnouncement thread={thread} />
 				{thread.mediaNotice && (
 					<output className="notice" data-media-notice>
 						{thread.mediaNotice}

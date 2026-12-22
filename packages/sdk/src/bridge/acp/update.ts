@@ -207,16 +207,20 @@ export function toAcpSessionUpdate(
 				// The runtime already presented the result with its real input and
 				// data. Older producers may only carry text; keep that fallback.
 				status: event.isError === true ? 'failed' : 'completed',
+				...(event.skipped ? { skipped: true as const } : {}),
 				...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
 				...(facts?.kind === 'delegate' ? childFields(facts) : {}),
 				...(facts === undefined ? {} : { facts }),
 				...(attachments ? { attachments } : {}),
-				view:
-					event.presentation ??
-					presenter.presentResult(event.toolName, undefined, {
-						success: event.isError !== true,
-						output: typeof event.result === 'string' ? event.result : String(event.result ?? ''),
-					}),
+				// A skipped call has no result of its own to present: the tool's words for a success
+				// would claim it ran.
+				view: event.skipped
+					? { kind: 'generic', label: `Skipped ${event.toolName}` }
+					: (event.presentation ??
+						presenter.presentResult(event.toolName, undefined, {
+							success: event.isError !== true,
+							output: typeof event.result === 'string' ? event.result : String(event.result ?? ''),
+						})),
 			} satisfies AcpSessionUpdate
 			if (
 				(facts?.kind === 'search' || facts?.kind === 'list') &&

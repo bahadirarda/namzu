@@ -13,6 +13,7 @@ import {
 import { backgroundNote } from './background-tasks-model.js'
 import { ComputerFrameThumb, ToolImageAttachment } from './computer-frame-thumb.js'
 import { CopyButton } from './copy-button.js'
+import { DecisionRow } from './decision-row.js'
 import { RowAction } from './finished-work-row.js'
 import {
 	ChevronRightIcon,
@@ -93,6 +94,19 @@ function focusVisible(target: HTMLElement): boolean {
 }
 
 /** The verb of a row's words stands apart so the open block can mute it: "Read" in "Read notes.txt". */
+/**
+ * How the headlines the app writes open when they already say how a row ended: "Couldn’t edit x",
+ * "Cancelled read of x", "Command interrupted". The status word beside one would say it twice, so it
+ * stays for screen readers only. "Waiting" keeps its word: it also says what the row waits for.
+ */
+const OUTCOME_SAID: Partial<Record<string, RegExp>> = {
+	failed: /^(?:Couldn’t |Failed to |Command failed)/,
+	cancelled: /^(?:Cancelled |Command cancelled)/,
+	interrupted: /^(?:Interrupted |Command interrupted)/,
+	skipped: /^(?:Skipped |Command skipped)/,
+	declined: /^(?:Declined |Command declined)/,
+}
+
 function VerbAndObject({
 	text,
 	verb,
@@ -171,6 +185,15 @@ export function ToolTranscriptRow({
 	// A task the person confirmed reads as a card with a link to its page.
 	const created = scheduleCreatedOfTool(tool)
 	if (created) return <ScheduleCreatedCard name={created.name} paused={created.paused} />
+	if (presentation.decision)
+		return (
+			<DecisionRow
+				toolCallId={tool.toolCallId}
+				state={presentation.state}
+				label={presentation.label}
+				decision={presentation.decision}
+			/>
+		)
 	// What the model saw after this call, when the host sent it and it is among the newest few.
 	const frame = thread.computerFrames?.find((item) => item.toolCallId === tool.toolCallId)
 	const sessionId = actions?.sessionId
@@ -308,8 +331,12 @@ export function ToolTranscriptRow({
 	// separate badge would say it twice, so it stays for screen readers only.
 	// A finished command opens as input and output, and its row says "Failed" itself.
 	const step = Boolean(shell && !shell.background && !shell.notice && !liveOutput)
+	// The same goes for a headline the app wrote that opens with how the row ended. A step named in the
+	// model's own words (`verb` is set for those) says what it was for, not how it went.
+	const outcomeSaid = verb === undefined && Boolean(OUTCOME_SAID[state]?.test(lead ?? label))
 	const quietStatus =
 		quietCompleted ||
+		outcomeSaid ||
 		(state === 'failed' && kind === 'command' && Boolean(tail || (shell && !step)))
 	const trailing = (
 		<>

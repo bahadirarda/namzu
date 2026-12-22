@@ -29,7 +29,14 @@ export type PlanApprovalAnswer =
 	  }
 	| { readonly kind: 'new-session'; readonly mode: PermissionMode }
 	/** Stay in plan mode; `feedback` is what to change, absent when the person only backed out. */
-	| { readonly kind: 'keep-planning'; readonly feedback?: string }
+	| {
+			readonly kind: 'keep-planning'
+			readonly feedback?: string
+			/** The text they were shown when the host refreshed a changed plan. */
+			readonly plan?: string
+			/** Nobody decided: the dialog went away by itself, so nothing is recorded as their answer. */
+			readonly undecided?: true
+	  }
 
 /** Asks the person; resolves when they answer. `signal` closes the dialog when nobody is waiting any more. */
 export type PlanApprovalFn = (

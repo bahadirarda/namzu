@@ -388,8 +388,8 @@
 }
 .settings-choice-label {
 	display: block;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .settings-choice-hint {
 	display: block;
@@ -438,8 +438,8 @@
 	min-width: 0;
 }
 .settings-project-name {
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	font-weight: var(--weight-control);
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -772,8 +772,6 @@
 	box-sizing: border-box;
 	overflow-x: hidden;
 	overflow-y: auto;
-	/* A thin thumb shows, like the content column's, that the list goes on. */
-	scrollbar-width: thin;
 }
 /* The search sits in the middle of the title bar, centred on the dialog (not between the title and the
    X): up to 400 px, shrinking to 180 px as the dialog narrows, always clear of the title and the X. */
@@ -866,8 +864,8 @@
 	border-radius: var(--settings-nav-row-radius);
 	background: transparent;
 	color: var(--foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	text-align: start;
 	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease);
@@ -1815,7 +1813,7 @@ select.settings-config-input {
 	background: var(--accent);
 }
 .memory-item-title {
-	font-size: var(--text-small);
+	font-size: var(--text-interface);
 	font-weight: var(--weight-strong);
 }
 .memory-item-meta,

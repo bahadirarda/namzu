@@ -43,6 +43,9 @@ export interface ThreadRowActions {
 	loadGit?: (projectId: string) => Promise<ProjectGitView | null>
 }
 
+/** A project name this short is always shown whole; a longer one gives way to the conversation's name. */
+const SHORT_PROJECT_LABEL = 10
+
 // While any row's menu is open no other row opens a card beside it.
 let menusOpen = 0
 
@@ -57,13 +60,7 @@ export function ThreadCard({
 	projectLabel,
 	checkbox,
 	unread = false,
-	hideAge = false,
-	stateText,
 }: {
-	/** An Overview lives as long as its project, so its row shows no age. */
-	hideAge?: boolean
-	/** A short line in the age's place, like "2 running" on a project's Overview. */
-	stateText?: string
 	conversation: ConversationView
 	project: ProjectView
 	thread?: ThreadState
@@ -127,7 +124,7 @@ export function ThreadCard({
 		backgroundRunning: work.state === 'known' ? work.runningCount : 0,
 	})
 	const status =
-		[conversation.pinned ? 'Pinned' : undefined, threadStatus, workText, stateText]
+		[conversation.pinned ? 'Pinned' : undefined, threadStatus, workText]
 			.filter(Boolean)
 			.join('; ') || undefined
 	const archiveButton = checkbox ? undefined : rowActions?.archive
@@ -207,7 +204,11 @@ export function ThreadCard({
 							{shortenTitle(conversation.title, ROW_TITLE_CHARS)}
 						</span>
 						{projectLabel && (
-							<span className="conversation-row-project" title={projectLabel}>
+							<span
+								className="conversation-row-project"
+								data-short={projectLabel.length <= SHORT_PROJECT_LABEL || undefined}
+								title={projectLabel}
+							>
 								{projectLabel}
 							</span>
 						)}
@@ -222,10 +223,10 @@ export function ThreadCard({
 									{work.needsAttention ? '!' : <TerminalIcon />}
 								</span>
 							)}
-							{glyph.kind === 'idle' && !hideAge ? (
+							{/* A row with hover buttons never has room to show an age; its hover card does. */}
+							{glyph.kind === 'idle' && !actions && !checkbox ? (
 								<span className="conversation-age">{time}</span>
 							) : null}
-							{stateText ? <span className="conversation-age">{stateText}</span> : null}
 						</span>
 					</div>
 				</PreviewCardTrigger>

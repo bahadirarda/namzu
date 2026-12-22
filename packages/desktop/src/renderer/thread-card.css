@@ -1,13 +1,9 @@
+/* The slot at a row's end is as wide as what it holds, and an empty one takes no room and no gap. */
 .sidebar-conversation-button .conversation-row-state {
-	width: 28px;
-	min-width: 28px;
-	flex: 0 0 28px;
 	justify-content: flex-end;
 }
-.sidebar-conversation-button .conversation-row-state:has(.thread-background-work) {
-	width: 42px;
-	min-width: 42px;
-	flex-basis: 42px;
+.sidebar-conversation-button .conversation-row-state:empty {
+	display: none;
 }
 .thread-background-work {
 	display: inline-grid;
@@ -69,7 +65,7 @@
 /*
  * A conversation's state mark (running, unread, error, approval) is not in this slot: it sits in
  * the row's 16px icon slot on the left, centred there, where the row's padding puts it at x 16. What
- * stays on the right is the age, and a terminal's badge. The state slot ends 10px inside the row, so
+ * stays on the right is the background-work mark and a terminal's badge. The state slot ends 10px inside the row, so
  * a badge w px wide has its centre 10 + w/2 from the edge, and the hover glyph's centre is 16px from
  * it: the 8px terminal dot gets margin-right: 16 - 10 - 4 = 2px.
  */
@@ -132,8 +128,12 @@
 	.sidebar-thread-actions {
 		visibility: visible;
 	}
+	/* The buttons show at rest here, so the row keeps their width free of its title. */
 	.sidebar-thread-item[data-removable] .conversation-row-state {
-		visibility: hidden;
+		display: none;
+	}
+	.sidebar-thread-item[data-removable] .conversation-row {
+		padding-inline-end: var(--thread-actions-w);
 	}
 }
 .thread-running-indicator {
@@ -163,8 +163,7 @@
 }
 
 /*
- * A finished turn nobody has looked at: an 8px dot in the state slot, where the age was, and a
- * firmer title. The dot is not the only cue: it carries the name "New reply" for assistive tech.
+ * A finished turn nobody has looked at: an 8px dot in the row's mark slot and a firmer title. The dot is not the only cue: it carries the name "New reply" for assistive tech.
  */
 .thread-unread-dot {
 	display: block;

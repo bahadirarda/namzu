@@ -48,7 +48,7 @@
 }
 :root[data-motion="reduce"]
 	.normal-transcript
-	.message.commentary[data-streaming]
+	.message-part[data-streaming]
 	.message-text
 	> :last-child:is(p, ul, ol) {
 	background: none;

@@ -8,6 +8,7 @@ import {
 	keepFrames,
 	keepSteps,
 } from './computer-protocol.js'
+import { QUESTION_TOOL } from './conversation-status.js'
 import type { TurnOutcomeSummary } from './outcome-protocol.js'
 import type {
 	AttachmentView,
@@ -20,6 +21,7 @@ import type {
 	QueuedMessageView,
 	TurnLedgerView,
 } from './protocol.js'
+import type { AskedQuestion } from './tool-facts.js'
 
 type TranscriptTime = NonNullable<ChatMessage['time']>
 
@@ -27,6 +29,18 @@ export type TimelineEntry =
 	| { kind: 'message'; index: number; turn: number }
 	| { kind: 'tool'; id: string; turn: number }
 	| { kind: 'reasoning'; id: string; turn: number }
+	| ShortenedEntry
+/**
+ * Where the engine shortened the conversation: from this line on, the model no longer had the full
+ * earlier text. It stays where it happened, live and after reopening.
+ */
+export interface ShortenedEntry {
+	kind: 'shortened'
+	id: string
+	turn: number
+	tokensBefore: number
+	tokensAfter: number
+}
 export interface ReasoningSegment {
 	text: string
 	/** A thought a relaunch restored without its text: it keeps the turn's work line, and shows nothing itself. */
@@ -86,7 +100,7 @@ export type ProjectedToolCall = Extract<AcpSessionUpdate, { kind: 'tool_call' }>
 	outputClipped?: true
 	/** First admitted call presentation, distinct from the current result view. */
 	readonly callView?: ToolCallView
-	/** Display-only historical outcome absent from ACP's live three-state union. */
+	/** A call a hook skipped: said by the live update's `skipped`, or by the saved history. */
 	readonly historicalStatus?: 'skipped'
 	/** A saved action whose view was never journaled: named from its tool, nothing to open. */
 	readonly detailUnavailable?: true
@@ -112,7 +126,10 @@ export interface ThreadState {
 	 * report stays absent, and the context ring draws only from what is here.
 	 */
 	usage?: ThreadUsage
-	/** A compaction pass in flight, or one that just finished; cleared by the next thing the turn does. */
+	/**
+	 * A compaction pass in flight, or one that finished without saying what it shortened; cleared by the
+	 * next thing the turn does. A pass that did say leaves a line in the timeline instead.
+	 */
 	compaction?: { state: 'running' } | { state: 'done'; tokensBefore?: number; tokensAfter?: number }
 	liveInputSupported: boolean
 	queued: string[]
@@ -155,6 +172,11 @@ export interface ThreadState {
 	/** Per journal turn id; only ever written from the CLI's undo-status. */
 	undo?: Record<string, DesktopTurnUndo>
 	tools: Record<string, ProjectedToolCall>
+	/**
+	 * What a question call asked, by the call's key. A reply stopped while the card was open leaves no
+	 * answer on the call, and its row still says what was asked.
+	 */
+	asked?: Record<string, AskedQuestion[]>
 	activeToolIds: string[]
 	permissions: PermissionView[]
 	/**
@@ -231,8 +253,51 @@ export const emptyThread = (): ThreadState => ({
 	reasoning: {},
 	responding: false,
 })
+/**
+ * A saved reply of several public parts reads as it did live: each part a row of its own, where the
+ * reply stands. Applied last, since the history's work is placed by the rows as they were sent.
+ */
+export function withTextParts(thread: ThreadState): ThreadState {
+	if (!thread.messages.some((message) => message.textParts)) return thread
+	const messages: ChatMessage[] = []
+	const rows = thread.messages.map((message) => {
+		const { textParts, ...whole } = message
+		const from = messages.length
+		const parts =
+			message.role === 'assistant' &&
+			Array.isArray(textParts) &&
+			textParts.every((part) => typeof part?.id === 'string' && typeof part.text === 'string')
+				? textParts
+				: []
+		if (!parts.length) messages.push(whole)
+		for (const [index, part] of parts.entries()) {
+			const { phase: _phase, citations, ...shared } = whole
+			messages.push({
+				...shared,
+				text: part.text,
+				textPartId: part.id,
+				...(part.phase === 'commentary' || part.phase === 'final_answer'
+					? { phase: part.phase }
+					: {}),
+				// The sources belong to the last part, as they do live.
+				...(citations && index === parts.length - 1 ? { citations } : {}),
+			})
+		}
+		return Array.from({ length: messages.length - from }, (_, offset) => from + offset)
+	})
+	const timeline = thread.timeline.flatMap((entry): TimelineEntry[] =>
+		entry.kind === 'message'
+			? (rows[entry.index] ?? []).map((index) => ({ ...entry, index }))
+			: [entry],
+	)
+	return { ...thread, messages, timeline }
+}
 /** Durable text history provides no reasoning, tool receipts or host duration. */
 export function restoreMessages(thread: ThreadState, input: ChatMessage[]): ThreadState {
+	return withTextParts(restoreRows(thread, input))
+}
+/** `restoreMessages` with one message for each row sent, for a caller that places work by row. */
+export function restoreRows(thread: ThreadState, input: ChatMessage[]): ThreadState {
 	// A user message carries the model-facing attachment wrapper; show chips, not file text.
 	const messages = input.map((message, index): ChatMessage => {
 		if (message.role !== 'user' || message.attachments?.length) return message
@@ -277,6 +342,7 @@ export function restoreMessages(thread: ThreadState, input: ChatMessage[]): Thre
 		liveInputSupported: false,
 		turns: {},
 		tools: {},
+		asked: undefined,
 		activity: undefined,
 		activeToolIds: [],
 		reasoning: {},
@@ -341,7 +407,9 @@ function messageIndices(thread: ThreadState, turn: number, messageId?: string): 
  * stays, as in the history a reload reads, where the runtime leaves a withdrawn turn out.
  */
 function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
-	const dropped = thread.timeline.filter((entry) => entry.turn === turn)
+	// A shortening happened whatever became of the message: its line stays with the turn before.
+	const stays = (entry: TimelineEntry) => entry.turn !== turn || entry.kind === 'shortened'
+	const dropped = thread.timeline.filter((entry) => !stays(entry))
 	const droppedMessages = new Set(
 		dropped.flatMap((entry) => (entry.kind === 'message' ? [entry.index] : [])),
 	)
@@ -355,10 +423,14 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 		return index - before
 	}
 	const timeline = thread.timeline
-		.filter((entry) => entry.turn !== turn)
+		.filter(stays)
 		.map(
 			(entry): TimelineEntry =>
-				entry.kind === 'message' ? { ...entry, index: moved(entry.index) } : entry,
+				entry.kind === 'message'
+					? { ...entry, index: moved(entry.index) }
+					: entry.turn === turn
+						? { ...entry, turn: turn - 1 }
+						: entry,
 		)
 	const { [turn]: _gone, ...turns } = thread.turns
 	const tools = Object.fromEntries(
@@ -584,8 +656,12 @@ function settledAnswer(
 		})
 		.at(-1)
 	const selected = explicit.length ? explicit : fallback === undefined ? [] : [fallback]
+	// A reply that is all commentary has no final part: its result is those same words, shown already.
+	const shown =
+		messageId !== undefined &&
+		indices.map((index) => thread.messages[index]?.text).join('\n\n') === result
 	if (!selected.length)
-		return result
+		return result && !shown
 			? appendMessage(thread, turn, {
 					role: 'assistant',
 					text: result,
@@ -614,6 +690,26 @@ function settledAnswer(
 /** The engine's suggestion of a faster model for screen steps, asked after the turn that used them. */
 export const FAST_MODEL_CARD_ID = 'computer-use-fast-model'
 
+/** The questions of a card the model itself asked, kept so the answered call still says what was asked. */
+function askedBy(thread: ThreadState, request: PermissionView): Partial<ThreadState> {
+	const items = request.question?.questions
+	// The cards that only borrow the question channel are not questions the model asked.
+	if (!items?.length || request.planApproval || request.skillSave || request.scheduleReview)
+		return {}
+	if (request.calls[0]?.name !== QUESTION_TOOL || isHostCard(request)) return {}
+	// A question's id is its call's id, with its place after `#` when the call asked several.
+	const call = items[0]?.id.split('#')[0]
+	if (!call) return {}
+	return {
+		asked: {
+			...thread.asked,
+			[`${thread.turn}:${call}`]: items.map(({ question, header }) => ({
+				question,
+				...(header ? { header } : {}),
+			})),
+		},
+	}
+}
 /** A question of the engine's own, which belongs to no running turn: a project's tool server waiting
  * for approval, or the faster-model suggestion. */
 export function isHostCard(request: {
@@ -695,6 +791,28 @@ function applyUsage(
 				...(event.costDescription === undefined ? {} : { costDescription: event.costDescription }),
 			}
 		: thread.usage
+	// Only a pass that says what it shortened summarised the conversation; clearing old tool output
+	// alone says nothing, and keeps the passing note.
+	const shortened =
+		event.compaction === 'finished' &&
+		event.tokensBefore !== undefined &&
+		event.tokensAfter !== undefined &&
+		thread.timeline.length > 0
+			? ({
+					kind: 'shortened',
+					id: `${thread.turn}:${thread.timeline.length}`,
+					turn: thread.turn,
+					tokensBefore: event.tokensBefore,
+					tokensAfter: event.tokensAfter,
+				} satisfies ShortenedEntry)
+			: undefined
+	if (shortened)
+		return {
+			...thread,
+			...(usage ? { usage } : {}),
+			compaction: undefined,
+			timeline: [...thread.timeline, shortened],
+		}
 	const compaction: ThreadState['compaction'] =
 		event.compaction === 'started'
 			? { state: 'running' }
@@ -959,6 +1077,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const state = thread.turns[thread.turn]
 		return {
 			...thread,
+			...askedBy(thread, event.request),
 			permissions,
 			...(!outlivesTurn(event.request) &&
 			thread.permissions.every(outlivesTurn) &&
@@ -1171,6 +1290,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				: undefined)
 		const tool: ProjectedToolCall = {
 			...withEditDiff(liveTool, callView),
+			...(liveTool.skipped ? { historicalStatus: 'skipped' as const } : {}),
 			...(stoppedWhileRunning ? { stoppedWhileRunning } : {}),
 			...(prior?.childSessionId && !liveTool.childSessionId
 				? { childSessionId: prior.childSessionId }

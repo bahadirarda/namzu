@@ -1,0 +1,32 @@
+/* What the person answered or approved: a tool row's line with their words under it, no box. */
+.decision-row > .decision-answers,
+.decision-row .decision-body {
+	margin: 0 0 6px var(--tool-indent, 20px);
+	overflow-wrap: anywhere;
+}
+.decision-answers > div + div {
+	margin-top: 6px;
+}
+.decision-answers dt,
+.decision-answers dd.decision-note,
+.decision-note {
+	color: var(--muted-foreground);
+}
+.decision-answers dd {
+	margin: 0;
+	color: var(--foreground);
+	white-space: pre-wrap;
+}
+.decision-row .person-text {
+	font-size: inherit;
+	line-height: inherit;
+	color: var(--foreground);
+}
+.decision-row .decision-plan {
+	margin-top: 8px;
+	color: var(--foreground);
+}
+/* The plan opens from this line, unlike the other rows of the person's decisions: it says so at rest. */
+.normal-transcript .tool.decision-row[data-decision] .tool-trigger > .disclosure-chevron {
+	opacity: 1;
+}

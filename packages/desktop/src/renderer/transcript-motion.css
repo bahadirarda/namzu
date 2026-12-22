@@ -134,9 +134,7 @@
 	font-size: var(--text-reading);
 	line-height: var(--leading-reading);
 	gap: 0;
-	/* The header's words start 5 px in from the box edge below it, as the rows' words start 13 in. */
 	padding-block: 0;
-	padding-inline-start: 4px;
 	border-bottom: 0;
 	color: var(--muted-foreground);
 }
@@ -197,13 +195,9 @@
 	padding: var(--turn-block-gap) 0;
 	border-left: 0;
 }
-/* The open block of steps: one box with a hairline edge. A row is --turn-block-row high, rows are divided by a
-   hairline, and the text starts --turn-block-inset in. The verb is muted and what it acted on is the text colour. */
-.normal-transcript .activity-block {
-	overflow: hidden;
-	border: 1px solid var(--turn-edge);
-	border-radius: var(--turn-block-radius);
-}
+/* The open steps: indented lines, with no box around them and no rules between them. A row is
+   --turn-block-row high and its text starts --turn-block-inset in. The verb is muted and what it acted on
+   is the text colour. */
 .normal-transcript .activity-block .tool-trigger {
 	min-height: var(--turn-block-row);
 	padding: 0 var(--turn-block-inset);
@@ -216,13 +210,6 @@
 .normal-transcript .activity-block .tool {
 	--tool-indent: var(--turn-block-inset);
 }
-.normal-transcript
-	.activity-block
-	:is(.tool-list, .tool-group, .reasoning, .message.commentary)
-	+ :is(.tool-list, .tool-group, .reasoning, .message.commentary),
-.normal-transcript .activity-block .tool-group .tool-group-entries {
-	border-top: 1px solid var(--turn-edge);
-}
 .normal-transcript .activity-block .tool-verb {
 	color: var(--muted-foreground);
 }
@@ -233,9 +220,6 @@
 .normal-transcript .activity-block > :is(.reasoning, .message) {
 	margin: 0;
 	padding: 8px var(--turn-block-inset);
-}
-.normal-transcript .activity-block > * + * {
-	border-top: 1px solid var(--turn-edge);
 }
 .normal-transcript .activity-block .message .message-text {
 	color: var(--foreground);
@@ -327,6 +311,14 @@
 .transcript-date-separator:first-child {
 	margin-top: 24px;
 }
+/* Where the conversation was shortened: a quiet line that stays where it happened. */
+.normal-transcript .transcript-shortened {
+	margin: var(--turn-paragraph-gap) 0;
+	text-align: center;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
 
 /* A finished turn away from the end is not drawn while it is off screen. The remembered size
    (`auto`) keeps the scrollbar steady once a turn has been seen; 400px stands in until then.
@@ -340,7 +332,7 @@
 }
 
 /* Narration being written: its trailing line carries the same soft sweep, so the newest words fade in. */
-.normal-transcript .message.commentary[data-streaming] .message-text > :last-child:is(p, ul, ol) {
+.normal-transcript .message-part[data-streaming] .message-text > :last-child:is(p, ul, ol) {
 	background-image: linear-gradient(
 		105deg,
 		var(--foreground) 35%,
@@ -356,7 +348,7 @@
 @media (prefers-reduced-motion: reduce) {
 	:root:not([data-motion="full"])
 		.normal-transcript
-		.message.commentary[data-streaming]
+		.message-part[data-streaming]
 		.message-text
 		> :last-child:is(p, ul, ol) {
 		background: none;
@@ -386,28 +378,4 @@
 }
 .normal-transcript .working-elapsed::before {
 	content: "· ";
-}
-/* The last two actions of a live turn stay in view under its line; the rest wait behind a button. */
-.normal-transcript .live-steps {
-	display: flex;
-	flex-direction: column;
-	align-items: flex-start;
-	gap: 2px;
-	margin: 2px 0 6px;
-	min-width: 0;
-}
-.normal-transcript .live-steps-more {
-	appearance: none;
-	background: none;
-	border: 0;
-	padding: 2px 0;
-	cursor: pointer;
-	font: inherit;
-	font-size: var(--text-reading);
-	line-height: var(--leading-reading);
-	color: var(--muted-foreground);
-}
-.normal-transcript .live-steps-more:hover,
-.normal-transcript .live-steps-more:focus-visible {
-	color: var(--foreground);
 }

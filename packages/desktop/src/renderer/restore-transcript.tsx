@@ -3,6 +3,7 @@ import type { TranscriptSnapshot } from '../shared/transcript-snapshot.js'
 import { ComposerSurface } from './composer-surface.js'
 import { PlusIcon } from './icons.js'
 import { Message, MessageContent } from './message.js'
+import { PersonText } from './person-text.js'
 import { dateSeparatorLabel } from './transcript-layout.js'
 import { Button } from './ui/button.js'
 import './restore-skeleton.css'
@@ -48,12 +49,18 @@ export function RestoreTranscript({ snapshot }: { snapshot: TranscriptSnapshot }
 										from={message.role}
 										className={`message ${message.role}`}
 									>
-										<MessageContent
-											className={message.role === 'user' ? 'message-bubble' : 'message-body'}
-											text={message.text}
-											markdown={message.role === 'assistant'}
-											settled={message.role === 'assistant'}
-										/>
+										{message.role === 'user' ? (
+											<MessageContent className="message-bubble">
+												<PersonText text={message.text} />
+											</MessageContent>
+										) : (
+											<MessageContent
+												className="message-body"
+												text={message.text}
+												markdown
+												settled
+											/>
+										)}
 										{message.role === 'assistant' && <div className="message-footer" aria-hidden />}
 									</Message>
 								))}

@@ -48,6 +48,8 @@ function flag(value: unknown): true | undefined {
 
 /** The person's own words are kept whole well past an ordinary field's bound. */
 const MAX_ANSWER_TEXT = 20_000
+/** A plan is read whole again later; only one longer than this is cut, and says so. */
+const MAX_PLAN_TEXT = 60_000
 
 function answerText(value: unknown): string | undefined {
 	return typeof value === 'string' && value.length <= MAX_ANSWER_TEXT ? value : undefined
@@ -264,16 +266,17 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 		}
 		case 'questions': {
 			const outcome =
-				value.outcome === 'discussed'
-					? 'discussed'
-					: value.outcome === 'answered'
-						? 'answered'
-						: undefined
+				value.outcome === 'discussed' ||
+				value.outcome === 'answered' ||
+				value.outcome === 'unanswered'
+					? value.outcome
+					: undefined
 			if (outcome === undefined || !Array.isArray(value.questions)) return undefined
 			if (value.questions.length === 0 || value.questions.length > 8) return undefined
 			const questions: {
 				question: string
 				header?: string
+				unit?: string
 				options?: readonly string[]
 				picked?: readonly string[]
 				freeText?: string
@@ -284,12 +287,14 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 				const question = answerText(entry.question)
 				if (question === undefined || typeof entry.answered !== 'boolean') return undefined
 				const header = answerText(entry.header)
+				const unit = answerText(entry.unit)
 				const options = labels(entry.options)
 				const picked = labels(entry.picked)
 				const freeText = ownWords(entry.freeText)
 				questions.push({
 					question,
 					...(header === undefined ? {} : { header }),
+					...(unit === undefined ? {} : { unit }),
 					...(options === undefined ? {} : { options }),
 					...(picked === undefined ? {} : { picked }),
 					...(freeText === undefined ? {} : { freeText }),
@@ -297,6 +302,32 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 				})
 			}
 			return { kind: 'questions', outcome, questions }
+		}
+		case 'plan': {
+			const decision =
+				value.decision === 'approved' ||
+				value.decision === 'kept-planning' ||
+				value.decision === 'handed-over'
+					? value.decision
+					: undefined
+			const { plan, revision } = value
+			if (
+				decision === undefined ||
+				typeof plan !== 'string' ||
+				typeof revision !== 'string' ||
+				!/^[0-9a-f]{64}$/.test(revision)
+			)
+				return undefined
+			const long = plan.length > MAX_PLAN_TEXT
+			return pick<ToolFacts>({
+				kind: 'plan',
+				decision,
+				plan: long ? `${plan.slice(0, MAX_PLAN_TEXT - 1)}…` : plan,
+				clipped: long || value.clipped === true ? true : undefined,
+				revision,
+				mode: answerText(value.mode)?.slice(0, 40),
+				feedback: ownWords(value.feedback),
+			})
 		}
 		case 'thread': {
 			const name = text(value.name)

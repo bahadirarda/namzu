@@ -1,4 +1,9 @@
 export const DIFF_SURFACE_THEME_UNSAFE_CSS = `
+/* The app's one scroll thumb, at rest too: the viewer hides it until the pointer is over the code. */
+[data-code]::-webkit-scrollbar-thumb {
+  background-color: var(--app-scrollbar-thumb) !important;
+}
+
 [data-diffs-header],
 [data-diff],
 [data-file],

@@ -206,7 +206,7 @@ export function FolderAccessDialog({
 					>
 						<Dialog.Title className="dialog-title">{copy.title}</Dialog.Title>
 						<p
-							className="mt-2 rounded-md bg-muted px-2 py-1 font-mono text-xs text-muted-foreground"
+							className="mt-2 font-mono text-xs text-muted-foreground"
 							title={path}
 							data-folder-path
 						>

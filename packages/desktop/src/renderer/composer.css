@@ -500,8 +500,8 @@
 	position: relative;
 	min-height: var(--menu-row-height);
 	padding: 0 var(--menu-check-reserve) 0 var(--menu-text-inset);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .composer-project-computer-row > svg:first-child {
 	flex: none;

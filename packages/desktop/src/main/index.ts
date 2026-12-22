@@ -5061,6 +5061,14 @@ async function createWindow(
 	})
 	// Moving between two windows blurs one before the other focuses: look again once it has settled.
 	window.on('blur', () => attention.windowBlurred())
+	// A window behind another one recedes. The window's own events are used, so focus moving into the
+	// browser pane does not count as leaving it.
+	const tellActive = () => {
+		if (!window.isDestroyed()) window.webContents.send('namzu:window-active', window.isFocused())
+	}
+	window.on('focus', tellActive)
+	window.on('blur', tellActive)
+	window.webContents.on('did-finish-load', tellActive)
 	window.on('show', () => attention.refresh())
 	window.on('restore', () => attention.refresh())
 	const saveBounds = () => {

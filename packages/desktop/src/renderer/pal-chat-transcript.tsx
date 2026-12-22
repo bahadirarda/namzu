@@ -8,6 +8,7 @@ import { messageStatus } from './pal-communication-dialog.js'
 import { type PalOperatorMessage, interleavePalChat } from './pal-operator-messages.js'
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
+import { PersonText } from './person-text.js'
 import { transcriptTurns, turnNotice } from './transcript-layout.js'
 import './pal-chat-transcript.css'
 
@@ -141,7 +142,7 @@ export function PalChatTranscript({
 							data-delivery-status={item.message.status}
 						>
 							<blockquote className="pal-chat-bubble pal-chat-quote">
-								{item.message.text}
+								<PersonText text={item.message.text} />
 							</blockquote>
 							<p className="pal-chat-delivery">
 								<MessageTime
@@ -164,11 +165,13 @@ export function PalChatTranscript({
 						className={`pal-chat-message ${message.role}`}
 						data-message-phase={message.phase}
 					>
-						<MessageContent
-							className="pal-chat-bubble"
-							text={message.text}
-							markdown={message.role === 'assistant'}
-						/>
+						{message.role === 'user' ? (
+							<MessageContent className="pal-chat-bubble">
+								<PersonText text={message.text} />
+							</MessageContent>
+						) : (
+							<MessageContent className="pal-chat-bubble" text={message.text} markdown />
+						)}
 						{message.attachments && message.attachments.length > 0 && (
 							<div className="pal-chat-attachments">
 								<AttachmentList attachments={message.attachments} />

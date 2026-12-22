@@ -35,7 +35,7 @@ const GROUPS: readonly { id: MenuGroup; label: string }[] = [
 	{ id: 'window', label: 'Window' },
 ]
 const POPUP =
-	'window-titlebar-popup dropdown-glass min-w-52 rounded-lg p-1 text-sm text-popover-foreground shadow-[var(--shadow-popover)] outline-none'
+	'window-titlebar-popup dropdown-glass min-w-52 rounded-lg p-1 text-base text-popover-foreground shadow-[var(--shadow-popover)] outline-none'
 
 /**
  * The header's left cluster: the menu button (where the platform has no menu bar), the sidebar toggle,

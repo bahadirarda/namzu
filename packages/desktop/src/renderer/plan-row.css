@@ -176,3 +176,14 @@
 		animation: none;
 	}
 }
+/* The plan and the line that says it changed stand between the notes, spaced like them. */
+.normal-transcript .plan-box {
+	margin-top: var(--turn-paragraph-gap);
+}
+/* At the top of a reply the gap under the person's message is already there. */
+.normal-transcript .plan-box:first-child {
+	margin-top: 0;
+}
+.normal-transcript .plan-touched {
+	margin-block: var(--turn-paragraph-gap);
+}

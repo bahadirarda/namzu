@@ -1,8 +1,9 @@
 /* The approval is one card sitting directly above the box: 12px corners, a 1px ring, the panel fill,
-   8px of air between them and no surface behind both. Inside, 16 of padding; a band across the top
-   (48 high, a faint fill) holds the question; the path has a row of its own 10 under the band; the preview
-   is a framed block 16 under that; the footer is 24 under the last of them and its buttons end 16 from the
-   card's right and bottom edges. Every number is an --ask-* token in theme.css. */
+   8px of air between them and no surface behind both. It is one surface: inside, 16 of padding; the
+   question is a plain line; the path or command is a plain mono line 10 under it; only the change has a
+   ground of its own, 16 under that; the footer is 24 under the last of them and its buttons end 16 from
+   the card's right and bottom edges. A warning is a marked line. Every number is an --ask-* token in
+   theme.css. */
 .approval-surface {
 	min-width: 0;
 	margin: 0 0 8px;
@@ -19,7 +20,7 @@
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 }
-/* What follows the band keeps 12 between its parts; the path, the block and the footer set their own. */
+/* What follows the question keeps 12 between its parts; the path, the block and the footer set their own. */
 .approval-card > :not(.approval-head) {
 	margin-top: 12px;
 }
@@ -28,11 +29,8 @@
 	align-items: center;
 	gap: 8px;
 	min-width: 0;
-	height: var(--ask-band);
-	margin: calc(-1 * var(--ask-pad)) calc(-1 * var(--ask-pad)) 0;
-	padding-inline: var(--ask-pad);
-	border-radius: var(--ask-band-radius) var(--ask-band-radius) 0 0;
-	background: var(--ask-fill);
+	/* The height of the small button at the line's end, so a card with and without it starts alike. */
+	min-height: 24px;
 }
 .approval-head-icon {
 	flex: none;
@@ -58,17 +56,13 @@
 .approval-card > .approval-path {
 	display: flex;
 	align-items: center;
-	height: var(--ask-path-height);
 	margin-top: var(--ask-path-gap);
-	padding-inline: var(--ask-path-pad);
-	border-radius: var(--ask-path-radius);
-	background: var(--ask-fill);
 	color: var(--foreground);
 	font-family: var(--font-mono);
 	font-size: var(--font-size-code);
 	line-height: var(--leading-code);
 }
-/* A command too long for the row: the framed block shows all of it, so this row only keeps measuring. */
+/* A command too long for the line: the block under it shows all of it, so this line only keeps measuring. */
 .approval-card > .approval-path[data-hidden] {
 	position: absolute;
 	left: var(--ask-pad);
@@ -489,7 +483,6 @@
 .approval-full {
 	max-height: min(60vh, 420px);
 	overflow: auto;
-	scrollbar-width: thin;
 }
 .approval-full:focus-visible {
 	background-color: var(--focus-tint);

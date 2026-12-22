@@ -43,7 +43,8 @@
 	height: 6px;
 	margin-left: 2px;
 	border-radius: var(--radius-pill);
-	background: var(--primary);
+	/* It can stand for a conversation that waits for the person, so it is never muted. */
+	background: var(--running);
 }
 .sidebar-section-body[hidden] {
 	display: none;

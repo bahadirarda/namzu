@@ -5,6 +5,7 @@ import { ComposerSurface } from './composer-surface.js'
 import { ReturnArrowIcon, XIcon } from './icons.js'
 import { MessageActions } from './message-actions.js'
 import { Message, MessageContent, MessageFooter } from './message.js'
+import { PersonText } from './person-text.js'
 import { WorkMark } from './transcript.js'
 import { Button } from './ui/button.js'
 import { Textarea } from './ui/textarea.js'
@@ -130,12 +131,13 @@ export function SideChatPanel({
 							from={role}
 							className={`message ${role}`}
 						>
-							<MessageContent
-								className={role === 'user' ? 'message-bubble' : 'message-body'}
-								text={text}
-								markdown={role === 'assistant'}
-								settled={role === 'assistant'}
-							/>
+							{role === 'user' ? (
+								<MessageContent className="message-bubble">
+									<PersonText text={text} />
+								</MessageContent>
+							) : (
+								<MessageContent className="message-body" text={text} markdown settled />
+							)}
 							{role === 'assistant' && (
 								<MessageFooter direction="received" focusable>
 									<MessageActions text={text} />

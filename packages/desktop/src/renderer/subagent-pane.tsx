@@ -5,6 +5,7 @@ import type { AgentTranscriptPage } from '../shared/protocol.js'
 import { CompactComposer } from './compact-composer.js'
 import { ChevronDownIcon, ChevronLeftIcon, Maximize2Icon, XIcon } from './icons.js'
 import { Message, MessageContent } from './message.js'
+import { PersonText } from './person-text.js'
 import {
 	asWorking,
 	composerState,
@@ -386,7 +387,9 @@ export function SubagentPaneView({
 				)}
 				{queued.map((text, index) => (
 					<Message key={`${index}:${text}`} from="user" className="subagent-pane-queued">
-						<MessageContent text={text} />
+						<MessageContent>
+							<PersonText text={text} />
+						</MessageContent>
 						<span className="subagent-pane-queued-mark">Queued</span>
 					</Message>
 				))}
