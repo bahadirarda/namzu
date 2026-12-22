@@ -2243,6 +2243,8 @@ export function App({
 				?.scrollIntoView?.({ block: 'center' }),
 		)
 	}, [])
+	// The Start of a suggested thread sends the person's go; what it sends through is read at the press.
+	const startThreadsRef = useRef<(message: string) => Promise<void>>(async () => {})
 	// In a project chat every thread a request started has its card under it.
 	const cardsProject = project?.id
 	const threadCards = useMemo<ThreadCardActions | null>(
@@ -2260,6 +2262,7 @@ export function App({
 								...(row.name ? { thread: row.name } : {}),
 							}),
 						answer: answerThread,
+						start: (message) => startThreadsRef.current(message),
 					}
 				: null,
 		[overviewHere, cardsProject, sessionId, api, answerThread],
@@ -7942,6 +7945,27 @@ export function App({
 		const route = { ...choice }
 		await applyRoute(sessionId, route, autoRouting.active)
 		await api.send(sessionId, prompt, {
+			...settings,
+			effort: effortToSend(capabilities, settings.effort),
+			attachmentIds: [],
+		})
+		follow.current = true
+		transcriptScroll.pinNow()
+	}
+
+	startThreadsRef.current = async (message: string) => {
+		// Every way this can not be sent is said: a press must not do nothing.
+		if (thread.running) throw new Error('Wait for the reply to finish.')
+		if (!thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused'))
+			throw new Error('The last reply stopped early. Finish or close it first, then press Start.')
+		if (context.current.frozen || loading || restoringTabs || !sessionId)
+			throw new Error('This chat is not ready yet. Press Start again in a moment.')
+		if (!project?.trusted || project.status !== 'ready')
+			throw new Error('This project is not ready. Open it again, then press Start.')
+		if (!choice.provider || !providerReady)
+			throw new Error('No model is connected. Connect one, then press Start.')
+		await applyRoute(sessionId, { ...choice }, autoRouting.active)
+		await api.send(sessionId, message, {
 			...settings,
 			effort: effortToSend(capabilities, settings.effort),
 			attachmentIds: [],

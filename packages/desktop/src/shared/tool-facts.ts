@@ -178,6 +178,20 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 			if (!name || !title) return undefined
 			return { kind: 'thread', name: name.slice(0, 200), title: title.slice(0, 200) }
 		}
+		case 'thread_suggestions': {
+			if (!Array.isArray(value.items) || value.items.length === 0) return undefined
+			const items: { title: string; summary?: string }[] = []
+			for (const item of value.items.slice(0, 6)) {
+				const title = text((item as { title?: unknown } | null)?.title)
+				if (!title) return undefined
+				const summary = text((item as { summary?: unknown }).summary)
+				items.push({
+					title: title.slice(0, 200),
+					...(summary ? { summary: summary.slice(0, 500) } : {}),
+				})
+			}
+			return { kind: 'thread_suggestions', items }
+		}
 		case 'failure': {
 			const reason = FAILURE_REASONS.find((candidate) => candidate === value.reason)
 			if (reason === undefined) return undefined

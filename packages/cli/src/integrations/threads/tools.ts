@@ -59,7 +59,11 @@ export interface ThreadsHost {
 	stop(name: string, reason: string | undefined): Promise<Done>
 	/** Called at the start of every tool call: the host keeps the conversation's context for starts that happen later. */
 	touch?(context: ToolContext): void
+	/** The screen draws a suggested thread with a Start button, so the chat may suggest. */
+	readonly suggests?: boolean
 }
+
+export const START_THREAD_TOOL = 'start_thread'
 
 const STATE_WORDS: Readonly<Record<ThreadState, string>> = {
 	queued: 'waiting to start',
@@ -88,8 +92,9 @@ const common = {
 }
 
 /**
- * The five tools an Overview is given. Each one asks the gate first, at the call: a conversation that
- * is not the Overview of a project, a project Namzu does not know, or the setting turned off since the
+ * The tools an Overview is given: five over its threads, and `suggest_threads` where the screen can
+ * draw a suggestion. Each one asks the gate first, at the call: a conversation that is not the
+ * Overview of a project, a project Namzu does not know, or the setting turned off since the
  * conversation opened, is refused with a sentence and nothing starts.
  */
 export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
@@ -97,7 +102,7 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 		typeof name === 'string' && name.trim().length > 0 ? name.trim() : undefined
 
 	const startThread = defineTool({
-		name: 'start_thread',
+		name: START_THREAD_TOOL,
 		description:
 			'Start a thread: a piece of this project’s work that runs in the background in a conversation of its own, beside the others. Give it a short title and a brief that stands alone (what to do, which files or folders are its own, what to report). It returns at once; its result reaches you when it finishes. Name the files or folders it will change in `paths`: threads whose paths meet never change the same files at once (the later one gets a worktree of its own in a Git folder, or waits in another). A thread that needs another’s result names it in `after` and starts when that one has finished; all others start at once, there is no limit on how many. If the provider’s limit is reached, threads wait and continue by themselves.',
 		inputSchema: mcpJsonSchemaToZod({
@@ -343,5 +348,68 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 		},
 	})
 
-	return [startThread, messageThread, listThreads, readThread, stopThread]
+	const tools = [startThread, messageThread, listThreads, readThread, stopThread]
+	if (!host.suggests) return tools
+
+	const suggestThreads = defineTool({
+		name: 'suggest_threads',
+		description:
+			'Offer the person work to start as threads, without starting any: each one shows under your reply with a Start button. Use it when you propose work they have not asked you to do yet. A newer call replaces the earlier suggestion. Their press arrives as their next message; start nothing before it.',
+		inputSchema: mcpJsonSchemaToZod({
+			type: 'object',
+			properties: {
+				threads: {
+					type: 'array',
+					minItems: 1,
+					maxItems: 6,
+					items: {
+						type: 'object',
+						properties: {
+							title: {
+								type: 'string',
+								minLength: 1,
+								maxLength: 80,
+								description: 'A few words; use the same ones when you start it.',
+							},
+							summary: {
+								type: 'string',
+								maxLength: 400,
+								description: 'One line about what the thread would do.',
+							},
+						},
+						required: ['title'],
+						additionalProperties: false,
+					},
+				},
+			},
+			required: ['threads'],
+			additionalProperties: false,
+		}),
+		...common,
+		// It changes nothing: it only puts words and a button in front of the person.
+		readOnly: true,
+		timeoutMs: 10_000,
+		async execute(input, context) {
+			const gate = overviewGate(host.overview)
+			if (!gate.ok) return fail(gate.reason)
+			host.touch?.(context)
+			const { threads } = input as { threads?: unknown }
+			const items = (Array.isArray(threads) ? threads : []).slice(0, 6).flatMap((item) => {
+				const { title, summary } = (item ?? {}) as { title?: unknown; summary?: unknown }
+				const words = named(title)
+				if (!words) return []
+				const about = named(summary)
+				return [{ title: words.slice(0, 80), ...(about ? { summary: about.slice(0, 400) } : {}) }]
+			})
+			if (items.length === 0) return fail('Suggest at least one thread, each with a title.')
+			return {
+				success: true,
+				output: `The person now sees ${items.length === 1 ? 'the suggested thread with a Start button' : `${items.length} suggested threads with Start buttons`}. Nothing has started. Say so in a line, without listing them again, and start one only when they say so.`,
+				data: { projectId: gate.project.id },
+				facts: { kind: 'thread_suggestions', items },
+			}
+		},
+	})
+
+	return [...tools, suggestThreads]
 }

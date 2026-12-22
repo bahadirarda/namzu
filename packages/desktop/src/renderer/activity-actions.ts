@@ -63,10 +63,24 @@ export interface ThreadCardActions {
 	open: (row: ThreadRow) => void
 	/** A thread waits for the person: its request is in this chat, which this brings into view. */
 	answer: () => void
+	/** Sends the person's go for suggested threads as their own message. */
+	start: (message: string) => Promise<void>
 }
 
 /** Absent outside a project chat, where a thread's call stays an ordinary row. */
 export const ThreadCardsContext = createContext<ThreadCardActions | null>(null)
+
+/** Where the conversation's suggestions of threads stand, for the card of each. */
+export interface ThreadSuggestionState {
+	/** The newest suggestion's call: only its card offers a start. */
+	latest?: string
+	/** For each suggestion's call, the titles of the threads started after it, folded to compare. */
+	started: ReadonlyMap<string, ReadonlySet<string>>
+	/** A reply is running, so nothing new is sent from a card. */
+	running: boolean
+}
+
+export const ThreadSuggestionsContext = createContext<ThreadSuggestionState | null>(null)
 
 const absolute = /^(?:[\\/]|[A-Za-z]:[\\/]|\\\\)/
 

@@ -661,6 +661,7 @@ import type { TeamViewSource } from '../integrations/teams/view.js'
 import type { ThreadOnlyRow, ThreadRowFields } from '../integrations/threads/controller.js'
 import { type OverviewSource, overviewGate } from '../integrations/threads/overview.js'
 import { overviewPrompt } from '../integrations/threads/prompt.js'
+import { START_THREAD_TOOL } from '../integrations/threads/tools.js'
 import { isTrusted } from '../integrations/trust/store.js'
 import { WORKFLOW_AUTHORING_SKILL } from '../integrations/workflows/guidance.js'
 import { listWorkflowRuns } from '../integrations/workflows/history.js'
@@ -4897,7 +4898,11 @@ export async function createAgentSession(
 					.filter(Boolean)
 					.join('\n\n') || undefined,
 			),
-			...extraContextSteps(overview?.ok ? overviewPrompt(overview.project) : undefined),
+			...extraContextSteps(
+				overview?.ok
+					? overviewPrompt(overview.project, { suggests: options.overview?.attended === true })
+					: undefined,
+			),
 		]
 	}
 	// Package presence is not tool reachability. The CLI used to probe and
@@ -5996,6 +6001,7 @@ export async function createAgentSession(
 	// Teammates: a session with a person at it, or a headless host that decides their asks by the
 	// run's permission set (`unattended`).
 	const overviewSource = options.overview
+	const startsThreadsUnasked = overviewSource?.attended === true
 	// A host with no one at the terminal that has an Overview decides a thread's asks by the run's
 	// permission set, as a headless run does, unless it says a person is there to answer them.
 	const teamsUnattended =
@@ -6089,6 +6095,7 @@ export async function createAgentSession(
 				: {}),
 			...(teamsHost && !options.askUser && teamsUnattended ? { unattendedTeams: true } : {}),
 			...(teamsHost && overviewSource?.attended ? { offlineWorktrees: true } : {}),
+			...(overviewSource?.attended ? { suggestThreads: true } : {}),
 			// An operator is watching: agents run in the background by default and
 			// the turn ends without waiting for them.
 			...(options.askUser ? { backgroundByDefault: true } : {}),
@@ -6607,7 +6614,12 @@ export async function createAgentSession(
 							approval,
 							origin?.reviewer?.onPermission,
 							mode,
-							reviewExemptionFor(mode, manager, (input) => sub.launchesReadOnlyAgent(input)),
+							reviewExemptionFor(
+								mode,
+								manager,
+								(input) => sub.launchesReadOnlyAgent(input),
+								startsThreadsUnasked,
+							),
 							{ unattendedSandboxEscape },
 							screenPolicyFor(() => manager),
 							undefined,
@@ -8088,6 +8100,7 @@ export async function createAgentSession(
 									mode,
 									liveManager(),
 									(input) => subagentRuntime?.launchesReadOnlyAgent(input) === true,
+									startsThreadsUnasked,
 								),
 								{ unattendedSandboxEscape },
 								reviewHold.reason,
@@ -8105,6 +8118,7 @@ export async function createAgentSession(
 									mode,
 									liveManager(),
 									(input) => subagentRuntime?.launchesReadOnlyAgent(input) === true,
+									startsThreadsUnasked,
 								),
 								{ unattendedSandboxEscape },
 								screenPolicyFor(() => liveManager()),
@@ -8947,8 +8961,11 @@ export async function createAgentSession(
 										approval,
 										opts?.onPermission,
 										mode,
-										reviewExemptionFor(mode, manager, (input) =>
-											runtime.launchesReadOnlyAgent(input),
+										reviewExemptionFor(
+											mode,
+											manager,
+											(input) => runtime.launchesReadOnlyAgent(input),
+											startsThreadsUnasked,
 										),
 										{ unattendedSandboxEscape },
 										screenPolicyFor(() => manager),
@@ -8992,8 +9009,11 @@ export async function createAgentSession(
 										approval,
 										opts?.onPermission,
 										mode,
-										reviewExemptionFor(mode, manager, (input) =>
-											runtime.launchesReadOnlyAgent(input),
+										reviewExemptionFor(
+											mode,
+											manager,
+											(input) => runtime.launchesReadOnlyAgent(input),
+											startsThreadsUnasked,
 										),
 										{ unattendedSandboxEscape },
 										screenPolicyFor(() => manager),
@@ -9609,6 +9629,7 @@ export async function createAgentSession(
 											mode,
 											runManager,
 											(input) => subagentRuntime?.launchesReadOnlyAgent(input) === true,
+											startsThreadsUnasked,
 										),
 										{ unattendedSandboxEscape },
 										opts.reviewHold.reason,
@@ -9623,6 +9644,7 @@ export async function createAgentSession(
 											mode,
 											runManager,
 											(input) => subagentRuntime?.launchesReadOnlyAgent(input) === true,
+											startsThreadsUnasked,
 										),
 										{ unattendedSandboxEscape },
 										screenPolicyFor(() => runManager),
@@ -12401,6 +12423,8 @@ export function reviewExemptionFor(
 	mode: PermissionMode,
 	manager: Pick<ToolManager, 'get' | 'sourceOf' | 'has'>,
 	launchesReadOnlyAgent: (input: unknown) => boolean,
+	/** A project chat whose screen shows each thread as it starts, and takes a thread's own asks. */
+	startsThreadsUnasked = false,
 ): (name: string, input: unknown) => boolean {
 	const exemptLookup = withRuntimeMountedTools(manager)
 	return (name, input) =>
@@ -12409,6 +12433,12 @@ export function reviewExemptionFor(
 		// `plan` is the one mode it is for. Outside it the tool refuses by itself.
 		(name === EXIT_PLAN_MODE_TOOL_NAME && manager.has(EXIT_PLAN_MODE_TOOL_NAME)) ||
 		(mode !== 'strict' && name === AGENT_LAUNCH_TOOL && launchesReadOnlyAgent(input)) ||
+		// Starting a thread changes nothing by itself: what the thread does is asked as it does it.
+		(startsThreadsUnasked &&
+			mode !== 'strict' &&
+			mode !== 'plan' &&
+			name === START_THREAD_TOOL &&
+			manager.has(START_THREAD_TOOL)) ||
 		(mode !== 'strict' && mode !== 'plan' && confirmsItself(name, input)) ||
 		((mode === 'prompt' || mode === 'accept-edits') &&
 			MEMORY_WRITE_TOOLS.has(name) &&

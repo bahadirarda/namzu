@@ -1,7 +1,7 @@
 import type { ToolTranscriptState } from './tool-transcript-presentation.js'
 
 /** What a project chat's thread tool did, as the step line counts it. */
-export type ThreadStep = 'start' | 'message' | 'list' | 'read' | 'stop' | 'other'
+export type ThreadStep = 'start' | 'message' | 'list' | 'read' | 'stop' | 'suggest' | 'other'
 
 const STEPS: Record<string, ThreadStep> = {
 	start_thread: 'start',
@@ -9,10 +9,11 @@ const STEPS: Record<string, ThreadStep> = {
 	list_threads: 'list',
 	read_thread: 'read',
 	stop_thread: 'stop',
+	suggest_threads: 'suggest',
 }
 
 /**
- * The thread step a tool call is, or undefined for any other tool. The five thread tools are named;
+ * The thread step a tool call is, or undefined for any other tool. The thread tools are named;
  * any other tool whose name ends in `_thread` or `_threads` is a thread step of the generic kind.
  */
 export function threadStepOf(title: string | undefined): ThreadStep | undefined {
@@ -42,6 +43,12 @@ const ROWS: Record<ThreadStep, [wait: string, run: string, done: string, fail: s
 		'Stopped a thread',
 		'Couldn’t stop a thread',
 	],
+	suggest: [
+		'Waiting to suggest threads',
+		'Suggesting threads',
+		'Suggested threads',
+		'Couldn’t suggest threads',
+	],
 	other: [
 		'Waiting to use a thread tool',
 		'Using a thread tool',
@@ -68,6 +75,7 @@ export function threadPhrase(step: ThreadStep, count: number, live: boolean): st
 		list: ['listed threads', 'listing threads'],
 		read: ['read a thread', 'reading a thread'],
 		stop: ['stopped a thread', 'stopping a thread'],
+		suggest: ['suggested threads', 'suggesting threads'],
 		other: ['used a thread tool', 'using a thread tool'],
 	}
 	const many: Record<ThreadStep, [string, string]> = {
@@ -76,10 +84,11 @@ export function threadPhrase(step: ThreadStep, count: number, live: boolean): st
 		list: ['listed threads', 'listing threads'],
 		read: ['read', 'reading'],
 		stop: ['stopped', 'stopping'],
+		suggest: ['suggested threads', 'suggesting threads'],
 		other: ['used', 'using'],
 	}
 	const at = live ? 1 : 0
-	if (count === 1 || step === 'list') return one[step][at]
+	if (count === 1 || step === 'list' || step === 'suggest') return one[step][at]
 	return step === 'other'
 		? `${many[step][at]} ${count} thread tools`
 		: `${many[step][at]} ${count} threads`

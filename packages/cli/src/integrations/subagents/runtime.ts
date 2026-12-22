@@ -441,6 +441,8 @@ export interface SubagentRuntimeOptions {
 	 * its own: for a host where nobody is at a shell to see it, though a person answers asks elsewhere.
 	 */
 	readonly offlineWorktrees?: boolean
+	/** The project chat may offer threads for the person to start: its screen draws them with a button. */
+	readonly suggestThreads?: boolean
 	/**
 	 * The task list each child of a turn works from, called when the turn's first child is launched.
 	 * Absent, or answering undefined, a child has no task tools and no view of the parent's list. Left
@@ -5277,6 +5279,7 @@ export async function createSubagentRuntime(
 
 	const threadsHost: ThreadsHost | undefined = opts.overview
 		? {
+				...(opts.suggestThreads ? { suggests: true } : {}),
 				// Every gate check also notices a setting that was turned off, and stops what runs.
 				overview: {
 					enabled: () => {

@@ -18,6 +18,7 @@ import {
 	BackgroundJobsContext,
 	type DelegationActions,
 	ThreadCardsContext,
+	ThreadSuggestionsContext,
 } from './activity-actions.js'
 import { AttachmentList } from './attachment-list.js'
 import { AttachmentSessionContext } from './attachment-picture.js'
@@ -44,6 +45,7 @@ import { ProviderNameContext } from './provider-name-context.js'
 import { renderedEqual } from './rendered-equal.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
 import { ThreadCards, startedThreads } from './thread-cards.js'
+import { ThreadSuggestions, suggestionState, suggestionsIn } from './thread-suggestions.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import { ToolTranscriptRow, actionIcon } from './tool-transcript-row.js'
 import {
@@ -1111,13 +1113,15 @@ function replyColumns({
 	/** A segment's work with the calls that are drawn as thread cards taken out. */
 	const workOf = (segment: (typeof group.segments)[number]) => {
 		const started = threadCards ? startedThreads(segment.activity, thread) : []
-		if (started.length === 0) return { started, entries: segment.activity, shown: true }
-		const carded = new Set(started.map((item) => item.entry))
+		const suggested = threadCards ? suggestionsIn(segment.activity, thread) : []
+		if (started.length === 0 && suggested.length === 0)
+			return { started, suggested, entries: segment.activity, shown: true }
+		const carded = new Set([...started, ...suggested].map((item) => item.entry))
 		const entries = segment.activity.filter((entry) => !carded.has(entry))
 		const turn = segment.turn ?? group.turn
 		// While the turn runs its status line stays, whatever is left of the work behind it.
 		const running = thread.running && thread.stopReason === undefined && thread.turn === turn
-		return { started, entries, shown: running || hasPublicActivity(entries, thread) }
+		return { started, suggested, entries, shown: running || hasPublicActivity(entries, thread) }
 	}
 	group.segments.forEach((segment, index) => {
 		const segmentTurn = segment.turn ?? group.turn
@@ -1141,7 +1145,8 @@ function replyColumns({
 				),
 			})
 		const work = workOf(segment)
-		if (work.shown && (work.started.length > 0 || hasPublicActivity(segment.activity, thread)))
+		const carded = work.started.length > 0 || work.suggested.length > 0
+		if (work.shown && (carded || hasPublicActivity(segment.activity, thread)))
 			push('assistant', {
 				key: `${segmentKey}:activity`,
 				node: (
@@ -1176,6 +1181,17 @@ function replyColumns({
 			push('assistant', {
 				key: `${segmentKey}:threads`,
 				node: <ThreadCards key={`${segmentKey}:threads`} threads={work.started} />,
+			})
+		for (const suggestion of work.suggested)
+			push('assistant', {
+				key: `${segmentKey}:suggested:${suggestion.id}`,
+				node: (
+					<ThreadSuggestions
+						key={`${segmentKey}:suggested:${suggestion.id}`}
+						id={suggestion.id}
+						items={suggestion.items}
+					/>
+				),
 			})
 		for (const entry of segment.activity) {
 			if (entry.kind !== 'tool') continue
@@ -1445,6 +1461,10 @@ export function Transcript({
 	const groups = transcriptTurns(thread)
 	const { timeline, tools } = thread
 	const planTurn = useMemo(() => latestPlanTurn({ timeline, tools }), [timeline, tools])
+	const suggestions = useMemo(
+		() => suggestionState({ timeline, tools, running: thread.running }),
+		[timeline, tools, thread.running],
+	)
 	// Line totals are costly to recompute for every streamed token, so they follow the receipts. The
 	// handler is built anew on every render, so only whether there is one may key the totals.
 	const showsChanges = Boolean(onOpenTurnChanges)
@@ -1487,126 +1507,129 @@ export function Transcript({
 			if (message.role === 'user' && !message.unsent)
 				promptOrdinals.set(message, promptOrdinals.size)
 	return (
-		<div className="normal-transcript" ref={ref}>
-			{thread.historyWorkPartial && (
-				<p className="notice">Some saved work details are unavailable.</p>
-			)}
-			{groups.map((group, position) => {
-				const live = thread.running && thread.stopReason === undefined && thread.turn === group.turn
-				const groupSeparators: Record<string, number> = {}
-				const actions: Record<string, ReactNode> = {}
-				for (const entry of group.segments.flatMap((segment) => [
-					...segment.user,
-					...segment.answer,
-				])) {
-					const at = separators.get(entryKey(entry))
-					if (at !== undefined) groupSeparators[entryKey(entry)] = at
-					if (renderUnsentAction && entry.kind === 'message') {
-						const unsent = thread.messages[entry.index]
-						if (unsent?.unsent) actions[entryKey(entry)] = renderUnsentAction(unsent)
-					}
-					if (renderPromptAction && entry.kind === 'message') {
-						const message = thread.messages[entry.index]
-						const ordinal = message && promptOrdinals.get(message)
-						if (ordinal !== undefined)
-							actions[entryKey(entry)] = renderPromptAction(message, ordinal)
-					}
-				}
-				if (renderMessageAction)
-					for (const entry of group.answer) {
-						const message = entry.kind === 'message' ? thread.messages[entry.index] : undefined
-						if (
-							entry.kind === 'message' &&
-							message?.role === 'assistant' &&
-							message.text.trim() &&
-							replySettled(thread, entry, message)
-						)
-							actions[entryKey(entry)] = renderMessageAction(message, entryKey(entry))
-					}
-				return (
-					<TurnGroupView
-						key={group.turn}
-						readSavedOutput={readSavedOutput}
-						sessionId={sessionId}
-						thread={thread}
-						delegation={delegation}
-						group={group}
-						separators={groupSeparators}
-						actions={actions}
-						changes={changes.get(group.turn)}
-						live={live}
-						abandoned={
-							group.turn !== thread.turn && thread.turns[group.turn]?.reason === 'abandoned'
+		<ThreadSuggestionsContext.Provider value={suggestions}>
+			<div className="normal-transcript" ref={ref}>
+				{thread.historyWorkPartial && (
+					<p className="notice">Some saved work details are unavailable.</p>
+				)}
+				{groups.map((group, position) => {
+					const live =
+						thread.running && thread.stopReason === undefined && thread.turn === group.turn
+					const groupSeparators: Record<string, number> = {}
+					const actions: Record<string, ReactNode> = {}
+					for (const entry of group.segments.flatMap((segment) => [
+						...segment.user,
+						...segment.answer,
+					])) {
+						const at = separators.get(entryKey(entry))
+						if (at !== undefined) groupSeparators[entryKey(entry)] = at
+						if (renderUnsentAction && entry.kind === 'message') {
+							const unsent = thread.messages[entry.index]
+							if (unsent?.unsent) actions[entryKey(entry)] = renderUnsentAction(unsent)
 						}
-						deferred={position < groups.length - 2}
-						animate={animate}
-						// Only the turn being written shows an elapsed clock.
-						now={live ? now : 0}
-						workDisclosures={workDisclosures}
-						undoKept={undoKept}
-						projectRoot={projectRoot}
-						onWorkDisclosureChange={
-							onWorkDisclosureChange ? stable.onWorkDisclosureChange : undefined
+						if (renderPromptAction && entry.kind === 'message') {
+							const message = thread.messages[entry.index]
+							const ordinal = message && promptOrdinals.get(message)
+							if (ordinal !== undefined)
+								actions[entryKey(entry)] = renderPromptAction(message, ordinal)
 						}
-						onOpenTurnChanges={onOpenTurnChanges ? stable.onOpenTurnChanges : undefined}
-						onOpenChangedFile={onOpenChangedFile ? stable.onOpenChangedFile : undefined}
-						onOpenPalInbox={onOpenPalInbox ? stable.onOpenPalInbox : undefined}
-						onUndoTurn={onUndoTurn ? stable.onUndoTurn : undefined}
-						onRedoTurn={onRedoTurn ? stable.onRedoTurn : undefined}
-						onCopySummary={onCopySummary ? stable.onCopySummary : undefined}
-						planTurn={planTurn}
-						onOpenTasks={onOpenTasks ? stable.onOpenTasks : undefined}
-						clockShownBelow={stopShownBelow && !live && group.turn === thread.turn}
+					}
+					if (renderMessageAction)
+						for (const entry of group.answer) {
+							const message = entry.kind === 'message' ? thread.messages[entry.index] : undefined
+							if (
+								entry.kind === 'message' &&
+								message?.role === 'assistant' &&
+								message.text.trim() &&
+								replySettled(thread, entry, message)
+							)
+								actions[entryKey(entry)] = renderMessageAction(message, entryKey(entry))
+						}
+					return (
+						<TurnGroupView
+							key={group.turn}
+							readSavedOutput={readSavedOutput}
+							sessionId={sessionId}
+							thread={thread}
+							delegation={delegation}
+							group={group}
+							separators={groupSeparators}
+							actions={actions}
+							changes={changes.get(group.turn)}
+							live={live}
+							abandoned={
+								group.turn !== thread.turn && thread.turns[group.turn]?.reason === 'abandoned'
+							}
+							deferred={position < groups.length - 2}
+							animate={animate}
+							// Only the turn being written shows an elapsed clock.
+							now={live ? now : 0}
+							workDisclosures={workDisclosures}
+							undoKept={undoKept}
+							projectRoot={projectRoot}
+							onWorkDisclosureChange={
+								onWorkDisclosureChange ? stable.onWorkDisclosureChange : undefined
+							}
+							onOpenTurnChanges={onOpenTurnChanges ? stable.onOpenTurnChanges : undefined}
+							onOpenChangedFile={onOpenChangedFile ? stable.onOpenChangedFile : undefined}
+							onOpenPalInbox={onOpenPalInbox ? stable.onOpenPalInbox : undefined}
+							onUndoTurn={onUndoTurn ? stable.onUndoTurn : undefined}
+							onRedoTurn={onRedoTurn ? stable.onRedoTurn : undefined}
+							onCopySummary={onCopySummary ? stable.onCopySummary : undefined}
+							planTurn={planTurn}
+							onOpenTasks={onOpenTasks ? stable.onOpenTasks : undefined}
+							clockShownBelow={stopShownBelow && !live && group.turn === thread.turn}
+						/>
+					)
+				})}
+				{pending && pendingActions && (
+					<PendingTail
+						pending={pending}
+						actions={pendingActions}
+						editing={pendingEditing}
+						onEditingChange={onPendingEditingChange ?? (() => {})}
 					/>
-				)
-			})}
-			{pending && pendingActions && (
-				<PendingTail
-					pending={pending}
-					actions={pendingActions}
-					editing={pendingEditing}
-					onEditingChange={onPendingEditingChange ?? (() => {})}
+				)}
+				<LiveStatus
+					thread={thread}
+					animate={animate}
+					now={now}
+					visuallyHidden={visuallyHidden}
+					showElapsed={!hasLiveActivity}
 				/>
-			)}
-			<LiveStatus
-				thread={thread}
-				animate={animate}
-				now={now}
-				visuallyHidden={visuallyHidden}
-				showElapsed={!hasLiveActivity}
-			/>
-			{thread.mediaNotice && (
-				<output className="notice" data-media-notice>
-					{thread.mediaNotice}
-				</output>
-			)}
-			{notice && <p className="notice">{notice}</p>}
-			{!thread.running && threadNews && threadNews.length > 0 && (
-				<output className="thread-news" data-thread-news>
-					{threadNews.map((news, index) => (
-						// biome-ignore lint/suspicious/noArrayIndexKey: two threads may share a title; the list only grows.
-						<span key={`${index}:${news.title}`} className="notice">
-							{threadNewsLine(news, threadNewsNoun)}
-						</span>
-					))}
-					<span className="notice">{THREAD_NEWS_HINT}</span>
-				</output>
-			)}
-			{notice && closedWhileRunning && (
-				<div className="stopped-continue">
-					{stoppedWorkSummary(thread) && <p className="notice">{stoppedWorkSummary(thread)}</p>}
-					{onContinueStopped && (
-						<>
-							<Button variant="outline" size="sm" onClick={onContinueStopped}>
-								Ask Namzu to continue
-							</Button>
-							<p className="notice">
-								This sends a new message. The stopped reply cannot be resumed.
-							</p>
-						</>
-					)}
-				</div>
-			)}
-		</div>
+				{thread.mediaNotice && (
+					<output className="notice" data-media-notice>
+						{thread.mediaNotice}
+					</output>
+				)}
+				{notice && <p className="notice">{notice}</p>}
+				{!thread.running && threadNews && threadNews.length > 0 && (
+					<output className="thread-news" data-thread-news>
+						{threadNews.map((news, index) => (
+							// biome-ignore lint/suspicious/noArrayIndexKey: two threads may share a title; the list only grows.
+							<span key={`${index}:${news.title}`} className="notice">
+								{threadNewsLine(news, threadNewsNoun)}
+							</span>
+						))}
+						<span className="notice">{THREAD_NEWS_HINT}</span>
+					</output>
+				)}
+				{notice && closedWhileRunning && (
+					<div className="stopped-continue">
+						{stoppedWorkSummary(thread) && <p className="notice">{stoppedWorkSummary(thread)}</p>}
+						{onContinueStopped && (
+							<>
+								<Button variant="outline" size="sm" onClick={onContinueStopped}>
+									Ask Namzu to continue
+								</Button>
+								<p className="notice">
+									This sends a new message. The stopped reply cannot be resumed.
+								</p>
+							</>
+						)}
+					</div>
+				)}
+			</div>
+		</ThreadSuggestionsContext.Provider>
 	)
 }
