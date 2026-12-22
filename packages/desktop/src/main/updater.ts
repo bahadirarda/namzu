@@ -245,6 +245,8 @@ export interface UpdateControllerOptions {
 	feedMayHoldNoRelease?: boolean
 	/** Facts the main process owns: turns, permissions, background work. */
 	mainBlockers: () => UpdateBlocker[]
+	/** Brings the facts that are only read now and then up to date, before a restart is decided. */
+	refreshBlockers?: () => Promise<void>
 	/** Our own graceful shutdown. It runs completely before the installer starts. */
 	shutdown: () => Promise<void>
 	/** Starts the app again when the installer could not begin after the runtime was stopped. */
@@ -581,6 +583,8 @@ export class UpdateController {
 	 * nothing installs unless this was called.
 	 */
 	async install(options: UpdateInstallOptions = {}): Promise<UpdateInstallResult> {
+		if (this.current.status === 'ready' && this.options.refreshBlockers)
+			await this.options.refreshBlockers()
 		const state = this.current
 		if (state.status !== 'ready') return { ok: false, error: 'No update is ready to install.' }
 		const blockers = this.blockers()
@@ -648,22 +652,29 @@ export class UpdateController {
 		this.clearIdleTimer()
 		this.idleTimer = setTimeout(() => {
 			this.idleTimer = undefined
-			const state = this.current
-			if (state.status !== 'ready' || !state.waiting) return
-			const blockers = this.blockers()
-			if (blockers.length) {
-				if (!sameBlockers(blockers, state.waiting))
-					this.set({
-						status: 'ready',
-						version: state.version,
-						waiting: blockers,
-					})
-				this.scheduleIdleCheck()
-				return
-			}
-			void this.perform(state.version)
+			const refresh = this.options.refreshBlockers
+			if (!refresh) return this.installWhenIdle()
+			const look = () => this.installWhenIdle()
+			void refresh().then(look, look)
 		}, idleRetryMs)
 		this.idleTimer.unref?.()
+	}
+
+	private installWhenIdle(): void {
+		const state = this.current
+		if (state.status !== 'ready' || !state.waiting) return
+		const blockers = this.blockers()
+		if (blockers.length) {
+			if (!sameBlockers(blockers, state.waiting))
+				this.set({
+					status: 'ready',
+					version: state.version,
+					waiting: blockers,
+				})
+			this.scheduleIdleCheck()
+			return
+		}
+		void this.perform(state.version)
 	}
 
 	private clearIdleTimer(): void {

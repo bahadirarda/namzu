@@ -343,9 +343,10 @@ export class WorkingPill {
 					const entry = this.entry(event.request.sessionId)
 					entry.computing = true
 					entry.order = ++this.counter
-				} else {
+				} else if (!event.request.asker?.detached) {
 					// A command or a file change is asked about in the main window: the agent has gone on to
-					// other work, so there is no application being used while it waits.
+					// other work, so there is no application being used while it waits. A thread's own
+					// question, under this conversation's id, says nothing about what the conversation does.
 					const entry = this.active.get(event.request.sessionId)
 					if (entry) entry.computing = false
 				}

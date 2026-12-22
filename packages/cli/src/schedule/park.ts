@@ -82,6 +82,15 @@ export function waitingRunOf(
 	home: string,
 	sessionId: string,
 ): { job: ScheduleJob; run: ActiveRun } | undefined {
+	const found = activeRunOf(home, sessionId)
+	return found?.run.status === 'awaiting-approval' ? found : undefined
+}
+
+/** The scheduled run that works or waits in this session, if one does. */
+export function activeRunOf(
+	home: string,
+	sessionId: string,
+): { job: ScheduleJob; run: ActiveRun } | undefined {
 	const paths = schedulePaths(home)
 	for (const job of listJobs(paths).jobs) {
 		let run: ActiveRun | undefined
@@ -90,7 +99,7 @@ export function waitingRunOf(
 		} catch {
 			continue
 		}
-		if (run?.status === 'awaiting-approval' && run.sessionId === sessionId) return { job, run }
+		if (run?.sessionId === sessionId) return { job, run }
 	}
 	return undefined
 }

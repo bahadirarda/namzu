@@ -1,8 +1,9 @@
-import type {
-	ScheduleHistoryEntryAnswer,
-	ScheduleJobDetailAnswer,
-	ScheduleJobSummaryAnswer,
-	ScheduleServiceAnswer,
+import {
+	type ScheduleHistoryEntryAnswer,
+	type ScheduleJobDetailAnswer,
+	type ScheduleJobSummaryAnswer,
+	type ScheduleServiceAnswer,
+	waitsForAnswer,
 } from '../shared/schedule-protocol.js'
 import { foldSearchText } from './text-fold.js'
 
@@ -138,11 +139,11 @@ export function extraChips(job: ScheduleJobSummaryAnswer): Chip[] {
 	const chips: Chip[] = []
 	const blocked = blockedNotice(job)
 	if (blocked) chips.push(blocked.chip)
-	if (job.activeRun?.status === 'awaiting-approval')
+	if (waitsForAnswer(job))
 		chips.push({
 			label: 'Waiting for you',
 			tone: 'warn',
-			title: job.activeRun.handoff ?? 'A run needs an answer before it can go on.',
+			title: job.activeRun?.handoff ?? 'A run needs an answer before it can go on.',
 		})
 	if (job.kind === 'script')
 		chips.push({
@@ -165,14 +166,14 @@ export function extraChips(job: ScheduleJobSummaryAnswer): Chip[] {
 	return chips
 }
 
-/** Hidden by default: finished for good. */
+/** Hidden by default: finished for good, with no run of it going or waiting. */
 export const isHiddenByDefault = (job: ScheduleJobSummaryAnswer): boolean =>
-	job.state === 'completed' || job.state === 'expired'
+	(job.state === 'completed' || job.state === 'expired') && !job.activeRun
 
 /** A run waits for the person, or the task stopped, or its last run failed: the sidebar shows a mark. */
 export function needsAttention(job: ScheduleJobSummaryAnswer): boolean {
+	if (waitsForAnswer(job)) return true
 	if (isHiddenByDefault(job)) return false
-	if (job.activeRun?.status === 'awaiting-approval') return true
 	if (job.state === 'held') return true
 	if (job.state === 'paused')
 		return job.pausedBy === 'auto-failure-streak' || job.pausedBy === 'auto-event-rate'
@@ -351,14 +352,16 @@ export function metaLines(job: ScheduleJobSummaryAnswer, now: Date): MetaLine[] 
 		]
 	const blocked = blockedNotice(job)
 	if (blocked) lines.push({ icon: 'alert', text: blocked.line, tone: 'bad' })
-	if (job.activeRun?.status === 'awaiting-approval')
+	if (waitsForAnswer(job))
 		lines.push({
 			icon: 'alert',
-			text: job.activeRun.handoff
+			text: job.activeRun?.handoff
 				? `Run needs an answer: ${job.activeRun.handoff}`
 				: 'Run needs an answer',
 			tone: 'warn',
 		})
+	else if (job.activeRun?.status === 'awaiting-approval')
+		lines.push({ icon: 'clock', text: 'Answered. The run carries on once its folder is free.' })
 	else if (job.activeRun?.status === 'running') lines.push({ icon: 'clock', text: 'Running now' })
 	const next = nextRunAt(job)
 	if (next) lines.unshift({ icon: 'clock', text: `Next run ${futureTime(next, now)}` })

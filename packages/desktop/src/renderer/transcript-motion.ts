@@ -292,12 +292,18 @@ export function turnActivityLabel(thread: ThreadState, turn: number): string {
 	return duration ? `${label}${label === 'Worked' ? ' for ' : ' · '}${duration}` : label
 }
 
+const entriesOf = (thread: ThreadState, turn: number): TimelineEntry[] =>
+	thread.timeline.filter((entry) => entry.turn === turn)
+
 /** How many actions a turn took: its tool calls, not the plan's own bookkeeping. */
-export function turnStepCount(thread: ThreadState, turn: number): number {
+export function turnStepCount(
+	thread: ThreadState,
+	turn: number,
+	entries: readonly TimelineEntry[] = entriesOf(thread, turn),
+): number {
 	let steps = 0
-	for (const entry of thread.timeline)
+	for (const entry of entries)
 		if (
-			entry.turn === turn &&
 			entry.kind === 'tool' &&
 			!isTaskEntry(thread, entry) &&
 			!isToolLoadEntry(thread, entry) &&
@@ -329,18 +335,6 @@ function sentenceOf(
 		return [runActionOf(presentation)]
 	})
 	return actions.length ? actionRunLabel(actions, false) : ''
-}
-
-/**
- * What a turn's work was, in the words of a group of steps ("Ran 2 subagents, ran 3 commands").
- * A refused action did not happen: the flag on the line says so, the sentence does not count it.
- * Empty when the turn took no action.
- */
-export function turnSentence(thread: ThreadState, turn: number): string {
-	return sentenceOf(
-		thread,
-		thread.timeline.filter((entry) => entry.turn === turn),
-	)
 }
 
 /**
@@ -384,6 +378,8 @@ export function runParts(
 export function foldParts(
 	thread: ThreadState,
 	turn: number,
+	/** The rows the fold holds; actions drawn apart, as cards, are not counted on its line. */
+	entries: readonly TimelineEntry[] = entriesOf(thread, turn),
 ): { text: string; duration?: string; took?: string; added?: number; sentence: boolean } {
 	const outcomeReason =
 		thread.turns[turn]?.reason ??
@@ -392,7 +388,8 @@ export function foldParts(
 	const completed =
 		!(turn === thread.turn && thread.error) && transcriptOutcome(outcomeReason) === 'completed'
 	if (completed) {
-		const text = turnSentence(thread, turn)
+		// A refused action did not happen: the flag on the line says so, the sentence does not count it.
+		const text = sentenceOf(thread, entries)
 		if (text) {
 			const milliseconds = turnDurationMs(thread, turn)
 			const took =
@@ -413,7 +410,7 @@ export function foldParts(
 		}
 	}
 	const label = turnActivityLabel(thread, turn)
-	const steps = turnStepCount(thread, turn)
+	const steps = turnStepCount(thread, turn, entries)
 	if (steps === 0) return { text: label, sentence: false }
 	const count = `${steps} ${steps === 1 ? 'step' : 'steps'}`
 	return {

@@ -56,8 +56,15 @@ export function ScheduledRunAsk({
 				setFailure(plainErrorText(error, 'read what this run is waiting for'))
 		}
 	}, [api, job.id])
-	// The list's own word on the run: a new park or a finished one reads the card again.
-	const state = `${job.activeRun?.status ?? ''} ${job.activeRun?.handoff ?? ''} ${job.lastRun?.runId ?? ''}`
+	// The list's own word on the run: another wait or a finished run reads the card again.
+	const state = [
+		job.activeRun?.status,
+		job.activeRun?.since,
+		job.activeRun?.sessionId,
+		job.activeRun?.answered,
+		job.activeRun?.handoff,
+		job.lastRun?.runId,
+	].join(' ')
 	useEffect(() => {
 		void state
 		void load()
@@ -113,6 +120,8 @@ export function ScheduledRunAsk({
 			)}
 			{ask && !taken && ask.kind === 'approval' && (
 				<ComposerApproval
+					// Another wait is another card: no note or answered press goes over to it.
+					key={ask.token}
 					permission={permissionOf(ask)}
 					count={1}
 					folder={job.folder}
@@ -165,7 +174,9 @@ const permissionOf = (ask: ScheduleAsk): PermissionView => ({
 
 function answeredLine(ask: ScheduleAsk | undefined): string {
 	if (ask?.answered === 'unanswered')
-		return 'Nobody answered in time. The run stops once its folder is free.'
+		return ask.kind === 'approval'
+			? 'Nobody answered in time, so this was declined. The run carries on once its folder is free.'
+			: 'Nobody answered in time. The run stops once its folder is free.'
 	const word =
 		ask?.answered === 'approve'
 			? 'Approved.'
@@ -190,7 +201,7 @@ export function ScheduledRunDock({
 	api: Bridge
 	sessionId: string
 	/** The run of this conversation changed; `waiting` while it still needs the person. */
-	onMoved: (sessionId: string, waiting: boolean) => void
+	onMoved: (sessionId: string, waiting: boolean) => Promise<unknown>
 }) {
 	const [close, setClose] = useState(false)
 	const schedule = useSchedule(api, close)
@@ -200,7 +211,7 @@ export function ScheduledRunDock({
 	const tied = Boolean(active)
 	useEffect(() => setClose(tied), [tied])
 	const stamp = active
-		? `${active.activeRun?.status}`
+		? `${active.activeRun?.status} ${active.activeRun?.since ?? ''}`
 		: last
 			? `ended ${last.lastRun?.endedAt}`
 			: ''
@@ -210,8 +221,11 @@ export function ScheduledRunDock({
 	useEffect(() => {
 		if (!stamp) return
 		if (readAt.get(sessionId) === stamp) return
-		readAt.set(sessionId, stamp)
-		moved.current(sessionId, waiting)
+		// Kept only once the read went through, so a failed one is made again.
+		void moved.current(sessionId, waiting).then(
+			() => readAt.set(sessionId, stamp),
+			() => undefined,
+		)
 	}, [sessionId, stamp, waiting])
 	if (!active) return null
 	if (waiting) return <ScheduledRunAsk api={api} job={active} />

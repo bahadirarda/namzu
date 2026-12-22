@@ -587,7 +587,7 @@ function TurnActivity({
 	const step = liveLine ? liveStep(thread, entries) : undefined
 	// A finished turn with one run says what the whole turn was, then the time apart from it. A run
 	// among several says what that run did, and the last one what the turn came to.
-	const fold = ownsTurnSummary && sole && !live ? foldParts(thread, turn) : undefined
+	const fold = ownsTurnSummary && sole && !live ? foldParts(thread, turn, entries) : undefined
 	const run =
 		liveLine || fold ? undefined : runParts(thread, turn, entries, ownsTurnSummary && !live)
 	const baseLabel = liveLine
@@ -904,6 +904,8 @@ interface TurnGroupProps {
 	onOpenTasks?: () => void
 	/** The stop row under the transcript carries this turn's time, so the turn draws no clock of its own. */
 	clockShownBelow: boolean
+	/** Posted scheduled results that belong before a later turn of the group, by segment index. */
+	within?: ReadonlyMap<number, ReactNode> | undefined
 }
 
 function shallowEqual(a: object | undefined, b: object | undefined): boolean {
@@ -945,6 +947,7 @@ const TurnGroupView = memo(function TurnGroupView({
 	planTurn,
 	onOpenTasks,
 	clockShownBelow,
+	within,
 }: TurnGroupProps) {
 	const actionsValue = useMemo<ActivityActions>(
 		() => ({
@@ -1032,6 +1035,7 @@ const TurnGroupView = memo(function TurnGroupView({
 		onWorkDisclosureChange,
 		onOpenPalInbox,
 		threadCards,
+		within,
 	})
 	const clockMessage =
 		clockEntry?.kind === 'message' ? thread.messages[clockEntry.index] : undefined
@@ -1135,7 +1139,9 @@ function replyColumns({
 	onWorkDisclosureChange,
 	onOpenPalInbox,
 	threadCards,
+	within,
 }: {
+	within?: TurnGroupProps['within']
 	group: TurnGroupProps['group']
 	thread: ThreadState
 	separators: Record<string, number>
@@ -1207,6 +1213,12 @@ function replyColumns({
 				: segment.answer[0]
 					? entryKey(segment.answer[0])
 					: `${group.turn}:${index}`
+		const results = within?.get(index)
+		if (results)
+			push('assistant', {
+				key: `${segmentKey}:results`,
+				node: <Fragment key={`${segmentKey}:results`}>{results}</Fragment>,
+			})
 		for (const entry of segment.user)
 			push('user', {
 				key: entryKey(entry),
@@ -1408,6 +1420,7 @@ function turnGroupPropsEqual(previous: TurnGroupProps, next: TurnGroupProps): bo
 		previous.planTurn !== next.planTurn ||
 		previous.onOpenTasks !== next.onOpenTasks ||
 		previous.clockShownBelow !== next.clockShownBelow ||
+		previous.within !== next.within ||
 		!shallowEqual(previous.separators, next.separators)
 	)
 		return false
@@ -1604,26 +1617,6 @@ export function Transcript({
 		for (const message of thread.messages)
 			if (message.role === 'user' && !message.unsent)
 				promptOrdinals.set(message, promptOrdinals.size)
-	// How many posted results come before each turn; what is left follows the last one.
-	const posted = scheduledResults ?? []
-	let taken = 0
-	const resultsBefore = groups.map((group) => {
-		const times = group.segments
-			.flatMap((segment) => [...segment.user, ...segment.answer])
-			.flatMap((entry) => {
-				const at = entry.kind === 'message' ? thread.messages[entry.index]?.time?.at : undefined
-				return at === undefined ? [] : [at]
-			})
-		const began = times.length > 0 ? Math.min(...times) : thread.turns[group.turn]?.startedAt
-		const from = taken
-		while (
-			began !== undefined &&
-			taken < posted.length &&
-			Date.parse(posted[taken]?.at ?? '') < began
-		)
-			taken++
-		return posted.slice(from, taken)
-	})
 	const resultRow = (result: ScheduleResultAnswer) => (
 		<ScheduledResultRow
 			key={`${result.runId}:${result.status}:${result.at}`}
@@ -1631,6 +1624,41 @@ export function Transcript({
 			onOpen={onOpenScheduledRun}
 		/>
 	)
+	// Which posted results come before each turn; what is left follows the last one. A group can
+	// hold more than one turn (a wake-up joins the reply it follows), so those of a later turn go
+	// inside it, before that turn's first row.
+	const posted = scheduledResults ?? []
+	let taken = 0
+	const placed = groups.map((group) => {
+		let before: readonly ScheduleResultAnswer[] = []
+		const within = new Map<number, ReactNode>()
+		const turnAt = (index: number) => group.segments[index]?.turn ?? group.turn
+		group.segments.forEach((_, index) => {
+			const turn = turnAt(index)
+			if (index > 0 && turn === turnAt(index - 1)) return
+			const times = group.segments
+				.filter((_, other) => turnAt(other) === turn)
+				.flatMap((segment) => [...segment.user, ...segment.answer])
+				.flatMap((entry) => {
+					const at = entry.kind === 'message' ? thread.messages[entry.index]?.time?.at : undefined
+					return at === undefined ? [] : [at]
+				})
+			const said = times.length > 0 ? Math.min(...times) : undefined
+			const started = thread.turns[turn]?.startedAt
+			// A later turn has no message of the person's: its own start is when it began.
+			const began = index === 0 ? (said ?? started) : (started ?? said)
+			const from = taken
+			while (
+				began !== undefined &&
+				taken < posted.length &&
+				Date.parse(posted[taken]?.at ?? '') < began
+			)
+				taken++
+			if (index === 0) before = posted.slice(from, taken)
+			else if (taken > from) within.set(index, posted.slice(from, taken).map(resultRow))
+		})
+		return { before, within: within.size > 0 ? within : undefined }
+	})
 	return (
 		<ThreadSuggestionsContext.Provider value={suggestions}>
 			<div className="normal-transcript" ref={ref}>
@@ -1676,8 +1704,9 @@ export function Transcript({
 						}
 					return (
 						<Fragment key={group.turn}>
-							{resultsBefore[position]?.map(resultRow)}
+							{placed[position]?.before.map(resultRow)}
 							<TurnGroupView
+								within={placed[position]?.within}
 								readSavedOutput={readSavedOutput}
 								sessionId={sessionId}
 								thread={thread}

@@ -11,6 +11,7 @@ import {
 import type { PermissionView } from '../shared/protocol.js'
 import { QUESTION_TEXT_MAX, type QuestionResponse } from '../shared/question-protocol.js'
 import { createClickGuard } from './approval-gate.js'
+import { useCardDraft } from './card-drafts.js'
 import {
 	ArrowRightIcon,
 	ArrowUpIcon,
@@ -65,8 +66,8 @@ export function ComposerQuestion({
 }) {
 	const items = useMemo(() => permission.question?.questions ?? [], [permission])
 	const asker = permission.asker
-	const [draft, setDraft] = useState(emptyQuestionDraft)
-	const [step, setStep] = useState(0)
+	const [draft, setDraft] = useCardDraft(permission.id, 'answers', emptyQuestionDraft)
+	const [step, setStep] = useCardDraft(permission.id, 'step', 0)
 	const [focusRow, setFocusRow] = useState(0)
 	const [focus, setFocus] = useState<Focus>(null)
 	const item = items[step]
@@ -128,7 +129,7 @@ export function ComposerQuestion({
 		// A thread's question arrives on its own, while the person may be anywhere: it takes the
 		// keyboard only when nothing holds it, so a stray key never answers it.
 		if (asker?.detached && active && active !== document.body) return
-		const first = items[0]
+		const first = items[step]
 		if (first && isTyped(first)) words.current?.focus()
 		else rows.current[0]?.focus()
 	}, [])

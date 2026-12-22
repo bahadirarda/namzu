@@ -1,6 +1,10 @@
 import { type ThreadState, emptyThread } from '../shared/projection.js'
 import type { PermissionView } from '../shared/protocol.js'
-import type { ScheduleAsk, ScheduleJobSummaryAnswer } from '../shared/schedule-protocol.js'
+import {
+	type ScheduleAsk,
+	type ScheduleJobSummaryAnswer,
+	waitsForAnswer,
+} from '../shared/schedule-protocol.js'
 import { siteName } from './handoff-card-model.js'
 
 /** "at 14:30" today, "on Tue 14:30" further off. */
@@ -70,7 +74,7 @@ export function withWaitingRuns(
 	let marked: Record<string, ThreadState> | undefined
 	for (const job of jobs ?? []) {
 		const run = job.activeRun
-		if (run?.status !== 'awaiting-approval' || !run.sessionId) continue
+		if (!waitsForAnswer(job) || !run?.sessionId) continue
 		const thread = threads[run.sessionId] ?? emptyThread()
 		if (thread.running || thread.permissions.length > 0) continue
 		marked ??= { ...threads }

@@ -3,11 +3,12 @@ import { Menu } from '@base-ui/react/menu'
 import { Tabs } from '@base-ui/react/tabs'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { DesktopApi, ScheduledRunOpening } from '../shared/protocol.js'
-import type {
-	ScheduleEditSource,
-	ScheduleHistoryAnswer,
-	ScheduleJobDetailAnswer,
-	ScheduleJobSummaryAnswer,
+import {
+	type ScheduleEditSource,
+	type ScheduleHistoryAnswer,
+	type ScheduleJobDetailAnswer,
+	type ScheduleJobSummaryAnswer,
+	waitsForAnswer,
 } from '../shared/schedule-protocol.js'
 import { ConfirmRemovalDialog } from './confirm-removal-dialog.js'
 import { MenuPopup } from './customize-parts.js'
@@ -650,7 +651,7 @@ function Meta({
 }
 
 function tileTone(job: ScheduleJobSummaryAnswer): string {
-	if (job.activeRun?.status === 'awaiting-approval') return 'warn'
+	if (waitsForAnswer(job)) return 'warn'
 	if (needsAttention(job)) return 'bad'
 	if (job.state === 'active') return 'good'
 	return 'plain'
@@ -766,11 +767,7 @@ function Card({
 				onClick={onOpen}
 			>
 				<span className="schedule-tile" data-tone={tileTone(job)} aria-hidden="true">
-					{job.activeRun?.status === 'awaiting-approval' || job.state === 'held' ? (
-						<TriangleAlertIcon />
-					) : (
-						<ClockIcon />
-					)}
+					{waitsForAnswer(job) || job.state === 'held' ? <TriangleAlertIcon /> : <ClockIcon />}
 				</span>
 				<span className="schedule-card-copy">
 					<span className="schedule-card-title" data-audit-row>

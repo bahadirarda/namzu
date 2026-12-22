@@ -2464,7 +2464,8 @@ export interface DesktopApi {
 	 */
 	contextUsage?(sessionId: string, detail?: 'summary' | 'full'): Promise<ContextReport | null>
 	/** The last 64 KB of the job's output; `size` is what the engine holds, so a large output is read less often. */
-	listAgents?(sessionId: string): Promise<{ live: LiveAgentActivity[] }>
+	/** `asleep`: the engine sleeps and nothing was read from it yet, so there is nothing to say. */
+	listAgents?(sessionId: string): Promise<{ live: LiveAgentActivity[]; asleep?: true }>
 	agentSupport?(sessionId: string): Promise<boolean>
 	readAgent?(
 		sessionId: string,
@@ -2662,6 +2663,8 @@ export interface AgentTranscriptPage {
 	 * framing and team notes. Absent for any other agent.
 	 */
 	threadTask?: string
+	/** What the person wrote to a closed thread to carry it on; shown under the task. */
+	threadWords?: string
 	title?: string
 	model?: string
 	status?: string

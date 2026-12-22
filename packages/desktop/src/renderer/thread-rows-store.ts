@@ -25,7 +25,8 @@ interface Entry {
 	snapshot: ThreadRowsSnapshot
 	/** The held reading as text, so an unchanged answer redraws nothing. */
 	held: string
-	listeners: Set<() => void>
+	/** Who draws this reading, and how often each needs it. */
+	listeners: Map<() => void, number>
 	timer?: ReturnType<typeof setTimeout>
 	/** Moves when reading stops, so a late answer is dropped. */
 	generation: number
@@ -48,12 +49,21 @@ export class ThreadRowsStore {
 		return this.entries.get(sessionId)?.snapshot ?? NONE
 	}
 
-	subscribe(sessionId: string, listener: () => void, projectId?: string): () => void {
+	subscribe(
+		sessionId: string,
+		listener: () => void,
+		projectId?: string,
+		every = READ_EVERY_MS,
+	): () => void {
 		const entry = this.entry(sessionId)
 		if (projectId) entry.projectId = projectId
-		const first = entry.listeners.size === 0
-		entry.listeners.add(listener)
-		if (first) void this.poll(sessionId, entry, ++entry.generation)
+		const quickest = Math.min(...entry.listeners.values())
+		entry.listeners.set(listener, every)
+		// The first reader starts the reading; a quicker one does not wait out a slower one's pause.
+		if (every < quickest) {
+			clearTimeout(entry.timer)
+			void this.poll(sessionId, entry, ++entry.generation)
+		}
 		return () => {
 			entry.listeners.delete(listener)
 			if (entry.listeners.size > 0) return
@@ -85,29 +95,36 @@ export class ThreadRowsStore {
 		if (held === entry.held) return
 		entry.held = held
 		entry.snapshot = next
-		for (const listener of [...entry.listeners]) listener()
+		for (const listener of [...entry.listeners.keys()]) listener()
 	}
 
 	private entry(sessionId: string): Entry {
 		let entry = this.entries.get(sessionId)
 		if (!entry) {
-			entry = { snapshot: NONE, held: '', listeners: new Set(), generation: 0 }
+			entry = { snapshot: NONE, held: '', listeners: new Map(), generation: 0 }
 			this.entries.set(sessionId, entry)
 		}
 		return entry
 	}
 
 	private async poll(sessionId: string, entry: Entry, generation: number): Promise<void> {
-		await this.read(sessionId, entry, generation)
+		// Nothing of it is seen while the window is hidden.
+		if (typeof document === 'undefined' || !document.hidden)
+			await this.read(sessionId, entry, generation)
 		if (entry.generation !== generation) return
-		entry.timer = setTimeout(() => void this.poll(sessionId, entry, generation), READ_EVERY_MS)
+		entry.timer = setTimeout(
+			() => void this.poll(sessionId, entry, generation),
+			Math.min(...entry.listeners.values()),
+		)
 	}
 
 	private async read(sessionId: string, entry: Entry, generation: number): Promise<void> {
 		let next: ThreadRowsSnapshot
 		try {
 			const result = await this.api.listAgents?.(sessionId)
-			next = { live: result?.live ?? [] }
+			// A sleeping engine that was never read says nothing: what is known stays.
+			const live = result?.asleep ? entry.snapshot.live : (result?.live ?? [])
+			next = live ? { live } : {}
 		} catch (failure) {
 			// The rows already read stay: one failed read does not mean there are no threads.
 			next = { live: entry.snapshot.live ?? [], failure }

@@ -3607,18 +3607,12 @@ export function createDesktopHostExtensions(
 				// marked task is sent on its own, from the whole message, so a long goal cannot cut it off.
 				const whole =
 					first && typeof first.content === 'string' ? threadTaskOf(first.content) : undefined
-				// A closed thread the person wrote to carries their words in its brief: they are shown
-				// as the person's message, under the task.
+				// A closed thread the person wrote to carries their words in its brief: they are sent
+				// apart and shown under the task. No row is added to the list, whose messages the
+				// saved work hangs on.
 				const carried = whole === undefined ? undefined : carriedWords(whole)
 				const threadTask = (carried?.task ?? whole)?.slice(0, 16_000)
-				if (carried && first) {
-					const at = display.findIndex((row) => row.messageId === first.id)
-					display.splice(at + 1, 0, {
-						role: 'user' as const,
-						text: carried.words.slice(0, 4_000),
-						messageId: 'thread-person' as MessageId,
-					})
-				}
+				const threadWords = carried?.words.slice(0, 4_000)
 				const start = (params.cursor as number | undefined) ?? 0
 				const rows = display.slice(start, start + 50)
 				const end = start + rows.length
@@ -3629,6 +3623,7 @@ export function createDesktopHostExtensions(
 					...(end < display.length ? { nextCursor: end } : {}),
 					...(start === 0 && task ? { task } : {}),
 					...(start === 0 && threadTask ? { threadTask } : {}),
+					...(start === 0 && threadWords ? { threadWords } : {}),
 					...(copies ? { copies } : {}),
 					...(live
 						? {

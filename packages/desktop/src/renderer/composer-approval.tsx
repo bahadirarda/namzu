@@ -34,6 +34,7 @@ import {
 } from './approval-card-model.js'
 import { createClickGuard } from './approval-gate.js'
 import { type ApprovalPreview, commandChip, diffPreview, textPreview } from './approval-preview.js'
+import { useCardDraft } from './card-drafts.js'
 import { richDiffVerdict } from './changes-review/diff-gate.js'
 import { unifiedDiff } from './changes-review/model.js'
 import { formatLineCount } from './changes-totals.js'
@@ -364,8 +365,8 @@ export function ComposerApproval({
 	// would go unseen.
 	const [wrap, setWrap] = useState(true)
 	const [expanded, setExpanded] = useState(false)
-	const [editing, setEditing] = useState(false)
-	const [note, setNote] = useState('')
+	const [editing, setEditing] = useCardDraft(permission.id, 'editing', false)
+	const [note, setNote] = useCardDraft(permission.id, 'note', '')
 	const moreButton = useRef<HTMLButtonElement>(null)
 	const choseEdit = useRef(false)
 	// A delete, or a command that looks like it deletes, never has Enter on yes: a stray Enter must not run it.
@@ -484,7 +485,10 @@ export function ComposerApproval({
 		}
 	}, [risky, takeFocus, asker?.detached])
 	useEffect(() => {
-		if (editing) noteField.current?.focus()
+		// A note opened on an earlier showing of this card does not take the keyboard by itself.
+		if (editing) {
+			if (choseEdit.current) noteField.current?.focus()
+		}
 		// Back to where the person was, not to the composer.
 		else if (returning.current) {
 			returning.current = false

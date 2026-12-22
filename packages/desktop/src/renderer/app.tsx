@@ -107,6 +107,7 @@ import {
 	useTaskChoices,
 } from './background-tasks-pane.js'
 import { type LinkClick, decideBrowserLink, matchingPersonTab } from './browser-link-routing.js'
+import { forgetCardDrafts } from './card-drafts.js'
 import { createCatalogueWait } from './catalogue-wait.js'
 import { ChangesPanel } from './changes-panel.js'
 import { ChangesHeaderSlot } from './changes-review/header-store.js'
@@ -1061,6 +1062,15 @@ export function App({
 		})
 	}, [scheduledVisible, historyProjectId, historySessionId])
 	const [threads, setThreads] = useState<Record<string, ThreadState>>({})
+	// A request that was answered or taken back takes what was written on its card with it.
+	const openRequests = useRef(new Set<string>())
+	useEffect(() => {
+		const open = new Set(
+			Object.values(threads).flatMap((item) => item.permissions.map((request) => request.id)),
+		)
+		for (const id of openRequests.current) if (!open.has(id)) forgetCardDrafts(id)
+		openRequests.current = open
+	}, [threads])
 	// Display provenance is separate from write admission. A closed tab may show
 	// its last loaded history while main refreshes it; it cannot reuse metadata.
 	const loadedHistory = useRef(new Map<string, { projectId: string; connection: number }>())
@@ -1543,29 +1553,21 @@ export function App({
 			/>
 		)
 	// The scheduler writes to a waiting run's conversation from outside: read it again when it moves.
-	const rereadScheduled = (id: string, waiting: boolean) => {
+	// A read that fails leaves what is on screen; the dock or the next opening reads it again.
+	const rereadScheduled = async (id: string, waiting: boolean) => {
 		if (!api.rereadScheduledConversation || !projectId) return
-		void api.rereadScheduledConversation(projectId, id, waiting).then(
-			(history) => {
-				if (!history) return
-				setThreads((all) => {
-					const before = all[id]
-					return {
-						...all,
-						[id]: {
-							...emptyThread(),
-							...history.thread,
-							messages: history.messages,
-							partial: history.partial,
-							...(waiting && before?.retryNotice ? { retryNotice: before.retryNotice } : {}),
-							revision: Math.max(history.thread?.revision ?? 0, before?.revision ?? 0),
-						},
-					}
-				})
+		const history = await api.rereadScheduledConversation(projectId, id, waiting)
+		if (!history) return
+		setThreads((all) => ({
+			...all,
+			[id]: {
+				...emptyThread(),
+				...history.thread,
+				messages: history.messages,
+				partial: history.partial,
+				revision: Math.max(history.thread?.revision ?? 0, all[id]?.revision ?? 0),
 			},
-			// What is on screen stays; opening the conversation again reads it.
-			() => undefined,
-		)
+		}))
 	}
 	// What scheduled tasks made in this conversation reported back: rows in the transcript only.
 	const postedResults = useScheduledResults(api, sessionId, thread.running)

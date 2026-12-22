@@ -1160,6 +1160,7 @@ export function Composer({
 							{permissions[0].planApproval && onAnswerQuestion ? (
 								<ComposerPlanApproval
 									key={permissions[0].id}
+									requestId={permissions[0].id}
 									card={permissions[0].planApproval}
 									onAnswer={(response) =>
 										approvalDisabled ? false : onAnswerQuestion(permissions[0], response)

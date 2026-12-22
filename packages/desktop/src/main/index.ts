@@ -91,7 +91,7 @@ import type {
 } from '../shared/protocol.js'
 import { readProviderSnapshot } from '../shared/provider-snapshot.js'
 import { PLAN_APPROVAL_CAPABILITY } from '../shared/question-protocol.js'
-import type { ScheduleJobSummaryAnswer } from '../shared/schedule-protocol.js'
+import { type ScheduleJobSummaryAnswer, waitsForAnswer } from '../shared/schedule-protocol.js'
 import type { DataFolderKind, DesktopInfo, DesktopSettings } from '../shared/settings-protocol.js'
 import { shortcutLabel } from '../shared/shortcuts.js'
 import { defineOf } from '../shared/state-registry.js'
@@ -1108,11 +1108,23 @@ const palComputerIdle = new IdleStopper({
 // Built before the operator that reports to it; `enabled` reads the settings store only when called.
 /** What waits on the person, by kind, as the operator last reported it. */
 let waitingByKind: { permission: string[]; question: string[] } = { permission: [], question: [] }
+/** Conversations of scheduled runs waiting for an answer, as the schedule was last read. */
+let waitingRuns: string[] = []
+function noteWaitingRuns(jobs: readonly ScheduleJobSummaryAnswer[] | null): void {
+	if (!jobs) return
+	const next = jobs.flatMap((job) =>
+		waitsForAnswer(job) && job.activeRun?.sessionId ? [job.activeRun.sessionId] : [],
+	)
+	if (next.join(' ') === waitingRuns.join(' ')) return
+	waitingRuns = next
+	attention.update(countedForAttention())
+}
 /** The conversations the icon counts: a kind set to Off adds none; Badge only and Banner both do. */
 function countedForAttention(): string[] {
 	const settings = settingsStore.get()
 	const ids = new Set<string>()
-	if (settings.notifyPermission !== 'off') for (const id of waitingByKind.permission) ids.add(id)
+	if (settings.notifyPermission !== 'off')
+		for (const id of [...waitingByKind.permission, ...waitingRuns]) ids.add(id)
 	if (settings.notifyQuestion !== 'off') for (const id of waitingByKind.question) ids.add(id)
 	return [...ids]
 }
@@ -1250,16 +1262,7 @@ function startScheduledRunNotices(): void {
 	const launchedAt = Date.now()
 	const file = join(app.getPath('userData'), 'scheduled-run-notices.json')
 	const watcher = new ScheduledRunNotices({
-		jobs: async () => {
-			try {
-				const jobs = (await operator.scheduleJobs())?.jobs ?? null
-				await countScheduledRuns(jobs)
-				return jobs
-			} catch (error) {
-				await countScheduledRuns(null)
-				throw error
-			}
-		},
+		jobs: readScheduledRuns,
 		load: () => {
 			try {
 				const saved: unknown = JSON.parse(readFileSync(file, 'utf8'))
@@ -2126,6 +2129,36 @@ const staysRunningWithoutWindows = () => process.platform === 'darwin' || trayCo
 let scheduledRunsWorking = 0
 /** The app's own scheduler runs them: no background service would outlive the app. */
 let scheduledRunsOwn = false
+let scheduledRead: Promise<ScheduleJobSummaryAnswer[] | null> | undefined
+/** Reads the scheduler's records and takes in what runs and what waits; one read at a time. */
+function readScheduledRuns(): Promise<ScheduleJobSummaryAnswer[] | null> {
+	scheduledRead ??= (async () => {
+		try {
+			const jobs = (await operator.scheduleJobs())?.jobs ?? null
+			noteWaitingRuns(jobs)
+			await countScheduledRuns(jobs)
+			return jobs
+		} catch (error) {
+			await countScheduledRuns(null)
+			throw error
+		}
+	})().finally(() => {
+		scheduledRead = undefined
+	})
+	return scheduledRead
+}
+/** The newest facts before a quit or an update is decided. A slow engine is not waited for. */
+function lookAtScheduledRuns(): Promise<void> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(resolve, 3_000)
+		void readScheduledRuns()
+			.catch(() => undefined)
+			.finally(() => {
+				clearTimeout(timer)
+				resolve()
+			})
+	})
+}
 async function countScheduledRuns(jobs: readonly ScheduleJobSummaryAnswer[] | null) {
 	let working = jobs?.filter((job) => job.activeRun?.status === 'running').length ?? 0
 	// A run recorded as working with no scheduler alive is a record nobody has closed yet.
@@ -4113,7 +4146,11 @@ function register(): void {
 		operator.hooksAnswer(id, answer, entry),
 	)
 	// Scheduled jobs, read only: the renderer names a job by id and never a path.
-	handle('scheduleJobs', () => operator.scheduleJobs())
+	handle('scheduleJobs', async () => {
+		const view = await operator.scheduleJobs()
+		noteWaitingRuns(view?.jobs ?? null)
+		return view
+	})
 	handle('scheduleJob', (id: unknown) => operator.scheduleJob(id))
 	handle('scheduleHistory', (id: unknown, limit?: unknown) => operator.scheduleHistory(id, limit))
 	handle('scheduleService', () => operator.scheduleService())
@@ -5414,6 +5451,7 @@ const updates = new UpdateController({
 		)
 		if (removed > 0) diagnostics.record('update_cache_cleared', { count: removed })
 	},
+	refreshBlockers: lookAtScheduledRuns,
 	mainBlockers: () => {
 		// A closed window can no longer be busy.
 		updates.retainWindows(windows.entries().map(([id]) => id))
@@ -5813,7 +5851,24 @@ const engineSwitcher: EngineSwitcher | undefined = engineDelivery
 let quitting = false
 let stopped = false
 const replyGuard = new RunningReplyGuard(dialog)
-function confirmStoppingWork() {
+/** When the scheduler was last asked for a quit, so the quit that follows at once does not ask again. */
+let quitLookedAt = 0
+let quitQuestion: Promise<boolean> | undefined
+/** Asks about work a quit would cut off; undefined when it may go on without a question. */
+function confirmStoppingWork(): Promise<boolean> | undefined {
+	// Only Windows counts scheduled runs here, so only there is the scheduler asked first.
+	if (process.platform !== 'win32' || Date.now() - quitLookedAt < 5_000) return askAboutWork()
+	quitQuestion ??= lookAtScheduledRuns()
+		.then(() => {
+			quitLookedAt = Date.now()
+			return askAboutWork() ?? true
+		})
+		.finally(() => {
+			quitQuestion = undefined
+		})
+	return quitQuestion
+}
+function askAboutWork(): Promise<boolean> | undefined {
 	const { replies, backgroundJobs, threads } = operator.shutdownActivity()
 	// A scheduled run is a process of its own and goes on after a quit, except on Windows when the
 	// app's own scheduler started it: it ends with the engine that did.

@@ -379,6 +379,11 @@ export function SubagentPaneView({
 				{error && <p role="alert">Could not read this subagent’s work.</p>}
 				{pages.size === 0 && !error && <p>Loading…</p>}
 				{first?.task && <TaskBubble task={first.task} threadTask={first.threadTask} />}
+				{first?.threadWords && (
+					<Message from="user">
+						<MessageContent text={first.threadWords} />
+					</Message>
+				)}
 				{first?.model && (
 					<p className="subagent-pane-model">
 						<span>Model</span> {first.model}

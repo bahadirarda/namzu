@@ -6,6 +6,7 @@ import {
 	threadRows,
 } from '../shared/project-threads.js'
 import type { DesktopApi } from '../shared/protocol.js'
+import { threadRowsStore } from './thread-rows-store.js'
 
 // One value per project for the window: the Threads tab writes it, the sidebar row reads it.
 const counts = new Map<string, number>()
@@ -50,10 +51,13 @@ export function useNeedsYouThreads(projectId: string): number {
 	)
 }
 
+/** How often a project whose threads are not on screen is read for its row's counts. */
+const COUNT_EVERY_MS = 4000
+
 /**
  * Keeps the counts current for every project that has an Overview, so a project's row can say how
- * many threads run while another conversation is open. One read each, every few seconds, and none
- * while the window is hidden.
+ * many threads run while another conversation is open. The reading is the one the cards and the
+ * panels draw from, so a project on screen is not read twice.
  */
 export function usePollThreadCounts(
 	api: Pick<DesktopApi, 'listAgents'>,
@@ -64,26 +68,19 @@ export function usePollThreadCounts(
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the key stands for the list.
 	useEffect(() => {
 		if (!on || !api.listAgents || overviews.length === 0) return
-		let closed = false
-		let timer: ReturnType<typeof setTimeout> | undefined
-		const read = async () => {
-			if (typeof document === 'undefined' || !document.hidden) {
-				for (const item of overviews) {
-					try {
-						const result = await api.listAgents?.(item.id)
-						if (closed) return
-						publishThreadCount(item.projectId, threadRows(result?.live ?? []))
-					} catch {
-						// An Overview that is not open has nothing to count yet.
-					}
-				}
+		const store = threadRowsStore(api)
+		const stops = overviews.map((item) => {
+			const publish = () => {
+				const { live, failure } = store.snapshot(item.id)
+				// An Overview that is not open has nothing to count yet.
+				if (live && failure === undefined) publishThreadCount(item.projectId, threadRows(live))
 			}
-			if (!closed) timer = setTimeout(() => void read(), 4000)
-		}
-		void read()
+			const stop = store.subscribe(item.id, publish, undefined, COUNT_EVERY_MS)
+			publish()
+			return stop
+		})
 		return () => {
-			closed = true
-			clearTimeout(timer)
+			for (const stop of stops) stop()
 		}
 	}, [api, key, on])
 }

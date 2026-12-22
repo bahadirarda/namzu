@@ -200,7 +200,12 @@ export class ScheduledRunNotices {
 				const key = waiting.since ? `${run}:${waiting.since}` : run
 				// Told by an app that knew the run only: that was this wait.
 				if (key !== run && seen.delete(run)) seen.add(key)
-				if (!seen.has(key) && !first && job.notify?.awaitingApproval !== false) {
+				if (
+					!seen.has(key) &&
+					!first &&
+					!waiting.answered &&
+					job.notify?.awaitingApproval !== false
+				) {
 					const said = waiting.handoff
 						? { kind: 'needs-you' as const, text: 'Stopped because it needs you.' }
 						: runSentence('awaiting-approval')

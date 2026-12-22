@@ -13,7 +13,7 @@ import {
 } from '@namzu/sdk'
 import { sessionLogCheckpointView } from '../integrations/sessions/checkpoint-view.js'
 import { type CliSessionScope, readConversationFacts } from '../integrations/sessions/store.js'
-import { waitingRunOf } from '../schedule/park.js'
+import { activeRunOf, waitingRunOf } from '../schedule/park.js'
 
 export interface TurnHandoff {
 	turnId: string
@@ -62,6 +62,8 @@ export function handoffFacts(handoff: {
 /** What the conversation of a waiting scheduled run says instead of offering to go on itself. */
 export const SCHEDULED_RUN_WAITS =
 	'This scheduled run is waiting for you. Answer it on its card here or on the Scheduled page.'
+/** What it says while the scheduler's own process works on the run: the app reads it again after. */
+export const SCHEDULED_RUN_WORKS = 'This scheduled run is still working. Wait for it to finish.'
 
 export interface ProviderRetryStatus {
 	/**
@@ -238,7 +240,12 @@ export async function readProviderRetryStatus(
 		throw new Error('This conversation does not belong to this active project.')
 	const active = facts.activeTurn
 	if (!active) return {}
-	if (!active.paused) return { notice: 'Wait for this conversation’s active turn to settle.' }
+	if (!active.paused)
+		return {
+			notice: activeRunOf(state.paths.home, id)
+				? SCHEDULED_RUN_WORKS
+				: 'Wait for this conversation’s active turn to settle.',
+		}
 	const pause = facts.latestPause(active.turnId)
 	if (!pause) throw new Error('This paused turn has no durable pause record.')
 	// A scheduled run goes on under its task's rules and model, never this conversation's.

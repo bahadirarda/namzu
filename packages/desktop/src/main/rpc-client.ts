@@ -33,6 +33,8 @@ const PASSIVE_METHODS: ReadonlySet<string> = new Set([
 	'namzu/jobs/list',
 	'namzu/workflows/list',
 	'namzu/project/threads/list',
+	// Read every few seconds by what draws threads; `keepAwake` says when it found work going on.
+	'namzu/agents/list',
 ])
 
 /** The engine answered other things but not this one in time. Nothing was lost; asking again is safe. */
@@ -770,6 +772,10 @@ export class RuntimeClient extends EventEmitter {
 	/** Requests sent and not yet answered. */
 	pendingCount(): number {
 		return this.pending.size
+	}
+	/** A passive read found work going on: the engine is in use after all. */
+	keepAwake(): void {
+		this.activityAt = Date.now()
 	}
 	/** The last time the engine was asked for something that is not a passive read, or spoke. */
 	lastActivityAt(): number {

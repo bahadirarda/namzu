@@ -76,6 +76,8 @@ export interface ScheduleJobSummaryAnswer {
 		handoff?: string
 		/** For a waiting run: when this wait began, which tells one wait of a run from its next. */
 		since?: string
+		/** The wait was already answered; the run carries on once it can. */
+		answered?: true
 	}
 	/** This task is switched off or finished and Run now still starts it. */
 	runsByHand?: true
@@ -84,6 +86,10 @@ export interface ScheduleJobSummaryAnswer {
 	/** When a run that failed before it did anything is tried again. */
 	retryAt?: string
 }
+
+/** A run of the task waits and the person has not answered it yet. */
+export const waitsForAnswer = (job: ScheduleJobSummaryAnswer): boolean =>
+	job.activeRun?.status === 'awaiting-approval' && !job.activeRun.answered
 
 export interface ScheduleProblemAnswer {
 	id?: string
@@ -453,6 +459,7 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 						...(activeSession ? { sessionId: activeSession } : {}),
 						...(handoff ? { handoff } : {}),
 						...(since ? { since } : {}),
+						...(active?.answered === true ? { answered: true as const } : {}),
 					},
 				}
 			: {}),

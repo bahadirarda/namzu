@@ -79,8 +79,22 @@ const set = (next: Partial<ScheduleSnapshot>) => {
 }
 
 let latest = 0
+/** The read on its way for each engine bridge, so a poll that falls due meanwhile joins it. */
+const reading = new WeakMap<object, Promise<void>>()
+
 /** Reads the list and the service again; only the newest read may answer. */
-export async function refreshSchedule(bridge: Partial<Bridge> | undefined): Promise<void> {
+export function refreshSchedule(bridge: Partial<Bridge> | undefined): Promise<void> {
+	const read = readSchedule(bridge)
+	const key = bridge?.scheduleJobs
+	if (!key) return read
+	reading.set(key, read)
+	void read.finally(() => {
+		if (reading.get(key) === read) reading.delete(key)
+	})
+	return read
+}
+
+async function readSchedule(bridge: Partial<Bridge> | undefined): Promise<void> {
 	if (!bridge?.scheduleJobs) return set({ supported: false, loaded: true })
 	const mine = ++latest
 	try {
@@ -304,22 +318,62 @@ const read = () => snapshot
 const IDLE_MS = 30_000
 const OPEN_MS = 5_000
 
+/** One timer and one focus listener for everything that shows the schedule of one bridge. */
+interface Poller {
+	bridge: Partial<Bridge>
+	/** How often each user needs it read. */
+	users: Map<symbol, number>
+	every?: number
+	timer?: ReturnType<typeof setInterval>
+	focus: () => void
+}
+const pollers = new Map<object, Poller>()
+
+function poll(bridge: Partial<Bridge> | undefined): void {
+	const key = bridge?.scheduleJobs
+	if (!key || !reading.has(key)) void refreshSchedule(bridge)
+}
+
+/** Sets the timer to the quickest pace any user asks for. */
+function pace(poller: Poller): void {
+	const every = Math.min(...poller.users.values())
+	if (every === poller.every) return
+	clearInterval(poller.timer)
+	poller.every = every
+	poller.timer = setInterval(() => poll(poller.bridge), every)
+}
+
+function watchSchedule(bridge: Partial<Bridge> | undefined, every: number): () => void {
+	const key = bridge?.scheduleJobs
+	poll(bridge)
+	if (!bridge || !key) return () => undefined
+	let poller = pollers.get(key)
+	if (!poller) {
+		const made: Poller = { bridge, users: new Map(), focus: () => poll(made.bridge) }
+		poller = made
+		pollers.set(key, made)
+		window.addEventListener('focus', made.focus)
+	}
+	const mine = poller
+	const user = Symbol('schedule user')
+	mine.users.set(user, every)
+	pace(mine)
+	return () => {
+		mine.users.delete(user)
+		if (mine.users.size > 0) return pace(mine)
+		clearInterval(mine.timer)
+		window.removeEventListener('focus', mine.focus)
+		pollers.delete(key)
+	}
+}
+
 /**
- * The snapshot, kept fresh while a component uses it. The first user reads at once, and the window
+ * The snapshot, kept fresh while a component uses it. A new user reads at once, and the window
  * coming back into focus reads again.
  */
 export function useSchedule(bridge: Partial<Bridge> | undefined, open = false): ScheduleSnapshot {
 	const value = useSyncExternalStore(subscribe, read, read)
-	useEffect(() => {
-		void refreshSchedule(bridge)
-		const timer = setInterval(() => void refreshSchedule(bridge), open ? OPEN_MS : IDLE_MS)
-		const focus = () => void refreshSchedule(bridge)
-		window.addEventListener('focus', focus)
-		return () => {
-			clearInterval(timer)
-			window.removeEventListener('focus', focus)
-		}
-	}, [bridge, open])
+	useEffect(() => watchSchedule(bridge, open ? OPEN_MS : IDLE_MS), [bridge, open])
 	return value
 }
 

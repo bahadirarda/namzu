@@ -1059,6 +1059,11 @@ class ParentTaskScheduler extends LocalTaskScheduler {
 export interface TeammateAsking {
 	readonly team: string
 	readonly name: string
+	/**
+	 * Which asker this is, for a standing yes. A thread keeps one across every run of it; any other
+	 * teammate is its own conversation, so one that later takes the name is not covered by it.
+	 */
+	readonly instance: string
 	/** A thread's title, as the person sees it; absent for a teammate that is not a thread. */
 	readonly title?: string
 	/**
@@ -2480,8 +2485,10 @@ export async function createSubagentRuntime(
 						}
 						// A thread remembers its conversation as soon as it has one, so it can be read again
 						// after the app is relaunched, even when it was cut off before it finished.
-						if (hooks.teammate && event.type === 'turn_started')
+						if (hooks.teammate && event.type === 'turn_started') {
 							threadScheduler?.linked(hooks.teammate.name, String(event.sessionId))
+							if (hooks.thread) threadSessions.add(String(event.sessionId))
+						}
 						const message =
 							event.type === 'tool_executing'
 								? `Running ${event.toolName}`
@@ -4776,6 +4783,8 @@ export async function createSubagentRuntime(
 		readonly signal?: AbortSignal
 	}
 	const teamAsks = new Set<TeamAsk>()
+	/** The child conversations that are a thread's; a thread's name is never given to another thread. */
+	const threadSessions = new Set<string>()
 	/** Colours by team: handed out in the order members are first seen, the lead's first, and kept. */
 	const teamColors = new Map<string, TeamColors>()
 	const colorsOf = (team: string): TeamColors => {
@@ -5090,6 +5099,7 @@ export async function createSubagentRuntime(
 				return {
 					team: ask.team,
 					name: ask.name,
+					instance: threadSessions.has(ask.sessionId) ? `thread:${ask.name}` : ask.sessionId,
 					...(title ? { title } : {}),
 					...(checkout !== undefined ? { checkout } : {}),
 					...(ask.signal ? { signal: ask.signal } : {}),

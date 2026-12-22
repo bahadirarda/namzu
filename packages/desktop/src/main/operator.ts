@@ -8358,7 +8358,7 @@ export class Operator {
 		const { retry, retryNotice } = session.projection
 		if (
 			waiting !== true &&
-			(retry || (retryNotice && !/scheduled run is waiting/i.test(retryNotice)))
+			(retry || (retryNotice && !/scheduled run is (waiting|still working)/i.test(retryNotice)))
 		)
 			return null
 		const history = (await session.client.request('namzu/conversations/history', {
@@ -8382,6 +8382,9 @@ export class Operator {
 		}
 		// A run that went on leaves the engine's own copy of the conversation behind.
 		if (waiting !== true) session.needsLoad = true
+		// What the conversation offers now comes with what it holds. A check that fails leaves it
+		// as above, and opening the conversation asks again.
+		await this.refreshRetry(session).catch(() => undefined)
 		return {
 			messages: session.projection.messages,
 			partial: history.partial,
@@ -13338,13 +13341,27 @@ export class Operator {
 			session.client.supportsAgents()
 		)
 	}
+	/** The agents each conversation had at its last read, for while its engine sleeps. */
+	private readonly agentReadings = new WeakMap<Conversation, unknown>()
+	/**
+	 * What draws a conversation's agents reads this every few seconds, so it never wakes a sleeping
+	 * engine: what wakes one is something the person does.
+	 */
 	async listAgents(sessionId: string) {
 		if (!this.agentSupport(sessionId)) throw new Error('Delegated work is unavailable.')
 		const session = this.session(sessionId)
+		if (session.client.isSleeping?.())
+			return this.agentReadings.get(session) ?? { live: [], asleep: true as const }
 		try {
-			return await session.client.request('namzu/agents/list', {
+			const answer = await session.client.request('namzu/agents/list', {
 				sessionId: session.runtimeSessionId,
 			})
+			// Threads are asked about before an engine sleeps; a plain agent at work shows only here.
+			const live = (answer as { live?: { running?: unknown; thread?: unknown }[] } | null)?.live
+			if (live?.some((row) => row.running === true && row.thread !== true))
+				session.client.keepAwake?.()
+			this.agentReadings.set(session, answer)
+			return answer
 		} catch (error) {
 			// A chat nobody has written in yet has no journal, so the engine cannot place it in the project
 			// and refuses; it has no threads either. Any other conversation's refusal is a real fault.

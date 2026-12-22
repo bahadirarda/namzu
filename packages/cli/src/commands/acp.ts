@@ -696,7 +696,7 @@ interface AcpRuntimeRecord {
 	stopLeadNews?: () => void
 	/** The client takes thread results as they come, so a thread's question is not tied to a reply. */
 	threadsApart?: boolean
-	/** Threads the person said "allow for this thread" to, by name, for as long as this engine runs. */
+	/** Askers the person said "allow for this thread" to (`TeammateAsking.instance`), while this engine runs. */
 	threadAllows?: Set<string>
 	lastTurnId?: TurnId
 	retrySettings?: {
@@ -1659,7 +1659,7 @@ export function createCliAcpRuntime(
 			})
 			// The same calls the chat's own standing yes leaves to the person are left to them here.
 			if (
-				record.threadAllows?.has(teammate.name) &&
+				record.threadAllows?.has(teammate.instance) &&
 				!toolCalls.some((call) => call.alwaysAsk === true)
 			)
 				return { kind: 'approve' }
@@ -1687,7 +1687,7 @@ export function createCliAcpRuntime(
 			if (outcome.kind === 'approve') return { kind: 'approve', ...by }
 			if (outcome.kind === 'approve_all') {
 				record.threadAllows ??= new Set()
-				record.threadAllows.add(teammate.name)
+				record.threadAllows.add(teammate.instance)
 				return { kind: 'approve', ...by }
 			}
 			return {

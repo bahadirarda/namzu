@@ -5,6 +5,7 @@ import {
 	type QuestionResponse,
 } from '../shared/question-protocol.js'
 import { createClickGuard } from './approval-gate.js'
+import { useCardDraft } from './card-drafts.js'
 import { MarkdownContent } from './message.js'
 import { planApprovalResponse } from './plan-approval-card-model.js'
 import './composer-approval.css'
@@ -12,14 +13,16 @@ import './composer-question.css'
 import './composer-plan-approval.css'
 
 export function ComposerPlanApproval({
+	requestId,
 	card,
 	onAnswer,
 }: {
+	requestId: string
 	card: PlanApprovalCard
 	onAnswer: (response: QuestionResponse) => unknown
 }) {
 	const [guarding, setGuarding] = useState(true)
-	const [feedback, setFeedback] = useState('')
+	const [feedback, setFeedback] = useCardDraft(requestId, 'feedback', '')
 	const guard = useRef<ReturnType<typeof createClickGuard>>(undefined)
 	const answering = useRef(false)
 	useLayoutEffect(() => {

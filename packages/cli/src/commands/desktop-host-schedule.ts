@@ -106,6 +106,8 @@ export interface ScheduleJobSummaryAnswer {
 		handoff?: string
 		/** For a waiting run: when this wait began, which tells one wait of a run from its next. */
 		since?: string
+		/** The wait was already answered; the run carries on once it can. */
+		answered?: true
 	}
 	/** This task is switched off or finished and Run now still starts it. */
 	runsByHand?: true
@@ -423,6 +425,9 @@ function summaryOf(
 							: {}),
 						...(active.status === 'awaiting-approval' && active.parkedAt
 							? { since: active.parkedAt }
+							: {}),
+						...(active.status === 'awaiting-approval' && active.answer
+							? { answered: true as const }
 							: {}),
 					},
 				}
