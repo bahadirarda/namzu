@@ -210,6 +210,7 @@ import type {
 	ArchiveProjectChatsResult,
 } from '../shared/project-archive-chats-protocol.js'
 import { projectChatNeedsName, projectChatTitle } from '../shared/project-chat.js'
+import type { ThreadMarks } from '../shared/project-threads.js'
 import {
 	type ThreadState,
 	applyEvent,
@@ -437,6 +438,7 @@ import {
 	readCurrent,
 } from './superseded-settings.js'
 import { terminalFolder } from './terminal-env.js'
+import { ThreadMarkStore } from './thread-marks.js'
 import { ThreadNewsStore } from './thread-news.js'
 import type { FolderTrustGuard } from './trusted-folders.js'
 import {
@@ -1096,6 +1098,8 @@ export class Operator {
 			threadWorkChanged?: () => void
 			/** Where the lines about threads are kept; absent, they last as long as the app. */
 			threadNews?: ThreadNewsStore
+			/** Where the person's marks on threads are kept; absent, they last as long as the app. */
+			threadMarks?: ThreadMarkStore
 			/** When idle engines sleep; absent: 15 minutes, six engines or one per 3 GiB of memory. */
 			engineSleep?: Partial<SleepPolicy> & { now?: () => number; underPressure?: () => boolean }
 			newConversationModel?: (projectId?: string) => DesktopSettings['newConversationModel']
@@ -12843,6 +12847,25 @@ export class Operator {
 		return await session.client.request('namzu/agents/stop', {
 			sessionId: session.runtimeSessionId,
 			childSessionId,
+		})
+	}
+	private readonly ownThreadMarks = new ThreadMarkStore()
+	private marks(): ThreadMarkStore {
+		return this.options.threadMarks ?? this.ownThreadMarks
+	}
+	threadMarks(projectId: unknown): ThreadMarks {
+		if (typeof projectId !== 'string' || !this.projects.has(projectId))
+			throw new Error('Unknown project.')
+		return this.marks().view(projectId)
+	}
+	markThread(projectId: unknown, name: unknown, change: unknown): ThreadMarks {
+		if (typeof projectId !== 'string' || !this.projects.has(projectId))
+			throw new Error('Unknown project.')
+		if (typeof name !== 'string' || !name || name.length > 200) throw new Error('Unknown thread.')
+		const { seen, resolved } = (change ?? {}) as { seen?: unknown; resolved?: unknown }
+		return this.marks().mark(projectId, name, {
+			...(seen === true ? { seen: true } : {}),
+			...(typeof resolved === 'boolean' ? { resolved } : {}),
 		})
 	}
 	/** Pauses or resumes one thread of a project's Overview; the answer says where the thread stands now. */

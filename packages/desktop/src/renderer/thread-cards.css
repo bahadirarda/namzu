@@ -14,3 +14,15 @@
 .thread-card .thread-row-top .thread-row-tag {
 	flex: none;
 }
+.thread-card[data-resolved] {
+	flex-direction: row;
+	align-items: center;
+}
+.thread-card[data-resolved] .thread-row-main {
+	flex: 1;
+	min-width: 0;
+}
+.thread-card-reopen {
+	flex: none;
+	margin-right: 10px;
+}

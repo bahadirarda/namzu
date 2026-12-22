@@ -203,6 +203,48 @@
 .thread-row-actions:empty {
 	display: none;
 }
+/* A thread that finished since the person last looked. */
+.thread-row[data-unread] .thread-row-title {
+	font-weight: 700;
+}
+.thread-row[data-unread] .thread-row-dot {
+	background: var(--primary);
+}
+.thread-row[data-unread] .thread-row-tag[data-tag="unread"] {
+	background: var(--update-surface);
+	color: var(--update-foreground);
+}
+.thread-row-check {
+	flex: none;
+	width: 12px;
+	height: 12px;
+	color: var(--muted-foreground);
+}
+.thread-row[data-resolved] .thread-row-step,
+.thread-row[data-resolved] .thread-row-tags {
+	display: none;
+}
+.thread-row[data-resolved] .thread-row-main {
+	padding-bottom: 6px;
+}
+.project-threads-resolved {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+.project-threads-resolved svg {
+	width: 12px;
+	height: 12px;
+}
+.project-threads-resolved[aria-expanded="false"] svg {
+	transform: rotate(-90deg);
+}
 
 .project-context {
 	display: flex;

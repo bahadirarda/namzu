@@ -468,6 +468,8 @@ const OPERATIONS = new Set([
 	'palUnread',
 	'setPalUnread',
 	'conversationUnread',
+	'threadMarks',
+	'markThread',
 	'unreadConversations',
 	'setConversationUnread',
 	'palProviders',

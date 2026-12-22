@@ -146,6 +146,55 @@ export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 	return rows
 }
 
+/** What this application remembers about one thread: when it was last looked at, and put away. */
+export interface ThreadMark {
+	seenAt?: number
+	resolvedAt?: number
+}
+
+/**
+ * A project's thread marks. They are the application's own data: a mark written into the threads
+ * file would be dropped by the terminal and by an older Namzu, which share it.
+ */
+export interface ThreadMarks {
+	/** Nothing that ended before this counts as unread: marks did not exist yet. */
+	since: number
+	threads: Readonly<Record<string, ThreadMark>>
+}
+
+export interface ThreadMarkChange {
+	/** The person looked at the thread now. */
+	seen?: boolean
+	/** The person resolved it (true) or reopened it (false). */
+	resolved?: boolean
+}
+
+const markOf = (row: ThreadRow, marks: ThreadMarks | undefined): ThreadMark | undefined =>
+	row.name === undefined ? undefined : marks?.threads[row.name]
+
+/** A thread that has ended can be put away; one that works, waits or was cut off cannot. */
+export function canResolve(row: ThreadRow): boolean {
+	return (
+		row.name !== undefined &&
+		!row.interrupted &&
+		(row.status === 'done' || row.status === 'failed' || row.status === 'stopped')
+	)
+}
+
+/** Put away by the person, with nothing new since. */
+export function threadResolved(row: ThreadRow, marks: ThreadMarks | undefined): boolean {
+	const at = markOf(row, marks)?.resolvedAt
+	return at !== undefined && canResolve(row) && (row.completedAt ?? 0) <= at
+}
+
+/** It finished, or failed, after the person last looked at it. */
+export function threadUnread(row: ThreadRow, marks: ThreadMarks | undefined): boolean {
+	if (!marks || row.name === undefined || row.interrupted || row.completedAt === undefined)
+		return false
+	if (row.status !== 'done' && row.status !== 'failed') return false
+	return row.completedAt > Math.max(markOf(row, marks)?.seenAt ?? 0, marks.since)
+}
+
 /** The rows of one group, newest start first inside it. */
 export function threadsIn(rows: readonly ThreadRow[], group: ThreadGroup): ThreadRow[] {
 	return rows

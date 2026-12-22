@@ -3,14 +3,18 @@ import {
 	GROUP_ORDER,
 	GROUP_WORDS,
 	NO_THREADS_TEXT,
+	type ThreadMarks,
 	type ThreadRow,
+	canResolve,
 	elapsedWords,
 	runningThreads,
+	threadResolved,
+	threadUnread,
 	threadsIn,
 	tokenWords,
 } from '../shared/project-threads.js'
 import type { DesktopApi, ProjectView } from '../shared/protocol.js'
-import { Maximize2Icon, SearchIcon, XIcon } from './icons.js'
+import { CheckIcon, ChevronDownIcon, Maximize2Icon, SearchIcon, XIcon } from './icons.js'
 import { middleEllipsis } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
 import { keepsFiles } from './project-files-model.js'
@@ -54,7 +58,7 @@ export function ProjectThreadsPanel({
 	const [now, setNow] = useState(() => Date.now())
 	const [actionError, setActionError] = useState<string>()
 	const [busy, setBusy] = useState<string>()
-	const { rows, known, failure, refresh } = useThreadRows(api, overviewId)
+	const { rows, known, failure, marks, refresh, mark } = useThreadRows(api, overviewId, project.id)
 	const error =
 		actionError ?? (failure === undefined ? undefined : plainErrorText(failure, 'read the threads'))
 
@@ -148,6 +152,7 @@ export function ProjectThreadsPanel({
 					<ThreadsTab
 						api={api}
 						rows={rows}
+						marks={marks}
 						known={known}
 						failed={error !== undefined}
 						now={now}
@@ -161,6 +166,10 @@ export function ProjectThreadsPanel({
 						onPause={(row, paused) =>
 							void act(row.id, () => api.setThreadPaused?.(overviewId, row.id, paused))
 						}
+						onResolve={(row, resolved) => {
+							const name = row.name
+							if (name) void act(row.id, () => mark(name, { resolved }))
+						}}
 					/>
 				) : (
 					<ContextTab api={api} project={project} />
@@ -173,6 +182,7 @@ export function ProjectThreadsPanel({
 function ThreadsTab({
 	api,
 	rows,
+	marks,
 	known,
 	failed,
 	now,
@@ -180,9 +190,12 @@ function ThreadsTab({
 	onOpen,
 	onStop,
 	onPause,
+	onResolve,
 }: {
 	api: DesktopApi
 	rows: readonly ThreadRow[]
+	/** Absent where the application keeps no marks: nothing is unread and nothing can be resolved. */
+	marks: ThreadMarks | undefined
 	known: boolean
 	failed: boolean
 	now: number
@@ -190,8 +203,10 @@ function ThreadsTab({
 	onOpen: (row: ThreadRow) => void
 	onStop: (row: ThreadRow) => void
 	onPause: (row: ThreadRow, paused: boolean) => void
+	onResolve: (row: ThreadRow, resolved: boolean) => void
 }) {
 	const [query, setQuery] = useState('')
+	const [showResolved, setShowResolved] = useState(false)
 	// When the list could not be read the alert above says so; the empty note would claim there are none.
 	if (rows.length === 0 && failed) return null
 	if (rows.length === 0)
@@ -202,7 +217,28 @@ function ThreadsTab({
 		)
 	const running = runningThreads(rows)
 	const needle = query.trim().toLocaleLowerCase()
-	const shown = needle ? rows.filter((row) => row.title.toLocaleLowerCase().includes(needle)) : rows
+	const found = needle ? rows.filter((row) => row.title.toLocaleLowerCase().includes(needle)) : rows
+	const shown = found.filter((row) => !threadResolved(row, marks))
+	const resolved = found.filter((row) => threadResolved(row, marks))
+	// A search shows what it finds, resolved or not.
+	const resolvedOpen = showResolved || needle !== ''
+	const card = (row: ThreadRow) => (
+		<ThreadCard
+			key={row.id}
+			row={row}
+			now={now}
+			busy={busy === row.id}
+			unread={threadUnread(row, marks)}
+			resolved={threadResolved(row, marks)}
+			canResolve={marks !== undefined && canResolve(row)}
+			canPause={row.pausable && api.setThreadPaused !== undefined}
+			canStop={api.stopAgent !== undefined}
+			onOpen={() => onOpen(row)}
+			onStop={() => onStop(row)}
+			onPause={(paused) => onPause(row, paused)}
+			onResolve={(value) => onResolve(row, value)}
+		/>
+	)
 	return (
 		<div className="project-threads-list">
 			<div className="project-threads-search">
@@ -215,7 +251,7 @@ function ThreadsTab({
 					onChange={(event) => setQuery(event.target.value)}
 				/>
 			</div>
-			{shown.length === 0 && (
+			{found.length === 0 && (
 				<p className="project-threads-empty" data-threads-no-match>
 					No thread matches “{query.trim()}”.
 				</p>
@@ -228,24 +264,28 @@ function ThreadsTab({
 						<h3 className="project-threads-group">
 							{GROUP_WORDS[group]} · {inGroup.length}
 						</h3>
-						<ul>
-							{inGroup.map((row) => (
-								<ThreadCard
-									key={row.id}
-									row={row}
-									now={now}
-									busy={busy === row.id}
-									canPause={row.pausable && api.setThreadPaused !== undefined}
-									canStop={api.stopAgent !== undefined}
-									onOpen={() => onOpen(row)}
-									onStop={() => onStop(row)}
-									onPause={(paused) => onPause(row, paused)}
-								/>
-							))}
-						</ul>
+						<ul>{inGroup.map(card)}</ul>
 					</section>
 				)
 			})}
+			{resolved.length > 0 && (
+				<section aria-label="Resolved" data-thread-group="resolved">
+					<h3 className="project-threads-group">
+						<button
+							type="button"
+							className="project-threads-resolved"
+							aria-expanded={resolvedOpen}
+							onClick={() => setShowResolved(!resolvedOpen)}
+						>
+							Resolved · {resolved.length}
+							<ChevronDownIcon aria-hidden="true" />
+						</button>
+					</h3>
+					{resolvedOpen && (
+						<ul>{resolved.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0)).map(card)}</ul>
+					)}
+				</section>
+			)}
 			<p className="project-threads-foot" data-threads-foot>
 				{running} running
 			</p>
@@ -257,20 +297,29 @@ function ThreadCard({
 	row,
 	now,
 	busy,
+	unread,
+	resolved,
+	canResolve,
 	canPause,
 	canStop,
 	onOpen,
 	onStop,
 	onPause,
+	onResolve,
 }: {
 	row: ThreadRow
 	now: number
 	busy: boolean
+	/** It finished since the person last looked. */
+	unread: boolean
+	resolved: boolean
+	canResolve: boolean
 	canPause: boolean
 	canStop: boolean
 	onOpen: () => void
 	onStop: () => void
 	onPause: (paused: boolean) => void
+	onResolve: (resolved: boolean) => void
 }) {
 	const elapsed = elapsedWords(row, now)
 	const tokens = tokenWords(row.tokens)
@@ -281,21 +330,39 @@ function ThreadCard({
 	].filter(Boolean)
 	const active = row.running
 	return (
-		<li className="thread-row" data-thread-status={row.status} data-thread-id={row.id}>
+		<li
+			className="thread-row"
+			data-thread-status={row.status}
+			data-thread-id={row.id}
+			data-unread={unread || undefined}
+			data-resolved={resolved || undefined}
+		>
 			<button
 				type="button"
 				className="thread-row-main"
 				onClick={row.openable ? onOpen : undefined}
 				aria-disabled={row.openable ? undefined : true}
-				aria-label={row.openable ? `Open thread ${row.title}` : row.title}
+				aria-label={[
+					row.openable ? `Open thread ${row.title}` : row.title,
+					...(unread ? ['New messages'] : []),
+				].join('. ')}
 			>
 				<span className="thread-row-top">
-					<span className="thread-row-dot" aria-hidden="true" />
+					{resolved ? (
+						<CheckIcon aria-hidden="true" className="thread-row-check" />
+					) : (
+						<span className="thread-row-dot" aria-hidden="true" />
+					)}
 					<span className="thread-row-title">{row.title}</span>
 					{elapsed && <span className="thread-row-age">{elapsed}</span>}
 				</span>
 				{row.step && <span className="thread-row-step">{row.step}</span>}
 				<span className="thread-row-tags">
+					{unread && (
+						<span className="thread-row-tag" data-tag="unread">
+							New messages
+						</span>
+					)}
 					<span className="thread-row-tag" data-tag="state">
 						{state}
 					</span>
@@ -359,6 +426,18 @@ function ThreadCard({
 						onClick={onStop}
 					>
 						Stop
+					</Button>
+				)}
+				{canResolve && (
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						disabled={busy}
+						aria-label={`${resolved ? 'Reopen' : 'Resolve'} ${row.title}`}
+						onClick={() => onResolve(!resolved)}
+					>
+						{resolved ? 'Reopen' : 'Resolve'}
 					</Button>
 				)}
 			</span>

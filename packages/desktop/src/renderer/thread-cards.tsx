@@ -1,8 +1,17 @@
-import { useContext } from 'react'
-import { STATUS_WORDS, type ThreadRow, limitWords } from '../shared/project-threads.js'
+import { useContext, useState } from 'react'
+import {
+	STATUS_WORDS,
+	type ThreadRow,
+	limitWords,
+	threadResolved,
+	threadUnread,
+} from '../shared/project-threads.js'
 import type { ThreadState, TimelineEntry } from '../shared/projection.js'
 import { type ThreadCardActions, ThreadCardsContext } from './activity-actions.js'
+import { CheckIcon } from './icons.js'
+import { plainErrorText } from './plain-error.js'
 import { threadNamed, useThreadRows } from './thread-rows-store.js'
+import { Button } from './ui/button.js'
 import './project-threads-panel.css'
 import './thread-cards.css'
 
@@ -48,19 +57,47 @@ function Cards({
 	actions: ThreadCardActions
 	threads: readonly StartedThread[]
 }) {
-	const { rows, known, failure } = useThreadRows(actions.api, actions.overviewId)
+	const { rows, known, failure, marks, mark } = useThreadRows(
+		actions.api,
+		actions.overviewId,
+		actions.projectId,
+	)
+	const [problem, setProblem] = useState<string>()
+	const reopen = async (name: string) => {
+		setProblem(undefined)
+		try {
+			await mark(name, { resolved: false })
+		} catch (error) {
+			setProblem(plainErrorText(error, 'reopen the thread'))
+		}
+	}
 	return (
-		<ul className="thread-cards" aria-label="Threads started here" data-thread-cards>
-			{threads.map((started) => (
-				<Card
-					key={started.name}
-					started={started}
-					row={threadNamed(rows, started.name)}
-					missing={known && failure === undefined}
-					onOpen={(row) => (row.status === 'needs-you' ? actions.answer() : actions.open(row))}
-				/>
-			))}
-		</ul>
+		<>
+			<ul className="thread-cards" aria-label="Threads started here" data-thread-cards>
+				{threads.map((started) => {
+					const row = threadNamed(rows, started.name)
+					return (
+						<Card
+							key={started.name}
+							started={started}
+							row={row}
+							missing={known && failure === undefined}
+							unread={row !== undefined && threadUnread(row, marks)}
+							resolved={row !== undefined && threadResolved(row, marks)}
+							onOpen={(open) =>
+								open.status === 'needs-you' ? actions.answer() : actions.open(open)
+							}
+							onReopen={() => void reopen(started.name)}
+						/>
+					)
+				})}
+			</ul>
+			{problem && (
+				<p role="alert" className="notice">
+					{problem}
+				</p>
+			)}
+		</>
 	)
 }
 
@@ -68,39 +105,86 @@ function Card({
 	started,
 	row,
 	missing,
+	unread,
+	resolved,
 	onOpen,
+	onReopen,
 }: {
 	started: StartedThread
 	row: ThreadRow | undefined
 	/** The list was read and this thread is not in it. */
 	missing: boolean
+	/** It finished since the person last looked. */
+	unread: boolean
+	/** The person put it away: one line with a way back. */
+	resolved: boolean
 	onOpen: (row: ThreadRow) => void
+	onReopen: () => void
 }) {
 	const title = row?.title ?? started.title
 	const openable = Boolean(row?.openable)
-	const state = row ? threadStateWords(row) : missing ? 'No longer listed' : undefined
+	const state = resolved
+		? 'Resolved'
+		: row
+			? threadStateWords(row)
+			: missing
+				? 'No longer listed'
+				: undefined
+	const step = resolved ? undefined : row?.step
 	return (
-		<li className="thread-row thread-card" data-thread-status={row?.status} data-thread-card>
+		<li
+			className="thread-row thread-card"
+			data-thread-status={row?.status}
+			data-unread={unread || undefined}
+			data-resolved={resolved || undefined}
+			data-thread-card
+		>
 			<button
 				type="button"
 				className="thread-row-main"
 				onClick={row && openable ? () => onOpen(row) : undefined}
 				aria-disabled={openable ? undefined : true}
-				aria-label={[openable ? `Open thread ${title}` : title, state, row?.step]
+				aria-label={[
+					openable ? `Open thread ${title}` : title,
+					unread ? 'New messages' : undefined,
+					state,
+					step,
+				]
 					.filter(Boolean)
 					.join('. ')}
 			>
 				<span className="thread-row-top">
-					<span className="thread-row-dot" aria-hidden="true" />
+					{resolved ? (
+						<CheckIcon aria-hidden="true" className="thread-row-check" />
+					) : (
+						<span className="thread-row-dot" aria-hidden="true" />
+					)}
 					<span className="thread-row-title">{title}</span>
+					{unread && (
+						<span className="thread-row-tag" data-tag="unread">
+							New messages
+						</span>
+					)}
 					{state && (
 						<span className="thread-row-tag" data-tag="state">
 							{state}
 						</span>
 					)}
 				</span>
-				{row?.step && <span className="thread-row-step">{row.step}</span>}
+				{step && <span className="thread-row-step">{step}</span>}
 			</button>
+			{resolved && (
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					className="thread-card-reopen"
+					aria-label={`Reopen ${title}`}
+					onClick={onReopen}
+				>
+					Reopen
+				</Button>
+			)}
 		</li>
 	)
 }

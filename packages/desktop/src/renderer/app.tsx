@@ -439,6 +439,7 @@ import {
 	signInTerminalRequest,
 } from './terminal-request.js'
 import type { ThreadRowActions } from './thread-card.js'
+import { ThreadPane } from './thread-pane.js'
 import { isWorkflowTool } from './tool-transcript-presentation.js'
 import { CONTINUE_STOPPED_PROMPT, turnEndTime } from './transcript-layout.js'
 import { Transcript } from './transcript.js'
@@ -11552,7 +11553,29 @@ export function App({
 						// In a narrow window a thread of the project chat takes the whole width.
 						sessionFills={Boolean(openedAgent) && overviewHere}
 						session={
-							openedAgent ? (
+							openedAgent && overviewHere && project && sessionId ? (
+								<ThreadPane
+									key={openedAgent.thread ?? openedAgent.child}
+									api={api}
+									owner={sessionId}
+									projectId={project.id}
+									child={openedAgent.child}
+									name={openedAgent.thread}
+									canSend={agentMessaging === sessionId}
+									onShowRequest={answerThread}
+									title={openedAgent.label}
+									close={() => setAgentPane(undefined)}
+									back={() => setAgentPane(undefined)}
+									expanded={(paneLayout.sessionWidth ?? 0) >= SESSION_WIDE}
+									onToggleExpanded={() => updatePaneLayout(toggleSessionWide)}
+									choices={agentChoices}
+									activeChild={openedAgent.child}
+									onChoose={(child) => {
+										const row = agentChoices.find((choice) => choice.child === child)
+										setAgentPane({ owner: sessionId, child, label: row?.title ?? 'Thread' })
+									}}
+								/>
+							) : openedAgent ? (
 								<SubagentPane
 									key={openedAgent.child}
 									title={openedAgent.label}
@@ -11569,7 +11592,7 @@ export function App({
 										setAgentPane({
 											owner: sessionId,
 											child,
-											label: row?.title ?? (overviewHere ? 'Thread' : 'Subagent'),
+											label: row?.title ?? 'Subagent',
 										})
 									}}
 								/>

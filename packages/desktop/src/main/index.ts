@@ -344,6 +344,7 @@ import { engineHost, findProgram, shellEnvironment } from './terminal-env.js'
 import { TerminalHub } from './terminal-hub.js'
 import { TerminalTabStore } from './terminal-tab-store.js'
 import { productTitle, testProfileName } from './test-profile.js'
+import { ThreadMarkStore } from './thread-marks.js'
 import { ThreadNewsStore } from './thread-news.js'
 import { revealToolServerConfig, revealToolServerLog } from './tool-server-files.js'
 import { TrayController } from './tray-controller.js'
@@ -1535,6 +1536,9 @@ const operator = new Operator(
 		threadWorkChanged: () => sleepGuard.update(),
 		threadNews: new ThreadNewsStore(join(app.getPath('userData'), 'thread-news.json'), (error) =>
 			diagnostics.record('ipc_failed', { operation: 'threadNews', error }),
+		),
+		threadMarks: new ThreadMarkStore(join(app.getPath('userData'), 'thread-marks.json'), (error) =>
+			diagnostics.record('ipc_failed', { operation: 'threadMarks', error }),
 		),
 		engineSleep: engineSleepFromEnvironment(),
 		// Background runs of scheduled tasks are on unless the person turned them off.
@@ -4699,6 +4703,10 @@ function register(): void {
 	handle('backgroundWorkStatuses', () => operator.backgroundWorkStatuses())
 	handle('refreshTasks', (id: string) => operator.refreshTasks(id))
 	handle('listAgents', (id: string) => operator.listAgents(id))
+	handle('threadMarks', (projectId: unknown) => operator.threadMarks(projectId))
+	handle('markThread', (projectId: unknown, name: unknown, change: unknown) =>
+		operator.markThread(projectId, name, change),
+	)
 	handle('agentSupport', (id: string) => operator.agentSupport(id))
 	handle('readAgent', (id: string, child: string, cursor?: number) =>
 		operator.readAgent(id, child, cursor),

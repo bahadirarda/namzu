@@ -131,6 +131,7 @@ import type {
 	ProjectInstructionsView,
 	ProjectSettings,
 } from './project-settings-protocol.js'
+import type { ThreadMarkChange, ThreadMarks } from './project-threads.js'
 import type {
 	PlanApprovalCard,
 	QuestionItem,
@@ -2409,6 +2410,9 @@ export interface DesktopApi {
 		childSessionId: string,
 		paused: boolean,
 	): Promise<{ paused: boolean }>
+	/** When each thread of a project was last looked at, and which were resolved. */
+	threadMarks?(projectId: string): Promise<ThreadMarks>
+	markThread?(projectId: string, name: string, change: ThreadMarkChange): Promise<ThreadMarks>
 	/** Whether the engine takes a message the person writes to one of its agents. */
 	agentMessageSupport?(sessionId: string): Promise<boolean>
 	/** The person writes to an agent: queued into a running one, or a finished one starts again. */
