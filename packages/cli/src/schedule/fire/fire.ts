@@ -101,7 +101,7 @@ import { confirmationHolds, readJob } from '../store/jobs.js'
 import { takeNotes } from '../store/notes.js'
 import { writeRunModel } from '../store/run-model.js'
 import { readScriptState } from '../store/script-state.js'
-import { pastEndDate, readState } from '../store/state.js'
+import { pastEndDate, readState, startableByHand } from '../store/state.js'
 import {
 	type GateSkipKind,
 	type ScheduleJob,
@@ -412,8 +412,10 @@ async function fireRun(
 	// revision still blocks.
 	const revisionMoved = job.revision !== args.revision
 	// A run already started is carried on even when its task has since been switched
-	// off or finished; a task waiting to be confirmed again is not.
-	if (resuming ? job.state === 'pending-confirmation' : job.state !== 'active') {
+	// off or finished, and a person may start such a task by hand; a task waiting to
+	// be confirmed again neither carries on nor starts.
+	const byHand = resuming !== undefined || args.trigger === 'manual'
+	if (byHand ? !startableByHand(job) : job.state !== 'active') {
 		return blocked(
 			revisionMoved
 				? `job changed: revision ${job.revision}, the run was claimed for ${args.revision}; the job is ${job.state}`

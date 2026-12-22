@@ -48,6 +48,7 @@ import {
 	pastEndDate,
 	readState,
 	restartFailureStreak,
+	startableByHand,
 	timeOver,
 	withoutUndefined,
 	writeState,
@@ -312,8 +313,8 @@ async function abandonRemovedPark(
 /**
  * Ask a running scheduler to start a job now. Unlike `schedule run`, this never runs the job in the
  * calling process and never starts a scheduler: with none answering it says so and does nothing.
- * The job must be active and its confirmation must still hold, so an unconfirmed or changed job
- * cannot be started this way.
+ * The job's confirmation must still hold, so an unconfirmed or changed job cannot be started this
+ * way; one switched off or finished can, up to its end date.
  */
 export async function queueRunNow(
 	paths: SchedulePaths,
@@ -321,13 +322,10 @@ export async function queueRunNow(
 ): Promise<JobStepResult> {
 	try {
 		const job = typeof ref === 'string' ? findJob(paths, ref) : ref
-		if (job.state !== 'active' || !confirmationHolds(job)) {
+		if (!startableByHand(job) || !confirmationHolds(job)) {
 			return {
 				ok: false,
-				message:
-					job.state === 'paused'
-						? `${job.name} is paused; resume it first`
-						: `${job.name} is not active and confirmed; confirm it with \`namzu schedule confirm ${job.name}\``,
+				message: `${job.name} is not confirmed; confirm it with \`namzu schedule confirm ${job.name}\``,
 			}
 		}
 		if (pastEndDate(job)) return { ok: false, message: pastEndMessage(job) }
@@ -451,8 +449,8 @@ export async function runNowCommand(
 				ctx.formatter.error({ message: `${job.name} changed; read it again before running` })
 				return 1
 			}
-			if (current.state !== 'active' || !confirmationHolds(current)) {
-				ctx.formatter.error({ message: `${job.name} is not active and confirmed` })
+			if (!startableByHand(current) || !confirmationHolds(current)) {
+				ctx.formatter.error({ message: `${job.name} is not confirmed` })
 				return 1
 			}
 			if (pastEndDate(current)) {

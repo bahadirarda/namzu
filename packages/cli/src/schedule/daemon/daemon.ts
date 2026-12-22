@@ -87,7 +87,13 @@ import {
 	updateJob,
 } from '../store/jobs.js'
 import { writeScriptState } from '../store/script-state.js'
-import { pastEndDate, readState, withoutUndefined, writeState } from '../store/state.js'
+import {
+	pastEndDate,
+	readState,
+	startableByHand,
+	withoutUndefined,
+	writeState,
+} from '../store/state.js'
 import {
 	type ActiveRun,
 	type ScheduleJob,
@@ -606,12 +612,8 @@ export class ScheduleDaemon {
 	requestRunNow(jobId: string): { ok: boolean; message: string } {
 		const job = readJob(this.#o.paths, jobId)
 		if (!job) return { ok: false, message: `no job ${jobId}` }
-		if (job.state !== 'active' || !confirmationHolds(job)) {
-			return {
-				ok: false,
-				message: `${job.name} is ${job.state === 'active' ? 'awaiting confirmation' : job.state}`,
-			}
-		}
+		if (!startableByHand(job) || !confirmationHolds(job))
+			return { ok: false, message: `${job.name} is awaiting confirmation` }
 		if (pastEndDate(job, new Date(this.#now())))
 			return { ok: false, message: `${job.name} is past its end date` }
 		const state = readState(this.#o.paths, job.id)
@@ -1890,7 +1892,13 @@ export class ScheduleDaemon {
 				return
 			}
 			const latest = readJob(paths, job.id)
-			if (!latest || latest.state !== 'active' || !confirmationHolds(latest)) {
+			// A run a person asked for starts though the task is switched off or finished.
+			const byHand = entry.manual !== undefined || queued?.trigger === 'manual'
+			if (
+				!latest ||
+				(byHand ? !startableByHand(latest) : latest.state !== 'active') ||
+				!confirmationHolds(latest)
+			) {
 				if (queued) writeState(paths, withoutUndefined({ ...entry.state, queued: undefined }))
 				continue
 			}

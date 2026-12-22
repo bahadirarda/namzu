@@ -454,7 +454,8 @@ export function controlsFor(job: ScheduleJobSummaryAnswer): Controls {
 	const busy = !!job.activeRun
 	// A run would only be stopped at the changed settings, so it is not offered.
 	const unconfirmed = job.blocked?.kind === 'settings'
-	const canRun = job.state === 'active' && !unconfirmed
+	// An off or finished task runs by hand where the engine says it can (still confirmed, not past its end).
+	const canRun = (job.state === 'active' || job.runsByHand === true) && !unconfirmed
 	return {
 		// Always drawn, so the action column lines up; the title says why it is off.
 		runNow: {
@@ -464,11 +465,11 @@ export function controlsFor(job: ScheduleJobSummaryAnswer): Controls {
 				? { why: 'A run is already going or waiting for you.' }
 				: job.state === 'held' || job.state === 'pending-confirmation' || unconfirmed
 					? { why: confirmWhy }
-					: finished
-						? { why: 'This task has finished.' }
-						: !canRun
-							? { why: 'Turn the task on to run it.' }
-							: {}),
+					: canRun
+						? {}
+						: finished
+							? { why: 'This task has finished.' }
+							: { why: 'Turn the task on to run it.' }),
 		},
 		toggle:
 			job.state === 'active'

@@ -51,6 +51,14 @@ export function pastEndDate(job: Pick<ScheduleJob, 'expiresAt'>, now = new Date(
 }
 
 /**
+ * Whether the job's state lets a person start it by hand. A task switched off or finished still
+ * does; one waiting to be confirmed does not. The confirmation and the end date are asked apart.
+ */
+export function startableByHand(job: Pick<ScheduleJob, 'state'>): boolean {
+	return job.state !== 'pending-confirmation'
+}
+
+/**
  * Why the job's schedule can bring no further run: its end date has passed, or it is a one-time
  * job whose time has passed. Undefined while it can still run on its schedule.
  */

@@ -67,6 +67,8 @@ export interface ScheduleJobSummaryAnswer {
 	nextFireAt?: string
 	lastRun?: ScheduleLastRunAnswer
 	activeRun?: { status: 'running' | 'awaiting-approval'; sessionId?: string; handoff?: string }
+	/** This task is switched off or finished and Run now still starts it. */
+	runsByHand?: true
 }
 
 export interface ScheduleProblemAnswer {
@@ -376,6 +378,7 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 				}
 			: {}),
 		...(r.form === true ? { form: true as const } : {}),
+		...(r.runsByHand === true ? { runsByHand: true as const } : {}),
 		...(notify
 			? {
 					notify: {

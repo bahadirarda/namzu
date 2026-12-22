@@ -25,7 +25,13 @@ import { confirmationHolds, listJobs, readJob } from '../schedule/store/jobs.js'
 import { MAX_NOTE_BYTES, readNotes } from '../schedule/store/notes.js'
 import { readPendingEdit } from '../schedule/store/pending-edit.js'
 import { isOpen, readProposals } from '../schedule/store/proposals.js'
-import { emptyState, nextFireOf, readState } from '../schedule/store/state.js'
+import {
+	emptyState,
+	nextFireOf,
+	pastEndDate,
+	readState,
+	startableByHand,
+} from '../schedule/store/state.js'
 import type { ScheduleHistoryRecord, ScheduleJob, ScheduleJobState } from '../schedule/types.js'
 import { movedWatchPin } from '../schedule/watch/connector.js'
 import { withoutCommands } from './desktop-host-schedule-actions.js'
@@ -88,6 +94,8 @@ export interface ScheduleJobSummaryAnswer {
 	nextFireAt?: string
 	lastRun?: ScheduleLastRunAnswer
 	activeRun?: { status: 'running' | 'awaiting-approval'; sessionId?: string; handoff?: string }
+	/** This task is switched off or finished and Run now still starts it. */
+	runsByHand?: true
 }
 
 /** What keeps a task that is switched on from doing its work. */
@@ -378,6 +386,12 @@ function summaryOf(
 		...(job.gate ? { gated: true as const } : {}),
 		...(blocked ? { blocked } : {}),
 		...(form ? { form: true as const } : {}),
+		...(job.state !== 'active' &&
+		startableByHand(job) &&
+		confirmationHolds(job) &&
+		!pastEndDate(job, now)
+			? { runsByHand: true as const }
+			: {}),
 		notify: {
 			finished: job.notify.finished,
 			failed: job.notify.failed,
