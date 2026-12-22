@@ -2265,36 +2265,61 @@ export async function readMacHelperPermissions(
  * held, for the app in which the person opened computer use. It starts a built helper and never builds
  * one: `undefined` where there is none. `show` is a click on the tile or "Show" in its menu; `stop` is
  * "Stop" there, or a Quit, after which the helper waits about a second for the connection to be let go
- * and ends. `ended` says that the place is gone without the returned function having been called, also
- * with a helper too old to have one. Returns what lets go of it.
+ * and ends. `ended` says that there is no place, without the returned function having been called:
+ * `held` is true when one had been given and the helper then went without a word, as when it is ended
+ * from outside, and false when none was given, also by a helper too old to have one. A helper that
+ * refuses because it is quitting is asked once more after it has gone. Returns what lets go of it.
  */
 export function holdMacDock(options: {
 	env?: NodeJS.ProcessEnv
 	show(): void
 	stop(quit: boolean): void
-	ended(): void
+	ended(held: boolean): void
 }): (() => void) | undefined {
 	const env = options.env ?? process.env
 	const paths = a11yDisabledByEnv(env) ? undefined : builtMacHelper(env)
 	if (!paths) return
-	const helper = socketProcess(() => connectMacHelper({ paths, env }))
-	helper.onExit(options.ended)
-	helper.onLine((line) => {
-		let message: { id?: unknown; ok?: unknown; event?: unknown; quit?: unknown }
-		try {
-			message = JSON.parse(line) as typeof message
-		} catch {
-			return
-		}
-		if (message.event === 'show') options.show()
-		else if (message.event === 'stop') options.stop(message.quit === true)
-		else if (message.id === 1 && message.ok !== true) {
-			helper.kill()
-			options.ended()
-		}
-	})
-	helper.write(JSON.stringify({ id: 1, cmd: 'dock' }))
-	return () => helper.kill()
+	let released = false
+	let current: A11yProcess | undefined
+	const claim = (again: boolean) => {
+		let held = false
+		let quitting = false
+		const helper = socketProcess(() => connectMacHelper({ paths, env }))
+		current = helper
+		helper.onExit(() => {
+			if (quitting && again && !released) claim(false)
+			else options.ended(held)
+		})
+		helper.onLine((line) => {
+			let message: {
+				id?: unknown
+				ok?: unknown
+				code?: unknown
+				event?: unknown
+				quit?: unknown
+			}
+			try {
+				message = JSON.parse(line) as typeof message
+			} catch {
+				return
+			}
+			if (message.event === 'show') options.show()
+			else if (message.event === 'stop') options.stop(message.quit === true)
+			else if (message.id !== 1) return
+			else if (message.ok === true) held = true
+			else if (message.code === 'dock_quitting') quitting = true
+			else {
+				helper.kill()
+				options.ended(false)
+			}
+		})
+		helper.write(JSON.stringify({ id: 1, cmd: 'dock' }))
+	}
+	claim(true)
+	return () => {
+		released = true
+		current?.kill()
+	}
 }
 
 /** A shortcut an app would register for itself: one key, named as `key` of a computer task names

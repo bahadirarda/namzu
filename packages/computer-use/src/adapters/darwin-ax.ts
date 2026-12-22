@@ -1049,7 +1049,7 @@ export class MacAxSurface {
 		request: Parameters<MacA11yHost['click']>[0],
 	): Promise<WindowInputResult | undefined> {
 		if (!this.options.verifyPointerOwner) {
-			await this.host.click(request)
+			await this.host.click(request, currentCallSignal())
 			return undefined
 		}
 		try {
@@ -1411,13 +1411,16 @@ export class MacAxSurface {
 			}
 			case 'scroll': {
 				const at = await this.pointOf(frame, action.at.x, action.at.y)
-				const stopped = await this.host.scroll({
-					windowId,
-					direction: action.direction,
-					amount: action.amount,
-					at,
-					...this.plannedActions(),
-				})
+				const stopped = await this.host.scroll(
+					{
+						windowId,
+						direction: action.direction,
+						amount: action.amount,
+						at,
+						...this.plannedActions(),
+					},
+					currentCallSignal(),
+				)
 				if (stopped) return personCut(stopped)
 				reportPointer(this.options.onPointer, 'scroll', at)
 				return unverified()
@@ -1425,11 +1428,11 @@ export class MacAxSurface {
 			case 'type_text': {
 				let stopped: 'before' | 'partway' | undefined
 				try {
-					stopped = await this.host.typeText({
-						windowId,
-						text: action.text,
-						...this.plannedActions(),
-					})
+					// With the call's signal, so that a stopped reply also stops the typing under way.
+					stopped = await this.host.typeText(
+						{ windowId, text: action.text, ...this.plannedActions() },
+						currentCallSignal(),
+					)
 				} catch (error) {
 					const unsent = unsentText(error)
 					if (unsent) return unsent
@@ -1450,12 +1453,10 @@ export class MacAxSurface {
 			}
 			case 'key': {
 				const key = this.options.keyEvent(action.keys)
-				const stopped = await this.host.pressKey({
-					windowId,
-					code: key.code,
-					flags: key.flags,
-					...this.plannedActions(),
-				})
+				const stopped = await this.host.pressKey(
+					{ windowId, code: key.code, flags: key.flags, ...this.plannedActions() },
+					currentCallSignal(),
+				)
 				return stopped ? personCut(stopped) : unverified()
 			}
 		}
@@ -1493,7 +1494,7 @@ export class MacAxSurface {
 	): Promise<void> {
 		const scale = await this.scaleOf()
 		const point = { x: at.x / scale, y: at.y / scale }
-		await this.host.scroll({ direction, amount, at: point })
+		await this.host.scroll({ direction, amount, at: point }, currentCallSignal())
 		reportPointer(this.options.onPointer, 'scroll', point)
 	}
 

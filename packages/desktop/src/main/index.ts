@@ -1657,7 +1657,7 @@ working.pill = new WorkingPill({
 			() => process.platform === 'darwin' && settingsStore.get().screenTaskNotch,
 		),
 	stop: (sessionId) => operator.cancel(sessionId),
-	dropSendNow: (sessionId) => operator.dropSendNow(sessionId),
+	haltQueue: (sessionId) => operator.haltQueue(sessionId),
 	answer: (sessionId, requestId, response) =>
 		operator.respondPermission(sessionId, requestId, response),
 	own: (name) =>
@@ -2136,29 +2136,40 @@ const shortcuts = new ShortcutController(
 	},
 )
 /** The Mac helper's place in the Dock: held from when the person opens computer use, until they quit
- * it there or this app ends. */
+ * it there, the helper goes or this app ends. */
 let helperDock: (() => void) | undefined
+/** Stop of all computer use: voice, typing, clicking and every reply that was using the computer.
+ * Resolves once the engines have answered. */
+function stopComputerUse(): Promise<unknown> | undefined {
+	working.bar?.stopAll()
+	return working.pill?.stopAll()
+}
+/** As a Quit of the helper: everything stops and the bar, with its microphone, is closed. */
+function endComputerUse(): Promise<unknown> | undefined {
+	const stopped = stopComputerUse()
+	working.bar?.close()
+	return stopped
+}
 function holdHelperDock(): void {
 	if (process.platform !== 'darwin' || helperDock || quitting) return
 	const release = holdMacDock({
 		env: { ...process.env, NAMZU_HOME: namzuHome() },
-		show: () => {
-			if (working.bar?.show()) return
-			// As the bar's key with no bar: the app window opens one for the project it shows.
-			pendingEntries.addComputerUse()
-			deliverPending()
-		},
+		// Never the app window: the keyboard stays with the person's own.
+		show: () => working.bar?.show(),
 		stop: (quit) => {
-			working.bar?.stopAll()
-			const stopped = working.pill?.stopAll()
-			if (!quit) return
-			// Closing the bar closes its microphone. The helper ends once it is let go of.
-			working.bar?.close()
+			if (!quit) {
+				void stopComputerUse()
+				return
+			}
 			helperDock = undefined
-			void Promise.resolve(stopped).finally(() => release?.())
+			// The helper ends once it is let go of.
+			void Promise.resolve(endComputerUse()).finally(() => release?.())
 		},
-		ended: () => {
-			if (helperDock === release) helperDock = undefined
+		ended: (held) => {
+			if (helperDock !== release) return
+			helperDock = undefined
+			// It went without a Quit of its own, as when it is ended from outside.
+			if (held && !quitting) void endComputerUse()
 		},
 	})
 	helperDock = release
@@ -3042,6 +3053,7 @@ function register(): void {
 		computerAllowed: (projectId) => projectAccess.computerAllowed(projectId),
 		helperPermissions: helper ? () => helper.permissions() : undefined,
 		opened: holdHelperDock,
+		mainWindow: showMainWindow,
 		running: (active) => {
 			controlBarRunning = active
 			syncShortcuts()

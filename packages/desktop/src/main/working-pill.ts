@@ -48,8 +48,8 @@ export interface PillHost {
 	create(act: (action: PillAction) => void): PillSurface
 	/** Stops the conversation's turn, as its stop button does. */
 	stop(sessionId: string): Promise<void> | void
-	/** Takes back a "Send now" that waits for the reply to stop. */
-	dropSendNow?(sessionId: string): void
+	/** Keeps what waits behind the conversation's reply from starting. */
+	haltQueue?(sessionId: string): void
 	/** Answers a pending question as the card would. Throws when it is no longer pending. */
 	answer(sessionId: string, requestId: string, response: PermissionResponse): void
 	/** Whether an application is one of Namzu's own windows. */
@@ -211,6 +211,9 @@ export class WorkingPill {
 	private surface: PillSurface | undefined
 	private readonly active = new Map<string, Active>()
 	private readonly pending = new Map<string, PermissionView>()
+	/** Conversations whose reply that used the computer has left the list, until another one starts. What
+	 * waits behind such a reply may still be about to start. */
+	private readonly left = new Set<string>()
 	private counter = 0
 	private shown: string | undefined
 	private runState: GlowRun = 'idle'
@@ -252,6 +255,7 @@ export class WorkingPill {
 	observe(event: DesktopEvent): void {
 		switch (event.kind) {
 			case 'prompt':
+				this.left.delete(event.sessionId)
 				// The composer made this an explicit screen request. Stop works while the
 				// model prepares its first call, without exposing any of the person's text.
 				if (event.wake || !event.prompt.startsWith(COMPUTER_USE_REQUEST)) return
@@ -395,7 +399,7 @@ export class WorkingPill {
 	}
 
 	private end(sessionId: string): void {
-		this.active.delete(sessionId)
+		if (this.active.delete(sessionId)) this.left.add(sessionId)
 		for (const [id, request] of this.pending)
 			if (request.sessionId === sessionId) this.pending.delete(id)
 	}
@@ -531,9 +535,10 @@ export class WorkingPill {
 	 * nothing waiting start in its place. Resolves once the engines have answered.
 	 */
 	stopAll(): Promise<unknown> {
+		for (const sessionId of this.left) this.host.haltQueue?.(sessionId)
 		return Promise.all(
 			[...this.active.keys()].map((sessionId) => {
-				this.host.dropSendNow?.(sessionId)
+				this.host.haltQueue?.(sessionId)
 				return this.stop(sessionId)
 			}),
 		)
@@ -639,5 +644,6 @@ export class WorkingPill {
 		this.shown = undefined
 		this.active.clear()
 		this.pending.clear()
+		this.left.clear()
 	}
 }

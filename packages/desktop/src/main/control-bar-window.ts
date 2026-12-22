@@ -209,6 +209,8 @@ interface ControlOptions {
 	helperPermissions?(): Promise<MacHelperStatus>
 	/** The person has computer use open here: the bar came on screen, or its check found the helper ready. */
 	opened?(): void
+	/** The app window, brought forward, for a bar that has none of its own. */
+	mainWindow?(): BrowserWindow | undefined
 	/** Whether the bar has work or a voice session under way, told when that changes. */
 	running?(active: boolean): void
 	/** The keys that stop from anywhere, as shown to the person, while they are registered. */
@@ -411,7 +413,8 @@ interface Panel {
 	}
 	projectId: string
 	source?: string
-	owner: BrowserWindow
+	/** The app window the bar was opened from. None once that window is gone and the Dock reopened it. */
+	owner?: BrowserWindow
 	visible: boolean
 	ready: boolean
 	status?: PillView
@@ -452,6 +455,10 @@ export class ControlBar {
 	/** Words not yet sent, by project, so that closing the bar loses none. Kept in memory only. */
 	private readonly drafts = new Map<string, string>()
 	private active = false
+	/** What the bar was last opened for, for a Dock click that finds it closed. */
+	private last?: { owner: BrowserWindow; projectId: string; source?: string }
+	/** Counts each end of voice, so that a session still being set up does not go on after one. */
+	private voiceEnds = 0
 
 	constructor(private readonly options: ControlOptions) {
 		this.url = new URL('control-bar.html', options.page).href
@@ -635,6 +642,7 @@ export class ControlBar {
 					throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenAccess)
 				}
 			}
+			const ends = this.voiceEnds
 			// A session that clicks and types needs Accessibility too: said before it starts.
 			const read = this.options.fullAccess?.() === true ? this.options.helperPermissions : undefined
 			if (!read) return prepare()
@@ -643,6 +651,7 @@ export class ControlBar {
 			})
 			return Promise.race([read().catch(() => undefined), late]).then((status) => {
 				if (this.panel !== p) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenUnavailable)
+				if (this.voiceEnds !== ends) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.ended)
 				if (status?.status === 'ready') this.opened(p)
 				if (status?.status === 'ready' && !status.accessibility) {
 					this.needHelper(p)
@@ -877,11 +886,13 @@ export class ControlBar {
 			if (typeof height === 'number' && Number.isFinite(height)) p.position.place(height)
 		})
 		on('settings', (p) => {
-			if (p.owner.isDestroyed()) return
+			// A bar reopened from the Dock after its app window was closed has none to go back to.
+			const owner = p.owner && !p.owner.isDestroyed() ? p.owner : options.mainWindow?.()
+			if (!owner) return
 			this.interruptVoice()
-			p.owner.show()
-			p.owner.focus()
-			p.owner.webContents.send('namzu:event', {
+			owner.show()
+			owner.focus()
+			owner.webContents.send('namzu:event', {
 				kind: 'open-settings',
 				section: 'desktop',
 				focusId: 'voice-input',
@@ -973,6 +984,7 @@ export class ControlBar {
 	}
 
 	private cancelVoice(p: Panel) {
+		this.voiceEnds++
 		p.escapes?.stop()
 		p.escapes = undefined
 		if (this.panel === p || !this.panel) this.board.clear()
@@ -2290,17 +2302,28 @@ export class ControlBar {
 		return true
 	}
 
-	/** Shows the bar, as a click on the helper's Dock tile asks. It never hides or stops anything, and the
-	 * keyboard stays where it is. False when there is no bar. */
+	/** Shows the bar, as a click on the helper's Dock tile asks, and opens it again where it was closed. It
+	 * never hides or stops anything, brings no app window forward, and the keyboard stays where it is. False
+	 * when there is no bar to show. */
 	show(): boolean {
 		const p = this.panel
-		if (!p || p.window.isDestroyed()) return false
+		if (!p) return this.reopen()
+		if (p.window.isDestroyed()) return false
 		p.visible = true
 		if (p.ready) {
 			if (process.platform === 'darwin') p.window.showInactive()
 			else p.window.show()
 		}
 		this.showState(p, p.session.state)
+		return true
+	}
+
+	private reopen(): boolean {
+		const last = this.last
+		if (!last || !this.options.computerAllowed(last.projectId)) return false
+		const owner = last.owner.isDestroyed() ? undefined : last.owner
+		// A bar that cannot load closes itself, and the next click tries again.
+		void this.toggle(owner, last.projectId, last.source).catch(() => {})
 		return true
 	}
 
@@ -2312,9 +2335,10 @@ export class ControlBar {
 	stopAll() {
 		const p = this.panel
 		if (!p) return
-		const voice = !!(p.shared || p.plan || p.reconnect || p.voice.active)
 		this.stop()
-		if (voice) this.interruptVoice()
+		// With or without voice under way here: a session the bar's page is still setting up is not known
+		// yet, and it must not start listening after a stop.
+		this.interruptVoice()
 		this.noteRun()
 	}
 
@@ -2400,6 +2424,10 @@ export class ControlBar {
 	}
 
 	observe(event: DesktopEvent) {
+		if (event.kind === 'project-removed' && event.projectId === this.last?.projectId)
+			this.last = undefined
+		if (event.kind === 'conversation-removed' && this.last?.source === event.sessionId)
+			this.last.source = undefined
 		const p = this.panel
 		if (!p) return
 		if (
@@ -2463,7 +2491,7 @@ export class ControlBar {
 		p.session.observe(event)
 	}
 
-	async toggle(owner: BrowserWindow, projectId: string, source?: string) {
+	async toggle(owner: BrowserWindow | undefined, projectId: string, source?: string) {
 		const prior = this.panel
 		if (prior) {
 			if (prior.session.state.running) {
@@ -2582,6 +2610,7 @@ export class ControlBar {
 			owner,
 		}
 		this.panel = panel
+		if (owner) this.last = { owner, projectId, source }
 		const media = {
 			page: () => this.url,
 			isOwnWindow: (contents: unknown) => !win.isDestroyed() && contents === win.webContents,
@@ -2651,11 +2680,11 @@ export class ControlBar {
 		}
 		screen.on('display-metrics-changed', updateDisplayMetrics)
 		screen.on('display-removed', displayRemoved)
-		owner.once('closed', ownerClosed)
+		owner?.once('closed', ownerClosed)
 		win.once('closed', () => {
 			if (this.panel === panel) this.clearPresentation(panel)
 			panel.position.close()
-			owner.removeListener('closed', ownerClosed)
+			owner?.removeListener('closed', ownerClosed)
 			screen.removeListener('display-metrics-changed', updateDisplayMetrics)
 			screen.removeListener('display-removed', displayRemoved)
 			if (this.panel === panel) {

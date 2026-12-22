@@ -11419,6 +11419,8 @@ export class Operator {
 			if (liveStatusUnknown) completed = false
 			// "Send now" stopped the reply to run what was waiting: keep its steers as queued rows, not as a draft.
 			const released = session.turn.sendNowRelease === true && !liveStatusUnknown && !this.closing
+			// A stop of all computer use during the reads below takes this back.
+			const halts = session.turn.halts
 			session.turn.setSendNowRelease(false)
 			session.turn.clearReceipts()
 			const settlement = Symbol('prompt settlement')
@@ -11447,7 +11449,8 @@ export class Operator {
 				// Release and hand off in one synchronous span; new admission cannot
 				// race the previous run's status read or consume its authored queue.
 				if (
-					((completed && !session.turn.stopRequested) || released) &&
+					((completed && !session.turn.stopRequested) ||
+						(released && session.turn.halts === halts)) &&
 					!session.computerClosing &&
 					!this.restartingProjects.has(session.view.projectId) &&
 					!this.closing &&
@@ -11548,10 +11551,10 @@ export class Operator {
 		// The engine stops waiting for an answer the moment it is told to stop. A card left on
 		// screen would offer an answer to nothing, so it goes now, not when the reply settles.
 	}
-	/** A stop of all computer use also takes back a "Send now" that waits for its reply to stop: what it
-	 * would have started stays queued. */
-	dropSendNow(sessionId: string): void {
-		this.conversations.get(sessionId)?.turn.setSendNowRelease(false)
+	/** A stop of all computer use also keeps back what waits behind a reply, a "Send now" among it, also
+	 * when the reply has ended and is still being closed: it all stays queued. */
+	haltQueue(sessionId: string): void {
+		this.conversations.get(sessionId)?.turn.halt()
 	}
 	/** Closes every open approval card of a conversation without sending an answer (a stopped reply). */
 	private withdrawPermissions(session: Conversation): void {
@@ -11580,6 +11583,7 @@ export class Operator {
 			if (index < 0 && !session.turn.liveInputs.has(itemId))
 				throw new ExpectedHostAnswer('This message has already started or was removed.')
 		}
+		const halts = session.turn.halts
 		if (session.running) {
 			const taking = this.takeIntoReply(session, itemId)
 			session.takingInCall = taking
@@ -11588,6 +11592,8 @@ export class Operator {
 			} finally {
 				if (session.takingInCall === taking) session.takingInCall = undefined
 			}
+			// All computer use was stopped while this waited: the message stays queued.
+			if (session.turn.halts !== halts) return
 		}
 		if (itemId !== undefined) {
 			const index = session.queue.findIndex((item) => item.id === itemId)

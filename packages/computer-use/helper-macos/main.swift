@@ -7714,8 +7714,11 @@ final class Connection {
                     stopHelper()
                 }
                 if cmd == "dock" {
-                    onMain { dockPresence.claim(self) }
-                    send(["id": id, "ok": true])
+                    if onMain({ dockPresence.claim(self) }) {
+                        send(["id": id, "ok": true])
+                    } else {
+                        send(["id": id, "ok": false, "code": "dock_quitting", "message": "the helper is quitting"])
+                    }
                     continue
                 }
                 // Known to what is held from here, in the order the connection sent it: a stop, a release, a time
@@ -7768,28 +7771,34 @@ final class Connection {
     }
 }
 
-/// The helper's place in the Dock and the app switcher, from when the app in which the person opened computer use
-/// asks for it (`dock`) until that connection ends. As the live session it is then an ordinary app until it is quit. It has
-/// no window: a click on it, "Show" and "Stop" are told to that connection. Everything here runs on the main thread.
+/// The helper's place in the Dock and the app switcher, from when an app in which the person opened computer use
+/// asks for it (`dock`) until the last such connection ends. As the live session it is then an ordinary app until it is quit.
+/// It has no window: a click on it and "Show" are told to the latest of those connections, "Stop" and a Quit to
+/// all of them. Everything here runs on the main thread.
 final class DockPresence: NSObject, NSApplicationDelegate {
-    private var owner: Connection?
+    /// Every connection that was given the place, the latest last.
+    private var owners: [Connection] = []
     private var quitting = false
     private var shown: TimeInterval = 0
 
-    func claim(_ connection: Connection) {
-        owner = connection
+    /// False once a Quit is under way: nothing new gets a place in a process that is going.
+    func claim(_ connection: Connection) -> Bool {
+        guard !quitting else { return false }
+        owners.removeAll { $0 === connection }
+        owners.append(connection)
         NSApp.setActivationPolicy(.regular)
+        return true
     }
 
     func ended(_ connection: Connection) {
-        guard owner === connection else { return }
-        owner = nil
-        if !quitting { NSApp.setActivationPolicy(.accessory) }
+        guard owners.contains(where: { $0 === connection }) else { return }
+        owners.removeAll { $0 === connection }
+        if owners.isEmpty, !quitting { NSApp.setActivationPolicy(.accessory) }
     }
 
     /// Hiding gives the front back to the app the person was in.
     @objc private func show() {
-        guard let owner else { return }
+        guard !quitting, let owner = owners.last else { return }
         NSApp.hide(nil)
         // One click both activates and reopens.
         let now = ProcessInfo.processInfo.systemUptime
@@ -7798,7 +7807,9 @@ final class DockPresence: NSObject, NSApplicationDelegate {
         owner.send(["event": "show"])
     }
 
-    @objc private func stop() { owner?.send(["event": "stop"]) }
+    @objc private func stop() {
+        for owner in owners { owner.send(["event": "stop"]) }
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         show()
@@ -7808,7 +7819,7 @@ final class DockPresence: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) { show() }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
-        guard owner != nil else { return nil }
+        guard !owners.isEmpty else { return nil }
         let menu = NSMenu()
         for (title, action) in [("Show", #selector(show)), ("Stop", #selector(stop))] {
             menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
@@ -7816,18 +7827,18 @@ final class DockPresence: NSObject, NSApplicationDelegate {
         return menu
     }
 
-    /// Quit. Everything held comes up and nothing more goes out before the owner is told. It ends the voice
-    /// session and the replies and lets go of its connection, which is waited for about a second at most.
+    /// Quit. Everything held comes up and nothing more goes out before the owners are told. Each ends its voice
+    /// session and replies and lets go of its connection, which is waited for about a second at most.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         inputOwner.close()
-        guard let owner else { return .terminateNow }
         if quitting { return .terminateLater }
         quitting = true
-        owner.send(["event": "stop", "quit": true])
+        guard !owners.isEmpty else { return .terminateNow }
+        for owner in owners { owner.send(["event": "stop", "quit": true]) }
         let deadline = ProcessInfo.processInfo.systemUptime + 1
         // In the common modes, so that it fires while AppKit waits for the answer.
         let timer = Timer(timeInterval: 0.02, repeats: true) { [self] timer in
-            guard self.owner == nil || ProcessInfo.processInfo.systemUptime >= deadline else { return }
+            guard owners.isEmpty || ProcessInfo.processInfo.systemUptime >= deadline else { return }
             timer.invalidate()
             sender.reply(toApplicationShouldTerminate: true)
         }

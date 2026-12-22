@@ -78,6 +78,7 @@ export class TurnLedger {
 	private stopAsked = false
 	private admission?: symbol
 	private releaseQueue = false
+	private haltCount = 0
 	private steerAttempt?: SteerAttempt & { id: string }
 	private readonly handingOff = new Set<string>()
 	private readonly waiting: QueueRow[] = []
@@ -100,6 +101,11 @@ export class TurnLedger {
 
 	get sendNowRelease(): boolean {
 		return this.releaseQueue
+	}
+
+	/** How often everything here was halted. A step that waited compares it before it starts anything. */
+	get halts(): number {
+		return this.haltCount
 	}
 
 	get takingIn(): ReadonlySet<string> {
@@ -200,6 +206,14 @@ export class TurnLedger {
 
 	setSendNowRelease(release: boolean): void {
 		this.releaseQueue = release
+	}
+
+	/** A stop of all computer use: nothing that waits starts from this turn, also once its reply has ended.
+	 * The reply itself is stopped separately. */
+	halt(): void {
+		this.haltCount++
+		this.releaseQueue = false
+		if (this.lifecycle !== 'idle') this.stopAsked = true
 	}
 
 	markTakingIn(rows: readonly Readonly<PendingMessage>[], taking: boolean): void {
