@@ -48,9 +48,14 @@ export function resolveProjectFolders(cwd: string, raw: readonly unknown[]): str
 /** Remembers the extra folders for the project this host serves; the next conversation opened reads them. */
 export function setProjectFolders(cwd: string, raw: readonly unknown[]): string[] {
 	const kept = resolveProjectFolders(cwd, raw)
-	if (kept.length === 0) folders.delete(cwd)
-	else folders.set(cwd, kept)
+	// An empty list is kept too: it says the person took the last folder away.
+	folders.set(cwd, kept)
 	return kept
+}
+
+/** What the app last sent for `cwd`; undefined while it has sent nothing to this host. */
+export function sentProjectFolders(cwd: string): readonly string[] | undefined {
+	return folders.get(cwd)
 }
 
 /** The extra folders a conversation opened in `cwd` now starts with. */

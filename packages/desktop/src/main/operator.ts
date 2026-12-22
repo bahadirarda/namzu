@@ -4552,13 +4552,18 @@ export class Operator {
 	 * because the project itself is fine.
 	 */
 	private async sendProjectFolders(client: RuntimeClient, path: string): Promise<void> {
-		const folders = this.options.extraFolders?.(path) ?? []
-		if (folders.length === 0 && !this.foldersSent.has(path)) return
 		if (!client.supportsProjectFolders()) return
+		// An empty list is said too: the engine, a woken one most of all, was launched with the folders
+		// the project had when it first connected. One that is gone is left out, as at the start.
+		const folders = (this.options.extraFolders?.(path) ?? []).filter((folder) => {
+			try {
+				return statSync(folder).isDirectory()
+			} catch {
+				return false
+			}
+		})
 		try {
 			await client.request('namzu/project/folders', { cwd: path, folders })
-			if (folders.length === 0) this.foldersSent.delete(path)
-			else this.foldersSent.add(path)
 		} catch (error) {
 			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/folders', error })
 			throw new ExpectedHostAnswer(
@@ -4566,7 +4571,6 @@ export class Operator {
 			)
 		}
 	}
-	private readonly foldersSent = new Set<string>()
 	private readonly contextSent = new Set<string>()
 	/**
 	 * Tells the engine the project's brief and helper agents choice. An engine that does not know

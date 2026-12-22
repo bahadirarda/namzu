@@ -655,6 +655,7 @@ export class RuntimeClient extends EventEmitter {
 		this.providerSignOut = offers('providerSignOut')
 		this.projectFolders = offers('projectFolders')
 		this.projectContext = offers('projectContext')
+		this.projectThreads = offers('projectThreads')
 		this.sessionFolder = offers('sessionFolder')
 		this.projectGit = offers('projectGit')
 		this.limits = offers('limits')

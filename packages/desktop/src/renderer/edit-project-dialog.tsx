@@ -17,9 +17,13 @@ import {
 } from './edit-project-model.js'
 import { FolderIcon, PlusIcon, XIcon } from './icons.js'
 import { plainErrorText } from './plain-error.js'
+import { publishProjectAccess } from './project-access-store.js'
 import { Button } from './ui/button.js'
 
-type EditProjectApi = Pick<DesktopApi, 'projectFolders' | 'saveProject' | 'pickFolder'>
+type EditProjectApi = Pick<
+	DesktopApi,
+	'projectFolders' | 'saveProject' | 'pickFolder' | 'projectAccess'
+>
 
 const insensitive = (): boolean =>
 	typeof navigator !== 'undefined' && /Win|Mac/.test(navigator.platform)
@@ -40,7 +44,7 @@ export const EDIT_PROJECT_COPY = {
 	nameOnly:
 		'This folder is yours, so it keeps its name. Only the name in Namzu changes. Leave the name empty to show the folder name.',
 	scope:
-		'Folders you add are read and edited by new conversations. Conversations already open keep the folders they started with.',
+		'Folders you add are read and edited by new conversations. A folder you remove is taken away from open conversations too, and work set to run in it stops.',
 } as const
 
 /** Edit project: the name and the folders the project works with. The first folder is the primary. */
@@ -133,6 +137,11 @@ export function EditProjectDialog({
 			if (mounted.current)
 				setError(plainErrorText(failure, EDIT_PROJECT_COPY.saveFailed.toLowerCase()))
 		} finally {
+			// Folders are saved before the name, so the list is read again after a refusal too.
+			void api
+				.projectAccess?.(project.id)
+				.then((access) => publishProjectAccess(project.id, access))
+				.catch(() => undefined)
 			inFlight.current = false
 			if (mounted.current) setPending(false)
 		}

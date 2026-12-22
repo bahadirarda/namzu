@@ -775,6 +775,8 @@ export function App({
 	}>()
 	const projectRemovalTrigger = useRef<HTMLElement | null>(null)
 	const projectRenameTrigger = useRef<HTMLElement | null>(null)
+	/** What the New project form asked for while its folder waits for the trust answer. */
+	const newProjectWaiting = useRef<{ token: string; input: NewProjectInput }>(undefined)
 	const removalTrigger = useRef<HTMLElement | null>(null)
 	const [communicationOwner, setCommunicationOwner] = useState<{
 		palId: string
@@ -4481,6 +4483,9 @@ export function App({
 				}
 				// A folder that still needs the person's say opens the trust dialog, over the form.
 				if (item.pending) {
+					const token =
+						item.broadFolder?.token ?? item.riskySettings?.token ?? item.trustCheck?.token
+					newProjectWaiting.current = token ? { token, input } : undefined
 					await adoptPicked(item, generation)
 					return
 				}
@@ -9627,9 +9632,12 @@ export function App({
 									const generation = ++navigation.current
 									setLoading(true)
 									try {
-										const { createNote, ...added } = await api.trustFolder(proof)
+										const { createNote, alreadyAdded, ...added } = await api.trustFolder(proof)
 										setFolderAccess(undefined)
 										if (createNote) notify(createNote, { tone: 'warning' })
+										const asked = newProjectWaiting.current
+										if (alreadyAdded && asked?.token === proof)
+											notify(alreadyAddedText(added.name, asked.input), { tone: 'warning' })
 										await landOnProject(added, generation)
 									} finally {
 										if (generation === navigation.current) setLoading(false)

@@ -4660,8 +4660,15 @@ export async function createAgentSession(
 	// already in the list the servers are first asked for.
 	const mcpRoots: { changed?: () => void } = {}
 	// The folders the app gave this conversation when it opened; the ones it later takes away leave at
-	// the next turn (`projectBriefSteps` runs once per turn, before the directories are read).
+	// the next turn.
 	const givenByApp = new Set(options.projectFolders?.() ?? [])
+	// Called as a turn starts, before anything copies the list: the query, the sandbox binds and the
+	// environment prompt of that turn must not carry a folder the app has taken away.
+	const dropRevokedFolders = (): void => {
+		if (!options.projectFolders) return
+		if (dropRevokedProjectFolders(directories, givenByApp, options.projectFolders()).length > 0)
+			mcpRoots.changed?.()
+	}
 	const sessionDirectories: SessionDirectories = createSessionDirectories(
 		cwd,
 		directories,
@@ -4834,8 +4841,6 @@ export async function createAgentSession(
 			: []
 	// The project brief the desktop app holds, said again in every request and kept out of the history.
 	const projectBriefSteps = (): PrepareStep[] => {
-		if (options.projectFolders)
-			dropRevokedProjectFolders(directories, givenByApp, options.projectFolders())
 		// An Overview is told what it is, in every request; any other conversation is told nothing.
 		const overview = options.overview ? overviewGate(options.overview) : undefined
 		return [
@@ -7933,6 +7938,7 @@ export async function createAgentSession(
 			// A turn parked on a question and resumed here belongs to a conversation
 			// whose skills had hooks: they are back before the parked call goes on.
 			await putSkillHooksBack(entry.sessionId, true)
+			dropRevokedFolders()
 			const curatedMemory = options.bare ? NO_CURATED_MEMORY : readMemory(undefined, cwd)
 			for (const notice of formatMemoryDiagnostics(curatedMemory)) cliLogger().warn(notice)
 			const storedMemory = await storedMemoryPrompt()
@@ -9348,6 +9354,7 @@ export async function createAgentSession(
 					}
 					// The time between turns is nobody's work; the clock starts here.
 					quietStretch?.turnStarted()
+					dropRevokedFolders()
 					// Per-send membership: neither another send nor delegated sessions
 					// inherit an addition made below (an extra toolset). No
 					// fork — an extra toolset for this send only, alongside the

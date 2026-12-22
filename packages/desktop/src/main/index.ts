@@ -1699,6 +1699,8 @@ interface NewProjectAsked {
 	icon?: ProjectIcon
 	/** Folders the project is given besides the one it works in, each agreed to in the form. */
 	folders: string[]
+	/** The chosen folder, kept while the trust question waits for its answer. */
+	path?: string
 }
 const pendingNewProjects = new Map<string, NewProjectAsked>()
 
@@ -1712,6 +1714,27 @@ const broadProjectFolder = (path: string): boolean =>
 /** A chosen folder, marked when the form must not offer it as an extra one. */
 const markBroad = async (folder: ProjectFolderChoice): Promise<ProjectFolderChoice> =>
 	broadProjectFolder(await canonicalFolderAsync(folder.path)) ? { ...folder, broad: true } : folder
+
+/**
+ * The project Namzu already has for a folder, whatever state its connection is in: a paused,
+ * failed, connecting or missing one is there to be opened, not to be set up again from the form.
+ */
+async function projectAtFolder(
+	path: string,
+): Promise<{ id: string; row?: ProjectView } | undefined> {
+	const insensitive = process.platform === 'win32' || process.platform === 'darwin'
+	const key = (value: string) => (insensitive ? value.toLowerCase() : value)
+	const wanted = key(await canonicalFolderAsync(path))
+	const row = operator
+		.projectsForWindow()
+		.find((item) => !item.palId && !item.isChat && key(item.path) === wanted)
+	if (row) return { id: row.id, row }
+	const record = projectRecords.list().find((item) => {
+		const own = ownFolderOf(item)
+		return own !== undefined && key(own) === wanted
+	})
+	return record ? { id: record.id } : undefined
+}
 
 /**
  * Gives a project just made what the form asked for: its goal and icon (kept by the app, nothing
@@ -3153,17 +3176,35 @@ function register(): void {
 				'That folder is too broad to use without asking. Choose a folder for this work.',
 			)
 		// Folders first: a name is a smaller thing to lose than a list the person built.
-		let note: string | undefined
+		const notes: string[] = []
 		if (changed) {
 			await checkFolders(root, asked.folders, insensitive)
+			const granted = (): string[] => {
+				const record = projectRecords.get(projectId)
+				return record ? activeDirectories(record) : []
+			}
+			const had = granted()
 			projectFolderStore.set(root, asked.folders)
 			projectRecords.replaceGranted(projectId, projectFolderStore.extra(root))
+			const has = new Set(granted())
+			// As on the Environment page: work set to run in a removed folder stops now.
+			const ending = had
+				.filter((folder) => !has.has(folder))
+				.flatMap((folder) => projectAccess.conversationsUsing(projectId, folder))
+			const stopped = await endWorkIn(projectId, [...new Set(ending)])
+			if (stopped > 0)
+				notes.push(
+					stopped === 1
+						? 'One conversation that was working in a removed folder stopped.'
+						: `${stopped} conversations that were working in a removed folder stopped.`,
+				)
 			try {
 				await operator.applyProjectFolders(projectId)
 			} catch (error) {
-				note = error instanceof Error ? error.message : 'The engine did not take the folders.'
+				notes.push(error instanceof Error ? error.message : 'The engine did not take the folders.')
 			}
 		}
+		const note = notes.join(' ')
 		let project: ProjectView
 		try {
 			const current = operator.listProjects().find((item) => item.id === projectId)
@@ -4334,6 +4375,12 @@ function register(): void {
 		if (chosen[0]) {
 			// A folder the person chose is used as it is: the pick is the consent, as for any project.
 			const ready = pickClock('new-project')
+			const known = await projectAtFolder(chosen[0])
+			// Opening its folder again would start the engine of a project the person paused.
+			if (known?.row && projectPause.isPaused(known.id)) {
+				done()
+				return { ...known.row, alreadyAdded: true as const }
+			}
 			const project = await folderAccess.picked(windowId, chosen[0])
 			rememberPendingKind(project, 'new-project')
 			ready(project)
@@ -4342,7 +4389,7 @@ function register(): void {
 				const token =
 					project.broadFolder?.token ?? project.riskySettings?.token ?? project.trustCheck?.token
 				if (token) {
-					pendingNewProjects.set(token, asked)
+					pendingNewProjects.set(token, { ...asked, path: chosen[0] })
 					if (pendingNewProjects.size > 16)
 						pendingNewProjects.delete(pendingNewProjects.keys().next().value as string)
 				}
@@ -4351,6 +4398,7 @@ function register(): void {
 			done()
 			if (project.alreadyAdded) return project
 			saveProjects()
+			if (known) return { ...project, alreadyAdded: true as const }
 			return await finishNewProject(project, asked)
 		}
 		// No folder chosen: the project has none. It works in Namzu's own files area for it, under
@@ -4391,6 +4439,8 @@ function register(): void {
 	})
 	handleWindow('trustFolder', async ({ id: windowId }, token: string) => {
 		const asked = pendingNewProjects.get(token)
+		// Looked at again, before the answer adds the folder: it may have become a project since.
+		const known = asked?.path ? await projectAtFolder(asked.path) : undefined
 		const row = folderPicker.ready(pendingFolderKinds.get(token) ?? 'project', 'row')
 		pendingFolderKinds.delete(token)
 		const project = await folderAccess.admit(windowId, token)
@@ -4398,6 +4448,7 @@ function register(): void {
 		row()
 		if (!asked) return project
 		pendingNewProjects.delete(token)
+		if (known) return { ...project, alreadyAdded: true as const }
 		return finishNewProject(project, asked)
 	})
 	// The first-run page's folder search. What it found stays here, per window, so adding folders

@@ -272,7 +272,7 @@ import { desktopModelCatalogue } from './desktop-model-catalogue.js'
 import { announceOutcome } from './desktop-outcome-feed.js'
 import { desktopPreferencesBridge } from './desktop-preferences.js'
 import { type ProjectContext, createProjectContextHolder } from './desktop-project-context.js'
-import { projectFoldersFor } from './desktop-project-folders.js'
+import { projectFoldersFor, sentProjectFolders } from './desktop-project-folders.js'
 import { createTitleFeed } from './desktop-title-feed.js'
 import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
 import {
@@ -2127,14 +2127,17 @@ export function createCliAcpRuntime(
 					// `exec` reads them with: this host cannot miss one the terminal honours.
 					...sessionOptionsFromConfig(projectCtx.config, {
 						cwd,
+						// The app launches the host with the project's folders and sends the list again
+						// whenever it changes. Once sent, that list is the whole of it, so a folder taken
+						// away does not come back from the launch arguments.
 						additionalDirectories: [
-							...new Set([
-								...projectFoldersFor(cwd),
-								...(runtimeOptions.addDirs ?? []).flatMap((dir) => {
-									const found = resolveAddDirs([dir], cwd, '/')
-									return 'dirs' in found ? found.dirs : []
-								}),
-							]),
+							...new Set(
+								sentProjectFolders(cwd) ??
+									(runtimeOptions.addDirs ?? []).flatMap((dir) => {
+										const found = resolveAddDirs([dir], cwd, '/')
+										return 'dirs' in found ? found.dirs : []
+									}),
+							),
 						],
 					}),
 					// The code index (built on its first call) and opening a page for the person, by host.
