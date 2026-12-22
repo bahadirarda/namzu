@@ -291,6 +291,7 @@ import {
 	SCHEDULE_CONFIRM_REVIEW_METHOD,
 	SCHEDULE_CREATE_METHOD,
 	SCHEDULE_FEEDBACK_MAX,
+	SCHEDULE_FORGET_METHOD,
 	SCHEDULE_METHODS,
 	SCHEDULE_RESULTS_METHOD,
 	SCHEDULE_SERVICE_SET_METHOD,
@@ -6575,13 +6576,16 @@ export class Operator {
 		token: unknown,
 		answer: unknown,
 		feedback?: unknown,
+		later?: unknown,
 	): Promise<ScheduleActionAnswer | null> {
 		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
 		if (
 			typeof token !== 'string' ||
 			!/^[0-9a-f]{64}$/.test(token) ||
 			!isScheduleAnswer(answer) ||
-			(feedback !== undefined && typeof feedback !== 'string')
+			(feedback !== undefined && typeof feedback !== 'string') ||
+			(later !== undefined &&
+				(typeof later !== 'string' || !/^[0-9a-f]{64}$/.test(later) || answer !== 'approve'))
 		)
 			throw new Error('Invalid answer.')
 		if (typeof feedback === 'string' && feedback.length > SCHEDULE_FEEDBACK_MAX)
@@ -6598,8 +6602,18 @@ export class Operator {
 				token,
 				answer,
 				...(feedback ? { feedback } : {}),
+				...(later ? { later } : {}),
 			}),
 		)
+		if (!reply) throw new Error('Namzu answered in a way this app cannot read.')
+		return reply
+	}
+	async scheduleForget(id: unknown, key: unknown): Promise<ScheduleActionAnswer | null> {
+		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
+		if (typeof key !== 'string' || !/^[0-9a-f]{16}$/.test(key)) throw new Error('Invalid rule.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleAllowed()) return null
+		const reply = readScheduleAction(await client.request(SCHEDULE_FORGET_METHOD, { id, key }))
 		if (!reply) throw new Error('Namzu answered in a way this app cannot read.')
 		return reply
 	}

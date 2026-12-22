@@ -2232,7 +2232,11 @@ export interface DesktopApi {
 		token: string,
 		answer: ScheduleAnswerKind,
 		feedback?: string,
+		/** With `approve`: the `later.token` of what was shown, to allow it in later runs too. */
+		later?: string,
 	): Promise<ScheduleActionAnswer | null>
+	/** Takes back one rule a task allows without asking; null where the engine cannot. */
+	scheduleForget?(id: string, key: string): Promise<ScheduleActionAnswer | null>
 	/**
 	 * One call of the engine's `namzu/extensions/*` group, for the Extensions page. Only the methods in
 	 * `EXTENSION_BRIDGE_METHODS` go through; a refusal the person can read comes back as `{ error }`.

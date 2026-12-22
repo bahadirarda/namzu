@@ -314,6 +314,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsScheduleAsk(): boolean {
 		return this.scheduleAsking
 	}
+	private scheduleAllowed = false
+	/** A host that predates rules allowed from an approval does not list their removal. */
+	supportsScheduleAllowed(): boolean {
+		return this.scheduleAllowed
+	}
 	private scheduleResultReading = false
 	supportsScheduleResults(): boolean {
 		return this.scheduleResultReading
@@ -683,6 +688,7 @@ export class RuntimeClient extends EventEmitter {
 		this.scheduleCreation = offers('scheduleCreate')
 		this.scheduleConfirmation = offers('scheduleConfirm')
 		this.scheduleAsking = offers('scheduleAsk')
+		this.scheduleAllowed = offers('scheduleAllowed')
 		this.scheduleResultReading = offers('scheduleResults')
 		this.standingInstructions = offers('standingInstructions')
 		this.savedMemory = offers('savedMemory')

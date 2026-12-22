@@ -120,6 +120,8 @@ export interface ScheduleJobDetailAnswer extends ScheduleJobSummaryAnswer {
 	confirmedAt?: string
 	counters: { runs: number; failures: number; failureStreak: number }
 	pausedAt?: string
+	/** What approvals allowed for later runs; each `key` takes its rule back. Absent when none. */
+	allowed?: { key: string; words: string }[]
 }
 
 export interface ScheduleJobAnswer {
@@ -455,6 +457,18 @@ function bool(value: unknown): boolean {
 }
 
 /** One job; undefined when the answer is not one. */
+/** The rules a person can take back; one that cannot be named is not listed. */
+function readAllowed(value: unknown): Pick<ScheduleJobDetailAnswer, 'allowed'> {
+	if (!Array.isArray(value)) return {}
+	const allowed = value.slice(0, 100).flatMap((item) => {
+		const r = record(item)
+		const key = typeof r?.key === 'string' && /^[0-9a-f]{16}$/.test(r.key) ? r.key : ''
+		const words = text(r?.words, 400)
+		return key && words ? [{ key, words }] : []
+	})
+	return allowed.length > 0 ? { allowed } : {}
+}
+
 export function readScheduleJob(value: unknown): ScheduleJobAnswer | undefined {
 	const r = record(value)
 	const j = record(r?.job)
@@ -559,6 +573,7 @@ export function readScheduleJob(value: unknown): ScheduleJobAnswer | undefined {
 				failureStreak: count(counters?.failureStreak) ?? 0,
 			},
 			...(pausedAt ? { pausedAt } : {}),
+			...readAllowed(j.allowed),
 		},
 	}
 }
@@ -818,6 +833,7 @@ export function readScheduleAction(value: unknown): ScheduleActionAnswer | undef
  */
 export const SCHEDULE_ASK_METHOD = 'namzu/schedule/ask'
 export const SCHEDULE_ANSWER_METHOD = 'namzu/schedule/answer'
+export const SCHEDULE_FORGET_METHOD = 'namzu/schedule/allowed/remove'
 export const SCHEDULE_ANSWERS = ['approve', 'decline', 'continue', 'abandon'] as const
 /** The longest note a person can send with a decline. */
 export const SCHEDULE_FEEDBACK_MAX = 1500
@@ -854,6 +870,8 @@ export interface ScheduleAsk {
 	blocked?: string
 	/** Why the last answer did not go through. */
 	note?: string
+	/** What approving could also allow for later runs; `token` goes back with that answer. */
+	later?: { rules: string[]; token: string; others: number }
 	answered?: ScheduleAnswerKind | 'unanswered'
 }
 
@@ -881,6 +899,20 @@ function readScheduleHandoff(value: unknown): ScheduleAsk['handoff'] {
 		...(profile ? { profile } : {}),
 		...(loginCommand ? { loginCommand } : {}),
 	}
+}
+
+/** What an approval could save, only when every rule of it can be shown. */
+function readLater(value: unknown): Pick<ScheduleAsk, 'later'> {
+	const r = record(value)
+	const token = typeof r?.token === 'string' && /^[0-9a-f]{64}$/.test(r.token) ? r.token : ''
+	if (!r || !token || !Array.isArray(r.rules) || r.rules.length === 0 || r.rules.length > 8)
+		return {}
+	const rules = r.rules.flatMap((rule) =>
+		typeof rule === 'string' && rule.length > 0 && rule.length <= 700 ? [rule] : [],
+	)
+	if (rules.length !== r.rules.length) return {}
+	const others = typeof r.others === 'number' && Number.isInteger(r.others) ? r.others : 0
+	return { later: { rules, token, others: Math.max(0, others) } }
 }
 
 /**
@@ -938,6 +970,7 @@ export function readScheduleAsk(value: unknown): ScheduleAskAnswer | undefined {
 			...(ask.endsWith === 'next-run' || ask.endsWith === 'time' ? { endsWith: ask.endsWith } : {}),
 			...(blocked ? { blocked } : {}),
 			...(note ? { note } : {}),
+			...(kind === 'approval' ? readLater(ask.later) : {}),
 			...(answered ? { answered } : {}),
 		},
 	}

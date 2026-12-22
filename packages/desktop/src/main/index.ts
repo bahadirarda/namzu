@@ -2544,6 +2544,7 @@ function register(): void {
 		'scheduleCreate',
 		'scheduleConfirm',
 		'scheduleAnswer',
+		'scheduleForget',
 		'removeProject',
 		'archiveProjectChats',
 		'setProjectPinned',
@@ -3957,9 +3958,12 @@ function register(): void {
 	handle('scheduleConfirm', (id: unknown, token: unknown) => operator.scheduleConfirm(id, token))
 	handle('scheduleAsk', (id: unknown) => operator.scheduleAsk(id))
 	handle('scheduleResults', (sessionId: unknown) => operator.scheduleResults(sessionId))
-	handle('scheduleAnswer', (id: unknown, token: unknown, answer: unknown, feedback?: unknown) =>
-		operator.scheduleAnswer(id, token, answer, feedback),
+	handle(
+		'scheduleAnswer',
+		(id: unknown, token: unknown, answer: unknown, feedback?: unknown, later?: unknown) =>
+			operator.scheduleAnswer(id, token, answer, feedback, later),
 	)
+	handle('scheduleForget', (id: unknown, key: unknown) => operator.scheduleForget(id, key))
 	// The Extensions page: only the methods the page uses go through, and adding a package is only ever
 	// the file the person picked in the native dialog, never a path the page names.
 	handle('extensionsCall', (method: string, params?: Record<string, unknown>) => {

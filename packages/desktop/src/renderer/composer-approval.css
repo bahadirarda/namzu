@@ -218,6 +218,24 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+/* What the second yes would save, above the buttons so it is read before either is pressed. */
+.approval-lasting {
+	margin-top: var(--ask-foot-gap);
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.approval-lasting p {
+	margin: 0;
+}
+.approval-lasting ul {
+	max-height: 96px;
+	margin: 4px 0;
+	padding-left: 18px;
+	overflow: auto;
+	color: var(--foreground);
+	overflow-wrap: anywhere;
+}
 .approval-actions {
 	display: flex;
 	flex-wrap: wrap;

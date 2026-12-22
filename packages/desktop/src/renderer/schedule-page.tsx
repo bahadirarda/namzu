@@ -95,6 +95,7 @@ type Bridge = Pick<
 	| 'scheduleConfirmReview'
 	| 'scheduleAsk'
 	| 'scheduleAnswer'
+	| 'scheduleForget'
 	| 'scheduleConfirm'
 	| 'pickFolder'
 > &
@@ -1201,6 +1202,76 @@ export function ConfirmDialog({
 
 // -- detail
 
+/** What approvals allowed for later runs, each with the button that takes it back. */
+function AllowedRules({
+	api,
+	id,
+	allowed,
+	onChanged,
+}: {
+	api: Bridge
+	id: string
+	allowed: ScheduleJobDetailAnswer['allowed']
+	onChanged: () => void
+}) {
+	const [working, setWorking] = useState<string>()
+	const [said, setSaid] = useState<string>()
+	const [failure, setFailure] = useState<string>()
+	const heading = useRef<HTMLHeadingElement>(null)
+	const remove = async (key: string) => {
+		setWorking(key)
+		setSaid(undefined)
+		setFailure(undefined)
+		try {
+			const reply = await api.scheduleForget?.(id, key)
+			if (!reply) setFailure('This version of Namzu cannot remove it from here.')
+			else if (reply.ok) setSaid(reply.message)
+			else setFailure(reply.message)
+		} catch (error) {
+			setFailure(plainErrorText(error, 'remove this'))
+		}
+		setWorking(undefined)
+		// The button goes with its row; the keyboard stays in this section.
+		heading.current?.focus()
+		onChanged()
+	}
+	if (!allowed?.length && !said && !failure) return null
+	return (
+		<section aria-labelledby="schedule-allowed">
+			<h3 id="schedule-allowed" ref={heading} tabIndex={-1}>
+				Allowed for later runs
+			</h3>
+			{allowed && allowed.length > 0 && (
+				<div className="schedule-box schedule-history">
+					<ul>
+						{allowed.map((rule) => (
+							<li key={rule.key}>
+								<span className="schedule-allowed-text">{rule.words}</span>
+								<button
+									type="button"
+									className="schedule-secondary"
+									aria-label={`Remove: ${rule.words}`}
+									disabled={working !== undefined}
+									onClick={() => void remove(rule.key)}
+								>
+									Remove
+								</button>
+							</li>
+						))}
+					</ul>
+				</div>
+			)}
+			<output className="schedule-allowed-said">{said ?? ''}</output>
+			{failure && (
+				<p className="schedule-problem" role="alert">
+					<TriangleAlertIcon aria-hidden="true" />
+					{failure}
+				</p>
+			)}
+		</section>
+	)
+}
+
 function DetailPage({
 	api,
 	job,
@@ -1230,6 +1301,8 @@ function DetailPage({
 	const [history, setHistory] = useState<ScheduleHistoryAnswer>()
 	const [failure, setFailure] = useState<string>()
 	const [more, setMore] = useState(false)
+	// Counts the changes made from this page that the list's own reading would not show.
+	const [changed, setChanged] = useState(0)
 	// Read again whenever the list reads (a run ended, a pause happened): the list's own fingerprint of the job.
 	const fingerprint = JSON.stringify([
 		job.state,
@@ -1240,6 +1313,7 @@ function DetailPage({
 	])
 	useEffect(() => {
 		void fingerprint
+		void changed
 		let current = true
 		Promise.all([
 			api.scheduleJob?.(job.id) ?? Promise.resolve(null),
@@ -1256,7 +1330,7 @@ function DetailPage({
 		return () => {
 			current = false
 		}
-	}, [api, job.id, fingerprint, more])
+	}, [api, job.id, fingerprint, more, changed])
 	const back = useRef(onBack)
 	back.current = onBack
 	useEffect(() => {
@@ -1341,7 +1415,13 @@ function DetailPage({
 				</p>
 			)}
 			{job.activeRun?.status === 'awaiting-approval' && (
-				<ScheduledRunAsk key={job.id} api={api} job={job} takeFocus={false} />
+				<ScheduledRunAsk
+					key={job.id}
+					api={api}
+					job={job}
+					takeFocus={false}
+					onAnswered={() => setChanged((count) => count + 1)}
+				/>
 			)}
 			<div className="schedule-columns">
 				<div className="schedule-sections">
@@ -1419,6 +1499,13 @@ function DetailPage({
 							)}
 						</div>
 					</section>
+					<AllowedRules
+						key={job.id}
+						api={api}
+						id={job.id}
+						allowed={detail?.allowed}
+						onChanged={() => setChanged((count) => count + 1)}
+					/>
 				</div>
 				<aside className="schedule-details" aria-labelledby="schedule-details-title">
 					<h3 id="schedule-details-title">Details</h3>

@@ -683,6 +683,22 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+/* A rule is read whole before it is removed: it wraps, where a history line is cut. */
+.schedule-allowed-text {
+	flex: 1;
+	min-width: 0;
+	padding: 6px 0;
+	overflow-wrap: anywhere;
+}
+.schedule-allowed-said {
+	display: block;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: 16px;
+}
+.schedule-allowed-said:not(:empty) {
+	margin-top: 8px;
+}
 .schedule-history-at {
 	flex: none;
 	color: var(--muted-foreground);

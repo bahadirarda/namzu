@@ -31,11 +31,14 @@ export function ScheduledRunAsk({
 	api,
 	job,
 	takeFocus = true,
+	onAnswered,
 }: {
 	api: Bridge
 	job: ScheduleJobSummaryAnswer
 	/** Whether a new card takes the keyboard, as a live request does in its conversation. */
 	takeFocus?: boolean
+	/** An answer went through: what the page around the card reads may have changed with it. */
+	onAnswered?: () => void
 }) {
 	const [read, setRead] = useState<ScheduleAskAnswer | null>()
 	const [failure, setFailure] = useState<string>()
@@ -63,18 +66,24 @@ export function ScheduledRunAsk({
 	}, [load, state])
 	const ask = read?.ask
 
-	const answer = async (kind: ScheduleAnswerKind, feedback?: string): Promise<boolean> => {
+	const answer = async (
+		kind: ScheduleAnswerKind,
+		feedback?: string,
+		later?: string,
+	): Promise<boolean> => {
 		if (!ask || !api.scheduleAnswer) return false
 		setFailure(undefined)
 		setSaid(undefined)
 		try {
-			const reply = await api.scheduleAnswer(job.id, ask.token, kind, feedback)
+			const reply = await api.scheduleAnswer(job.id, ask.token, kind, feedback, later)
 			if (!reply) {
 				setFailure('This version of Namzu cannot answer a waiting run from here.')
 				return false
 			}
-			if (reply.ok) setSaid(reply.message)
-			else setFailure(reply.message)
+			if (reply.ok) {
+				setSaid(reply.message)
+				onAnswered?.()
+			} else setFailure(reply.message)
 			await Promise.all([refreshSchedule(api), load()])
 			return reply.ok
 		} catch (error) {
@@ -108,6 +117,7 @@ export function ScheduledRunAsk({
 					folder={job.folder}
 					conversationAllowance={false}
 					takeFocus={takeFocus}
+					lasting={laterChoice(ask, (token) => answer('approve', undefined, token))}
 					onRespond={(_: PermissionView, response: PermissionResponse) =>
 						response.outcome === 'reject' ? answer('decline', response.feedback) : answer('approve')
 					}
@@ -125,6 +135,22 @@ export function ScheduledRunAsk({
 			)}
 		</div>
 	)
+}
+
+/** The yes that also saves rules to the task, where the scheduler offers one. */
+function laterChoice(ask: ScheduleAsk, accept: (token: string) => Promise<boolean>) {
+	const later = ask.later
+	if (!later || ask.blocked) return undefined
+	return {
+		label: 'Accept for later runs too',
+		lead: '“Accept for later runs too” saves this to the task, and you can remove it there:',
+		items: later.rules,
+		note:
+			later.others > 0
+				? `${later.others === 1 ? 'One other step here' : `${later.others} other steps here`} would still be asked about.`
+				: undefined,
+		onAllow: () => accept(later.token),
+	}
 }
 
 /** The held calls as the card of a live request reads them. */
