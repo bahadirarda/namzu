@@ -334,6 +334,12 @@ import {
 	typedTextOf,
 } from '../integrations/sessions/display-title.js'
 import { journalOf } from '../integrations/sessions/journal-trail.js'
+import {
+	claimShellRecord,
+	newShellRecordId,
+	readShellRecords,
+	writeShellRecord,
+} from '../integrations/sessions/pending-shell.js'
 import { generatePromptSuggestion } from '../integrations/sessions/prompt-suggestion.js'
 import { generateRecap } from '../integrations/sessions/recap.js'
 import { savedPermissionMode } from '../integrations/sessions/saved-mode.js'
@@ -349,6 +355,7 @@ import {
 	activeConversationTurn,
 	archiveConversation,
 	closableProviderPause,
+	conversationLogPath,
 	discardConversation,
 	forkConversation,
 	forkConversationBeforeUser,
@@ -820,11 +827,8 @@ import { autoResumeDelayMs, startAutoResume } from './pause-auto-resume.js'
 import {
 	type HeldInput,
 	PENDING_INPUT_FILE,
-	PENDING_SHELL_FILE,
 	PendingInputStore,
 	readPendingInput,
-	readShellRecords,
-	writeShellRecords,
 } from './pending-input.js'
 import {
 	type TerminalPerCallReview,
@@ -1680,6 +1684,9 @@ type ConversationTurnOutcome = 'completed' | 'stopped' | 'failed' | 'cancelled'
 
 /** A finished `!` command the model has not been given, and the conversation it ran in. */
 interface ShellRecord {
+	readonly id: string
+	/** Written to the conversation's folder, where another terminal may take it. */
+	readonly stored?: boolean
 	readonly owner: SessionId | undefined
 	/** For a conversation that has no id to go by: how many switches ago it was on screen. */
 	readonly generation: number
@@ -2676,14 +2683,15 @@ function AppBody({
 	// conversation the command ran in, is kept in that conversation's folder, and goes
 	// ahead of the person's next message there.
 	const shellRecordsRef = useRef<ShellRecord[]>([])
-	const shellRecordFile = useCallback(
+	const shellRecordDir = useCallback(
 		(owner: SessionId | undefined, from?: CliSessions): string | undefined => {
 			const sessions = from ?? sessionsRef.current
 			if (!sessions || !owner) return undefined
 			try {
-				const dir = sessions.paths.sessionDir({ sessionId: owner })
-				// A conversation nothing was sent in has no folder, and none is made for it.
-				return existsSync(dir) ? join(dir, PENDING_SHELL_FILE) : undefined
+				// Only a conversation that has been written has a folder of its own.
+				return existsSync(conversationLogPath(sessions, owner))
+					? sessions.paths.sessionDir({ sessionId: owner })
+					: undefined
 			} catch {
 				return undefined
 			}
@@ -2697,53 +2705,52 @@ function AppBody({
 			(from.owner !== undefined && from.owner === scopeRef.current?.sessionId),
 		[],
 	)
-	const saveShellRecords = useCallback(
-		(records: readonly ShellRecord[]) => {
-			for (const owner of new Set(records.map((record) => record.owner))) {
-				const file = shellRecordFile(owner)
-				if (!file) continue
-				const held = shellRecordsRef.current.filter((record) => record.owner === owner)
-				writeShellRecords(
-					file,
-					held.map((record) => record.text),
-				)
-			}
-		},
-		[shellRecordFile],
-	)
 	/** Keep records until their conversation is sent a message; `first` for ones given back. */
 	const keepShellRecords = useCallback(
-		(records: readonly ShellRecord[], first = false) => {
+		(records: readonly ShellRecord[], first = false): readonly ShellRecord[] => {
+			const kept = records.map((record) => {
+				const dir = shellRecordDir(record.owner)
+				return { ...record, stored: dir !== undefined && writeShellRecord(dir, record) }
+			})
 			const held = shellRecordsRef.current
-			shellRecordsRef.current = first ? [...records, ...held] : [...held, ...records]
-			saveShellRecords(records)
+			shellRecordsRef.current = first ? [...kept, ...held] : [...held, ...kept]
+			return kept
 		},
-		[saveShellRecords],
+		[shellRecordDir],
 	)
 	/** The records of the conversation on screen, each handed out once. */
 	const takeShellRecords = useCallback((): readonly ShellRecord[] => {
 		const taken = shellRecordsRef.current.filter(isThisConversation)
 		if (taken.length === 0) return taken
 		shellRecordsRef.current = shellRecordsRef.current.filter((record) => !taken.includes(record))
-		saveShellRecords(taken)
-		return taken
-	}, [isThisConversation, saveShellRecords])
-	/** The unsent records of a conversation being opened, as messages: from memory, else its folder. */
+		// Another terminal on this conversation may have sent one already: it is not sent twice.
+		return taken.filter((record) => {
+			const dir = record.stored ? shellRecordDir(record.owner) : undefined
+			return dir === undefined || claimShellRecord(dir, record.id)
+		})
+	}, [isThisConversation, shellRecordDir])
+	/** The unsent records of a conversation being opened, as messages. */
 	const restoreShellRecords = useCallback(
 		(owner: SessionId, from?: CliSessions): Message[] => {
-			if (!shellRecordsRef.current.some((record) => record.owner === owner)) {
-				const file = shellRecordFile(owner, from)
+			const dir = shellRecordDir(owner, from)
+			if (dir) {
 				const generation = conversationGenRef.current
+				// The folder says what still waits: another terminal may have added or sent some.
 				shellRecordsRef.current = [
-					...shellRecordsRef.current,
-					...(file ? readShellRecords(file) : []).map((text) => ({ owner, generation, text })),
+					...shellRecordsRef.current.filter((record) => record.owner !== owner || !record.stored),
+					...readShellRecords(dir).map((record) => ({
+						...record,
+						owner,
+						generation,
+						stored: true,
+					})),
 				]
 			}
 			return shellRecordsRef.current
 				.filter((record) => record.owner === owner)
 				.map((record) => createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE))
 		},
-		[shellRecordFile],
+		[shellRecordDir],
 	)
 	// The `!` command that is running, if any. It runs beside a reply, one at a
 	// time; Esc and Ctrl+C stop it once no reply is left to stop.
@@ -4610,6 +4617,7 @@ function AppBody({
 				item.kind === 'human' && item.shell
 					? [
 							{
+								id: newShellRecordId(),
 								owner: scopeRef.current?.sessionId,
 								generation: conversationGenRef.current,
 								text: item.text,
@@ -14931,6 +14939,7 @@ function AppBody({
 							...(prompt.kind === 'human' && prompt.shell
 								? [
 										{
+											id: newShellRecordId(),
 											owner: destination ?? undefined,
 											generation: turnGeneration,
 											text: prompt.text,
@@ -16573,7 +16582,7 @@ function AppBody({
 			}
 			// Two habits that changed, each said once: the line still goes as written.
 			const habit = literal
-				? 'Pasted ! is sent as text · type ! to run'
+				? 'Sent as text · to run a command, type ! first'
 				: meta.source === 'composer' &&
 						value.startsWith('# ') &&
 						!meta.pasted?.some((range) => range.start === 0)
@@ -16693,10 +16702,13 @@ function AppBody({
 				shellFromRef.current = { owner: startedIn, generation }
 				setShellRunning(true)
 				setShellLive(shellRunningView(escaped, '', 0))
+				// A command is something to come back to: the conversation is written now,
+				// without a model turn, so it can be left, found again and resumed.
+				const published = materializeConversation().catch(() => undefined)
 				// Painted a few times a second, however fast it prints.
 				let latest = { output: '', lineBreaks: 0 }
 				let paint: ReturnType<typeof setTimeout> | undefined
-				void runShellEscape(escaped, {
+				const ran = runShellEscape(escaped, {
 					cwd: ctx.cwd,
 					signal: stopper.signal,
 					onOutput: (output, lineBreaks) => {
@@ -16706,7 +16718,8 @@ function AppBody({
 							setShellLive(shellRunningView(escaped, latest.output, latest.lineBreaks))
 						}, 100)
 					},
-				}).then((result) => {
+				})
+				void Promise.all([ran, published]).then(([result]) => {
 					clearTimeout(paint)
 					if (shellRunRef.current === stopper) shellRunRef.current = null
 					setShellRunning(false)
@@ -16715,13 +16728,18 @@ function AppBody({
 					// The id a first message publishes is the one to keep it under.
 					const owner =
 						generation === conversationGenRef.current ? scopeRef.current?.sessionId : startedIn
-					const record = { owner, generation, text: shellEscapeRecord(escaped, result) }
+					const record = {
+						id: newShellRecordId(),
+						owner,
+						generation,
+						text: shellEscapeRecord(escaped, result),
+					}
 					if (!here) {
 						// Its row and its output belong to the conversation it ran in.
-						keepShellRecords([record])
+						const [kept] = keepShellRecords([record])
 						pushSystem(
 							'notice',
-							`${describeShellEscape(escaped, result)} in the conversation you left.${shellRecordFile(owner) ? ' Its output is kept there.' : ''}`,
+							`${describeShellEscape(escaped, result)} in the conversation you left.${kept?.stored ? ' Its output is kept there.' : ''}`,
 						)
 						return
 					}

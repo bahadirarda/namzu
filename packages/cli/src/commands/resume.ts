@@ -38,9 +38,11 @@ import {
 	type PullRequestFilter,
 	parsePullRequestFilter,
 } from '../integrations/github/pull-request.js'
+import { readShellRecords } from '../integrations/sessions/pending-shell.js'
 import {
 	type CliSessions,
 	type RecentConversation,
+	conversationDir,
 	listRecent,
 	loadResumableConversation,
 } from '../integrations/sessions/store.js'
@@ -217,7 +219,11 @@ async function load(sessions: CliSessions, sessionId: string, cwd: string): Prom
 			}`,
 		}
 	}
-	if (messages.length === 0) {
+	// A conversation that holds only `!` commands is resumable: their output still waits there.
+	if (
+		messages.length === 0 &&
+		readShellRecords(conversationDir(sessions, sessionId)).length === 0
+	) {
 		return {
 			kind: 'error',
 			message: `conversation "${sessionId}" has no messages to resume — its transcript is empty`,

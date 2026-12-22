@@ -58,6 +58,7 @@ import {
 	slugForCwd,
 } from '@namzu/sdk'
 import { palAtWorkspace } from '../../pals/store.js'
+import { parseShellRecord } from '../../tui/shell-escape.js'
 import { isDefaultAccountId } from '../accounts/binding.js'
 import {
 	type PullRequestLink,
@@ -77,6 +78,7 @@ import {
 } from './conversation-facts.js'
 import { titleFromMessages } from './display-title.js'
 import { rememberJournal } from './journal-trail.js'
+import { type StoredShellRecord, readShellRecords } from './pending-shell.js'
 
 /**
  * The part of the kernel's `SessionStore` contract the CLI still reads: one
@@ -1086,6 +1088,7 @@ async function listConversations(
 		seen.add(row.id)
 		let facts: ConversationRecords | null
 		let messages: Message[]
+		let unsent: readonly StoredShellRecord[] = []
 		try {
 			facts = await readConversationRecords(s, row.id, 'tolerant')
 			if (
@@ -1100,15 +1103,25 @@ async function listConversations(
 			// A log this process cannot read is not a row a person can resume.
 			continue
 		}
-		if (!includeEmpty && messages.length === 0) continue
+		// A `!` command run before anything was sent: its output waits for the first message.
+		if (messages.length === 0) unsent = readShellRecords(conversationDir(s, row.id))
+		if (!includeEmpty && messages.length === 0 && unsent.length === 0) continue
 		if (skipped < boundedOffset) {
 			skipped++
 			continue
 		}
-		out.push(recentRow(row.id, facts, messages))
+		const listed = recentRow(row.id, facts, messages)
+		const command = unsent[0] ? parseShellRecord(unsent[0].text)?.command : undefined
+		out.push(command ? commandRow(listed, command) : listed)
 		if (out.length >= boundedLimit) break
 	}
 	return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+}
+
+/** A conversation that holds only commands goes by the first one, unless a person named it. */
+function commandRow(row: RecentConversation, command: string): RecentConversation {
+	const line = `! ${command.replace(/\s+/g, ' ').trim()}`
+	return { ...row, preview: line.slice(0, 240), ...(row.named ? {} : { title: line.slice(0, 80) }) }
 }
 
 /** Preserve only a phase proved by the selected, unchanged public text. */

@@ -123,35 +123,6 @@ export function readPendingInput(file: string): RestoredInput | null {
 }
 
 /**
- * The records of `!` commands the model has not been given yet, beside the waiting messages, so
- * leaving the conversation or quitting does not lose a command's output. An older Namzu does not
- * read the file.
- */
-export const PENDING_SHELL_FILE = 'pending-shell.json'
-
-export function readShellRecords(file: string): readonly string[] {
-	try {
-		const raw = readFileSync(file)
-		if (raw.length > MAX_BYTES) return []
-		const parsed = JSON.parse(raw.toString('utf8')) as { kind?: unknown; records?: unknown }
-		if (parsed?.kind !== 'pending-shell' || !Array.isArray(parsed.records)) return []
-		return parsed.records.filter((record): record is string => typeof record === 'string')
-	} catch {
-		return []
-	}
-}
-
-/** Makes `file` hold exactly `records`; with none it is removed. */
-export function writeShellRecords(file: string, records: readonly string[]): void {
-	try {
-		if (records.length === 0) rmSync(file, { force: true })
-		else writeJsonAtomic(file, { v: 1, kind: 'pending-shell', records })
-	} catch {
-		// Still held in memory; the screen goes on.
-	}
-}
-
-/**
  * Keeps one conversation's file equal to what is waiting.
  *
  * `sync` is called with the file of the conversation on screen and the whole
