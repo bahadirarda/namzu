@@ -341,9 +341,13 @@ export function settingsChanges(job: ScheduleJob, digest = computeProjectDigest)
 }
 
 /** A folder's settings digest, not older than `since`. */
-type DigestReader = (folder: string, since?: number) => ReturnType<typeof computeProjectDigest>
+export type DigestReader = (
+	folder: string,
+	since?: number,
+) => ReturnType<typeof computeProjectDigest>
 
-function blockedOf(
+/** What stops every run of a task that looks switched on, or undefined. */
+export function blockedOf(
 	job: ScheduleJob,
 	state: ScheduleJobState,
 	digest: DigestReader,
