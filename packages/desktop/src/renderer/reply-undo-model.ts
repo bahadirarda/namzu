@@ -6,7 +6,7 @@ import { type UndoCardView, partialLabel } from './undo-model.js'
 /** One reply's group in the Changes pane: what it changed and what Undo and Redo can do now. */
 export interface ReplyUndoRow {
 	turn: number
-	/** "Reply 2": the reply's place among the replies that changed files. */
+	/** The message that asked for the reply, or "Reply 2" where there is none to quote. */
 	label: string
 	files: number
 	added?: number
@@ -16,12 +16,28 @@ export interface ReplyUndoRow {
 	onRedo?: () => void
 }
 
+/** The person's own words that opened a turn, on one line. */
+function askedFor(
+	thread: Pick<ThreadState, 'timeline'> & Partial<Pick<ThreadState, 'messages'>>,
+	turn: number,
+): string | undefined {
+	for (const entry of thread.timeline) {
+		if (entry.kind !== 'message' || entry.turn !== turn) continue
+		const message = thread.messages?.[entry.index]
+		if (message?.role !== 'user' || message.hidden) continue
+		const words = message.text.replace(/\s+/g, ' ').trim()
+		if (words) return words.length > 80 ? `${words.slice(0, 79)}…` : words
+	}
+	return undefined
+}
+
 /**
  * The replies that changed files and have an undo state, oldest first. A reply still streaming, one
  * restored without work and an older CLI have none, so they have no group.
  */
 export function replyUndoRows(
-	thread: Pick<ThreadState, 'timeline' | 'tools' | 'turns' | 'undo' | 'running'>,
+	thread: Pick<ThreadState, 'timeline' | 'tools' | 'turns' | 'undo' | 'running'> &
+		Partial<Pick<ThreadState, 'messages'>>,
 	onUndoTurn: ((turnId: string) => void) | undefined,
 	kept?: Record<string, number>,
 	onRedoTurn?: (turnId: string) => void,
@@ -41,7 +57,7 @@ export function replyUndoRows(
 		const files = made?.files.length ?? (turnId ? thread.undo?.[turnId]?.files : undefined) ?? 0
 		rows.push({
 			turn,
-			label: `Reply ${rows.length + 1}`,
+			label: askedFor(thread, turn) ?? `Reply ${rows.length + 1}`,
 			files,
 			...(made ? { added: made.added, removed: made.removed } : {}),
 			undo: state.undo,

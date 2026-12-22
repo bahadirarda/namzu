@@ -103,6 +103,22 @@ export function turnChanges(
 }
 
 /**
+ * The edits of replies that Undo put fully back. They are not on disk any more, so the
+ * conversation's counts and its diff leave them out; a partly undone reply stays.
+ */
+export function undoneEdits(
+	thread: Pick<ThreadState, 'timeline' | 'turns' | 'undo'>,
+): ReadonlySet<string> {
+	const ids = new Set<string>()
+	for (const entry of thread.timeline) {
+		if (entry.kind !== 'tool') continue
+		const turnId = thread.turns[entry.turn]?.turnId
+		if (turnId && thread.undo?.[turnId]?.status === 'undone') ids.add(entry.id)
+	}
+	return ids
+}
+
+/**
  * Joins a card to the journal turn that made its edits and reads that turn's undo state.
  * A turn without an id (still streaming, or restored without work) offers no undo.
  */

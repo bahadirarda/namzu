@@ -40,7 +40,7 @@ export function changesButtonLabel(count: number, added = 0, removed = 0): strin
 		added + removed > 0
 			? `, ${formatLineCount(added)} added, ${formatLineCount(removed)} removed`
 			: ''
-	return `Changes, ${count} changed ${count === 1 ? 'file' : 'files'}${lines}`
+	return `Changes, ${count} ${count === 1 ? 'file' : 'files'} changed in this conversation${lines}`
 }
 
 /** A blank conversation kept open for unsent work: it has no sidebar row, so the bar names it. */

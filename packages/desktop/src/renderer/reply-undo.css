@@ -14,8 +14,12 @@
 	font-size: var(--text-small);
 }
 .reply-undo-name {
-	flex: none;
+	flex: 1 1 8rem;
+	min-width: 0;
+	overflow: hidden;
 	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 .reply-undo-size,
 .reply-undo-note {

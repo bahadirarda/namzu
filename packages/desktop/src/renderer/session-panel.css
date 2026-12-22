@@ -226,6 +226,9 @@
 	gap: 6px;
 	font-variant-numeric: tabular-nums;
 }
+.session-totals-scope {
+	color: var(--muted-foreground);
+}
 .session-added {
 	color: var(--details-added, #15803d);
 }

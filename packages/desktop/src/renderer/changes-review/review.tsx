@@ -122,6 +122,7 @@ export function ChangesReview({
 	dark,
 	focus,
 	onFocusHandled,
+	undone,
 	source,
 	refreshToken,
 	scopeKey,
@@ -155,6 +156,8 @@ export function ChangesReview({
 	onCopy?: (text: string, done: string) => void
 	/** Drawn above the files: the replies' Undo and Redo. */
 	top?: ReactNode
+	/** Edits Undo took back; the conversation's own list leaves them out. */
+	undone?: ReadonlySet<string>
 }) {
 	const [display, setDisplayState] = useState<ChangesDisplay>(loadDisplay)
 	const setDisplay = useCallback((patch: Partial<ChangesDisplay>) => {
@@ -339,7 +342,7 @@ export function ChangesReview({
 	const target = focus ?? historicalFocus
 	const receiptFiles = useMemo(() => {
 		if (via.via !== 'receipts') return []
-		const all = conversationFiles({ tools, timeline })
+		const all = conversationFiles({ tools, timeline, ...(undone ? { undone } : {}) })
 		if (target?.turn === undefined || target.path === undefined) return all
 		const historical = conversationFiles({ tools, timeline, turn: target.turn }).find(
 			(file) => file.path === target.path,
@@ -348,7 +351,7 @@ export function ChangesReview({
 		return all.some((file) => file.path === historical.path)
 			? all.map((file) => (file.path === historical.path ? historical : file))
 			: [...all, historical]
-	}, [via.via, tools, timeline, target])
+	}, [via.via, tools, timeline, target, undone])
 	const shellNote =
 		via.via === 'receipts' &&
 		Object.values(tools).some(

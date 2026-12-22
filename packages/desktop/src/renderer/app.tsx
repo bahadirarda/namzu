@@ -451,6 +451,7 @@ import { ThreadPane } from './thread-pane.js'
 import { isWorkflowTool } from './tool-transcript-presentation.js'
 import { CONTINUE_STOPPED_PROMPT, turnEndTime } from './transcript-layout.js'
 import { Transcript } from './transcript.js'
+import { undoneEdits } from './turn-changes.js'
 import { TurnRecovery, recoveryKey } from './turn-recovery.js'
 import { Button } from './ui/button.js'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from './ui/empty.js'
@@ -1329,7 +1330,7 @@ export function App({
 	// Tied to its conversation, so a switch never shows another conversation's file for a frame.
 	const [changesFocusState, setChangesFocusState] = useState<{
 		sessionId: string
-		focus: { path?: string; turn: number }
+		focus: { path?: string; turn?: number }
 	}>()
 	const changesFocus =
 		changesFocusState?.sessionId === sessionId ? changesFocusState.focus : undefined
@@ -1339,6 +1340,8 @@ export function App({
 		[sessionId],
 	)
 	const clearChangesFocus = useCallback(() => setChangesFocusState(undefined), [])
+	// Opening from a count shows what was counted: this conversation's edits.
+	const showConversationChanges = () => setChangesFocusState({ sessionId, focus: {} })
 	// The drawer opens from the details popover, so closing it returns focus to the popover's icon.
 	const [limitsView, setLimitsViewState] = useState<LimitsNotification | undefined>(() =>
 		readStoredLimits(viewState, Date.now()),
@@ -2245,6 +2248,14 @@ export function App({
 	const changes = Object.values(thread.tools).filter(
 		(tool) => tool.status === 'completed' && tool.view.kind === 'diff',
 	).length
+	// A reply put fully back by Undo is off disk, so nothing counts it; a redo brings it back.
+	const undoneKey = Object.entries(thread.undo ?? {})
+		.filter(([, row]) => row.status === 'undone')
+		.map(([turnId]) => turnId)
+		.sort()
+		.join()
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the two keys stand for the finished edits and what was undone.
+	const undone = useMemo(() => undoneEdits(thread), [sessionId, changes, undoneKey])
 	// Line totals compare whole files, so they are read only while someone is looking.
 	// Also read for the top bar's changes button, so it follows the count of finished edits (a
 	// finished edit is never revised) and not every streamed update.
@@ -2252,12 +2263,13 @@ export function App({
 	const totals = useMemo<ChangeTotals>(() => {
 		if (changes === 0) return { added: 0, removed: 0, files: 0, cut: false }
 		const receipts = []
-		for (const tool of Object.values(thread.tools)) {
+		for (const [id, tool] of Object.entries(thread.tools)) {
+			if (undone.has(id)) continue
 			const receipt = tool.status === 'completed' ? receiptOf(tool) : undefined
 			if (receipt) receipts.push(receipt)
 		}
 		return changeTotals(receipts)
-	}, [sessionId, changes])
+	}, [sessionId, changes, undone])
 	const sources = useMemo(
 		() => (sessionPanelOpen && !palConversation ? conversationSources(thread.messages) : []),
 		[sessionPanelOpen, palConversation, thread.messages],
@@ -2937,7 +2949,7 @@ export function App({
 	}
 	const terminalStarting = useRef(false)
 	/** A pane button: opens its pane, or closes it when it is open. */
-	const togglePaneKind = (kind: PaneKind) => {
+	const togglePaneKind = (kind: PaneKind, onShow?: () => void) => {
 		// Hidden before the first message, so its shortcut does nothing either.
 		if (!(startedConversation && !pageOpen) && !paneAvailableBeforeStart(kind)) return
 		if (kind === 'session') {
@@ -2949,6 +2961,7 @@ export function App({
 		const host = paneRoot.current
 		const overlayed = host?.dataset.paneMode === 'overlay'
 		if (overlayed && hasPane(paneLayout, kind) && host?.dataset.paneFront !== kind) {
+			onShow?.()
 			setOverlayPane(kind)
 			return
 		}
@@ -2963,6 +2976,7 @@ export function App({
 			hasPane(paneLayout, kind) &&
 			fitPanes(paneLayout, room, roomHeight).yielded
 		) {
+			onShow?.()
 			setSessionPanelOpen(false)
 			return
 		}
@@ -2975,6 +2989,7 @@ export function App({
 			else close()
 			return
 		}
+		onShow?.()
 		openPane(kind)
 		// A pane the person asks for is shown: where the Session pane leaves it no room, that pane closes.
 		if (
@@ -6959,13 +6974,14 @@ export function App({
 				},
 				hostComputer: humanComputer,
 				activity: palRecentActivity(thread),
-				outputs: changes
+				outputs: totals.files
 					? [
 							{
 								id: sessionId,
-								label: `${changes} changed ${changes === 1 ? 'file' : 'files'}`,
+								label: `${totals.files} changed ${totals.files === 1 ? 'file' : 'files'}`,
 								content: (
 									<ChangesPanel
+										undone={undone}
 										tools={thread.tools}
 										dark={
 											appearance === 'dark' ||
@@ -9389,6 +9405,7 @@ export function App({
 							key={sessionId}
 							tools={thread.tools}
 							timeline={thread.timeline}
+							undone={undone}
 							focus={changesFocus}
 							onFocusHandled={clearChangesFocus}
 							scopeKey={sessionId}
@@ -9547,7 +9564,12 @@ export function App({
 			<div className="conversation-header-actions">
 				<PaneButtons
 					open={paneOpen}
-					onToggle={togglePaneKind}
+					onToggle={(kind) =>
+						togglePaneKind(
+							kind,
+							kind === 'changes' && totals.files > 0 ? showConversationChanges : undefined,
+						)
+					}
 					unavailable={{
 						...(filesEnabled ? {} : { files: 'Files are shown for a project folder.' }),
 						...(terminalReady || stripTerminals.length > 0
@@ -11913,6 +11935,7 @@ export function App({
 										api.saveSessionOutput ? (file) => saveFileCopy(file.path) : undefined
 									}
 									onOpenChanges={() => {
+										if (totals.files > 0) showConversationChanges()
 										openPane('changes')
 									}}
 									onOpenWork={() => {
