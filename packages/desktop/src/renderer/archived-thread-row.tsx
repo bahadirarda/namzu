@@ -3,7 +3,6 @@ import type { ConversationView, ProjectView } from '../shared/protocol.js'
 import { ArchiveRestoreIcon } from './file-panel/file-icons.js'
 import { TrashIcon } from './icons.js'
 import { ROW_TITLE_CHARS, shortenTitle } from './short-title.js'
-import { relativeAge } from './sidebar-hover-card.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import './thread-card.css'
@@ -49,13 +48,12 @@ export function ArchivedThreadRow({
 					<span className="conversation-row-title" title={conversation.title}>
 						{shortenTitle(conversation.title, ROW_TITLE_CHARS)}
 					</span>
-					<span className="conversation-row-project" title={project.name}>
+					<span
+						className="conversation-row-project"
+						data-short={project.name.length <= 10 || undefined}
+						title={project.name}
+					>
 						{project.name}
-					</span>
-					<span className="conversation-row-state">
-						<span className="conversation-age">
-							{relativeAge(conversation.updatedAt, Date.now())}
-						</span>
 					</span>
 				</div>
 			</div>

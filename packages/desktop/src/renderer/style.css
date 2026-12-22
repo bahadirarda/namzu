@@ -476,14 +476,6 @@ pre {
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 }
-.conversation-age {
-	opacity: 0;
-	transition: opacity var(--dur-quick);
-}
-.conversations button:hover .conversation-age,
-.conversations button:focus-visible .conversation-age {
-	opacity: 1;
-}
 /* The three starters: a centred group of 320 by 40 rows, 12 apart, 24 under the heading. Each has a hairline
    edge, no fill at rest and a faint one under the pointer, its icon 12 in and its label 8 after the icon. A
    click fills the box and never sends it. */

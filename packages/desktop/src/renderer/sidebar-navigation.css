@@ -93,20 +93,21 @@
 .sidebar-project-heading {
 	position: relative;
 }
+/* The "…" takes room only while it can be used, so at rest the project's name has the whole row. */
 .sidebar-project-heading .sidebar-project-more {
+	display: none;
 	flex: none;
 	margin-right: var(--frame-row-action-inset);
-	visibility: hidden;
 	transition: none;
 }
 .sidebar-project-heading:hover .sidebar-project-more,
 .sidebar-project-heading:has(:focus-visible) .sidebar-project-more,
 .sidebar-project-heading[data-menu-open] .sidebar-project-more {
-	visibility: visible;
+	display: inline-flex;
 }
 @media (hover: none) {
 	.sidebar-project-heading .sidebar-project-more {
-		visibility: visible;
+		display: inline-flex;
 	}
 }
 .sidebar-project-heading .sidebar-project-toggle {
@@ -198,6 +199,9 @@
 	transform: scale(1);
 }
 
+.sidebar-project-heading .project-row > .sidebar-project-name {
+	flex: 1 1 auto;
+}
 .sidebar-project-name {
 	min-width: 0;
 	flex: 1;
@@ -220,8 +224,10 @@
  */
 .sidebar-project-attention {
 	display: inline-flex;
+	/* Gives way before the project's name, down to its mark and the start of its words. */
+	min-width: min(40%, 5rem);
 	max-width: 50%;
-	flex: none;
+	flex: 0 999999 auto;
 	align-items: center;
 	gap: 4px;
 	margin-inline-start: 6px;
@@ -337,25 +343,6 @@
 	}
 }
 
-.sidebar-project-list .conversation-row-state,
-.sidebar-recent-list .conversation-row-state {
-	min-width: 28px;
-	justify-content: flex-end;
-}
-
-.sidebar-project-list .conversation-age,
-.sidebar-recent-list .conversation-age {
-	opacity: 0;
-	/* Appears and disappears with the hover buttons' slot, in the same frame. */
-	transition: none;
-}
-
-.sidebar-project-list .sidebar-conversation-button:hover .conversation-age,
-.sidebar-project-list .sidebar-conversation-button:focus-visible .conversation-age,
-.sidebar-recent-list .sidebar-conversation-button:hover .conversation-age,
-.sidebar-recent-list .sidebar-conversation-button:focus-visible .conversation-age {
-	opacity: 1;
-}
 .sidebar-recents {
 	padding-bottom: 16px;
 }
@@ -470,9 +457,7 @@
 	}
 	:root:not([data-motion="full"]) .sidebar-project-heading,
 	:root:not([data-motion="full"]) .sidebar-project-list .sidebar-conversation-button,
-	:root:not([data-motion="full"]) .sidebar-project-list .conversation-age,
 	:root:not([data-motion="full"]) .sidebar-recent-list .sidebar-conversation-button,
-	:root:not([data-motion="full"]) .sidebar-recent-list .conversation-age,
 	:root:not([data-motion="full"]) .sidebar-list-disclosure > button,
 	:root:not([data-motion="full"]) .sidebar-project-heading .project-row,
 	:root:not([data-motion="full"]) .sidebar-project-folder > svg,
@@ -557,17 +542,28 @@
 .sidebar-recents-body .sidebar-empty-note {
 	padding-inline: calc(var(--frame-label-start) - var(--frame-row-inset)) var(--frame-row-padding);
 }
-/* The project a Recents row belongs to, so the same title in two projects is two rows. */
+/*
+ * The project a Recents row belongs to, so the same title in two projects is two rows. It gives way
+ * before the title does: a long one shrinks first, down to a quarter of the row, and a short one is
+ * shown whole.
+ */
+.sidebar-recent-list .conversation-row-title {
+	flex: 1 1 auto;
+}
 .conversation-row-project {
-	flex: 0 1 auto;
-	min-width: 0;
-	max-width: 38%;
+	flex: 0 999999 auto;
+	min-width: min(25%, 5rem);
+	max-width: min(40%, 14ch);
 	overflow: hidden;
 	color: var(--sidebar-muted-foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+.conversation-row-project[data-short] {
+	flex: none;
+	min-width: 0;
 }
 /* With no project yet the section offers the same Add new project choice as the + beside its title, as a row. */
 .sidebar-navigation .sidebar-add-project-row,
