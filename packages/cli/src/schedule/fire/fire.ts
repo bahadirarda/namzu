@@ -113,6 +113,7 @@ import {
 import { readWatchEvent, watchEventNote } from '../watch/event.js'
 import { type BrowserPreflight, browserPreflight } from './browser-preflight.js'
 import { CallTally } from './calls.js'
+import { keepAwake, keepAwakeChoice } from './keep-awake.js'
 import { writeRunResult } from './result.js'
 import { type RunEndpoint, type RunEndpointOptions, openRunEndpoint } from './run-endpoint.js'
 import { capOutput, runScript } from './run-script.js'
@@ -271,6 +272,8 @@ export interface FireDependencies {
 	readonly gateRunner?: GateRunner
 	/** Test seam: how the run tells a person's terminal from a tool a session started. */
 	readonly steering?: Pick<RunEndpointOptions, 'parentPid' | 'startedBySession'>
+	/** Test seam: how the computer is held awake while the run works. */
+	readonly keepAwake?: typeof keepAwake
 }
 
 /**
@@ -283,6 +286,21 @@ export async function runFire(
 	paths: SchedulePaths,
 	args: FireArgs,
 	deps: FireDependencies = {},
+): Promise<number> {
+	// Held for as long as this process is at work on the run; a run that parks has returned.
+	const awake = (deps.keepAwake ?? keepAwake)(keepAwakeChoice(ctx.config), deps.env ?? process.env)
+	try {
+		return await fireRun(ctx, paths, args, deps)
+	} finally {
+		awake.release()
+	}
+}
+
+async function fireRun(
+	ctx: CommandContext,
+	paths: SchedulePaths,
+	args: FireArgs,
+	deps: FireDependencies,
 ): Promise<number> {
 	const now = deps.now ?? (() => new Date())
 	// The run being carried on, as the scheduler recorded it when it started this child.

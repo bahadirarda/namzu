@@ -868,7 +868,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Keep computer awake while Namzu works',
 		description:
-			'Prevent your computer from going to sleep on its own while a conversation is working, and let it sleep again when none is. Your display can still turn off, and closing a laptop lid still puts it to sleep.',
+			'Prevent your computer from going to sleep on its own while a conversation or a scheduled task is working, and let it sleep again when none is. Your display can still turn off, and closing a laptop lid still puts it to sleep.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -890,7 +890,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Keep awake on battery power',
 		description:
-			"Keep the computer awake on battery power too, while a conversation is working. Needs 'Keep computer awake while Namzu works'. Off, it can sleep whenever it is unplugged.",
+			"Keep the computer awake on battery power too, while a conversation or a scheduled task is working. Needs 'Keep computer awake while Namzu works'. Off, it can sleep whenever it is unplugged.",
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',

@@ -280,6 +280,9 @@ export function SchedulePage({
 				) : (
 					<>
 						<h1 className="schedule-title">Scheduled tasks</h1>
+						<p className="schedule-awake">
+							Tasks run while this computer is awake. A sleeping computer runs nothing.
+						</p>
 						<div className="schedule-controls" data-audit-row>
 							<Tabs.Root
 								value={tab}
@@ -1149,7 +1152,8 @@ export function ConfirmDialog({
 					>
 						<Dialog.Title className="dialog-title">Confirm “{job.name}”?</Dialog.Title>
 						<Dialog.Description className="dialog-body">
-							This is exactly what the task will do each time it runs. Read it, then confirm.
+							This is exactly what the task will do each time it runs. Read it, then confirm. It
+							runs only while this computer is awake.
 							{discard ? ' Cancel removes the task again.' : ''}
 						</Dialog.Description>
 						{!shown ? (

@@ -166,7 +166,11 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'goal.gateMaxFailures',
 			],
 		},
-		{ heading: 'Scheduled tasks', paths: ['schedule.maxConcurrentRuns'] },
+		{
+			heading: 'Scheduled tasks',
+			// The two keep-awake paths are not drawn: this app's own sleep switches set them.
+			paths: ['schedule.maxConcurrentRuns', 'keepAwake.scheduledRuns', 'keepAwake.onBattery'],
+		},
 		{
 			heading: 'How far Namzu goes',
 			paths: [

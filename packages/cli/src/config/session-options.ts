@@ -161,6 +161,7 @@ export const SESSION_KEY_MAP: Readonly<Record<keyof NamzuCliConfig, string>> = {
 	learningObservations: 'learningObservations',
 	learningGenerator: 'excluded: the terminal app starts the generator, no session option reads it',
 	schedule: 'excluded: read by the scheduler daemon',
+	keepAwake: 'excluded: read by a scheduled run’s process, not by the session',
 	skills: 'skills',
 	composerTriggers: 'excluded: terminal composer keywords',
 	statusLine: 'excluded: terminal status line',

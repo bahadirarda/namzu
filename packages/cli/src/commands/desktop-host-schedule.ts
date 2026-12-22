@@ -718,7 +718,6 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 					more: Math.max(0, folded.length - take),
 				}
 			},
-			/** Whether a schedule service is installed and whether its daemon is alive, from files only. */
 			/**
 			 * The results posted to one conversation, oldest first: what the terminal shows as rows in
 			 * the conversation a task was made in. Nothing here reaches the conversation's own record.
@@ -771,6 +770,7 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 					}),
 				}
 			},
+			/** Whether a schedule service is installed and whether its daemon is alive, from files only. */
 			'namzu/schedule/service': async (
 				params?: Record<string, unknown>,
 			): Promise<ScheduleServiceAnswer> => {

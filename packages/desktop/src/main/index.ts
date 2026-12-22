@@ -89,6 +89,7 @@ import type {
 } from '../shared/protocol.js'
 import { readProviderSnapshot } from '../shared/provider-snapshot.js'
 import { PLAN_APPROVAL_CAPABILITY } from '../shared/question-protocol.js'
+import type { ScheduleJobSummaryAnswer } from '../shared/schedule-protocol.js'
 import type { DataFolderKind, DesktopInfo, DesktopSettings } from '../shared/settings-protocol.js'
 import { shortcutLabel } from '../shared/shortcuts.js'
 import { defineOf } from '../shared/state-registry.js'
@@ -1239,7 +1240,16 @@ function startScheduledRunNotices(): void {
 	const launchedAt = Date.now()
 	const file = join(app.getPath('userData'), 'scheduled-run-notices.json')
 	const watcher = new ScheduledRunNotices({
-		jobs: async () => (await operator.scheduleJobs())?.jobs ?? null,
+		jobs: async () => {
+			try {
+				const jobs = (await operator.scheduleJobs())?.jobs ?? null
+				await countScheduledRuns(jobs)
+				return jobs
+			} catch (error) {
+				await countScheduledRuns(null)
+				throw error
+			}
+		},
 		load: () => {
 			try {
 				const saved: unknown = JSON.parse(readFileSync(file, 'utf8'))
@@ -1961,6 +1971,20 @@ const trayController = new TrayController({
 nativeTheme.on('updated', () => void trayController.refreshIcon())
 /** The app stays running with no window: always on macOS, and on the others while the tray icon is up. */
 const staysRunningWithoutWindows = () => process.platform === 'darwin' || trayController.shown()
+/**
+ * Scheduled runs at work now. They run in their own processes, so no conversation counts them; where
+ * those processes cannot hold the computer awake themselves (Windows), this does while Namzu is open.
+ */
+let scheduledRunsWorking = 0
+async function countScheduledRuns(jobs: readonly ScheduleJobSummaryAnswer[] | null) {
+	let working = jobs?.filter((job) => job.activeRun?.status === 'running').length ?? 0
+	// A run recorded as working with no scheduler alive is a record nobody has closed yet.
+	if (working > 0 && (await operator.scheduleService().catch(() => null))?.status !== 'running')
+		working = 0
+	if (working === scheduledRunsWorking) return
+	scheduledRunsWorking = working
+	sleepGuard.update()
+}
 const sleepGuard = new SleepGuard(
 	{
 		start: (type) => powerSaveBlocker.start(type),
@@ -1978,7 +2002,7 @@ const sleepGuard = new SleepGuard(
 			}
 		},
 	},
-	() => operator.runningReplies(),
+	() => operator.runningReplies() + scheduledRunsWorking,
 	() => {
 		const settings = settingsStore.get()
 		return {
@@ -2005,6 +2029,23 @@ const meteredWatch = new MeteredWatch({
 function downloadsPaused(): boolean {
 	return settingsStore.get().pauseOnMetered && meteredWatch.state() === 'metered'
 }
+/**
+ * A scheduled run holds the computer awake from its own process, which reads the engine's settings
+ * and not this app's: the two sleep switches are written there too. An engine without the setting is
+ * left alone.
+ */
+async function shareKeepAwake(values: Record<string, boolean>, onlyUnsaved = false): Promise<void> {
+	try {
+		const view = await operator.configSettings()
+		for (const [path, value] of Object.entries(values)) {
+			if (!view.descriptors.some((item) => item.path === path)) continue
+			if (onlyUnsaved && view.settings.some((item) => item.path === path && item.set)) continue
+			await operator.setConfigSetting(path, value)
+		}
+	} catch (error) {
+		diagnostics.record('ipc_failed', { operation: 'keepAwake', error })
+	}
+}
 let revertingLoginItem = false
 function osRowsChanged(settings: DesktopSettings, previous: DesktopSettings): void {
 	// The put-back after a refusal is not a new request: it must not wipe the refusal line.
@@ -2024,6 +2065,12 @@ function osRowsChanged(settings: DesktopSettings, previous: DesktopSettings): vo
 				}
 			})
 	}
+	const awake: Record<string, boolean> = {}
+	if (settings.keepAwakeWhileWorking !== previous.keepAwakeWhileWorking)
+		awake['keepAwake.scheduledRuns'] = settings.keepAwakeWhileWorking
+	if (settings.keepAwakeOnBattery !== previous.keepAwakeOnBattery)
+		awake['keepAwake.onBattery'] = settings.keepAwakeOnBattery
+	if (Object.keys(awake).length > 0) void shareKeepAwake(awake)
 	if (settings.systemTray !== previous.systemTray)
 		void trayController.sync(settings.systemTray, trayName(process.platform))
 	if (
@@ -6006,6 +6053,12 @@ void app
 		app.once('will-quit', stopWatchingNetwork)
 		whenFirstScreenDone(() => {
 			startScheduledRunNotices()
+			// A switch turned off before the engine had the setting is written once.
+			const settings = settingsStore.get()
+			const off: Record<string, boolean> = {}
+			if (!settings.keepAwakeWhileWorking) off['keepAwake.scheduledRuns'] = false
+			if (!settings.keepAwakeOnBattery) off['keepAwake.onBattery'] = false
+			if (Object.keys(off).length > 0) void shareKeepAwake(off, true)
 			palComputerIdle.start()
 			engineUpdates.start()
 			documentRuntime.start()

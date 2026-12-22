@@ -25,6 +25,12 @@
 	font-weight: 400;
 	letter-spacing: -0.01em;
 }
+.schedule-awake {
+	margin: -16px 0 24px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: 18px;
+}
 .schedule-controls {
 	display: flex;
 	align-items: center;
