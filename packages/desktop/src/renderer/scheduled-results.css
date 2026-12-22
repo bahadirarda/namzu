@@ -1,0 +1,34 @@
+/* A scheduled task's result, posted into the conversation it was made in. It is not a message. */
+.scheduled-result {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	min-width: 0;
+	margin: 8px 0;
+	padding: 10px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: 18px;
+}
+.scheduled-result > svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+	margin-top: 2px;
+}
+.scheduled-result-body {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.scheduled-result-body p {
+	margin: 0;
+}
+.scheduled-result-lead {
+	color: var(--foreground);
+}
+.scheduled-result > button {
+	flex: none;
+}

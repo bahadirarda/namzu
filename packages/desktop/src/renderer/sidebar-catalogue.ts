@@ -30,7 +30,7 @@ export function snapshotConversations(
 		const count = taken.get(row.projectId) ?? 0
 		if (count >= SIDEBAR_SNAPSHOT_PER_PROJECT) continue
 		taken.set(row.projectId, count + 1)
-		const { id, projectId, title, updatedAt, palId, harness, pinned } = row
+		const { id, projectId, title, updatedAt, palId, harness, pinned, scheduled } = row
 		kept.push({
 			id,
 			projectId,
@@ -39,6 +39,7 @@ export function snapshotConversations(
 			...(palId ? { palId } : {}),
 			...(harness ? { harness } : {}),
 			...(pinned ? { pinned } : {}),
+			...(scheduled ? { scheduled } : {}),
 		})
 	}
 	return kept

@@ -154,7 +154,8 @@
 		animation: none;
 	}
 }
-.conversation-row-pin {
+.conversation-row-pin,
+.conversation-row-scheduled {
 	width: 12px;
 	height: 12px;
 	flex: none;

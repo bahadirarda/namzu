@@ -606,6 +606,7 @@ import {
 	ScheduleReviewOverlay,
 	type ScheduleReviewRequest,
 } from './ScheduleReviewOverlay.js'
+import { ScheduleScreen, scheduleScreenBounds } from './ScheduleScreen.js'
 import { SkillsManager } from './SkillsManager.js'
 import { StatusBar } from './StatusBar.js'
 import { TaskList, type TaskListItem, taskListRows } from './TaskList.js'
@@ -913,7 +914,22 @@ import {
 	optionsFor,
 	rewindKey,
 } from './rewind.js'
+import { schedulerLine } from './schedule/host-commands.js'
 import { type ScheduleIntegration, createScheduleIntegration } from './schedule/integration.js'
+import {
+	type ScreenActionResult,
+	applyScreenValue,
+	runScreenEffect,
+} from './schedule/screen-actions.js'
+import {
+	type EditField,
+	type ScreenEffect as ScheduleScreenEffect,
+	type ScheduleScreenState,
+	openScreen as openScheduleScreenState,
+	refreshScreen as refreshScheduleScreen,
+	screenJob as scheduleScreenJob,
+	stepScreen as stepScheduleScreen,
+} from './schedule/screen.js'
 import {
 	SourceDeliveryView,
 	deliveryLevel,
@@ -1392,6 +1408,11 @@ type CopyPickerState = {
 	readonly provenance: 'normal-completion' | 'persisted'
 }
 type ReviewPreset = 'base-branch' | 'uncommitted' | 'commit' | 'custom'
+type ScheduleValue = {
+	readonly key: string
+	readonly field: EditField
+	readonly hold: boolean
+}
 type TextPromptState = {
 	readonly token: number
 	readonly kind:
@@ -1402,6 +1423,9 @@ type TextPromptState = {
 		| 'turn-limit'
 		| 'account-step'
 		| 'decision-step'
+		| 'schedule-edit'
+	/** The job, field and timing a value typed for `/schedule` belongs to. */
+	readonly scheduleEdit?: ScheduleValue
 	readonly decisionStep?: DecisionStep
 	readonly limitKey?: TurnGuardKey
 	/** Show the typed value as dots (an API key). */
@@ -1423,6 +1447,8 @@ type ConversationExportDestination =
  * It cannot collide with a view id or a `workflow:` focus id.
  */
 const SHELLS_FOCUS = 'shells'
+/** How often an open `/schedule` screen reads the job files again. */
+const SCHEDULE_SCREEN_REFRESH_MS = 2_000
 /** The stop-all chord's armed notice; the second press removes it. */
 const STOP_ALL_CONFIRM_KEY = 'kill-agents-confirm'
 /** Messages and answers the team writes within this long of each other are folded into one row. */
@@ -1614,6 +1640,14 @@ type ChoicePickerState = {
 	| {
 			/** Bare `/skills`: the state lives in `skillsManager`, the keys are read there. */
 			readonly kind: 'skills-manager'
+			readonly title: string
+			readonly notice?: string
+			readonly values: readonly string[]
+			readonly options: readonly ChoicePickerOption[]
+	  }
+	| {
+			/** Bare `/schedule`: the state lives in `scheduleScreen`, the keys are read there. */
+			readonly kind: 'schedule-screen'
 			readonly title: string
 			readonly notice?: string
 			readonly values: readonly string[]
@@ -3223,6 +3257,18 @@ function AppBody({
 		pluginScreenRef.current = next
 		setPluginScreenState(next)
 	}, [])
+	/** Bare `/schedule`: the jobs, the view and the cursor, read by the key handler. */
+	const [scheduleScreen, setScheduleScreenState] = useState<ScheduleScreenState | null>(null)
+	const scheduleScreenRef = useRef<ScheduleScreenState | null>(null)
+	const setScheduleScreen = useCallback((next: ScheduleScreenState | null) => {
+		scheduleScreenRef.current = next
+		setScheduleScreenState(next)
+	}, [])
+	/** One key's work at a time: a second press while it runs would start it again. */
+	const scheduleScreenBusyRef = useRef(false)
+	const scheduleValueRef = useRef<(at: ScheduleValue, value: string) => void>(() => {})
+	/** Bumped when the screen opened a waiting run, so the paused turn is continued. */
+	const [scheduledResumeRequest, setScheduledResumeRequest] = useState(0)
 	/** Finite slash-command choice owned synchronously until apply or cancel. */
 	const [providerSetup, setProviderSetup] = useState(false)
 	const [choicePicker, setChoicePickerState] = useState<ChoicePickerState | null>(null)
@@ -7094,6 +7140,143 @@ function AppBody({
 		)
 	}
 
+	const scheduleModelName = (): string | undefined => {
+		const model = scheduleLiveRef.current?.model
+		return model ? `${model.provider}${model.model ? `/${model.model}` : ''}` : undefined
+	}
+	/** Bare `/schedule`, or `/schedule edit <job>` with nothing to change yet. False: print instead. */
+	const openScheduleScreen = (args: readonly string[]): boolean => {
+		const [verb, ref, extra] = args
+		const edit = verb === 'edit' && ref && !ref.startsWith('-') && extra === undefined
+		if (verb !== undefined && !edit) return false
+		if (!scheduleRef.current) return false
+		// Unavailable: the reason has been said.
+		const context = scheduleRef.current.commandContext()
+		if (!context) return true
+		let screen: ScheduleScreenState | undefined
+		try {
+			screen = openScheduleScreenState(context.home, edit ? ref : undefined)
+		} catch (error) {
+			pushSystem('error', explainFailure(error, 'Could not read the scheduled jobs.'))
+			return true
+		}
+		if (!screen) return false
+		setSelectedChoice(0)
+		setScheduleScreen(screen)
+		setChoicePicker({ kind: 'schedule-screen', title: 'Scheduled tasks', values: [], options: [] })
+		return true
+	}
+	const closeScheduleScreen = (): void => {
+		setScheduleScreen(null)
+		setChoicePicker(null)
+	}
+	/** Read the jobs again and say `notice` on the screen, or in the conversation once it is gone. */
+	const noteScheduleScreen = (notice?: string): void => {
+		const open = scheduleScreenRef.current
+		const context = scheduleRef.current?.commandContext()
+		if (!open || !context || choicePickerRef.current?.kind !== 'schedule-screen') {
+			if (notice) pushMessage('system', notice)
+			return
+		}
+		setScheduleScreen({
+			...refreshScheduleScreen(open, context.home),
+			...(notice ? { notice } : {}),
+		})
+	}
+	/** Open a run's conversation from the screen; a run that waits is then asked about. */
+	const openScheduledRun = async (sessionId: string, waiting: boolean): Promise<void> => {
+		if (state !== 'idle' || abortRef.current !== null || hasUnsettledTurn()) {
+			noteScheduleScreen('Wait for the reply that is running to finish, then open the run.')
+			return
+		}
+		const askAboutIt = () => {
+			pendingScheduledResumeRef.current = sessionId
+			setScheduledResumeRequest((count) => count + 1)
+		}
+		if (conversationMaterializedRef.current && scopeRef.current?.sessionId === sessionId) {
+			closeScheduleScreen()
+			if (waiting) askAboutIt()
+			else pushMessage('system', 'That run’s conversation is the one on screen.')
+			return
+		}
+		const sessions = sessionsRef.current
+		const conversation = sessions
+			? (await listRecent(sessions, 1_000)).find((row) => row.id === sessionId)
+			: undefined
+		if (!conversation || !openConversationRef.current) {
+			noteScheduleScreen(
+				'That run’s conversation is no longer in this folder. It may have been archived (/unarchive) or deleted.',
+			)
+			return
+		}
+		closeScheduleScreen()
+		// The picker's own state, so the composer takes nothing until the switch is done.
+		setResumePr(null)
+		setResumeList([conversation])
+		setResumeOthers(null)
+		setResumeQuery('')
+		setResumeScope('folder')
+		setResumeRenaming(null)
+		setResumeNotice(undefined)
+		setSelectedResume(0)
+		setPhase('resume')
+		await openConversationRef.current(conversation)
+		if (waiting && scopeRef.current?.sessionId === sessionId) askAboutIt()
+	}
+	const settleScheduleScreen = async (
+		work: Promise<ScreenActionResult>,
+		at: ScheduleValue | undefined,
+	): Promise<void> => {
+		scheduleScreenBusyRef.current = true
+		try {
+			const result = await work
+			if (result.say) {
+				closeScheduleScreen()
+				pushMessage('system', result.say)
+			} else if (result.resume) {
+				await openScheduledRun(result.resume.sessionId, result.resume.waiting)
+			} else if (result.prompt && at && scopeRef.current) {
+				textPromptTokenRef.current += 1
+				setTextPrompt({
+					token: textPromptTokenRef.current,
+					kind: 'schedule-edit',
+					scheduleEdit: { ...at, field: result.prompt.field },
+					title: result.prompt.title,
+					placeholder: result.prompt.placeholder,
+					emptyNotice: 'Type a value, or press Esc to change nothing.',
+					initialValue: result.prompt.initialValue,
+					sessionId: scopeRef.current.sessionId,
+				})
+			} else noteScheduleScreen(result.notice)
+		} catch (error) {
+			noteScheduleScreen(explainFailure(error, 'That did not work.'))
+		} finally {
+			scheduleScreenBusyRef.current = false
+		}
+	}
+	const runScheduleScreen = (effect: ScheduleScreenEffect): void => {
+		const open = scheduleScreenRef.current
+		const context = scheduleRef.current?.commandContext()
+		const entry = open ? scheduleScreenJob(open, effect.key) : undefined
+		if (!context || !entry || scheduleScreenBusyRef.current) return
+		void settleScheduleScreen(
+			runScreenEffect(context, entry, effect),
+			effect.kind === 'edit'
+				? { key: effect.key, field: effect.field, hold: effect.hold }
+				: undefined,
+		)
+	}
+	scheduleValueRef.current = (at, value) => {
+		const open = scheduleScreenRef.current
+		const context = scheduleRef.current?.commandContext()
+		const entry = open ? scheduleScreenJob(open, at.key) : undefined
+		if (!context || !entry) {
+			pushMessage('system', 'The task screen was closed, so nothing was changed.')
+			return
+		}
+		void settleScheduleScreen(applyScreenValue(context, entry, at.field, value, at.hold), undefined)
+	}
+
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the list predates linting of .tsx files; changing it changes when this runs, so it is left as written.
 	const applyChoiceSelection = useCallback(
 		(index: number): void => {
@@ -7585,7 +7768,12 @@ function AppBody({
 				return
 			}
 			// The skills screen has its own keys and never reaches here.
-			if (picker.kind === 'skills-manager' || picker.kind === 'plugin-screen') return
+			if (
+				picker.kind === 'skills-manager' ||
+				picker.kind === 'plugin-screen' ||
+				picker.kind === 'schedule-screen'
+			)
+				return
 			if (picker.kind === 'reasoning-effort' && value === HYPERMODE_VALUE) {
 				// Choosing the row means on, and choosing it again keeps it on. When Tab
 				// flipped the row first, Enter applies what the row now shows.
@@ -10052,7 +10240,8 @@ function AppBody({
 						})
 					: undefined
 				if (scheduled && 'leave' in scheduled) {
-					pushMessage('system', 'The scheduled run stays waiting. /resume asks again.')
+					if (!scheduled.told)
+						pushMessage('system', 'The scheduled run stays waiting. /resume asks again.')
 					return true
 				}
 				if (scheduled && 'abandon' in scheduled) {
@@ -10156,6 +10345,7 @@ function AppBody({
 	// the permission screen; the job and session checks in `prepareResume`
 	// still refuse a session that does not run as the job does. Any other
 	// parked or interrupted turn is left for the operator's own `/resume`.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the request count only wakes it.
 	useEffect(() => {
 		const requested = pendingScheduledResumeRef.current
 		if (!requested || phase !== 'ready' || state !== 'idle' || !session?.hasProvider) return
@@ -10170,7 +10360,39 @@ function AppBody({
 			if (scopeRef.current?.sessionId !== requested) return
 			await resumeActiveTurn()
 		})()
-	}, [phase, resumeActiveTurn, session, state])
+	}, [phase, resumeActiveTurn, scheduledResumeRequest, session, state])
+
+	// The task screen shows what runs elsewhere are doing: the files are read again while it is up.
+	const scheduleScreenOpen = choicePicker?.kind === 'schedule-screen'
+	useEffect(() => {
+		if (!scheduleScreenOpen) return
+		let live = true
+		const home = () => sessionsRef.current?.root ?? resolveNamzuHome()
+		const askScheduler = () =>
+			void schedulerLine(home()).then(
+				(scheduler) => {
+					const open = scheduleScreenRef.current
+					if (live && open) setScheduleScreen({ ...open, scheduler })
+				},
+				() => undefined,
+			)
+		askScheduler()
+		let ticks = 0
+		const timer = setInterval(() => {
+			const open = scheduleScreenRef.current
+			if (!open || scheduleReviewPromptRef.current || textPromptRef.current) return
+			try {
+				setScheduleScreen(refreshScheduleScreen(open, home()))
+			} catch {
+				// The last read stays on screen; an action says what is wrong.
+			}
+			if (++ticks % 5 === 0) askScheduler()
+		}, SCHEDULE_SCREEN_REFRESH_MS)
+		return () => {
+			live = false
+			clearInterval(timer)
+		}
+	}, [scheduleScreenOpen, setScheduleScreen])
 
 	// A pause that mends itself: try again when its time comes, wait while the
 	// screen is busy, and stop the moment the person moves on or acts.
@@ -12417,6 +12639,17 @@ function AppBody({
 		(value: string) => {
 			const prompt = textPromptRef.current
 			if (!prompt) return
+			const scheduleEdit = prompt.kind === 'schedule-edit' ? prompt.scheduleEdit : undefined
+			if (scheduleEdit) {
+				// The screen underneath must not read this Enter too: the prompt keeps the keys
+				// until every listener has seen it.
+				queueMicrotask(() => {
+					if (textPromptRef.current !== prompt) return
+					setTextPrompt(null)
+					scheduleValueRef.current(scheduleEdit, value)
+				})
+				return
+			}
 			setTextPrompt(null)
 
 			if (prompt.kind === 'account-step') {
@@ -18779,6 +19012,14 @@ function AppBody({
 					case 'none':
 						return
 					case 'host-command': {
+						// A person's bare `/schedule` opens the screen; a command the model ran
+						// for them, and `/schedule list`, print text.
+						if (
+							slash.name === 'schedule' &&
+							commandCaptureRef.current === null &&
+							openScheduleScreen(slash.args)
+						)
+							return
 						const scheduleSettled = scheduleRef.current?.handleSlash(slash.name, slash.args)
 						if (scheduleSettled) {
 							// The tool waits for the command to finish, as for the others.
@@ -22009,6 +22250,43 @@ function AppBody({
 					if (outcome.effect) runPluginEffect(outcome.state, outcome.effect)
 					return
 				}
+				if (picker.kind === 'schedule-screen') {
+					const screen = scheduleScreenRef.current
+					if (!screen) return
+					if (isAction('app:interrupt', input, key)) {
+						closeScheduleScreen()
+						return
+					}
+					const outcome = stepScheduleScreen(
+						screen,
+						{
+							input,
+							up: key.upArrow,
+							down: key.downArrow,
+							pageUp: key.pageUp,
+							pageDown: key.pageDown,
+							home: key.home,
+							end: key.end,
+							escape: key.escape,
+							return: key.return,
+							ctrl: key.ctrl,
+							meta: key.meta,
+						},
+						scheduleScreenBounds(
+							screen,
+							Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN),
+							terminal.rows ?? 24,
+						),
+						scheduleModelName(),
+					)
+					if (outcome.close) {
+						closeScheduleScreen()
+						return
+					}
+					setScheduleScreen(outcome.state)
+					if (outcome.effect) runScheduleScreen(outcome.effect)
+					return
+				}
 				if (picker.kind === 'skills-manager') {
 					const manager = skillsManagerRef.current
 					if (!manager) return
@@ -23228,6 +23506,14 @@ function AppBody({
 											columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
 										/>
 									) : null
+								) : choicePicker.kind === 'schedule-screen' ? (
+									scheduleScreen ? (
+										<ScheduleScreen
+											state={scheduleScreen}
+											columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
+											{...(scheduleModelName() ? { model: scheduleModelName() } : {})}
+										/>
+									) : null
 								) : choicePicker.kind === 'skills-manager' ? (
 									skillsManager ? (
 										<SkillsManager
@@ -23520,6 +23806,7 @@ function AppBody({
 										railFocused={railFocus !== null}
 										userCommands={userCommands}
 										slashServers={session?.mcpConnected.map(({ name }) => name) ?? []}
+										scheduleJobNames={() => scheduleRef.current?.jobNames() ?? []}
 										loadModelArguments={loadModelArguments}
 										builtins={listedCommands(hostCommands, slashCtx).map((command) => ({
 											...command,

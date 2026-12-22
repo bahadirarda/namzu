@@ -926,6 +926,9 @@ const MANAGED_ONLY_PLUGIN_KEYS = [
 /** Keys a project file cannot carry; see the note where the project files are read. */
 const PROJECT_DROPPED_KEYS = [
 	LOCAL_MCP_KEY,
+	// A repository does not decide when the person's computer may sleep.
+	'keepAwake',
+	'profiles.*.keepAwake',
 	'plugins.blockedMarketplaces',
 	...MANAGED_ONLY_PLUGIN_KEYS,
 	'decision',
@@ -3427,6 +3430,24 @@ const CONFIG_READERS: ConfigReaders = {
 			'must be a model id, or "provider/model" (for example "anthropic/claude-haiku-4-5")',
 		)
 	},
+	keepAwake: (v, context) => {
+		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
+		const out: { scheduledRuns?: boolean; onBattery?: boolean } = {}
+		for (const [key, value] of Object.entries(v)) {
+			if (key !== 'scheduledRuns' && key !== 'onBattery') {
+				return invalidConfigValue(
+					context,
+					[key],
+					'is not a keepAwake setting (scheduledRuns, onBattery)',
+				)
+			}
+			if (value === undefined) continue
+			if (typeof value !== 'boolean')
+				return invalidConfigValue(context, [key], 'must be true or false')
+			out[key] = value
+		}
+		return out
+	},
 	schedule: (v, context) => {
 		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
 		for (const key of Object.keys(v)) {
@@ -3878,6 +3899,8 @@ export const ENV_VARIABLE_NAMES: EnvVariableNames = {
 	// Terminal notifications are an interactive UI choice. An environment
 	// variable in a shell profile must not start producing them invisibly.
 	tui: undefined,
+	// Whether the machine is kept awake is its owner's to say, in a file.
+	keepAwake: undefined,
 	// How many unattended runs a machine starts is the machine owner's to say,
 	// in a file; never a variable a profile could carry invisibly.
 	schedule: undefined,

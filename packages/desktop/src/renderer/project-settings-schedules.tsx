@@ -5,9 +5,9 @@ import { notify } from './notify.js'
 import { useGivenFolders } from './project-access-store.js'
 import { ProjectGroup } from './project-settings-group.js'
 import type { ProjectSectionProps } from './project-settings-sections.js'
-import { controlsFor, scheduleParts, statusChip } from './schedule-model.js'
+import { blockedNotice, controlsFor, scheduleParts, statusChip } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
-import { ChipView, CreateDialog, Switch } from './schedule-page.js'
+import { ChipView, ConfirmDialog, CreateDialog, Switch } from './schedule-page.js'
 import { jobsInScope } from './schedule-project.js'
 import { refreshSchedule, runScheduleAction, useSchedule } from './schedule-store.js'
 import { Button } from './ui/button.js'
@@ -21,6 +21,7 @@ export function ProjectSettingsSchedules({ projectId, close }: ProjectSectionPro
 	const [projects, setProjects] = useState<readonly ProjectView[]>()
 	const [creating, setCreating] = useState(false)
 	const [justCreated, setJustCreated] = useState<string>()
+	const [confirming, setConfirming] = useState<ScheduleJobSummaryAnswer>()
 	const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
 	useEffect(() => {
 		let current = true
@@ -46,13 +47,13 @@ export function ProjectSettingsSchedules({ projectId, close }: ProjectSectionPro
 		close()
 		window.dispatchEvent(new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { name, projectId } }))
 	}
-	// A task just made here is confirmed on the Scheduled page, where it opens as soon as the list has it.
+	// A task just made here is confirmed here, as soon as the list has it; confirmed, its page opens.
 	useEffect(() => {
 		if (!justCreated) return
 		const made = schedule.jobs?.jobs.find((job) => job.id === justCreated)
 		if (!made) return
 		setJustCreated(undefined)
-		openPage(made.name)
+		setConfirming(made)
 	})
 	const act = async (job: ScheduleJobSummaryAnswer, action: 'pause' | 'resume' | 'run') => {
 		setBusy((all) => new Set(all).add(job.id))
@@ -68,7 +69,7 @@ export function ProjectSettingsSchedules({ projectId, close }: ProjectSectionPro
 					? `${job.name} paused.`
 					: action === 'resume'
 						? `${job.name} resumed.`
-						: `${job.name} is queued; it starts as soon as the schedule service picks it up.`
+						: `${job.name} is queued and starts shortly.`
 				: result.message,
 			{ tone: result.ok ? 'success' : 'warning' },
 		)
@@ -115,6 +116,7 @@ export function ProjectSettingsSchedules({ projectId, close }: ProjectSectionPro
 						{jobs.map((job) => {
 							const controls = controlsFor(job)
 							const parts = scheduleParts(job)
+							const blocked = blockedNotice(job)
 							return (
 								<li key={job.id} className="project-schedules-row" data-state={job.state}>
 									<button
@@ -125,6 +127,7 @@ export function ProjectSettingsSchedules({ projectId, close }: ProjectSectionPro
 									>
 										<span className="project-schedules-name">{job.name}</span>
 										<ChipView chip={statusChip(job)} />
+										{blocked && <ChipView chip={blocked.chip} />}
 										<span className="project-schedules-when">{parts.when}</span>
 									</button>
 									<div className="project-schedules-controls">
@@ -164,6 +167,18 @@ export function ProjectSettingsSchedules({ projectId, close }: ProjectSectionPro
 					</p>
 				)}
 			</ProjectGroup>
+			{confirming && api && (
+				<ConfirmDialog
+					api={api}
+					job={schedule.jobs?.jobs.find((job) => job.id === confirming.id) ?? confirming}
+					discard
+					returnFocus={() => null}
+					onClose={(confirmed) => {
+						setConfirming(undefined)
+						if (confirmed) openPage(confirming.name)
+					}}
+				/>
+			)}
 			{creating && api && project && (
 				<CreateDialog
 					api={api}

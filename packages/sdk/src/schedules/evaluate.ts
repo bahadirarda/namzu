@@ -17,7 +17,9 @@
  *    nothing is due until the wall clock passes it again.
  * 3. A job that is not active produces skip records only (paused and
  *    awaiting-confirmation are collapsed per evaluation). A one-shot whose
- *    time passed while inactive is expired.
+ *    time passed while inactive is expired; so is any one-shot, active ones
+ *    included, whose time is behind what was already evaluated and that has no
+ *    run queued or going.
  * 4. The latest due occurrence fires on time (`scheduled`, or `late` once
  *    more than five seconds late) within the late grace; within the catch-up
  *    window it fires once as `catch-up` and everything earlier is one
@@ -112,7 +114,9 @@ export function evaluateJob(input: ScheduleEvaluationInput): ScheduleDecision {
 
 	const due = countOccurrences(job.spec, new Date(baseMs), now)
 	if (due.count === 0 || !due.latest) {
-		if (job.spec.kind === 'at' && Date.parse(job.spec.at) <= baseMs && job.state !== 'active') {
+		// A one-shot whose time is behind it, with no run queued or going, has nothing left to
+		// wait for: it was confirmed or resumed after its time, or its one start was lost.
+		if (job.spec.kind === 'at' && Date.parse(job.spec.at) <= baseMs && !state.activeRun) {
 			return { skip: [], jobTransition: 'expired', nextState: nextState(nowMs) }
 		}
 		return { skip: [], nextState: nextState(nowMs) }

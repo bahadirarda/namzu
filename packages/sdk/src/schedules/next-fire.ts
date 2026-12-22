@@ -117,8 +117,9 @@ export function nextFireTime(spec: ScheduleSpec, afterExclusive: Date): Date | n
 			const at = Date.parse(spec.at)
 			return Number.isFinite(at) && at > after ? new Date(at) : null
 		}
-		// A watch has no times: the host's subscription starts its runs.
+		// A watch has no times: the host's subscription starts its runs. A manual job has none at all.
 		case 'watch':
+		case 'manual':
 			return null
 		case 'every': {
 			const anchor = validEvery(spec)
@@ -152,6 +153,7 @@ export function previousFireTime(spec: ScheduleSpec, atOrBefore: Date): Date | n
 			return Number.isFinite(at) && at <= before ? new Date(at) : null
 		}
 		case 'watch':
+		case 'manual':
 			return null
 		case 'every': {
 			const anchor = validEvery(spec)
@@ -196,6 +198,7 @@ export function countOccurrences(
 				: { count: 0, capped: false }
 		}
 		case 'watch':
+		case 'manual':
 			return { count: 0, capped: false }
 		case 'every': {
 			const anchor = validEvery(spec)
@@ -251,7 +254,8 @@ export function countOccurrences(
 /** Validate a spec as a whole: its zone, its expression, and that it can ever fire after `now`. */
 export function assertSpecFires(spec: ScheduleSpec, now: Date): void {
 	// A watch fires on an event, not on a time; its fields are checked by `parseWatchSpec`.
-	if (spec.kind === 'watch') return
+	// A manual job is not meant to fire by itself.
+	if (spec.kind === 'watch' || spec.kind === 'manual') return
 	if (spec.kind === 'cron') {
 		validateTimeZone(spec.tz)
 		cronOf(spec.expr)

@@ -12561,7 +12561,7 @@ export function reviewExemptionFor(
 }
 
 /**
- * The `schedule` tool's `create`, `update`, `resume` and `delete`: each puts its own
+ * The `schedule` tool's `create`, `update`, `resume`, `delete` and `run`: each puts its own
  * confirmation in front of the operator, drawn from the host's computation,
  * and changes nothing unless they choose to. A review before it only asked
  * "Do you want to run schedule?" over the model's raw arguments, and then the
@@ -12572,7 +12572,13 @@ export function reviewExemptionFor(
 export function confirmsItself(name: string, input: unknown): boolean {
 	if (name !== SCHEDULE_TOOL_NAME || typeof input !== 'object' || input === null) return false
 	const action = (input as { action?: unknown }).action
-	return action === 'create' || action === 'update' || action === 'resume' || action === 'delete'
+	return (
+		action === 'create' ||
+		action === 'update' ||
+		action === 'resume' ||
+		action === 'delete' ||
+		action === 'run'
+	)
 }
 
 /**

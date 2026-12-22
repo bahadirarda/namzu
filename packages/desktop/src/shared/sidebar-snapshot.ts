@@ -24,7 +24,7 @@ export interface SidebarPalRow {
 }
 export type SidebarConversationRow = Pick<
 	ConversationView,
-	'id' | 'projectId' | 'title' | 'updatedAt' | 'palId' | 'harness' | 'pinned'
+	'id' | 'projectId' | 'title' | 'updatedAt' | 'palId' | 'harness' | 'pinned' | 'scheduled'
 >
 
 export const SIDEBAR_SNAPSHOT_PALS = 50
@@ -77,6 +77,7 @@ function conversationRow(value: unknown): SidebarConversationRow | undefined {
 		...(palId ? { palId } : {}),
 		...(harness ? { harness } : {}),
 		...(item.pinned === true ? { pinned: true as const } : {}),
+		...(item.scheduled === true ? { scheduled: true as const } : {}),
 	}
 }
 

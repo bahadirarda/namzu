@@ -762,6 +762,7 @@ export type {
 	ScheduleSkipReason,
 	ScheduleSpec,
 	ScheduleWatchSpec,
+	ScheduleManualSpec,
 } from './schedules/index.js'
 export type {
 	ScheduleBrowserGrant,
@@ -775,6 +776,7 @@ export type {
 	ScheduleJobUpdateProposal,
 	ScheduleNoteSummary,
 	ScheduleRuleEffect,
+	ScheduleRunSummary,
 	ScheduleSelfChanges,
 	ScheduleSelfHost,
 	ScheduleToolHost,

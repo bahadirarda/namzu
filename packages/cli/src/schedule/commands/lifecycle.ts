@@ -21,13 +21,15 @@ import { EXIT_OK, EXIT_UNAVAILABLE, EXIT_USAGE } from '../../exit-codes.js'
 import { closeSessions, refreshIndex } from '../../integrations/sessions/store.js'
 import { renewalsSaved } from '../../renewal-state.js'
 import { CLI_VERSION } from '../../version.js'
+import { allowedRules, forgetAllowed } from '../allow-later.js'
+import { settingsChanges, settingsRefusal } from '../blocked.js'
 import {
 	MANUAL_KEY_PREFIX,
 	ScheduleDaemon,
 	appendRunRecord,
 	noSessionStartGraceMs,
 } from '../daemon/daemon.js'
-import { callEndpoint, readEndpoint } from '../daemon/endpoint.js'
+import { ANSWER_TIMEOUT_MS, callEndpoint, readEndpoint } from '../daemon/endpoint.js'
 import { abandonParkedTurn, sessionFacts, sessionLeaseLive } from '../daemon/sessions.js'
 import { callsLine } from '../fire/calls.js'
 import { type FireDependencies, runFire } from '../fire/fire.js'
@@ -35,7 +37,7 @@ import { isFinal, readRunResult } from '../fire/result.js'
 import type { SchedulePaths } from '../paths.js'
 import { resumeCommand } from '../resume-command.js'
 import { removeSessionMarkers } from '../session-target.js'
-import { claimOccurrence } from '../store/claims.js'
+import { claimOccurrence, isClaimed } from '../store/claims.js'
 import { appendHistory, foldHistory, readHistory } from '../store/history.js'
 import {
 	confirmationHolds,
@@ -45,7 +47,15 @@ import {
 	readJob,
 	updateJob,
 } from '../store/jobs.js'
-import { readState, restartFailureStreak, withoutUndefined, writeState } from '../store/state.js'
+import {
+	pastEndDate,
+	readState,
+	restartFailureStreak,
+	startableByHand,
+	timeOver,
+	withoutUndefined,
+	writeState,
+} from '../store/state.js'
 import type {
 	ActiveRun,
 	ScheduleHistoryRecord,
@@ -53,6 +63,7 @@ import type {
 	ScheduleJobState,
 	ScheduleRunResult,
 } from '../types.js'
+import { visibleScheduleMessage } from '../visible-source.js'
 import {
 	flag,
 	has,
@@ -63,6 +74,7 @@ import {
 	rejectExtraArguments,
 } from './args.js'
 import { askYesNo } from './confirm-prompt.js'
+import { allowedLines } from './list.js'
 
 /** What a lifecycle step answers: a line for the person, and whether the step was done. */
 export type JobStepResult =
@@ -72,13 +84,16 @@ export type JobStepResult =
 /**
  * Pause or resume one job, named or already loaded (a loaded job is never looked up again, so a name that looks like another job's id cannot redirect the step). The rules live here, once: a job is paused only while it is active (or
  * waiting for its first confirmation), and resumed only while it is paused and its confirmation still
- * holds. The terminal command and the Desktop app both call it.
+ * holds and its time is not over. The terminal command, `/schedule`, the model's tool and the Desktop
+ * app all call it.
  */
 export function pauseJob(
 	paths: SchedulePaths,
 	ref: string | ScheduleJob,
 	resume = false,
+	options: { readonly by?: 'operator' | 'tool' } = {},
 ): JobStepResult {
+	const by = options.by ?? 'operator'
 	try {
 		const job = typeof ref === 'string' ? findJob(paths, ref) : ref
 		if (resume) {
@@ -90,6 +105,16 @@ export function pauseJob(
 					message: `${job.name} ${job.confirmation ? 'changed since it was confirmed' : 'has never been confirmed'}; confirm it with \`namzu schedule confirm ${job.name}\``,
 				}
 			}
+			const over = timeOver(job)
+			const state = readState(paths, job.id)
+			// A one-time run still waiting or going is not over yet.
+			const owed = state.activeRun || state.queued || state.queuedNext
+			if (over === 'end-date' || (over === 'one-time' && !owed)) {
+				return {
+					ok: false,
+					message: `${job.name} cannot be resumed: its ${over === 'end-date' ? 'end date' : 'time'} has passed. Give it a new time to run it again.`,
+				}
+			}
 		} else if (job.state !== 'active' && job.state !== 'pending-confirmation') {
 			return { ok: false, message: `${job.name} is ${job.state}` }
 		}
@@ -97,7 +122,12 @@ export function pauseJob(
 		const next = updateJob(paths, job.id, job.revision, (j) =>
 			resume
 				? { ...j, state: 'active', pausedAt: undefined, pausedBy: undefined }
-				: { ...j, state: 'paused', pausedAt: now.toISOString(), pausedBy: 'operator' },
+				: {
+						...j,
+						state: 'paused',
+						pausedAt: now.toISOString(),
+						pausedBy: by === 'tool' ? 'tool' : 'operator',
+					},
 		)
 		if (resume) {
 			restartFailureStreak(paths, job.id)
@@ -115,7 +145,7 @@ export function pauseJob(
 			kind: 'job',
 			at: now.toISOString(),
 			action: resume ? 'resumed' : 'paused',
-			by: 'operator',
+			by,
 		})
 		return {
 			ok: true,
@@ -145,6 +175,60 @@ export async function pauseCommand(
 	}
 	ctx.formatter.print({ text: answer.message, state: answer.state })
 	return EXIT_OK
+}
+
+/**
+ * `schedule disallow <job> [<number>]`: what approvals allowed for later runs, and taking one back.
+ * With no number it lists them.
+ */
+export function disallow(
+	paths: SchedulePaths,
+	ref: string,
+	number: string | undefined,
+	surface: 'tui' | 'cli-tty',
+): { ok: boolean; message: string } {
+	const job = findJob(paths, ref)
+	const lines = allowedLines(job)
+	if (lines.length === 0)
+		return {
+			ok: number === undefined,
+			message: `Nothing was allowed for later runs of ${job.name}.`,
+		}
+	if (number === undefined) return { ok: true, message: lines.join('\n') }
+	const entry = /^\d+$/.test(number) ? allowedRules(job)[Number(number) - 1] : undefined
+	if (!entry) return { ok: false, message: [`There is no number ${number}.`, ...lines].join('\n') }
+	const removed = forgetAllowed(paths, job, entry.key, surface)
+	return {
+		ok: removed.ok,
+		message: removed.ok
+			? `Removed “${entry.words}” from ${job.name}. Later runs ask for it again.`
+			: removed.message,
+	}
+}
+
+export async function disallowCommand(
+	ctx: CommandContext,
+	argv: readonly string[],
+): Promise<number> {
+	const args = parseArgs(argv, ['home'])
+	if (rejectExtraArguments(ctx, args, 2)) return EXIT_USAGE
+	const [ref, number] = args.positionals
+	if (args.unknown.length > 0 || !ref) {
+		ctx.formatter.error({ message: 'usage: namzu schedule disallow <job> [<number>]' })
+		return EXIT_USAGE
+	}
+	try {
+		const answer = disallow(pathsFor(args), ref, number, 'cli-tty')
+		if (!answer.ok) {
+			ctx.formatter.error({ message: answer.message })
+			return 1
+		}
+		ctx.formatter.print({ text: visibleScheduleMessage(answer.message) })
+		return EXIT_OK
+	} catch (error) {
+		ctx.formatter.error({ message: error instanceof Error ? error.message : String(error) })
+		return 1
+	}
 }
 
 export async function removeCommand(ctx: CommandContext, argv: readonly string[]): Promise<number> {
@@ -289,44 +373,96 @@ async function abandonRemovedPark(
 /**
  * Ask a running scheduler to start a job now. Unlike `schedule run`, this never runs the job in the
  * calling process and never starts a scheduler: with none answering it says so and does nothing.
- * The job must be active and its confirmation must still hold, so an unconfirmed or changed job
- * cannot be started this way.
+ * The job's confirmation must still hold, so an unconfirmed or changed job cannot be started this
+ * way; one switched off or finished can, up to its end date.
  */
+/** Why a run cannot be asked for now, or `undefined` when nothing in the job itself stands in the way. */
+export function runNowRefusal(paths: SchedulePaths, job: ScheduleJob): string | undefined {
+	if (!startableByHand(job) || !confirmationHolds(job)) {
+		return `${job.name} is not confirmed; confirm it with \`namzu schedule confirm ${job.name}\``
+	}
+	if (pastEndDate(job)) return pastEndMessage(job)
+	if (settingsChanges(job).length > 0) return settingsRefusal(job)
+	const state = readState(paths, job.id)
+	if (state.activeRun) {
+		return `${job.name} already has a run ${state.activeRun.status === 'awaiting-approval' ? 'waiting for approval' : 'in progress'}`
+	}
+	return undefined
+}
+
 export async function queueRunNow(
 	paths: SchedulePaths,
 	ref: string | ScheduleJob,
 ): Promise<JobStepResult> {
 	try {
 		const job = typeof ref === 'string' ? findJob(paths, ref) : ref
-		if (job.state !== 'active' || !confirmationHolds(job)) {
-			return {
-				ok: false,
-				message:
-					job.state === 'paused'
-						? `${job.name} is paused; resume it first`
-						: `${job.name} is not active and confirmed; confirm it with \`namzu schedule confirm ${job.name}\``,
-			}
-		}
-		const state = readState(paths, job.id)
-		if (state.activeRun) {
-			return {
-				ok: false,
-				message: `${job.name} already has a run ${state.activeRun.status === 'awaiting-approval' ? 'waiting for approval' : 'in progress'}`,
-			}
-		}
-		const endpoint = readEndpoint(paths.endpoint)
-		const answer = endpoint ? await callEndpoint(endpoint, 'run-now', { jobId: job.id }) : undefined
-		if (!answer) {
+		const refusal = runNowRefusal(paths, job)
+		if (refusal) return { ok: false, message: refusal }
+		const asked = await askRunNow(paths, job.id, job.revision)
+		if (asked.kind === 'nobody') {
 			return {
 				ok: false,
 				message: `No schedule service is answering. Run it from a terminal: namzu schedule run ${job.name}`,
 			}
 		}
-		if (!answer.ok) return { ok: false, message: String(answer.message ?? 'refused') }
+		if (asked.kind === 'unknown') return { ok: false, message: runNowUnknown(job.name) }
+		if (!asked.ok) return { ok: false, message: asked.message }
 		return { ok: true, message: `${job.name} queued with the scheduler.` }
 	} catch (error) {
 		return { ok: false, message: error instanceof Error ? error.message : String(error) }
 	}
+}
+
+/** How the scheduler that answers this home took a request to run a job. */
+export type RunNowAsked =
+	| { readonly kind: 'answered'; readonly ok: boolean; readonly message: string }
+	/** The request reached a scheduler that has not said: it may still take it. */
+	| { readonly kind: 'unknown' }
+	/** Nothing was sent: no scheduler answers. */
+	| { readonly kind: 'nobody' }
+
+export async function askRunNow(
+	paths: SchedulePaths,
+	jobId: string,
+	revision?: number,
+): Promise<RunNowAsked> {
+	const endpoint = readEndpoint(paths.endpoint)
+	if (!endpoint) return { kind: 'nobody' }
+	const runId = generateScheduleRunId()
+	let sent = false
+	const answer = await callEndpoint(
+		endpoint,
+		'run-now',
+		{ jobId, runId, ...(revision !== undefined ? { revision } : {}) },
+		// The scheduler answers once the run is on disk, after what it is writing now.
+		ANSWER_TIMEOUT_MS,
+		() => {
+			sent = true
+		},
+	)
+	if (answer)
+		return {
+			kind: 'answered',
+			ok: answer.ok === true,
+			message: String(answer.message ?? 'refused'),
+		}
+	if (!sent) return { kind: 'nobody' }
+	// The answer was lost or is late: the run is looked for under the name it was asked with.
+	const key = `${MANUAL_KEY_PREFIX}${runId}`
+	const state = readState(paths, jobId)
+	const taken =
+		state.queuedNext?.key === key || state.activeRun?.key === key || isClaimed(paths, jobId, key)
+	return taken ? { kind: 'answered', ok: true, message: '' } : { kind: 'unknown' }
+}
+
+/** What is said when nobody knows yet whether a run was taken. */
+export function runNowUnknown(name: string): string {
+	return `The schedule service has not answered, so it is not known yet whether ${name} was queued. Check its history before you ask again.`
+}
+
+/** Why Run now refuses a job whose end date has passed. */
+export function pastEndMessage(job: Pick<ScheduleJob, 'name'>): string {
+	return `${job.name} is past its end date, so it cannot be run. Give it a later end date first.`
 }
 
 /** The epoch a foreground `run-now` records its run under. */
@@ -342,6 +478,7 @@ function foregroundRecorder(paths: SchedulePaths): ScheduleDaemon {
 		maxConcurrentRuns: 1,
 		// The operator is at this terminal.
 		notifications: false,
+		resumesParks: false,
 		spawnFire: () => {
 			throw new Error('a foreground recorder starts no runs')
 		},
@@ -388,19 +525,21 @@ export async function runNowCommand(
 	const paths = pathsFor(args)
 	try {
 		const job = findJob(paths, args.positionals[0])
-		const endpoint = readEndpoint(paths.endpoint)
-		if (endpoint) {
-			const answer = await callEndpoint(endpoint, 'run-now', { jobId: job.id })
-			if (answer) {
-				if (answer.ok) {
-					ctx.formatter.print({
-						text: `${job.name} queued with the scheduler; follow it with \`namzu schedule history ${job.name}\`.`,
-					})
-					return EXIT_OK
-				}
-				ctx.formatter.error({ message: String(answer.message ?? 'refused') })
-				return 1
+		const asked = await askRunNow(paths, job.id)
+		if (asked.kind === 'answered') {
+			if (asked.ok) {
+				ctx.formatter.print({
+					text: `${job.name} queued with the scheduler; follow it with \`namzu schedule history ${job.name}\`.`,
+				})
+				return EXIT_OK
 			}
+			ctx.formatter.error({ message: asked.message })
+			return 1
+		}
+		// It may still be taken, so it is not started here as well.
+		if (asked.kind === 'unknown') {
+			ctx.formatter.error({ message: runNowUnknown(job.name) })
+			return 1
 		}
 		// The endpoint may be absent while the daemon still owns this home.
 		// Hold its fenced lease through admission so it cannot dispatch between
@@ -415,14 +554,23 @@ export async function runNowCommand(
 			return 1
 		}
 		let run: ActiveRun
+		let revision = job.revision
 		try {
 			const current = readJob(paths, job.id)
 			if (!current || current.revision !== job.revision) {
 				ctx.formatter.error({ message: `${job.name} changed; read it again before running` })
 				return 1
 			}
-			if (current.state !== 'active' || !confirmationHolds(current)) {
-				ctx.formatter.error({ message: `${job.name} is not active and confirmed` })
+			if (!startableByHand(current) || !confirmationHolds(current)) {
+				ctx.formatter.error({ message: `${job.name} is not confirmed` })
+				return 1
+			}
+			if (pastEndDate(current)) {
+				ctx.formatter.error({ message: pastEndMessage(current) })
+				return 1
+			}
+			if (settingsChanges(current).length > 0) {
+				ctx.formatter.error({ message: settingsRefusal(current) })
 				return 1
 			}
 			let state = readState(paths, job.id)
@@ -439,6 +587,15 @@ export async function runNowCommand(
 			if (state.deliveryPending?.length) {
 				ctx.formatter.error({
 					message: `${job.name} has a result still waiting for delivery or state commit; let the scheduler settle it before running again`,
+				})
+				return 1
+			}
+			// A run waiting to start would run beside this one. Another try of a failed run is the
+			// exception: this run takes its place.
+			const waiting = state.queued ?? state.queuedNext
+			if (waiting && waiting.retry === undefined) {
+				ctx.formatter.error({
+					message: `${job.name} already has a run waiting to start; the scheduler starts it`,
 				})
 				return 1
 			}
@@ -466,9 +623,38 @@ export async function runNowCommand(
 				daemonEpoch: FOREGROUND_EPOCH,
 				status: 'running',
 				noSessionGraceMs: noSessionStartGraceMs(current),
+				revision: current.revision,
+				folder: current.folder.canonical,
 				...(current.delivery ? { delivery: current.delivery } : {}),
 			}
-			writeState(paths, { ...readState(paths, job.id), activeRun: run })
+			writeState(
+				paths,
+				withoutUndefined({
+					...readState(paths, job.id),
+					queued: undefined,
+					queuedNext: undefined,
+					activeRun: run,
+				}),
+			)
+			// The try given up was what would have completed a one-time task whose time it used.
+			if (
+				waiting &&
+				current.state === 'active' &&
+				current.schedule.kind === 'at' &&
+				Date.parse(current.schedule.at) <= Date.parse(waiting.scheduledFor)
+			) {
+				revision = updateJob(paths, job.id, current.revision, (j) => ({
+					...j,
+					state: 'completed',
+				})).revision
+				appendHistory(paths, job.id, {
+					v: 1,
+					kind: 'job',
+					at: startedAt,
+					action: 'completed',
+					by: 'operator',
+				})
+			}
 			appendHistory(paths, job.id, {
 				v: 1,
 				kind: 'run',
@@ -477,6 +663,7 @@ export async function runNowCommand(
 				key,
 				trigger: 'manual',
 				startedAt,
+				folder: current.folder.canonical,
 				status: 'running',
 			})
 		} finally {
@@ -547,7 +734,7 @@ export async function runNowCommand(
 			code = await runFire(
 				ctx,
 				paths,
-				{ jobId: job.id, runId, key, revision: job.revision, trigger: 'manual' },
+				{ jobId: job.id, runId, key, revision, trigger: 'manual' },
 				{
 					...fireDeps,
 					keepLogging: true,

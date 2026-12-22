@@ -3,6 +3,7 @@ import type { DesktopApi } from '../shared/protocol.js'
 import type {
 	ScheduleActionName,
 	ScheduleCreateRequest,
+	ScheduleEditSource,
 	ScheduleJobsView,
 	ScheduleServiceAnswer,
 } from '../shared/schedule-protocol.js'
@@ -26,6 +27,12 @@ type Bridge = Pick<
 	| 'scheduleCreate'
 	| 'scheduleConfirmReview'
 	| 'scheduleConfirm'
+	| 'scheduleAsk'
+	| 'scheduleAnswer'
+	| 'scheduleEditReview'
+	| 'scheduleEditSave'
+	| 'scheduleEditDrop'
+	| 'scheduleBackgroundAnswer'
 >
 
 export interface ScheduleSnapshot {
@@ -222,6 +229,68 @@ export async function confirmScheduleJob(
 		return { ok: answer.ok, message: answer.message }
 	} catch (failure) {
 		return { ok: false, message: plainErrorText(failure, 'confirm this task') }
+	}
+}
+
+export type EditReview =
+	| { ok: true; review: string; token: string; at: string }
+	/** `unsupported`: this engine cannot change a task from here at all. */
+	| { ok: false; message: string; unsupported?: true }
+
+const CANNOT_EDIT = 'This version of Namzu cannot change a task from here.'
+
+/** What saving a change would confirm. Nothing is written. */
+export async function reviewScheduleEdit(
+	bridge: Partial<Bridge> | undefined,
+	id: string,
+	source: ScheduleEditSource,
+): Promise<EditReview> {
+	const unsupported = { ok: false as const, message: CANNOT_EDIT, unsupported: true as const }
+	if (!bridge?.scheduleEditReview) return unsupported
+	try {
+		const answer = await bridge.scheduleEditReview(id, source)
+		if (!answer) return unsupported
+		if (!answer.ok || !answer.review || !answer.token || !answer.at)
+			return { ok: false, message: answer.message || 'This change cannot be saved.' }
+		return { ok: true, review: answer.review, token: answer.token, at: answer.at }
+	} catch (failure) {
+		return { ok: false, message: plainErrorText(failure, 'read this change') }
+	}
+}
+
+/** Saves the reviewed change, then reads again. A refusal is a result. */
+export async function saveScheduleEdit(
+	bridge: Partial<Bridge> | undefined,
+	id: string,
+	source: ScheduleEditSource,
+	token: string,
+	at: string,
+): Promise<ActionResult> {
+	if (!bridge?.scheduleEditSave) return { ok: false, message: CANNOT_EDIT }
+	try {
+		const answer = await bridge.scheduleEditSave(id, source, token, at)
+		if (!answer) return { ok: false, message: CANNOT_EDIT }
+		await refreshSchedule(bridge)
+		return { ok: answer.ok, message: answer.message }
+	} catch (failure) {
+		return { ok: false, message: plainErrorText(failure, 'save this change') }
+	}
+}
+
+/** Discards a suggested or waiting change. The task itself stays as it is. */
+export async function dropScheduleEdit(
+	bridge: Partial<Bridge> | undefined,
+	id: string,
+	source: ScheduleEditSource,
+): Promise<ActionResult> {
+	if (!bridge?.scheduleEditDrop) return { ok: false, message: CANNOT_EDIT }
+	try {
+		const answer = await bridge.scheduleEditDrop(id, source)
+		if (!answer) return { ok: false, message: CANNOT_EDIT }
+		await refreshSchedule(bridge)
+		return { ok: answer.ok, message: answer.message }
+	} catch (failure) {
+		return { ok: false, message: plainErrorText(failure, 'discard this change') }
 	}
 }
 

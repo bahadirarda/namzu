@@ -63,11 +63,13 @@ import type {
 	ProjectGitView,
 	ProjectView,
 	ProviderView,
+	ScheduledRunOpening,
 	WorkflowRunView,
 } from '../shared/protocol.js'
 import { usableProviders } from '../shared/provider-connections.js'
 import { ReconnectRetry } from '../shared/reconnect-retry.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
+import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
 import type { DataFolderKind, SettingsSection } from '../shared/settings-protocol.js'
 import { dictationPressed } from '../shared/shortcuts.js'
 import type { SidebarSnapshot } from '../shared/sidebar-snapshot.js'
@@ -96,6 +98,7 @@ import {
 	removeFromArchiveBatch,
 } from './archive-notice.js'
 import { applyCachedAttachmentPreviewEviction } from './attachment-preview-events.js'
+import { BackgroundRunsQuestion } from './background-runs-question.js'
 import { showTasksButton } from './background-tasks-model.js'
 import {
 	BackgroundTasksPane,
@@ -392,6 +395,10 @@ import { retryableReply } from './retry-reply.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
+import { RUN_RESTORED, runOpeningNotice } from './schedule-project.js'
+import { resultRows } from './scheduled-results-model.js'
+import { useScheduledResults } from './scheduled-results.js'
+import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
 import { readSessionPanelOpen, writeSessionPanelOpen } from './session-panel-state.js'
 import { SessionPanel } from './session-panel.js'
@@ -1396,6 +1403,8 @@ export function App({
 	// Reads what a global shortcut left for this window (Quick Entry lines, a voice request).
 	const pullPendingRef = useRef<() => void>(() => undefined)
 	const toldRunNotices = useRef(new Set<string>())
+	// The runs a notice was shown for, by conversation: their task and folder.
+	const runNoticeSessions = useRef(new Map<string, { name: string; folder?: string }>())
 	const transcript = useRef<HTMLDivElement>(null)
 	const follow = useRef(true)
 	// Where the reader stopped is kept with the rest of the conversation's view, so a restart
@@ -1533,6 +1542,55 @@ export function App({
 				onOpenSettings={() => openSettingsRef.current('models')}
 			/>
 		)
+	// The scheduler writes to a waiting run's conversation from outside: read it again when it moves.
+	const rereadScheduled = (id: string, waiting: boolean) => {
+		if (!api.rereadScheduledConversation || !projectId) return
+		void api.rereadScheduledConversation(projectId, id, waiting).then(
+			(history) => {
+				if (!history) return
+				setThreads((all) => {
+					const before = all[id]
+					return {
+						...all,
+						[id]: {
+							...emptyThread(),
+							...history.thread,
+							messages: history.messages,
+							partial: history.partial,
+							...(waiting && before?.retryNotice ? { retryNotice: before.retryNotice } : {}),
+							revision: (before?.revision ?? 0) + 1,
+						},
+					}
+				})
+			},
+			// What is on screen stays; opening the conversation again reads it.
+			() => undefined,
+		)
+	}
+	// What scheduled tasks made in this conversation reported back: rows in the transcript only.
+	const postedResults = useScheduledResults(api, sessionId, thread.running)
+	const scheduledRows = useMemo(() => resultRows(postedResults?.results ?? []), [postedResults])
+	const openResultRun = async (result: ScheduleResultAnswer) => {
+		if (!api.openScheduledRun || !result.sessionId) return
+		const unopened = (opening?: ScheduledRunOpening) =>
+			notify((opening && runOpeningNotice(opening)) || 'That run’s conversation did not open.', {
+				tone: 'warning',
+			})
+		try {
+			const opening = await api.openScheduledRun(result.sessionId, result.folder)
+			if (opening.kind !== 'opened') return void unopened(opening)
+			if (opening.restored) notify(RUN_RESTORED)
+			updateProject(opening.project)
+			setRailSection(null)
+			await openConversation(opening.conversation)
+		} catch {
+			unopened()
+		}
+	}
+	const scheduledDock =
+		api.scheduleAsk && sessionId ? (
+			<ScheduledRunDock key={sessionId} api={api} sessionId={sessionId} onMoved={rereadScheduled} />
+		) : null
 	const subagentChip =
 		workingNow.length > 0 ? (
 			<SubagentChip
@@ -3302,6 +3360,12 @@ export function App({
 		// A notice sent while this window was still opening is waiting in main; one live and one
 		// waiting for the same run are told once.
 		const showRunNotice = (event: Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>) => {
+			// A later click, on this notice or the system's, needs the folder and knows it is a run.
+			if (event.sessionId)
+				runNoticeSessions.current.set(event.sessionId, {
+					name: event.jobName,
+					...(event.folder ? { folder: event.folder } : {}),
+				})
 			if (toldRunNotices.current.has(event.key)) return
 			toldRunNotices.current.add(event.key)
 			const shown = scheduledRunNoticeFor(event, {
@@ -3319,7 +3383,9 @@ export function App({
 					onClick: () =>
 						target
 							? setNoticeConversation(target)
-							: window.dispatchEvent(new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: {} })),
+							: window.dispatchEvent(
+									new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { name: event.jobName } }),
+								),
 				},
 			})
 		}
@@ -3417,6 +3483,12 @@ export function App({
 			}
 			if (event.kind === 'scheduled-run-notice') {
 				showRunNotice(event)
+				return
+			}
+			if (event.kind === 'show-scheduled-task') {
+				window.dispatchEvent(
+					new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { name: event.name } }),
+				)
 				return
 			}
 			if (event.kind === 'open-shortcuts') {
@@ -8227,12 +8299,28 @@ export function App({
 		// that conversation's own folder. Main finds it by the run's id; anything else goes Home.
 		const home = () => void act(newConversation)
 		if (!api.openScheduledRun) return home()
-		void api.openScheduledRun(noticeConversation).then((opening) => {
-			if (opening.kind !== 'opened') return home()
-			updateProject(opening.project)
-			setRailSection(null)
-			openConversationRef.current(opening.conversation)
-		}, home)
+		// A scheduled run that cannot be opened says why and shows its task, not an empty chat.
+		const run = runNoticeSessions.current.get(noticeConversation)
+		const unopened = (opening?: ScheduledRunOpening) => {
+			if (!run) return home()
+			notify(
+				opening
+					? (runOpeningNotice(opening) ?? 'That run’s conversation did not open.')
+					: 'That run’s conversation did not open. Try again from its task.',
+				{ tone: 'warning' },
+			)
+			window.dispatchEvent(new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { name: run.name } }))
+		}
+		void api.openScheduledRun(noticeConversation, run?.folder).then(
+			(opening) => {
+				if (opening.kind !== 'opened') return unopened(opening)
+				if (opening.restored) notify(RUN_RESTORED)
+				updateProject(opening.project)
+				setRailSection(null)
+				openConversationRef.current(opening.conversation)
+			},
+			() => unopened(),
+		)
 	}, [
 		noticeConversation,
 		conversations,
@@ -11086,6 +11174,13 @@ export function App({
 																				<Transcript
 																					key={sessionId || 'blank'}
 																					thread={thread}
+																					scheduledResults={scheduledRows}
+																					scheduledResultsProblem={postedResults?.problem}
+																					onOpenScheduledRun={
+																						api.openScheduledRun
+																							? (result) => void openResultRun(result)
+																							: undefined
+																					}
 																					delegation={delegationActions}
 																					sessionId={sessionId || undefined}
 																					pending={pendingMessages(thread)}
@@ -11466,8 +11561,9 @@ export function App({
 										: undefined
 								}
 								topSlot={
-									subagentChip || recording.review || computerSetup ? (
+									subagentChip || recording.review || computerSetup || scheduledDock ? (
 										<>
+											{scheduledDock}
 											{computerSetup}
 											{subagentChip}
 											{recording.review ? (
@@ -11775,6 +11871,7 @@ export function App({
 	return (
 		<CommandShortcutsContext.Provider value={commandShortcuts}>
 			{content}
+			<BackgroundRunsQuestion api={api} />
 			<WindowDropOverlay />
 		</CommandShortcutsContext.Provider>
 	)

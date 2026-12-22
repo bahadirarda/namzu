@@ -91,6 +91,7 @@ import type {
 } from '../shared/protocol.js'
 import { readProviderSnapshot } from '../shared/provider-snapshot.js'
 import { PLAN_APPROVAL_CAPABILITY } from '../shared/question-protocol.js'
+import type { ScheduleJobSummaryAnswer } from '../shared/schedule-protocol.js'
 import type { DataFolderKind, DesktopInfo, DesktopSettings } from '../shared/settings-protocol.js'
 import { shortcutLabel } from '../shared/shortcuts.js'
 import { defineOf } from '../shared/state-registry.js'
@@ -1151,8 +1152,8 @@ const bringBack = new BringBack(() =>
 )
 // The pill is made when operator exists; events that arrive before then have nothing to show.
 const working: { pill?: WorkingPill; replies?: ScreenReplies; bar?: ControlBar } = {}
-/** A notification was clicked: bring a window forward and show that conversation. */
-function showConversationFromNotice(sessionId: string): void {
+/** A notification was clicked: bring a window forward and show that conversation or task. */
+function showConversationFromNotice(sessionId: string, task?: string): void {
 	const open = new Map(windows.entries())
 	// A click normally arrives with no window focused, so prefer a window that already has the
 	// conversation as a tab, then the focused one, then any.
@@ -1170,10 +1171,15 @@ function showConversationFromNotice(sessionId: string): void {
 	if (target.isMinimized()) target.restore()
 	target.show()
 	target.focus()
-	// A scheduled run with no conversation only brings a window forward.
-	if (!sessionId) return
+	// News with no conversation opens its scheduled task, or only brings a window forward.
+	if (!sessionId && !task) return
 	try {
-		target.webContents.send('namzu:event', { kind: 'show-conversation', sessionId })
+		target.webContents.send(
+			'namzu:event',
+			sessionId
+				? { kind: 'show-conversation', sessionId }
+				: { kind: 'show-scheduled-task', name: task },
+		)
 	} catch (error) {
 		diagnostics.record('renderer_failed', { error })
 	}
@@ -1231,7 +1237,7 @@ const notices = new SystemNotices({
 		}
 	},
 	projectName: (id): string | undefined => operator.projectNameOf(id),
-	open: (id) => showConversationFromNotice(id),
+	open: (id, task) => showConversationFromNotice(id, task),
 })
 // What a scheduled task's run leaves in the scheduler's records becomes one notice per run: the
 // app's own scheduler and the background service write the same records. Looked at every half
@@ -1244,15 +1250,27 @@ function startScheduledRunNotices(): void {
 	const launchedAt = Date.now()
 	const file = join(app.getPath('userData'), 'scheduled-run-notices.json')
 	const watcher = new ScheduledRunNotices({
-		jobs: async () => (await operator.scheduleJobs())?.jobs ?? null,
+		jobs: async () => {
+			try {
+				const jobs = (await operator.scheduleJobs())?.jobs ?? null
+				await countScheduledRuns(jobs)
+				return jobs
+			} catch (error) {
+				await countScheduledRuns(null)
+				throw error
+			}
+		},
 		load: () => {
 			try {
 				const saved: unknown = JSON.parse(readFileSync(file, 'utf8'))
-				const record = saved as { mark?: unknown; seen?: unknown }
+				const record = saved as { mark?: unknown; seen?: unknown; stopped?: unknown }
 				if (typeof record.mark !== 'number' || !Array.isArray(record.seen)) return undefined
+				const texts = (list: unknown[]) =>
+					list.filter((item): item is string => typeof item === 'string')
 				return {
 					mark: record.mark,
-					seen: record.seen.filter((item): item is string => typeof item === 'string'),
+					seen: texts(record.seen),
+					...(Array.isArray(record.stopped) ? { stopped: texts(record.stopped) } : {}),
 				}
 			} catch {
 				return undefined
@@ -1266,17 +1284,20 @@ function startScheduledRunNotices(): void {
 			}
 		},
 		now: () => Date.now(),
+		ran: (sessionIds) => operator.markScheduledRunsUnread(sessionIds),
 		deliver: (found) => {
 			const settings = settingsStore.get()
-			for (const notice of groupNotices(found)) {
-				// Settings > Notifications: a kind set to Off is neither a banner nor a notice here.
-				const level =
-					notice.kind === 'needs-you'
+			// Settings > Notifications: a kind set to Off is neither a banner nor a notice here. Left out
+			// before the rest are grouped, so one kind switched off does not take the others with it.
+			const heard = found.filter(
+				(notice) =>
+					(notice.kind === 'needs-you'
 						? settings.notifyPermission
 						: notice.kind === 'failed'
 							? settings.notifyError
-							: settings.notifyTaskComplete
-				if (level === 'off') continue
+							: settings.notifyTaskComplete) !== 'off',
+			)
+			for (const notice of groupNotices(heard)) {
 				const event = {
 					kind: 'scheduled-run-notice' as const,
 					key: notice.key,
@@ -1284,6 +1305,7 @@ function startScheduledRunNotices(): void {
 					jobName: notice.jobName,
 					text: notice.text,
 					...(notice.sessionId ? { sessionId: notice.sessionId } : {}),
+					...(notice.folder ? { folder: notice.folder } : {}),
 				}
 				// Also kept for a window that is still opening and so misses the event.
 				pendingRunNotices.add(event, Date.now())
@@ -1296,6 +1318,7 @@ function startScheduledRunNotices(): void {
 					title: notice.jobName || 'Scheduled tasks',
 					body: notice.text,
 					...(notice.sessionId ? { sessionId: notice.sessionId } : {}),
+					...(notice.jobName ? { task: notice.jobName } : {}),
 				})
 			}
 		},
@@ -1571,13 +1594,22 @@ const operator = new Operator(
 			diagnostics.record('ipc_failed', { operation: 'threadMarks', error }),
 		),
 		engineSleep: engineSleepFromEnvironment(),
-		// Background runs of scheduled tasks are on unless the person turned them off.
+		// Background runs of scheduled tasks are installed only on the person's answer. The answer is
+		// kept beside the app's own files; a switch turned off before this stays off.
 		scheduleBackground: {
+			asked: () => existsSync(join(app.getPath('userData'), 'background-runs-answered')),
 			// A test copy never installs an operating-system service on its own.
 			wanted: () =>
 				settingsStore.get().scheduleBackground &&
 				(testProfile === undefined || process.env.NAMZU_E2E_SCHEDULE_BACKGROUND === '1'),
 			remember: (on) => {
+				try {
+					writeFileSync(join(app.getPath('userData'), 'background-runs-answered'), '', {
+						mode: 0o600,
+					})
+				} catch (error) {
+					diagnostics.record('ipc_failed', { operation: 'scheduleBackground.save', error })
+				}
 				if (settingsStore.get().scheduleBackground !== on)
 					settingsStore.set({ scheduleBackground: on })
 			},
@@ -2084,6 +2116,23 @@ const trayController = new TrayController({
 nativeTheme.on('updated', () => void trayController.refreshIcon())
 /** The app stays running with no window: always on macOS, and on the others while the tray icon is up. */
 const staysRunningWithoutWindows = () => process.platform === 'darwin' || trayController.shown()
+/**
+ * Scheduled runs at work now. They run in their own processes, so no conversation counts them; where
+ * those processes cannot hold the computer awake themselves (Windows), this does while Namzu is open.
+ */
+let scheduledRunsWorking = 0
+async function countScheduledRuns(jobs: readonly ScheduleJobSummaryAnswer[] | null) {
+	let working = jobs?.filter((job) => job.activeRun?.status === 'running').length ?? 0
+	// A run recorded as working with no scheduler alive is a record nobody has closed yet.
+	if (working > 0) {
+		// The app's own scheduler counts as much as the background service does.
+		const service = await operator.scheduleService().catch(() => null)
+		if (service?.status !== 'running' && !service?.scheduling) working = 0
+	}
+	if (working === scheduledRunsWorking) return
+	scheduledRunsWorking = working
+	sleepGuard.update()
+}
 const sleepGuard = new SleepGuard(
 	{
 		start: (type) => powerSaveBlocker.start(type),
@@ -2101,8 +2150,8 @@ const sleepGuard = new SleepGuard(
 			}
 		},
 	},
-	// A thread at work keeps the computer awake like a reply does.
-	() => operator.runningReplies() + operator.threadsAtWorkTotal(),
+	// A thread or a scheduled run at work keeps the computer awake like a reply does.
+	() => operator.runningReplies() + operator.threadsAtWorkTotal() + scheduledRunsWorking,
 	() => {
 		const settings = settingsStore.get()
 		return {
@@ -2129,6 +2178,23 @@ const meteredWatch = new MeteredWatch({
 function downloadsPaused(): boolean {
 	return settingsStore.get().pauseOnMetered && meteredWatch.state() === 'metered'
 }
+/**
+ * A scheduled run holds the computer awake from its own process, which reads the engine's settings
+ * and not this app's: the two sleep switches are written there too. An engine without the setting is
+ * left alone.
+ */
+async function shareKeepAwake(values: Record<string, boolean>, onlyUnsaved = false): Promise<void> {
+	try {
+		const view = await operator.configSettings()
+		for (const [path, value] of Object.entries(values)) {
+			if (!view.descriptors.some((item) => item.path === path)) continue
+			if (onlyUnsaved && view.settings.some((item) => item.path === path && item.set)) continue
+			await operator.setConfigSetting(path, value)
+		}
+	} catch (error) {
+		diagnostics.record('ipc_failed', { operation: 'keepAwake', error })
+	}
+}
 let revertingLoginItem = false
 function osRowsChanged(settings: DesktopSettings, previous: DesktopSettings): void {
 	// The put-back after a refusal is not a new request: it must not wipe the refusal line.
@@ -2148,6 +2214,12 @@ function osRowsChanged(settings: DesktopSettings, previous: DesktopSettings): vo
 				}
 			})
 	}
+	const awake: Record<string, boolean> = {}
+	if (settings.keepAwakeWhileWorking !== previous.keepAwakeWhileWorking)
+		awake['keepAwake.scheduledRuns'] = settings.keepAwakeWhileWorking
+	if (settings.keepAwakeOnBattery !== previous.keepAwakeOnBattery)
+		awake['keepAwake.onBattery'] = settings.keepAwakeOnBattery
+	if (Object.keys(awake).length > 0) void shareKeepAwake(awake)
 	if (settings.systemTray !== previous.systemTray)
 		void trayController.sync(settings.systemTray, trayName(process.platform))
 	if (
@@ -2665,6 +2737,12 @@ function register(): void {
 		'scheduleServiceSet',
 		'scheduleCreate',
 		'scheduleConfirm',
+		'scheduleAnswer',
+		'scheduleForget',
+		'scheduleEditReview',
+		'scheduleEditSave',
+		'scheduleEditDrop',
+		'scheduleBackgroundAnswer',
 		'removeProject',
 		'archiveProjectChats',
 		'setProjectPinned',
@@ -4040,6 +4118,24 @@ function register(): void {
 	handle('scheduleCreate', (request: unknown) => operator.scheduleCreate(request))
 	handle('scheduleConfirmReview', (id: unknown) => operator.scheduleConfirmReview(id))
 	handle('scheduleConfirm', (id: unknown, token: unknown) => operator.scheduleConfirm(id, token))
+	handle('scheduleAsk', (id: unknown) => operator.scheduleAsk(id))
+	handle('scheduleResults', (sessionId: unknown) => operator.scheduleResults(sessionId))
+	handle(
+		'scheduleAnswer',
+		(id: unknown, token: unknown, answer: unknown, feedback?: unknown, later?: unknown) =>
+			operator.scheduleAnswer(id, token, answer, feedback, later),
+	)
+	handle('scheduleForget', (id: unknown, key: unknown) => operator.scheduleForget(id, key))
+	handle('scheduleEditReview', (id: unknown, source: unknown) =>
+		operator.scheduleEditReview(id, source),
+	)
+	handle('scheduleEditSave', (id: unknown, source: unknown, token: unknown, at: unknown) =>
+		operator.scheduleEditSave(id, source, token, at),
+	)
+	handle('scheduleBackgroundAnswer', (run: unknown) => operator.scheduleBackgroundAnswer(run))
+	handle('scheduleEditDrop', (id: unknown, source: unknown) =>
+		operator.scheduleEditDrop(id, source),
+	)
 	// The Extensions page: only the methods the page uses go through, and adding a package is only ever
 	// the file the person picked in the native dialog, never a path the page names.
 	handle('extensionsCall', (method: string, params?: Record<string, unknown>) => {
@@ -4656,6 +4752,15 @@ function register(): void {
 			throw error
 		}
 	})
+	handleWindow(
+		'rereadScheduledConversation',
+		async ({ id: windowId }, project: string, id: string, waiting: unknown) => {
+			workspace.assertReadable(windowId, id)
+			const result = await operator.rereadScheduledConversation(project, id, waiting)
+			workspace.assertReadable(windowId, id)
+			return result
+		},
+	)
 	handleWindow('readyConversation', async ({ id: windowId }, project: string, id: string) => {
 		await operator.rereadCurrent(id, () => operator.readyConversation(project, id))
 		workspace.assertReadable(windowId, id)
@@ -6123,6 +6228,12 @@ void app
 		app.once('will-quit', stopWatchingNetwork)
 		whenFirstScreenDone(() => {
 			startScheduledRunNotices()
+			// A switch turned off before the engine had the setting is written once.
+			const settings = settingsStore.get()
+			const off: Record<string, boolean> = {}
+			if (!settings.keepAwakeWhileWorking) off['keepAwake.scheduledRuns'] = false
+			if (!settings.keepAwakeOnBattery) off['keepAwake.onBattery'] = false
+			if (Object.keys(off).length > 0) void shareKeepAwake(off, true)
 			palComputerIdle.start()
 			engineUpdates.start()
 			documentRuntime.start()

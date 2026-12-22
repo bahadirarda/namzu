@@ -1418,6 +1418,12 @@ export interface NamzuCliConfig {
 	 */
 	readonly schedule?: ScheduleConfig
 	/**
+	 * Keeping the computer from idle sleep while a scheduled run works. Read from
+	 * the user and managed files only. A key of its own, not one under
+	 * `schedule`: an older Namzu refuses a `schedule` key it does not know.
+	 */
+	readonly keepAwake?: KeepAwakeConfig
+	/**
 	 * Which `SKILL.md` skills a session offers. Absent means every tier,
 	 * built-ins included, with nothing disabled.
 	 */
@@ -1523,6 +1529,14 @@ export interface SkillsConfig {
 	 * Default 6.
 	 */
 	readonly suggestMinToolCalls?: number
+}
+
+/** See `NamzuCliConfig.keepAwake`. */
+export interface KeepAwakeConfig {
+	/** Hold off idle sleep while a scheduled run is working. Default true. */
+	readonly scheduledRuns?: boolean
+	/** Do that on battery power too. Default true. */
+	readonly onBattery?: boolean
 }
 
 /** See `NamzuCliConfig.schedule`. */

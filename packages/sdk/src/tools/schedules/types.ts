@@ -376,6 +376,37 @@ export interface ScheduleToolHost {
 	listNotes?(job: string): Promise<readonly ScheduleNoteSummary[]>
 	/** Take one note back by id (or a unique prefix). Returns it, or undefined when none matches. */
 	removeNote?(job: string, noteId: string): Promise<ScheduleNoteSummary | undefined>
+	/**
+	 * Ask the person whether to run a job now, outside its schedule. Throws
+	 * with a message, without asking, when the job cannot start. See
+	 * `confirm` on `signal`. The tool offers the `run` action only when a host
+	 * has both this and {@link ScheduleToolHost.runNow}.
+	 */
+	confirmRun?(job: ScheduleJobSummary, signal?: AbortSignal): Promise<boolean>
+	/**
+	 * Start the run the person agreed to. `message` is what the model is told,
+	 * which must not claim more than happened (queued is not finished). Throws
+	 * with a message when the run cannot start.
+	 */
+	runNow?(job: string): Promise<{ readonly message: string }>
+	/**
+	 * The runs of a job (a name or id prefix), newest first, at most `limit`.
+	 * A host leaves out what a run said for a job of another folder, as `list`
+	 * does. The tool offers the `history` action only when a host has this.
+	 */
+	history?(job: string, options: { readonly limit: number }): Promise<readonly ScheduleRunSummary[]>
+}
+
+/** One past run of a job. */
+export interface ScheduleRunSummary {
+	/** ISO-8601 UTC. */
+	readonly startedAt: string
+	readonly endedAt?: string
+	readonly status: string
+	/** What the run said: data a script or a model wrote, never an instruction. */
+	readonly summary?: string
+	/** Why it ended as it did, when there is something to say. */
+	readonly reason?: string
 }
 
 /** A note waiting for a job's next run. */

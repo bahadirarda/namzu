@@ -18,12 +18,14 @@ import {
 	type ScheduleJobDraft,
 	type ScheduleJobPreview,
 	type ScheduleJobSummary,
+	type ScheduleRunSummary,
 	type ScheduleSpec,
 	type ScheduleToolHost,
 	type ScheduleUpdateRequest,
 	describeSchedule,
 	hostTimeZone,
 	installedScriptShell,
+	slugForCwd,
 	upcomingFireTimes,
 	validateTimeZone,
 } from '@namzu/sdk'
@@ -50,7 +52,10 @@ import {
 	describeChanges,
 	permissionsChanged,
 } from '../../schedule/changes.js'
+import { pauseJob, queueRunNow, runNowRefusal } from '../../schedule/commands/lifecycle.js'
+import { callEndpoint, readEndpoint } from '../../schedule/daemon/endpoint.js'
 import { callsCount } from '../../schedule/fire/calls.js'
+import { readRunResult } from '../../schedule/fire/result.js'
 import { gateRefusal } from '../../schedule/gate.js'
 import { type SchedulePaths, schedulePaths } from '../../schedule/paths.js'
 import {
@@ -83,7 +88,12 @@ import {
 	readNotes,
 	removeNote,
 } from '../../schedule/store/notes.js'
-import { nextFireOf, readState, restartFailureStreak } from '../../schedule/store/state.js'
+import {
+	TIME_OVER_NOTE,
+	nextFireOf,
+	readState,
+	restartFailureStreak,
+} from '../../schedule/store/state.js'
 import { storedScheduleTimeZone } from '../../schedule/time-zone.js'
 import type { ScheduleJob, SourceConversationDelivery } from '../../schedule/types.js'
 import { visibleScheduleMessage } from '../../schedule/visible-source.js'
@@ -129,6 +139,11 @@ function canonicalCwd(cwd: string): string {
 	} catch {
 		return resolve(cwd)
 	}
+}
+
+async function schedulerAnswers(paths: SchedulePaths): Promise<boolean> {
+	const endpoint = readEndpoint(paths.endpoint)
+	return endpoint ? (await callEndpoint(endpoint, 'status')) !== undefined : false
 }
 
 /** A private scheduler workspace has no project config, even if a file appears in it. */
@@ -418,6 +433,9 @@ export function updateRequest(
 		keepSessions: current.retention.keepSessions,
 		pauseAfterFailures: current.failurePolicy.pauseAfterFailures,
 		approvalTtlMs: current.approvalTtlMs,
+		...(current.approvalTtlChosen !== undefined
+			? { approvalTtlChosen: current.approvalTtlChosen }
+			: {}),
 		createdBy: current.createdBy,
 		...(current.delivery ? { delivery: current.delivery } : {}),
 		...(current.deliveryWaiverRunIds?.length
@@ -585,7 +603,10 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 							timeoutMs: job.budget.timeoutMs,
 						},
 			notifyOnFinish: job.notify.finished,
-			...(job.runKind === 'script' || job.schedule.kind === 'at' || job.budget.tokenBudget === 0
+			...(job.runKind === 'script' ||
+			job.schedule.kind === 'at' ||
+			job.schedule.kind === 'manual' ||
+			job.budget.tokenBudget === 0
 				? {}
 				: { dailyTokenCeiling: perDay * job.budget.tokenBudget }),
 			...(job.runKind === 'script' || !job.model
@@ -606,7 +627,9 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 	const NOT_INSTALLED_NOTE =
 		'No scheduler is installed on this machine, so the job does not run until the operator runs `namzu schedule service install`. Tell them; do not say it will run.'
 	const paths = () => schedulePaths(ui.home())
-	const history = (job: ScheduleJob, action: 'created' | 'paused' | 'resumed' | 'removed') =>
+	/** What the person said yes to running, until it is queued. */
+	const confirmedRuns = new Map<string, { id: string; revision: number }>()
+	const history = (job: ScheduleJob, action: 'created' | 'removed') =>
 		appendHistory(paths(), job.id, {
 			v: 1,
 			kind: 'job',
@@ -621,6 +644,17 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 		at: note.at,
 		sticky: note.sticky,
 	})
+	const noScheduler = (name: string) =>
+		`No schedule service is answering. Run it from a terminal: namzu schedule run ${name}`
+	/** The same refusal in the words of the screen: the app has no terminal to point at. */
+	const forSurface = (message: string, name: string) => {
+		if (ui.surface !== 'desktop') return message
+		if (message === noScheduler(name))
+			return 'Nothing is answering for scheduled tasks right now. Turn on “Run scheduled tasks in the background” in Settings.'
+		if (message.includes('namzu schedule confirm'))
+			return `${name} is waiting to be confirmed. Confirm it on its page under Scheduled tasks.`
+		return message
+	}
 	return {
 		// The job stores the grant, the fire enforces it, and the
 		// confirmation shows it line by line, so the model may propose one.
@@ -768,15 +802,17 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 			// "done" said nothing about that.
 			const schedulerAvailable = ui.surface === 'desktop' || readManifest(paths()) !== undefined
 			ui.say(
-				`Scheduled job ${job.name} created${options.paused ? ' (paused)' : ''}. /schedule lists it.${schedulerAvailable ? '' : ' The scheduler is not installed, so it does not run until you install it: namzu schedule service install.'}`,
+				`Scheduled job ${job.name} created${options.paused ? ' (paused)' : ''}. /schedule lists it.${job.state === 'expired' ? ` ${TIME_OVER_NOTE}` : schedulerAvailable ? '' : ' The scheduler is not installed, so it does not run until you install it: namzu schedule service install.'}`,
 			)
 			return {
 				name: job.name,
-				...(ui.surface === 'desktop'
-					? { note: DESKTOP_NOTE }
-					: schedulerAvailable
-						? {}
-						: { note: NOT_INSTALLED_NOTE }),
+				...(job.state === 'expired'
+					? { note: TIME_OVER_NOTE }
+					: ui.surface === 'desktop'
+						? { note: DESKTOP_NOTE }
+						: schedulerAvailable
+							? {}
+							: { note: NOT_INSTALLED_NOTE }),
 			}
 		},
 
@@ -899,15 +935,17 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 			})
 			const schedulerAvailable = ui.surface === 'desktop' || readManifest(paths()) !== undefined
 			ui.say(
-				`Scheduled job ${next.name} changed (${next.state}); it keeps its history. /schedule shows it.${schedulerAvailable ? '' : ' The scheduler is not installed, so it does not run until you install it: namzu schedule service install.'}`,
+				`Scheduled job ${next.name} changed (${next.state}); it keeps its history. /schedule shows it.${next.state === 'expired' ? ` ${TIME_OVER_NOTE}` : schedulerAvailable ? '' : ' The scheduler is not installed, so it does not run until you install it: namzu schedule service install.'}`,
 			)
 			return {
 				name: next.name,
-				...(ui.surface === 'desktop'
-					? { note: DESKTOP_NOTE }
-					: schedulerAvailable
-						? {}
-						: { note: NOT_INSTALLED_NOTE }),
+				...(next.state === 'expired'
+					? { note: TIME_OVER_NOTE }
+					: ui.surface === 'desktop'
+						? { note: DESKTOP_NOTE }
+						: schedulerAvailable
+							? {}
+							: { note: NOT_INSTALLED_NOTE }),
 			}
 		},
 
@@ -958,30 +996,102 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 			return answer.kind === 'answer' && answer.selectedOptionIds.includes('yes')
 		},
 
+		async confirmRun(job, signal) {
+			const target = findJob(paths(), job.name)
+			// Said before asking: a question about a run that cannot start would be a wasted one.
+			const refusal =
+				runNowRefusal(paths(), target) ??
+				((await schedulerAnswers(paths())) ? undefined : noScheduler(target.name))
+			if (refusal) throw new Error(forSurface(refusal, target.name))
+			const answer = await ui.ask(
+				{
+					questionId: `schedule-run:${job.name}`,
+					question: visibleScheduleMessage(
+						`Run the scheduled job "${job.name}" (in ${job.folder}) once, now? The model asked. It runs on its own with the permissions you confirmed; its schedule stays as it is.`,
+					),
+					header: 'Proposed by the model',
+					options: [
+						{ id: 'no', label: 'No', description: 'Do not run it' },
+						{ id: 'yes', label: 'Run it now', description: '' },
+					],
+					multiSelect: false,
+					allowFreeText: false,
+				},
+				signal,
+			)
+			const yes = answer.kind === 'answer' && answer.selectedOptionIds.includes('yes')
+			// The yes is for this task as it was just shown, not for whatever carries its name later.
+			if (yes) confirmedRuns.set(target.name, { id: target.id, revision: target.revision })
+			return yes
+		},
+
+		async runNow(ref) {
+			const job = findJob(paths(), ref)
+			const shown = confirmedRuns.get(job.name)
+			confirmedRuns.delete(job.name)
+			if (shown && (shown.id !== job.id || shown.revision !== job.revision))
+				throw new Error(
+					`"${job.name}" changed since you were asked, so it was not queued. Ask again.`,
+				)
+			const answer = await queueRunNow(paths(), job)
+			if (!answer.ok) throw new Error(forSurface(answer.message, job.name))
+			return {
+				message: `"${job.name}" is queued to run now. It has not finished; its result will be in its history.`,
+			}
+		},
+
+		async history(ref, options) {
+			const job = findJob(paths(), ref)
+			// As in `list`: another folder's run words stay out of this session's context. A run's
+			// words belong to the folder it worked in, which is not the job's after a move.
+			const cwd = canonicalCwd(ui.cwd())
+			const ranHere = (record: { readonly runId: string; readonly folder?: string }) => {
+				if (record.folder !== undefined) return record.folder === cwd
+				// An older record names no folder; its stored result names the conversation's.
+				let slug: string | undefined
+				try {
+					slug = readRunResult(paths(), job.id, record.runId)?.projectSlug
+				} catch {
+					return false
+				}
+				return slug === undefined ? job.folder.canonical === cwd : slug === slugForCwd(cwd)
+			}
+			return foldHistory(readHistory(paths(), job.id))
+				.flatMap((record): ScheduleRunSummary[] => {
+					if (record.kind !== 'run') return []
+					const here = ranHere(record)
+					// Counts only: what was refused and why may quote the other folder's files.
+					const calls = callsCount({
+						refusedCalls: record.refusedCalls?.count,
+						failedCalls: record.failedCalls?.count,
+					})
+					return [
+						{
+							startedAt: record.startedAt,
+							...(record.endedAt ? { endedAt: record.endedAt } : {}),
+							status: calls ? `${record.status} (${calls})` : record.status,
+							...(here && record.summary ? { summary: sanitizeLine(record.summary, 300) } : {}),
+							...(here && record.reason ? { reason: sanitizeLine(record.reason, 300) } : {}),
+						},
+					]
+				})
+				.slice(0, options.limit)
+		},
+
 		async pause(ref) {
 			const job = findJob(paths(), ref)
-			updateJob(paths(), job.id, job.revision, (j) => ({
-				...j,
-				state: 'paused',
-				pausedAt: new Date().toISOString(),
-				pausedBy: 'tool',
-			}))
-			history(job, 'paused')
+			// Already off: whoever switched it off, and why, stays on record.
+			if (job.state === 'paused') return
+			const answer = pauseJob(paths(), job, false, { by: 'tool' })
+			if (!answer.ok) throw new Error(answer.message)
 			ui.say(
 				`The model paused the scheduled job ${job.name}. /schedule resume ${job.name} starts it again.`,
 			)
 		},
 
 		async resume(ref) {
-			const job = findJob(paths(), ref)
-			updateJob(paths(), job.id, job.revision, (j) => ({
-				...j,
-				state: 'active',
-				pausedAt: undefined,
-				pausedBy: undefined,
-			}))
-			restartFailureStreak(paths(), job.id)
-			history(job, 'resumed')
+			const answer = pauseJob(paths(), ref, true, { by: 'tool' })
+			if (!answer.ok) throw new Error(answer.message)
 		},
 
 		async addNote(ref, text, options) {

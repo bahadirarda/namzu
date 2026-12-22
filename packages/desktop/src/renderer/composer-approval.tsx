@@ -313,6 +313,8 @@ export function ComposerApproval({
 	projectName,
 	conversationAllowance,
 	ruleSaving,
+	takeFocus = true,
+	lasting,
 	onOpenScript,
 	threadsToo,
 	onOpenThread,
@@ -334,6 +336,21 @@ export function ComposerApproval({
 	 */
 	conversationAllowance?: boolean | undefined
 	ruleSaving?: boolean | undefined
+	/** False where the card is one part of a page the person is reading, and must not move them. */
+	takeFocus?: boolean | undefined
+	/**
+	 * A second yes that also saves something for later, listed on the card before it is chosen.
+	 * Absent where there is nothing to save.
+	 */
+	lasting?:
+		| {
+				label: string
+				lead: string
+				items: readonly string[]
+				note?: string | undefined
+				onAllow: () => unknown
+		  }
+		| undefined
 	/** Opens the script a command runs, by the name the command gives it; absent where it cannot be shown. */
 	onOpenScript?: ((script: { name: string; path: string }) => void) | undefined
 	/** This is a project chat with threads: its own standing yes covers them too. */
@@ -396,24 +413,25 @@ export function ComposerApproval({
 	const answered = useRef(false)
 	const returning = useRef(false)
 
+	// One answer per request: a double click must not send a second.
+	const answerOnce = useCallback((deliver: () => unknown) => {
+		if (answered.current) return
+		answered.current = true
+		// A refused or failed answer leaves the request pending, so the card must take another.
+		const release = (delivered: unknown) => {
+			if (delivered === false) answered.current = false
+		}
+		try {
+			const result = deliver()
+			if (result instanceof Promise) result.then(release, () => release(false))
+			else release(result)
+		} catch {
+			release(false)
+		}
+	}, [])
 	const respond = useCallback(
-		(response: PermissionResponse) => {
-			// One answer per request: a double click must not send a second.
-			if (answered.current) return
-			answered.current = true
-			// A refused or failed answer leaves the request pending, so the card must take another.
-			const release = (delivered: unknown) => {
-				if (delivered === false) answered.current = false
-			}
-			try {
-				const result = onRespond(permission, response)
-				if (result instanceof Promise) result.then(release, () => release(false))
-				else release(result)
-			} catch {
-				release(false)
-			}
-		},
-		[onRespond, permission],
+		(response: PermissionResponse) => answerOnce(() => onRespond(permission, response)),
+		[answerOnce, onRespond, permission],
 	)
 	// Saying yes waits for the guard; saying no never does.
 	const allow = (response: PermissionResponse) => {
@@ -425,6 +443,11 @@ export function ComposerApproval({
 	const accept = () => allow({ outcome: appAccess ? 'approve_all' : 'approve' })
 	const acceptOnce = () => allow({ outcome: 'approve' })
 	const acceptForConversation = () => allow({ outcome: 'approve_all' })
+	const acceptLasting = () => {
+		if (!lasting || (guard.current?.active() ?? true)) return
+		answerOnce(lasting.onAllow)
+	}
+	const lastingId = useId()
 	const reject = () => respond({ outcome: 'reject' })
 	const send = () => {
 		if (!note.trim()) return
@@ -442,7 +465,7 @@ export function ComposerApproval({
 		const typing =
 			(active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) &&
 			active.value.trim().length > 0
-		if (typing) return
+		if (typing || !takeFocus) return
 		// A thread's card arrives on its own, while the person may be anywhere: it takes the
 		// keyboard only when nothing holds it, so a stray Enter never answers it.
 		if (asker?.detached && active && active !== document.body) return
@@ -459,7 +482,7 @@ export function ComposerApproval({
 				active.focus({ preventScroll: true })
 			}
 		}
-	}, [risky, asker?.detached])
+	}, [risky, takeFocus, asker?.detached])
 	useEffect(() => {
 		if (editing) noteField.current?.focus()
 		// Back to where the person was, not to the composer.
@@ -924,6 +947,17 @@ export function ComposerApproval({
 						))}
 					</details>
 				)}
+				{lasting && !editing && (
+					<div className="approval-lasting" id={lastingId}>
+						<p>{lasting.lead}</p>
+						<ul>
+							{lasting.items.map((item) => (
+								<li key={item}>{item}</li>
+							))}
+						</ul>
+						{lasting.note && <p>{lasting.note}</p>}
+					</div>
+				)}
 				<footer className="approval-footer">
 					{editing ? (
 						<>
@@ -1060,6 +1094,19 @@ export function ComposerApproval({
 										onClick={acceptOnce}
 									>
 										Allow once
+									</button>
+								)}
+								{lasting && (
+									<button
+										type="button"
+										className="approval-button"
+										data-tone="lasting"
+										data-held={guarding || undefined}
+										aria-disabled={guarding || undefined}
+										aria-describedby={lastingId}
+										onClick={acceptLasting}
+									>
+										{lasting.label}
 									</button>
 								)}
 								<button

@@ -203,6 +203,8 @@ export interface ComposerProps {
 	/** The command vocabulary actually available in this session. */
 	readonly builtins?: readonly SlashCommand[]
 	readonly slashServers?: readonly string[]
+	/** The scheduled jobs' names, read when `/schedule` arguments are completed. */
+	readonly scheduleJobNames?: () => readonly string[]
 	readonly loadModelArguments?: (signal: AbortSignal) => Promise<readonly string[]>
 	/** Project-relative paths admitted once by App for `@` completion. */
 	readonly mentionCandidates?: readonly string[]
@@ -804,6 +806,7 @@ export function Composer({
 	userCommands = [],
 	builtins = CLI_LOCAL_COMMANDS,
 	slashServers,
+	scheduleJobNames,
 	loadModelArguments,
 	mentionCandidates = [],
 	mentionExtras = [],
@@ -1818,6 +1821,9 @@ export function Composer({
 		const context = {
 			efforts: reasoningEffortLevels ?? [],
 			servers: slashServers ?? [],
+			get jobs() {
+				return scheduleJobNames?.() ?? []
+			},
 			get skills() {
 				return userCommands
 					.filter((command) => command.source === 'skill' && !command.problem)

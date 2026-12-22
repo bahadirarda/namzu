@@ -21,11 +21,12 @@ import { migrateLegacyScheduleTask } from '../../commands/desktop-host-schedule-
 import type { NamzuCliConfig } from '../../config/schema.js'
 import type { PermissionMode } from '../../permissions/mode.js'
 import { schedulePaths } from '../../schedule/paths.js'
+import { scheduleHomes } from '../../schedule/service/homes.js'
 import { listJobs } from '../../schedule/store/jobs.js'
 import { readState } from '../../schedule/store/state.js'
 import type { ScheduleReviewAnswer, ScheduleReviewRequest } from '../ScheduleReviewOverlay.js'
 import type { QuestionFn, ScreenPermissionFn } from '../agent.js'
-import { runLoopCommand, runScheduleCommand } from './host-commands.js'
+import { type ScheduleCommandContext, runLoopCommand, runScheduleCommand } from './host-commands.js'
 import { SessionLoopScheduler, pacedLoopWasQuiet, pacedTickPrompt } from './loop-host.js'
 import {
 	type ResumeEnvironment,
@@ -86,6 +87,13 @@ export interface ScheduleIntegration {
 	tools(): ToolDefinition[]
 	/** `/schedule` and `/loop`; false for any other name. */
 	handleSlash(name: string, args: readonly string[]): Promise<void> | false
+	/**
+	 * What a `/schedule` command is given, for the task screen; undefined, with the reason said,
+	 * while scheduled jobs are unavailable.
+	 */
+	commandContext(): ScheduleCommandContext | undefined
+	/** The names of the scheduled jobs here and in each service, for completion. */
+	jobNames(): string[]
 	startupLine(): string | undefined
 	/**
 	 * After a parked scheduled turn answered here has run: record the run's
@@ -155,6 +163,27 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 		} catch {}
 	}, LOOP_TICK_MS)
 	timer.unref?.()
+	const commandContext = (): ScheduleCommandContext | undefined => {
+		let ctxHome: string
+		try {
+			ctxHome = home()
+		} catch (error) {
+			deps.say(explainFailure(error, 'Scheduling is not available right now.'))
+			return undefined
+		}
+		const model = deps.model()
+		return {
+			home: ctxHome,
+			cwd: deps.cwd(),
+			config: deps.config(),
+			...(model ? { model } : {}),
+			say: deps.say,
+			ask: deps.ask,
+			...(deps.review ? { review: deps.review } : {}),
+			extraRoots: deps.extraRoots(),
+			sourceConversation: deps.sourceConversation(),
+		}
+	}
 	return {
 		loops,
 		timers,
@@ -192,30 +221,28 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 					})
 			}
 			if (name !== 'schedule') return false
-			let ctxHome: string
-			try {
-				ctxHome = home()
-			} catch (error) {
-				deps.say(explainFailure(error, 'Scheduling is not available right now.'))
-				return Promise.resolve()
-			}
-			const model = deps.model()
-			return runScheduleCommand(args, {
-				home: ctxHome,
-				cwd: deps.cwd(),
-				config: deps.config(),
-				...(model ? { model } : {}),
-				say: deps.say,
-				ask: deps.ask,
-				...(deps.review ? { review: deps.review } : {}),
-				extraRoots: deps.extraRoots(),
-				sourceConversation: deps.sourceConversation(),
-			}).then(
+			const context = commandContext()
+			if (!context) return Promise.resolve()
+			return runScheduleCommand(args, context).then(
 				() => undefined,
 				(error) => {
 					deps.say(explainFailure(error, 'The schedule command failed.'))
 				},
 			)
+		},
+		commandContext,
+		jobNames() {
+			const value = deps.home()
+			if (!value) return []
+			try {
+				const names = scheduleHomes(value).homes.flatMap((at) =>
+					at.unreadable ? [] : listJobs(at.paths).jobs.map((job) => job.name),
+				)
+				return [...new Set(names)].sort()
+			} catch {
+				// Completion offers nothing; the command itself says what is wrong.
+				return []
+			}
 		},
 		startupLine() {
 			const value = deps.home()

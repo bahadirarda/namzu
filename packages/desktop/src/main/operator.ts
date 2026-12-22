@@ -296,28 +296,46 @@ import { isReviewModeId } from '../shared/review-modes.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
 import {
 	SCHEDULE_ACTION_METHODS,
+	SCHEDULE_ANSWER_METHOD,
+	SCHEDULE_ASK_METHOD,
 	SCHEDULE_CONFIRM_METHOD,
 	SCHEDULE_CONFIRM_REVIEW_METHOD,
 	SCHEDULE_CREATE_METHOD,
+	SCHEDULE_EDIT_DROP_METHOD,
+	SCHEDULE_EDIT_REVIEW_METHOD,
+	SCHEDULE_EDIT_SAVE_METHOD,
+	SCHEDULE_FEEDBACK_MAX,
+	SCHEDULE_FORGET_METHOD,
+	SCHEDULE_HISTORY_MAX,
 	SCHEDULE_METHODS,
+	SCHEDULE_RESULTS_METHOD,
 	SCHEDULE_SERVICE_SET_METHOD,
 	type ScheduleActionAnswer,
+	type ScheduleAskAnswer,
 	type ScheduleConfirmReviewAnswer,
 	type ScheduleCreateAnswer,
+	type ScheduleEditReviewAnswer,
 	type ScheduleHistoryAnswer,
 	type ScheduleJobAnswer,
+	type ScheduleJobSummaryAnswer,
 	type ScheduleJobsView,
+	type ScheduleResultsAnswer,
 	type ScheduleServiceAnswer,
 	isScheduleActionName,
+	isScheduleAnswer,
 	isScheduleCreateRequest,
+	isScheduleEditSource,
 	isScheduleHistoryLimit,
 	isScheduleJobId,
 	readScheduleAction,
+	readScheduleAsk,
 	readScheduleConfirmReview,
 	readScheduleCreate,
+	readScheduleEditReview,
 	readScheduleHistory,
 	readScheduleJob,
 	readScheduleJobs,
+	readScheduleResults,
 	readScheduleService,
 } from '../shared/schedule-protocol.js'
 import type { DesktopSettings } from '../shared/settings-protocol.js'
@@ -916,6 +934,9 @@ function personActivity(value: unknown): PersonActivity | undefined {
 	}
 }
 
+const BACKGROUND_RUNS_FAILED =
+	'Background runs could not be turned on. Tasks still run while Namzu is open.'
+
 export class Operator {
 	private readonly communication: PalCommunicationManager
 	private communicationScope(sessionId: string, palId: string) {
@@ -1053,6 +1074,11 @@ export class Operator {
 	private readonly archivedDrafts = new Map<string, SavedArchivedDraft>()
 	private readonly archivedOwners = new Map<string, string>()
 	private readonly recentSearchRows = new Map<string, ConversationView>()
+	/**
+	 * Conversations a scheduled run made, as the engine marks them. Only what a window is handed
+	 * carries the mark: the saved file is shared with older versions, which refuse an unknown field.
+	 */
+	private readonly scheduledSessions = new Set<string>()
 	private readonly projects = new Map<string, Project>()
 	private readonly removingProjects = new Set<string>()
 	private readonly projectStarting = new Map<string, Promise<ProjectView>>()
@@ -1195,7 +1221,13 @@ export class Operator {
 			 * Background runs of scheduled tasks: whether the person has left them on (the default), and a
 			 * way to remember that they turned them off or on themselves.
 			 */
-			scheduleBackground?: { wanted: () => boolean; remember: (on: boolean) => void }
+			scheduleBackground?: {
+				/** The person has not turned background runs off. */
+				wanted: () => boolean
+				/** They have been asked, or chose with the switch. */
+				asked: () => boolean
+				remember: (on: boolean) => void
+			}
 			notices?: {
 				/** Every conversation waiting on the person, Pals included, split by an approval or a question. */
 				needsYou(permission: string[], question: string[], threads: string[]): void
@@ -1395,10 +1427,11 @@ export class Operator {
 		)
 		for (const item of this.conversations.values()) {
 			if (item.computerSession) continue
-			// Thread lines are shown, never saved here: an older Namzu refuses a field it does not know.
-			const { threadNews: _shown, ...view } = item.view
+			// Thread lines and `scheduled` are shown, never saved here: an older Namzu refuses a saved
+			// file with a field it does not know.
+			const { threadNews: _shown, scheduled: _scheduled, ...stored } = item.view
 			conversations.set(item.view.id, {
-				view,
+				view: stored,
 				runtimeSessionId: item.runtimeSessionId,
 				hasPrompted:
 					!!item.needsHistory ||
@@ -3764,7 +3797,9 @@ export class Operator {
 		}
 	}
 	private emit(incoming: DesktopEvent): void {
-		const event = incoming
+		let event = incoming
+		if (event.kind === 'conversation-updated' && this.scheduledSessions.has(event.view.id))
+			event = { ...event, view: { ...event.view, scheduled: true } }
 		if (
 			event.kind !== 'connection' &&
 			event.kind !== 'project-request-timeout' &&
@@ -3781,6 +3816,7 @@ export class Operator {
 			event.kind !== 'extension-file-opened' &&
 			event.kind !== 'tab-command' &&
 			event.kind !== 'show-conversation' &&
+			event.kind !== 'show-scheduled-task' &&
 			event.kind !== 'scheduled-run-notice' &&
 			event.kind !== 'pending-entry' &&
 			event.kind !== 'folder-chosen' &&
@@ -4132,8 +4168,10 @@ export class Operator {
 					? item.lastRun?.sessionId === sessionId || item.activeRun?.sessionId === sessionId
 					: normalizeFolder(item.folder) === wanted),
 		)
-		if (!job?.folder) return { kind: 'not-found' }
-		const path = job.folder
+		const path =
+			job?.folder ??
+			(wanted === undefined ? undefined : await this.pastRunFolder(jobs, sessionId, wanted))
+		if (!path) return { kind: 'not-found' }
 		const same = normalizeFolder(path)
 		let target = [...this.projects.values()]
 			.map(({ view }) => view)
@@ -4165,10 +4203,84 @@ export class Operator {
 		}
 		if (!target.trusted && target.scratch) target = await this.trust(target.id)
 		if (!target.trusted) return { kind: 'not-a-project', folder: path }
-		const found = (await this.listConversations(target.id)).find((item) => item.id === sessionId)
-		return found
-			? { kind: 'opened', conversation: found, project: { ...target } }
-			: { kind: 'not-found' }
+		const listed = (await this.listConversations(target.id)).find((item) => item.id === sessionId)
+		if (listed) return { kind: 'opened', conversation: listed, project: { ...target } }
+		return this.openUnlistedRun(sessionId, target)
+	}
+	/** The folder a task's history says this run worked in, for a task that has moved since. */
+	private async pastRunFolder(
+		jobs: readonly ScheduleJobSummaryAnswer[],
+		sessionId: string,
+		wanted: string,
+	): Promise<string | undefined> {
+		for (const job of jobs) {
+			const history = await this.scheduleHistory(job.id, SCHEDULE_HISTORY_MAX).catch(() => null)
+			for (const entry of history?.entries ?? [])
+				if (
+					entry.kind === 'run' &&
+					entry.sessionId === sessionId &&
+					entry.folder !== undefined &&
+					normalizeFolder(entry.folder) === wanted
+				)
+					return entry.folder
+		}
+		return undefined
+	}
+
+	/**
+	 * A run's conversation the list does not hold: older than the rows it shows, or put in the
+	 * archive by the task's own tidying. It is asked for by id; an archived one is brought back,
+	 * because the person asked to open it.
+	 */
+	private async openUnlistedRun(
+		sessionId: string,
+		target: ProjectView,
+	): Promise<ScheduledRunOpening> {
+		const open = this.conversations.get(sessionId)
+		if (open && open.view.projectId === target.id)
+			return {
+				kind: 'opened',
+				conversation: this.displayConversation(open.view),
+				project: { ...target },
+			}
+		const project = this.project(target.id)
+		const read = async (archived: boolean) => {
+			try {
+				const history = (await project.client.request('namzu/conversations/history', {
+					sessionId,
+					archived,
+				})) as { conversation?: { title?: unknown; updatedAt?: unknown } }
+				const { title, updatedAt } = history.conversation ?? {}
+				return typeof title === 'string' && typeof updatedAt === 'string'
+					? { title: withoutControls(title).slice(0, 4000), updatedAt }
+					: undefined
+			} catch {
+				// Not in this folder, not kept, or on the other side of the archive.
+				return undefined
+			}
+		}
+		const kept = await read(false)
+		if (kept) {
+			const view: ConversationView = { id: sessionId, projectId: target.id, ...kept }
+			// Opening it reads its history through the same row a search result leaves.
+			this.recentSearchRows.set(sessionId, view)
+			this.scheduledSessions.add(sessionId)
+			return {
+				kind: 'opened',
+				conversation: this.displayConversation(view),
+				project: { ...target },
+			}
+		}
+		if (!(await read(true))) return { kind: 'not-found' }
+		this.archivedOwners.set(sessionId, target.id)
+		this.scheduledSessions.add(sessionId)
+		const restored = await this.restoreConversation(sessionId)
+		return {
+			kind: 'opened',
+			conversation: this.displayConversation(restored),
+			project: { ...target },
+			restored: true,
+		}
 	}
 	/**
 	 * The folders the schedule's tasks work in, so a chat's folder a task points at is not swept
@@ -4929,10 +5041,14 @@ export class Operator {
 			harness?: ConversationView['harness']
 			palGreeting?: ConversationView['palGreeting']
 			replied?: unknown
+			scheduled?: unknown
 			archivedDraftMissing?: true
 		}[]
 		assertCurrent()
 		if (!Array.isArray(rows)) throw new Error('Namzu returned an invalid conversation list.')
+		for (const row of rows)
+			if (row.scheduled === true)
+				this.scheduledSessions.add(this.runtimeSession(project, row.id)?.view.id ?? row.id)
 		let forgotDraft = false
 		for (const row of rows)
 			if (
@@ -5793,7 +5909,26 @@ export class Operator {
 			view.harness && view.harness !== 'namzu' ? this.conversationTitles.get(view.id) : undefined
 		const { threadNews: _earlier, ...kept } = view
 		const news = this.threadLines().of(view.id)
-		return { ...kept, title: title ?? view.title, ...(news.length ? { threadNews: news } : {}) }
+		return {
+			...kept,
+			title: title ?? view.title,
+			...(news.length ? { threadNews: news } : {}),
+			...(this.scheduledSessions.has(view.id) ? { scheduled: true as const } : {}),
+		}
+	}
+	/**
+	 * A scheduled run ended or began to wait: its conversation has something new to read, unless a
+	 * window is showing it now.
+	 */
+	markScheduledRunsUnread(sessionIds: readonly string[]): void {
+		const viewed = this.options.viewedConversations?.() ?? new Set<string>()
+		let changed = false
+		for (const id of sessionIds) {
+			if (!id || id.length > 400 || this.removedConversations.has(id)) continue
+			this.scheduledSessions.add(id)
+			if (!viewed.has(id) && this.unreadConversations.set(id, true)) changed = true
+		}
+		if (changed) this.unreadChanged()
 	}
 	/** Re-publishes one conversation's identity after a title, pin or fork change. */
 	private commitConversationView(session: Conversation, project: Project): ConversationView {
@@ -6547,16 +6682,10 @@ export class Operator {
 		const answer = readScheduleJobs(reply)
 		if (!answer)
 			throw new Error('Namzu answered the scheduled jobs question in a way this app cannot read.')
-		// The first task that is switched on turns background runs on, once per run of the app, unless
-		// the person turned them off. The page reads the service afterwards and says plainly if it could
-		// not start; nothing here waits for it.
-		if (!this.backgroundRunsTried && answer.jobs.some((job) => job.state === 'active')) {
-			this.backgroundRunsTried = true
-			void this.startBackgroundRuns(client).catch(() => undefined)
-		}
 		return answer
 	}
-	private backgroundRunsTried = false
+	/** Why turning background runs on at the person's answer failed, until it succeeds. */
+	private backgroundRunsProblem: string | undefined
 	async scheduleJob(id: unknown): Promise<ScheduleJobAnswer | null> {
 		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
 		const client = await this.scheduleClient()
@@ -6586,7 +6715,17 @@ export class Operator {
 		const answer = readScheduleService(await client.request(SCHEDULE_METHODS.service, {}))
 		if (!answer)
 			throw new Error('Namzu answered the schedule service question in a way this app cannot read.')
-		return answer
+		if (answer.status !== 'not-installed') this.backgroundRunsProblem = undefined
+		if (this.backgroundRunsProblem) return { ...answer, problem: this.backgroundRunsProblem }
+		// Nothing is installed by itself: the window asks, once, when a task first needs it.
+		const preference = this.options.scheduleBackground
+		const ask =
+			preference?.wanted() &&
+			!preference.asked() &&
+			client.supportsScheduleServiceSwitch() &&
+			!answer.installed &&
+			answer.status === 'not-installed'
+		return ask ? { ...answer, ask: true } : answer
 	}
 	/**
 	 * One action on one job: pause, resume, run now or delete. The name is checked against the four, the
@@ -6600,7 +6739,11 @@ export class Operator {
 		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
 		const client = await this.registry(false)
 		if (!client.supportsScheduleActions()) return null
-		const answer = readScheduleAction(await client.request(SCHEDULE_ACTION_METHODS[action], { id }))
+		const answer = readScheduleAction(
+			action === 'discard'
+				? await client.request(SCHEDULE_ACTION_METHODS.delete, { id, unconfirmed: true })
+				: await client.request(SCHEDULE_ACTION_METHODS[action], { id }),
+		)
 		if (!answer)
 			throw new Error('Namzu answered the scheduled job action in a way this app cannot read.')
 		return answer
@@ -6622,6 +6765,7 @@ export class Operator {
 			throw new Error('Namzu answered the schedule service switch in a way this app cannot read.')
 		// What the person chose stays chosen: off is not turned on again by the next new task.
 		if (answer.ok && !repair) this.options.scheduleBackground?.remember(enabled)
+		if (answer.ok) this.backgroundRunsProblem = undefined
 		return answer
 	}
 	/** The "Set up manually" form. The request is checked here and again by the engine, which builds the task by the same rules as the terminal's `schedule add` and leaves it waiting for confirmation. */
@@ -6633,12 +6777,22 @@ export class Operator {
 		if (!answer) throw new Error('Namzu answered the new task in a way this app cannot read.')
 		return answer
 	}
-	private async startBackgroundRuns(client: RuntimeClient): Promise<void> {
+	/**
+	 * The person's answer to "also run tasks while Namzu is closed?". The answer is kept either way,
+	 * so it is asked once; only a yes installs the background service.
+	 */
+	async scheduleBackgroundAnswer(run: unknown): Promise<ScheduleActionAnswer | null> {
+		if (typeof run !== 'boolean') throw new Error('Invalid answer.')
 		const preference = this.options.scheduleBackground
-		if (!preference?.wanted() || !client.supportsScheduleServiceSwitch()) return
-		const service = readScheduleService(await client.request(SCHEDULE_METHODS.service, {}))
-		if (!service || service.installed || service.status !== 'not-installed') return
-		await client.request(SCHEDULE_SERVICE_SET_METHOD, { enabled: true })
+		preference?.remember(run)
+		if (!run) return { v: 1, ok: true, message: 'Tasks run while Namzu is open.' }
+		const answer = await this.scheduleServiceSet(true).catch(() => ({
+			v: 1 as const,
+			ok: false,
+			message: BACKGROUND_RUNS_FAILED,
+		}))
+		if (answer && !answer.ok) this.backgroundRunsProblem = answer.message
+		return answer
 	}
 	/** What a held or unconfirmed task will run, as the engine words it, with the token that confirms exactly that. */
 	async scheduleConfirmReview(id: unknown): Promise<ScheduleConfirmReviewAnswer | null> {
@@ -6661,6 +6815,132 @@ export class Operator {
 		const answer = readScheduleAction(await client.request(SCHEDULE_CONFIRM_METHOD, { id, token }))
 		if (!answer) throw new Error('Namzu answered the confirmation in a way this app cannot read.')
 		return answer
+	}
+	/** What changing a task would confirm, as the engine words it. Nothing is written. */
+	async scheduleEditReview(id: unknown, source: unknown): Promise<ScheduleEditReviewAnswer | null> {
+		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
+		if (!isScheduleEditSource(source)) throw new Error('Invalid change.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleEdit()) return null
+		const answer = readScheduleEditReview(
+			await client.request(SCHEDULE_EDIT_REVIEW_METHOD, { id, ...source }),
+		)
+		if (!answer) throw new Error('Namzu answered the change review in a way this app cannot read.')
+		return answer
+	}
+	/** Saves a reviewed change. Reached only from the person's click on the review's Save button. */
+	async scheduleEditSave(
+		id: unknown,
+		source: unknown,
+		token: unknown,
+		at: unknown,
+	): Promise<ScheduleActionAnswer | null> {
+		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
+		if (
+			!isScheduleEditSource(source) ||
+			typeof token !== 'string' ||
+			!/^[0-9a-f]{64}$/.test(token) ||
+			typeof at !== 'string' ||
+			at.length > 40
+		)
+			throw new Error('Invalid change.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleEdit()) return null
+		const answer = readScheduleAction(
+			await client.request(SCHEDULE_EDIT_SAVE_METHOD, { id, ...source, token, at }),
+		)
+		if (!answer) throw new Error('Namzu answered the change in a way this app cannot read.')
+		return answer
+	}
+	/** Discards a suggested or waiting change; the task itself is not touched. */
+	async scheduleEditDrop(id: unknown, source: unknown): Promise<ScheduleActionAnswer | null> {
+		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
+		if (!isScheduleEditSource(source) || 'changes' in source) throw new Error('Invalid change.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleEdit()) return null
+		const answer = readScheduleAction(
+			await client.request(SCHEDULE_EDIT_DROP_METHOD, { id, ...source }),
+		)
+		if (!answer) throw new Error('Namzu answered the change in a way this app cannot read.')
+		return answer
+	}
+	/** What a waiting scheduled run asks. Null where the engine cannot answer one. */
+	async scheduleAsk(id: unknown): Promise<ScheduleAskAnswer | null> {
+		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleAsk()) return null
+		const answer = readScheduleAsk(await client.request(SCHEDULE_ASK_METHOD, { id }))
+		if (!answer)
+			throw new Error('Namzu answered the waiting run question in a way this app cannot read.')
+		return answer
+	}
+	/**
+	 * The results scheduled tasks posted to a conversation. Null where the engine cannot say, and for
+	 * a conversation that is not Namzu's own, which no task reports to.
+	 */
+	async scheduleResults(sessionId: unknown): Promise<ScheduleResultsAnswer | null> {
+		if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 400)
+			throw new Error('Invalid conversation.')
+		const session = this.conversations.get(sessionId)
+		if (session?.view.palId || (session?.view.harness && session.view.harness !== 'namzu'))
+			return null
+		const client = await this.registry(false)
+		if (!client.supportsScheduleResults()) return null
+		const answer = readScheduleResults(
+			await client.request(SCHEDULE_RESULTS_METHOD, {
+				sessionId: session?.runtimeSessionId ?? sessionId,
+			}),
+		)
+		if (!answer)
+			throw new Error('Namzu answered the scheduled results in a way this app cannot read.')
+		return answer
+	}
+	/** The person's answer to a waiting run. Reached only from a click on its card. */
+	async scheduleAnswer(
+		id: unknown,
+		token: unknown,
+		answer: unknown,
+		feedback?: unknown,
+		later?: unknown,
+	): Promise<ScheduleActionAnswer | null> {
+		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
+		if (
+			typeof token !== 'string' ||
+			!/^[0-9a-f]{64}$/.test(token) ||
+			!isScheduleAnswer(answer) ||
+			(feedback !== undefined && typeof feedback !== 'string') ||
+			(later !== undefined &&
+				(typeof later !== 'string' || !/^[0-9a-f]{64}$/.test(later) || answer !== 'approve'))
+		)
+			throw new Error('Invalid answer.')
+		if (typeof feedback === 'string' && feedback.length > SCHEDULE_FEEDBACK_MAX)
+			return {
+				v: 1,
+				ok: false,
+				message: `Keep the note under ${SCHEDULE_FEEDBACK_MAX.toLocaleString('en-US')} characters.`,
+			}
+		const client = await this.registry(false)
+		if (!client.supportsScheduleAsk()) return null
+		const reply = readScheduleAction(
+			await client.request(SCHEDULE_ANSWER_METHOD, {
+				id,
+				token,
+				answer,
+				...(feedback ? { feedback } : {}),
+				...(later ? { later } : {}),
+			}),
+		)
+		if (!reply) throw new Error('Namzu answered in a way this app cannot read.')
+		return reply
+	}
+	async scheduleForget(id: unknown, key: unknown): Promise<ScheduleActionAnswer | null> {
+		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
+		if (typeof key !== 'string' || !/^[0-9a-f]{16}$/.test(key)) throw new Error('Invalid rule.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleAllowed()) return null
+		const reply = readScheduleAction(await client.request(SCHEDULE_FORGET_METHOD, { id, key }))
+		if (!reply) throw new Error('Namzu answered in a way this app cannot read.')
+		return reply
 	}
 	async hooksView(projectId?: unknown): Promise<HooksView | null> {
 		let client: RuntimeClient
@@ -8056,6 +8336,51 @@ export class Operator {
 			messages: existing.projection.messages,
 			partial: existing.projection.partial ?? false,
 			thread: { ...existing.projection, turnLedger: existing.turn.snapshot() },
+		}
+	}
+	/**
+	 * The scheduler writes to a scheduled run's conversation without this app hearing, so a
+	 * conversation already read is read again. Null where there is nothing to replace.
+	 */
+	async rereadScheduledConversation(
+		projectId: string,
+		sessionId: string,
+		waiting: unknown,
+	): Promise<{ messages: ChatMessage[]; partial: boolean; thread: ThreadState } | null> {
+		const session = this.conversations.get(sessionId)
+		// One not read yet is read whole when it is opened.
+		if (!session || session.view.projectId !== projectId || session.running || session.needsHistory)
+			return null
+		// A reply of the person's own that stopped here keeps its way on.
+		const { retry, retryNotice } = session.projection
+		if (
+			waiting !== true &&
+			(retry || (retryNotice && !/scheduled run is waiting/i.test(retryNotice)))
+		)
+			return null
+		const history = (await session.client.request('namzu/conversations/history', {
+			sessionId: session.runtimeSessionId,
+		})) as {
+			messages: ChatMessage[]
+			partial: boolean
+			work?: HistoryWorkSnapshot
+			usage?: unknown
+		}
+		if (this.conversations.get(sessionId) !== session || session.running) return null
+		session.projection = {
+			...seedStoredUsage(
+				restoreHistoryWork(emptyThread(), history.messages, history.work),
+				history.usage,
+			),
+			partial: history.partial,
+			...(waiting === true && retryNotice ? { retryNotice } : {}),
+		}
+		// A run that went on leaves the engine's own copy of the conversation behind.
+		if (waiting !== true) session.needsLoad = true
+		return {
+			messages: session.projection.messages,
+			partial: history.partial,
+			thread: { ...session.projection, turnLedger: session.turn.snapshot() },
 		}
 	}
 	/** Durable display does not require a provider context. Share the exact owned read with admission. */

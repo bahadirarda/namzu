@@ -59,7 +59,22 @@ export interface ScheduleWatchSpec {
 	readonly maxEventsPerHour: number
 }
 
-export type ScheduleSpec = ScheduleAtSpec | ScheduleEverySpec | ScheduleCronSpec | ScheduleWatchSpec
+/**
+ * No time at all: the job runs only when someone asks for it. The evaluator
+ * never finds an occurrence; a time box, a pause or a pending confirmation
+ * still apply as for any job. A host builds it itself: `parseScheduleSpec`
+ * does not read it, so words meant as a time never become "never".
+ */
+export interface ScheduleManualSpec {
+	readonly kind: 'manual'
+}
+
+export type ScheduleSpec =
+	| ScheduleAtSpec
+	| ScheduleEverySpec
+	| ScheduleCronSpec
+	| ScheduleWatchSpec
+	| ScheduleManualSpec
 
 /** A parsed cron expression: each field as the sorted set of values it allows. */
 export interface CronExpression {

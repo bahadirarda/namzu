@@ -24,6 +24,10 @@ export interface Chip {
 export const NEW_SCHEDULE_PROMPT =
 	'I want to set up a scheduled task. Ask me what it should do, which folder it works in and when it should run, then set it up so I can confirm it.'
 
+/** Why a task is held: what is saved is not what was confirmed. */
+export const HELD_REASON =
+	'The saved task was changed outside Namzu. Confirm it again before it runs.'
+
 /** The one status chip of a job. */
 export function statusChip(job: ScheduleJobSummaryAnswer): Chip {
 	switch (job.state) {
@@ -35,6 +39,12 @@ export function statusChip(job: ScheduleJobSummaryAnswer): Chip {
 					label: 'Paused: too many updates',
 					tone: 'warn',
 					title: 'What it watches changed too often, so it stopped itself.',
+				}
+			if (job.pausedBy === 'tool')
+				return {
+					label: 'Paused by Namzu',
+					tone: 'plain',
+					title: 'Namzu switched it off from a conversation. Turn it on when you are ready.',
 				}
 			if (job.pausedBy === 'run')
 				return {
@@ -53,8 +63,7 @@ export function statusChip(job: ScheduleJobSummaryAnswer): Chip {
 			return {
 				label: 'Held',
 				tone: 'bad',
-				title:
-					'A file in the folder that runs code changed. Confirm the task again before it runs.',
+				title: HELD_REASON,
 			}
 		case 'pending-confirmation':
 			return {
@@ -69,9 +78,66 @@ export function statusChip(job: ScheduleJobSummaryAnswer): Chip {
 	}
 }
 
+/** What a blocked task says: its chip, the sentence behind it and the way on. */
+export function blockedNotice(
+	job: ScheduleJobSummaryAnswer,
+): { chip: Chip; banner: string; line: string; review: boolean } | undefined {
+	const blocked = job.blocked
+	if (!blocked || (job.state !== 'active' && job.state !== 'paused')) return undefined
+	// The engine's line, without the words the banner has already said.
+	const why = blocked.detail?.replace(/^the gate could not start: /i, '').replace(/[.\s]+$/, '')
+	const because = why ? ` ${sentence(why)}.` : ''
+	switch (blocked.kind) {
+		case 'settings': {
+			const banner = `This folder’s Namzu settings changed since you confirmed the task${blocked.detail ? ` (${blocked.detail})` : ''}. It does not run until you confirm it again.`
+			return {
+				chip: { label: 'Settings changed', tone: 'bad', title: banner },
+				banner,
+				line: 'Folder settings changed. Review and confirm it.',
+				review: true,
+			}
+		}
+		case 'watch': {
+			if (blocked.confirm) {
+				const banner =
+					'The tool server this task watches changed since you confirmed it. It does not watch until you confirm it again.'
+				return {
+					chip: { label: 'Watch on hold', tone: 'bad', title: banner },
+					banner,
+					line: 'Its watched tool server changed. Review and confirm it.',
+					review: true,
+				}
+			}
+			const banner = `It is not watching right now.${because} Namzu keeps trying.`
+			return {
+				chip: { label: 'Watch on hold', tone: 'warn', title: banner },
+				banner,
+				line: 'Its watch is on hold.',
+				review: false,
+			}
+		}
+		case 'gate': {
+			const banner = `Its check could not start several times in a row, so it has not run.${because} Fix what the check needs, then press Run now.`
+			return {
+				chip: { label: 'Check cannot start', tone: 'bad', title: banner },
+				banner,
+				line: 'Its check cannot start.',
+				review: false,
+			}
+		}
+	}
+}
+
+/** The next time the task will run; none while a changed setting would stop that run. */
+export function nextRunAt(job: ScheduleJobSummaryAnswer): string | undefined {
+	return job.state === 'active' && job.blocked?.kind !== 'settings' ? job.nextFireAt : undefined
+}
+
 /** The small chips Namzu adds beside the status: what the task is made of, and what it needs. */
 export function extraChips(job: ScheduleJobSummaryAnswer): Chip[] {
 	const chips: Chip[] = []
+	const blocked = blockedNotice(job)
+	if (blocked) chips.push(blocked.chip)
 	if (job.activeRun?.status === 'awaiting-approval')
 		chips.push({
 			label: 'Waiting for you',
@@ -103,15 +169,16 @@ export function extraChips(job: ScheduleJobSummaryAnswer): Chip[] {
 export const isHiddenByDefault = (job: ScheduleJobSummaryAnswer): boolean =>
 	job.state === 'completed' || job.state === 'expired'
 
-/** A run waits for the person, or the last run failed: the sidebar shows a mark. */
+/** A run waits for the person, or the task stopped, or its last run failed: the sidebar shows a mark. */
 export function needsAttention(job: ScheduleJobSummaryAnswer): boolean {
 	if (isHiddenByDefault(job)) return false
 	if (job.activeRun?.status === 'awaiting-approval') return true
 	if (job.state === 'held') return true
-	return (
-		job.state === 'paused' &&
-		(job.pausedBy === 'auto-failure-streak' || job.pausedBy === 'auto-event-rate')
-	)
+	if (job.state === 'paused')
+		return job.pausedBy === 'auto-failure-streak' || job.pausedBy === 'auto-event-rate'
+	if (job.blocked) return true
+	// The last run is what there is to say until a later one succeeds.
+	return !job.activeRun && !!job.lastRun && NEEDS_LOOK.has(job.lastRun.status)
 }
 
 export function railMark(jobs: readonly ScheduleJobSummaryAnswer[] | undefined): boolean {
@@ -119,6 +186,8 @@ export function railMark(jobs: readonly ScheduleJobSummaryAnswer[] | undefined):
 }
 
 const FAILED = new Set(['failed', 'timed-out', 'blocked-config', 'check-failed', 'interrupted'])
+/** How a run can end that leaves something for the person to see. */
+const NEEDS_LOOK = new Set([...FAILED, 'needs-a-person', 'approval-expired'])
 
 /** Words for a run's status, and the tone of its chip. */
 export function runStatus(status: string): Chip {
@@ -276,10 +345,12 @@ export function metaLines(job: ScheduleJobSummaryAnswer, now: Date): MetaLine[] 
 		return [
 			{
 				icon: 'alert',
-				text: 'A file that runs code changed. Confirm it again.',
+				text: 'Changed outside Namzu. Confirm it again.',
 				tone: 'bad',
 			},
 		]
+	const blocked = blockedNotice(job)
+	if (blocked) lines.push({ icon: 'alert', text: blocked.line, tone: 'bad' })
 	if (job.activeRun?.status === 'awaiting-approval')
 		lines.push({
 			icon: 'alert',
@@ -289,13 +360,21 @@ export function metaLines(job: ScheduleJobSummaryAnswer, now: Date): MetaLine[] 
 			tone: 'warn',
 		})
 	else if (job.activeRun?.status === 'running') lines.push({ icon: 'clock', text: 'Running now' })
-	if (job.nextFireAt && job.state === 'active')
-		lines.unshift({ icon: 'clock', text: `Next run ${futureTime(job.nextFireAt, now)}` })
+	const next = nextRunAt(job)
+	if (next) lines.unshift({ icon: 'clock', text: `Next run ${futureTime(next, now)}` })
+	if (job.retryAt && !job.activeRun)
+		lines.unshift({
+			icon: 'clock',
+			text: `Trying again ${futureTime(job.retryAt, now)}: the last run stopped before doing anything`,
+		})
 	if (job.lastRun) {
-		const why =
+		let why =
 			(job.lastRun.status === 'skipped' || isLostRun(job.lastRun)) && job.lastRun.reason
 				? `, ${job.lastRun.reason}`
 				: ''
+		// A finished run has a reason only when a step was left out for want of an answer.
+		if (job.lastRun.status === 'completed' && job.lastRun.reason)
+			why = '. Nobody answered, so a step was left out.'
 		lines.push({
 			icon: FAILED.has(job.lastRun.status) ? 'alert' : 'check',
 			text: `Last run ${runWord(job.lastRun.status)} ${pastTime(job.lastRun.endedAt, now)}${why}`,
@@ -322,6 +401,8 @@ export function backgroundSwitch(
 	saved: boolean | undefined,
 ): BackgroundSwitch {
 	if (!service) return { on: saved ?? true, canRepair: false }
+	// Turning it on failed and left nothing installed: say why, not just an off switch.
+	if (service.problem) return { on: false, problem: service.problem, canRepair: true }
 	if (service.status === 'installed' && !service.waiting)
 		return {
 			on: true,
@@ -379,7 +460,10 @@ export function controlsFor(job: ScheduleJobSummaryAnswer): Controls {
 	const finished = isHiddenByDefault(job)
 	const confirmWhy = 'Confirm this task first.'
 	const busy = !!job.activeRun
-	const canRun = job.state === 'active'
+	// A run would only be stopped at the changed settings, so it is not offered.
+	const unconfirmed = job.blocked?.kind === 'settings'
+	// An off or finished task runs by hand where the engine says it can (still confirmed, not past its end).
+	const canRun = (job.state === 'active' || job.runsByHand === true) && !unconfirmed
 	return {
 		// Always drawn, so the action column lines up; the title says why it is off.
 		runNow: {
@@ -387,17 +471,20 @@ export function controlsFor(job: ScheduleJobSummaryAnswer): Controls {
 			disabled: !canRun || busy,
 			...(busy
 				? { why: 'A run is already going or waiting for you.' }
-				: job.state === 'held' || job.state === 'pending-confirmation'
+				: job.state === 'held' || job.state === 'pending-confirmation' || unconfirmed
 					? { why: confirmWhy }
-					: finished
-						? { why: 'This task has finished.' }
-						: !canRun
-							? { why: 'Turn the task on to run it.' }
-							: {}),
+					: canRun
+						? {}
+						: finished
+							? { why: 'This task has finished.' }
+							: { why: 'Turn the task on to run it.' }),
 		},
 		toggle:
 			job.state === 'active'
-				? { on: true, disabled: false, action: 'pause' }
+				? job.manual
+					? // Nothing to switch off: it never starts by itself.
+						{ on: true, disabled: true, why: 'This task runs only when you run it.' }
+					: { on: true, disabled: false, action: 'pause' }
 				: job.state === 'paused'
 					? { on: false, disabled: false, action: 'resume' }
 					: job.state === 'pending-confirmation'
@@ -578,15 +665,21 @@ const UNMATCHED = {
 
 /** The Details column: when, folder, permissions, gate, budget, failures, notices, model, made. */
 export function detailRows(job: ScheduleJobDetailAnswer, now: Date): DetailRow[] {
+	const upcoming = nextRunAt(job)
 	const rows: DetailRow[] = []
 	rows.push({
 		label: 'When',
 		lines: [
 			{ text: sentence(job.schedule) },
-			{
-				text: `${job.tz}${job.nextFireAt && job.state === 'active' ? ` · next ${futureTime(job.nextFireAt, now)}` : ''}`,
-				muted: true,
-			},
+			// No time of its own, so no time zone or next run to give.
+			...(job.manual
+				? []
+				: [
+						{
+							text: `${job.tz}${upcoming ? ` · next ${futureTime(upcoming, now)}` : ''}`,
+							muted: true,
+						},
+					]),
 		],
 	})
 	rows.push({
@@ -684,12 +777,21 @@ export function detailRows(job: ScheduleJobDetailAnswer, now: Date): DetailRow[]
 				},
 			],
 		})
-	const by = job.createdBy === 'tool' ? 'in a conversation' : 'in the terminal'
+	// An older engine does not say how; `tool` alone does not tell the form from a conversation.
+	const made = job.made ?? (job.createdBy === 'tool' ? undefined : 'terminal')
+	const by =
+		made === 'form'
+			? ' with the form'
+			: made === 'conversation'
+				? ' in a conversation'
+				: made === 'terminal'
+					? ' in the terminal'
+					: ''
 	rows.push({
 		label: 'Made',
 		lines: [
 			{
-				text: `Created ${by}, ${dayMonth(new Date(job.createdAt))}${job.confirmedAt ? `, confirmed ${sameDay(new Date(job.confirmedAt), new Date(job.createdAt)) ? 'that day' : dayMonth(new Date(job.confirmedAt))}` : ', not confirmed yet'}`,
+				text: `Created${by}, ${dayMonth(new Date(job.createdAt))}${job.confirmedAt ? `, confirmed ${sameDay(new Date(job.confirmedAt), new Date(job.createdAt)) ? 'that day' : dayMonth(new Date(job.confirmedAt))}` : ', not confirmed yet'}`,
 			},
 		],
 	})
@@ -719,19 +821,69 @@ export interface HistoryRow {
 	at: string
 }
 
+const SKIP_WORDS: Readonly<Record<string, string>> = {
+	'previous-run-active': 'The run before it was still going.',
+	'previous-run-awaiting-approval': 'The run before it was still waiting for you.',
+	paused: 'The task was switched off.',
+	'awaiting-confirmation': 'The task was waiting to be confirmed.',
+	'beyond-catch-up-window': 'Too long ago to make up.',
+	'one-shot-expired': 'Its one time was too long ago.',
+	'quota-hold': 'The model service had asked to wait.',
+	'job-expired': 'The task had reached its end date.',
+	'changed-after-asked': 'The task was changed before the run you asked for started.',
+}
+const MISSED_WORDS: Readonly<Record<string, string>> = {
+	'daemon-not-running': 'Namzu was not running.',
+	'machine-asleep': 'The computer was asleep.',
+	'clock-jumped-forward': 'The clock jumped forward.',
+}
+/** Who a history record names, as the person reading it knows them. */
+const CHANGED_BY: Readonly<Record<string, string>> = {
+	operator: 'you',
+	desktop: 'you',
+	'tool-confirmed': 'you',
+	tui: 'you in the terminal',
+	cli: 'you in the terminal',
+	'cli-tty': 'you in the terminal',
+	'cli-noninteractive': 'a terminal command',
+	tool: 'Namzu in a conversation',
+	run: 'its own run',
+	job: 'its own run',
+	daemon: 'Namzu',
+	scheduler: 'Namzu',
+	'auto-failure-streak': 'Namzu after repeated failures',
+	'auto-event-rate': 'Namzu after too many updates',
+}
+/** A code with dashes as words, starting with a capital. */
+const words = (code: string): string => sentence(code.replace(/-/g, ' '))
+const counted = (text: string, count: number): string =>
+	count > 1 ? `${text} (${count} times)` : text
+
 /** A history line: a status chip, what happened in a sentence, and when. */
 export function historyRow(entry: ScheduleHistoryEntryAnswer, now: Date): HistoryRow {
 	switch (entry.kind) {
 		case 'run': {
 			const chip = runStatus(entry.status)
+			const said =
+				// A finished run has a reason only when something was left undone: say both.
+				entry.status === 'completed' && entry.reason
+					? [entry.reason, entry.summary].filter(Boolean).join(' ')
+					: (entry.summary ??
+						entry.reason ??
+						entry.handedBack ??
+						(entry.trigger === 'manual' ? 'Run now' : ''))
 			return {
 				key: `run:${entry.runId}`,
 				chip,
-				text:
-					entry.summary ??
-					entry.reason ??
-					entry.handedBack ??
-					(entry.trigger === 'manual' ? 'Run now' : ''),
+				text: [
+					entry.retry ? `Retry ${entry.retry}.` : '',
+					said,
+					entry.retryAt
+						? `Another try was set for ${stamp(entry.retryAt, now).replace(/^(Today|Yesterday)/, (day) => day.toLowerCase())}.`
+						: '',
+				]
+					.filter(Boolean)
+					.join(' '),
 				at: stamp(entry.startedAt, now),
 			}
 		}
@@ -739,21 +891,21 @@ export function historyRow(entry: ScheduleHistoryEntryAnswer, now: Date): Histor
 			return {
 				key: `skip:${entry.at}`,
 				chip: { label: 'Skipped', tone: 'plain' },
-				text: entry.reason,
+				text: counted(SKIP_WORDS[entry.reason] ?? words(entry.reason), entry.count),
 				at: stamp(entry.at, now),
 			}
 		case 'missed':
 			return {
 				key: `missed:${entry.at}`,
 				chip: { label: 'Missed', tone: 'warn' },
-				text: entry.reason,
+				text: counted(MISSED_WORDS[entry.reason] ?? words(entry.reason), entry.count),
 				at: stamp(entry.at, now),
 			}
 		case 'job':
 			return {
 				key: `job:${entry.at}:${entry.action}`,
 				chip: { label: 'Changed', tone: 'plain' },
-				text: `${entry.action.replace(/-/g, ' ')} by ${entry.by}${entry.detail ? `: ${entry.detail}` : ''}`,
+				text: `${words(entry.action)} by ${CHANGED_BY[entry.by] ?? entry.by}${entry.detail ? `: ${entry.detail}` : ''}`,
 				at: stamp(entry.at, now),
 			}
 	}
@@ -761,7 +913,15 @@ export function historyRow(entry: ScheduleHistoryEntryAnswer, now: Date): Histor
 
 // -- the "Set up manually" form
 
-export type Frequency = 'once' | 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'custom'
+export type Frequency =
+	| 'once'
+	| 'hourly'
+	| 'daily'
+	| 'weekdays'
+	| 'weekly'
+	| 'monthly'
+	| 'manual'
+	| 'custom'
 
 export const FREQUENCIES: readonly { id: Frequency; label: string }[] = [
 	{ id: 'once', label: 'Once' },
@@ -770,6 +930,7 @@ export const FREQUENCIES: readonly { id: Frequency; label: string }[] = [
 	{ id: 'weekdays', label: 'Weekdays' },
 	{ id: 'weekly', label: 'Weekly' },
 	{ id: 'monthly', label: 'Monthly' },
+	{ id: 'manual', label: 'Only when I run it' },
 	{ id: 'custom', label: 'Custom' },
 ]
 
@@ -783,12 +944,25 @@ export const WEEKDAYS = [
 	'Saturday',
 ] as const
 
+/** Letters that decompose into no ASCII letter, and would otherwise turn into a dash. */
+const ASCII_LETTERS: Readonly<Record<string, string>> = {
+	ı: 'i',
+	ø: 'o',
+	ł: 'l',
+	đ: 'd',
+	ß: 'ss',
+	ẞ: 'ss',
+	æ: 'ae',
+	œ: 'oe',
+}
+
 /**
  * A task name as the engine writes it: lowercase letters, digits and dashes, starting with a letter or
  * a digit, at most 64 long. The person types a name in words; this is what is saved.
  */
 export function slugName(words: string): string {
 	return words
+		.replace(/[ıøłđßæœ]/gi, (letter) => ASCII_LETTERS[letter.toLowerCase()] ?? letter)
 		.normalize('NFKD')
 		.replace(/\p{M}+/gu, '')
 		.toLowerCase()
@@ -808,6 +982,7 @@ export function cronFor(options: {
 	date?: string
 }): string | undefined {
 	if (options.frequency === 'custom') return options.custom.trim() || undefined
+	if (options.frequency === 'manual') return 'manual'
 	if (options.frequency === 'hourly') return '0 * * * *'
 	const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(options.time.trim())
 	if (!match) return undefined
@@ -828,6 +1003,41 @@ export function cronFor(options: {
 		case 'monthly':
 			return `${minute} ${hour} 1 * *`
 	}
+}
+
+export interface WhenForm {
+	frequency: Frequency
+	time: string
+	weekday: number
+	date: string
+	custom: string
+}
+
+/**
+ * The form's controls for a schedule line the engine reads back: the control that would write the
+ * same line, or the line itself under Custom, so a schedule the form cannot express is never lost.
+ */
+export function formOfWhen(when: string, today: string): WhenForm {
+	const form: WhenForm = {
+		frequency: 'custom',
+		time: '09:00',
+		weekday: 1,
+		date: today,
+		custom: when,
+	}
+	if (when === 'manual') return { ...form, frequency: 'manual' }
+	if (when === '0 * * * *') return { ...form, frequency: 'hourly' }
+	const two = (n: string) => n.padStart(2, '0')
+	const once = /^at (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})$/.exec(when)
+	if (once?.[1] && once[2]) return { ...form, frequency: 'once', date: once[1], time: once[2] }
+	const cron = /^([0-5]?\d) ([01]?\d|2[0-3]) (\*|1) \* (\*|1-5|[0-6])$/.exec(when)
+	if (!cron) return form
+	const [, minute = '0', hour = '0', day = '*', week = '*'] = cron
+	const time = `${two(hour)}:${two(minute)}`
+	if (day === '1') return week === '*' ? { ...form, frequency: 'monthly', time } : form
+	if (week === '*') return { ...form, frequency: 'daily', time }
+	if (week === '1-5') return { ...form, frequency: 'weekdays', time }
+	return { ...form, frequency: 'weekly', time, weekday: Number(week) }
 }
 
 /** What the form still needs, in one plain line; undefined when it can be sent. */

@@ -1032,8 +1032,31 @@ const scheduleLookupOptions = {
 	'--home': { values: [] },
 }
 const scheduleLookup: SlashArgumentSpec = {
+	choices: ({ jobs }) => jobs ?? [],
 	options: scheduleLookupOptions,
 	next: { options: scheduleLookupOptions },
+}
+const scheduleHistory: SlashArgumentSpec = {
+	choices: ({ jobs }) => jobs ?? [],
+	options: scheduleLookupOptions,
+	next: { options: { ...scheduleLookupOptions, '--limit': { values: [], equals: true } } },
+}
+const scheduleEdit: SlashArgumentSpec = {
+	choices: ({ jobs }) => jobs ?? [],
+	options: scheduleLookupOptions,
+	next: {
+		options: {
+			...scheduleLookupOptions,
+			'--when': { values: [] },
+			'--prompt': { values: [] },
+			'--prompt-file': { values: [] },
+			'--expires': { values: ['never'] },
+			'--permissions': { values: ['read-only', 'edit-in-folder'] },
+			'--model': { values: [] },
+			'--notify-finished': { values: ['true', 'false'] },
+			'--pending': {},
+		},
+	},
 }
 const toggleSettings = ['triggers', 'motion', 'recap', 'tips', 'showTurnDuration']
 const configBranches: Readonly<Record<string, SlashArgumentSpec>> = {
@@ -1349,27 +1372,56 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	{
 		name: 'schedule',
 		argumentSpec: {
-			choices: ['list', 'help', 'confirm', 'pause', 'resume', 'run', 'remove', 'add'],
+			choices: [
+				'list',
+				'help',
+				'show',
+				'history',
+				'edit',
+				'pending',
+				'confirm',
+				'pause',
+				'resume',
+				'run',
+				'remove',
+				'disallow',
+				'add',
+			],
 			after: {
+				show: scheduleLookup,
+				history: scheduleHistory,
+				edit: scheduleEdit,
+				pending: {
+					choices: ['show', 'apply', 'drop'],
+					next: scheduleLookup,
+				},
 				confirm: scheduleLookup,
 				pause: scheduleLookup,
 				resume: scheduleLookup,
 				run: scheduleLookup,
 				remove: scheduleLookup,
+				disallow: scheduleLookup,
 			},
 		},
 		modelRun: byForm('confirm', (args) =>
 			args.length === 0 || args[0] === 'list' ? 'run' : 'confirm',
 		),
 		immediate: true,
-		description: 'Scheduled jobs that run while namzu is closed: list, confirm, pause, run, add.',
+		description:
+			'Scheduled jobs that run while namzu is closed: list, open, edit, pause, run, add.',
 		help: {
 			usage: [
 				'/schedule',
+				'/schedule list',
+				'/schedule show|history <job>',
+				'/schedule edit <job> --when "every 2h" | --prompt "…" [--pending]',
+				'/schedule pending show|apply|drop <job>',
 				'/schedule confirm|pause|resume|run|remove <job>',
+				'/schedule disallow <job> [<number>]',
 				'/schedule add <name> "<when>" <read-only|edit-in-folder> <prompt…>',
 			],
 			details: [
+				'/schedule alone opens a screen to move through your jobs; /schedule list prints them.',
 				'A run waiting for your approval is answered with /resume of its conversation in its folder.',
 				'The scheduler itself is installed with `namzu schedule service install`.',
 			],

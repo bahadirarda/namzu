@@ -52,11 +52,11 @@ import {
 import { resolveSessionTarget } from '../session-target.js'
 import { appendHistory, readHistory } from '../store/history.js'
 import { createJob, findJob, updateJob } from '../store/jobs.js'
-import { readState, restartFailureStreak } from '../store/state.js'
+import { TIME_OVER_NOTE, readState, restartFailureStreak } from '../store/state.js'
 import { storedScheduleTimeZone } from '../time-zone.js'
 import type { ScheduleJob, ScheduleRunKind, SessionDelivery } from '../types.js'
 import { visibleScheduleMessage } from '../visible-source.js'
-import { folderMcpServers } from '../watch/connector.js'
+import { folderMcpServers, movedWatchPin } from '../watch/connector.js'
 import { describeServer, serverSpecDigest } from '../watch/server.js'
 import {
 	type ParsedArgs,
@@ -128,7 +128,7 @@ export const ADD_FLAGS = [
 ] as const
 
 /** The edit flags that take no value, for staging an edit for later. */
-const EDIT_BOOLEANS: ReadonlySet<string> = new Set(
+export const EDIT_BOOLEANS: ReadonlySet<string> = new Set(
 	ADD_FLAGS.filter((f) => f.endsWith('!')).map((f) => f.slice(0, -1)),
 )
 
@@ -761,9 +761,14 @@ function requestFrom(
 				? { pauseAfterFailures: base.failurePolicy.pauseAfterFailures }
 				: {}),
 		...(approval !== undefined
-			? { approvalTtlMs: approval }
+			? { approvalTtlMs: approval, approvalTtlChosen: true }
 			: base
-				? { approvalTtlMs: base.approvalTtlMs }
+				? {
+						approvalTtlMs: base.approvalTtlMs,
+						...(base.approvalTtlChosen !== undefined
+							? { approvalTtlChosen: base.approvalTtlChosen }
+							: {}),
+					}
 				: {}),
 		createdBy: base?.createdBy ?? { surface: 'cli' },
 		allowUnattendedHost: has(args, 'allow-unattended-host'),
@@ -925,7 +930,14 @@ export async function addCommand(ctx: CommandContext, argv: readonly string[]): 
 			action: 'created',
 			by: surface,
 		})
-		if (job.state === 'pending-confirmation') {
+		if (job.state === 'expired') {
+			ctx.formatter.print({
+				text: `Created ${job.name} (expired). ${TIME_OVER_NOTE}`,
+				id: job.id,
+				name: job.name,
+				state: job.state,
+			})
+		} else if (job.state === 'pending-confirmation') {
 			ctx.formatter.print({
 				text: `Created ${job.name}, held until confirmed: run \`namzu schedule confirm ${job.name}\` on a terminal, or confirm it in the TUI with /schedule.`,
 				id: job.id,
@@ -983,7 +995,7 @@ function deliveryWaiverLines(paths: SchedulePaths, job: ScheduleJob): string[] {
 export function confirmationReview(
 	paths: SchedulePaths,
 	current: ScheduleJob,
-): { sections: string[]; warning?: string } {
+): { sections: string[]; warning?: string; watch?: ScheduleJob['watch'] } {
 	if (
 		!current.delivery &&
 		pendingSourceRunIds(paths, current.id).some(
@@ -993,17 +1005,32 @@ export function confirmationReview(
 		throw new JobRequestError(
 			'a pending source result has not been reviewed for waiver; run schedule edit with --delivery none again',
 		)
-	return confirmationSections(paths, current, [
+	// A watched server whose definition changed is shown, and pinned, as it is now: confirming with
+	// the old pin would leave the watch on hold for good.
+	const watch = movedWatchPin(current)
+	const shown = confirmationSections(paths, watch ? { ...current, watch } : current, [
 		...changesSinceConfirmed(readHistory(paths, current.id)),
 		...deliveryWaiverLines(paths, current),
 	])
+	return watch ? { ...shown, watch } : shown
 }
 
-/** Records a person's confirmation made in Desktop: the same update the terminal and the TUI make. */
-export function confirmJobFromDesktop(paths: SchedulePaths, current: ScheduleJob): ScheduleJob {
+/**
+ * Records a person's confirmation made in Desktop: the same update the terminal and the TUI make.
+ * `watch` is the server pin the review showed, when it differs from the stored one.
+ */
+export function confirmJobFromDesktop(
+	paths: SchedulePaths,
+	current: ScheduleJob,
+	watch?: ScheduleJob['watch'],
+): ScheduleJob {
 	const now = new Date()
 	const next = updateJob(paths, current.id, current.revision, (job) =>
-		confirmJob(job, 'desktop', now, { paths }),
+		// Confirming is not switching on: a task that was off stays off.
+		confirmJob(watch ? { ...job, watch } : job, 'desktop', now, {
+			paused: job.state === 'paused',
+			paths,
+		}),
 	)
 	restartFailureStreak(paths, next.id)
 	appendHistory(paths, next.id, {
@@ -1042,6 +1069,126 @@ export function editedJobFrom(
 	return editedJob(current, rebuilt)
 }
 
+/** A job built from an edit's flags, checked, and not saved yet. */
+export interface BuiltEdit {
+	readonly candidate: ScheduleJob
+	/** The edit drops the result delivery (`--delivery none`). */
+	readonly detaching: boolean
+	/** Pending source results the person waives by confirming a detach. */
+	readonly waiverRunIds: readonly string[]
+}
+
+/**
+ * What `current` would become under these edit flags, with the refusals an edit has: a proposal
+ * made on an older revision, staging with nothing running, detaching a run that has not reported.
+ * Writes nothing. `schedule edit` and `/schedule edit` both start here.
+ */
+export async function buildEdit(
+	paths: SchedulePaths,
+	config: Pick<NamzuCliConfig, 'limits'>,
+	current: ScheduleJob,
+	args: ParsedArgs,
+	now: Date,
+): Promise<BuiltEdit> {
+	// A proposal is accepted against the revision it was made on: if the job moved between the
+	// person's look and this read, nothing is saved.
+	const expected = flag(args, 'expect-revision')
+	if (expected !== undefined && Number(expected) !== current.revision)
+		throw new JobRequestError(
+			`${current.name} was edited since (it is at revision ${current.revision}, not ${expected}); look at it again`,
+		)
+	const detaching = flag(args, 'delivery') === 'none'
+	const staging = has(args, 'pending')
+	const stateAtReview = readState(paths, current.id)
+	if (staging && !stateAtReview.activeRun)
+		throw new JobRequestError(
+			`${current.name} has no run in progress; edit it now, without --pending`,
+		)
+	// A staged edit is judged again when it is applied, so what a run in progress means for
+	// detaching is decided then, not now.
+	if (!staging && detaching && stateAtReview.activeRun?.delivery)
+		throw new JobRequestError(
+			'wait for the source-bound run to finish before removing delivery; its result has not been reviewed yet',
+		)
+	const waiverRunIds = detaching ? pendingSourceRunIds(paths, current.id) : []
+	if (!staging && detaching && !current.delivery && waiverRunIds.length === 0)
+		throw new JobRequestError('this job has no source binding or pending source result to detach')
+	const session = await sessionFromFlag(args, paths, current)
+	const rebuilt = buildJob(requestFrom(args, current.name, current, waiverRunIds, session), {
+		paths,
+		config,
+		now,
+		jobId: current.id,
+	})
+	return { candidate: editedJob(current, rebuilt), detaching, waiverRunIds }
+}
+
+/** What the person is told an edit changes, together with what changed since the last confirmation. */
+export function editChanges(
+	paths: SchedulePaths,
+	current: ScheduleJob,
+	candidate: ScheduleJob,
+	now: Date,
+): string[] {
+	const view = (job: ScheduleJob) =>
+		confirmationView(
+			job,
+			compileJobPolicy(job.permissions, {
+				layers: readPermissionLayers({
+					cwd: job.folder.canonical,
+					env: { ...process.env, NAMZU_HOME: paths.home },
+					...(job.workspace === 'none' ? { includeProject: false } : {}),
+				}),
+				namzuHome: paths.home,
+			}),
+			now,
+		)
+	return [
+		...changesSinceConfirmed(readHistory(paths, current.id)),
+		...describeChanges(view(current), view(candidate)),
+		...deliveryWaiverLines(paths, candidate),
+	]
+}
+
+/**
+ * Save an edit a person confirmed. A task that was switched off stays off unless `paused` says
+ * otherwise. Throws when the job, or a result the edit waives, moved during the review.
+ */
+export function saveEdit(
+	paths: SchedulePaths,
+	current: ScheduleJob,
+	built: BuiltEdit,
+	changes: readonly string[],
+	surface: Parameters<typeof confirmJob>[1],
+	now: Date,
+	options: { readonly paused?: boolean } = {},
+): ScheduleJob {
+	if (built.detaching) {
+		const latest = readState(paths, current.id)
+		if (
+			latest.activeRun?.delivery ||
+			JSON.stringify(pendingSourceRunIds(paths, current.id)) !== JSON.stringify(built.waiverRunIds)
+		)
+			throw new JobRequestError(
+				'a source-bound run or result changed during review; review the edit again',
+			)
+	}
+	const paused = options.paused ?? current.state === 'paused'
+	const next = updateJob(paths, current.id, current.revision, () =>
+		confirmJob(built.candidate, surface, now, { paused, paths }),
+	)
+	restartFailureStreak(paths, next.id)
+	appendHistory(paths, next.id, {
+		v: 1,
+		kind: 'job',
+		at: now.toISOString(),
+		action: 'edited',
+		by: surface,
+		...(changes.length > 0 ? { changes: [...changes] } : {}),
+	})
+	return next
+}
+
 export async function editCommand(ctx: CommandContext, argv: readonly string[]): Promise<number> {
 	const args = parseArgs(argv, [...ADD_FLAGS, 'pending!', 'expect-revision'])
 	if (rejectExtraArguments(ctx, args, 1)) return EXIT_USAGE
@@ -1057,87 +1204,19 @@ export async function editCommand(ctx: CommandContext, argv: readonly string[]):
 	const paths = pathsFor(args)
 	try {
 		const current = findJob(paths, args.positionals[0])
-		// A proposal is accepted against the revision it was made on: if the job moved between the
-		// person's look and this read, nothing is saved.
-		const expected = flag(args, 'expect-revision')
-		if (expected !== undefined && Number(expected) !== current.revision)
-			throw new JobRequestError(
-				`${current.name} was edited since (it is at revision ${current.revision}, not ${expected}); look at it again`,
-			)
-		const detaching = flag(args, 'delivery') === 'none'
-		const staging = has(args, 'pending')
-		const stateAtReview = readState(paths, current.id)
-		if (staging && !stateAtReview.activeRun)
-			throw new JobRequestError(
-				`${current.name} has no run in progress; edit it now, without --pending`,
-			)
-		// A staged edit is judged again when it is applied, so what a run in progress means for
-		// detaching is decided then, not now.
-		if (!staging && detaching && stateAtReview.activeRun?.delivery)
-			throw new JobRequestError(
-				'wait for the source-bound run to finish before removing delivery; its result has not been reviewed yet',
-			)
-		const waiverRunIds = detaching ? pendingSourceRunIds(paths, current.id) : []
-		if (!staging && detaching && !current.delivery && waiverRunIds.length === 0)
-			throw new JobRequestError('this job has no source binding or pending source result to detach')
 		const now = new Date()
-		const session = await sessionFromFlag(args, paths, current)
-		const rebuilt = buildJob(requestFrom(args, current.name, current, waiverRunIds, session), {
-			paths,
-			config: ctx.config,
-			now,
-			jobId: current.id,
-		})
-		const candidate = editedJob(current, rebuilt)
-		if (staging) return await stageEdit(ctx, paths, current, args, now, editCommand, EDIT_BOOLEANS)
-		const view = (job: ScheduleJob) =>
-			confirmationView(
-				job,
-				compileJobPolicy(job.permissions, {
-					layers: readPermissionLayers({
-						cwd: job.folder.canonical,
-						env: { ...process.env, NAMZU_HOME: paths.home },
-						...(job.workspace === 'none' ? { includeProject: false } : {}),
-					}),
-					namzuHome: paths.home,
-				}),
-				now,
-			)
-		const changes = [
-			...changesSinceConfirmed(readHistory(paths, current.id)),
-			...describeChanges(view(current), view(candidate)),
-			...deliveryWaiverLines(paths, candidate),
-		]
-		const surface = await confirmOnTerminal(ctx, paths, candidate, args, 'save', changes)
+		const built = await buildEdit(paths, ctx.config, current, args, now)
+		if (has(args, 'pending'))
+			return await stageEdit(ctx, paths, current, args, now, editCommand, EDIT_BOOLEANS)
+		const changes = editChanges(paths, current, built.candidate, now)
+		const surface = await confirmOnTerminal(ctx, paths, built.candidate, args, 'save', changes)
 		if (surface === null) {
 			ctx.formatter.info('Not changed.')
 			return 1
 		}
-		if (detaching) {
-			const latest = readState(paths, current.id)
-			if (
-				latest.activeRun?.delivery ||
-				JSON.stringify(pendingSourceRunIds(paths, current.id)) !== JSON.stringify(waiverRunIds)
-			)
-				throw new JobRequestError(
-					'a source-bound run or result changed during review; review the edit again',
-				)
-		}
-		const wasPaused = current.state === 'paused'
-		const next = updateJob(paths, current.id, current.revision, () =>
-			confirmJob(candidate, surface, now, { paused: wasPaused, paths }),
-		)
-		restartFailureStreak(paths, next.id)
-		appendHistory(paths, next.id, {
-			v: 1,
-			kind: 'job',
-			at: now.toISOString(),
-			action: 'edited',
-			by: surface,
-			...(changes.length > 0 ? { changes } : {}),
-		})
+		const next = saveEdit(paths, current, built, changes, surface, now)
 		ctx.formatter.print({
-			text: `Saved ${next.name} (${next.state}).`,
+			text: `Saved ${next.name} (${next.state}).${next.state === 'expired' ? ` ${TIME_OVER_NOTE}` : ''}`,
 			id: next.id,
 			state: next.state,
 		})
@@ -1181,7 +1260,11 @@ export async function confirmCommand(
 			throw new JobRequestError(
 				'a pending source result has not been reviewed for waiver; run schedule edit with --delivery none again',
 			)
-		const surface = await confirmOnTerminal(ctx, paths, current, args, 'confirm', [
+		// A watched server whose definition changed is shown, and pinned, as it is now: confirming
+		// with the old pin would leave the watch on hold.
+		const watch = movedWatchPin(current)
+		const shown = watch ? { ...current, watch } : current
+		const surface = await confirmOnTerminal(ctx, paths, shown, args, 'confirm', [
 			...changesSinceConfirmed(readHistory(paths, current.id)),
 			...deliveryWaiverLines(paths, current),
 		])
@@ -1191,7 +1274,10 @@ export async function confirmCommand(
 		}
 		const now = new Date()
 		const next = updateJob(paths, current.id, current.revision, (job) =>
-			confirmJob(job, 'cli-tty', now, { paused: has(args, 'paused'), paths }),
+			confirmJob(watch ? { ...job, watch } : job, 'cli-tty', now, {
+				paused: has(args, 'paused'),
+				paths,
+			}),
 		)
 		restartFailureStreak(paths, next.id)
 		appendHistory(paths, next.id, {
@@ -1202,7 +1288,7 @@ export async function confirmCommand(
 			by: 'cli-tty',
 		})
 		ctx.formatter.print({
-			text: `Confirmed ${next.name} (${next.state}).`,
+			text: `Confirmed ${next.name} (${next.state}).${next.state === 'expired' ? ` ${TIME_OVER_NOTE}` : ''}`,
 			state: next.state,
 		})
 		return EXIT_OK

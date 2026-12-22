@@ -12,7 +12,7 @@ import type {
 } from '../../integrations/mcp/servers.js'
 import type { ScheduleJob } from '../types.js'
 import type { WatchConnector } from './hub.js'
-import { serverSpecDigest } from './server.js'
+import { describeServer, serverSpecDigest } from './server.js'
 
 /** How long one read of the watched resource may take before it counts as unreadable. */
 export const WATCH_READ_TIMEOUT_MS = 30_000
@@ -26,6 +26,28 @@ export interface McpWatchConnectorDependencies {
 /** The servers a folder's configuration declares, as a job there would be given them. */
 export function folderMcpServers(folder: string): McpServersConfig | undefined {
 	return loadConfig({ cwd: folder }).mcpServers as McpServersConfig | undefined
+}
+
+/**
+ * The pin a watch would get today, when the server the folder now defines under that name is not the
+ * one that was confirmed. Undefined when it is the same one, and when what is there cannot be watched
+ * (gone, unreadable, or asking for approval before use), so that such a server is never pinned.
+ */
+export function movedWatchPin(
+	job: ScheduleJob,
+	servers: (folder: string) => McpServersConfig | undefined = folderMcpServers,
+): ScheduleJob['watch'] | undefined {
+	if (job.schedule.kind !== 'watch' || !job.watch) return undefined
+	let definition: McpServerSpec | undefined
+	try {
+		definition = servers(job.folder.canonical)?.[job.schedule.server]
+	} catch {
+		return undefined
+	}
+	if (!definition || definition.requireApproval) return undefined
+	const serverDigest = serverSpecDigest(definition)
+	if (serverDigest === job.watch.serverDigest) return undefined
+	return { serverDigest, serverSummary: describeServer(definition) }
 }
 
 export function mcpWatchConnector(deps: McpWatchConnectorDependencies = {}): WatchConnector {

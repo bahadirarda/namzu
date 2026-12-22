@@ -71,7 +71,7 @@ const RUN_ENDINGS: Readonly<Record<SourceDelivery['status'], string>> = {
 	completed: END_WORDS.finished,
 	failed: END_WORDS.failed,
 	'awaiting-approval': 'is waiting for your approval',
-	'approval-expired': 'stopped waiting for approval',
+	'approval-expired': 'stopped unanswered',
 	interrupted: 'was interrupted',
 	'timed-out': 'timed out',
 	'blocked-config': 'could not start because its settings need attention',

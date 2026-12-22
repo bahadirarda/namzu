@@ -38,6 +38,9 @@ export function configPlacement(d: ConfigSettingDescriptor): {
 	}
 }
 
+/** Engine settings this app's own switches write (the two sleep switches), so no second row. */
+const SET_BY_APP_SWITCH: readonly string[] = ['keepAwake.scheduledRuns', 'keepAwake.onBattery']
+
 /** The engine rows of a page, in the order the page draws them. */
 export function configSettingsFor(
 	view: ConfigSettingsView | undefined,
@@ -45,7 +48,12 @@ export function configSettingsFor(
 ): ConfigSettingDescriptor[] {
 	if (!view) return []
 	return view.descriptors
-		.filter((d) => configPlacement(d).section === section && isShown(d, view))
+		.filter(
+			(d) =>
+				configPlacement(d).section === section &&
+				!SET_BY_APP_SWITCH.includes(d.path) &&
+				isShown(d, view),
+		)
 		.map((d, index) => ({ d, index }))
 		.sort((a, b) => configPlacement(a.d).order - configPlacement(b.d).order || a.index - b.index)
 		.map((item) => item.d)
@@ -414,6 +422,7 @@ export function configSearchEntries(view: ConfigSettingsView | undefined): Setti
 			(d) =>
 				CONFIG_GROUP_SECTIONS.includes(configPlacement(d).section) &&
 				!OWN_ROW_CONFIG_PATHS.includes(d.path) &&
+				!SET_BY_APP_SWITCH.includes(d.path) &&
 				isShown(d, view),
 		)
 		.map((d) => {

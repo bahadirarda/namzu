@@ -235,6 +235,21 @@
       "namzu/schedule/confirm/review",
       "namzu/schedule/confirm"
     ],
+    "scheduleAsk": [
+      "namzu/schedule/ask",
+      "namzu/schedule/answer"
+    ],
+    "scheduleAllowed": [
+      "namzu/schedule/allowed/remove"
+    ],
+    "scheduleEdit": [
+      "namzu/schedule/edit/review",
+      "namzu/schedule/edit/save",
+      "namzu/schedule/edit/drop"
+    ],
+    "scheduleResults": [
+      "namzu/schedule/results"
+    ],
     "standingInstructions": [
       "namzu/instructions/get",
       "namzu/instructions/set"
@@ -769,16 +784,19 @@
           "SCHEDULE_JOBS_MAX": "31dd869e65f3d8c0",
           "SCHEDULE_HISTORY_MAX": "5465099b6c20502b",
           "ScheduleStateCode": "104a87f028d00b77",
-          "ScheduleLastRunAnswer": "61c40e4185572d9d",
-          "ScheduleJobSummaryAnswer": "8f2dd81aef86cde7",
+          "ScheduleLastRunAnswer": "a83594dc4bd5cb39",
+          "ScheduleBlockedAnswer": "0ebcc8c626c4faac",
+          "ScheduleJobSummaryAnswer": "8794c9d08846f7ee",
           "ScheduleProblemAnswer": "d8ea9f18a81eeb7c",
           "ScheduleJobsAnswer": "ff121f5486a1b1f6",
-          "ScheduleJobDetailAnswer": "2d5d4bc2220e9de8",
+          "ScheduleJobDetailAnswer": "0e12a48e5f84ba6d",
           "ScheduleJobAnswer": "e85950029de50528",
-          "ScheduleHistoryEntryAnswer": "3d88d851f588e1ab",
+          "ScheduleHistoryEntryAnswer": "b6cca61ab484856f",
           "ScheduleHistoryAnswer": "78476d665b5a4321",
           "ScheduleServiceStatus": "ab5d40c4dad9ebca",
-          "ScheduleServiceAnswer": "4cb92ae909656b7d"
+          "ScheduleResultAnswer": "eac30609b47f3f9f",
+     "ScheduleResultsAnswer": "9d0599e9d3c9a876",
+     "ScheduleServiceAnswer": "2f10c827ce7c3e62"
         },
         "names": [
           "SCHEDULE_JOB_ID",
@@ -786,6 +804,7 @@
           "SCHEDULE_HISTORY_MAX",
           "ScheduleStateCode",
           "ScheduleLastRunAnswer",
+          "ScheduleBlockedAnswer",
           "ScheduleJobSummaryAnswer",
           "ScheduleProblemAnswer",
           "ScheduleJobsAnswer",
@@ -794,7 +813,9 @@
           "ScheduleHistoryEntryAnswer",
           "ScheduleHistoryAnswer",
           "ScheduleServiceStatus",
-          "ScheduleServiceAnswer"
+          "ScheduleServiceAnswer",
+          "ScheduleResultAnswer",
+          "ScheduleResultsAnswer"
         ]
       },
       "src/commands/desktop-host-schedule-actions.ts": {
@@ -804,6 +825,44 @@
         },
         "names": [
           "ScheduleActionAnswer"
+        ]
+      },
+      "src/commands/desktop-host-schedule-ask.ts": {
+        "mirroredBy": "packages/desktop/src/shared/schedule-protocol.ts",
+        "digests": {
+          "SCHEDULE_ASK_METHOD": "4217eaa8148504e7",
+          "SCHEDULE_FORGET_METHOD": "d23e5ba1d1803fd4",
+          "SCHEDULE_ANSWER_METHOD": "0614772f0326aa25",
+          "SCHEDULE_ANSWERS": "47d2c58b9d56495b",
+          "SCHEDULE_FEEDBACK_MAX": "4738d95be114c614",
+          "ScheduleAsk": "4812811a4d9620ed",
+          "ScheduleAskAnswer": "de7269339776c9a3"
+        },
+        "names": [
+          "SCHEDULE_ASK_METHOD",
+          "SCHEDULE_FORGET_METHOD",
+          "SCHEDULE_ANSWER_METHOD",
+          "SCHEDULE_ANSWERS",
+          "SCHEDULE_FEEDBACK_MAX",
+          "ScheduleAsk",
+          "ScheduleAskAnswer"
+        ]
+      },
+      "src/commands/desktop-host-schedule-edit.ts": {
+        "mirroredBy": "packages/desktop/src/shared/schedule-protocol.ts",
+        "digests": {
+          "SCHEDULE_EDIT_REVIEW_METHOD": "c952dcb6f6ba7600",
+          "SCHEDULE_EDIT_SAVE_METHOD": "63b942588426e6e4",
+          "SCHEDULE_EDIT_DROP_METHOD": "f212efcc13971653",
+          "ScheduleEditChanges": "76e354453976fe57",
+          "ScheduleEditReviewAnswer": "51703ba8e9ae8d0e"
+        },
+        "names": [
+          "SCHEDULE_EDIT_REVIEW_METHOD",
+          "SCHEDULE_EDIT_SAVE_METHOD",
+          "SCHEDULE_EDIT_DROP_METHOD",
+          "ScheduleEditChanges",
+          "ScheduleEditReviewAnswer"
         ]
       }
     }

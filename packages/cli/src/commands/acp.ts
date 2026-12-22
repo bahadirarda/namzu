@@ -209,6 +209,7 @@ import {
 } from '../permissions/rules.js'
 import type { PermissionSettings } from '../permissions/settings.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
+import { waitingRunOf } from '../schedule/park.js'
 import { schedulePaths } from '../schedule/paths.js'
 import { SCHEDULE_CARD_CAPABILITY } from '../schedule/review-card.js'
 import { readRunModel } from '../schedule/store/run-model.js'
@@ -246,6 +247,7 @@ import {
 import { withCliHarnesses } from './acp-harness.js'
 import {
 	type ProviderRetryStatus,
+	SCHEDULED_RUN_WAITS,
 	readProviderRetryStatus,
 	settleTurnOfGoneHost,
 } from './acp-provider-retry.js'
@@ -4412,6 +4414,9 @@ export function createCliAcpRuntime(
 			if (!active?.paused || (turnId !== undefined && active.turnId !== turnId))
 				throw new Error('This conversation has no paused turn to close. Open it again.')
 			const pausedTurn = active.turnId
+			// Stopping a scheduled run's wait is an answer to the run, given on its card.
+			if (waitingRunOf(record.conversations.paths.home, target.sessionId))
+				throw new Error(SCHEDULED_RUN_WAITS)
 			const pause = facts?.latestPause(pausedTurn)
 			const handoff = pause?.handoff !== undefined
 			if (!pause || (!handoff && !pause.providerError))

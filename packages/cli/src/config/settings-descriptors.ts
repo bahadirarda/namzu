@@ -2393,6 +2393,32 @@ const DECLARED: readonly SettingDescriptor[] = [
 		{ group: 'learning-skills', keywords: ['suggest min tool calls', 'tool calls'], default: 6 },
 	),
 	d(
+		'keepAwake.scheduledRuns',
+		'agent',
+		'Keep computer awake during scheduled tasks',
+		'Stop the computer from going to sleep on its own while a scheduled task is working. A sleeping computer runs nothing.',
+		on,
+		{
+			group: 'scheduled-tasks',
+			keywords: ['sleep', 'idle', 'power', 'caffeinate', 'keep awake'],
+			default: true,
+			appliesWhen: 'now',
+		},
+	),
+	d(
+		'keepAwake.onBattery',
+		'agent',
+		'Keep awake on battery during scheduled tasks',
+		'Hold off sleep on battery power too. Needs keeping awake during scheduled tasks.',
+		on,
+		{
+			group: 'scheduled-tasks',
+			keywords: ['sleep', 'battery', 'unplugged', 'laptop', 'power'],
+			default: true,
+			appliesWhen: 'now',
+		},
+	),
+	d(
 		'schedule.maxConcurrentRuns',
 		'agent',
 		'Scheduled tasks at once',

@@ -510,6 +510,12 @@ export function describeBlockedRetry(notice: string): FriendlyFailure {
 			text: 'Namzu is still finishing the last reply. Give it a moment.',
 			actions: [],
 		}
+	if (/scheduled run is waiting for you/i.test(notice))
+		return {
+			kind: 'busy',
+			text: 'This scheduled run is waiting for you. Answer it on its card here or on the Scheduled page.',
+			actions: [],
+		}
 	if (/recorded human decision|recorded decision/i.test(notice))
 		return {
 			kind: 'busy',

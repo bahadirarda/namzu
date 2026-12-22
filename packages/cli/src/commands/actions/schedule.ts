@@ -7,7 +7,11 @@ const SERVICE_FLAG: ActionFlag = {
 const JSON_FLAG: ActionFlag = { flag: '--json', description: 'Print JSON instead of text.' }
 
 const JOB_OPTIONS: readonly ActionFlag[] = [
-	{ flag: '--when <spec>', description: '"every 30m", a cron line, "at 09:00" or "in 2h".' },
+	{
+		flag: '--when <spec>',
+		description:
+			'"every 30m", a cron line, "at 09:00", "in 2h" or "manual" (only when you run it).',
+	},
 	{
 		flag: '--permissions <preset|file.json>',
 		description: 'What the job may do: read-only, edit-in-folder or a JSON permission set.',
@@ -61,7 +65,10 @@ const JOB_OPTIONS: readonly ActionFlag[] = [
 		description:
 			'How long the run’s helpers get to save their work before they are stopped, e.g. 30s (0 stops them at once).',
 	},
-	{ flag: '--approval-ttl <time>', description: 'How long a parked call waits for you, e.g. 7d.' },
+	{
+		flag: '--approval-ttl <time>',
+		description: 'How long a call waits for you before it is declined, e.g. 2h (the default).',
+	},
 	{ flag: '--keep-sessions <n>', description: 'How many run conversations to keep.' },
 	{
 		flag: '--pause-after-failures <n>',
@@ -205,6 +212,14 @@ export const SCHEDULE_ACTIONS: readonly ActionHelp[] = [
 		summary: 'Resume a paused job.',
 		flags: [SERVICE_FLAG],
 		example: 'namzu schedule resume nightly',
+	},
+	{
+		path: ['disallow'],
+		operands: '<job> [<number>]',
+		summary:
+			'List what approvals allowed for a job’s later runs; with a number, take that one back.',
+		flags: [SERVICE_FLAG],
+		example: 'namzu schedule disallow nightly 1',
 	},
 	{
 		path: ['remove'],

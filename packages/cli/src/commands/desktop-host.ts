@@ -128,6 +128,7 @@ import { createPal, deletePal, getPal, listPals, palAtWorkspace, updatePal } fro
 import { canonicalProjectPath } from '../permissions/canonical-project.js'
 import { isPermissionMode } from '../permissions/mode.js'
 import { schedulePaths } from '../schedule/paths.js'
+import { readRunModel } from '../schedule/store/run-model.js'
 import {
 	type CatalogPlugin,
 	buildSkillCatalog,
@@ -158,6 +159,8 @@ import { createMemoryHost } from './desktop-host-memory.js'
 import { createDesktopPluginActions } from './desktop-host-plugins.js'
 import { projectPr } from './desktop-host-pr.js'
 import { createDesktopScheduleActions } from './desktop-host-schedule-actions.js'
+import { createDesktopScheduleAsk } from './desktop-host-schedule-ask.js'
+import { createDesktopScheduleEdit } from './desktop-host-schedule-edit.js'
 import { migrateLegacyScheduleTask } from './desktop-host-schedule-service.js'
 import { createDesktopScheduleMethods } from './desktop-host-schedule.js'
 import {
@@ -1288,6 +1291,11 @@ export function createDesktopHostExtensions(
 	)
 	const scheduleView = createDesktopScheduleMethods({ pal: () => Boolean(pal()) })
 	if (!pal()) void migrateLegacyScheduleTask(schedulePaths(namzuHomePath())).catch(() => {})
+	const scheduleAsk = createDesktopScheduleAsk({ pal: () => Boolean(pal()) })
+	const scheduleEdit = createDesktopScheduleEdit({
+		pal: () => Boolean(pal()),
+		config: () => loadConfig({ cwd }),
+	})
 	const scheduleActions = createDesktopScheduleActions({
 		pal: () => Boolean(pal()),
 		config: () => loadConfig({ cwd }),
@@ -1376,6 +1384,11 @@ export function createDesktopHostExtensions(
 	}
 	const savedHarness = (engine: string | undefined) =>
 		engine === 'codex' ? 'codex-cli' : engine === 'claude' ? 'claude-code' : undefined
+	// A scheduled run's conversation: the schedule keeps the model it ran on by its id, and a run
+	// from before that is known by the title every run is given.
+	const isScheduledRun = (id: string, title: string | undefined): boolean =>
+		readRunModel(schedulePaths(namzuHomePath()), id) !== undefined ||
+		/^(?:Scheduled: |⏲ ).+ · .+$/u.test(title ?? '')
 	const conversationRows = (
 		state: Awaited<ReturnType<typeof openSessions>>,
 		rows: Awaited<ReturnType<typeof listRecent>>,
@@ -1384,7 +1397,11 @@ export function createDesktopHostExtensions(
 			rows.map(async (row) => {
 				const engine = (await readConversationFacts(state, row.id))?.started.harness?.engineId
 				const harness = savedHarness(engine)
-				return { ...row, ...(harness ? { harness } : {}) }
+				return {
+					...row,
+					...(harness ? { harness } : {}),
+					...(isScheduledRun(row.id, row.title) ? { scheduled: true as const } : {}),
+				}
 			}),
 		)
 	const DIFFERENT_IDENTITY_MESSAGE = 'This conversation was saved by a different Namzu identity.'
@@ -2992,6 +3009,9 @@ export function createDesktopHostExtensions(
 		...scheduleView.methods,
 		/** Pause, resume, run now and delete for the Scheduled screen, through the terminal's own lifecycle functions. */
 		...scheduleActions.methods,
+		/** What a waiting scheduled run asks, and the person's answer to it. */
+		...scheduleAsk.methods,
+		...scheduleEdit.methods,
 		/** Marketplaces and plugins for the Customize page: read, show, install, update, remove. */
 		...pluginActions.methods,
 		/** The skills this folder's engine finds, names and tiers only; reads files, runs nothing. */

@@ -132,6 +132,18 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	scheduleCreate: ['namzu/schedule/create'],
 	/** Review what a held or unconfirmed task will run, then confirm it; only the person's click in Desktop sends the second. */
 	scheduleConfirm: ['namzu/schedule/confirm/review', 'namzu/schedule/confirm'],
+	/** What a waiting scheduled run asks, and the person's answer; the scheduler carries it out. */
+	scheduleAsk: ['namzu/schedule/ask', 'namzu/schedule/answer'],
+	/** Take back a rule that an approval of a waiting run added to its task. */
+	scheduleAllowed: ['namzu/schedule/allowed/remove'],
+	/** Change a task from its form: a review of what saving would confirm, the save, and discarding a proposal. */
+	scheduleEdit: [
+		'namzu/schedule/edit/review',
+		'namzu/schedule/edit/save',
+		'namzu/schedule/edit/drop',
+	],
+	/** The results a scheduled task posted to the conversation it was made in. Read only. */
+	scheduleResults: ['namzu/schedule/results'],
 	standingInstructions: ['namzu/instructions/get', 'namzu/instructions/set'],
 	savedMemory: [
 		'namzu/memory/list',

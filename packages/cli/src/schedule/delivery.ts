@@ -460,3 +460,33 @@ export async function readSourceDeliveries(
 		.slice(-DELIVERY_READ_LIMIT)
 		.map((record) => record.entry)
 }
+
+/**
+ * The results posted to one conversation, for a reader that knows only its id (the Desktop app). The
+ * binding comes from the inbox itself and is then checked as any reader's is, so a copied or edited
+ * record shows nothing. A conversation no task reports to has no inbox and costs one directory read.
+ */
+export async function readSessionDeliveries(
+	paths: SchedulePaths,
+	sessionId: string,
+): Promise<readonly SourceDelivery[]> {
+	if (!isEntityId(sessionId, 'session')) return []
+	const dir = join(paths.root, 'deliveries', sessionId)
+	let names: string[]
+	try {
+		names = readdirSync(dir).filter((name) => /^[a-f0-9]{64}\.json$/.test(name))
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+		throw error
+	}
+	for (const name of names) {
+		let source: SourceConversationBinding | undefined
+		try {
+			source = readVersioned<SourceDelivery>(join(dir, name), 'schedule-source-delivery', 1)?.source
+		} catch {
+			continue
+		}
+		if (source?.sessionId === sessionId) return readSourceDeliveries(paths, source)
+	}
+	return []
+}

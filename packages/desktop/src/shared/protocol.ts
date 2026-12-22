@@ -142,12 +142,17 @@ import type {
 import type {
 	ScheduleActionAnswer,
 	ScheduleActionName,
+	ScheduleAnswerKind,
+	ScheduleAskAnswer,
 	ScheduleConfirmReviewAnswer,
 	ScheduleCreateAnswer,
 	ScheduleCreateRequest,
+	ScheduleEditReviewAnswer,
+	ScheduleEditSource,
 	ScheduleHistoryAnswer,
 	ScheduleJobAnswer,
 	ScheduleJobsView,
+	ScheduleResultsAnswer,
 	ScheduleServiceAnswer,
 } from './schedule-protocol.js'
 import type {
@@ -472,7 +477,13 @@ export interface ConversationUnreadView {
 }
 /** What opening a scheduled task's run came to. */
 export type ScheduledRunOpening =
-	| { kind: 'opened'; conversation: ConversationView; project: ProjectView }
+	| {
+			kind: 'opened'
+			conversation: ConversationView
+			project: ProjectView
+			/** It was in the archive and opening it brought it back to the list. */
+			restored?: true
+	  }
 	/**
 	 * The task works in a real folder that is not a project in this window. `folderOf` names the
 	 * project that was given that folder, when one was.
@@ -495,6 +506,8 @@ export interface ConversationView {
 	palGreeting?: { id: string; text: string }
 	/** Desktop-local: pinned conversations lead their lists. */
 	pinned?: true
+	/** A scheduled run made this conversation. Set for windows only; never saved. */
+	scheduled?: true
 	/**
 	 * The project's Overview: the one conversation that coordinates it and starts its threads. It is
 	 * listed on its own row at the top of the project, not among the ordinary conversations.
@@ -1322,6 +1335,8 @@ export type DesktopEvent = (
 	| { kind: 'tab-command'; command: TabCommand }
 	/** A system notification was clicked: show this conversation; only the focused window gets it. */
 	| { kind: 'show-conversation'; sessionId: string }
+	/** A notification about a scheduled task, with no conversation, was clicked. */
+	| { kind: 'show-scheduled-task'; name: string }
 	/**
 	 * A scheduled task's run ended or stopped for the person. One per run; the window shows it
 	 * as a notice with an Open action when the run has a conversation, unless that conversation is
@@ -1334,6 +1349,8 @@ export type DesktopEvent = (
 			jobName: string
 			text: string
 			sessionId?: string
+			/** The folder the run's conversation is kept with. */
+			folder?: string
 	  }
 	/** A global shortcut left something for the window to pick up (`takePendingEntries`). */
 	| { kind: 'pending-entry' }
@@ -2158,6 +2175,16 @@ export interface DesktopApi {
 		partial: boolean
 		thread?: import('./projection.js').ThreadState
 	}>
+	/** Reads a scheduled run's conversation again after the scheduler wrote to it; null when unchanged here. */
+	rereadScheduledConversation?(
+		projectId: string,
+		sessionId: string,
+		waiting: boolean,
+	): Promise<{
+		messages: ChatMessage[]
+		partial: boolean
+		thread?: import('./projection.js').ThreadState
+	} | null>
 	/** Refresh tasks/retry state after history is visible, before admitting actions. */
 	readyConversation?(projectId: string, sessionId: string): Promise<void>
 	/** Durable title for a Namzu conversation; an empty title restores the automatic one. */
@@ -2236,6 +2263,37 @@ export interface DesktopApi {
 	scheduleConfirmReview?(id: string): Promise<ScheduleConfirmReviewAnswer | null>
 	/** Confirms the task the review described; the engine refuses when it changed since. */
 	scheduleConfirm?(id: string, token: string): Promise<ScheduleActionAnswer | null>
+	/** What a waiting scheduled run asks; null where the engine cannot take answers. */
+	scheduleAsk?(id: string): Promise<ScheduleAskAnswer | null>
+	/** The results scheduled tasks posted to a conversation; null where the engine cannot say. */
+	scheduleResults?(sessionId: string): Promise<ScheduleResultsAnswer | null>
+	/** The person's answer to it; `token` names what they were shown. */
+	scheduleAnswer?(
+		id: string,
+		token: string,
+		answer: ScheduleAnswerKind,
+		feedback?: string,
+		/** With `approve`: the `later.token` of what was shown, to allow it in later runs too. */
+		later?: string,
+	): Promise<ScheduleActionAnswer | null>
+	/** Takes back one rule a task allows without asking; null where the engine cannot. */
+	scheduleForget?(id: string, key: string): Promise<ScheduleActionAnswer | null>
+	/** What changing a task would confirm; writes nothing. Null where the engine cannot change one. */
+	scheduleEditReview?(
+		id: string,
+		source: ScheduleEditSource,
+	): Promise<ScheduleEditReviewAnswer | null>
+	/** Saves exactly the reviewed change and confirms the task. */
+	scheduleEditSave?(
+		id: string,
+		source: ScheduleEditSource,
+		token: string,
+		at: string,
+	): Promise<ScheduleActionAnswer | null>
+	/** The person's answer to "also run tasks while Namzu is closed?"; yes installs the service. */
+	scheduleBackgroundAnswer?(run: boolean): Promise<ScheduleActionAnswer | null>
+	/** Discards a suggested or waiting change. */
+	scheduleEditDrop?(id: string, source: ScheduleEditSource): Promise<ScheduleActionAnswer | null>
 	/**
 	 * One call of the engine's `namzu/extensions/*` group, for the Extensions page. Only the methods in
 	 * `EXTENSION_BRIDGE_METHODS` go through; a refusal the person can read comes back as `{ error }`.
