@@ -4295,35 +4295,73 @@ func clickReply(_ req: Json, verifyPointOwner: Bool = false) throws -> Json {
     return ["done": true]
 }
 
+/// Text in pieces that one key event each carries, at most 16 UTF-16 units, cut between characters. A tab or a
+/// return is a piece of its own: it can move the keyboard. `characters` counts the ones a piece completes.
+func typingPieces(_ text: String) -> [(units: [UniChar], characters: Int, moves: Bool)] {
+    var pieces: [(units: [UniChar], characters: Int, moves: Bool)] = []
+    var run: [UniChar] = [], count = 0
+    func close() {
+        if !run.isEmpty { pieces.append((run, count, false)) }
+        (run, count) = ([], 0)
+    }
+    for character in text {
+        let units = Array(String(character).utf16)
+        let moves = character == "\t" || character.isNewline
+        if moves || run.count + units.count > 16 { close() }
+        if moves {
+            pieces.append((units, 1, true))
+        } else if units.count > 16 {
+            // Longer than one event carries: its scalars go one by one.
+            let scalars = character.unicodeScalars.map { Array(String($0).utf16) }
+            for (at, scalar) in scalars.enumerated() { pieces.append((scalar, at == scalars.count - 1 ? 1 : 0, false)) }
+        } else {
+            run += units
+            count += 1
+        }
+    }
+    close()
+    return pieces
+}
+
+/// Text posted to the process of the window it names, or without one to whatever has the keyboard. Where it stops
+/// before the end, the reply says why and how many characters went out.
 func typeReply(_ req: Json) throws -> Json {
     try requireAccessibility()
     guard let text = req["text"] as? String else { throw HelperError(code: "bad_request", message: "text is required") }
     let pid: pid_t? = try intOf(req["hwnd"]).map { try entryFor(windowId: $0).pid }
-    let units = Array(text.utf16)
     // The person's actions as of the look this text was planned on: once they act, no more of it goes out.
     let planned = (req["actionRevision"] as? NSNumber)?.uint64Value
     if let planned { inputOwner.accepted { personActionRevision() == planned } }
-    var i = 0
-    func acted() -> Bool { planned.map { personActionRevision() != $0 } ?? false }
-    while i < units.count {
-        if acted() { return ["done": true, "stopped": i == 0 ? "before" : "partway"] }
-        let chunk = Array(units[i..<min(i + 16, units.count)])
-        let typed = i
-        i += chunk.count
+    var sent = 0, out = false
+    func stopped(_ cause: String) -> Json {
+        ["done": true, "stopped": out ? "partway" : "before", "cause": cause, "typed": sent, "total": text.count]
+    }
+    /// Why no more of it may go out: the request was stopped, or the person acted.
+    func cause() -> String? {
+        if inputOwner.over { return "stop" }
+        if let planned, personActionRevision() != planned { return "person" }
+        return nil
+    }
+    for piece in typingPieces(text) {
+        if let why = cause() { return stopped(why) }
+        // For no window a tab or a return goes out as a keyboard sends it.
+        let named: CGKeyCode? = pid == nil && piece.moves ? (piece.units == [9] ? 48 : 36) : nil
         let events = [true, false].compactMap { down -> CGEvent? in
-            let ev = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
-            ev?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+            let ev = CGEvent(keyboardEventSource: nil, virtualKey: named ?? 0, keyDown: down)
+            if named == nil { ev?.keyboardSetUnicodeString(stringLength: piece.units.count, unicodeString: piece.units) }
             return ev
         }
         // A piece that cannot go out is said, never skipped: nothing after it goes out.
         guard events.count == 2, inputOwner.down(events[0], release: events[1], to: pid) else {
-            if acted() { return ["done": true, "stopped": typed == 0 ? "before" : "partway"] }
-            throw typed == 0
-                ? HelperError(code: "input_not_sent", message: "Nothing was typed: the key events could not be sent.")
-                : HelperError(code: "input_partial", message:
+            if let why = cause() { return stopped(why) }
+            throw out
+                ? HelperError(code: "input_partial", message:
                     "Only part of the text went out: the key events could not be sent. Look at the field before the next step.")
+                : HelperError(code: "input_not_sent", message: "Nothing was typed: the key events could not be sent.")
         }
         inputOwner.up(events[1])
+        out = true
+        sent += piece.characters
         Thread.sleep(forTimeInterval: 0.008)
     }
     return ["done": true]
@@ -4336,17 +4374,47 @@ private func personTookOver(_ req: Json) -> Bool {
     return personActionRevision() != planned || personHoldsInput() || personHoldsKey()
 }
 
+/// A key by its code, or by one character that is looked up on the selected keyboard layout. It goes to the process
+/// of the window it names, or without one as a keyboard sends it, its modifiers down first and up last.
 func keyReply(_ req: Json) throws -> Json {
     try requireAccessibility()
-    guard let code = intOf(req["code"]) else { throw HelperError(code: "bad_request", message: "code is required") }
+    var flags = flagsOf((req["flags"] as? [String]) ?? [])
+    let code: Int
+    if let raw = req["character"] {
+        let command = flags.contains(.maskCommand)
+        guard let character = liveCharacter(raw) else { throw HelperError(code: "bad_request", message: "character is one character") }
+        if let key = layoutKeys.key(for: character, command: command) {
+            code = key.code
+            flags.formUnion(flagsOf(key.flags))
+        } else if let key = layoutKeys.key(for: character.lowercased(), command: command) {
+            // A capital that the layout has no key for under command.
+            code = key.code
+            flags.formUnion(flagsOf(key.flags).union(.maskShift))
+        } else {
+            throw HelperError(code: "key_unavailable", message: "The keyboard layout has no key for that.")
+        }
+    } else if let named = intOf(req["code"]) {
+        code = named
+    } else {
+        throw HelperError(code: "bad_request", message: "code or character is required")
+    }
     let pid: pid_t? = try intOf(req["hwnd"]).map { try entryFor(windowId: $0).pid }
-    let flags = flagsOf((req["flags"] as? [String]) ?? [])
     let events = [true, false].compactMap { CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: $0) }
     let unsent = HelperError(code: "input_not_sent", message: "The key was not sent: its events could not be sent.")
     guard events.count == 2 else { throw unsent }
-    for event in events { event.flags = flags }
+    // Arrows and function keys carry flags of their own.
+    let own = pid == nil ? events[0].flags.intersection([.maskSecondaryFn, .maskNumericPad]) : []
+    guard let chord = modifierKeys(pid == nil ? flags.subtracting(own) : [], held: []) else { throw unsent }
+    for event in events { event.flags = pid == nil ? chord.held.union(own) : flags }
     if personTookOver(req) { return ["done": true, "stopped": "before"] }
-    guard inputOwner.down(events[0], release: events[1], to: pid) else { throw unsent }
+    var pressed: [CGEvent] = []
+    // Never leave a key down, whatever refused the next one.
+    defer { for release in pressed.reversed() { inputOwner.up(release) } }
+    let strokes = chord.keys.map { (code: Int?($0.code), down: $0.down, up: $0.up) }
+    for stroke in strokes + [(code: nil, down: events[0], up: events[1])] {
+        guard inputOwner.down(stroke.down, release: stroke.up, to: pid, code: stroke.code) else { throw unsent }
+        pressed.append(stroke.up)
+    }
     Thread.sleep(forTimeInterval: 0.01)
     inputOwner.up(events[1])
     Thread.sleep(forTimeInterval: 0.01)

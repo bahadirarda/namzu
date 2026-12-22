@@ -38,6 +38,13 @@ export const PERSON_USED_TEXT =
 export const PERSON_CUT_TEXT =
 	'The person used the computer, so only part of the text may have gone out. Look at the field before the next step.'
 
+/** Text that was stopped before any of it went out. */
+export const TYPING_STOPPED_TEXT = 'Not typed: it was stopped before any of the text went out.'
+
+/** Text that was stopped partway. */
+export const TYPING_CUT_TEXT =
+	'Typing was stopped, so only part of the text went out. Look at the field before the next step; do not send all of it again.'
+
 /** Said where Namzu cannot see the person's keyboard and mouse, so it cannot yield to them. */
 export const CANNOT_SEE_INPUT_LINE =
 	'Cannot see your keyboard and mouse here, so Namzu cannot tell when you are working in a window.'

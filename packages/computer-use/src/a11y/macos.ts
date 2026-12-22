@@ -11,6 +11,7 @@ import type {
 	LiveModifier,
 	LivePersonActivity,
 } from '../live-input.js'
+import { currentCallSignal, markSent } from '../util/call-scope.js'
 import { runCommand } from '../util/spawn.js'
 import { WindowsA11yHost, toNode } from './a11y.js'
 import type { A11yProcess, WindowsA11yOptions } from './a11y.js'
@@ -172,6 +173,30 @@ const LOST_ANSWERS: ReadonlySet<string> = new Set([
 	'op_timeout',
 	'error',
 ])
+
+/** Typed text that did not all go out: why, and how many of its characters did. */
+export interface MacTypingStop {
+	readonly stopped: 'before' | 'partway'
+	/** The person acted, another window or field took the keyboard, or the call was stopped. */
+	readonly cause: 'person' | 'target' | 'stop'
+	readonly typed?: number
+	readonly total?: number
+}
+
+function typingStop({
+	stopped,
+	cause,
+	typed,
+	total,
+}: Record<string, unknown>): MacTypingStop | undefined {
+	if (stopped !== 'before' && stopped !== 'partway') return
+	return {
+		stopped,
+		// A helper that names no cause stops only for the person.
+		cause: cause === 'target' || cause === 'stop' ? cause : 'person',
+		...(typeof typed === 'number' && typeof total === 'number' ? { typed, total } : {}),
+	}
+}
 
 function draftPressUnconfirmed(error: unknown): boolean {
 	return error instanceof A11yError && error.code === DRAFT_PRESS_UNCONFIRMED
@@ -931,8 +956,11 @@ export class MacA11yHost extends WindowsA11yHost {
 			throw new A11yError('bad_reply', 'The helper could not confirm pointer delivery.')
 	}
 
-	/** Cancelling a request that acts stops it in the helper too. The connection is shared, so only letting go
-	 * of the answer would leave the helper typing or clicking on. */
+	/**
+	 * Every command that acts stops with its call, `signal` or else the call being served: the helper is told to
+	 * post nothing more, and its own answer is awaited, which says how far the input got. The connection is
+	 * shared, so only letting go of the answer would leave the helper typing or clicking on.
+	 */
 	protected override request(
 		cmd: string,
 		payload: Record<string, unknown>,
@@ -940,14 +968,25 @@ export class MacA11yHost extends WindowsA11yHost {
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
 	): Promise<Record<string, unknown>> {
-		if (
-			!signal ||
-			!ACTING_COMMANDS.has(cmd) ||
-			typeof payload.token === 'number' ||
-			payload.stop !== undefined
+		// One that names its own stop is already held to it.
+		const stop =
+			ACTING_COMMANDS.has(cmd) && typeof payload.token !== 'number' && payload.stop === undefined
+				? (signal ?? currentCallSignal())
+				: undefined
+		if (!stop) return super.request(cmd, payload, limitMs, signal, beforeSend)
+		return this.stoppableInput(
+			cmd,
+			payload,
+			limitMs,
+			undefined,
+			() => {
+				if (beforeSend && !beforeSend()) return false
+				// Bringing a window forward delivers no input.
+				if (cmd !== 'focus') markSent()
+				return true
+			},
+			stop,
 		)
-			return super.request(cmd, payload, limitMs, signal, beforeSend)
-		return this.stoppableInput(cmd, payload, limitMs, signal, beforeSend, signal)
 	}
 
 	/**
@@ -1955,8 +1994,9 @@ export class MacA11yHost extends WindowsA11yHost {
 	}
 
 	/**
-	 * Types `text`. With `actionRevision`, the person's actions as of the look it was planned on, it stops
-	 * once they act again and answers `before` (nothing went out) or `partway`.
+	 * Types `text` into the window, or without one into whatever has the keyboard. With `actionRevision`, the
+	 * person's actions as of the look it was planned on, it stops once they act again. Undefined once all of
+	 * it was posted.
 	 */
 	async typeText(
 		request: {
@@ -1966,7 +2006,7 @@ export class MacA11yHost extends WindowsA11yHost {
 		},
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
-	): Promise<'before' | 'partway' | undefined> {
+	): Promise<MacTypingStop | undefined> {
 		const result = await this.request(
 			'type',
 			{
@@ -1980,13 +2020,15 @@ export class MacA11yHost extends WindowsA11yHost {
 		)
 		if (beforeSend && result.done !== true)
 			throw new A11yError('bad_reply', 'The helper could not confirm text delivery.')
-		return result.stopped === 'before' || result.stopped === 'partway' ? result.stopped : undefined
+		return typingStop(result)
 	}
 
+	/** `code` is a virtual key code, `character` one character to find on the keyboard layout. */
 	async pressKey(
 		request: {
 			readonly windowId?: string | number
-			readonly code: number
+			readonly code?: number
+			readonly character?: string
 			readonly flags: readonly string[]
 			/** The person's actions as of the look this was planned on; once they act, it does not go out. */
 			readonly actionRevision?: number
@@ -1997,7 +2039,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			'key',
 			{
 				...(request.windowId ? { hwnd: cgWindowId(request.windowId) } : {}),
-				code: request.code,
+				...(request.code !== undefined ? { code: request.code } : {}),
+				...(request.character !== undefined ? { character: request.character } : {}),
 				flags: request.flags,
 				...(request.actionRevision !== undefined ? { actionRevision: request.actionRevision } : {}),
 			},

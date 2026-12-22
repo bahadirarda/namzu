@@ -25,6 +25,7 @@ import type { MacA11yHandle } from '../a11y/macos.js'
 import type { ForegroundLadder } from '../foreground/ladder.js'
 import { holdForPerson } from '../foreground/quiet.js'
 import type { LiveModifier } from '../live-input.js'
+import { CallAbortedError, currentCallSignal, markSent } from '../util/call-scope.js'
 import { hasExecutable, runCommand, runCommandOrThrow } from '../util/spawn.js'
 import {
 	type LiveDraftTarget,
@@ -251,6 +252,25 @@ export function keyEventOf(input: string): { code: number; flags: readonly strin
 	return { code, flags: modifiers }
 }
 
+function unknownKey(mainKey: string): Error {
+	return new Error(
+		`DarwinAdapter: unknown key "${mainKey}" — use a named key (see KEY_CODES) or a single character`,
+	)
+}
+
+/** A program the adapter waits for, ended when its call is stopped. */
+function run(command: string, args: readonly string[]) {
+	const signal = currentCallSignal()
+	return signal ? runCommandOrThrow(command, args, { signal }) : runCommandOrThrow(command, args)
+}
+
+/** One that acts on the screen: counted as sent from when it starts, never started once stopped. */
+function act(command: string, args: readonly string[]) {
+	if (currentCallSignal()?.aborted) throw new CallAbortedError(command, false)
+	markSent()
+	return run(command, args)
+}
+
 function modifiersClause(mods: readonly ('command' | 'control' | 'option' | 'shift')[]): string {
 	if (mods.length === 0) return ''
 	const items = mods.map((m) => `${m} down`)
@@ -322,6 +342,8 @@ export interface DarwinAdapterOptions {
  */
 export class DarwinAdapter implements Adapter {
 	readonly capabilities: ComputerUseCapabilities
+	/** Every route stops with its call: the helper is told to stop, and a program is ended. */
+	readonly cancelsInFlight = true
 	private readonly hasCliclick: boolean
 	private geometry: Promise<MainDisplay> | undefined
 	/** Captured pixels per point on the main display, from the latest capture. */
@@ -638,9 +660,11 @@ export class DarwinAdapter implements Adapter {
 					'scroll is not supported on macOS without the Namzu helper (it builds with the Xcode Command Line Tools); use keyboard page navigation instead',
 				)
 			case 'type_text':
+				if (this.ax) return { type: 'ok', ...(await this.ax.typeDisplay(action.text)) }
 				await this.typeText(action.text)
 				return { type: 'ok' }
 			case 'key':
+				if (this.ax) return { type: 'ok', ...(await this.pressKeyByHelper(this.ax, action.keys)) }
 				await this.pressKey(action.keys)
 				return { type: 'ok' }
 		}
@@ -653,7 +677,7 @@ export class DarwinAdapter implements Adapter {
 		let data: Buffer
 		try {
 			// `-m`: the main display only, the one every input tool here addresses.
-			await runCommandOrThrow('screencapture', ['-t', 'png', '-x', '-m', tmpPath])
+			await run('screencapture', ['-t', 'png', '-x', '-m', tmpPath])
 			data = await readFile(tmpPath)
 		} finally {
 			await unlink(tmpPath).catch(() => undefined)
@@ -686,7 +710,7 @@ export class DarwinAdapter implements Adapter {
 				'install `cliclick` (brew install cliclick) to enable cursor position on macOS',
 			)
 		}
-		const result = await runCommandOrThrow('cliclick', ['p'])
+		const result = await run('cliclick', ['p'])
 		// cliclick p emits "x,y"
 		const [xStr, yStr] = result.stdout.toString('utf8').trim().split(',')
 		const x = Number(xStr)
@@ -707,7 +731,7 @@ export class DarwinAdapter implements Adapter {
 	private async mouseMove(pixels: Point) {
 		if (this.hasCliclick) {
 			const to = await this.toPoints(pixels)
-			await runCommandOrThrow('cliclick', [`m:${to.x},${to.y}`])
+			await act('cliclick', [`m:${to.x},${to.y}`])
 			reportPointer(this.onPointer, 'move', to)
 			return
 		}
@@ -735,10 +759,10 @@ export class DarwinAdapter implements Adapter {
 		const at = await this.toPoints(pixels)
 		if (this.hasCliclick) {
 			const prefix = button === 'right' ? 'rc' : 'c'
-			await runCommandOrThrow('cliclick', [`${prefix}:${at.x},${at.y}`])
+			await act('cliclick', [`${prefix}:${at.x},${at.y}`])
 		} else {
 			const script = `tell application "System Events" to click at {${at.x}, ${at.y}}`
-			await runCommandOrThrow('osascript', ['-e', script])
+			await act('osascript', ['-e', script])
 		}
 		reportPointer(this.onPointer, 'click', at)
 	}
@@ -753,16 +777,26 @@ export class DarwinAdapter implements Adapter {
 		}
 		const from = await this.toPoints(fromPixels)
 		const to = await this.toPoints(toPixels)
-		await runCommandOrThrow('cliclick', [`dd:${from.x},${from.y}`, `du:${to.x},${to.y}`])
+		await act('cliclick', [`dd:${from.x},${from.y}`, `du:${to.x},${to.y}`])
 		reportPointer(this.onPointer, 'drag', to)
 	}
 
 	// --- keyboard -----------------------------------------------------------
 
+	// With the helper, text and keys are its own commands; System Events only where there is none.
+
+	private async pressKeyByHelper(ax: MacAxSurface, combo: string) {
+		const { modifiers, mainKey } = parseKeyCombo(combo)
+		const code = KEY_CODES[mainKey.toLowerCase()]
+		if (code !== undefined) return ax.keyDisplay({ code, flags: modifiers })
+		if (mainKey.length !== 1) throw unknownKey(mainKey)
+		return ax.keyDisplay({ character: mainKey, flags: modifiers })
+	}
+
 	private async typeText(text: string) {
 		const escaped = escapeAppleScriptString(text)
 		const script = `tell application "System Events" to keystroke "${escaped}"`
-		await runCommandOrThrow('osascript', ['-e', script])
+		await act('osascript', ['-e', script])
 	}
 
 	private async pressKey(combo: string) {
@@ -771,17 +805,13 @@ export class DarwinAdapter implements Adapter {
 		const code = KEY_CODES[mainKey.toLowerCase()]
 		if (code !== undefined) {
 			const script = `tell application "System Events" to key code ${code}${modifierClause}`
-			await runCommandOrThrow('osascript', ['-e', script])
+			await act('osascript', ['-e', script])
 			return
 		}
-		if (mainKey.length !== 1) {
-			throw new Error(
-				`DarwinAdapter: unknown key "${mainKey}" — use a named key (see KEY_CODES) or a single character`,
-			)
-		}
+		if (mainKey.length !== 1) throw unknownKey(mainKey)
 		const escaped = escapeAppleScriptString(mainKey)
 		const script = `tell application "System Events" to keystroke "${escaped}"${modifierClause}`
-		await runCommandOrThrow('osascript', ['-e', script])
+		await act('osascript', ['-e', script])
 	}
 }
 

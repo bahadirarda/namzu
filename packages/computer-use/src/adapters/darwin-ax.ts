@@ -21,8 +21,19 @@ import type {
 import type { A11ySeq, A11yWindow } from '../a11y/interface.js'
 import { A11yError } from '../a11y/interface.js'
 import { cgWindowId } from '../a11y/macos.js'
-import type { MacA11yHost, MacControlAction, MacNode, MacTree } from '../a11y/macos.js'
-import { PERSON_CUT_TEXT, PERSON_USED_TEXT } from '../presence/notice.js'
+import type {
+	MacA11yHost,
+	MacControlAction,
+	MacNode,
+	MacTree,
+	MacTypingStop,
+} from '../a11y/macos.js'
+import {
+	PERSON_CUT_TEXT,
+	PERSON_USED_TEXT,
+	TYPING_CUT_TEXT,
+	TYPING_STOPPED_TEXT,
+} from '../presence/notice.js'
 import { currentCallSignal } from '../util/call-scope.js'
 import { decodePngSize } from './png.js'
 
@@ -284,11 +295,21 @@ function unsentText(error: unknown): WindowInputResult | undefined {
 	return
 }
 
-/** Text the person's own input stopped, `before` any of it went out or `partway`. */
-function personCut(stopped: 'before' | 'partway'): WindowInputResult {
-	return stopped === 'before'
-		? { delivery: 'not_delivered', retrySafety: 'safe', detail: PERSON_USED_TEXT }
-		: { delivery: 'delivered_unverified', retrySafety: 'unsafe', detail: PERSON_CUT_TEXT }
+/** Text that did not all go out, in the words of its cause. */
+function typingCut({ stopped, cause, typed, total }: MacTypingStop): WindowInputResult {
+	const [before, partway] =
+		cause === 'person'
+			? [PERSON_USED_TEXT, PERSON_CUT_TEXT]
+			: [TYPING_STOPPED_TEXT, TYPING_CUT_TEXT]
+	if (stopped === 'before')
+		return { delivery: 'not_delivered', retrySafety: 'safe', detail: before }
+	const count = total === undefined ? '' : ` ${typed} of ${total} characters went out.`
+	return { delivery: 'delivered_unverified', retrySafety: 'unsafe', detail: `${partway}${count}` }
+}
+
+/** A key or a wheel step that the person's own input kept from going out. */
+function personCut(): WindowInputResult {
+	return { delivery: 'not_delivered', retrySafety: 'safe', detail: PERSON_USED_TEXT }
 }
 
 function typingRefusal(): WindowInputResult {
@@ -1049,11 +1070,11 @@ export class MacAxSurface {
 		request: Parameters<MacA11yHost['click']>[0],
 	): Promise<WindowInputResult | undefined> {
 		if (!this.options.verifyPointerOwner) {
-			await this.host.click(request, currentCallSignal())
+			await this.host.click(request)
 			return undefined
 		}
 		try {
-			await this.host.click({ ...request, verifyPointOwner: true }, currentCallSignal())
+			await this.host.click({ ...request, verifyPointOwner: true })
 		} catch (error) {
 			if (!(error instanceof A11yError)) throw error
 			if (
@@ -1143,7 +1164,7 @@ export class MacAxSurface {
 			return field
 		}
 		let posted = false
-		let cut: 'before' | 'partway' | undefined
+		let cut: MacTypingStop | undefined
 		let readback: typeof dispatch | undefined
 		let verified = false
 		try {
@@ -1164,7 +1185,7 @@ export class MacAxSurface {
 				if (!boundary.atEnd || boundary.stamp !== draft.stamp || !current()) return typingRefusal()
 			}
 			const typed = { windowId: window.id, text, ...this.plannedActions() }
-			cut = await this.host.typeText(typed, signal, () => {
+			cut = await this.host.typeText(typed, undefined, () => {
 				if (posted || !current()) return false
 				if (draft) {
 					if (draft.claimDraftWrite !== undefined && draft.claimDraftWrite() !== true) return false
@@ -1207,8 +1228,9 @@ export class MacAxSurface {
 			if (unsent) return unsent
 			// A lost socket reply can still mean the text was inserted.
 		}
+		// How far it got is said even when the call was stopped meanwhile.
+		if (cut) return typingCut(cut)
 		signal?.throwIfAborted()
-		if (cut) return personCut(cut)
 		try {
 			draft?.onPosted?.(verified)
 		} catch {
@@ -1411,34 +1433,27 @@ export class MacAxSurface {
 			}
 			case 'scroll': {
 				const at = await this.pointOf(frame, action.at.x, action.at.y)
-				const stopped = await this.host.scroll(
-					{
-						windowId,
-						direction: action.direction,
-						amount: action.amount,
-						at,
-						...this.plannedActions(),
-					},
-					currentCallSignal(),
-				)
-				if (stopped) return personCut(stopped)
+				const stopped = await this.host.scroll({
+					windowId,
+					direction: action.direction,
+					amount: action.amount,
+					at,
+					...this.plannedActions(),
+				})
+				if (stopped) return personCut()
 				reportPointer(this.options.onPointer, 'scroll', at)
 				return unverified()
 			}
 			case 'type_text': {
-				let stopped: 'before' | 'partway' | undefined
+				let cut: MacTypingStop | undefined
 				try {
-					// With the call's signal, so that a stopped reply also stops the typing under way.
-					stopped = await this.host.typeText(
-						{ windowId, text: action.text, ...this.plannedActions() },
-						currentCallSignal(),
-					)
+					cut = await this.host.typeText({ windowId, text: action.text, ...this.plannedActions() })
 				} catch (error) {
 					const unsent = unsentText(error)
 					if (unsent) return unsent
 					throw error
 				}
-				if (stopped) return personCut(stopped)
+				if (cut) return typingCut(cut)
 				// The arrow marks the focused field, not the caret or a click. Delivery remains unverified.
 				if (
 					action.delivery_mode === 'foreground' &&
@@ -1453,11 +1468,13 @@ export class MacAxSurface {
 			}
 			case 'key': {
 				const key = this.options.keyEvent(action.keys)
-				const stopped = await this.host.pressKey(
-					{ windowId, code: key.code, flags: key.flags, ...this.plannedActions() },
-					currentCallSignal(),
-				)
-				return stopped ? personCut(stopped) : unverified()
+				const stopped = await this.host.pressKey({
+					windowId,
+					code: key.code,
+					flags: key.flags,
+					...this.plannedActions(),
+				})
+				return stopped ? personCut() : unverified()
 			}
 		}
 	}
@@ -1494,8 +1511,38 @@ export class MacAxSurface {
 	): Promise<void> {
 		const scale = await this.scaleOf()
 		const point = { x: at.x / scale, y: at.y / scale }
-		await this.host.scroll({ direction, amount, at: point }, currentCallSignal())
+		await this.host.scroll({ direction, amount, at: point })
 		reportPointer(this.options.onPointer, 'scroll', point)
+	}
+
+	/** Text for whatever has the keyboard: the same helper command as for a window, without one. */
+	async typeDisplay(text: string): Promise<WindowInputResult> {
+		try {
+			const cut = await this.host.typeText({ text })
+			return cut ? typingCut(cut) : { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
+		} catch (error) {
+			const unsent = unsentText(error)
+			if (unsent) return unsent
+			throw error
+		}
+	}
+
+	/** A key for whatever has the keyboard, or a shortcut of macOS or of another app. */
+	async keyDisplay(
+		key: ({ readonly code: number } | { readonly character: string }) & {
+			readonly flags: readonly string[]
+		},
+	): Promise<WindowInputResult> {
+		try {
+			const stopped = await this.host.pressKey(key)
+			return stopped ? personCut() : { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
+		} catch (error) {
+			if (error instanceof A11yError && error.code === 'key_unavailable')
+				return { delivery: 'not_delivered', retrySafety: 'safe', detail: error.message }
+			const unsent = unsentText(error)
+			if (unsent) return unsent
+			throw error
+		}
 	}
 
 	// --- accessibility tree -------------------------------------------------

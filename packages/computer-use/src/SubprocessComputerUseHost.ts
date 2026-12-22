@@ -2070,9 +2070,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					if (this.interventionAbort) await this.checkDispatch()
 					return await run()
 				} catch (error) {
-					if (!(error instanceof CallAbortedError)) throw error
+					if (!cancelled(error, callSignal)) throw error
 					if (!onAbort) throw error
-					return onAbort(scope.sent || error.sent)
+					return onAbort(scope.sent || (error instanceof CallAbortedError && error.sent))
 				}
 			})
 		} finally {
@@ -2173,6 +2173,18 @@ function stoppable<T>(
 	if (adapter.cancelsInFlight) return run()
 	if (changesDesktop) markSent()
 	return abortable(name, run())
+}
+
+/**
+ * A step that ended because its call was cancelled, however that surfaced: the host's own error, the
+ * helper's refusal to go on, a program that was ended or the signal's reason.
+ */
+function cancelled(error: unknown, signal: AbortSignal | undefined): boolean {
+	if (error instanceof CallAbortedError) return true
+	if (!signal?.aborted) return false
+	if (error === signal.reason) return true
+	if (error instanceof A11yError) return error.code === 'aborted' || error.code === 'visual_stopped'
+	return error instanceof Error && error.name === 'AbortError'
 }
 
 /** What a cancelled call that changes the desktop tells the model. */
