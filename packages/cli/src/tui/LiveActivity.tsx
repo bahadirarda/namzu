@@ -14,7 +14,6 @@ import { backgroundHintText } from './foreground-handoff.js'
 import { motionAllowed, useReducedMotion } from './motion.js'
 import { type ProviderWaitNotice, describeProviderWaitClock } from './plain-interruption.js'
 import { SHELL_LIVE_LINES, shellFooter, shellToneColor } from './shell-cell.js'
-import { blendTowardStall, easeStall, stallTarget } from './stall-colour.js'
 import { RESULT_GUTTER_INDENT, RESULT_GUTTER_WIDTH } from './system-rows.js'
 import { isTaskTool } from './task-activity.js'
 import { terminalDisplayText } from './terminal-display.js'
@@ -64,7 +63,7 @@ export interface LiveActivityProps {
 	readonly working: boolean
 	/** Actual child sessions retained by the current conversation. */
 	readonly agentCount?: number
-	/** A compaction is running: the figures group shows, and the stall tint stays off. */
+	/** A compaction is running: no tip and no next task under the line. */
 	readonly compacting?: boolean
 	/** False for non-interactive renderers and deterministic snapshots. */
 	readonly animate?: boolean
@@ -167,8 +166,7 @@ export function LiveActivity({
 	}
 	if (!active) startedAtRef.current = null
 	if (waitingForYou && pausedRef.current.since === null) pausedRef.current.since = Date.now()
-	const resumedFromWait = !waitingForYou && pausedRef.current.since !== null
-	if (resumedFromWait && pausedRef.current.since !== null) {
+	if (!waitingForYou && pausedRef.current.since !== null) {
 		pausedRef.current.total += Date.now() - pausedRef.current.since
 		pausedRef.current.since = null
 	}
@@ -179,24 +177,6 @@ export function LiveActivity({
 		(active && !motion && animate && stdout.isTTY === true && !screenReader && !waitingForYou) ||
 			waitNotice?.retryAt !== undefined,
 	)
-	// The last moment the reply made progress: a token count or a reasoning line that moved.
-	const progressRef = useRef<{ key: string; at: number; stall: number; eased: number }>({
-		key: '',
-		at: Date.now(),
-		stall: 0,
-		eased: Date.now(),
-	})
-	const progressKey = `${tokens ?? 0}|${thinking ?? ''}`
-	if (!active) progressRef.current = { key: '', at: Date.now(), stall: 0, eased: Date.now() }
-	else if (progressRef.current.key !== progressKey)
-		progressRef.current = { key: progressKey, at: Date.now(), stall: 0, eased: Date.now() }
-	// Waiting on the person is not the model being slow: count again from their answer.
-	else if (waitingForYou || resumedFromWait) progressRef.current.at = Date.now()
-	// The last token, apart from other progress: a call finishing is not the model writing.
-	const tokenRef = useRef<{ tokens: number; at: number }>({ tokens: 0, at: 0 })
-	if (!active) tokenRef.current = { tokens: 0, at: 0 }
-	else if ((tokens ?? 0) !== tokenRef.current.tokens)
-		tokenRef.current = { tokens: tokens ?? 0, at: Date.now() }
 	const thinkingRow = useThinkingRow(
 		thinking !== null && activeTools.length === 0,
 		active,
@@ -240,29 +220,7 @@ export function LiveActivity({
 	}
 	const now = Date.now()
 	const elapsedMs = now - (startedAtRef.current ?? now) - pausedRef.current.total
-	// The stall tint: eased toward its target, and never while the wait is not the model's.
-	const progress = progressRef.current
 	const running = Math.max(runningCount ?? 0, activeTools.length)
-	// A call, reasoning, a compaction or a retry being waited out is not silence:
-	// each has its own words, and none of them is the model being quiet.
-	const stallExempt = running > 0 || thinking !== null || compacting || waitNotice !== null
-	// A tool, reasoning or a compaction is not silence: measure the gap from when it ends.
-	if (stallExempt) {
-		progress.at = now
-		// A call that runs ends the stretch of writing; only a new token starts it again.
-		tokenRef.current.at = 0
-	}
-	progress.stall = easeStall(
-		progress.stall,
-		stallTarget({ sinceLastTokenMs: now - progress.at, exempt: stallExempt }),
-		now - progress.eased,
-	)
-	progress.eased = now
-	const tint = motion && progress.stall > 0 ? progress.stall : 0
-	// A palette limited to named colours has no rgb to blend from, so it never tints.
-	const labelColor = (rgb: readonly [number, number, number] | undefined, plain: string): string =>
-		tint > 0 && rgb ? blendTowardStall(rgb, tint) : plain
-	const sinceProgressMs = now - progress.at
 	const label = workingWord({
 		activityLabel,
 		waitingFor,
@@ -273,15 +231,9 @@ export function LiveActivity({
 			waitsOnAgent: tool.waitingOn !== undefined,
 		})),
 		running,
-		thinking: thinking !== null,
-		tokens: tokens !== undefined && tokens > 0,
-		sinceProgressMs,
-		sinceTokenMs: tokenRef.current.at === 0 ? Number.POSITIVE_INFINITY : now - tokenRef.current.at,
 	})
 	const edge = tick % (label.length + 1)
-	const markColor = !motion
-		? theme.text.secondary
-		: labelColor(theme.live.rgb?.done, theme.live.done)
+	const markColor = !motion ? theme.text.secondary : theme.live.done
 	const mark = (
 		<Text>
 			<Text color={markColor}>{workingMark(tick, motion)} </Text>
@@ -293,10 +245,10 @@ export function LiveActivity({
 						!motion
 							? theme.text.secondary
 							: column < edge
-								? labelColor(theme.live.rgb?.done, theme.live.done)
+								? theme.live.done
 								: column === edge
-									? labelColor(theme.live.rgb?.edge, theme.live.edge)
-									: labelColor(theme.live.rgb?.ahead, theme.live.ahead)
+									? theme.live.edge
+									: theme.live.ahead
 					}
 				>
 					{char}
@@ -306,14 +258,8 @@ export function LiveActivity({
 	)
 	const waiting = waitingLine(activeTools)
 	// The clock is on from the second second and never leaves; what is added
-	// later (a count of tokens, a quiet note) joins it without moving it.
-	const figures = workingFigures({
-		elapsedMs,
-		tokens,
-		agents: agentCount,
-		quietMs: stallExempt ? undefined : sinceProgressMs,
-		replied: tokens !== undefined && tokens > 0,
-	})
+	// later (a count of tokens) joins it without moving it.
+	const figures = workingFigures({ elapsedMs, tokens, agents: agentCount })
 	const hasFigures = figures !== ''
 	const planRows =
 		plan && plan.length > 0 && !compact ? <TaskList tasks={plan} expanded={planOpen} /> : null
