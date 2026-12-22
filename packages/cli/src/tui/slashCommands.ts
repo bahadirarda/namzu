@@ -363,7 +363,7 @@ export type SlashAction =
 			kind: 'prompt'
 			text: string
 			/** The command is a skill that carries hooks: attached when the person runs it. */
-			skillHooks?: { name: string; dirPath: string; hooksSource: string }
+			skillHooks?: { name: string; dirPath: string; hooksSource: string; source?: string }
 			/** Set when a command the person typed expanded into `text`: what `user_prompt_expansion` hooks are told. */
 			expansion?: { commandName: string; commandArgs: string; commandSource: string }
 			/** The text still holds shell commands: run them (`session.skillShell`) before it goes on. */
@@ -705,6 +705,12 @@ export function matchSlashCommands(
 	// A command the dropdown does not offer is one nobody discovers. Refused
 	// ones are offered too, carrying their reason as the description — running
 	// it prints the problem, which is how its author finds out.
+	// An unlisted command spelled out is what Enter must run: nothing longer is offered over it.
+	const unlisted = listedCommands(builtins, listing).filter(
+		(command) => command.discoverable === false,
+	)
+	if (findSlashCommand(unlisted, typed)) return []
+
 	const own: SlashCommand[] = userCommands.map((c) => ({
 		name: c.name,
 		description: c.problem
@@ -3863,6 +3869,7 @@ export function runSlash(
 									name: user.name,
 									dirPath: dirname(user.path),
 									hooksSource: user.hooksSource,
+									...(user.shellOrigin ? { source: user.shellOrigin } : {}),
 								},
 							}
 						: {}),

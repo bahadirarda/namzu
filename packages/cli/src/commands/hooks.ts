@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import { commandConfigOptions } from '../config/command-config-options.js'
 import { customisationLockNote, customisationLocked } from '../config/customisation-lock.js'
 import { answerFolderEntries } from '../config/folder-entries.js'
@@ -91,8 +93,12 @@ export function parseHooksFlags(rawArgs: readonly string[]): HooksFlags {
 	return { cwd, json, ...(answer ? { answer, ids, yes } : {}) }
 }
 
-/** The id an entry of the folder's files is named by on the command line. */
-const entryIdOf = (approval: EntryApproval): string => approval.fingerprint.slice(0, 8)
+/**
+ * The id an entry of the folder's files is named by on the command line. It takes the entry's
+ * key in, so two servers that say the same under different names have different ids.
+ */
+const entryIdOf = (approval: EntryApproval): string =>
+	createHash('sha256').update(`${approval.key}\0${approval.fingerprint}`).digest('hex').slice(0, 8)
 
 const oneLine = (text: string): string => terminalDisplayText(text).replace(/\s+/g, ' ').trim()
 
@@ -273,6 +279,14 @@ export async function answerHooks(
 	if (unknown.length > 0) {
 		ctx.formatter.error({
 			message: `Nothing here has the id ${unknown.map(oneLine).join(', ')}. Run namzu hooks for the ids.`,
+		})
+		return EXIT_USAGE
+	}
+	// A server can be named like another entry's id: then neither is meant for sure.
+	const ambiguous = ids.filter((id) => all.filter((entry) => names(entry, id)).length > 1)
+	if (ambiguous.length > 0) {
+		ctx.formatter.error({
+			message: `${ambiguous.map(oneLine).join(', ')} names more than one thing here. Use the id from namzu hooks that names one.`,
 		})
 		return EXIT_USAGE
 	}

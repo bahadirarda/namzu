@@ -43,6 +43,7 @@ import {
 import { isTrusted } from '../integrations/trust/store.js'
 import { discoverSkills, isOffProblem } from '../skills/store.js'
 import { readFolderEntries } from './folder-entries.js'
+import { isGuardHookEvent } from './hook-common-shape.js'
 import { type HooksSwitch, assembleHooks, hookIdentity, hookSwitch } from './hook-layers.js'
 import {
 	type ConfigProvenance,
@@ -488,8 +489,14 @@ export async function describeFolderHooks(
 	const problems: HookProblem[] = []
 	const modules: HookModuleRow[] = []
 	// The person's answers, for a trusted folder; before that there is nothing to have answered.
+	// By what is declared and what it says: two files can declare a server of the same name.
+	const declaration = (entry: { readonly key: string; readonly fingerprint: string }) =>
+		`${entry.key}\0${entry.fingerprint}`
 	const judged = new Map(
-		(trusted ? readFolderEntries(loadOptions) : []).map((entry) => [entry.key, entry.state]),
+		(trusted ? readFolderEntries(loadOptions) : []).map((entry) => [
+			declaration(entry),
+			entry.state,
+		]),
 	)
 	const approvalOf = (entry: {
 		readonly key: string
@@ -497,10 +504,30 @@ export async function describeFolderHooks(
 	}): EntryApproval => ({
 		key: entry.key,
 		fingerprint: entry.fingerprint,
-		state: judged.get(entry.key) ?? (trusted ? 'approved' : 'waiting'),
+		state: judged.get(declaration(entry)) ?? (trusted ? 'approved' : 'waiting'),
 	})
 	const pushAnswered = (row: HookRow, unit: ProjectEntryUnit, entry: HookEntry): void => {
 		hooks.push(answered(row, approvalOf(projectHookEntry(unit, '', row.event, entry)), trusted))
+	}
+
+	/**
+	 * A skill or an agent with a guard hook held back runs none of its hooks: the rows
+	 * from `from` on that would attach say so.
+	 */
+	const holdWithTheirGuard = (from: number, why: HookWhy): void => {
+		const guardHeld = hooks
+			.slice(from)
+			.some(
+				(row) =>
+					row.approval !== undefined &&
+					row.approval.state !== 'approved' &&
+					isGuardHookEvent(row.event as ShellHookEvent),
+			)
+		if (!guardHeld) return
+		for (let index = from; index < hooks.length; index++) {
+			const row = hooks[index] as HookRow
+			if (row.state === 'attaches-when-used') hooks[index] = { ...row, state: 'not-loaded', why }
+		}
 	}
 
 	// ---- config files ------------------------------------------------------
@@ -720,6 +747,7 @@ export async function describeFolderHooks(
 					text: `skill ${skill.name} is turned off (skills.disabled or skills.overrides).`,
 				}
 			}
+			const from = hooks.length
 			for (const [event, list] of Object.entries(read.hooks as HooksConfig)) {
 				for (const entry of list ?? []) {
 					const row = makeRow(origin, event, entry, rowState, why)
@@ -727,6 +755,10 @@ export async function describeFolderHooks(
 					else hooks.push(row)
 				}
 			}
+			holdWithTheirGuard(from, {
+				code: 'needs-approval',
+				text: 'Not attached until the guard hook of this skill is approved.',
+			})
 			for (const problem of read.problems) {
 				problems.push({
 					severity: problem.severity,
@@ -787,6 +819,7 @@ export async function describeFolderHooks(
 					text: 'The agent is not offered until the hook entry that could not be loaded is fixed or taken out.',
 				}
 			}
+			const from = hooks.length
 			for (const [event, list] of Object.entries(read.hooks as HooksConfig)) {
 				for (const entry of list ?? []) {
 					const row = makeRow(origin, event, entry, rowState, why)
@@ -794,6 +827,10 @@ export async function describeFolderHooks(
 					else hooks.push(row)
 				}
 			}
+			holdWithTheirGuard(from, {
+				code: 'agent-not-offered',
+				text: 'The agent is not offered until its guard hook is approved.',
+			})
 			for (const problem of read.problems) {
 				problems.push({
 					severity: problem.severity,

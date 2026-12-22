@@ -12,6 +12,7 @@ import { folderConfigFiles } from '../../config/project-files.js'
 import type { QuestionFn } from '../../tui/agent.js'
 import { scriptText } from '../../tui/terminal-display.js'
 import { resolveNamzuHome } from '../state/home.js'
+import { projectCarrierPaths } from '../trust/project-carriers.js'
 import type { JudgedProjectEntry } from '../trust/project-entries.js'
 import { variablesInHeaders } from './plugin-remote.js'
 import {
@@ -55,9 +56,16 @@ export function projectMcpReview(options: ProjectMcpReviewOptions) {
 	let filesRead: string | undefined
 	let waitingEntries: readonly JudgedProjectEntry[] = []
 
-	/** The folder's settings files and the answers, as a cheap mark of whether to read them again. */
+	/**
+	 * The folder's settings, skill and agent files and the answers, as a cheap mark of whether to
+	 * read them again.
+	 */
 	const filesNow = (): string =>
-		[...folderConfigFiles(cwd).map((file) => file.path), mcpApprovalsPath(home)]
+		[
+			...folderConfigFiles(cwd).map((file) => file.path),
+			...projectCarrierPaths(cwd),
+			mcpApprovalsPath(home),
+		]
 			.map((path) => {
 				try {
 					const found = statSync(path)
@@ -98,7 +106,10 @@ export function projectMcpReview(options: ProjectMcpReviewOptions) {
 					: server
 						? `Start the new or changed tool server ${scriptText(entry.name ?? '', { maxCells: 64 })} from ${from}?`
 						: `Run the new or changed hook from ${from}?`,
+				// The card arrives by itself: Enter and `1` leave the entry waiting.
 				options: [
+					{ id: 'later', label: 'Not now', description: 'Leave it waiting. It does not run.' },
+					{ id: 'never', label: 'Never', description: 'Turn it off and stop asking.' },
 					...(needsTerminal
 						? []
 						: [
@@ -111,8 +122,6 @@ export function projectMcpReview(options: ProjectMcpReviewOptions) {
 									preview,
 								},
 							]),
-					{ id: 'later', label: 'Not now', description: 'Leave it waiting. It does not run.' },
-					{ id: 'never', label: 'Never', description: 'Turn it off and stop asking.' },
 				],
 				multiSelect: false,
 				allowFreeText: false,
@@ -204,6 +213,12 @@ export function projectMcpReview(options: ProjectMcpReviewOptions) {
 						header: 'Tool server approval',
 						question,
 						options: [
+							{ id: 'later', label: 'Not now', description: 'Leave it waiting for approval.' },
+							{
+								id: 'never',
+								label: 'Never',
+								description: 'Keep this configuration from prompting again.',
+							},
 							...(needsTerminal
 								? []
 								: [
@@ -214,12 +229,6 @@ export function projectMcpReview(options: ProjectMcpReviewOptions) {
 											preview,
 										},
 									]),
-							{ id: 'later', label: 'Not now', description: 'Leave it waiting for approval.' },
-							{
-								id: 'never',
-								label: 'Never',
-								description: 'Keep this configuration from prompting again.',
-							},
 						],
 						multiSelect: false,
 						allowFreeText: false,

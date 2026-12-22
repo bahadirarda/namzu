@@ -20,6 +20,8 @@ export interface ShellRunningView {
 	readonly lines: readonly string[]
 	/** How many lines came before them. */
 	readonly earlier: number
+	/** It was started in another conversation than the one on screen. */
+	readonly elsewhere?: true
 }
 
 /** What is shown of the output so far; a line redrawn with `\r` shows as it stands now. */
@@ -59,6 +61,9 @@ export function ShellRunning({
 			<Text wrap="truncate-end">
 				<Text color={theme.accent.shellMode}>{SYSTEM_ROW_GLYPH} </Text>
 				Running {terminalDisplayText(name)}
+				{view.elsewhere ? (
+					<Text color={theme.text.muted}> · in the conversation you left</Text>
+				) : null}
 			</Text>
 			<Box flexDirection="column" paddingLeft={SHELL_RESULT_INDENT}>
 				{view.earlier > 0 ? (

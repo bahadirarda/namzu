@@ -512,6 +512,14 @@ function resolveConfigWithProvenance(
 					}),
 				]
 			: [],
+		mode.includeProject
+			? folderCfgs.flatMap(({ config, file }) =>
+					Object.values(config.profiles ?? {}).map((profile) => ({
+						config: profile as MutableConfig,
+						path: file.path,
+					})),
+				)
+			: [],
 	)
 	for (const { config } of folderCfgs) keepApprovedServers(config, settings.servers)
 	const approvedProfiles = profiles.map((layer): ConfigLayer => {
@@ -4501,12 +4509,10 @@ function approvedHookLayer(
 	return { ...layer, hooks: hooks as HooksConfig }
 }
 
-/** Every hook and tool server the folder's layers declare, judged; `servers` are the approved ones. */
-function judgeFolderSettings(
-	namzuHome: string,
-	cwd: string,
+/** Every hook and tool server the layers declare. */
+function declaredEntries(
 	layers: readonly { readonly config: MutableConfig; readonly path: string }[],
-): { entries: readonly JudgedProjectEntry[]; servers: ReadonlySet<string> } {
+): ProjectEntry[] {
 	const declared: ProjectEntry[] = []
 	for (const { config, path } of layers) {
 		for (const [event, entries] of Object.entries(config.hooks ?? {})) {
@@ -4516,13 +4522,46 @@ function judgeFolderSettings(
 		for (const [name, spec] of Object.entries(config.mcpServers ?? {}))
 			declared.push(projectServerEntry(path, name, spec))
 	}
-	const entries = judgeProjectEntries(namzuHome, cwd, 'settings', declared)
+	return declared
+}
+
+/** One tool server declaration: its name and what it says, so one is never taken for another. */
+function serverDeclaration(entry: { readonly key: string; readonly fingerprint: string }): string {
+	return `${entry.key}\0${entry.fingerprint}`
+}
+
+/**
+ * Every hook and tool server the folder's layers declare, judged; `servers` are the approved
+ * declarations. `profiles` are those of every profile the folder's files declare, selected or not.
+ */
+function judgeFolderSettings(
+	namzuHome: string,
+	cwd: string,
+	layers: readonly { readonly config: MutableConfig; readonly path: string }[],
+	profiles: readonly { readonly config: MutableConfig; readonly path: string }[],
+): { entries: readonly JudgedProjectEntry[]; servers: ReadonlySet<string> } {
+	const judged = judgeProjectEntries(
+		namzuHome,
+		cwd,
+		'settings',
+		declaredEntries(layers),
+		declaredEntries(profiles),
+	)
+	// A later declaration of a server's name replaces an earlier one, so once the later one is
+	// approved there is nothing to ask about the earlier one.
+	const last = new Map(
+		judged.filter((entry) => entry.kind === 'server').map((entry) => [entry.key, entry]),
+	)
+	const entries = judged.filter((entry) => {
+		const winner = entry.kind === 'server' ? last.get(entry.key) : undefined
+		return winner === undefined || winner === entry || winner.state !== 'approved'
+	})
 	return {
 		entries,
 		servers: new Set(
 			entries
 				.filter((entry) => entry.kind === 'server' && entry.state === 'approved')
-				.map((entry) => entry.key),
+				.map(serverDeclaration),
 		),
 	}
 }
@@ -4534,7 +4573,7 @@ function judgeFolderSettings(
 function keepApprovedServers(config: MutableConfig, approved: ReadonlySet<string>): void {
 	const declared = Object.entries(config.mcpServers ?? {})
 	const kept = declared.filter(([name, spec]) =>
-		approved.has(projectServerEntry('', name, spec).key),
+		approved.has(serverDeclaration(projectServerEntry('', name, spec))),
 	)
 	if (kept.length === declared.length) return
 	if (kept.length === 0) delete config.mcpServers

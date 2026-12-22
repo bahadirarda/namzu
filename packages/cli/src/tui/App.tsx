@@ -820,8 +820,11 @@ import { autoResumeDelayMs, startAutoResume } from './pause-auto-resume.js'
 import {
 	type HeldInput,
 	PENDING_INPUT_FILE,
+	PENDING_SHELL_FILE,
 	PendingInputStore,
 	readPendingInput,
+	readShellRecords,
+	writeShellRecords,
 } from './pending-input.js'
 import {
 	type TerminalPerCallReview,
@@ -1675,6 +1678,14 @@ const RECEIPT_SETTLE_MS = 250
 /** How a turn ended, as the transcript and notifications describe it. */
 type ConversationTurnOutcome = 'completed' | 'stopped' | 'failed' | 'cancelled'
 
+/** A finished `!` command the model has not been given, and the conversation it ran in. */
+interface ShellRecord {
+	readonly owner: SessionId | undefined
+	/** For a conversation that has no id to go by: how many switches ago it was on screen. */
+	readonly generation: number
+	readonly text: string
+}
+
 type StreamState = {
 	lastUsage?: Extract<AgentEvent, { kind: 'usage' }>
 	assistantId: string | null
@@ -1721,6 +1732,8 @@ type StreamState = {
 	sessionId: SessionId | null
 	/** More precise queue copy when a resumable SDK turn stopped. */
 	queuePauseOutcome?: QueuePauseOutcome
+	/** The turn was refused before it began: the conversation already had a reply. */
+	refused?: true
 	/** Terminal notice earned by this turn, or null when it was interrupted. */
 	notification: TerminalNotification | null
 	/** Names this stream's task blocks, so one turn never extends another's. */
@@ -2659,12 +2672,86 @@ function AppBody({
 	// What the operator did outside the model since the last turn (files they
 	// put back); it reads this on its next turn.
 	const operatorShellRef = useRef<string[]>([])
-	// Records of finished `!` commands the model has not been sent: they become
-	// messages ahead of the next one, in the conversation they ran in.
-	const shellRecordsRef = useRef<{ generation: number; text: string }[]>([])
+	// Records of finished `!` commands the model has not been sent. Each belongs to the
+	// conversation the command ran in, is kept in that conversation's folder, and goes
+	// ahead of the person's next message there.
+	const shellRecordsRef = useRef<ShellRecord[]>([])
+	const shellRecordFile = useCallback(
+		(owner: SessionId | undefined, from?: CliSessions): string | undefined => {
+			const sessions = from ?? sessionsRef.current
+			if (!sessions || !owner) return undefined
+			try {
+				const dir = sessions.paths.sessionDir({ sessionId: owner })
+				// A conversation nothing was sent in has no folder, and none is made for it.
+				return existsSync(dir) ? join(dir, PENDING_SHELL_FILE) : undefined
+			} catch {
+				return undefined
+			}
+		},
+		[],
+	)
+	/** Whether something that began in `owner` belongs to the conversation on screen. */
+	const isThisConversation = useCallback(
+		(from: { readonly owner: SessionId | undefined; readonly generation: number }): boolean =>
+			from.generation === conversationGenRef.current ||
+			(from.owner !== undefined && from.owner === scopeRef.current?.sessionId),
+		[],
+	)
+	const saveShellRecords = useCallback(
+		(records: readonly ShellRecord[]) => {
+			for (const owner of new Set(records.map((record) => record.owner))) {
+				const file = shellRecordFile(owner)
+				if (!file) continue
+				const held = shellRecordsRef.current.filter((record) => record.owner === owner)
+				writeShellRecords(
+					file,
+					held.map((record) => record.text),
+				)
+			}
+		},
+		[shellRecordFile],
+	)
+	/** Keep records until their conversation is sent a message; `first` for ones given back. */
+	const keepShellRecords = useCallback(
+		(records: readonly ShellRecord[], first = false) => {
+			const held = shellRecordsRef.current
+			shellRecordsRef.current = first ? [...records, ...held] : [...held, ...records]
+			saveShellRecords(records)
+		},
+		[saveShellRecords],
+	)
+	/** The records of the conversation on screen, each handed out once. */
+	const takeShellRecords = useCallback((): readonly ShellRecord[] => {
+		const taken = shellRecordsRef.current.filter(isThisConversation)
+		if (taken.length === 0) return taken
+		shellRecordsRef.current = shellRecordsRef.current.filter((record) => !taken.includes(record))
+		saveShellRecords(taken)
+		return taken
+	}, [isThisConversation, saveShellRecords])
+	/** The unsent records of a conversation being opened, as messages: from memory, else its folder. */
+	const restoreShellRecords = useCallback(
+		(owner: SessionId, from?: CliSessions): Message[] => {
+			if (!shellRecordsRef.current.some((record) => record.owner === owner)) {
+				const file = shellRecordFile(owner, from)
+				const generation = conversationGenRef.current
+				shellRecordsRef.current = [
+					...shellRecordsRef.current,
+					...(file ? readShellRecords(file) : []).map((text) => ({ owner, generation, text })),
+				]
+			}
+			return shellRecordsRef.current
+				.filter((record) => record.owner === owner)
+				.map((record) => createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE))
+		},
+		[shellRecordFile],
+	)
 	// The `!` command that is running, if any. It runs beside a reply, one at a
 	// time; Esc and Ctrl+C stop it once no reply is left to stop.
 	const shellRunRef = useRef<AbortController | null>(null)
+	const shellFromRef = useRef<{ owner: SessionId | undefined; generation: number } | null>(null)
+	const habitsSaidRef = useRef(new Set<string>())
+	/** Whether the message box has a use for Esc of its own: a menu, a history search, shell mode. */
+	const composerTakesEscapeRef = useRef(false)
 	const [shellRunning, setShellRunning] = useState(false)
 	const [shellLive, setShellLive] = useState<ShellRunningView | null>(null)
 	// Leaving the app ends the command with it.
@@ -3215,6 +3302,11 @@ function AppBody({
 	const [composerBoxRows, setComposerBoxRows] = useState(4)
 	// The composer is in shell mode (a leading `!`): the frame turns green.
 	const [composerShell, setComposerShell] = useState(false)
+	const composerShellRef = useRef(false)
+	const onShellModeChange = useCallback((on: boolean) => {
+		composerShellRef.current = on
+		setComposerShell(on)
+	}, [])
 	// A history search in the box owns Ctrl+C: it backs out of the search only.
 	const composerSearchingRef = useRef(false)
 	// `tui.editorMode`: `/vim` flips it for this run; the box tells the footer which vim mode it is in.
@@ -4512,13 +4604,30 @@ function AppBody({
 	 */
 	const leaveWaitingMessages = useCallback(
 		(withBox: boolean) => {
+			// A command's record that waits for a turn of its own stays with this conversation.
+			const waiting = roundQueueRef.current.items()
+			const records = waiting.flatMap((item) =>
+				item.kind === 'human' && item.shell
+					? [
+							{
+								owner: scopeRef.current?.sessionId,
+								generation: conversationGenRef.current,
+								text: item.text,
+							},
+						]
+					: [],
+			)
+			if (records.length > 0) {
+				keepShellRecords(records)
+				replaceQueued(waiting.filter((item) => !(item.kind === 'human' && item.shell)))
+			}
 			pendingInputStoreRef.current.leave(
 				pendingInputFile(),
 				waitingMessages(),
 				withBox ? currentHeld() : undefined,
 			)
 		},
-		[currentHeld, pendingInputFile, waitingMessages],
+		[currentHeld, keepShellRecords, pendingInputFile, replaceQueued, waitingMessages],
 	)
 	/**
 	 * A resumed conversation's unsent messages go back to the box, in the order
@@ -6550,6 +6659,7 @@ function AppBody({
 			name: string
 			dirPath: string
 			hooksSource: string
+			source?: string
 		}): { readonly remove: () => void } | undefined => {
 			if (!session?.skillHooks) {
 				pushMessage(
@@ -7760,6 +7870,7 @@ function AppBody({
 			}
 			const resumedTitle = named ?? firstTypedPrompt(restored)
 			const restoredWaiting = restoreWaitingMessages(asSessionId(requestedConversationId), sessions)
+			const unsentShell = restoreShellRecords(asSessionId(requestedConversationId), sessions)
 			const handoverNotes = await readPlanHandoverNotes(sessions, sessionId)
 			setMessages([
 				...projectConversation(restored, nextId, [], {
@@ -7768,6 +7879,7 @@ function AppBody({
 					attachmentDir: attachmentDirOf(sessions, asSessionId(requestedConversationId)),
 					showTurnDuration: showTurnDurationRef.current,
 				}),
+				...projectConversation(unsentShell, nextId, [], { cwd: ctxRef.current.cwd }),
 				...handoverNotes.map((content) => ({
 					id: nextId(),
 					role: 'system' as const,
@@ -7798,7 +7910,7 @@ function AppBody({
 						]
 					: []),
 			])
-			setHistory(promptHistoryFromConversation(restored))
+			setHistory(promptHistoryFromConversation([...restored, ...unsentShell]))
 			const persistedOutput = latestAssistantOutput(restored)
 			lastCompletedOutputRef.current = persistedOutput
 				? { text: persistedOutput, provenance: 'persisted' }
@@ -7850,7 +7962,7 @@ function AppBody({
 			})()
 		}
 		return scopeRef.current
-	}, [nextId, restoreWaitingMessages])
+	}, [nextId, restoreShellRecords, restoreWaitingMessages])
 
 	/** Publish the provisional conversation exactly once, at first durable use. */
 	const materializeConversation = useCallback(async (): Promise<SessionScope | undefined> => {
@@ -9258,6 +9370,11 @@ function AppBody({
 		CALL_BLOCK_MIN_FREE_ROWS
 	const backgroundGroups = liveGroups(subagents, isWorkflowRunAgent, callsRoom && agentCallsOn)
 	const callBlockFurniture = callBlockExtraRows(backgroundGroups)
+	// A command started in another conversation shows that it runs, not what it prints.
+	const shellShown: ShellRunningView | null =
+		shellLive && shellFromRef.current && !isThisConversation(shellFromRef.current)
+			? { command: shellLive.command, lines: [], earlier: 0, elsewhere: true }
+			: shellLive
 	// The reply being written keeps its unfinished part short enough that it, the plan under the
 	// working line, the running calls and a queued message still fit the window.
 	const flowContext: FlowContext = {
@@ -9269,7 +9386,7 @@ function AppBody({
 				toolFurniture +
 				pendingInputFurniture +
 				callBlockFurniture +
-				shellRunningRows(shellLive),
+				shellRunningRows(shellShown),
 		),
 		hyperlinks,
 		code: codeFlowHooks,
@@ -9318,7 +9435,7 @@ function AppBody({
 			toolFurniture +
 			pendingInputFurniture +
 			callBlockFurniture +
-			shellRunningRows(shellLive),
+			shellRunningRows(shellShown),
 		settled: settledRef.current,
 		raw: rawOutput,
 	})
@@ -10135,38 +10252,6 @@ function AppBody({
 			: {}),
 	})
 
-	// Resolve a pending permission prompt with the user's decision and tear
-	// down the overlay. No-op if nothing is pending.
-	const resolvePermission = useCallback((requested: PermissionDecision) => {
-		const shown = permissionShownRef.current
-		if (!shown) return
-		// The screen may show a bounded view, but a yes only binds the input
-		// that was shown: the hash is the binding. It is taken again over the
-		// request the SDK holds and will run, and must equal what the person
-		// saw. A call that was never shown (a rule or the mode approved it while
-		// it waited) is not checked here; the kernel records it as approved
-		// without being shown.
-		let decision = requested
-		if (requested.kind === 'approve') {
-			const again = buildPermissionReview(shown.source.toolCalls)
-			if (!again.ok || again.envelopeHash !== shown.envelopeHash)
-				decision = {
-					kind: 'reject',
-					feedback: 'Refused: the tool input changed after it was shown for approval.',
-				}
-		}
-		// The provider resumes asynchronously after the decision. Leaving the
-		// old state in place during that hand-off painted an empty `…` row and
-		// the now-invalid approval footer, so a four-agent batch looked frozen
-		// precisely while its children were starting. The turn is working from
-		// the instant consent resolves; the next tool event will refine this to
-		// `tool`, and the ordinary turn finalizer owns the transition to idle.
-		setState('thinking')
-		// A plain No that ends the turn leaves one interruption row when the turn closes.
-		if (decision.kind === 'reject' && decision.endTurn === true) refusalEndedTurnRef.current = true
-		permissionAsksRef.current?.answer(decision)
-	}, [])
-
 	const stopMovedAsideCommands = useCallback(() => {
 		const moved = [...movedAsideRef.current]
 		movedAsideRef.current.clear()
@@ -10184,6 +10269,45 @@ function AppBody({
 			})
 		}
 	}, [session, pushSystem])
+
+	// Resolve a pending permission prompt with the user's decision and tear
+	// down the overlay. No-op if nothing is pending.
+	const resolvePermission = useCallback(
+		(requested: PermissionDecision) => {
+			const shown = permissionShownRef.current
+			if (!shown) return
+			// The screen may show a bounded view, but a yes only binds the input
+			// that was shown: the hash is the binding. It is taken again over the
+			// request the SDK holds and will run, and must equal what the person
+			// saw. A call that was never shown (a rule or the mode approved it while
+			// it waited) is not checked here; the kernel records it as approved
+			// without being shown.
+			let decision = requested
+			if (requested.kind === 'approve') {
+				const again = buildPermissionReview(shown.source.toolCalls)
+				if (!again.ok || again.envelopeHash !== shown.envelopeHash)
+					decision = {
+						kind: 'reject',
+						feedback: 'Refused: the tool input changed after it was shown for approval.',
+					}
+			}
+			// The provider resumes asynchronously after the decision. Leaving the
+			// old state in place during that hand-off painted an empty `…` row and
+			// the now-invalid approval footer, so a four-agent batch looked frozen
+			// precisely while its children were starting. The turn is working from
+			// the instant consent resolves; the next tool event will refine this to
+			// `tool`, and the ordinary turn finalizer owns the transition to idle.
+			setState('thinking')
+			// A plain No that ends the turn leaves one interruption row when the turn closes.
+			if (decision.kind === 'reject' && decision.endTurn === true) {
+				refusalEndedTurnRef.current = true
+				// The reply ends here: a command it moved aside for a typed message ends with it.
+				stopMovedAsideCommands()
+			}
+			permissionAsksRef.current?.answer(decision)
+		},
+		[stopMovedAsideCommands],
+	)
 
 	/**
 	 * Stop the running turn, and hand the screen back in a usable state.
@@ -10252,10 +10376,12 @@ function AppBody({
 			// Dropped now so a second interrupt does not re-abort.
 			abortRef.current = null
 			if (recoverInput && undeliveredSteers.length > 0) {
-				replaceQueued([
-					...undeliveredSteers.map((input) => input.prompt),
-					...roundQueueRef.current.items(),
-				])
+				// Send now puts the steers first; a stop keeps the order they were sent in.
+				replaceQueued(
+					keepCommands
+						? [...undeliveredSteers.map((input) => input.prompt), ...roundQueueRef.current.items()]
+						: mergeUndeliveredLiveInput(roundQueueRef.current.items(), undeliveredSteers),
+				)
 				setQueuePause({ outcome: 'stopped', source: 'operator-interrupt' })
 			} else if (recoverInput && roundQueueRef.current.items().length > 0) {
 				// What still waits stays visible but does not start on a cancelled answer.
@@ -10515,12 +10641,20 @@ function AppBody({
 				setHistoryHeld(true)
 				setTimeout(() => setHistoryHeld(false), HISTORY_AFTER_END_MS)
 			}
-			setMessages(restored)
+			// Commands run here whose output the model has not been sent yet.
+			const unsentShell = restoreShellRecords(conv.id)
+			setMessages([
+				...restored,
+				...projectConversation(unsentShell, nextId, [], { cwd: ctxRef.current.cwd }),
+			])
 			for (const note of handoverNotes) pushMessage('system', note)
 			modelHistoryRef.current = msgs
 			restoreSavedModeRef.current(msgs, conv.id)
 			idleCompactionRef.current?.compactor.contextChanged()
-			setHistory((previous) => [...previous, ...promptHistoryFromConversation(msgs)])
+			setHistory((previous) => [
+				...previous,
+				...promptHistoryFromConversation([...msgs, ...unsentShell]),
+			])
 			// Persisted conversation rows do not carry the live run/message identity
 			// required by feedback validation. Do not leave the answer from the
 			// conversation we just exited as a hidden `/feedback` target.
@@ -10589,6 +10723,7 @@ function AppBody({
 			discardQueued,
 			leaveWaitingMessages,
 			restoreWaitingMessages,
+			restoreShellRecords,
 			goalActivation,
 			interruptTurn,
 			nextId,
@@ -10758,7 +10893,10 @@ function AppBody({
 				leaveWaitingMessages(false)
 				const interrupted = interruptTurn()
 				discardQueued()
-				if (keepQueued?.length) roundQueueRef.current.replace(keepQueued)
+				if (keepQueued?.length)
+					roundQueueRef.current.replace(
+						keepQueued.filter((item) => !(item.kind === 'human' && item.shell)),
+					)
 				goalActivation.clear()
 				wakeGoalDriver()
 				cancelPendingModelSwitch()
@@ -14009,10 +14147,8 @@ function AppBody({
 					: undefined
 			const userMessage: Message = timeNote ? { ...pastedMessage, timeNote } : pastedMessage
 			// What `!` commands printed since the last message goes in ahead of this one.
-			const carriedShellRecords = shellRecordsRef.current.filter(
-				(record) => record.generation === conversationGenRef.current,
-			)
-			shellRecordsRef.current = []
+			// The person's message only: a wake, a peer's mail or a goal round leaves them waiting.
+			const carriedShellRecords = prompt.kind === 'human' ? takeShellRecords() : []
 			const shellMessages = carriedShellRecords.map((record) =>
 				createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE),
 			)
@@ -14359,6 +14495,11 @@ function AppBody({
 					)
 						return []
 					const delivered = inboxEntries.splice(0, inboxEntries.length)
+					// What `!` commands printed goes in ahead of what the person says next. Taken
+					// only here, so a message taken back or held leaves the records waiting.
+					const carried = takeShellRecords().map((record) =>
+						createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE),
+					)
 					// This callback runs at the kernel's provider-valid boundary: every
 					// delta from the prior answer has already crossed the event stream.
 					// Commit the user rows here, not at keypress time, so the transcript
@@ -14391,7 +14532,7 @@ function AppBody({
 						}
 						setPendingSteers([])
 					}
-					return delivered.map((input) => input.message)
+					return [...carried, ...delivered.map((input) => input.message)]
 				},
 				withdraw(): readonly LiveInput[] {
 					if (!inboxOpen || ac.signal.aborted || activeTurnInboxRef.current !== inbox) return []
@@ -14692,6 +14833,8 @@ function AppBody({
 						// that notices later — a different implementation, a generator
 						// parked in a tool call — still saves a whole reply rather than one
 						// truncated at the moment the operator happened to leave.
+						// The conversation already had a reply: nothing was begun.
+						if (event.kind === 'error' && event.turnInProgress) st.refused = true
 						if (stillHere()) {
 							applyEvent(event, st)
 							markNonGoalAbnormal()
@@ -14775,16 +14918,33 @@ function AppBody({
 				// one keeps the old text-only shape. The durable record is the session
 				// log, which the kernel appended to as the turn ran; this is only the
 				// in-memory context the next send starts from.
-				const fallbackTurn: Message[] = admitted
+				const began = admitted && st.refused !== true
+				const takenBack = takenBackTurnRef.current === turnToken
+				const fallbackTurn: Message[] = began
 					? [...shellMessages, userMessage, ...(fileMessage ? [fileMessage] : [])]
 					: []
 				// Records that went nowhere wait for the message after this one.
-				if (!admitted || takenBackTurnRef.current === turnToken)
-					shellRecordsRef.current = [...carriedShellRecords, ...shellRecordsRef.current]
+				if (!began || takenBack) {
+					keepShellRecords(
+						[
+							...carriedShellRecords,
+							...(prompt.kind === 'human' && prompt.shell
+								? [
+										{
+											owner: destination ?? undefined,
+											generation: turnGeneration,
+											text: prompt.text,
+										},
+									]
+								: []),
+						],
+						true,
+					)
+				}
 				if (st.text.trim().length > 0) fallbackTurn.push(createAssistantMessage(st.text))
-				const conversationMessages = admitted ? st.conversationMessages : undefined
+				const conversationMessages = began ? st.conversationMessages : undefined
 				const nextModelHistory =
-					takenBackTurnRef.current === turnToken
+					takenBack || !began
 						? historyBeforeTurn
 						: (conversationMessages ?? [...historyBeforeTurn, ...fallbackTurn])
 				if (stillHere()) saveModeIfChanged()
@@ -14824,6 +14984,21 @@ function AppBody({
 						setQueuePause({ outcome: abnormalTerminal.outcome })
 					}
 					modelHistoryRef.current = nextModelHistory
+					// A refused message is the person's to send again, never sent for them.
+					if (st.refused && isRecallableHumanPrompt(prompt)) {
+						const box = boxContentRef.current.text
+						if (!composerShellRef.current && !box.startsWith('!') && parseSlash(box) === null) {
+							composerDraftTokenRef.current += 1
+							setComposerDraft({
+								token: composerDraftTokenRef.current,
+								ahead: true,
+								text: prompt.recallText ?? prompt.text,
+								...(prompt.attachments ? { attachments: [...prompt.attachments] } : {}),
+								...(prompt.triggers ? { triggers: prompt.triggers } : {}),
+							})
+							pushSystem('notice', 'Your message was not sent. It is back in the box.')
+						} else pushSystem('notice', 'Your message was not sent. Up brings it back.')
+					}
 					if (st.completed && st.text.trim().length > 0) {
 						lastCompletedOutputRef.current = {
 							text: st.text,
@@ -16382,6 +16557,32 @@ function AppBody({
 			}
 			// A `!` that was pasted or recalled is part of a message, not a command.
 			const literal = meta.source === 'composer' && meta.literal === true
+			/** Up brings this line back, never as a command when it was sent as words. */
+			const rememberSent = (): void => {
+				const line = literal ? proseHistoryLine(value) : value
+				const shift = line.length - value.length
+				setHistory((prev) => [...prev, line])
+				// Only what the person sent from the box is kept across conversations.
+				if (meta.source === 'composer')
+					recordSentPrompt(
+						sessionsRef.current,
+						scopeRef.current?.sessionId,
+						line,
+						meta.pasted?.map(({ start, end }) => ({ start: start + shift, end: end + shift })),
+					)
+			}
+			// Two habits that changed, each said once: the line still goes as written.
+			const habit = literal
+				? 'Pasted ! is sent as text · type ! to run'
+				: meta.source === 'composer' &&
+						value.startsWith('# ') &&
+						!meta.pasted?.some((range) => range.start === 0)
+					? '# no longer saves a note · /memory add'
+					: undefined
+			if (habit !== undefined && !habitsSaidRef.current.has(habit)) {
+				habitsSaidRef.current.add(habit)
+				notices.add({ key: 'habit', text: habit, priority: 'immediate', timeoutMs: 6000 })
+			}
 			// A turn a tool paused for a person goes on with what they typed: it
 			// is their answer. A slash command that does not take the turn keeps
 			// the pause, so a typo or `/help` does not end it.
@@ -16405,8 +16606,7 @@ function AppBody({
 					autoResumeAttemptRef.current = 0
 					signInAutoResumesRef.current = 0
 					selfMendingPauseRowRef.current.forget()
-					setHistory((prev) => [...prev, value])
-					recordSentPrompt(sessionsRef.current, scopeRef.current?.sessionId, value, meta.pasted)
+					rememberSent()
 					pushMessage('user', answer)
 					void resumeActiveTurn({
 						handoffReason: parkedForPerson.reason,
@@ -16428,19 +16628,8 @@ function AppBody({
 			// leaves no line for Up to bring back. What was typed beside it waits
 			// here until the chooser opens, and returns when it closes.
 			keybindingDraftRef.current = meta.source === 'keybinding' ? (meta.draft ?? null) : null
-			if (!fromLoop && meta.source !== 'keybinding' && meta.source !== 'queued-command') {
-				const line = literal ? proseHistoryLine(value) : value
-				const shift = line.length - value.length
-				setHistory((prev) => [...prev, line])
-				// Only what the person sent from the box is kept across conversations.
-				if (meta.source === 'composer')
-					recordSentPrompt(
-						sessionsRef.current,
-						scopeRef.current?.sessionId,
-						line,
-						meta.pasted?.map(({ start, end }) => ({ start: start + shift, end: end + shift })),
-					)
-			}
+			if (!fromLoop && meta.source !== 'keybinding' && meta.source !== 'queued-command')
+				rememberSent()
 			// What the model wrote is never the operator acting. A loop the model
 			// made (`session_loop`) fires this path on a timer, for up to a week,
 			// after one review of its creation — so its text must not reach the
@@ -16499,7 +16688,9 @@ function AppBody({
 				)
 				const stopper = new AbortController()
 				const generation = conversationGenRef.current
+				const startedIn = scopeRef.current?.sessionId
 				shellRunRef.current = stopper
+				shellFromRef.current = { owner: startedIn, generation }
 				setShellRunning(true)
 				setShellLive(shellRunningView(escaped, '', 0))
 				// Painted a few times a second, however fast it prints.
@@ -16520,6 +16711,20 @@ function AppBody({
 					if (shellRunRef.current === stopper) shellRunRef.current = null
 					setShellRunning(false)
 					setShellLive(null)
+					const here = isThisConversation({ owner: startedIn, generation })
+					// The id a first message publishes is the one to keep it under.
+					const owner =
+						generation === conversationGenRef.current ? scopeRef.current?.sessionId : startedIn
+					const record = { owner, generation, text: shellEscapeRecord(escaped, result) }
+					if (!here) {
+						// Its row and its output belong to the conversation it ran in.
+						keepShellRecords([record])
+						pushSystem(
+							'notice',
+							`${describeShellEscape(escaped, result)} in the conversation you left.${shellRecordFile(owner) ? ' Its output is kept there.' : ''}`,
+						)
+						return
+					}
 					const ok = result.exitCode === 0 && !result.timedOut
 					const detail = shellEscapeRowLines(result)
 					// The finished command is one row, wherever the conversation has got to.
@@ -16539,8 +16744,6 @@ function AppBody({
 								: {}),
 						},
 					])
-					// A command from a conversation left behind tells the new one nothing.
-					if (conversationGenRef.current !== generation) return
 					// The command and its output become a message of their own. It waits
 					// for the next one the person sends; with
 					// `tui.respondToShellCommands` on, the model answers it right away.
@@ -16548,21 +16751,19 @@ function AppBody({
 						shellEscapeStartsTurn(result, ctxRef.current.tui?.respondToShellCommands === true) &&
 						previousSessionRef.current !== null
 					) {
+						// Behind the records already waiting, so they are answered in the order
+						// the commands ended.
+						const waiting = roundQueueRef.current.items()
+						const at = waiting.reduce(
+							(after, item, index) => (item.kind === 'human' && item.shell ? index + 1 : after),
+							0,
+						)
 						replaceQueued([
-							{
-								kind: 'human',
-								text: shellEscapeRecord(escaped, result),
-								shell: true,
-								recallText: `! ${escaped}`,
-							},
-							...roundQueueRef.current.items(),
+							...waiting.slice(0, at),
+							{ kind: 'human', text: record.text, shell: true, recallText: `! ${escaped}` },
+							...waiting.slice(at),
 						])
-					} else {
-						shellRecordsRef.current.push({
-							generation,
-							text: shellEscapeRecord(escaped, result),
-						})
-					}
+					} else keepShellRecords([record])
 				})
 				return
 			}
@@ -20350,7 +20551,7 @@ function AppBody({
 					composerDraftTokenRef.current += 1
 					setComposerDraft({
 						token: composerDraftTokenRef.current,
-						text: waiting.value,
+						...boxLine(waiting.value, waiting.meta),
 						...(waiting.attachments && waiting.attachments.length > 0
 							? { attachments: [...waiting.attachments] }
 							: {}),
@@ -20487,7 +20688,12 @@ function AppBody({
 			// One new or changed hook or tool server at a time. Leaving it is never an approval.
 			if (phase === 'review') {
 				const ch = input.toLowerCase()
-				if (key.escape || isAction('app:interrupt', input, key)) {
+				// Ctrl+C leaves, as on the trust screen; Esc starts without what was not answered.
+				if (isAction('app:interrupt', input, key)) {
+					exitWithSummary()
+					return
+				}
+				if (key.escape) {
 					answerEntry('later')
 					return
 				}
@@ -21736,8 +21942,9 @@ function AppBody({
 				(shellRun || abortRef.current || pendingModelSwitchRef.current)
 			) {
 				if (!abortRef.current && !pendingModelSwitchRef.current) {
-					// Its row says it was stopped and no turn follows.
-					shellRun?.abort()
+					// A menu, a search or shell mode in the box takes this Esc first. Otherwise
+					// the command stops; its row says so and no turn follows.
+					if (!composerTakesEscapeRef.current) shellRun?.abort()
 					return
 				}
 				// Messages are not joined onto a `/` or `!` line being typed: then they
@@ -22399,13 +22606,13 @@ function AppBody({
 						    scrollback, while activity and input follow the visible tail directly.
 						    A viewport-height blank box here creates dead space and makes resize
 						    depend on an estimate of rows Ink has already rendered. */}
-							{shellLive &&
+							{shellShown &&
 							agentSurface === null &&
 							!transcriptScreen &&
 							!scrollOpen &&
 							jobSurface === null &&
 							scheduleReviewPrompt === null ? (
-								<ShellRunning view={shellLive} replyRunning={abortRef.current !== null} />
+								<ShellRunning view={shellShown} replyRunning={abortRef.current !== null} />
 							) : null}
 							{/* Messages typed while a reply runs sit directly above the working row,
 						    as in other terminal agents: pending rows, the send-now hint, then `Working`. */}
@@ -22822,13 +23029,12 @@ function AppBody({
 										// A turn is running, so Esc is the interrupt and not
 										// the composer's clear.
 										commandRunning={shellRunning}
+										takesEscapeRef={composerTakesEscapeRef}
 										escapeInterrupts={
 											(!compacting &&
 												(state === 'thinking' ||
 													state === 'tool' ||
 													pendingModelSwitchRef.current !== null)) ||
-											// A running `!` command owns Esc too.
-											shellRunning ||
 											(handoffPark !== null && state === 'idle')
 										}
 										onSubmit={handleSubmit}
@@ -22847,7 +23053,7 @@ function AppBody({
 										}
 										onDraftPresenceChange={setComposerHasDraft}
 										onDraftContent={onDraftContent}
-										onShellModeChange={setComposerShell}
+										onShellModeChange={onShellModeChange}
 										editorMode={editorMode}
 										onVimModeChange={setVimIndicator}
 										onHistorySearchChange={setComposerSearching}

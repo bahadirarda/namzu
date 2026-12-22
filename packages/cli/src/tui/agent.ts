@@ -412,6 +412,7 @@ import { composeFilePlacementGuidance } from '../context/file-placement.js'
 import { AGENT_LAUNCH_TOOL, FOREGROUND_BASH_DESCRIPTION } from '../context/identity.js'
 import { ProjectInstructionTracker } from '../context/project-tracker.js'
 import { applyPromptSettingsFromOptions } from '../context/prompt-settings.js'
+import { isFileAttachmentMessage, isOperatorShellMessage } from '../context/runtime-message.js'
 import {
 	type ResolvedSandbox,
 	type SandboxSummary,
@@ -660,7 +661,7 @@ import type { TeamViewSource } from '../integrations/teams/view.js'
 import type { ThreadOnlyRow, ThreadRowFields } from '../integrations/threads/controller.js'
 import { type OverviewSource, overviewGate } from '../integrations/threads/overview.js'
 import { overviewPrompt } from '../integrations/threads/prompt.js'
-import { carriedHooksApproved } from '../integrations/trust/project-entries.js'
+import { judgeCarriedHooks } from '../integrations/trust/project-entries.js'
 import { isTrusted } from '../integrations/trust/store.js'
 import { WORKFLOW_AUTHORING_SKILL } from '../integrations/workflows/guidance.js'
 import { listWorkflowRuns } from '../integrations/workflows/history.js'
@@ -5971,7 +5972,7 @@ export async function createAgentSession(
 	// `integrations/subagents/agent-hooks.ts`), on the session's own hook runtime.
 	/** A project agent file's hooks attach once the person approved them as they read now. */
 	const agentHooksApproved: ApprovedAgentHooks = (agent, hooks) =>
-		carriedHooksApproved(resolveNamzuHome(), cwd, `agent ${agent.name}`, agent.path, hooks)
+		judgeCarriedHooks(resolveNamzuHome(), cwd, `agent ${agent.name}`, agent.path, hooks)
 	const agentHooks = createAgentHooksHost({
 		manager: () => pluginRuntime?.manager,
 		hookOptions: () => pluginRuntime?.hookOptions,
@@ -7315,7 +7316,7 @@ export async function createAgentSession(
 			skillCatalog.fileSkills.some((skill) => skill.name === name && skill.source === 'project'),
 		isInProject: (directory) => isInsideFolder(cwd, directory),
 		approved: (skill, hooks) =>
-			carriedHooksApproved(
+			judgeCarriedHooks(
 				resolveNamzuHome(),
 				cwd,
 				`skill ${skill.name}`,
@@ -8691,7 +8692,8 @@ export async function createAgentSession(
 		...(options.hooks ? { hooks: options.hooks } : {}),
 		skillHooks: {
 			attached: () => skillHooks.attached(),
-			use: (skill: { name: string; dirPath: string; hooksSource: string }) => skillHooks.use(skill),
+			use: (skill: { name: string; dirPath: string; hooksSource: string; source?: string }) =>
+				skillHooks.use(skill),
 			subscribe: (listener: (line: string) => void) => skillHooks.subscribe(listener),
 			carriers: () =>
 				skillCatalog.fileSkills
@@ -10003,19 +10005,22 @@ export async function createAgentSession(
 						)
 						lastSystemPromptText = systemPrompt
 						// A conversation that already had turns starts again under a new
-						// session (a resume, a continue); one with none is a fresh start.
-						await announceSessionStart(
-							messages.filter((message) => message.role === 'user').length > 1
-								? 'resume'
-								: 'startup',
-						)
+						// session (a resume, a continue); one with none is a fresh start. What
+						// travels with this message (a `!` command's record, a mentioned file)
+						// is not an earlier turn.
+						const hadTurns =
+							messages.some((message) => message.role === 'assistant') ||
+							messages.filter(
+								(message) =>
+									message.role === 'user' &&
+									!isOperatorShellMessage(message) &&
+									!isFileAttachmentMessage(message),
+							).length > 1
+						await announceSessionStart(hadTurns ? 'resume' : 'startup')
 						// A conversation that already had turns: the skills it used get their
 						// hooks back before the turn's first tool call can run. A conversation
 						// with no earlier turn reads nothing and writes nothing here.
-						await putSkillHooksBack(
-							turnScope.sessionId,
-							messages.filter((message) => message.role === 'user').length > 1,
-						)
+						await putSkillHooksBack(turnScope.sessionId, hadTurns)
 						if (skillHooksNotAttached.length > 0) {
 							const notAttached = skillHooksNotAttached.join('\n')
 							promptContributions.register({

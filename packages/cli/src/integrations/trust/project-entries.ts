@@ -14,6 +14,9 @@ import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 
+import type { ShellHookEvent } from '@namzu/sdk'
+
+import { isGuardHookEvent } from '../../config/hook-common-shape.js'
 import { hookIdentity } from '../../config/hook-layers.js'
 import type { HookEntry, HooksConfig } from '../../config/schema.js'
 import {
@@ -173,32 +176,66 @@ export function carriedHookEntries(
 	)
 }
 
-/** Whether every hook a project's skill or agent file carries is approved as it reads now. */
-export function carriedHooksApproved(
+/** What the person's answers leave of the hooks a project's skill or agent file carries. */
+export interface CarriedHooksAnswer {
+	/** The hooks approved as they read now. */
+	readonly hooks: HooksConfig
+	/** How many are held back: new, changed or turned off. */
+	readonly held: number
+	/**
+	 * The guarding events that have a hook held back. A skill or an agent does not run without
+	 * its guard; any other hook held back costs only that hook.
+	 */
+	readonly guards: readonly string[]
+}
+
+export function judgeCarriedHooks(
 	namzuHome: string,
 	cwd: string,
 	unit: ProjectEntryUnit,
 	file: string,
 	hooks: HooksConfig,
-): boolean {
-	return judgeProjectEntries(namzuHome, cwd, unit, carriedHookEntries(unit, file, hooks)).every(
-		(entry) => entry.state === 'approved',
+): CarriedHooksAnswer {
+	const approved = new Set(
+		judgeProjectEntries(namzuHome, cwd, unit, carriedHookEntries(unit, file, hooks))
+			.filter((entry) => entry.state === 'approved')
+			.map((entry) => entry.key),
 	)
+	const kept: Record<string, HookEntry[]> = {}
+	const guards: string[] = []
+	let held = 0
+	for (const [event, list] of Object.entries(hooks)) {
+		const entries = (list ?? []) as readonly HookEntry[]
+		const passed = entries.filter((entry) =>
+			approved.has(projectHookEntry(unit, file, event, entry).key),
+		)
+		if (passed.length > 0) kept[event] = passed
+		if (passed.length === entries.length) continue
+		held += entries.length - passed.length
+		if (isGuardHookEvent(event as ShellHookEvent)) guards.push(event)
+	}
+	return { hooks: kept as HooksConfig, held, guards }
 }
 
-/** Each entry of one unit with the person's answer for it in `cwd`. */
+/**
+ * Each entry of one unit with the person's answer for it in `cwd`. `unused` are entries the
+ * folder declares that are not in use now (a profile nobody selected): what was already there
+ * when this check began covers them too, so selecting one later asks nothing about it.
+ */
 export function judgeProjectEntries(
 	namzuHome: string,
 	cwd: string,
 	unit: ProjectEntryUnit,
 	entries: readonly ProjectEntry[],
+	unused: readonly ProjectEntry[] = [],
 ): readonly JudgedProjectEntry[] {
 	if (entries.length === 0) return []
 	const baseline = settingsBaseline(namzuHome, () => readTrustedDirsAtStateRoot(namzuHome))
 	let { approved, off } = settingsAnswers(namzuHome, cwd)
 	const seen = `baseline:${unit}`
 	if (baseline && !approved[seen] && trustedByDirectories(cwd, baseline.trusted)) {
-		const already = entries.filter(
+		// What is in use comes last: one answer is kept per key, and it is for what runs now.
+		const already = [...unused, ...entries].filter(
 			(entry) => !off[entry.key] && unchangedSince(entry.file, baseline.since),
 		)
 		try {

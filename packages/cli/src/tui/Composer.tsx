@@ -230,6 +230,8 @@ export interface ComposerProps {
 	readonly escapeInterrupts?: boolean
 	/** A `!` command is running: another one stays in the box until it has ended. */
 	readonly commandRunning?: boolean
+	/** Set to whether the box has a use for Esc of its own, so the host leaves that press to it. */
+	readonly takesEscapeRef?: { current: boolean }
 	/**
 	 * Say something to the operator that is not a message to the agent.
 	 *
@@ -808,6 +810,7 @@ export function Composer({
 	hidden = false,
 	escapeInterrupts = false,
 	commandRunning = false,
+	takesEscapeRef,
 	onNotice,
 	onFooterNotice,
 	onFooterNoticeRemove,
@@ -889,6 +892,13 @@ export function Composer({
 	}, [])
 	// A composer that goes away takes its mode with it, so the frame never stays green.
 	useEffect(() => () => onShellModeChangeRef.current?.(false), [])
+	// Nor does it go on taking Esc from a running command.
+	useEffect(
+		() => () => {
+			if (takesEscapeRef) takesEscapeRef.current = false
+		},
+		[takesEscapeRef],
+	)
 	// Vim keys (`tui.editorMode`). The machine's state is a ref the key handler reads and writes;
 	// `vimTick` redraws the box when it moves, and the host hears of the mode through
 	// `onVimModeChange`.
@@ -2344,6 +2354,8 @@ export function Composer({
 					setShellMode(false)
 					return
 				}
+				// With nothing of the box's own to close, Esc is the running command's: the draft stays.
+				if (commandRunning) return
 				const empty = valueRef.current.length === 0 && attachmentsRef.current.length === 0
 				if (empty && onEditPrevious) {
 					if (editPreviousTimerRef.current) {
@@ -2683,26 +2695,27 @@ export function Composer({
 			}
 			// `!` as the first thing in an empty draft turns the box into a shell line;
 			// the character itself is not kept. Anywhere else it is just a character.
-			if (
-				input === '!' &&
+			// Keys queued behind a busy screen arrive together, so `!ls` can be one
+			// chunk; a bracketed paste never comes this way.
+			const startsShell =
+				input.startsWith('!') &&
 				!plainText &&
 				!shellRef.current &&
 				valueRef.current.length === 0 &&
 				attachmentsRef.current.length === 0
-			) {
-				setShellMode(true)
-				return
-			}
+			if (startsShell) setShellMode(true)
+			const text = startsShell ? input.slice(1) : input
+			if (text.length === 0) return
 			setSelectedIndex(0)
 			const position = cursorRef.current
 			// One grapheme is a key. More in one chunk is queued keys or a paste
 			// without bracketed-paste markers; nothing here can tell which, so it
 			// does not count as typed.
 			let graphemes = 0
-			for (const _ of graphemeSegmenter.segment(input)) if (++graphemes > 1) break
+			for (const _ of graphemeSegmenter.segment(text)) if (++graphemes > 1) break
 			editBuffer(
-				valueRef.current.slice(0, position) + input + valueRef.current.slice(position),
-				position + input.length,
+				valueRef.current.slice(0, position) + text + valueRef.current.slice(position),
+				position + text.length,
 				graphemes > 1 ? 'burst' : 'typed',
 			)
 		}),
@@ -2727,6 +2740,16 @@ export function Composer({
 		if (queuedHintEpisode.active && queuedHintEpisode.show)
 			queuedHintCount?.write(queuedHintEpisode.count)
 	}, [queuedHintEpisode, queuedHintCount])
+
+	if (takesEscapeRef) {
+		takesEscapeRef.current =
+			!disabled &&
+			!hidden &&
+			(historySearch !== null ||
+				suggestionKind !== null ||
+				argumentCycleRef.current !== null ||
+				shellMode)
+	}
 
 	if (hidden) return null
 

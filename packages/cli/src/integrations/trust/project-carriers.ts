@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { parseAgentMarkdown } from '@namzu/sdk'
 
 import { readSkillHooks, withoutSessionStart } from '../../config/skill-hooks-reader.js'
-import { discoverSkills } from '../../skills/store.js'
+import { discoverSkills, skillRoots } from '../../skills/store.js'
 import { readAgentHooks } from '../subagents/agent-hooks.js'
 import { projectAgentsDir } from '../subagents/definitions.js'
 import { type ProjectEntry, type ProjectEntryUnit, carriedHookEntries } from './project-entries.js'
@@ -34,6 +34,30 @@ function carrier(
 		entries: carriedHookEntries(unit, file, read.hooks),
 		guardLost: read.guardLost,
 	}
+}
+
+/**
+ * The skill and agent files of the folder that could carry hooks, with the directories that list
+ * them: what to look at to learn that one was added or changed, without reading any.
+ */
+export function projectCarrierPaths(cwd: string): readonly string[] {
+	const skillDirs = skillRoots({ cwd })
+		.filter(({ tier }) => tier.endsWith('project'))
+		.map(({ dir }) => dir)
+	return [...skillDirs, projectAgentsDir(cwd)].flatMap((dir) => {
+		let names: string[]
+		try {
+			names = readdirSync(dir).sort()
+		} catch {
+			return [dir]
+		}
+		return [
+			dir,
+			...names.map((name) =>
+				name.endsWith('.md') ? join(dir, name) : join(dir, name, 'SKILL.md'),
+			),
+		]
+	})
 }
 
 export function projectSkillHookCarriers(
