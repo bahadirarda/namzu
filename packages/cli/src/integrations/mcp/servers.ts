@@ -625,6 +625,8 @@ function withSavedMcpOAuth(
 			if (input.toString() !== transport.url) {
 				throw new Error('MCP OAuth refused a request to a different endpoint')
 			}
+			// Signed out between the check before and the middleware's own read: never ask anonymously.
+			if (!new Headers(init?.headers).has('authorization')) throw new McpOAuthLoginRequiredError()
 			// The bearer token is attached by `withOAuth` before this call. Never
 			// auto-follow a redirect with it, including to another path on the
 			// same origin, even if an SDK transport changes its own redirect mode.
@@ -711,8 +713,9 @@ function withSavedMcpOAuth(
 			throw new Error('MCP OAuth refused a request to a different endpoint')
 		}
 		try {
-			if (!(await provider.tokens())) throw new McpOAuthLoginRequiredError()
+			// Before the sign-in is read, so that a sign-out while it loads is seen.
 			library ??= await import('@modelcontextprotocol/client')
+			if (!(await provider.tokens())) throw new McpOAuthLoginRequiredError()
 			authenticatedFetch ??= withSignIn(library)
 			return await authenticatedFetch(input, init)
 		} catch (error) {

@@ -78,7 +78,7 @@ import {
 } from './config/trusted-project-context.js'
 import { debugRequested } from './debug-requested.js'
 import { EXIT_BAD_CONFIG, EXIT_FAIL, EXIT_INTERNAL_ERROR } from './exit-codes.js'
-import { firstFrameDrawn } from './first-frame.js'
+import { expectFirstFrame, firstFrameDrawn } from './first-frame.js'
 import type { PullRequestFilter } from './integrations/github/pull-request.js'
 import type { ZenCatalogueRefresh } from './integrations/providers/zen-catalogue.js'
 import { coordinatorOn } from './integrations/threads/overview.js'
@@ -1273,7 +1273,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 			// in the mode most people actually use.
 			const commandCtx = getBootstrapContext()
 			// The saved list is read now; the network is asked once the screen is drawn.
-			beginCatalogueRefresh(commandCtx.config, firstFrameDrawn)
+			expectFirstFrame()
+			beginCatalogueRefresh(commandCtx.config, firstFrameDrawn())
 			// The tool server files are read before the screen opens, so a missing or
 			// broken one is refused here and not reported inside it.
 			const mcpCheck = runtime().launchMcpServers(

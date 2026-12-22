@@ -36,8 +36,10 @@ const EXTRA_PER_COMMAND = 150_000
  * Which chunks become one file. Only chunks the terminal app's start reads are joined, and only
  * ones the same step of the start reads first. Within the last step, chunks the same commands read
  * go together, and after that any two whose joining adds little to what each command reads.
+ * What `apart` reads is joined only with itself, so it never shares a file with anything else.
  */
-export function startGroups(outputs, { before, steps, commands }) {
+export function startGroups(outputs, { before, apart, steps, commands }) {
+	const own = closure(outputs, apart)
 	const taken = closure(outputs, before)
 	// A command also reads what its own files `import()`: the part of a command that runs later.
 	const shared = closure(outputs, [...before, ...steps.slice(0, -1).flat()])
@@ -55,21 +57,25 @@ export function startGroups(outputs, { before, steps, commands }) {
 		const first = [...closure(outputs, roots)].filter((path) => !taken.has(path))
 		for (const path of first) taken.add(path)
 		// Every command reads what the earlier steps read before it does anything else.
-		if (step < steps.length - 1) earlier.push(first)
+		if (step < steps.length - 1)
+			earlier.push(
+				first.filter((path) => own.has(path)),
+				first.filter((path) => !own.has(path)),
+			)
 		else
 			for (const path of first) {
-				const key = readers.map((read) => (read.has(path) ? '1' : '0')).join('')
+				const key = [own, ...readers].map((read) => (read.has(path) ? '1' : '0')).join('')
 				if (!last.has(key)) last.set(key, [])
 				last.get(key).push(path)
 			}
 	}
-	return [...earlier, ...joinCheap(outputs, [...last.values()], readers)].filter(
+	return [...earlier, ...joinCheap(outputs, [...last.values()], readers, own)].filter(
 		(files) => files.length > 1,
 	)
 }
 
 /** Join the cheapest pair of groups, again and again, within what each command may read extra. */
-function joinCheap(outputs, start, readers) {
+function joinCheap(outputs, start, readers, own) {
 	const size = (files) => files.reduce((sum, path) => sum + outputs[path].bytes, 0)
 	const groups = start.map((files) => ({ files, bytes: size(files) }))
 	const extra = readers.map(() => 0)
@@ -99,6 +105,8 @@ function joinCheap(outputs, start, readers) {
 		const around = (from, to) => [...needs[from]].some((c) => c !== from && c !== to && needs[c].has(to))
 		let joined = false
 		for (const [, a, b] of pairs) {
+			// Every group is wholly inside `own` or wholly outside it.
+			if (own.has(groups[a].files[0]) !== own.has(groups[b].files[0])) continue
 			if (around(a, b) || around(b, a)) continue
 			const both = [...new Set([...needs[a], ...needs[b]])]
 			const added = reads.map((seen) =>

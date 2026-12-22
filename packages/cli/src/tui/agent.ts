@@ -144,6 +144,7 @@ import {
 	type CompactionResult,
 	type CompactionSummaryRouter,
 	type CompletionInbox,
+	type ComputerUseHost,
 	type ComputerUseObservation,
 	type CostInfo,
 	DiskSessionCheckpointStore,
@@ -2812,6 +2813,24 @@ export function credentialGap(
 	return { providerId: primary.id, reason }
 }
 
+/**
+ * The host of the computer tool a provider cannot take: the tool is named in the roster and never
+ * runs, so it needs no desktop and not the package that reaches one.
+ */
+const refusedComputerHost: ComputerUseHost = {
+	id: 'refused-computer-use-host',
+	capabilities: {
+		displayServer: 'unknown',
+		screenshot: false,
+		mouse: false,
+		keyboard: false,
+		cursorPosition: false,
+		clipboard: false,
+	},
+	getDisplayGeometry: () => Promise.reject(new Error('Computer use is not available.')),
+	execute: () => Promise.reject(new Error('Computer use is not available.')),
+}
+
 // Builtins we don't expose: `verify_outputs` — a host-side check rather
 // than something the model should be choosing to call, so in `/tools` it is
 // noise. (`append` was removed from the SDK entirely; `edit` with
@@ -4891,7 +4910,6 @@ export async function createAgentSession(
 		},
 	})
 	if (computerUseProviderRefusal !== undefined) {
-		const { SubprocessComputerUseHost } = await import('@namzu/computer-use')
 		// Mounted so the roster still names it, but never offered to the model:
 		// every call is refused, and its schema is about 900 tokens on every
 		// request. `readyWhen` suspends it; the provider is fixed for this
@@ -4899,7 +4917,7 @@ export async function createAgentSession(
 		toolsets.push(
 			readyWhen(
 				toolset('computer-use', [
-					createComputerUseTool(new SubprocessComputerUseHost(), {
+					createComputerUseTool(refusedComputerHost, {
 						unavailableReason: computerUseProviderRefusal,
 					}),
 				]),

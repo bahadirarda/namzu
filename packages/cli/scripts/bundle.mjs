@@ -249,8 +249,13 @@ const outputOf = (module) => {
 	if (found === undefined) throw new Error(`${module} is not loaded on its own any more.`)
 	return found
 }
+// The crash report is what tells of a start that failed, so it must not be read from a file that
+// also holds what can fail: its files are joined only with each other.
+const crashReport = outputOf('src/crash-report.ts')
+checkCrashReport(result.metafile.outputs, crashReport)
 const groups = startGroups(result.metafile.outputs, {
 	before: [outputOf('src/bin.ts')],
+	apart: [crashReport],
 	steps: [
 		[outputOf('src/bin-main.ts')],
 		[outputOf('src/cli-runtime.ts')],
@@ -272,6 +277,19 @@ if (startFiles > START_MAX_FILES)
 	throw new Error(
 		`The interactive start reads ${startFiles} files; the limit is ${START_MAX_FILES}. Node resolves and links each one: see startGroups in bundle-merge.mjs, or raise START_MAX_FILES on purpose.`,
 	)
+
+function checkCrashReport(outputs, root) {
+	const files = new Set([root])
+	for (const path of files) {
+		const screen = Object.keys(outputs[path].inputs).find((input) =>
+			/node_modules\/(ink|react|react-reconciler|yoga-layout)\//.test(input),
+		)
+		if (screen)
+			throw new Error(`The crash report reads ${screen}, so a screen that fails to load takes it along.`)
+		for (const { kind, external: outside, path: next } of outputs[path].imports)
+			if (kind === 'import-statement' && !outside) files.add(next)
+	}
+}
 
 function checkStart(outputs) {
 	const files = new Set()

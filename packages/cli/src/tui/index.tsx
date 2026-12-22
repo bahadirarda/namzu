@@ -369,7 +369,7 @@ export async function launchTui(
 	)
 	// The saved provider's code is loaded while the session is being built, so the first message
 	// does not wait for it.
-	void firstFrameDrawn.then(preloadSavedDriver)
+	void firstFrameDrawn().then(preloadSavedDriver)
 	// The wheel is asked of the terminal once Ink holds the alternate screen. If
 	// the process dies without the normal teardown, the exit hook still hands the
 	// pointer and the cursor back; Ink's own exit hook returns the main screen.

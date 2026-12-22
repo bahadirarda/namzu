@@ -148,9 +148,18 @@ export async function* runHubTurn(
 	const splitter = new FrameSplitter()
 	const composer = new TurnComposer()
 
+	// Loaded outside the `try` below: a socket library that cannot be loaded is a fault of this
+	// install, not a service that cannot be reached, and trying again cannot repair it.
+	let factory = options.socketFactory
+	if (factory === undefined) {
+		if (signal?.aborted) return
+		factory = await loadUndiciSocketFactory()
+		// Cancelled while it loaded: no connection is started.
+		if (signal?.aborted) return
+	}
+
 	let socket: HubSocket
 	try {
-		const factory = options.socketFactory ?? (await loadUndiciSocketFactory())
 		socket = factory(buildHubUrl(options.origin, turn), hubHeaders(turn.conversationId))
 	} catch {
 		throw networkError()
