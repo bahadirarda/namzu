@@ -82,6 +82,15 @@ export function pasteOverflow({
 	return Math.max(0, kept + pasted.length - limit)
 }
 
+/** The file a paste too long for the box becomes, so none of it is cut off. */
+export function pasteAsFile(text: string): File {
+	return new File([text], 'pasted-text.txt', { type: 'text/plain' })
+}
+
+export const PASTE_FILED_NOTICE = 'Too long for the box. Adding it as a text file.'
+export const PASTE_HELD_BACK_NOTICE =
+	'Too long for the box, and a file can’t be added right now. Nothing was pasted.'
+
 export function pasteOverflowNotice(left: number, limit = DRAFT_LIMIT): string {
 	return `The box holds ${limit.toLocaleString('en-US')} characters, so the last ${left.toLocaleString('en-US')} of that paste ${left === 1 ? 'was' : 'were'} left out.`
 }

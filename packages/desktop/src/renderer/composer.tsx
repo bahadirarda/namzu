@@ -40,10 +40,13 @@ import {
 } from './composer-history.js'
 import {
 	DRAFT_LIMIT,
+	PASTE_FILED_NOTICE,
+	PASTE_HELD_BACK_NOTICE,
 	UNSUPPORTED_ATTACHMENTS_HINT,
 	composerPlaceholder,
 	composerPlaceholderTitle,
 	decidePaste,
+	pasteAsFile,
 	pasteOverflow,
 	pasteOverflowNotice,
 	stopTooltip,
@@ -812,6 +815,14 @@ export function Composer({
 		onDraftChange(next.value)
 		setCaret(next.caret)
 	}
+	const takeLongText = (text: string) => {
+		if (importDisabled) {
+			setPasteNotice(PASTE_HELD_BACK_NOTICE)
+			return
+		}
+		setPasteNotice(PASTE_FILED_NOTICE)
+		onAddFiles([pasteAsFile(text)])
+	}
 	// Enter and the send button first ask whether the box holds a command; one runs and sends no reply.
 	const submit = () => {
 		if (commandsEnabled) {
@@ -1396,6 +1407,18 @@ export function Composer({
 												setCaret(event.target.selectionStart)
 												onDraftChange(event.target.value)
 											}}
+											onDrop={(event) => {
+												// Files are the window's to take; this is text dragged onto the box.
+												if (!attachmentsSupported || event.dataTransfer.files.length) return
+												const target = event.currentTarget
+												const text = event.dataTransfer.getData('text/plain')
+												// A stretch moved within the box adds nothing.
+												const moved =
+													text === target.value.slice(target.selectionStart, target.selectionEnd)
+												if (moved || target.value.length + text.length <= DRAFT_LIMIT) return
+												event.preventDefault()
+												takeLongText(text)
+											}}
 											onPaste={(event) => {
 												const files = Array.from(event.clipboardData.files)
 												const text = event.clipboardData.getData('text/plain')
@@ -1413,8 +1436,16 @@ export function Composer({
 														current: target.value,
 														selectionStart: target.selectionStart,
 														selectionEnd: target.selectionEnd,
-														pasted: text,
+														// The box counts a line break as one character.
+														pasted: text.replace(/\r\n?/g, '\n'),
 													})
+													// The box would cut the end off without a word: the paste goes in whole as
+													// a file, or not at all.
+													if (left > 0 && attachmentsSupported) {
+														event.preventDefault()
+														takeLongText(text)
+														return
+													}
 													keepPasteNotice.current = left > 0
 													setPasteNotice(left > 0 ? pasteOverflowNotice(left) : undefined)
 													return
