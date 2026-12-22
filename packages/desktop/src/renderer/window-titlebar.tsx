@@ -69,11 +69,10 @@ export function WindowTitlebar({
 	onError: (message: string) => void
 }) {
 	const shortcuts = useCommandShortcuts()
-	const sidebarKeys = commandHint(
-		'toggle-sidebar',
-		typeof navigator !== 'undefined' && /Mac/.test(navigator.platform),
-		shortcuts,
-	)
+	const mac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
+	const sidebarKeys = commandHint('toggle-sidebar', mac, shortcuts)
+	const backKeys = commandHint('history-back', mac, shortcuts)
+	const forwardKeys = commandHint('history-forward', mac, shortcuts)
 	const [chrome, setChrome] = useState<WindowChrome>(() => ({
 		platform: guessChromePlatform(typeof navigator === 'undefined' ? '' : navigator.platform),
 		height: 36,
@@ -147,7 +146,7 @@ export function WindowTitlebar({
 					size="icon-sm"
 					className="window-titlebar-button"
 					aria-label="Go back"
-					title="Go back"
+					title={backKeys ? `Go back (${backKeys})` : 'Go back'}
 					disabled={!canGoBack}
 					onClick={onBack}
 				>
@@ -158,7 +157,7 @@ export function WindowTitlebar({
 					size="icon-sm"
 					className="window-titlebar-button"
 					aria-label="Go forward"
-					title="Go forward"
+					title={forwardKeys ? `Go forward (${forwardKeys})` : 'Go forward'}
 					disabled={!canGoForward}
 					onClick={onForward}
 				>

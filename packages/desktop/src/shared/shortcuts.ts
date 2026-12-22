@@ -148,6 +148,8 @@ const COMMAND_CODES: Readonly<Record<string, string>> = {
 	Comma: ',',
 	Semicolon: ';',
 	Slash: '/',
+	BracketLeft: '[',
+	BracketRight: ']',
 	Enter: 'Enter',
 	Escape: 'Escape',
 }

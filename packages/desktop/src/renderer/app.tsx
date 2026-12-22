@@ -8189,6 +8189,23 @@ export function App({
 					terminals: new Set(terminalById.keys()),
 					conversations,
 				})
+	// The sidebar's conversations in the order it shows them: what the keys walk when no tab does.
+	const shownSidebarRows = () =>
+		[
+			...document.querySelectorAll<HTMLElement>(
+				'[data-app-sidebar] [data-thread-item][data-session-id]',
+			),
+		].filter((row) => !row.closest('[hidden], [data-archive-view="archived"]'))
+	const openSidebarRow = (row: HTMLElement | undefined) => {
+		const id = row?.dataset.sessionId
+		if (!row || !id || (id === sessionId && !activeTerminal && !pageOpen)) return
+		row.scrollIntoView({ block: 'nearest' })
+		const view = conversations.find((item) => item.id === id)
+		// A row remembered from the last run is not listed yet; the row's own click waits for it.
+		if (!view) return row.querySelector<HTMLElement>('.sidebar-conversation-button')?.click()
+		const collection = row.closest('.sidebar-recents') ? 'recents' : 'projects'
+		void act(() => openConversation(view, collection))
+	}
 	const runTabChord = (chord: TabChord): boolean => {
 		if (replaceHold.current.held()) {
 			// Queued, not dropped: it runs when the pane settles, against the pane as it is then.
@@ -8218,7 +8235,30 @@ export function App({
 				if (target && target !== frontTabId) showTab(target)
 				return true
 			}
+			case 'conversation': {
+				if (renamingConversation || removingConversation || deletingConversation) return false
+				const rows = shownSidebarRows()
+				if (rows.length === 0) return false
+				const from = rows.findIndex((row) => row.dataset.sessionId === sessionId)
+				const next =
+					from < 0
+						? chord.delta > 0
+							? 0
+							: rows.length - 1
+						: (from + chord.delta + rows.length) % rows.length
+				openSidebarRow(rows[next])
+				return true
+			}
 			case 'select': {
+				// Numbers never step tabs nobody can see: with the strip hidden they pick sidebar rows.
+				if (!showTabsRef.current) {
+					if (renamingConversation || removingConversation || deletingConversation) return false
+					const rows = shownSidebarRows()
+					const row = selectedTabIndex(chord.number, rows.length)
+					if (row === undefined) return false
+					openSidebarRow(rows[row])
+					return true
+				}
 				const index = selectedTabIndex(chord.number, stripIds.length)
 				const target = index === undefined ? undefined : stripIds[index]
 				if (target && target !== frontTabId) showTab(target)
@@ -8329,6 +8369,8 @@ export function App({
 			detach()
 		}
 	}, [setupChat.controller, api])
+	const navigateHistoryRef = useRef(navigateHistory)
+	navigateHistoryRef.current = navigateHistory
 	const runTabChordRef = useRef(runTabChord)
 	runTabChordRef.current = runTabChord
 	useEffect(() => {
@@ -8493,6 +8535,12 @@ export function App({
 			if (pressed('open-settings')) {
 				event.preventDefault()
 				openSettingsRef.current()
+				return
+			}
+			const historyStep = pressed('history-back') ? -1 : pressed('history-forward') ? 1 : 0
+			if (historyStep && !renamingConversation && !removingConversation && !deletingConversation) {
+				event.preventDefault()
+				void act(() => navigateHistoryRef.current(historyStep))
 				return
 			}
 			if (pressed('dismiss-or-cancel')) {

@@ -6,6 +6,8 @@ interface Command {
 	scope: Scope
 	defaults: readonly string[]
 	terminal?: boolean
+	/** Defaults outside macOS, where the key differs by more than Cmd for Ctrl. */
+	otherDefaults?: readonly string[]
 	windowAlternates?: readonly string[]
 	logicalDefault?: boolean
 }
@@ -67,6 +69,15 @@ export const COMMANDS = {
 	'open-support-logs': command('Open support logs', 'Window', ['Primary+Shift+L'], true),
 	'dismiss-or-cancel': command('Dismiss or stop reply', 'Window', ['Escape']),
 	'edit-queued': command('Edit queued message', 'Window', ['Alt+Up']),
+	// Through the conversations as the sidebar lists them.
+	'next-conversation': command('Next conversation', 'Window', ['Primary+Shift+]'], true),
+	'previous-conversation': command('Previous conversation', 'Window', ['Primary+Shift+['], true),
+	// Cmd with a bracket on a Mac; elsewhere Alt with an arrow, which a terminal keeps for itself.
+	'history-back': { ...command('Go back', 'Window', ['Primary+[']), otherDefaults: ['Alt+Left'] },
+	'history-forward': {
+		...command('Go forward', 'Window', ['Primary+]']),
+		otherDefaults: ['Alt+Right'],
+	},
 	'rename-conversation': command('Rename conversation', 'Window', ['Primary+Alt+R']),
 	'pin-conversation': command('Pin or unpin conversation', 'Window', ['Primary+Alt+P']),
 	'archive-conversation': command('Archive conversation', 'Window', ['Primary+Shift+A']),
@@ -80,15 +91,15 @@ export const COMMANDS = {
 	'previous-tab': command('Previous tab', 'Window', ['Ctrl+Shift+Tab', 'Ctrl+PageUp'], true),
 	'move-tab-left': command('Move tab left', 'Window', ['Ctrl+Shift+PageUp'], true),
 	'move-tab-right': command('Move tab right', 'Window', ['Ctrl+Shift+PageDown'], true),
-	'select-tab-1': command('Select first tab', 'Window', ['Primary+1'], true),
-	'select-tab-2': command('Select second tab', 'Window', ['Primary+2'], true),
-	'select-tab-3': command('Select third tab', 'Window', ['Primary+3'], true),
-	'select-tab-4': command('Select fourth tab', 'Window', ['Primary+4'], true),
-	'select-tab-5': command('Select fifth tab', 'Window', ['Primary+5'], true),
-	'select-tab-6': command('Select sixth tab', 'Window', ['Primary+6'], true),
-	'select-tab-7': command('Select seventh tab', 'Window', ['Primary+7'], true),
-	'select-tab-8': command('Select eighth tab', 'Window', ['Primary+8'], true),
-	'select-tab-9': command('Select last tab', 'Window', ['Primary+9'], true),
+	'select-tab-1': command('Select first tab or conversation', 'Window', ['Primary+1'], true),
+	'select-tab-2': command('Select second tab or conversation', 'Window', ['Primary+2'], true),
+	'select-tab-3': command('Select third tab or conversation', 'Window', ['Primary+3'], true),
+	'select-tab-4': command('Select fourth tab or conversation', 'Window', ['Primary+4'], true),
+	'select-tab-5': command('Select fifth tab or conversation', 'Window', ['Primary+5'], true),
+	'select-tab-6': command('Select sixth tab or conversation', 'Window', ['Primary+6'], true),
+	'select-tab-7': command('Select seventh tab or conversation', 'Window', ['Primary+7'], true),
+	'select-tab-8': command('Select eighth tab or conversation', 'Window', ['Primary+8'], true),
+	'select-tab-9': command('Select last tab or conversation', 'Window', ['Primary+9'], true),
 	'attach-files': { ...command('Attach files', 'Composer', ['Primary+U']), logicalDefault: true },
 	'composer-older': command('Recall older message or edit queued message', 'Composer', ['Up']),
 	'composer-newer': command('Recall newer message', 'Composer', ['Down']),
@@ -136,7 +147,8 @@ export function commandBindings(
 ): readonly string[] {
 	const override = overrides?.[id]
 	if (override !== undefined) return override ? [override] : []
-	const { defaults, windowAlternates } = COMMANDS[id]
+	const { windowAlternates, ...command }: Command = COMMANDS[id]
+	const defaults = (!mac && command.otherDefaults) || command.defaults
 	const bindings =
 		mac && (id === 'terminal-copy' || id === 'terminal-paste') ? defaults.slice(0, 1) : defaults
 	const resolved = bindings.map((binding) => {
