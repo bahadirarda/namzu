@@ -52,6 +52,7 @@ export const SCHEDULE_HELP = [
 	'  show <job> [--json]           One job in full, with its recent history',
 	'  history <job> [--limit 20] [--json]',
 	'  pause <job> | resume <job>    Paused occurrences are skipped, not caught up',
+	'  disallow <job> [<number>]     What approvals allowed for later runs; with a number, take it back',
 	'  remove <job> [--yes] [--force]',
 	'  run <job>                     Run once now; the schedule is untouched',
 	'  prune [--job <j>] [--older-than 30d] [--delete] [--yes]',
@@ -221,6 +222,8 @@ const dispatchSchedule = withTerminationHandling<CommandHandlerArgs>(
 				return onService(async (a) => (await lifecycle()).pauseCommand(ctx, a, false), true)
 			case 'resume':
 				return onService(async (a) => (await lifecycle()).pauseCommand(ctx, a, true), true)
+			case 'disallow':
+				return onService(async (a) => (await lifecycle()).disallowCommand(ctx, a), true)
 			case 'remove':
 			case 'rm':
 				return onService(async (a) => (await lifecycle()).removeCommand(ctx, a), true)

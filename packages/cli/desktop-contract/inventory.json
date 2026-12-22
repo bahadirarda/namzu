@@ -229,6 +229,9 @@
       "namzu/schedule/ask",
       "namzu/schedule/answer"
     ],
+    "scheduleAllowed": [
+      "namzu/schedule/allowed/remove"
+    ],
     "scheduleResults": [
       "namzu/schedule/results"
     ],
@@ -753,7 +756,7 @@
           "ScheduleJobSummaryAnswer": "214e451af682d64f",
           "ScheduleProblemAnswer": "d8ea9f18a81eeb7c",
           "ScheduleJobsAnswer": "ff121f5486a1b1f6",
-          "ScheduleJobDetailAnswer": "a8a465deb33bb662",
+          "ScheduleJobDetailAnswer": "134fcf4ba2c5707f",
           "ScheduleJobAnswer": "e85950029de50528",
           "ScheduleHistoryEntryAnswer": "e02bd2452c0fad91",
           "ScheduleHistoryAnswer": "78476d665b5a4321",
@@ -795,14 +798,16 @@
         "mirroredBy": "packages/desktop/src/shared/schedule-protocol.ts",
         "digests": {
           "SCHEDULE_ASK_METHOD": "4217eaa8148504e7",
+          "SCHEDULE_FORGET_METHOD": "d23e5ba1d1803fd4",
           "SCHEDULE_ANSWER_METHOD": "0614772f0326aa25",
           "SCHEDULE_ANSWERS": "47d2c58b9d56495b",
           "SCHEDULE_FEEDBACK_MAX": "4738d95be114c614",
-          "ScheduleAsk": "0ebb150b08fa28d0",
+          "ScheduleAsk": "4812811a4d9620ed",
           "ScheduleAskAnswer": "de7269339776c9a3"
         },
         "names": [
           "SCHEDULE_ASK_METHOD",
+          "SCHEDULE_FORGET_METHOD",
           "SCHEDULE_ANSWER_METHOD",
           "SCHEDULE_ANSWERS",
           "SCHEDULE_FEEDBACK_MAX",

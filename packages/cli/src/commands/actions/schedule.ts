@@ -210,6 +210,14 @@ export const SCHEDULE_ACTIONS: readonly ActionHelp[] = [
 		example: 'namzu schedule resume nightly',
 	},
 	{
+		path: ['disallow'],
+		operands: '<job> [<number>]',
+		summary:
+			'List what approvals allowed for a job’s later runs; with a number, take that one back.',
+		flags: [SERVICE_FLAG],
+		example: 'namzu schedule disallow nightly 1',
+	},
+	{
 		path: ['remove'],
 		operands: '<job>',
 		summary: 'Remove a job.',

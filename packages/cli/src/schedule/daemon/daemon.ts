@@ -66,6 +66,7 @@ import {
 	generateScheduleRunId,
 } from '@namzu/sdk'
 import { admitNotification } from '../../integrations/notifications/desktop/throttle.js'
+import { jobLayers, laterOffer, saveAllowed } from '../allow-later.js'
 import { approvalWaitMs, nextTimeEndsWait } from '../approval.js'
 import { deliverRunToSource } from '../delivery.js'
 import { childEnvironment } from '../env.js'
@@ -176,6 +177,8 @@ export interface ParkAnswerRequest {
 	readonly token: string
 	readonly answer: 'approve' | 'decline' | 'continue' | 'abandon'
 	readonly feedback?: string
+	/** With `approve`: also save these rules for later runs (`LaterOffer.token`, as shown). */
+	readonly later?: string
 }
 
 export interface DaemonNotice {
@@ -603,6 +606,8 @@ export class ScheduleDaemon {
 			version: this.#o.version,
 			// This scheduler takes answers to waiting runs; an older one has no such field.
 			answers: 1,
+			// And can save what an approval allows for later runs.
+			allowsLater: 1,
 			fence: this.#lease?.fence,
 			standby: this.#standby,
 			draining: this.#draining,
@@ -651,7 +656,7 @@ export class ScheduleDaemon {
 			const refuse = (message: string) => ({ ok: false, message })
 			if (this.#draining || this.#stopping)
 				return refuse('The scheduler is restarting for an update. Try again in a moment.')
-			const job = readJob(paths, request.jobId)
+			let job = readJob(paths, request.jobId)
 			if (!job) return refuse('This task no longer exists.')
 			const state = readState(paths, job.id)
 			const run = state.activeRun
@@ -675,10 +680,26 @@ export class ScheduleDaemon {
 				return refuse(
 					'This run is open somewhere else, such as a terminal. Answer it there, or close it and try again.',
 				)
+			let token = request.token
+			if (request.later !== undefined) {
+				if (request.answer !== 'approve')
+					return refuse('Only an approval can be allowed for later runs.')
+				const offer = laterOffer(job, park.toolCalls, {
+					layers: jobLayers(job, paths.home),
+					namzuHome: paths.home,
+				})
+				if (offer?.token !== request.later)
+					return refuse('What would be allowed for later runs has changed. Look at this run again.')
+				const saved = saveAllowed(paths, job, offer.rules, 'desktop', new Date(now))
+				if (!saved.ok) return refuse(saved.message)
+				job = saved.job
+				// The saved rule changed the job, so what the run waits on is named anew.
+				token = parkToken({ ...park, job }, run)
+			}
 			const answer: ScheduleRunAnswer = {
 				kind: request.answer,
 				at: new Date(now).toISOString(),
-				token: request.token,
+				token,
 				...(request.feedback ? { feedback: request.feedback } : {}),
 			}
 			const answered: ScheduleJobState = {
@@ -689,7 +710,9 @@ export class ScheduleDaemon {
 			const next = await this.#reconcile(job, answered, now)
 			const waits = next.activeRun?.status === 'awaiting-approval'
 			const said = {
-				approve: 'Approved.',
+				approve: request.later
+					? 'Approved. Later runs will not ask for what you allowed.'
+					: 'Approved.',
 				decline: 'Declined.',
 				continue: 'Continuing.',
 				abandon: 'Run abandoned.',

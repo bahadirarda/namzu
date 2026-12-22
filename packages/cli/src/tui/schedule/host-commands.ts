@@ -42,7 +42,7 @@ import {
 	parseArgs,
 	parseCount,
 } from '../../schedule/commands/args.js'
-import { pauseJob } from '../../schedule/commands/lifecycle.js'
+import { disallow, pauseJob } from '../../schedule/commands/lifecycle.js'
 import { displayState, historyText, showText } from '../../schedule/commands/list.js'
 import { dropPendingEdit, keepPendingEdit, stagedArgv } from '../../schedule/commands/pending.js'
 import { callEndpoint, readEndpoint } from '../../schedule/daemon/endpoint.js'
@@ -120,6 +120,7 @@ const LOOKUP_VERBS = new Set([
 	'history',
 	'edit',
 	'pending',
+	'disallow',
 ])
 /** Verbs whose words may be quoted: `--when "every 2h"`. */
 const QUOTED_VERBS = new Set(['show', 'history', 'edit', 'pending'])
@@ -138,6 +139,7 @@ const USAGE = [
 	'/schedule history <job> [--limit 20]   its runs, with the command that opens each',
 	...EDIT_USAGE,
 	'/schedule pending show|apply|drop <job>   a change held while a run was in progress',
+	'/schedule disallow <job> [<number>]  what approvals allowed for later runs; a number takes one back',
 	'/schedule confirm <job>            confirm a job created without a terminal, or held after an edit',
 	'/schedule pause|resume <job>',
 	'/schedule run <job>                run it now through the scheduler',
@@ -840,6 +842,17 @@ export async function runScheduleCommand(
 				}
 				const answer = pauseJob(paths, job, verb === 'resume')
 				say(answer.message)
+				return
+			}
+			case 'disallow': {
+				const [ref, number, extra] = rest
+				if (!ref || extra !== undefined) {
+					say('Usage: /schedule disallow <job> [<number>]')
+					return
+				}
+				const where = locate(ref)
+				if (!where) return
+				say(disallow(where.at.paths, where.job.id, number, 'tui').message)
 				return
 			}
 			case 'run': {

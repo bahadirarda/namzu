@@ -8,6 +8,7 @@ import type { CommandContext } from '../../commands/types.js'
 import { readPermissionLayers } from '../../config/load.js'
 import { EXIT_OK, EXIT_USAGE } from '../../exit-codes.js'
 import { sanitizeLine } from '../../integrations/notifications/desktop/sanitize.js'
+import { allowedRules } from '../allow-later.js'
 import { JobRequestError } from '../build.js'
 import { callEndpoint, readEndpoint } from '../daemon/endpoint.js'
 import { callsCount, callsLine } from '../fire/calls.js'
@@ -322,6 +323,16 @@ export function describeRecord(r: ScheduleHistoryRecord, tz: string, open?: Open
  * `schedule show` as text: the job, what waits, its permissions, instructions and last runs. The
  * terminal command and `/schedule` in the terminal app print the same.
  */
+/** What approvals allowed for later runs, numbered as `schedule disallow` takes them. */
+export function allowedLines(job: ScheduleJob): string[] {
+	const allowed = allowedRules(job)
+	if (allowed.length === 0) return []
+	return [
+		`Allowed for later runs (take one back: namzu schedule disallow ${job.name} <number>, or /schedule disallow)`,
+		...allowed.map((entry, i) => `  ${i + 1}. ${entry.words}`),
+	]
+}
+
 export function showText(paths: SchedulePaths, job: ScheduleJob, open?: OpenRunWords): string {
 	const state = readState(paths, job.id)
 	const history = foldHistory(readHistory(paths, job.id)).slice(0, 5)
@@ -412,6 +423,7 @@ export function showText(paths: SchedulePaths, job: ScheduleJob, open?: OpenRunW
 					]
 				: ['Permissions']),
 			...policy.lines.map((l) => `  ${l}`),
+			...allowedLines(job),
 			...(job.runKind && job.runKind !== 'agent' && job.script
 				? [
 						job.runKind === 'script' ? 'Script' : 'Wake-gate script',

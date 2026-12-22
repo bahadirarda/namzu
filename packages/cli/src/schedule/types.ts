@@ -132,6 +132,21 @@ export interface ScheduleJobWatch {
 }
 
 /**
+ * A rule a person added while approving a run, so later runs of the job do not ask for the same
+ * thing. The rule itself is in `permissions.rules`; this records which rules came from an answer, so
+ * they can be listed and taken back. Kept outside the confirmation digest: an entry whose rule is no
+ * longer there is not listed.
+ */
+export interface ScheduleAllowedForLater {
+	readonly tool: string
+	/** The pattern under the tool; `*` means every call of the tool. */
+	readonly pattern: string
+	readonly at: string
+	/** What the rules said for this pattern before, put back when it is taken back. */
+	readonly previous?: 'ask'
+}
+
+/**
  * Whether a run of the job reads messages while it works. `off`: it does not. `person`: it reads the
  * ones its owner sends from their own terminal (`namzu send schedule:<job>`, `namzu schedule say`, the
  * watcher's message key). `peers`: it also reads what another session on this machine sends, as
@@ -196,6 +211,7 @@ export interface ScheduleJob {
 	 * still checks the main one as before.
 	 */
 	readonly steering?: JobSteering
+	readonly allowedForLater?: readonly ScheduleAllowedForLater[]
 	readonly folder: { readonly path: string; readonly canonical: string }
 	readonly trust: {
 		readonly canonical: string

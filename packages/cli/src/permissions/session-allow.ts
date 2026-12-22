@@ -170,7 +170,7 @@ const ASSIGNMENT = /^[A-Za-z_]\w*=/
 /** A program name that is safe to write into a rule as it stands. */
 const PLAIN_PROGRAM = /^[\w./+@:-]+$/
 /** What would widen or reshape a rule written as an exact command. */
-const NOT_EXACT = /[\n\r;&|<>`$()*?{}\\]/
+export const NOT_EXACT = /[\n\r;&|<>`$()*?{}\\]/
 
 function programName(word: string): string {
 	return word.slice(word.lastIndexOf('/') + 1)
@@ -228,7 +228,7 @@ function allowForCommand(tool: string, command: string): SessionAllow | undefine
  * is left out when something else is run with it, because it needs no rule:
  * `npm test 2>&1 | tail -20` is the one command `npm test`.
  */
-function plainCommands(line: string): readonly string[] | undefined {
+export function plainCommands(line: string): readonly string[] | undefined {
 	const lexed = lexShellCommandLine(line, { dialect: 'bash' })
 	if (!lexed.complete || lexed.opaque || lexed.commands.length === 0) return undefined
 	if (lexed.compoundWords.length > 0) return undefined

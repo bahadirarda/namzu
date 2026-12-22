@@ -309,7 +309,12 @@ export function compileJobPolicy(
 		for (const [tool, permission] of Object.entries(denied))
 			for (const line of lineFor(tool, permission)) denyLines.push(`${line} (from ${layer.path})`)
 	}
-	const own = compilePermissions(set.rules)
+	// A relative path in the job's rules is read from the job's folder, whichever process compiles them.
+	const own = compilePermissions(
+		set.rules,
+		undefined,
+		options.folder ? { cwd: options.folder.canonical } : undefined,
+	)
 	for (const d of own.diagnostics) diagnostics.push(`job: ${describeDiagnostic(d)}`)
 	const siteDenies = options.layers.flatMap((layer) =>
 		(layer.browserDenies ?? []).map((site) => ({ site, path: layer.path })),

@@ -52,13 +52,21 @@ export interface EndpointServer {
 
 /** The fields of an `answer` request, or `undefined` when any is missing or of another shape. */
 function parkAnswer(request: Record<string, unknown>): ParkAnswerRequest | undefined {
-	const { jobId, runId, park, answer, feedback } = request
+	const { jobId, runId, park, answer, feedback, later } = request
 	if (typeof jobId !== 'string' || typeof runId !== 'string' || typeof park !== 'string')
 		return undefined
 	if (answer !== 'approve' && answer !== 'decline' && answer !== 'continue' && answer !== 'abandon')
 		return undefined
 	if (feedback !== undefined && typeof feedback !== 'string') return undefined
-	return { jobId, runId, token: park, answer, ...(feedback ? { feedback } : {}) }
+	if (later !== undefined && typeof later !== 'string') return undefined
+	return {
+		jobId,
+		runId,
+		token: park,
+		answer,
+		...(feedback ? { feedback } : {}),
+		...(later ? { later } : {}),
+	}
 }
 
 /** Start the endpoint and publish `endpoint.json`. */
@@ -209,6 +217,7 @@ export function callEndpoint(
 		readonly park?: string
 		readonly answer?: string
 		readonly feedback?: string
+		readonly later?: string
 	} = {},
 	timeoutMs = TIMEOUT_MS,
 ): Promise<Record<string, unknown> | undefined> {

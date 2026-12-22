@@ -20,6 +20,7 @@ import type { CommandContext } from '../../commands/types.js'
 import { EXIT_OK, EXIT_UNAVAILABLE, EXIT_USAGE } from '../../exit-codes.js'
 import { closeSessions, refreshIndex } from '../../integrations/sessions/store.js'
 import { CLI_VERSION } from '../../version.js'
+import { allowedRules, forgetAllowed } from '../allow-later.js'
 import {
 	MANUAL_KEY_PREFIX,
 	ScheduleDaemon,
@@ -60,6 +61,7 @@ import type {
 	ScheduleJobState,
 	ScheduleRunResult,
 } from '../types.js'
+import { visibleScheduleMessage } from '../visible-source.js'
 import {
 	flag,
 	has,
@@ -70,6 +72,7 @@ import {
 	rejectExtraArguments,
 } from './args.js'
 import { askYesNo } from './confirm-prompt.js'
+import { allowedLines } from './list.js'
 
 /** What a lifecycle step answers: a line for the person, and whether the step was done. */
 export type JobStepResult =
@@ -169,6 +172,60 @@ export async function pauseCommand(
 	}
 	ctx.formatter.print({ text: answer.message, state: answer.state })
 	return EXIT_OK
+}
+
+/**
+ * `schedule disallow <job> [<number>]`: what approvals allowed for later runs, and taking one back.
+ * With no number it lists them.
+ */
+export function disallow(
+	paths: SchedulePaths,
+	ref: string,
+	number: string | undefined,
+	surface: 'tui' | 'cli-tty',
+): { ok: boolean; message: string } {
+	const job = findJob(paths, ref)
+	const lines = allowedLines(job)
+	if (lines.length === 0)
+		return {
+			ok: number === undefined,
+			message: `Nothing was allowed for later runs of ${job.name}.`,
+		}
+	if (number === undefined) return { ok: true, message: lines.join('\n') }
+	const entry = /^\d+$/.test(number) ? allowedRules(job)[Number(number) - 1] : undefined
+	if (!entry) return { ok: false, message: [`There is no number ${number}.`, ...lines].join('\n') }
+	const removed = forgetAllowed(paths, job, entry.key, surface)
+	return {
+		ok: removed.ok,
+		message: removed.ok
+			? `Removed “${entry.words}” from ${job.name}. Later runs ask for it again.`
+			: removed.message,
+	}
+}
+
+export async function disallowCommand(
+	ctx: CommandContext,
+	argv: readonly string[],
+): Promise<number> {
+	const args = parseArgs(argv, ['home'])
+	if (rejectExtraArguments(ctx, args, 2)) return EXIT_USAGE
+	const [ref, number] = args.positionals
+	if (args.unknown.length > 0 || !ref) {
+		ctx.formatter.error({ message: 'usage: namzu schedule disallow <job> [<number>]' })
+		return EXIT_USAGE
+	}
+	try {
+		const answer = disallow(pathsFor(args), ref, number, 'cli-tty')
+		if (!answer.ok) {
+			ctx.formatter.error({ message: answer.message })
+			return 1
+		}
+		ctx.formatter.print({ text: visibleScheduleMessage(answer.message) })
+		return EXIT_OK
+	} catch (error) {
+		ctx.formatter.error({ message: error instanceof Error ? error.message : String(error) })
+		return 1
+	}
 }
 
 export async function removeCommand(ctx: CommandContext, argv: readonly string[]): Promise<number> {

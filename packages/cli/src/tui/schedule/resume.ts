@@ -28,6 +28,7 @@ import { resolve } from 'node:path'
 import { DECLINED_TOOL_CALL_FEEDBACK, type HITLResumeDecision, hostTimeZone } from '@namzu/sdk'
 import { readPermissionLayers } from '../../config/load.js'
 import type { PermissionMode } from '../../permissions/mode.js'
+import { jobLayers, laterOffer, saveAllowed } from '../../schedule/allow-later.js'
 import { currentTimeLine } from '../../schedule/fire/unattended-note.js'
 import {
 	type ScheduledHandoff,
@@ -35,8 +36,10 @@ import {
 	findScheduledPark,
 	jobBrowserSites,
 } from '../../schedule/park.js'
+import { schedulePaths } from '../../schedule/paths.js'
 import { allowsCommands, compileJobPolicy } from '../../schedule/policy.js'
 import { resumeCommand } from '../../schedule/resume-command.js'
+import { readJob } from '../../schedule/store/jobs.js'
 import { storedScheduleTimeZone } from '../../schedule/time-zone.js'
 import type { ScheduleJob } from '../../schedule/types.js'
 import type { PermissionFn, QuestionFn, ResumePausedParams, ScreenPermissionFn } from '../agent.js'
@@ -308,12 +311,77 @@ export async function prepareScheduledResume(input: {
 		turnId: park.turnId as never,
 		toolCalls: park.toolCalls,
 	})
-	return resumeWith(
+	// The rules are read before the turn goes on; this turn's own stay as they were compiled.
+	const resumed = resumeWith(
 		answer.kind === 'reject'
 			? {
 					action: 'reject_tools',
 					feedback: answer.feedback ?? DECLINED_TOOL_CALL_FEEDBACK,
 				}
 			: { action: 'approve_tools' },
+	)
+	if (answer.kind !== 'reject' && input.choose) {
+		await offerForLater(input.home, park, input.choose, input.say)
+	}
+	return resumed
+}
+
+const ONCE = 'once'
+const LATER = 'later'
+
+/**
+ * After an approval: whether later runs of the job may do the same without asking. The rules are
+ * said first and nothing is saved unless the person picks it; Esc keeps the approval to this run.
+ */
+async function offerForLater(
+	home: string,
+	park: ScheduledPark,
+	choose: QuestionFn,
+	say: (text: string) => void,
+): Promise<void> {
+	const offer = laterOffer(park.job, park.toolCalls, {
+		layers: jobLayers(park.job, home),
+		namzuHome: home,
+	})
+	if (!offer) return
+	say(
+		[
+			`Later runs of ${park.job.name} could do this without asking:`,
+			...offer.words.map((words) => `  ${terminalDisplayText(words).replace(/\s+/g, ' ')}`),
+			...(offer.others > 0
+				? [
+						`${offer.others === 1 ? 'One other step' : `${offer.others} other steps`} of this approval would still be asked about.`,
+					]
+				: []),
+		].join('\n'),
+	)
+	const choice = await choose({
+		questionId: `schedule-later:${park.runId}:${offer.token.slice(0, 16)}`,
+		header: park.job.name,
+		question: 'Also allow it in later runs of this task?',
+		options: [
+			{ id: ONCE, label: 'Only this run', description: 'Later runs ask again' },
+			{
+				id: LATER,
+				label: 'Also in later runs',
+				description: 'Saved to the task; you can take it back',
+			},
+		],
+		multiSelect: false,
+		allowFreeText: false,
+	})
+	if (choice.kind !== 'answer' || !choice.selectedOptionIds.includes(LATER)) return
+	const current = readJob(schedulePaths(home), park.job.id)
+	if (!current || current.revision !== park.job.revision) {
+		say(
+			`${park.job.name} changed meanwhile, so nothing was saved. The approval holds for this run.`,
+		)
+		return
+	}
+	const saved = saveAllowed(schedulePaths(home), current, offer.rules, 'tui')
+	say(
+		saved.ok
+			? `Saved. /schedule show ${park.job.name} lists what later runs may do, and how to take it back.`
+			: saved.message,
 	)
 }

@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { describeSchedule, hostTimeZone } from '@namzu/sdk'
 import { sanitizeLine } from '../integrations/notifications/desktop/sanitize.js'
 import { namzuHomePath } from '../integrations/state/home.js'
+import { allowedRules } from '../schedule/allow-later.js'
 import { type SourceDelivery, readSessionDeliveries } from '../schedule/delivery.js'
 import { GATE_START_FAILURES_BEFORE_NOTICE } from '../schedule/gate.js'
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
@@ -157,6 +158,8 @@ export interface ScheduleJobDetailAnswer extends ScheduleJobSummaryAnswer {
 	confirmedAt?: string
 	counters: { runs: number; failures: number; failureStreak: number }
 	pausedAt?: string
+	/** What approvals allowed for later runs, each with the key that takes it back. Absent when none. */
+	allowed?: { key: string; words: string }[]
 	/** Notes a person left for the next run, oldest first, text bounded. Absent when there are none. */
 	notes?: ScheduleNoteAnswer[]
 	/** An edit staged while a run was in progress, waiting for its confirmation. Absent when none. */
@@ -473,6 +476,9 @@ function detailOf(
 ): ScheduleJobDetailAnswer {
 	const notes = readNotes(paths, job.id)
 	const staged = readPendingEdit(paths, job.id)
+	const allowed = allowedRules(job)
+		.slice(0, 100)
+		.map((entry) => ({ key: entry.key, words: line(entry.words, LINE_MAX + 40) }))
 	const proposals = readProposals(paths, job.id).filter((p) => isOpen(p, job.revision))
 	const prompt = clipped(job.prompt, PROMPT_MAX)
 	const script = job.script ? clipped(job.script.body, SCRIPT_MAX) : undefined
@@ -534,6 +540,7 @@ function detailOf(
 		},
 		pauseAfterFailures: job.failurePolicy.pauseAfterFailures,
 		...(job.confirmation ? { confirmedAt: job.confirmation.at } : {}),
+		...(allowed.length > 0 ? { allowed } : {}),
 		counters: {
 			runs: state.counters.runs,
 			failures: state.counters.failures,

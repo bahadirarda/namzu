@@ -1370,6 +1370,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 				'resume',
 				'run',
 				'remove',
+				'disallow',
 				'add',
 			],
 			after: {
@@ -1385,6 +1386,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 				resume: scheduleLookup,
 				run: scheduleLookup,
 				remove: scheduleLookup,
+				disallow: scheduleLookup,
 			},
 		},
 		modelRun: byForm('confirm', (args) =>
@@ -1401,6 +1403,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 				'/schedule edit <job> --when "every 2h" | --prompt "…" [--pending]',
 				'/schedule pending show|apply|drop <job>',
 				'/schedule confirm|pause|resume|run|remove <job>',
+				'/schedule disallow <job> [<number>]',
 				'/schedule add <name> "<when>" <read-only|edit-in-folder> <prompt…>',
 			],
 			details: [
