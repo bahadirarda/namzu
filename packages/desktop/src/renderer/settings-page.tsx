@@ -53,6 +53,7 @@ import {
 	OWN_ROW_CONFIG_PATHS,
 	computerUseEnabled,
 	configSearchEntries,
+	configSettingsFor,
 } from './config-settings-model.js'
 import { ConfigSettingsGroup, type PageRows } from './config-settings-section.js'
 import { ConnectedBrowsersRow } from './connected-browsers.js'
@@ -436,11 +437,16 @@ function SettingsContent(
 						</div>
 					</header>
 				)}
-				{!searching && SETTINGS_SECTION_APPLY_NOTE[section] && (
-					<p className="settings-note settings-section-note">
-						{SETTINGS_SECTION_APPLY_NOTE[section]}
-					</p>
-				)}
+				{/* Only an engine that leaves open conversations as they are says its rows wait for a new one. */}
+				{!searching &&
+					SETTINGS_SECTION_APPLY_NOTE[section] &&
+					configSettingsFor(config.view, section).some(
+						(row) => row.appliesWhen === 'next-conversation',
+					) && (
+						<p className="settings-note settings-section-note">
+							{SETTINGS_SECTION_APPLY_NOTE[section]}
+						</p>
+					)}
 				{props.settings.error && (
 					<p role="alert" className="settings-error">
 						{props.settings.error}

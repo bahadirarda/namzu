@@ -26,6 +26,7 @@ import {
 	selectAssistantText,
 	toolImageAt,
 } from '@namzu/sdk'
+import { asTheDesktopReads } from '../config/conversation-stamp.js'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
 import { MANAGED_CONFIG_PATH, loadConfig } from '../config/load.js'
 import type { SkillsConfig } from '../config/schema.js'
@@ -746,6 +747,12 @@ function threadModelOf(records: readonly SessionRecord[]): string | undefined {
 }
 
 /** The totals a finished thread shows, read from its own log: steps taken and time spent working. */
+/** The settings list as this host answers it, with what an open conversation takes up saying so. */
+function hostSettings(): ReturnType<typeof readSettings> {
+	const snapshot = readSettings()
+	return { ...snapshot, descriptors: snapshot.descriptors.map(asTheDesktopReads) }
+}
+
 export function threadStatsOf(records: readonly SessionRecord[], tokens: number) {
 	const calls = new Set<string>()
 	let durationMs = 0
@@ -3355,7 +3362,7 @@ export function createDesktopHostExtensions(
 		},
 		'namzu/config/get': () => {
 			if (pal()) throw new Error('Pals do not read the host settings.')
-			return readSettings()
+			return hostSettings()
 		},
 		'namzu/config/set': (params: Record<string, unknown>) => {
 			if (pal()) throw new Error('Pals do not change the host settings.')
@@ -3365,10 +3372,10 @@ export function createDesktopHostExtensions(
 				throw new Error('dryRun is true or false.')
 			if (params.dryRun === true) {
 				checkSetting({ path: text(params, 'path'), value: params.value })
-				return readSettings()
+				return hostSettings()
 			}
 			writeSetting({ path: text(params, 'path'), value: params.value })
-			return readSettings()
+			return hostSettings()
 		},
 		'namzu/providers/refresh': () => runtime.refreshProviders(),
 		'namzu/providers/remove_key': async (params: Record<string, unknown>) =>

@@ -79,6 +79,7 @@ import {
 	resolveWebSearch,
 	webSearchLabel,
 } from '../integrations/web/search.js'
+import { withdrawnPermissionRule } from '../permissions/withdrawn-rules.js'
 import { createGoalGateHost, hostGateExec, sandboxGateExec } from '../rounds/goal-gate-host.js'
 import { describeProviderFallbackNotice, withDebugDetail } from './capability-notice.js'
 import {
@@ -3461,6 +3462,8 @@ export interface AgentSessionOptions {
 	 * That stays the behaviour for anyone who writes no config.
 	 */
 	readonly rules?: readonly AuthorizationRule[]
+	/** The same rules as saved now, for a host whose person changes them while this session runs. */
+	readonly readCurrentRules?: () => readonly AuthorizationRule[] | undefined
 	/** Host-owned local editor refresh; the rule predicates retain their identity. */
 	readonly reloadPermissionRules?: () => void
 	/** How undecided calls resolve. Owned Pal guests default to auto; ordinary sessions use prompt/auto by TTY. */
@@ -3955,7 +3958,20 @@ export async function createAgentSession(
 	})
 	// The operator's rules and the remembered answers; the in-sandbox shell
 	// allowance is added behind them once the sandbox below is resolved.
-	let sessionRules: readonly AuthorizationRule[] = [...(options.rules ?? []), sessionAllows.rule]
+	let sessionRules: readonly AuthorizationRule[] = [
+		// First, and only ever tighter: a permission taken away stops at the next call.
+		...(options.readCurrentRules
+			? [
+					withdrawnPermissionRule({
+						began: options.rules ?? [],
+						now: options.readCurrentRules,
+						answered: sessionAllows.rule,
+					}),
+				]
+			: []),
+		...(options.rules ?? []),
+		sessionAllows.rule,
+	]
 	const fileObservations = new Map<
 		SessionId,
 		Promise<{

@@ -125,6 +125,7 @@ import { flushCompileCacheWhenIdle } from '../compile-cache.js'
 import { SET_SETTING_TOOL } from '../config/agent-settings-tools.js'
 import type { AgentSettingsContext, DesktopPreferences } from '../config/agent-settings.js'
 import { describeAgentChange } from '../config/agent-settings.js'
+import { conversationStamp } from '../config/conversation-stamp.js'
 import type { NamzuCliConfig, SkillsConfig } from '../config/schema.js'
 import {
 	refreshTrustedProjectContext,
@@ -645,6 +646,8 @@ interface AcpRuntimeRecord {
 	readonly readyComputer?: () => PalEnvironmentLease | undefined
 	readonly searchApp?: (text: string, signal: AbortSignal) => Promise<string | undefined>
 	readonly provider: string
+	/** The saved settings this conversation was built from; see `conversationStamp`. */
+	readonly settingsStamp: string
 	/** What the configuration decides about every turn of this conversation (hypermode, refusal fallback). */
 	readonly turnOptions: ReturnType<typeof turnOptionsFromConfig>
 	/**
@@ -2320,6 +2323,20 @@ export function createCliAcpRuntime(
 					rules: browserSites
 						? withBrowserSiteRules(permissions.rules, browserSites.rules)
 						: permissions.rules,
+					readCurrentRules: () => {
+						try {
+							const config = liveConfig()
+							const fresh = compilePermissionLayers(
+								permissionLayersOf(config),
+								config.permissionChecks,
+							).rules
+							return browserSites
+								? withBrowserSiteRules(fresh, compileBrowserSites(config.browser?.sites).rules)
+								: fresh
+						} catch {
+							return undefined
+						}
+					},
 					// The private bar offers only COMPUTER_SESSION_TOOLS. Keep the site
 					// rules and live browser-window policy, but don't load the browser driver.
 					...(browserSites && !computer
@@ -2531,6 +2548,7 @@ export function createCliAcpRuntime(
 					...(projectCtx.config.permissionSettings
 						? { permissionSettings: projectCtx.config.permissionSettings }
 						: {}),
+					settingsStamp: conversationStamp(projectCtx.config),
 					turnOptions: turnOptionsFromConfig(projectCtx.config),
 					...(runtimeOptions.projectContext && !palEnvironment && !chatScope
 						? {
@@ -2687,6 +2705,93 @@ export function createCliAcpRuntime(
 		return waitForOperation(construction, signal)
 	}
 
+	/** Close an idle conversation; its next message builds it again. */
+	const retireRecord = async (sessionId: string, record: AcpRuntimeRecord): Promise<void> => {
+		if (record.retrySettings) retryCarry.set(sessionId, record.retrySettings)
+		records.delete(sessionId)
+		contextReads.delete(sessionId)
+		contextTracker.forget(sessionId)
+		try {
+			record.stopProjectMcpReview?.()
+			record.stopJobNews?.()
+			record.stopLeadNews?.()
+			await record.session.close()
+		} finally {
+			if (record.conversations) closeSessions(record.conversations)
+		}
+	}
+
+	/** What closing the conversation now would cut short or forget before it was said. */
+	const hasUnfinishedWork = (record: AcpRuntimeRecord): boolean => {
+		const watched = record.session.monitors?.jobs()
+		return (
+			(record.session.jobs?.().some((job) => job.status === 'running') ?? false) ||
+			(watched !== undefined && watched.commands + watched.monitors > 0) ||
+			(record.session.monitors?.peek().ids.length ?? 0) > 0 ||
+			(record.session.workflows?.runs().some((run) => run.status === 'running') ?? false) ||
+			(record.workflowNews?.size ?? 0) > 0 ||
+			(record.orphanNotices?.length ?? 0) > 0 ||
+			workingThreadsOf(record.session)
+		)
+	}
+
+	/**
+	 * A saved setting reaches an open conversation at its next message: when what it was built from
+	 * has changed, it is closed before the message and built again for it. A reply that is running
+	 * keeps what it has, and so does a conversation with work still going, until that work ends.
+	 */
+	const takeChangedSettings = async (sessionId: string): Promise<void> => {
+		const record = records.get(sessionId)
+		if (
+			!record ||
+			closed ||
+			record.route ||
+			computerSessions.has(sessionId) ||
+			constructing.has(sessionId) ||
+			selecting.has(sessionId) ||
+			undoing.has(sessionId) ||
+			hasUnfinishedWork(record)
+		)
+			return
+		try {
+			const config = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
+				bootstrapCtx,
+				record.cwd,
+			).config
+			if (conversationStamp(config) === record.settingsStamp) return
+		} catch {
+			// A config file that cannot be read just now leaves the conversation as it is.
+			return
+		}
+		selecting.add(sessionId)
+		try {
+			// The conversation keeps the model it runs on: rebuilding it is not a model change.
+			if (!record.ownedPal && !autoIsActive(sessionId, bootstrapCtx.config, false)) {
+				const preferences = await preferencesFor(sessionId, await sharedProbe(), record.cwd)
+				const choice = preferences?.providers[0]
+				if (
+					choice &&
+					(choice.id !== record.provider || (choice.model && choice.model !== record.model))
+				)
+					selections.set(sessionId, {
+						...(preferences as Preferences),
+						providers: [
+							{
+								id: record.provider as Preferences['providers'][number]['id'],
+								...(record.model ? { model: record.model } : {}),
+								...accountPin(preferences, record.provider),
+							},
+							...(preferences?.providers.slice(1).filter((item) => item.id !== record.provider) ??
+								[]),
+						],
+					})
+			}
+			await retireRecord(sessionId, record)
+		} finally {
+			selecting.delete(sessionId)
+		}
+	}
+
 	// A name an earlier host kept for a conversation that is not open here is written now.
 	if (runtimeOptions.announce) void heldNames.applyStored().catch(() => {})
 
@@ -2765,6 +2870,8 @@ export function createCliAcpRuntime(
 					liveScreens.has(sessionId) &&
 					explicitPanelLaunch(prompt) &&
 					panelTools(prompt).includes('computer_task')
+				// A turn that only reports background work is left with the session that ran it.
+				if (prompt !== WORK_WAKE_PREFIX) await takeChangedSettings(sessionId)
 				record = await ensureSession(
 					sessionId,
 					cwd,
@@ -4807,20 +4914,7 @@ export function createCliAcpRuntime(
 					throw new Error(
 						'This project has threads at work. Pause or stop them before changing the model: closing the engine would cut them short.',
 					)
-				if (existing) {
-					if (existing.retrySettings) retryCarry.set(sessionId, existing.retrySettings)
-					records.delete(sessionId)
-					contextReads.delete(sessionId)
-					contextTracker.forget(sessionId)
-					try {
-						existing.stopProjectMcpReview?.()
-						existing.stopJobNews?.()
-						existing.stopLeadNews?.()
-						await existing.session.close()
-					} finally {
-						if (existing.conversations) closeSessions(existing.conversations)
-					}
-				}
+				if (existing) await retireRecord(sessionId, existing)
 				if (closed) throw new Error('The connection is closed.')
 				// A model picked by hand turns Auto off for this conversation until Auto is chosen again.
 				if (wasAuto) autoChoices.set(sessionId, false)
@@ -4867,20 +4961,7 @@ export function createCliAcpRuntime(
 					throw new Error(
 						'This project has threads at work. Pause or stop them before changing the model: closing the engine would cut them short.',
 					)
-				if (existing) {
-					if (existing.retrySettings) retryCarry.set(sessionId, existing.retrySettings)
-					records.delete(sessionId)
-					contextReads.delete(sessionId)
-					contextTracker.forget(sessionId)
-					try {
-						existing.stopProjectMcpReview?.()
-						existing.stopJobNews?.()
-						existing.stopLeadNews?.()
-						await existing.session.close()
-					} finally {
-						if (existing.conversations) closeSessions(existing.conversations)
-					}
-				}
+				if (existing) await retireRecord(sessionId, existing)
 				autoChoices.set(sessionId, true)
 			} finally {
 				selecting.delete(sessionId)

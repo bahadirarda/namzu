@@ -386,7 +386,7 @@ export function hooksNote(own: boolean, projectName: string | undefined, answers
 			? `What runs by itself in “${projectName}”.`
 			: 'What runs by itself in the open project.'
 	return answers
-		? `${whose} A hook or tool server this folder’s files add or change runs only once you approve it, and a yes covers the line shown, not the contents of a script it calls. A change here applies from your next conversation.`
+		? `${whose} A hook or tool server this folder’s files add or change runs only once you approve it, and a yes covers the line shown, not the contents of a script it calls. A change here applies from your next message.`
 		: `${whose} This list is read-only: each entry says where to change it.`
 }
 
