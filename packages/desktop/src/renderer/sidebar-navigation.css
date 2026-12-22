@@ -666,13 +666,23 @@
 	background: color-mix(in srgb, var(--sidebar-icon-color) 14%, transparent);
 }
 
+/* Gives way before the project's name, down to the mark of a thread that needs the person. */
 .sidebar-project-threads {
-	flex: none;
+	flex: 0 999999 auto;
+	min-width: 7px;
+	overflow: hidden;
+	white-space: nowrap;
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
+}
+
+.sidebar-project-threads > [data-project-running] {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .sidebar-project-needs-you {

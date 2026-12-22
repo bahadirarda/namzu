@@ -104,9 +104,6 @@
 .thread-row-main:hover {
 	background: var(--accent);
 }
-.thread-row-main:hover .thread-row-tag {
-	background: var(--background);
-}
 .thread-row-main[aria-disabled="true"],
 .thread-row-main[aria-disabled="true"]:hover {
 	background: transparent;
@@ -164,14 +161,12 @@
 .thread-row-tags {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 4px;
+	gap: 4px 12px;
 }
+/* Words about a row, on the card's own surface: a state is told by its ink, not by a filled box. */
 .thread-row-tag {
 	max-width: 100%;
 	overflow: hidden;
-	padding: 0 8px;
-	border-radius: var(--radius-pill, 999px);
-	background: var(--accent);
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	line-height: 20px;
@@ -180,17 +175,14 @@
 }
 .thread-row[data-thread-status="working"] .thread-row-tag[data-tag="state"],
 .thread-row[data-thread-status="queued"] .thread-row-tag[data-tag="state"] {
-	background: var(--update-surface);
-	color: var(--update-foreground);
+	color: var(--running);
 }
 .thread-row[data-thread-status="needs-you"] .thread-row-tag[data-tag="state"],
 .thread-row[data-thread-status="waiting-limit"] .thread-row-tag[data-tag="state"],
 .thread-row[data-thread-status="paused"] .thread-row-tag[data-tag="state"] {
-	background: var(--warning-surface);
 	color: var(--warning-foreground);
 }
 .thread-row[data-thread-status="failed"] .thread-row-tag[data-tag="state"] {
-	background: var(--error-surface);
 	color: var(--error-foreground);
 }
 .thread-row-actions {
@@ -211,7 +203,6 @@
 	background: var(--primary);
 }
 .thread-row[data-unread] .thread-row-tag[data-tag="unread"] {
-	background: var(--update-surface);
 	color: var(--update-foreground);
 }
 .thread-row-check {

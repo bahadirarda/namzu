@@ -73,7 +73,7 @@
 }
 .subagent-pane-dot[data-running],
 .subagent-chip-dot {
-	background: var(--primary, currentColor);
+	background: var(--running, currentColor);
 }
 .subagent-pane-body {
 	flex: 1;
@@ -205,7 +205,10 @@
 	border-radius: var(--radius-md);
 	font-size: var(--text-small);
 }
+/* A row the person opens is drawn at the app's text size. */
 .thread-copy summary {
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	cursor: pointer;
 }
 .thread-copy summary > * {

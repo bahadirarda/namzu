@@ -35,10 +35,12 @@ export function CompactComposer({
 		if (!text || disabled || sending.current) return
 		sending.current = true
 		setFailure('')
+		// The box lets go at once; a message that was not taken comes back into it.
+		setDraft('')
 		try {
 			await onSend(text)
-			setDraft('')
 		} catch (error) {
+			setDraft((typed) => typed || text)
 			setFailure(error instanceof Error ? error.message : 'Could not send the message.')
 		} finally {
 			sending.current = false

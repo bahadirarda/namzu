@@ -11,7 +11,15 @@
 .thread-card .thread-row-main {
 	padding-bottom: 10px;
 }
+/* The thread's name gets the width: where its own copy is gives way first, and its state stays. */
+.thread-card .thread-row-top .thread-row-title {
+	flex: 1 1 auto;
+}
 .thread-card .thread-row-top .thread-row-tag {
+	flex: 0 999999 auto;
+	min-width: 0;
+}
+.thread-card .thread-row-top .thread-row-tag[data-tag] {
 	flex: none;
 }
 .thread-card[data-resolved] {

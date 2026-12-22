@@ -1,4 +1,4 @@
-import { type ReactNode, memo, useCallback, useEffect, useState } from 'react'
+import { type ReactNode, memo, useCallback, useEffect, useRef, useState } from 'react'
 import { restoreHistoryWork } from '../shared/history-work.js'
 import { emptyThread } from '../shared/projection.js'
 import type { AgentTranscriptPage } from '../shared/protocol.js'
@@ -67,6 +67,8 @@ export function SubagentPane({
 	const [error, setError] = useState(false)
 	const [cursor, setCursor] = useState(0)
 	const [queued, setQueued] = useState<{ text: string; seen: number }[]>([])
+	const [sending, setSending] = useState<{ id: number; text: string }[]>([])
+	const sends = useRef(0)
 	const [refreshKey, setRefreshKey] = useState(0)
 	const first = pages.get(0)
 	const last = pages.get(cursor)
@@ -126,7 +128,14 @@ export function SubagentPane({
 				),
 				text,
 			)
-			await send(text)
+			// It is shown at once, and called queued only once the engine has taken it.
+			const id = ++sends.current
+			setSending((old) => [...old, { id, text }])
+			try {
+				await send(text)
+			} finally {
+				setSending((old) => old.filter((entry) => entry.id !== id))
+			}
 			setQueued((old) => [...old, { text, seen }])
 			setRefreshKey((key) => key + 1)
 		},
@@ -139,6 +148,7 @@ export function SubagentPane({
 			pages={pages}
 			error={error}
 			queued={queued.map((entry) => entry.text)}
+			sending={sending.map((entry) => entry.text)}
 			cursor={cursor}
 			setCursor={setCursor}
 			canSend={Boolean(send)}
@@ -239,6 +249,7 @@ export function SubagentPaneView({
 	pages,
 	error,
 	queued,
+	sending = [],
 	cursor,
 	setCursor,
 	canSend,
@@ -257,6 +268,8 @@ export function SubagentPaneView({
 	pages: ReadonlyMap<number, AgentTranscriptPage>
 	error: boolean
 	queued: readonly string[]
+	/** Messages on their way, which the engine has not taken yet. */
+	sending?: readonly string[]
 	cursor: number
 	setCursor: (cursor: number) => void
 	canSend: boolean
@@ -391,6 +404,19 @@ export function SubagentPaneView({
 							<PersonText text={text} />
 						</MessageContent>
 						<span className="subagent-pane-queued-mark">Queued</span>
+					</Message>
+				))}
+				{sending.map((text, index) => (
+					<Message
+						key={`sending:${index}:${text}`}
+						from="user"
+						className="subagent-pane-queued"
+						data-sending=""
+					>
+						<MessageContent>
+							<PersonText text={text} />
+						</MessageContent>
+						<span className="subagent-pane-queued-mark">Sending</span>
 					</Message>
 				))}
 				{shownStats && (
