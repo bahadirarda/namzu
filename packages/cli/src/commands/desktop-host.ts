@@ -3032,7 +3032,7 @@ export function createDesktopHostExtensions(
 						const turns = sideChatTurns(params.turns)
 						const history = sideChatTurns(params.history)
 						const key = JSON.stringify([id, requestId])
-						if (sideChats.has(key)) throw new Error('This side-chat request is already running.')
+						if (sideChats.has(key)) throw new Error('This side conversation is already answering.')
 						const controller = new AbortController()
 						sideChats.set(key, controller)
 						try {

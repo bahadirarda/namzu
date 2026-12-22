@@ -69,7 +69,7 @@ export function overviewFirstTurnGate(input: {
 	if (!input.enabled) return { ok: false, reason: 'The project overview is off.' }
 	if (input.firstTurn === false) return { ok: false, reason: 'The first turn is off.' }
 	if (input.project === undefined || input.project.id.trim().length === 0)
-		return { ok: false, reason: 'This conversation is not the chat of a project.' }
+		return { ok: false, reason: 'This is not the conversation of a project.' }
 	return { ok: true, project: input.project }
 }
 
@@ -80,7 +80,7 @@ export function overviewFirstTurnPrompt(
 	noFolder?: { readonly files: readonly string[] },
 ): string {
 	const goal = project.goal?.trim()
-	const opening = `This is the opening of the project chat of the project "${project.name}". The person has not typed anything yet: write the first message yourself.`
+	const opening = `This is the opening of the project conversation of the project "${project.name}". The person has not typed anything yet: write the first message yourself.`
 	const about = goal ? [`What they wrote about this project: ${goal}`] : []
 	const offer =
 		'Say plainly that you can take one piece of work or a whole list and run them as threads side by side, and report back as each one finishes or needs them. Mention that they can give you instructions for this project and set up scheduled tasks.'

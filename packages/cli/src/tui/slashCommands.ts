@@ -1197,10 +1197,10 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		help: {
 			usage: ['/btw [question]'],
 			details: [
-				'Opens a temporary chat with the small model while the main work goes on. Ask follow-up questions in the panel. Esc closes it and discards its messages.',
+				'Opens a temporary side conversation with the small model while the main work goes on. Ask follow-up questions in the panel. Esc closes it and discards its messages.',
 			],
 		},
-		description: 'Open a temporary side chat.',
+		description: 'Open a temporary side conversation.',
 		action: (_ctx, args) => ({ kind: 'side-question', question: args.join(' ') }),
 	},
 	{

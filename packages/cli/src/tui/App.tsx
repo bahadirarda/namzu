@@ -17166,7 +17166,7 @@ function AppBody({
 			const sideModel = idleStateRef.current.session?.sideModel
 			const sessionId = scopeRef.current?.sessionId
 			if (!sideModel || !sessionId) {
-				pushSystem('warning', "Couldn't open a side chat: no model is connected yet.")
+				pushSystem('warning', "Couldn't open a side conversation: no model is connected yet.")
 				return
 			}
 			closeSideChat()
@@ -17328,7 +17328,7 @@ function AppBody({
 				const parsed = parseSlash(value)
 				if (parsed?.name === 'btw' && hostCommands.some((command) => command.name === 'btw')) {
 					if (attachments?.length) {
-						pushSystem('warning', 'The side chat takes text only.')
+						pushSystem('warning', 'A side conversation takes text only.')
 						return
 					}
 					openSideChat(parsed.args.join(' '))
@@ -17440,7 +17440,7 @@ function AppBody({
 				if (palDefinitionRef.current) {
 					pushMessage(
 						'system',
-						'Shell shortcuts are unavailable in Pal chat. Ask the Pal to run the command on its own computer.',
+						'Shell shortcuts are unavailable in a Pal conversation. Ask the Pal to run the command on its own computer.',
 					)
 					return
 				}
@@ -17599,7 +17599,7 @@ function AppBody({
 			if (palHostCommand) {
 				pushMessage(
 					'system',
-					'This command is not available in Pal chat. Pal tools use its own computer; workspace and extension commands remain in ordinary conversations.',
+					'This command is not available in a Pal conversation. Pal tools use its own computer; workspace and extension commands remain in ordinary conversations.',
 				)
 				return
 			}

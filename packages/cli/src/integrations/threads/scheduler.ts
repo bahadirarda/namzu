@@ -183,7 +183,7 @@ export interface ThreadSubmission {
 }
 
 /** What `launch` answers while no Overview turn has run yet in this process: there is no conversation to start under. */
-export const NEEDS_OVERVIEW = 'The project chat has not been opened in this run yet.'
+export const NEEDS_OVERVIEW = 'The project conversation has not been opened in this run yet.'
 
 const RESUME_TEXT =
 	'You were stopped before you finished: by a limit, a pause or a restart. Carry on from where you were. Look at what is already done in the files before you redo anything.'
@@ -764,7 +764,7 @@ export class ThreadScheduler {
 			const refusal =
 				this.personRefusal(entry) ??
 				(entry.worktree && entry.status === 'done'
-					? 'This thread worked in its own copy of the folder, which is closed now. Ask the project chat to start a new thread.'
+					? 'This thread worked in its own copy of the folder, which is closed now. Ask the project conversation to start a new thread.'
 					: undefined)
 			if (refusal !== undefined) return { ok: false as const, error: refusal }
 			const report = entry.status === 'done' ? entry.result?.trim() : undefined
@@ -784,7 +784,7 @@ export class ThreadScheduler {
 	/** Why the person's words cannot reach a thread now, in words for them; absent when they can. */
 	private personRefusal(entry: ThreadEntry): string | undefined {
 		if (entry.status === 'stopped' || entry.status === 'failed')
-			return `This thread ${entry.status === 'failed' ? 'failed' : 'was stopped'} and takes no more messages. Ask the project chat to start a new one.`
+			return `This thread ${entry.status === 'failed' ? 'failed' : 'was stopped'} and takes no more messages. Ask the project conversation to start a new one.`
 		if (entry.status === 'queued' || (entry.status === 'paused' && entry.launched !== true))
 			return 'This thread has not started yet. You can write to it once it works.'
 		if (entry.status === 'waiting-limit')
@@ -1011,7 +1011,8 @@ export class ThreadScheduler {
 		if (entry.status === 'queued') {
 			if (entry.waitReason === 'files')
 				return `Waiting for ${waitingWords(entry.waitingOn)}: the same files`
-			if (entry.waitReason === 'overview') return 'Waiting for the project chat to be opened'
+			if (entry.waitReason === 'overview')
+				return 'Waiting for the project conversation to be opened'
 			if (entry.waitReason === 'limit')
 				return entry.resumeAt !== undefined && this.autoContinues()
 					? `Waiting for the limit, continues at ${clockText(entry.resumeAt)}`

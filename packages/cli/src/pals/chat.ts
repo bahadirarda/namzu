@@ -21,14 +21,14 @@ export async function runPalChat(
 		return EXIT_USAGE
 	}
 	if (!process.stdout.isTTY) {
-		ctx.formatter.error({ message: 'Pal chat requires an interactive terminal.' })
+		ctx.formatter.error({ message: 'A Pal conversation requires an interactive terminal.' })
 		return EXIT_UNAVAILABLE
 	}
 	let code: number = EXIT_OK
 	try {
 		const pal = getPal(palId)
 		if (!pal) throw new Error('Pal does not exist.')
-		if (pal.paused) throw new Error('This Pal is paused. Resume it before opening chat.')
+		if (pal.paused) throw new Error('This Pal is paused. Resume it before opening a conversation.')
 		const conversationId = args[1] ?? newPalSessionId()
 		if (args[1]) {
 			const binding = await palConversationBinding(pal.workspace, conversationId)

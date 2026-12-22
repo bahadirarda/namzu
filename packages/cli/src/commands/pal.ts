@@ -33,7 +33,7 @@ export const PAL_HELP = [
 	'  unsubscribe <subscription-id> [--revision <n>] [--json]',
 	'',
 	'A Pal keeps its identity and immutable profile revisions across conversations.',
-	'Chat requires a ready local virtual computer; no host-folder execution fallback.',
+	'A Pal conversation requires a ready local virtual computer; no host-folder execution fallback.',
 	'Profile edits affect new conversations. Existing conversations retain their original profile.',
 	'Appearance characters: pixel, sprout, spark. Colors: green, blue, amber, violet, rose.',
 	'Messaging is denied until a directed grant exists. --wake also permits explicit dispatch.',

@@ -47,7 +47,7 @@ export const SUBSCRIPTION_DEFAULT_MAX_CALLS = 60
 
 /** Said to the person where a subscription is chosen, and before the first decision call. */
 export const SUBSCRIPTION_PRIVACY_LINE =
-	'Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.'
+	'Short excerpts of your conversations are sent to your ChatGPT plan to answer quick questions about them.'
 /** How long a plan that said it has no room is left alone before the route tries again. */
 export const SUBSCRIPTION_PAUSE_MS = 10 * 60_000
 export const SUBSCRIPTION_PLACE_LABEL = 'Through your ChatGPT plan'
@@ -94,7 +94,7 @@ export function noDecisionSubscriptionReason(
 ): string | undefined {
 	if (signedInDecisionSubscriptions(detected).length > 0) return undefined
 	if (signedInSubscriptionProviders(detected).length === 0) return undefined
-	return 'Quick decisions can only run on a ChatGPT plan; the plan connected for chat cannot be used for them. Sign in to ChatGPT to use one.'
+	return 'Quick decisions can only run on a ChatGPT plan; the plan connected for conversations cannot be used for them. Sign in to ChatGPT to use one.'
 }
 
 /**
@@ -515,7 +515,7 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 					plan === 'free' ||
 					credential.baseURL)
 			)
-				throw new Error('The active chat plan changed')
+				throw new Error('The plan the conversation uses changed')
 			if (
 				!screenTask?.textOnly &&
 				plan &&
