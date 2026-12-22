@@ -62,7 +62,7 @@ import {
 } from './commands/manifest.js'
 import { registerCommandOrLazy } from './commands/registry.js'
 import type { CommandContext } from './commands/types.js'
-import { bindCommandConfigOptions } from './config/command-config-options.js'
+import { bindCommandConfigOptions, commandConfigOptions } from './config/command-config-options.js'
 import type { ConfigDebugSnapshot } from './config/debug.js'
 import { type ConfigFilePolicy, configFilePolicy } from './config/file-policy.js'
 import { hookSwitch } from './config/hook-layers.js'
@@ -1512,6 +1512,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					...(resolvedCtx.config.network ? { network: resolvedCtx.config.network } : {}),
 					runNetwork: true,
 					...(resolvedCtx.config.updates ? { updates: resolvedCtx.config.updates } : {}),
+					configOptions: commandConfigOptions(resolvedCtx),
 				}
 			}
 			// On WSL the paired Windows home is looked up while the rest of the start loads, so
@@ -1520,8 +1521,11 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				.then((mod) => mod.primeWindowsHome())
 				.catch(() => undefined)
 			const tuiCtx = buildTuiContext(commandCtx, process.cwd())
-			bindTrustedProjectContext(tuiCtx, (cwd) =>
-				buildTuiContext(resolveTrustedProjectContext(commandCtx, cwd), cwd),
+			bindTrustedProjectContext(
+				tuiCtx,
+				(cwd) => buildTuiContext(resolveTrustedProjectContext(commandCtx, cwd), cwd),
+				// After the person approved something of the folder's, the files are read again.
+				(cwd) => buildTuiContext(refreshTrustedProjectContext(commandCtx, cwd), cwd),
 			)
 			const { launchTui } = await startupTime(
 				'cli_setup.tui_import',

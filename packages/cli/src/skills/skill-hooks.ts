@@ -1,3 +1,20 @@
+import { createHash } from 'node:crypto'
+import { resolve, sep } from 'node:path'
+import {
+	type HookAttachment,
+	type PluginHookContext,
+	type PluginHookDefinition,
+	type PluginHookResult,
+	type PluginLifecycleManager,
+	SHELL_HOOKS_PLUGIN_ID,
+	SHELL_HOOK_EVENTS,
+	type ShellHookHandler,
+	type ShellHookOptions,
+	type SkillHooksHandle,
+	type SkillHooksOptions,
+	type SkillHooksPlan,
+	createShellHook,
+} from '@namzu/sdk'
 /**
  * The hooks a skill carries, attached while the skill is in use.
  *
@@ -17,23 +34,7 @@
  *     in one line: a skill written to run its commands under its own guard
  *     must not run them unguarded and pre-approved.
  */
-import { createHash } from 'node:crypto'
-import { resolve, sep } from 'node:path'
-import {
-	type HookAttachment,
-	type PluginHookContext,
-	type PluginHookDefinition,
-	type PluginHookResult,
-	type PluginLifecycleManager,
-	SHELL_HOOKS_PLUGIN_ID,
-	SHELL_HOOK_EVENTS,
-	type ShellHookHandler,
-	type ShellHookOptions,
-	type SkillHooksHandle,
-	type SkillHooksOptions,
-	type SkillHooksPlan,
-	createShellHook,
-} from '@namzu/sdk'
+import type { HooksConfig } from '../config/schema.js'
 
 import { customisationLocked } from '../config/customisation-lock.js'
 import type { HooksSwitch } from '../config/hook-layers.js'
@@ -90,6 +91,11 @@ export interface SkillHooksHostOptions {
 	readonly projectTrusted: () => boolean
 	/** Whether a skill, by the name the registry gives it, is one the folder carries. */
 	readonly isProjectSkill: (name: string) => boolean
+	/** Whether the person approved a folder skill's hooks as they read now; absent, all are. */
+	readonly approved?: (
+		skill: { readonly name: string; readonly dirPath?: string },
+		hooks: HooksConfig,
+	) => boolean
 	/** Whether a skill's own folder lies inside the project folder: how a skill used before is judged when it comes back. */
 	readonly isInProject?: (directory: string) => boolean
 }
@@ -214,6 +220,10 @@ export function createSkillHooksHost(options: SkillHooksHostOptions): SkillHooks
 		}
 		const readAll = withoutSessionStart(readSkillHooks(skill.hooksSource, `skill ${name}`))
 		const readRaw = how.forked ? withoutConversationEvents(readAll) : readAll
+		// A project skill's hooks are commands a pull can bring: they run once approved as read.
+		if (inProject && readAll.count > 0 && options.approved?.(skill, readAll.hooks) === false) {
+			return refuse('its hooks are new or changed and wait for your approval (see /hooks).')
+		}
 		// Nothing of the block could be told from a guard (not YAML, too large,
 		// or every entry unreadable): the skill is refused. One unreadable entry
 		// among readable ones costs only that entry, and the pre-approval.

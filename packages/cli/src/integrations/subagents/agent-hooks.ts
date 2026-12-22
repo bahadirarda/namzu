@@ -195,7 +195,16 @@ export interface VetOptions {
 	readonly hooksSwitch?: HooksSwitch | undefined
 	/** Whether the person trusted the folder the project's own agent files are in. */
 	readonly projectTrusted: boolean
+	/** Whether the person approved a project file's hooks as they read now; absent, all are. */
+	readonly approved?: ApprovedAgentHooks
 }
+
+export type ApprovedAgentHooks = (
+	agent: { readonly name: string; readonly path: string },
+	hooks: HooksConfig,
+) => boolean
+
+const WAITING_HOOKS = 'its hooks are new or changed and wait for your approval (see /hooks)'
 
 /**
  * Which agent files may be offered. A file whose guard cannot be loaded is not;
@@ -227,7 +236,12 @@ export function vetAgentHooks<
 			})
 			continue
 		}
-		if (carried.source === 'project' && !options.projectTrusted) {
+		const waiting =
+			carried.source === 'project' &&
+			options.projectTrusted &&
+			read.count > 0 &&
+			options.approved?.(carried, read.hooks) === false
+		if (carried.source === 'project' && (!options.projectTrusted || waiting)) {
 			const guards = SHELL_HOOK_EVENTS.filter(
 				(event) =>
 					isGuardHookEvent(event) &&
@@ -240,7 +254,9 @@ export function vetAgentHooks<
 					line: refusalLine(
 						carried.name,
 						carried.path,
-						`the folder is not trusted, so its ${guards.join(', ')} hooks cannot attach.`,
+						waiting
+							? `${WAITING_HOOKS}; it has ${guards.join(', ')} hooks.`
+							: `the folder is not trusted, so its ${guards.join(', ')} hooks cannot attach.`,
 					),
 				})
 				continue
@@ -258,6 +274,8 @@ export interface AgentHooksHostOptions {
 	readonly hookOptions: () => ShellHookOptions | undefined
 	readonly hooksSwitch: () => HooksSwitch | undefined
 	readonly projectTrusted: () => boolean
+	/** Whether the person approved a project file's hooks as they read now; absent, all are. */
+	readonly approved?: ApprovedAgentHooks
 }
 
 export interface AgentHooksHost {
@@ -312,15 +330,20 @@ export function createAgentHooksHost(options: AgentHooksHostOptions): AgentHooks
 			if (setAside) tell(cut(`Agent ${agent.name}: ${setAside}`))
 			if (read.count === 0) return none
 			const trusted = agent.source !== 'project' || options.projectTrusted()
+			// Judged on the file as written, as it was when it was listed.
+			const waiting =
+				agent.source === 'project' && trusted && options.approved?.(agent, readRaw.hooks) === false
 			const guards = SHELL_HOOK_EVENTS.filter(
 				(event) =>
 					isGuardHookEvent(event) &&
 					((read.hooks as unknown as Record<string, unknown[]>)[event]?.length ?? 0) > 0,
 			)
-			if (!trusted || !manager || !base) {
+			if (!trusted || waiting || !manager || !base) {
 				const why = !trusted
 					? 'the folder is not trusted, so its hooks cannot attach.'
-					: 'this session has no hook runtime, so its hooks cannot attach.'
+					: waiting
+						? `${WAITING_HOOKS}.`
+						: 'this session has no hook runtime, so its hooks cannot attach.'
 				if (guards.length > 0) throw new Error(refusalLine(agent.name, agent.path, why))
 				tell(cut(`Agent ${agent.name}: ${why}`))
 				return none

@@ -41,6 +41,7 @@ import {
 } from '@namzu/sdk'
 import { pauseWait } from '../../commands/provider-wait.js'
 import type { CommandContext } from '../../commands/types.js'
+import { readFolderEntries, waitingEntriesMessage } from '../../config/folder-entries.js'
 import { readPermissionLayers } from '../../config/load.js'
 import {
 	HOSTS,
@@ -399,6 +400,17 @@ export async function runFire(
 		return blocked(
 			`project config changed since the job was confirmed (${changed.join(', ')}); run namzu schedule confirm ${job.name}`,
 		)
+	}
+
+	// Nobody is here to approve what is new or changed in the folder: it is left out, and said.
+	if (job.workspace !== 'none') {
+		const left = waitingEntriesMessage(
+			readFolderEntries({
+				cwd: folder.canonical,
+				env: { ...(deps.env ?? process.env), NAMZU_HOME: paths.home },
+			}),
+		)
+		if (left) warnings.push(left)
 	}
 
 	// ── what the run may do ───────────────────────────────────────────────

@@ -1,3 +1,9 @@
+import {
+	answerFolderEntries,
+	folderEntryTitle,
+	readFolderEntries,
+	waitingEntriesMessage,
+} from '../config/folder-entries.js'
 import { ConfigLoadError, pendingProjectMcpServers } from '../config/load.js'
 import { DEFAULT_SHOW_TURN_DURATION } from '../config/turn-duration-default.js'
 import { type TurnGuardKey, type TurnGuards, resolveTurnGuards } from '../config/turn-guards.js'
@@ -125,6 +131,7 @@ import { transcriptPlainText } from './transcript-screen.js'
 
 import {
 	pinTrustedProjectPath,
+	refreshTrustedProjectContext,
 	resolveTrustedProjectContext,
 } from '../config/trusted-project-context.js'
 import { visibleProjectInstructionPath } from '../context/project-path.js'
@@ -257,7 +264,7 @@ import {
 	type QuestionGate,
 	createQuestionGate,
 } from '../integrations/learning/generator-trigger.js'
-import { watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
+import { entryId, watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
 import { mcpPersonCommand } from '../integrations/mcp/person-commands.js'
 import {
 	approveShownMcpServers,
@@ -377,6 +384,7 @@ import { NARRATION_TOOL_NAME } from '../integrations/subagents/runtime.js'
 import { savedThreadViews, threadsControllerFor } from '../integrations/threads/controller.js'
 import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
 import { readFolderGrants } from '../integrations/trust/folder-grants.js'
+import type { JudgedProjectEntry } from '../integrations/trust/project-entries.js'
 import {
 	isTrusted,
 	startNewTrustList,
@@ -554,6 +562,7 @@ import {
 import { ComposerFrame } from './ComposerFrame.js'
 import { CopyPicker } from './CopyPicker.js'
 import { EffortSlider, effortSliderLayout } from './EffortSlider.js'
+import { EntryReview } from './EntryReview.js'
 import { ExtensionIndicatorRow } from './ExtensionIndicatorRow.js'
 import { type ActiveTool, LiveActivity, formatElapsed } from './LiveActivity.js'
 import { PendingInputPanel, pendingInputPanelRows } from './PendingInputPanel.js'
@@ -583,7 +592,12 @@ import { TextPrompt } from './TextPrompt.js'
 import { ThemeSample } from './ThemeSample.js'
 import { Transcript, messageCollapses } from './Transcript.js'
 import { TranscriptScrollView } from './TranscriptScrollView.js'
-import { TrustPrompt, shownToolServers, unreadableTrustListNotice } from './TrustPrompt.js'
+import {
+	TrustPrompt,
+	shownFolderEntries,
+	shownToolServers,
+	unreadableTrustListNotice,
+} from './TrustPrompt.js'
 import { ViewportBound } from './ViewportBound.js'
 import {
 	ACCOUNT_PICKER_HINTS,
@@ -1288,6 +1302,7 @@ export type ExternalEditorAdapter = (request: {
 
 type LifecyclePhase =
 	| 'trust'
+	| 'review'
 	| 'probing'
 	| 'picker'
 	| 'ready'
@@ -8876,26 +8891,93 @@ function AppBody({
 	// Said inside the trust box when the trusted folders list exists but does not read.
 	const [trustListNotice, setTrustListNotice] = useState<string | undefined>(undefined)
 
+	// A trusted folder's new or changed hooks and tool servers are asked about one at a time,
+	// before anything of its configuration is in use.
+	const [entryReview, setEntryReview] = useState<{
+		readonly entries: readonly JudgedProjectEntry[]
+		readonly index: number
+	}>()
+	const entryShownAtRef = useRef<number | null>(null)
+	/** What the screen asked about, so the question cards do not ask again in the same run. */
+	const entriesAskedRef = useRef(new Set<string>())
+	/** Set once an answer changed what the folder may run, so its files are read again. */
+	const entriesAnsweredRef = useRef(false)
+
+	const startTrustedProject = useCallback(() => {
+		setPhase('probing')
+		try {
+			if (entriesAnsweredRef.current) {
+				const fresh = refreshTrustedProjectContext(initialCtx, trustedCwdRef.current)
+				ctxRef.current = fresh
+				setCtx(fresh)
+			} else activateTrustedProject()
+			void runProbe()
+		} catch (err) {
+			setPhase('unhealthy')
+			setStartupExplained(err instanceof ConfigLoadError && err.complete)
+			pushMessage('system', projectSettingsFailure(err), false, STARTUP_STOP_GLYPH)
+		}
+	}, [activateTrustedProject, initialCtx, pushMessage, runProbe])
+
+	const openTrustedProject = useCallback(() => {
+		const options = initialCtx.configOptions
+		const waiting = options
+			? readFolderEntries({ ...options, cwd: trustedCwdRef.current }).filter(
+					(entry) => entry.state === 'waiting',
+				)
+			: []
+		if (waiting.length > 0 && stdout.isTTY) {
+			entryShownAtRef.current = Date.now()
+			for (const entry of waiting) entriesAskedRef.current.add(entryId(entry))
+			setEntryReview({ entries: waiting, index: 0 })
+			setPhase('review')
+			return
+		}
+		const left = waitingEntriesMessage(waiting)
+		if (left) pushMessage('system', left)
+		startTrustedProject()
+	}, [initialCtx, pushMessage, startTrustedProject, stdout.isTTY])
+
+	/** `later` leaves every entry still unanswered waiting and starts the session. */
+	const answerEntry = useCallback(
+		(answer: 'run' | 'off' | 'next' | 'later') => {
+			const review = entryReview
+			const entry = review?.entries[review.index]
+			const options = initialCtx.configOptions
+			if (!review || !entry || !options) return
+			if (answer === 'run' || answer === 'off') {
+				try {
+					answerFolderEntries({ ...options, cwd: trustedCwdRef.current }, answer, [entry])
+					entriesAnsweredRef.current = true
+				} catch (err) {
+					// Not fatal: the entry stays waiting and is asked about again.
+					pushSystem('error', explainFailure(err, 'Your answer was not saved.'))
+				}
+			}
+			if (answer !== 'later' && review.index + 1 < review.entries.length) {
+				entryShownAtRef.current = Date.now()
+				setEntryReview({ entries: review.entries, index: review.index + 1 })
+				return
+			}
+			setEntryReview(undefined)
+			startTrustedProject()
+		},
+		[entryReview, initialCtx, pushSystem, startTrustedProject],
+	)
+
 	// Trust gate runs first: don't touch the folder until the user trusts it.
 	useEffect(() => {
 		if (isTrusted(trustedCwdRef.current)) {
+			openTrustedProject()
 			try {
-				activateTrustedProject()
-				void runProbe()
-				try {
-					const { pending } = pendingProjectMcpServers({
-						cwd: trustedCwdRef.current,
-					})
-					if (pending.length > 0 && !stdout.isTTY) {
-						pushMessage('system', pendingServersMessage(pending))
-					}
-				} catch {
-					// A broken .mcp.json is reported by the load itself.
+				const { pending } = pendingProjectMcpServers({
+					cwd: trustedCwdRef.current,
+				})
+				if (pending.length > 0 && !stdout.isTTY) {
+					pushMessage('system', pendingServersMessage(pending))
 				}
-			} catch (err) {
-				setPhase('unhealthy')
-				setStartupExplained(err instanceof ConfigLoadError && err.complete)
-				pushMessage('system', projectSettingsFailure(err), false, STARTUP_STOP_GLYPH)
+			} catch {
+				// A broken .mcp.json is reported by the load itself.
 			}
 		} else {
 			// A list that exists but does not read trusts nothing: the box says so, since it
@@ -8904,7 +8986,7 @@ function AppBody({
 			setTrustListNotice(problem ? unreadableTrustListNotice(problem) : undefined)
 			setPhase('trust')
 		}
-	}, [activateTrustedProject, pushMessage, runProbe, stdout.isTTY])
+	}, [openTrustedProject, pushMessage, stdout.isTTY])
 
 	// Starts the settle window when the gate is on screen, and clears it when it
 	// leaves so a later stray key can never be measured against a stale one.
@@ -8937,21 +9019,23 @@ function AppBody({
 					trustedCwdRef.current,
 					shownToolServers(trustGrants),
 				)
+				const options = initialCtx.configOptions
+				if (options) {
+					answerFolderEntries(
+						{ ...options, cwd: trustedCwdRef.current },
+						'run',
+						shownFolderEntries(trustGrants),
+					)
+					entriesAnsweredRef.current = true
+				}
 			} catch (err) {
-				// Not fatal: the servers stay pending and `namzu mcp approve` answers them.
-				pushSystem('error', explainFailure(err, 'The tool server approvals were not saved.'))
+				// Not fatal: what was not saved stays waiting and is asked about.
+				pushSystem('error', explainFailure(err, 'The approvals were not saved.'))
 			}
-			setPhase('probing')
-			try {
-				activateTrustedProject()
-				void runProbe()
-			} catch (err) {
-				setPhase('unhealthy')
-				setStartupExplained(err instanceof ConfigLoadError && err.complete)
-				pushMessage('system', projectSettingsFailure(err), false, STARTUP_STOP_GLYPH)
-			}
+			// What the screen only counted, or could not show, is asked about one at a time.
+			openTrustedProject()
 		},
-		[activateTrustedProject, pushMessage, pushSystem, runProbe, trustGrants],
+		[initialCtx, openTrustedProject, pushMessage, pushSystem, trustGrants],
 	)
 
 	messagesNowRef.current = messages
@@ -8968,7 +9052,7 @@ function AppBody({
 	// a turn runs, and only on a real terminal.
 	const prStatus = usePrStatus({
 		cwd: ctx.cwd,
-		enabled: stdout.isTTY === true && phase !== 'trust',
+		enabled: stdout.isTTY === true && phase !== 'trust' && phase !== 'review',
 		turnActive: state === 'thinking' || state === 'tool' || state === 'awaiting-permission',
 	})
 	// The operator's status line command. Runs only
@@ -8984,7 +9068,7 @@ function AppBody({
 	})
 	const statusLineText = useStatusLine({
 		config: ctx.statusLine,
-		enabled: stdout.isTTY === true && phase !== 'trust',
+		enabled: stdout.isTTY === true && phase !== 'trust' && phase !== 'review',
 		cwd: ctx.cwd,
 		columns: terminal.columns,
 		read: async () => {
@@ -9231,6 +9315,16 @@ function AppBody({
 		timers: () => scheduleRef.current?.timers.list() ?? [],
 		hooks: () => session?.hooks,
 		hooksView: () => ({
+			...(initialCtx.configOptions
+				? {
+						heldBack: readFolderEntries({ ...initialCtx.configOptions, cwd: ctxRef.current.cwd })
+							.filter((entry) => entry.state !== 'approved')
+							.map(
+								(entry) =>
+									`${folderEntryTitle(entry)} · ${entry.runs.slice(0, 120)} · ${entry.state === 'off' ? 'turned off' : 'waiting for your approval'}`,
+							),
+					}
+				: {}),
 			...(session?.pluginHooks ? { pluginHooks: session.pluginHooks() } : {}),
 			...(session?.pluginHookEntries ? { pluginEntries: session.pluginHookEntries() } : {}),
 			...(session?.pluginHookProblems ? { pluginProblems: session.pluginHookProblems() } : {}),
@@ -12477,6 +12571,7 @@ function AppBody({
 			profile: ctx.configDebug?.selectedProfile?.name,
 			ask: askQuestion,
 			isShadowed: (name) => Object.hasOwn(ctx.mcpServers ?? {}, name),
+			asked: entriesAskedRef.current,
 			canAsk: () =>
 				stateRef.current === 'idle' &&
 				abortRef.current === null &&
@@ -20286,6 +20381,20 @@ function AppBody({
 				}
 				return
 			}
+			// One new or changed hook or tool server at a time. Leaving it is never an approval.
+			if (phase === 'review') {
+				const ch = input.toLowerCase()
+				if (key.escape || isAction('app:interrupt', input, key)) {
+					answerEntry('later')
+					return
+				}
+				// A key already on its way when the question appeared answers nothing.
+				if (!consentPress(entryShownAtRef, Date.now())) return
+				if (ch === 'y') answerEntry('run')
+				else if (ch === 'x') answerEntry('off')
+				else if (ch === 'n' || key.return) answerEntry('next')
+				return
+			}
 			// Trust gate owns the keyboard until the folder is trusted or we exit.
 			if (phase === 'trust') {
 				const ch = input.toLowerCase()
@@ -21712,6 +21821,7 @@ function AppBody({
 		jobSurface !== null ||
 		scheduleReviewPrompt !== null ||
 		phase === 'trust' ||
+		phase === 'review' ||
 		phase === 'resume' ||
 		phase === 'unarchive' ||
 		phase === 'edit' ||
@@ -21768,6 +21878,7 @@ function AppBody({
 		choicePicker !== null ||
 		copyPicker !== null ||
 		phase === 'trust' ||
+		phase === 'review' ||
 		phase === 'resume' ||
 		phase === 'unarchive' ||
 		phase === 'edit' ||
@@ -21879,6 +21990,7 @@ function AppBody({
 	const showComposerSurface =
 		!providerSetup &&
 		phase !== 'trust' &&
+		phase !== 'review' &&
 		phase !== 'unhealthy' &&
 		phase !== 'resume' &&
 		phase !== 'edit' &&
@@ -22100,6 +22212,13 @@ function AppBody({
 										setPickerNotice(explainFailure(error, 'Could not look for providers.')),
 									)
 							}}
+						/>
+					) : phase === 'review' && entryReview?.entries[entryReview.index] ? (
+						<EntryReview
+							cwd={trustedCwdRef.current}
+							entry={entryReview.entries[entryReview.index] as JudgedProjectEntry}
+							position={entryReview.index + 1}
+							total={entryReview.entries.length}
 						/>
 					) : phase === 'trust' ? (
 						<TrustPrompt
@@ -22699,6 +22818,7 @@ function AppBody({
 				    under it would print the same path and advertise a cycle key that
 				    does nothing before the folder is trusted. */}
 					{phase === 'trust' ||
+					phase === 'review' ||
 					transcriptScreen ||
 					workflowDetailOpen ||
 					!showComposerSurface ||
@@ -22707,10 +22827,13 @@ function AppBody({
 					)}
 					{/* The always-visible mark of a running extension: no setting hides it, and it is
 				    drawn whatever panel is open, except on the trust screen that precedes any run. */}
-					{phase === 'trust' ? null : <ExtensionIndicatorRow marks={extensionMarks} />}
+					{phase === 'trust' || phase === 'review' ? null : (
+						<ExtensionIndicatorRow marks={extensionMarks} />
+					)}
 					{/* The detailed transcript carries its own key line; the mode footer above
 				    its box was a stale row from the composer it replaced. */}
 					{phase === 'trust' ||
+					phase === 'review' ||
 					transcriptScreen ||
 					workflowDetailOpen ||
 					(dialogShowing && !exitHint && !noticeIsImmediate) ? null : (

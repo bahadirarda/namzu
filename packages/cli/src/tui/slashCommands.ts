@@ -2661,6 +2661,8 @@ export interface HooksView {
 	readonly pluginEntries?: readonly PluginHookEntryView[]
 	/** What could not be loaded from the hook entries plugins ship. */
 	readonly pluginProblems?: readonly (PluginHookProblem & { readonly plugin: string })[]
+	/** The folder's hooks and tool servers that are new, changed or turned off, one line each. */
+	readonly heldBack?: readonly string[]
 	/** A switch that left hooks out of the list. */
 	readonly switch?: HooksSwitch
 	/** Hooks the files declared that could not be loaded, and settings not acted on; absent, what the config reader recorded. */
@@ -2854,9 +2856,17 @@ export function renderHooks(hooks: HooksConfig | undefined, view: HooksView = {}
 	const problems = view.problems ?? hookConfigProblems()
 	const lines: string[] = []
 	if (view.switch) lines.push(hooksSwitchLine(view.switch))
+	const heldBack = view.heldBack ?? []
+	if (heldBack.length > 0) {
+		lines.push(
+			'Not run from this folder. namzu hooks, in your own terminal, approves or turns off each:',
+			...heldBack.map((line) => `  ${line}`),
+		)
+	}
 	const skillLines = view.skillHooks ? skillHookLines(view.skillHooks, view.switch) : []
 	const agentLines = view.agentHooks ? agentHookLines(view.agentHooks, view.switch) : []
 	if (
+		heldBack.length === 0 &&
 		events.length === 0 &&
 		pluginHooks.length === 0 &&
 		pluginEntries.length === 0 &&

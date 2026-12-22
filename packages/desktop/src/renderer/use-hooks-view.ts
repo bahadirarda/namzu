@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { DesktopApi, HooksView } from '../shared/protocol.js'
 import { plainErrorText } from './plain-error.js'
 
-type Bridge = Pick<DesktopApi, 'hooksView'>
+type Bridge = Pick<DesktopApi, 'hooksView' | 'hooksAnswer'>
 
 /** What was last read, and for which project: a list never shows under another project's name. */
 export interface HooksRead {
@@ -21,6 +21,8 @@ export interface HooksControls {
 	supported: boolean
 	/** Reads again, for example after the switch changed. */
 	reload: () => void
+	/** Approve or turn off an entry of the open project's own files; absent when it cannot be done here. */
+	answer?: (answer: 'run' | 'off', entry: { key: string; fingerprint: string }) => Promise<void>
 }
 
 export const OWN_KEY = 'own'
@@ -102,5 +104,17 @@ export function useHooksView(
 		}
 	}, [reader, projectId])
 	const reload = useCallback(() => reader?.load(projectId), [reader, projectId])
-	return { read: hooksReadFor(stored, projectId), supported, reload }
+	const send = api?.hooksAnswer
+	const read = hooksReadFor(stored, projectId)
+	const answer =
+		send && projectId && read?.view?.answers && read.view.report.folder.trusted
+			? async (
+					choice: 'run' | 'off',
+					entry: { key: string; fingerprint: string },
+				): Promise<void> => {
+					await send(projectId, choice, { key: entry.key, fingerprint: entry.fingerprint })
+					reader?.load(projectId)
+				}
+			: undefined
+	return { read, supported, reload, ...(answer ? { answer } : {}) }
 }

@@ -113,6 +113,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	/** "Set it up for me": the prepared conversation, and the look at the engine that says it is done. */
 	decisionSetup: ['namzu/decision/setup', 'namzu/decision/setup_check'],
 	hooksView: ['namzu/hooks/list'],
+	/** Approving or turning off what a folder's own files add; a host without it only lists. */
+	hooksAnswer: ['namzu/hooks/answer'],
 	/** The Scheduled screen reads jobs, one job, its history and the service state; nothing it asks changes a file. */
 	scheduleView: Object.values(SCHEDULE_METHODS),
 	/** Pause, resume, run now and delete go through the engine's own lifecycle functions; the app starts no scheduler. */

@@ -372,6 +372,7 @@ import {
 import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { readDocumentAt, readProjectDocument } from './document-preview.js'
 import { type SleepPolicy, defaultSleepPolicy, lowOnMemory, planSleep } from './engine-sleep.js'
+import type { ShownEntry } from './folder-hooks.js'
 import { homeChange, homeChangeText, readSavedHome } from './home-change.js'
 import { jobRows, jobTail } from './job-view.js'
 import { scrub } from './kernel/log.js'
@@ -4173,6 +4174,7 @@ export class Operator {
 	async openCreatedProject(
 		path: string,
 		before: Promise<unknown> = Promise.resolve(),
+		approve?: ShownEntry[],
 	): Promise<{ row: ProjectView; ready: Promise<ProjectView> }> {
 		let register: (view: ProjectView) => void = () => undefined
 		const registered = new Promise<ProjectView>((resolveRow) => {
@@ -4181,6 +4183,7 @@ export class Operator {
 		const ready = this.openProjectDirectory(path, false, {
 			registered: (view) => register({ ...view }),
 			before,
+			...(approve ? { approve } : {}),
 		})
 		// A failure after the row went out is read from `ready`; here it must not go unhandled.
 		ready.catch(() => undefined)
@@ -4431,7 +4434,11 @@ export class Operator {
 			// created by the person's own click: either way the creation is the consent, and asking now,
 			// before the first event, keeps the window from reading it twice.
 			if (!view.trusted && !status.pal && (created || this.trustOnConnect.has(cwd))) {
-				await client.request('namzu/project/trust', { cwd, confirmed: true })
+				await client.request('namzu/project/trust', {
+					cwd,
+					confirmed: true,
+					...(created?.approve ? { approve: created.approve } : {}),
+				})
 				view.trusted = true
 				await this.recordTrustedSettings(cwd)
 				if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
@@ -4684,11 +4691,12 @@ export class Operator {
 		const known = this.projects.get(projectId)?.view ?? this.missingProjects.get(projectId)
 		return known && !known.palId && !known.isChat ? known.path : undefined
 	}
-	async trust(id: string): Promise<ProjectView> {
+	async trust(id: string, approve?: ShownEntry[]): Promise<ProjectView> {
 		const project = this.project(id)
 		await project.client.request('namzu/project/trust', {
 			cwd: project.view.path,
 			confirmed: true,
+			...(approve ? { approve } : {}),
 		})
 		project.view.trusted = true
 		project.view.settingsChanged = undefined
@@ -6527,7 +6535,28 @@ export class Operator {
 			return null
 		const report = readHooksReport(result)
 		if (!report) throw new Error('Namzu answered the hooks question in a way this app cannot read.')
-		return { report, own }
+		return { report, own, ...(!own && client.supportsHooksAnswer() ? { answers: true } : {}) }
+	}
+	/**
+	 * The person's answer for one hook or tool server of a project's own files, as the list showed
+	 * it: it holds for that fingerprint only, so an entry changed since stays waiting.
+	 */
+	async hooksAnswer(projectId: unknown, answer: unknown, entry: unknown): Promise<void> {
+		const project = this.project(projectId as string)
+		if (!project.view.trusted || project.view.palId || !project.client.supportsHooksAnswer())
+			throw new ExpectedHostAnswer('This project’s hooks cannot be approved from here.')
+		const { key, fingerprint } = (entry ?? {}) as { key?: unknown; fingerprint?: unknown }
+		if (
+			(answer !== 'run' && answer !== 'off') ||
+			typeof key !== 'string' ||
+			typeof fingerprint !== 'string'
+		)
+			throw new Error('Invalid hooks answer.')
+		await project.client.request('namzu/hooks/answer', {
+			answer,
+			confirmed: true,
+			entries: [{ key, fingerprint }],
+		})
 	}
 	/**
 	 * Approves waiting servers exactly as they were listed (name and fingerprint travel together, so
@@ -12633,6 +12662,8 @@ const BACKGROUND_ENTRIES = new Set(['.git', '.DS_Store', 'desktop.ini', 'Thumbs.
 interface CreatedProjectStart {
 	registered: (view: ProjectView) => void
 	before: Promise<unknown>
+	/** The folder's hooks and tool servers the person was shown when they trusted it. */
+	approve?: ShownEntry[]
 }
 
 export async function folderHasNoWork(path: string): Promise<boolean> {

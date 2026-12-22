@@ -289,6 +289,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsDecisionSetup(): boolean {
 		return this.decisionSetup
 	}
+	private hooksAnswer = false
+	/** A host that predates the approvals asks nothing and offers no answer. */
+	supportsHooksAnswer(): boolean {
+		return this.hooksAnswer
+	}
 	private hooksView = false
 	/** A host that predates the hooks view does not list `namzu/hooks/list`. */
 	supportsHooksView(): boolean {
@@ -668,6 +673,7 @@ export class RuntimeClient extends EventEmitter {
 		this.decisionOffer = offers('decisionOffer')
 		this.decisionSetup = offers('decisionSetup')
 		this.hooksView = offers('hooksView')
+		this.hooksAnswer = offers('hooksAnswer')
 		this.scheduleView = offers('scheduleView')
 		this.scheduleActions = offers('scheduleActions')
 		this.scheduleServiceSwitch = offers('scheduleService')

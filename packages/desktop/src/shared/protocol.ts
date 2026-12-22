@@ -557,6 +557,8 @@ export interface McpServersView {
 export interface HooksView {
 	report: HooksReport
 	own: boolean
+	/** The engine takes an answer for what the project's own files add or change. */
+	answers?: boolean
 }
 /** A conversation whose replies or tool output contain the search text. */
 export interface ConversationSearchHit {
@@ -2187,6 +2189,12 @@ export interface DesktopApi {
 	 * null where the engine cannot say.
 	 */
 	hooksView?(projectId?: string): Promise<HooksView | null>
+	/** Approve (`run`) or turn off one hook or tool server of a project's own files. */
+	hooksAnswer?(
+		projectId: string,
+		answer: 'run' | 'off',
+		entry: { key: string; fingerprint: string },
+	): Promise<void>
 	/** Scheduled jobs with state and last run; null where the engine cannot say. Read only. */
 	scheduleJobs?(): Promise<ScheduleJobsView | null>
 	/** One scheduled job by id. */

@@ -623,6 +623,7 @@ import type {
 	SubagentActivitySource,
 } from '../integrations/subagents/activity.js'
 import {
+	type ApprovedAgentHooks,
 	type AttachedAgentHook,
 	type RefusedAgent,
 	createAgentHooksHost,
@@ -659,6 +660,7 @@ import type { TeamViewSource } from '../integrations/teams/view.js'
 import type { ThreadOnlyRow, ThreadRowFields } from '../integrations/threads/controller.js'
 import { type OverviewSource, overviewGate } from '../integrations/threads/overview.js'
 import { overviewPrompt } from '../integrations/threads/prompt.js'
+import { carriedHooksApproved } from '../integrations/trust/project-entries.js'
 import { isTrusted } from '../integrations/trust/store.js'
 import { WORKFLOW_AUTHORING_SKILL } from '../integrations/workflows/guidance.js'
 import { listWorkflowRuns } from '../integrations/workflows/history.js'
@@ -5967,11 +5969,15 @@ export async function createAgentSession(
 	let overviewToolNames: readonly string[] = []
 	// What the agent files carry in hooks: attached to each run of the agent (see
 	// `integrations/subagents/agent-hooks.ts`), on the session's own hook runtime.
+	/** A project agent file's hooks attach once the person approved them as they read now. */
+	const agentHooksApproved: ApprovedAgentHooks = (agent, hooks) =>
+		carriedHooksApproved(resolveNamzuHome(), cwd, `agent ${agent.name}`, agent.path, hooks)
 	const agentHooks = createAgentHooksHost({
 		manager: () => pluginRuntime?.manager,
 		hookOptions: () => pluginRuntime?.hookOptions,
 		hooksSwitch: () => options.hooksSwitch,
 		projectTrusted: () => options.folderTrusted === true || isTrusted(cwd),
+		approved: agentHooksApproved,
 	})
 	/** The agent files that carry hooks, by name, and the ones that are not offered. */
 	let agentHookCarriers: readonly string[] = []
@@ -5988,6 +5994,7 @@ export async function createAgentSession(
 			hooks: {
 				hooksSwitch: options.hooksSwitch,
 				projectTrusted: options.folderTrusted === true || isTrusted(cwd),
+				approved: agentHooksApproved,
 			},
 		})
 		startupSpan('session_build.agent_definitions', spanStart_agent_definitions)
@@ -7307,6 +7314,14 @@ export async function createAgentSession(
 		isProjectSkill: (name) =>
 			skillCatalog.fileSkills.some((skill) => skill.name === name && skill.source === 'project'),
 		isInProject: (directory) => isInsideFolder(cwd, directory),
+		approved: (skill, hooks) =>
+			carriedHooksApproved(
+				resolveNamzuHome(),
+				cwd,
+				`skill ${skill.name}`,
+				join(skill.dirPath ?? cwd, 'SKILL.md'),
+				hooks,
+			),
 	})
 	// Every named toolset above, each wrapped WITHOUT collapsing them into
 	// one — filtering or deferring a merged umbrella toolset would erase

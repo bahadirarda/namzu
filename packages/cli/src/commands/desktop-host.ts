@@ -183,6 +183,19 @@ const SEARCH_QUERY_MIN = 2
 const SEARCH_QUERY_MAX = 200
 /** The index returns many parts per conversation; a window this size still finds one hit for each of many. */
 
+/** Entries a client names with the fingerprint it was shown; an answer holds for nothing else. */
+function shownEntries(value: unknown): { key: string; fingerprint: string }[] {
+	if (!Array.isArray(value) || value.length > 500) throw new Error('Invalid hooks answer.')
+	return value.map((entry: unknown) => {
+		const { key, fingerprint } = (entry ?? {}) as { key?: unknown; fingerprint?: unknown }
+		if (typeof key !== 'string' || !/^(hook|server):.{1,200}$/s.test(key))
+			throw new Error('Invalid hooks answer.')
+		if (typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint))
+			throw new Error('Invalid hooks answer.')
+		return { key, fingerprint }
+	})
+}
+
 export { searchExcerpt, searchHitExcerpt }
 
 /** The user file's tool servers as the Settings form reads them: the file and the entries, no secrets. */
@@ -1937,9 +1950,12 @@ export function createDesktopHostExtensions(
 		},
 		'namzu/pals/conversations/list': (params: Record<string, unknown>) =>
 			listPalConversations(cwd, text(params, 'palId')),
-		'namzu/project/trust': (params: Record<string, unknown>) => {
+		'namzu/project/trust': async (params: Record<string, unknown>) => {
 			if (params.confirmed !== true || text(params, 'cwd', 32768) !== cwd)
 				throw new Error('Folder confirmation does not match this project.')
+			// The hooks and tool servers the folder's own files declare that the person was shown:
+			// trusting approves those, and every other one waits for its own yes.
+			const shown = params.approve === undefined ? [] : shownEntries(params.approve)
 			try {
 				trustDir(cwd)
 			} catch (error) {
@@ -1947,6 +1963,10 @@ export function createDesktopHostExtensions(
 				if (error instanceof StateFileUnreadableError)
 					throw error.withRemedy(DESKTOP_NEW_TRUST_LIST)
 				throw error
+			}
+			if (shown.length > 0) {
+				const { answerFolderEntries } = await import('../config/folder-entries.js')
+				answerFolderEntries({ cwd }, 'run', shown)
 			}
 			return { cwd, trusted: true }
 		},
@@ -2951,6 +2971,19 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid hooks request.')
 			const { describeFolderHooks } = await import('../config/hooks-report.js')
 			return describeFolderHooks({ cwd, trusted: isTrusted(cwd) })
+		},
+		/**
+		 * The person's answer for entries of the folder's own files, as `namzu/hooks/list` showed
+		 * them: `run` approves, `off` turns off. Conversations started from now on follow it.
+		 */
+		'namzu/hooks/answer': async (params: Record<string, unknown> = {}) => {
+			const answer = params.answer
+			if (params.confirmed !== true || (answer !== 'run' && answer !== 'off'))
+				throw new Error('Invalid hooks answer.')
+			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+			const { answerFolderEntries } = await import('../config/folder-entries.js')
+			answerFolderEntries({ cwd }, answer, shownEntries(params.entries))
+			return { answered: true }
 		},
 		/** Approves servers `.mcp.json` declared, as they were listed, the way `namzu mcp approve` does. */
 		'namzu/mcp/approve': async (params: Record<string, unknown>) => {

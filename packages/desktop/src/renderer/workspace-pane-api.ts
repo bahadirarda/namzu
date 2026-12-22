@@ -74,6 +74,7 @@ export function createWorkspacePaneApi(
 		mcpServerAction,
 		mcpServers,
 		hooksView,
+		hooksAnswer,
 		approveMcpServers,
 		searchConversations,
 		projectPr,
@@ -541,6 +542,11 @@ export function createWorkspacePaneApi(
 			: {}),
 		...(mcpServers ? { mcpServers: (id) => invoke(() => mcpServers(id), []) } : {}),
 		...(hooksView ? { hooksView: (id) => invoke(() => hooksView(id), []) } : {}),
+		...(hooksAnswer
+			? {
+					hooksAnswer: (id, answer, entry) => invoke(() => hooksAnswer(id, answer, entry), []),
+				}
+			: {}),
 		...(approveMcpServers
 			? { approveMcpServers: (id, servers) => invoke(() => approveMcpServers(id, servers), []) }
 			: {}),

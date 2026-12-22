@@ -35,8 +35,14 @@ import { PluginSettingsStore } from '../integrations/plugins/settings.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { readAgentHooks } from '../integrations/subagents/agent-hooks.js'
 import { discoverAgentDefinitions } from '../integrations/subagents/definitions.js'
+import {
+	type JudgedProjectEntry,
+	type ProjectEntryUnit,
+	projectHookEntry,
+} from '../integrations/trust/project-entries.js'
 import { isTrusted } from '../integrations/trust/store.js'
 import { discoverSkills, isOffProblem } from '../skills/store.js'
+import { readFolderEntries } from './folder-entries.js'
 import { type HooksSwitch, assembleHooks, hookIdentity, hookSwitch } from './hook-layers.js'
 import {
 	type ConfigProvenance,
@@ -91,6 +97,8 @@ export type HookWhyCode =
 	| 'folder-not-trusted'
 	| 'skill-unusable'
 	| 'agent-not-offered'
+	| 'needs-approval'
+	| 'turned-off'
 
 export interface HookWhy {
 	readonly code: HookWhyCode
@@ -99,6 +107,27 @@ export interface HookWhy {
 }
 
 export type HookType = 'command' | 'http' | 'prompt' | 'mcp_tool'
+
+/**
+ * The person's answer for an entry one of the folder's own files declares: `waiting` is new or
+ * changed and unanswered, `off` was turned off. An answer is recorded for `key` and
+ * `fingerprint`, so it holds for what was shown and nothing else. In a folder that is not trusted
+ * every entry is `waiting`; trusting it may approve what the screen showed.
+ */
+export interface EntryApproval {
+	readonly state: 'approved' | 'waiting' | 'off'
+	readonly key: string
+	readonly fingerprint: string
+}
+
+/** A tool server one of the folder's settings files declares (`.mcp.json` has its own list). */
+export interface SettingsServerRow {
+	readonly name: string
+	/** The command with its arguments, or the address. Never an environment value or a header. */
+	readonly runs: string
+	readonly file: string
+	readonly approval: EntryApproval
+}
 
 export interface HookRow {
 	/** Stable for the same entry from the same source, so a view can keep its place. */
@@ -127,6 +156,8 @@ export interface HookRow {
 	readonly onFailure?: string
 	/** What the reader said about this one entry (a matcher or `if` that cannot be read, a file_changed matcher that names no file). */
 	readonly notes?: readonly string[]
+	/** Present on an entry of the folder's own files, which runs only once the person approved it. */
+	readonly approval?: EntryApproval
 }
 
 /** A JavaScript module a plugin lists as hooks. It is named, never imported. */
@@ -196,6 +227,7 @@ export interface HooksReport {
 	}
 	readonly switches: HooksSwitches
 	readonly hooks: readonly HookRow[]
+	readonly servers?: readonly SettingsServerRow[]
 	readonly modules: readonly HookModuleRow[]
 	readonly problems: readonly HookProblem[]
 	readonly counts: {
@@ -281,6 +313,7 @@ interface Resolved {
 	problems: { event: string; severity: 'problem' | 'note'; message: string; file: string }[]
 	/** Project or local files that set `disableHooks`, which a repository's file cannot do. */
 	ignoredDisableHooks: readonly ConfigSource[]
+	projectEntries: readonly JudgedProjectEntry[]
 	error?: string
 }
 
@@ -304,6 +337,7 @@ function resolveConfig(
 			switches: declared?.switches ?? { disableHooks: false, managedOnly: false },
 			problems,
 			ignoredDisableHooks: declared?.ignoredDisableHooks ?? [],
+			projectEntries: declared?.projectEntries ?? [],
 		}
 	} catch (error) {
 		return {
@@ -313,6 +347,7 @@ function resolveConfig(
 			switches: declared?.switches ?? { disableHooks: false, managedOnly: false },
 			problems,
 			ignoredDisableHooks: declared?.ignoredDisableHooks ?? [],
+			projectEntries: declared?.projectEntries ?? [],
 			error: error instanceof Error ? error.message.split('\n')[0]?.slice(0, 300) : 'unreadable',
 		}
 	}
@@ -409,6 +444,22 @@ function switchWhy(state: HooksSwitch): HookWhy {
 	return { code, text: OFF_TEXT[code] }
 }
 
+const NEEDS_APPROVAL: HookWhy = {
+	code: 'needs-approval',
+	text: 'New or changed. It does not run until you approve it.',
+}
+
+const TURNED_OFF: HookWhy = { code: 'turned-off', text: 'You turned it off.' }
+
+/** The row with the person's answer on it, and said to be held back when that answer is not yes. */
+function answered(row: HookRow, approval: EntryApproval, trusted: boolean): HookRow {
+	const held = trusted && (row.state === 'runs' || row.state === 'attaches-when-used')
+	if (!held || approval.state === 'approved') return { ...row, approval }
+	return approval.state === 'off'
+		? { ...row, approval, state: 'off', why: TURNED_OFF }
+		: { ...row, approval, state: 'not-loaded', why: NEEDS_APPROVAL }
+}
+
 /** Every hook that runs, or could come to run, in this folder. See the module comment. */
 export async function describeFolderHooks(
 	options: DescribeFolderHooksOptions,
@@ -436,6 +487,21 @@ export async function describeFolderHooks(
 	const hooks: HookRow[] = []
 	const problems: HookProblem[] = []
 	const modules: HookModuleRow[] = []
+	// The person's answers, for a trusted folder; before that there is nothing to have answered.
+	const judged = new Map(
+		(trusted ? readFolderEntries(loadOptions) : []).map((entry) => [entry.key, entry.state]),
+	)
+	const approvalOf = (entry: {
+		readonly key: string
+		readonly fingerprint: string
+	}): EntryApproval => ({
+		key: entry.key,
+		fingerprint: entry.fingerprint,
+		state: judged.get(entry.key) ?? (trusted ? 'approved' : 'waiting'),
+	})
+	const pushAnswered = (row: HookRow, unit: ProjectEntryUnit, entry: HookEntry): void => {
+		hooks.push(answered(row, approvalOf(projectHookEntry(unit, '', row.event, entry)), trusted))
+	}
 
 	// ---- config files ------------------------------------------------------
 	const layerByLabel = new Map<string, DeclaredHookLayer>()
@@ -480,7 +546,9 @@ export async function describeFolderHooks(
 					why = switchWhy(state ?? 'disabled')
 				}
 			}
-			hooks.push(makeRow(origin, event, entry, rowState, why))
+			const row = makeRow(origin, event, entry, rowState, why)
+			if (source !== undefined && isFolderLayer(source)) pushAnswered(row, 'settings', entry)
+			else hooks.push(row)
 		}
 	}
 	const folderLabels = new Set(folderLayers.map((layer) => layer.label))
@@ -653,7 +721,11 @@ export async function describeFolderHooks(
 				}
 			}
 			for (const [event, list] of Object.entries(read.hooks as HooksConfig)) {
-				for (const entry of list ?? []) hooks.push(makeRow(origin, event, entry, rowState, why))
+				for (const entry of list ?? []) {
+					const row = makeRow(origin, event, entry, rowState, why)
+					if (skill.source === 'project') pushAnswered(row, `skill ${skill.name}`, entry)
+					else hooks.push(row)
+				}
 			}
 			for (const problem of read.problems) {
 				problems.push({
@@ -716,7 +788,11 @@ export async function describeFolderHooks(
 				}
 			}
 			for (const [event, list] of Object.entries(read.hooks as HooksConfig)) {
-				for (const entry of list ?? []) hooks.push(makeRow(origin, event, entry, rowState, why))
+				for (const entry of list ?? []) {
+					const row = makeRow(origin, event, entry, rowState, why)
+					if (agent.source === 'project') pushAnswered(row, `agent ${agent.name}`, entry)
+					else hooks.push(row)
+				}
 			}
 			for (const problem of read.problems) {
 				problems.push({
@@ -736,6 +812,15 @@ export async function describeFolderHooks(
 		})
 	}
 
+	const servers: SettingsServerRow[] = full.projectEntries
+		.filter((entry) => entry.kind === 'server')
+		.map((entry) => ({
+			name: entry.name ?? '',
+			runs: entry.runs,
+			file: shortHomePath(entry.file),
+			approval: approvalOf(entry),
+		}))
+
 	const count = (wanted: HookState): number => hooks.filter((row) => row.state === wanted).length
 	return {
 		version: HOOKS_REPORT_VERSION,
@@ -747,6 +832,7 @@ export async function describeFolderHooks(
 			...(state !== undefined ? { limiting: state } : {}),
 		},
 		hooks,
+		...(servers.length > 0 ? { servers } : {}),
 		modules,
 		problems,
 		counts: {

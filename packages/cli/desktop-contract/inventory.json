@@ -203,6 +203,9 @@
     "hooksView": [
       "namzu/hooks/list"
     ],
+    "hooksAnswer": [
+      "namzu/hooks/answer"
+    ],
     "scheduleView": [
       "namzu/schedule/jobs",
       "namzu/schedule/job",
@@ -651,16 +654,18 @@
           "HOOKS_REPORT_VERSION": "e2f87582ca196902",
           "HookOrigin": "e5e20d61c2dacf5c",
           "HookState": "620280c22bd69c67",
-          "HookWhyCode": "2cccf802ff319a38",
+          "HookWhyCode": "bb722926355f8682",
           "HookWhy": "80b87688e88ed483",
           "HookType": "302bedd5a00cc281",
-          "HookRow": "07e3c83658b87f3a",
+          "EntryApproval": "3e7fafefc844e6fc",
+          "SettingsServerRow": "dfb280b5fc8a1783",
+          "HookRow": "b796d0512e9555c9",
           "HookModuleRow": "5645f12c6dbba5bf",
           "HookProblem": "252aa1e17ca6760e",
           "SwitchSource": "a420fcc5ccc42200",
           "SwitchReport": "4d0d2af61833670b",
           "HooksSwitches": "94f8c3941e4336cd",
-          "HooksReport": "2cc680c2e6497951"
+          "HooksReport": "29ebae3d49bced5f"
         },
         "names": [
           "HOOKS_REPORT_VERSION",
@@ -669,6 +674,8 @@
           "HookWhyCode",
           "HookWhy",
           "HookType",
+          "EntryApproval",
+          "SettingsServerRow",
           "HookRow",
           "HookModuleRow",
           "HookProblem",

@@ -214,8 +214,39 @@ export function findingsFromReport(report: HooksReport, folder: string): AutoRun
 /** The title the dialog's own parser gives its line about `hooks`; the engine's answer replaces it. */
 const OWN_HOOKS_TITLE = 'Commands that run by themselves'
 
+/** An entry of the folder's files as the person saw it, so a yes holds for that and nothing else. */
+export interface ShownEntry {
+	key: string
+	fingerprint: string
+}
+
+/** How many lines of one source the dialog shows; `capped` counts the rest. */
+const SHOWN_PER_SOURCE = 8
+
+/**
+ * The entries the dialog puts in front of the person: the hooks of each source it lists and the
+ * tool servers of each settings file, as far as the lines go. One that was turned off stays off.
+ */
+export function shownEntries(report: HooksReport, folder: string): ShownEntry[] {
+	const bySource = new Map<string, number>()
+	const out: ShownEntry[] = []
+	const take = (source: string, approval: HookRow['approval']) => {
+		const seen = bySource.get(source) ?? 0
+		bySource.set(source, seen + 1)
+		if (seen < SHOWN_PER_SOURCE && approval && approval.state !== 'off')
+			out.push({ key: approval.key, fingerprint: approval.fingerprint })
+	}
+	for (const row of report.hooks)
+		if (startsInFolder(row, folder))
+			take(`hook\u0000${row.origin.kind}\u0000${row.origin.label}`, row.approval)
+	for (const server of report.servers ?? []) take(`server\u0000${server.file}`, server.approval)
+	return out
+}
+
 export interface FolderFindings {
 	found: AutoRunFinding[]
+	/** What a yes to the dialog approves; absent when nothing needs a yes of its own. */
+	approve?: ShownEntry[]
 	/** The engine could not list the folder's hooks, so the list may leave some out. */
 	incomplete?: true
 }
@@ -231,7 +262,9 @@ export async function inspectFolderWithHooks(
 		read(folder, signal).catch(() => undefined),
 	])
 	if (!report) return { found: own, incomplete: true }
+	const approve = shownEntries(report, folder)
 	return {
+		...(approve.length > 0 ? { approve } : {}),
 		found: [
 			...own.filter((item) => item.title !== OWN_HOOKS_TITLE),
 			...findingsFromReport(report, folder),

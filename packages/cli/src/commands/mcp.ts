@@ -179,7 +179,7 @@ export interface McpApproveIo {
 	readonly insideSession?: () => boolean
 }
 
-function realApproveIo(): McpApproveIo {
+export function realApproveIo(): McpApproveIo {
 	return {
 		insideSession: () => runsInsideSession(),
 		isTTY: Boolean(process.stdin.isTTY && process.stderr.isTTY),
