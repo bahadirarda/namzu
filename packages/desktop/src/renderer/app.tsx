@@ -8563,15 +8563,27 @@ export function App({
 			const target: ConversationView = view ?? {
 				id: hit.conversationId,
 				projectId: owner.id,
-				title: 'Conversation',
-				updatedAt: '',
+				title: hit.title ?? 'Conversation',
+				updatedAt: hit.updatedAt ?? '',
 			}
+			const changed = Date.parse(target.updatedAt)
 			return [
 				{
 					id: `${hit.archived ? 'archived' : 'conversation'}:${target.id}`,
-					label: view?.title ?? hit.excerpt,
-					meta: owner.name,
-					group: hit.archived ? 'Archived' : 'Conversations',
+					// An older engine sends no name; what matched is then all there is to show.
+					label: view?.title ?? hit.title ?? hit.excerpt,
+					meta: Number.isFinite(changed)
+						? `${owner.name} · ${new Date(changed).toLocaleDateString(undefined, {
+								month: 'short',
+								day: 'numeric',
+								year:
+									new Date(changed).getFullYear() === new Date().getFullYear()
+										? undefined
+										: 'numeric',
+							})}`
+						: owner.name,
+					keywords: [owner.name],
+					group: hit.archived ? 'Archived' : 'Found in conversations',
 					onAction: () =>
 						void act(async () => {
 							if (!hit.archived) {
@@ -8641,7 +8653,6 @@ export function App({
 				onAction: () => void act(() => openConversation(view)),
 			}
 		}),
-		...indexedSearchItems,
 		{
 			id: 'add-line-selection',
 			label: 'Add selected lines to message',
@@ -8893,6 +8904,8 @@ export function App({
 					if (context.current.focused && !context.current.frozen) input.current?.focus()
 				},
 			})),
+		// Last, because they arrive after the rest: nothing moves under the highlighted row.
+		...indexedSearchItems,
 	]
 	const palTabs: ConversationPalWorkspace | undefined =
 		palWorkspace && pal && sessionId

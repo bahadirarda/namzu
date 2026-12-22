@@ -240,7 +240,7 @@ function CommandResults({
 									<span className="command-palette-icon" aria-hidden="true">
 										{item.icon}
 									</span>
-									{excerpts?.get(item.id) ? (
+									{excerpts?.get(item.id) && excerpts.get(item.id) !== item.label ? (
 										<span className="command-palette-text">
 											<span className="command-palette-label">{item.label}</span>
 											<span className="command-palette-excerpt">{excerpts.get(item.id)}</span>

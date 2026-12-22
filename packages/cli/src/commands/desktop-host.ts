@@ -53,6 +53,8 @@ import {
 } from '../integrations/sessions/archive-inactive.js'
 import { scheduleBoundSessions } from '../integrations/sessions/cleanup.js'
 import type { RecapTurn } from '../integrations/sessions/recap.js'
+import { titleFromMessages } from '../integrations/sessions/display-title.js'
+import { readPersonWords } from '../integrations/sessions/person-words.js'
 import { searchExcerpt, searchHitExcerpt } from '../integrations/sessions/search-excerpt.js'
 import {
 	SIDE_QUESTION_MAX_CHARS,
@@ -2204,7 +2206,7 @@ export function createDesktopHostExtensions(
 					...missingDrafts,
 				]
 			}),
-		/** Search titles and indexed evidence. Queries and excerpts never enter logs. */
+		/** Search names, the person's own words and indexed evidence. Queries and excerpts never enter logs. */
 		'namzu/conversations/search': async (params: Record<string, unknown> = {}) => {
 			if (
 				!params ||
@@ -2226,9 +2228,16 @@ export function createDesktopHostExtensions(
 				if (pal()) return { hits: [] }
 				const rows = await state.index.listSessions({ slug: state.slug, rootsOnly: true })
 				rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
-				const titleIncludes = (value: string | undefined) =>
-					value?.replace(/\s+/g, ' ').toLowerCase().includes(query.toLowerCase())
-				const hits: { sessionId: string; excerpt: string; archived: boolean }[] = []
+				const lower = query.toLowerCase()
+				const includes = (value: string | undefined) =>
+					value?.replace(/\s+/g, ' ').toLowerCase().includes(lower) === true
+				const hits: {
+					sessionId: string
+					excerpt: string
+					archived: boolean
+					title: string
+					updatedAt: string
+				}[] = []
 				let skipped = 0
 				for (const row of rows) {
 					if (
@@ -2236,29 +2245,25 @@ export function createDesktopHostExtensions(
 						(archived !== 'both' && row.archived !== archived)
 					)
 						continue
-					const [hit] = await state.index.searchEvidence({
-						sessionId: row.id,
-						query,
-						caseSensitive: false,
-						limit: 1,
-					})
-					let title: string | undefined
-					if (!hit) {
-						const preview =
-							!row.title || row.title === 'Conversation'
-								? (await state.index.listTurns(row.id)).find((turn) => turn.userPreview)
-										?.userPreview
-								: undefined
-						if (!titleIncludes(row.title) && !titleIncludes(preview)) continue
-						const journal = await readConversationRecords(state, row.id, 'tolerant').catch(
-							() => null,
-						)
-						if (journal) {
-							const candidate = displayTitleOf(journal)
-							if (titleIncludes(candidate)) title = candidate
-						}
-						if (!title) continue
-					}
+					// The person's own words first: they remember what they asked, and it is what they
+					// recognise in the list. Then what the engine indexed, then the name.
+					const said = await readPersonWords(row.logPath, row.headSha256)
+					const own = said.words.find(includes)
+					const [evidence] = own
+						? []
+						: await state.index.searchEvidence({
+								sessionId: row.id,
+								query,
+								caseSensitive: false,
+								limit: 1,
+							})
+					const titleOf = (stored: string | undefined, named: boolean) =>
+						stored && (named || stored !== 'Conversation')
+							? stored
+							: said.first
+								? titleFromMessages([said.first], true)
+								: 'Conversation'
+					if (!own && !evidence && !includes(titleOf(row.title, false))) continue
 					const facts = await readConversationFacts(state, row.id, 'tolerant').catch(() => null)
 					if (
 						!facts ||
@@ -2267,14 +2272,22 @@ export function createDesktopHostExtensions(
 						(archived !== 'both' && facts.archived !== archived)
 					)
 						continue
+					const title = titleOf(facts.title, facts.named)
+					if (!own && !evidence && !includes(title)) continue
 					if (skipped < offset) {
 						skipped++
 						continue
 					}
 					hits.push({
 						sessionId: row.id,
-						excerpt: hit ? searchHitExcerpt(hit, query) : (title ?? '').slice(0, 240),
+						excerpt: own
+							? searchExcerpt(own, query)
+							: evidence
+								? searchHitExcerpt(evidence, query)
+								: title.slice(0, 240),
 						archived: facts.archived,
+						title: title.slice(0, 240),
+						updatedAt: facts.updatedAt,
 					})
 					if (hits.length >= limit) break
 				}

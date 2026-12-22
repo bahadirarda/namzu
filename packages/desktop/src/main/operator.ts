@@ -763,12 +763,20 @@ function readSearchHits(value: unknown, projectId: string): ConversationSearchHi
 	if (!Array.isArray(hits)) return []
 	const out: ConversationSearchHit[] = []
 	for (const hit of hits.slice(0, CONVERSATION_SEARCH_LIMIT)) {
-		const { sessionId, excerpt, archived } = (hit ?? {}) as Record<string, unknown>
+		const { sessionId, excerpt, archived, title, updatedAt } = (hit ?? {}) as Record<
+			string,
+			unknown
+		>
 		if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 200) continue
 		if (typeof excerpt !== 'string') continue
+		const name = typeof title === 'string' ? withoutControls(title).trim().slice(0, 240) : ''
 		out.push({
 			conversationId: sessionId,
 			excerpt: withoutControls(excerpt).slice(0, 240),
+			...(name ? { title: name } : {}),
+			...(typeof updatedAt === 'string' && Number.isFinite(Date.parse(updatedAt))
+				? { updatedAt }
+				: {}),
 			...(typeof archived === 'boolean' ? { projectId, archived } : {}),
 		})
 	}
@@ -7119,8 +7127,8 @@ export class Operator {
 				this.recentSearchRows.set(hit.conversationId, {
 					id: hit.conversationId,
 					projectId: hit.projectId,
-					title: 'Conversation',
-					updatedAt: '',
+					title: hit.title ?? 'Conversation',
+					updatedAt: hit.updatedAt ?? '',
 				})
 			}
 		}

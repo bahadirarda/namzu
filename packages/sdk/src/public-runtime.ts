@@ -453,6 +453,7 @@ export {
 	formatMonitorEnd,
 	formatMonitorEvent,
 	formatSteeringNote,
+	readSteeringNote,
 } from './runtime/query/steering.js'
 export type { SteeringChannel } from './runtime/query/steering.js'
 // Hidden mid-conversation reminders a host feeds per model request (opt-in).

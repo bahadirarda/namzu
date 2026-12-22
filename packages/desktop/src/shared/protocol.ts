@@ -590,6 +590,9 @@ export interface ConversationSearchHit {
 	archived?: boolean
 	conversationId: string
 	excerpt: string
+	/** The conversation's name and last change, from an engine that says them. */
+	title?: string
+	updatedAt?: string
 	/** Not a match: this project could not be searched. `conversationId` and `excerpt` are empty. */
 	failed?: true
 }
