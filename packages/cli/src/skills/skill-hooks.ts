@@ -101,6 +101,12 @@ export interface SkillHooksHostOptions {
 	readonly isInProject?: (directory: string) => boolean
 }
 
+/** What running a skill by name attached. */
+export type UsedSkillHooks = SkillHooksHandle & {
+	/** A guard of the skill's is not attached: its `allowed-tools` approve nothing. */
+	readonly withholdGrants?: boolean
+}
+
 export interface SkillHooksHost {
 	/** What the `skill` tool asks; see `SkillRegistryRef.prepareHooks`. */
 	readonly prepareHooks: (
@@ -120,7 +126,7 @@ export interface SkillHooksHost {
 		 * newer than this turn's catalogue, so what found it says whose it is.
 		 */
 		readonly source?: string
-	}): SkillHooksHandle
+	}): UsedSkillHooks
 	/**
 	 * A conversation that used this skill is continued: attach its hooks again,
 	 * through the path a first use takes (the same reading, the same guard rule,
@@ -409,11 +415,14 @@ export function createSkillHooksHost(options: SkillHooksHostOptions): SkillHooks
 		}
 	}
 
-	const prepareHooks: SkillHooksHost['prepareHooks'] = (skill, how) => prepare(skill, how)
+	const prepareHooks: SkillHooksHost['prepareHooks'] = prepare
 
 	return {
 		prepareHooks,
-		use: (skill) => prepareHooks(skill, { forked: false }).attach(),
+		use: (skill) => {
+			const { attach, withholdGrants } = prepare(skill, { forked: false })
+			return { ...attach(), withholdGrants }
+		},
 		say: (line) => {
 			const cutLine = cut(line)
 			tell(cutLine)

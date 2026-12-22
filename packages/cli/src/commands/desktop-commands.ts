@@ -90,10 +90,11 @@ function pluginSkillCommands(
 			source: 'user',
 			tier: 'user',
 			...(parsed.argumentHint ? { argumentHint: parsed.argumentHint } : {}),
+			...(parsed.hooksSource !== undefined ? { hooksSource: parsed.hooksSource } : {}),
 		}
 		const name = `${source.plugin}__${found.name}`
 		const overrides = config?.overrides ?? {}
-		// Its hooks are the plugin's to attach, and its shell lines run as a plugin's.
+		// Its own hooks guard it as when the model loads it, and its shell lines run as a plugin's.
 		const command = skillAsCommand({
 			...found,
 			name,
@@ -214,6 +215,8 @@ export async function runTypedCommand(options: {
 					...(command.shellOrigin ? { source: command.shellOrigin } : {}),
 				}
 			: undefined
+	// A guard of the skill's that did not attach leaves its `allowed-tools` approving nothing.
+	let guarded = carried === undefined
 	const loaded = await loadTypedCommand({
 		...(lifecycle
 			? {
@@ -231,14 +234,22 @@ export async function runTypedCommand(options: {
 			: {}),
 		...(shell && skillShell
 			? {
-					...(carried && skillHooks ? { attachHooks: () => skillHooks.use(carried) } : {}),
+					...(carried && skillHooks
+						? {
+								attachHooks: () => {
+									const used = skillHooks.use(carried)
+									guarded = !used.withholdGrants
+									return used
+								},
+							}
+						: {}),
 					expand: () =>
 						skillShell.expand({
 							text: expanded.prompt,
 							name: shell.name,
 							origin: shell.origin,
 							invokedBy: 'user',
-							...(shell.allowedTools ? { allowedTools: shell.allowedTools } : {}),
+							...(shell.allowedTools && guarded ? { allowedTools: shell.allowedTools } : {}),
 							...(shell.directory ? { directory: shell.directory } : {}),
 							mode: options.mode,
 							signal: options.signal,
