@@ -16,9 +16,13 @@ function lastIndexOf(messages: ChatMessage[], role: ChatMessage['role'], before:
 	return -1
 }
 
-/** A question that can be sent again: text only, since a file is not kept to send twice. */
+/**
+ * A question that can be sent again: text only, since a file is not kept to send twice, and all of
+ * it, since sending the start of a long one again would ask something else.
+ */
 function askedText(message: ChatMessage | undefined): string | undefined {
-	if (!message || !message.text.trim() || message.attachments?.length) return undefined
+	if (!message || !message.text.trim() || message.attachments?.length || message.clipped)
+		return undefined
 	return message.text
 }
 

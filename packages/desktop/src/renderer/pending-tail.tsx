@@ -163,7 +163,7 @@ export function PendingTail({
 						)}
 						{!editingRow && !actionRow && <span className="sr-only">{row.note}</span>}
 						{!editingRow && actionRow && (
-							<div className="pending-actions">
+							<div className="pending-actions" data-find-skip>
 								<span className={showsNote(row) ? 'pending-note' : 'sr-only'}>{row.note}</span>
 								{background && (
 									<Button
@@ -263,7 +263,7 @@ export function PendingTail({
 				</p>
 			)}
 			{rows.some((row) => row.kind === 'sending') && (
-				<output className="working" aria-live="polite">
+				<output className="working" aria-live="polite" data-find-skip>
 					<WorkMark />
 					<span className="working-label">Sending…</span>
 				</output>
