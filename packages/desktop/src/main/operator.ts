@@ -7610,7 +7610,7 @@ export class Operator {
 		const client = project.client
 		// A look on a timer is no reason to start a sleeping engine again: the last answer stands.
 		const kept = this.branchAnswers.get(client)
-		if (kept && client.isSleeping?.()) return { ...kept, unread: true }
+		if (client.isSleeping?.()) return kept ? { ...kept, unread: true } : null
 		let result: unknown
 		try {
 			result = await client.request('namzu/project/pr', {})
@@ -7620,6 +7620,7 @@ export class Operator {
 		if (this.projects.get(projectId) !== project || project.client !== client) return null
 		const found = readBranchPr(result)
 		if (found) this.branchAnswers.set(client, found)
+		else this.branchAnswers.delete(client)
 		return found
 	}
 	/** What each engine last said of its project's branch and pull request. */
@@ -9746,7 +9747,7 @@ export class Operator {
 			permissionMode: session.draftSettings?.options?.permissionMode ?? 'prompt',
 		})
 		const project = this.projects.get(session.view.projectId)
-		if (project) await this.threadsNow(project)
+		if (project) await this.threadsAfterWork(project)
 	}
 	/** The person opened a project chat: threads that waited for it start, without a reply. */
 	async openWaitingThreads(sessionId: string): Promise<void> {
@@ -9803,6 +9804,17 @@ export class Operator {
 	/** As {@link readThreadWork}; an engine that does not answer leaves what it said last. */
 	private threadsNow(project: Project): Promise<number> {
 		return this.readThreadWork(project).catch(() => this.threadsAtWork(project.view.id))
+	}
+	/**
+	 * Asks after work that may have started threads: an engine that does not answer is taken to have
+	 * one at work, until it says otherwise, so nothing ends it in between.
+	 */
+	private async threadsAfterWork(project: Project): Promise<void> {
+		const { id } = project.view
+		await this.readThreadWork(project).catch(() => {
+			if (this.projects.get(id) === project)
+				this.noteThreadWork(id, Math.max(1, this.threadWork.get(id) ?? 0))
+		})
 	}
 	/** The threads at work in one project, asked now. */
 	async projectThreadWork(id: string): Promise<number> {
@@ -10623,6 +10635,11 @@ export class Operator {
 			try {
 				if (file?.skipped !== undefined) continue
 				const admitted = admitAttachment(file)
+				// A document is read from a path on this computer, which such a sandbox does not have.
+				if (admitted.document && this.project(projectId).client?.noHostFiles)
+					throw new ExpectedHostAnswer(
+						`“${admitted.view.name}” wasn’t added: this project’s sandbox can’t read files from this computer.`,
+					)
 				validateAttachmentBatch([...existing, ...accepted, admitted])
 				if (
 					this.waitingMessages?.canKeepPaste(admitted, [
@@ -10671,25 +10688,28 @@ export class Operator {
 		this.attachmentFiles.set(incoming.view.id, { ...incoming, ownerId, draft: true })
 		return this.attachments(ownerId)
 	}
-	/** The folders a draft's conversation reaches: the project's own, then those added to it. */
-	private reachableRoots(projectId: string): string[] {
-		const { view, client } = this.project(projectId)
+	/** The folders a draft's conversation reaches: its own, then those added to the project. */
+	private reachableRoots(projectId: string, ownerId?: string): string[] {
+		const project = this.project(projectId)
+		const { view, client } = project
 		if (view.palId || client?.noHostFiles) return []
+		// A conversation with no project works in a folder of its own, not in the shared one.
+		const session = ownerId === undefined ? undefined : this.conversations.get(ownerId)
 		return [
-			view.path,
+			session ? this.conversationWorkFolder(session, project) : view.path,
 			...(this.options.extraFolders?.(view.path) ?? []),
 			...(this.options.environment?.directories(projectId) ?? []),
 		]
 	}
 	locateFiles(ownerId: string, paths: unknown): LocatedFile[] {
-		return this.locateInProject(this.attachmentProject(ownerId), paths)
+		return this.locateInProject(this.attachmentProject(ownerId), paths, ownerId)
 	}
 	/** The same question before there is a conversation: what a project's new one reaches. */
-	locateInProject(projectId: string, paths: unknown): LocatedFile[] {
+	locateInProject(projectId: string, paths: unknown, ownerId?: string): LocatedFile[] {
 		if (!this.project(projectId).view.trusted)
 			throw new ExpectedHostAnswer('Trust this folder before attaching files.')
 		if (!Array.isArray(paths)) throw new ExpectedHostAnswer('Choose an image or a text file.')
-		const roots = this.reachableRoots(projectId)
+		const roots = this.reachableRoots(projectId, ownerId)
 		return paths.slice(0, 100).map((path) => locateFile(path, roots))
 	}
 	/** A copy of a file the draft names by its path: only one the conversation reaches anyway. */
@@ -10700,10 +10720,10 @@ export class Operator {
 		return this.addAttachments(ownerId, [await readChosenFile(located.path)])
 	}
 	/** A message never goes without a file it names: one that left says so and stays in the box. */
-	private assertLiveFiles(projectId: string, prompt: string): void {
+	private assertLiveFiles(session: Conversation, prompt: string): void {
 		const named = liveFilesIn(prompt)
 		if (!named.length) return
-		const roots = this.reachableRoots(projectId)
+		const roots = this.reachableRoots(session.view.projectId, session.view.id)
 		const gone = named.find((file) => !stillReachable(file.path, roots))
 		if (gone)
 			throw Object.assign(
@@ -10723,7 +10743,7 @@ export class Operator {
 		let refusal: unknown
 		// Everything read here is held in memory until it is added: stop reading at the storage cap.
 		let held = 0
-		const roots = this.reachableRoots(projectId)
+		const roots = this.reachableRoots(projectId, ownerId)
 		for (const path of paths.slice(0, MAX_ATTACHMENT_COUNT)) {
 			const located = locateFile(path, roots)
 			if (located.kind === 'inside') {
@@ -10920,7 +10940,7 @@ export class Operator {
 			if (fixedInputId === undefined) await this.send(sessionId, prompt, options)
 			return 'queued'
 		}
-		this.assertLiveFiles(session.view.projectId, prompt)
+		this.assertLiveFiles(session, prompt)
 		const client = session.client
 		const runtimeId = session.runtimeSessionId
 		const revision = session.executionRevision ?? 0
@@ -11161,7 +11181,7 @@ export class Operator {
 			throw new ExpectedHostAnswer('Enter a message under 50,000 characters.')
 		const pasted = readPastedRanges(options?.pasted, prompt)
 		// Before anything is taken from the box: the message stays there to be changed.
-		this.assertLiveFiles(session.view.projectId, prompt)
+		this.assertLiveFiles(session, prompt)
 		const replaces = options?.replaces
 		if (replaces !== undefined) {
 			if (typeof replaces !== 'string' || !replaces || replaces.length > 200)
@@ -11530,7 +11550,7 @@ export class Operator {
 		const asked = [...session.projection.messages]
 			.reverse()
 			.find((message) => message.role === 'user' && !message.unsent)
-		if (asked) this.assertLiveFiles(session.view.projectId, asked.text)
+		if (asked) this.assertLiveFiles(session, asked.text)
 		const admission = Symbol('failed reply retry admission')
 		session.turn.holdAdmission(admission)
 		const preparing = new SendPreparation()
@@ -13281,7 +13301,7 @@ export class Operator {
 							...(pasted ?? []).filter((range) => range.end <= authored.length),
 							{ start: authored.length ? authored.length + 2 : 0, end: content.length },
 						].slice(-64)
-			if (!repeatFailed && !point) this.assertLiveFiles(session.view.projectId, prompt)
+			if (!repeatFailed && !point) this.assertLiveFiles(session, prompt)
 			if (
 				point &&
 				(!session.computerSession ||
@@ -13722,7 +13742,7 @@ export class Operator {
 		if (session.view.overview) {
 			const owner = this.projects.get(session.view.projectId)
 			// Counted until it has answered, so nothing that ends threads slips in before it has.
-			if (owner) void this.holdThreadWork(owner.view.id, () => this.threadsNow(owner))
+			if (owner) void this.holdThreadWork(owner.view.id, () => this.threadsAfterWork(owner))
 		}
 		if (session.turn.releaseAdmission(settlement)) {
 			// Release and hand off in one synchronous span; new admission cannot
@@ -13924,13 +13944,12 @@ export class Operator {
 			if (preparing.stopAsked || session.turn.stopRequested) return
 			if (!handedOver && session.running) return
 		}
-		// Removed while the reply was being made ready: no other message goes in its place.
-		if (
+		// Removed while this waited: no other message goes in its place.
+		const removed = () =>
 			itemId !== undefined &&
 			!session.queue.some((item) => item.id === itemId) &&
 			!session.turn.liveInputs.has(itemId)
-		)
-			return
+		if (removed()) return
 		const chosen = () => this.sendNowChoice(session, itemId)
 		if (session.running) {
 			const taking = this.takeIntoReply(session, halts, chosen()?.id)
@@ -13941,7 +13960,7 @@ export class Operator {
 				if (session.takingInCall === taking) session.takingInCall = undefined
 			}
 			// A Stop, or a stop of all computer use, while this waited: the message stays queued.
-			if (session.turn.halts !== halts) return
+			if (session.turn.halts !== halts || removed()) return
 		}
 		if (!session.running) {
 			const next = chosen()

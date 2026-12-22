@@ -430,7 +430,13 @@ export class TurnLedger {
 		if (queued) {
 			receipt.createdAt = queued.createdAt
 			receipt.route = queued.route ?? receipt.route
-			receipt.predecessors = this.waiting.slice(0, index).map((row) => row.id)
+			// Also those already handed over from ahead of it, so both come back in the order written.
+			receipt.predecessors = [
+				...[...this.receipts.values()].flatMap((other) =>
+					other.row && !other.predecessors?.includes(queued.id) ? [other.row.id] : [],
+				),
+				...this.waiting.slice(0, index).map((row) => row.id),
+			]
 			receipt.row = queued
 		}
 		if (existing && !queued) return true

@@ -217,7 +217,9 @@ export class TerminalHub {
 				(projectId === undefined || entry.view.projectId === projectId)
 			)
 				return true
-		return false
+		return [...this.launching.values()].some(
+			(starting) => projectId === undefined || starting === projectId,
+		)
 	}
 
 	has(tabId: string): boolean {
@@ -361,7 +363,21 @@ export class TerminalHub {
 		})
 	}
 
-	private async spawn(input: {
+	/** Commands and messages being started, by project: in use before they have a tab. */
+	private readonly launching = new Map<symbol, string>()
+
+	private async spawn(input: Parameters<TerminalHub['start']>[0]): Promise<TerminalOpenResult> {
+		if (!input.watched && !input.used) return this.start(input)
+		const launch = Symbol('terminal launch')
+		this.launching.set(launch, input.project.id)
+		try {
+			return await this.start(input)
+		} finally {
+			this.launching.delete(launch)
+		}
+	}
+
+	private async start(input: {
 		project: HubProject
 		connection: HubConnection
 		kind: 'shell' | 'engine'

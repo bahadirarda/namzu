@@ -137,7 +137,20 @@ export function classify(
 			owned.push({ pid: proc.pid, role: 'app', kind: 'helper' })
 		else foreign.push({ pid: proc.pid, role: 'copy', kind: 'copy' })
 	}
-	return { owned, foreign }
+	// What another copy that is still open started is that copy's: it ends with it, on the person's
+	// word, and never on its own.
+	const copies = new Set(foreign.map((holder) => holder.pid))
+	const ofCopy = (pid: number): boolean => {
+		const seen = new Set<number>()
+		let parent = byPid.get(pid)?.parentPid
+		while (parent !== undefined && !seen.has(parent)) {
+			if (copies.has(parent)) return true
+			seen.add(parent)
+			parent = byPid.get(parent)?.parentPid
+		}
+		return false
+	}
+	return { owned: owned.filter((holder) => !ofCopy(holder.pid)), foreign }
 }
 
 export interface QuiesceDeps {

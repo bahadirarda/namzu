@@ -161,6 +161,8 @@ export class LayoutUpdater implements AutoUpdaterLike {
 		}
 		this.base = base
 		if (!this.offerable(feed.version)) {
+			// What an earlier check offered is taken back with it: nothing is left to download.
+			this.latest = undefined
 			this.emit('update-not-available', { version: feed.version })
 			return
 		}

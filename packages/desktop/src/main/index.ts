@@ -1152,6 +1152,9 @@ function countedForAttention(): string[] {
 	if (settings.notifyQuestion !== 'off') for (const id of waitingByKind.question) ids.add(id)
 	return [...ids]
 }
+/** The window the latest check by hand was asked from, and the wake for a wait on it. */
+let updateAsker: BrowserWindow | undefined
+let wakeUpdateAsker: (() => void) | undefined
 /** What each window says it has on screen, and whether the person is looking at that window. */
 const conversationsShown = new ConversationsInView()
 function conversationInView(id: string): boolean {
@@ -1247,7 +1250,8 @@ const notices = new SystemNotices({
 	windowFocused: () =>
 		windows.entries().some(([, window]) => !window.isDestroyed() && window.isFocused()),
 	inView: conversationInView,
-	locked: () => powerMonitor.getSystemIdleState(1) === 'locked',
+	// A computer that cannot say counts as locked: the reply's words stay off the screen.
+	locked: () => !['active', 'idle'].includes(powerMonitor.getSystemIdleState(1)),
 	show: (payload, onClick) => {
 		if (noticeHook) {
 			noticeLog.push({ ...payload })
@@ -1734,6 +1738,7 @@ const operator = new Operator(
 		attentionChanged: (_ids, byKind) => {
 			waitingByKind = byKind
 			attention.update(countedForAttention())
+			wakeUpdateAsker?.()
 		},
 		notices,
 		// The agent is never allowed into Namzu's own windows: it could answer its own questions.
@@ -5737,19 +5742,23 @@ async function checkPrograms(): Promise<ProgramsCheckAnswer> {
 	} catch {
 		return { behind: [], unchecked: true }
 	}
+	return programsNow()
+}
+/** The programs as they stand. A check that failed stays unanswered until another one runs. */
+function programsNow(checked?: ProgramsCheckAnswer): ProgramsCheckAnswer {
 	const { items, checkFailure } = engineUpdates.state()
 	return {
 		behind: items.filter(isProgramBehind).map((item) => item.name),
 		// A program that was found but whose version could not be read was not checked either.
 		unchecked:
+			checked?.unchecked === true ||
 			checkFailure !== undefined ||
-			items.some((item) => item.status === 'unknown' && !item.missing),
+			items.some(
+				(item) => !item.missing && (item.status === 'unknown' || item.installed === undefined),
+			),
 	}
 }
 let askingAboutUpdates: Promise<void> | undefined
-/** The window the latest check by hand was asked from, and the wake for a wait on it. */
-let updateAsker: BrowserWindow | undefined
-let wakeUpdateAsker: (() => void) | undefined
 /** "Check for updates" from a menu: looks, then answers in a dialog of the system's own. */
 function askAboutUpdates(from?: BrowserWindow): Promise<void> {
 	updateAsker = from ?? BrowserWindow.getFocusedWindow() ?? undefined
@@ -5763,15 +5772,27 @@ function askAboutUpdates(from?: BrowserWindow): Promise<void> {
 		})
 	return askingAboutUpdates
 }
+/** The window has an approval or a question of a conversation on screen. */
+function asksThePerson(window: BrowserWindow): boolean {
+	const id = windows.entries().find(([, entry]) => entry === window)?.[0]
+	return (
+		id !== undefined &&
+		[...waitingByKind.permission, ...waitingByKind.question].some((conversation) =>
+			conversationsShown.shows(id, conversation),
+		)
+	)
+}
 /**
- * The window to answer in, once the person is not at work in another of ours: a modal box must not
- * take the keyboard from an approval or a question they went on to answer elsewhere.
+ * The window to answer in, once the person is not at work in another of ours nor answering in this
+ * one: a modal box must not take the keyboard from an approval or a question. Null when the window
+ * that asked has closed: nobody is left to tell.
  */
-async function updateAnswerWindow(): Promise<BrowserWindow | undefined> {
+async function updateAnswerWindow(): Promise<BrowserWindow | null | undefined> {
 	for (;;) {
-		const asker = updateAsker && !updateAsker.isDestroyed() ? updateAsker : undefined
+		if (updateAsker?.isDestroyed()) return null
+		const asker = updateAsker
 		const focused = BrowserWindow.getFocusedWindow()
-		if (!asker || !focused || focused === asker) return asker
+		if (!asker || ((!focused || focused === asker) && !asksThePerson(asker))) return asker
 		await new Promise<void>((resolve) => {
 			const wake = () => {
 				wakeUpdateAsker = undefined
@@ -5790,9 +5811,11 @@ async function answerAboutUpdates(): Promise<void> {
 	void engineDelivery?.check().catch(() => undefined)
 	const [, programs] = await Promise.all([updates.checkByHand(), checkPrograms()])
 	const parent = await updateAnswerWindow()
-	// Read now: a download the check started may have finished or failed while the programs answered.
+	if (parent === null) return
+	// Read now: a download the check started may have finished or failed while the programs answered,
+	// and a program may have been updated while the answer waited for its window.
 	const model = updateCheckDialog(
-		{ app: appCheckAnswer(updates.state), programs },
+		{ app: appCheckAnswer(updates.state), programs: programsNow(programs) },
 		app.getVersion(),
 	)
 	if (!model) return

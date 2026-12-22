@@ -22,12 +22,15 @@ export function commandMenuKeys(
 	/** No window is open, so nothing else would hear the keys. */
 	windowless = false,
 ): Pick<TabMenuItem, 'label' | 'accelerator' | 'registerAccelerator'> {
-	if (platform === 'darwin' && !windowless) {
+	const accelerator = menuAccelerator(id, overrides)
+	// A key that types (none of these held) stays the page's: Quick Entry may be open with no window.
+	const native = windowless && /(?:CmdOrCtrl|Ctrl|Super)\+/.test(accelerator ?? '')
+	if (platform === 'darwin' && !native) {
 		// The native menu cannot show an accelerator without registering it on this platform.
 		const hint = commandHint(id, true, overrides)
 		return { label: hint ? `${label} (${hint})` : label, registerAccelerator: false }
 	}
-	return { label, accelerator: menuAccelerator(id, overrides), registerAccelerator: false }
+	return { label, accelerator, registerAccelerator: false }
 }
 
 /** The File menu's tab entries. Each one asks the focused window to run its own tab action. */
