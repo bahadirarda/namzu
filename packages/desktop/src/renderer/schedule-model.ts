@@ -728,10 +728,13 @@ export function historyRow(entry: ScheduleHistoryEntryAnswer, now: Date): Histor
 				key: `run:${entry.runId}`,
 				chip,
 				text:
-					entry.summary ??
-					entry.reason ??
-					entry.handedBack ??
-					(entry.trigger === 'manual' ? 'Run now' : ''),
+					// A finished run has a reason only when something was left undone: say both.
+					entry.status === 'completed' && entry.reason
+						? [entry.reason, entry.summary].filter(Boolean).join(' ')
+						: (entry.summary ??
+							entry.reason ??
+							entry.handedBack ??
+							(entry.trigger === 'manual' ? 'Run now' : '')),
 				at: stamp(entry.startedAt, now),
 			}
 		}

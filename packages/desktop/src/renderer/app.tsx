@@ -397,6 +397,7 @@ import { retryableReply } from './retry-reply.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
+import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
 import { readSessionPanelOpen, writeSessionPanelOpen } from './session-panel-state.js'
 import { SessionPanel } from './session-panel.js'
@@ -1532,6 +1533,35 @@ export function App({
 				onOpenSettings={() => openSettingsRef.current('models')}
 			/>
 		)
+	// The scheduler writes to a waiting run's conversation from outside: read it again when it moves.
+	const rereadScheduled = (id: string, waiting: boolean) => {
+		if (!api.rereadScheduledConversation || !projectId) return
+		void api.rereadScheduledConversation(projectId, id, waiting).then(
+			(history) => {
+				if (!history) return
+				setThreads((all) => {
+					const before = all[id]
+					return {
+						...all,
+						[id]: {
+							...emptyThread(),
+							...history.thread,
+							messages: history.messages,
+							partial: history.partial,
+							...(waiting && before?.retryNotice ? { retryNotice: before.retryNotice } : {}),
+							revision: (before?.revision ?? 0) + 1,
+						},
+					}
+				})
+			},
+			// What is on screen stays; opening the conversation again reads it.
+			() => undefined,
+		)
+	}
+	const scheduledDock =
+		api.scheduleAsk && sessionId ? (
+			<ScheduledRunDock key={sessionId} api={api} sessionId={sessionId} onMoved={rereadScheduled} />
+		) : null
 	const subagentChip =
 		workingNow.length > 0 ? (
 			<SubagentChip
@@ -11420,8 +11450,9 @@ export function App({
 										: undefined
 								}
 								topSlot={
-									subagentChip || recording.review || computerSetup ? (
+									subagentChip || recording.review || computerSetup || scheduledDock ? (
 										<>
+											{scheduledDock}
 											{computerSetup}
 											{subagentChip}
 											{recording.review ? (

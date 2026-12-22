@@ -49,7 +49,7 @@ export function runSentence(
 		case 'blocked-config':
 			return { kind: 'failed', text: 'Held back by a safety setting.' }
 		case 'awaiting-approval':
-			return { kind: 'needs-you', text: 'Skipped a step that needs your approval.' }
+			return { kind: 'needs-you', text: 'Is waiting for your approval.' }
 		case 'approval-expired':
 			return { kind: 'needs-you', text: 'Waited for your approval too long and stopped.' }
 		case 'needs-a-person':
@@ -108,7 +108,9 @@ export class ScheduledRunNotices {
 			if (waiting) {
 				const key = `wait:${job.id}:${waiting.sessionId ?? ''}`
 				if (!seen.has(key) && !first) {
-					const said = runSentence('awaiting-approval')
+					const said = waiting.handoff
+						? { kind: 'needs-you' as const, text: 'Stopped because it needs you.' }
+						: runSentence('awaiting-approval')
 					if (said)
 						found.push({
 							key,

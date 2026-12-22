@@ -309,6 +309,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsScheduleConfirm(): boolean {
 		return this.scheduleConfirmation
 	}
+	private scheduleAsking = false
+	/** A host that predates answering waiting runs does not list `namzu/schedule/ask`. */
+	supportsScheduleAsk(): boolean {
+		return this.scheduleAsking
+	}
 	private scheduleCreation = false
 	supportsScheduleCreate(): boolean {
 		return this.scheduleCreation
@@ -673,6 +678,7 @@ export class RuntimeClient extends EventEmitter {
 		this.scheduleServiceSwitch = offers('scheduleService')
 		this.scheduleCreation = offers('scheduleCreate')
 		this.scheduleConfirmation = offers('scheduleConfirm')
+		this.scheduleAsking = offers('scheduleAsk')
 		this.standingInstructions = offers('standingInstructions')
 		this.savedMemory = offers('savedMemory')
 		this.contextPanel = offers('contextPanel')

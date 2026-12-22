@@ -285,12 +285,16 @@ import { isReviewModeId } from '../shared/review-modes.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
 import {
 	SCHEDULE_ACTION_METHODS,
+	SCHEDULE_ANSWER_METHOD,
+	SCHEDULE_ASK_METHOD,
 	SCHEDULE_CONFIRM_METHOD,
 	SCHEDULE_CONFIRM_REVIEW_METHOD,
 	SCHEDULE_CREATE_METHOD,
+	SCHEDULE_FEEDBACK_MAX,
 	SCHEDULE_METHODS,
 	SCHEDULE_SERVICE_SET_METHOD,
 	type ScheduleActionAnswer,
+	type ScheduleAskAnswer,
 	type ScheduleConfirmReviewAnswer,
 	type ScheduleCreateAnswer,
 	type ScheduleHistoryAnswer,
@@ -298,10 +302,12 @@ import {
 	type ScheduleJobsView,
 	type ScheduleServiceAnswer,
 	isScheduleActionName,
+	isScheduleAnswer,
 	isScheduleCreateRequest,
 	isScheduleHistoryLimit,
 	isScheduleJobId,
 	readScheduleAction,
+	readScheduleAsk,
 	readScheduleConfirmReview,
 	readScheduleCreate,
 	readScheduleHistory,
@@ -6512,6 +6518,50 @@ export class Operator {
 		if (!answer) throw new Error('Namzu answered the confirmation in a way this app cannot read.')
 		return answer
 	}
+	/** What a waiting scheduled run asks. Null where the engine cannot answer one. */
+	async scheduleAsk(id: unknown): Promise<ScheduleAskAnswer | null> {
+		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleAsk()) return null
+		const answer = readScheduleAsk(await client.request(SCHEDULE_ASK_METHOD, { id }))
+		if (!answer)
+			throw new Error('Namzu answered the waiting run question in a way this app cannot read.')
+		return answer
+	}
+	/** The person's answer to a waiting run. Reached only from a click on its card. */
+	async scheduleAnswer(
+		id: unknown,
+		token: unknown,
+		answer: unknown,
+		feedback?: unknown,
+	): Promise<ScheduleActionAnswer | null> {
+		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
+		if (
+			typeof token !== 'string' ||
+			!/^[0-9a-f]{64}$/.test(token) ||
+			!isScheduleAnswer(answer) ||
+			(feedback !== undefined && typeof feedback !== 'string')
+		)
+			throw new Error('Invalid answer.')
+		if (typeof feedback === 'string' && feedback.length > SCHEDULE_FEEDBACK_MAX)
+			return {
+				v: 1,
+				ok: false,
+				message: `Keep the note under ${SCHEDULE_FEEDBACK_MAX.toLocaleString('en-US')} characters.`,
+			}
+		const client = await this.registry(false)
+		if (!client.supportsScheduleAsk()) return null
+		const reply = readScheduleAction(
+			await client.request(SCHEDULE_ANSWER_METHOD, {
+				id,
+				token,
+				answer,
+				...(feedback ? { feedback } : {}),
+			}),
+		)
+		if (!reply) throw new Error('Namzu answered in a way this app cannot read.')
+		return reply
+	}
 	async hooksView(projectId?: unknown): Promise<HooksView | null> {
 		let client: RuntimeClient
 		let own = true
@@ -7943,6 +7993,51 @@ export class Operator {
 			messages: existing.projection.messages,
 			partial: existing.projection.partial ?? false,
 			thread: { ...existing.projection, turnLedger: existing.turn.snapshot() },
+		}
+	}
+	/**
+	 * The scheduler writes to a scheduled run's conversation without this app hearing, so a
+	 * conversation already read is read again. Null where there is nothing to replace.
+	 */
+	async rereadScheduledConversation(
+		projectId: string,
+		sessionId: string,
+		waiting: unknown,
+	): Promise<{ messages: ChatMessage[]; partial: boolean; thread: ThreadState } | null> {
+		const session = this.conversations.get(sessionId)
+		// One not read yet is read whole when it is opened.
+		if (!session || session.view.projectId !== projectId || session.running || session.needsHistory)
+			return null
+		// A reply of the person's own that stopped here keeps its way on.
+		const { retry, retryNotice } = session.projection
+		if (
+			waiting !== true &&
+			(retry || (retryNotice && !/scheduled run is waiting/i.test(retryNotice)))
+		)
+			return null
+		const history = (await session.client.request('namzu/conversations/history', {
+			sessionId: session.runtimeSessionId,
+		})) as {
+			messages: ChatMessage[]
+			partial: boolean
+			work?: HistoryWorkSnapshot
+			usage?: unknown
+		}
+		if (this.conversations.get(sessionId) !== session || session.running) return null
+		session.projection = {
+			...seedStoredUsage(
+				restoreHistoryWork(emptyThread(), history.messages, history.work),
+				history.usage,
+			),
+			partial: history.partial,
+			...(waiting === true && retryNotice ? { retryNotice } : {}),
+		}
+		// A run that went on leaves the engine's own copy of the conversation behind.
+		if (waiting !== true) session.needsLoad = true
+		return {
+			messages: session.projection.messages,
+			partial: history.partial,
+			thread: { ...session.projection, turnLedger: session.turn.snapshot() },
 		}
 	}
 	/** Durable display does not require a provider context. Share the exact owned read with admission. */

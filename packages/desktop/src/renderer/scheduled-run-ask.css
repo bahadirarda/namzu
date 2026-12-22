@@ -1,0 +1,44 @@
+/* The card of a scheduled run that waits: what it says above the shared approval or handoff card. */
+.scheduled-ask {
+	min-width: 0;
+}
+.scheduled-ask-lead,
+.scheduled-ask-problem {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	margin: 0 0 8px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: 18px;
+}
+.scheduled-ask-problem {
+	color: var(--error-foreground);
+}
+.scheduled-ask-lead svg,
+.scheduled-ask-problem svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+	margin-top: 2px;
+}
+.scheduled-ask-lead span,
+.scheduled-ask-problem span {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.scheduled-ask-said,
+.scheduled-ask-running {
+	display: block;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: 18px;
+}
+.scheduled-ask-said:not(:empty),
+.scheduled-ask-running {
+	margin: 0 0 8px;
+}
+/* On the task's page the card sits above the columns. */
+.schedule-page .scheduled-ask {
+	margin-bottom: 20px;
+}

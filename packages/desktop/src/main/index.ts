@@ -2484,6 +2484,7 @@ function register(): void {
 		'scheduleServiceSet',
 		'scheduleCreate',
 		'scheduleConfirm',
+		'scheduleAnswer',
 		'removeProject',
 		'archiveProjectChats',
 		'setProjectPinned',
@@ -3895,6 +3896,10 @@ function register(): void {
 	handle('scheduleCreate', (request: unknown) => operator.scheduleCreate(request))
 	handle('scheduleConfirmReview', (id: unknown) => operator.scheduleConfirmReview(id))
 	handle('scheduleConfirm', (id: unknown, token: unknown) => operator.scheduleConfirm(id, token))
+	handle('scheduleAsk', (id: unknown) => operator.scheduleAsk(id))
+	handle('scheduleAnswer', (id: unknown, token: unknown, answer: unknown, feedback?: unknown) =>
+		operator.scheduleAnswer(id, token, answer, feedback),
+	)
 	// The Extensions page: only the methods the page uses go through, and adding a package is only ever
 	// the file the person picked in the native dialog, never a path the page names.
 	handle('extensionsCall', (method: string, params?: Record<string, unknown>) => {
@@ -4524,6 +4529,15 @@ function register(): void {
 			throw error
 		}
 	})
+	handleWindow(
+		'rereadScheduledConversation',
+		async ({ id: windowId }, project: string, id: string, waiting: unknown) => {
+			workspace.assertReadable(windowId, id)
+			const result = await operator.rereadScheduledConversation(project, id, waiting)
+			workspace.assertReadable(windowId, id)
+			return result
+		},
+	)
 	handleWindow('readyConversation', async ({ id: windowId }, project: string, id: string) => {
 		await operator.rereadCurrent(id, () => operator.readyConversation(project, id))
 		workspace.assertReadable(windowId, id)

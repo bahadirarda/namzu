@@ -26,6 +26,8 @@ type Bridge = Pick<
 	| 'scheduleCreate'
 	| 'scheduleConfirmReview'
 	| 'scheduleConfirm'
+	| 'scheduleAsk'
+	| 'scheduleAnswer'
 >
 
 export interface ScheduleSnapshot {

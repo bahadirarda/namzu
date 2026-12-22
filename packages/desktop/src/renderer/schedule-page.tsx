@@ -77,6 +77,7 @@ import {
 	useSchedule,
 } from './schedule-store.js'
 import './schedule-page.css'
+import { ScheduledRunAsk } from './scheduled-run-ask.js'
 
 type Bridge = Pick<
 	DesktopApi,
@@ -88,6 +89,8 @@ type Bridge = Pick<
 	| 'scheduleServiceSet'
 	| 'scheduleCreate'
 	| 'scheduleConfirmReview'
+	| 'scheduleAsk'
+	| 'scheduleAnswer'
 	| 'scheduleConfirm'
 	| 'pickFolder'
 > &
@@ -1307,6 +1310,9 @@ function DetailPage({
 					{failure}
 				</p>
 			)}
+			{job.activeRun?.status === 'awaiting-approval' && (
+				<ScheduledRunAsk key={job.id} api={api} job={job} takeFocus={false} />
+			)}
 			<div className="schedule-columns">
 				<div className="schedule-sections">
 					<section aria-labelledby="schedule-runs">
@@ -1328,7 +1334,12 @@ function DetailPage({
 										)}
 									</div>
 									{(last.summary ?? last.reason) && (
-										<p className="schedule-run-summary">{last.summary ?? last.reason}</p>
+										<p className="schedule-run-summary">
+											{/* A finished run has a reason only when something was left undone. */}
+											{last.status === 'completed' && last.reason
+												? [last.reason, last.summary].filter(Boolean).join(' ')
+												: (last.summary ?? last.reason)}
+										</p>
 									)}
 								</>
 							) : (

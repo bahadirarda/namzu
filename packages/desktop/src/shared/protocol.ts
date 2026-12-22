@@ -142,6 +142,8 @@ import type {
 import type {
 	ScheduleActionAnswer,
 	ScheduleActionName,
+	ScheduleAnswerKind,
+	ScheduleAskAnswer,
 	ScheduleConfirmReviewAnswer,
 	ScheduleCreateAnswer,
 	ScheduleCreateRequest,
@@ -2133,6 +2135,16 @@ export interface DesktopApi {
 		partial: boolean
 		thread?: import('./projection.js').ThreadState
 	}>
+	/** Reads a scheduled run's conversation again after the scheduler wrote to it; null when unchanged here. */
+	rereadScheduledConversation?(
+		projectId: string,
+		sessionId: string,
+		waiting: boolean,
+	): Promise<{
+		messages: ChatMessage[]
+		partial: boolean
+		thread?: import('./projection.js').ThreadState
+	} | null>
 	/** Refresh tasks/retry state after history is visible, before admitting actions. */
 	readyConversation?(projectId: string, sessionId: string): Promise<void>
 	/** Durable title for a Namzu conversation; an empty title restores the automatic one. */
@@ -2205,6 +2217,15 @@ export interface DesktopApi {
 	scheduleConfirmReview?(id: string): Promise<ScheduleConfirmReviewAnswer | null>
 	/** Confirms the task the review described; the engine refuses when it changed since. */
 	scheduleConfirm?(id: string, token: string): Promise<ScheduleActionAnswer | null>
+	/** What a waiting scheduled run asks; null where the engine cannot take answers. */
+	scheduleAsk?(id: string): Promise<ScheduleAskAnswer | null>
+	/** The person's answer to it; `token` names what they were shown. */
+	scheduleAnswer?(
+		id: string,
+		token: string,
+		answer: ScheduleAnswerKind,
+		feedback?: string,
+	): Promise<ScheduleActionAnswer | null>
 	/**
 	 * One call of the engine's `namzu/extensions/*` group, for the Extensions page. Only the methods in
 	 * `EXTENSION_BRIDGE_METHODS` go through; a refusal the person can read comes back as `{ error }`.

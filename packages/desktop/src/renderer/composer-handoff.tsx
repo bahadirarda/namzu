@@ -21,6 +21,7 @@ export function ComposerHandoff({
 	onStop,
 	onShowTab,
 	disabled = false,
+	body,
 }: {
 	handoff: DesktopTurnHandoff
 	onContinue: () => unknown
@@ -28,6 +29,8 @@ export function ComposerHandoff({
 	/** Reveals and focuses the tab the page is in; given when the page is a tab of the Browser pane. */
 	onShowTab?: () => void
 	disabled?: boolean
+	/** Says what to do in place of the live turn's sentence (a scheduled run has no window open). */
+	body?: string
 }) {
 	const card = describeHandoff(handoff)
 	const textId = useId()
@@ -71,7 +74,7 @@ export function ComposerHandoff({
 					</h3>
 				</header>
 				<p className="handoff-text" id={textId}>
-					{card.body}
+					{body ?? card.body}
 				</p>
 				<footer className="approval-footer handoff-footer">
 					{onShowTab && (

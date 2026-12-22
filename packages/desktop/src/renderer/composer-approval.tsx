@@ -309,6 +309,7 @@ export function ComposerApproval({
 	projectName,
 	conversationAllowance,
 	ruleSaving,
+	takeFocus = true,
 	onOpenScript,
 	onRespond,
 }: {
@@ -328,6 +329,8 @@ export function ComposerApproval({
 	 */
 	conversationAllowance?: boolean | undefined
 	ruleSaving?: boolean | undefined
+	/** False where the card is one part of a page the person is reading, and must not move them. */
+	takeFocus?: boolean | undefined
 	/** Opens the script a command runs, by the name the command gives it; absent where it cannot be shown. */
 	onOpenScript?: ((script: { name: string; path: string }) => void) | undefined
 	onRespond: (permission: PermissionView, response: PermissionResponse) => unknown
@@ -416,7 +419,7 @@ export function ComposerApproval({
 		const typing =
 			(active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) &&
 			active.value.trim().length > 0
-		if (typing) return
+		if (typing || !takeFocus) return
 		const card = surface.current
 		const button = (risky ? rejectButton : acceptButton).current
 		button?.focus()
@@ -430,7 +433,7 @@ export function ComposerApproval({
 				active.focus({ preventScroll: true })
 			}
 		}
-	}, [risky])
+	}, [risky, takeFocus])
 	useEffect(() => {
 		if (editing) noteField.current?.focus()
 		// Back to where the person was, not to the composer.

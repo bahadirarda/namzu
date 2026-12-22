@@ -10,6 +10,9 @@
  * for that, and the main process applies it before anything is sent.
  */
 
+import { readPermissionCalls } from './permission-protocol.js'
+import type { PermissionView } from './protocol.js'
+
 /** Job ids are UUIDs (version 7 today); the pattern is the whole of what a request may name. */
 export const SCHEDULE_JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
@@ -679,4 +682,135 @@ export function readScheduleAction(value: unknown): ScheduleActionAnswer | undef
 	if (!message) return undefined
 	const state = text(r.state, 40)
 	return { v: 1, ok: r.ok, message, ...(state ? { state } : {}) }
+}
+
+/**
+ * A run that stopped for a person: what it asks, and the person's answer. The
+ * types mirror `packages/cli/src/commands/desktop-host-schedule-ask.ts`.
+ */
+export const SCHEDULE_ASK_METHOD = 'namzu/schedule/ask'
+export const SCHEDULE_ANSWER_METHOD = 'namzu/schedule/answer'
+export const SCHEDULE_ANSWERS = ['approve', 'decline', 'continue', 'abandon'] as const
+/** The longest note a person can send with a decline. */
+export const SCHEDULE_FEEDBACK_MAX = 1500
+export type ScheduleAnswerKind = (typeof SCHEDULE_ANSWERS)[number]
+
+export function isScheduleAnswer(value: unknown): value is ScheduleAnswerKind {
+	return (SCHEDULE_ANSWERS as readonly unknown[]).includes(value)
+}
+
+export interface ScheduleAsk {
+	runId: string
+	sessionId: string
+	/** The task's name. */
+	name: string
+	/** `approval`: held calls to approve or decline. `handoff`: something to do, then continue or abandon. */
+	kind: 'approval' | 'handoff'
+	/** Sent back with the answer. */
+	token: string
+	/** The held calls, as a live permission request shows them. */
+	calls: PermissionView['calls']
+	handoff?: {
+		reason: string
+		tool?: string
+		cause?: string
+		origin?: string
+		profile?: string
+		loginCommand?: string
+	}
+	since: string
+	/** When it stops waiting if nobody answers, and whether that is the task's next time. */
+	endsAt?: string
+	endsWith?: 'time' | 'next-run'
+	/** Why no answer can be given from here right now. */
+	blocked?: string
+	/** Why the last answer did not go through. */
+	note?: string
+	answered?: ScheduleAnswerKind | 'unanswered'
+}
+
+export interface ScheduleAskAnswer {
+	v: 1
+	ok: boolean
+	message: string
+	ask?: ScheduleAsk
+}
+
+function readScheduleHandoff(value: unknown): ScheduleAsk['handoff'] {
+	const r = record(value)
+	const reason = text(r?.reason, 400)
+	if (!r || !reason) return undefined
+	const tool = text(r.tool, 64)
+	const cause = text(r.cause, 64)
+	const origin = text(r.origin, 200)
+	const profile = text(r.profile, 64)
+	const loginCommand = text(r.loginCommand, 400)
+	return {
+		reason,
+		...(tool ? { tool } : {}),
+		...(cause ? { cause } : {}),
+		...(origin ? { origin } : {}),
+		...(profile ? { profile } : {}),
+		...(loginCommand ? { loginCommand } : {}),
+	}
+}
+
+/**
+ * What a waiting run asks; undefined when the answer is not one. A request that
+ * cannot be shown whole is refused rather than shown in part.
+ */
+export function readScheduleAsk(value: unknown): ScheduleAskAnswer | undefined {
+	const r = record(value)
+	if (!r || r.v !== 1 || typeof r.ok !== 'boolean') return undefined
+	const message = text(r.message, 500) ?? ''
+	if (!r.ok) return message ? { v: 1, ok: false, message } : undefined
+	if (r.ask === undefined) return { v: 1, ok: true, message }
+	const ask = record(r.ask)
+	if (!ask) return undefined
+	const runId = text(ask.runId, 200)
+	const sessionId = sessionIdText(ask.sessionId)
+	const name = text(ask.name, 200)
+	const token = typeof ask.token === 'string' && /^[0-9a-f]{64}$/.test(ask.token) ? ask.token : ''
+	const since = text(ask.since, 40)
+	const kind = ask.kind === 'approval' || ask.kind === 'handoff' ? ask.kind : undefined
+	if (!runId || !sessionId || !name || !token || !since || !kind) return undefined
+	const calls = readPermissionCalls(ask.calls)
+	const handoff = readScheduleHandoff(ask.handoff)
+	if (kind === 'handoff' && !handoff) return undefined
+	// Every held call has to be on the card: an approval covers all of them.
+	if (kind === 'approval' && (!Array.isArray(ask.calls) || calls.length !== ask.calls.length))
+		return {
+			v: 1,
+			ok: false,
+			message: 'This run asks for more than can be shown here. Answer it in the terminal.',
+		}
+	if (kind === 'approval' && calls.length === 0) return undefined
+	const endsAt = text(ask.endsAt, 40)
+	const blocked = text(ask.blocked, 500)
+	const note = text(ask.note, 500)
+	const answered = isScheduleAnswer(ask.answered)
+		? ask.answered
+		: ask.answered === 'unanswered'
+			? 'unanswered'
+			: undefined
+	return {
+		v: 1,
+		ok: true,
+		message,
+		ask: {
+			runId,
+			sessionId,
+			name,
+			kind,
+			token,
+			calls,
+			...(handoff ? { handoff } : {}),
+			since,
+			...(endsAt ? { endsAt } : {}),
+			...(ask.endsWith === 'next-run' || ask.endsWith === 'time' ? { endsWith: ask.endsWith } : {}),
+			...(blocked ? { blocked } : {}),
+			...(note ? { note } : {}),
+			...(answered ? { answered } : {}),
+		},
+	}
 }

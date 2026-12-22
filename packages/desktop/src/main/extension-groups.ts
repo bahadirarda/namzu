@@ -123,6 +123,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	scheduleCreate: ['namzu/schedule/create'],
 	/** Review what a held or unconfirmed task will run, then confirm it; only the person's click in Desktop sends the second. */
 	scheduleConfirm: ['namzu/schedule/confirm/review', 'namzu/schedule/confirm'],
+	/** What a waiting scheduled run asks, and the person's answer; the scheduler carries it out. */
+	scheduleAsk: ['namzu/schedule/ask', 'namzu/schedule/answer'],
 	standingInstructions: ['namzu/instructions/get', 'namzu/instructions/set'],
 	savedMemory: [
 		'namzu/memory/list',

@@ -378,6 +378,8 @@ const api: DesktopApi = {
 	selectHarness: (id, engine) => invoke('selectHarness', id, engine),
 	openConversation: (project, id) => invoke('openConversation', project, id),
 	readyConversation: (project, id) => invoke('readyConversation', project, id),
+	rereadScheduledConversation: (project, id, waiting) =>
+		invoke('rereadScheduledConversation', project, id, waiting),
 	removeConversation: (id) => invoke('removeConversation', id),
 	renameConversation: (id, title) => invoke('renameConversation', id, title),
 	setConversationPinned: (id, pinned) => invoke('setConversationPinned', id, pinned),
@@ -406,6 +408,9 @@ const api: DesktopApi = {
 	scheduleCreate: (request) => invoke('scheduleCreate', request),
 	scheduleConfirmReview: (id) => invoke('scheduleConfirmReview', id),
 	scheduleConfirm: (id, token) => invoke('scheduleConfirm', id, token),
+	scheduleAsk: (id) => invoke('scheduleAsk', id),
+	scheduleAnswer: (id, token, answer, feedback) =>
+		invoke('scheduleAnswer', id, token, answer, feedback),
 	extensionsCall: (method, params) => invoke('extensionsCall', method, params),
 	extensionsAddFromFile: (locale, opened) => invoke('extensionsAddFromFile', locale, opened),
 	extensionsHasOpenedFile: () => invoke('extensionsHasOpenedFile'),
