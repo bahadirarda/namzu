@@ -204,6 +204,9 @@ const SENDS_WHERE_IT_IS = new Set(
 /** Fields that would change which input goes out, or where. */
 const AIMING = ['modifiers', 'app', 'at', 'x', 'y']
 
+/** What the model is told of input refused for one of them. */
+export const MISAIMED = 'Input takes no modifiers, app or place: hold a key or move there first.'
+
 /** Whether input asks for something it would not get: leaving the field out would send another key, as
  * Return without its Shift sends a message, or send it to another place. */
 function misaimed(command: Record<string, unknown>): boolean {
@@ -260,8 +263,7 @@ export function parseNativeCommand(given: unknown): NativeParse | undefined {
 	const command: Record<string, unknown> = Object.fromEntries(
 		Object.entries(given).filter(([, value]) => value !== null),
 	)
-	if (misaimed(command))
-		return { invalid: 'Input takes no modifiers, app or place: hold a key or move there first.' }
+	if (misaimed(command)) return { invalid: MISAIMED }
 	const drawing = parseLiveDrawing(command)
 	if (drawing) return 'invalid' in drawing ? drawing : { type: 'draw', drawing }
 	if (command.type === 'computer.ink') {

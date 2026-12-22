@@ -18,6 +18,7 @@ import type { ControlBarState } from '../shared/control-bar.js'
 import { LiveInputNotSent } from '../shared/expected-host-answer.js'
 import {
 	NATIVE_SCREEN_COMMANDS,
+	SCREEN_TEXT_COMMAND,
 	type VoiceDraftRoute,
 	draftCheckWord,
 	draftInputCause,
@@ -43,6 +44,7 @@ import { DONE, DROPPED, LiveTyping, typedKey } from './live-typing.js'
 import type { PersonUse } from './person-stretch.js'
 import {
 	MAX_NATIVE_WAIT_MS,
+	MISAIMED,
 	type NativeCommand,
 	NativeKeyboard,
 	modifierKey,
@@ -3116,7 +3118,12 @@ export class ScreenVoice {
 			output?: string,
 		) => this.answerNative(id, status, code, output, this.sparesHold(id, epoch, command.type))
 		const parsed = parseNativeCommand(command)
-		if (!parsed || 'invalid' in parsed) this.host.turnIssue?.('voiceNativeInvalid')
+		// A text command that could not be read takes its turn here to fail: it is counted as the text it
+		// was, beside the cause already noted of it.
+		if (!parsed || 'invalid' in parsed)
+			this.host.turnIssue?.(
+				command.type === SCREEN_TEXT_COMMAND ? 'voiceTextInvalid' : 'voiceNativeInvalid',
+			)
 		const unsent = (...result: Parameters<typeof answer>) => {
 			if (
 				parsed &&
@@ -3177,13 +3184,12 @@ export class ScreenVoice {
 			return shown ? answer('succeeded') : answer('failed', 'execution_failed')
 		}
 		const broken = packet.broken
-		if (!parsed || 'invalid' in parsed)
-			// Ink says what is wrong with it, so that the next stroke can be put right.
-			return answer(
-				'failed',
-				'invalid_command',
-				command.type === 'computer.ink' ? parsed?.invalid : undefined,
-			)
+		if (!parsed || 'invalid' in parsed) {
+			// Ink, and input that asks for what it would not get, say what is wrong, so that the next one
+			// can be put right.
+			const told = command.type === 'computer.ink' || parsed?.invalid === MISAIMED
+			return answer('failed', 'invalid_command', told ? parsed?.invalid : undefined)
+		}
 		const interrupted = () => epoch !== this.nativeEpoch || stop.aborted
 		const stopped = () => {
 			const [status, code] = nativeStopped(stop)
