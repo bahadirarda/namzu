@@ -26,6 +26,15 @@ const FAILURE_REASONS: readonly ToolFailureReason[] = [
 ]
 const WRITE_OPERATIONS = ['created', 'updated', 'unchanged', 'wrote'] as const
 const MAX_TEXT = 2_000
+/** The engine's own bounds for a person's answer and for a plan kept with its decision. */
+const MAX_ANSWER_TEXT = 20_000
+const MAX_PLAN_TEXT = 60_000
+
+/** What a question call asked, kept when there is no record of what was answered. */
+export interface AskedQuestion {
+	question: string
+	header?: string
+}
 
 const record = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -34,6 +43,26 @@ const text = (value: unknown): string | undefined =>
 const count = (value: unknown): number | undefined =>
 	typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 const flag = (value: unknown): true | undefined => (value === true ? true : undefined)
+const answer = (value: unknown): string | undefined =>
+	typeof value === 'string' && value.length <= MAX_ANSWER_TEXT ? value : undefined
+const labels = (value: unknown): string[] | undefined =>
+	Array.isArray(value) && value.length <= 50 && value.every((item) => answer(item) !== undefined)
+		? (value as string[])
+		: undefined
+
+/** The questions a call asked, as a list a screen can draw; a shape that does not read is none. */
+export function publicAsked(value: unknown): AskedQuestion[] | undefined {
+	if (!Array.isArray(value) || value.length === 0 || value.length > 12) return undefined
+	const asked: AskedQuestion[] = []
+	for (const entry of value) {
+		if (!record(entry)) return undefined
+		const question = answer(entry.question)
+		if (!question) return undefined
+		const header = text(entry.header)
+		asked.push({ question, ...(header ? { header } : {}) })
+	}
+	return asked
+}
 
 function compact<T extends object>(entries: Record<string, unknown>): T {
 	const out: Record<string, unknown> = {}
@@ -170,6 +199,54 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 				files,
 				caption: text(value.caption),
 				generatedImage: generated === undefined ? undefined : { prompt: generated },
+			})
+		}
+		case 'questions': {
+			const outcome =
+				value.outcome === 'answered' ||
+				value.outcome === 'discussed' ||
+				value.outcome === 'unanswered'
+					? value.outcome
+					: undefined
+			if (!outcome || !Array.isArray(value.questions)) return undefined
+			if (value.questions.length === 0 || value.questions.length > 8) return undefined
+			type Question = Extract<ToolFacts, { kind: 'questions' }>['questions'][number]
+			const questions: Question[] = []
+			for (const entry of value.questions) {
+				if (!record(entry) || typeof entry.answered !== 'boolean') return undefined
+				const question = answer(entry.question)
+				if (question === undefined) return undefined
+				questions.push(
+					compact<Question>({
+						question,
+						header: answer(entry.header),
+						options: labels(entry.options),
+						picked: labels(entry.picked),
+						freeText: answer(entry.freeText),
+						answered: entry.answered,
+					}),
+				)
+			}
+			return { kind: 'questions', outcome, questions }
+		}
+		case 'plan': {
+			const decision =
+				value.decision === 'approved' ||
+				value.decision === 'kept-planning' ||
+				value.decision === 'handed-over'
+					? value.decision
+					: undefined
+			const { plan, revision } = value
+			if (!decision || typeof plan !== 'string' || plan.length > MAX_PLAN_TEXT) return undefined
+			if (typeof revision !== 'string' || !/^[0-9a-f]{64}$/.test(revision)) return undefined
+			return compact<ToolFacts>({
+				kind: 'plan',
+				decision,
+				plan,
+				clipped: flag(value.clipped),
+				revision,
+				mode: answer(value.mode)?.slice(0, 40),
+				feedback: answer(value.feedback),
 			})
 		}
 		case 'thread': {

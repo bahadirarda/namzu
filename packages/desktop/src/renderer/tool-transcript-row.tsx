@@ -13,6 +13,7 @@ import {
 import { backgroundNote } from './background-tasks-model.js'
 import { ComputerFrameThumb, ToolImageAttachment } from './computer-frame-thumb.js'
 import { CopyButton } from './copy-button.js'
+import { DecisionRow } from './decision-row.js'
 import { RowAction } from './finished-work-row.js'
 import {
 	ChevronRightIcon,
@@ -171,6 +172,15 @@ export function ToolTranscriptRow({
 	// A task the person confirmed reads as a card with a link to its page.
 	const created = scheduleCreatedOfTool(tool)
 	if (created) return <ScheduleCreatedCard name={created.name} paused={created.paused} />
+	if (presentation.decision)
+		return (
+			<DecisionRow
+				toolCallId={tool.toolCallId}
+				state={presentation.state}
+				label={presentation.label}
+				decision={presentation.decision}
+			/>
+		)
 	// What the model saw after this call, when the host sent it and it is among the newest few.
 	const frame = thread.computerFrames?.find((item) => item.toolCallId === tool.toolCallId)
 	const sessionId = actions?.sessionId

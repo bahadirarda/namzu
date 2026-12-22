@@ -5,6 +5,7 @@ import type { ProjectedToolCall, ThreadState } from '../shared/projection.js'
 import { leadingMove, withFolderBeside } from '../shared/shell-folder-label.js'
 import { receiptCounts, receiptOf } from './changes-totals.js'
 import { commandTitle } from './command-title.js'
+import { type Decision, decisionReading } from './decision-model.js'
 import type { ShellCellData } from './shell-cell.js'
 import { type ThreadStep, threadRowLabel, threadStepOf } from './thread-tool-words.js'
 import { humanBytes } from './tool-output.js'
@@ -74,6 +75,8 @@ export type ToolBody =
 export interface ToolTranscriptPresentation {
 	label: string
 	kind: ActionKind
+	/** A question the person answered or a plan they decided on: the row draws this instead. */
+	decision?: Decision
 	/** The thread step a thread row is: the step line counts each step in its own words. */
 	thread?: ThreadStep
 	/** The skill a skill row is about, as a person reads its name. */
@@ -1135,6 +1138,16 @@ export function toolTranscriptPresentation(
 	if (!tool) return undefined
 	const state = toolState(thread, id, tool)
 	if (state === 'declined') return declinedPresentation(tool)
+	// A question or a plan reads as what the person decided, whatever the call's status was.
+	const decided = decisionReading(thread, id, tool, state)
+	if (decided)
+		return {
+			label: decided.label,
+			kind: 'other',
+			decision: decided.decision,
+			state: decided.state ?? state,
+			statusLabel: statusLabels[decided.state ?? state],
+		}
 	const view = tool.view
 	const callCaption = caption(tool.callView)
 	const title = nonBlank(tool.title)

@@ -1,5 +1,6 @@
 import type { ThreadState, TimelineEntry } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
+import { isDecisionTool } from './decision-model.js'
 import { isTaskEntry, isToolLoadEntry } from './plan-row.js'
 import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
 import { savedSkillOfTool } from './skill-save-card-model.js'
@@ -369,10 +370,16 @@ function progressNotes(thread: ThreadState, entries: TimelineEntry[]): Set<Timel
 
 /**
  * A saved skill, a created task or a workflow run is a card the person should see, so it stays out
- * of the folded work. A subagent the reply started is not a card: it is one more row of the work.
+ * of the folded work, and so does a question or a plan they decided on. A subagent the reply
+ * started is not a card: it is one more row of the work.
  */
 function isCardTool(tool: ThreadState['tools'][string]): boolean {
-	return Boolean(savedSkillOfTool(tool) || scheduleCreatedOfTool(tool) || isWorkflowTool(tool))
+	return Boolean(
+		isDecisionTool(tool) ||
+			savedSkillOfTool(tool) ||
+			scheduleCreatedOfTool(tool) ||
+			isWorkflowTool(tool),
+	)
 }
 
 /**
@@ -554,6 +561,8 @@ export function stoppedWorkSummary(thread: ThreadState): string | undefined {
 		if (entry.kind !== 'tool' || entry.turn !== thread.turn) continue
 		const tool = thread.tools[entry.id]
 		if (!tool) continue
+		// A question set aside or a plan sent back is the person's choice, not an action that failed.
+		if (tool.facts?.kind === 'questions' || tool.facts?.kind === 'plan') continue
 		if (tool.status === 'pending' || tool.historicalStatus === 'skipped') unfinished++
 		else if (tool.status === 'failed') failed++
 		else finished++

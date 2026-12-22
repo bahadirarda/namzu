@@ -23,6 +23,7 @@ import { AttachmentList } from './attachment-list.js'
 import { AttachmentSessionContext } from './attachment-picture.js'
 import { ReplySources } from './citation-pill.js'
 import { compactedText } from './context-ring.js'
+import { isDecisionTool } from './decision-model.js'
 import { type FinishedWork, finishedWorkBefore } from './finished-work-model.js'
 import { FinishedWorkRow } from './finished-work-row.js'
 import { FoldChevron } from './fold-chevron.js'
@@ -493,8 +494,15 @@ function hasPublicActivity(entries: TimelineEntry[], thread: ThreadState): boole
 	})
 }
 
-/** Words of the model, or a shortening: the run before it takes no more steps. */
-function endsRun(entry: TimelineEntry): boolean {
+/**
+ * Words of the model, a question or a plan put to the person, or a shortening: the run before it
+ * takes no more steps.
+ */
+function endsRun(thread: ThreadState, entry: TimelineEntry): boolean {
+	if (entry.kind === 'tool') {
+		const tool = thread.tools[entry.id]
+		return Boolean(tool && isDecisionTool(tool))
+	}
 	return entry.kind === 'message' || entry.kind === 'shortened'
 }
 
@@ -1201,7 +1209,9 @@ function replyColumns({
 						drawsPlan={drawsPlan}
 						answered={group.segments.some(
 							(later, at) =>
-								at >= index && turnOf(later) === segmentTurn && later.answer.some(endsRun),
+								at >= index &&
+								turnOf(later) === segmentTurn &&
+								later.answer.some((entry) => endsRun(thread, entry)),
 						)}
 						animate={animate}
 						now={now}
@@ -1506,7 +1516,10 @@ export function Transcript({
 			own.forEach((segment, index) => {
 				if (hasRunRows(segment.activity, thread)) newest = index
 			})
-			return newest >= 0 && !own.slice(newest).some((segment) => segment.answer.some(endsRun))
+			return (
+				newest >= 0 &&
+				!own.slice(newest).some((segment) => segment.answer.some((entry) => endsRun(thread, entry)))
+			)
 		})
 	const visuallyHidden = headerSaysStep
 	const [now, setNow] = useState(Date.now)

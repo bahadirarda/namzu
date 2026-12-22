@@ -1,6 +1,7 @@
 import { type RefObject, useLayoutEffect, useRef } from 'react'
 import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/projection.js'
 import { COMPACTING_TEXT, compactedText } from './context-ring.js'
+import { isDecisionTool } from './decision-model.js'
 import { reducedMotion } from './motion-setting.js'
 import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
@@ -299,10 +300,17 @@ export function turnStepCount(thread: ThreadState, turn: number): number {
 			entry.turn === turn &&
 			entry.kind === 'tool' &&
 			!isTaskEntry(thread, entry) &&
-			!isToolLoadEntry(thread, entry)
+			!isToolLoadEntry(thread, entry) &&
+			!isDecisionEntry(thread, entry)
 		)
 			steps++
 	return steps
+}
+
+function isDecisionEntry(thread: ThreadState, entry: TimelineEntry): boolean {
+	if (entry.kind !== 'tool') return false
+	const tool = thread.tools[entry.id]
+	return Boolean(tool && isDecisionTool(tool))
 }
 
 /** The actions among `entries` in the words of a group of steps; a refused one only when asked for. */
@@ -314,6 +322,8 @@ function sentenceOf(
 	const actions = entries.flatMap((entry) => {
 		if (entry.kind !== 'tool' || isTaskEntry(thread, entry) || isToolLoadEntry(thread, entry))
 			return []
+		// A question or a plan has its own row outside the work; the sentence does not count it.
+		if (isDecisionEntry(thread, entry)) return []
 		const presentation = toolTranscriptPresentation(thread, entry.id)
 		if (!presentation || (!declined && presentation.state === 'declined')) return []
 		return [runActionOf(presentation)]

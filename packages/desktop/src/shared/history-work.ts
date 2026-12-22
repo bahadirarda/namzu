@@ -1,4 +1,5 @@
 import type { ToolCallView, ToolFacts } from '@namzu/sdk'
+import { QUESTION_TOOL } from './conversation-status.js'
 import { type TurnOutcomeSummary, readOutcomeSummary } from './outcome-protocol.js'
 import {
 	type ProjectedToolCall,
@@ -9,7 +10,7 @@ import {
 	restoreMessages,
 } from './projection.js'
 import type { ChatMessage } from './protocol.js'
-import { publicFacts } from './tool-facts.js'
+import { type AskedQuestion, publicAsked, publicFacts } from './tool-facts.js'
 
 /** Public display metadata from the same owned, strict journal snapshot as its messages. */
 export interface HistoryMessageAnchor {
@@ -48,6 +49,8 @@ export interface HistoryTool {
 	presentation?: ToolCallView
 	/** What the call did, as fields; a command's output text is not kept. */
 	facts?: ToolFacts
+	/** What a question call asked, when it left no record of the answers. */
+	asked?: AskedQuestion[]
 	attachments?: ProjectedToolCall['attachments']
 	durationMs?: number
 	detailUnavailable?: true
@@ -69,6 +72,8 @@ export interface HistoryWorkSnapshot {
 	messages: HistoryMessageAnchor[]
 	turns: HistoryTurn[]
 	tools: HistoryTool[]
+	/** Question and plan calls older than the ones in `tools`; an older engine sends none. */
+	decisions?: HistoryTool[]
 	shortenings?: HistoryShortening[]
 }
 
@@ -387,7 +392,10 @@ export function restoreHistoryWork(
 	const orders = new Map<string, number>()
 	const tools: ThreadState['tools'] = {}
 	let viewBytes = 0
-	for (const tool of work.tools
+	const asked: NonNullable<ThreadState['asked']> = {}
+	const decisions =
+		Array.isArray(work.decisions) && work.decisions.length <= 50 ? work.decisions : []
+	for (const tool of [...decisions, ...work.tools]
 		.filter((tool) => record(tool) && count(tool.order))
 		.sort((a, b) => a.order - b.order)) {
 		if (
@@ -434,10 +442,14 @@ export function restoreHistoryWork(
 				presentation: 'activity',
 				...(tool.status === 'cancelled' ? { outcome: 'cancelled' } : {}),
 			}
+		const questions = publicAsked(tool.asked)
+		if (questions) asked[key] = questions
+		// A question's or a plan's row is named from its tool and its fields, not from a saved label.
+		const named = tool.name === QUESTION_TOOL || tool.name === 'exit_plan_mode'
 		tools[key] = {
 			kind: 'tool_call',
 			toolCallId: tool.toolUseId,
-			title: view.kind === 'generic' && !view.label.trim() ? 'Saved action' : tool.name,
+			title: !named && view.kind === 'generic' && !view.label.trim() ? 'Saved action' : tool.name,
 			...(tool.status === 'skipped' ? { historicalStatus: 'skipped' as const } : {}),
 			status:
 				tool.status === 'interrupted'
@@ -552,6 +564,7 @@ export function restoreHistoryWork(
 		turns: turnStates,
 		reasoning,
 		tools,
+		...(Object.keys(asked).length ? { asked } : {}),
 		permissions: [],
 		stopReason: last?.stopReason,
 		reason: last?.reason,

@@ -8,6 +8,7 @@ import {
 	keepFrames,
 	keepSteps,
 } from './computer-protocol.js'
+import { QUESTION_TOOL } from './conversation-status.js'
 import type { TurnOutcomeSummary } from './outcome-protocol.js'
 import type {
 	AttachmentView,
@@ -20,6 +21,7 @@ import type {
 	QueuedMessageView,
 	TurnLedgerView,
 } from './protocol.js'
+import type { AskedQuestion } from './tool-facts.js'
 
 type TranscriptTime = NonNullable<ChatMessage['time']>
 
@@ -170,6 +172,11 @@ export interface ThreadState {
 	/** Per journal turn id; only ever written from the CLI's undo-status. */
 	undo?: Record<string, DesktopTurnUndo>
 	tools: Record<string, ProjectedToolCall>
+	/**
+	 * What a question call asked, by the call's key. A reply stopped while the card was open leaves no
+	 * answer on the call, and its row still says what was asked.
+	 */
+	asked?: Record<string, AskedQuestion[]>
 	activeToolIds: string[]
 	permissions: PermissionView[]
 	/**
@@ -292,6 +299,7 @@ export function restoreMessages(thread: ThreadState, input: ChatMessage[]): Thre
 		liveInputSupported: false,
 		turns: {},
 		tools: {},
+		asked: undefined,
 		activity: undefined,
 		activeToolIds: [],
 		reasoning: {},
@@ -633,6 +641,25 @@ function settledAnswer(
 	)
 }
 /** The card for a project's tool server waiting for approval, which belongs to no running turn. */
+function askedBy(thread: ThreadState, request: PermissionView): Partial<ThreadState> {
+	const items = request.question?.questions
+	// The cards that only borrow the question channel are not questions the model asked.
+	if (!items?.length || request.planApproval || request.skillSave || request.scheduleReview)
+		return {}
+	if (request.calls[0]?.name !== QUESTION_TOOL || isHostCard(request)) return {}
+	// A question's id is its call's id, with its place after `#` when the call asked several.
+	const call = items[0]?.id.split('#')[0]
+	if (!call) return {}
+	return {
+		asked: {
+			...thread.asked,
+			[`${thread.turn}:${call}`]: items.map(({ question, header }) => ({
+				question,
+				...(header ? { header } : {}),
+			})),
+		},
+	}
+}
 export function isHostCard(request: {
 	question?: { questions: readonly { id: string }[] }
 }): boolean {
@@ -997,6 +1024,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const state = thread.turns[thread.turn]
 		return {
 			...thread,
+			...askedBy(thread, event.request),
 			permissions,
 			...(!outlivesTurn(event.request) &&
 			thread.permissions.every(outlivesTurn) &&
