@@ -19,7 +19,7 @@ import {
 	settledPythonLayer,
 	startPythonRuntimeCheck,
 } from '../../runtime/python-state.js'
-import { cancelCauseOf } from '../../types/session/cancel-cause.js'
+import { cancelCauseOf, keepsCommands } from '../../types/session/cancel-cause.js'
 import type { ToolProgressDetails } from '../../types/tool/index.js'
 import type { ToolFacts } from '../../types/tool/presentation.js'
 import { subscribeToAbort } from '../../utils/abort.js'
@@ -488,8 +488,8 @@ export function execHostShell(
 		/**
 		 * Takes the live process over for a hand-over the person asked for
 		 * (a key press, a message that must reach the model, or an interrupt
-		 * when `adoptOnInterrupt` says so), with the same contract as
-		 * `onTimeout`.
+		 * when `adoptOnInterrupt` or the abort reason says so), with the same
+		 * contract as `onTimeout`.
 		 */
 		adopt?: (running: {
 			child: ReturnType<typeof spawnHostShell>
@@ -499,7 +499,9 @@ export function execHostShell(
 		 * An interrupt the person caused (Esc, Ctrl+C) hands the command to
 		 * `adopt` instead of killing it. Any other abort, a parent stopping a
 		 * child or a budget stop, still kills it. The `bash` and `powershell`
-		 * tools do not set it: there, stopping stops the command.
+		 * tools do not set it: there, stopping stops the command. An abort
+		 * whose reason carries `keepCommands` hands it over with or without
+		 * this: that one is not a stop.
 		 */
 		adoptOnInterrupt?: boolean
 		/**
@@ -882,9 +884,12 @@ export function execHostShell(
 		if (options.signal) {
 			const signal = options.signal
 			const onAbort = () => {
-				// Only for a caller that asked to keep a command its person
-				// interrupted; every other stop ends the process tree.
-				if (
+				// Only where the reason says the command is to carry on, or the
+				// caller asked to keep one its person interrupted; every other
+				// stop ends the process tree.
+				if (keepsCommands(signal.reason)) {
+					if (takeOver('message')) return
+				} else if (
 					options.adoptOnInterrupt === true &&
 					cancelCauseOf(signal.reason) === 'user' &&
 					takeOver('interrupt')
@@ -1467,8 +1472,9 @@ const BashToolBase = defineTool({
 					...(canMoveOnTimeout ? { onTimeout: adoptRunning } : {}),
 					...(canHandOff
 						? {
-								// For the person's own "move this to the background" only. An
-								// interrupt is not one: it kills the command and what it started.
+								// For the person's own "move this to the background", and for a
+								// turn ended so their message can go first. A stop is neither:
+								// it kills the command and what it started.
 								adopt: adoptRunning,
 								...(offer
 									? {

@@ -11524,7 +11524,7 @@ export class Operator {
 			...(ended ? { error: new Error(`The engine ended the reply as ${ended}.`) } : {}),
 		})
 	}
-	async cancel(sessionId: string): Promise<void> {
+	async cancel(sessionId: string, options?: { keepCommands?: boolean }): Promise<void> {
 		const session = this.session(sessionId)
 		// Written before the request goes, so a stop the engine answers before this call returns is
 		// still known to have been asked for.
@@ -11533,6 +11533,8 @@ export class Operator {
 		this.withdrawPermissions(session)
 		await session.client.request('session/cancel', {
 			sessionId: session.runtimeSessionId,
+			// An engine that does not know the field stops the command with the reply.
+			...(options?.keepCommands ? { keepCommands: true } : {}),
 		})
 		// The engine stops waiting for an answer the moment it is told to stop. A card left on
 		// screen would offer an answer to nothing, so it goes now, not when the reply settles.
@@ -11548,6 +11550,7 @@ export class Operator {
 	 * Runs a waiting message now. While a reply runs it is stopped and the message starts in its place;
 	 * a message sent into the reply that had not arrived yet starts the same way. After a stopped or
 	 * failed reply it simply starts. Without an id the oldest waiting message goes first.
+	 * This is not a Stop: a command the reply was running moves to the background and carries on.
 	 */
 	async sendNow(sessionId: string, itemId?: string): Promise<void> {
 		const session = this.session(sessionId)
@@ -11592,7 +11595,7 @@ export class Operator {
 		session.turn.setSendNowRelease(true)
 		this.state(session)
 		try {
-			await this.cancel(sessionId)
+			await this.cancel(sessionId, { keepCommands: true })
 		} catch (error) {
 			session.turn.setSendNowRelease(false)
 			throw error

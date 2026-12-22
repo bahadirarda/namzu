@@ -10075,7 +10075,8 @@ function AppBody({
 				return cancelledSwitch
 			}
 			replyCutOffRef.current = true
-			ac.abort(new TurnCancelled('user'))
+			// A send-now is not a stop: what the reply was running moves to a job.
+			ac.abort(new TurnCancelled('user', { keepCommands }))
 			// A command this reply moved aside, so a typed message could reach the
 			// model, is part of what is being stopped.
 			if (!keepCommands) stopMovedAsideCommands()
@@ -10179,23 +10180,33 @@ function AppBody({
 			// written when a call ends); the line under them must not stand alone.
 			const cutOff = interruptedCallHeads(activeToolsRef.current)
 			const takeBack = options?.steered || options?.recalled ? undefined : planTakeBack()
-			// A send-now is not a stop: a command moved aside for the message runs on.
+			// A send-now keeps the running command: it becomes a job before the
+			// stop returns, so a job that was not there before is that command.
+			const jobsBefore = options?.steered
+				? new Set((session?.jobs?.() ?? []).map((job) => job.id))
+				: undefined
 			const interrupted = interruptTurn(recoverInput, options?.steered === true)
 			if (interrupted && takeBack) {
 				applyTakeBack(takeBack)
 				return interrupted
 			}
+			const movedToBackground =
+				jobsBefore !== undefined &&
+				(session?.jobs?.() ?? []).some((job) => job.status === 'running' && !jobsBefore.has(job.id))
+			if (movedToBackground)
+				setJobSnapshot({ ownerSession: session, jobs: session?.jobs?.() ?? [] })
 			if (interrupted || options?.always === true) {
 				const row = interruptionRow({
 					callRunning,
 					...(options?.steered ? { steered: true } : {}),
+					...(movedToBackground ? { movedToBackground: true } : {}),
 				})
 				for (const head of cutOff) pushRow(head)
 				pushMessage('system', row.content, false, row.glyph, undefined, row.color)
 			}
 			return interrupted
 		},
-		[applyTakeBack, interruptTurn, planTakeBack, pushMessage, pushRow],
+		[applyTakeBack, interruptTurn, planTakeBack, pushMessage, pushRow, session],
 	)
 	/**
 	 * ctrl+x ctrl+s: send what is waiting now. Same effect as Esc with a

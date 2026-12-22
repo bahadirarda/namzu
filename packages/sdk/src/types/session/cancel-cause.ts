@@ -37,10 +37,27 @@ export class TurnCancelled extends Error {
 	 */
 	readonly cancelCause: CancelCause
 
-	constructor(cancelCause: CancelCause) {
+	/**
+	 * The turn ends but what it was running does not: a command in the
+	 * foreground moves to a background job where the host has a job registry.
+	 * For a stop that is not the person's Stop, such as making way for a
+	 * message of theirs that is waiting.
+	 */
+	readonly keepCommands?: true
+
+	constructor(cancelCause: CancelCause, options?: { readonly keepCommands?: boolean }) {
 		super(`turn cancelled by ${cancelCause}`)
 		this.cancelCause = cancelCause
+		if (options?.keepCommands === true) this.keepCommands = true
 	}
+}
+
+/**
+ * Whether an abort reason asks for running commands to carry on. Read off the
+ * reason itself, so a host can put it on a reason that names no cause.
+ */
+export function keepsCommands(reason: unknown): boolean {
+	return reason instanceof Error && (reason as { keepCommands?: unknown }).keepCommands === true
 }
 
 /**

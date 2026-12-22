@@ -285,6 +285,12 @@ export interface AcpSessionPromptResult {
 
 export interface AcpSessionCancelParams {
 	readonly sessionId: string
+	/**
+	 * End the reply but not what it was running: a command in the foreground
+	 * moves to a background job. For making way for a waiting message; a Stop
+	 * leaves it out. A host that does not know the field stops the command.
+	 */
+	readonly keepCommands?: boolean
 }
 
 /**
