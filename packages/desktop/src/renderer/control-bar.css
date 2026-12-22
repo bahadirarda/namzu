@@ -160,6 +160,7 @@
 	max-height: 164px;
 	overflow-y: auto;
 	scrollbar-width: thin;
+	scrollbar-color: color-mix(in srgb, #c7c7ce 35%, transparent) transparent;
 }
 .control-queue li,
 .control-queue-editor {
@@ -271,6 +272,7 @@
 	min-height: 0;
 	overflow-y: auto;
 	scrollbar-width: thin;
+	scrollbar-color: color-mix(in srgb, #c7c7ce 35%, transparent) transparent;
 }
 .control-note,
 .control-bar .mac-helper[data-placement="chat"] {

@@ -110,8 +110,6 @@
 	overflow-x: hidden;
 	overflow-y: auto;
 	overscroll-behavior: contain;
-	scrollbar-width: thin;
-	scrollbar-color: var(--app-scrollbar-thumb) transparent;
 	padding: 8px var(--palette-list-inset);
 	outline: none;
 }

@@ -55,6 +55,7 @@ pre {
 /* Scrollbar styling */
 ::-webkit-scrollbar {
 	width: var(--app-scrollbar-width);
+	height: var(--app-scrollbar-width);
 }
 
 ::-webkit-scrollbar-track {
@@ -1560,8 +1561,6 @@ pre {
 	border-radius: var(--radius-card);
 	background: var(--muted);
 	padding: 0.8rem 0.9rem;
-	scrollbar-width: thin;
-	scrollbar-color: color-mix(in srgb, var(--border) 78%, transparent) transparent;
 }
 
 .chat-markdown pre code {
@@ -1570,15 +1569,6 @@ pre {
 	border: none;
 	background: transparent;
 	padding: 0;
-}
-
-.chat-markdown pre::-webkit-scrollbar {
-	height: 7px;
-}
-
-.chat-markdown pre::-webkit-scrollbar-thumb {
-	border-radius: var(--radius-pill);
-	background: color-mix(in srgb, var(--border) 78%, transparent);
 }
 
 .chat-markdown .chat-markdown-codeblock-header {
@@ -1661,8 +1651,6 @@ pre {
 	overscroll-behavior-x: contain;
 	border: 1px solid var(--border);
 	border-radius: var(--radius-card);
-	scrollbar-width: thin;
-	scrollbar-color: color-mix(in srgb, var(--border) 78%, transparent) transparent;
 }
 .chat-markdown .table-scroll:focus-visible {
 	background-color: var(--focus-tint);

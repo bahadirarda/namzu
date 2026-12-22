@@ -105,8 +105,6 @@
 .document-page-sheet .table-scroll {
 	max-width: 100%;
 	overflow-x: auto;
-	scrollbar-width: thin;
-	scrollbar-color: var(--muted-foreground) transparent;
 }
 .document-page-sheet .document-image {
 	max-width: 100%;

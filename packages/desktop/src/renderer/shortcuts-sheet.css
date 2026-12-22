@@ -28,8 +28,6 @@
 	overflow-x: hidden;
 	overflow-y: auto;
 	overscroll-behavior: contain;
-	scrollbar-width: thin;
-	scrollbar-color: var(--app-scrollbar-thumb) transparent;
 	padding: 12px var(--palette-list-inset) 8px;
 }
 .shortcuts-sheet-group + .shortcuts-sheet-group {

@@ -113,8 +113,6 @@
 	--control-radius: var(--radius-control);
 	--sidebar-content-inset: var(--frame-row-inset);
 	--app-scrollbar-width: 6px;
-	--app-scrollbar-thumb: rgb(217 217 217);
-	--app-scrollbar-thumb-hover: rgb(191 191 191);
 	--sidebar-control-gap: 0.5rem;
 	--sidebar-row-content-inset: 0.625rem;
 	--chat-max-width: var(--frame-column-width);
@@ -557,8 +555,6 @@
 	--terminal-foreground: #27272a;
 	--terminal-cursor: #26384e;
 	--terminal-selection: #d0d6dd;
-	--terminal-scrollbar: #d6d6d6;
-	--terminal-scrollbar-hover: #bdbdbd;
 	--card: var(--surface-raised);
 	--popover-foreground: var(--foreground);
 }
@@ -604,8 +600,6 @@
 	--accent: #252525;
 	--accent-foreground: #f5f5f5;
 	--message-surface: #262626;
-	--app-scrollbar-thumb: rgb(255 255 255 / 8%);
-	--app-scrollbar-thumb-hover: rgb(255 255 255 / 12%);
 	--message-foreground: #f5f5f5;
 	--message-action: #5fff5f;
 	--message-action-foreground: #071207;
@@ -624,8 +618,6 @@
 	--terminal-foreground: #f5f5f5;
 	--terminal-cursor: #5fff5f;
 	--terminal-selection: #343a47;
-	--terminal-scrollbar: #222222;
-	--terminal-scrollbar-hover: #363636;
 	--card: var(--surface-raised);
 	--popover-foreground: var(--foreground);
 }
@@ -644,6 +636,9 @@
 	--ink-2: color-mix(in srgb, var(--foreground) 10%, transparent);
 	--ink-3: color-mix(in srgb, var(--foreground) 20%, transparent);
 	--ink-4: color-mix(in srgb, var(--foreground) 35%, transparent);
+	/* Every scroll area has this one thumb, strong enough to show where the reader is. */
+	--app-scrollbar-thumb: var(--ink-4);
+	--app-scrollbar-thumb-hover: color-mix(in srgb, var(--foreground) 50%, transparent);
 }
 .dark {
 	--shadow-1: 0 1px 2px rgb(0 0 0 / 30%), 0 2px 8px rgb(0 0 0 / 32%);

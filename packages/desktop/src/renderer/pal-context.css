@@ -23,7 +23,6 @@
 	margin: 16px 16px 16px 8px;
 	max-height: calc(100% - 32px);
 	overflow-y: auto;
-	scrollbar-width: thin;
 	animation: pal-context-arrive 180ms var(--motion-ease) both;
 }
 .pal-context-body {
