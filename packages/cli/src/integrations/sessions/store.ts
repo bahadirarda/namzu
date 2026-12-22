@@ -56,6 +56,7 @@ import {
 	readSessionLog,
 	selectAssistantText,
 	slugForCwd,
+	turnsReplacedByEdits,
 } from '@namzu/sdk'
 import { palAtWorkspace } from '../../pals/store.js'
 import { parseShellRecord } from '../../tui/shell-escape.js'
@@ -1669,9 +1670,12 @@ async function takenTitles(s: CliSessions): Promise<Record<string, string>> {
  */
 function recordedMessages(records: readonly SessionRecord[]): Message[] {
 	const out: Message[] = []
+	// A message the person replaced no longer names the conversation.
+	const replaced = turnsReplacedByEdits(records)
 	for (const record of records) {
-		if (record.type === 'message') out.push(record.content)
-		else if (record.type === 'compaction' && Array.isArray(record.summary)) {
+		if (record.type === 'message') {
+			if (!record.turnId || !replaced.has(record.turnId)) out.push(record.content)
+		} else if (record.type === 'compaction' && Array.isArray(record.summary)) {
 			if (record.strategy === 'fork') out.push(...record.summary)
 		}
 	}

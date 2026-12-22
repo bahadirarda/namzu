@@ -176,11 +176,24 @@ export function RewindMessageAction({
 	)
 }
 
-export function EditMessageAction({ onEdit, reason }: { onEdit: () => void; reason?: string }) {
+export function EditMessageAction({
+	onEdit,
+	reason,
+	replaces = false,
+}: {
+	onEdit: () => void
+	reason?: string
+	/** Sending the changed message takes the place of this one. */
+	replaces?: boolean
+}) {
 	return (
 		<MessageActionButton
 			label="Edit message"
-			description="Puts this message back in the message box to change and send again."
+			description={
+				replaces
+					? 'Puts this message and its files back in the box. Sending replaces it and its reply.'
+					: 'Puts this message back in the message box to change and send again.'
+			}
 			reason={reason}
 			onClick={onEdit}
 			className="message-edit-action"

@@ -46,3 +46,45 @@ export function splitAttachmentWrapper(prompt: string, idPrefix: string): SplitP
 	})
 	return { text: prompt.slice(0, found[0]?.start ?? 0), attachments }
 }
+
+/** The text files a sent prompt carries, in order, each with its whole body. */
+export function attachedTexts(prompt: string): { name: string; body: string }[] {
+	const found = [...prompt.matchAll(MARKER)]
+	return found.flatMap((match, index) => {
+		if (match[1] !== 'text file') return []
+		let name: unknown
+		try {
+			name = JSON.parse(match[2] ?? '')
+		} catch {
+			return []
+		}
+		if (typeof name !== 'string') return []
+		const start = (match.index ?? 0) + match[0].length + 1
+		return [{ name, body: prompt.slice(start, found[index + 1]?.index ?? prompt.length) }]
+	})
+}
+
+const DOCUMENT =
+	/(?:^|\n\n)Attached file: ("(?:[^"\\]|\\.)*") \([^()\n]*\), saved at (.+?)\. Read it with the read tool\./g
+
+/**
+ * The documents a sent prompt names by the path they were saved at, and the prompt without the
+ * lines that name them.
+ */
+export function attachedDocuments(prompt: string): {
+	text: string
+	documents: { name: string; path: string }[]
+} {
+	const documents: { name: string; path: string }[] = []
+	const text = prompt.replace(DOCUMENT, (line, quoted: string, path: string) => {
+		try {
+			const name: unknown = JSON.parse(quoted)
+			if (typeof name !== 'string') return line
+			documents.push({ name, path })
+			return ''
+		} catch {
+			return line
+		}
+	})
+	return { text, documents }
+}

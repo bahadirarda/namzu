@@ -42,10 +42,13 @@ import {
 } from './composer-history.js'
 import {
 	DRAFT_LIMIT,
+	PASTE_FILED_NOTICE,
+	PASTE_HELD_BACK_NOTICE,
 	UNSUPPORTED_ATTACHMENTS_HINT,
 	composerPlaceholder,
 	composerPlaceholderTitle,
 	decidePaste,
+	pasteAsFile,
 	pasteOverflow,
 	pasteOverflowNotice,
 	stopTooltip,
@@ -205,6 +208,7 @@ export function Composer({
 	onSend,
 	onQueue,
 	onStop,
+	stoppable = false,
 	projectName,
 	starters = DEFAULT_STARTERS,
 	startersAfterGreeting = false,
@@ -350,6 +354,8 @@ export function Composer({
 	onSend: () => void
 	onQueue?: () => void
 	onStop: () => void
+	/** A message is on its way: Stop is offered before its reply starts. */
+	stoppable?: boolean
 	projectName: string
 	/** The ideas under an empty conversation; a chat without a project gets ones that need no files. */
 	starters?: readonly [string, string, string]
@@ -848,6 +854,14 @@ export function Composer({
 		onDraftChange(next.value)
 		setCaret(next.caret)
 	}
+	const takeLongText = (text: string) => {
+		if (importDisabled) {
+			setPasteNotice(PASTE_HELD_BACK_NOTICE)
+			return
+		}
+		setPasteNotice(PASTE_FILED_NOTICE)
+		onAddFiles([pasteAsFile(text)])
+	}
 	// Enter and the send button first ask whether the box holds a command; one runs and sends no reply.
 	const submit = () => {
 		if (commandsEnabled) {
@@ -1282,7 +1296,11 @@ export function Composer({
 					{!permissions[0] && topSlot}
 					{/* A note about the conversation itself sits above the box, never inside what you type in. */}
 					{deferredModel && (
-						<output className="text-xs text-muted-foreground">Applies to your next message</output>
+						<output className="text-xs text-muted-foreground">
+							{running
+								? 'Your new model starts after this reply. What you add to this reply keeps the current one.'
+								: 'Applies to your next message'}
+						</output>
 					)}
 					{notice && (
 						<output data-composer-note className="block px-3 pb-1.5 text-xs text-muted-foreground">
@@ -1483,6 +1501,18 @@ export function Composer({
 													draftEdits.read(event.target, event.nativeEvent),
 												)
 											}}
+											onDrop={(event) => {
+												// Files are the window's to take; this is text dragged onto the box.
+												if (!attachmentsSupported || event.dataTransfer.files.length) return
+												const target = event.currentTarget
+												const text = event.dataTransfer.getData('text/plain')
+												// A stretch moved within the box adds nothing.
+												const moved =
+													text === target.value.slice(target.selectionStart, target.selectionEnd)
+												if (moved || target.value.length + text.length <= DRAFT_LIMIT) return
+												event.preventDefault()
+												takeLongText(text)
+											}}
 											onPaste={(event) => {
 												draftEdits.mark(event.currentTarget)
 												const files = Array.from(event.clipboardData.files)
@@ -1501,8 +1531,16 @@ export function Composer({
 														current: target.value,
 														selectionStart: target.selectionStart,
 														selectionEnd: target.selectionEnd,
-														pasted: text,
+														// The box counts a line break as one character.
+														pasted: text.replace(/\r\n?/g, '\n'),
 													})
+													// The box would cut the end off without a word: the paste goes in whole as
+													// a file, or not at all.
+													if (left > 0 && attachmentsSupported) {
+														event.preventDefault()
+														takeLongText(text)
+														return
+													}
 													keepPasteNotice.current = left > 0
 													setPasteNotice(left > 0 ? pasteOverflowNotice(left) : undefined)
 													return
@@ -1561,6 +1599,8 @@ export function Composer({
 													event.key === 'Escape' &&
 													draft === ''
 												) {
+													// The key took the suggestion away; it stops nothing as well.
+													event.preventDefault()
 													setSpentSuggestion(suggestionShown)
 													return
 												}
@@ -1704,7 +1744,7 @@ export function Composer({
 											</Tooltip>
 										)}
 										{!waiting && speechControl}
-										{running && (
+										{(running || stoppable) && (
 											<Tooltip open={stopTipOpen} onOpenChange={setStopTipOpen}>
 												<TooltipTrigger
 													onPointerMove={() => setStopTipOpen(true)}
@@ -1712,7 +1752,13 @@ export function Composer({
 														<button
 															type="button"
 															className="composer-stop"
-															aria-label={stopping ? 'Stopping reply' : 'Stop reply'}
+															aria-label={
+																stopping
+																	? 'Stopping reply'
+																	: running
+																		? 'Stop reply'
+																		: 'Stop sending'
+															}
 															aria-busy={stopping}
 															data-stopping={stopping ? 'true' : undefined}
 															disabled={draftDisabled}
@@ -1732,13 +1778,15 @@ export function Composer({
 												<TooltipPopup>
 													{stopping
 														? 'Stopping this reply…'
-														: stopTooltip({
-																waitingOnPerson,
-																liveInputSupported,
-																queueDisabled:
-																	!hasContent || sending || draftDisabled || attachmentsStranded,
-																attachmentsStranded,
-															})}
+														: !running
+															? 'Stop · Esc'
+															: stopTooltip({
+																	waitingOnPerson,
+																	liveInputSupported,
+																	queueDisabled:
+																		!hasContent || sending || draftDisabled || attachmentsStranded,
+																	attachmentsStranded,
+																})}
 												</TooltipPopup>
 											</Tooltip>
 										)}

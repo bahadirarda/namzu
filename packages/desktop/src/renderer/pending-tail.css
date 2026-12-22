@@ -45,6 +45,10 @@
 	outline: none;
 }
 .pending-hold {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 4px;
 	margin: 0 0 var(--turn-message-gap);
 	text-align: right;
 	font-size: var(--text-caption);

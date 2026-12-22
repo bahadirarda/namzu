@@ -270,8 +270,32 @@ export type LocatedFile =
 	| { kind: 'inside'; path: string; folder: boolean }
 	| { kind: 'outsideFolder'; name: string }
 	| { kind: 'other' }
+/** The last message, back in the message box. */
+export interface ReopenedMessage {
+	text: string
+	attachments: AttachmentView[]
+	/** Stretches of `text` that were pasted, `[start, end)`. */
+	pasted?: { start: number; end: number }[]
+	/** Sending will take the place of the message; otherwise it is added after it. */
+	replaces: boolean
+	/** Files of the message that could not be brought back, by name. */
+	missing?: string[]
+}
+
 export interface DesktopSendOptions {
 	attachmentIds?: string[]
+	/**
+	 * The id the window drew this message under at Enter, so the conversation's own copy takes its
+	 * place. A fresh one is made when absent or already in use. Never sent to the engine.
+	 */
+	submissionId?: string
+	/** Keep it in the waiting list, paused, without sending it. Never sent to the engine. */
+	held?: true
+	/**
+	 * The person's last message, by its id in the transcript, when this one takes its place: the
+	 * engine leaves that message and its reply out of the conversation before the new turn starts.
+	 */
+	replaces?: string
 	/**
 	 * Which stretches of the message were pasted, `[start, end)` in the text. The engine sets
 	 * them apart from what the person typed; what the person sees does not change.
@@ -997,6 +1021,21 @@ export interface QueuedMessageView {
 	permissionMode?: DesktopSendOptions['permissionMode']
 	/** Set when the message runs a command of the person's. */
 	command?: true
+	/** Held back: it runs only when the person runs it. */
+	paused?: true
+	/** It may already have reached the engine: it is never sent again by itself. */
+	uncertain?: true
+	/** Attached files a restart could not keep, by name. */
+	lost?: string[]
+	/** The model it starts on. */
+	model?: ReplyModel
+}
+/** The model of a reply, or of a message that waits: Auto, or one picked by hand. */
+export interface ReplyModel {
+	auto?: boolean
+	provider?: string
+	model?: string
+	label?: string
 }
 /** The file change a pending edit or write would make, worked out by the CLI. `before: null` is a new file. */
 export interface PermissionPreview {
@@ -1334,12 +1373,21 @@ export type DesktopEvent = (
 	 * the transcript; without it the turn stays, marked as one the person went on without.
 	 */
 	| { kind: 'turn-closed'; sessionId: string; withdrawn?: true }
+	/**
+	 * The engine took an edited message in place of the one before it: the message `messageId`
+	 * and everything after it, up to `byMessageId`, leave the transcript.
+	 */
+	| { kind: 'exchange-replaced'; sessionId: string; messageId: string; byMessageId: string }
 	| { kind: 'undo-status'; sessionId: string; turns: DesktopTurnUndo[] }
 	| {
 			kind: 'state'
 			sessionId: string
 			running: boolean
 			liveInputSupported?: boolean
+			/** The engine can move a command the reply waits on to the background. */
+			commandsMovable?: true
+			/** The model the running reply was started on. */
+			replyModel?: ReplyModel
 			retryLastTurnUnavailable?: string
 			queued: string[]
 			queuedItems?: QueuedMessageView[]
@@ -1733,7 +1781,7 @@ export interface DesktopApi {
 		title: string
 		thread: import('./projection.js').ThreadState
 	}>
-	deleteConversation?(sessionId: string): Promise<void>
+	deleteConversation?(sessionId: string, options?: { stop?: boolean }): Promise<void>
 	/** Bring an archived conversation back into the catalogue. */
 	restoreConversation?(sessionId: string): Promise<ConversationView>
 	/**
@@ -2427,6 +2475,8 @@ export interface DesktopApi {
 	/** Remove a conversation from active lists; its durable journal remains readable. */
 	removeConversation?(
 		sessionId: string,
+		/** `stop`: the person asked to stop the running reply first. */
+		options?: { stop?: boolean },
 	): Promise<{ sessionId: string; removed: true; archived: boolean }>
 	providers(projectId: string, sessionId?: string): Promise<ProviderView>
 	modelMemory?(): Promise<ModelMemory>
@@ -2479,7 +2529,8 @@ export interface DesktopApi {
 	 */
 	continueWithoutReply?(sessionId: string): Promise<{ text: string; attachments: AttachmentView[] }>
 	/** Put the last message back in this conversation's composer without closing anything. */
-	reopenLastMessage?(sessionId: string): Promise<{ text: string; attachments: AttachmentView[] }>
+	/** Puts the last message and its files back in the message box, to change and send again. */
+	reopenLastMessage?(sessionId: string, messageId: string): Promise<ReopenedMessage>
 	/** Per-reply file undo; absent when the CLI keeps no file history. State arrives as `undo-status` events. */
 	undoStatus?(sessionId: string, turnIds?: string[]): Promise<void>
 	readToolImage?(sessionId: string, toolCallId: string, index: number): Promise<string>
@@ -2500,7 +2551,9 @@ export interface DesktopApi {
 		toolCallId: string,
 		byteOffset?: number,
 	): Promise<SavedToolOutput>
-	turnRestoreSupport?(sessionId: string): Promise<{ redo: boolean; rewind: boolean }>
+	turnRestoreSupport?(
+		sessionId: string,
+	): Promise<{ redo: boolean; rewind: boolean; replace?: boolean }>
 	/**
 	 * Which of these dropped files the draft's conversation can already reach, in their order.
 	 * A file another app handed over without a path answers `other`.
@@ -2539,6 +2592,15 @@ export interface DesktopApi {
 	removeQueued(sessionId: string, itemId: string): Promise<void>
 	/** Run a waiting message now: stop the reply and start it in its place. Absent in an older shell. */
 	sendNow?(sessionId: string, itemId?: string): Promise<void>
+	/** Release the parked messages: they run in order. Absent in an older shell. */
+	resumeQueued?(sessionId: string): Promise<void>
+	/**
+	 * Move the command the running reply waits on to the background, then hand that reply the named
+	 * waiting message, unless a Stop came in between. Absent in an older shell.
+	 */
+	runInBackground?(sessionId: string, itemId?: string): Promise<void>
+	/** What waits to replace a message no longer does: its edit was cancelled. Absent in an older shell. */
+	dropReplacement?(sessionId: string, messageId: string): Promise<void>
 	/** Change the text of a waiting message in place. It cannot change one that has gone out. */
 	/** `command` is set when the name a waiting command starts with is still the person's own. */
 	updateQueued?(sessionId: string, itemId: string, prompt: string, command?: boolean): Promise<void>

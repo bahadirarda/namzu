@@ -11,6 +11,7 @@ import {
 	type AssistantTextPart,
 	type Citation,
 	DiskTaskStore,
+	EDIT_COMPACTION_STRATEGY,
 	MESSAGES_WITHDRAWN_DETAIL,
 	type MessageId,
 	type PalComputerInput,
@@ -26,6 +27,7 @@ import {
 	selectAssistantText,
 	toAcpTurnFailure,
 	toolImageAt,
+	turnsReplacedByEdits,
 } from '@namzu/sdk'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
 import { MANAGED_CONFIG_PATH, loadConfig } from '../config/load.js'
@@ -414,9 +416,12 @@ interface CancelledReply {
  * `cancelledPalReplies`: one start in the same turn before the completion, no committed
  * message, no later replacement. `turnOf`/`seqOf` locate committed rows by turn and seq.
  */
-/** Turns closed with `messagesWithdrawn`: the fold leaves their messages out of the history. */
+/**
+ * Turns whose messages the fold leaves out of the history: closed with `messagesWithdrawn`, or
+ * replaced by an edit of the last message.
+ */
 function withdrawnTurns(records: readonly SessionRecord[]): ReadonlySet<string> {
-	const turns = new Set<string>()
+	const turns = new Set<string>(turnsReplacedByEdits(records))
 	for (const record of records)
 		if (
 			record.type === 'turn_failed' &&
@@ -976,7 +981,9 @@ function historyWork(
 	const removedDecisions = new Set<string>()
 	const shortenedTo = records.reduce(
 		(last, record) =>
-			record.type === 'compaction' && record.strategy !== 'fork'
+			record.type === 'compaction' &&
+			record.strategy !== 'fork' &&
+			record.strategy !== EDIT_COMPACTION_STRATEGY
 				? Math.max(last, record.replacesSeqRange[1])
 				: last,
 		0,
@@ -1062,7 +1069,11 @@ function historyWork(
 			childSpawns.set(`${record.turnId}:${record.toolCallId}`, record)
 		else if (record.type === 'child_session_ended') childEnds.set(record.childSessionId, record)
 	}
-	const compacted = records.filter((record) => record.type === 'compaction')
+	// A replaced last message shortens nothing: the work of the turns before it stays shown.
+	const compacted = records.filter(
+		(record): record is Extract<SessionRecord, { type: 'compaction' }> =>
+			record.type === 'compaction' && record.strategy !== EDIT_COMPACTION_STRATEGY,
+	)
 	let presentationBytes = 0
 	const tools: HistoryToolView[] = []
 	const decisions: HistoryToolView[] = []
@@ -2662,11 +2673,20 @@ export function createDesktopHostExtensions(
 					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
 					citations?: Citation[]
 					command?: true
+					whole?: true
 				}[] = []
+				let lastPromptSeen = false
 				for (const message of shown.slice(-200).reverse()) {
 					if (remaining <= 0) break
 					const content = typeof message.content === 'string' ? message.content : '[Media message]'
-					const value = content.slice(0, Math.min(32_000, remaining))
+					// Asked for by an edit: cut, the person's last message would be saved without its end.
+					const whole =
+						params.fullLastPrompt === true &&
+						!lastPromptSeen &&
+						message.role === 'user' &&
+						!message.hidden
+					if (whole) lastPromptSeen = true
+					const value = whole ? content : content.slice(0, Math.min(32_000, remaining))
 					partial ||= value.length < content.length
 					// The parts hold more than the selected answer and are sent only whole.
 					let textParts = message.textParts
@@ -2686,6 +2706,7 @@ export function createDesktopHostExtensions(
 							: {}),
 						role: message.role as 'user' | 'assistant',
 						text: value,
+						...(whole ? { whole: true as const } : {}),
 						...(message.hidden ? { hidden: true as const } : {}),
 						...(message.userOrdinal !== undefined ? { userOrdinal: message.userOrdinal } : {}),
 						...(message.phase ? { phase: message.phase } : {}),
@@ -3773,5 +3794,8 @@ export function createDesktopHostExtensions(
 			runtime.readJob(await ownedReadSession(params), text(params, 'jobId')),
 		'namzu/jobs/stop': async (params: Record<string, unknown>) =>
 			runtime.stopJob(await ownedSession(params), text(params, 'jobId')),
+		'namzu/jobs/background': async (params: Record<string, unknown>) => ({
+			moved: runtime.backgroundForeground?.(await ownedSession(params)) ?? 0,
+		}),
 	}
 }

@@ -1,4 +1,5 @@
 /** Pure decisions behind the composer's paste, attachment and queue copy. */
+import { PASTE_FILE_NAME } from '../shared/attachment-limits.js'
 
 export type PasteDecision =
 	| { action: 'default' }
@@ -81,6 +82,15 @@ export function pasteOverflow({
 	const kept = current.length - Math.abs(selectionEnd - selectionStart)
 	return Math.max(0, kept + pasted.length - limit)
 }
+
+/** The file a paste too long for the box becomes, so none of it is cut off. */
+export function pasteAsFile(text: string): File {
+	return new File([text], PASTE_FILE_NAME, { type: 'text/plain' })
+}
+
+export const PASTE_FILED_NOTICE = 'Too long for the box. Adding it as a text file.'
+export const PASTE_HELD_BACK_NOTICE =
+	'Too long for the box, and a file can’t be added right now. Nothing was pasted.'
 
 export function pasteOverflowNotice(left: number, limit = DRAFT_LIMIT): string {
 	return `The box holds ${limit.toLocaleString('en-US')} characters, so the last ${left.toLocaleString('en-US')} of that paste ${left === 1 ? 'was' : 'were'} left out.`

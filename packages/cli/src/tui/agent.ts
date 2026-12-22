@@ -204,6 +204,7 @@ import {
 	type ReasoningEffort,
 	type ReminderSource,
 	type RenderedMemoryIndex,
+	type ReplacedUserMessage,
 	type ResumeHandler,
 	type ResumeOutcome,
 	type ReviewAnswer,
@@ -1564,6 +1565,8 @@ export interface SendOptions {
 	 * never resumed an interrupted turn. A paused turn is never closed this way.
 	 */
 	readonly abandonInterrupted?: boolean
+	/** This turn replaces the last message a person sent; see the SDK's `replaceFrom`. */
+	readonly replaceFrom?: ReplacedUserMessage
 	/**
 	 * The host can take back a reply it had begun to show (a screen that
 	 * redraws; a pipe cannot). Set, a stream that dies after some text starts
@@ -9706,6 +9709,9 @@ export async function createAgentSession(
 					}
 					lastSendInteractive = opts?.onPermission !== undefined
 					const turnScope = { ...scope }
+					// What the replaced reply read left the context with it, so the ledger of what the
+					// model has seen is rebuilt from the history this turn sends.
+					if (opts?.replaceFrom) fileObservations.delete(turnScope.sessionId)
 					// The plan file, when this session has a plan mode: the one write
 					// `plan` lets through (and the path the reminders and the exit tool name).
 					const planPath =
@@ -12051,6 +12057,7 @@ async function* runTurn({
 			turnId,
 			...(opts?.origin ? { origin: opts.origin } : {}),
 			...(opts?.abandonInterrupted ? { abandonInterrupted: true } : {}),
+			...(opts?.replaceFrom ? { replaceFrom: opts.replaceFrom } : {}),
 			retry: terminalProviderRetry(opts?.restartableOutput === true),
 			// Omitted rather than empty when there is no tail. `query` treats the
 			// two the same, but an absent option reads as "this turn has no chain"

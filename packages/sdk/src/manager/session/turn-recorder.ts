@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import {
 	AUTO_CONTINUATION_USER_MESSAGE,
@@ -9,6 +10,7 @@ import { resolveModelPricing } from '../../pricing/index.js'
 import { compareAnswerToOutcome } from '../../runtime/query/turn/answer-claims.js'
 import type { SessionTokenBudget } from '../../store/budget/index.js'
 import type { SessionCheckpointStore } from '../../store/checkpoint/index.js'
+import { EDIT_COMPACTION_STRATEGY } from '../../store/session-log/edit.js'
 import { foldSessionLog } from '../../store/session-log/incremental.js'
 import {
 	type SessionLease,
@@ -141,6 +143,14 @@ export interface TurnBeginDraft {
 	readonly origin?: Origin
 	/** Close an interrupted active turn first (`beginTurn({ abandonInterrupted })`). */
 	readonly abandonInterrupted?: boolean
+	/**
+	 * This turn replaces the last message sent: the conversation before it,
+	 * which is all of it that stays (see {@link EDIT_COMPACTION_STRATEGY}).
+	 */
+	readonly replacing?: {
+		readonly summary: readonly Message[]
+		readonly keptMessageIds: readonly MessageId[]
+	}
 }
 
 /** Default lease time-to-live: renewed at half-life while the turn runs. */
@@ -970,6 +980,22 @@ export class TurnRecorder {
 				draft.abandonInterrupted ? { abandonInterrupted: true } : {},
 			)
 			this.#lastEntry = begun
+			// Before any message of this turn, so the fold holds the earlier conversation and then this
+			// turn. A failure fails the turn: the model is being shown the shortened conversation.
+			if (draft.replacing) {
+				await this.#append({
+					type: 'compaction',
+					turnId: this.turnId,
+					compactionId: randomUUID(),
+					strategy: EDIT_COMPACTION_STRATEGY,
+					trigger: 'manual',
+					replacesSeqRange: [1, begun.record.seq],
+					summary: [...draft.replacing.summary],
+					keptMessageIds: [...draft.replacing.keptMessageIds],
+					tokensBefore: 0,
+					tokensAfter: 0,
+				})
+			}
 			if (held && draft.systemPrompt !== undefined) {
 				try {
 					await this.#append({

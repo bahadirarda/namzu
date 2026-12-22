@@ -2919,6 +2919,9 @@ function register(): void {
 		['removeQueued', 0],
 		['updateQueued', 0],
 		['sendNow', 0],
+		['resumeQueued', 0],
+		['runInBackground', 0],
+		['dropReplacement', 0],
 		['respondPermission', 0],
 		['allowPermissionFolder', 0],
 		['answerQuestion', 0],
@@ -4268,9 +4271,9 @@ function register(): void {
 		operator.updatePal(id, revision, changes),
 	)
 	handle('deletePal', (id: string, revision: number) => operator.deletePal(id, revision))
-	handle('removeConversation', async (id: string) => {
+	handle('removeConversation', async (id: string, options?: unknown) => {
 		releaseAwake((sessionId) => sessionId === id)
-		const result = await operator.removeConversation(id)
+		const result = await operator.removeConversation(id, stopFirst(options))
 		// What the window kept about it (panel tabs, presentation) goes with it.
 		if (typeof id === 'string') {
 			for (const pane of browserPanes.values()) pane.forgetConversation(id)
@@ -4606,7 +4609,9 @@ function register(): void {
 		operator.archivedConversations(id, offset),
 	)
 	handle('openArchivedConversation', (id: string) => operator.openArchivedConversation(id))
-	handle('deleteConversation', (id: string) => operator.deleteConversation(id))
+	handle('deleteConversation', (id: string, options?: unknown) =>
+		operator.deleteConversation(id, stopFirst(options)),
+	)
 	handle('restoreConversation', (sessionId: string) => operator.restoreConversation(sessionId))
 	handle('openPal', (id: string) => operator.openPal(id))
 	handle('palComputer', async (id: string) => {
@@ -5119,7 +5124,9 @@ function register(): void {
 	handle('retryLastTurn', (id: string) => operator.retryLastTurn(id))
 	handle('stopHandoff', (id: string) => operator.stopHandoff(id))
 	handle('continueWithoutReply', (id: string) => operator.continueWithoutReply(id))
-	handle('reopenLastMessage', (id: string) => operator.reopenLastMessage(id))
+	handle('reopenLastMessage', (id: string, messageId: string) =>
+		operator.reopenLastMessage(id, messageId),
+	)
 	handle('undoStatus', (id: string, turnIds?: string[]) =>
 		operator.rereadCurrent(id, () => operator.undoStatus(id, turnIds)),
 	)
@@ -5180,6 +5187,11 @@ function register(): void {
 		operator.updateQueued(id, itemId, prompt, command),
 	)
 	handle('sendNow', (id: string, itemId?: string) => operator.sendNow(id, itemId))
+	handle('resumeQueued', (id: string) => operator.resumeQueued(id))
+	handle('runInBackground', (id: string, itemId?: string) => operator.runInBackground(id, itemId))
+	handle('dropReplacement', (id: string, messageId: string) =>
+		operator.dropReplacement(id, messageId),
+	)
 	handle('removeQueued', (id: string, itemId: string) => operator.removeQueued(id, itemId))
 	handle('respondPermission', (id: string, request: string, response: PermissionResponse) =>
 		operator.respondPermission(id, request, response),
@@ -6277,7 +6289,7 @@ function confirmStoppingWork(): Promise<boolean> | undefined {
 	return quitQuestion
 }
 function askAboutWork(): Promise<boolean> | undefined {
-	const { replies, backgroundJobs, threads } = operator.shutdownActivity()
+	const { replies, backgroundJobs, threads, waiting } = operator.shutdownActivity()
 	// A scheduled run is a process of its own and goes on after a quit, except on Windows when the
 	// app's own scheduler started it: it ends with the engine that did.
 	const scheduled = process.platform === 'win32' && scheduledRunsOwn ? scheduledRunsWorking : 0
@@ -6286,7 +6298,14 @@ function askAboutWork(): Promise<boolean> | undefined {
 		jobs: backgroundJobs,
 		...(threads ? { threads } : {}),
 		...(scheduled ? { scheduled } : {}),
+		...(waiting ? { waiting } : {}),
 	})
+}
+/** The one option a removal takes from a window: stop the running reply first. */
+function stopFirst(options: unknown): { stop: true } | undefined {
+	return (options as { stop?: unknown } | null | undefined)?.stop === true
+		? { stop: true }
+		: undefined
 }
 const recordingGuard = new RecordingQuitGuard(dialog, () => recording.holdsRecording)
 const flushForSessionEnd = createSessionEndFlush({
@@ -6326,6 +6345,7 @@ function shutdown(forUpdate = false): Promise<void> {
 	computerGlow.close()
 	sidebarSnapshot.flush()
 	viewState.flush()
+	operator.flushDrafts()
 	// A check that runs is stopped and the engine log reaches its file; a stuck one is not waited for.
 	const engineStop = engineDelivery
 		? Promise.race([

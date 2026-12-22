@@ -51,15 +51,24 @@ export function durableUsers(history: readonly Message[]): readonly DurableUser[
  * scanning forward so two prompts that read alike stay in order. A turn that
  * cannot be placed either way is left out, and the caller says the code
  * cannot be restored rather than guess.
+ *
+ * A turn in `replaced` answered a message that was since edited: its words are
+ * gone from the history, and its files belong to the position the edited
+ * message now holds.
  */
 export function placeTurns(
 	turns: readonly CheckpointTurn[],
 	users: readonly DurableUser[],
+	replaced: ReadonlySet<string> = new Set(),
 ): ReadonlyMap<string, number> {
 	const placed = new Map<string, number>()
 	let floor = -1
 	for (const turn of [...turns].sort((a, b) => a.index - b.index)) {
 		const recorded = turn.promptOrdinal
+		if (replaced.has(turn.turnId)) {
+			if (recorded !== undefined) placed.set(turn.turnId, recorded)
+			continue
+		}
 		const direct = recorded === undefined ? undefined : users[recorded]
 		let ordinal: number | undefined
 		if (direct && direct.ordinal === recorded && direct.label === turn.label) ordinal = recorded
@@ -122,8 +131,11 @@ export function buildRewindRows(
 	prompts: readonly EditablePrompt[],
 	turns: readonly CheckpointTurn[] | undefined,
 	history: readonly Message[],
+	replaced?: ReadonlySet<string>,
 ): readonly RewindRow[] {
-	const placed = turns ? placeTurns(turns, durableUsers(history)) : new Map<string, number>()
+	const placed = turns
+		? placeTurns(turns, durableUsers(history), replaced)
+		: new Map<string, number>()
 	const restorable = turns?.filter((turn) => turn.files.length > 0) ?? []
 	const rows: RewindRow[] = prompts.map((prompt) => {
 		if (!turns) return { kind: 'prompt', prompt, files: { kind: 'off' } }

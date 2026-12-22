@@ -24,10 +24,18 @@ interface ShutdownWork {
 	threads?: number
 	/** Scheduled runs that quitting would end. */
 	scheduled?: number
+	/** Messages not sent yet. They are kept, so they are no reason to ask by themselves. */
+	waiting?: number
 }
 
 /** The wording, kept in one place so the question and its tests agree. */
-export function stopQuestion({ replies, jobs, threads = 0, scheduled = 0 }: ShutdownWork) {
+export function stopQuestion({
+	replies,
+	jobs,
+	threads = 0,
+	scheduled = 0,
+	waiting = 0,
+}: ShutdownWork) {
 	const running = [
 		replies
 			? replies === 1
@@ -57,11 +65,14 @@ export function stopQuestion({ replies, jobs, threads = 0, scheduled = 0 }: Shut
 	const threadRecord = threads
 		? `You can resume ${threads === 1 ? 'the thread' : 'threads'} from the project when you open Namzu again.`
 		: undefined
+	const kept = waiting
+		? `${waiting === 1 ? 'The waiting message is' : 'Waiting messages are'} kept and not sent until you resume.`
+		: undefined
 	return {
 		type: 'warning' as const,
 		title: running.length > 1 ? 'Work is still running' : message.slice(0, -1),
 		message,
-		detail: [consequence, replyRecord, threadRecord].filter(Boolean).join(' '),
+		detail: [consequence, replyRecord, threadRecord, kept].filter(Boolean).join(' '),
 		buttons: ['Keep working', 'Quit and stop'],
 		defaultId: KEEP_WORKING,
 		cancelId: KEEP_WORKING,

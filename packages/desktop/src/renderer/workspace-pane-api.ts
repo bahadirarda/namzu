@@ -412,6 +412,24 @@ export function createWorkspacePaneApi(
 						invoke(() => base.sendNow?.(owner, itemId) ?? Promise.resolve(), [owner]),
 				}
 			: {}),
+		...(base.runInBackground
+			? {
+					runInBackground: (owner: string, itemId?: string) =>
+						invoke(() => base.runInBackground?.(owner, itemId) ?? Promise.resolve(), [owner]),
+				}
+			: {}),
+		...(base.dropReplacement
+			? {
+					dropReplacement: (owner: string, messageId: string) =>
+						invoke(() => base.dropReplacement?.(owner, messageId) ?? Promise.resolve(), [owner]),
+				}
+			: {}),
+		...(base.resumeQueued
+			? {
+					resumeQueued: (owner: string) =>
+						invoke(() => base.resumeQueued?.(owner) ?? Promise.resolve(), [owner]),
+				}
+			: {}),
 		respondPermission: (owner, request, response) =>
 			invoke(() => base.respondPermission(owner, request, response), [owner]),
 		...(base.allowPermissionFolder
@@ -486,8 +504,8 @@ export function createWorkspacePaneApi(
 			: {}),
 		...(removeConversation
 			? {
-					removeConversation: (id) =>
-						invoke(() => removeConversation(id), [], {
+					removeConversation: (id, options) =>
+						invoke(() => removeConversation(id, options), [], {
 							global: true,
 							serializeOwner: id,
 						}),
@@ -647,7 +665,10 @@ export function createWorkspacePaneApi(
 			? { openArchivedConversation: (id) => invoke(() => openArchivedConversation(id), []) }
 			: {}),
 		...(deleteConversation
-			? { deleteConversation: (id) => invoke(() => deleteConversation(id), [], { global: true }) }
+			? {
+					deleteConversation: (id, options) =>
+						invoke(() => deleteConversation(id, options), [], { global: true }),
+				}
 			: {}),
 		...(restoreConversation
 			? {
@@ -693,7 +714,10 @@ export function createWorkspacePaneApi(
 				}
 			: {}),
 		...(reopenLastMessage
-			? { reopenLastMessage: (owner) => invoke(() => reopenLastMessage(owner), [owner]) }
+			? {
+					reopenLastMessage: (owner, messageId) =>
+						invoke(() => reopenLastMessage(owner, messageId), [owner]),
+				}
 			: {}),
 		...(undoStatus
 			? { undoStatus: (owner, turnIds) => invoke(() => undoStatus(owner, turnIds), [owner]) }

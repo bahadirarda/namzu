@@ -22,6 +22,7 @@ import {
 	type MustAskCall,
 	type Origin,
 	type PalEnvironmentLease,
+	type ReplacedUserMessage,
 	ServerStdioTransport,
 	type SessionEvent,
 	type SessionId,
@@ -41,6 +42,7 @@ import {
 	newPasteNonce,
 	openSessionIndex,
 	resolveWorkflowLimits,
+	turnsReplacedByEdits,
 	typedTextOf,
 } from '@namzu/sdk'
 import { redactSecrets } from '../agents-screen/redact.js'
@@ -98,6 +100,7 @@ import type { ThreadQuestioner } from '../integrations/threads/question.js'
 import { CUT_OFF_RESULT } from '../integrations/threads/scheduler.js'
 import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
+import { historyBeforeReplaced } from './acp-replace.js'
 import { readStandingInstructions } from './desktop-host-memory.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
@@ -521,6 +524,7 @@ type AcpLiveSession = Pick<
 	| 'jobs'
 	| 'readJob'
 	| 'stopJob'
+	| 'foreground'
 	| 'stopSubagent'
 	| 'threadFields'
 	| 'threadsWithoutConversation'
@@ -1183,6 +1187,8 @@ export interface CliAcpRuntime {
 	jobs(sessionId: string): readonly import('@namzu/sdk').BackgroundJob[]
 	readJob(sessionId: string, jobId: string): unknown
 	stopJob(sessionId: string, jobId: string): Promise<unknown>
+	/** Moves the commands a conversation is waiting on to the background; how many moved. */
+	backgroundForeground?(sessionId: string): number
 	/**
 	 * Delegates to whichever session's own event is being rendered RIGHT NOW
 	 * — never "whichever session's `prompt` call is live", which two
@@ -2770,9 +2776,14 @@ export function createCliAcpRuntime(
 		) => {
 			const began = { turn: false }
 			try {
-				return await prompts.runTurn(request, repeatFailed, began, livePoint)
+				const outcome = await prompts.runTurn(request, repeatFailed, began, livePoint)
+				// Stopped while the session was still being made ready: no turn holds the message.
+				const notSent: true | undefined =
+					!began.turn && !repeatFailed && outcome.stopReason === 'cancelled' ? true : undefined
+				return { ...outcome, notSent }
 			} catch (error) {
-				if (began.turn || repeatFailed || request.signal.aborted) throw error
+				if (began.turn || repeatFailed) throw error
+				if (request.signal.aborted) return { stopReason: 'cancelled', notSent: true as const }
 				throw markNotSent(error)
 			}
 		},
@@ -2784,11 +2795,12 @@ export function createCliAcpRuntime(
 				options,
 				pasted,
 				command,
+				replaces,
 				cwd,
 				onEvent,
 				signal,
 				ask,
-				history,
+				history: cached,
 			}: Parameters<AcpAgentGateway['prompt']>[0],
 			repeatFailed: boolean,
 			began: { turn: boolean },
@@ -3105,14 +3117,26 @@ export function createCliAcpRuntime(
 							pasted: pasted.map((range) => ({ ...range, nonce: newPasteNonce(prompt) })),
 						}
 					: typed
+				// A message that replaces the last one starts from the conversation before it.
+				let history = cached as Message[]
+				const replaced = replaces as ReplacedUserMessage | undefined
+				let replaceFrom: ReplacedUserMessage | undefined
+				if (replaced) {
+					if (record.ownedPal || standalone || repeatFailed || woken !== undefined || overviewFirst)
+						throw new Error('This message can’t be replaced here.')
+					if (!record.conversations) throw new Error('This conversation can’t be changed here.')
+					const saved = await loadConversationSnapshot(record.conversations, asSessionId(sessionId))
+					history = historyBeforeReplaced(saved.messages, saved.records, replaced)
+					replaceFrom = replaced
+				}
 				// When the person sent it, and how long after their last message.
 				const timeNote = messageTimeNote({
 					now: typed.timestamp ?? Date.now(),
-					previous: previousSentAt(history as Message[]),
+					previous: previousSentAt(history),
 				})
 				const userMessage: Message = timeNote ? { ...pastedMessage, timeNote } : pastedMessage
 				// The kernel already reads the durable conversation for a fresh turn.
-				const messages = repeatFailed ? [] : [...(history as Message[]), userMessage]
+				const messages = repeatFailed ? [] : [...history, userMessage]
 				const settings = validateComposerSendSettings(
 					// A short turn: a low effort when the model has that level, and nothing else of the composer's.
 					overviewFirst
@@ -3265,6 +3289,7 @@ export function createCliAcpRuntime(
 					...record.turnOptions,
 					...(panelScope ? { onlyTools: panelScope, permissionMode: 'prompt' as const } : {}),
 					...(livePoint ? { livePoint, refusalFallback: 'off' as const } : {}),
+					...(replaceFrom ? { replaceFrom } : {}),
 					// The composer's own choice for this conversation wins over the saved one, and is
 					// never sent while dynamic workflows are off.
 					...(record.workflowsOff || livePoint
@@ -3800,12 +3825,13 @@ export function createCliAcpRuntime(
 				if (current.binding) throw new Error('A Pal conversation cannot be rewound here.')
 				if ((await readConversationFacts(scope, asSessionId(sessionId)))?.activeTurn)
 					throw new Error('Wait for the current reply to finish before restoring files.')
-				const history = await loadConversation(scope, asSessionId(sessionId))
+				const saved = await loadConversationSnapshot(scope, asSessionId(sessionId))
+				const history = saved.messages
 				const prompt = history.filter((message) => message.role === 'user')[userOrdinal]
 				if (!prompt || prompt.content !== expectedText)
 					throw new Error('The selected prompt has changed. Open the conversation again.')
 				const turns = store.list({ includeSkipped: true, includeUnavailable: true })
-				const placed = placeTurns(turns, durableUsers(history))
+				const placed = placeTurns(turns, durableUsers(history), turnsReplacedByEdits(saved.records))
 				const index = restoreStart(userOrdinal, turns, placed)
 				if (turns.some((turn) => !placed.has(turn.turnId)))
 					throw new Error('Some file changes could not be matched to a prompt.')
@@ -5275,6 +5301,8 @@ export function createCliAcpRuntime(
 			if (!session?.stopJob) throw new Error('This conversation has no background shell.')
 			return await session.stopJob(jobId)
 		},
+		backgroundForeground: (sessionId) =>
+			records.get(sessionId)?.session.foreground?.background('message') ?? 0,
 		close: async () => {
 			closed = true
 			for (const controller of screenVoiceCalls.values()) controller.abort()
@@ -5601,6 +5629,7 @@ export async function runAcpCommand(
 		supportsPromptCommands: true,
 		// An ephemeral sandbox holds none of the person's files, so a client attaches copies.
 		...(hostConfig.sandbox?.workspace === 'ephemeral' ? { noHostFiles: true } : {}),
+		supportsPromptReplaces: true,
 		// Only the modes the configuration leaves open, so a client does not offer one
 		// the engine then refuses. `assertModeAllowed` below still holds the line.
 		// The list follows the folder this host was started in: Desktop starts one host per

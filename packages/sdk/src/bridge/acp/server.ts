@@ -93,6 +93,8 @@ export interface AcpAgentGateway {
 		readonly pasted?: AcpSessionPromptParams['pasted']
 		/** The typed command line `prompt` starts with, when the person ran one; already checked. */
 		readonly command?: string
+		/** The last message this prompt replaces, already checked for shape. */
+		readonly replaces?: AcpSessionPromptParams['replaces']
 		readonly cwd: string
 		readonly onEvent: (event: SessionEvent) => void
 		readonly signal: AbortSignal
@@ -115,6 +117,8 @@ export interface AcpAgentGateway {
 		readonly history: readonly unknown[]
 	}): Promise<{
 		readonly stopReason?: string
+		/** Stopped before the turn started, so nothing of the prompt was recorded. */
+		readonly notSent?: true
 		/**
 		 * The exact conversation to use for the next prompt, after the turn has
 		 * settled. Omit it when the gateway does not own durable history.
@@ -158,6 +162,8 @@ export interface AcpServerOptions {
 	 * path; announced as `noHostFiles`.
 	 */
 	readonly noHostFiles?: boolean
+	/** The gateway replaces the message `replaces` names; announced as `promptReplaces`. */
+	readonly supportsPromptReplaces?: boolean
 	/**
 	 * Which of the newer review modes, `bypass` and `classify`, the gateway
 	 * applies when a prompt asks for one in its options. Omitted, a prompt that
@@ -619,6 +625,7 @@ export class ACPServer {
 			...(this.options.supportsPromptPasted ? { promptPasted: true } : {}),
 			...(this.options.supportsPromptCommands ? { promptCommands: true } : {}),
 			...(this.options.noHostFiles ? { noHostFiles: true } : {}),
+			...(this.options.supportsPromptReplaces ? { promptReplaces: true } : {}),
 			...(this.options.supportsPromptOptions && this.options.promptPermissionModes !== undefined
 				? { promptPermissionModes: [...this.options.promptPermissionModes] }
 				: {}),
@@ -804,6 +811,7 @@ export class ACPServer {
 		const options = this.readPromptOptions(params.options)
 		const pasted = this.readPromptPasted(params.pasted, params.prompt)
 		const command = this.readPromptCommand(params.command, params.prompt)
+		const replaces = this.readPromptReplaces(params.replaces)
 		if (attachments.length && this.options.supportsPromptAttachments !== true)
 			throw new AcpError(
 				ACP_ERROR_CODES.INVALID_REQUEST,
@@ -833,6 +841,7 @@ export class ACPServer {
 				...(options ? { options } : {}),
 				...(pasted ? { pasted } : {}),
 				...(command ? { command } : {}),
+				...(replaces ? { replaces } : {}),
 				cwd: session.cwd,
 				signal: controller.signal,
 				onEvent: (event) => {
@@ -885,6 +894,7 @@ export class ACPServer {
 			return {
 				stopReason: toAcpStopReason(reason),
 				...(reason === undefined ? {} : { reason }),
+				...(outcome.notSent ? { notSent: true as const } : {}),
 			}
 		} catch (error) {
 			await updates
@@ -1019,6 +1029,28 @@ export class ACPServer {
 		if (typeof value !== 'string' || !value.startsWith('/') || !prompt.startsWith(value))
 			throw new AcpError(ACP_ERROR_CODES.INVALID_PARAMS, 'Invalid command line.')
 		return value
+	}
+
+	private readPromptReplaces(value: unknown): AcpSessionPromptParams['replaces'] {
+		if (value === undefined) return undefined
+		if (this.options.supportsPromptReplaces !== true)
+			throw new AcpError(ACP_ERROR_CODES.INVALID_REQUEST, 'This agent cannot replace a message.')
+		const replaces = value as { ordinal?: unknown; messageId?: unknown; content?: unknown } | null
+		if (
+			!replaces ||
+			typeof replaces !== 'object' ||
+			!Number.isSafeInteger(replaces.ordinal) ||
+			(replaces.ordinal as number) < 0 ||
+			typeof replaces.content !== 'string' ||
+			(replaces.messageId !== undefined &&
+				(typeof replaces.messageId !== 'string' || !replaces.messageId))
+		)
+			throw new AcpError(ACP_ERROR_CODES.INVALID_PARAMS, 'Invalid message to replace.')
+		return {
+			ordinal: replaces.ordinal as number,
+			content: replaces.content,
+			...(replaces.messageId === undefined ? {} : { messageId: replaces.messageId as string }),
+		}
 	}
 
 	private readPromptPasted(value: unknown, prompt: string): AcpSessionPromptParams['pasted'] {

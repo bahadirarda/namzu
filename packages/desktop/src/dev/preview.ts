@@ -276,6 +276,7 @@ if (sampleThread1)
 		},
 		{
 			role: 'user',
+			messageId: 'sample-footer',
 			text: '',
 			status: 'pending',
 			attachments: [
@@ -1316,6 +1317,15 @@ const api: DesktopApi = {
 		if (pinned) view.pinned = true
 		else view.pinned = undefined
 		return announceUpdate(view)
+	},
+	turnRestoreSupport: async () => ({ redo: false, rewind: false, replace: true }),
+	reopenLastMessage: async (id) => {
+		const last = (messages.get(conversation(id).id) ?? [])
+			.filter((message) => message.role === 'user')
+			.at(-1)
+		if (!last) throw new Error('This conversation has no message to put back.')
+		drafts.set(id, last.text)
+		return { text: last.text, attachments: [], replaces: true }
 	},
 	forkConversation: async (id) => {
 		const source = conversation(id)

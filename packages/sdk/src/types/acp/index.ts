@@ -71,6 +71,8 @@ export interface AcpInitializeResult {
 	readonly promptCommands?: boolean
 	/** True when this host cannot read the client's own files, so a path alone would not reach it. */
 	readonly noHostFiles?: boolean
+	/** A prompt may carry `replaces`, the last message it takes the place of. */
+	readonly promptReplaces?: boolean
 	/**
 	 * The review modes beyond the original five (`prompt`, `plan`,
 	 * `accept-edits`, `auto`, `strict`) that this host applies per prompt:
@@ -295,6 +297,19 @@ export interface AcpSessionPromptParams {
 	 * starts with `/` is an ordinary message.
 	 */
 	readonly command?: string
+	/**
+	 * This prompt replaces the person's last message: the conversation from that
+	 * message on is left out before the turn starts, and stays in the log. Sent
+	 * only to a host that advertises `promptReplaces`.
+	 */
+	readonly replaces?: AcpPromptReplaces
+}
+
+/** The message a prompt replaces; see `ReplacedUserMessage`. */
+export interface AcpPromptReplaces {
+	readonly ordinal: number
+	readonly messageId?: string
+	readonly content: string
 }
 
 /** One pasted stretch of a prompt. */
@@ -310,6 +325,8 @@ export interface AcpSessionPromptResult {
 	readonly stopReason: AcpStopReason
 	/** Exact runtime reason, when available; a cancelled preparation also names cancellation. */
 	readonly reason?: string
+	/** The prompt was stopped before its turn started: the conversation never recorded it. */
+	readonly notSent?: true
 }
 
 export interface AcpSessionCancelParams {

@@ -8,6 +8,7 @@ import {
 import { assertSessionLogAttribution } from '../../manager/session/attribution.js'
 import {
 	type RecordedMessage,
+	type TurnBeginDraft,
 	readEverRecordedMessageIndex,
 	readFoldedHistory,
 } from '../../manager/session/turn-recorder.js'
@@ -23,6 +24,11 @@ import { withProviderRetry } from '../../provider/retry.js'
 import { withTokenBudget } from '../../provider/token-budget.js'
 import { resolveAttachments } from '../../store/attachment/index.js'
 import type { SessionTokenBudget } from '../../store/budget/index.js'
+import {
+	blockerOfReplacement,
+	indexOfReplacedMessage,
+	replacingPrefix,
+} from '../../store/session-log/edit.js'
 import { foldSessionLog } from '../../store/session-log/incremental.js'
 import type { SessionLog } from '../../store/session-log/index.js'
 import { NAMZU } from '../../telemetry/attributes.js'
@@ -36,6 +42,7 @@ import type { Message, UserMessage } from '../../types/message/index.js'
 import type { LLMProvider } from '../../types/provider/index.js'
 import { cancelCauseOf } from '../../types/session/cancel-cause.js'
 import type { TurnConfig } from '../../types/session/index.js'
+import type { SessionRecord } from '../../types/session/records.js'
 import type { TurnState } from '../../types/session/turn-state.js'
 import { TurnInProgressError } from '../../types/session/turn.js'
 import type { ModelPricing } from '../../utils/cost.js'
@@ -110,6 +117,8 @@ export interface PreparedTurn {
 	 * and is recorded when the turn begins.
 	 */
 	readonly historyIds: ReadonlyMap<Message, MessageId>
+	/** What the turn's replacing record keeps, when `replaceFrom` was asked. */
+	readonly replacing: TurnBeginDraft['replacing']
 	readonly queuedForThisRun: readonly Message[]
 	readonly selectedResumeState: SelectedResumeState | undefined
 	readonly attachmentResolutionCancelled: boolean
@@ -612,9 +621,39 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 		// from its folded history, and `params.messages` is what this turn adds.
 		// A host that still passes the whole conversation is tolerated: the part
 		// of it the log already holds is not added a second time.
-		const history: RecordedMessage[] = params.resumeFromCheckpoint
+		let history: RecordedMessage[] = params.resumeFromCheckpoint
 			? []
 			: await readFoldedHistory(storage.log)
+		let replacing: TurnBeginDraft['replacing']
+		if (params.replaceFrom && !params.resumeFromCheckpoint) {
+			// Another window or terminal may have written since the host chose the message. This turn
+			// holds the writer lease, so what is read now is what gets replaced.
+			const messages = history.map((entry) => entry.message)
+			const from = indexOfReplacedMessage(messages, params.replaceFrom)
+			if (from < 0)
+				throw new NamzuError({
+					code: 'invalid_config',
+					message: 'The message to replace is no longer in this conversation.',
+					details: { sessionId: params.sessionId },
+				})
+			const records: SessionRecord[] = []
+			for await (const { record } of storage.log.read({ mode: 'tolerant' }))
+				if (
+					record.type === 'turn_started' ||
+					record.type === 'message' ||
+					record.type === 'compaction'
+				)
+					records.push(record as SessionRecord)
+			if (blockerOfReplacement(messages, records, from))
+				throw new NamzuError({
+					code: 'invalid_config',
+					message:
+						'The conversation went on while you were editing, so the message can’t be replaced. Open the conversation again.',
+					details: { sessionId: params.sessionId },
+				})
+			history = history.slice(0, from)
+			replacing = replacingPrefix(history)
+		}
 		const input = params.resumeFromCheckpoint
 			? []
 			: await reconcileCallerMessages(
@@ -907,6 +946,7 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			pendingHistoryRepairs,
 			initialMessages,
 			historyIds,
+			replacing,
 			queuedForThisRun,
 			selectedResumeState,
 			attachmentResolutionCancelled,

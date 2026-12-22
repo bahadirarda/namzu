@@ -29,6 +29,7 @@ import { withTokenBudget } from '../../provider/token-budget.js'
 import type { SessionPaths } from '../../session/paths.js'
 import type { SessionTokenBudget, SessionTokenBudgetStore } from '../../store/budget/index.js'
 import type { SessionCheckpointStore } from '../../store/checkpoint/index.js'
+import type { ReplacedUserMessage } from '../../store/session-log/edit.js'
 import { DiskSessionLog } from '../../store/session-log/index.js'
 import type { SessionLease, SessionLog } from '../../store/session-log/index.js'
 import {
@@ -839,6 +840,15 @@ export interface QueryParams {
 	abandonInterrupted?: boolean
 
 	/**
+	 * This turn replaces the last message a person sent: the conversation it
+	 * starts from ends just before that message, and once the turn has begun
+	 * the log records that everything from it on was replaced. A turn that
+	 * never begins replaces nothing. Refused when the message is no longer
+	 * where it was.
+	 */
+	replaceFrom?: ReplacedUserMessage
+
+	/**
 	 * Which protocol opened this turn, and the caller-side ids it used
 	 * (`turn_started.origin`). A protocol adapter records the client's own
 	 * turn id here (`externalTurnId`) rather than making it a namzu id.
@@ -1229,6 +1239,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 		pendingHistoryRepairs,
 		initialMessages,
 		historyIds,
+		replacing,
 		queuedForThisRun,
 		selectedResumeState,
 		attachmentResolutionCancelled,
@@ -2748,6 +2759,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 						systemPrompt: assembledPrompt,
 						...(params.origin ? { origin: params.origin } : {}),
 						...(params.abandonInterrupted ? { abandonInterrupted: true } : {}),
+						...(replacing ? { replacing } : {}),
 					})
 				}
 				yield* eventTranslator.drainPending()

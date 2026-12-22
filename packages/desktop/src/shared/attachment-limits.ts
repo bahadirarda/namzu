@@ -19,6 +19,8 @@ export const MAX_FILE_COUNT = 20
 export const MAX_ATTACHMENT_COUNT = MAX_IMAGE_COUNT + MAX_FILE_COUNT
 /** Text up to this size goes into the message itself. */
 export const MAX_TEXT_BYTES = 128 * 1024
+/** The name a paste too long for the box is attached under. Its bytes exist nowhere else. */
+export const PASTE_FILE_NAME = 'pasted-text.txt'
 export const MAX_TOTAL_TEXT_BYTES = 256 * 1024
 /** Anything else (PDF, Office files, long text) is saved in the project for the model to read. */
 export const MAX_DOCUMENT_BYTES = MAX_FILE_BYTES

@@ -120,7 +120,6 @@ export function ThreadCard({
 	const threadStatus = glyph.kind === 'idle' ? undefined : glyph.label
 	const archiveReason = archiveBlockedReason({
 		running: !!thread?.running,
-		queued: thread?.queued.length ?? 0,
 		permissions: thread?.permissions.length ?? 0,
 		backgroundRunning: work.state === 'known' ? work.runningCount : 0,
 	})

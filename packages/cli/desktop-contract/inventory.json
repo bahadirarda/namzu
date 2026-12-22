@@ -37,6 +37,7 @@
       "promptPasted",
       "promptCommands",
       "noHostFiles",
+      "promptReplaces",
       "promptPermissionModes"
     ],
     "agentName": "namzu"
@@ -334,6 +335,9 @@
     ],
     "browserRevoke": [
       "namzu/session/revoke-browser"
+    ],
+    "backgroundCommands": [
+      "namzu/jobs/background"
     ],
     "pals": [
       "namzu/pals/list",
@@ -907,7 +911,7 @@
       "decisions",
       "tools[].asked"
     ],
-    "namzu/conversations/history.messages[]": ["textParts", "command"],
+    "namzu/conversations/history.messages[]": ["textParts", "command", "whole"],
     "session/update.tool_call": ["skipped"],
     "session/update.turn_ended": ["failure"],
     "namzu/conversations/history.work.turns[]": ["failure"],
@@ -922,7 +926,8 @@
     "namzu/project/pr": ["branch", "unread"],
     "namzu/project/pr.pr": ["checks", "conflicting"],
     "namzu/plugins/list.plugins[]": ["loaded"],
-    "namzu/plugins/set_enabled.plugins[]": ["loaded"]
+    "namzu/plugins/set_enabled.plugins[]": ["loaded"],
+    "session/prompt": ["notSent"]
   },
   "enums": {
     "about": "Closed sets of string values that an engine reply or notification carries and a Desktop reader compares against a fixed list. `engine` names the source the members are read from (see src/__fixtures__/enum-members.ts for the notation); `members` is what that source holds now. Guarded by src/desktop-contract.test.ts (the engine list must equal `members`) and by packages/desktop/src/main/desktop-contract-enums.test.ts (the reader must handle every member, or it is listed under `tolerated` with the reason).",

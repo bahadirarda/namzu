@@ -381,7 +381,7 @@ const api: DesktopApi = {
 	readyConversation: (project, id) => invoke('readyConversation', project, id),
 	rereadScheduledConversation: (project, id, waiting) =>
 		invoke('rereadScheduledConversation', project, id, waiting),
-	removeConversation: (id) => invoke('removeConversation', id),
+	removeConversation: (id, options) => invoke('removeConversation', id, options),
 	renameConversation: (id, title) => invoke('renameConversation', id, title),
 	setConversationPinned: (id, pinned) => invoke('setConversationPinned', id, pinned),
 	askSideChat: (id, request) => invoke('askSideChat', id, request),
@@ -461,7 +461,7 @@ const api: DesktopApi = {
 	projectEditors: () => invoke('projectEditors'),
 	archivedConversations: (id, offset) => invoke('archivedConversations', id, offset),
 	openArchivedConversation: (id) => invoke('openArchivedConversation', id),
-	deleteConversation: (id) => invoke('deleteConversation', id),
+	deleteConversation: (id, options) => invoke('deleteConversation', id, options),
 	restoreConversation: (sessionId) => invoke('restoreConversation', sessionId),
 	providers: (id, sessionId) => invoke('providers', id, sessionId),
 	modelMemory: () => invoke('modelMemory'),
@@ -496,7 +496,7 @@ const api: DesktopApi = {
 		invoke('retryTurn', id, turnId, checkpointId, options),
 	stopHandoff: (id) => invoke('stopHandoff', id),
 	continueWithoutReply: (id) => invoke('continueWithoutReply', id),
-	reopenLastMessage: (id) => invoke('reopenLastMessage', id),
+	reopenLastMessage: (id, messageId) => invoke('reopenLastMessage', id, messageId),
 	undoStatus: (id, turnIds) => invoke('undoStatus', id, turnIds),
 	readToolImage: (id, call, index) => invoke('readToolImage', id, call, index),
 	readAttachmentImage: (id, messageId, index, full) =>
@@ -517,6 +517,9 @@ const api: DesktopApi = {
 	takeQueued: (id, itemId) => invoke('takeQueued', id, itemId),
 	removeQueued: (id, itemId) => invoke('removeQueued', id, itemId),
 	sendNow: (id, itemId) => invoke('sendNow', id, itemId),
+	resumeQueued: (id) => invoke('resumeQueued', id),
+	runInBackground: (id, itemId) => invoke('runInBackground', id, itemId),
+	dropReplacement: (id, messageId) => invoke('dropReplacement', id, messageId),
 	updateQueued: (id, itemId, prompt, command) =>
 		invoke('updateQueued', id, itemId, prompt, command),
 	respondPermission: (id, request, response) => invoke('respondPermission', id, request, response),

@@ -108,6 +108,7 @@ export class RuntimeClient extends EventEmitter {
 	noHostFiles = false
 	commandList = false
 	conversationCompaction = false
+	private promptReplaces = false
 	private retryLastTurn = false
 	supportsRetryLastTurn(): boolean {
 		return this.retryLastTurn
@@ -151,6 +152,11 @@ export class RuntimeClient extends EventEmitter {
 	/** The engine takes the person's answer to a question it asked; without it no card is drawn for one. */
 	supportsQuestionAnswer(): boolean {
 		return this.questionAnswer
+	}
+	private backgroundCommands = false
+	/** The engine can move a command a reply is waiting on to the background. */
+	supportsBackgroundCommands(): boolean {
+		return this.backgroundCommands
 	}
 	private browserRevoke = false
 	/** The engine takes back a browser's click-and-type yes when the person revokes it here. */
@@ -442,6 +448,10 @@ export class RuntimeClient extends EventEmitter {
 	supportsPromptCommands(): boolean {
 		return this.promptCommands
 	}
+	/** A prompt may take the place of the person's last message. */
+	supportsPromptReplaces(): boolean {
+		return this.promptReplaces
+	}
 	supportsPromptAttachments(): boolean {
 		return this.promptAttachments
 	}
@@ -681,6 +691,7 @@ export class RuntimeClient extends EventEmitter {
 		this.promptPasted = result.promptPasted === true
 		this.promptCommands = result.promptCommands === true
 		this.noHostFiles = result.noHostFiles === true
+		this.promptReplaces = result.promptReplaces === true
 		const offers = (group: OptionalExtensionGroup): boolean =>
 			OPTIONAL_EXTENSION_GROUPS[group].every((method) => result.extensions?.includes(method))
 		this.tasks = offers('tasks')
@@ -759,6 +770,7 @@ export class RuntimeClient extends EventEmitter {
 		this.livePermissionMode = offers('livePermissionMode')
 		this.questionAnswer = offers('questionAnswer')
 		this.browserRevoke = offers('browserRevoke')
+		this.backgroundCommands = offers('backgroundCommands')
 		this.pals = offers('pals')
 		this.palInboxStart = offers('palInboxStart')
 		this.palComputerControl = offers('palComputerControl')

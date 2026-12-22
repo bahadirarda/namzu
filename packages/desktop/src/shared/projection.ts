@@ -19,6 +19,7 @@ import type {
 	DesktopTurnUndo,
 	PermissionView,
 	QueuedMessageView,
+	ReplyModel,
 	TurnLedgerView,
 } from './protocol.js'
 import type { AskedQuestion } from './tool-facts.js'
@@ -135,6 +136,10 @@ export interface ThreadState {
 	 */
 	compaction?: { state: 'running' } | { state: 'done'; tokensBefore?: number; tokensAfter?: number }
 	liveInputSupported: boolean
+	/** The model the running reply was started on. */
+	replyModel?: ReplyModel
+	/** The engine can move a command the reply waits on to the background. */
+	commandsMovable?: true
 	queued: string[]
 	queuedItems: QueuedMessageView[]
 	/** Accepted current-turn input remains distinct from a started next-turn prompt. */
@@ -447,12 +452,14 @@ function messageIndices(thread: ThreadState, turn: number, messageId?: string): 
 	)
 }
 /**
- * A turn whose message went back to the message box is no longer a sent message: nothing of it
- * stays, as in the history a reload reads, where the runtime leaves a withdrawn turn out.
+ * The thread without turns `from` up to, not including, `to`; later turns take their numbers, as a
+ * reload numbers them. A line for a shortening stays with the turn before.
  */
-function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
+function removeTurns(thread: ThreadState, from: number, to: number): ThreadState {
+	const inside = (turn: number) => turn >= from && turn < to
+	const renumbered = (turn: number) => (turn >= to ? turn - (to - from) : turn)
 	// A shortening happened whatever became of the message: its line stays with the turn before.
-	const stays = (entry: TimelineEntry) => entry.turn !== turn || entry.kind === 'shortened'
+	const stays = (entry: TimelineEntry) => !inside(entry.turn) || entry.kind === 'shortened'
 	const dropped = thread.timeline.filter((entry) => !stays(entry))
 	const droppedMessages = new Set(
 		dropped.flatMap((entry) => (entry.kind === 'message' ? [entry.index] : [])),
@@ -466,17 +473,15 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 		for (const gone of droppedMessages) if (gone < index) before++
 		return index - before
 	}
-	const timeline = thread.timeline
-		.filter(stays)
-		.map(
-			(entry): TimelineEntry =>
-				entry.kind === 'message'
-					? { ...entry, index: moved(entry.index) }
-					: entry.turn === turn
-						? { ...entry, turn: turn - 1 }
-						: entry,
-		)
-	const { [turn]: _gone, ...turns } = thread.turns
+	const timeline = thread.timeline.filter(stays).map((entry): TimelineEntry => {
+		const turn = inside(entry.turn) ? from - 1 : renumbered(entry.turn)
+		return entry.kind === 'message'
+			? { ...entry, turn, index: moved(entry.index) }
+			: { ...entry, turn }
+	})
+	const turns: ThreadState['turns'] = {}
+	for (const [key, value] of Object.entries(thread.turns))
+		if (!inside(Number(key))) turns[renumbered(Number(key))] = value
 	const tools = Object.fromEntries(
 		Object.entries(thread.tools).filter(([id]) => !droppedIds.has(id)),
 	)
@@ -489,8 +494,7 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 		messages,
 		timeline,
 		turns,
-		// The next message takes this turn's number again, as a reload numbers them.
-		turn: turn === thread.turn ? turn - 1 : thread.turn,
+		turn: inside(thread.turn) ? from - 1 : renumbered(thread.turn),
 		tools,
 		reasoning,
 		activeToolIds: thread.activeToolIds.filter((id) => !droppedIds.has(id)),
@@ -498,7 +502,25 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 			thread.activeReasoningId && droppedIds.has(thread.activeReasoningId)
 				? undefined
 				: thread.activeReasoningId,
-		unanswered: unanswered?.turn === turn ? undefined : unanswered,
+		unanswered:
+			unanswered === undefined || inside(unanswered.turn)
+				? undefined
+				: { ...unanswered, turn: renumbered(unanswered.turn) },
+		liveInputs: thread.liveInputs.map((input) => ({
+			...input,
+			timelineIndex:
+				input.timelineIndex -
+				thread.timeline.slice(0, input.timelineIndex).filter((entry) => !stays(entry)).length,
+		})),
+	}
+}
+/**
+ * A turn whose message went back to the message box is no longer a sent message: nothing of it
+ * stays, as in the history a reload reads, where the runtime leaves a withdrawn turn out.
+ */
+function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
+	return {
+		...removeTurns(thread, turn, turn + 1),
 		permissions: thread.permissions.filter(outlivesTurn),
 		liveInputs: [],
 		error: undefined,
@@ -512,6 +534,22 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 		handoff: undefined,
 		running: false,
 	}
+}
+/** An edited message took the place of the one before it: that exchange leaves the transcript. */
+function replaceExchange(thread: ThreadState, messageId: string, byMessageId: string): ThreadState {
+	const turnOf = (id: string) => {
+		const index = thread.messages.findIndex(
+			(message) => message.role === 'user' && message.messageId === id,
+		)
+		return index < 0
+			? undefined
+			: thread.timeline.find((entry) => entry.kind === 'message' && entry.index === index)?.turn
+	}
+	const from = turnOf(messageId)
+	const to = turnOf(byMessageId)
+	return from === undefined || to === undefined || to <= from
+		? thread
+		: removeTurns(thread, from, to)
 }
 /**
  * Puts a steer's own bubble into the transcript at `insertion` and marks it delivered.
@@ -571,9 +609,13 @@ function appendMessage(base: ThreadState, turn: number, message: ChatMessage): T
 	}
 }
 /** Drops the unsent copies of this text; what the engine never received is not history. */
-function withoutUnsent(thread: ThreadState, text: string): ThreadState {
+function withoutUnsent(thread: ThreadState, text: string, messageId?: string): ThreadState {
 	const removed = thread.messages.flatMap((message, index) =>
-		message.unsent && message.role === 'user' && message.text === text ? [index] : [],
+		message.unsent &&
+		message.role === 'user' &&
+		(message.text === text || (messageId !== undefined && message.messageId === messageId))
+			? [index]
+			: [],
 	)
 	return removeMessages(thread, removed)
 }
@@ -937,7 +979,9 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const turn = thread.turn + 1
 		const at = timestamp(event.at)
 		// A message sent again replaces its unsent copy: the copy was never part of the conversation.
-		const resent = event.repeatFailed ? thread : withoutUnsent(thread, event.prompt)
+		const resent = event.repeatFailed
+			? thread
+			: withoutUnsent(thread, event.prompt, event.messageId)
 		return {
 			...(event.repeatFailed || event.wake
 				? thread
@@ -1028,6 +1072,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			handoff: event.handoff,
 		}
 	if (event.kind === 'turn-closed' && event.withdrawn) return withdrawTurn(thread, thread.turn)
+	if (event.kind === 'exchange-replaced')
+		return replaceExchange(thread, event.messageId, event.byMessageId)
 	if (event.kind === 'turn-closed')
 		return {
 			...thread,
@@ -1093,6 +1139,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				? thread.liveInputs
 				: thread.liveInputs.filter((item) => item.status !== 'delivered'),
 			liveInputSupported: event.liveInputSupported === true,
+			replyModel: event.replyModel,
+			commandsMovable: event.commandsMovable,
 			activity: event.running ? thread.activity : undefined,
 			providerWait: event.running ? thread.providerWait : undefined,
 			activeToolIds: event.running ? thread.activeToolIds : [],

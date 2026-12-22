@@ -93,6 +93,7 @@ import { AttentionFlags, TurnOutcomeLine, visibleOutcome } from './turn-outcome-
 import { TurnRecovery } from './turn-recovery.js'
 import { Button } from './ui/button.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
+import { WorkMark } from './work-mark.js'
 import { WorkflowEndLine } from './workflow-run-card.js'
 import { type WorkDisclosureChoices, workDisclosureKey } from './workspace-presentation.js'
 import './transcript-motion.css'
@@ -305,21 +306,7 @@ function separatorTimes(
 	return result
 }
 
-/** Four square dots in two rows of two, lit in turn; still while the turn waits on the person. */
-export function WorkMark({ state, className }: { state?: string; className?: string }) {
-	return (
-		<span
-			className={className ? `working-mark ${className}` : 'working-mark'}
-			data-state={state}
-			aria-hidden="true"
-		>
-			<i />
-			<i />
-			<i />
-			<i />
-		</span>
-	)
-}
+export { WorkMark }
 
 function PhaseLabel({ label, animate }: { label: string; animate: boolean }) {
 	const ref = useRef<HTMLSpanElement>(null)
