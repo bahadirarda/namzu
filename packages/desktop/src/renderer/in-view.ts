@@ -63,6 +63,11 @@ export function useWindowCover(api: Reporter, covered: boolean): void {
 	}, [api, covered])
 }
 
+/** The same, asked once: for an event that is not drawing anything. */
+export function conversationsInViewNow(): ReadonlySet<string> {
+	return new Set(said.values())
+}
+
 /** The conversations on screen in this window now. */
 export function useConversationsInView(): ReadonlySet<string> {
 	const value = useSyncExternalStore(

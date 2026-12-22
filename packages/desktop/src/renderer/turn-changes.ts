@@ -39,7 +39,9 @@ type Work = Pick<ThreadState, 'timeline' | 'tools' | 'turns' | 'messages'>
  * conversation's own turn numbers stay; earlier turns are numbered below zero.
  */
 export function joinedWork(pages: readonly Work[], own: Work): Work {
-	if (pages.length === 0) return own
+	// Only these four: the caller lays them over the thread, whose other parts have moved on.
+	if (pages.length === 0)
+		return { timeline: own.timeline, tools: own.tools, turns: own.turns, messages: own.messages }
 	// A turn cut by a page boundary is one turn: the journal's id says so.
 	const ownTurns = new Map(
 		Object.entries(own.turns).flatMap(([turn, state]) =>

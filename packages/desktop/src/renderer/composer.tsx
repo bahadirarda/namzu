@@ -494,6 +494,8 @@ export function Composer({
 		saveDraft(formatReferenceDraft(text, references), edit)
 	const draftEdits = useDraftEdits()
 	const cliMode = !compact && surface?.value === 'cli'
+	// A terminal takes only words: with a file in the box the button sends here, and says so.
+	const terminalSend = cliMode && attachments.length === 0
 	const hasPrompt = storedDraft.trim().length > 0
 	const hasDraft = storedDraft.length > 0 || attachments.length > 0
 	// Something to send: text or an attachment. Only then does the box show its send control.
@@ -984,9 +986,11 @@ export function Composer({
 	useEffect(() => {
 		if (seenMenuRequest.current === modelMenuRequest) return
 		seenMenuRequest.current = modelMenuRequest
-		// A Pal's model list is a section of the plus menu, which is what opens.
-		if (compact) setPlusOpen(true)
-		else setModelRequest((count) => count + 1)
+		if (!compact) return setModelRequest((count) => count + 1)
+		// A Pal's model list is inside the plus menu: the menu opens first, and the list a frame later,
+		// once it is there to hear the request.
+		setPlusOpen(true)
+		requestAnimationFrame(() => setModelRequest((count) => count + 1))
 	}, [modelMenuRequest, compact])
 	// Send and Stop share one slot, so Stop can appear under a pointer that is already resting there. No
 	// pointer-enter reaches a button that was not there, so Stop's tooltip also opens on the first move.
@@ -1810,9 +1814,9 @@ export function Composer({
 														<button
 															type="button"
 															className="composer-send"
-															aria-disabled={noProvider && !cliMode ? true : undefined}
+															aria-disabled={noProvider && !terminalSend ? true : undefined}
 															aria-label={
-																cliMode
+																terminalSend
 																	? `Open ${cliLabel} in a terminal`
 																	: sending
 																		? 'Sending'
@@ -1824,7 +1828,7 @@ export function Composer({
 															}
 															aria-busy={sending}
 															disabled={
-																cliMode
+																terminalSend
 																	? !choice.provider || sending || !connected
 																	: !hasContent ||
 																		!choice.provider ||
@@ -1851,14 +1855,14 @@ export function Composer({
 															className="composer-send-spinner size-3.5"
 															aria-hidden="true"
 														/>
-													) : cliMode ? (
+													) : terminalSend ? (
 														<TerminalIcon className="size-3.5" />
 													) : (
 														<ReturnArrowIcon className="size-3.5" />
 													)}
 												</TooltipTrigger>
 												<TooltipPopup>
-													{cliMode
+													{terminalSend
 														? `Open ${cliLabel} in a terminal · Enter`
 														: noProvider
 															? 'Connect a model to send'

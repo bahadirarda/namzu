@@ -288,9 +288,11 @@ export function withTextParts(thread: ThreadState): ThreadState {
 				: []
 		if (!parts.length) messages.push(whole)
 		for (const [index, part] of parts.entries()) {
-			const { phase: _phase, citations, ...shared } = whole
+			const { phase: _phase, citations, cutOff, ...shared } = whole
 			messages.push({
 				...shared,
+				// The cut is at the end of the reply, so only its last part says so.
+				...(cutOff && index === parts.length - 1 ? { cutOff } : {}),
 				text: part.text,
 				textPartId: part.id,
 				...(part.phase === 'commentary' || part.phase === 'final_answer'
@@ -581,7 +583,7 @@ function placeDeliveredInput(thread: ThreadState, inputId: string, insertion: nu
 	const input = thread.liveInputs.find((item) => item.id === inputId)
 	if (!input) return thread
 	const at = Math.min(insertion, thread.timeline.length)
-	return {
+	const placed: ThreadState = {
 		...thread,
 		messages: [
 			...thread.messages,
@@ -605,6 +607,13 @@ function placeDeliveredInput(thread: ThreadState, inputId: string, insertion: nu
 					: item,
 		),
 	}
+	// The same message, stopped earlier before it reached the engine, is no longer unsent.
+	return removeMessages(
+		placed,
+		placed.messages.flatMap((message, index) =>
+			message.unsent && message.messageId === `live:${input.id}` ? [index] : [],
+		),
+	)
 }
 /** True when a steer sent after the last timeline entry is still waiting for its receipt. */
 function hasUnplacedSteer(thread: ThreadState): boolean {
@@ -766,7 +775,9 @@ function abandonedAttempt(thread: ThreadState, resumed: boolean): ThreadState {
 			if (resumed && message?.role === 'assistant' && message.stopReason === 'refusal')
 				cut = entry.index
 			break
-		} else if (entry.kind === 'tool') break
+		}
+		// A search the service ran inside the same request does not part the reply from its end.
+		else if (entry.kind === 'tool' && !(resumed && entry.id.startsWith('provider-hosted-'))) break
 	}
 	const message = cut === undefined ? undefined : thread.messages[cut]
 	if (!dropped.size && !message) return thread

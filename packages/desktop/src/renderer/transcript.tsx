@@ -211,6 +211,7 @@ function Entry({
 				}
 				data-timeline-turn={entry.turn}
 				data-message-id={message.messageId}
+				data-text-part={message.textPartId}
 				data-message-phase={message.phase}
 				data-streaming={streaming ? '' : undefined}
 				data-transcript-entry-key={transcriptEntryKey(entry)}
@@ -243,6 +244,7 @@ function Entry({
 			}
 			data-timeline-turn={entry.turn}
 			data-message-id={message.messageId}
+			data-text-part={message.textPartId}
 			data-message-phase={message.phase}
 			data-streaming={streaming ? '' : undefined}
 			data-transcript-entry-key={transcriptEntryKey(entry)}

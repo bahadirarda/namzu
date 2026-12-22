@@ -259,7 +259,12 @@ import {
 	TerminalIcon,
 	XIcon,
 } from './icons.js'
-import { useConversationsInView, useReportInView, useWindowCover } from './in-view.js'
+import {
+	conversationsInViewNow,
+	useConversationsInView,
+	useReportInView,
+	useWindowCover,
+} from './in-view.js'
 import { KeepAwakeItem } from './keep-awake.js'
 import { LineFeedback, type ReferenceJump } from './line-feedback.js'
 import {
@@ -697,6 +702,8 @@ export function App({
 	const [projectsLoaded, setProjectsLoaded] = useState(false)
 	// A clicked notification's conversation, until the window can open it.
 	const [noticeConversation, setNoticeConversation] = useState<string | null>(null)
+	// A conversation a clicked notice asked for, until it is no longer behind a pane.
+	const [revealConversation, setRevealConversation] = useState<string | null>(null)
 	const [catalogueReady, setCatalogueReady] = useState(false)
 	const catalogueWait = useRef(createCatalogueWait())
 	const [catalogueEpoch, setCatalogueEpoch] = useState(0)
@@ -1480,6 +1487,22 @@ export function App({
 	const closeDetails = useCallback(() => {
 		setJobsOpen(false)
 	}, [])
+	// A click on a notice shows the conversation: a pane that covers it steps back.
+	useEffect(() => {
+		if (!revealConversation || revealConversation !== sessionId || loading) return
+		setRevealConversation(null)
+		// A maximised pane only steps back; one that has the whole width closes.
+		if (paneLayout.maximised) updatePaneLayout((value) => setMaximised(value, undefined))
+		else if (paneHidesChat) closeDetails()
+	}, [
+		revealConversation,
+		sessionId,
+		loading,
+		paneLayout.maximised,
+		paneHidesChat,
+		updatePaneLayout,
+		closeDetails,
+	])
 	// A pane's close hands the keyboard back to the button that opened it.
 	const focusPaneButton = useCallback((kind: PaneKind) => {
 		requestAnimationFrame(() =>
@@ -2455,7 +2478,11 @@ export function App({
 		() => joinedWork(earlier.pages, thread),
 		[earlier.pages, thread.tools, thread.timeline, thread.turns, thread.messages],
 	)
-	const changesPartial = earlier.remaining > 0
+	// Also when a loaded page left edits out: a count is then not the whole.
+	const changesPartial =
+		earlier.remaining > 0 ||
+		Boolean(thread.historyWorkPartial) ||
+		earlier.pages.some((page) => page.historyWorkPartial)
 	const changes = Object.values(work.tools).filter(
 		(tool) => tool.status === 'completed' && receiptOf(tool),
 	).length
@@ -3667,10 +3694,12 @@ export function App({
 				})
 			if (toldRunNotices.current.has(event.key)) return
 			toldRunNotices.current.add(event.key)
-			if (event.bannered) return
+			// One pane says it for the window, and not about a conversation any pane has in front.
+			if (event.bannered || !context.current.focused) return
 			const shown = scheduledRunNoticeFor(event, {
-				focused: context.current.focused,
-				activeSession: activeSession.current,
+				focused: true,
+				activeSession:
+					event.sessionId && conversationsInViewNow().has(event.sessionId) ? event.sessionId : '',
 			})
 			if (!shown) return
 			const target = event.sessionId
@@ -3689,12 +3718,14 @@ export function App({
 				},
 			})
 		}
-		void api.takeScheduledRunNotices?.().then(
-			(waiting) => {
-				for (const event of waiting ?? []) showRunNotice(event)
-			},
-			() => undefined,
-		)
+		// Taken by the pane that would say them: they are handed out once.
+		if (context.current.focused)
+			void api.takeScheduledRunNotices?.().then(
+				(waiting) => {
+					for (const event of waiting ?? []) showRunNotice(event)
+				},
+				() => undefined,
+			)
 		return api.onEvent((event: DesktopEvent) => {
 			if (event.kind === 'workspace' || event.kind === 'project-files-changed') return
 			if (event.kind === 'project-committed') {
@@ -8059,6 +8090,15 @@ export function App({
 		)
 	}
 	const failedRoute = failedRoutes.current.get(failureSeen)
+	// And the way it signed in when it was first seen: a key removed since does not rewrite the failure.
+	const failedVias = useRef(new Map<string, NonNullable<typeof failedProvider>['via']>())
+	if (
+		replyError !== undefined &&
+		failedTurn?.endedAt !== undefined &&
+		failedProvider?.via &&
+		!failedVias.current.has(failureSeen)
+	)
+		failedVias.current.set(failureSeen, failedProvider.via)
 	const spentWindows = limitsView?.providers
 		.find((item) => item.provider === turnFailure?.providerId)
 		?.windows?.filter((window) => window.rejected || window.usedFraction >= 1)
@@ -8075,8 +8115,8 @@ export function App({
 					at: failedAt,
 					...(spentWindows?.length ? { resetsAt: Math.max(...spentWindows) } : {}),
 					// How the request signed in is not recorded: only a failure seen as it happened is
-					// read with the way Namzu signs in now.
-					via: failedTurn?.endedAt !== undefined ? failedProvider?.via : undefined,
+					// read with the way Namzu signed in then.
+					via: failedTurn?.endedAt !== undefined ? failedVias.current.get(failureSeen) : undefined,
 					switched:
 						(failedRoute !== undefined && failedRoute !== chosenRoute) ||
 						(turnFailure?.providerId !== undefined && turnFailure.providerId !== choice.provider),
@@ -9718,6 +9758,7 @@ export function App({
 		setNoticeConversation(null)
 		if (action.kind === 'open') {
 			openConversationRef.current(action.view)
+			setRevealConversation(noticeConversation)
 			return
 		}
 		if (loading) return
@@ -9744,6 +9785,7 @@ export function App({
 				updateProject(opening.project)
 				setRailSection(null)
 				openConversationRef.current(opening.conversation)
+				setRevealConversation(opening.conversation.id)
 			},
 			() => unopened(),
 		)

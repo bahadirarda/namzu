@@ -10,6 +10,12 @@ export interface FoundFiles {
 	outsideFolders: string[]
 }
 
+/**
+ * Each pane keeps its own copy of a draft's files. A change made through one pane is read again by
+ * the others, so the pane that shows the draft never sends an old list.
+ */
+const changed = new Set<(target: string, by: object) => void>()
+
 /** Draft ownership is captured before a chooser or file read yields. */
 export function useAttachments(
 	owner: string,
@@ -105,6 +111,18 @@ export function useAttachments(
 		[put, scope],
 	)
 	useEffect(() => {
+		const heard = (target: string, by: object) => {
+			if (by === scope || scope.values[target] === undefined) return
+			scope.revisions[target] = (scope.revisions[target] ?? 0) + 1
+			// A pane that cannot read now reads when it next shows the draft.
+			void reload(target).catch(() => undefined)
+		}
+		changed.add(heard)
+		return () => {
+			changed.delete(heard)
+		}
+	}, [reload, scope])
+	useEffect(() => {
 		if (!connected || !owner) return
 		const lifetime = activeOwner.current
 		let active = true
@@ -170,6 +188,7 @@ export function useAttachments(
 			// not replace the mutation's admitted files when that chooser completes.
 			scope.revisions[target] = (scope.revisions[target] ?? 0) + 1
 			put(target, files)
+			for (const tell of changed) tell(target, scope)
 		}
 		const mine = run()
 		scope.tails.set(target, mine)

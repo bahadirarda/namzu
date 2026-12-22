@@ -316,10 +316,16 @@ function UpdateRailButton({ update, onShow }: { update: UpdateControls; onShow?:
 				if (pressed) return
 				if (model.kind === 'ready')
 					press(() => {
+						const from = document.activeElement
 						const answer = (update.onRestart ?? update.onOpen)()
-						// Something is in the way: the sidebar opens on what, and on Don't restart.
+						// Something is in the way: the sidebar opens on what, and on Don't restart. Not
+						// when the person has gone on to something else meanwhile; the rail still says so.
 						void Promise.resolve(answer).then((result) => {
-							if ((result as UpdateInstallResult | undefined)?.ok === false) onShow?.()
+							if (
+								(result as UpdateInstallResult | undefined)?.ok === false &&
+								document.activeElement === from
+							)
+								onShow?.()
 						})
 						return answer
 					})

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { authoredText } from '../shared/composed-message.js'
 import { AttachmentList } from './attachment-list.js'
 import { keepsCommand, useDraftEdits } from './command-intent.js'
 import { Message, MessageContent } from './message.js'
@@ -38,9 +39,13 @@ function Editor({
 	onSave: (text: string, command: boolean) => void
 	onCancel: () => void
 }) {
-	const [text, setText] = useState(row.text)
+	// Only the person's own words are edited. The quotes and files after them go back as they were,
+	// so what was quoted is never read as typed.
+	const authored = authoredText(row.text)
+	const attached = row.text.slice(authored.length).replace(/^\n\n/, '')
+	const [text, setText] = useState(authored)
 	// New words live only here until they are saved, so a restart waits for them.
-	useUnsavedWork(text !== row.text)
+	useUnsavedWork(text !== authored)
 	// Whether the name it starts with is still the one the person wrote.
 	const command = useRef(row.command === true)
 	const edits = useDraftEdits()
@@ -58,7 +63,7 @@ function Editor({
 				className="pending-editor"
 				aria-label="Edit waiting message"
 				value={text}
-				maxLength={50000}
+				maxLength={50000 - (attached ? attached.length + 2 : 0)}
 				rows={Math.min(6, Math.max(1, text.split('\n').length))}
 				onChange={(event) => {
 					const next = event.target.value
@@ -77,12 +82,14 @@ function Editor({
 						onCancel()
 					} else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
 						event.preventDefault()
-						if (text.trim()) onSave(text, command.current)
+						if (text.trim() || attached)
+							onSave([text, attached].filter(Boolean).join('\n\n'), command.current)
 					}
 				}}
 			/>
 			<span className="pending-note" data-find-skip>
-				Enter saves · Shift+Enter adds a line · Esc cancels
+				{attached ? 'Its quotes and files stay with it · ' : ''}Enter saves · Shift+Enter adds a
+				line · Esc cancels
 			</span>
 		</div>
 	)

@@ -143,13 +143,18 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'teams.maxTeammates',
 				'teams.idleExitMinutes',
 				'teams.shutdownGraceSeconds',
-				'handBack.enabled',
 			],
 		},
 		{
 			heading: 'Scheduled tasks',
 			// The two keep-awake paths are not drawn: this app's own sleep switches set them.
-			paths: ['schedule.maxConcurrentRuns', 'keepAwake.scheduledRuns', 'keepAwake.onBattery'],
+			// Handing a task back acts in scheduled runs; a conversation here never offers it.
+			paths: [
+				'schedule.maxConcurrentRuns',
+				'handBack.enabled',
+				'keepAwake.scheduledRuns',
+				'keepAwake.onBattery',
+			],
 		},
 		{
 			heading: 'How far Namzu goes',
