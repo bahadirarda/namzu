@@ -6,7 +6,6 @@ import type {
 	EngineUpdatesState,
 } from '../shared/engine-update-protocol.js'
 import type { DesktopApi } from '../shared/protocol.js'
-import { engineToastText } from './engine-updates-model.js'
 import { notify } from './notify.js'
 import { plainErrorText } from './plain-error.js'
 
@@ -41,9 +40,9 @@ const EMPTY: EngineUpdatesState = { items: [], checking: false }
 export interface EngineUpdatesSink {
 	set: (state: EngineUpdatesState) => void
 	notify: typeof notify
-	/** Opens Settings on the program's row; called when the person acts on an announcement. */
+	/** Opens Settings on the program's row. */
 	openUpdates: (id?: EngineUpdateId) => void
-	/** True while a dialog (Settings included) is open: it already shows the row, and a toast would cover it. */
+	/** True while a dialog is open. */
 	dialogOpen?: () => boolean
 	/** Calls back once when no dialog is open any more; returns the function that cancels it. */
 	whenDialogsClose?: (done: () => void) => () => void
@@ -66,9 +65,10 @@ export function watchDialogsClose(done: () => void, doc: Document = document): (
 }
 
 /**
- * Reads main's state once, follows its pushes, turns the notices of an update the person started into
- * toasts, and announces each newly found version once (main hands every version to one window only).
- * Returns the function that stops all of it.
+ * Reads main's state once, follows its pushes and turns the notices of an update the person started
+ * into toasts. A newer version found by itself is not announced: it is on the program's row in
+ * Settings and in the model picker, and is not a second kind of update to be told about. Returns
+ * the function that stops all of it.
  */
 export function connectEngineUpdates(
 	api: Pick<
@@ -79,44 +79,8 @@ export function connectEngineUpdates(
 ): () => void {
 	if (!api.engineUpdates || !api.onEngineUpdates) return () => undefined
 	let live = true
-	let claiming = false
-	let waiting: (() => void) | undefined
-	const claim = () => {
-		if (!api.claimEngineUpdateAnnouncements || claiming) return
-		// The Programs row in Settings already shows the update; a toast over a dialog would cover its text.
-		// The announcement is not used up: it comes once the dialog is gone.
-		if (sink.dialogOpen?.()) {
-			if (!waiting && sink.whenDialogsClose)
-				waiting = sink.whenDialogsClose(() => {
-					waiting = undefined
-					if (live) claim()
-				})
-			return
-		}
-		claiming = true
-		void api
-			.claimEngineUpdateAnnouncements()
-			.then((found) => {
-				if (!live) return
-				if (found.length > 0)
-					sink.notify(engineToastText(found), {
-						tone: 'neutral',
-						// The action goes to the row that can run the update, not to the app's own version.
-						action: {
-							label: 'Update…',
-							onClick: () => sink.openUpdates(found[0]?.id),
-						},
-					})
-			})
-			.catch(() => undefined)
-			.finally(() => {
-				claiming = false
-			})
-	}
 	const settle = (next: EngineUpdatesState) => {
-		if (!live) return
-		sink.set(next)
-		if (next.items.some((item) => item.status === 'available')) claim()
+		if (live) sink.set(next)
 	}
 	const stop = api.onEngineUpdates(settle)
 	const stopNotice = api.onEngineUpdateNotice?.((notice) =>
@@ -128,7 +92,6 @@ export function connectEngineUpdates(
 		.catch(() => undefined)
 	return () => {
 		live = false
-		waiting?.()
 		stop()
 		stopNotice?.()
 	}
@@ -136,7 +99,7 @@ export function connectEngineUpdates(
 
 /**
  * Main's state of the three programs, read once and then pushed. Notices from an update the person
- * started become toasts, and each newly found version is announced once.
+ * started become toasts.
  */
 export function useEngineUpdatesController(
 	api: DesktopApi | undefined,

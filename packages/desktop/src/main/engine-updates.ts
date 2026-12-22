@@ -259,6 +259,8 @@ export interface EngineUpdatesDeps {
 	bundledVersion(): string | undefined
 	/** The engine the bundled command line carries, when it can be read. */
 	bundledEngineVersion?(): string | undefined
+	/** The newest version of that part already on this computer, when one was fetched. */
+	downloadedVersion?(id: 'namzu-cli' | 'namzu-engine'): string | undefined
 	/** The app keeps its engine current by itself (a signing key is built in and the setting is on). */
 	engineUpdatesItself?(): boolean
 	/**
@@ -502,7 +504,10 @@ export class EngineUpdates {
 	private newerThan(id: CheckedId, bundled: string | undefined): string | undefined {
 		if (!bundled || this.deps.appCanUpdate?.() === false) return undefined
 		const latest = this.latestFor(id)
-		return latest && compareVersions(bundled, latest.version) < 0 ? latest.version : undefined
+		const fetched =
+			id === 'namzu-cli' || id === 'namzu-engine' ? this.deps.downloadedVersion?.(id) : undefined
+		const held = fetched && compareVersions(bundled, fetched) < 0 ? fetched : bundled
+		return latest && compareVersions(held, latest.version) < 0 ? latest.version : undefined
 	}
 
 	private kernelNewer(): KernelNewer {

@@ -153,7 +153,11 @@ function rowView(item: EngineUpdateItem, context: EngineRowContext): EngineRowVi
 				versions,
 				status: 'Update failed',
 				tone: 'error',
-				note: item.error ?? `${item.name} update failed. The terminal tab shows why.`,
+				note:
+					item.error ??
+					(item.tabId
+						? `${item.name} update failed. The terminal tab shows why.`
+						: `${item.name} update failed. Try again, or update it the way you installed it.`),
 				...(item.runnable ? { action: 'retry' as const } : {}),
 				busy: false,
 			}

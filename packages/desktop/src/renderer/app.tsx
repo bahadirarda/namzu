@@ -10255,7 +10255,6 @@ export function App({
 								onSettings={() => openSettings()}
 								update={noticeInSidebar ? undefined : update}
 								onShowUpdate={showUpdateNotice}
-								onOpenUpdates={() => openSettings('desktop', 'version')}
 								computerUse={computerUseLauncher}
 							/>
 						)}
@@ -10266,7 +10265,6 @@ export function App({
 									onSettings={() => openSettings()}
 									update={noticeInSidebar ? update : undefined}
 									onUpdateFocusLost={() => input.current?.focus({ preventScroll: true })}
-									onOpenUpdates={() => openSettings('desktop', 'version')}
 									computerUse={railDrawn ? undefined : computerUseLauncher}
 								/>
 							}

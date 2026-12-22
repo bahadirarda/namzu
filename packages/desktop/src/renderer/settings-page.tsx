@@ -62,7 +62,6 @@ import {
 	engineRowText,
 	engineSourceText,
 	engineStatusText,
-	engineSwitchConfirm,
 	engineSwitchText,
 	plainVersion,
 } from './engine-delivery-model.js'
@@ -2329,20 +2328,23 @@ function UpdatesRows({
 	)
 }
 
-/** About: the installed engine when it is not the one running, and the button that switches to it now. */
+/**
+ * The installed engine when it is not the one running, and the button that asks for it now. It
+ * never stops work: with something running, the line says what the switch waits for.
+ */
 function EngineSwitchNote({ delivery }: { delivery: EngineDeliveryControls }) {
-	const [asking, setAsking] = useState<string[] | undefined>()
+	const [waitingFor, setWaitingFor] = useState<string[] | undefined>()
 	const [busy, setBusy] = useState(false)
 	const [failed, setFailed] = useState(false)
-	const text = engineSwitchText(delivery.view)
+	const text = engineSwitchText(delivery.view, waitingFor)
 	if (!text) return null
-	const run = (confirmed: boolean) => {
+	const run = () => {
 		setFailed(false)
 		setBusy(true)
-		delivery.switchNow(confirmed).then(
+		delivery.switchNow(false).then(
 			(answer) => {
 				setBusy(false)
-				setAsking(answer.needsConfirm ? (answer.running ?? []) : undefined)
+				setWaitingFor(answer.switched ? undefined : (answer.running ?? []))
 			},
 			() => {
 				setBusy(false)
@@ -2351,29 +2353,19 @@ function EngineSwitchNote({ delivery }: { delivery: EngineDeliveryControls }) {
 		)
 	}
 	return (
-		<>
-			<dd className="settings-fact-note">{text}</dd>
-			<dd>
-				<Button size="sm" variant="outline" disabled={busy} onClick={() => run(false)}>
+		<div className="settings-update-status" aria-live="polite">
+			<p>{text}</p>
+			{failed && (
+				<p role="alert" className="settings-error">
+					Could not switch. Try again.
+				</p>
+			)}
+			<div className="settings-actions">
+				<Button size="sm" variant="outline" disabled={busy} onClick={run}>
 					Use it now
 				</Button>
-			</dd>
-			{failed && (
-				<dd role="alert" className="settings-error">
-					Could not switch. Try again.
-				</dd>
-			)}
-			{asking && (
-				<SettingsConfirmDialog
-					copy={engineSwitchConfirm(asking)}
-					onConfirm={async () => {
-						setAsking(undefined)
-						run(true)
-					}}
-					onCancel={() => setAsking(undefined)}
-				/>
-			)}
-		</>
+			</div>
+		</div>
 	)
 }
 
@@ -2400,13 +2392,20 @@ function EngineDeliveryRows({ settings, now }: { settings: DesktopSettingsContro
 				description={engineRowText({ runs: view.runs, enabled }, now)}
 			/>
 			<div className="settings-update-status" aria-live="polite">
-				<p>{chose ? 'Done. The next project you open starts this app’s own engine.' : status}</p>
+				{chose ? (
+					<p>Done. The next project you open starts this app’s own engine.</p>
+				) : (
+					// An engine that waits while an older one runs is told by the lines below, which say
+					// when it starts.
+					!(view.status.kind === 'ready' && engineSwitchText(view)) && <p>{status}</p>
+				)}
 				{failed && (
 					<p role="alert" className="settings-error">
 						Could not change that. Try again.
 					</p>
 				)}
 			</div>
+			<EngineSwitchNote delivery={delivery} />
 			{view.canUseOwn && !chose && (
 				<details className="settings-advanced">
 					<summary>Advanced</summary>
@@ -2606,7 +2605,6 @@ function AboutSection({ info, infoError, onOpenFolder, now }: SettingsPageProps)
 								: 'Namzu command line (bundled with this app)'}
 						</dt>
 						<dd>{cliShown ?? 'Not found'}</dd>
-						{deliveryControl && <EngineSwitchNote delivery={deliveryControl} />}
 					</div>
 					{fetched && delivery && (
 						<div>

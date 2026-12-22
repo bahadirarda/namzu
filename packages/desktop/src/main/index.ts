@@ -3795,16 +3795,14 @@ function register(): void {
 		await engineDelivery?.useOwnEngine()
 		return engineDelivery?.view() ?? UNAVAILABLE_ENGINE_VIEW
 	})
-	handle('switchEngineNow', async (options?: unknown) => {
-		const confirmed = (options as { confirmed?: unknown } | undefined)?.confirmed === true
+	// "Use it now" never stops work: it switches when nothing is in the way and otherwise says
+	// what is running; the switch then happens by itself.
+	handle('switchEngineNow', async () => {
 		const view = () => engineDelivery?.view() ?? UNAVAILABLE_ENGINE_VIEW
 		if (!engineSwitcher) return { switched: false, view: view() }
-		if (!confirmed) {
-			const running = await operator.engineSwitchRunning()
-			if (running.length > 0) return { switched: false, needsConfirm: true, running, view: view() }
-		}
-		const outcome = await engineSwitcher.now()
-		return { switched: outcome === 'switched', view: view() }
+		if ((await engineSwitcher.retry()) === 'switched') return { switched: true, view: view() }
+		const running = await operator.engineSwitchRunning()
+		return { switched: false, ...(running.length > 0 ? { running } : {}), view: view() }
 	})
 	handle('engineUpdates', () => engineUpdates.state())
 	handle('documentRuntimeStatus', (request?: DocumentRuntimeRequest) =>
@@ -5828,6 +5826,11 @@ const engineUpdates = new EngineUpdates({
 		engineDelivery?.running().commandLine ?? readRuntimeVersions(cliEntry).cliVersion,
 	bundledEngineVersion: () =>
 		engineDelivery?.running().engine ?? readRuntimeVersions(cliEntry).sdkVersion,
+	// A newer engine already fetched, waiting for its turn included, is not news.
+	downloadedVersion: (id) => {
+		const installed = engineDelivery?.installedEngine()
+		return id === 'namzu-cli' ? installed?.commandLine : installed?.engine
+	},
 	engineUpdatesItself: () => engineDelivery?.active ?? false,
 	appCanUpdate: () => appCanUpdate,
 	...(process.platform === 'win32' ? { commandPrompt: process.env.ComSpec ?? 'cmd.exe' } : {}),

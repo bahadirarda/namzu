@@ -14,9 +14,8 @@
 	width: 24px;
 	height: 24px;
 }
-/* Something to update is an icon with a small accent dot: the rail's own button for the app, the
-   Settings gear for programs. The dot is the only colour: a filled accent circle would stay the
-   loudest thing in the sidebar for days. */
+/* The rail's button for the app's update is an icon with a small accent dot. The dot is the only
+   colour: a filled accent circle would stay the loudest thing in the sidebar for days. */
 .rail-update-badge {
 	position: relative;
 	display: grid;

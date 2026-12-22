@@ -131,18 +131,27 @@ export function engineDetailsLines(
 }
 
 /**
- * The line under the command line version when a newer engine is installed but the one running is
- * older: says which is which and when the switch happens. Undefined when they are the same.
+ * The line for an engine that is installed while an older one still runs: which version, and when
+ * the switch happens. `waitingFor` is given after the person asked and nothing switched: what is
+ * running that the switch waits for. Undefined when the two are the same.
  */
 export function engineSwitchText(
 	view: Pick<EngineDeliveryView, 'installed' | 'runs'>,
+	waitingFor?: readonly string[],
 ): string | undefined {
 	const installed = plainVersion(view.installed?.commandLine)
 	if (!installed || installed === plainVersion(view.runs.commandLine)) return undefined
-	return `Version ${installed} is installed. It starts when nothing is running.`
+	if (!waitingFor) return `Version ${installed} is installed. It starts when nothing is running.`
+	const when = waitingFor.length
+		? `${joinWords(waitingFor)} ${waitingFor.length > 1 ? 'finish' : 'finishes'}`
+		: 'nothing is running'
+	return `Version ${installed} is installed. It starts by itself when ${when}.`
 }
 
-/** The words of the question asked when "Use it now" would cut something off; `running` names what. */
+/**
+ * @deprecated Nothing asks this any more: "Use it now" never cuts work off. It stays while
+ * engine-delivery-model.test.ts imports it.
+ */
 export function engineSwitchConfirm(running: readonly string[] = []) {
 	const what = running.length ? joinWords(running) : 'a reply or a question'
 	return {

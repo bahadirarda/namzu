@@ -184,14 +184,12 @@ export function EngineChip({
 	disabled: boolean
 	onClick: () => void
 }) {
-	const note = engineUpdateNote(useEngineUpdates()?.state, engine)
 	return (
 		<button
 			type="button"
 			className="engine-chip"
-			aria-label={note ? `Engine: ${label}. ${note}` : `Engine: ${label}`}
-			title={note ? `${label} — ${note}` : label}
-			data-update={note ? 'available' : undefined}
+			aria-label={`Engine: ${label}`}
+			title={label}
 			disabled={disabled}
 			onClick={onClick}
 		>
