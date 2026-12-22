@@ -75,6 +75,8 @@ const panel: ControlBarApi = {
 					ipcRenderer.send('control-bar:screen-speech-settled', turn, size, sessionId),
 				screenVoiceStart: (offer: string) => call<string>('screen-voice-start', offer),
 				screenVoiceReady: () => call<boolean>('screen-voice-ready'),
+				screenVoiceLost: () => call<boolean>('screen-voice-lost'),
+				onScreenVoiceLost: (listener) => listen('control-bar:screen-voice-lost', listener),
 				screenVoiceAsk: (text: string) => call<ScreenInput>('screen-voice-ask', text),
 				onScreenVoiceAnswer: (listener) =>
 					listen<{ eventId: string; answered: boolean }>(

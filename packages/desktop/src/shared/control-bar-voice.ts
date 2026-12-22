@@ -265,6 +265,11 @@ export interface ControlBarVoiceApi {
 	screenVoicePrepare?(): Promise<void>
 	screenVoiceStart?(offer: string): Promise<string>
 	screenVoiceReady?(): Promise<boolean>
+	/** The connection of the live screen session was lost and a new one is to take over. False when
+	 * voice has ended meanwhile and nothing must be opened again. */
+	screenVoiceLost?(): Promise<boolean>
+	/** The host saw the live screen session end in a way a new one may take over. */
+	onScreenVoiceLost?(listener: () => void): () => void
 	screenVoiceAsk?(text: string): Promise<ScreenInput>
 	/** Local loss of picture continuity can only invalidate a pending selection. */
 	screenPictureGap?(sessionId: string): void
@@ -309,6 +314,8 @@ export const BAR_VOICE_MESSAGES = {
 	planCodex: 'Codex CLI was not found. Install Codex CLI to use subscription voice.',
 	planAccount: 'Sign in to Codex with a supported ChatGPT subscription to use voice.',
 	planTransport: 'The subscription voice connection was lost. Try again.',
+	planAllowance: 'Your ChatGPT usage limit was reached. Try voice again later.',
+	reconnect: 'Couldn’t reconnect voice. Start voice input again.',
 	planHandoff:
 		'The voice service started a separate task. Listening stopped to avoid running it twice.',
 	consent: 'Set up voice input and allow microphone access in Settings → Desktop.',
@@ -322,6 +329,21 @@ export const BAR_VOICE_MESSAGES = {
 	limit: 'The spoken request was too long. Try a shorter one.',
 	typedLimit: 'That question is too long for the screen session. Shorten it and try again.',
 } as const
+
+/** What a live screen session that takes over is told about the one that was lost. */
+export interface ScreenResume {
+	/** The last task the lost session was given, in the live model's words. */
+	readonly request?: string
+	/** The title the live model gave its work. */
+	readonly title?: string
+	/** A typed question that got no answer. */
+	readonly typed?: string
+	readonly done: readonly string[]
+	/** Under way when the connection was lost: it may or may not have happened. */
+	readonly unsure: readonly string[]
+	/** Something was under way, or had just been. */
+	readonly unfinished: boolean
+}
 
 /** The service takes at most this many UTF-8 bytes of typed text in one event checks. */
 export const SCREEN_TYPED_BYTES = 8192

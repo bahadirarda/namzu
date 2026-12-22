@@ -528,6 +528,11 @@ export class ScreenVoice {
 		return !!this.events && !this.closed
 	}
 	/** Whether the service is checking an action of this session, for the bar to say so. */
+	/** Whether the service's own words allow or forbid a new session after this one. */
+	get outcome() {
+		return this.events?.outcome
+	}
+
 	get checking() {
 		return !this.closed && !!this.events?.checking
 	}

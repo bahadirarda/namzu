@@ -34,6 +34,8 @@ interface VoiceCallbacks {
 	onTranscript(text: string, dictation?: number): void
 	onRepeat?(): void
 	onScreenShare?(active: boolean): void
+	/** Seconds until the next attempt to reconnect, 0 while one is under way, nothing once over. */
+	onReconnect?(seconds: number | undefined): void
 	onError(message: string, needsSetup: boolean): void
 }
 
@@ -58,6 +60,19 @@ interface CaptureRun {
 	onBuffer?: (quiet: boolean) => void
 	resetAudioCheck?: () => void
 	asking?: boolean
+	/** The shared display and the microphone of a screen session. A new connection takes them over. */
+	screen?: MediaStream
+	microphone?: MediaStream
+	/** Changes when a connection is given up, so that nothing still under way for it applies. */
+	generation: number
+	/** The host has accepted the connection, so losing it is answered with a new one. */
+	established?: boolean
+	/** Attempts to reconnect since the last connection that held. */
+	attempts: number
+	listeningSince?: number
+	/** Counting down to the next attempt. */
+	waiting?: boolean
+	retry?: ReturnType<typeof setTimeout>
 }
 
 // The host parses the payload. Only the text stream can use live speech
@@ -149,6 +164,26 @@ export function constrainScreenCapture(
 const SCREEN_ENDED = 'Screen sharing ended. Start voice input again.'
 const MICROPHONE_START_MS = 3000
 const NO_INPUT = 'Could not start microphone input. Check your input device and try again.'
+/** A lost screen session is opened again after 1, 2, 4, 8, 10 and 10 seconds, then voice ends. */
+const RECONNECT_ATTEMPTS = 6
+const RECONNECT_LONGEST_S = 10
+/** A connection that listened this long had recovered: its loss starts the waits over. */
+const RECONNECT_STEADY_MS = 30_000
+/** Another attempt cannot change these answers. */
+const FINAL_REFUSALS: readonly string[] = [
+	messages.planAccount,
+	messages.planAllowance,
+	messages.consent,
+	messages.setup,
+	messages.screenAccess,
+]
+
+/** Why the shared display or the microphone can no longer serve a new connection. */
+function sourceLost(run: CaptureRun): string | undefined {
+	if (run.screen?.getVideoTracks()[0]?.readyState === 'ended') return SCREEN_ENDED
+	if (run.microphone?.getAudioTracks()[0]?.readyState === 'ended') return NO_INPUT
+	return undefined
+}
 
 export function failureMessage(error: unknown, fallback: string = messages.ended): string {
 	if (error instanceof CaptureError) {
@@ -181,6 +216,9 @@ export class ControlBarVoiceController {
 			if (!message || message === 'Voice input stopped.') this.end('endHostStop')
 			else if (this.current) this.fail(this.current, message, 'endHostFailure')
 		})
+		const unsubscribeLost = this.api.onScreenVoiceLost?.(() => {
+			if (this.current?.shareScreen) this.lose(this.current)
+		})
 		const unsubscribeProgress = this.api.onPlanProgress?.((final = false) => {
 			const run = this.current
 			if (!run?.peer || !run.listening || run.shareScreen) return
@@ -201,6 +239,7 @@ export class ControlBarVoiceController {
 		return () => {
 			unsubscribeProgress?.()
 			unsubscribeText?.()
+			unsubscribeLost?.()
 			unsubscribe()
 			this.cancel()
 		}
@@ -234,8 +273,17 @@ export class ControlBarVoiceController {
 		run.screenEvents?.abort()
 		for (const track of run.selecting?.getTracks() ?? []) track.stop()
 		run.selecting = undefined
+		clearTimeout(run.retry)
 		run.peer?.close()
+		// A screen session's sources outlive its connections, so they are stopped here.
+		for (const stream of [run.screen, run.microphone])
+			for (const track of stream?.getTracks() ?? []) {
+				track.onended = null
+				track.onmute = null
+				track.stop()
+			}
 		run.capture?.stop()
+		if (run.attempts) this.callbacks.onReconnect?.(undefined)
 		if (run.shareScreen) this.callbacks.onScreenShare?.(false)
 		// An idle picker alone cannot tell us why a live share ended. Report
 		// one local cause after releasing media, before cancelling the host.
@@ -298,7 +346,7 @@ export class ControlBarVoiceController {
 		try {
 			// Until a request ID is assigned, only cancellation can settle the answer.
 			const request = await Promise.race([this.api.screenVoiceAsk(text), answer])
-			if (typeof request === 'boolean' || this.current !== run) return false
+			if (typeof request === 'boolean' || this.current !== run || signal.aborted) return false
 			accepted = true
 			if (!active()) {
 				this.cancel()
@@ -311,10 +359,10 @@ export class ControlBarVoiceController {
 				const displayed = await answer
 				return displayed && this.current === run && active()
 			}
-			this.fail(run, messages.planTransport)
+			if (!signal.aborted) this.fail(run, messages.planTransport)
 		} catch (error) {
 			// Once the host is waiting, a failed send must release that run. Never retry.
-			if (accepted) this.fail(run, messages.planTransport)
+			if (accepted && !signal.aborted) this.fail(run, messages.planTransport)
 			else if (this.current === run && active())
 				this.callbacks.onError(
 					failureMessage(error, 'Couldn’t send the screen question. Try again.'),
@@ -341,8 +389,10 @@ export class ControlBarVoiceController {
 			if (!quiet) activeInput = true
 		}
 		const initialCounters = peer.microphoneCounters()
-		if (!(await this.api.screenVoiceReady?.())) return this.fail(run, messages.planTransport)
+		const ready = await this.api.screenVoiceReady?.()
 		if (signal.aborted) return
+		if (!ready) return run.attempts ? this.lose(run) : this.fail(run, messages.planTransport)
+		run.established = true
 		const deadline = setTimeout(() => {
 			this.api.screenVoiceHealth?.('stalled')
 			this.fail(run, NO_INPUT)
@@ -375,6 +425,8 @@ export class ControlBarVoiceController {
 			clear()
 			signal.removeEventListener('abort', clear)
 			run.screenReady = true
+			run.listeningSince = performance.now()
+			if (run.attempts) this.callbacks.onReconnect?.(undefined)
 			this.observeScreenAudio(run, peer, signal)
 			this.callbacks.onPhase('listening')
 			this.api.screenVoiceHealth?.('listening')
@@ -452,6 +504,80 @@ export class ControlBarVoiceController {
 		}
 	}
 
+	/** The connection of a live screen session was lost. The display and the microphone stay as the
+	 * person chose them, nothing is sent from them, and a new session is opened after a wait. */
+	private lose(run: CaptureRun): void {
+		if (run !== this.current || !run.shareScreen || run.waiting) return
+		if (!run.established && !run.attempts) {
+			this.fail(run, messages.planTransport)
+			return
+		}
+		if (
+			run.listeningSince !== undefined &&
+			performance.now() - run.listeningSince >= RECONNECT_STEADY_MS
+		)
+			run.attempts = 0
+		if (run.attempts >= RECONNECT_ATTEMPTS) {
+			this.fail(run, messages.reconnect, 'endHostFailure')
+			return
+		}
+		run.attempts++
+		run.generation++
+		run.waiting = true
+		run.screenEvents?.abort()
+		run.feedback?.reset()
+		run.peer?.close()
+		run.peer = undefined
+		run.listening = false
+		run.established = false
+		run.screenReady = false
+		run.screenStalled = false
+		run.listeningSince = undefined
+		run.onBuffer = undefined
+		run.resetAudioCheck = undefined
+		run.retireTurn = undefined
+		this.callbacks.onActivity?.(undefined)
+		this.callbacks.onPhase('starting')
+		const wait = Math.min(2 ** (run.attempts - 1), RECONNECT_LONGEST_S)
+		const count = (left: number) => {
+			if (run !== this.current) return
+			const gone = sourceLost(run)
+			if (gone) return this.fail(run, gone)
+			this.callbacks.onReconnect?.(left)
+			run.retry = setTimeout(() => {
+				if (left > 1) count(left - 1)
+				else void this.reconnect(run)
+			}, 1_000)
+		}
+		this.callbacks.onReconnect?.(wait)
+		// The host lets go of the lost session first, so that nothing of it can still run.
+		void Promise.resolve(this.api.screenVoiceLost?.()).then(
+			(held) => {
+				if (held) count(wait)
+				else this.fail(run, messages.planTransport)
+			},
+			() => this.fail(run, messages.planTransport),
+		)
+	}
+
+	private async reconnect(run: CaptureRun): Promise<void> {
+		const signal = this.api.screenVoiceStart
+		if (run !== this.current || !signal) return
+		const gone = sourceLost(run)
+		if (gone) return this.fail(run, gone)
+		run.waiting = false
+		const generation = run.generation
+		this.callbacks.onReconnect?.(0)
+		try {
+			await this.connectPeer(run, signal)
+		} catch (error) {
+			if (run !== this.current || run.generation !== generation) return
+			const message = failureMessage(error, '')
+			if (FINAL_REFUSALS.includes(message)) return this.fail(run, message)
+			this.lose(run)
+		}
+	}
+
 	private send(run: CaptureRun, samples: Float32Array): void {
 		if (this.current !== run) return
 		const sent = this.api
@@ -459,6 +585,385 @@ export class ControlBarVoiceController {
 			.catch((error) => this.fail(run, failureMessage(error)))
 		run.pending.add(sent)
 		void sent.then(() => run.pending.delete(sent))
+	}
+
+	/** One connection and everything bound to it. A screen session opens another one after a lost
+	 * connection, on the same display and microphone. */
+	private async connectPeer(
+		run: CaptureRun,
+		signal: (offer: string) => Promise<string>,
+	): Promise<void> {
+		const generation = run.generation
+		const screen = run.screen
+		const screenEvent = this.api.screenVoiceEvent
+		const canShare = () => this.callbacks.screenShareAvailable !== false
+		// Audio dictation and screen events use separate host handlers.
+		let microphoneTurn:
+			| ((purpose?: 'observe' | 'command' | 'retire') => MicrophoneTurn | undefined)
+			| undefined
+		let retiredTurn = 0
+		let retiredLive = 0
+		let gapTurn = 0
+		let boundary:
+			| { turn: number; until: number; peer: string; capture?: number; reportedTail?: true }
+			| undefined
+		// A late response can begin *after* another utterance. The local
+		// serial then describes the new audio, even for the old action.
+		// Only a new peer can rule out more responses from that backlog.
+		let reviewOnly = false
+		const retireTurn = (reason: 'question' | 'gap' | 'picture') => {
+			boundary = undefined
+			const recent = microphoneTurn?.('retire')
+			const serial = typeof recent === 'number' ? recent : (recent?.speaking ?? 0)
+			// Short picture losses and typed questions must not carry live
+			// speech evidence into a later command. Keep settled-turn policy.
+			if (reason !== 'gap' && run.turnAccess === true) {
+				retiredLive = Math.max(retiredLive, serial)
+				return
+			}
+			retiredTurn = Math.max(retiredTurn, serial)
+			if (reason !== 'question') gapTurn = retiredTurn
+		}
+		if (screen) {
+			run.retireTurn = retireTurn
+			run.screenEvents = new AbortController()
+			run.feedback = new ScreenVoiceFeedback(
+				() =>
+					this.current === run && run.listening && !run.asking && !this.callbacks.feedbackBlocked,
+				(activity) => {
+					if (activity === 'unanswered' && run.turnAccess === true) reviewOnly = true
+					if (!run.screenStalled) this.callbacks.onActivity?.(activity)
+					if (activity && this.current === run)
+						this.api.screenVoiceHealth?.(
+							activity === 'audio' ? 'input' : activity === 'sent' ? 'outbound' : activity,
+						)
+				},
+				() => run.peer?.microphoneCounters(),
+				(height) => {
+					if (this.current === run) this.callbacks.onLevel?.(height)
+				},
+			)
+		}
+		const noMeter = () => {
+			if (this.current !== run) return
+			this.api.screenVoiceHealth?.('meterUnavailable')
+			this.fail(run, NO_INPUT)
+		}
+		let first = true
+		let earlyInput = false
+		let meterStage: ScreenVoiceHealthStage | undefined
+		const reportTurnHealth = (stage: ScreenVoiceHealthStage) => {
+			if (this.current !== run || !run.shareScreen || run.asking || run.screenStalled) return
+			try {
+				this.api.screenVoiceHealth?.(stage)
+			} catch {
+				// A diagnostic must never interrupt or retry a live command.
+			}
+		}
+		// A ready packet can precede the last few microphone samples. A
+		// matching local reading may finish that turn even if no more
+		// packets arrive. Never buffer or resend the peer's command here.
+		const checkBoundary = () => {
+			const pending = boundary
+			if (!pending) return
+			const peer = run.peer
+			if (
+				!peer ||
+				pending.peer !== peer.activeScreenId ||
+				performance.now() >= pending.until ||
+				!run.listening ||
+				!run.screenReady ||
+				run.turnAccess !== true ||
+				this.callbacks.fullAccess !== true ||
+				!this.callbacks.continuous ||
+				this.callbacks.screenShareAvailable !== true ||
+				run.asking ||
+				reviewOnly ||
+				run.screenStalled ||
+				(typeof document !== 'undefined' && document.hidden)
+			) {
+				boundary = undefined
+				return
+			}
+			const recent = microphoneTurn?.('command')
+			const same = typeof recent === 'object' && recent.speaking === pending.turn
+			if (same && (!recent.tail || pending.reportedTail)) return
+			const size = peer.pictureSize(undefined, pending.capture)
+			// The synchronous picture measurement can itself report a gap.
+			if (boundary !== pending) return
+			if (same && pending.turn > Math.max(retiredTurn, retiredLive)) {
+				// The weaker signal can complete only a single, named action.
+				// Keep checking for real quiet for a route, without extending its deadline.
+				pending.reportedTail = true
+				this.api.screenSpeechSettled?.({ speaking: pending.turn, tail: true }, size, pending.peer)
+				return
+			}
+			boundary = undefined
+			if (recent === pending.turn && recent > Math.max(retiredTurn, retiredLive))
+				this.api.screenSpeechSettled?.(recent, size, pending.peer)
+		}
+		const observe = run.screenEvents
+			? prepareMicrophoneObserver(
+					run.screenEvents.signal,
+					run.feedback,
+					noMeter,
+					(quiet) => {
+						if (this.current !== run) return
+						if (first) {
+							first = false
+							this.api.screenVoiceHealth?.('firstBuffer')
+						}
+						if (!quiet && !run.screenReady && !earlyInput) {
+							earlyInput = true
+							this.api.screenVoiceHealth?.('inputBeforeReady')
+						}
+						run.onBuffer?.(quiet)
+						checkBoundary()
+					},
+					() => {
+						if (this.current === run) this.api.screenVoiceHealth?.('silentInput')
+					},
+					(stage) => {
+						if (
+							stage === 'noiseAdapted' ||
+							stage === 'finishedReplaced' ||
+							stage === 'speechRetracted' ||
+							stage === 'speechRestored'
+						)
+							reportTurnHealth(stage)
+						else meterStage = stage
+					},
+				)
+			: undefined
+		let warned = false
+		const screenWarning = () => {
+			if (warned || this.current !== run || !run.screenStalled) return
+			warned = true
+			this.callbacks.onActivity?.('screenStalled')
+		}
+		run.peer = new PlanVoicePeer({
+			...(screen ? { screen } : {}),
+			screenHealth: (stage) => {
+				if (this.current === run && run.shareScreen) this.api.screenVoiceHealth?.(stage)
+			},
+			screenFlow: (paused) => {
+				if (this.current !== run || !run.shareScreen) return
+				// A burst of late commands can arrive with the first new frame.
+				// A turn observed during the gap cannot authorize that backlog.
+				run.screenStalled = paused
+				warned = false
+				run.resetAudioCheck?.()
+				retireTurn('gap')
+				this.callbacks.onActivity?.(undefined)
+				try {
+					this.api.screenVoiceHealth?.(paused ? 'screenStalled' : 'screenResumed')
+				} catch {
+					// A diagnostic failure must not prevent picture invalidation.
+				}
+			},
+			screenWarning,
+			pictureGap: (id) => {
+				if (this.current !== run || !run.shareScreen) return
+				run.resetAudioCheck?.()
+				if (run.turnAccess !== undefined && !run.screenStalled) retireTurn('picture')
+				this.api.screenPictureGap?.(id)
+			},
+			microphone: (track) => {
+				if (this.current !== run) return
+				const recent = observe?.(track)
+				if (run.shareScreen && !recent) noMeter()
+				this.syncAccess(this.callbacks.fullAccess)
+				if (run.turnAccess !== undefined) microphoneTurn = recent
+			},
+			signal: (offer) => {
+				run.hostStarted = true
+				return signal(offer)
+			},
+			event: (event) => {
+				if (!run.shareScreen || this.current !== run) return
+				this.syncAccess(this.callbacks.fullAccess)
+				const commands =
+					event &&
+					typeof event === 'object' &&
+					'type' in event &&
+					event.type === 'computer.commands'
+						? event
+						: undefined
+				const updates =
+					commands && 'updates' in commands && Array.isArray(commands.updates)
+						? commands.updates
+						: undefined
+				if (
+					commands ||
+					(event &&
+						typeof event === 'object' &&
+						'type' in event &&
+						(event.type === 'computer.command.cancelled' ||
+							event.type === 'computer.input.nack' ||
+							event.type === 'computer.safety.started'))
+				)
+					boundary = undefined
+				// Measuring may synchronously report a picture gap. Retire the
+				// old utterance before binding a review to this packet.
+				const size =
+					run.listening && !run.screenStalled && !run.asking && commands
+						? run.peer?.pictureSize?.(commands)
+						: undefined
+				const textBatch =
+					run.screenReady &&
+					!run.asking &&
+					this.callbacks.screenShareAvailable === true &&
+					(typeof document === 'undefined' || !document.hidden) &&
+					this.callbacks.continuous === true &&
+					updates?.length &&
+					updates.length <= 64 &&
+					updates.every(textUpdate)
+				// The observer reports synchronously during this same local read.
+				// Never sample again for diagnostics or reuse a previous reading.
+				meterStage = undefined
+				const readTurn =
+					run.listening && (run.turnAccess === true || (run.turnAccess === false && textBatch))
+				// Reading a command can mark a pause as a speech boundary.
+				// Status labels only need the serial and cannot establish quiet.
+				const labelOnly =
+					event &&
+					typeof event === 'object' &&
+					'type' in event &&
+					event.type === 'computer.label.updated' &&
+					!('updates' in event) &&
+					!('command' in event)
+				const recent = readTurn ? microphoneTurn?.(labelOnly ? 'observe' : 'command') : undefined
+				const serial = typeof recent === 'number' ? recent : recent?.speaking
+				let turn = !run.screenStalled && serial && serial > retiredTurn ? recent : undefined
+				if (labelOnly && typeof turn === 'number') turn = { speaking: turn }
+				if (
+					typeof turn === 'object' &&
+					(turn.live || turn.tail) &&
+					(run.turnAccess !== true || !textBatch || reviewOnly || turn.speaking <= retiredLive)
+				)
+					turn = { speaking: turn.speaking }
+				// As in the live session, a command means the session heard the request end. With Full access the
+				// utterance it answers counts as finished now, so the command runs without waiting for
+				// local quiet. A picture loss or typed question still retires older speech first.
+				const spoken = typeof turn === 'object'
+				const endsSpeech =
+					typeof turn === 'object' &&
+					!labelOnly &&
+					!run.asking &&
+					!reviewOnly &&
+					run.screenReady &&
+					this.callbacks.screenShareAvailable === true &&
+					this.callbacks.continuous === true &&
+					(typeof document === 'undefined' || !document.hidden) &&
+					run.turnAccess === true &&
+					this.callbacks.fullAccess === true &&
+					turn.speaking > retiredLive &&
+					!!updates?.some((update) => update?.op === 'begin' || update?.op === 'ready')
+				if (endsSpeech && typeof turn === 'object') turn = turn.speaking
+				if (readTurn && (!serial || turn) && updates?.length && updates.length <= 64) {
+					const begin = updates.some((update) => update?.op === 'begin')
+					const ready = updates.find((update) => update?.op === 'ready')
+					const peer = run.peer?.activeScreenId
+					if (
+						ready &&
+						peer &&
+						typeof turn === 'object' &&
+						turn.live &&
+						this.api.screenSpeechSettled
+					)
+						boundary = {
+							turn: turn.speaking,
+							peer,
+							until: performance.now() + COMMAND_SETTLE_MS,
+							capture:
+								size && Number.isSafeInteger(ready.input_video_capture_ntp_ms)
+									? ready.input_video_capture_ntp_ms
+									: undefined,
+						}
+					if (begin || ready) {
+						const phase = begin ? (ready ? 'Both' : 'Begin') : 'Ready'
+						const state = !turn ? 'Missing' : spoken ? 'Speaking' : 'Settled'
+						if (meterStage) reportTurnHealth(meterStage)
+						if (endsSpeech) reportTurnHealth('commandEndsSpeech')
+						if (typeof turn === 'object' && (turn.live || turn.tail))
+							reportTurnHealth(turn.tail ? 'foregroundDrop' : 'liveInput')
+						reportTurnHealth(`command${phase}${state}`)
+					}
+				}
+				if (
+					!turn &&
+					(run.screenStalled || (serial && serial <= gapTurn)) &&
+					updates?.some((update) => update?.op === 'ready')
+				) {
+					// A blocked command makes even a brief interruption visible.
+					screenWarning()
+					this.api.screenVoiceHealth?.(run.screenStalled ? 'commandDuringGap' : 'commandAfterGap')
+				}
+				if (reviewOnly && commands) return screenEvent?.(event, turn, size, true)
+				if (size) return screenEvent?.(event, turn, size)
+				if (turn) return screenEvent?.(event, turn)
+				return screenEvent?.(event)
+			},
+			...(screen
+				? {
+						retain: {
+							...(run.microphone ? { microphone: run.microphone } : {}),
+							captured: (microphone: MediaStream) => {
+								run.microphone = microphone
+							},
+						},
+					}
+				: {}),
+			failed: (reason) => {
+				if (!reason && run.peer?.recoverable && (run.established || run.attempts))
+					return this.lose(run)
+				this.fail(
+					run,
+					reason === 'no-transcript'
+						? 'No transcript arrived. Try again or choose On this device.'
+						: reason === 'microphone-muted'
+							? 'The microphone stayed muted. Check your input device and start listening again.'
+							: 'The voice connection was interrupted. Try again or choose On this device.',
+				)
+			},
+		})
+		run.selecting = undefined
+		if (screen && run.screenEvents) {
+			const video = screen.getVideoTracks()[0]
+			if (!video || video.readyState === 'ended') throw new Error(SCREEN_ENDED)
+			video.addEventListener('ended', () => this.fail(run, SCREEN_ENDED), {
+				once: true,
+				signal: run.screenEvents.signal,
+			})
+			const unsubscribe = this.api.onScreenInspect?.((detailRequest) => {
+				if (this.current === run && canShare() && !document.hidden) run.peer?.inspect(detailRequest)
+			})
+			if (unsubscribe)
+				run.screenEvents.signal.addEventListener('abort', () => unsubscribe(), { once: true })
+			// A result tells of something that already happened: only the session that
+			// asked for it limits where it goes, never a gap, a mute or a typed question.
+			const unsubscribeClick = this.api.onScreenClickResult?.((result) => {
+				if (this.current === run) run.peer?.clickResult(result)
+			})
+			if (unsubscribeClick)
+				run.screenEvents.signal.addEventListener('abort', () => unsubscribeClick(), {
+					once: true,
+				})
+			const unsubscribeNotice = this.api.onScreenInputNotice?.((notice) => {
+				if (this.current === run && run.listening) run.peer?.inputNotice(notice)
+			})
+			if (unsubscribeNotice)
+				run.screenEvents.signal.addEventListener('abort', () => unsubscribeNotice(), {
+					once: true,
+				})
+			this.callbacks.onScreenShare?.(true)
+		}
+		if (this.current !== run) return
+		await run.peer.start()
+		if (this.current !== run || run.generation !== generation) return
+		run.listening = true
+		if (run.screenEvents) return await this.startScreenAudio(run, run.peer, run.screenEvents.signal)
+		this.callbacks.onPhase('listening')
 	}
 
 	private async start(
@@ -473,6 +978,8 @@ export class ControlBarVoiceController {
 			pending: new Set(),
 			listening: false,
 			continuous: this.callbacks.continuous === true,
+			generation: 0,
+			attempts: 0,
 		}
 		this.current = run
 		this.callbacks.onPhase('starting')
@@ -527,374 +1034,8 @@ export class ControlBarVoiceController {
 						return
 					}
 				}
-				// Audio dictation and screen events use separate host handlers.
-				let microphoneTurn:
-					| ((purpose?: 'observe' | 'command' | 'retire') => MicrophoneTurn | undefined)
-					| undefined
-				let retiredTurn = 0
-				let retiredLive = 0
-				let gapTurn = 0
-				let boundary:
-					| { turn: number; until: number; peer: string; capture?: number; reportedTail?: true }
-					| undefined
-				// A late response can begin *after* another utterance. The local
-				// serial then describes the new audio, even for the old action.
-				// Only a new peer can rule out more responses from that backlog.
-				let reviewOnly = false
-				const retireTurn = (reason: 'question' | 'gap' | 'picture') => {
-					boundary = undefined
-					const recent = microphoneTurn?.('retire')
-					const serial = typeof recent === 'number' ? recent : (recent?.speaking ?? 0)
-					// Short picture losses and typed questions must not carry live
-					// speech evidence into a later command. Keep settled-turn policy.
-					if (reason !== 'gap' && run.turnAccess === true) {
-						retiredLive = Math.max(retiredLive, serial)
-						return
-					}
-					retiredTurn = Math.max(retiredTurn, serial)
-					if (reason !== 'question') gapTurn = retiredTurn
-				}
-				if (screen) {
-					run.retireTurn = retireTurn
-					run.screenEvents = new AbortController()
-					run.feedback = new ScreenVoiceFeedback(
-						() =>
-							this.current === run &&
-							run.listening &&
-							!run.asking &&
-							!this.callbacks.feedbackBlocked,
-						(activity) => {
-							if (activity === 'unanswered' && run.turnAccess === true) reviewOnly = true
-							if (!run.screenStalled) this.callbacks.onActivity?.(activity)
-							if (activity && this.current === run)
-								this.api.screenVoiceHealth?.(
-									activity === 'audio' ? 'input' : activity === 'sent' ? 'outbound' : activity,
-								)
-						},
-						() => run.peer?.microphoneCounters(),
-						(height) => {
-							if (this.current === run) this.callbacks.onLevel?.(height)
-						},
-					)
-				}
-				const noMeter = () => {
-					if (this.current !== run) return
-					this.api.screenVoiceHealth?.('meterUnavailable')
-					this.fail(run, NO_INPUT)
-				}
-				let first = true
-				let earlyInput = false
-				let meterStage: ScreenVoiceHealthStage | undefined
-				const reportTurnHealth = (stage: ScreenVoiceHealthStage) => {
-					if (this.current !== run || !run.shareScreen || run.asking || run.screenStalled) return
-					try {
-						this.api.screenVoiceHealth?.(stage)
-					} catch {
-						// A diagnostic must never interrupt or retry a live command.
-					}
-				}
-				// A ready packet can precede the last few microphone samples. A
-				// matching local reading may finish that turn even if no more
-				// packets arrive. Never buffer or resend the peer's command here.
-				const checkBoundary = () => {
-					const pending = boundary
-					if (!pending) return
-					const peer = run.peer
-					if (
-						!peer ||
-						pending.peer !== peer.activeScreenId ||
-						performance.now() >= pending.until ||
-						!run.listening ||
-						!run.screenReady ||
-						run.turnAccess !== true ||
-						this.callbacks.fullAccess !== true ||
-						!this.callbacks.continuous ||
-						this.callbacks.screenShareAvailable !== true ||
-						run.asking ||
-						reviewOnly ||
-						run.screenStalled ||
-						(typeof document !== 'undefined' && document.hidden)
-					) {
-						boundary = undefined
-						return
-					}
-					const recent = microphoneTurn?.('command')
-					const same = typeof recent === 'object' && recent.speaking === pending.turn
-					if (same && (!recent.tail || pending.reportedTail)) return
-					const size = peer.pictureSize(undefined, pending.capture)
-					// The synchronous picture measurement can itself report a gap.
-					if (boundary !== pending) return
-					if (same && pending.turn > Math.max(retiredTurn, retiredLive)) {
-						// The weaker signal can complete only a single, named action.
-						// Keep checking for real quiet for a route, without extending its deadline.
-						pending.reportedTail = true
-						this.api.screenSpeechSettled?.(
-							{ speaking: pending.turn, tail: true },
-							size,
-							pending.peer,
-						)
-						return
-					}
-					boundary = undefined
-					if (recent === pending.turn && recent > Math.max(retiredTurn, retiredLive))
-						this.api.screenSpeechSettled?.(recent, size, pending.peer)
-				}
-				const observe = run.screenEvents
-					? prepareMicrophoneObserver(
-							run.screenEvents.signal,
-							run.feedback,
-							noMeter,
-							(quiet) => {
-								if (this.current !== run) return
-								if (first) {
-									first = false
-									this.api.screenVoiceHealth?.('firstBuffer')
-								}
-								if (!quiet && !run.screenReady && !earlyInput) {
-									earlyInput = true
-									this.api.screenVoiceHealth?.('inputBeforeReady')
-								}
-								run.onBuffer?.(quiet)
-								checkBoundary()
-							},
-							() => {
-								if (this.current === run) this.api.screenVoiceHealth?.('silentInput')
-							},
-							(stage) => {
-								if (
-									stage === 'noiseAdapted' ||
-									stage === 'finishedReplaced' ||
-									stage === 'speechRetracted' ||
-									stage === 'speechRestored'
-								)
-									reportTurnHealth(stage)
-								else meterStage = stage
-							},
-						)
-					: undefined
-				let warned = false
-				const screenWarning = () => {
-					if (warned || this.current !== run || !run.screenStalled) return
-					warned = true
-					this.callbacks.onActivity?.('screenStalled')
-				}
-				run.peer = new PlanVoicePeer({
-					...(screen ? { screen } : {}),
-					screenHealth: (stage) => {
-						if (this.current === run && run.shareScreen) this.api.screenVoiceHealth?.(stage)
-					},
-					screenFlow: (paused) => {
-						if (this.current !== run || !run.shareScreen) return
-						// A burst of late commands can arrive with the first new frame.
-						// A turn observed during the gap cannot authorize that backlog.
-						run.screenStalled = paused
-						warned = false
-						run.resetAudioCheck?.()
-						retireTurn('gap')
-						this.callbacks.onActivity?.(undefined)
-						try {
-							this.api.screenVoiceHealth?.(paused ? 'screenStalled' : 'screenResumed')
-						} catch {
-							// A diagnostic failure must not prevent picture invalidation.
-						}
-					},
-					screenWarning,
-					pictureGap: (id) => {
-						if (this.current !== run || !run.shareScreen) return
-						run.resetAudioCheck?.()
-						if (run.turnAccess !== undefined && !run.screenStalled) retireTurn('picture')
-						this.api.screenPictureGap?.(id)
-					},
-					microphone: (track) => {
-						if (this.current !== run) return
-						const recent = observe?.(track)
-						if (run.shareScreen && !recent) noMeter()
-						this.syncAccess(this.callbacks.fullAccess)
-						if (run.turnAccess !== undefined) microphoneTurn = recent
-					},
-					signal: (offer) => {
-						run.hostStarted = true
-						return signal(offer)
-					},
-					event: (event) => {
-						if (!run.shareScreen || this.current !== run) return
-						this.syncAccess(this.callbacks.fullAccess)
-						const commands =
-							event &&
-							typeof event === 'object' &&
-							'type' in event &&
-							event.type === 'computer.commands'
-								? event
-								: undefined
-						const updates =
-							commands && 'updates' in commands && Array.isArray(commands.updates)
-								? commands.updates
-								: undefined
-						if (
-							commands ||
-							(event &&
-								typeof event === 'object' &&
-								'type' in event &&
-								(event.type === 'computer.command.cancelled' ||
-									event.type === 'computer.input.nack' ||
-									event.type === 'computer.safety.started'))
-						)
-							boundary = undefined
-						// Measuring may synchronously report a picture gap. Retire the
-						// old utterance before binding a review to this packet.
-						const size =
-							run.listening && !run.screenStalled && !run.asking && commands
-								? run.peer?.pictureSize?.(commands)
-								: undefined
-						const textBatch =
-							run.screenReady &&
-							!run.asking &&
-							this.callbacks.screenShareAvailable === true &&
-							(typeof document === 'undefined' || !document.hidden) &&
-							this.callbacks.continuous === true &&
-							updates?.length &&
-							updates.length <= 64 &&
-							updates.every(textUpdate)
-						// The observer reports synchronously during this same local read.
-						// Never sample again for diagnostics or reuse a previous reading.
-						meterStage = undefined
-						const readTurn =
-							run.listening && (run.turnAccess === true || (run.turnAccess === false && textBatch))
-						// Reading a command can mark a pause as a speech boundary.
-						// Status labels only need the serial and cannot establish quiet.
-						const labelOnly =
-							event &&
-							typeof event === 'object' &&
-							'type' in event &&
-							event.type === 'computer.label.updated' &&
-							!('updates' in event) &&
-							!('command' in event)
-						const recent = readTurn
-							? microphoneTurn?.(labelOnly ? 'observe' : 'command')
-							: undefined
-						const serial = typeof recent === 'number' ? recent : recent?.speaking
-						let turn = !run.screenStalled && serial && serial > retiredTurn ? recent : undefined
-						if (labelOnly && typeof turn === 'number') turn = { speaking: turn }
-						if (
-							typeof turn === 'object' &&
-							(turn.live || turn.tail) &&
-							(run.turnAccess !== true || !textBatch || reviewOnly || turn.speaking <= retiredLive)
-						)
-							turn = { speaking: turn.speaking }
-						// As in the live session, a command means the session heard the request end. With Full access the
-						// utterance it answers counts as finished now, so the command runs without waiting for
-						// local quiet. A picture loss or typed question still retires older speech first.
-						const spoken = typeof turn === 'object'
-						const endsSpeech =
-							typeof turn === 'object' &&
-							!labelOnly &&
-							!run.asking &&
-							!reviewOnly &&
-							run.screenReady &&
-							this.callbacks.screenShareAvailable === true &&
-							this.callbacks.continuous === true &&
-							(typeof document === 'undefined' || !document.hidden) &&
-							run.turnAccess === true &&
-							this.callbacks.fullAccess === true &&
-							turn.speaking > retiredLive &&
-							!!updates?.some((update) => update?.op === 'begin' || update?.op === 'ready')
-						if (endsSpeech && typeof turn === 'object') turn = turn.speaking
-						if (readTurn && (!serial || turn) && updates?.length && updates.length <= 64) {
-							const begin = updates.some((update) => update?.op === 'begin')
-							const ready = updates.find((update) => update?.op === 'ready')
-							const peer = run.peer?.activeScreenId
-							if (
-								ready &&
-								peer &&
-								typeof turn === 'object' &&
-								turn.live &&
-								this.api.screenSpeechSettled
-							)
-								boundary = {
-									turn: turn.speaking,
-									peer,
-									until: performance.now() + COMMAND_SETTLE_MS,
-									capture:
-										size && Number.isSafeInteger(ready.input_video_capture_ntp_ms)
-											? ready.input_video_capture_ntp_ms
-											: undefined,
-								}
-							if (begin || ready) {
-								const phase = begin ? (ready ? 'Both' : 'Begin') : 'Ready'
-								const state = !turn ? 'Missing' : spoken ? 'Speaking' : 'Settled'
-								if (meterStage) reportTurnHealth(meterStage)
-								if (endsSpeech) reportTurnHealth('commandEndsSpeech')
-								if (typeof turn === 'object' && (turn.live || turn.tail))
-									reportTurnHealth(turn.tail ? 'foregroundDrop' : 'liveInput')
-								reportTurnHealth(`command${phase}${state}`)
-							}
-						}
-						if (
-							!turn &&
-							(run.screenStalled || (serial && serial <= gapTurn)) &&
-							updates?.some((update) => update?.op === 'ready')
-						) {
-							// A blocked command makes even a brief interruption visible.
-							screenWarning()
-							this.api.screenVoiceHealth?.(
-								run.screenStalled ? 'commandDuringGap' : 'commandAfterGap',
-							)
-						}
-						if (reviewOnly && commands) return screenEvent?.(event, turn, size, true)
-						if (size) return screenEvent?.(event, turn, size)
-						if (turn) return screenEvent?.(event, turn)
-						return screenEvent?.(event)
-					},
-					failed: (reason) =>
-						this.fail(
-							run,
-							reason === 'no-transcript'
-								? 'No transcript arrived. Try again or choose On this device.'
-								: reason === 'microphone-muted'
-									? 'The microphone stayed muted. Check your input device and start listening again.'
-									: 'The voice connection was interrupted. Try again or choose On this device.',
-						),
-				})
-				run.selecting = undefined
-				if (screen && run.screenEvents) {
-					const video = screen.getVideoTracks()[0]
-					if (!video || video.readyState === 'ended') throw new Error(SCREEN_ENDED)
-					video.addEventListener('ended', () => this.fail(run, SCREEN_ENDED), {
-						once: true,
-						signal: run.screenEvents.signal,
-					})
-					const unsubscribe = this.api.onScreenInspect?.((detailRequest) => {
-						if (this.current === run && canShare() && !document.hidden)
-							run.peer?.inspect(detailRequest)
-					})
-					if (unsubscribe)
-						run.screenEvents.signal.addEventListener('abort', () => unsubscribe(), { once: true })
-					// A result tells of something that already happened: only the session that
-					// asked for it limits where it goes, never a gap, a mute or a typed question.
-					const unsubscribeClick = this.api.onScreenClickResult?.((result) => {
-						if (this.current === run) run.peer?.clickResult(result)
-					})
-					if (unsubscribeClick)
-						run.screenEvents.signal.addEventListener('abort', () => unsubscribeClick(), {
-							once: true,
-						})
-					const unsubscribeNotice = this.api.onScreenInputNotice?.((notice) => {
-						if (this.current === run && run.listening) run.peer?.inputNotice(notice)
-					})
-					if (unsubscribeNotice)
-						run.screenEvents.signal.addEventListener('abort', () => unsubscribeNotice(), {
-							once: true,
-						})
-					this.callbacks.onScreenShare?.(true)
-				}
-				if (this.current !== run) return
-				await run.peer.start()
-				if (this.current !== run) return
-				run.listening = true
-				if (run.screenEvents)
-					return await this.startScreenAudio(run, run.peer, run.screenEvents.signal)
-				this.callbacks.onPhase('listening')
-				return
+				run.screen = screen
+				return await this.connectPeer(run, signal)
 			}
 			run.hostStarted = true
 			await this.api.voiceStart(run.continuous)
@@ -965,6 +1106,7 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 					return latest.current.feedbackBlocked
 				},
 				onActivity: (activity) => latest.current.onActivity?.(activity),
+				onReconnect: (seconds) => latest.current.onReconnect?.(seconds),
 				onLevel: (height) => latest.current.onLevel?.(height),
 				onPhase: setPhase,
 				onScreenShare: setSharingScreen,

@@ -69,8 +69,10 @@ import {
 	readContextReport,
 } from '../shared/context-protocol.js'
 import {
+	BAR_VOICE_MESSAGES,
 	type LiveInputReply,
 	type LiveInputRequest,
+	type ScreenResume,
 	liveWindowIds,
 } from '../shared/control-bar-voice.js'
 import { conversationOfFilesId } from '../shared/conversation-files.js'
@@ -7354,6 +7356,7 @@ export class Operator {
 		id: string,
 		sdp: string,
 		question?: string,
+		resume?: ScreenResume,
 	): Promise<{ id: string; sdp: string; terminalDraft?: true } | undefined> {
 		const session = this.conversations.get(id)
 		if (
@@ -7367,9 +7370,20 @@ export class Operator {
 			return
 		const answer = await session.client.request(
 			'namzu/computer/screen_voice',
-			{ sessionId: session.runtimeSessionId, sdp, ...(question !== undefined ? { question } : {}) },
+			{
+				sessionId: session.runtimeSessionId,
+				sdp,
+				...(question !== undefined ? { question } : {}),
+				...(resume ? { resume } : {}),
+			},
 			14000,
 		)
+		// A refused sign-in or a used-up allowance is its own answer: trying again cannot change it.
+		if (answer && typeof answer === 'object' && 'refused' in answer) {
+			if (answer.refused === 'signin') throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.planAccount)
+			if (answer.refused === 'allowance')
+				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.planAllowance)
+		}
 		if (
 			session.computerClosing ||
 			session.running ||

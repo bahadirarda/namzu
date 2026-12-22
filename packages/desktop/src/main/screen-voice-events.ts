@@ -144,6 +144,12 @@ const FATAL_ERRORS: ReadonlySet<string> = new Set([
 	'task_state_conflict',
 ])
 
+/** An error that another session would only meet again. */
+function refusal(event: Record<string, unknown>): boolean {
+	const code = record(event.error) ? event.error.code : undefined
+	return code === 'rate_limit_exceeded' || code === 'forbidden' || code === 'input_too_large'
+}
+
 /** Before the session is verified, or in a one-shot question, anything that may end it still does. */
 const endedBeforeReady: ReadonlySet<string> = new Set([
 	'error',
@@ -477,6 +483,9 @@ interface ExpiredCommand {
 /** Admit only complete, sequential intent commands from the negotiated screen-and-mic session. */
 export class ScreenVoiceEvents {
 	private phase: 'opening' | 'ready' | 'closed' = 'opening'
+	/** What the service's own words say about a new session after this one: `again` when it only
+	 * expired or was closed by the server, `never` when it refused or was ended on purpose. */
+	outcome?: 'again' | 'never'
 	private nextBatch = 1
 	/** Every command id of the session, for as long as it lasts: none is ever run twice. `unknown` is a
 	 * command this host does not know, still streaming; `inspect` one the renderer answers. */
@@ -906,6 +915,8 @@ export class ScreenVoiceEvents {
 				event.type.endsWith('hangup') ||
 				(event.type === 'session.closed' &&
 					(event.reason === 'expired' || event.reason === 'server_closed'))
+			if (event.type === 'session.closed') this.noteClose(event.reason)
+			else if (ordinary || refusal(event)) this.outcome = 'never'
 			return this.fail(ordinary ? 'ended' : 'transport')
 		}
 		if (event.type === 'session.closed') return this.sessionClosed(event.reason)
@@ -1959,9 +1970,14 @@ export class ScreenVoiceEvents {
 	/** As the live session reads a close: expired, closed by the server or by us is the ordinary end. Any other
 	 * reason, or none, means the two sides no longer agree on the session. */
 	private sessionClosed(reason: unknown) {
+		this.noteClose(reason)
 		if (reason === 'expired' || reason === 'server_closed' || reason === 'client_closed')
 			return this.fail('ended')
 		this.end('protocol')
+	}
+
+	private noteClose(reason: unknown) {
+		this.outcome = reason === 'expired' || reason === 'server_closed' ? 'again' : 'never'
 	}
 
 	/** Content-free words for one error: its code and type as plain code words, and what the peer knew

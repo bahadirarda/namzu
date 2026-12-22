@@ -44,9 +44,12 @@ import {
 	panelSearchTarget,
 } from '../integrations/computer-use/panel-launch.js'
 import {
+	type ScreenResume,
 	isScreenVoiceOffer,
 	liveVoiceInstructions,
 	screenQuestionInstructions,
+	screenResumeBrief,
+	screenResumeInstructions,
 	screenVoicePlans,
 } from '../integrations/computer-use/screen-voice.js'
 import { signalScreenSession } from '../integrations/decision/realtime-screen.js'
@@ -55,8 +58,15 @@ import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
-import { readCurrentCodexCredential } from '../integrations/providers/codex-current.js'
+import {
+	CodexSignInExpiredError,
+	readCurrentCodexCredential,
+} from '../integrations/providers/codex-current.js'
 import { codexPlanType } from '../integrations/providers/harness-credentials.js'
+import {
+	CredentialRefreshRejectedError,
+	CredentialWithdrawnError,
+} from '../integrations/providers/oauth.js'
 import {
 	THREAD_ONLY_PREFIX,
 	type ThreadRowFields,
@@ -332,6 +342,23 @@ function defaultPrefs(detected: readonly DetectedProvider[]): Preferences | null
 }
 
 /** The function keys a live screen session's native commands press on macOS. */
+/** A live screen session, or why no attempt to open one can succeed now. */
+export type ScreenVoiceConnection =
+	| { id: string; sdp: string; terminalDraft?: true; refused?: never }
+	| { id?: never; sdp?: never; terminalDraft?: never; refused: 'signin' | 'allowance' }
+
+function screenVoiceRefusal(error: unknown): 'signin' | 'allowance' | undefined {
+	if (
+		error instanceof CodexSignInExpiredError ||
+		error instanceof CredentialWithdrawnError ||
+		error instanceof CredentialRefreshRejectedError
+	)
+		return 'signin'
+	const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined
+	if (status === 401 || status === 403) return 'signin'
+	return status === 402 || status === 429 ? 'allowance' : undefined
+}
+
 function liveScreenKeys(): string[] {
 	return process.platform === 'darwin'
 		? [...Array.from({ length: 20 }, (_, index) => `f${index + 1}`), 'help']
@@ -859,7 +886,9 @@ export interface CliAcpRuntime {
 		/** The conversation's folder. With it, a live session opens the conversation at once, so that
 		 * its first command does not wait for that acts on its first command at once. */
 		cwd?: string,
-	): Promise<{ id: string; sdp: string; terminalDraft?: true } | undefined>
+		/** For a live session that replaces a lost one: what it is told about that one. */
+		resume?: ScreenResume,
+	): Promise<ScreenVoiceConnection | undefined>
 	/** Per-reply file undo; absent on a runtime that keeps no file history. */
 	readonly turnUndo?: CliTurnUndo
 	/** Live operator text for this connection's current ordinary Namzu prompt only. */
@@ -1278,8 +1307,12 @@ export function createCliAcpRuntime(
 		string,
 		{ id: string; accountId: string; lastExpiry: number; stop: AbortController; drafts: boolean }
 	>()
+	// The last screen cleared, for Escape to be read while its replacement is being opened.
+	const clearedScreens = new Map<string, string>()
 	function clearLiveScreen(id: string) {
-		liveScreens.get(id)?.stop.abort()
+		const screen = liveScreens.get(id)
+		if (screen) clearedScreens.set(id, screen.id)
+		screen?.stop.abort()
 		liveScreens.delete(id)
 		// An input under way stops with its screen; a stop kept for one that never came goes too.
 		liveInputStops.delete(id)
@@ -3622,18 +3655,18 @@ export function createCliAcpRuntime(
 				closed ||
 				!runtimeOptions.computerUse ||
 				!['open', 'full'].includes(computerSessions.get(sessionId) ?? '') ||
-				!screen ||
-				screen.id !== screenId
+				(screen ? screen.id : clearedScreens.get(sessionId)) !== screenId
 			)
 				throw new Error('Invalid live screen.')
 			const read = records.get(sessionId)?.session.liveEscapes
 			if (!read) return
+			const deadline = AbortSignal.timeout(1_500)
 			return read(
-				AbortSignal.any([screen.stop.signal, AbortSignal.timeout(1_500)]),
+				screen ? AbortSignal.any([screen.stop.signal, deadline]) : deadline,
 				onPerson,
 			).catch(() => undefined)
 		},
-		async computerScreenVoice(sessionId, sdp, question, cwd) {
+		async computerScreenVoice(sessionId, sdp, question, cwd, resume) {
 			if (
 				closed ||
 				!runtimeOptions.computerUse ||
@@ -3647,6 +3680,8 @@ export function createCliAcpRuntime(
 				screenVoiceCalls.has(sessionId)
 			)
 				return
+			// A replacement that finds the sign-in gone must not be tried again.
+			const noSignIn = resume ? ({ refused: 'signin' } as const) : undefined
 			const controller = new AbortController()
 			clearLiveScreen(sessionId)
 			screenVoiceCalls.set(sessionId, controller)
@@ -3664,21 +3699,21 @@ export function createCliAcpRuntime(
 					(item) => item.entry.id === 'codex' && usesChatGPTService(item),
 				)
 				const expected = found?.codex?.accountId
-				if (!found || !expected) return
+				if (!found || !expected) return noSignIn
 				const credential = await Promise.race([
 					readCurrentCodexCredential(found, controller.signal),
 					stopped,
 				])
 				const plan = credential && codexPlanType(credential.accessToken)
+				if (controller.signal.aborted) return
 				if (
 					!credential ||
 					credential.accountId !== expected ||
 					!plan ||
-					!screenVoicePlans.has(plan) ||
-					controller.signal.aborted ||
-					!['open', 'full'].includes(computerSessions.get(sessionId) ?? '')
+					!screenVoicePlans.has(plan)
 				)
-					return
+					return noSignIn
+				if (!['open', 'full'].includes(computerSessions.get(sessionId) ?? '')) return
 				const terminalDraft = question === undefined && canPreviewDraft(sessionId)
 				const result = await Promise.race([
 					question === undefined
@@ -3686,8 +3721,11 @@ export function createCliAcpRuntime(
 								credential,
 								sdp,
 								controller.signal,
-								liveVoiceInstructions(terminalDraft, computerSessions.get(sessionId) === 'full'),
-								undefined,
+								[
+									liveVoiceInstructions(terminalDraft, computerSessions.get(sessionId) === 'full'),
+									...(resume ? [screenResumeInstructions(resume)] : []),
+								].join('\n'),
+								resume?.unfinished ? screenResumeBrief : undefined,
 								// the live session opens every session at this level, and lists the function keys it can press.
 								{
 									inspect: true,
@@ -3739,8 +3777,10 @@ export function createCliAcpRuntime(
 					}
 					return terminalDraft && result ? { ...result, terminalDraft: true as const } : result
 				}
-			} catch {
-				return
+			} catch (error) {
+				// Only what another attempt cannot change is named; anything else may pass.
+				const refused = screenVoiceRefusal(error)
+				return refused ? { refused } : undefined
 			} finally {
 				clearTimeout(timer)
 				screenVoiceCalls.delete(sessionId)

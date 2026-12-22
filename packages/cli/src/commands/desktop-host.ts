@@ -28,6 +28,7 @@ import { MANAGED_CONFIG_PATH, loadConfig } from '../config/load.js'
 import type { SkillsConfig } from '../config/schema.js'
 import { planSettingChange } from '../config/setting-cli.js'
 import { userConfigPath } from '../config/user-config.js'
+import { readScreenResume } from '../integrations/computer-use/screen-voice.js'
 import {
 	approveListedAnyMcpServers,
 	listAllMcpServers,
@@ -1456,9 +1457,12 @@ export function createDesktopHostExtensions(
 									throw new Error('Invalid screen question.')
 								return (await computerScreenVoice(id, params.sdp, params.question)) ?? {}
 							}
+							const resume = readScreenResume(params.resume)
+							const cwd = publishedSessionCwd(id)
 							return (
-								(await computerScreenVoice(id, params.sdp, undefined, publishedSessionCwd(id))) ??
-								{}
+								(resume
+									? await computerScreenVoice(id, params.sdp, undefined, cwd, resume)
+									: await computerScreenVoice(id, params.sdp, undefined, cwd)) ?? {}
 							)
 						}),
 				}

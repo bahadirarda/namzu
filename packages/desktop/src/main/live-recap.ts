@@ -1,0 +1,161 @@
+import type { LiveInputReply, LiveInputRequest, ScreenResume } from '../shared/control-bar-voice.js'
+import type { TaskOutcome } from './control-session.js'
+
+const KEPT_STEPS = 12
+const MAX_WORDS = 600
+const TYPED_EXCERPT = 80
+/** A command this close before the loss means the work was probably still going. */
+const RECENT_MS = 15_000
+
+/** A step to tell of. Typed text arrives in pieces, which are told as one. */
+interface Step {
+	readonly what: string
+	typed?: string
+}
+
+function told({ what, typed }: Step): string {
+	if (typed === undefined) return what
+	const excerpt = line(typed, TYPED_EXCERPT) ?? ''
+	const more = [...typed].length > TYPED_EXCERPT ? '…' : ''
+	return `typed text ${JSON.stringify(`${excerpt}${more}`)}`
+}
+
+/** One line of plain text, cut to at most `max` characters. */
+function line(value: unknown, max = MAX_WORDS): string | undefined {
+	if (typeof value !== 'string') return
+	const clean = value
+		.slice(0, max * 4)
+		.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
+		.replace(/\s+/gu, ' ')
+		.trim()
+	return clean ? [...clean].slice(0, max).join('') : undefined
+}
+
+function describe(input: Exclude<LiveInputRequest, { kind: 'text' }>): string {
+	const held = input.modifiers.length ? `${input.modifiers.join('+')}+` : ''
+	switch (input.kind) {
+		case 'click':
+			return `${held}${input.button && input.button !== 'left' ? `${input.button} ` : ''}click`
+		case 'scroll':
+			return `${held}scroll ${input.dy < 0 ? 'down' : input.dy > 0 ? 'up' : 'sideways'}`
+		case 'key':
+			return `key ${held}${input.key}`
+		case 'hotkey':
+			return `system shortcut ${input.name}`
+		case 'drag':
+			return `${held}drag`
+	}
+}
+
+/**
+ * What a live screen session was asked and is known to have done, for the session that takes over
+ * when its connection is lost. Kept in memory only, until voice ends.
+ */
+export class LiveRecap {
+	private title?: string
+	private request?: string
+	private question?: string
+	/** A task of the live session that runs now. */
+	private task?: string
+	/** Inputs handed on that have no answer yet. */
+	private readonly pending = new Set<Step>()
+	private readonly done: Step[] = []
+	private readonly unsure: Step[] = []
+	private activeAt = Number.NEGATIVE_INFINITY
+	private resumedAt?: number
+	private unfinished = false
+
+	constructor(private readonly now: () => number = () => performance.now()) {}
+
+	/** The title the live model gave the work it is on. */
+	titled(title: unknown): void {
+		this.title = line(title) ?? this.title
+	}
+
+	/** A typed question the session has not answered yet. */
+	asked(question: string): void {
+		this.question = line(question)
+	}
+
+	answeredQuestion(): void {
+		this.question = undefined
+	}
+
+	taskStarted(task: string): void {
+		this.task = line(task)
+		this.request = this.task ?? this.request
+		this.touch()
+	}
+
+	taskEnded(outcome: TaskOutcome): void {
+		const task = this.task
+		this.task = undefined
+		if (!task) return
+		const step = { what: `task: ${task}` }
+		if (outcome === 'reported' || outcome === 'activated' || outcome === 'delivered')
+			this.keep(this.done, step)
+		else if (outcome !== 'refused' && outcome !== 'outdated') this.keep(this.unsure, step)
+	}
+
+	/** An input is about to be handed on. Returns where to say how it went. */
+	sending(input: LiveInputRequest): (status: LiveInputReply['status']) => void {
+		const step: Step =
+			input.kind === 'text' ? { what: '', typed: input.text } : { what: describe(input) }
+		this.pending.add(step)
+		this.touch()
+		return (status) => {
+			// Already settled as unsure when the session was lost.
+			if (!this.pending.delete(step) || status === 'refused') return
+			this.keep(status === 'sent' ? this.done : this.unsure, step)
+		}
+	}
+
+	/** A successor is listening. */
+	resumed(): void {
+		this.resumedAt = this.now()
+	}
+
+	/** The session was lost: what was under way may or may not have happened. */
+	lose(): void {
+		const now = this.now()
+		this.unfinished =
+			this.pending.size > 0 ||
+			this.task !== undefined ||
+			this.question !== undefined ||
+			now - this.activeAt < RECENT_MS ||
+			// Lost again, or before it could go on with what it was told.
+			(this.unfinished && (this.resumedAt === undefined || now - this.resumedAt < RECENT_MS))
+		this.resumedAt = undefined
+		for (const step of this.pending) this.keep(this.unsure, step)
+		this.pending.clear()
+		if (this.task) this.keep(this.unsure, { what: `task: ${this.task}` })
+		this.task = undefined
+	}
+
+	brief(): ScreenResume {
+		return {
+			...(this.request ? { request: this.request } : {}),
+			...(this.title ? { title: this.title } : {}),
+			...(this.question ? { typed: this.question } : {}),
+			done: this.done.map(told),
+			unsure: this.unsure.map(told),
+			unfinished: this.unfinished,
+		}
+	}
+
+	private keep(list: Step[], step: Step): void {
+		const last = list.at(-1)
+		if (step.typed !== undefined && last?.typed !== undefined) {
+			last.typed = `${last.typed}${step.typed}`.slice(0, MAX_WORDS)
+			return
+		}
+		list.push(step)
+		if (list.length > KEPT_STEPS) list.shift()
+	}
+
+	private touch(): void {
+		this.activeAt = this.now()
+		this.unfinished = false
+		this.resumedAt = undefined
+	}
+}

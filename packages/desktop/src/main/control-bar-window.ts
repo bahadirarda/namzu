@@ -43,6 +43,7 @@ import {
 } from './control-session.js'
 import { EscapeStop } from './escape-stop.js'
 import { LiveBoard } from './live-board.js'
+import { LiveRecap } from './live-recap.js'
 import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { LiveScreenSession, isNamedNavigation } from './live-screen-session.js'
 import type { LocalListeningService } from './local-listening.js'
@@ -336,6 +337,13 @@ interface Panel {
 	question?: { events?: ScreenVoiceEvents; finish(text?: string): void; current(): boolean }
 	live?: LiveScreenSession
 	sharedTaskTarget?: { sessionId: string; current: () => boolean }
+	/** The live screen session whose renderer was told it is listening. Only that one is replaced
+	 * when its connection is lost. */
+	sharedReady?: ScreenVoice
+	/** A live screen session was lost and its successor is not listening yet. */
+	reconnect?: { sessionId?: string }
+	/** What a successor is told about the sessions before it. */
+	recap?: LiveRecap
 	/** One streamed aim can precede its own operator prompt. */
 	pendingAim?: () => boolean
 	drafting?: boolean
@@ -533,6 +541,7 @@ export class ControlBar {
 				!p.visible ||
 				!p.window.isVisible() ||
 				p.shared ||
+				p.reconnect ||
 				p.plan ||
 				p.voice.active
 			)
@@ -549,7 +558,7 @@ export class ControlBar {
 		call('screen-voice-start', (p, sdp) => this.connectScreen(p, sdp))
 		call('screen-voice-ready', async (p) => {
 			const shared = p.shared
-			return !!(
+			const ready = !!(
 				shared?.signaled &&
 				(await shared.connected) &&
 				this.panel === p &&
@@ -562,6 +571,17 @@ export class ControlBar {
 				p.display?.selected &&
 				p.sharedTaskTarget?.current()
 			)
+			if (ready) {
+				p.sharedReady = shared
+				p.reconnect = undefined
+				p.recap?.resumed()
+			}
+			return ready
+		})
+		// The renderer lost the connection. Nothing of the lost session may run from here on.
+		call('screen-voice-lost', (p) => {
+			if (p.shared && (p.sharedReady === p.shared || p.reconnect)) this.suspendVoice(p)
+			return !!p.reconnect
 		})
 		call('screen-voice-ask', (p, text) => {
 			if (
@@ -579,6 +599,7 @@ export class ControlBar {
 				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.typedLimit)
 			const request = p.shared.ask(text.trim())
 			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+			p.recap?.asked(request.text)
 			this.clearPresentation(p)
 			this.ink.clear()
 			return request
@@ -620,6 +641,8 @@ export class ControlBar {
 				size && !p.drafting && p.sharedTaskTarget?.current()
 					? p.display?.pictureSize(size)
 					: undefined
+			if (raw && typeof raw === 'object' && 'type' in raw && 'title' in raw)
+				if (raw.type === 'computer.label.updated') p.recap?.titled(raw.title)
 			p.shared.receive(raw, turn, picture, reviewOnly === true)
 		})
 		on('screen-voice-health', (p, stage) => {
@@ -658,7 +681,8 @@ export class ControlBar {
 			),
 		)
 		call('voice-start', (p, continuous) => {
-			if (p.plan || p.shared || p.question) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+			if (p.plan || p.shared || p.reconnect || p.question)
+				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			if (
 				!p.window.isVisible() ||
 				(p.session.state.running && (!options.continuous() || continuous !== true)) ||
@@ -688,7 +712,7 @@ export class ControlBar {
 			if (!p.visible || !p.window.isVisible() || typeof present !== 'boolean') return
 			p.drafting = present
 			if (present) p.session.prepare()
-			else if (!p.voice.active && !p.plan && !p.shared && !p.question)
+			else if (!p.voice.active && !p.plan && !p.shared && !p.reconnect && !p.question)
 				p.session.discardPreparation()
 		})
 		on('close', () => this.close())
@@ -726,6 +750,12 @@ export class ControlBar {
 		})
 		const escapes = new EscapeStop(
 			async () => {
+				// While a successor is awaited, Escape is all that is read: it ends voice.
+				const lost = p.reconnect
+				if (lost) {
+					if (this.panel !== p || !lost.sessionId || this.options.fullAccess?.() !== true) return
+					return this.options.operator.computerLiveEscapes(lost.sessionId, screenId)
+				}
 				// The same conversation a live input goes to.
 				const target = p.sharedTaskTarget
 				if (!current() || !target?.current() || this.options.fullAccess?.() !== true) return
@@ -739,6 +769,7 @@ export class ControlBar {
 			},
 			{
 				single: () => {
+					if (p.reconnect && this.panel === p) return this.interruptVoice()
 					if (!current()) return
 					// A task stops with everything else, and the model hears that it was interrupted.
 					p.live?.escape()
@@ -746,6 +777,7 @@ export class ControlBar {
 					this.board.clear()
 				},
 				double: () => {
+					if (p.reconnect && this.panel === p) return this.interruptVoice()
 					if (!current()) return
 					shared.escapePressed(true)
 					this.interruptVoice()
@@ -776,9 +808,36 @@ export class ControlBar {
 		p.shared?.close()
 		p.shared = undefined
 		p.sharedTaskTarget = undefined
+		p.sharedReady = undefined
+		p.reconnect = undefined
+		p.recap = undefined
 		plan?.replies.close()
 		plan?.server.close()
 		if (hadReply) this.showState(p, p.session.state)
+	}
+
+	/** Lets go of a lost live screen session and everything bound to it: its commands, held keys,
+	 * task and pointer. The display stays selected and Escape is still read, so that a successor can
+	 * take over, or the person can end voice. */
+	private suspendVoice(p: Panel) {
+		const shared = p.shared
+		if (!shared) return
+		p.reconnect ??= { sessionId: p.sharedTaskTarget?.sessionId }
+		// First, so that what this stops is counted as unsure.
+		p.recap?.lose()
+		if (shared.signaled) this.voiceOperation(p, 'voiceSessionClosed')
+		if (this.panel === p) {
+			this.clearPresentation(p)
+			this.ink.clear()
+		}
+		p.live?.close()
+		p.live = undefined
+		shared.close()
+		p.shared = undefined
+		p.sharedReady = undefined
+		p.sharedTaskTarget = undefined
+		p.voiceDiagnostics = undefined
+		this.showState(p, p.session.state)
 	}
 
 	private voiceOperation(p: Panel, operation: VoiceDiagnosticOperation) {
@@ -910,6 +969,7 @@ export class ControlBar {
 			p.question ||
 			p.voice.active ||
 			p.shared ||
+			p.reconnect ||
 			p.plan ||
 			p.session.state.running ||
 			p.session.state.approval
@@ -999,6 +1059,9 @@ export class ControlBar {
 		const display = p.display
 		const context = display.taskContext()
 		const taskSession = p.session
+		const recap = (p.reconnect && p.recap) || new LiveRecap()
+		p.recap = recap
+		const resume = p.reconnect ? recap.brief() : undefined
 		let effectVerified = false
 		const clickResult = (result: ScreenClickResult) => {
 			// A result tells of something that already happened: a changed display never holds it back.
@@ -1018,6 +1081,7 @@ export class ControlBar {
 			navigation: direct && process.platform === 'darwin',
 			navigationStage: (stage) => this.voiceOperation(p, navigationOperations[stage]),
 			outcome: (result) => {
+				recap.taskEnded(result)
 				effectVerified = result === 'reported'
 				this.voiceOperation(p, outcomeOperations[result])
 			},
@@ -1049,9 +1113,11 @@ export class ControlBar {
 						this.pointer.show({ kind: 'move', x: preview.x, y: preview.y })
 					}
 				}
+				recap.taskStarted(task)
 				try {
 					await taskSession.send(task, point, shared.automaticActions ? 'live' : undefined)
 				} catch (error) {
+					recap.taskEnded('refused')
 					if (p.live === live) this.voiceOperation(p, 'voiceDispatchError')
 					if (this.panel === p && point && p.pendingAim === point.current) this.clearPresentation(p)
 					throw error
@@ -1187,12 +1253,17 @@ export class ControlBar {
 							if (signal?.aborted) stop()
 							else signal?.addEventListener('abort', stop, { once: true })
 							let reply: LiveInputReply
+							const went = recap.sending(input)
 							try {
 								reply = await this.options.operator.computerLiveInput(
 									target.sessionId,
 									screenId,
 									input,
 								)
+								went(reply.status)
+							} catch (error) {
+								went(error instanceof LiveInputNotSent ? 'refused' : 'uncertain')
+								throw error
 							} finally {
 								signal?.removeEventListener('abort', stop)
 								for (const step of steps) clearTimeout(step)
@@ -1342,6 +1413,7 @@ export class ControlBar {
 				}
 			},
 			answered: (eventId, answered) => {
+				if (p.shared === shared) recap.answeredQuestion()
 				if (p.shared === shared && !p.window.isDestroyed())
 					p.window.webContents.send('control-bar:screen-voice-answer', { eventId, answered })
 			},
@@ -1453,6 +1525,19 @@ export class ControlBar {
 				} catch {
 					// A diagnostic cannot keep the session from ending.
 				}
+				// A dropped, expired or server-closed session is replaced by the renderer. So is an
+				// attempt at that whose own connection failed, unless the service refused it.
+				const again =
+					shared.outcome === 'again'
+						? p.sharedReady === shared || !!p.reconnect
+						: shared.outcome !== 'never' &&
+							!!p.reconnect &&
+							(reason === 'transport' || reason === 'handshake')
+				if (again && !p.window.isDestroyed()) {
+					this.suspendVoice(p)
+					p.window.webContents.send('control-bar:screen-voice-lost')
+					return
+				}
 				this.cancelVoice(p)
 				if (!p.window.isDestroyed())
 					p.window.webContents.send('control-bar:voice-failed', screenFailure[reason])
@@ -1463,7 +1548,9 @@ export class ControlBar {
 		try {
 			const id = await p.session.preparedId()
 			if (!id || !visible() || p.shared !== shared) throw new Error()
-			const answer = await this.options.operator.computerScreenVoice(id, sdp)
+			const answer = resume
+				? await this.options.operator.computerScreenVoice(id, sdp, undefined, resume)
+				: await this.options.operator.computerScreenVoice(id, sdp)
 			if (!answer || !visible() || p.shared !== shared || p.session.state.running) throw new Error()
 			p.sharedTaskTarget = {
 				sessionId: id,
@@ -1485,15 +1572,24 @@ export class ControlBar {
 						this.voiceOperation(p, 'voiceSessionVerified')
 				})
 			return answer.sdp
-		} catch {
-			if (p.shared === shared) this.cancelVoice(p)
-			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.plan)
+		} catch (error) {
+			const refused =
+				error instanceof ExpectedHostAnswer &&
+				(error.message === BAR_VOICE_MESSAGES.planAccount ||
+					error.message === BAR_VOICE_MESSAGES.planAllowance)
+			if (p.shared === shared) {
+				// An attempt to reconnect may be followed by another; a refusal ends voice.
+				if (p.reconnect && !refused) this.suspendVoice(p)
+				else this.cancelVoice(p)
+			}
+			throw new ExpectedHostAnswer(refused ? error.message : BAR_VOICE_MESSAGES.plan)
 		}
 	}
 	/** Remote voice is explicitly chosen for this bar. It does not read the local speech model. */
 	private async connectPlan(p: Panel, sdp: unknown, confirmed: unknown, language: string) {
 		if (!p.window.isFocused()) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.focus)
-		if (p.voice.active || p.plan || p.shared) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+		if (p.voice.active || p.plan || p.shared || p.reconnect)
+			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 		if (
 			confirmed !== true ||
 			typeof sdp !== 'string' ||
@@ -1771,7 +1867,10 @@ export class ControlBar {
 	observe(event: DesktopEvent) {
 		const p = this.panel
 		if (!p) return
-		if (event.kind === 'conversation-removed' && event.sessionId === p.sharedTaskTarget?.sessionId)
+		if (
+			event.kind === 'conversation-removed' &&
+			event.sessionId === (p.reconnect ?? p.sharedTaskTarget)?.sessionId
+		)
 			this.interruptVoice()
 		if (event.kind === 'project-removed' && event.projectId === p.projectId) {
 			this.close()
@@ -1955,7 +2054,7 @@ export class ControlBar {
 				win.isVisible() &&
 				((voice.active && accepted()) ||
 					(!!panel.plan?.connected && this.options.continuous()) ||
-					(!!panel.shared?.signaled && this.canShare(panel))),
+					((!!panel.shared?.signaled || !!panel.reconnect) && this.canShare(panel))),
 		}
 		if (process.platform === 'darwin') {
 			panel.screenAccess = new ControlScreenAccess()
@@ -2064,6 +2163,8 @@ export class ControlBar {
 		const p = this.panel
 		if (!p || (id !== undefined && id !== p.session.id)) return false
 		p.question?.finish()
+		// Stopping ends a wait for a new live session as well.
+		if (p.reconnect) this.interruptVoice()
 		this.clearPresentation(p)
 		this.ink.clear()
 		this.board.clear()
@@ -2079,7 +2180,7 @@ export class ControlBar {
 
 	interruptVoice(localOnly = false) {
 		const p = this.panel
-		if (!p || (localOnly && (p.plan || p.shared))) return
+		if (!p || (localOnly && (p.plan || p.shared || p.reconnect))) return
 		if (p.shared?.signaled) this.voiceOperation(p, 'voiceHealth.endHostStop')
 		this.cancelVoice(p)
 		if (!p.window.isDestroyed())

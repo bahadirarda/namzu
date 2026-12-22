@@ -103,6 +103,13 @@ interface PlanVoiceOptions {
 	/** Coarse local observations only. No content, identifiers or raw counters. */
 	screenHealth?(stage: ScreenHealth): void
 	failed(reason?: PlanVoiceFailure): void
+	/** The owner keeps the display and microphone tracks, so that a new peer can take them over
+	 * when this connection is lost. This peer then never stops them. */
+	retain?: {
+		/** The microphone of the peer before this one, used instead of opening it again. */
+		readonly microphone?: MediaStream
+		captured(microphone: MediaStream): void
+	}
 }
 
 const OPEN_TIMEOUT_MS = 30_000
@@ -151,6 +158,15 @@ function release(stream: MediaStream) {
 		track.onended = null
 		track.onmute = null
 		track.stop()
+	}
+}
+
+/** Lets go of a stream that lives on: its tracks keep running, enabled as they were captured. */
+function handBack(stream: MediaStream) {
+	for (const track of stream.getTracks()) {
+		track.onended = null
+		track.onmute = null
+		track.enabled = true
 	}
 }
 
@@ -367,6 +383,10 @@ export class PlanVoicePeer {
 	private sentInputs?: Map<string, SentInput>
 	private closed = false
 	private ready = false
+	/** The connection was lost in a way a new session may make good. */
+	private dropped = false
+	/** The service said it ended this session for a reason no new session may follow. */
+	private refused = false
 	private responseTimer?: ReturnType<typeof setTimeout>
 	private screenDisconnectTimer?: ReturnType<typeof setTimeout>
 	private stopMicrophoneWatch?: () => void
@@ -384,6 +404,11 @@ export class PlanVoicePeer {
 	constructor(private readonly options: PlanVoiceOptions) {
 		this.screen = options.screen
 		this.screenOnly = options.screenOnly === true
+	}
+
+	/** Whether this peer stopped because its connection was lost, so that a new one may take over. */
+	get recoverable(): boolean {
+		return this.dropped
 	}
 
 	async start(): Promise<void> {
@@ -560,21 +585,25 @@ export class PlanVoicePeer {
 	}
 
 	private async openMicrophone() {
-		let stream: MediaStream
-		try {
-			stream = await navigator.mediaDevices.getUserMedia(CAPTURE_CONSTRAINTS)
-		} catch (error) {
-			throw microphoneError(error)
+		let stream = this.options.retain?.microphone
+		if (!stream) {
+			try {
+				stream = await navigator.mediaDevices.getUserMedia(CAPTURE_CONSTRAINTS)
+			} catch (error) {
+				throw microphoneError(error)
+			}
+			// The system permission sheet can outlive a hidden or closed panel.
+			if (this.closed) {
+				release(stream)
+				return
+			}
+			this.options.retain?.captured(stream)
 		}
-		// The system permission sheet can outlive a hidden or closed panel.
-		if (this.closed) {
-			release(stream)
-			return
-		}
+		if (this.closed) return
 		this.capture = stream
 		const track = stream.getAudioTracks()[0]
 		if (!track || track.readyState === 'ended') throw new Error(captureMessage('missing'))
-		track.onended = () => this.lost()
+		track.onended = () => this.broken()
 		return track
 	}
 
@@ -919,7 +948,7 @@ export class PlanVoicePeer {
 			this.options.pictureGap?.(this.screenSession)
 		} catch {
 			// A broken invalidation bridge cannot safely keep a live session.
-			this.lost()
+			this.broken()
 		}
 	}
 
@@ -1188,7 +1217,7 @@ export class PlanVoicePeer {
 				if (!late && !this.closed) this.detail?.interrupt()
 			},
 			() => {
-				if (!this.closed) this.lost()
+				if (!this.closed) this.broken()
 			},
 		)
 	}
@@ -1599,7 +1628,7 @@ export class PlanVoicePeer {
 			} else if (data instanceof ArrayBuffer && data.byteLength <= MAX_EVENT_BYTES) {
 				text = new TextDecoder('utf-8', { fatal: true }).decode(data)
 			} else {
-				this.lost()
+				this.broken()
 				return
 			}
 			const event: unknown = JSON.parse(text)
@@ -1612,8 +1641,13 @@ export class PlanVoicePeer {
 					typeof event.type !== 'string' ||
 					!/^[A-Za-z][A-Za-z0-9_.-]{0,79}$/.test(event.type)
 				) {
-					this.lost()
+					this.broken()
 					return
+				}
+				if (event.type === 'session.closed') {
+					// Only an expired or server-closed session may be followed by a new one.
+					const reason = 'reason' in event ? event.reason : undefined
+					if (reason !== 'expired' && reason !== 'server_closed') this.refused = true
 				}
 				if (SCREEN_TERMINAL_EVENTS.has(event.type)) {
 					this.clickReceipts = undefined
@@ -1725,11 +1759,18 @@ export class PlanVoicePeer {
 			}
 			this.options.event(event)
 		} catch {
-			this.lost()
+			this.broken()
 		}
 	}
 
+	/** The connection itself failed: a new session may take over. */
 	private lost(): void {
+		if (!this.closed) this.dropped = !this.refused
+		this.broken()
+	}
+
+	/** Something went wrong that a new session would not make good. */
+	private broken(): void {
 		this.stop(new Error('The voice connection was interrupted. Try again.'))
 	}
 
@@ -1756,12 +1797,13 @@ export class PlanVoicePeer {
 		this.cancelPictureWait?.()
 		clearTimeout(this.responseTimer)
 		clearTimeout(this.screenDisconnectTimer)
+		const done = this.options.retain ? handBack : release
 		if (this.screen) {
-			release(this.screen)
+			done(this.screen)
 			this.screen = undefined
 		}
 		if (this.capture) {
-			release(this.capture)
+			done(this.capture)
 			this.capture = undefined
 		}
 		if (this.channel) {

@@ -144,6 +144,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const [source, setSource] = useState<'plan' | 'local'>()
 	const [sending, setSending] = useState(false)
 	const [activity, setActivity] = useState<ScreenVoiceActivity>()
+	/** A live screen session is reconnecting: seconds to the next attempt, 0 during one. */
+	const [reconnect, setReconnect] = useState<number>()
+	const reconnecting = reconnect !== undefined
 	const tasks = useControlQueue()
 	const { queue, dispatch } = tasks
 	const [issue, setIssue] = useState<{
@@ -167,7 +170,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const asking = !!question.phase || liveQuestion
 	const busy = !!(asking || state?.running || state?.approval)
 	const continuous = state?.continuous === true
-	const available = !!state && !busy && !sending
+	const available = !!state && !busy && !sending && !reconnecting
 	const inFlight = useRef(false)
 	const repeat = useRef(0)
 	const send = async (request: string, voiceRequest?: { dictation?: number }): Promise<boolean> => {
@@ -215,6 +218,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		feedbackBlocked: busy || sending || hasDraft,
 		feedbackResult: state?.voiceNote?.id ?? state?.replyId ?? state?.result ?? state?.error,
 		onActivity: setActivity,
+		onReconnect: setReconnect,
 		onLevel: (height) => bar.current?.style.setProperty('--mic-level', String(height)),
 		onRepeat: () => {
 			if (available && !draft && !inFlight.current && !document.hidden) askToRepeat()
@@ -245,7 +249,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	})
 	const dictating = voice.phase !== 'off'
 	const canType =
-		!!state && !asking && !sending && !state.approval && (!dictating || continuous) && !chooseVoice
+		!!state &&
+		!asking &&
+		!sending &&
+		!state.approval &&
+		(!dictating || continuous) &&
+		!chooseVoice &&
+		!reconnecting
 	const queueAvailable =
 		!!state &&
 		!asking &&
@@ -335,6 +345,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		const key = (event: KeyboardEvent) => {
 			if (event.key !== 'Escape' || event.isComposing) return
 			event.preventDefault()
+			// Escape during a countdown or an attempt ends voice and everything it holds.
+			if (reconnecting) return voice.cancel()
 			if (asking) return cancelQuestion()
 			if (chooseVoice) {
 				setChooseVoice(false)
@@ -371,6 +383,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		chooseVoice,
 		queueVisible,
 		dispatch,
+		reconnecting,
 	])
 
 	// The sharing indicator carries the stream state. Keep one stable label
@@ -381,25 +394,28 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const liveAudio = voice.sharingScreen && listening
 	// A question of the app's own stays in front of the service's check.
 	const checking = !!state?.checking && !state.approval
-	const status = checking
-		? 'Checking safety…'
-		: asking
-			? 'Working…'
-			: state?.approval
-				? 'Waiting for permission'
-				: busy
-					? !step || preparing
-						? 'Working…'
-						: step
-					: sending
-						? 'Sending…'
-						: continuous && voice.phase === 'listening'
-							? voice.sharingScreen && activity
-								? activityStatus[activity]
-								: 'Listening'
-							: voice.phase === 'starting' && voice.sharingScreen
-								? 'Starting voice…'
-								: voiceStatus[voice.phase]
+	const reconnectStatus = reconnect ? `Reconnecting in ${reconnect} s` : 'Reconnecting'
+	const status = reconnecting
+		? `${reconnectStatus}… Esc to stop`
+		: checking
+			? 'Checking safety…'
+			: asking
+				? 'Working…'
+				: state?.approval
+					? 'Waiting for permission'
+					: busy
+						? !step || preparing
+							? 'Working…'
+							: step
+						: sending
+							? 'Sending…'
+							: continuous && voice.phase === 'listening'
+								? voice.sharingScreen && activity
+									? activityStatus[activity]
+									: 'Listening'
+								: voice.phase === 'starting' && voice.sharingScreen
+									? 'Starting voice…'
+									: voiceStatus[voice.phase]
 	// Keep the same native editor focused while the label occupies its space.
 	// Typing a correction replaces the label without intercepting keys or IME.
 	const notch = state?.notch
@@ -412,9 +428,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			? 'Starting display sharing with ChatGPT…'
 			: 'Sharing your entire display with ChatGPT'
 		: voice.sharingScreen
-			? voice.phase === 'starting'
-				? 'Starting display and microphone sharing with ChatGPT…'
-				: 'Sharing your entire display and microphone with ChatGPT'
+			? reconnecting
+				? 'Display and microphone stay on. Nothing is sent until voice reconnects.'
+				: voice.phase === 'starting'
+					? 'Starting display and microphone sharing with ChatGPT…'
+					: 'Sharing your entire display and microphone with ChatGPT'
 			: undefined
 	const mic = voice.sharingScreen
 		? 'Mute microphone and stop screen sharing'
@@ -471,17 +489,21 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			!state.error &&
 			!state.result &&
 			!issue)
-	const compactStatus = checking
-		? 'Checking…'
-		: working
-			? 'Working…'
-			: status === 'Starting voice…' || status === voiceStatus.starting
-				? 'Starting…'
-				: status === activityStatus.screenStalled
-					? 'Screen paused'
-					: status === activityStatus.stalled
-						? 'Restart voice'
-						: status
+	const compactStatus = reconnecting
+		? reconnect
+			? `Retry in ${reconnect} s`
+			: 'Reconnecting…'
+		: checking
+			? 'Checking…'
+			: working
+				? 'Working…'
+				: status === 'Starting voice…' || status === voiceStatus.starting
+					? 'Starting…'
+					: status === activityStatus.screenStalled
+						? 'Screen paused'
+						: status === activityStatus.stalled
+							? 'Restart voice'
+							: status
 	const notchStyle = notch
 		? ({
 				'--notch-width': `${notch.width}px`,
@@ -618,6 +640,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						</span>
 					)}
 					{!asking &&
+						!reconnecting &&
 						((busy && continuous) || (!busy && voice.sharingScreen && canSend)) &&
 						microphone}
 					{canAsk && (
@@ -635,7 +658,17 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							<ScreenShare size={16} aria-hidden="true" />
 						</button>
 					)}
-					{busy ? (
+					{reconnecting ? (
+						<button
+							type="button"
+							className="control-action control-stop"
+							aria-label="Stop reconnecting"
+							title="Stop reconnecting and end voice"
+							onClick={voice.cancel}
+						>
+							<span className="control-square" aria-hidden="true" />
+						</button>
+					) : busy ? (
 						<button
 							type="button"
 							className="control-action control-stop"
