@@ -13,6 +13,7 @@ import {
 } from '@namzu/sdk'
 import { sessionLogCheckpointView } from '../integrations/sessions/checkpoint-view.js'
 import { type CliSessionScope, readConversationFacts } from '../integrations/sessions/store.js'
+import { waitingRunOf } from '../schedule/park.js'
 
 export interface TurnHandoff {
 	turnId: string
@@ -36,6 +37,31 @@ const handoffField = (value: unknown, max = HANDOFF_FIELD_MAX): string | undefin
 	const flat = value.replace(/\s+/g, ' ').trim()
 	return flat ? flat.slice(0, max) : undefined
 }
+
+/** What a tool asked the person for, as one bounded line a field. */
+export function handoffFacts(handoff: {
+	readonly reason: string
+	readonly detail?: Readonly<Record<string, string>>
+}): Pick<TurnHandoff, 'reason' | 'tool' | 'cause' | 'origin' | 'profile' | 'loginCommand'> {
+	const detail = handoff.detail ?? {}
+	const tool = handoffField(detail.tool, 64)
+	const cause = handoffField(detail.cause, 64)
+	const origin = handoffField(detail.origin, 200)
+	const profile = handoffField(detail.profile, 64)
+	const loginCommand = handoffField(detail.loginCommand)
+	return {
+		reason: handoffField(handoff.reason) ?? 'This needs you.',
+		...(tool ? { tool } : {}),
+		...(cause ? { cause } : {}),
+		...(origin ? { origin } : {}),
+		...(profile ? { profile } : {}),
+		...(loginCommand ? { loginCommand } : {}),
+	}
+}
+
+/** What the conversation of a waiting scheduled run says instead of offering to go on itself. */
+export const SCHEDULED_RUN_WAITS =
+	'This scheduled run is waiting for you. Answer it on its card here or on the Scheduled page.'
 
 export interface ProviderRetryStatus {
 	/**
@@ -215,6 +241,8 @@ export async function readProviderRetryStatus(
 	if (!active.paused) return { notice: 'Wait for this conversation’s active turn to settle.' }
 	const pause = facts.latestPause(active.turnId)
 	if (!pause) throw new Error('This paused turn has no durable pause record.')
+	// A scheduled run goes on under its task's rules and model, never this conversation's.
+	if (waitingRunOf(state.paths.home, id)) return { notice: SCHEDULED_RUN_WAITS }
 	// Human decisions are not provider retries, even if another failure was recorded later.
 	const pending = facts.pendingDecisions(active.turnId)
 	const closable: Pick<ProviderRetryStatus, 'closable'> =
@@ -240,22 +268,11 @@ export async function readProviderRetryStatus(
 				notice: 'The paused turn’s checkpoint is unavailable. Its conversation is retained.',
 				closable: true,
 			}
-		const detail = pause.handoff.detail ?? {}
-		const tool = handoffField(detail.tool, 64)
-		const cause = handoffField(detail.cause, 64)
-		const origin = handoffField(detail.origin, 200)
-		const profile = handoffField(detail.profile, 64)
-		const loginCommand = handoffField(detail.loginCommand)
 		return {
 			handoff: {
 				turnId: active.turnId,
 				checkpointId: pause.checkpointId,
-				reason: handoffField(pause.handoff.reason) ?? 'This needs you.',
-				...(tool ? { tool } : {}),
-				...(cause ? { cause } : {}),
-				...(origin ? { origin } : {}),
-				...(profile ? { profile } : {}),
-				...(loginCommand ? { loginCommand } : {}),
+				...handoffFacts(pause.handoff),
 			},
 			closable: true,
 		}

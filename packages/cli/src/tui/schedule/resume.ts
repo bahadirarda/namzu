@@ -25,153 +25,25 @@
 
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
-import {
-	DECLINED_TOOL_CALL_FEEDBACK,
-	DiskSessionLog,
-	type HITLResumeDecision,
-	SessionPaths,
-	asSessionId,
-	findPendingCheckpoint,
-	hostTimeZone,
-} from '@namzu/sdk'
+import { DECLINED_TOOL_CALL_FEEDBACK, type HITLResumeDecision, hostTimeZone } from '@namzu/sdk'
 import { readPermissionLayers } from '../../config/load.js'
 import type { PermissionMode } from '../../permissions/mode.js'
 import { currentTimeLine } from '../../schedule/fire/unattended-note.js'
-import { schedulePaths } from '../../schedule/paths.js'
+import {
+	type ScheduledHandoff,
+	type ScheduledPark,
+	findScheduledPark,
+	jobBrowserSites,
+} from '../../schedule/park.js'
 import { allowsCommands, compileJobPolicy } from '../../schedule/policy.js'
 import { resumeCommand } from '../../schedule/resume-command.js'
-import { listJobs } from '../../schedule/store/jobs.js'
-import { readState } from '../../schedule/store/state.js'
 import { storedScheduleTimeZone } from '../../schedule/time-zone.js'
 import type { ScheduleJob } from '../../schedule/types.js'
 import type { PermissionFn, QuestionFn, ResumePausedParams, ScreenPermissionFn } from '../agent.js'
 import { terminalDisplayText } from '../terminal-display.js'
 import { handoffContinuationNote } from '../turn-interruption.js'
 
-export interface ScheduledPark {
-	readonly job: ScheduleJob
-	readonly runId: string
-	readonly turnId: string
-	/**
-	 * The provider and model the job's run uses: the job's pin, with the
-	 * model its turn recorded when the job names only a provider.
-	 */
-	readonly model: {
-		readonly provider: string
-		readonly model?: string
-		readonly effort?: string
-	}
-	/** The parked batch; empty for a handoff park, which has none. */
-	readonly toolCalls: Extract<
-		NonNullable<Awaited<ReturnType<typeof findPendingCheckpoint>>>['pending']['request'],
-		{ type: 'tool_review' }
-	>['toolCalls']
-	/** Present when a tool asked for a person instead of a batch waiting for approval. */
-	readonly handoff?: ScheduledHandoff
-}
-
-export interface ScheduledHandoff {
-	readonly reason: string
-	readonly detail?: Readonly<Record<string, string>>
-}
-
-/** The job whose run is parked in this session, and the batch it waits on. */
-export async function findScheduledPark(
-	home: string,
-	sessionId: string,
-): Promise<ScheduledPark | undefined> {
-	const paths = schedulePaths(home)
-	for (const job of listJobs(paths).jobs) {
-		const run = readState(paths, job.id).activeRun
-		if (run?.status !== 'awaiting-approval' || run.sessionId !== sessionId || !run.projectSlug)
-			continue
-		// Pure scripts have no session or parked turn. A malformed agent job
-		// without a model cannot safely resume on an arbitrary TUI model.
-		if (job.runKind === 'script' || !job.model) continue
-		const log = DiskSessionLog.at(new SessionPaths({ home, slug: run.projectSlug }), {
-			sessionId: asSessionId(sessionId),
-		})
-		const park = await findPendingCheckpoint(log)
-		const handoff = park ? undefined : await pausedForHandoff(log, run.turnId)
-		if (park && park.pending.request.type !== 'tool_review') return undefined
-		const turnId = park?.pending.request.turnId ?? handoff?.turnId
-		if (!turnId) return undefined
-		const recorded = await recordedTurnModel(log, turnId)
-		const model = job.model.model ?? recorded.model
-		const effort = job.model.effort ?? recorded.effort
-		return {
-			job,
-			runId: run.runId,
-			turnId,
-			model: {
-				provider: job.model.provider,
-				...(model ? { model } : {}),
-				...(effort ? { effort } : {}),
-			},
-			toolCalls: park?.pending.request.type === 'tool_review' ? park.pending.request.toolCalls : [],
-			...(handoff ? { handoff: handoff.handoff } : {}),
-		}
-	}
-	return undefined
-}
-
-/**
- * The turn's handoff, when its latest segment ended with `turn_paused`
- * carrying one: a tool asked for a person and nothing has resumed the turn
- * since. `turnId` narrows it to the run's turn when the run recorded one.
- */
-async function pausedForHandoff(
-	log: Pick<DiskSessionLog, 'read'>,
-	turnId: string | undefined,
-): Promise<{ turnId: string; handoff: ScheduledHandoff } | undefined> {
-	let latest: { turnId: string; handoff: ScheduledHandoff } | undefined
-	try {
-		for await (const { record } of log.read({ mode: 'strict' })) {
-			if (!('turnId' in record) || typeof record.turnId !== 'string') continue
-			if (turnId !== undefined && record.turnId !== turnId) continue
-			if (record.type === 'turn_paused') {
-				latest = record.handoff
-					? {
-							turnId: record.turnId,
-							handoff: {
-								reason: record.handoff.reason,
-								...(record.handoff.detail ? { detail: record.handoff.detail } : {}),
-							},
-						}
-					: undefined
-			} else if (
-				record.type === 'turn_resuming' ||
-				record.type === 'turn_completed' ||
-				record.type === 'turn_failed'
-			) {
-				latest = undefined
-			}
-		}
-	} catch {
-		return undefined
-	}
-	return latest
-}
-
-/** The model and effort a turn's `turn_started` recorded, when it recorded them. */
-async function recordedTurnModel(
-	log: Pick<DiskSessionLog, 'read'>,
-	turnId: string,
-): Promise<{ model?: string; effort?: string }> {
-	try {
-		for await (const { record } of log.read({ mode: 'strict' })) {
-			if (record.type !== 'turn_started' || record.turnId !== turnId) continue
-			const config: Record<string, unknown> = { ...record.config }
-			return {
-				...(typeof config.model === 'string' ? { model: config.model } : {}),
-				...(typeof config.effort === 'string' ? { effort: config.effort } : {}),
-			}
-		}
-	} catch {
-		// An unreadable log leaves the job's own pin; the provider default fills the rest.
-	}
-	return {}
-}
+export { type ScheduledHandoff, type ScheduledPark, findScheduledPark }
 
 const STRICTER: readonly PermissionMode[] = ['plan', 'strict']
 
@@ -410,18 +282,7 @@ export async function prepareScheduledResume(input: {
 		model: park.model,
 		...(grant
 			? {
-					browser: {
-						profile: grant.profile,
-						sites: {
-							...grant.sites,
-							...Object.fromEntries(
-								layers
-									.flatMap((layer) => layer.browserDenies ?? [])
-									.map((site) => [site, 'deny' as const]),
-							),
-							'*': 'deny' as const,
-						},
-					},
+					browser: { profile: grant.profile, sites: jobBrowserSites(grant, layers) },
 				}
 			: {}),
 	})

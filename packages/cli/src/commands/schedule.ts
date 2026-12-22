@@ -27,7 +27,7 @@ export const SCHEDULE_HELP = [
 	'      [--folder <dir>] [--unmatched park|deny|allow] [--execution host|sandbox]',
 	'      [--tz <zone>] [--expires <in 7d|at 2026-12-31 17:00>] [--model <provider>/<model>] [--token-budget <n>]',
 	'      [--max-iterations <n>] [--timeout 30m] [--wait-for-provider 10m] [--save-grace 30s]',
-	'      [--approval-ttl 7d] [--keep-sessions 20] [--pause-after-failures 5]',
+	'      [--approval-ttl 2h] [--keep-sessions 20] [--pause-after-failures 5]',
 	'      [--deliver-to <session>] [--add-dir <dir>] [--notify-summary] [--notify-finished true|false]',
 	'      [--paused] [--yes]',
 	'      [--allow-unattended-host]',

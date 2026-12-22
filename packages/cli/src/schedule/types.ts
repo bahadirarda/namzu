@@ -239,6 +239,8 @@ export interface ScheduleJob {
 	readonly pausedBy?: 'operator' | 'auto-failure-streak' | 'auto-event-rate' | 'tool' | 'run'
 	/** How long a run may stay parked on a decision before it is abandoned. */
 	readonly approvalTtlMs: number
+	/** The person set {@link approvalTtlMs} themselves; kept even when it equals an old default. */
+	readonly approvalTtlChosen?: boolean
 	readonly projectDigest: ProjectDigest
 	/** Null until confirmed on a terminal or in the TUI. */
 	readonly confirmation: {
@@ -372,6 +374,27 @@ export interface ActiveRun {
 	 * the person has to do.
 	 */
 	readonly handoff?: { readonly reason: string }
+	/** When the current wait for a person began being counted. */
+	readonly waitingSince?: string
+	/** The answer a park was given, until the run parks again or ends. */
+	readonly answer?: ScheduleRunAnswer
+	/** Why the last answer could not be carried out; the run still waits. */
+	readonly resumeBlocked?: string
+}
+
+/**
+ * What a parked run was told: a person's answer, or `unanswered` when its
+ * time ran out and the held calls are to be declined.
+ */
+export interface ScheduleRunAnswer {
+	readonly kind: 'approve' | 'decline' | 'continue' | 'abandon' | 'unanswered'
+	/** What the person wrote with a decline. */
+	readonly feedback?: string
+	readonly at: string
+	/** The park the person was shown (`parkToken`); absent for `unanswered`. */
+	readonly token?: string
+	/** When the answered park began, put back if the run cannot go on after all. */
+	readonly parkedAt?: string
 }
 
 export interface ScheduleJobState {
@@ -588,6 +611,8 @@ export interface ScheduleRunResult {
 	 * run needs no approval, only that.
 	 */
 	readonly handoff?: { readonly reason: string }
+	/** An answered park that could not be carried on; the run still waits, and this says why. */
+	readonly resumeBlocked?: string
 	readonly credentialSource?: string
 	readonly warnings?: readonly string[]
 	/**

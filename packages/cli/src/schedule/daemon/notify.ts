@@ -58,6 +58,8 @@ export function noticeText(
 		 * the tool, not the model, and already one sanitised line.
 		 */
 		readonly handoff?: string
+		/** For `approval-expired`: the held calls are being declined and the run goes on. */
+		readonly declined?: boolean
 		/**
 		 * For a finished run: the calls its permissions refused. The reason
 		 * may quote the command the model wrote, so it is said only where the
@@ -180,7 +182,12 @@ export function noticeText(
 			}
 		}
 		case 'approval-expired':
-			return { title, body: `approval expired at ${when}; the run was abandoned` }
+			return {
+				title,
+				body: extra.declined
+					? `nobody answered by ${when}; that step is declined and the run goes on without it`
+					: `nobody answered by ${when}; the run was stopped`,
+			}
 		case 'catch-up':
 			return {
 				title,

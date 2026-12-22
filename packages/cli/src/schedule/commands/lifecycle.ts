@@ -341,6 +341,7 @@ function foregroundRecorder(paths: SchedulePaths): ScheduleDaemon {
 		maxConcurrentRuns: 1,
 		// The operator is at this terminal.
 		notifications: false,
+		resumesParks: false,
 		spawnFire: () => {
 			throw new Error('a foreground recorder starts no runs')
 		},

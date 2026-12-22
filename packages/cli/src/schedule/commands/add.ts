@@ -761,9 +761,12 @@ function requestFrom(
 				? { pauseAfterFailures: base.failurePolicy.pauseAfterFailures }
 				: {}),
 		...(approval !== undefined
-			? { approvalTtlMs: approval }
+			? { approvalTtlMs: approval, approvalTtlChosen: true }
 			: base
-				? { approvalTtlMs: base.approvalTtlMs }
+				? {
+						approvalTtlMs: base.approvalTtlMs,
+						...(base.approvalTtlChosen ? { approvalTtlChosen: true } : {}),
+					}
 				: {}),
 		createdBy: base?.createdBy ?? { surface: 'cli' },
 		allowUnattendedHost: has(args, 'allow-unattended-host'),

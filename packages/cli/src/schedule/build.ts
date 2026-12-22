@@ -40,6 +40,7 @@ import {
 	type ProviderId,
 	readPreferences,
 } from '../integrations/providers/index.js'
+import { DEFAULT_APPROVAL_TTL_MS, approvalWaitMs } from './approval.js'
 import { checkJobFolder, ensureScratchFolder, plannedScratchFolder } from './folder.js'
 import {
 	DEFAULT_GATE_TIMEOUT_MS,
@@ -74,7 +75,6 @@ export const FEW_ITERATIONS = 10
 /** Below this token budget a run's preview warns: one model call resends the whole prompt. */
 export const FEW_TOKENS = 50_000
 export const DEFAULT_WAIT_FOR_PROVIDER_MS = 10 * 60_000
-export const DEFAULT_APPROVAL_TTL_MS = 7 * 24 * 60 * 60_000
 export const DEFAULT_KEEP_SESSIONS = 20
 export const DEFAULT_PAUSE_AFTER_FAILURES = 5
 /** Separate from `budget.timeoutMs`, which governs the agent phase, not the script. */
@@ -135,6 +135,8 @@ export interface JobRequest {
 	readonly keepSessions?: number
 	readonly pauseAfterFailures?: number
 	readonly approvalTtlMs?: number
+	/** The person asked for {@link approvalTtlMs}, rather than it being carried or defaulted. */
+	readonly approvalTtlChosen?: boolean
 	readonly createdBy: ScheduleJob['createdBy']
 	/** Only the CLI's `--allow-unattended-host` sets this. */
 	readonly allowUnattendedHost?: boolean
@@ -620,6 +622,7 @@ export function buildJob(
 		retention: { keepSessions: request.keepSessions ?? DEFAULT_KEEP_SESSIONS },
 		state: 'pending-confirmation',
 		approvalTtlMs: request.approvalTtlMs ?? DEFAULT_APPROVAL_TTL_MS,
+		...(request.approvalTtlChosen ? { approvalTtlChosen: true } : {}),
 		projectDigest: computeProjectDigest(folder.canonical),
 		confirmation: null,
 	}
@@ -727,6 +730,7 @@ export function editedJob(current: ScheduleJob, rebuilt: ScheduleJob): ScheduleJ
 		failurePolicy: rebuilt.failurePolicy,
 		retention: rebuilt.retention,
 		approvalTtlMs: rebuilt.approvalTtlMs,
+		approvalTtlChosen: rebuilt.approvalTtlChosen,
 	}
 }
 
@@ -869,7 +873,9 @@ export function previewLines(job: ScheduleJob, policy: CompiledJobPolicy, now: D
 		...policy.lines.map((line) => `  ${line}`),
 		...(job.runKind === 'script'
 			? []
-			: [`Approvals   a call that waits for you expires after ${duration(job.approvalTtlMs)}`]),
+			: [
+					`Approvals   a call nobody answers is declined after ${duration(approvalWaitMs(job))}; the run goes on without it`,
+				]),
 	]
 }
 

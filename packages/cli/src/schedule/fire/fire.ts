@@ -9,7 +9,13 @@
  * nobody can answer, and a scheduled run must do the opposite. Here every
  * batch that would reach a person is HELD (`SendOptions.reviewHold`): the
  * turn parks durably, the run records `awaiting-approval`, and the operator
- * answers later in the TUI.
+ * answers later, in the app or the terminal.
+ *
+ * With `--resume` the child carries on a run that waited: the same job,
+ * session and turn, with the answer the job's state records — a person's, or
+ * none, in which case the held calls are declined and the run goes on. It
+ * runs under the job's rules, sandbox, folders, browser grant and model, as
+ * the first part did.
  *
  * Checks before any model call, each ending the run as `blocked-config` with
  * zero tokens spent: the job still exists at the revision the daemon
@@ -26,6 +32,7 @@
 import { hostname } from 'node:os'
 import {
 	type CommandShell,
+	DECLINED_TOOL_CALL_FEEDBACK,
 	type HandBack,
 	POWERSHELL_MAX_SCRIPT_CHARS,
 	SCHEDULE_SELF_TOOL_NAME,
@@ -61,10 +68,15 @@ import {
 import { hardStopReason } from '../../integrations/subagents/hard-stop.js'
 import { unattendedTeams } from '../../integrations/teams/unattended.js'
 import { cliLogger, createStderrSink, installCliLogging } from '../../logging.js'
-import type { AgentEvent } from '../../tui/agent.js'
-import { describeTurnInterruption, retryAfterMs } from '../../tui/turn-interruption.js'
+import type { AgentEvent, ResumePausedParams } from '../../tui/agent.js'
+import {
+	describeTurnInterruption,
+	handoffContinuationNote,
+	retryAfterMs,
+} from '../../tui/turn-interruption.js'
 import { CLI_VERSION } from '../../version.js'
 import { DEFAULT_WAKE_GATE_CONTEXT_CHARS } from '../build.js'
+import { abandonParkedTurn } from '../daemon/sessions.js'
 import { readDaemonEnv } from '../env.js'
 import {
 	checkJobFolder,
@@ -73,6 +85,7 @@ import {
 	plannedScratchFolder,
 } from '../folder.js'
 import { type GateRunner, gateContextText, gateEnvironment, gateRefusal, runGate } from '../gate.js'
+import { type ScheduledPark, parkToken, readScheduledPark } from '../park.js'
 import type { SchedulePaths } from '../paths.js'
 import { compileJobPolicy, compileScriptCheckPolicy, withheldTools } from '../policy.js'
 import { verifyScheduledScript } from '../script-check.js'
@@ -88,6 +101,7 @@ import { confirmationHolds, readJob } from '../store/jobs.js'
 import { takeNotes } from '../store/notes.js'
 import { writeRunModel } from '../store/run-model.js'
 import { readScriptState } from '../store/script-state.js'
+import { readState } from '../store/state.js'
 import {
 	type GateSkipKind,
 	type ScheduleJob,
@@ -107,6 +121,12 @@ import { unattendedNote } from './unattended-note.js'
 import { parseWakeGateOutput } from './wake-gate.js'
 
 export const HOLD_REASON = 'Scheduled run: waiting for the operator to approve'
+/** What the model is told of every call nobody came to approve. */
+export const UNANSWERED_FEEDBACK =
+	'Nobody answered the request to approve this, so it is declined. Do not get the same content or result another way (another tool, another site or address, or a web search). Carry on with what does not need it, and say in your answer what was left undone.'
+/** Recorded on a run that finished after nobody answered. */
+export const UNANSWERED_REASON =
+	'Nobody answered the approval in time, so that step was declined and the run went on without it.'
 /** How long past the turn's own timeout the child waits before it stops itself. */
 const WATCHDOG_CLOSE_MS = 5_000
 export const WATCHDOG_GRACE_MS = 60_000
@@ -134,6 +154,8 @@ export interface FireArgs {
 	readonly trigger: ScheduleRunTrigger
 	readonly scheduledFor?: string
 	readonly daemonEpoch?: string
+	/** Carry on the run's parked turn instead of starting one. */
+	readonly resume?: boolean
 }
 
 export function parseFireArgs(argv: readonly string[]): FireArgs | { error: string } {
@@ -143,7 +165,8 @@ export function parseFireArgs(argv: readonly string[]): FireArgs | { error: stri
 	}
 	const jobId = get('job')
 	const runId = get('run')
-	const key = get('key')
+	const resumed = get('resume')
+	const key = resumed ?? get('key')
 	const revision = Number(get('revision'))
 	const trigger = (get('trigger') ?? 'scheduled') as ScheduleRunTrigger
 	if (!jobId || !runId || !key || !Number.isSafeInteger(revision)) {
@@ -162,6 +185,7 @@ export function parseFireArgs(argv: readonly string[]): FireArgs | { error: stri
 		trigger,
 		...(scheduledFor ? { scheduledFor } : {}),
 		...(daemonEpoch ? { daemonEpoch } : {}),
+		...(resumed ? { resume: true } : {}),
 	}
 }
 
@@ -261,12 +285,26 @@ export async function runFire(
 	deps: FireDependencies = {},
 ): Promise<number> {
 	const now = deps.now ?? (() => new Date())
-	const startedAt = now().toISOString()
+	// The run being carried on, as the scheduler recorded it when it started this child.
+	const waited = args.resume ? readState(paths, args.jobId).activeRun : undefined
+	const resuming =
+		waited?.runId === args.runId && waited.answer && waited.sessionId && waited.projectSlug
+			? {
+					run: waited,
+					answer: waited.answer,
+					ref: {
+						home: paths.home,
+						projectSlug: waited.projectSlug,
+						sessionId: waited.sessionId,
+					},
+				}
+			: undefined
+	const startedAt = resuming?.run.startedAt ?? now().toISOString()
 	if (!deps.keepLogging) installCliLogging(createStderrSink('json'), 'info')
 	const log = cliLogger()
-	let sessionId: string | undefined
-	let projectSlug: string | undefined
-	let turnId: string | undefined
+	let sessionId: string | undefined = resuming?.ref.sessionId
+	let projectSlug: string | undefined = resuming?.ref.projectSlug
+	let turnId: string | undefined = resuming?.run.turnId
 	const warnings: string[] = []
 	const found: { credential?: string } = {}
 	let calls = new CallTally()
@@ -313,9 +351,32 @@ export async function runFire(
 		})
 		return exitCode
 	}
-	const blocked = (reason: string, exitCode = 1): number =>
+	const refused = (reason: string, exitCode = 1): number =>
 		finish('blocked-config', exitCode, { reason })
+	// A run that waited and cannot go on now keeps waiting and says why, unless
+	// nobody answered it: then it is stopped, as nothing else would end the wait.
+	const stillWaits = async (reason: string): Promise<number> => {
+		if (resuming?.answer.kind !== 'unanswered') {
+			return finish('awaiting-approval', 0, {
+				reason,
+				resumeBlocked: reason,
+				...(resuming?.run.handoff ? { handoff: resuming.run.handoff } : {}),
+			})
+		}
+		if (turnId) {
+			await abandonParkedTurn(resuming.ref, turnId, 'Scheduled run: approval expired').catch(
+				() => undefined,
+			)
+		}
+		return finish('approval-expired', 1, {
+			reason: `nobody answered in time, and the run could not go on: ${reason}`,
+		})
+	}
+	const blocked = (reason: string, exitCode = 1): number | Promise<number> =>
+		resuming ? stillWaits(reason) : refused(reason, exitCode)
 
+	if (args.resume && !resuming)
+		return finish('failed', 1, { reason: 'the run to continue is no longer waiting' })
 	writeRunResult(paths, { ...base(), status: 'running', exitCode: 0 })
 
 	// ── the job, as claimed ───────────────────────────────────────────────
@@ -332,7 +393,9 @@ export async function runFire(
 	// is the one an unmoved job passes, so a paused, unconfirmed or invalid new
 	// revision still blocks.
 	const revisionMoved = job.revision !== args.revision
-	if (job.state !== 'active') {
+	// A run already started is carried on even when its task has since been switched
+	// off or finished; a task waiting to be confirmed again is not.
+	if (resuming ? job.state === 'pending-confirmation' : job.state !== 'active') {
 		return blocked(
 			revisionMoved
 				? `job changed: revision ${job.revision}, the run was claimed for ${args.revision}; the job is ${job.state}`
@@ -470,7 +533,7 @@ export async function runFire(
 			deps,
 			selectedScriptShell as CommandShell,
 			finish,
-			blocked,
+			refused,
 		)
 	}
 	if (!model) return blocked('an agent job has no model; edit the job and confirm it again')
@@ -478,7 +541,7 @@ export async function runFire(
 	// ── a watch's run: the update it was started for, read from the file the
 	// daemon wrote, never from anything the run is handed on its command line. ──
 	let watchEvent: string | undefined
-	if (job.schedule.kind === 'watch') {
+	if (job.schedule.kind === 'watch' && !resuming) {
 		if (runKind !== 'agent' || !job.watch) return blocked('a watch only applies to an agent job')
 		if (args.trigger === 'event') {
 			const spec = job.schedule
@@ -490,15 +553,22 @@ export async function runFire(
 			if (findings.length > 0) warnings.push(...findings.map((f) => `watched content: ${f}`))
 			watchEvent = watchEventNote(record)
 		}
-	} else if (args.trigger === 'event') {
+	} else if (args.trigger === 'event' && !resuming) {
 		return blocked('an update run needs a job that watches a resource')
+	}
+
+	// A run carried on is shown the same update again; a missing one does not stop it.
+	if (resuming && args.trigger === 'event') {
+		const record = readWatchEvent(paths, job.id, args.key)
+		if (record) watchEvent = watchEventNote(record)
 	}
 
 	// ── an agent job's gate: a command the operator wrote decides whether the
 	// model is called at all. Skipped is not failed: no model call, no failure
 	// streak, no failure notice; only a gate that cannot start is counted. ──
 	let gateOutput: string | undefined
-	if (job.gate) {
+	// A gate and a wake-gate decided this run already; a run carried on is not asked again.
+	if (job.gate && !resuming) {
 		const gate = job.gate
 		if (runKind !== 'agent') return blocked('a gate only applies to an agent job')
 		if (job.permissions.execution !== 'host') {
@@ -529,7 +599,7 @@ export async function runFire(
 	// ── script+agent's wake-gate: a cheap script decides whether the
 	// (expensive) agent phase is worth running at all ─────────────────────
 	let wakeGateContext: string | undefined
-	if (runKind === 'script+agent') {
+	if (runKind === 'script+agent' && !resuming) {
 		const script = job.script
 		if (!script) return blocked(`${job.name} is a script+agent job with no wake-gate recorded`)
 		const gateEnv = { ...(deps.env ?? process.env), NAMZU_HOME: paths.home }
@@ -640,32 +710,51 @@ export async function runFire(
 	const withheld = withheldTools(job.permissions, policy)
 	calls = new CallTally(withheld)
 
+	// ── what the run waited for, when it is carried on ─────────────────────
+	let park: ScheduledPark | undefined
+	if (resuming) {
+		park = await readScheduledPark(paths.home, job, resuming.run)
+		if (!park) return blocked('nothing is recorded as waiting in this run')
+		const shown = { ...resuming.run, parkedAt: resuming.answer.parkedAt }
+		if (resuming.answer.token && parkToken(park, shown) !== resuming.answer.token) {
+			return blocked('what the run was waiting for changed after it was answered')
+		}
+		turnId = park.turnId
+	}
+
 	// ── the conversation ──────────────────────────────────────────────────
 	let sessions: Awaited<ReturnType<typeof openSessions>>
 	try {
 		sessions = await openSessions(folder.canonical, { stateRoot: paths.home })
+		if (resuming && sessions.slug !== resuming.ref.projectSlug) {
+			closeSessions(sessions)
+			return blocked('the run’s conversation belongs to another folder')
+		}
 		projectSlug = sessions.slug
-		sessionId = await startConversation(sessions, {
-			origin: { protocol: 'cli', kind: 'prompt' } as never,
-		})
-		// The run's model, kept by its conversation, so opening the run later continues on it.
-		writeRunModel(paths, sessionId, {
-			provider: model.provider,
-			...(model.model ? { model: model.model } : {}),
-			...(model.effort ? { effort: String(model.effort) } : {}),
-		})
-		const when = args.scheduledFor ?? startedAt
-		const tz = storedScheduleTimeZone(job.schedule)
-		await setTitle(
-			sessions,
-			asSessionId(sessionId),
-			`Scheduled: ${job.name} · ${describeWhen(when, tz)}`,
-		)
+		if (!resuming) {
+			sessionId = await startConversation(sessions, {
+				origin: { protocol: 'cli', kind: 'prompt' } as never,
+			})
+			// The run's model, kept by its conversation, so opening the run later continues on it.
+			writeRunModel(paths, sessionId, {
+				provider: model.provider,
+				...(model.model ? { model: model.model } : {}),
+				...(model.effort ? { effort: String(model.effort) } : {}),
+			})
+			const when = args.scheduledFor ?? startedAt
+			const tz = storedScheduleTimeZone(job.schedule)
+			await setTitle(
+				sessions,
+				asSessionId(sessionId),
+				`Scheduled: ${job.name} · ${describeWhen(when, tz)}`,
+			)
+		}
 	} catch (error) {
-		return finish('failed', 1, {
-			reason: `the conversation could not be started: ${error instanceof Error ? error.message : String(error)}`,
-		})
+		const why = `the conversation could not be ${resuming ? 'opened' : 'started'}: ${error instanceof Error ? error.message : String(error)}`
+		return resuming ? stillWaits(why) : finish('failed', 1, { reason: why })
 	}
+	if (!sessionId) return finish('failed', 1, { reason: 'the run has no conversation' })
+	const conversation = asSessionId(sessionId)
 	writeRunResult(paths, { ...base(), status: 'running', exitCode: 0 })
 
 	const config = projectCtx.config
@@ -685,7 +774,7 @@ export async function runFire(
 		stateRoot: paths.home,
 		conversationSessions: sessions,
 		scope: {
-			sessionId: asSessionId(sessionId),
+			sessionId: conversation,
 			topicId: sessions.topicId,
 			projectId: sessions.projectId,
 			tenantId: sessions.tenantId,
@@ -764,6 +853,7 @@ export async function runFire(
 	let steering: RunEndpoint | undefined
 	const steeringMode = job.steering
 	if (
+		!resuming &&
 		steeringMode !== undefined &&
 		steeringMode !== 'off' &&
 		(deps.env ?? process.env).NAMZU_SCHEDULE_STEERING !== 'off' &&
@@ -852,7 +942,8 @@ export async function runFire(
 	// read them never stops the run.
 	let notesText: string | undefined
 	try {
-		const notes = takeNotes(paths, job.id)
+		// Notes are for the next run that starts; a run carried on does not use them up.
+		const notes = resuming ? [] : takeNotes(paths, job.id)
 		notesText = notesBlock(notes)
 		for (const note of notes) {
 			const findings = scanSchedulePrompt(note.text)
@@ -909,30 +1000,69 @@ export async function runFire(
 			}
 		}
 	}
-	try {
-		await consume(
-			session.send([{ role: 'user', content: job.prompt, timestamp: Date.now() }], {
+	// Who answers what the turn asks from here on. A run nobody answered declines
+	// every later batch too; any other holds them for a person again.
+	const reviews: Pick<ResumePausedParams, 'onPermission' | 'reviewHold'> =
+		resuming?.answer.kind === 'unanswered'
+			? {
+					onPermission: async () => ({ kind: 'reject', feedback: UNANSWERED_FEEDBACK }),
+				}
+			: { reviewHold: { reason: HOLD_REASON } }
+	const zone = storedScheduleTimeZone(job.schedule) ?? hostTimeZone()
+	const note = unattendedNote(job.name, {
+		browser: grant !== undefined,
+		now: now(),
+		tz: zone,
+		...(wakeGateContext !== undefined ? { wakeGateContext } : {}),
+		...(gateOutput !== undefined ? { gateOutput } : {}),
+		...(watchEvent !== undefined ? { watchEvent } : {}),
+		...(notesText !== undefined ? { notes: notesText } : {}),
+	})
+	const first = (): AsyncIterable<AgentEvent> => {
+		if (!resuming || !park) {
+			return session.send([{ role: 'user', content: job.prompt, timestamp: Date.now() }], {
 				signal: abort.signal,
 				permissionMode: policy.mode,
 				reviewHold: { reason: HOLD_REASON },
 				...(steering ? { inboundMessages: () => steering.drain() } : {}),
-				systemNote: unattendedNote(job.name, {
-					browser: grant !== undefined,
-					now: now(),
-					tz: storedScheduleTimeZone(job.schedule) ?? hostTimeZone(),
-					...(wakeGateContext !== undefined ? { wakeGateContext } : {}),
-					...(gateOutput !== undefined ? { gateOutput } : {}),
-					...(watchEvent !== undefined ? { watchEvent } : {}),
-					...(notesText !== undefined ? { notes: notesText } : {}),
-				}),
+				systemNote: note,
 				...(model.effort ? { effort: model.effort as never } : {}),
 				// The user's `hypermode` key reaches a scheduled run: a run that
 				// cannot start a workflow is told to delegate to agents instead.
 				...(config.hypermode === true && config.workflow?.enabled !== false
 					? { hypermode: true }
 					: {}),
-			}),
-		)
+			})
+		}
+		const { kind, feedback } = resuming.answer
+		return session.resumePaused({
+			turnId: park.turnId,
+			...(park.checkpointId ? { checkpointId: park.checkpointId } : {}),
+			signal: abort.signal,
+			permissionMode: policy.mode,
+			model: park.model as NonNullable<ResumePausedParams['model']>,
+			...reviews,
+			...(park.handoff
+				? {}
+				: {
+						pendingDecision:
+							kind === 'approve'
+								? { action: 'approve_tools' as const }
+								: {
+										action: 'reject_tools' as const,
+										feedback:
+											kind === 'unanswered'
+												? UNANSWERED_FEEDBACK
+												: (feedback ?? DECLINED_TOOL_CALL_FEEDBACK),
+									},
+					}),
+			systemNote: park.handoff
+				? `${note}\n${handoffContinuationNote(park.handoff.reason, now(), zone)}`
+				: note,
+		})
+	}
+	try {
+		await consume(first())
 		// A provider pause is waited out inside the job's budget, from the
 		// checkpoint, as `exec --wait-for-provider` does.
 		let waits = 0
@@ -964,7 +1094,8 @@ export async function runFire(
 					checkpointId: current.checkpointId,
 					signal: abort.signal,
 					permissionMode: policy.mode,
-					reviewHold: { reason: HOLD_REASON },
+					...reviews,
+					...(park ? { model: park.model as NonNullable<ResumePausedParams['model']> } : {}),
 				}),
 			)
 		}
@@ -991,6 +1122,12 @@ export async function runFire(
 			...(summary ? { summary } : {}),
 			...withUsage,
 		})
+	}
+	// An answer that never reached the turn leaves it waiting as it was.
+	if (failed && resuming && park) {
+		const open = await readScheduledPark(paths.home, job, resuming.run)
+		if (open && open.turnId === park.turnId && open.checkpointId === park.checkpointId)
+			return stillWaits(failed)
 	}
 	if (failed)
 		return finish('failed', 1, {
@@ -1030,6 +1167,9 @@ export async function runFire(
 		})
 	}
 	return finish('completed', 0, {
+		...(resuming?.answer.kind === 'unanswered' && !park?.handoff
+			? { reason: UNANSWERED_REASON }
+			: {}),
 		...(summary ? { summary } : {}),
 		...withUsage,
 	})

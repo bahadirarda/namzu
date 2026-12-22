@@ -225,6 +225,10 @@
       "namzu/schedule/confirm/review",
       "namzu/schedule/confirm"
     ],
+    "scheduleAsk": [
+      "namzu/schedule/ask",
+      "namzu/schedule/answer"
+    ],
     "standingInstructions": [
       "namzu/instructions/get",
       "namzu/instructions/set"
@@ -776,6 +780,25 @@
         },
         "names": [
           "ScheduleActionAnswer"
+        ]
+      },
+      "src/commands/desktop-host-schedule-ask.ts": {
+        "mirroredBy": "packages/desktop/src/shared/schedule-protocol.ts",
+        "digests": {
+          "SCHEDULE_ASK_METHOD": "4217eaa8148504e7",
+          "SCHEDULE_ANSWER_METHOD": "0614772f0326aa25",
+          "SCHEDULE_ANSWERS": "47d2c58b9d56495b",
+          "SCHEDULE_FEEDBACK_MAX": "4738d95be114c614",
+          "ScheduleAsk": "0ebb150b08fa28d0",
+          "ScheduleAskAnswer": "de7269339776c9a3"
+        },
+        "names": [
+          "SCHEDULE_ASK_METHOD",
+          "SCHEDULE_ANSWER_METHOD",
+          "SCHEDULE_ANSWERS",
+          "SCHEDULE_FEEDBACK_MAX",
+          "ScheduleAsk",
+          "ScheduleAskAnswer"
         ]
       }
     }

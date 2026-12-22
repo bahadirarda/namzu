@@ -30,6 +30,12 @@
  * or from its session log once its lease lapses. Nothing is ever killed by a
  * pid read from disk.
  *
+ * ## Waiting for a person
+ *
+ * A run that stopped for a person stays the job's run in progress. An answer
+ * from the app, or the end of its time (see `../approval.ts`), is carried out
+ * by another fire child on the same run and session, under the job's rules.
+ *
  * ## Upgrades
  *
  * Every tick compares the installed CLI with the one this daemon started
@@ -60,10 +66,12 @@ import {
 	generateScheduleRunId,
 } from '@namzu/sdk'
 import { admitNotification } from '../../integrations/notifications/desktop/throttle.js'
+import { approvalWaitMs, nextTimeEndsWait } from '../approval.js'
 import { deliverRunToSource } from '../delivery.js'
 import { childEnvironment } from '../env.js'
-import { isFinal, readRunResult } from '../fire/result.js'
+import { isFinal, readRunResult, writeRunResult } from '../fire/result.js'
 import { GATE_START_FAILURES_BEFORE_NOTICE } from '../gate.js'
+import { parkToken, readScheduledPark } from '../park.js'
 import type { SchedulePaths } from '../paths.js'
 import { allowsWrites } from '../policy.js'
 import { resumeCommand } from '../resume-command.js'
@@ -84,6 +92,7 @@ import {
 	type ActiveRun,
 	type ScheduleJob,
 	type ScheduleJobState,
+	type ScheduleRunAnswer,
 	type ScheduleRunResult,
 	type ScheduleRunStatus,
 	type ScheduleRunTrigger,
@@ -96,7 +105,13 @@ import { EXIT_STOP_REQUESTED } from './exit.js'
 import { pruneDaemonLogs } from './log.js'
 import { type NoticeKind, failureSignature, noticeText, scriptSummaryOf } from './notify.js'
 import { archiveOldRuns } from './retention.js'
-import { abandonParkedTurn, sessionFacts, sessionLeaseLive, turnOutcome } from './sessions.js'
+import {
+	type RunSessionRef,
+	abandonParkedTurn,
+	sessionFacts,
+	sessionLeaseLive,
+	turnOutcome,
+} from './sessions.js'
 import {
 	acceptWatchUpdate,
 	promoteWatchRun,
@@ -140,6 +155,18 @@ export interface FireSpawnRequest {
 	readonly trigger: ScheduleRunTrigger
 	readonly scheduledFor?: string
 	readonly epoch: string
+	/** Carry on the run's parked turn, with the answer the job's state records, instead of a new one. */
+	readonly resume?: boolean
+}
+
+/** What a person answered on a run that waits for them. */
+export interface ParkAnswerRequest {
+	readonly jobId: string
+	readonly runId: string
+	/** What they were shown (`parkToken`). */
+	readonly token: string
+	readonly answer: 'approve' | 'decline' | 'continue' | 'abandon'
+	readonly feedback?: string
 }
 
 export interface DaemonNotice {
@@ -159,6 +186,11 @@ export interface DaemonOptions {
 	readonly desktop?: boolean
 	/** Start a fire child. */
 	readonly spawnFire: (request: FireSpawnRequest) => SpawnedRun
+	/**
+	 * False for a caller that starts no runs (a foreground `run-now` settling state): waiting runs
+	 * are then left to a scheduler. Default true.
+	 */
+	readonly resumesParks?: boolean
 	/** Show a desktop notification. Never throws. */
 	readonly notify: (notice: DaemonNotice) => Promise<void>
 	/** The installed CLI, cheaply: a change means an upgrade happened. */
@@ -205,6 +237,19 @@ function pendingResultKey(item: NonNullable<ScheduleJobState['deliveryPending']>
 		item.result.endedAt,
 		item.delivery?.kind === 'session' ? item.delivery.ref : item.delivery?.sessionId,
 	])
+}
+
+function runSession(home: string, run: ActiveRun): RunSessionRef | undefined {
+	return run.sessionId && run.projectSlug
+		? { home, projectSlug: run.projectSlug, sessionId: run.sessionId }
+		: undefined
+}
+
+/** When the run's session was last written to, or 0 when its records carry no time. */
+function lastActivity(records: readonly unknown[]): number {
+	const ts = (records.at(-1) as { ts?: unknown } | undefined)?.ts
+	const at = typeof ts === 'string' ? Date.parse(ts) : Number.NaN
+	return Number.isNaN(at) ? 0 : at
 }
 
 /** Wait through a script's own timeout before treating a run without a session as lost. */
@@ -404,6 +449,7 @@ export class ScheduleDaemon {
 				status: () => this.status(),
 				reload: () => this.wake(),
 				runNow: (jobId) => this.requestRunNow(jobId),
+				answer: (request) => this.answerPark(request),
 				stop: () => {
 					if (!this.#o.desktop) this.stop()
 				},
@@ -542,6 +588,8 @@ export class ScheduleDaemon {
 			epoch: this.#o.epoch,
 			pid: process.pid,
 			version: this.#o.version,
+			// This scheduler takes answers to waiting runs; an older one has no such field.
+			answers: 1,
 			fence: this.#lease?.fence,
 			standby: this.#standby,
 			draining: this.#draining,
@@ -580,6 +628,72 @@ export class ScheduleDaemon {
 		}
 		this.wake()
 		return { ok: true, message: `${job.name} queued` }
+	}
+
+	/**
+	 * Take a person's answer to a waiting run: record it, and carry it out now when the folder and
+	 * the concurrency cap allow, else as soon as they do.
+	 */
+	answerPark(request: ParkAnswerRequest): Promise<{ ok: boolean; message: string }> {
+		return this.#serializeState(async () => {
+			const paths = this.#o.paths
+			const refuse = (message: string) => ({ ok: false, message })
+			if (this.#draining || this.#stopping)
+				return refuse('The scheduler is restarting for an update. Try again in a moment.')
+			const job = readJob(paths, request.jobId)
+			if (!job) return refuse('This task no longer exists.')
+			const state = readState(paths, job.id)
+			const run = state.activeRun
+			if (run?.runId !== request.runId || run.status !== 'awaiting-approval')
+				return refuse('This run is no longer waiting for you.')
+			if (run.answer && run.answer.kind !== 'unanswered')
+				return refuse('This run already has an answer and is about to carry on.')
+			const park = await readScheduledPark(paths.home, job, run)
+			if (!park || parkToken(park, run) !== request.token)
+				return refuse('What this run is waiting for has changed. Look at it again.')
+			const fits = park.handoff
+				? request.answer === 'continue' || request.answer === 'abandon'
+				: request.answer !== 'continue'
+			if (!fits) return refuse('That answer does not fit what the run is waiting for.')
+			const carriesOn = request.answer !== 'abandon'
+			if (carriesOn && (job.state === 'pending-confirmation' || !confirmationHolds(job)))
+				return refuse('This task changed since you confirmed it. Confirm it again first.')
+			const ref = runSession(paths.home, run)
+			const now = this.#now()
+			if (!ref || (await sessionLeaseLive(ref, now)))
+				return refuse(
+					'This run is open somewhere else, such as a terminal. Answer it there, or close it and try again.',
+				)
+			const answer: ScheduleRunAnswer = {
+				kind: request.answer,
+				at: new Date(now).toISOString(),
+				token: request.token,
+				...(request.feedback ? { feedback: request.feedback } : {}),
+			}
+			const answered: ScheduleJobState = {
+				...state,
+				activeRun: withoutUndefined({ ...run, answer, resumeBlocked: undefined }),
+			}
+			writeState(paths, answered)
+			const next = await this.#reconcile(job, answered, now)
+			const waits = next.activeRun?.status === 'awaiting-approval'
+			const said = {
+				approve: 'Approved.',
+				decline: 'Declined.',
+				continue: 'Continuing.',
+				abandon: 'Run abandoned.',
+			}[request.answer]
+			this.wake()
+			return {
+				ok: true,
+				message:
+					request.answer === 'abandon'
+						? said
+						: waits
+							? `${said} The run carries on once its folder is free.`
+							: `${said} The run is carrying on.`,
+			}
+		})
 	}
 
 	/**
@@ -826,10 +940,21 @@ export class ScheduleDaemon {
 		// scheduled or catch-up run under the job's own policy).
 		if (this.#draining) return
 
+		// A waiting run does not silence the job: its next time declines the older ask and runs.
+		// Not while somebody has the run open, who may be answering it.
+		const waiting = state.activeRun
+		const session = waiting && runSession(paths.home, waiting)
+		const yields =
+			this.#o.resumesParks !== false &&
+			waiting?.status === 'awaiting-approval' &&
+			!waiting.answer &&
+			session !== undefined &&
+			nextTimeEndsWait(job) &&
+			!(await sessionLeaseLive(session, now))
 		const evaluationState: ScheduleEvaluationState = {
 			...(state.lastEvaluatedAt ? { lastEvaluatedAt: state.lastEvaluatedAt } : {}),
 			...(state.jobRevision !== undefined ? { jobRevision: state.jobRevision } : {}),
-			...(state.activeRun
+			...(state.activeRun && !yields
 				? { activeRun: { status: state.activeRun.status } }
 				: state.queued || this.#manual.some((m) => m.jobId === job.id)
 					? { activeRun: { status: 'queued' as const } }
@@ -915,7 +1040,15 @@ export class ScheduleDaemon {
 				this.#manual.some((m) => m.jobId === job.id),
 			)
 		}
+		const ends = yields && decision.fire !== undefined
+		if (ends && next.activeRun) {
+			next = {
+				...next,
+				activeRun: { ...next.activeRun, answer: { kind: 'unanswered', at } },
+			}
+		}
 		writeState(paths, next)
+		if (ends) next = await this.#reconcile(job, next, now)
 		if (decision.jobTransition && decision.jobTransition !== job.state) {
 			const transition = decision.jobTransition
 			// A one-shot that fired completes once its run is dispatched; one
@@ -1260,32 +1393,7 @@ export class ScheduleDaemon {
 		const active = facts.activeTurn
 		if (active && active.turnId === run.turnId) {
 			if (!active.paused) return state // someone resumed it; wait for it to settle
-			const parkedAt = Date.parse(run.parkedAt ?? run.startedAt)
-			if (now - parkedAt > job.approvalTtlMs && !(await sessionLeaseLive(ref, now))) {
-				try {
-					await abandonParkedTurn(ref, active.turnId, 'Scheduled run: approval expired')
-				} catch (error) {
-					this.#o.log.warn('could not abandon an expired park', {
-						'namzu.schedule.job_id': job.id,
-						'exception.message': error instanceof Error ? error.message : String(error),
-					})
-					return state
-				}
-				const expired = this.#finalize(
-					job,
-					run,
-					{
-						...this.#emptyResult(job, run),
-						status: 'approval-expired',
-						exitCode: 1,
-						reason: 'nobody answered the approval in time; the turn was abandoned',
-					},
-					now,
-				)
-				await this.#notice('approval-expired', job, { at: new Date(now) })
-				return expired
-			}
-			return state
+			return this.#settleWait(job, state, run, ref, lastActivity(facts.records), now)
 		}
 		if (active) return state
 		const outcome = turnOutcome(facts, run.turnId)
@@ -1301,6 +1409,184 @@ export class ScheduleDaemon {
 			},
 			now,
 		)
+	}
+
+	/** A parked run: carry out its answer, or end a wait nobody came to in time. */
+	async #settleWait(
+		job: ScheduleJob,
+		state: ScheduleJobState,
+		parked: ActiveRun,
+		ref: RunSessionRef,
+		lastRecordAt: number,
+		now: number,
+	): Promise<ScheduleJobState> {
+		const paths = this.#o.paths
+		if (this.#o.resumesParks === false) return state
+		let run = parked
+		let current = state
+		if (!run.waitingSince) {
+			// A park recorded by an earlier version counts its time from the first look at it, so
+			// it is still there to be answered after an update.
+			run = { ...run, waitingSince: new Date(now).toISOString() }
+			current = { ...current, activeRun: run }
+			writeState(paths, current)
+		}
+		if (await sessionLeaseLive(ref, now)) return current
+		let answer = run.answer
+		if (!answer) {
+			const since = Math.max(Date.parse(run.waitingSince as string), lastRecordAt || 0)
+			if (now - since < approvalWaitMs(job)) return current
+			answer = { kind: 'unanswered', at: new Date(now).toISOString() }
+		}
+		const park = await readScheduledPark(paths.home, job, run)
+		if (answer.token && (!park || parkToken(park, run) !== answer.token)) {
+			// The person answered something that is no longer what waits.
+			current = { ...current, activeRun: withoutUndefined({ ...run, answer: undefined }) }
+			writeState(paths, current)
+			return current
+		}
+		// Nothing to decline: a tool paused the run for a person, or the log records nothing open.
+		if (answer.kind === 'abandon' || (answer.kind === 'unanswered' && (!park || park.handoff))) {
+			return this.#endWait(job, current, run, ref, answer.kind, now)
+		}
+		if (this.#draining || this.#stopping) return current
+		run = { ...run, answer }
+		current = { ...current, activeRun: run }
+		const writes = allowsWrites(job.permissions)
+		const busyLane =
+			writes &&
+			[...this.#running.values()].some((t) => t.writes && t.folder === job.folder.canonical)
+		if (this.#running.size >= this.#o.maxConcurrentRuns || busyLane) {
+			writeState(paths, current)
+			return current
+		}
+		if (!(await this.#stillOwner())) return current
+		// The result file still says how the first part ended; the resumed part writes its own.
+		const first = readRunResult(paths, job.id, run.runId)
+		writeRunResult(paths, {
+			...(first ?? this.#emptyResult(job, run)),
+			v: 1,
+			status: 'running',
+			exitCode: 0,
+		})
+		const resumed: ActiveRun = withoutUndefined({
+			...run,
+			status: 'running' as const,
+			daemonEpoch: this.#o.epoch,
+			answer: withoutUndefined({ ...answer, parkedAt: run.parkedAt }),
+			parkedAt: undefined,
+			waitingSince: undefined,
+			resumeBlocked: undefined,
+		})
+		const next: ScheduleJobState = { ...current, activeRun: resumed }
+		writeState(paths, next)
+		if (answer.kind === 'unanswered')
+			await this.#notice('approval-expired', job, { at: new Date(now), declined: true })
+		let spawned: SpawnedRun
+		try {
+			spawned = this.#o.spawnFire({
+				job,
+				runId: run.runId,
+				key: run.key,
+				trigger: run.trigger,
+				...(run.scheduledFor ? { scheduledFor: run.scheduledFor } : {}),
+				epoch: this.#o.epoch,
+				resume: true,
+			})
+		} catch (error) {
+			this.#o.log.error('a waiting run could not be continued', {
+				'namzu.schedule.job_id': job.id,
+				'namzu.schedule.run_id': run.runId,
+				'exception.message': error instanceof Error ? error.message : String(error),
+			})
+			await this.#resumeLost(job, resumed)
+			return readState(paths, job.id)
+		}
+		this.#track(job, resumed, spawned, writes)
+		this.#o.log.info('waiting run continued', {
+			'namzu.schedule.job_id': job.id,
+			'namzu.schedule.run_id': run.runId,
+			'namzu.schedule.answer': answer.kind,
+		})
+		return next
+	}
+
+	/** Close a parked turn that will not be continued, and record how the run ended. */
+	async #endWait(
+		job: ScheduleJob,
+		state: ScheduleJobState,
+		run: ActiveRun,
+		ref: RunSessionRef,
+		why: 'abandon' | 'unanswered',
+		now: number,
+	): Promise<ScheduleJobState> {
+		try {
+			await abandonParkedTurn(
+				ref,
+				run.turnId as string,
+				why === 'abandon'
+					? 'Scheduled run: the person abandoned it'
+					: 'Scheduled run: approval expired',
+			)
+		} catch (error) {
+			this.#o.log.warn('could not abandon a parked run', {
+				'namzu.schedule.job_id': job.id,
+				'exception.message': error instanceof Error ? error.message : String(error),
+			})
+			return state
+		}
+		const ended = this.#finalize(
+			job,
+			run,
+			{
+				...this.#emptyResult(job, run),
+				status: why === 'abandon' ? 'cancelled' : 'approval-expired',
+				exitCode: 1,
+				reason:
+					why === 'abandon'
+						? 'you abandoned the run while it waited for you'
+						: 'nobody answered in time, so the run was stopped',
+			},
+			now,
+		)
+		if (why === 'unanswered') await this.#notice('approval-expired', job, { at: new Date(now) })
+		return ended
+	}
+
+	/**
+	 * A continued run whose process ended without a result. While the turn is still parked the run
+	 * keeps waiting and says why; one that nobody answered is stopped, so it cannot start over and
+	 * over.
+	 */
+	async #resumeLost(job: ScheduleJob, run: ActiveRun): Promise<boolean> {
+		const answer = run.answer
+		const ref = runSession(this.#o.paths.home, run)
+		if (!answer || !ref) return false
+		const active = (await sessionFacts(ref))?.activeTurn
+		if (!active?.paused) return false
+		if (answer.kind === 'unanswered') {
+			await this.#endWait(
+				job,
+				readState(this.#o.paths, job.id),
+				run,
+				ref,
+				'unanswered',
+				this.#now(),
+			)
+			return true
+		}
+		this.#finalize(
+			job,
+			run,
+			{
+				...this.#emptyResult(job, run),
+				status: 'awaiting-approval',
+				exitCode: 0,
+				resumeBlocked: 'the run could not be started again',
+			},
+			this.#now(),
+		)
+		return true
 	}
 
 	#emptyResult(job: ScheduleJob, run: ActiveRun): ScheduleRunResult {
@@ -1377,7 +1663,12 @@ export class ScheduleDaemon {
 					sessionId: result.sessionId ?? run.sessionId,
 					projectSlug: result.projectSlug ?? run.projectSlug,
 					turnId: result.turnId ?? run.turnId,
-					parkedAt: run.parkedAt ?? at,
+					// A run that could not be continued still waits for what it waited for before.
+					parkedAt: run.parkedAt ?? (result.resumeBlocked ? run.answer?.parkedAt : undefined) ?? at,
+					// The time starts again with every new wait, and after an answer that did not go through.
+					waitingSince: at,
+					answer: undefined,
+					resumeBlocked: result.resumeBlocked,
 					handoff: result.handoff ? { reason: result.handoff.reason } : undefined,
 				}),
 			})
@@ -1421,7 +1712,7 @@ export class ScheduleDaemon {
 			incident = undefined
 			if (result.scriptReport?.state !== 'quiet') tell = 'finished'
 		} else if (status === 'awaiting-approval') {
-			tell = 'awaiting-approval'
+			if (!result.resumeBlocked) tell = 'awaiting-approval'
 		} else if (skipped) {
 			// Told once, when the gate has failed to start enough runs in a row;
 			// any other skip means the gate started and ends that incident.
@@ -1574,6 +1865,12 @@ export class ScheduleDaemon {
 				if (entry.manual) this.#manual.push({ jobId: job.id, runId: entry.manual })
 				continue
 			}
+			// A job's next run waits for the one still in progress (a wait its next time ended).
+			if (readState(paths, job.id).activeRun) {
+				this.#delayReasons.set(job.id, 'folder-busy')
+				if (entry.manual) this.#manual.push({ jobId: job.id, runId: entry.manual })
+				continue
+			}
 			const writes = allowsWrites(latest.permissions)
 			const busyLane =
 				writes &&
@@ -1664,77 +1961,89 @@ export class ScheduleDaemon {
 				)
 				continue
 			}
-			this.#running.set(runId, {
-				jobId: job.id,
-				runId,
-				folder: latest.folder.canonical,
-				writes,
-				run: spawned,
-			})
+			this.#track(latest, run, spawned, writes)
 			this.#o.log.info('scheduled run started', {
 				'namzu.schedule.job_id': job.id,
 				'namzu.schedule.run_id': runId,
 				'namzu.schedule.trigger': trigger,
 			})
-			void spawned.exited
-				.then(() =>
-					this.#serializeState(() => {
-						const tracked = this.#running.get(runId)
-						if (tracked) this.#running.set(runId, { ...tracked, run: undefined })
-						const jobNow = readJob(paths, job.id) ?? latest
-						const state = readState(paths, job.id)
-						if (state.activeRun?.runId === runId) {
+		}
+	}
+
+	/** Hold a child this daemon started, and record how its run ended when it exits. */
+	#track(job: ScheduleJob, run: ActiveRun, spawned: SpawnedRun, writes: boolean): void {
+		const paths = this.#o.paths
+		const { runId } = run
+		this.#running.set(runId, {
+			jobId: job.id,
+			runId,
+			folder: job.folder.canonical,
+			writes,
+			run: spawned,
+		})
+		void spawned.exited
+			.then(() =>
+				this.#serializeState(async () => {
+					const tracked = this.#running.get(runId)
+					// A later child of the same run (it was continued) is not this one.
+					if (tracked?.run && tracked.run !== spawned) return
+					if (tracked) this.#running.set(runId, { ...tracked, run: undefined })
+					const jobNow = readJob(paths, job.id) ?? job
+					const state = readState(paths, job.id)
+					if (state.activeRun?.runId === runId) {
+						// Already recorded as waiting; a continued child has its own exit.
+						if (state.activeRun.status === 'awaiting-approval') return
+						const result = readRunResult(paths, job.id, runId)
+						if (!isFinal(result) && (await this.#resumeLost(jobNow, state.activeRun))) return
+						this.#finalize(
+							jobNow,
+							state.activeRun,
+							isFinal(result)
+								? (result as ScheduleRunResult)
+								: {
+										...this.#emptyResult(jobNow, state.activeRun),
+										...(result ?? {}),
+										status: 'interrupted',
+										exitCode: 1,
+										reason: RUN_ENDED_SILENT,
+									},
+							this.#now(),
+						)
+					} else {
+						this.#running.delete(runId)
+						// The job was removed (`remove --force`) while this run went on:
+						// nothing will ever settle it, so its end is written here, where
+						// `prune` finds it.
+						if (!readJob(paths, job.id)) {
 							const result = readRunResult(paths, job.id, runId)
-							this.#finalize(
-								jobNow,
-								state.activeRun,
+							appendRunRecord(
+								paths,
+								job.id,
+								run,
 								isFinal(result)
 									? (result as ScheduleRunResult)
 									: {
-											...this.#emptyResult(jobNow, state.activeRun),
+											...this.#emptyResult(job, run),
 											...(result ?? {}),
 											status: 'interrupted',
 											exitCode: 1,
 											reason: RUN_ENDED_SILENT,
 										},
-								this.#now(),
+								new Date(this.#now()).toISOString(),
 							)
-						} else {
-							this.#running.delete(runId)
-							// The job was removed (`remove --force`) while this run went on:
-							// nothing will ever settle it, so its end is written here, where
-							// `prune` finds it.
-							if (!readJob(paths, job.id)) {
-								const result = readRunResult(paths, job.id, runId)
-								appendRunRecord(
-									paths,
-									job.id,
-									run,
-									isFinal(result)
-										? (result as ScheduleRunResult)
-										: {
-												...this.#emptyResult(latest, run),
-												...(result ?? {}),
-												status: 'interrupted',
-												exitCode: 1,
-												reason: RUN_ENDED_SILENT,
-											},
-									new Date(this.#now()).toISOString(),
-								)
-							}
 						}
-						this.wake()
-					}),
-				)
-				.catch((error: unknown) => {
-					this.#o.log.error('scheduled run exit could not be recorded', {
-						'namzu.schedule.job_id': job.id,
-						'namzu.schedule.run_id': runId,
-						'exception.message': error instanceof Error ? error.message : String(error),
-					})
+					}
 					this.wake()
+				}),
+			)
+			.catch((error: unknown) => {
+				this.#o.log.error('scheduled run exit could not be recorded', {
+					'namzu.schedule.job_id': job.id,
+					'namzu.schedule.run_id': runId,
+					'exception.message': error instanceof Error ? error.message : String(error),
 				})
-		}
+				this.wake()
+			})
 	}
 
 	/** An update of a watched resource was read: decide whether it is news (see `watch.ts`). */
@@ -1872,7 +2181,9 @@ export function spawnFireProcess(options: {
 					request.job.id,
 					'--run',
 					request.runId,
-					'--key',
+					// An older CLI knows no `--resume` and refuses a fire without `--key`, rather
+					// than running the job's prompt again under the same run.
+					request.resume ? '--resume' : '--key',
 					request.key,
 					'--revision',
 					String(request.job.revision),

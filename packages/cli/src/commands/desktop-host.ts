@@ -155,6 +155,7 @@ import { createMemoryHost } from './desktop-host-memory.js'
 import { createDesktopPluginActions } from './desktop-host-plugins.js'
 import { projectPr } from './desktop-host-pr.js'
 import { createDesktopScheduleActions } from './desktop-host-schedule-actions.js'
+import { createDesktopScheduleAsk } from './desktop-host-schedule-ask.js'
 import { migrateLegacyScheduleTask } from './desktop-host-schedule-service.js'
 import { createDesktopScheduleMethods } from './desktop-host-schedule.js'
 import {
@@ -1135,6 +1136,7 @@ export function createDesktopHostExtensions(
 	)
 	const scheduleView = createDesktopScheduleMethods({ pal: () => Boolean(pal()) })
 	if (!pal()) void migrateLegacyScheduleTask(schedulePaths(namzuHomePath())).catch(() => {})
+	const scheduleAsk = createDesktopScheduleAsk({ pal: () => Boolean(pal()) })
 	const scheduleActions = createDesktopScheduleActions({
 		pal: () => Boolean(pal()),
 		config: () => loadConfig({ cwd }),
@@ -2815,6 +2817,8 @@ export function createDesktopHostExtensions(
 		...scheduleView.methods,
 		/** Pause, resume, run now and delete for the Scheduled screen, through the terminal's own lifecycle functions. */
 		...scheduleActions.methods,
+		/** What a waiting scheduled run asks, and the person's answer to it. */
+		...scheduleAsk.methods,
 		/** Marketplaces and plugins for the Customize page: read, show, install, update, remove. */
 		...pluginActions.methods,
 		/** The skills this folder's engine finds, names and tiers only; reads files, runs nothing. */

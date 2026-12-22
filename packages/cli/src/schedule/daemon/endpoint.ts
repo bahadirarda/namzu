@@ -2,19 +2,29 @@
  * The daemon's control endpoint: loopback TCP on an ephemeral port, one
  * newline-delimited JSON request per connection, authenticated by a 32-byte
  * token kept in `daemon/endpoint.json` (0600). The actions are `status`,
- * `reload`, `run-now`, `stop` and `drain-and-restart` — nothing that carries a
- * prompt or runs a tool.
+ * `reload`, `run-now`, `answer`, `stop` and `drain-and-restart`. None carries a
+ * prompt. `answer` is a person's answer to a run that waits for them, naming
+ * exactly what they were shown.
  */
 
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync, rmSync } from 'node:fs'
 import { type Socket, createConnection, createServer } from 'node:net'
 import { writeJsonAtomic } from '../store/atomic.js'
+import type { ParkAnswerRequest } from './daemon.js'
 
 const MAX_MESSAGE = 8_192
 const TIMEOUT_MS = 2_000
+/** An answer is checked against the session log before it is taken. */
+export const ANSWER_TIMEOUT_MS = 15_000
 
-export type EndpointAction = 'status' | 'reload' | 'run-now' | 'stop' | 'drain-and-restart'
+export type EndpointAction =
+	| 'status'
+	| 'reload'
+	| 'run-now'
+	| 'answer'
+	| 'stop'
+	| 'drain-and-restart'
 
 export interface EndpointRecord {
 	readonly v: 1
@@ -30,6 +40,7 @@ export interface EndpointHandlers {
 	status(): Record<string, unknown>
 	reload(): void
 	runNow(jobId: string): { ok: boolean; message: string }
+	answer(request: ParkAnswerRequest): Promise<{ ok: boolean; message: string }>
 	stop(): void
 	drainAndRestart(): void
 }
@@ -37,6 +48,17 @@ export interface EndpointHandlers {
 export interface EndpointServer {
 	readonly port: number
 	close(): Promise<void>
+}
+
+/** The fields of an `answer` request, or `undefined` when any is missing or of another shape. */
+function parkAnswer(request: Record<string, unknown>): ParkAnswerRequest | undefined {
+	const { jobId, runId, park, answer, feedback } = request
+	if (typeof jobId !== 'string' || typeof runId !== 'string' || typeof park !== 'string')
+		return undefined
+	if (answer !== 'approve' && answer !== 'decline' && answer !== 'continue' && answer !== 'abandon')
+		return undefined
+	if (feedback !== undefined && typeof feedback !== 'string') return undefined
+	return { jobId, runId, token: park, answer, ...(feedback ? { feedback } : {}) }
 }
 
 /** Start the endpoint and publish `endpoint.json`. */
@@ -60,7 +82,9 @@ export async function startEndpoint(
 		const deadline = setTimeout(() => socket.destroy(), TIMEOUT_MS)
 		socket.once('close', () => clearTimeout(deadline))
 		let buffered = Buffer.alloc(0)
+		let taken = false
 		socket.on('data', (chunk: Buffer) => {
+			if (taken) return
 			if (buffered.length + chunk.length > MAX_MESSAGE) {
 				socket.destroy()
 				return
@@ -73,7 +97,7 @@ export async function startEndpoint(
 					token?: unknown
 					action?: unknown
 					jobId?: unknown
-				}
+				} & Record<string, unknown>
 				const presented = Buffer.from(typeof request.token === 'string' ? request.token : '')
 				if (presented.length !== expected.length || !timingSafeEqual(presented, expected)) {
 					socket.destroy()
@@ -94,6 +118,20 @@ export async function startEndpoint(
 								? handlers.runNow(request.jobId)
 								: { ok: false, message: 'run-now needs a jobId' }
 						break
+					case 'answer': {
+						const answer = parkAnswer(request)
+						if (!answer) {
+							socket.destroy()
+							return
+						}
+						taken = true
+						clearTimeout(deadline)
+						handlers.answer(answer).then(
+							(said) => socket.end(`${JSON.stringify(said)}\n`),
+							() => socket.destroy(),
+						)
+						return
+					}
 					case 'stop':
 						handlers.stop()
 						response = { ok: true }
@@ -164,7 +202,14 @@ export function readEndpoint(path: string): EndpointRecord | undefined {
 export function callEndpoint(
 	record: EndpointRecord,
 	action: EndpointAction,
-	extra: { readonly jobId?: string } = {},
+	extra: {
+		readonly jobId?: string
+		readonly runId?: string
+		/** `answer` only: the park the person was shown; `token` names the endpoint's own secret. */
+		readonly park?: string
+		readonly answer?: string
+		readonly feedback?: string
+	} = {},
 	timeoutMs = TIMEOUT_MS,
 ): Promise<Record<string, unknown> | undefined> {
 	return new Promise((resolve) => {

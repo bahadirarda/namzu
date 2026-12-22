@@ -61,7 +61,10 @@ const JOB_OPTIONS: readonly ActionFlag[] = [
 		description:
 			'How long the run’s helpers get to save their work before they are stopped, e.g. 30s (0 stops them at once).',
 	},
-	{ flag: '--approval-ttl <time>', description: 'How long a parked call waits for you, e.g. 7d.' },
+	{
+		flag: '--approval-ttl <time>',
+		description: 'How long a call waits for you before it is declined, e.g. 2h (the default).',
+	},
 	{ flag: '--keep-sessions <n>', description: 'How many run conversations to keep.' },
 	{
 		flag: '--pause-after-failures <n>',
