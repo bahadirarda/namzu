@@ -2926,7 +2926,7 @@ export function createDesktopHostExtensions(
 			if (!request) throw new Error('Invalid usage report request.')
 			return buildUsageReport(request, { home: resolveNamzuHome(), clock: systemClock() })
 		},
-		/** What one conversation's changes would commit, and a suggested message; reads, writes nothing. */
+		/** What could be committed here, with one conversation's changes told apart; reads, writes nothing. */
 		[COMMIT_PREVIEW_METHOD]: async (params: Record<string, unknown> = {}) => {
 			const sessionId = params?.sessionId
 			if (
@@ -2938,9 +2938,9 @@ export function createDesktopHostExtensions(
 				params.paths.length > 5000
 			)
 				throw new Error('Invalid commit preview request.')
-			return commit.preview(cwd, params.paths, sessionId)
+			return commit.preview(cwd, params.paths, sessionId, { others: params.others === true })
 		},
-		/** Commits the confirmed files of one conversation, never pushing. */
+		/** Commits the confirmed files, writing a blank message first; never pushes. */
 		[COMMIT_METHOD]: async (params: Record<string, unknown> = {}) => {
 			if (!params || typeof params !== 'object' || Array.isArray(params))
 				throw new Error('Invalid commit request.')
@@ -2951,6 +2951,7 @@ export function createDesktopHostExtensions(
 						paths: Array.isArray(params.paths) ? params.paths : [],
 						message: params.message,
 						fingerprints: params.fingerprints,
+						...(typeof params.sessionId === 'string' ? { sessionId: params.sessionId } : {}),
 					})),
 				}
 			} catch (failure) {

@@ -2519,7 +2519,6 @@ export function App({
 		return changedPaths(receipts)
 	}, [sessionPanelActive, thread.tools])
 	const commitState = commitButtonState({
-		hasChanges: commitPaths.length > 0,
 		trusted: Boolean(project?.trusted),
 		repository: Boolean(git && git.projectId === gitProjectId && git.value),
 		running: thread.running,

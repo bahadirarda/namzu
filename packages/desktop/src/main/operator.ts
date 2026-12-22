@@ -6494,7 +6494,7 @@ export class Operator {
 			})),
 		}
 	}
-	/** What this conversation's changes would commit. Reads only; the host asks the small model once. */
+	/** What could be committed here, with this conversation's changes told apart. Reads only. */
 	async commitPreview(sessionId: string, paths: string[]): Promise<CommitPreviewView | null> {
 		const session = this.namzuConversation(sessionId, 'be committed')
 		const project = this.project(session.view.projectId)
@@ -6505,6 +6505,7 @@ export class Operator {
 		const result = await client.request(COMMIT_PREVIEW_METHOD, {
 			sessionId: session.runtimeSessionId,
 			paths: paths.filter((path) => typeof path === 'string'),
+			others: true,
 		})
 		this.assertConversationAvailable(sessionId)
 		if (project.client !== client) return null
@@ -6534,6 +6535,7 @@ export class Operator {
 				paths: request.paths,
 				message: request.message,
 				fingerprints: request.fingerprints,
+				sessionId: session.runtimeSessionId,
 			},
 			120_000,
 		)

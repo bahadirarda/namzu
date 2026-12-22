@@ -1,6 +1,7 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { useEffect, useRef, useState } from 'react'
 import type {
+	CommitFileView,
 	CommitOutcomeView,
 	CommitPreviewView,
 	CommitRequestView,
@@ -22,9 +23,10 @@ type Stage =
 const STATE_WORD = { modified: 'Changed', added: 'New', deleted: 'Deleted', renamed: 'Renamed' }
 
 /**
- * Commit what this conversation changed: the files, an editable message, and the branch. Nothing is
- * committed until the person presses Commit. The message may come from the small model, which sees
- * only these files' changes; the dialog says so. Namzu never pushes.
+ * Commit changes of the project folder: every changed file, with this conversation's ticked, a
+ * message, and the branch. Nothing is committed until the person presses Commit. A message left
+ * blank is written at that moment by the small model, which sees only the ticked files' changes; the
+ * dialog says so. Namzu never pushes.
  */
 export function CommitDialog({
 	load,
@@ -57,7 +59,8 @@ export function CommitDialog({
 					return
 				}
 				setTicked(new Set(preview.files.map((file) => file.path)))
-				setMessage(preview.suggestedMessage)
+				// An engine that cannot write one later needs the message in the box now.
+				setMessage(preview.writesMessage ? '' : preview.suggestedMessage)
 				setStage({ name: 'ready', preview })
 			},
 			(failure) => {
@@ -71,6 +74,33 @@ export function CommitDialog({
 	}, [])
 	const preview = stage.name === 'ready' ? stage.preview : undefined
 	const model = preview ? commitDialogModel(preview, ticked, message) : undefined
+	const others = preview?.others ?? []
+	const fileRow = (file: CommitFileView) => {
+		const name = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path
+		return (
+			<li key={file.path}>
+				<label>
+					<input
+						type="checkbox"
+						checked={ticked.has(file.path)}
+						disabled={pending}
+						onChange={(event) =>
+							setTicked((all) => {
+								const next = new Set(all)
+								if (event.target.checked) next.add(file.path)
+								else next.delete(file.path)
+								return next
+							})
+						}
+					/>
+					<span className="commit-file-name" title={name}>
+						{name}
+					</span>
+					<span className="commit-file-state">{STATE_WORD[file.state]}</span>
+				</label>
+			</li>
+		)
+	}
 	const commit = async () => {
 		if (!preview || !model?.canCommit || inFlight.current) return
 		inFlight.current = true
@@ -81,7 +111,9 @@ export function CommitDialog({
 				paths: model.paths,
 				message,
 				fingerprints: Object.fromEntries(
-					preview.files.filter((f) => ticked.has(f.path)).map((f) => [f.path, f.fingerprint]),
+					[...preview.files, ...others]
+						.filter((f) => ticked.has(f.path))
+						.map((f) => [f.path, f.fingerprint]),
 				),
 			})
 			if (!mounted.current) return
@@ -121,21 +153,23 @@ export function CommitDialog({
 						{stage.name === 'done' && (
 							<div className="dialog-body">
 								<p data-commit-result>
-									<code>{stage.result.hash}</code> {stage.result.subject}
+									{stage.result.hash && <code>{stage.result.hash}</code>} {stage.result.subject}
 								</p>
 								<p className="commit-note">
 									The totals count this conversation’s edits, so they do not change.
 								</p>
-								<Button
-									type="button"
-									variant="ghost-muted"
-									size="xs"
-									onClick={() => {
-										void copyPlainText(stage.result.hash).then(() => setCopied(true))
-									}}
-								>
-									{copied ? 'Copied' : 'Copy the hash'}
-								</Button>
+								{stage.result.hash && (
+									<Button
+										type="button"
+										variant="ghost-muted"
+										size="xs"
+										onClick={() => {
+											void copyPlainText(stage.result.hash).then(() => setCopied(true))
+										}}
+									>
+										{copied ? 'Copied' : 'Copy the hash'}
+									</Button>
+								)}
 							</div>
 						)}
 						{preview && model && (
@@ -151,42 +185,47 @@ export function CommitDialog({
 									</p>
 								)}
 								{preview.files.length > 0 && (
-									<ul className="commit-files" aria-label="Files to commit">
-										{preview.files.map((file) => (
-											<li key={file.path}>
-												<label>
-													<input
-														type="checkbox"
-														checked={ticked.has(file.path)}
-														disabled={pending}
-														onChange={(event) =>
-															setTicked((all) => {
-																const next = new Set(all)
-																if (event.target.checked) next.add(file.path)
-																else next.delete(file.path)
-																return next
-															})
-														}
-													/>
-													<span className="commit-file-name" title={file.path}>
-														{file.path}
-													</span>
-													<span className="commit-file-state">{STATE_WORD[file.state]}</span>
-												</label>
-											</li>
-										))}
+									<ul
+										className="commit-files"
+										aria-label={
+											others.length > 0 ? 'Changed by this conversation' : 'Files to commit'
+										}
+									>
+										{preview.files.map(fileRow)}
 									</ul>
+								)}
+								{others.length > 0 && (
+									<>
+										<p className="commit-note">
+											{preview.files.length > 0
+												? 'Other changes in this folder'
+												: 'Not changed by this conversation’s edits. Tick what to commit.'}
+										</p>
+										<ul className="commit-files" aria-label="Other changes in this folder">
+											{others.map(fileRow)}
+										</ul>
+									</>
 								)}
 								<label className="commit-message">
 									<span>Message</span>
 									<textarea
 										aria-label="Commit message"
+										aria-describedby={preview.writesMessage ? 'commit-blank-note' : undefined}
+										placeholder={
+											preview.writesMessage ? 'Leave blank to have it written' : undefined
+										}
 										value={message}
 										rows={4}
 										disabled={pending}
 										onChange={(event) => setMessage(event.target.value)}
 									/>
 								</label>
+								{preview.writesMessage && (
+									<p className="commit-note" id="commit-blank-note">
+										A blank message is written when you commit. The small model sees only the ticked
+										files’ changes.
+									</p>
+								)}
 								{preview.messageSource === 'model' && (
 									<p className="commit-note">
 										Suggested by the small model, which saw only these files’ changes.

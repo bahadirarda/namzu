@@ -1,8 +1,8 @@
 /**
  * What the Namzu host says about committing one conversation's changes, read before anything trusts
  * it. The desktop half of `packages/cli/src/commands/desktop-commit.ts`: `namzu/project/commit-preview`
- * says which files would be committed and suggests a message, `namzu/project/commit` commits the
- * files the person confirmed. Desktop never pushes, amends or skips a hook; that is the host's rule.
+ * says what could be committed, `namzu/project/commit` commits the files the person confirmed,
+ * writing a blank message first. Desktop never pushes, amends or skips a hook; that is the host's rule.
  */
 export const COMMIT_PREVIEW_METHOD = 'namzu/project/commit-preview'
 export const COMMIT_METHOD = 'namzu/project/commit'
@@ -12,13 +12,22 @@ export type CommitFileState = 'modified' | 'added' | 'deleted' | 'renamed'
 export interface CommitFileView {
 	path: string
 	state: CommitFileState
+	/** Where a renamed file was; it is committed together with the new name. */
+	oldPath?: string
 	/** What the file held when it was previewed; sent back so a file changed since is refused. */
 	fingerprint: string
 }
 
 export interface CommitPreviewView {
+	/** The conversation's own changed files. */
 	files: CommitFileView[]
-	/** Changes git sees that this conversation did not make: not included. */
+	/** The folder's other changed files; absent from a host that cannot list them. */
+	others?: CommitFileView[]
+	/** Changed files the host did not list. */
+	unlisted?: number
+	/** The host writes a blank message at commit time. */
+	writesMessage?: boolean
+	/** Changes git sees that this conversation did not make. */
 	otherDirty: number
 	/** Files left out because their name says they may hold a secret. */
 	skippedSecrets: number
@@ -62,25 +71,34 @@ function line(value: unknown, max: number): string | undefined {
 const count = (value: unknown): number =>
 	typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1e9 ? value : 0
 
-export function readCommitPreview(value: unknown): CommitPreviewView | undefined {
-	if (!isRecord(value) || !Array.isArray(value.files)) return undefined
+function commitFiles(value: unknown): CommitFileView[] {
 	const files: CommitFileView[] = []
-	for (const item of value.files.slice(0, MAX_FILES)) {
+	if (!Array.isArray(value)) return files
+	for (const item of value.slice(0, MAX_FILES)) {
 		if (!isRecord(item)) continue
 		const path = line(item.path, 1024)
+		const oldPath = line(item.oldPath, 1024)
 		const fingerprint = line(item.fingerprint, 128)
 		const state = item.state
 		if (!path || !fingerprint) continue
 		if (state !== 'modified' && state !== 'added' && state !== 'deleted' && state !== 'renamed')
 			continue
-		files.push({ path, state, fingerprint })
+		files.push({ path, state, ...(oldPath ? { oldPath } : {}), fingerprint })
 	}
+	return files
+}
+
+export function readCommitPreview(value: unknown): CommitPreviewView | undefined {
+	if (!isRecord(value) || !Array.isArray(value.files)) return undefined
 	const suggestedMessage = line(value.suggestedMessage, MAX_TEXT)
 	if (suggestedMessage === undefined) return undefined
 	const branch = value.branch === null ? null : (line(value.branch, 255) ?? null)
 	const blocker = line(value.blocker, 300)
 	return {
-		files,
+		files: commitFiles(value.files),
+		...(Array.isArray(value.others) ? { others: commitFiles(value.others) } : {}),
+		...(count(value.unlisted) > 0 ? { unlisted: count(value.unlisted) } : {}),
+		...(value.writesMessage === true ? { writesMessage: true } : {}),
 		otherDirty: count(value.otherDirty),
 		skippedSecrets: count(value.skippedSecrets),
 		...(count(value.skippedLocalSettings) > 0
@@ -103,6 +121,7 @@ export function readCommitOutcome(value: unknown): CommitOutcomeView | undefined
 	if (value.ok !== true) return undefined
 	const hash = line(value.hash, 64)
 	const subject = line(value.subject, 500)
-	if (!hash || subject === undefined || !/^[0-9a-f]+$/i.test(hash)) return undefined
+	// An empty hash is a commit that was made but could not be read back.
+	if (hash === undefined || subject === undefined || !/^[0-9a-f]*$/i.test(hash)) return undefined
 	return { ok: true, hash, subject }
 }

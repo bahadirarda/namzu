@@ -2240,8 +2240,8 @@ export interface DesktopApi {
 	 */
 	usageReport?(projectId: string, days: number, groupBy: UsageGroupBy): Promise<UsageReport | null>
 	/**
-	 * Which of the conversation's changed files would be committed, with a suggested message; null
-	 * where the engine cannot say. Reads only. `paths` are the files the conversation changed.
+	 * The folder's changed files, the conversation's own told apart; null when this engine or folder
+	 * cannot commit.
 	 */
 	commitPreview?(sessionId: string, paths: string[]): Promise<CommitPreviewView | null>
 	/** Commits the confirmed files of one conversation. Never pushes; a refusal carries git's own words. */
