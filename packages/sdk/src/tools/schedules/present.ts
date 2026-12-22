@@ -43,6 +43,10 @@ export function presentScheduleCall(input: {
 			return activity(`Delete scheduled job · ${oneLine(input.job)}`)
 		case 'note':
 			return activity(`Note for scheduled job · ${oneLine(input.job)}`)
+		case 'run':
+			return activity(`Run scheduled job now · ${oneLine(input.job)}`)
+		case 'history':
+			return activity(`Read runs of scheduled job · ${oneLine(input.job)}`)
 		default:
 			return activity('Scheduled jobs')
 	}

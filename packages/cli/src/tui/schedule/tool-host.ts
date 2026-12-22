@@ -18,6 +18,7 @@ import {
 	type ScheduleJobDraft,
 	type ScheduleJobPreview,
 	type ScheduleJobSummary,
+	type ScheduleRunSummary,
 	type ScheduleSpec,
 	type ScheduleToolHost,
 	type ScheduleUpdateRequest,
@@ -50,7 +51,8 @@ import {
 	describeChanges,
 	permissionsChanged,
 } from '../../schedule/changes.js'
-import { pauseJob } from '../../schedule/commands/lifecycle.js'
+import { pauseJob, queueRunNow, runNowRefusal } from '../../schedule/commands/lifecycle.js'
+import { callEndpoint, readEndpoint } from '../../schedule/daemon/endpoint.js'
 import { callsCount } from '../../schedule/fire/calls.js'
 import { gateRefusal } from '../../schedule/gate.js'
 import { type SchedulePaths, schedulePaths } from '../../schedule/paths.js'
@@ -135,6 +137,11 @@ function canonicalCwd(cwd: string): string {
 	} catch {
 		return resolve(cwd)
 	}
+}
+
+async function schedulerAnswers(paths: SchedulePaths): Promise<boolean> {
+	const endpoint = readEndpoint(paths.endpoint)
+	return endpoint ? (await callEndpoint(endpoint, 'status')) !== undefined : false
 }
 
 /** A private scheduler workspace has no project config, even if a file appears in it. */
@@ -630,6 +637,17 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 		at: note.at,
 		sticky: note.sticky,
 	})
+	const noScheduler = (name: string) =>
+		`No schedule service is answering. Run it from a terminal: namzu schedule run ${name}`
+	/** The same refusal in the words of the screen: the app has no terminal to point at. */
+	const forSurface = (message: string, name: string) => {
+		if (ui.surface !== 'desktop') return message
+		if (message === noScheduler(name))
+			return 'Nothing is answering for scheduled tasks right now. Turn on “Run scheduled tasks in the background” in Settings.'
+		if (message.includes('namzu schedule confirm'))
+			return `${name} is waiting to be confirmed. Confirm it on its page under Scheduled tasks.`
+		return message
+	}
 	return {
 		// The job stores the grant, the fire enforces it, and the
 		// confirmation shows it line by line, so the model may propose one.
@@ -969,6 +987,66 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 				signal,
 			)
 			return answer.kind === 'answer' && answer.selectedOptionIds.includes('yes')
+		},
+
+		async confirmRun(job, signal) {
+			const target = findJob(paths(), job.name)
+			// Said before asking: a question about a run that cannot start would be a wasted one.
+			const refusal =
+				runNowRefusal(paths(), target) ??
+				((await schedulerAnswers(paths())) ? undefined : noScheduler(target.name))
+			if (refusal) throw new Error(forSurface(refusal, target.name))
+			const answer = await ui.ask(
+				{
+					questionId: `schedule-run:${job.name}`,
+					question: visibleScheduleMessage(
+						`Run the scheduled job "${job.name}" (in ${job.folder}) once, now? The model asked. It runs on its own with the permissions you confirmed; its schedule stays as it is.`,
+					),
+					header: 'Proposed by the model',
+					options: [
+						{ id: 'no', label: 'No', description: 'Do not run it' },
+						{ id: 'yes', label: 'Run it now', description: '' },
+					],
+					multiSelect: false,
+					allowFreeText: false,
+				},
+				signal,
+			)
+			return answer.kind === 'answer' && answer.selectedOptionIds.includes('yes')
+		},
+
+		async runNow(ref) {
+			const job = findJob(paths(), ref)
+			const answer = await queueRunNow(paths(), job)
+			if (!answer.ok) throw new Error(forSurface(answer.message, job.name))
+			return {
+				message: `"${job.name}" is queued to run now. It has not finished; its result will be in its history.`,
+			}
+		},
+
+		async history(ref, options) {
+			const job = findJob(paths(), ref)
+			// As in `list`: another folder's run words stay out of this session's context.
+			const here = job.folder.canonical === canonicalCwd(ui.cwd())
+			return foldHistory(readHistory(paths(), job.id))
+				.flatMap((record): ScheduleRunSummary[] => {
+					if (record.kind !== 'run') return []
+					// Counts only: what was refused and why may quote the other folder's files.
+					const calls = callsCount({
+						refusedCalls: record.refusedCalls?.count,
+						failedCalls: record.failedCalls?.count,
+					})
+					return [
+						{
+							startedAt: record.startedAt,
+							...(record.endedAt ? { endedAt: record.endedAt } : {}),
+							status: calls ? `${record.status} (${calls})` : record.status,
+							...(here && record.summary ? { summary: sanitizeLine(record.summary, 300) } : {}),
+							...(here && record.reason ? { reason: sanitizeLine(record.reason, 300) } : {}),
+						},
+					]
+				})
+				.slice(0, options.limit)
 		},
 
 		async pause(ref) {

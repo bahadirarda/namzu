@@ -373,26 +373,27 @@ async function abandonRemovedPark(
  * The job's confirmation must still hold, so an unconfirmed or changed job cannot be started this
  * way; one switched off or finished can, up to its end date.
  */
+/** Why a run cannot be asked for now, or `undefined` when nothing in the job itself stands in the way. */
+export function runNowRefusal(paths: SchedulePaths, job: ScheduleJob): string | undefined {
+	if (!startableByHand(job) || !confirmationHolds(job)) {
+		return `${job.name} is not confirmed; confirm it with \`namzu schedule confirm ${job.name}\``
+	}
+	if (pastEndDate(job)) return pastEndMessage(job)
+	const state = readState(paths, job.id)
+	if (state.activeRun) {
+		return `${job.name} already has a run ${state.activeRun.status === 'awaiting-approval' ? 'waiting for approval' : 'in progress'}`
+	}
+	return undefined
+}
+
 export async function queueRunNow(
 	paths: SchedulePaths,
 	ref: string | ScheduleJob,
 ): Promise<JobStepResult> {
 	try {
 		const job = typeof ref === 'string' ? findJob(paths, ref) : ref
-		if (!startableByHand(job) || !confirmationHolds(job)) {
-			return {
-				ok: false,
-				message: `${job.name} is not confirmed; confirm it with \`namzu schedule confirm ${job.name}\``,
-			}
-		}
-		if (pastEndDate(job)) return { ok: false, message: pastEndMessage(job) }
-		const state = readState(paths, job.id)
-		if (state.activeRun) {
-			return {
-				ok: false,
-				message: `${job.name} already has a run ${state.activeRun.status === 'awaiting-approval' ? 'waiting for approval' : 'in progress'}`,
-			}
-		}
+		const refusal = runNowRefusal(paths, job)
+		if (refusal) return { ok: false, message: refusal }
 		const endpoint = readEndpoint(paths.endpoint)
 		const answer = endpoint ? await callEndpoint(endpoint, 'run-now', { jobId: job.id }) : undefined
 		if (!answer) {
