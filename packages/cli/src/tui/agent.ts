@@ -2354,7 +2354,7 @@ export interface AgentSession {
 	 */
 	readonly configNotices: readonly string[]
 	/**
-	 * Save an operator note (`#note`, `/memory add`) as a typed memory file in
+	 * Save an operator note (`/memory add`) as a typed memory file in
 	 * this session's stored memory, default type `project`. A refused session
 	 * has it too once the folder's saved data opened. Absent only where no store
 	 * could be opened; the note is then refused, never written into the
@@ -4011,7 +4011,7 @@ export async function createAgentSession(
 	}
 	// From here on this folder's stored memory is open, so a session refused
 	// below (no provider, an account to sign in again, plugins that would not
-	// load) still saves a `#note` where a working session would: plain files
+	// load) still saves a note where a working session would: plain files
 	// under the Namzu home, no provider needed. Never the repository's file.
 	const refuse = (hint: string, kind?: 'invocation' | 'environment', raw?: string): AgentSession =>
 		emptySession(hint, kind, raw, {
@@ -13347,7 +13347,7 @@ function emptySession(
 }
 
 /**
- * `#note` and `/memory add` for a refused session: the same typed store under
+ * `/memory add` for a refused session: the same typed store under
  * `projects/<slug>/memory` a working session saves to, opened on first use.
  */
 function storedNoteSaver(

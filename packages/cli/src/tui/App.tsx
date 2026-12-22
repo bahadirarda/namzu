@@ -15861,7 +15861,7 @@ function AppBody({
 		},
 	}
 
-	// `#note` and `/memory add`: a typed memory file in the session's stored
+	// `/memory add`: a typed memory file in the session's stored
 	// memory under the Namzu home, default type `project`. A session refused
 	// for want of a provider still has that store. Where no store is open, the
 	// note is refused: a person's note never lands in the repository's
@@ -16174,10 +16174,9 @@ function AppBody({
 				!parkedForPerson.spentAllowance &&
 				meta.source === 'composer' &&
 				!attachments?.length &&
-				!value.trimStart().startsWith('/') &&
-				// `!` and `#` are the operator acting directly, not an answer.
+				parseSlash(value) === null &&
+				// A `!` line is the operator acting directly, not an answer.
 				shellEscapeCommand(value) === null &&
-				!value.startsWith('#') &&
 				phase === 'ready' &&
 				state === 'idle' &&
 				!abortRef.current
@@ -16201,7 +16200,7 @@ function AppBody({
 				}
 			}
 			// The operator moved on; a parked turn is still there for /resume.
-			if (!(handoffParkRef.current && value.trimStart().startsWith('/'))) setHandoffPark(null)
+			if (!(handoffParkRef.current && parseSlash(value) !== null)) setHandoffPark(null)
 			autoResumeAttemptRef.current = 0
 			signInAutoResumesRef.current = 0
 			selfMendingPauseRowRef.current.forget()
@@ -16221,29 +16220,13 @@ function AppBody({
 			// What the model wrote is never the operator acting. A loop the model
 			// made (`session_loop`) fires this path on a timer, for up to a week,
 			// after one review of its creation — so its text must not reach the
-			// host-side meanings of `/`, `!`, `#` or a model switch: `!` runs on
-			// the host outside the sandbox with no review, and `#` writes memory
-			// every later turn reads. It is sent as the prompt it looks like.
+			// host-side meanings of `/` or `!`: `!` runs on the host outside the
+			// sandbox with no review. It is sent as the prompt it looks like.
 			const operatorText = meta.source !== 'model-loop' && meta.source !== 'launch-message'
 			const selectionIntent =
 				operatorText && !attachments?.length ? parseModelSelectionIntent(value) : undefined
 			if (selectionIntent) {
 				void selectModelIntent(selectionIntent.query)
-				return
-			}
-			// `#` remembers, `!` runs — neither is a prompt. Both are the
-			// operator acting directly, the way other coding agents spell it,
-			// and both leave a row the model reads on its next turn.
-			if (operatorText && value.startsWith('#') && value.slice(1).trim().length > 0) {
-				if (palDefinitionRef.current) {
-					pushMessage(
-						'system',
-						'Host project memory shortcuts are unavailable in Pal chat. Ask the Pal to keep the note in its own computer.',
-					)
-					return
-				}
-				const note = value.slice(1).trim()
-				void rememberProjectNote(note)
 				return
 			}
 			// Whether a reply, or a `!` command, is in progress, so a command typed now
@@ -17540,7 +17523,7 @@ function AppBody({
 								'system',
 								plugin
 									? pluginDetails(plugin)
-									: `Plugin "${slash.name}" is not loaded in this conversation. Use /plugins to inspect availability.`,
+									: `Plugin "${slash.name}" is not loaded in this conversation. Use /plugin to inspect availability.`,
 							)
 						} else if (slash.list && (plugins.length === 0 || !session)) {
 							pushMessage('system', emptyPluginReport(ctx.plugins, ctx.cwd))

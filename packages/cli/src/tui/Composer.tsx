@@ -80,6 +80,7 @@ import {
 	type SlashCommand,
 	argumentHintFor,
 	matchSlashCommands,
+	parseSlash,
 } from './slashCommands.js'
 import {
 	capChoiceLines,
@@ -382,10 +383,10 @@ export type ComposerSubmitMode = 'submit' | 'queue'
  * - `command-picker`: a command a picker or menu re-entered through the command path.
  * - `operator-loop`: a `/loop` the operator made, firing.
  * - `model-loop`: a loop the model made with `session_loop`, firing. Its text
- *   is always a plain prompt: never a `/` command, a `!` shell line, a `#`
- *   memory note or a model switch, and never an entry in composer history.
+ *   is always a plain prompt: never a `/` command or a `!` shell line, and
+ *   never an entry in composer history.
  * - `launch-message`: the `--message` text of this launch, sent once. Like a loop's text it is a
- *   plain prompt (a leading `/`, `!` or `#` is not a command), but it is the operator's own
+ *   plain prompt (a leading `/` or `!` is not a command), but it is the operator's own
  *   words, so it is kept in history.
  */
 export type SubmitSource =
@@ -457,7 +458,7 @@ const SUGGESTION_FURNITURE_ROWS = 12
 // hand an unbounded string to Ink's wrapping engine. The bounded view follows
 // the real cursor rather than assuming every edit happens at the end.
 const COMPOSER_DISPLAY_CODE_UNITS = 2048
-const COMPOSER_DISPLAY_LINES = 8
+const COMPOSER_DISPLAY_LINES = 10
 const graphemeSegmenter = new Intl.Segmenter(undefined, {
 	granularity: 'grapheme',
 })
@@ -2025,7 +2026,7 @@ export function Composer({
 				leftGestureRef.current.noteSent()
 				// A draft set aside comes back once the message in its place is sent.
 				const stashed = stashRef.current
-				if (stashed && !message.startsWith('/')) {
+				if (stashed && parseSlash(message) === null) {
 					stashRef.current = null
 					restoreDraft(stashed)
 					onFooterNotice?.({
@@ -2043,7 +2044,7 @@ export function Composer({
 				// A slash or `!` line is a command, not a message: it runs on its own
 				// and leaves the reply alone.
 				const typed = valueRef.current.trim()
-				const isCommand = shellRef.current || typed.startsWith('/')
+				const isCommand = shellRef.current || parseSlash(typed) !== null
 				if (turnActive) submit('submit')
 				if (!(turnActive && isCommand)) onSendNow()
 				return

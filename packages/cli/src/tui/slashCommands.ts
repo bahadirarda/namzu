@@ -1194,6 +1194,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'settings',
+		discoverable: false,
 		modelRun: 'never',
 		immediate: (args) => args.length > 0,
 		description: 'View or change model, reasoning and permissions.',
@@ -1539,9 +1540,11 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		},
 	},
 	{
-		// Today the same copy as /branch. The name is kept for copying the
-		// conversation into a new background session, which will replace this.
+		// Today the same copy as /branch, so only /branch is listed. The name is
+		// kept for copying the conversation into a new background session, which
+		// will replace this.
 		name: 'fork',
+		discoverable: false,
 		argumentSpec: {},
 		modelRun: 'confirm',
 		// Changes which conversation is open, so it never runs over a reply: it is
@@ -1600,6 +1603,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'undo',
+		discoverable: false,
 		modelRun: 'confirm',
 		help: { usage: ['/undo'], details: ['Same as /rewind.'] },
 		description: 'Same as /rewind.',
@@ -1607,6 +1611,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'checkpoint',
+		discoverable: false,
 		modelRun: 'confirm',
 		help: { usage: ['/checkpoint'], details: ['Same as /rewind.'] },
 		description: 'Same as /rewind.',
@@ -1810,7 +1815,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		help: {
 			usage: ['/plugin', '/plugin list', '/plugin <name>'],
 			details: [
-				'One screen with three tabs: Installed (tool servers, plugins and skills), Errors (what failed to load) and Stats (what each skill costs the listing and how often it ran). ←/→ switch tabs and Esc closes. Space turns the selected plugin on or off for this conversation; Enter opens a row, and a plugin there can also be kept enabled or disabled after restart. Changes wait until the current reply has finished. Plugin loading must first be enabled in configuration. /plugins is the same command.',
+				'One screen with three tabs: Installed (tool servers, plugins and skills), Errors (what failed to load) and Stats (what each skill costs the listing and how often it ran). ←/→ switch tabs and Esc closes. Space turns the selected plugin on or off for this conversation; Enter opens a row, and a plugin there can also be kept enabled or disabled after restart. Changes wait until the current reply has finished. Plugin loading must first be enabled in configuration.',
 			],
 		},
 		action: (_ctx, args) =>
@@ -1828,6 +1833,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'plugins',
+		discoverable: false,
 		argumentSpec: { choices: ['list'] },
 		modelRun: 'never',
 		immediate: true,
@@ -2528,6 +2534,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'orchestrate',
+		discoverable: false,
 		argumentSpec: onOff,
 		modelRun: 'confirm',
 		immediate: true,
