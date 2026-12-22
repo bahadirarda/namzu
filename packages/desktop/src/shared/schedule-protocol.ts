@@ -37,6 +37,14 @@ export interface ScheduleLastRunAnswer {
 	reason?: string
 }
 
+/** What keeps a task that is switched on from doing its work. */
+export interface ScheduleBlockedAnswer {
+	/** The folder's Namzu settings changed, its watch is on hold, or its check cannot start. */
+	kind: 'settings' | 'watch' | 'gate'
+	/** What changed, or why, in one line. */
+	detail?: string
+}
+
 export interface ScheduleJobSummaryAnswer {
 	id: string
 	name: string
@@ -48,6 +56,10 @@ export interface ScheduleJobSummaryAnswer {
 	workspace?: 'none'
 	kind?: 'script' | 'script+agent'
 	gated?: true
+	/** Set when the task cannot do its work until something is put right. */
+	blocked?: ScheduleBlockedAnswer
+	/** A task waiting for its first confirmation that was made with the app's form. */
+	form?: true
 	/** What the task itself asks to be told about; absent from an older engine. */
 	notify?: { finished: boolean; failed: boolean; awaitingApproval: boolean }
 	nextFireAt?: string
@@ -279,6 +291,9 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 	const activeSession = sessionIdText(active?.sessionId)
 	const handoff = text(active?.handoff, 300)
 	const notify = record(r.notify)
+	const blocked = record(r.blocked)
+	const blockedKind = (['settings', 'watch', 'gate'] as const).find((v) => v === blocked?.kind)
+	const blockedDetail = text(blocked?.detail, 300)
 	return {
 		id: r.id,
 		name,
@@ -292,6 +307,10 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 		...(r.workspace === 'none' ? { workspace: 'none' as const } : {}),
 		...(r.kind === 'script' || r.kind === 'script+agent' ? { kind: r.kind } : {}),
 		...(r.gated === true ? { gated: true as const } : {}),
+		...(blockedKind
+			? { blocked: { kind: blockedKind, ...(blockedDetail ? { detail: blockedDetail } : {}) } }
+			: {}),
+		...(r.form === true ? { form: true as const } : {}),
 		...(notify
 			? {
 					notify: {

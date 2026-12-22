@@ -44,6 +44,7 @@ import {
 	type ScheduleSort,
 	type ScheduleTemplate,
 	WEEKDAYS,
+	blockedNotice,
 	controlsFor,
 	createProblem,
 	cronFor,
@@ -1231,6 +1232,7 @@ function DetailPage({
 		job.lastRun?.runId,
 		job.activeRun?.status,
 		job.nextFireAt,
+		job.blocked?.kind,
 	])
 	useEffect(() => {
 		void fingerprint
@@ -1272,6 +1274,7 @@ function DetailPage({
 	const last = runs[0]
 	const rows = (history?.entries ?? []).map((entry) => historyRow(entry, now))
 	const heldBanner = job.state === 'held'
+	const blocked = blockedNotice(job)
 	return (
 		<section className="schedule-detail" aria-label={`${job.name} details`}>
 			<button type="button" className="schedule-back" onClick={onBack}>
@@ -1314,6 +1317,17 @@ function DetailPage({
 					<button type="button" className="schedule-secondary" onClick={() => onReview(job)}>
 						Review and confirm
 					</button>
+				</output>
+			)}
+			{blocked && (
+				<output className="schedule-banner">
+					<TriangleAlertIcon aria-hidden="true" />
+					<span className="schedule-banner-text">{blocked.banner}</span>
+					{blocked.review && (
+						<button type="button" className="schedule-secondary" onClick={() => onReview(job)}>
+							Review and confirm
+						</button>
+					)}
 				</output>
 			)}
 			{failure && (

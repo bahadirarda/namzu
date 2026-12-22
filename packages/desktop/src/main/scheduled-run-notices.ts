@@ -19,14 +19,56 @@ export interface ScheduledRunNotice {
 	at: number
 }
 
-/** What is remembered between launches: where the last look stopped, and the runs already told. */
+/** What is remembered between launches: where the last look stopped, and what was already told. */
 export interface ScheduledNoticeMemory {
 	/** Epoch ms: runs that ended before this were told, or were already over when Namzu first looked. */
 	mark: number
 	seen: string[]
+	/** The ways tasks stood stopped at the last look, as `<job id>:<kind>`; absent from an older app. */
+	stopped?: string[]
 }
 
 const SEEN_MAX = 200
+const STOPPED_MAX = 1_000
+
+/** A way a task can stop doing its work with no run to tell it: news once, when it begins. */
+interface TaskStop {
+	id: string
+	kind: ScheduledNoticeKind
+	text: string
+	/** The task's "Tell me when it fails" switch can silence it. */
+	optional: boolean
+}
+
+function stopsOf(job: ScheduleJobSummaryAnswer): TaskStop[] {
+	const stops: TaskStop[] = []
+	const stop = (id: string, kind: ScheduledNoticeKind, text: string, optional = false) =>
+		stops.push({ id, kind, text, optional })
+	if (job.state === 'held')
+		stop('held', 'needs-you', 'Was changed outside Namzu and is held. Confirm it again.')
+	// A task the person just made with the form is in front of them.
+	if (job.state === 'pending-confirmation' && !job.form)
+		stop('confirm', 'needs-you', 'Is waiting for you to confirm it before it can run.')
+	if (job.state === 'paused') {
+		if (job.pausedBy === 'auto-failure-streak')
+			stop('failures', 'failed', 'Switched itself off after several failures in a row.', true)
+		if (job.pausedBy === 'auto-event-rate')
+			stop('events', 'failed', 'Switched itself off: what it watches changed too often.', true)
+		if (job.pausedBy === 'run') stop('self', 'needs-you', 'One of its runs switched it off.', true)
+	}
+	if (job.state === 'active') {
+		if (job.blocked?.kind === 'settings')
+			stop(
+				'settings',
+				'needs-you',
+				'Cannot run: its folder’s settings changed. Review and confirm it.',
+			)
+		if (job.blocked?.kind === 'watch') stop('watch', 'failed', 'Its watch is on hold.', true)
+		if (job.blocked?.kind === 'gate')
+			stop('gate', 'failed', 'Its check cannot start, so it is not running.', true)
+	}
+	return stops
+}
 /** More runs than this at once are told as one line: the app shows one notice at a time. */
 export const GROUP_AFTER = 1
 
@@ -89,6 +131,8 @@ export interface ScheduledNoticeHost {
 export class ScheduledRunNotices {
 	private memory: ScheduledNoticeMemory | undefined
 	private busy = false
+	/** Whether this launch has looked once: what stood stopped before it is not news to the system. */
+	private looked = false
 
 	constructor(private readonly host: ScheduledNoticeHost) {}
 
@@ -113,7 +157,29 @@ export class ScheduledRunNotices {
 		const seen = new Set(memory.seen)
 		const found: ScheduledRunNotice[] = []
 		let mark = memory.mark
+		// The first look at task states, ever or since an update, only records them.
+		const quiet = first || memory.stopped === undefined
+		const stopped = new Set(memory.stopped)
 		for (const job of jobs) {
+			const stands = stopsOf(job)
+			const standing = new Set(stands.map((stop) => `${job.id}:${stop.id}`))
+			for (const stop of stands) {
+				const entry = `${job.id}:${stop.id}`
+				if (quiet || stopped.has(entry)) continue
+				if (stop.optional && job.notify?.failed === false) continue
+				found.push({
+					key: `state:${entry}:${this.host.now()}`,
+					kind: stop.kind,
+					jobName: job.name,
+					text: stop.text,
+					// Found as the app opened: told in the app, not as a system notification.
+					at: this.looked ? this.host.now() : 0,
+				})
+			}
+			// A job that left a state may stop that way again; a job not listed now is left as it was.
+			for (const entry of stopped)
+				if (entry.startsWith(`${job.id}:`) && !standing.has(entry)) stopped.delete(entry)
+			for (const entry of standing) stopped.add(entry)
 			const waiting = job.activeRun?.status === 'awaiting-approval' ? job.activeRun : undefined
 			if (waiting) {
 				const key = `wait:${job.id}:${waiting.sessionId ?? ''}`
@@ -143,7 +209,15 @@ export class ScheduledRunNotices {
 			if (ended > mark || !seen.has(key)) {
 				const said = runSentence(last.status, last.refusedCalls)
 				const fresh = !first && ended > memory.mark && !seen.has(key)
-				if (said && fresh && !(parked && said.kind === 'needs-you') && wanted(job, last.status))
+				// A run stopped at changed settings is told by the task's own notice.
+				const told = last.status === 'blocked-config' && job.blocked?.kind === 'settings'
+				if (
+					said &&
+					fresh &&
+					!told &&
+					!(parked && said.kind === 'needs-you') &&
+					wanted(job, last.status)
+				)
 					found.push({
 						key,
 						...said,
@@ -159,8 +233,14 @@ export class ScheduledRunNotices {
 		const next: ScheduledNoticeMemory = {
 			mark: first ? memory.mark : mark,
 			seen: [...seen].slice(-SEEN_MAX),
+			stopped: [...stopped].slice(-STOPPED_MAX),
 		}
-		const changed = first || next.mark !== memory.mark || next.seen.length !== memory.seen.length
+		const changed =
+			first ||
+			next.mark !== memory.mark ||
+			next.seen.length !== memory.seen.length ||
+			JSON.stringify(next.stopped) !== JSON.stringify(memory.stopped)
+		this.looked = true
 		this.memory = next
 		if (changed) this.host.save(next)
 		if (found.length > 0) this.host.deliver(found)
@@ -170,6 +250,15 @@ export class ScheduledRunNotices {
 /** The notices a person sees for one look: each alone, or one line when many came while away. */
 export function groupNotices(notices: readonly ScheduledRunNotice[]): ScheduledRunNotice[] {
 	if (notices.length <= GROUP_AFTER) return [...notices]
+	// News of one task stays that task's: where it stands says more than how its last run ended.
+	const tasks = new Set(notices.map((n) => n.jobName))
+	if (tasks.size === 1) {
+		const best =
+			notices.find((n) => n.key.startsWith('state:')) ??
+			notices.find((n) => n.kind === 'needs-you') ??
+			notices[notices.length - 1]
+		return best ? [best] : []
+	}
 	const failed = notices.some((n) => n.kind === 'failed')
 	const needs = notices.some((n) => n.kind === 'needs-you')
 	return [
@@ -177,7 +266,7 @@ export function groupNotices(notices: readonly ScheduledRunNotice[]): ScheduledR
 			key: `group:${notices.map((n) => n.key).join('|')}`,
 			kind: failed ? 'failed' : needs ? 'needs-you' : 'finished',
 			jobName: '',
-			text: `${notices.length} scheduled tasks have news.`,
+			text: `${tasks.size} scheduled tasks have news.`,
 			at: Math.max(...notices.map((n) => n.at)),
 		},
 	]

@@ -3747,6 +3747,7 @@ export class Operator {
 			event.kind !== 'extension-file-opened' &&
 			event.kind !== 'tab-command' &&
 			event.kind !== 'show-conversation' &&
+			event.kind !== 'show-scheduled-task' &&
 			event.kind !== 'scheduled-run-notice' &&
 			event.kind !== 'pending-entry' &&
 			event.kind !== 'folder-chosen' &&

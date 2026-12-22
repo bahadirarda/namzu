@@ -1141,8 +1141,8 @@ const bringBack = new BringBack(() =>
 )
 // The pill is made when operator exists; events that arrive before then have nothing to show.
 const working: { pill?: WorkingPill; replies?: ScreenReplies; bar?: ControlBar } = {}
-/** A notification was clicked: bring a window forward and show that conversation. */
-function showConversationFromNotice(sessionId: string): void {
+/** A notification was clicked: bring a window forward and show that conversation or task. */
+function showConversationFromNotice(sessionId: string, task?: string): void {
 	const open = new Map(windows.entries())
 	// A click normally arrives with no window focused, so prefer a window that already has the
 	// conversation as a tab, then the focused one, then any.
@@ -1160,10 +1160,15 @@ function showConversationFromNotice(sessionId: string): void {
 	if (target.isMinimized()) target.restore()
 	target.show()
 	target.focus()
-	// A scheduled run with no conversation only brings a window forward.
-	if (!sessionId) return
+	// News with no conversation opens its scheduled task, or only brings a window forward.
+	if (!sessionId && !task) return
 	try {
-		target.webContents.send('namzu:event', { kind: 'show-conversation', sessionId })
+		target.webContents.send(
+			'namzu:event',
+			sessionId
+				? { kind: 'show-conversation', sessionId }
+				: { kind: 'show-scheduled-task', name: task },
+		)
 	} catch (error) {
 		diagnostics.record('renderer_failed', { error })
 	}
@@ -1221,7 +1226,7 @@ const notices = new SystemNotices({
 		}
 	},
 	projectName: (id): string | undefined => operator.projectNameOf(id),
-	open: (id) => showConversationFromNotice(id),
+	open: (id, task) => showConversationFromNotice(id, task),
 })
 // What a scheduled task's run leaves in the scheduler's records becomes one notice per run: the
 // app's own scheduler and the background service write the same records. Looked at every half
@@ -1238,11 +1243,14 @@ function startScheduledRunNotices(): void {
 		load: () => {
 			try {
 				const saved: unknown = JSON.parse(readFileSync(file, 'utf8'))
-				const record = saved as { mark?: unknown; seen?: unknown }
+				const record = saved as { mark?: unknown; seen?: unknown; stopped?: unknown }
 				if (typeof record.mark !== 'number' || !Array.isArray(record.seen)) return undefined
+				const texts = (list: unknown[]) =>
+					list.filter((item): item is string => typeof item === 'string')
 				return {
 					mark: record.mark,
-					seen: record.seen.filter((item): item is string => typeof item === 'string'),
+					seen: texts(record.seen),
+					...(Array.isArray(record.stopped) ? { stopped: texts(record.stopped) } : {}),
 				}
 			} catch {
 				return undefined
@@ -1289,6 +1297,7 @@ function startScheduledRunNotices(): void {
 					title: notice.jobName || 'Scheduled tasks',
 					body: notice.text,
 					...(notice.sessionId ? { sessionId: notice.sessionId } : {}),
+					...(notice.jobName ? { task: notice.jobName } : {}),
 				})
 			}
 		},

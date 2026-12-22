@@ -1292,6 +1292,8 @@ export type DesktopEvent = (
 	| { kind: 'tab-command'; command: TabCommand }
 	/** A system notification was clicked: show this conversation; only the focused window gets it. */
 	| { kind: 'show-conversation'; sessionId: string }
+	/** A notification about a scheduled task, with no conversation, was clicked. */
+	| { kind: 'show-scheduled-task'; name: string }
 	/**
 	 * A scheduled task's run ended or stopped for the person. One per run; the window shows it
 	 * as a notice with an Open action when the run has a conversation, unless that conversation is

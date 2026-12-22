@@ -3410,6 +3410,12 @@ export function App({
 				showRunNotice(event)
 				return
 			}
+			if (event.kind === 'show-scheduled-task') {
+				window.dispatchEvent(
+					new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { name: event.name } }),
+				)
+				return
+			}
 			if (event.kind === 'open-shortcuts') {
 				if (context.current.focused && !context.current.frozen) setShortcutsOpen(true)
 				return

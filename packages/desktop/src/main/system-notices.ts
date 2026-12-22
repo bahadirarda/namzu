@@ -39,8 +39,11 @@ export interface NoticeHost {
 	settings(): NoticeSettings
 	/** The name of the project a conversation belongs to. */
 	projectName(conversationId: string): string | undefined
-	/** Focus a window and show that conversation; an empty id only brings a window forward. */
-	open(conversationId: string): void
+	/**
+	 * Focus a window and show that conversation. With an empty id, show the named scheduled task,
+	 * or with neither only bring a window forward.
+	 */
+	open(conversationId: string, task?: string): void
 }
 
 /** The only sentences a notification body can hold. */
@@ -163,6 +166,8 @@ export class SystemNotices {
 		title: string
 		body: string
 		sessionId?: string
+		/** The scheduled task it is about, shown when there is no conversation to open. */
+		task?: string
 	}): void {
 		const settings = this.host.settings()
 		const level =
@@ -177,7 +182,10 @@ export class SystemNotices {
 		this.shown.add(key)
 		const shown = this.host.show(
 			{ title: notice.title, body: notice.body, silent: !settings.sound },
-			() => this.host.open(notice.sessionId ?? ''),
+			() =>
+				notice.sessionId
+					? this.host.open(notice.sessionId)
+					: this.host.open('', ...(notice.task ? [notice.task] : [])),
 		)
 		if (shown) this.open.push(shown)
 	}

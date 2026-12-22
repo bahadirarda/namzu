@@ -78,9 +78,49 @@ export function statusChip(job: ScheduleJobSummaryAnswer): Chip {
 	}
 }
 
+/** What a blocked task says: its chip, the sentence behind it and the way on. */
+export function blockedNotice(
+	job: ScheduleJobSummaryAnswer,
+): { chip: Chip; banner: string; line: string; review: boolean } | undefined {
+	const blocked = job.blocked
+	if (!blocked || (job.state !== 'active' && job.state !== 'paused')) return undefined
+	const because = blocked.detail ? ` ${blocked.detail.replace(/[.\s]+$/, '')}.` : ''
+	switch (blocked.kind) {
+		case 'settings': {
+			const banner = `This folder’s Namzu settings changed since you confirmed the task${blocked.detail ? ` (${blocked.detail})` : ''}. It does not run until you confirm it again.`
+			return {
+				chip: { label: 'Settings changed', tone: 'bad', title: banner },
+				banner,
+				line: 'Folder settings changed. Review and confirm it.',
+				review: true,
+			}
+		}
+		case 'watch': {
+			const banner = `It is not watching right now.${because} Namzu keeps trying.`
+			return {
+				chip: { label: 'Watch on hold', tone: 'warn', title: banner },
+				banner,
+				line: 'Its watch is on hold.',
+				review: false,
+			}
+		}
+		case 'gate': {
+			const banner = `Its check could not start several times in a row, so it has not run.${because} Fix what the check needs, then press Run now.`
+			return {
+				chip: { label: 'Check cannot start', tone: 'bad', title: banner },
+				banner,
+				line: 'Its check cannot start.',
+				review: false,
+			}
+		}
+	}
+}
+
 /** The small chips Namzu adds beside the status: what the task is made of, and what it needs. */
 export function extraChips(job: ScheduleJobSummaryAnswer): Chip[] {
 	const chips: Chip[] = []
+	const blocked = blockedNotice(job)
+	if (blocked) chips.push(blocked.chip)
 	if (job.activeRun?.status === 'awaiting-approval')
 		chips.push({
 			label: 'Waiting for you',
@@ -119,6 +159,7 @@ export function needsAttention(job: ScheduleJobSummaryAnswer): boolean {
 	if (job.state === 'held') return true
 	if (job.state === 'paused')
 		return job.pausedBy === 'auto-failure-streak' || job.pausedBy === 'auto-event-rate'
+	if (job.blocked) return true
 	// The last run is what there is to say until a later one succeeds.
 	return !job.activeRun && !!job.lastRun && NEEDS_LOOK.has(job.lastRun.status)
 }
@@ -291,6 +332,8 @@ export function metaLines(job: ScheduleJobSummaryAnswer, now: Date): MetaLine[] 
 				tone: 'bad',
 			},
 		]
+	const blocked = blockedNotice(job)
+	if (blocked) lines.push({ icon: 'alert', text: blocked.line, tone: 'bad' })
 	if (job.activeRun?.status === 'awaiting-approval')
 		lines.push({
 			icon: 'alert',
@@ -392,7 +435,9 @@ export function controlsFor(job: ScheduleJobSummaryAnswer): Controls {
 	const finished = isHiddenByDefault(job)
 	const confirmWhy = 'Confirm this task first.'
 	const busy = !!job.activeRun
-	const canRun = job.state === 'active'
+	// A run would only be stopped at the changed settings, so it is not offered.
+	const unconfirmed = job.blocked?.kind === 'settings'
+	const canRun = job.state === 'active' && !unconfirmed
 	return {
 		// Always drawn, so the action column lines up; the title says why it is off.
 		runNow: {
@@ -400,7 +445,7 @@ export function controlsFor(job: ScheduleJobSummaryAnswer): Controls {
 			disabled: !canRun || busy,
 			...(busy
 				? { why: 'A run is already going or waiting for you.' }
-				: job.state === 'held' || job.state === 'pending-confirmation'
+				: job.state === 'held' || job.state === 'pending-confirmation' || unconfirmed
 					? { why: confirmWhy }
 					: finished
 						? { why: 'This task has finished.' }
