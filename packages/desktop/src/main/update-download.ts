@@ -43,6 +43,14 @@ export type DownloadFailure =
 	| 'size-mismatch'
 	| 'hash-mismatch'
 	| 'no-body'
+	| 'access'
+
+/** A failure of this computer's own disk, by its OS code; undefined for anything else. */
+export function localFailure(error: unknown): 'access' | 'no-space' | undefined {
+	const code = (error as { code?: unknown } | null)?.code
+	if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return 'access'
+	return code === 'ENOSPC' ? 'no-space' : undefined
+}
 
 export class DownloadError extends Error {
 	constructor(
@@ -140,7 +148,7 @@ async function fetchInto(
 		} catch (error) {
 			if (error instanceof DownloadError) throw error
 			await handle.close().catch(() => undefined)
-			throw new DownloadError('network')
+			throw new DownloadError(localFailure(error) ?? 'network')
 		}
 		return written
 	}

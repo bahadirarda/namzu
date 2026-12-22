@@ -226,6 +226,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const [microphoneAway, setMicrophoneAway] = useState(false)
 	const tasks = useControlQueue()
 	const { queue, dispatch } = tasks
+	const unsentQueue = queue.tasks.length > 0 || !!queue.draft.trim()
+	useEffect(() => api.queuePresence?.(unsentQueue), [api, unsentQueue])
 	/** A problem the person has to act on. It stays until they dismiss it or try again. */
 	const [issue, setIssue] = useState<{
 		message: string

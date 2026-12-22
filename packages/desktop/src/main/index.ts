@@ -48,6 +48,7 @@ import { VIEWER_SCHEME } from '../shared/document-preview-protocol.js'
 import type { DocumentRuntimeRequest } from '../shared/document-runtime-protocol.js'
 import { UNAVAILABLE_ENGINE_VIEW } from '../shared/engine-delivery-protocol.js'
 import {
+	isProgramBehind,
 	readEngineInstallRequest,
 	readEngineUpdateRequest,
 } from '../shared/engine-update-protocol.js'
@@ -104,6 +105,7 @@ import {
 	readTerminalOpenRequest,
 } from '../shared/terminal-view.js'
 import { readTranscriptSnapshot } from '../shared/transcript-snapshot.js'
+import { updateMenuEntry } from '../shared/update-protocol.js'
 import type { UsageGroupBy } from '../shared/usage-report-protocol.js'
 import { readVoiceChunk } from '../shared/voice-input-protocol.js'
 import {
@@ -378,6 +380,11 @@ import {
 	windowsSurvivorList,
 	writeUpdateAttempt,
 } from './update-attempt.js'
+import {
+	type ProgramsCheckAnswer,
+	appCheckAnswer,
+	updateCheckDialog,
+} from './update-check-dialog.js'
 import { BUILT_IN_FEED_BASE, feedBaseFromAppUpdate } from './update-feed.js'
 import { recoverCutShortSwap, scheduleLeftoverSweep } from './update-gc.js'
 import { startUpdater } from './update-handover.js'
@@ -1512,6 +1519,7 @@ const sleepLookEveryMs = Math.max(
 
 /** Whether a project has a terminal tab; set once the terminals exist, which need the operator first. */
 let terminalTabsOpen: (projectId: string) => boolean = () => false
+let terminalTabsInUse: (projectId?: string) => boolean = () => false
 
 const operator = new Operator(
 	command,
@@ -1625,6 +1633,7 @@ const operator = new Operator(
 		},
 		autoReconnect: true,
 		terminalsOpen: (projectId: string): boolean => terminalTabsOpen(projectId),
+		terminalsInUse: (projectId?: string): boolean => terminalTabsInUse(projectId),
 		threadWorkChanged: () => sleepGuard.update(),
 		scheduledRunsWorking: () => scheduledRunsWorking,
 		threadNews: new ThreadNewsStore(join(app.getPath('userData'), 'thread-news.json'), (error) =>
@@ -2197,15 +2206,37 @@ function lookAtScheduledRuns(): Promise<void> {
 			})
 	})
 }
+/** What a restart is decided on: the scheduler's runs and the projects' threads, asked now. */
+async function lookBeforeRestart(): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	// An engine that is slow to answer is not waited for: what it said last stands.
+	const threads = Promise.race([
+		operator.refreshThreadWork(),
+		new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, 3_000)
+		}),
+	]).finally(() => clearTimeout(timer))
+	await Promise.all([lookAtScheduledRuns(), threads])
+}
 async function countScheduledRuns(jobs: readonly ScheduleJobSummaryAnswer[] | null) {
-	let working = jobs?.filter((job) => job.activeRun?.status === 'running').length ?? 0
-	// A run recorded as working with no scheduler alive is a record nobody has closed yet.
+	// The scheduler could not be read: the last count stands. Zero would claim that nothing runs.
+	if (!jobs) return
+	let working = jobs.filter((job) => job.activeRun?.status === 'running').length
+	// A run recorded as working with no scheduler alive is a record nobody has closed yet. Only an
+	// answer can say that: without one the run stays counted, and whose it is stays as last known.
 	if (working > 0) {
+		// Counted before the lookup: a slow answer must not hide a run that was just reported.
+		countRuns(working)
 		// The app's own scheduler counts as much as the background service does.
 		const service = await operator.scheduleService().catch(() => null)
-		if (service?.status !== 'running' && !service?.scheduling) working = 0
-		scheduledRunsOwn = service?.status !== 'running'
+		if (service) {
+			if (service.status !== 'running' && !service.scheduling) working = 0
+			scheduledRunsOwn = service.status !== 'running'
+		}
 	}
+	countRuns(working)
+}
+function countRuns(working: number): void {
 	if (working === scheduledRunsWorking) return
 	scheduledRunsWorking = working
 	sleepGuard.update()
@@ -2745,6 +2776,7 @@ const terminals = new TerminalHub({
 	onEnd: (info) => void engineUpdates.terminalEnded(info),
 })
 terminalTabsOpen = (projectId) => terminals.list().some((tab) => tab.projectId === projectId)
+terminalTabsInUse = (projectId) => terminals.inUse(projectId)
 const dataFolders = (): Record<DataFolderKind, string> => ({
 	app: app.getPath('userData'),
 	namzu: namzuHome(),
@@ -3937,8 +3969,12 @@ function register(): void {
 	})
 	handle('updateState', () => updates.state)
 	handle('updateInfo', () => updates.info())
-	handle('downloadUpdate', () => updates.download())
+	handle('downloadUpdate', () => updates.download(true))
 	handle('checkForUpdate', () => updates.check())
+	// Answered by a dialog of its own, so the window does not wait for it to close.
+	handleWindow('checkForUpdateByHand', ({ window }) => {
+		void askAboutUpdates(window)
+	})
 	handle('installUpdate', (options?: unknown) =>
 		updates.install({
 			closeCopies: (options as { closeCopies?: unknown } | undefined)?.closeCopies === true,
@@ -3951,16 +3987,14 @@ function register(): void {
 		await engineDelivery?.useOwnEngine()
 		return engineDelivery?.view() ?? UNAVAILABLE_ENGINE_VIEW
 	})
-	handle('switchEngineNow', async (options?: unknown) => {
-		const confirmed = (options as { confirmed?: unknown } | undefined)?.confirmed === true
+	// "Use it now" never stops work: it switches when nothing is in the way and otherwise says
+	// what is running; the switch then happens by itself.
+	handle('switchEngineNow', async () => {
 		const view = () => engineDelivery?.view() ?? UNAVAILABLE_ENGINE_VIEW
 		if (!engineSwitcher) return { switched: false, view: view() }
-		if (!confirmed) {
-			const running = await operator.engineSwitchRunning()
-			if (running.length > 0) return { switched: false, needsConfirm: true, running, view: view() }
-		}
-		const outcome = await engineSwitcher.now()
-		return { switched: outcome === 'switched', view: view() }
+		if ((await engineSwitcher.retry()) === 'switched') return { switched: true, view: view() }
+		const running = await operator.engineSwitchRunning()
+		return { switched: false, ...(running.length > 0 ? { running } : {}), view: view() }
 	})
 	handle('engineUpdates', () => engineUpdates.state())
 	handle('documentRuntimeStatus', (request?: DocumentRuntimeRequest) =>
@@ -5594,6 +5628,14 @@ const layoutRuntime =
 		: undefined
 // A normal quit before the trial ended is not a failed start (a crash never reaches this event).
 if (layoutRuntime) app.on('will-quit', () => layoutRuntime.onQuit())
+// A version that started and failed was rolled back by the launcher: that is said once, and it is
+// not an update to try again.
+const rolledBackAttempt =
+	lastUpdateOutcome === 'failed' &&
+	lastUpdateAttempt !== undefined &&
+	layoutRuntime?.failedVersions().includes(lastUpdateAttempt.to) === true
+if (rolledBackAttempt && !clearUpdateAttempt(updateAttemptDir))
+	diagnostics.record('update_failed', { operation: 'installUpdate' })
 // Who kept the last switch from happening: the app's own finding, or the launcher's note.
 const lastHolders: Holder[] =
 	lastUpdateAttempt?.holders ??
@@ -5601,12 +5643,15 @@ const lastHolders: Holder[] =
 		? readBlockedNote(layoutRuntime.layout.root, lastUpdateAttempt.at)
 		: [])
 let layoutNotice: string | undefined
+let rolledBackVersion: string | undefined
 for (const note of layoutRuntime?.takeNotes() ?? []) {
 	diagnostics.record('update_result', {
 		detail: `${note.kind} ${note.version}: ${note.text}`,
 		severity: note.kind === 'rolled-back' ? 'warn' : 'info',
 	})
-	layoutNotice = note.text
+	if (note.kind === 'rolled-back') rolledBackVersion = note.version
+	// Of several notes the rolled-back one is the one kept beside the version.
+	if (note.kind === 'rolled-back' || !rolledBackVersion) layoutNotice = note.text
 }
 // A versioned install always knows its feed (app-update.yml, else the built-in one); only an
 // unpackaged copy, a portable one or an old-style install without a feed stays off, and says why.
@@ -5639,7 +5684,118 @@ const appCanUpdate =
 let handoverServiceWasOn = false
 /** Scheduled runs the last hand-over step had to end: told once after the restart, as a count. */
 let handoverRunsEnded = 0
-const updates = new UpdateController({
+/** What a check by hand learns about the programs, whatever it learns about the app. */
+async function checkPrograms(): Promise<ProgramsCheckAnswer> {
+	try {
+		await engineUpdates.check()
+	} catch {
+		return { behind: [], unchecked: true }
+	}
+	const { items, checkFailure } = engineUpdates.state()
+	return {
+		behind: items.filter(isProgramBehind).map((item) => item.name),
+		// A program that was found but whose version could not be read was not checked either.
+		unchecked:
+			checkFailure !== undefined ||
+			items.some((item) => item.status === 'unknown' && !item.missing),
+	}
+}
+let askingAboutUpdates: Promise<void> | undefined
+/** The window the latest check by hand was asked from, and the wake for a wait on it. */
+let updateAsker: BrowserWindow | undefined
+let wakeUpdateAsker: (() => void) | undefined
+/** "Check for updates" from a menu: looks, then answers in a dialog of the system's own. */
+function askAboutUpdates(from?: BrowserWindow): Promise<void> {
+	updateAsker = from ?? BrowserWindow.getFocusedWindow() ?? undefined
+	wakeUpdateAsker?.()
+	askingAboutUpdates ??= answerAboutUpdates()
+		.catch((error: unknown) =>
+			diagnostics.record('ipc_failed', { operation: 'checkForUpdateByHand', error }),
+		)
+		.finally(() => {
+			askingAboutUpdates = undefined
+		})
+	return askingAboutUpdates
+}
+/**
+ * The window to answer in, once the person is not at work in another of ours: a modal box must not
+ * take the keyboard from an approval or a question they went on to answer elsewhere.
+ */
+async function updateAnswerWindow(): Promise<BrowserWindow | undefined> {
+	for (;;) {
+		const asker = updateAsker && !updateAsker.isDestroyed() ? updateAsker : undefined
+		const focused = BrowserWindow.getFocusedWindow()
+		if (!asker || !focused || focused === asker) return asker
+		await new Promise<void>((resolve) => {
+			const wake = () => {
+				wakeUpdateAsker = undefined
+				app.removeListener('browser-window-focus', wake)
+				asker.removeListener('closed', wake)
+				resolve()
+			}
+			wakeUpdateAsker = wake
+			app.on('browser-window-focus', wake)
+			asker.on('closed', wake)
+		})
+	}
+}
+async function answerAboutUpdates(): Promise<void> {
+	// The engine keeps itself current: it is asked to look, and reports nothing here.
+	void engineDelivery?.check().catch(() => undefined)
+	const [, programs] = await Promise.all([updates.checkByHand(), checkPrograms()])
+	const parent = await updateAnswerWindow()
+	// Read now: a download the check started may have finished or failed while the programs answered.
+	const model = updateCheckDialog(
+		{ app: appCheckAnswer(updates.state), programs },
+		app.getVersion(),
+	)
+	if (!model) return
+	const primary = model.buttons[0]?.choice
+	const options: Electron.MessageBoxOptions = {
+		type: 'info',
+		title: brandName(),
+		message: brandWords(model.message),
+		detail: brandWords(model.detail),
+		buttons: model.buttons.map((button) => button.label),
+		// An Enter meant for something else must not start a download or a restart.
+		defaultId: primary === 'download' || primary === 'restart' ? model.cancel : 0,
+		cancelId: model.cancel,
+		noLink: true,
+	}
+	const { response } = parent
+		? await dialog.showMessageBox(parent, options)
+		: await dialog.showMessageBox(options)
+	const choice = model.buttons[response]?.choice
+	// Each choice does nothing once the state it was offered for has passed.
+	if (choice === 'download') void updates.download(true)
+	else if (choice === 'restart') void updates.install()
+	else if (choice === 'keep-running' && updates.state.status === 'ready') updates.cancel()
+	else if (choice === 'programs') openUpdateSettings()
+}
+/** Settings on the update page, in the window in front; a window is opened when there is none. */
+function openUpdateSettings(): void {
+	const target =
+		BrowserWindow.getFocusedWindow() ??
+		windows
+			.entries()
+			.map(([, window]) => window)
+			.find((window) => !window.isDestroyed())
+	if (!target) {
+		showMainWindow()
+		return
+	}
+	if (target.isMinimized()) target.restore()
+	target.show()
+	target.focus()
+	target.webContents.send('namzu:event', {
+		kind: 'open-settings',
+		section: 'desktop',
+		focusId: 'version',
+	} satisfies DesktopEvent)
+}
+/** What the menu's update row says now; the menu is rebuilt only when that changes. */
+let updateMenuLabel: string | undefined
+const updates: UpdateController = new UpdateController({
 	// Required lazily: a development install carries no updater package, and only an enabled updater needs it.
 	updater: () =>
 		layoutRuntime
@@ -5655,6 +5811,8 @@ const updates = new UpdateController({
 	// came from one, so a missing feed file there is a failed check, not "up to date".
 	feedMayHoldNoRelease: updateFeed !== undefined,
 	autoDownload: () => settingsStore.get().autoDownloadUpdates && !downloadsPaused(),
+	held: () =>
+		!settingsStore.get().autoDownloadUpdates ? 'off' : downloadsPaused() ? 'metered' : undefined,
 	currentVersion: app.getVersion(),
 	// electron-updater leaves each installed update's installer (about 500 MB) in its cache.
 	onUpToDate: () => {
@@ -5665,11 +5823,24 @@ const updates = new UpdateController({
 		)
 		if (removed > 0) diagnostics.record('update_cache_cleared', { count: removed })
 	},
-	refreshBlockers: lookAtScheduledRuns,
+	refreshBlockers: lookBeforeRestart,
 	mainBlockers: () => {
 		// A closed window can no longer be busy.
 		updates.retainWindows(windows.entries().map(([id]) => id))
-		return operator.updateBlockers()
+		return [
+			...operator.updateBlockers(),
+			...(terminals.inUse() ? (['terminal-open'] as const) : []),
+			...(engineUpdates.busy ? (['program-update'] as const) : []),
+			// A scheduled run waiting for an answer holds its card, and what is written on it.
+			...(waitingRuns.length > 0 ? (['permission-pending'] as const) : []),
+			...(controlBarRunning || windows.entries().some(([id]) => voiceInput.has(id))
+				? (['voice-active'] as const)
+				: []),
+			...(working.bar?.unsent ? (['control-bar-unsent'] as const) : []),
+			...(recording.holdsRecording ? (['recording-open'] as const) : []),
+			// Quick Entry saves nothing: it holds while it is open and until a window has its line.
+			...(quickEntryWindow || pendingEntries.hasLines ? (['typing-unsaved'] as const) : []),
+		]
 	},
 	shutdown: () => shutdown(true),
 	// Unpacks the downloaded update beside the install while the app runs; only an installed Windows copy.
@@ -5704,8 +5875,9 @@ const updates = new UpdateController({
 				}
 			: undefined,
 	quit: () => app.quit(),
+	rolledBack: rolledBackVersion,
 	failedAttempt:
-		lastUpdateOutcome === 'failed' && lastUpdateAttempt
+		lastUpdateOutcome === 'failed' && lastUpdateAttempt && !rolledBackAttempt
 			? {
 					to: lastUpdateAttempt.to,
 					// The helper's line says why, and what was kept; failing that, who held the switch.
@@ -5714,13 +5886,20 @@ const updates = new UpdateController({
 						: lastHolders.length > 0
 							? {
 									message: blockedMessage(lastHolders),
-									...(canCloseCopies(lastHolders) ? { closable: true } : {}),
+									...(canCloseCopies(lastHolders)
+										? {
+												closable: true,
+												copies: lastHolders
+													.filter((holder) => holder.role === 'copy')
+													.map((holder) => holder.pid),
+											}
+										: {}),
 								}
 							: {}),
 				}
 			: undefined,
 	quiesce: layoutRuntime
-		? async ({ closeCopies }) => {
+		? async ({ closeCopies, covered }) => {
 				const began = Date.now()
 				const installRoot = layoutRuntime.layout.root
 				// From here until the launcher has started the app again, the background service of
@@ -5735,6 +5914,7 @@ const updates = new UpdateController({
 					sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
 					record: (line) => diagnostics.record('update_handover', { detail: line }),
 					closeCopies,
+					...(covered ? { covered: new Set(covered) } : {}),
 					// Before anything is ended: an app ended mid-step must still leave a note that
 					// says the service was on.
 					onServiceSeen: () =>
@@ -5816,6 +5996,10 @@ const updates = new UpdateController({
 	broadcast: (state) => {
 		for (const [, window] of windows.entries())
 			if (!window.isDestroyed()) window.webContents.send('namzu:update-state', state)
+		const label = updateMenuEntry(state)?.label
+		if (label === updateMenuLabel) return
+		updateMenuLabel = label
+		refreshCommandMenu?.()
 	},
 	record: (event, details) =>
 		event === 'update_staged' || event === 'update_check'
@@ -5843,6 +6027,8 @@ const updates = new UpdateController({
 							parse: 'update-parse',
 							verify: 'update-verify',
 							'no-feed': 'update-no-feed',
+							access: 'update-access',
+							space: 'update-space',
 							other: 'update-other',
 						} as const
 					)[updateFailureClass(details?.error).kind],
@@ -5909,7 +6095,7 @@ const documentRuntime = new DocumentRuntimeKeeper({
 	env: process.env,
 	envDir: join(app.getPath('userData'), 'python-env'),
 })
-const engineUpdates = new EngineUpdates({
+const engineUpdates: EngineUpdates = new EngineUpdates({
 	platform: process.platform,
 	install: {
 		platform: process.platform,
@@ -5935,7 +6121,13 @@ const engineUpdates = new EngineUpdates({
 		engineDelivery?.running().commandLine ?? readRuntimeVersions(cliEntry).cliVersion,
 	bundledEngineVersion: () =>
 		engineDelivery?.running().engine ?? readRuntimeVersions(cliEntry).sdkVersion,
+	// A newer engine already fetched, waiting for its turn included, is not news.
+	downloadedVersion: (id) => {
+		const installed = engineDelivery?.installedEngine()
+		return id === 'namzu-cli' ? installed?.commandLine : installed?.engine
+	},
 	engineUpdatesItself: () => engineDelivery?.active ?? false,
+	closing: () => quitting || updates.state.status === 'installing',
 	appCanUpdate: () => appCanUpdate,
 	...(process.platform === 'win32' ? { commandPrompt: process.env.ComSpec ?? 'cmd.exe' } : {}),
 	cache: engineUpdateCacheFile(join(app.getPath('userData'), 'engine-updates.json'), (error) =>
@@ -6041,7 +6233,7 @@ const engineSwitcher: EngineSwitcher | undefined = engineDelivery
 			busy: async () =>
 				palComputerSetup.isRunning() ||
 				updates.state.status === 'downloading' ||
-				engineUpdates.state().items.some((item) => item.status === 'updating') ||
+				engineUpdates.busy ||
 				operator.engineSwitchBlocked() ||
 				(await operator.engineSwitchRunning()).length > 0,
 			restart: (version, options) =>
@@ -6380,6 +6572,20 @@ void app
 				},
 				{ type: 'separator' as const },
 			]
+			const update = updateMenuEntry(updates.state)
+			const updateItems = update
+				? [
+						{
+							label: brandWords(update.label),
+							enabled: update.action !== undefined,
+							click: () => {
+								if (update.action === 'check') void askAboutUpdates()
+								else if (update.action === 'download') void updates.download(true)
+								else if (update.action === 'restart') void updates.install()
+							},
+						},
+					]
+				: []
 			Menu.setApplicationMenu(
 				Menu.buildFromTemplate([
 					...(process.platform === 'darwin'
@@ -6388,19 +6594,7 @@ void app
 									label: app.name,
 									submenu: [
 										{ role: 'about' as const },
-										// A copy that cannot update itself offers no check.
-										...(updates.state.status === 'disabled'
-											? []
-											: [
-													{
-														label: 'Check for Updates…',
-														click: () => {
-															// What the check finds, and any failure, shows where the version is.
-															void updates.check().catch(() => undefined)
-															runMenuCommand('open-updates')
-														},
-													},
-												]),
+										...updateItems,
 										{ type: 'separator' as const },
 										settingsItem,
 										{ type: 'separator' as const },

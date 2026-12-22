@@ -11,9 +11,9 @@ import {
 	SquareTerminal,
 	Wrench,
 } from 'lucide-react'
+import { TimerOff } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { CODE_FONT_SIZE_DEFAULT, type CodeThemeKey } from '../shared/code-themes.js'
-import { newerKernelText } from '../shared/engine-update-protocol.js'
 import { type OsState, meteredLine, trayName } from '../shared/os-state.js'
 import type { DesktopApi, ProjectView } from '../shared/protocol.js'
 import {
@@ -43,7 +43,7 @@ import type {
 	TranscriptWidth,
 } from '../shared/settings-protocol.js'
 import { DICTATION_CHOICES, primaryShortcutModifier } from '../shared/shortcuts.js'
-import type { UpdateInfo, UpdateState } from '../shared/update-protocol.js'
+import type { UpdateInfo } from '../shared/update-protocol.js'
 import { AppSwitch } from './app-switch.js'
 import { BrandAbout } from './brand-about.js'
 import { readBrand } from './brand.js'
@@ -62,7 +62,6 @@ import {
 	engineRowText,
 	engineSourceText,
 	engineStatusText,
-	engineSwitchConfirm,
 	engineSwitchText,
 	plainVersion,
 } from './engine-delivery-model.js'
@@ -137,7 +136,9 @@ import { ShortcutBox } from './settings-shortcut.js'
 import { StoragePanel, TrustedFoldersPanel } from './settings-storage.js'
 import type { Appearance } from './sidebar.js'
 import { Button } from './ui/button.js'
-import { updateBadge } from './update-model.js'
+import { useUnsavedWork } from './unsaved-work.js'
+import type { UpdateControls } from './update-model.js'
+import { UpdateNotice, preparingRestart, usePressedRestart } from './update-notice.js'
 import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { UsageSection } from './usage-section.js'
 import { useClock } from './use-clock.js'
@@ -248,12 +249,9 @@ export function SettingsSidebar({
 	section,
 	onSection,
 	matches,
-	updatePending,
 }: {
 	section: SettingsSection
 	onSection: (section: SettingsSection) => void
-	/** An update is waiting: Desktop app, where its rows are, carries a small dot. */
-	updatePending?: boolean
 	/** The search results; their sections are the ones listed. Absent: every section. */
 	matches?: readonly SettingsEntry[]
 }) {
@@ -275,13 +273,6 @@ export function SettingsSidebar({
 								>
 									<Icon aria-hidden="true" />
 									<span>{SETTINGS_SECTION_TITLES[id]}</span>
-									{updatePending && id === 'desktop' && (
-										<span
-											className="settings-nav-dot"
-											role="img"
-											aria-label="An update is waiting"
-										/>
-									)}
 								</button>
 							)
 						})}
@@ -309,15 +300,7 @@ export interface SettingsPageProps {
 	/** Points a project whose folder is gone at its new place; absent where the window cannot ask. */
 	onLocateProject?: (project: ProjectView) => void
 	/** Absent in a window that has no updater. */
-	update?: {
-		state: UpdateState
-		info?: UpdateInfo
-		onOpen: () => void
-		/** Restart now: the update is ready and the person asked for it. */
-		onRestart?: () => void
-		onCheck: () => void
-		onDownload?: () => void
-	}
+	update?: UpdateControls & { info?: UpdateInfo }
 	/** Where an engine update's terminal tab opens: this pane and the project in front. */
 	engineTarget?: EngineUpdateTarget
 	modelSettingsTarget?: ModelSettingsTarget
@@ -551,6 +534,11 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 					<Dialog.Popup
 						className="settings-dialog"
 						aria-modal="true"
+						// The update page is where a restart is pressed: it must not hold that restart itself.
+						// Other sections may hold a draft, so they count like any dialog.
+						data-update-passable={
+							props.section === 'desktop' && query.trim() === '' ? '' : undefined
+						}
 						initialFocus={() => (props.focusId ? false : search.current)}
 						finalFocus={returnFocus}
 					>
@@ -587,6 +575,17 @@ function SettingsDialogLayout({
 }: SettingsPageProps & { query: string; onQuery: (query: string) => void }) {
 	const search = useSettingsSearch(query, props.update, props.engineTarget?.projectId)
 	const searching = query.trim().length > 0
+	// A restart that waits can be taken back from here while the update page's own block is away.
+	const update = props.update
+	const waitingElsewhere =
+		update?.state.status === 'ready' &&
+		update.state.waiting !== undefined &&
+		(props.section !== 'desktop' || searching)
+	// Taking it back removes the foot and the control that was pressed: the focus stays in Settings.
+	const cancelFromFoot = () => {
+		update?.onCancel?.()
+		document.getElementById('settings-content')?.focus()
+	}
 	return (
 		<div className="settings-dialog-body">
 			<aside className="settings-dialog-nav" aria-label="Settings navigation">
@@ -597,8 +596,28 @@ function SettingsDialogLayout({
 						props.onSection(section)
 					}}
 					matches={searching ? search.results : undefined}
-					updatePending={props.update ? updateBadge(props.update.state).visible : false}
 				/>
+				{waitingElsewhere && update && (
+					<div className="settings-update-foot">
+						<UpdateNotice
+							controls={{ ...update, onCancel: cancelFromFoot }}
+							inSettings
+							onFocusLost={() => document.getElementById('settings-content')?.focus()}
+						/>
+						{/* The icon-only column has no room for the row: one button takes the restart back.
+						    Going to the update page instead would end what holds it, this dialog. */}
+						<Button
+							variant="ghost-muted"
+							size="icon"
+							className="settings-update-foot-button"
+							aria-label="Don’t restart"
+							title="Update waiting. Don’t restart"
+							onClick={cancelFromFoot}
+						>
+							<TimerOff aria-hidden="true" />
+						</Button>
+					</div>
+				)}
 			</aside>
 			<SettingsContent {...props} search={search} onQuery={setQuery} />
 		</div>
@@ -1285,6 +1304,7 @@ export function SecondsInput({
 	const [draft, setDraft] = useState(shown)
 	useEffect(() => setDraft(shown), [shown])
 	const text = draft.trim()
+	useUnsavedWork(draft !== shown)
 	const parsed = text === '' ? FINISHED_NOTICE_AFTER_SECONDS : Number(text)
 	const invalid =
 		!Number.isInteger(parsed) || /\D/.test(text) || parsed < control.min || parsed > control.max
@@ -1421,6 +1441,7 @@ export function CodeFontInput({
 	const [draft, setDraft] = useState(value)
 	useEffect(() => setDraft(value), [value])
 	const text = draft.trim()
+	useUnsavedWork(text !== value)
 	const invalid = text !== '' && !isSafeFontName(text)
 	const messageId = useId()
 	const commit = () => {
@@ -2185,19 +2206,48 @@ function UpdateStatusBlock({
 	checking: boolean
 	onCheck: () => void
 }) {
+	const [pressed, press] = usePressedRestart()
+	const note = useId()
+	const action = view?.action
+	// One button that changes with the state, so the focus stays on it from one state to the next.
+	const primary =
+		update && action === 'download' && update.onDownload
+			? { label: 'Download update', run: () => update.onDownload?.() }
+			: update && action === 'restart'
+				? { label: 'Restart to update', run: () => press(update.onRestart ?? update.onOpen) }
+				: update && action === 'retry'
+					? { label: 'Try again and restart', run: () => press(update.onRetry ?? update.onRestart) }
+					: update && action === 'cancel'
+						? { label: 'Don’t restart', run: () => update.onCancel?.() }
+						: undefined
 	return (
 		<div className="settings-update-status" aria-live="polite">
 			{view && <p>{view.text}</p>}
+			{view?.closeCopies && <p id={note}>Closing the other copy stops what it is doing.</p>}
 			<div className="settings-actions">
-				{view?.action === 'download' && update?.onDownload && (
-					<Button size="sm" onClick={update.onDownload}>
-						<DownloadIcon aria-hidden="true" />
-						Download update
+				{view?.closeCopies && update?.onCloseCopies && (
+					<Button
+						size="sm"
+						aria-describedby={note}
+						aria-disabled={pressed || undefined}
+						onClick={() => {
+							if (!pressed) press(update.onCloseCopies)
+						}}
+					>
+						Close the other copy and update
 					</Button>
 				)}
-				{view?.action === 'restart' && update && (
-					<Button size="sm" onClick={update.onRestart ?? update.onOpen}>
-						Restart to update
+				{primary && (
+					<Button
+						size="sm"
+						variant={action === 'cancel' || view?.closeCopies ? 'outline' : 'default'}
+						aria-disabled={pressed || undefined}
+						onClick={() => {
+							if (!pressed) primary.run()
+						}}
+					>
+						{action === 'download' && <DownloadIcon aria-hidden="true" />}
+						{pressed ? preparingRestart : primary.label}
 					</Button>
 				)}
 				<Button size="sm" variant="outline" disabled={!canCheck} onClick={onCheck}>
@@ -2205,21 +2255,6 @@ function UpdateStatusBlock({
 				</Button>
 			</div>
 		</div>
-	)
-}
-
-/** The version on About, with the same update state and buttons as the Desktop app page. */
-function AboutUpdate({ update }: { update: SettingsPageProps['update'] }) {
-	if (!update || update.state.status === 'disabled') return null
-	const view = updateStatusView(update.state, (update.info?.lastCheckedAt ?? 0) > 0)
-	return (
-		<UpdateStatusBlock
-			update={update}
-			view={view}
-			canCheck={view.canCheck}
-			checking={update.state.status === 'checking'}
-			onCheck={update.onCheck}
-		/>
 	)
 }
 
@@ -2244,7 +2279,8 @@ function UpdatesRows({
 				This app's own updates are managed outside this window in this build.
 			</p>
 		)
-	const checkedAt = Math.max(update?.info?.lastCheckedAt ?? 0, engines?.state.checkedAt ?? 0)
+	// The app's own check only: a check of the programs says nothing about the app.
+	const checkedAt = update?.info?.lastCheckedAt ?? 0
 	const view = update
 		? updateStatusView(update.state, (update.info?.lastCheckedAt ?? 0) > 0)
 		: undefined
@@ -2295,20 +2331,23 @@ function UpdatesRows({
 	)
 }
 
-/** About: the installed engine when it is not the one running, and the button that switches to it now. */
+/**
+ * The installed engine when it is not the one running, and the button that asks for it now. It
+ * never stops work: with something running, the line says what the switch waits for.
+ */
 function EngineSwitchNote({ delivery }: { delivery: EngineDeliveryControls }) {
-	const [asking, setAsking] = useState<string[] | undefined>()
+	const [waitingFor, setWaitingFor] = useState<string[] | undefined>()
 	const [busy, setBusy] = useState(false)
 	const [failed, setFailed] = useState(false)
-	const text = engineSwitchText(delivery.view)
+	const text = engineSwitchText(delivery.view, waitingFor)
 	if (!text) return null
-	const run = (confirmed: boolean) => {
+	const run = () => {
 		setFailed(false)
 		setBusy(true)
-		delivery.switchNow(confirmed).then(
+		delivery.switchNow(false).then(
 			(answer) => {
 				setBusy(false)
-				setAsking(answer.needsConfirm ? (answer.running ?? []) : undefined)
+				setWaitingFor(answer.switched ? undefined : (answer.running ?? []))
 			},
 			() => {
 				setBusy(false)
@@ -2317,29 +2356,19 @@ function EngineSwitchNote({ delivery }: { delivery: EngineDeliveryControls }) {
 		)
 	}
 	return (
-		<>
-			<dd className="settings-fact-note">{text}</dd>
-			<dd>
-				<Button size="sm" variant="outline" disabled={busy} onClick={() => run(false)}>
+		<div className="settings-update-status" aria-live="polite">
+			<p>{text}</p>
+			{failed && (
+				<p role="alert" className="settings-error">
+					Could not switch. Try again.
+				</p>
+			)}
+			<div className="settings-actions">
+				<Button size="sm" variant="outline" disabled={busy} onClick={run}>
 					Use it now
 				</Button>
-			</dd>
-			{failed && (
-				<dd role="alert" className="settings-error">
-					Could not switch. Try again.
-				</dd>
-			)}
-			{asking && (
-				<SettingsConfirmDialog
-					copy={engineSwitchConfirm(asking)}
-					onConfirm={async () => {
-						setAsking(undefined)
-						run(true)
-					}}
-					onCancel={() => setAsking(undefined)}
-				/>
-			)}
-		</>
+			</div>
+		</div>
 	)
 }
 
@@ -2366,13 +2395,20 @@ function EngineDeliveryRows({ settings, now }: { settings: DesktopSettingsContro
 				description={engineRowText({ runs: view.runs, enabled }, now)}
 			/>
 			<div className="settings-update-status" aria-live="polite">
-				<p>{chose ? 'Done. The next project you open starts this app’s own engine.' : status}</p>
+				{chose ? (
+					<p>Done. The next project you open starts this app’s own engine.</p>
+				) : (
+					// An engine that waits while an older one runs is told by the lines below, which say
+					// when it starts.
+					!(view.status.kind === 'ready' && engineSwitchText(view)) && <p>{status}</p>
+				)}
 				{failed && (
 					<p role="alert" className="settings-error">
 						Could not change that. Try again.
 					</p>
 				)}
 			</div>
+			<EngineSwitchNote delivery={delivery} />
 			{view.canUseOwn && !chose && (
 				<details className="settings-advanced">
 					<summary>Advanced</summary>
@@ -2535,10 +2571,10 @@ function CopyDetails({ text }: { text: string }) {
 	)
 }
 
-function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPageProps) {
+function AboutSection({ info, infoError, onOpenFolder, now }: SettingsPageProps) {
 	// The brand's name beside the app's own facts: the components below keep the names a support person asks for.
 	const brandName = readBrand()?.productName
-	// What the registry knows to be newer than what is bundled: live, since a check may finish after About opens.
+	// What the registry knows to be newer than what is bundled goes into the copied details only.
 	const newer = useEngineUpdates()?.state.kernel ?? {}
 	// Which engine runs and where it came from; absent in a build that cannot fetch engines.
 	const deliveryControl = useEngineDelivery()
@@ -2572,8 +2608,6 @@ function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPa
 								: 'Namzu command line (bundled with this app)'}
 						</dt>
 						<dd>{cliShown ?? 'Not found'}</dd>
-						{deliveryControl && <EngineSwitchNote delivery={deliveryControl} />}
-						{newer.cli && <dd className="settings-fact-note">{newerKernelText(newer.cli)}</dd>}
 					</div>
 					{fetched && delivery && (
 						<div>
@@ -2591,9 +2625,6 @@ function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPa
 					<div>
 						<dt>Namzu engine</dt>
 						<dd>{engineShown ?? 'Not found'}</dd>
-						{newer.engine && (
-							<dd className="settings-fact-note">{newerKernelText(newer.engine)}</dd>
-						)}
 						{delivery && (
 							<dd className="settings-fact-note">{engineSourceText(delivery.runs, clock)}</dd>
 						)}
@@ -2603,7 +2634,6 @@ function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPa
 						<dd>{platformText(info.platform)}</dd>
 					</div>
 				</dl>
-				<AboutUpdate update={update} />
 				<div className="settings-actions">
 					<CopyDetails
 						text={aboutDetailsText(

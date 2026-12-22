@@ -18,6 +18,7 @@ import './new-project-screen.css'
 import { plainErrorText } from './plain-error.js'
 import { ProjectIconGlyph, ProjectIconPicker } from './project-icon-picker.js'
 import { Button } from './ui/button.js'
+import { useUnsavedWork } from './unsaved-work.js'
 
 export const NEW_PROJECT_TIP =
 	'A project keeps chats, files and instructions for one piece of work in one place. Use it for ongoing work, or just to keep things tidy.'
@@ -94,6 +95,13 @@ export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectS
 	const [failure, setFailure] = useState('')
 	const [folderFailure, setFolderFailure] = useState('')
 	const [dragging, setDragging] = useState(false)
+	useUnsavedWork(
+		name.trim() !== '' ||
+			brief.trim() !== '' ||
+			folders.added.length > 0 ||
+			folders.asking.length > 0 ||
+			icon !== undefined,
+	)
 	const field = useRef<HTMLInputElement>(null)
 	const inFlight = useRef(false)
 	const mounted = useRef(true)

@@ -180,6 +180,11 @@ export class PendingQueue {
 		else this.addLine(item.text)
 	}
 
+	/** A line typed into Quick Entry that no window has taken yet. */
+	get hasLines(): boolean {
+		return this.lines.length > 0
+	}
+
 	addVoice(): void {
 		this.voice = true
 	}

@@ -2,6 +2,7 @@ import { type ReactNode, useRef, useState } from 'react'
 
 import { ArrowUpIcon } from './icons.js'
 import { Button } from './ui/button.js'
+import { useUnsavedWork } from './unsaved-work.js'
 
 /**
  * The small message box that side panels share: one growing text field and a send arrow, with the
@@ -29,11 +30,15 @@ export function CompactComposer({
 }) {
 	const [draft, setDraft] = useState('')
 	const [failure, setFailure] = useState('')
+	const [pending, setPending] = useState(false)
 	const sending = useRef(false)
+	// What is written here lives only in this box, until the message is taken.
+	useUnsavedWork(pending || draft.trim() !== '')
 	const send = async () => {
 		const text = draft.trim()
 		if (!text || disabled || sending.current) return
 		sending.current = true
+		setPending(true)
 		setFailure('')
 		// The box lets go at once; a message that was not taken comes back into it.
 		setDraft('')
@@ -44,6 +49,7 @@ export function CompactComposer({
 			setFailure(error instanceof Error ? error.message : 'Could not send the message.')
 		} finally {
 			sending.current = false
+			setPending(false)
 		}
 	}
 	return (

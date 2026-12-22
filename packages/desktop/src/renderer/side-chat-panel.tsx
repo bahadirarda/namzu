@@ -10,6 +10,7 @@ import { WorkMark } from './transcript.js'
 import { Button } from './ui/button.js'
 import { Textarea } from './ui/textarea.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
+import { useUnsavedWork } from './unsaved-work.js'
 
 type SideMessage = Pick<ChatMessage, 'role' | 'text'>
 
@@ -35,6 +36,8 @@ export function SideChatPanel({
 	const [draft, setDraft] = useState('')
 	const [pending, setPending] = useState(false)
 	const [failure, setFailure] = useState('')
+	// Nothing here is saved: the whole exchange, its question and a reply on the way go with the app.
+	useUnsavedWork(messages.length > 0 || pending || draft.trim() !== '')
 	const request = useRef<string | null>(null)
 	const input = useRef<HTMLTextAreaElement>(null)
 	const transcript = useRef<HTMLDivElement>(null)

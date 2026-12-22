@@ -42,6 +42,7 @@ const panel: ControlBarApi = {
 			...(typing === undefined ? [] : [typing === true]),
 		),
 	keepDraft: (text) => ipcRenderer.send('control-bar:draft', text),
+	queuePresence: (present) => ipcRenderer.send('control-bar:queue-presence', present),
 	stop: () => ipcRenderer.send('control-bar:stop'),
 	resize: (height) => ipcRenderer.send('control-bar:resize', height),
 	answer: (id, choice) => call('answer', id, choice),

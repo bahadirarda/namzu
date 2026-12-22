@@ -8,6 +8,18 @@ export type UpdateBlocker =
 	| 'dialog-open'
 	| 'typing-unsaved'
 	| 'computer-session'
+	/** An editor holds changes that live only in memory until saved. */
+	| 'unsaved-edits'
+	/** A terminal the person used, or one running a command Namzu started. */
+	| 'terminal-open'
+	/** A program Namzu works with is being updated. */
+	| 'program-update'
+	/** The microphone is on, or the control bar has work or voice under way. */
+	| 'voice-active'
+	/** The control bar holds words that are not sent, or queued requests. */
+	| 'control-bar-unsent'
+	/** A screen recording is running, or waits to be sent or discarded. */
+	| 'recording-open'
 
 /**
  * One state for every window. `ready` keeps the downloaded version; `waiting` is set only after
@@ -15,11 +27,19 @@ export type UpdateBlocker =
  */
 export type UpdateState =
 	| { status: 'disabled' }
-	| { status: 'idle' }
+	/** `rolledBack`: this version was started and failed, so the one before it runs again. */
+	| { status: 'idle'; rolledBack?: string }
 	| { status: 'checking' }
-	/** Found, not downloaded: automatic download is off and the person has not asked yet. */
-	| { status: 'available'; version: string }
-	| { status: 'downloading'; percent: number; bytesPerSecond: number }
+	/** Found, not downloaded: nothing starts it until the person asks. `held` says why. */
+	| { status: 'available'; version: string; held?: 'metered' | 'off' }
+	/** `asked`: the person wanted this download, so the screens show it; otherwise it is silent. */
+	| {
+			status: 'downloading'
+			percent: number
+			bytesPerSecond: number
+			version?: string
+			asked?: boolean
+	  }
 	| {
 			status: 'ready'
 			version: string
@@ -31,7 +51,14 @@ export type UpdateState =
 			closable?: boolean
 	  }
 	| { status: 'installing'; version: string; phase: 'preparing' | 'installing' | 'restarting' }
-	| { status: 'error'; message: string }
+	/** `step` says what failed; `asked` that the person was waiting for it. */
+	| {
+			status: 'error'
+			message: string
+			step?: 'check' | 'download'
+			asked?: boolean
+			rolledBack?: string
+	  }
 
 /** What the person chose when they pressed Restart. */
 export interface UpdateInstallOptions {
@@ -52,6 +79,8 @@ export interface UpdateUiBusy {
 	typingRecent: boolean
 	/** A Pal computer view is on screen. */
 	computerSession: boolean
+	/** An editor holds changes that are not saved yet. Absent means none. */
+	unsaved?: boolean
 }
 
 export const quietUiBusy: UpdateUiBusy = {
@@ -66,7 +95,8 @@ export function isUpdateUiBusy(value: unknown): value is UpdateUiBusy {
 	return (
 		typeof item.dialogOpen === 'boolean' &&
 		typeof item.typingRecent === 'boolean' &&
-		typeof item.computerSession === 'boolean'
+		typeof item.computerSession === 'boolean' &&
+		(item.unsaved === undefined || typeof item.unsaved === 'boolean')
 	)
 }
 
@@ -79,6 +109,42 @@ export const updateBlockerText: Record<UpdateBlocker, string> = {
 	'dialog-open': 'A dialog is open',
 	'typing-unsaved': 'You are typing',
 	'computer-session': 'A Pal’s computer is open',
+	'unsaved-edits': 'Something is not sent or saved yet',
+	'terminal-open': 'A terminal you used is still open',
+	'program-update': 'A program is still updating',
+	'voice-active': 'Voice input is on',
+	'control-bar-unsent': 'The control bar holds something not sent',
+	'recording-open': 'A recording is not sent yet',
+}
+
+/** The one row a menu carries for updates: what it says, and what choosing it does. */
+export interface UpdateMenuEntry {
+	label: string
+	/** Absent while there is nothing to choose: the row is shown dimmed. */
+	action?: 'check' | 'download' | 'restart'
+}
+
+/** Undefined in a copy that cannot update itself: a menu row that does nothing is not drawn. */
+export function updateMenuEntry(state: UpdateState): UpdateMenuEntry | undefined {
+	switch (state.status) {
+		case 'disabled':
+			return undefined
+		case 'idle':
+		case 'error':
+			return { label: 'Check for updates…', action: 'check' }
+		case 'checking':
+			return { label: 'Checking for updates…' }
+		case 'available':
+			return { label: 'Download update', action: 'download' }
+		case 'downloading':
+			return { label: 'Downloading update…' }
+		case 'ready':
+			return state.waiting
+				? { label: 'Waiting to restart…' }
+				: { label: 'Restart to update', action: 'restart' }
+		case 'installing':
+			return { label: 'Restarting…' }
+	}
 }
 
 /** Facts the Settings page shows beside the state. */

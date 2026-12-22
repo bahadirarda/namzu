@@ -8,6 +8,7 @@ import { plainErrorText } from './plain-error.js'
 import { INSTRUCTIONS_EMPTY_TEXT, instructionsPreview } from './project-files-model.js'
 import { counterText, tooLongText } from './project-settings-model.js'
 import { Button } from './ui/button.js'
+import { useUnsavedWork } from './unsaved-work.js'
 
 /**
  * What the project tells every new thread, shown without a file name: the first lines, and an
@@ -28,6 +29,7 @@ export function ProjectInstructionsCard({
 	const [draft, setDraft] = useState<string>()
 	const [problem, setProblem] = useState<string>()
 	const [saving, setSaving] = useState(false)
+	useUnsavedWork(draft !== undefined && draft !== view?.text)
 
 	const load = useCallback(async () => {
 		try {

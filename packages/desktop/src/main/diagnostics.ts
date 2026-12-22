@@ -160,6 +160,8 @@ export interface DesktopDiagnosticContext {
 		| 'update-parse'
 		| 'update-verify'
 		| 'update-no-feed'
+		| 'update-access'
+		| 'update-space'
 		| 'update-other'
 }
 export interface DesktopDiagnosticSink {
@@ -498,6 +500,7 @@ const OPERATIONS = new Set([
 	'updateState',
 	'updateInfo',
 	'checkForUpdate',
+	'checkForUpdateByHand',
 	'downloadUpdate',
 	'installUpdate',
 	'cancelUpdateInstall',
@@ -1079,6 +1082,8 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 					'update-parse',
 					'update-verify',
 					'update-no-feed',
+					'update-access',
+					'update-space',
 					'update-other',
 				].includes(context.reason)
 			)

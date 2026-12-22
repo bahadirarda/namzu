@@ -14,8 +14,8 @@
 	width: 24px;
 	height: 24px;
 }
-/* A pending update is the Settings gear with a small accent dot. The dot is the
-   only colour: a filled accent circle would stay the loudest thing in the sidebar for days. */
+/* The rail's button for the app's update is an icon with a small accent dot. The dot is the only
+   colour: a filled accent circle would stay the loudest thing in the sidebar for days. */
 .rail-update-badge {
 	position: relative;
 	display: grid;

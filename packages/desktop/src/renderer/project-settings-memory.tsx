@@ -17,6 +17,7 @@ import {
 } from './project-settings-model.js'
 import type { ProjectSectionProps } from './project-settings-sections.js'
 import { Button } from './ui/button.js'
+import { useUnsavedWork } from './unsaved-work.js'
 import { useSavedMemories } from './use-memory-controls.js'
 import { useProjectSettings } from './use-project-settings.js'
 
@@ -32,6 +33,7 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 	const [saved, setSaved] = useState(false)
 	const [ask, setAsk] = useState('')
 	const [asking, setAsking] = useState(false)
+	useUnsavedWork(draft !== undefined && draft !== instructions?.text)
 	const now = useRef(Date.now())
 
 	useEffect(() => {

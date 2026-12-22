@@ -14,6 +14,7 @@ import { threadsStillWorking } from '../shared/thread-work.js'
 import type { UpdateState } from '../shared/update-protocol.js'
 import { engineDetailsLines } from './engine-delivery-model.js'
 import { foldSearchText } from './text-fold.js'
+import { waitingBody } from './update-model.js'
 
 export const SETTINGS_SECTION_TITLES: Record<SettingsSection, string> = {
 	models: 'Models',
@@ -255,7 +256,9 @@ export function lastCheckedText(at: number | undefined, now: number): string {
 export interface UpdateStatusView {
 	text: string
 	/** The one button the state calls for, if any. */
-	action?: 'check' | 'download' | 'restart'
+	action?: 'check' | 'download' | 'restart' | 'retry' | 'cancel'
+	/** Another copy of Namzu holds the update and may be closed on the person's word. */
+	closeCopies?: boolean
 	/** A check cannot start while one is running or an update is in flight. */
 	canCheck: boolean
 }
@@ -268,12 +271,16 @@ export function updateStatusView(state: UpdateState, checked = true): UpdateStat
 	switch (state.status) {
 		case 'disabled':
 			return {
-				text: 'This copy can’t update itself. Install the latest version once to turn updates on.',
+				text: 'This copy doesn’t update itself.',
 				canCheck: false,
 			}
 		case 'idle':
 			return {
-				text: checked ? 'Up to date.' : 'Not checked yet.',
+				text: state.rolledBack
+					? `Namzu ${state.rolledBack} didn’t start, so you still have this version.`
+					: checked
+						? 'Up to date.'
+						: 'Not checked yet.',
 				action: 'check',
 				canCheck: true,
 			}
@@ -294,8 +301,21 @@ export function updateStatusView(state: UpdateState, checked = true): UpdateStat
 				canCheck: false,
 			}
 		case 'ready':
+			if (state.error)
+				return {
+					text: `Update didn’t finish. ${state.error}`,
+					action: 'retry',
+					...(state.closable ? { closeCopies: true } : {}),
+					canCheck: false,
+				}
+			if (state.waiting)
+				return {
+					text: `Update waiting. ${waitingBody(state.waiting)}.`,
+					action: 'cancel',
+					canCheck: false,
+				}
 			return {
-				text: state.error ?? `Namzu ${state.version} is ready. Restart to update.`,
+				text: `Namzu ${state.version} is ready. Restart to update.`,
 				action: 'restart',
 				canCheck: false,
 			}
@@ -305,7 +325,7 @@ export function updateStatusView(state: UpdateState, checked = true): UpdateStat
 				canCheck: false,
 			}
 		case 'error':
-			return { text: 'Couldn’t reach the update feed.', action: 'check', canCheck: true }
+			return { text: state.message, action: 'check', canCheck: true }
 	}
 }
 

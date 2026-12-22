@@ -35,18 +35,8 @@
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 }
-.update-dialog-reasons {
-	margin: 10px 0 0;
-	padding-left: 18px;
-	list-style: disc;
-	color: var(--muted-foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
-}
 .update-dialog-progress {
 	display: flex;
-	align-items: center;
-	gap: 14px;
 	margin-top: 16px;
 }
 .update-dialog-bar {
@@ -61,12 +51,6 @@
 .update-dialog-bar::-webkit-progress-bar {
 	background: transparent;
 }
-.update-dialog-bar::-webkit-progress-value {
-	border-radius: 3px;
-	background: var(--running);
-	transition: width 200ms var(--motion-ease);
-}
-/* Chromium paints the indeterminate state with the value pseudo-element too. */
 .update-dialog-bar:indeterminate::-webkit-progress-value {
 	background: var(--running);
 }
@@ -81,14 +65,6 @@
 		0 0 / 40% 100% no-repeat color-mix(in srgb, var(--foreground) 14%, transparent);
 	animation: update-dialog-slide 1.4s var(--motion-ease) infinite;
 }
-.update-dialog-status {
-	min-width: 84px;
-	color: var(--muted-foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
-	font-weight: var(--weight-strong);
-	text-align: right;
-}
 @keyframes update-dialog-slide {
 	from {
 		background-position: -60% 0;
@@ -98,9 +74,6 @@
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	:root:not([data-motion="full"]) .update-dialog-bar::-webkit-progress-value {
-		transition: none;
-	}
 	:root:not([data-motion="full"]) .update-dialog-bar:indeterminate {
 		animation: none;
 		background-position: 30% 0;

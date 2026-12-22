@@ -2612,6 +2612,8 @@ export interface DesktopApi {
 	/** Fetch an update that was only offered because automatic download is off. */
 	downloadUpdate?(): Promise<void>
 	checkForUpdate?(): Promise<void>
+	/** A check the person chose from a menu; its answer is shown in a dialog of the system's own. */
+	checkForUpdateByHand?(): Promise<void>
 	/** Restart now. A blocked install waits for the next idle moment until `cancelUpdateInstall`. */
 	installUpdate?(options?: UpdateInstallOptions): Promise<UpdateInstallResult>
 	cancelUpdateInstall?(): Promise<void>

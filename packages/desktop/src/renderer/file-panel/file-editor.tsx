@@ -3,11 +3,13 @@ import type { DesktopApi, ProjectFileContent } from '../../shared/protocol.js'
 import { ConfirmRemovalDialog } from '../confirm-removal-dialog.js'
 import { plainErrorText } from '../plain-error.js'
 import { Button } from '../ui/button.js'
+import { useUnsavedWork } from '../unsaved-work.js'
 import { type FileDraft, fileDraftKey, updateFileDraft } from './file-tabs.js'
 import { baseNameOf } from './project-refs.js'
 
 export function useFileEdits(api: DesktopApi) {
 	const [drafts, setDrafts] = useState<ReadonlyMap<string, FileDraft>>(() => new Map())
+	useUnsavedWork(drafts.size > 0)
 	const [saving, setSaving] = useState<string>()
 	const inFlight = useRef<string>(undefined)
 	const [refresh, setRefresh] = useState(0)

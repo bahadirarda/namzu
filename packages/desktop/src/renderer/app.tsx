@@ -480,6 +480,8 @@ import { Button } from './ui/button.js'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from './ui/empty.js'
 import { UndoDialog } from './undo-dialog.js'
 import { undoNotice } from './undo-model.js'
+import { useUnsavedWork } from './unsaved-work.js'
+import { UpdateAnnouncer } from './update-notice.js'
 import {
 	createLimitsRefresher,
 	mergeLimits,
@@ -4170,8 +4172,9 @@ export function App({
 	draftHoldsRef.current = (id) =>
 		Boolean(draftsRef.current[id]?.trim()) || attached.get(id).length > 0
 	const bringDraftToFrontRef = useRef<(draftId: string) => Promise<void>>(async () => {})
-	// `fill` is for words and files brought from outside: they get a conversation of their own, in the
-	// place named (`null` for none) and never in another when that one cannot take it.
+	// `fill` is for words and files brought from outside: they get a conversation of their own, in
+	// the place named (`null` for none) and never in another when that one cannot take it. No draft
+	// is returned to for them, and New goes on returning to the draft it had.
 	const newConversation = useCallback(
 		async (fill?: { projectId?: string | null }) => {
 			abandonTabRestore()
@@ -7285,6 +7288,22 @@ export function App({
 	// While the sidebar is open its foot holds the rail's controls, and the rail is drawn only when the
 	// sidebar is collapsed (or an overlay, in a narrow window). A control with the focus moves with it.
 	const railDrawn = mobile || sideCollapsed
+	// The app's update is a row in the sidebar while that is on screen, and one rail button when not.
+	const noticeInSidebar = mobile ? sideOpen : !sideCollapsed
+	const noticeWanted = useRef(false)
+	const showUpdateNotice = () => {
+		noticeWanted.current = true
+		if (mobile) setSideOpen(true)
+		else setSideCollapsed(false)
+	}
+	useEffect(() => {
+		if (!noticeInSidebar || !noticeWanted.current) return
+		noticeWanted.current = false
+		const frame = requestAnimationFrame(() =>
+			document.querySelector<HTMLElement>('#namzu-sidebar [data-update-primary]')?.focus(),
+		)
+		return () => cancelAnimationFrame(frame)
+	}, [noticeInSidebar])
 	const composerDraftDisabled =
 		loading ||
 		restoringTabs ||
@@ -8224,6 +8243,13 @@ export function App({
 	}
 
 	latestSend.current = send
+	// A message promised for when the connection is back, or still being handed over, is not yet
+	// anyone's but this window's. Emptying its box takes the promise back.
+	useUnsavedWork(
+		Object.values(sending).some(Boolean) ||
+			(heldSend !== undefined &&
+				(Boolean(drafts[heldSend.owner]?.trim()) || attached.get(heldSend.owner).length > 0)),
+	)
 	// A held message is the one the person sent. A change to any of it, however it came, waits for
 	// Send again.
 	const heldNow =
@@ -8275,6 +8301,7 @@ export function App({
 		}
 		return missing
 	}
+	useUnsavedWork(quickEntry !== null)
 	const voiceRequested = useRef(false)
 	const voiceRef = useRef({ voice, listening, hasConversation: Boolean(sessionId) })
 	voiceRef.current = { voice, listening, hasConversation: Boolean(sessionId) }
@@ -8450,6 +8477,7 @@ export function App({
 			void act(() => latestSend.current())
 		}
 	}, [
+		api,
 		quickEntry,
 		quickRetries,
 		loading,
@@ -10781,8 +10809,10 @@ export function App({
 							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
 							newConversationDisabled={loading}
+							update={update}
 							onError={setError}
 						/>
+						{update && <UpdateAnnouncer state={update.state} />}
 						{railDrawn && (
 							<NavigationRail
 								section={railSection ?? 'home'}
@@ -10795,8 +10825,8 @@ export function App({
 								}}
 								onProjects={openProjectsPage}
 								onSettings={() => openSettings()}
-								update={update}
-								onOpenUpdates={() => openSettings('desktop', 'version')}
+								update={noticeInSidebar ? undefined : update}
+								onShowUpdate={showUpdateNotice}
 								computerUse={computerUseLauncher}
 							/>
 						)}
@@ -10805,8 +10835,8 @@ export function App({
 								<SidebarFoot
 									section={railSection ?? 'home'}
 									onSettings={() => openSettings()}
-									update={update}
-									onOpenUpdates={() => openSettings('desktop', 'version')}
+									update={noticeInSidebar ? update : undefined}
+									onUpdateFocusLost={() => input.current?.focus({ preventScroll: true })}
 									computerUse={railDrawn ? undefined : computerUseLauncher}
 								/>
 							}

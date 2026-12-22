@@ -1,5 +1,5 @@
 import { win32 } from 'node:path'
-import { type DownloadDeps, DownloadError, downloadFile } from './update-download.js'
+import { type DownloadDeps, DownloadError, downloadFile, localFailure } from './update-download.js'
 import {
 	type LatestFeed,
 	archiveUrl,
@@ -215,7 +215,8 @@ export class LayoutUpdater implements AutoUpdaterLike {
 					this.deps.download,
 				)
 			} catch (error) {
-				const reason = error instanceof DownloadError ? error.reason : 'network'
+				const reason =
+					error instanceof DownloadError ? error.reason : (localFailure(error) ?? 'network')
 				throw this.fail(
 					new UpdaterError(
 						'download failed',

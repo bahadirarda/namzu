@@ -400,6 +400,8 @@ interface Panel {
 	pendingAim?: () => boolean
 	/** The person is typing in the bar. A draft that only stands there is not. */
 	drafting?: boolean
+	/** The bar's task queue holds a request, queued or being written. */
+	queued?: boolean
 	/** Typed words the live session was asked to take, until the bar says they went out. */
 	/** Typed words the bar was given to send, until the service takes them. */
 	/** What the person has to check, kept until they have read it or start voice anew. */
@@ -880,6 +882,9 @@ export class ControlBar {
 			if (typeof text !== 'string' || text.length > 4000) return
 			if (text.trim()) this.drafts.set(p.projectId, text)
 			else this.drafts.delete(p.projectId)
+		})
+		on('queue-presence', (p, present) => {
+			p.queued = present === true
 		})
 		on('close', () => this.close())
 		on('stop', () => this.stop())
@@ -2773,6 +2778,11 @@ export class ControlBar {
 		this.cancelVoice(p)
 		if (!p.window.isDestroyed())
 			p.window.webContents.send('control-bar:voice-failed', 'Voice input stopped.')
+	}
+
+	/** Words or queued requests that would be gone after a restart. */
+	get unsent() {
+		return this.drafts.size > 0 || !!this.panel?.queued
 	}
 
 	close() {
