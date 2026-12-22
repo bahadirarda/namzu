@@ -317,7 +317,11 @@ export class LiveInk {
 		const from = stream?.from ?? this.pens
 		const before = stream && !words ? stream.pens : from
 		const result = run(before, command, picture)
-		if ('invalid' in result) return []
+		if ('invalid' in result) {
+			// A point that cannot be placed stays so, whatever comes after it.
+			if (points.length > read) this.unreadable = id
+			return []
+		}
 		let drawn = stream?.drawn ?? 0
 		let pens = before
 		const ops: InkOp[] = []

@@ -150,6 +150,8 @@ export type LiveInputRequest =
 			readonly y: number
 			readonly ms?: number
 			readonly lease?: number
+			/** A hover without `lease`: the lease its held modifiers rely on. */
+			readonly holding?: number
 			readonly modifiers: readonly LiveModifierName[]
 			readonly expiresAt: number
 	  }

@@ -905,12 +905,25 @@ export class PlanVoicePeer {
 			this.options.retain?.captured(stream)
 			const opened = stream
 			const recording = opened.getAudioTracks()[0]
-			const captured = recording && settingsOf(recording)?.groupId
+			const captured = recording && settingsOf(recording)
 			void defaultMicrophone().then((current) => {
 				if (!current || openedOn.has(opened)) return
 				// The default can change while the microphone opens: what was captured says which it is.
-				const same = !captured || !current.group || captured === current.group
-				openedOn.set(opened, same ? current.key : JSON.stringify([captured]))
+				const device =
+					captured?.deviceId && captured.deviceId !== 'default' ? captured.deviceId : undefined
+				const same = !captured
+					? // A track that says nothing of itself leaves nothing to compare.
+						true
+					: device && current.deviceId
+						? device === current.deviceId
+						: captured.groupId && current.group
+							? captured.groupId === current.group
+							: false
+				// Where neither can be told, the default is not taken to be what records: it is opened.
+				openedOn.set(
+					opened,
+					same ? current.key : JSON.stringify([device ?? captured?.groupId ?? null]),
+				)
 				if (!same) this.followDefault?.()
 			})
 		}

@@ -5222,6 +5222,8 @@ function liveInputOf(value: unknown):
 					y: number
 					ms?: number
 					lease?: number
+					/** A hover without `lease`: the held modifiers it carries rely on this one. */
+					holding?: number
 					modifiers: LiveModifierName[]
 					expiresAt: number
 					exclude: number[]
@@ -5304,7 +5306,13 @@ function liveInputOf(value: unknown):
 		!marked('drop', 'release') ||
 		// Only a key, a click or a wheel input says what it relies on being held.
 		('holding' in input &&
-			!(lease(holding) && (kind === 'key' || kind === 'click' || kind === 'scroll')))
+			!(
+				lease(holding) &&
+				(kind === 'key' ||
+					kind === 'click' ||
+					kind === 'scroll' ||
+					(kind === 'move' && !('lease' in input)))
+			))
 	)
 		return
 	const common = {

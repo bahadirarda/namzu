@@ -1120,6 +1120,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 							...at,
 							...(input.ms ? { ms: input.ms } : {}),
 							...(input.lease !== undefined ? { lease: input.lease } : {}),
+							...(input.holding !== undefined ? { holding: input.holding } : {}),
 						},
 						write,
 						stop,

@@ -575,6 +575,8 @@ export class ScreenVoice {
 	/** Names what the helper holds down for this session, while anything is down or on its way there.
 	 * It is renewed with each reading of the Escape key; the helper lets go of what is not. */
 	private lease?: number
+	/** The epoch in which what is held under `lease` first went down. */
+	private leaseEpoch = 0
 	/** The mouse button held, by the events layer's number of the drag it began. */
 	private button?: { readonly drag: number }
 	/** The drag whose press or move did not succeed, until its release. */
@@ -938,7 +940,10 @@ export class ScreenVoice {
 		if (!this.unanswered && !waited) return
 		this.unanswered = false
 		this.typedAt = undefined
-		if (this.automaticActions) this.events?.askedAgain(Date.now())
+		if (!this.automaticActions) return
+		this.events?.askedAgain(Date.now())
+		// What waits for its turn, for a task or for a release is of the unanswered request too.
+		this.endNativeEpoch('stale')
 	}
 
 	/** Something planned since the typed request went out came back: that is its reply. */
@@ -1523,8 +1528,6 @@ export class ScreenVoice {
 		this.dropPreview(result.commandId)
 		if (this.answeredCommands.has(result.commandId)) return
 		this.keepAnswered(result.commandId, result.status)
-		if (result.status === 'skipped' && result.code === 'stale_context')
-			this.events?.toldLate(result.commandId)
 		this.host.clickResult?.(result)
 		// Nothing asks about its planning again; its id is what keeps it from running twice.
 		this.events?.forget(result.commandId)
@@ -2164,6 +2167,8 @@ export class ScreenVoice {
 			expires: performance.now() + remaining,
 			...(command ? { command: { ...command, inputSent: true as const } } : {}),
 		}
+		// Ends when the person acts, or anything else ends what was planned, from the focus check on.
+		const planned = this.nativeEpochStop.signal
 		/**
 		 * Ends the draft with nothing more sent. Only a draft none of whose input went out (`unsent`) is
 		 * answered, as failed, so the session may take another way. Any other is left unanswered, so that
@@ -2192,7 +2197,7 @@ export class ScreenVoice {
 		// A terminal keeps its own path. A secure field, such as a password, refuses the text in the helper.
 		const typeLive = (focused: boolean, unsent: boolean, found?: FocusedDraft) =>
 			this.host.direct && this.automaticActions && this.host.liveInput && !terminalApp(value.app)
-				? this.typeLive(id, value, point, focused, unsent, key, refuse, command, found)
+				? this.typeLive(id, value, point, focused, unsent, key, refuse, planned, command, found)
 				: refuse(undefined, unsent)
 		let boundary: DraftBoundary | FocusedDraft | undefined
 		try {
@@ -2301,6 +2306,8 @@ export class ScreenVoice {
 		unsent: boolean,
 		key: string | undefined,
 		refuse: (reason?: DraftRefusal | VoiceDraftRoute, unsent?: boolean) => void,
+		/** Aborted once what was planned when the draft began was ended. */
+		planned: AbortSignal,
 		command?: TextCommand,
 		/** What the focus check found, where one gave the field the keyboard. */
 		found?: FocusedDraft,
@@ -2308,13 +2315,33 @@ export class ScreenVoice {
 		const input = this.host.liveInput
 		const signal = this.draft?.controller.signal
 		if (!input || !signal || this.draft?.id !== id) return refuse(undefined, unsent)
+		// The field was verified for what was planned then: once the person acts, or anything else ends
+		// that, nothing more of the draft goes out, and it is not asked for again.
+		let going = planned
+		const ended = () => {
+			if (!going.aborted && !this.personUsing) return false
+			const owned = this.draft?.id === id
+			this.settleDraft(command)
+			if (owned) {
+				this.reset()
+				this.host.refresh()
+			}
+			return true
+		}
+		if (ended()) return
 		// A draft is typed with nothing held, and not while a release is unconfirmed.
-		if (this.lease !== undefined) await this.takeHolds()
+		if (this.lease !== undefined) {
+			const letting = this.takeHolds()
+			// Letting go for the draft's own sake ends nothing of the draft.
+			going = this.nativeEpochStop.signal
+			await letting
+		}
 		// A release on its way, a drop among them, lands first.
 		await this.releasing
 		if (this.unreleased !== undefined && (await this.sendRelease(this.unreleased)) === 'unknown')
 			return refuse(undefined, unsent)
 		if (this.draft?.id !== id) return refuse(undefined, unsent)
+		if (ended()) return
 		let window: LiveTextWindow | undefined
 		if (focused && found) {
 			// Without the window that was checked, the words could reach another one: they are not sent.
@@ -2337,7 +2364,7 @@ export class ScreenVoice {
 						modifiers: [],
 						expiresAt: Math.min(point.expiresAt, Date.now() + 4000),
 					},
-					signal,
+					AbortSignal.any([signal, going]),
 				)
 			} catch (error) {
 				// Refused here before the engine was asked: nothing went out. Anything else may have.
@@ -2364,9 +2391,10 @@ export class ScreenVoice {
 		clearTimeout(this.timer)
 		if (window && !focused) {
 			// A field takes the keyboard a moment after a click, as after a person's click.
-			await pause(80, signal).catch(() => {})
+			await pause(80, AbortSignal.any([signal, going])).catch(() => {})
 			if (this.draft?.id !== id || signal.aborted) return this.settleDraft(command)
 		}
+		if (ended()) return
 		let typed: LiveInputReply
 		try {
 			typed = await input(
@@ -2377,7 +2405,7 @@ export class ScreenVoice {
 					expiresAt: Date.now() + 4000,
 					...(window ? { window } : {}),
 				},
-				signal,
+				AbortSignal.any([signal, going]),
 			)
 		} catch (error) {
 			typed =
@@ -2895,10 +2923,12 @@ export class ScreenVoice {
 		status: ScreenClickResult['status'],
 		code?: ScreenClickResult['code'],
 		output?: string,
+		/** The command is of what was ended, and what is held went down since: it stays. */
+		keep = false,
 	): boolean {
 		// Whatever does not succeed lets go of the held keys, so that no later input carries them by
 		// surprise. The result says so, as it lists what is still held.
-		if (status !== 'succeeded') {
+		if (status !== 'succeeded' && !keep) {
 			if (!this.keyboard.empty || this.button) this.holdLost()
 			void this.letGo()
 		}
@@ -2923,6 +2953,15 @@ export class ScreenVoice {
 			held: this.keyboard.names(),
 		})
 		return status === 'succeeded'
+	}
+
+	/** Whether this command is of what was ended since, while what is held went down after that. */
+	private ofBefore(id: string, epoch: number): boolean {
+		return (
+			this.lease !== undefined &&
+			this.leaseEpoch === this.nativeEpoch &&
+			(epoch !== this.nativeEpoch || this.events?.plannedBeforeEnd(id) === true)
+		)
 	}
 
 	/** Native commands run one after another, after any click or task they follow. Once one of a packet
@@ -3013,7 +3052,7 @@ export class ScreenVoice {
 			status: ScreenClickResult['status'],
 			code?: ScreenClickResult['code'],
 			output?: string,
-		) => this.answerNative(id, status, code, output)
+		) => this.answerNative(id, status, code, output, this.ofBefore(id, epoch))
 		const parsed = parseNativeCommand(command)
 		if (!parsed || 'invalid' in parsed) this.host.turnIssue?.('voiceNativeInvalid')
 		const unsent = (...result: Parameters<typeof answer>) => {
@@ -3081,19 +3120,36 @@ export class ScreenVoice {
 				'invalid_command',
 				command.type === 'computer.ink' ? parsed?.invalid : undefined,
 			)
+		const interrupted = () => epoch !== this.nativeEpoch || stop.aborted
+		const stopped = () => {
+			const [status, code] = nativeStopped(stop)
+			return answer(status, code)
+		}
 		// Letting go always succeeds, even after an interruption or with nothing held.
 		if (parsed.type === 'release') {
+			const late =
+				epoch !== this.nativeEpoch || stop.aborted || this.events?.plannedBeforeEnd(id) === true
+			// What was held since this was planned is not its to let go of.
+			if (this.ofBefore(id, epoch)) {
+				packet.outdated = true
+				return stop.aborted ? stopped() : unsent('skipped', 'stale_context')
+			}
 			const dragged = !!this.button
+			// The model's release drops only as part of what runs now. Otherwise the button comes up where
+			// it went down, which is always right.
+			const drop = dragged && !late && !packet.broken && !blind
 			const lost = this.lost
 			this.lost = false
-			const went = await this.letGo(dragged)
-			// A drop that failed, or that is not known to have happened: what was planned after it, queued or
-			// still arriving, was planned on it, and nothing of it runs.
-			if (dragged && went !== 'done') this.endPlanned('interrupted')
+			const went = await this.letGo(drop)
+			const done = went === 'done' && !lost && (drop || !dragged)
+			// A drop that did not happen as asked: the command the model already sends was planned on it, and
+			// so was everything queued. Both end, so that what it sends next can begin.
+			if (!done && (dragged || lost)) this.events?.interrupt()
+			if (dragged && !done) this.endPlanned('interrupted')
 			// What the button did shows in the next picture.
 			if (dragged) this.ownEffect(true)
 			// The helper cannot see the app take a drop, so the model is never told that it did.
-			if (went === 'done' && !lost)
+			if (done)
 				return answer(
 					'succeeded',
 					undefined,
@@ -3105,17 +3161,12 @@ export class ScreenVoice {
 			return answer(
 				'interrupted',
 				'user_input',
-				dragged && went === 'lost'
+				dragged && (went === 'lost' || (went === 'done' && !drop))
 					? 'Nothing was dropped: the button came up where the drag started.'
 					: dragged && went === 'unknown'
 						? 'The drop may or may not have happened: check the next picture.'
 						: undefined,
 			)
-		}
-		const interrupted = () => epoch !== this.nativeEpoch || stop.aborted
-		const stopped = () => {
-			const [status, code] = nativeStopped(stop)
-			return answer(status, code)
 		}
 		if (interrupted() || signal.aborted) return stopped()
 		if (broken)
@@ -3135,6 +3186,13 @@ export class ScreenVoice {
 			if (interrupted() || signal.aborted) return stopped()
 			packet.outdated = true
 			return released ? unsent('skipped', 'stale_context') : unsent('interrupted', 'user_input')
+		}
+		// Words that have not said which picture they were planned on wait for their end after anything that
+		// outdates pictures: only then can that be told.
+		if (typing && this.events?.boundaries && this.events.capturedAt(id) === undefined) {
+			await typing.ended(AbortSignal.any([signal, stop]))
+			if (this.closed) return false
+			if (interrupted() || signal.aborted) return stopped()
 		}
 		// Nothing planned before what was planned was last ended is sent, and nothing that arrived while
 		// there was no picture to plan it on. A move only places the session's pointer, but on a place that
@@ -3297,8 +3355,20 @@ export class ScreenVoice {
 		await this.releasing
 		if (this.unreleased !== undefined && (await this.sendRelease(this.unreleased)) === 'unknown')
 			return
+		// What was waited for can have moved the point, ended the reply or let a modifier go.
+		if (stop.aborted || signal.aborted || !placed.current()) return
+		const modifiers = this.keyboard.modifiers()
+		const holding = this.holdLease
 		await input(
-			{ kind: 'move', x: placed.x, y: placed.y, modifiers: this.keyboard.modifiers(), expiresAt },
+			{
+				kind: 'move',
+				x: placed.x,
+				y: placed.y,
+				modifiers,
+				expiresAt,
+				// The helper sends the modifiers only while what holds them still stands.
+				...(modifiers.length && holding !== undefined ? { holding } : {}),
+			},
 			AbortSignal.any([signal, stop]),
 		).catch(() => undefined)
 	}
@@ -3322,17 +3392,11 @@ export class ScreenVoice {
 			output?: string,
 		) => {
 			await typing.ended(waiting)
-			return this.answerNative(id, status, code, output)
+			return this.answerNative(id, status, code, output, this.ofBefore(id, epoch))
 		}
 		const note = (word: 'Unsent' | 'Refused' | 'Uncertain' | 'Typed') =>
 			this.host.turnIssue?.(word === 'Typed' ? 'voiceTextTyped' : `voiceNativeText${word}`)
 		const input = this.host.liveInput
-		// Words that have not said which picture they were planned on wait for their end after anything
-		// that outdates pictures: only then can that be told.
-		if (!outdated && this.events?.boundaries && this.events.capturedAt(id) === undefined) {
-			await typing.ended(waiting)
-			if (this.closed) return false
-		}
 		const outdatedNow = () =>
 			this.events?.plannedBeforeShortcut(id) === true || this.events?.plannedBeforeEnd(id) === true
 		if (outdated || (epoch === this.nativeEpoch && !waiting.aborted && outdatedNow())) {
@@ -3607,7 +3671,10 @@ export class ScreenVoice {
 				? unavailable
 				: undefined
 		// Named before it goes down, so that whatever lets go from here on reaches it.
-		if (request.kind === 'hold') this.lease = request.lease
+		if (request.kind === 'hold') {
+			if (this.lease !== request.lease) this.leaseEpoch = epoch
+			this.lease = request.lease
+		}
 		// What was refused never went down: a lease it was the first of holds nothing to let go.
 		const unopened = () => {
 			if (request.kind === 'hold' && request.opens && this.lease === request.lease)

@@ -563,18 +563,13 @@ export class ScreenVoiceEvents {
 	private shortcutFloor = 0
 	/** When what was planned was last ended. Nothing planned before it runs, in whatever packet it comes. */
 	private ended = 0
-	/** The first packet that can answer a command the model was told came too late since then. */
-	private toldAt?: number
-	/** The packet each command first came in. */
-	private readonly cameIn = new Map<string, number>()
 	private blind = false
 	/** Commands that began while there was no picture to plan them on. */
 	private readonly blindBegun = new Set<string>()
 	/** The picture time of each native command that says one: the earliest of its updates. */
 	private readonly captured = new Map<string, number>()
-	/** The newest picture time any native command said, and what that was when a command without one came. */
-	private newestCapture = 0
-	private readonly untimed = new Map<string, number>()
+	/** Whether any command of this session has said a picture time. */
+	private dated = false
 	/** Where the last move aimed, until a click is made there. */
 	private aimed?: { readonly capturedAt: number; readonly size: LivePictureSize }
 	private expiredTurn = 0
@@ -664,15 +659,13 @@ export class ScreenVoiceEvents {
 
 	/**
 	 * A command that says no picture time counts by when it came, and that says nothing about what it was
-	 * planned on. So in a session whose commands do say one, it also counts as before, until a command has
-	 * shown that the model has a picture from after `floor`.
+	 * planned on. So in a session whose commands do say one, it counts as before: neither another command's
+	 * picture nor the packet it came in says what it was planned on.
 	 */
 	private plannedBefore(id: string, floor: number): boolean {
 		const at = this.planned.get(id)
 		if (floor <= 0 || at === undefined) return false
-		if (at <= floor) return true
-		const seen = this.captured.has(id) ? undefined : this.untimed.get(id)
-		return seen !== undefined && seen > 0 && seen <= floor
+		return at <= floor || (this.dated && !this.captured.has(id))
 	}
 
 	/** Whether anything since the session began has outdated what was planned before it. */
@@ -686,26 +679,20 @@ export class ScreenVoiceEvents {
 	endPlanned(at = Date.now()): void {
 		if (!(at > this.ended)) return
 		this.ended = at
-		this.toldAt = undefined
+		// Where the last move put the pointer is no place for what is planned from here on.
+		this.nativePointer = undefined
+		this.aimed = undefined
 	}
 
 	/**
-	 * The one decision for a command and `endPlanned`: whether it may have been planned before. A picture
-	 * time says it. A command without one says nothing about what it was planned on, so it counts as before
-	 * until the model has shown a picture from after, or has been told that one came too late and this came
-	 * after that answer.
+	 * The one decision for a command and `endPlanned`: whether it may have been planned before. Only its own
+	 * picture time, from after, says that it was not: not the picture of another command, and not that the
+	 * packet it came in may answer a command told to be too late.
 	 */
 	plannedBeforeEnd(id: string): boolean {
 		const at = this.planned.get(id)
 		if (this.ended <= 0 || at === undefined) return false
-		if (at <= this.ended) return true
-		if (this.captured.has(id) || (this.untimed.get(id) ?? 0) > this.ended) return false
-		return this.toldAt === undefined || (this.cameIn.get(id) ?? 0) < this.toldAt
-	}
-
-	/** The model is told that this command came too late. What it sends from here on answers that. */
-	toldLate(id: string): void {
-		if (this.planned.has(id) && !this.captured.has(id)) this.toldAt ??= this.nextBatch
+		return at <= this.ended || !this.captured.has(id)
 	}
 
 	/** Native commands that arrive before the next measured picture are marked `blind`. */
@@ -738,8 +725,6 @@ export class ScreenVoiceEvents {
 	forget(id: string): void {
 		this.planned.delete(id)
 		this.captured.delete(id)
-		this.untimed.delete(id)
-		this.cameIn.delete(id)
 		this.blindBegun.delete(id)
 		if (this.seen.get(id) === 'reserved') this.seen.set(id, 'answered')
 	}
@@ -784,10 +769,8 @@ export class ScreenVoiceEvents {
 		const at = Math.min(taken ?? Date.now(), Date.now())
 		if (taken !== undefined) {
 			this.captured.set(id, Math.min(this.captured.get(id) ?? at, at))
-			this.newestCapture = Math.max(this.newestCapture, at)
-		} else if (!this.planned.has(id)) this.untimed.set(id, this.newestCapture)
-		// The packet being read is the one before the next.
-		if (!this.planned.has(id)) this.cameIn.set(id, this.nextBatch - 1)
+			this.dated = true
+		}
 		this.planned.set(id, Math.min(this.planned.get(id) ?? at, at))
 	}
 
@@ -799,6 +782,12 @@ export class ScreenVoiceEvents {
 	) {
 		this.notePlanned(id, update.input_video_capture_ntp_ms)
 		const type = command.type
+		// One that is not to run changes nothing on its way: not where the pointer is, not what was aimed
+		// at, and no drag that runs now.
+		if (this.plannedBeforeEnd(id)) {
+			batch.natives.push({ id, command })
+			return
+		}
 		if (typeof type === 'string' && DRAWING_SCREEN_COMMANDS.has(type)) {
 			// It moves no pointer and is no part of a drag. It only needs the picture it was placed on.
 			const capture = update.input_video_capture_ntp_ms

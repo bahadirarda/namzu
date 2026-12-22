@@ -194,6 +194,9 @@ export type LiveInput =
 			/** How long the drag takes to get there, 0 to 5000. Absent or 0, the helper's own pace. */
 			readonly ms?: number
 			readonly lease?: number
+			/** Without `lease`: the lease of what is held that the hover's modifiers rely on. Refused
+			 * (`visual_released`) once that was let go. */
+			readonly holding?: number
 			readonly modifiers: readonly LiveModifier[]
 			readonly expiresAt: number
 			readonly exclude: readonly number[]

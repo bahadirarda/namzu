@@ -47,6 +47,21 @@ const LIVE_KEYBOARD_VERSION = 3
 const PERSON_POLL_MS = 40
 /** How long a stop for a running drag may take to reach the helper. Nothing waits on its answer. */
 const LIVE_DRAG_STOP_MS = 2_000
+/** The helper's commands that act on the Mac or another app, beside the live inputs that name their own stop. */
+const ACTING_COMMANDS: ReadonlySet<string> = new Set([
+	'act',
+	'invoke_visible',
+	'press_at_point',
+	'press_visual_point',
+	'press_point',
+	'press_app_icon',
+	'focus',
+	'scroll',
+	'click',
+	'click_foreground_window',
+	'type',
+	'key',
+])
 
 interface ApplicationIcon {
 	readonly x: number
@@ -916,6 +931,25 @@ export class MacA11yHost extends WindowsA11yHost {
 			throw new A11yError('bad_reply', 'The helper could not confirm pointer delivery.')
 	}
 
+	/** Cancelling a request that acts stops it in the helper too. The connection is shared, so only letting go
+	 * of the answer would leave the helper typing or clicking on. */
+	protected override request(
+		cmd: string,
+		payload: Record<string, unknown>,
+		limitMs: number,
+		signal?: AbortSignal,
+		beforeSend?: () => boolean,
+	): Promise<Record<string, unknown>> {
+		if (
+			!signal ||
+			!ACTING_COMMANDS.has(cmd) ||
+			typeof payload.token === 'number' ||
+			payload.stop !== undefined
+		)
+			return super.request(cmd, payload, limitMs, signal, beforeSend)
+		return this.stoppableInput(cmd, payload, limitMs, signal, beforeSend, signal)
+	}
+
 	/**
 	 * A live input the helper can be told to stop. Once `stop` ends, the helper posts nothing more of it
 	 * and lets go of what it holds: an input that had not gone out is refused (`visual_stopped`), and a text
@@ -932,6 +966,8 @@ export class MacA11yHost extends WindowsA11yHost {
 		if (!stop) return this.request(cmd, params, timeoutMs, signal, beforeSend)
 		// Requests run side by side in the helper, so the stop can reach it before the input does.
 		const token = randomInt(1, 2 ** 47)
+		// A request whose `token` is its grant's names its stop beside it.
+		const named = typeof params.token === 'string' ? { stop: token } : { token }
 		let out = false
 		const halt = () => {
 			if (out)
@@ -941,7 +977,7 @@ export class MacA11yHost extends WindowsA11yHost {
 		}
 		stop.addEventListener('abort', halt, { once: true })
 		try {
-			return await this.request(cmd, { ...params, token }, timeoutMs, signal, () => {
+			return await this.request(cmd, { ...params, ...named }, timeoutMs, signal, () => {
 				out = !stop.aborted && (beforeSend?.() ?? true)
 				return out
 			})
@@ -1339,6 +1375,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly scale: number
 			readonly ms?: number
 			readonly lease?: number
+			/** A hover's modifiers go out only while what this lease holds still stands. */
+			readonly holding?: number
 			readonly flags: readonly LiveModifier[]
 			readonly expiresAt: number
 			readonly exclude: readonly number[]

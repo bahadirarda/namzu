@@ -1363,6 +1363,10 @@ export class ControlBar {
 		/** Counts each time something was let go or stopped: an answer to what went out before that says
 		 * nothing about what is down now. */
 		let letGos = 0
+		/** Numbers each input, and the newest of them that pressed the drawn pointer: what goes wrong for an
+		 * older one leaves it alone. */
+		let inputs = 0
+		let pressedBy = 0
 		/** The conversation what is held went to. */
 		let holdTarget: Panel['sharedTaskTarget']
 		const shared: ScreenVoice = new ScreenVoice({
@@ -1376,7 +1380,10 @@ export class ControlBar {
 				if (p.shared === shared) recap.taken(eventId)
 			},
 			warned: (text) => {
-				if (p.shared === shared) p.warning = { id: randomUUID(), text }
+				if (p.shared !== shared) return
+				p.warning = { id: randomUUID(), text }
+				// Also where nothing else changes, as after the draft it is about was taken away.
+				this.showState(p, p.session.state)
 			},
 			inputNotice: (notice: ScreenInputNotice) => {
 				if (
@@ -1452,6 +1459,7 @@ export class ControlBar {
 							const at = from && display.pointerPoint({ x: from.x, y: from.y })
 							const last = input.kind === 'drag' ? input.path.at(-1) : undefined
 							const end = last && display.pointerPoint({ x: last.x, y: last.y })
+							const op = ++inputs
 							let arriving: Promise<void> | undefined
 							if (at) {
 								this.pointer.stays = true
@@ -1482,6 +1490,7 @@ export class ControlBar {
 									steps.push(
 										setTimeout(() => {
 											moved = true
+											pressedBy = op
 											this.pointer.pressed = true
 											this.pointer.show(
 												{ kind: 'drag', x: point.x, y: point.y },
@@ -1498,7 +1507,7 @@ export class ControlBar {
 							const stop = () => {
 								for (const step of steps) clearTimeout(step)
 								// The pointer is the session's that shows now: a replaced one touches nothing of it.
-								if (p.shared === shared) {
+								if (p.shared === shared && pressedBy <= op) {
 									letGos++
 									buttonAt = undefined
 									this.pointer.pressed = false
@@ -1511,11 +1520,15 @@ export class ControlBar {
 							else signal?.addEventListener('abort', stop, { once: true })
 							let reply: LiveInputReply
 							const went = recap.sending(input)
-							if (input.kind === 'click' && at) this.pointer.pressed = true
+							if (input.kind === 'click' && at) {
+								pressedBy = op
+								this.pointer.pressed = true
+							}
 							const held = buttonAt
 							const before = letGos
 							if (leg && to && held) {
 								moved = true
+								pressedBy = op
 								this.pointer.pressed = true
 								this.pointer.show(
 									{ kind: 'drag', x: to.x, y: to.y },
@@ -1531,7 +1544,7 @@ export class ControlBar {
 								)
 								went(reply.status)
 							} catch (error) {
-								if (p.shared === shared) {
+								if (p.shared === shared && pressedBy <= op) {
 									buttonAt = undefined
 									this.pointer.pressed = false
 								}
@@ -1551,9 +1564,11 @@ export class ControlBar {
 								if (input.kind === 'drag') {
 									if (end) this.pointer.show({ kind: 'drag', x: end.x, y: end.y }, true)
 								} else if (input.kind === 'hold' && at) {
+									pressedBy = op
 									buttonAt = at
 									this.pointer.show({ kind: 'drag', x: at.x, y: at.y }, true)
 								} else if (leg && to) {
+									pressedBy = op
 									buttonAt = to
 									this.pointer.show({ kind: 'drag', x: to.x, y: to.y }, true)
 								} else if (at)
