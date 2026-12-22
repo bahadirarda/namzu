@@ -8535,6 +8535,21 @@ export function App({
 				.map((view) => [view.id, view] as const),
 		).values(),
 	].sort(compareConversationRecency)
+	// The box opens on the way back to work: what the person pinned, then what they used last.
+	const palettePinned = paletteConversations.filter((view) => view.pinned)
+	const paletteRecent = paletteConversations.filter((view) => !view.pinned)
+	const paletteRows = [
+		...palettePinned.map((view, index) => ({
+			view,
+			group: 'Pinned',
+			atRest: index < RECENT_PALETTE_CONVERSATIONS,
+		})),
+		...paletteRecent.map((view, index) => ({
+			view,
+			group: index < RECENT_PALETTE_CONVERSATIONS ? 'Recent' : 'Conversations',
+			atRest: index < RECENT_PALETTE_CONVERSATIONS,
+		})),
+	]
 	const indexedSearchItems = (conversationSearch.matches?.hits ?? []).flatMap(
 		(hit): CommandPaletteItem[] => {
 			const owner = projects.find((item) => item.id === hit.projectId)
@@ -8613,6 +8628,20 @@ export function App({
 				}
 			: null
 	const commandItems: CommandPaletteItem[] = [
+		...paletteRows.map(({ view, group, atRest }) => {
+			const owner = projects.find((item) => item.id === view.projectId)
+			return {
+				id: `conversation:${view.id}`,
+				label: view.title,
+				group,
+				atRest,
+				meta: owner?.name,
+				keywords: [owner?.name ?? '', view.id],
+				disabled: !owner?.trusted || owner.status !== 'ready',
+				onAction: () => void act(() => openConversation(view)),
+			}
+		}),
+		...indexedSearchItems,
 		{
 			id: 'add-line-selection',
 			label: 'Add selected lines to message',
@@ -8631,23 +8660,11 @@ export function App({
 				requestAnimationFrame(() => runPaneFocus(id, from))
 			},
 		})),
-		...paletteConversations.map((view, index) => {
-			const owner = projects.find((item) => item.id === view.projectId)
-			return {
-				id: `conversation:${view.id}`,
-				label: view.title,
-				group: index < RECENT_PALETTE_CONVERSATIONS ? 'Recent' : 'Conversations',
-				meta: owner?.name,
-				keywords: [owner?.name ?? '', view.id],
-				disabled: !owner?.trusted || owner.status !== 'ready',
-				onAction: () => void act(() => openConversation(view)),
-			}
-		}),
-		...indexedSearchItems,
 		{
 			id: 'new-conversation',
 			label: 'New conversation',
 			group: 'Actions',
+			atRest: true,
 			icon: <SquarePenIcon aria-hidden="true" />,
 			shortcut: paletteKeys('new-conversation'),
 			disabled: loading,
@@ -8856,6 +8873,7 @@ export function App({
 			id: 'open-project',
 			label: `Add project: ${USE_EXISTING_FOLDER_LABEL.toLowerCase()}`,
 			group: 'Actions',
+			atRest: true,
 			icon: <FolderIcon aria-hidden="true" />,
 			shortcut: paletteKeys('open-project'),
 			keywords: ['new project', 'open folder'],
@@ -10208,6 +10226,9 @@ export function App({
 							onRetry={refreshCommands}
 							onQueryChange={conversationSearch.onQueryChange}
 							textMatches={conversationSearch.matches}
+							searching={conversationSearch.searching}
+							searchIncomplete={conversationSearch.incomplete}
+							onSearchRetry={conversationSearch.retry}
 						/>
 						<ShortcutsSheet
 							open={shortcutsOpen}

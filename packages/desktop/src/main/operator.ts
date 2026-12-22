@@ -7087,27 +7087,26 @@ export class Operator {
 		if (typeof query !== 'string') throw new Error('Search for some text.')
 		const text = query.trim()
 		if (text.length < 2 || text.length > 200) return []
+		const searched = [...this.projects.values()].filter(
+			(project) =>
+				project.view.trusted &&
+				project.view.status === 'ready' &&
+				!project.view.palId &&
+				project.client.supportsConversationSearch(),
+		)
 		const found = await Promise.allSettled(
-			[...this.projects.values()]
-				.filter(
-					(project) =>
-						project.view.trusted &&
-						project.view.status === 'ready' &&
-						!project.view.palId &&
-						project.client.supportsConversationSearch(),
-				)
-				.map(async (project) => {
-					const client = project.client
-					const assertCurrent = this.metadataRead(project)
-					const result = await client.request('namzu/conversations/search', {
-						query: text,
-						limit: CONVERSATION_SEARCH_LIMIT,
-						...(client.supportsArchiveManagement() ? { archived: 'both' } : {}),
-					})
-					assertCurrent()
-					if (project.client !== client || !project.view.trusted) return []
-					return readSearchHits(result, project.view.id)
-				}),
+			searched.map(async (project) => {
+				const client = project.client
+				const assertCurrent = this.metadataRead(project)
+				const result = await client.request('namzu/conversations/search', {
+					query: text,
+					limit: CONVERSATION_SEARCH_LIMIT,
+					...(client.supportsArchiveManagement() ? { archived: 'both' } : {}),
+				})
+				assertCurrent()
+				if (project.client !== client || !project.view.trusted) return []
+				return readSearchHits(result, project.view.id)
+			}),
 		)
 		const hits = found
 			.flatMap((outcome) => (outcome.status === 'fulfilled' ? outcome.value : []))
@@ -7127,7 +7126,13 @@ export class Operator {
 		}
 		while (this.recentSearchRows.size > 100)
 			this.recentSearchRows.delete(this.recentSearchRows.keys().next().value as string)
-		return hits
+		// A project whose search failed is named, so the box does not claim there is no match.
+		const failed = searched.flatMap((project, index): ConversationSearchHit[] =>
+			found[index]?.status === 'rejected'
+				? [{ projectId: project.view.id, conversationId: '', excerpt: '', failed: true }]
+				: [],
+		)
+		return [...hits, ...failed]
 	}
 	async projectPr(projectId: string): Promise<ProjectPrView | null> {
 		const project = this.project(projectId)

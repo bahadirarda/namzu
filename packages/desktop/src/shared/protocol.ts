@@ -590,6 +590,8 @@ export interface ConversationSearchHit {
 	archived?: boolean
 	conversationId: string
 	excerpt: string
+	/** Not a match: this project could not be searched. `conversationId` and `excerpt` are empty. */
+	failed?: true
 }
 export interface ProjectGitView {
 	branch: string | null

@@ -287,7 +287,7 @@ function MemoryEditor({
 		if (!search || finding) return
 		setFinding(true)
 		try {
-			setFound((await search(findQuery(title))).slice(0, 8))
+			setFound((await search(findQuery(title))).filter((hit) => !hit.failed).slice(0, 8))
 		} catch {
 			setFound([])
 		} finally {
