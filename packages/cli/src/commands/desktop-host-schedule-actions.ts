@@ -26,7 +26,7 @@ import { installCommand, uninstallCommand } from '../schedule/commands/service.j
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
 import { appendHistory } from '../schedule/store/history.js'
 import { confirmationHolds, createJob, jobSecurityDigest, readJob } from '../schedule/store/jobs.js'
-import { readState } from '../schedule/store/state.js'
+import { TIME_OVER_NOTE, readState } from '../schedule/store/state.js'
 import { daemonCameUp, serviceReason } from './desktop-host-schedule-service.js'
 import { SCHEDULE_JOB_ID } from './desktop-host-schedule.js'
 import type { CommandContext } from './types.js'
@@ -114,8 +114,12 @@ export function withoutCommands(message: string): string {
 			'; confirm it on the Scheduled tasks page first',
 		)
 		.replace(
-			/ Run it from a terminal: namzu schedule run .*$/s,
-			' Turn on “Run scheduled tasks in the background” in Settings, then try again.',
+			/; run namzu schedule confirm [\w.-]+/g,
+			'; review and confirm it on the Scheduled tasks page',
+		)
+		.replace(
+			/No schedule service is answering\. Run it from a terminal: namzu schedule run .*$/s,
+			'Nothing is running scheduled tasks right now. Try again in a moment; if it stays like this, restart Namzu.',
 		)
 		.replace(
 			/; pass --model <provider>\/<model> or pick one in namzu first/g,
@@ -389,7 +393,14 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 							message: `${job.name} changed since you looked at it. Review it again before confirming.`,
 						})
 					const next = confirmJobFromDesktop(paths, job)
-					return answer({ ok: true, message: `Confirmed ${next.name}.`, state: next.state })
+					return answer({
+						ok: true,
+						message:
+							next.state === 'expired'
+								? `${next.name} is confirmed. ${TIME_OVER_NOTE}`
+								: `${next.name} is confirmed.`,
+						state: next.state,
+					})
 				} catch (error) {
 					if (error instanceof JobRequestError) return answer({ ok: false, message: error.message })
 					return answer({
@@ -424,7 +435,12 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				if (state.activeRun || state.deliveryPending?.length) {
 					return answer({
 						ok: false,
-						message: `${job.name} has a run in progress, waiting for an answer, or a result still being delivered. Delete it once that has finished.`,
+						message:
+							state.activeRun?.status === 'awaiting-approval'
+								? `${job.name} has a run waiting for you. Answer or stop it on the task’s page, then delete the task.`
+								: state.activeRun
+									? `${job.name} is running. Delete it when the run has finished.`
+									: `${job.name} still has a result to hand to its conversation. Try again in a moment.`,
 					})
 				}
 				return answer(await performRemove(paths, job, state, false))

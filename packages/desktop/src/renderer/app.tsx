@@ -68,6 +68,7 @@ import type {
 	ProjectGitView,
 	ProjectView,
 	ProviderView,
+	ScheduledRunOpening,
 	WorkflowRunView,
 } from '../shared/protocol.js'
 import { usableProviders } from '../shared/provider-connections.js'
@@ -397,6 +398,7 @@ import { retryableReply } from './retry-reply.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
+import { runOpeningNotice } from './schedule-project.js'
 import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
 import { readSessionPanelOpen, writeSessionPanelOpen } from './session-panel-state.js'
@@ -1391,6 +1393,8 @@ export function App({
 	// Reads what a global shortcut left for this window (Quick Entry lines, a voice request).
 	const pullPendingRef = useRef<() => void>(() => undefined)
 	const toldRunNotices = useRef(new Set<string>())
+	// The runs a notice was shown for, by conversation: their task and folder.
+	const runNoticeSessions = useRef(new Map<string, { name: string; folder?: string }>())
 	const transcript = useRef<HTMLDivElement>(null)
 	const follow = useRef(true)
 	// Where the reader stopped is kept with the rest of the conversation's view, so a restart
@@ -3281,6 +3285,12 @@ export function App({
 		// A notice sent while this window was still opening is waiting in main; one live and one
 		// waiting for the same run are told once.
 		const showRunNotice = (event: Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>) => {
+			// A later click, on this notice or the system's, needs the folder and knows it is a run.
+			if (event.sessionId)
+				runNoticeSessions.current.set(event.sessionId, {
+					name: event.jobName,
+					...(event.folder ? { folder: event.folder } : {}),
+				})
 			if (toldRunNotices.current.has(event.key)) return
 			toldRunNotices.current.add(event.key)
 			const shown = scheduledRunNoticeFor(event, {
@@ -3298,7 +3308,9 @@ export function App({
 					onClick: () =>
 						target
 							? setNoticeConversation(target)
-							: window.dispatchEvent(new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: {} })),
+							: window.dispatchEvent(
+									new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { name: event.jobName } }),
+								),
 				},
 			})
 		}
@@ -8197,12 +8209,27 @@ export function App({
 		// that conversation's own folder. Main finds it by the run's id; anything else goes Home.
 		const home = () => void act(newConversation)
 		if (!api.openScheduledRun) return home()
-		void api.openScheduledRun(noticeConversation).then((opening) => {
-			if (opening.kind !== 'opened') return home()
-			updateProject(opening.project)
-			setRailSection(null)
-			openConversationRef.current(opening.conversation)
-		}, home)
+		// A scheduled run that cannot be opened says why and shows its task, not an empty chat.
+		const run = runNoticeSessions.current.get(noticeConversation)
+		const unopened = (opening?: ScheduledRunOpening) => {
+			if (!run) return home()
+			notify(
+				opening
+					? (runOpeningNotice(opening) ?? 'That run’s conversation did not open.')
+					: 'That run’s conversation did not open. Try again from its task.',
+				{ tone: 'warning' },
+			)
+			window.dispatchEvent(new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { name: run.name } }))
+		}
+		void api.openScheduledRun(noticeConversation, run?.folder).then(
+			(opening) => {
+				if (opening.kind !== 'opened') return unopened(opening)
+				updateProject(opening.project)
+				setRailSection(null)
+				openConversationRef.current(opening.conversation)
+			},
+			() => unopened(),
+		)
 	}, [
 		noticeConversation,
 		conversations,

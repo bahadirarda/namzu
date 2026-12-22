@@ -48,6 +48,8 @@ export interface ScheduleJobSummaryAnswer {
 	workspace?: 'none'
 	kind?: 'script' | 'script+agent'
 	gated?: true
+	/** What the task itself asks to be told about; absent from an older engine. */
+	notify?: { finished: boolean; failed: boolean; awaitingApproval: boolean }
 	nextFireAt?: string
 	lastRun?: ScheduleLastRunAnswer
 	activeRun?: { status: 'running' | 'awaiting-approval'; sessionId?: string; handoff?: string }
@@ -70,6 +72,8 @@ export interface ScheduleJobDetailAnswer extends ScheduleJobSummaryAnswer {
 	createdAt: string
 	updatedAt: string
 	createdBy: 'cli' | 'tui' | 'tool'
+	/** By the app's form, asked for in a conversation, or typed in a terminal; absent when unknown. */
+	made?: 'form' | 'conversation' | 'terminal'
 	prompt: string
 	promptTruncated?: true
 	script?: {
@@ -146,6 +150,8 @@ export interface ScheduleServiceAnswer {
 	reason?: string
 	/** True when the service is installed and waiting for the app to close (the app runs the tasks until then). */
 	waiting?: boolean
+	/** Set by the app, never by the engine: why turning background runs on did not work. */
+	problem?: string
 }
 
 export const SCHEDULE_METHODS = {
@@ -272,6 +278,7 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 			: undefined
 	const activeSession = sessionIdText(active?.sessionId)
 	const handoff = text(active?.handoff, 300)
+	const notify = record(r.notify)
 	return {
 		id: r.id,
 		name,
@@ -285,6 +292,15 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 		...(r.workspace === 'none' ? { workspace: 'none' as const } : {}),
 		...(r.kind === 'script' || r.kind === 'script+agent' ? { kind: r.kind } : {}),
 		...(r.gated === true ? { gated: true as const } : {}),
+		...(notify
+			? {
+					notify: {
+						finished: bool(notify.finished),
+						failed: bool(notify.failed),
+						awaitingApproval: bool(notify.awaitingApproval),
+					},
+				}
+			: {}),
 		...(next ? { nextFireAt: next } : {}),
 		...(last ? { lastRun: last } : {}),
 		...(activeStatus
@@ -387,6 +403,7 @@ export function readScheduleJob(value: unknown): ScheduleJobAnswer | undefined {
 	const model = record(j.model)
 	const provider = text(model?.provider, 100)
 	const modelName = text(model?.model, 200)
+	const made = (['form', 'conversation', 'terminal'] as const).find((v) => v === j.made)
 	const confirmedAt = isoTime(j.confirmedAt)
 	const pausedAt = isoTime(j.pausedAt)
 	return {
@@ -396,6 +413,7 @@ export function readScheduleJob(value: unknown): ScheduleJobAnswer | undefined {
 			createdAt,
 			updatedAt,
 			createdBy: createdBy ?? 'cli',
+			...(made ? { made } : {}),
 			prompt,
 			...(j.promptTruncated === true ? { promptTruncated: true as const } : {}),
 			...(script && scriptBody !== undefined && scriptShell

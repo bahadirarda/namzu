@@ -890,6 +890,9 @@ function personActivity(value: unknown): PersonActivity | undefined {
 	}
 }
 
+const BACKGROUND_RUNS_FAILED =
+	'Background runs could not be turned on. Tasks still run while Namzu is open.'
+
 export class Operator {
 	private readonly communication: PalCommunicationManager
 	private communicationScope(sessionId: string, palId: string) {
@@ -6408,11 +6411,15 @@ export class Operator {
 		// not start; nothing here waits for it.
 		if (!this.backgroundRunsTried && answer.jobs.some((job) => job.state === 'active')) {
 			this.backgroundRunsTried = true
-			void this.startBackgroundRuns(client).catch(() => undefined)
+			void this.startBackgroundRuns(client).catch(() => {
+				this.backgroundRunsProblem = BACKGROUND_RUNS_FAILED
+			})
 		}
 		return answer
 	}
 	private backgroundRunsTried = false
+	/** Why the app's own attempt to turn background runs on failed, until one succeeds. */
+	private backgroundRunsProblem: string | undefined
 	async scheduleJob(id: unknown): Promise<ScheduleJobAnswer | null> {
 		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
 		const client = await this.scheduleClient()
@@ -6442,7 +6449,8 @@ export class Operator {
 		const answer = readScheduleService(await client.request(SCHEDULE_METHODS.service, {}))
 		if (!answer)
 			throw new Error('Namzu answered the schedule service question in a way this app cannot read.')
-		return answer
+		if (answer.status !== 'not-installed') this.backgroundRunsProblem = undefined
+		return this.backgroundRunsProblem ? { ...answer, problem: this.backgroundRunsProblem } : answer
 	}
 	/**
 	 * One action on one job: pause, resume, run now or delete. The name is checked against the four, the
@@ -6478,6 +6486,7 @@ export class Operator {
 			throw new Error('Namzu answered the schedule service switch in a way this app cannot read.')
 		// What the person chose stays chosen: off is not turned on again by the next new task.
 		if (answer.ok && !repair) this.options.scheduleBackground?.remember(enabled)
+		if (answer.ok) this.backgroundRunsProblem = undefined
 		return answer
 	}
 	/** The "Set up manually" form. The request is checked here and again by the engine, which builds the task by the same rules as the terminal's `schedule add` and leaves it waiting for confirmation. */
@@ -6494,7 +6503,10 @@ export class Operator {
 		if (!preference?.wanted() || !client.supportsScheduleServiceSwitch()) return
 		const service = readScheduleService(await client.request(SCHEDULE_METHODS.service, {}))
 		if (!service || service.installed || service.status !== 'not-installed') return
-		await client.request(SCHEDULE_SERVICE_SET_METHOD, { enabled: true })
+		const answer = readScheduleAction(
+			await client.request(SCHEDULE_SERVICE_SET_METHOD, { enabled: true }),
+		)
+		if (!answer?.ok) this.backgroundRunsProblem = answer?.message ?? BACKGROUND_RUNS_FAILED
 	}
 	/** What a held or unconfirmed task will run, as the engine words it, with the token that confirms exactly that. */
 	async scheduleConfirmReview(id: unknown): Promise<ScheduleConfirmReviewAnswer | null> {

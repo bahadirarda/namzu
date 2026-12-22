@@ -1258,15 +1258,17 @@ function startScheduledRunNotices(): void {
 		now: () => Date.now(),
 		deliver: (found) => {
 			const settings = settingsStore.get()
-			for (const notice of groupNotices(found)) {
-				// Settings > Notifications: a kind set to Off is neither a banner nor a notice here.
-				const level =
-					notice.kind === 'needs-you'
+			// Settings > Notifications: a kind set to Off is neither a banner nor a notice here. Left out
+			// before the rest are grouped, so one kind switched off does not take the others with it.
+			const heard = found.filter(
+				(notice) =>
+					(notice.kind === 'needs-you'
 						? settings.notifyPermission
 						: notice.kind === 'failed'
 							? settings.notifyError
-							: settings.notifyTaskComplete
-				if (level === 'off') continue
+							: settings.notifyTaskComplete) !== 'off',
+			)
+			for (const notice of groupNotices(heard)) {
 				const event = {
 					kind: 'scheduled-run-notice' as const,
 					key: notice.key,
@@ -1274,6 +1276,7 @@ function startScheduledRunNotices(): void {
 					jobName: notice.jobName,
 					text: notice.text,
 					...(notice.sessionId ? { sessionId: notice.sessionId } : {}),
+					...(notice.folder ? { folder: notice.folder } : {}),
 				}
 				// Also kept for a window that is still opening and so misses the event.
 				pendingRunNotices.add(event, Date.now())

@@ -36,6 +36,7 @@ import {
 	type Chip,
 	FREQUENCIES,
 	type Frequency,
+	HELD_REASON,
 	SCHEDULE_FILTERS,
 	SCHEDULE_SORTS,
 	SCHEDULE_TEMPLATES,
@@ -51,6 +52,7 @@ import {
 	historyRow,
 	listView,
 	metaLines,
+	needsAttention,
 	runButtonLabel,
 	runFacts,
 	runStatus,
@@ -182,6 +184,8 @@ export function SchedulePage({
 	const [creating, setCreating] = useState(false)
 	// A task just made by the form: its confirmation opens as soon as the list has it.
 	const [justCreated, setJustCreated] = useState<string>()
+	// That task, until its confirmation is answered: cancelling there takes it away again.
+	const [discardable, setDiscardable] = useState<string>()
 	const [removing, setRemoving] = useState<ScheduleJobSummaryAnswer>()
 	const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
 	const returnTo = useRef<HTMLElement | null>(null)
@@ -265,13 +269,7 @@ export function SchedulePage({
 									c.toggle.action === 'pause' ? `${job.name} paused.` : `${job.name} resumed.`,
 								)
 						}}
-						onRun={(job) =>
-							void act(
-								job,
-								'run',
-								`${job.name} is queued; it starts as soon as the schedule service picks it up.`,
-							)
-						}
+						onRun={(job) => void act(job, 'run', `${job.name} is queued and starts shortly.`)}
 						onEdit={edit}
 						onReview={review}
 						onDelete={setRemoving}
@@ -487,11 +485,7 @@ export function SchedulePage({
 													)
 											}}
 											onRun={() =>
-												void act(
-													job,
-													'run',
-													`${job.name} is queued; it starts as soon as the schedule service picks it up.`,
-												)
+												void act(job, 'run', `${job.name} is queued and starts shortly.`)
 											}
 											onEdit={() => edit(job)}
 											onDelete={() => {
@@ -534,21 +528,29 @@ export function SchedulePage({
 					onCreated={(id) => {
 						setCreating(false)
 						setJustCreated(id)
+						setDiscardable(id)
 					}}
 				/>
 			)}
 			{confirming && (
 				<ConfirmDialog
 					api={api}
-					job={confirming}
+					job={jobs.find((job) => job.id === confirming.id) ?? confirming}
+					discard={confirming.id === discardable}
 					returnFocus={() => returnTo.current}
-					onClose={() => setConfirming(undefined)}
+					onClose={(confirmed) => {
+						setConfirming(undefined)
+						setDiscardable(undefined)
+						// Cancelled right after the form: the task was never confirmed, so it was never made.
+						if (!confirmed && confirming.id === discardable && openId === confirming.id)
+							setOpenId(undefined)
+					}}
 				/>
 			)}
 			{removing && (
 				<ConfirmRemovalDialog
 					title={`Delete “${removing.name}”?`}
-					description="The task stops running and is removed. Its run history stays in Sessions."
+					description="The task stops running and is removed. The conversations its runs opened are kept."
 					actionLabel="Delete"
 					pendingLabel="Deleting…"
 					returnFocus={() => returnTo.current}
@@ -589,12 +591,7 @@ function Meta({
 
 function tileTone(job: ScheduleJobSummaryAnswer): string {
 	if (job.activeRun?.status === 'awaiting-approval') return 'warn'
-	if (
-		job.state === 'held' ||
-		(job.state === 'paused' &&
-			(job.pausedBy === 'auto-failure-streak' || job.pausedBy === 'auto-event-rate'))
-	)
-		return 'bad'
+	if (needsAttention(job)) return 'bad'
 	if (job.state === 'active') return 'good'
 	return 'plain'
 }
@@ -1091,15 +1088,18 @@ const tidyFolder = (path: string): string => path.split(/[\\/]/).filter(Boolean)
  * as it runs, the prompt, what changed since it was last confirmed), and Confirm sends back a token
  * over that text, so a task that changed in between is refused instead of confirmed.
  */
-function ConfirmDialog({
+export function ConfirmDialog({
 	api,
 	job,
+	discard = false,
 	onClose,
 	returnFocus,
 }: {
 	api: Bridge
 	job: ScheduleJobSummaryAnswer
-	onClose: () => void
+	/** The task was just made by the form: cancelling removes it, so nothing is left behind. */
+	discard?: boolean
+	onClose: (confirmed: boolean) => void
 	returnFocus: () => HTMLElement | null
 }) {
 	const [shown, setShown] = useState<ConfirmReview>()
@@ -1120,12 +1120,23 @@ function ConfirmDialog({
 		const result = await confirmScheduleJob(api, job.id, shown.token)
 		setWorking(false)
 		if (result.ok) {
-			notify(`${job.name} is confirmed.`, { tone: 'success' })
-			onClose()
+			notify(result.message || `${job.name} is confirmed.`, { tone: 'success' })
+			onClose(true)
 		} else setRefusal(result.message)
 	}
+	const cancelReview = async () => {
+		if (working) return
+		// Only what nobody has confirmed, here or in a terminal, is taken away.
+		if (discard && job.state === 'pending-confirmation') {
+			setWorking(true)
+			const removed = await runScheduleAction(api, 'delete', job.id)
+			setWorking(false)
+			if (!removed.ok) notify(removed.message, { tone: 'warning' })
+		}
+		onClose(false)
+	}
 	return (
-		<Dialog.Root open onOpenChange={(open) => !open && !working && onClose()}>
+		<Dialog.Root open onOpenChange={(open) => !open && void cancelReview()}>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="dialog-scrim" />
 				<Dialog.Viewport className="dialog-viewport">
@@ -1137,6 +1148,7 @@ function ConfirmDialog({
 						<Dialog.Title className="dialog-title">Confirm “{job.name}”?</Dialog.Title>
 						<Dialog.Description className="dialog-body">
 							This is exactly what the task will do each time it runs. Read it, then confirm.
+							{discard ? ' Cancel removes the task again.' : ''}
 						</Dialog.Description>
 						{!shown ? (
 							<p className="schedule-quiet">Reading the task…</p>
@@ -1162,7 +1174,7 @@ function ConfirmDialog({
 								type="button"
 								className="schedule-secondary"
 								disabled={working}
-								onClick={onClose}
+								onClick={() => void cancelReview()}
 							>
 								Cancel
 							</button>
@@ -1296,7 +1308,7 @@ function DetailPage({
 					<TriangleAlertIcon aria-hidden="true" />
 					<span className="schedule-banner-text">
 						{heldBanner
-							? 'A file in the folder that runs code changed. Confirm the task again before it runs.'
+							? HELD_REASON
 							: 'Nobody has confirmed this task yet. Confirm it before it runs.'}
 					</span>
 					<button type="button" className="schedule-secondary" onClick={() => onReview(job)}>

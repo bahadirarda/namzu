@@ -17,13 +17,14 @@ import { sanitizeLine } from '../integrations/notifications/desktop/sanitize.js'
 import { namzuHomePath } from '../integrations/state/home.js'
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
 import { readManifest } from '../schedule/service/manifest.js'
-import { foldHistory, readHistoryTail } from '../schedule/store/history.js'
+import { foldHistory, readHistory, readHistoryTail } from '../schedule/store/history.js'
 import { confirmationHolds, listJobs, readJob } from '../schedule/store/jobs.js'
 import { MAX_NOTE_BYTES, readNotes } from '../schedule/store/notes.js'
 import { readPendingEdit } from '../schedule/store/pending-edit.js'
 import { isOpen, readProposals } from '../schedule/store/proposals.js'
 import { emptyState, nextFireOf, readState } from '../schedule/store/state.js'
 import type { ScheduleHistoryRecord, ScheduleJob, ScheduleJobState } from '../schedule/types.js'
+import { withoutCommands } from './desktop-host-schedule-actions.js'
 import { serviceReason } from './desktop-host-schedule-service.js'
 
 /** Job ids are UUIDs (version 7 today); the pattern is the whole of what a request may name. */
@@ -74,6 +75,8 @@ export interface ScheduleJobSummaryAnswer {
 	workspace?: 'none'
 	kind?: 'script' | 'script+agent'
 	gated?: true
+	/** What the task itself asks to be told about. */
+	notify?: { finished: boolean; failed: boolean; awaitingApproval: boolean }
 	nextFireAt?: string
 	lastRun?: ScheduleLastRunAnswer
 	activeRun?: { status: 'running' | 'awaiting-approval'; sessionId?: string; handoff?: string }
@@ -96,6 +99,8 @@ export interface ScheduleJobDetailAnswer extends ScheduleJobSummaryAnswer {
 	createdAt: string
 	updatedAt: string
 	createdBy: 'cli' | 'tui' | 'tool'
+	/** By the app's form, asked for in a conversation, or typed in a terminal. */
+	made?: 'form' | 'conversation' | 'terminal'
 	prompt: string
 	promptTruncated?: true
 	script?: {
@@ -236,8 +241,13 @@ function tzOf(job: ScheduleJob): string {
 	return job.schedule.kind === 'cron' ? job.schedule.tz : hostTimeZone()
 }
 
+/**
+ * `held` is a task that was confirmed once and no longer matches that confirmation: the scheduler
+ * sets such a task back to waiting, which would otherwise read as one nobody ever confirmed.
+ */
 function stateCode(job: ScheduleJob): ScheduleStateCode {
 	if (job.state === 'active' && !confirmationHolds(job)) return 'held'
+	if (job.state === 'pending-confirmation' && job.confirmation) return 'held'
 	return job.state
 }
 
@@ -251,7 +261,7 @@ function lastRunOf(state: ScheduleJobState): ScheduleLastRunAnswer | undefined {
 		...(run.sessionId ? { sessionId: run.sessionId } : {}),
 		...(run.refusedCalls ? { refusedCalls: run.refusedCalls } : {}),
 		...(run.failedCalls ? { failedCalls: run.failedCalls } : {}),
-		...(run.reason ? { reason: line(run.reason, 500) } : {}),
+		...(run.reason ? { reason: line(withoutCommands(run.reason), 500) } : {}),
 	}
 }
 
@@ -272,6 +282,11 @@ function summaryOf(job: ScheduleJob, state: ScheduleJobState, now: Date): Schedu
 			: { folder: line(job.folder.canonical, 1_024) }),
 		...(job.runKind && job.runKind !== 'agent' ? { kind: job.runKind } : {}),
 		...(job.gate ? { gated: true as const } : {}),
+		notify: {
+			finished: job.notify.finished,
+			failed: job.notify.failed,
+			awaitingApproval: job.notify.awaitingApproval,
+		},
 		...(next ? { nextFireAt: next } : {}),
 		...(last ? { lastRun: last } : {}),
 		...(active
@@ -307,6 +322,22 @@ function clipped(text: string, max: number): { text: string; truncated: boolean 
 		: { text: chars.join(''), truncated: false }
 }
 
+/**
+ * How the task was made, where the history still says. The form and a conversation both leave
+ * `tool` in the job; only the form's `created` record is written by the app.
+ */
+function madeWith(
+	paths: SchedulePaths,
+	job: ScheduleJob,
+): { made?: 'form' | 'conversation' | 'terminal' } {
+	if (job.createdBy.surface !== 'tool') return { made: 'terminal' }
+	const created = readHistory(paths, job.id).find(
+		(record) => record.kind === 'job' && record.action === 'created',
+	)
+	if (created?.kind !== 'job') return {}
+	return { made: created.by === 'desktop' ? 'form' : 'conversation' }
+}
+
 function detailOf(
 	job: ScheduleJob,
 	state: ScheduleJobState,
@@ -326,6 +357,7 @@ function detailOf(
 		createdAt: job.createdAt,
 		updatedAt: job.updatedAt,
 		createdBy: job.createdBy.surface,
+		...madeWith(paths, job),
 		prompt: prompt.text,
 		...(prompt.truncated ? { promptTruncated: true as const } : {}),
 		...(job.script && script
@@ -429,7 +461,7 @@ function entryOf(record: ScheduleHistoryRecord): ScheduleHistoryEntryAnswer {
 				startedAt: record.startedAt,
 				...(record.endedAt ? { endedAt: record.endedAt } : {}),
 				...(record.sessionId ? { sessionId: record.sessionId } : {}),
-				...(record.reason ? { reason: line(record.reason, 500) } : {}),
+				...(record.reason ? { reason: line(withoutCommands(record.reason), 500) } : {}),
 				...(record.summary ? { summary: line(record.summary, 500) } : {}),
 				...(record.usage?.totalTokens !== undefined
 					? { totalTokens: record.usage.totalTokens }
@@ -454,7 +486,7 @@ function entryOf(record: ScheduleHistoryRecord): ScheduleHistoryEntryAnswer {
 				at: record.at,
 				action: record.action,
 				by: line(record.by, 100),
-				...(record.detail ? { detail: line(record.detail, 300) } : {}),
+				...(record.detail ? { detail: line(withoutCommands(record.detail), 300) } : {}),
 			}
 	}
 }

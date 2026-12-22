@@ -1304,6 +1304,8 @@ export type DesktopEvent = (
 			jobName: string
 			text: string
 			sessionId?: string
+			/** The folder the run's conversation is kept with. */
+			folder?: string
 	  }
 	/** A global shortcut left something for the window to pick up (`takePendingEntries`). */
 	| { kind: 'pending-entry' }

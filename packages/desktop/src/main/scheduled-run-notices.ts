@@ -14,6 +14,8 @@ export interface ScheduledRunNotice {
 	text: string
 	/** The conversation of that run, when it has one; the Open action goes there. */
 	sessionId?: string
+	/** The folder that conversation is kept with, so an older run's can still be opened. */
+	folder?: string
 	at: number
 }
 
@@ -47,7 +49,7 @@ export function runSentence(
 		case 'check-failed':
 			return { kind: 'failed', text: 'Its check did not work.' }
 		case 'blocked-config':
-			return { kind: 'failed', text: 'Held back by a safety setting.' }
+			return { kind: 'failed', text: 'Could not start. Open the task to see why.' }
 		case 'awaiting-approval':
 			return { kind: 'needs-you', text: 'Is waiting for your approval.' }
 		case 'approval-expired':
@@ -58,6 +60,14 @@ export function runSentence(
 			// Running, cancelled by the person, or a gate that decided not to run: nothing to tell.
 			return undefined
 	}
+}
+
+/** Whether the task asks to hear of a run that ended this way; the scheduler's own rule. */
+function wanted(job: ScheduleJobSummaryAnswer, status: string): boolean {
+	const notify = job.notify
+	if (!notify) return true
+	if (status === 'completed') return notify.finished
+	return status === 'awaiting-approval' ? notify.awaitingApproval : notify.failed
 }
 
 export interface ScheduledNoticeHost {
@@ -72,8 +82,8 @@ export interface ScheduledNoticeHost {
 
 /**
  * Looks at the scheduler's run records and tells the person about each run once: finished, failed,
- * skipped a step that needed approval, or held back by a safety check. It reads what the scheduler
- * writes, so a run in the app's own scheduler and one in the background service are told alike. The
+ * waiting for them, or unable to start, as far as the task itself asks to be told. It reads what the
+ * scheduler writes, so a run in the app's own scheduler and one in the background service are told alike. The
  * first look ever only sets the starting point, so old runs are never announced.
  */
 export class ScheduledRunNotices {
@@ -107,7 +117,7 @@ export class ScheduledRunNotices {
 			const waiting = job.activeRun?.status === 'awaiting-approval' ? job.activeRun : undefined
 			if (waiting) {
 				const key = `wait:${job.id}:${waiting.sessionId ?? ''}`
-				if (!seen.has(key) && !first) {
+				if (!seen.has(key) && !first && job.notify?.awaitingApproval !== false) {
 					const said = waiting.handoff
 						? { kind: 'needs-you' as const, text: 'Stopped because it needs you.' }
 						: runSentence('awaiting-approval')
@@ -117,6 +127,7 @@ export class ScheduledRunNotices {
 							...said,
 							jobName: job.name,
 							...(waiting.sessionId ? { sessionId: waiting.sessionId } : {}),
+							...(job.folder ? { folder: job.folder } : {}),
 							at: this.host.now(),
 						})
 				}
@@ -132,12 +143,13 @@ export class ScheduledRunNotices {
 			if (ended > mark || !seen.has(key)) {
 				const said = runSentence(last.status, last.refusedCalls)
 				const fresh = !first && ended > memory.mark && !seen.has(key)
-				if (said && fresh && !(parked && said.kind === 'needs-you'))
+				if (said && fresh && !(parked && said.kind === 'needs-you') && wanted(job, last.status))
 					found.push({
 						key,
 						...said,
 						jobName: job.name,
 						...(last.sessionId ? { sessionId: last.sessionId } : {}),
+						...(job.folder ? { folder: job.folder } : {}),
 						at: ended,
 					})
 				seen.add(key)

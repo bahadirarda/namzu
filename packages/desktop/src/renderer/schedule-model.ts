@@ -24,6 +24,10 @@ export interface Chip {
 export const NEW_SCHEDULE_PROMPT =
 	'I want to set up a scheduled task. Ask me what it should do, which folder it works in and when it should run, then set it up so I can confirm it.'
 
+/** Why a task is held: what is saved is not what was confirmed. */
+export const HELD_REASON =
+	'The saved task was changed outside Namzu. Confirm it again before it runs.'
+
 /** The one status chip of a job. */
 export function statusChip(job: ScheduleJobSummaryAnswer): Chip {
 	switch (job.state) {
@@ -35,6 +39,12 @@ export function statusChip(job: ScheduleJobSummaryAnswer): Chip {
 					label: 'Paused: too many updates',
 					tone: 'warn',
 					title: 'What it watches changed too often, so it stopped itself.',
+				}
+			if (job.pausedBy === 'tool')
+				return {
+					label: 'Paused by Namzu',
+					tone: 'plain',
+					title: 'Namzu switched it off from a conversation. Turn it on when you are ready.',
 				}
 			if (job.pausedBy === 'run')
 				return {
@@ -53,8 +63,7 @@ export function statusChip(job: ScheduleJobSummaryAnswer): Chip {
 			return {
 				label: 'Held',
 				tone: 'bad',
-				title:
-					'A file in the folder that runs code changed. Confirm the task again before it runs.',
+				title: HELD_REASON,
 			}
 		case 'pending-confirmation':
 			return {
@@ -103,15 +112,15 @@ export function extraChips(job: ScheduleJobSummaryAnswer): Chip[] {
 export const isHiddenByDefault = (job: ScheduleJobSummaryAnswer): boolean =>
 	job.state === 'completed' || job.state === 'expired'
 
-/** A run waits for the person, or the last run failed: the sidebar shows a mark. */
+/** A run waits for the person, or the task stopped, or its last run failed: the sidebar shows a mark. */
 export function needsAttention(job: ScheduleJobSummaryAnswer): boolean {
 	if (isHiddenByDefault(job)) return false
 	if (job.activeRun?.status === 'awaiting-approval') return true
 	if (job.state === 'held') return true
-	return (
-		job.state === 'paused' &&
-		(job.pausedBy === 'auto-failure-streak' || job.pausedBy === 'auto-event-rate')
-	)
+	if (job.state === 'paused')
+		return job.pausedBy === 'auto-failure-streak' || job.pausedBy === 'auto-event-rate'
+	// The last run is what there is to say until a later one succeeds.
+	return !job.activeRun && !!job.lastRun && NEEDS_LOOK.has(job.lastRun.status)
 }
 
 export function railMark(jobs: readonly ScheduleJobSummaryAnswer[] | undefined): boolean {
@@ -119,6 +128,8 @@ export function railMark(jobs: readonly ScheduleJobSummaryAnswer[] | undefined):
 }
 
 const FAILED = new Set(['failed', 'timed-out', 'blocked-config', 'check-failed', 'interrupted'])
+/** How a run can end that leaves something for the person to see. */
+const NEEDS_LOOK = new Set([...FAILED, 'needs-a-person', 'approval-expired'])
 
 /** Words for a run's status, and the tone of its chip. */
 export function runStatus(status: string): Chip {
@@ -276,7 +287,7 @@ export function metaLines(job: ScheduleJobSummaryAnswer, now: Date): MetaLine[] 
 		return [
 			{
 				icon: 'alert',
-				text: 'A file that runs code changed. Confirm it again.',
+				text: 'Changed outside Namzu. Confirm it again.',
 				tone: 'bad',
 			},
 		]
@@ -322,6 +333,8 @@ export function backgroundSwitch(
 	saved: boolean | undefined,
 ): BackgroundSwitch {
 	if (!service) return { on: saved ?? true, canRepair: false }
+	// Turning it on failed and left nothing installed: say why, not just an off switch.
+	if (service.problem) return { on: false, problem: service.problem, canRepair: true }
 	if (service.status === 'installed' && !service.waiting)
 		return {
 			on: true,
@@ -684,12 +697,21 @@ export function detailRows(job: ScheduleJobDetailAnswer, now: Date): DetailRow[]
 				},
 			],
 		})
-	const by = job.createdBy === 'tool' ? 'in a conversation' : 'in the terminal'
+	// An older engine does not say how; `tool` alone does not tell the form from a conversation.
+	const made = job.made ?? (job.createdBy === 'tool' ? undefined : 'terminal')
+	const by =
+		made === 'form'
+			? ' with the form'
+			: made === 'conversation'
+				? ' in a conversation'
+				: made === 'terminal'
+					? ' in the terminal'
+					: ''
 	rows.push({
 		label: 'Made',
 		lines: [
 			{
-				text: `Created ${by}, ${dayMonth(new Date(job.createdAt))}${job.confirmedAt ? `, confirmed ${sameDay(new Date(job.confirmedAt), new Date(job.createdAt)) ? 'that day' : dayMonth(new Date(job.confirmedAt))}` : ', not confirmed yet'}`,
+				text: `Created${by}, ${dayMonth(new Date(job.createdAt))}${job.confirmedAt ? `, confirmed ${sameDay(new Date(job.confirmedAt), new Date(job.createdAt)) ? 'that day' : dayMonth(new Date(job.confirmedAt))}` : ', not confirmed yet'}`,
 			},
 		],
 	})
@@ -719,6 +741,43 @@ export interface HistoryRow {
 	at: string
 }
 
+const SKIP_WORDS: Readonly<Record<string, string>> = {
+	'previous-run-active': 'The run before it was still going.',
+	'previous-run-awaiting-approval': 'The run before it was still waiting for you.',
+	paused: 'The task was switched off.',
+	'awaiting-confirmation': 'The task was waiting to be confirmed.',
+	'beyond-catch-up-window': 'Too long ago to make up.',
+	'one-shot-expired': 'Its one time was too long ago.',
+	'quota-hold': 'The model service had asked to wait.',
+	'job-expired': 'The task had reached its end date.',
+}
+const MISSED_WORDS: Readonly<Record<string, string>> = {
+	'daemon-not-running': 'Namzu was not running.',
+	'machine-asleep': 'The computer was asleep.',
+	'clock-jumped-forward': 'The clock jumped forward.',
+}
+/** Who a history record names, as the person reading it knows them. */
+const CHANGED_BY: Readonly<Record<string, string>> = {
+	operator: 'you',
+	desktop: 'you',
+	'tool-confirmed': 'you',
+	tui: 'you in the terminal',
+	cli: 'you in the terminal',
+	'cli-tty': 'you in the terminal',
+	'cli-noninteractive': 'a terminal command',
+	tool: 'Namzu in a conversation',
+	run: 'its own run',
+	job: 'its own run',
+	daemon: 'Namzu',
+	scheduler: 'Namzu',
+	'auto-failure-streak': 'Namzu after repeated failures',
+	'auto-event-rate': 'Namzu after too many updates',
+}
+/** A code with dashes as words, starting with a capital. */
+const words = (code: string): string => sentence(code.replace(/-/g, ' '))
+const counted = (text: string, count: number): string =>
+	count > 1 ? `${text} (${count} times)` : text
+
 /** A history line: a status chip, what happened in a sentence, and when. */
 export function historyRow(entry: ScheduleHistoryEntryAnswer, now: Date): HistoryRow {
 	switch (entry.kind) {
@@ -742,21 +801,21 @@ export function historyRow(entry: ScheduleHistoryEntryAnswer, now: Date): Histor
 			return {
 				key: `skip:${entry.at}`,
 				chip: { label: 'Skipped', tone: 'plain' },
-				text: entry.reason,
+				text: counted(SKIP_WORDS[entry.reason] ?? words(entry.reason), entry.count),
 				at: stamp(entry.at, now),
 			}
 		case 'missed':
 			return {
 				key: `missed:${entry.at}`,
 				chip: { label: 'Missed', tone: 'warn' },
-				text: entry.reason,
+				text: counted(MISSED_WORDS[entry.reason] ?? words(entry.reason), entry.count),
 				at: stamp(entry.at, now),
 			}
 		case 'job':
 			return {
 				key: `job:${entry.at}:${entry.action}`,
 				chip: { label: 'Changed', tone: 'plain' },
-				text: `${entry.action.replace(/-/g, ' ')} by ${entry.by}${entry.detail ? `: ${entry.detail}` : ''}`,
+				text: `${words(entry.action)} by ${CHANGED_BY[entry.by] ?? entry.by}${entry.detail ? `: ${entry.detail}` : ''}`,
 				at: stamp(entry.at, now),
 			}
 	}
@@ -786,12 +845,25 @@ export const WEEKDAYS = [
 	'Saturday',
 ] as const
 
+/** Letters that decompose into no ASCII letter, and would otherwise turn into a dash. */
+const ASCII_LETTERS: Readonly<Record<string, string>> = {
+	ı: 'i',
+	ø: 'o',
+	ł: 'l',
+	đ: 'd',
+	ß: 'ss',
+	ẞ: 'ss',
+	æ: 'ae',
+	œ: 'oe',
+}
+
 /**
  * A task name as the engine writes it: lowercase letters, digits and dashes, starting with a letter or
  * a digit, at most 64 long. The person types a name in words; this is what is saved.
  */
 export function slugName(words: string): string {
 	return words
+		.replace(/[ıøłđßæœ]/gi, (letter) => ASCII_LETTERS[letter.toLowerCase()] ?? letter)
 		.normalize('NFKD')
 		.replace(/\p{M}+/gu, '')
 		.toLowerCase()
