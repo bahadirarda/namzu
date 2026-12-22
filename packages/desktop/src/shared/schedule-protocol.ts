@@ -73,6 +73,8 @@ export interface ScheduleJobSummaryAnswer {
 	activeRun?: { status: 'running' | 'awaiting-approval'; sessionId?: string; handoff?: string }
 	/** This task is switched off or finished and Run now still starts it. */
 	runsByHand?: true
+	/** It has no schedule: it runs only when someone runs it. */
+	manual?: true
 	/** When a run that failed before it did anything is tried again. */
 	retryAt?: string
 }
@@ -394,6 +396,7 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 			: {}),
 		...(r.form === true ? { form: true as const } : {}),
 		...(r.runsByHand === true ? { runsByHand: true as const } : {}),
+		...(r.manual === true ? { manual: true as const } : {}),
 		...(notify
 			? {
 					notify: {

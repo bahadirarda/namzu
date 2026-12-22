@@ -982,7 +982,7 @@ export function CreateDialog({
 										</select>
 									</label>
 								)}
-								{frequency !== 'hourly' && frequency !== 'custom' && (
+								{frequency !== 'hourly' && frequency !== 'custom' && frequency !== 'manual' && (
 									<label className="schedule-field">
 										<span>Time</span>
 										<input

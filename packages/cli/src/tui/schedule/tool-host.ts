@@ -601,7 +601,10 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 							timeoutMs: job.budget.timeoutMs,
 						},
 			notifyOnFinish: job.notify.finished,
-			...(job.runKind === 'script' || job.schedule.kind === 'at' || job.budget.tokenBudget === 0
+			...(job.runKind === 'script' ||
+			job.schedule.kind === 'at' ||
+			job.schedule.kind === 'manual' ||
+			job.budget.tokenBudget === 0
 				? {}
 				: { dailyTokenCeiling: perDay * job.budget.tokenBudget }),
 			...(job.runKind === 'script' || !job.model

@@ -37,8 +37,8 @@ export function approvalWaitMs(job: ApprovalJob): number {
  * Whether the job's next time ends a wait early: the older ask is declined and
  * the new run starts, so a waiting run does not silence the job. Not for a job
  * whose time the person set, which waits that long; not for a watch, whose
- * updates come on their own, nor a one-time job, which has no next time.
+ * updates come on their own, nor a one-time or manual job, which has no next time.
  */
 export function nextTimeEndsWait(job: ApprovalJob & Pick<ScheduleJob, 'schedule'>): boolean {
-	return !chosen(job) && job.schedule.kind !== 'watch' && job.schedule.kind !== 'at'
+	return !chosen(job) && !['watch', 'at', 'manual'].includes(job.schedule.kind)
 }

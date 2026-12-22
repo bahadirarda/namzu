@@ -226,7 +226,9 @@ function timing(job: ScheduleJob, state: ScheduleJobState): string {
 					? `next ${short(next, tz)}`
 					: job.state === 'active' && job.schedule.kind === 'watch'
 						? 'on update'
-						: ''
+						: job.state === 'active' && job.schedule.kind === 'manual'
+							? 'run by hand'
+							: ''
 	const last = state.lastRun
 		? `last ${RUN_WORDS[state.lastRun.status]} ${short(state.lastRun.endedAt, tz)}`
 		: ''

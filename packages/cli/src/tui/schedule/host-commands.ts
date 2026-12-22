@@ -198,7 +198,7 @@ async function listHome(ctx: ScheduleCommandContext, paths: SchedulePaths): Prom
 						? '  [gate]'
 						: ''
 		lines.push(
-			`${job.name}  [${displayState(job)}]${kind}${mark}\n    ${describeSchedule(job.schedule, { tz })} · ${job.state === 'active' && state.retry ? `trying again ${when(state.retry.notBefore, tz)}` : `next ${when(nextFireOf(job, state), tz)}`}${state.lastRun ? ` · last ${state.lastRun.status}${callsCount(state.lastRun) ? ` (${callsCount(state.lastRun)})` : ''} ${when(state.lastRun.endedAt, tz)}` : ''}\n    ${job.workspace === 'none' ? 'Private scheduler workspace (no project)' : job.folder.canonical}`,
+			`${job.name}  [${displayState(job)}]${kind}${mark}\n    ${describeSchedule(job.schedule, { tz })} · ${job.state === 'active' && state.retry ? `trying again ${when(state.retry.notBefore, tz)}` : job.schedule.kind === 'manual' ? `run it with /schedule run ${job.name}` : `next ${when(nextFireOf(job, state), tz)}`}${state.lastRun ? ` · last ${state.lastRun.status}${callsCount(state.lastRun) ? ` (${callsCount(state.lastRun)})` : ''} ${when(state.lastRun.endedAt, tz)}` : ''}\n    ${job.workspace === 'none' ? 'Private scheduler workspace (no project)' : job.folder.canonical}`,
 		)
 		for (const waiting of pendingLines(paths, job.id, job.name)) lines.push(`    ${waiting}`)
 		if (job.delivery?.kind === 'source-conversation')
@@ -296,7 +296,10 @@ function previewOf(
 				? { maxIterations: 0, tokenBudget: 0, timeoutMs: job.script.timeoutMs }
 				: job.budget,
 		notifyOnFinish: job.notify.finished,
-		...(runKind === 'script' || job.schedule.kind === 'at' || job.budget.tokenBudget === 0
+		...(runKind === 'script' ||
+		job.schedule.kind === 'at' ||
+		job.schedule.kind === 'manual' ||
+		job.budget.tokenBudget === 0
 			? {}
 			: { dailyTokenCeiling: runsPerDay(job.schedule, now) * job.budget.tokenBudget }),
 		...(runKind === 'script' || !job.model

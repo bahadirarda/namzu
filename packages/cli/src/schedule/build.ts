@@ -452,7 +452,10 @@ export function buildJob(
 						? { maxEventsPerHour: request.watch.maxEventsPerHour }
 						: {}),
 				})
-			: (request.spec ?? parseScheduleSpec(request.when, { now: context.now, tz }))
+			: (request.spec ??
+				(request.when.trim().toLowerCase() === 'manual'
+					? { kind: 'manual' as const }
+					: parseScheduleSpec(request.when, { now: context.now, tz })))
 		if (spec.kind === 'at' && !request.spec) spec = { ...spec, tz }
 		if (spec.kind === 'watch' && !request.watch) {
 			throw new JobRequestError('a watch needs its server pinned; pass the watch, not a schedule')
@@ -765,6 +768,7 @@ export function editedJob(current: ScheduleJob, rebuilt: ScheduleJob): ScheduleJ
 
 /** At most how many times a day the schedule fires (the busiest of the next seven days). */
 export function runsPerDay(spec: ScheduleSpec, now: Date): number {
+	if (spec.kind === 'manual') return 0
 	if (spec.kind === 'at') return 1
 	// At most one run per gap, and no more updates than the hour's limit let through.
 	if (spec.kind === 'watch')
@@ -815,7 +819,7 @@ export function previewLines(job: ScheduleJob, policy: CompiledJobPolicy, now: D
 				]
 			: []),
 		`When        ${describeSchedule(job.schedule, { tz })}`,
-		`Next        ${job.schedule.kind === 'watch' ? 'when the resource next changes' : next.length > 0 ? next.join(' · ') : 'never'}`,
+		`Next        ${job.schedule.kind === 'watch' ? 'when the resource next changes' : job.schedule.kind === 'manual' ? 'when you run it' : next.length > 0 ? next.join(' · ') : 'never'}`,
 		...(job.schedule.kind === 'watch' && job.watch
 			? [
 					`Watch       tool server "${job.schedule.server}" (${job.watch.serverSummary}), resource ${job.schedule.uri}`,
@@ -869,9 +873,13 @@ export function previewLines(job: ScheduleJob, policy: CompiledJobPolicy, now: D
 			? []
 			: job.budget.tokenBudget === 0
 				? ['Ceiling     no daily token limit']
-				: [
-						`Ceiling     up to ${perDay} run${perDay === 1 ? '' : 's'} a day × ${job.budget.tokenBudget.toLocaleString('en-US')} tokens = ${(perDay * job.budget.tokenBudget).toLocaleString('en-US')} tokens a day`,
-					]),
+				: job.schedule.kind === 'manual'
+					? [
+							`Ceiling     ${job.budget.tokenBudget.toLocaleString('en-US')} tokens a run; how often it runs is up to you`,
+						]
+					: [
+							`Ceiling     up to ${perDay} run${perDay === 1 ? '' : 's'} a day × ${job.budget.tokenBudget.toLocaleString('en-US')} tokens = ${(perDay * job.budget.tokenBudget).toLocaleString('en-US')} tokens a day`,
+						]),
 		`Runs on     ${job.permissions.execution === 'host' ? 'this machine (host)' : 'the sandbox'}`,
 		'Awake       only while this computer is; a sleeping computer runs nothing',
 		...(job.gate ? gateLines(job.gate) : []),

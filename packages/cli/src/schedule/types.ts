@@ -19,6 +19,11 @@ export const SCHEDULE_FORMAT_VERSION_SCRIPT = 2
  * structured-report jobs use v3; old jobs keep their original v1/v2 version.
  */
 export const SCHEDULE_FORMAT_VERSION = 3
+/**
+ * A job with no schedule (`manual`). Only job files carry it: a scheduler that
+ * does not know the kind refuses that one file and leaves it as it is.
+ */
+export const SCHEDULE_FORMAT_VERSION_MANUAL = 4
 
 /** What a scheduled run may do. Required on every job; there is no default. */
 export interface SchedulePermissionSet {
@@ -155,7 +160,7 @@ export interface ScheduleAllowedForLater {
 export type JobSteering = 'off' | 'person' | 'peers'
 
 export interface ScheduleJob {
-	readonly v: 1 | 2 | 3
+	readonly v: 1 | 2 | 3 | 4
 	readonly kind: 'schedule-job'
 	readonly id: string
 	readonly name: string
@@ -306,6 +311,7 @@ export type ScheduleRunStatus =
 
 /** v3 marks new ownership and report fields; ordinary old jobs stay v1/v2. */
 export function jobFormatVersion(job: {
+	readonly schedule?: { readonly kind: string }
 	readonly runKind?: ScheduleRunKind
 	readonly script?: { readonly report?: 'json-v1' }
 	readonly workspace?: 'none'
@@ -315,7 +321,8 @@ export function jobFormatVersion(job: {
 	readonly deliveryWaiverRunIds?: readonly string[]
 	readonly expiresAt?: string
 	readonly watch?: ScheduleJobWatch
-}): 1 | 2 | 3 {
+}): 1 | 2 | 3 | 4 {
+	if (job.schedule?.kind === 'manual') return SCHEDULE_FORMAT_VERSION_MANUAL
 	if (
 		job.script?.report === 'json-v1' ||
 		job.watch ||

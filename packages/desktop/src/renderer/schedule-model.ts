@@ -478,7 +478,10 @@ export function controlsFor(job: ScheduleJobSummaryAnswer): Controls {
 		},
 		toggle:
 			job.state === 'active'
-				? { on: true, disabled: false, action: 'pause' }
+				? job.manual
+					? // Nothing to switch off: it never starts by itself.
+						{ on: true, disabled: true, why: 'This task runs only when you run it.' }
+					: { on: true, disabled: false, action: 'pause' }
 				: job.state === 'paused'
 					? { on: false, disabled: false, action: 'resume' }
 					: job.state === 'pending-confirmation'
@@ -665,10 +668,15 @@ export function detailRows(job: ScheduleJobDetailAnswer, now: Date): DetailRow[]
 		label: 'When',
 		lines: [
 			{ text: sentence(job.schedule) },
-			{
-				text: `${job.tz}${upcoming ? ` · next ${futureTime(upcoming, now)}` : ''}`,
-				muted: true,
-			},
+			// No time of its own, so no time zone or next run to give.
+			...(job.manual
+				? []
+				: [
+						{
+							text: `${job.tz}${upcoming ? ` · next ${futureTime(upcoming, now)}` : ''}`,
+							muted: true,
+						},
+					]),
 		],
 	})
 	rows.push({
@@ -901,7 +909,15 @@ export function historyRow(entry: ScheduleHistoryEntryAnswer, now: Date): Histor
 
 // -- the "Set up manually" form
 
-export type Frequency = 'once' | 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'custom'
+export type Frequency =
+	| 'once'
+	| 'hourly'
+	| 'daily'
+	| 'weekdays'
+	| 'weekly'
+	| 'monthly'
+	| 'manual'
+	| 'custom'
 
 export const FREQUENCIES: readonly { id: Frequency; label: string }[] = [
 	{ id: 'once', label: 'Once' },
@@ -910,6 +926,7 @@ export const FREQUENCIES: readonly { id: Frequency; label: string }[] = [
 	{ id: 'weekdays', label: 'Weekdays' },
 	{ id: 'weekly', label: 'Weekly' },
 	{ id: 'monthly', label: 'Monthly' },
+	{ id: 'manual', label: 'Only when I run it' },
 	{ id: 'custom', label: 'Custom' },
 ]
 
@@ -961,6 +978,7 @@ export function cronFor(options: {
 	date?: string
 }): string | undefined {
 	if (options.frequency === 'custom') return options.custom.trim() || undefined
+	if (options.frequency === 'manual') return 'manual'
 	if (options.frequency === 'hourly') return '0 * * * *'
 	const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(options.time.trim())
 	if (!match) return undefined

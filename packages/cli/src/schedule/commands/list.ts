@@ -356,7 +356,9 @@ export function showText(paths: SchedulePaths, job: ScheduleJob, open?: OpenRunW
 						`Server      "${job.schedule.server}": ${job.watch?.serverSummary ?? 'unknown'}`,
 						`Resource    ${job.schedule.uri}`,
 					]
-				: [`Next        ${when(state.nextFireAt, tz)}`]),
+				: job.schedule.kind === 'manual'
+					? [`Next        when you run it: namzu schedule run ${job.name}`]
+					: [`Next        ${when(state.nextFireAt, tz)}`]),
 			...(job.state === 'active' && state.retry
 				? [`Retry       ${when(state.retry.notBefore, tz)} (the last run did nothing)`]
 				: []),

@@ -90,7 +90,9 @@ const inputSchema = z.object({
 	when: z
 		.string()
 		.optional()
-		.describe('create, update: "every 30m", "0 9 * * 1-5" (cron), "at 2026-09-24 09:00", "in 2h"'),
+		.describe(
+			'create, update: "every 30m", "0 9 * * 1-5" (cron), "at 2026-09-24 09:00", "in 2h", or "manual" for a job that runs only when asked. create: leaving it out means "manual"; update: "manual" takes the schedule away',
+		),
 	folder: z
 		.string()
 		.optional()
@@ -354,7 +356,7 @@ async function create(
 ): Promise<ToolResult> {
 	if (input.gate !== undefined) return refuse(GATE_REFUSAL)
 	const runKind = input.kind ?? 'agent'
-	const required: string[] = (['name', 'when', 'permissions'] as const).filter(
+	const required: string[] = (['name', 'permissions'] as const).filter(
 		(k) => input[k] === undefined,
 	)
 	if (runKind !== 'script' && input.prompt === undefined) required.push('prompt')
@@ -387,7 +389,7 @@ async function create(
 	const permissions = checked.permissions
 	const draft: ScheduleJobDraft = {
 		name: input.name as string,
-		when: input.when as string,
+		when: input.when ?? 'manual',
 		...(runKind !== 'agent' ? { runKind } : {}),
 		...(input.script ? { script: input.script } : {}),
 		...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
@@ -433,12 +435,17 @@ async function create(
 		}
 	}
 	const created = await host.create(draft, preview, { paused: answer === 'create-paused' })
+	// The host's words say when; a job with no time of its own has no "next time" to promise.
+	const runs =
+		draft.when.trim().toLowerCase() === 'manual'
+			? 'only when someone runs it (action run, or Run now on its page)'
+			: preview.schedule
 	const said =
 		answer === 'create-paused'
 			? `Job "${created.name}" was created paused. The operator can resume it with /schedule.`
 			: runKind === 'script'
-				? `Job "${created.name}" was created. It runs ${preview.schedule}, with nobody watching; results are recorded in its history and may arrive as a notification. It creates no session.`
-				: `Job "${created.name}" was created. It runs ${preview.schedule}, with nobody watching; results are recorded in a session. Completion notices ${draft.notifyOnFinish === false ? 'are off' : 'are enabled, subject to rate limits'}.`
+				? `Job "${created.name}" was created. It runs ${runs}, with nobody watching; results are recorded in its history and may arrive as a notification. It creates no session.`
+				: `Job "${created.name}" was created. It runs ${runs}, with nobody watching; results are recorded in a session. Completion notices ${draft.notifyOnFinish === false ? 'are off' : 'are enabled, subject to rate limits'}.`
 	return {
 		success: true,
 		output: created.note ? `${said} ${created.note}` : said,
@@ -840,7 +847,7 @@ export function buildScheduleTools(host: ScheduleToolHost): ToolDefinition[] {
 		defineTool({
 			name: SCHEDULE_TOOL_NAME,
 			description:
-				'Manage durable jobs that run later, including while Namzu is closed when its scheduler is installed. For repetition in this open conversation while the TUI is open, use session_loop (/loop); a loop is not a background service. Use schedule only when the user asks for durable scheduled work, or asks about the scheduled jobs they have. create, update, resume, delete and run ask the operator; pause does not. run starts a job once now without changing its schedule; it does not wait for the run, so read history later rather than claiming a result. history answers how a job has been going. A job needs name, when and explicit permissions. agent and script+agent need prompt; script and script+agent need script. For a pure script, use permissions {rules:{},unmatched:\'deny\'} without a preset unless you intend deny rules: read-only denies bash and blocks every script. A pure script has no prompt, model, agent budget, browser grant or run session; set script.timeoutMs to limit it. A pure script may opt into script.report:\'json-v1\': one JSON stdout line says quiet or changed with a summary and optional scheduler-owned nextState. For a project-free pure script set workspace:\'none\' and omit folder; its private scheduler workspace is not a sandbox, and its shell still has host authority. For project work, use the actual existing project folder; home, root and NAMZU_HOME are invalid. Do not create a visible folder merely to satisfy validation. The requesting conversation can receive important results separately from the run workspace. To change a job, update it with job and only the fields that change; do not delete and recreate it. A gate (a command the operator runs before every run to decide whether to wake the model) is the operator\'s alone: this tool cannot set or change one, and a job that has one keeps it. Leave tz, execution, budget and headed unset unless requested: defaults are the operator\'s. Scheduled runs cannot ask questions. note leaves a short piece of information from the user for the job\'s next run (at most 8 notes of 2 KiB; the run reads it as data, once unless sticky); use it only when the user asks to tell the job something, never to change what the job may do. Example, a weekday-morning agent job: {"action":"create","name":"daily-report","kind":"agent","when":"0 9 * * 1-5","prompt":"Summarise yesterday\'s changes","permissions":{"preset":"read-only","unmatched":"deny"}}.',
+				'Manage durable jobs that run later, including while Namzu is closed when its scheduler is installed. For repetition in this open conversation while the TUI is open, use session_loop (/loop); a loop is not a background service. Use schedule only when the user asks for durable scheduled work, or asks about the scheduled jobs they have. create, update, resume, delete and run ask the operator; pause does not. run starts a job once now without changing its schedule; it does not wait for the run, so read history later rather than claiming a result. history answers how a job has been going. A job needs name and explicit permissions; give when for one that runs by itself, and leave it out for one that runs only when asked. agent and script+agent need prompt; script and script+agent need script. For a pure script, use permissions {rules:{},unmatched:\'deny\'} without a preset unless you intend deny rules: read-only denies bash and blocks every script. A pure script has no prompt, model, agent budget, browser grant or run session; set script.timeoutMs to limit it. A pure script may opt into script.report:\'json-v1\': one JSON stdout line says quiet or changed with a summary and optional scheduler-owned nextState. For a project-free pure script set workspace:\'none\' and omit folder; its private scheduler workspace is not a sandbox, and its shell still has host authority. For project work, use the actual existing project folder; home, root and NAMZU_HOME are invalid. Do not create a visible folder merely to satisfy validation. The requesting conversation can receive important results separately from the run workspace. To change a job, update it with job and only the fields that change; do not delete and recreate it. A gate (a command the operator runs before every run to decide whether to wake the model) is the operator\'s alone: this tool cannot set or change one, and a job that has one keeps it. Leave tz, execution, budget and headed unset unless requested: defaults are the operator\'s. Scheduled runs cannot ask questions. note leaves a short piece of information from the user for the job\'s next run (at most 8 notes of 2 KiB; the run reads it as data, once unless sticky); use it only when the user asks to tell the job something, never to change what the job may do. Example, a weekday-morning agent job: {"action":"create","name":"daily-report","kind":"agent","when":"0 9 * * 1-5","prompt":"Summarise yesterday\'s changes","permissions":{"preset":"read-only","unmatched":"deny"}}.',
 			inputSchema,
 			category: 'custom',
 			permissions: [],

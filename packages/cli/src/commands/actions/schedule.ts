@@ -7,7 +7,11 @@ const SERVICE_FLAG: ActionFlag = {
 const JSON_FLAG: ActionFlag = { flag: '--json', description: 'Print JSON instead of text.' }
 
 const JOB_OPTIONS: readonly ActionFlag[] = [
-	{ flag: '--when <spec>', description: '"every 30m", a cron line, "at 09:00" or "in 2h".' },
+	{
+		flag: '--when <spec>',
+		description:
+			'"every 30m", a cron line, "at 09:00", "in 2h" or "manual" (only when you run it).',
+	},
 	{
 		flag: '--permissions <preset|file.json>',
 		description: 'What the job may do: read-only, edit-in-folder or a JSON permission set.',
