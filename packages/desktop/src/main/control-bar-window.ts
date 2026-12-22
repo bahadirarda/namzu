@@ -704,9 +704,7 @@ export class ControlBar {
 			)
 				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenUnavailable)
 			// Refused here, so the session stays open instead of meeting the service's error.
-			if (
-				new TextEncoder().encode(`${SCREEN_ASK_MARK}${text.trim()}`).length > SCREEN_TYPED_BYTES
-			)
+			if (new TextEncoder().encode(`${SCREEN_ASK_MARK}${text.trim()}`).length > SCREEN_TYPED_BYTES)
 				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.typedLimit)
 			const request = p.shared.ask(text.trim())
 			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
@@ -1205,8 +1203,7 @@ export class ControlBar {
 				if (p.question !== query) return
 				clearTimeout(timer)
 				const valid = answer && query.current() ? screenReply(answer) : undefined
-				const reply =
-					valid && !panelActionWarning(valid, { observing: true }) ? valid : undefined
+				const reply = valid && !panelActionWarning(valid, { observing: true }) ? valid : undefined
 				p.question = undefined
 				query.events?.close()
 				display.clear()
