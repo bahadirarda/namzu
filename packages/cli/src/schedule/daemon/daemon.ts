@@ -67,7 +67,8 @@ import {
 } from '@namzu/sdk'
 import { admitNotification } from '../../integrations/notifications/desktop/throttle.js'
 import { jobLayers, laterOffer, saveAllowed } from '../allow-later.js'
-import { approvalWaitMs, nextTimeEndsWait } from '../approval.js'
+import { approvalWaitMs, nextTimeEndsWait, waitEnd } from '../approval.js'
+import { settingsChanges, settingsRefusal } from '../blocked.js'
 import { deliverRunToSource } from '../delivery.js'
 import { childEnvironment } from '../env.js'
 import { isFinal, readRunResult, writeRunResult } from '../fire/result.js'
@@ -99,6 +100,7 @@ import {
 	type ActiveRun,
 	type ScheduleJob,
 	type ScheduleJobState,
+	type ScheduleQueuedOccurrence,
 	type ScheduleRetry,
 	type ScheduleRunAnswer,
 	type ScheduleRunResult,
@@ -300,7 +302,6 @@ export class ScheduleDaemon {
 		| undefined
 	#startFingerprint = ''
 	#lastHousekeeping = 0
-	#manual: { jobId: string; runId: string }[] = []
 	/** Why a queued run is waiting, for its run record once it starts. */
 	readonly #delayReasons = new Map<string, 'concurrency-cap' | 'folder-busy'>()
 	#finalizing: Promise<void>[] = []
@@ -344,7 +345,6 @@ export class ScheduleDaemon {
 	/** Stop dispatching, wait for our own runs, then stop (an upgrade restart). */
 	drainAndRestart(): void {
 		this.#draining = true
-		this.#persistManual()
 		this.#wake?.()
 	}
 
@@ -460,7 +460,7 @@ export class ScheduleDaemon {
 			{
 				status: () => this.status(),
 				reload: () => this.wake(),
-				runNow: (jobId) => this.requestRunNow(jobId),
+				runNow: (jobId, revision) => this.requestRunNow(jobId, revision),
 				answer: (request) => this.answerPark(request),
 				stop: () => {
 					if (!this.#o.desktop) this.stop()
@@ -508,7 +508,6 @@ export class ScheduleDaemon {
 			this.#endpoint = undefined
 			await this.#stateTail
 			await Promise.allSettled(this.#finalizing)
-			if (this.#stopping) this.#persistManual()
 			if (this.#lease && this.#stopping) {
 				await this.#leaseStore.release(this.#lease).catch(() => undefined)
 				this.#lease = null
@@ -620,30 +619,46 @@ export class ScheduleDaemon {
 		}
 	}
 
-	/** Queue a manual run (`schedule run-now`). Refused while the job has a run. */
-	requestRunNow(jobId: string): { ok: boolean; message: string } {
-		const job = readJob(this.#o.paths, jobId)
-		if (!job) return { ok: false, message: `no job ${jobId}` }
-		if (!startableByHand(job) || !confirmationHolds(job))
-			return { ok: false, message: `${job.name} is awaiting confirmation` }
-		if (pastEndDate(job, new Date(this.#now())))
-			return { ok: false, message: `${job.name} is past its end date` }
-		const state = readState(this.#o.paths, job.id)
-		if (state.activeRun || state.queued || this.#manual.some((m) => m.jobId === job.id)) {
-			return { ok: false, message: `${job.name} already has a run` }
-		}
-		this.#manual.push({ jobId: job.id, runId: generateScheduleRunId() })
-		if (this.#draining) {
-			// This daemon starts nothing more and its memory goes with it: the run
-			// is left queued on disk, for the daemon that takes over.
-			this.#persistManual()
-			return {
-				ok: true,
-				message: `${job.name} queued; the scheduler is restarting for an upgrade and starts it once it is back`,
-			}
-		}
-		this.wake()
-		return { ok: true, message: `${job.name} queued` }
+	/**
+	 * Queue a manual run (`schedule run-now`). Refused while the job has a run. It is on disk before
+	 * the caller is told so: whoever schedules next starts it, this daemon or another.
+	 * `revision`: the job as the caller was shown it; a job changed since is refused.
+	 */
+	requestRunNow(jobId: string, revision?: number): Promise<{ ok: boolean; message: string }> {
+		return this.#serializeState(async () => {
+			const paths = this.#o.paths
+			const refuse = (message: string) => ({ ok: false, message })
+			const job = readJob(paths, jobId)
+			if (!job) return refuse(`no job ${jobId}`)
+			if (revision !== undefined && job.revision !== revision)
+				return refuse(`${job.name} changed since you were asked, so it was not queued. Ask again.`)
+			if (!startableByHand(job) || !confirmationHolds(job))
+				return refuse(`${job.name} is awaiting confirmation`)
+			if (pastEndDate(job, new Date(this.#now()))) return refuse(`${job.name} is past its end date`)
+			if (settingsChanges(job).length > 0) return refuse(settingsRefusal(job))
+			if (this.#lease && !(await this.#stillOwner()))
+				return refuse('Another scheduler has just taken over. Try again in a moment.')
+			const state = readState(paths, job.id)
+			if (state.activeRun || state.queued || state.queuedNext)
+				return refuse(`${job.name} already has a run`)
+			const at = new Date(this.#now()).toISOString()
+			writeState(paths, {
+				...state,
+				queued: {
+					key: `${MANUAL_KEY_PREFIX}${generateScheduleRunId()}`,
+					scheduledFor: at,
+					trigger: 'manual',
+					queuedAt: at,
+				},
+			})
+			if (this.#draining)
+				return {
+					ok: true,
+					message: `${job.name} queued; the scheduler is restarting for an upgrade and starts it once it is back`,
+				}
+			this.wake()
+			return { ok: true, message: `${job.name} queued` }
+		})
 	}
 
 	/**
@@ -747,44 +762,6 @@ export class ScheduleDaemon {
 		})
 	}
 
-	/**
-	 * Move every manual run still waiting in memory (deferred by the cap or a
-	 * busy folder lane) to `state.queued` on disk. A daemon that stops
-	 * dispatching (a drain) or exits keeps no memory, and the CLI has already
-	 * told the operator the run is queued; the daemon that takes over starts
-	 * it from disk under the same run id.
-	 */
-	#persistManual(): void {
-		for (const manual of this.#manual.splice(0)) {
-			try {
-				const state = readState(this.#o.paths, manual.jobId)
-				if (state.activeRun || state.queued) {
-					this.#o.log.warn('manual run dropped; the job already has a run', {
-						'namzu.schedule.job_id': manual.jobId,
-						'namzu.schedule.run_id': manual.runId,
-					})
-					continue
-				}
-				const at = new Date(this.#now()).toISOString()
-				writeState(this.#o.paths, {
-					...state,
-					queued: {
-						key: `${MANUAL_KEY_PREFIX}${manual.runId}`,
-						scheduledFor: at,
-						trigger: 'manual',
-						queuedAt: at,
-					},
-				})
-			} catch (error) {
-				this.#o.log.error('manual run could not be queued on disk', {
-					'namzu.schedule.job_id': manual.jobId,
-					'namzu.schedule.run_id': manual.runId,
-					'exception.message': error instanceof Error ? error.message : String(error),
-				})
-			}
-		}
-	}
-
 	#heartbeat(): void {
 		try {
 			writeJsonAtomic(this.#o.paths.heartbeat, {
@@ -862,7 +839,6 @@ export class ScheduleDaemon {
 					'namzu.schedule.drain_reason': reason,
 				})
 				this.#draining = true
-				this.#persistManual()
 			}
 		}
 		const now = this.#now()
@@ -888,9 +864,6 @@ export class ScheduleDaemon {
 		}
 		this.#observedGap = undefined
 		if (!this.#draining) await this.#dispatch(now)
-		// A dispatch that was under way when the drain began may have handed a
-		// deferred manual run back to memory.
-		if (this.#draining) this.#persistManual()
 		if (now - this.#lastHousekeeping > HOUSEKEEPING_MS) {
 			this.#lastHousekeeping = now
 			for (const job of jobs) {
@@ -979,9 +952,14 @@ export class ScheduleDaemon {
 			}
 		}
 
+		// A wait an earlier version recorded starts counting at this first look, so the job's
+		// next time does not end it in the same breath, before anybody was shown it.
+		const firstLook =
+			state.activeRun?.status === 'awaiting-approval' && !state.activeRun.waitingSince
 		state = await this.#reconcile(job, state, now)
 		job = readJob(paths, job.id) ?? job
 		state = await this.#deliverPending(job, state)
+		state = this.#promoteNext(state)
 
 		// A draining daemon does not evaluate. Evaluating would move
 		// `lastEvaluatedAt` past an occurrence it cannot queue, so the daemon
@@ -1000,6 +978,7 @@ export class ScheduleDaemon {
 		const session = waiting && runSession(paths.home, waiting)
 		const yields =
 			this.#o.resumesParks !== false &&
+			!firstLook &&
 			waiting?.status === 'awaiting-approval' &&
 			!waiting.answer &&
 			session !== undefined &&
@@ -1014,7 +993,7 @@ export class ScheduleDaemon {
 			...(state.activeRun && !yields && !declined
 				? { activeRun: { status: state.activeRun.status } }
 				: state.queued ||
-						this.#manual.some((m) => m.jobId === job.id) ||
+						state.queuedNext ||
 						// A one-time job owed another try has not missed its time.
 						(state.retry && job.schedule.kind === 'at')
 					? { activeRun: { status: 'queued' as const } }
@@ -1078,15 +1057,14 @@ export class ScheduleDaemon {
 					: undefined,
 		})
 		if (decision.fire) {
-			next = {
-				...next,
-				queued: {
-					key: decision.fire.key,
-					scheduledFor: decision.fire.scheduledFor.toISOString(),
-					trigger: decision.fire.trigger,
-					queuedAt: at,
-				},
+			const due: ScheduleQueuedOccurrence = {
+				key: decision.fire.key,
+				scheduledFor: decision.fire.scheduledFor.toISOString(),
+				trigger: decision.fire.trigger,
+				queuedAt: at,
 			}
+			// Beside a run that has not ended it is held apart, where an older Namzu does not start it.
+			next = next.activeRun ? { ...next, queuedNext: due } : { ...next, queued: due }
 			if (decision.fire.trigger === 'catch-up') {
 				await this.#notice('catch-up', job, {
 					at: new Date(now),
@@ -1096,18 +1074,12 @@ export class ScheduleDaemon {
 			}
 		}
 		if (job.schedule.kind === 'watch') {
-			next = promoteWatchRun(
-				paths,
-				job,
-				next,
-				now,
-				this.#manual.some((m) => m.jobId === job.id),
-			)
+			next = promoteWatchRun(paths, job, next, now, next.queuedNext !== undefined)
 		}
 		const owed = next.retry
 		if (owed) {
 			// The job's next time, or what a watch saw, takes the place of the other try.
-			if (next.queued) next = withoutUndefined({ ...next, retry: undefined })
+			if (next.queued || next.queuedNext) next = withoutUndefined({ ...next, retry: undefined })
 			else if (!next.activeRun && Date.parse(owed.notBefore) <= now) {
 				next = withoutUndefined({
 					...next,
@@ -1120,6 +1092,7 @@ export class ScheduleDaemon {
 						queuedAt: at,
 						retry: owed.attempt,
 						retryOf: owed.key,
+						retryRevision: owed.revision,
 					},
 				})
 			}
@@ -1132,7 +1105,7 @@ export class ScheduleDaemon {
 			}
 		}
 		writeState(paths, next)
-		if (ends) next = await this.#reconcile(job, next, now)
+		if (ends) next = this.#promoteNext(await this.#reconcile(job, next, now))
 		if (decision.jobTransition && decision.jobTransition !== job.state) {
 			const transition = decision.jobTransition
 			// A one-shot that fired completes once its run is dispatched; one
@@ -1153,6 +1126,14 @@ export class ScheduleDaemon {
 				})
 			}
 		}
+	}
+
+	/** The occurrence held beside a run is queued once that run has ended. */
+	#promoteNext(state: ScheduleJobState): ScheduleJobState {
+		if (!state.queuedNext || state.activeRun || state.queued) return state
+		const next = withoutUndefined({ ...state, queued: state.queuedNext, queuedNext: undefined })
+		writeState(this.#o.paths, next)
+		return next
 	}
 
 	/**
@@ -1408,9 +1389,13 @@ export class ScheduleDaemon {
 				})
 				return state
 			}
+			// A continued run takes the session's lease only once it has started up, and its record
+			// already names the session: it gets the same grace a new run does.
+			const resumedFor = run.resumedAt ? now - Date.parse(run.resumedAt) : Number.NaN
 			if (
-				!ref &&
-				now - Date.parse(run.startedAt) < (run.noSessionGraceMs ?? noSessionStartGraceMs(job))
+				(resumedFor >= 0 && resumedFor < START_GRACE_MS) ||
+				(!ref &&
+					now - Date.parse(run.startedAt) < (run.noSessionGraceMs ?? noSessionStartGraceMs(job)))
 			) {
 				this.#running.set(run.runId, {
 					jobId: job.id,
@@ -1519,6 +1504,22 @@ export class ScheduleDaemon {
 		}
 		if (await sessionLeaseLive(ref, now)) return current
 		let answer = run.answer
+		// A decline kept while the folder was busy says nothing about a later ask: the run has been
+		// answered elsewhere since and asks again, with its own time to be answered.
+		if (answer?.kind === 'unanswered' && lastRecordAt > Date.parse(answer.at)) {
+			const since = new Date(now).toISOString()
+			current = {
+				...current,
+				activeRun: withoutUndefined({
+					...run,
+					answer: undefined,
+					parkedAt: since,
+					waitingSince: since,
+				}),
+			}
+			writeState(paths, current)
+			return current
+		}
 		if (!answer) {
 			const since = Math.max(Date.parse(run.waitingSince as string), lastRecordAt || 0)
 			if (now - since < approvalWaitMs(job)) return current
@@ -1526,8 +1527,18 @@ export class ScheduleDaemon {
 		}
 		const park = await readScheduledPark(paths.home, job, run)
 		if (answer.token && (!park || parkToken(park, run) !== answer.token)) {
-			// The person answered something that is no longer what waits.
-			current = { ...current, activeRun: withoutUndefined({ ...run, answer: undefined }) }
+			// The person answered something that is no longer what waits: they are told, and have
+			// the whole time again.
+			current = {
+				...current,
+				activeRun: withoutUndefined({
+					...run,
+					answer: undefined,
+					resumeBlocked:
+						'the task, or what it waits for, changed after you answered. Look again and answer',
+					waitingSince: new Date(now).toISOString(),
+				}),
+			}
 			writeState(paths, current)
 			return current
 		}
@@ -1559,6 +1570,7 @@ export class ScheduleDaemon {
 			...run,
 			status: 'running' as const,
 			daemonEpoch: this.#o.epoch,
+			resumedAt: new Date(now).toISOString(),
 			answer: withoutUndefined({ ...answer, parkedAt: run.parkedAt }),
 			parkedAt: undefined,
 			waitingSince: undefined,
@@ -1621,7 +1633,7 @@ export class ScheduleDaemon {
 			})
 			return state
 		}
-		const ended = this.#finalize(
+		return this.#finalize(
 			job,
 			run,
 			{
@@ -1635,8 +1647,6 @@ export class ScheduleDaemon {
 			},
 			now,
 		)
-		if (why === 'unanswered') await this.#notice('approval-expired', job, { at: new Date(now) })
-		return ended
 	}
 
 	/**
@@ -1676,7 +1686,14 @@ export class ScheduleDaemon {
 	}
 
 	#emptyResult(job: ScheduleJob, run: ActiveRun): ScheduleRunResult {
+		// What an earlier part of a continued run refused or failed stays with it, however it ends.
+		let earlier: ScheduleRunResult | undefined
+		try {
+			earlier = readRunResult(this.#o.paths, job.id, run.runId)
+		} catch {}
 		return {
+			...(earlier?.refusedCalls ? { refusedCalls: earlier.refusedCalls } : {}),
+			...(earlier?.failedCalls ? { failedCalls: earlier.failedCalls } : {}),
 			v: 1,
 			kind: 'schedule-run-result',
 			runId: run.runId,
@@ -1707,7 +1724,9 @@ export class ScheduleDaemon {
 		const delay = RETRY_DELAYS_MS[attempt - 1]
 		const latest = readJob(this.#o.paths, job.id)
 		if (delay === undefined || !latest || latest.state !== 'active') return undefined
-		if (!confirmationHolds(latest) || state.queued) return undefined
+		if (!confirmationHolds(latest) || state.queued || state.queuedNext) return undefined
+		// Edited since this run started: what failed is not what would be tried again.
+		if (run.revision !== undefined && latest.revision !== run.revision) return undefined
 		const notBefore = now + Math.max(delay, result.retryAfterMs ?? 0)
 		if (pastEndDate(latest, new Date(notBefore))) return undefined
 		if (state.nextFireAt && Date.parse(state.nextFireAt) <= notBefore) return undefined
@@ -1736,7 +1755,8 @@ export class ScheduleDaemon {
 			!pastEndDate(job, new Date(now)) &&
 			state.lastRun?.runId === retry.after &&
 			!state.activeRun &&
-			!state.queued
+			!state.queued &&
+			!state.queuedNext
 		)
 			return state
 		const paths = this.#o.paths
@@ -1779,7 +1799,10 @@ export class ScheduleDaemon {
 		const retry = failed ? this.#retryAfter(job, run, result, current, now) : undefined
 		appendRunRecord(paths, job.id, run, result, at, retry?.notBefore)
 		// Failing again for the same kind of reason is one failure, already counted and told.
-		const repeated = failed && run.retry !== undefined && result.transient !== undefined
+		// The last of the tries is not one of them: nothing follows it, so it is told.
+		const repeated =
+			failed && run.retry !== undefined && result.transient !== undefined && retry !== undefined
+		const gaveUp = failed && run.retry !== undefined && !retry
 		// A gate that said not to run is neither a failure nor a success: the
 		// streak is left as it was, and only a gate that cannot start is counted.
 		const skipped = status === 'skipped'
@@ -1824,6 +1847,7 @@ export class ScheduleDaemon {
 					parkedAt: run.parkedAt ?? (result.resumeBlocked ? run.answer?.parkedAt : undefined) ?? at,
 					// The time starts again with every new wait, and after an answer that did not go through.
 					waitingSince: at,
+					resumedAt: undefined,
 					answer: undefined,
 					resumeBlocked: result.resumeBlocked,
 					handoff: result.handoff ? { reason: result.handoff.reason } : undefined,
@@ -1844,14 +1868,19 @@ export class ScheduleDaemon {
 					sessionId: result.sessionId,
 					refusedCalls: result.refusedCalls?.count,
 					failedCalls: result.failedCalls?.count,
-					reason: skipped ? result.reason : undefined,
+					// A completed run has a reason only when a step was left out for want of an answer.
+					reason: skipped || status === 'completed' ? result.reason : undefined,
 					retry: run.retry,
 					repeat: repeated ? (true as const) : undefined,
 				}),
 			})
 		}
 		// A skipped run has nothing to deliver to a source conversation.
-		if ((run.delivery && !skipped && !repeated) || result.scriptReport?.nextState !== undefined) {
+		// Nor a run that only failed to be continued: it waits as it did, and that was delivered.
+		if (
+			(run.delivery && !skipped && !repeated && !result.resumeBlocked) ||
+			result.scriptReport?.nextState !== undefined
+		) {
 			const snapshot: ScheduleRunResult = {
 				...result,
 				status,
@@ -1889,7 +1918,7 @@ export class ScheduleDaemon {
 			}
 		} else if (failed && status !== 'approval-expired' && !repeated) {
 			const signature = failureSignature(status, result.reason)
-			if (incident?.signature !== signature) {
+			if (incident?.signature !== signature || gaveUp) {
 				tell =
 					status === 'blocked-config'
 						? 'blocked-config'
@@ -1962,6 +1991,21 @@ export class ScheduleDaemon {
 					...(summary ? { summary } : {}),
 					...(result.refusedCalls ? { refused: result.refusedCalls } : {}),
 					...(retry ? { retryAt: new Date(retry.notBefore) } : {}),
+					...(gaveUp ? { gaveUp: true } : {}),
+					...(tell === 'awaiting-approval' && next.activeRun
+						? {
+								until: new Date(
+									waitEnd(
+										job,
+										{
+											waitingSince: next.activeRun.waitingSince,
+											nextFireAt: next.nextFireAt,
+										},
+										now,
+									).at,
+								),
+							}
+						: {}),
 					...((tell === 'check-failed' || tell === 'needs-a-person') && result.reason
 						? { reason: result.reason }
 						: {}),
@@ -1975,6 +2019,9 @@ export class ScheduleDaemon {
 				}),
 			)
 		}
+		// Nobody answered, and the run did not go on: said even where it was announced that it would.
+		if (status === 'approval-expired')
+			notices.push(this.#notice('approval-expired', job, { at: new Date(now) }))
 		if (autoPaused)
 			notices.push(
 				this.#notice('auto-paused', job, { at: new Date(now), failures: counters.failureStreak }),
@@ -2007,7 +2054,7 @@ export class ScheduleDaemon {
 	/** Start queued runs, oldest first, within the cap and the folder lanes. */
 	async #dispatch(now: number): Promise<void> {
 		const paths = this.#o.paths
-		const queue: { job: ScheduleJob; state: ScheduleJobState; manual?: string }[] = []
+		const queue: { job: ScheduleJob; state: ScheduleJobState }[] = []
 		for (const job of listJobs(paths).jobs) {
 			const state = readState(paths, job.id)
 			if (state.queued) queue.push({ job, state })
@@ -2015,10 +2062,6 @@ export class ScheduleDaemon {
 		queue.sort((a, b) =>
 			(a.state.queued?.queuedAt ?? '').localeCompare(b.state.queued?.queuedAt ?? ''),
 		)
-		for (const manual of this.#manual.splice(0)) {
-			const job = readJob(paths, manual.jobId)
-			if (job) queue.push({ job, state: readState(paths, job.id), manual: manual.runId })
-		}
 		for (const entry of queue) {
 			const { job } = entry
 			const queued = entry.state.queued
@@ -2030,26 +2073,48 @@ export class ScheduleDaemon {
 			}
 			const latest = readJob(paths, job.id)
 			// A run a person asked for starts though the task is switched off or finished.
-			const byHand = entry.manual !== undefined || queued?.trigger === 'manual'
+			const byHand = queued?.trigger === 'manual'
+			const drop = () =>
+				writeState(paths, withoutUndefined({ ...readState(paths, job.id), queued: undefined }))
 			if (
+				!queued ||
 				!latest ||
-				(byHand ? !startableByHand(latest) : latest.state !== 'active') ||
+				// A task made to run only when asked starts nothing that was due before.
+				(byHand
+					? !startableByHand(latest)
+					: latest.state !== 'active' || latest.schedule.kind === 'manual') ||
 				!confirmationHolds(latest)
 			) {
-				if (queued) writeState(paths, withoutUndefined({ ...entry.state, queued: undefined }))
+				drop()
 				continue
 			}
-			if (readState(paths, job.id).deliveryPending?.length) {
-				// A result still belongs to its source conversation or carries a
-				// script checkpoint. Keep one unresolved result per job so a busy
-				// source cannot create an unbounded backlog of repeat polls.
-				if (entry.manual) this.#manual.push({ jobId: job.id, runId: entry.manual })
+			// A try owed for the task as it was before an edit is not owed for what it is now.
+			if (queued.retryRevision !== undefined && latest.revision !== queued.retryRevision) {
+				drop()
+				// A one-time job whose time the first try used is then complete.
+				if (
+					latest.schedule.kind === 'at' &&
+					latest.state === 'active' &&
+					Date.parse(latest.schedule.at) <= Date.parse(queued.scheduledFor)
+				) {
+					updateJob(paths, job.id, latest.revision, (j) => ({ ...j, state: 'completed' }))
+					appendHistory(paths, job.id, {
+						v: 1,
+						kind: 'job',
+						at: new Date(now).toISOString(),
+						action: 'completed',
+						by: 'daemon',
+					})
+				}
 				continue
 			}
+			// A result still belongs to its source conversation or carries a
+			// script checkpoint. Keep one unresolved result per job so a busy
+			// source cannot create an unbounded backlog of repeat polls.
+			if (readState(paths, job.id).deliveryPending?.length) continue
 			// A job's next run waits for the one still in progress (a wait its next time ended).
 			if (readState(paths, job.id).activeRun) {
 				this.#delayReasons.set(job.id, 'folder-busy')
-				if (entry.manual) this.#manual.push({ jobId: job.id, runId: entry.manual })
 				continue
 			}
 			const writes = allowsWrites(latest.permissions)
@@ -2058,19 +2123,17 @@ export class ScheduleDaemon {
 				[...this.#running.values()].some((t) => t.writes && t.folder === latest.folder.canonical)
 			if (this.#running.size >= this.#o.maxConcurrentRuns || busyLane) {
 				this.#delayReasons.set(job.id, busyLane ? 'folder-busy' : 'concurrency-cap')
-				if (entry.manual) this.#manual.push({ jobId: job.id, runId: entry.manual })
 				continue
 			}
 			const delayReason = this.#delayReasons.get(job.id)
 			this.#delayReasons.delete(job.id)
-			// A manual run queued on disk (during a drain) keeps the run id its key names.
-			const queuedManual =
-				!entry.manual && queued?.trigger === 'manual' && queued.key.startsWith(MANUAL_KEY_PREFIX)
+			// A manual run keeps the run id its key names.
+			const runId =
+				byHand && queued.key.startsWith(MANUAL_KEY_PREFIX)
 					? queued.key.slice(MANUAL_KEY_PREFIX.length)
-					: undefined
-			const runId = entry.manual ?? queuedManual ?? generateScheduleRunId()
-			const key = entry.manual ? `${MANUAL_KEY_PREFIX}${runId}` : (queued?.key as string)
-			const trigger: ScheduleRunTrigger = entry.manual ? 'manual' : (queued?.trigger ?? 'scheduled')
+					: generateScheduleRunId()
+			const key = queued.key
+			const trigger: ScheduleRunTrigger = queued.trigger
 			if (
 				!claimOccurrence(paths, {
 					jobId: job.id,
@@ -2081,24 +2144,24 @@ export class ScheduleDaemon {
 				})
 			) {
 				// Somebody already started this occurrence.
-				if (queued)
-					writeState(paths, withoutUndefined({ ...readState(paths, job.id), queued: undefined }))
+				drop()
 				continue
 			}
-			const delayedMs =
-				queued && trigger !== 'manual' ? Math.max(0, now - Date.parse(queued.queuedAt)) : 0
+			const delayedMs = byHand ? 0 : Math.max(0, now - Date.parse(queued.queuedAt))
 			const run: ActiveRun = withoutUndefined({
 				runId,
 				key,
 				trigger,
-				scheduledFor: trigger === 'manual' ? undefined : queued?.scheduledFor,
+				scheduledFor: byHand ? undefined : queued.scheduledFor,
 				startedAt: new Date(now).toISOString(),
 				daemonEpoch: this.#o.epoch,
 				status: 'running' as const,
 				noSessionGraceMs: noSessionStartGraceMs(latest),
 				delivery: latest.delivery,
-				retry: entry.manual ? undefined : queued?.retry,
-				retryOf: entry.manual ? undefined : queued?.retryOf,
+				revision: latest.revision,
+				folder: latest.folder.canonical,
+				retry: queued.retry,
+				retryOf: queued.retryOf,
 				delayedMs: delayedMs >= 1_000 ? delayedMs : undefined,
 				delayReason: delayedMs >= 1_000 ? (delayReason ?? 'concurrency-cap') : undefined,
 			})
@@ -2121,6 +2184,7 @@ export class ScheduleDaemon {
 				trigger,
 				...(run.scheduledFor ? { scheduledFor: run.scheduledFor } : {}),
 				startedAt: run.startedAt,
+				...(run.folder ? { folder: run.folder } : {}),
 				...(run.retry ? { retry: run.retry } : {}),
 				...(run.delayedMs
 					? { delayedMs: run.delayedMs, delayReason: run.delayReason ?? 'concurrency-cap' }
@@ -2177,6 +2241,16 @@ export class ScheduleDaemon {
 					const tracked = this.#running.get(runId)
 					// A later child of the same run (it was continued) is not this one.
 					if (tracked?.run && tracked.run !== spawned) return
+					// A scheduler that has taken over since records how this run goes; what it
+					// continued under the same id is not this child's to end.
+					const current = readState(paths, job.id).activeRun
+					if (
+						!(await this.#stillOwner()) ||
+						(current?.runId === runId && current.daemonEpoch !== this.#o.epoch)
+					) {
+						this.#running.delete(runId)
+						return
+					}
 					if (tracked) this.#running.set(runId, { ...tracked, run: undefined })
 					const jobNow = readJob(paths, job.id) ?? job
 					const state = readState(paths, job.id)
@@ -2303,6 +2377,7 @@ export function appendRunRecord(
 		trigger: run.trigger,
 		...(run.scheduledFor ? { scheduledFor: run.scheduledFor } : {}),
 		startedAt: run.startedAt,
+		...(run.folder ? { folder: run.folder } : {}),
 		...(status === 'awaiting-approval' ? {} : { endedAt: result.endedAt ?? at }),
 		...(run.retry ? { retry: run.retry } : {}),
 		...(retryAt ? { retryAt } : {}),

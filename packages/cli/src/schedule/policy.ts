@@ -314,6 +314,7 @@ export function compileJobPolicy(
 		set.rules,
 		undefined,
 		options.folder ? { cwd: options.folder.canonical } : undefined,
+		set.exactPaths,
 	)
 	for (const d of own.diagnostics) diagnostics.push(`job: ${describeDiagnostic(d)}`)
 	const siteDenies = options.layers.flatMap((layer) =>

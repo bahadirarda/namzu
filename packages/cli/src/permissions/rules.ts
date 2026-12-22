@@ -32,6 +32,7 @@ import {
 	descendantPathBoundary,
 	isPathRuleTool,
 	pathRule,
+	pathRuleTools,
 	readDenyWriteTools,
 } from './path-rules.js'
 import { shellPathRules } from './shell-path-rules.js'
@@ -364,6 +365,13 @@ export function bySpecificity(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0
 }
 
+export interface ExactPathAllowance {
+	readonly tool: string
+	readonly pattern: string
+	readonly calls: readonly string[]
+	readonly previous?: 'ask'
+}
+
 /**
  * Compile a `[permissions]` table into kernel rules.
  *
@@ -374,6 +382,8 @@ export function compilePermissions(
 	config: PermissionsConfig | undefined,
 	checks?: PermissionChecksConfig,
 	context?: PathRuleContext,
+	/** File allowances of `config` that hold for the named tools only, not their siblings. */
+	exact: readonly ExactPathAllowance[] = [],
 ): CompiledPermissions {
 	const rules: AuthorizationRule[] = []
 	const descendantDenials: AuthorizationRule[] = []
@@ -475,6 +485,23 @@ export function compilePermissions(
 			// however the call spells it; the all-wildcard pattern still means
 			// "every call" and keeps the rule that says so.
 			if (isPathRuleTool(tool) && pattern.replaceAll('*', '') !== '') {
+				const only =
+					effect === 'allow'
+						? exact.find((e) => e.tool === tool && e.pattern === pattern)
+						: undefined
+				if (only) {
+					rules.push(pathRule(tool, pattern, 'allow', pathContext, only.calls))
+					if (only.previous !== 'ask') continue
+					// The rule asked before: the sibling tools and shell lines are still asked about.
+					const others = pathRuleTools(tool).filter((name) => !only.calls.includes(name))
+					rules.push(pathRule(tool, pattern, 'ask', pathContext, others))
+					const shell = shellPathRules(tool, pattern, 'ask', pathContext, commandArguments)
+					if (shell.denial !== undefined) descendantDenials.push(shell.denial)
+					if (shell.review !== undefined) descendantReviews.push(shell.review)
+					const boundary = descendantPathBoundary(tool, pattern, 'ask', pathContext)
+					if (boundary !== undefined) descendantReviews.push(boundary)
+					continue
+				}
 				rules.push(pathRule(tool, pattern, effect, pathContext))
 				if (effect !== 'allow') {
 					// The same path, named in a shell line, is the same file.

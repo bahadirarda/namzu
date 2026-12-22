@@ -76,6 +76,10 @@ export function noticeText(
 		readonly reason?: string
 		/** For a run that did nothing: when it is tried again. */
 		readonly retryAt?: Date
+		/** For a run that failed at the last of its tries: none follows. */
+		readonly gaveUp?: boolean
+		/** For a park: when it stops waiting if nobody answers. */
+		readonly until?: Date
 	},
 ): { title: string; body: string } {
 	const title = `namzu: ${job.name}`
@@ -109,7 +113,9 @@ export function noticeText(
 				title,
 				body: extra.retryAt
 					? `failed at ${when}; trying again at ${clock(extra.retryAt)}${summary}`
-					: `failed at ${when}${summary}`,
+					: extra.gaveUp
+						? `failed at ${when}; it will not be tried again${summary}`
+						: `failed at ${when}${summary}`,
 			}
 		case 'check-failed': {
 			if (!job.notify.includeSummary || !extra.reason) {
@@ -158,11 +164,14 @@ export function noticeText(
 				title,
 				body: extra.retryAt
 					? `could not start at ${when}; trying again at ${clock(extra.retryAt)}`
-					: `could not start at ${when}: check it with namzu schedule show ${job.name}`,
+					: extra.gaveUp
+						? `could not start at ${when} and will not be tried again: check it with namzu schedule show ${job.name}`
+						: `could not start at ${when}: check it with namzu schedule show ${job.name}`,
 			}
 		case 'awaiting-approval': {
 			if (extra.handoff) {
-				const needs = `needs you (since ${when}): ${extra.handoff}`
+				const stops = extra.until ? `, stops unanswered ${clock(extra.until)}` : ''
+				const needs = `needs you (since ${when}${stops}): ${extra.handoff}`
 				// Longest first; each is used only when it fits whole, and the
 				// reason alone is cut rather than dropped.
 				const candidates = [
@@ -176,7 +185,8 @@ export function noticeText(
 					body: body ?? `${[...needs].slice(0, NOTICE_BODY_MAX - 1).join('')}…`,
 				}
 			}
-			const waiting = `is waiting for your approval (since ${when})`
+			const declined = extra.until ? `, declined unanswered ${clock(extra.until)}` : ''
+			const waiting = `is waiting for your approval (since ${when}${declined})`
 			// The command only when it fits whole: a notification is cut at
 			// NOTICE_BODY_MAX, and half a `cd` is worse than none.
 			const answer = extra.resumeCommand

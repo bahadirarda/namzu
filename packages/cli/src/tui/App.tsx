@@ -9642,7 +9642,8 @@ function AppBody({
 						})
 					: undefined
 				if (scheduled && 'leave' in scheduled) {
-					pushMessage('system', 'The scheduled run stays waiting. /resume asks again.')
+					if (!scheduled.told)
+						pushMessage('system', 'The scheduled run stays waiting. /resume asks again.')
 					return true
 				}
 				if (scheduled && 'abandon' in scheduled) {

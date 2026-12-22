@@ -25,6 +25,7 @@ import {
 	describeSchedule,
 	hostTimeZone,
 	installedScriptShell,
+	slugForCwd,
 	upcomingFireTimes,
 	validateTimeZone,
 } from '@namzu/sdk'
@@ -54,6 +55,7 @@ import {
 import { pauseJob, queueRunNow, runNowRefusal } from '../../schedule/commands/lifecycle.js'
 import { callEndpoint, readEndpoint } from '../../schedule/daemon/endpoint.js'
 import { callsCount } from '../../schedule/fire/calls.js'
+import { readRunResult } from '../../schedule/fire/result.js'
 import { gateRefusal } from '../../schedule/gate.js'
 import { type SchedulePaths, schedulePaths } from '../../schedule/paths.js'
 import {
@@ -625,6 +627,8 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 	const NOT_INSTALLED_NOTE =
 		'No scheduler is installed on this machine, so the job does not run until the operator runs `namzu schedule service install`. Tell them; do not say it will run.'
 	const paths = () => schedulePaths(ui.home())
+	/** What the person said yes to running, until it is queued. */
+	const confirmedRuns = new Map<string, { id: string; revision: number }>()
 	const history = (job: ScheduleJob, action: 'created' | 'removed') =>
 		appendHistory(paths(), job.id, {
 			v: 1,
@@ -1015,11 +1019,20 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 				},
 				signal,
 			)
-			return answer.kind === 'answer' && answer.selectedOptionIds.includes('yes')
+			const yes = answer.kind === 'answer' && answer.selectedOptionIds.includes('yes')
+			// The yes is for this task as it was just shown, not for whatever carries its name later.
+			if (yes) confirmedRuns.set(target.name, { id: target.id, revision: target.revision })
+			return yes
 		},
 
 		async runNow(ref) {
 			const job = findJob(paths(), ref)
+			const shown = confirmedRuns.get(job.name)
+			confirmedRuns.delete(job.name)
+			if (shown && (shown.id !== job.id || shown.revision !== job.revision))
+				throw new Error(
+					`"${job.name}" changed since you were asked, so it was not queued. Ask again.`,
+				)
 			const answer = await queueRunNow(paths(), job)
 			if (!answer.ok) throw new Error(forSurface(answer.message, job.name))
 			return {
@@ -1029,11 +1042,24 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 
 		async history(ref, options) {
 			const job = findJob(paths(), ref)
-			// As in `list`: another folder's run words stay out of this session's context.
-			const here = job.folder.canonical === canonicalCwd(ui.cwd())
+			// As in `list`: another folder's run words stay out of this session's context. A run's
+			// words belong to the folder it worked in, which is not the job's after a move.
+			const cwd = canonicalCwd(ui.cwd())
+			const ranHere = (record: { readonly runId: string; readonly folder?: string }) => {
+				if (record.folder !== undefined) return record.folder === cwd
+				// An older record names no folder; its stored result names the conversation's.
+				let slug: string | undefined
+				try {
+					slug = readRunResult(paths(), job.id, record.runId)?.projectSlug
+				} catch {
+					return false
+				}
+				return slug === undefined ? job.folder.canonical === cwd : slug === slugForCwd(cwd)
+			}
 			return foldHistory(readHistory(paths(), job.id))
 				.flatMap((record): ScheduleRunSummary[] => {
 					if (record.kind !== 'run') return []
+					const here = ranHere(record)
 					// Counts only: what was refused and why may quote the other folder's files.
 					const calls = callsCount({
 						refusedCalls: record.refusedCalls?.count,

@@ -42,3 +42,32 @@ export function approvalWaitMs(job: ApprovalJob): number {
 export function nextTimeEndsWait(job: ApprovalJob & Pick<ScheduleJob, 'schedule'>): boolean {
 	return !chosen(job) && !['watch', 'at', 'manual'].includes(job.schedule.kind)
 }
+
+export interface WaitEnd {
+	/** Epoch ms. */
+	readonly at: number
+	/** The task's next time ends this wait, not the time it waits for a person. */
+	readonly nextRun: boolean
+}
+
+/**
+ * When a waiting run stops waiting if nobody answers: its time, counted from when the wait began
+ * or the run was last written to, or the task's next time where that comes first.
+ */
+export function waitEnd(
+	job: ApprovalJob & Pick<ScheduleJob, 'schedule' | 'state'>,
+	times: {
+		readonly waitingSince?: string
+		readonly nextFireAt?: string
+		/** When the run's conversation was last written to. */
+		readonly lastActivity?: number
+	},
+	now: number = Date.now(),
+): WaitEnd {
+	const counted = times.waitingSince ? Date.parse(times.waitingSince) : now
+	const timeEnds = Math.max(counted, times.lastActivity || 0) + approvalWaitMs(job)
+	const next = times.nextFireAt ? Date.parse(times.nextFireAt) : Number.NaN
+	return job.state === 'active' && nextTimeEndsWait(job) && next < timeEnds && next > now
+		? { at: next, nextRun: true }
+		: { at: timeEnds, nextRun: false }
+}

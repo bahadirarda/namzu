@@ -40,7 +40,7 @@ import {
 	type ProviderId,
 	readPreferences,
 } from '../integrations/providers/index.js'
-import { DEFAULT_APPROVAL_TTL_MS, approvalWaitMs } from './approval.js'
+import { DEFAULT_APPROVAL_TTL_MS, approvalWaitMs, nextTimeEndsWait } from './approval.js'
 import { checkJobFolder, ensureScratchFolder, plannedScratchFolder } from './folder.js'
 import {
 	DEFAULT_GATE_TIMEOUT_MS,
@@ -523,6 +523,7 @@ export function buildJob(
 	const childProviders = resolveChildProviders(request.childProviders, jobModel?.provider)
 	return {
 		v: jobFormatVersion({
+			schedule: spec,
 			runKind,
 			script: request.script,
 			workspace: request.workspace,
@@ -641,7 +642,7 @@ function owesOneTimeRun(paths: SchedulePaths, job: ScheduleJob): boolean {
 	if (job.schedule.kind !== 'at') return false
 	const at = Date.parse(job.schedule.at)
 	const state = readState(paths, job.id)
-	return [state.queued, state.activeRun].some(
+	return [state.queued, state.queuedNext, state.activeRun].some(
 		(run) => run?.scheduledFor !== undefined && Date.parse(run.scheduledFor) === at,
 	)
 }
@@ -730,8 +731,24 @@ export function confirmJob(
  * and writes it with `updateJob`, so its history carries on.
  */
 function sameRules(before: ScheduleJob['permissions'], after: ScheduleJob['permissions']): boolean {
-	const what = ({ preset: _, ...rest }: ScheduleJob['permissions']) => stableStringify(rest)
+	const what = ({ preset: _, exactPaths: __, ...rest }: ScheduleJob['permissions']) =>
+		stableStringify(rest)
 	return what(before) === what(after)
+}
+
+/**
+ * Rebuilt rules hold the same file allowances as before without the note that kept them to the
+ * approved tool: each one still allowed keeps it, so an edit widens nothing unseen.
+ */
+function keepExactPaths(
+	before: ScheduleJob['permissions'],
+	after: ScheduleJob['permissions'],
+): ScheduleJob['permissions'] {
+	const kept = (before.exactPaths ?? []).filter((entry) => {
+		const table = after.rules[entry.tool]
+		return typeof table === 'object' && table[entry.pattern] === 'allow'
+	})
+	return kept.length > 0 ? { ...after, exactPaths: kept } : after
 }
 
 export function editedJob(current: ScheduleJob, rebuilt: ScheduleJob): ScheduleJob {
@@ -761,7 +778,7 @@ export function editedJob(current: ScheduleJob, rebuilt: ScheduleJob): ScheduleJ
 		// set they came from. Nothing about them changed, so the task keeps what it had.
 		permissions: sameRules(current.permissions, rebuilt.permissions)
 			? current.permissions
-			: rebuilt.permissions,
+			: keepExactPaths(current.permissions, rebuilt.permissions),
 		budget: rebuilt.budget,
 		// Keep an older pure script's real (unused) model field across edits,
 		// so a fresh confirmation still binds that field. New scripts omit it.
@@ -921,7 +938,7 @@ export function previewLines(job: ScheduleJob, policy: CompiledJobPolicy, now: D
 		...(job.runKind === 'script'
 			? []
 			: [
-					`Approvals   a call nobody answers is declined after ${duration(approvalWaitMs(job))}; the run goes on without it`,
+					`Approvals   a call nobody answers is declined after ${duration(approvalWaitMs(job))}${nextTimeEndsWait(job) ? ", or at the task's next time if that comes first" : ''}; the run goes on without it`,
 				]),
 	]
 }

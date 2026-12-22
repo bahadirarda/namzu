@@ -98,7 +98,7 @@ import { createScheduleSelfHost } from '../self-host.js'
 import { computeProjectDigest, projectDigestChanges } from '../store/digest.js'
 import { appendHistory } from '../store/history.js'
 import { confirmationHolds, readJob } from '../store/jobs.js'
-import { takeNotes } from '../store/notes.js'
+import { restoreNotes, takeNotes } from '../store/notes.js'
 import { writeRunModel } from '../store/run-model.js'
 import { readScriptState } from '../store/script-state.js'
 import { pastEndDate, readState, startableByHand } from '../store/state.js'
@@ -115,7 +115,7 @@ import { readWatchEvent, watchEventNote } from '../watch/event.js'
 import { type BrowserPreflight, browserPreflight } from './browser-preflight.js'
 import { CallTally } from './calls.js'
 import { keepAwake, keepAwakeChoice } from './keep-awake.js'
-import { writeRunResult } from './result.js'
+import { readRunResult, writeRunResult } from './result.js'
 import { type RunEndpoint, type RunEndpointOptions, openRunEndpoint } from './run-endpoint.js'
 import { capOutput, runScript } from './run-script.js'
 import { parseScriptReport } from './script-report.js'
@@ -343,14 +343,23 @@ async function fireRun(
 	let sessionId: string | undefined = resuming?.ref.sessionId
 	let projectSlug: string | undefined = resuming?.ref.projectSlug
 	let turnId: string | undefined = resuming?.run.turnId
-	const warnings: string[] = []
+	// What the earlier parts of a continued run left in its result, read before it is rewritten.
+	let before: ScheduleRunResult | undefined
+	try {
+		before = resuming ? readRunResult(paths, args.jobId, args.runId) : undefined
+	} catch {}
+	const warnings: string[] = [...(before?.warnings ?? [])]
 	const found: { credential?: string } = {}
 	let calls = new CallTally()
+	if (before) calls.carry(before)
 	// `script+agent` only: set once its gate has run, so every finish() from
 	// here on — whichever status the rest of this function reaches — carries
 	// it, the same way sessionId/turnId are threaded through `base()`.
-	let gateResult: { wake: boolean; contextChars: number } | undefined
-	let scriptOutput: { stdout: string; stderr: string } | undefined
+	let gateResult: { wake: boolean; contextChars: number } | undefined = before?.gateResult
+	let scriptOutput: { stdout: string; stderr: string } | undefined = before?.scriptOutput
+	// A gate's command may take what it prints (the next item of a queue): once it has run,
+	// trying the run again would run it again.
+	let gateRan = false
 	const base = (): Omit<ScheduleRunResult, 'status' | 'exitCode'> => ({
 		v: 1,
 		kind: 'schedule-run-result',
@@ -398,7 +407,10 @@ async function fireRun(
 	): number | Promise<number> =>
 		resuming
 			? stillWaits(reason)
-			: finish('blocked-config', 1, { reason, ...(scriptOutput ? {} : { transient }) })
+			: finish('blocked-config', 1, {
+					reason,
+					...(scriptOutput || gateRan ? {} : { transient }),
+				})
 	// A run that waited and cannot go on now keeps waiting and says why, unless
 	// nobody answered it: then it is stopped, as nothing else would end the wait.
 	const stillWaits = async (reason: string): Promise<number> => {
@@ -443,6 +455,8 @@ async function fireRun(
 	// off or finished, and a person may start such a task by hand; a task waiting to
 	// be confirmed again neither carries on nor starts.
 	const byHand = resuming !== undefined || args.trigger === 'manual'
+	if (job.schedule.kind === 'manual' && !byHand)
+		return finish('cancelled', 1, { reason: 'the task now runs only when you run it' })
 	if (byHand ? !startableByHand(job) : job.state !== 'active') {
 		return blocked(
 			revisionMoved
@@ -643,6 +657,7 @@ async function fireRun(
 		}
 		const refusal = gateRefusal(job, layers, paths.home)
 		if (refusal) return skip('start', `the gate could not start: ${refusal}`)
+		gateRan = true
 		const outcome = await runGate(gate, {
 			cwd: folder.canonical,
 			env: gateEnvironment(deps.env ?? process.env, paths.home),
@@ -770,6 +785,7 @@ async function fireRun(
 
 	const withheld = withheldTools(job.permissions, policy)
 	calls = new CallTally(withheld)
+	if (before) calls.carry(before)
 
 	// ── what the run waited for, when it is carried on ─────────────────────
 	let park: ScheduledPark | undefined
@@ -1001,8 +1017,21 @@ async function fireRun(
 	// and failed for a passing reason is tried again.
 	let cause: ScheduleTransientFailure | undefined
 	let toolCalled = false
-	const transient = (): { readonly transient?: ScheduleTransientFailure } =>
-		cause && !toolCalled && !resuming && !scriptOutput ? { transient: cause } : {}
+	let notes: ReturnType<typeof takeNotes> = []
+	// Asked once, as the run's failure is recorded: a run that did nothing gives back the notes it
+	// took, so the next try reads them.
+	const transient = (): { readonly transient?: ScheduleTransientFailure } => {
+		if (!cause || toolCalled || resuming || scriptOutput || gateRan) return {}
+		try {
+			restoreNotes(paths, job.id, notes)
+		} catch (error) {
+			log.warn('notes of a run that did nothing could not be put back', {
+				'namzu.schedule.run_id': args.runId,
+				'exception.message': error instanceof Error ? error.message : String(error),
+			})
+		}
+		return { transient: cause }
+	}
 	let stopReason: string | undefined
 	let handedBack: HandBack | undefined
 	// The notes a person left for this run, read now and consumed unless sticky. They are
@@ -1011,7 +1040,7 @@ async function fireRun(
 	let notesText: string | undefined
 	try {
 		// Notes are for the next run that starts; a run carried on does not use them up.
-		const notes = resuming ? [] : takeNotes(paths, job.id)
+		notes = resuming ? [] : takeNotes(paths, job.id)
 		notesText = notesBlock(notes)
 		for (const note of notes) {
 			const findings = scanSchedulePrompt(note.text)
@@ -1111,6 +1140,7 @@ async function fireRun(
 					: {}),
 			})
 		}
+		// `feedback` is the person's own words with a decline; the model is told they are theirs.
 		const { kind, feedback } = resuming.answer
 		return session.resumePaused({
 			turnId: park.turnId,
@@ -1125,13 +1155,16 @@ async function fireRun(
 						pendingDecision:
 							kind === 'approve'
 								? { action: 'approve_tools' as const }
-								: {
-										action: 'reject_tools' as const,
-										feedback:
-											kind === 'unanswered'
-												? UNANSWERED_FEEDBACK
-												: (feedback ?? DECLINED_TOOL_CALL_FEEDBACK),
-									},
+								: kind === 'unanswered'
+									? { action: 'reject_tools' as const, feedback: UNANSWERED_FEEDBACK }
+									: {
+											action: 'reject_tools' as const,
+											feedback: feedback
+												? `The user declined this and said: ${feedback}`
+												: DECLINED_TOOL_CALL_FEEDBACK,
+											// A person's no, and recorded as theirs, not as a rule's.
+											declined: feedback ? { note: feedback } : {},
+										},
 					}),
 			systemNote: park.handoff
 				? `${note}\n${handoffContinuationNote(park.handoff.reason, now(), zone)}`

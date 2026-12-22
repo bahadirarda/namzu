@@ -16,7 +16,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { realpathSync, rmSync } from 'node:fs'
+import { readdirSync, realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { type PeerRecord, isPeerRecordLive, readPeerRecords } from '@namzu/sdk'
 import { sanitizeLine } from '../integrations/notifications/desktop/sanitize.js'
@@ -170,17 +170,39 @@ export function sessionDeliveryDir(paths: SchedulePaths, jobId: string): string 
 
 /** Drop a deleted run's markers; its run record is gone, so nothing can retry it. */
 export function removeSessionMarkers(paths: SchedulePaths, jobId: string, runId: string): void {
-	for (const kind of [CLAIM_KIND, DONE_KIND])
-		rmSync(markerFile(paths, jobId, runId, kind), { force: true })
+	const folder = sessionDeliveryDir(paths, jobId)
+	let names: string[]
+	try {
+		names = readdirSync(folder)
+	} catch {
+		return
+	}
+	const key = runKey(jobId, runId)
+	for (const name of names)
+		if (name.startsWith(`${key}.`)) rmSync(join(folder, name), { force: true })
 }
 
-function markerFile(paths: SchedulePaths, jobId: string, runId: string, kind: string): string {
-	const key = createHash('sha256')
+function runKey(jobId: string, runId: string): string {
+	return createHash('sha256')
 		.update(JSON.stringify([jobId, runId]))
 		.digest('hex')
+}
+
+/**
+ * `waiting` sets apart the word that a run waits for a person: a run is handed over once, and that
+ * word must not count as its result.
+ */
+function markerFile(
+	paths: SchedulePaths,
+	jobId: string,
+	runId: string,
+	kind: string,
+	waiting?: string,
+): string {
+	const phase = waiting === undefined ? '' : `.waiting-${Date.parse(waiting) || 0}`
 	return join(
 		sessionDeliveryDir(paths, jobId),
-		`${key}.${kind === DONE_KIND ? 'done' : 'claim'}.json`,
+		`${runKey(jobId, runId)}${phase}.${kind === DONE_KIND ? 'done' : 'claim'}.json`,
 	)
 }
 
@@ -211,8 +233,10 @@ export async function deliverRunToSession(
 		return { kind: 'rejected', reason: 'the run does not match its job' }
 	const note = runNote(job, result)
 	if (!note) return { kind: 'quiet' }
-	const claim = markerFile(paths, job.id, result.runId, CLAIM_KIND)
-	const done = markerFile(paths, job.id, result.runId, DONE_KIND)
+	const waiting =
+		result.status === 'awaiting-approval' ? (result.endedAt ?? result.startedAt) : undefined
+	const claim = markerFile(paths, job.id, result.runId, CLAIM_KIND, waiting)
+	const done = markerFile(paths, job.id, result.runId, DONE_KIND, waiting)
 	try {
 		if (readVersioned<Marker>(done, DONE_KIND, 1)) return { kind: 'already-delivered' }
 		if (readVersioned<Marker>(claim, CLAIM_KIND, 1))

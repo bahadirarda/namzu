@@ -33,6 +33,12 @@ export interface SchedulePermissionSet {
 	readonly execution: 'host' | 'sandbox'
 	/** The expanded rules, in the `[permissions]` vocabulary, stored verbatim. */
 	readonly rules: PermissionsConfig
+	/**
+	 * File allowances in {@link rules} that hold for the approved tool only. A file rule written
+	 * under `read` or `edit` otherwise covers its sibling tools too (see `path-rules.ts`), which
+	 * would allow what nobody was shown. An older Namzu ignores this and reads the rule broadly.
+	 */
+	readonly exactPaths?: readonly ScheduleExactPath[]
 	/** Extra roots besides the folder, canonical. */
 	readonly additionalDirectories?: readonly string[]
 	/** Where the rules came from, for display only. */
@@ -46,6 +52,16 @@ export interface SchedulePermissionSet {
 	 * operator. No window unless `headed`.
 	 */
 	readonly browser?: ScheduleBrowserGrant
+}
+
+export interface ScheduleExactPath {
+	/** The key and pattern of the rule in `rules`. */
+	readonly tool: string
+	readonly pattern: string
+	/** The tools a person approved that the rule may allow. */
+	readonly calls: readonly string[]
+	/** The rule said `ask` before: the sibling tools are still asked about. */
+	readonly previous?: 'ask'
 }
 
 export interface ScheduleBudget {
@@ -389,6 +405,12 @@ export interface ActiveRun {
 	readonly retry?: number
 	/** For another try: the occurrence key of the run first tried. */
 	readonly retryOf?: string
+	/** The job revision the run was started under: a later one is not tried again for it. */
+	readonly revision?: number
+	/** The folder the run works in, kept with its record: the task may move later. */
+	readonly folder?: string
+	/** When a parked run was last started again. */
+	readonly resumedAt?: string
 	/** Source binding captured at dispatch, so later edits do not redirect this run. */
 	readonly delivery?: NonNullable<ScheduleJob['delivery']>
 	readonly sessionId?: string
@@ -418,7 +440,7 @@ export interface ActiveRun {
  */
 export interface ScheduleRunAnswer {
 	readonly kind: 'approve' | 'decline' | 'continue' | 'abandon' | 'unanswered'
-	/** What the person wrote with a decline. */
+	/** What the person wrote with a decline, in their own words. */
 	readonly feedback?: string
 	readonly at: string
 	/** The park the person was shown (`parkToken`); absent for `unanswered`. */
@@ -448,6 +470,19 @@ export interface ScheduleRetry {
 	readonly revision: number
 }
 
+/** An occurrence decided but not yet started. */
+export interface ScheduleQueuedOccurrence {
+	readonly key: string
+	readonly scheduledFor: string
+	readonly trigger: ScheduleRunTrigger
+	readonly queuedAt: string
+	/** Another try of a run that failed before it did anything (see `ActiveRun`). */
+	readonly retry?: number
+	readonly retryOf?: string
+	/** For another try: the job revision it is owed for. */
+	readonly retryRevision?: number
+}
+
 export interface ScheduleJobState {
 	readonly v: 1
 	readonly kind: 'schedule-state'
@@ -456,15 +491,12 @@ export interface ScheduleJobState {
 	readonly lastEvaluatedAt?: string
 	readonly nextFireAt?: string
 	/** An occurrence decided but not yet started (waiting for a slot or a lane). Claimed at dispatch. */
-	readonly queued?: {
-		readonly key: string
-		readonly scheduledFor: string
-		readonly trigger: ScheduleRunTrigger
-		readonly queuedAt: string
-		/** Another try of a run that failed before it did anything (see `ActiveRun`). */
-		readonly retry?: number
-		readonly retryOf?: string
-	}
+	readonly queued?: ScheduleQueuedOccurrence
+	/**
+	 * The occurrence that waits for `activeRun` to settle, then becomes `queued`. Apart from
+	 * `queued` because an older Namzu starts whatever is queued over the run that still waits.
+	 */
+	readonly queuedNext?: ScheduleQueuedOccurrence
 	readonly activeRun?: ActiveRun
 	/** Finalized runs awaiting source delivery and/or a durable script-state commit. */
 	readonly deliveryPending?: readonly {
@@ -562,6 +594,8 @@ export type ScheduleHistoryRecord =
 			readonly scheduledFor?: string
 			readonly startedAt: string
 			readonly endedAt?: string
+			/** The folder the run worked in; absent on older records. */
+			readonly folder?: string
 			readonly delayedMs?: number
 			readonly delayReason?: 'concurrency-cap' | 'folder-busy'
 			readonly sessionId?: string

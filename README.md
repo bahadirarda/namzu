@@ -59,7 +59,7 @@ Ask Namzu to count guests every afternoon. Review the schedule before saving it.
 - **Computer asleep or off.** Nothing runs, and nothing wakes it. When it is back, a task that missed its time runs once if that was within the last seven days; older times are recorded as missed. While a run is working, Namzu keeps the computer from idle sleep, but closing a laptop lid still puts it to sleep.
 - **Sign-ins.** A run needs a working sign-in for its model: sign in in the app or with `namzu auth login`. The service does not see a key that is set only in your shell; put it in `schedule/daemon.env` in the Namzu folder. A scheduled run that cannot sign in says so and is tried again after 5, 15 and 30 minutes.
 - **Held back.** A task does not run while it is paused, while it waits for you to confirm it (also when its folder's settings changed, or its file was changed outside Namzu), or while its last run is still going. Five failures in a row switch it off.
-- **Approvals.** A step that needs your approval waits for you. Unanswered for two hours, it is declined and the run goes on without it.
+- **Approvals.** A step that needs your approval waits for you. Unanswered for two hours, or at the task's next time if that comes first, it is declined and the run goes on without it.
 
 ### The same engine in your terminal and your code
 

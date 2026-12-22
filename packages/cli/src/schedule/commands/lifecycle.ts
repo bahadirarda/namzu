@@ -21,6 +21,7 @@ import { EXIT_OK, EXIT_UNAVAILABLE, EXIT_USAGE } from '../../exit-codes.js'
 import { closeSessions, refreshIndex } from '../../integrations/sessions/store.js'
 import { CLI_VERSION } from '../../version.js'
 import { allowedRules, forgetAllowed } from '../allow-later.js'
+import { settingsChanges, settingsRefusal } from '../blocked.js'
 import {
 	MANUAL_KEY_PREFIX,
 	ScheduleDaemon,
@@ -106,7 +107,8 @@ export function pauseJob(
 			const over = timeOver(job)
 			const state = readState(paths, job.id)
 			// A one-time run still waiting or going is not over yet.
-			if (over === 'end-date' || (over === 'one-time' && !state.activeRun && !state.queued)) {
+			const owed = state.activeRun || state.queued || state.queuedNext
+			if (over === 'end-date' || (over === 'one-time' && !owed)) {
 				return {
 					ok: false,
 					message: `${job.name} cannot be resumed: its ${over === 'end-date' ? 'end date' : 'time'} has passed. Give it a new time to run it again.`,
@@ -379,6 +381,7 @@ export function runNowRefusal(paths: SchedulePaths, job: ScheduleJob): string | 
 		return `${job.name} is not confirmed; confirm it with \`namzu schedule confirm ${job.name}\``
 	}
 	if (pastEndDate(job)) return pastEndMessage(job)
+	if (settingsChanges(job).length > 0) return settingsRefusal(job)
 	const state = readState(paths, job.id)
 	if (state.activeRun) {
 		return `${job.name} already has a run ${state.activeRun.status === 'awaiting-approval' ? 'waiting for approval' : 'in progress'}`
@@ -395,7 +398,9 @@ export async function queueRunNow(
 		const refusal = runNowRefusal(paths, job)
 		if (refusal) return { ok: false, message: refusal }
 		const endpoint = readEndpoint(paths.endpoint)
-		const answer = endpoint ? await callEndpoint(endpoint, 'run-now', { jobId: job.id }) : undefined
+		const answer = endpoint
+			? await callEndpoint(endpoint, 'run-now', { jobId: job.id, revision: job.revision })
+			: undefined
 		if (!answer) {
 			return {
 				ok: false,
@@ -501,6 +506,7 @@ export async function runNowCommand(
 			return 1
 		}
 		let run: ActiveRun
+		let revision = job.revision
 		try {
 			const current = readJob(paths, job.id)
 			if (!current || current.revision !== job.revision) {
@@ -513,6 +519,10 @@ export async function runNowCommand(
 			}
 			if (pastEndDate(current)) {
 				ctx.formatter.error({ message: pastEndMessage(current) })
+				return 1
+			}
+			if (settingsChanges(current).length > 0) {
+				ctx.formatter.error({ message: settingsRefusal(current) })
 				return 1
 			}
 			let state = readState(paths, job.id)
@@ -529,6 +539,15 @@ export async function runNowCommand(
 			if (state.deliveryPending?.length) {
 				ctx.formatter.error({
 					message: `${job.name} has a result still waiting for delivery or state commit; let the scheduler settle it before running again`,
+				})
+				return 1
+			}
+			// A run waiting to start would run beside this one. Another try of a failed run is the
+			// exception: this run takes its place.
+			const waiting = state.queued ?? state.queuedNext
+			if (waiting && waiting.retry === undefined) {
+				ctx.formatter.error({
+					message: `${job.name} already has a run waiting to start; the scheduler starts it`,
 				})
 				return 1
 			}
@@ -556,9 +575,33 @@ export async function runNowCommand(
 				daemonEpoch: FOREGROUND_EPOCH,
 				status: 'running',
 				noSessionGraceMs: noSessionStartGraceMs(current),
+				revision: current.revision,
+				folder: current.folder.canonical,
 				...(current.delivery ? { delivery: current.delivery } : {}),
 			}
-			writeState(paths, { ...readState(paths, job.id), activeRun: run })
+			writeState(
+				paths,
+				withoutUndefined({ ...readState(paths, job.id), queued: undefined, activeRun: run }),
+			)
+			// The try given up was what would have completed a one-time task whose time it used.
+			if (
+				waiting &&
+				current.state === 'active' &&
+				current.schedule.kind === 'at' &&
+				Date.parse(current.schedule.at) <= Date.parse(waiting.scheduledFor)
+			) {
+				revision = updateJob(paths, job.id, current.revision, (j) => ({
+					...j,
+					state: 'completed',
+				})).revision
+				appendHistory(paths, job.id, {
+					v: 1,
+					kind: 'job',
+					at: startedAt,
+					action: 'completed',
+					by: 'operator',
+				})
+			}
 			appendHistory(paths, job.id, {
 				v: 1,
 				kind: 'run',
@@ -567,6 +610,7 @@ export async function runNowCommand(
 				key,
 				trigger: 'manual',
 				startedAt,
+				folder: current.folder.canonical,
 				status: 'running',
 			})
 		} finally {
@@ -636,7 +680,7 @@ export async function runNowCommand(
 			code = await runFire(
 				ctx,
 				paths,
-				{ jobId: job.id, runId, key, revision: job.revision, trigger: 'manual' },
+				{ jobId: job.id, runId, key, revision, trigger: 'manual' },
 				{
 					...fireDeps,
 					keepLogging: true,

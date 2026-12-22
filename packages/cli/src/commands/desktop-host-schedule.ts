@@ -16,11 +16,11 @@ import { describeSchedule, hostTimeZone } from '@namzu/sdk'
 import { sanitizeLine } from '../integrations/notifications/desktop/sanitize.js'
 import { namzuHomePath } from '../integrations/state/home.js'
 import { allowedRules } from '../schedule/allow-later.js'
+import { type DigestReader, settingsChanges, stopOf } from '../schedule/blocked.js'
 import { type SourceDelivery, readSessionDeliveries } from '../schedule/delivery.js'
-import { GATE_START_FAILURES_BEFORE_NOTICE } from '../schedule/gate.js'
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
 import { readManifest } from '../schedule/service/manifest.js'
-import { computeProjectDigest, projectDigestChanges } from '../schedule/store/digest.js'
+import { computeProjectDigest } from '../schedule/store/digest.js'
 import { foldHistory, readHistory, readHistoryTail } from '../schedule/store/history.js'
 import { confirmationHolds, listJobs, readJob } from '../schedule/store/jobs.js'
 import { MAX_NOTE_BYTES, readNotes } from '../schedule/store/notes.js'
@@ -34,9 +34,10 @@ import {
 	startableByHand,
 } from '../schedule/store/state.js'
 import type { ScheduleHistoryRecord, ScheduleJob, ScheduleJobState } from '../schedule/types.js'
-import { movedWatchPin } from '../schedule/watch/connector.js'
 import { withoutCommands } from './desktop-host-schedule-actions.js'
 import { serviceReason } from './desktop-host-schedule-service.js'
+
+export { type DigestReader, settingsChanges }
 
 /** Job ids are UUIDs (version 7 today); the pattern is the whole of what a request may name. */
 export const SCHEDULE_JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -98,7 +99,13 @@ export interface ScheduleJobSummaryAnswer {
 	notify?: { finished: boolean; failed: boolean; awaitingApproval: boolean }
 	nextFireAt?: string
 	lastRun?: ScheduleLastRunAnswer
-	activeRun?: { status: 'running' | 'awaiting-approval'; sessionId?: string; handoff?: string }
+	activeRun?: {
+		status: 'running' | 'awaiting-approval'
+		sessionId?: string
+		handoff?: string
+		/** For a waiting run: when this wait began, which tells one wait of a run from its next. */
+		since?: string
+	}
 	/** This task is switched off or finished and Run now still starts it. */
 	runsByHand?: true
 	/** It has no schedule: it runs only when someone runs it. */
@@ -234,6 +241,8 @@ export type ScheduleHistoryEntryAnswer =
 			startedAt: string
 			endedAt?: string
 			sessionId?: string
+			/** The folder the run worked in, when the record says: the task may have moved since. */
+			folder?: string
 			reason?: string
 			summary?: string
 			totalTokens?: number
@@ -272,6 +281,8 @@ export interface ScheduleServiceAnswer {
 	reason?: string
 	/** True when the service is installed and waiting for the app to close (the app runs the tasks until then). */
 	waiting?: boolean
+	/** True when something runs tasks although no service is running: the app's own scheduler. */
+	scheduling?: true
 }
 
 export interface ScheduleHostDeps {
@@ -343,50 +354,20 @@ function lastRunOf(state: ScheduleJobState): ScheduleLastRunAnswer | undefined {
 	}
 }
 
-/**
- * The files of the folder's Namzu settings that differ from what the task was confirmed with: every
- * run of it stops until it is confirmed again. Empty for a task that does not stand confirmed.
- */
-export function settingsChanges(job: ScheduleJob, digest = computeProjectDigest): string[] {
-	if (job.state !== 'active' && job.state !== 'paused') return []
-	if (job.workspace === 'none' || !job.projectDigest || !confirmationHolds(job)) return []
-	// A folder that is gone is a different matter, told when a run meets it.
-	if (!existsSync(job.folder.canonical)) return []
-	return projectDigestChanges(job.projectDigest, digest(job.folder.canonical))
-}
-
-/** A folder's settings digest, not older than `since`. */
-export type DigestReader = (
-	folder: string,
-	since?: number,
-) => ReturnType<typeof computeProjectDigest>
-
 /** What stops every run of a task that looks switched on, or undefined. */
 export function blockedOf(
 	job: ScheduleJob,
 	state: ScheduleJobState,
 	digest: DigestReader,
 ): ScheduleBlockedAnswer | undefined {
-	// What was read before the task's last confirmation says nothing about it.
-	const confirmedAt = Date.parse(job.confirmation?.at ?? '') || 0
-	const changed = settingsChanges(job, (folder) => digest(folder, confirmedAt))
-	if (changed.length > 0) return { kind: 'settings', detail: line(changed.join(', '), 300) }
-	if (job.state !== 'active') return undefined
-	const watch = state.watch?.status
-	if (job.schedule.kind === 'watch' && watch?.kind === 'held')
-		return {
-			kind: 'watch',
-			...(watch.reason ? { detail: line(withoutCommands(watch.reason), 300) } : {}),
-			...(movedWatchPin(job) ? { confirm: true as const } : {}),
-		}
-	if (job.gate && (state.counters.gateStartFailures ?? 0) >= GATE_START_FAILURES_BEFORE_NOTICE) {
-		const reason = state.lastRun?.reason
-		return {
-			kind: 'gate',
-			...(reason ? { detail: line(withoutCommands(reason), 300) } : {}),
-		}
+	const stop = stopOf(job, state, digest)
+	if (!stop) return undefined
+	return {
+		kind: stop.kind,
+		...(stop.detail ? { detail: line(withoutCommands(stop.detail), 300) } : {}),
+		// A settings change is always confirmed; the screen knows that from its kind.
+		...(stop.confirm && stop.kind !== 'settings' ? { confirm: true as const } : {}),
 	}
-	return undefined
 }
 
 function summaryOf(
@@ -438,6 +419,9 @@ function summaryOf(
 						...(active.sessionId ? { sessionId: active.sessionId } : {}),
 						...(active.status === 'awaiting-approval' && active.handoff
 							? { handoff: line(active.handoff.reason, 300) }
+							: {}),
+						...(active.status === 'awaiting-approval' && active.parkedAt
+							? { since: active.parkedAt }
 							: {}),
 					},
 				}
@@ -647,6 +631,7 @@ function entryOf(record: ScheduleHistoryRecord): ScheduleHistoryEntryAnswer {
 				startedAt: record.startedAt,
 				...(record.endedAt ? { endedAt: record.endedAt } : {}),
 				...(record.sessionId ? { sessionId: record.sessionId } : {}),
+				...(record.folder ? { folder: line(record.folder, 1_024) } : {}),
 				...(record.reason ? { reason: line(withoutCommands(record.reason), 500) } : {}),
 				...(record.summary ? { summary: line(record.summary, 500) } : {}),
 				...(record.usage?.totalTokens !== undefined
@@ -694,6 +679,16 @@ export function scheduleHeartbeatAt(paths: SchedulePaths): string | undefined {
 			: undefined
 	} catch {
 		return undefined
+	}
+}
+
+/** True while any scheduler's heartbeat is fresh, the app's own included. */
+function scheduling(paths: SchedulePaths, now: number): boolean {
+	try {
+		const beat = JSON.parse(readFileSync(paths.heartbeat, 'utf8')) as { at?: unknown }
+		return typeof beat.at === 'string' && now - Date.parse(beat.at) < SCHEDULE_HEARTBEAT_FRESH_MS
+	} catch {
+		return false
 	}
 }
 
@@ -831,22 +826,29 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 						problem: 'Scheduled results could not be read. They are kept for next time.',
 					}
 				}
-				const folders = new Map<string, string | undefined>()
-				const folderOf = (jobId: string): string | undefined => {
-					if (!folders.has(jobId)) {
-						let folder: string | undefined
+				const folders = new Map<string, { now?: string; runs: Map<string, string> }>()
+				const folderOf = (jobId: string, runId: string): string | undefined => {
+					let known = folders.get(jobId)
+					if (!known) {
+						known = { runs: new Map() }
 						try {
 							const job = SCHEDULE_JOB_ID.test(jobId) ? readJob(at, jobId) : undefined
-							if (job && job.workspace !== 'none') folder = line(job.folder.canonical, 1_024)
+							if (job && job.workspace !== 'none') {
+								known.now = line(job.folder.canonical, 1_024)
+								// The task may have moved since a run: its record says where it worked.
+								for (const record of readHistory(at, jobId))
+									if (record.kind === 'run' && record.folder)
+										known.runs.set(record.runId, line(record.folder, 1_024))
+							}
 						} catch {}
-						folders.set(jobId, folder)
+						folders.set(jobId, known)
 					}
-					return folders.get(jobId)
+					return known.runs.get(runId) ?? known.now
 				}
 				return {
 					v: 1,
 					results: entries.map((entry) => {
-						const folder = folderOf(entry.jobId)
+						const folder = folderOf(entry.jobId, entry.runId)
 						return {
 							jobId: entry.jobId,
 							jobName: line(entry.jobName, 80),
@@ -897,6 +899,7 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 					...(manifest ? { platform: manifest.platform, name: line(manifest.name, 100) } : {}),
 					...(beat ? { heartbeatAt: beat } : {}),
 					...(waiting ? { waiting: true } : {}),
+					...(status !== 'running' && scheduling(at, now()) ? { scheduling: true as const } : {}),
 					...(reason ? { reason: line(reason, 200) } : {}),
 				}
 			},

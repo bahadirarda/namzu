@@ -35,13 +35,16 @@ import {
 	type ScheduledPark,
 	findScheduledPark,
 	jobBrowserSites,
+	readScheduledPark,
+	waitingRunOf,
 } from '../../schedule/park.js'
 import { schedulePaths } from '../../schedule/paths.js'
 import { allowsCommands, compileJobPolicy } from '../../schedule/policy.js'
 import { resumeCommand } from '../../schedule/resume-command.js'
 import { readJob } from '../../schedule/store/jobs.js'
+import { readState } from '../../schedule/store/state.js'
 import { storedScheduleTimeZone } from '../../schedule/time-zone.js'
-import type { ScheduleJob } from '../../schedule/types.js'
+import type { ActiveRun, ScheduleJob } from '../../schedule/types.js'
 import type { PermissionFn, QuestionFn, ResumePausedParams, ScreenPermissionFn } from '../agent.js'
 import { terminalDisplayText } from '../terminal-display.js'
 import { handoffContinuationNote } from '../turn-interruption.js'
@@ -154,7 +157,13 @@ function scheduledPermission(ask: ScreenPermissionFn): PermissionFn {
 /** What `resumePaused` needs to continue a parked scheduled turn. */
 export type ScheduledResumeParams = Pick<
 	ResumePausedParams,
-	'pendingDecision' | 'onPermission' | 'rules' | 'permissionMode' | 'model' | 'systemNote'
+	| 'checkpointId'
+	| 'pendingDecision'
+	| 'onPermission'
+	| 'rules'
+	| 'permissionMode'
+	| 'model'
+	| 'systemNote'
 > & {
 	/**
 	 * For a job with a browser grant: the profile and sites the session's
@@ -175,7 +184,8 @@ export type ScheduledResumeParams = Pick<
 export type ScheduledResume =
 	| ScheduledResumeParams
 	| { readonly abandon: string }
-	| { readonly leave: true }
+	/** `told`: the person has already been told why their answer was not used. */
+	| { readonly leave: true; readonly told?: true }
 
 const CONTINUE = 'continue'
 const ABANDON = 'abandon'
@@ -254,8 +264,9 @@ export async function prepareScheduledResume(input: {
 	readonly choose?: QuestionFn
 	readonly say: (text: string) => void
 }): Promise<ScheduledResume | undefined> {
-	const park = await findScheduledPark(input.home, input.sessionId)
-	if (!park) return undefined
+	const waiting = waitingRunOf(input.home, input.sessionId)
+	const park = waiting && (await readScheduledPark(input.home, waiting.job, waiting.run))
+	if (!waiting || !park) return undefined
 	const mismatch = scheduledResumeMismatch(park.job, input.environment)
 	if (mismatch.length > 0) {
 		const execution =
@@ -275,7 +286,16 @@ export async function prepareScheduledResume(input: {
 	})
 	const grant = park.job.permissions.browser
 	const zone = storedScheduleTimeZone(park.job.schedule) ?? hostTimeZone()
+	// An answer is for what was on the screen: the run may have been declined for want of one,
+	// or answered elsewhere, while the person read it.
+	const moved = () => whyNotAsShown(input.home, park, waiting.run)
+	const unused = (why: string): ScheduledResume => {
+		input.say(why)
+		return { leave: true, told: true }
+	}
 	const resumeWith = (pendingDecision?: HITLResumeDecision): ScheduledResumeParams => ({
+		// The answer goes to this decision, never to one the turn opened since.
+		...(park.checkpointId ? { checkpointId: park.checkpointId } : {}),
 		...(pendingDecision ? { pendingDecision } : {}),
 		// The run may have waited days for its answer: the time its note gave is old.
 		systemNote: currentTimeLine(new Date(), zone),
@@ -291,6 +311,10 @@ export async function prepareScheduledResume(input: {
 	})
 	if (park.handoff) {
 		const choice = await chooseHandoffContinuation(park, input.choose, input.say)
+		if (choice !== 'leave') {
+			const why = await moved()
+			if (why) return unused(why)
+		}
 		if (choice === 'continue') {
 			return {
 				...resumeWith(),
@@ -311,19 +335,54 @@ export async function prepareScheduledResume(input: {
 		turnId: park.turnId as never,
 		toolCalls: park.toolCalls,
 	})
+	const late = await moved()
+	if (late) return unused(late)
 	// The rules are read before the turn goes on; this turn's own stay as they were compiled.
 	const resumed = resumeWith(
 		answer.kind === 'reject'
 			? {
 					action: 'reject_tools',
 					feedback: answer.feedback ?? DECLINED_TOOL_CALL_FEEDBACK,
+					// A person's no, and recorded as theirs, not as a rule's.
+					...(answer.declined ? { declined: answer.declined } : {}),
 				}
 			: { action: 'approve_tools' },
 	)
 	if (answer.kind !== 'reject' && input.choose) {
-		await offerForLater(input.home, park, input.choose, input.say)
+		const why = await offerForLater(input.home, park, input.choose, input.say, moved)
+		if (why) return unused(why)
 	}
 	return resumed
+}
+
+/**
+ * Why an answer to `park` can no longer be used, or undefined while the run waits, unanswered,
+ * on exactly what was shown.
+ */
+async function whyNotAsShown(
+	home: string,
+	park: ScheduledPark,
+	shown: ActiveRun,
+): Promise<string | undefined> {
+	const paths = schedulePaths(home)
+	const state = readState(paths, park.job.id)
+	const run = state.activeRun?.runId === shown.runId ? state.activeRun : undefined
+	const expired = run
+		? run.answer?.kind === 'unanswered'
+		: state.lastRun?.runId === shown.runId && state.lastRun.status === 'approval-expired'
+	if (expired)
+		return 'Nobody answered in time, so your answer was not used and nothing was approved.'
+	const job = readJob(paths, park.job.id)
+	if (
+		job?.revision === park.job.revision &&
+		run?.status === 'awaiting-approval' &&
+		!run.answer &&
+		run.parkedAt === shown.parkedAt
+	) {
+		const now = await readScheduledPark(home, job, run)
+		if (now?.turnId === park.turnId && now.checkpointId === park.checkpointId) return undefined
+	}
+	return `${park.job.name} changed, or was answered elsewhere, while you were asked. Your answer was not used and nothing was approved.`
 }
 
 const ONCE = 'once'
@@ -338,7 +397,8 @@ async function offerForLater(
 	park: ScheduledPark,
 	choose: QuestionFn,
 	say: (text: string) => void,
-): Promise<void> {
+	moved: () => Promise<string | undefined>,
+): Promise<string | undefined> {
 	const offer = laterOffer(park.job, park.toolCalls, {
 		layers: jobLayers(park.job, home),
 		namzuHome: home,
@@ -370,14 +430,12 @@ async function offerForLater(
 		multiSelect: false,
 		allowFreeText: false,
 	})
+	// This question may have been left open too: nothing is saved for an answer that no longer counts.
+	const why = await moved()
+	if (why) return why
 	if (choice.kind !== 'answer' || !choice.selectedOptionIds.includes(LATER)) return
 	const current = readJob(schedulePaths(home), park.job.id)
-	if (!current || current.revision !== park.job.revision) {
-		say(
-			`${park.job.name} changed meanwhile, so nothing was saved. The approval holds for this run.`,
-		)
-		return
-	}
+	if (!current) return
 	const saved = saveAllowed(schedulePaths(home), current, offer.rules, 'tui')
 	say(
 		saved.ok

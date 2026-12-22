@@ -9,6 +9,8 @@ import { readPermissionLayers } from '../../config/load.js'
 import { EXIT_OK, EXIT_USAGE } from '../../exit-codes.js'
 import { sanitizeLine } from '../../integrations/notifications/desktop/sanitize.js'
 import { allowedRules } from '../allow-later.js'
+import { waitEnd } from '../approval.js'
+import { type ScheduleStop, stopOf } from '../blocked.js'
 import { JobRequestError } from '../build.js'
 import { callEndpoint, readEndpoint } from '../daemon/endpoint.js'
 import { callsCount, callsLine } from '../fire/calls.js'
@@ -75,6 +77,32 @@ export function watchStatusWords(job: ScheduleJob, state: ScheduleJobState): str
 		: 'listening'
 }
 
+/**
+ * When a waiting run stops waiting, in words, or undefined when none waits or it has its answer.
+ */
+export function waitEndWords(
+	job: ScheduleJob,
+	state: ScheduleJobState,
+	tz: string,
+): string | undefined {
+	const run = state.activeRun
+	if (run?.status !== 'awaiting-approval' || run.answer) return undefined
+	const end = waitEnd(job, { waitingSince: run.waitingSince, nextFireAt: state.nextFireAt })
+	const what = run.handoff ? 'stopped' : 'declined'
+	return `${what} unanswered at ${when(new Date(end.at).toISOString(), tz)}`
+}
+
+/** What stops every run of a task that looks switched on, with the way on. */
+export function blockedWords(job: ScheduleJob, stop: ScheduleStop, confirm: string): string {
+	const why = stop.detail ? sanitizeLine(stop.detail, 200) : ''
+	const what = {
+		settings: 'folder settings changed',
+		watch: 'its watch is on hold',
+		gate: 'its check cannot start',
+	}[stop.kind]
+	return `${what}${why ? `: ${why}` : ''}${stop.confirm ? `; confirm it: ${confirm}` : ''}`
+}
+
 export interface JobListing {
 	readonly id: string
 	readonly name: string
@@ -95,6 +123,8 @@ export interface JobListing {
 	readonly watch?: string
 	/** The job's time box, ISO-8601 UTC. */
 	readonly expiresAt?: string
+	/** What stops every run of the job although it is switched on. */
+	readonly blocked?: string
 	readonly lastRun?: ScheduleJobState['lastRun']
 	readonly activeRun?: {
 		readonly status: string
@@ -103,10 +133,16 @@ export interface JobListing {
 		readonly resumeCommand?: string
 		/** For a run a tool paused for a person: what the person has to do. */
 		readonly handoff?: { readonly reason: string }
+		/** For a waiting run: when it is declined, or stopped, if nobody answers. */
+		readonly ends?: string
 	}
 }
 
 export function listing(job: ScheduleJob, state: ScheduleJobState): JobListing {
+	const stop = stopOf(job, state)
+	// Every run would stop on changed settings, so no next time is promised.
+	const next = stop?.kind === 'settings' ? undefined : nextFireOf(job, state)
+	const ends = waitEndWords(job, state, tzOf(job))
 	return {
 		id: job.id,
 		name: job.name,
@@ -118,8 +154,9 @@ export function listing(job: ScheduleJob, state: ScheduleJobState): JobListing {
 			: { folder: job.folder.canonical }),
 		...(job.runKind && job.runKind !== 'agent' ? { kind: job.runKind } : {}),
 		...(job.gate ? { gated: true as const } : {}),
-		...(nextFireOf(job, state) ? { nextFireAt: nextFireOf(job, state) } : {}),
+		...(next ? { nextFireAt: next } : {}),
 		...(job.state === 'active' && state.retry ? { retryAt: state.retry.notBefore } : {}),
+		...(stop ? { blocked: blockedWords(job, stop, `namzu schedule confirm ${job.name}`) } : {}),
 		...(watchStatusWords(job, state) ? { watch: watchStatusWords(job, state) } : {}),
 		...(job.expiresAt ? { expiresAt: job.expiresAt } : {}),
 		...(state.lastRun ? { lastRun: state.lastRun } : {}),
@@ -134,6 +171,7 @@ export function listing(job: ScheduleJob, state: ScheduleJobState): JobListing {
 						...(state.activeRun.status === 'awaiting-approval' && state.activeRun.handoff
 							? { handoff: { reason: state.activeRun.handoff.reason } }
 							: {}),
+						...(ends ? { ends } : {}),
 					},
 				}
 			: {}),
@@ -161,9 +199,7 @@ function rowLines(rows: readonly JobListing[]): string {
 			: ''
 		const active = r.activeRun
 			? r.activeRun.status === 'awaiting-approval'
-				? r.activeRun.handoff
-					? parkedRunWords(r.activeRun)
-					: 'WAITING FOR APPROVAL'
+				? `${r.activeRun.handoff ? parkedRunWords(r.activeRun) : 'WAITING FOR APPROVAL'}${r.activeRun.ends ? `, ${r.activeRun.ends}` : ''}`
 				: 'running'
 			: ''
 		const tzWarning = r.tz !== host ? ` (host is ${host})` : ''
@@ -185,6 +221,7 @@ function rowLines(rows: readonly JobListing[]): string {
 			...([active, next, expires, last].some(Boolean)
 				? [`  ${[active, next, expires, last].filter(Boolean).join(' · ')}`]
 				: []),
+			...(r.blocked ? [`  BLOCKED: ${r.blocked}`] : []),
 			`  ${r.workspace === 'none' ? 'workspace: none (private scratch directory)' : r.folder}`,
 			...(r.activeRun?.resumeCommand
 				? [
@@ -346,9 +383,16 @@ export function showText(paths: SchedulePaths, job: ScheduleJob, open?: OpenRunW
 		folder: job.folder,
 	})
 	const tz = tzOf(job)
+	const stop = stopOf(job, state)
+	const ends = waitEndWords(job, state, tz)
 	return visibleScheduleMessage(
 		[
 			`${job.name}  [${displayState(job)}]  id ${job.id}`,
+			...(stop
+				? [
+						`Blocked     ${blockedWords(job, stop, `namzu schedule confirm ${job.name}, or /schedule confirm ${job.name}`)}`,
+					]
+				: []),
 			`When        ${describeSchedule(job.schedule, { tz })}`,
 			...(job.schedule.kind === 'watch'
 				? [
@@ -358,7 +402,7 @@ export function showText(paths: SchedulePaths, job: ScheduleJob, open?: OpenRunW
 					]
 				: job.schedule.kind === 'manual'
 					? [`Next        when you run it: namzu schedule run ${job.name}`]
-					: [`Next        ${when(state.nextFireAt, tz)}`]),
+					: [`Next        ${when(stop?.kind === 'settings' ? undefined : state.nextFireAt, tz)}`]),
 			...(job.state === 'active' && state.retry
 				? [`Retry       ${when(state.retry.notBefore, tz)} (the last run did nothing)`]
 				: []),
@@ -387,8 +431,8 @@ export function showText(paths: SchedulePaths, job: ScheduleJob, open?: OpenRunW
 			...(state.activeRun?.status === 'awaiting-approval' && state.activeRun.sessionId
 				? [
 						state.activeRun.handoff
-							? `Waiting     ${parkedRunWords(state.activeRun)}; when that is done, continue it: ${resumeCommand(job, state.activeRun.sessionId)}`
-							: `Waiting     for approval; answer it: ${resumeCommand(job, state.activeRun.sessionId)}`,
+							? `Waiting     ${parkedRunWords(state.activeRun)}; when that is done, continue it: ${resumeCommand(job, state.activeRun.sessionId)}${ends ? `; ${ends}` : ''}`
+							: `Waiting     for approval; answer it: ${resumeCommand(job, state.activeRun.sessionId)}${ends ? `; ${ends}` : ''}`,
 					]
 				: []),
 			...pendingLines(paths, job.id, job.name),

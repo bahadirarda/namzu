@@ -7,7 +7,7 @@
 
 import { hostTimeZone } from '@namzu/sdk'
 import { blockedOf } from '../../commands/desktop-host-schedule.js'
-import { describeRecord, showText } from '../../schedule/commands/list.js'
+import { describeRecord, showText, waitEndWords } from '../../schedule/commands/list.js'
 import { parkedRunWords } from '../../schedule/resume-command.js'
 import { type ScheduleHome, scheduleHomes } from '../../schedule/service/homes.js'
 import { computeProjectDigest } from '../../schedule/store/digest.js'
@@ -149,7 +149,7 @@ const RUN_WORDS: Readonly<Record<ScheduleRunStatus, string>> = {
 	completed: 'ran',
 	failed: 'failed',
 	'awaiting-approval': 'waited for approval',
-	'approval-expired': 'declined unanswered',
+	'approval-expired': 'stopped unanswered',
 	interrupted: 'interrupted',
 	'timed-out': 'ran out of time',
 	'blocked-config': 'blocked',
@@ -216,12 +216,15 @@ function standing(
 
 function timing(job: ScheduleJob, state: ScheduleJobState): string {
 	const tz = storedScheduleTimeZone(job.schedule) ?? hostTimeZone()
-	const next = nextFireOf(job, state)
+	// Every run would stop on changed settings, so no next time is promised.
+	const next =
+		blockedOf(job, state, digestOf)?.kind === 'settings' ? undefined : nextFireOf(job, state)
+	const ends = waitEndWords(job, state, tz)
 	const upcoming =
 		job.state === 'active' && state.retry
 			? `again ${short(state.retry.notBefore, tz)}`
 			: state.activeRun
-				? `since ${short(state.activeRun.startedAt, tz)}`
+				? `since ${short(state.activeRun.startedAt, tz)}${ends ? ` · ${ends}` : ''}`
 				: next
 					? `next ${short(next, tz)}`
 					: job.state === 'active' && job.schedule.kind === 'watch'

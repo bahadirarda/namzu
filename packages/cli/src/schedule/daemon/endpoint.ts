@@ -39,7 +39,8 @@ export interface EndpointRecord {
 export interface EndpointHandlers {
 	status(): Record<string, unknown>
 	reload(): void
-	runNow(jobId: string): { ok: boolean; message: string }
+	/** `revision`: the job as the person was shown it, when the caller said. */
+	runNow(jobId: string, revision?: number): Promise<{ ok: boolean; message: string }>
 	answer(request: ParkAnswerRequest): Promise<{ ok: boolean; message: string }>
 	stop(): void
 	drainAndRestart(): void
@@ -120,12 +121,24 @@ export async function startEndpoint(
 						handlers.reload()
 						response = { ok: true }
 						break
-					case 'run-now':
-						response =
-							typeof request.jobId === 'string'
-								? handlers.runNow(request.jobId)
-								: { ok: false, message: 'run-now needs a jobId' }
-						break
+					case 'run-now': {
+						if (typeof request.jobId !== 'string') {
+							response = { ok: false, message: 'run-now needs a jobId' }
+							break
+						}
+						taken = true
+						clearTimeout(deadline)
+						handlers
+							.runNow(
+								request.jobId,
+								typeof request.revision === 'number' ? request.revision : undefined,
+							)
+							.then(
+								(said) => socket.end(`${JSON.stringify(said)}\n`),
+								() => socket.destroy(),
+							)
+						return
+					}
 					case 'answer': {
 						const answer = parkAnswer(request)
 						if (!answer) {
@@ -212,6 +225,8 @@ export function callEndpoint(
 	action: EndpointAction,
 	extra: {
 		readonly jobId?: string
+		/** `run-now` only: the job's revision as the person was shown it. */
+		readonly revision?: number
 		readonly runId?: string
 		/** `answer` only: the park the person was shown; `token` names the endpoint's own secret. */
 		readonly park?: string

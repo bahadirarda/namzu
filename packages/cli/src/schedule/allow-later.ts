@@ -40,12 +40,15 @@ import {
 	steeringDigest,
 	updateJob,
 } from './store/jobs.js'
+import { readPendingEdit, writePendingEdit } from './store/pending-edit.js'
 import type { ScheduleJob } from './types.js'
 
 /** A rule to add: the tool it is written under and its pattern (`*`: every call of the tool). */
 export interface LaterRule {
 	readonly tool: string
 	readonly pattern: string
+	/** For a file rule: the approved tool, the only one the rule is to allow. */
+	readonly call?: string
 }
 
 /** What one approval could also allow from now on. */
@@ -136,7 +139,7 @@ function candidateOf(job: ScheduleJob, call: HeldCall): LaterRule | undefined {
 	if (Object.hasOwn(PATH_TOOLS, call.name)) {
 		const spec = PATH_TOOLS[call.name] as { key: string; argument: string }
 		const path = fileOf(job, input[spec.argument])
-		return path ? { tool: spec.key, pattern: filePattern(path) } : undefined
+		return path ? { tool: spec.key, pattern: filePattern(path), call: call.name } : undefined
 	}
 	if (call.name === 'web_fetch') {
 		if (typeof input.url !== 'string') return undefined
@@ -199,15 +202,32 @@ function presetOf(
 /** `job` with these rules added to what it may do, and recorded as answers. */
 function withRules(job: ScheduleJob, added: readonly LaterRule[], now: Date): ScheduleJob {
 	let rules = job.permissions.rules
+	let exact = [...(job.permissions.exactPaths ?? [])]
 	const entries = [...(job.allowedForLater ?? [])]
 	for (const rule of added) {
 		const table = tableOf(rules[rule.tool])
 		const previous = table[rule.pattern]
+		const held = exact.findIndex((e) => same(e, rule))
+		const known = exact[held]
+		// A second tool approved for a file the rule already holds for one.
+		if (known && previous === 'allow' && rule.call && !known.calls.includes(rule.call))
+			exact[held] = { ...known, calls: [...known.calls, rule.call] }
 		// A refusal is never turned into an allowance.
 		if (previous === 'deny' || previous === 'allow') continue
+		// Written under `read` or `edit`, a file rule covers the sibling tools too.
+		if (rule.call && pathRuleTools(rule.tool).length > 1)
+			exact = [
+				...exact.filter((e) => !same(e, rule)),
+				{
+					tool: rule.tool,
+					pattern: rule.pattern,
+					calls: [rule.call],
+					...(previous === 'ask' ? { previous } : {}),
+				},
+			]
 		table[rule.pattern] = 'allow'
 		rules = withTable(rules, rule.tool, table)
-		const at = entries.findIndex((e) => e.tool === rule.tool && e.pattern === rule.pattern)
+		const at = entries.findIndex((e) => same(e, rule))
 		const entry = {
 			tool: rule.tool,
 			pattern: rule.pattern,
@@ -219,7 +239,12 @@ function withRules(job: ScheduleJob, added: readonly LaterRule[], now: Date): Sc
 	}
 	return {
 		...job,
-		permissions: { ...job.permissions, rules, preset: presetOf(job.permissions, rules) },
+		permissions: {
+			...job.permissions,
+			rules,
+			preset: presetOf(job.permissions, rules),
+			...(exact.length > 0 ? { exactPaths: exact } : {}),
+		},
 		allowedForLater: entries,
 	}
 }
@@ -270,22 +295,9 @@ function decider(job: ScheduleJob, context: OfferContext) {
 	}
 }
 
+/** Whether both are written at the same place in the rules. */
 function same(a: LaterRule, b: LaterRule): boolean {
 	return a.tool === b.tool && a.pattern === b.pattern
-}
-
-/** Whether these rules open nothing a refusal holds shut for a sibling tool. */
-function keepsRefusals(
-	before: ReturnType<typeof decider>,
-	after: ReturnType<typeof decider>,
-	rule: LaterRule,
-): boolean {
-	if (!Object.hasOwn(PATH_TOOLS, rule.tool)) return true
-	const path = fileOfPattern(rule.pattern)
-	return pathRuleTools(rule.tool).every((tool) => {
-		const input = { [tool === 'notebook_edit' ? 'notebook_path' : 'path']: path }
-		return before.of(tool, input) !== 'deny' || after.of(tool, input) === 'deny'
-	})
 }
 
 /** The rules that would let the held calls through next time, or nothing to offer. */
@@ -313,21 +325,24 @@ export function laterOffer(
 	})
 	const rules: LaterRule[] = []
 	for (const found of candidates) {
-		if (found && rules.length < RULES_MAX && !rules.some((r) => same(r, found.rule)))
+		if (
+			found &&
+			rules.length < RULES_MAX &&
+			!rules.some((r) => same(r, found.rule) && r.call === found.rule.call)
+		)
 			rules.push(found.rule)
 	}
 	if (rules.length === 0) return undefined
 	const after = decider(withRules(job, rules, now), context)
 	if (after.broken) return undefined
-	const enough = rules.filter(
-		(rule) =>
-			keepsRefusals(before, after, rule) &&
-			candidates.some(
-				(found) =>
-					found &&
-					same(found.rule, rule) &&
-					after.of(found.call.name, found.call.input) === 'allow',
-			),
+	const enough = rules.filter((rule) =>
+		candidates.some(
+			(found) =>
+				found &&
+				same(found.rule, rule) &&
+				found.rule.call === rule.call &&
+				after.of(found.call.name, found.call.input) === 'allow',
+		),
 	)
 	if (enough.length === 0) return undefined
 	const covered = candidates.filter((found) => found && enough.some((r) => same(r, found.rule)))
@@ -431,6 +446,12 @@ function write(
 				}
 			: next,
 	)
+	// Only the rules moved, so an edit staged while the run was going still applies.
+	const staged = readPendingEdit(paths, job.id)
+	if (staged && staged.baseRevision === job.revision) {
+		const { v: _, kind: __, ...edit } = staged
+		writePendingEdit(paths, { ...edit, baseRevision: saved.revision })
+	}
 	appendHistory(paths, job.id, {
 		v: 1,
 		kind: 'job',
@@ -492,9 +513,16 @@ export function forgetAllowed(
 	if (stored?.previous) table[entry.pattern] = stored.previous
 	else delete table[entry.pattern]
 	const rules = withTable(job.permissions.rules, entry.tool, table)
+	const { exactPaths, ...permissions } = job.permissions
+	const exact = (exactPaths ?? []).filter((e) => !same(e, entry))
 	const next: ScheduleJob = {
 		...job,
-		permissions: { ...job.permissions, rules, preset: presetOf(job.permissions, rules) },
+		permissions: {
+			...permissions,
+			rules,
+			preset: presetOf(job.permissions, rules),
+			...(exact.length > 0 ? { exactPaths: exact } : {}),
+		},
 		allowedForLater: (job.allowedForLater ?? []).filter((e) => e !== stored),
 	}
 	try {

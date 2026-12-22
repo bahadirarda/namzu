@@ -1260,7 +1260,11 @@ export async function confirmCommand(
 			throw new JobRequestError(
 				'a pending source result has not been reviewed for waiver; run schedule edit with --delivery none again',
 			)
-		const surface = await confirmOnTerminal(ctx, paths, current, args, 'confirm', [
+		// A watched server whose definition changed is shown, and pinned, as it is now: confirming
+		// with the old pin would leave the watch on hold.
+		const watch = movedWatchPin(current)
+		const shown = watch ? { ...current, watch } : current
+		const surface = await confirmOnTerminal(ctx, paths, shown, args, 'confirm', [
 			...changesSinceConfirmed(readHistory(paths, current.id)),
 			...deliveryWaiverLines(paths, current),
 		])
@@ -1270,7 +1274,10 @@ export async function confirmCommand(
 		}
 		const now = new Date()
 		const next = updateJob(paths, current.id, current.revision, (job) =>
-			confirmJob(job, 'cli-tty', now, { paused: has(args, 'paused'), paths }),
+			confirmJob(watch ? { ...job, watch } : job, 'cli-tty', now, {
+				paused: has(args, 'paused'),
+				paths,
+			}),
 		)
 		restartFailureStreak(paths, next.id)
 		appendHistory(paths, next.id, {

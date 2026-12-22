@@ -20,6 +20,7 @@ import {
 } from '@namzu/sdk'
 import { readPermissionLayers } from '../../config/load.js'
 import type { NamzuCliConfig } from '../../config/schema.js'
+import { stopOf } from '../../schedule/blocked.js'
 import {
 	JobRequestError,
 	buildJob,
@@ -43,7 +44,13 @@ import {
 	parseCount,
 } from '../../schedule/commands/args.js'
 import { disallow, pauseJob } from '../../schedule/commands/lifecycle.js'
-import { displayState, historyText, showText } from '../../schedule/commands/list.js'
+import {
+	blockedWords,
+	displayState,
+	historyText,
+	showText,
+	waitEndWords,
+} from '../../schedule/commands/list.js'
 import { dropPendingEdit, keepPendingEdit, stagedArgv } from '../../schedule/commands/pending.js'
 import { callEndpoint, readEndpoint } from '../../schedule/daemon/endpoint.js'
 import { callsCount } from '../../schedule/fire/calls.js'
@@ -178,11 +185,11 @@ async function listHome(ctx: ScheduleCommandContext, paths: SchedulePaths): Prom
 	for (const job of jobs) {
 		const tz = storedScheduleTimeZone(job.schedule) ?? hostTimeZone()
 		const state = readState(paths, job.id)
+		const stop = stopOf(job, state)
+		const ends = waitEndWords(job, state, tz)
 		const mark =
 			state.activeRun?.status === 'awaiting-approval'
-				? state.activeRun.handoff
-					? `  [${parkedRunWords(state.activeRun)}]`
-					: '  [waiting for your approval]'
+				? `  [${state.activeRun.handoff ? parkedRunWords(state.activeRun) : 'waiting for your approval'}${ends ? `, ${ends}` : ''}]`
 				: state.activeRun?.status === 'running'
 					? '  [running]'
 					: ''
@@ -198,8 +205,9 @@ async function listHome(ctx: ScheduleCommandContext, paths: SchedulePaths): Prom
 						? '  [gate]'
 						: ''
 		lines.push(
-			`${job.name}  [${displayState(job)}]${kind}${mark}\n    ${describeSchedule(job.schedule, { tz })} · ${job.state === 'active' && state.retry ? `trying again ${when(state.retry.notBefore, tz)}` : job.schedule.kind === 'manual' ? `run it with /schedule run ${job.name}` : `next ${when(nextFireOf(job, state), tz)}`}${state.lastRun ? ` · last ${state.lastRun.status}${callsCount(state.lastRun) ? ` (${callsCount(state.lastRun)})` : ''} ${when(state.lastRun.endedAt, tz)}` : ''}\n    ${job.workspace === 'none' ? 'Private scheduler workspace (no project)' : job.folder.canonical}`,
+			`${job.name}  [${displayState(job)}]${kind}${mark}\n    ${describeSchedule(job.schedule, { tz })} · ${job.state === 'active' && state.retry ? `trying again ${when(state.retry.notBefore, tz)}` : job.schedule.kind === 'manual' ? `run it with /schedule run ${job.name}` : `next ${when(stop?.kind === 'settings' ? undefined : nextFireOf(job, state), tz)}`}${state.lastRun ? ` · last ${state.lastRun.status}${callsCount(state.lastRun) ? ` (${callsCount(state.lastRun)})` : ''} ${when(state.lastRun.endedAt, tz)}` : ''}\n    ${job.workspace === 'none' ? 'Private scheduler workspace (no project)' : job.folder.canonical}`,
 		)
+		if (stop) lines.push(`    Blocked: ${blockedWords(job, stop, `/schedule confirm ${job.name}`)}`)
 		for (const waiting of pendingLines(paths, job.id, job.name)) lines.push(`    ${waiting}`)
 		if (job.delivery?.kind === 'source-conversation')
 			lines.push(`    Results return to source conversation ${job.delivery.sessionId}`)
