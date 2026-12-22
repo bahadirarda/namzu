@@ -20,9 +20,9 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { appendFile, mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 import { modelUnusable } from '../computer-use/operator.js'
 import type { ScreenTask } from '../computer-use/task-routing.js'
 import type { readWorkStatus } from '../outstanding/status.js'
@@ -951,6 +951,11 @@ export interface SubagentRuntime {
 	threadsWithoutConversation?(): readonly ThreadOnlyRow[]
 	/** Stop a thread by the name its app row carries; false when it has ended or is unknown. */
 	stopThreadNamed?(name: string): boolean
+	/**
+	 * A folder was taken from the project. Nothing says which running command touches it, so every
+	 * working thread is paused (each can be resumed) and the commands the threads left running end.
+	 */
+	holdThreads?(): void
 	/** Pause or resume the thread behind one child; false when the child is not a thread or cannot change. */
 	setThreadPaused?(viewId: string, paused: boolean): Promise<boolean>
 	/** The conversation a thread of this name works in, while it has one in this process. */
@@ -1052,6 +1057,11 @@ export interface TeammateAsking {
 	readonly name: string
 	/** A thread's title, as the person sees it; absent for a teammate that is not a thread. */
 	readonly title?: string
+	/**
+	 * The folder its relative paths are read from when it works in a checkout of its own; null when
+	 * that checkout cannot be established. Absent when it works in the conversation's folder.
+	 */
+	readonly checkout?: string | null
 	/** Aborts when the teammate's turn stops, so a question put for it can be taken back. */
 	readonly signal?: AbortSignal
 }
@@ -1736,24 +1746,27 @@ export async function createSubagentRuntime(
 		// The answer already reached the lead as a message: a second notice would say it twice.
 		if (shape && 'told' in shape) return
 		const shown = activity.getSnapshot().find((entry) => entry.taskId === String(handle.taskId))
+		// One reading of how it ended, for the notice, the state and whoever listens.
+		const ended = turnEndState(handle.state, handle.result)
 		const completion: SubagentCompletion = {
 			parentSessionId: runtime.parentSessionId,
 			taskId: publicTaskId(handle.taskId),
 			...(shown ? { viewId: shown.viewId } : {}),
 			agentId: shown?.agentId ?? String(handle.agentId),
 			description: shown?.description ?? String(handle.agentId),
-			state:
-				handle.state === 'completed'
-					? 'completed'
-					: handle.state === 'canceled'
-						? 'cancelled'
-						: 'failed',
+			state: ended,
 			...(shown?.stoppedBy ? { stoppedBy: shown.stoppedBy } : {}),
 			text:
 				shape && 'notice' in shape
 					? shape.notice
 					: formatCompletionNotification(
-							[{ ...handle, taskId: publicTaskId(handle.taskId) as TaskId }],
+							[
+								{
+									...handle,
+									taskId: publicTaskId(handle.taskId) as TaskId,
+									...(ended === 'failed' ? { state: 'failed' as const } : {}),
+								},
+							],
 							{ titleOf: () => shown?.description },
 						),
 		}
@@ -4499,10 +4512,13 @@ export async function createSubagentRuntime(
 		name: string,
 	): { readonly viewId: string; readonly owned: OwnedConversation } | undefined => {
 		const folded = normalizeAgentName(name)
+		// The newest one: a member that started again is that conversation, and the one before it has
+		// ended.
+		let found: { viewId: string; owned: OwnedConversation } | undefined
 		for (const [viewId, owned] of conversations)
 			if (owned.teammate?.team === team && normalizeAgentName(owned.teammate.name) === folded)
-				return { viewId, owned }
-		return undefined
+				found = { viewId, owned }
+		return found
 	}
 
 	const teammateOutcome = (
@@ -4530,11 +4546,11 @@ export async function createSubagentRuntime(
 		const target = owned.teammate
 		if (!target || !teamRunner) return undefined
 		const outcome = teammateOutcome(handle)
-		return teammateNotice(
-			target.name,
-			teamRunner.verdict(target.team, target.name, outcome),
-			outcome,
-		)
+		let verdict = teamRunner.verdict(target.team, target.name, outcome)
+		// A thread's last words are its report. A message it sent on the way is not that report.
+		if (verdict === 'delivered' && threadScheduler?.get(target.name) && outcome.text?.trim())
+			verdict = 'answered'
+		return teammateNotice(target.name, verdict, outcome)
 	}
 
 	/** A teammate's turn ended: the runner decides what it does next, and the lead is told like for any background agent. */
@@ -4991,6 +5007,24 @@ export async function createSubagentRuntime(
 	 * The teammate that is asking, for a review request a screen is about to show: the name and team,
 	 * or `undefined` for anyone else's. Found by the ids of the calls and the session that raised them.
 	 */
+	/** Where the child of this session works, when that is a checkout of its own. */
+	const checkoutOf = (sessionId: string): string | null | undefined => {
+		const shown = activity.getSnapshot().find((entry) => entry.sessionId === sessionId)
+		const owned = shown ? conversations.get(shown.viewId) : undefined
+		if (!owned || owned.workspace !== 'worktree') return undefined
+		const task = owned.gateway.getTask(owned.task.taskId) ?? owned.task
+		const meta = (task.workspace ?? owned.task.workspace)?.meta
+		if (meta?.backend !== 'git-worktree') return null
+		try {
+			const within = relative(realpathSync(meta.repoRoot), realpathSync(opts.cwd))
+			return within.startsWith('..') || isAbsolute(within)
+				? meta.worktreePath
+				: join(meta.worktreePath, within)
+		} catch {
+			return null
+		}
+	}
+
 	const teammateAsking = (request: {
 		readonly sessionId?: unknown
 		readonly toolCalls?: readonly { readonly id: string }[]
@@ -5001,10 +5035,12 @@ export async function createSubagentRuntime(
 			if (request.sessionId !== undefined && String(request.sessionId) !== ask.sessionId) continue
 			if (ask.callIds.some((id) => ids.has(id))) {
 				const title = threadScheduler?.all().find((entry) => entry.name === ask.name)?.title
+				const checkout = checkoutOf(ask.sessionId)
 				return {
 					team: ask.team,
 					name: ask.name,
 					...(title ? { title } : {}),
+					...(checkout !== undefined ? { checkout } : {}),
 					...(ask.signal ? { signal: ask.signal } : {}),
 				}
 			}
@@ -5440,10 +5476,12 @@ export async function createSubagentRuntime(
 					const team = teamRunner?.plannedTeam(
 						String((await resolveParent(context.turnId)).sessionId),
 					)
+					const saved = scheduler.savedNames()
 					const name = threadBook.nameFor(
 						input.title,
 						(taken) =>
 							scheduler.has(taken) ||
+							saved.has(taken) ||
 							(team !== undefined && findTeammate(team, taken) !== undefined),
 					)
 					threadBook.add({ name, title: input.title, projectId: project.id, startedAt: Date.now() })
@@ -5920,6 +5958,12 @@ export async function createSubagentRuntime(
 			if (paused) return (await threadScheduler.pause(entry.name)).ok
 			if (threadsPaused) return false
 			return (await threadScheduler.resume(entry.name)).ok
+		},
+		holdThreads: () => {
+			if (!threadScheduler) return
+			void threadScheduler.pauseAll()
+			for (const [viewId, owned] of conversations)
+				if (owned.teammate && threadScheduler.has(owned.teammate.name)) stopChildJobs(viewId)
 		},
 		launchWorkflowAgent,
 		...(computerTaskTool ? { computerTaskTool } : {}),

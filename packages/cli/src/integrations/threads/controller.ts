@@ -27,6 +27,8 @@ export interface ThreadView {
 	readonly startedAt: number
 	readonly paths: readonly string[]
 	readonly after: readonly string[]
+	/** The threads it waits for because they hold the files it will change. */
+	readonly waitingOn?: readonly string[]
 	/** The thread works in a Git worktree of its own. */
 	readonly worktree: boolean
 	/** When a thread waiting for a limit continues by itself. */
@@ -104,6 +106,9 @@ export function viewOf(
 		startedAt: entry.startedAt,
 		paths: entry.paths,
 		after: entry.after,
+		...(state === 'queued' && entry.waitReason === 'files' && entry.waitingOn.length > 0
+			? { waitingOn: entry.waitingOn }
+			: {}),
 		worktree: entry.worktree,
 		...(entry.resumeAt !== undefined ? { continuesAt: entry.resumeAt } : {}),
 		...(entry.result !== undefined ? { result: entry.result } : {}),

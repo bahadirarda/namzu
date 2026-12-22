@@ -4695,6 +4695,8 @@ export async function createAgentSession(
 		const live = options.projectFolders?.()
 		if (!live) return false
 		const removed = dropRevokedProjectFolders(directories, givenByApp, live)
+		// Losing the folder from the list does not stop a command that is already writing there.
+		if (removed.length > 0) subagentRuntime?.holdThreads?.()
 		for (const roots of turnRoots) {
 			for (const path of removed) {
 				const at = roots.indexOf(path)
@@ -6215,7 +6217,11 @@ export async function createAgentSession(
 				const curated = options.bare ? NO_CURATED_MEMORY : readMemory(undefined, cwd)
 				const stored = await storedMemoryPrompt()
 				if (stored.notice) cliLogger().warn(stored.notice)
-				return memoryContextSteps(composeMemoryPrompt(curated), stored.prompt)
+				return [
+					// The project's goal, which the app holds: every conversation of the project reads it.
+					...extraContextSteps(projectBriefPrompt(options.projectBrief?.())),
+					...memoryContextSteps(composeMemoryPrompt(curated), stored.prompt),
+				]
 			},
 			// A child is reviewed through its parent's channel, so the same two
 			// questions reach the same person — or the same refusal.

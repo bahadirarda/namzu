@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { isEntityId, resolveNamzuHome, slugForCwd } from '@namzu/sdk'
+import { withFileLock } from '../../terminal-setup/state.js'
 import { atomicWrite } from '../extensions/store.js'
-import { THREAD_COPIES_KEPT, readThreadCopy } from './copies.js'
+import { THREAD_COPIES_KEPT, type ThreadCopy, readThreadCopy } from './copies.js'
 import type { ThreadEntry, ThreadStatus, ThreadStorePort } from './scheduler.js'
 
 /**
@@ -90,40 +91,107 @@ export function readThreadEntry(raw: unknown): ThreadEntry | undefined {
 	}
 }
 
-/** The file store the scheduler persists through. */
+/**
+ * Where the threads' Git copies are kept: a file of their own, because an older Namzu rewrites
+ * `threads.json` from the fields it knows and would drop them.
+ */
+const copiesFileFor = (file: string): string => join(dirname(file), 'thread-copies.json')
+
+const copyList = (value: unknown): ThreadCopy[] =>
+	(Array.isArray(value) ? value : []).map(readThreadCopy).filter((copy) => copy !== undefined)
+
+/** Both lists, each folder once, the newest kept. */
+const joinCopies = (before: readonly ThreadCopy[], after: readonly ThreadCopy[]): ThreadCopy[] =>
+	[...before, ...after.filter((copy) => !before.some((kept) => kept.path === copy.path))].slice(
+		-THREAD_COPIES_KEPT,
+	)
+
+/**
+ * The file store the scheduler persists through. The terminal and the app can have the same folder
+ * open, so a save changes only what this process changed: every other record, and every thread it
+ * has never heard of, stays as the file has it.
+ */
 export function fileThreadStore(
 	file: string,
 	onDamaged?: (moved: string) => void,
 ): ThreadStorePort {
+	/** Each record as this process last read or wrote it. */
+	const known = new Map<string, string>()
+	const readJson = (path: string): unknown => {
+		if (!existsSync(path)) return undefined
+		try {
+			return JSON.parse(readFileSync(path, 'utf8'))
+		} catch {
+			// A damaged file is moved aside, never overwritten, so nothing is lost silently.
+			const moved = `${path}.bad`
+			try {
+				renameSync(path, moved)
+				onDamaged?.(moved)
+			} catch {
+				// Nothing more to do: the next save writes a fresh file.
+			}
+			return undefined
+		}
+	}
+	const rowsOf = (): unknown[] => {
+		const rows = (readJson(file) as { threads?: unknown } | null | undefined)?.threads
+		return Array.isArray(rows) ? rows : []
+	}
+	const copiesOf = (): Record<string, unknown> => {
+		const copies = (readJson(copiesFileFor(file)) as { copies?: unknown } | null | undefined)
+			?.copies
+		return typeof copies === 'object' && copies !== null ? (copies as Record<string, unknown>) : {}
+	}
+	const withCopies = (entry: ThreadEntry, kept: unknown): ThreadEntry => {
+		const copies = joinCopies(copyList(entry.copies), copyList(kept))
+		return copies.length > 0 ? { ...entry, copies } : entry
+	}
 	return {
 		load() {
-			if (!existsSync(file)) return []
-			let parsed: unknown
-			try {
-				parsed = JSON.parse(readFileSync(file, 'utf8'))
-			} catch {
-				// A damaged file is moved aside, never overwritten, so nothing is lost silently.
-				const moved = `${file}.bad`
-				try {
-					renameSync(file, moved)
-					onDamaged?.(moved)
-				} catch {
-					// Nothing more to do: the next save writes a fresh file.
-				}
-				return []
-			}
-			const rows = (parsed as { threads?: unknown } | null)?.threads
-			if (!Array.isArray(rows)) return []
+			const copies = copiesOf()
 			const entries: ThreadEntry[] = []
-			for (const row of rows) {
-				const entry = readThreadEntry(row)
-				if (entry) entries.push(entry)
+			for (const row of rowsOf()) {
+				const read = readThreadEntry(row)
+				if (!read) continue
+				const entry = withCopies(read, copies[read.name])
+				entries.push(entry)
+				if (!known.has(entry.name)) known.set(entry.name, JSON.stringify(entry))
 			}
 			return entries
 		},
 		save(entries) {
 			mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-			atomicWrite(file, `${JSON.stringify({ version: 1, threads: entries }, null, '\t')}\n`)
+			withFileLock(file, () => {
+				const rows = new Map<string, unknown>()
+				for (const row of rowsOf()) {
+					const name = readThreadEntry(row)?.name
+					if (name !== undefined) rows.set(name, row)
+				}
+				const copies = copiesOf()
+				let copied = false
+				for (const entry of entries) {
+					const { copies: own, ...record } = entry
+					if (own?.length) {
+						const next = joinCopies(copyList(copies[entry.name]), own)
+						if (JSON.stringify(next) !== JSON.stringify(copies[entry.name])) {
+							copies[entry.name] = next
+							copied = true
+						}
+					}
+					const mine = JSON.stringify(entry)
+					if (known.get(entry.name) === mine && rows.has(entry.name)) continue
+					rows.set(entry.name, record)
+					known.set(entry.name, mine)
+				}
+				// Before the records, so a record is never written without its copies being kept.
+				if (copied)
+					atomicWrite(
+						copiesFileFor(file),
+						`${JSON.stringify({ version: 1, copies }, null, '\t')}\n`,
+					)
+				const threads = [...rows.values()]
+				atomicWrite(file, `${JSON.stringify({ version: 1, threads }, null, '\t')}\n`)
+			})
 		},
 	}
 }

@@ -607,6 +607,20 @@ function rootsOf(record: AcpRuntimeRecord): string[] {
 	return [record.workspace, ...(record.session.directories?.list() ?? [])]
 }
 
+/**
+ * The same for a teammate or thread that asks: one with a checkout of its own reads and writes
+ * there, so a preview read from the conversation's folder would show another file. An unknown
+ * checkout leaves no folder, and so no preview.
+ */
+function askerRootsOf(
+	record: AcpRuntimeRecord,
+	teammate: { readonly checkout?: string | null } | undefined,
+): string[] {
+	if (teammate?.checkout === undefined) return rootsOf(record)
+	if (teammate.checkout === null) return []
+	return [teammate.checkout, ...(record.session.directories?.list() ?? [])]
+}
+
 interface AcpRuntimeRecord {
 	pluginMcpRetries?: Set<string>
 	mcpRetries?: Map<string, McpServerSpec>
@@ -1411,8 +1425,9 @@ export function createCliAcpRuntime(
 	const savedThreadEntriesOf = (sessionId: string) => {
 		const chosen = runtimeOptions.projectContext?.().overview
 		if (!chosen || chosen.sessionId !== sessionId) return undefined
-		const folder =
-			runtimeOptions.sessionFolder?.(sessionId) ?? bootstrapCtx.launchCwd ?? process.cwd()
+		// The folder the threads are stored under is the conversation's own, not the granted folder it
+		// was told to work in.
+		const folder = records.get(sessionId)?.cwd ?? bootstrapCtx.launchCwd ?? process.cwd()
 		const config = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
 			bootstrapCtx,
 			folder,
@@ -1481,12 +1496,18 @@ export function createCliAcpRuntime(
 		threadFields?(viewId: string): ThreadRowFields | undefined
 		threadsWithoutConversation?(): readonly { status: string; threadFields: ThreadRowFields }[]
 	}): boolean =>
-		(session.subagents?.getSnapshot() ?? []).some(
-			(child) =>
-				!child.replayed &&
-				child.status === 'running' &&
-				session.threadFields?.(child.viewId) !== undefined,
-		) ||
+		(session.subagents?.getSnapshot() ?? []).some((child) => {
+			if (child.replayed) return false
+			const thread = session.threadFields?.(child.viewId)
+			if (!thread || thread.paused) return false
+			// One that waits for a limit has no turn going, and continues by itself.
+			return (
+				thread.waitingForLimit === true ||
+				child.status === 'starting' ||
+				child.status === 'queued' ||
+				child.status === 'working'
+			)
+		}) ||
 		(session.threadsWithoutConversation?.() ?? []).some(
 			(row) =>
 				row.status !== 'completed' &&
@@ -1616,7 +1637,7 @@ export function createCliAcpRuntime(
 		const teammate = record.threadsApart ? record.session.teammateAsking?.(request) : undefined
 		if (!put || !teammate) return undefined
 		return async () => {
-			const toolCalls = await withPreviews(request.toolCalls, rootsOf(record), {
+			const toolCalls = await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
 				askEveryCall: request.screenConsent === true,
 				...(request.reason ? { reason: request.reason } : {}),
 				computer: (call) =>
@@ -2921,7 +2942,7 @@ export function createCliAcpRuntime(
 							: request.signal
 								? { signal: request.signal }
 								: {}),
-						toolCalls: await withPreviews(request.toolCalls, rootsOf(record), {
+						toolCalls: await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
 							askEveryCall: request.screenConsent === true,
 							...(request.reason ? { reason: request.reason } : {}),
 							computer: (call) =>
@@ -3397,7 +3418,7 @@ export function createCliAcpRuntime(
 						const asked = ask({
 							sessionId,
 							...(teammate ? { teammate } : {}),
-							toolCalls: await withPreviews(request.toolCalls, rootsOf(record), {
+							toolCalls: await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
 								askEveryCall: request.screenConsent === true,
 								...(request.reason ? { reason: request.reason } : {}),
 								computer: (call) =>
@@ -4971,7 +4992,12 @@ export function createCliAcpRuntime(
 			const child = session?.subagents
 				?.getSnapshot()
 				.find((child) => !child.replayed && child.sessionId === childSessionId)
-			return child ? (session?.stopSubagent?.(child.viewId) ?? false) : false
+			if (!child) return false
+			// A thread is stopped by name, so a paused or waiting one is stopped for good too. One that
+			// has ended and was woken again is stopped like any other agent.
+			const thread = session?.threadFields?.(child.viewId)?.threadName
+			if (thread !== undefined && session?.stopThreadNamed?.(thread)) return true
+			return session?.stopSubagent?.(child.viewId) ?? false
 		},
 		messageAgent: async (sessionId, childSessionId, message) => {
 			const record = records.get(sessionId)
