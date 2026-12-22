@@ -145,16 +145,28 @@ const MAX_UPDATES = 64
 /** Inputs remembered for reading an error. One that has gone from here counts as accepted. */
 const MAX_SENT_INPUTS = 64
 
+const microphoneSettings = new WeakMap<MediaStreamTrack, MediaTrackSettings | undefined>()
+
+/** What a microphone's track says it applied and records, asked once. */
+function settingsOf(track: MediaStreamTrack): MediaTrackSettings | undefined {
+	if (!microphoneSettings.has(track)) {
+		let settings: MediaTrackSettings | undefined
+		try {
+			settings = track.getSettings?.()
+		} catch {
+			// Optional device settings cannot prevent listening.
+		}
+		microphoneSettings.set(track, settings)
+	}
+	return microphoneSettings.get(track)
+}
+
 // The requested constraints don't establish what the active device applied.
 // Return only a boolean classification, never the settings or device IDs.
 function noiseSuppressionStage(track: MediaStreamTrack): ScreenHealth {
-	try {
-		const enabled = track.getSettings?.().noiseSuppression
-		if (enabled === true) return 'noiseSuppressionOn'
-		if (enabled === false) return 'noiseSuppressionOff'
-	} catch {
-		// Optional device settings cannot prevent listening.
-	}
+	const enabled = settingsOf(track)?.noiseSuppression
+	if (enabled === true) return 'noiseSuppressionOn'
+	if (enabled === false) return 'noiseSuppressionOff'
 	return 'noiseSuppressionUnknown'
 }
 
@@ -172,6 +184,8 @@ interface DefaultMicrophone {
 	readonly key: string
 	/** The device itself, to open it rather than a default already open. */
 	readonly deviceId?: string
+	/** The hardware it is, as an open track names its own. */
+	readonly group?: string
 }
 
 /** The default input each open microphone was opened on, so that a stream taken over later is
@@ -195,6 +209,7 @@ async function defaultMicrophone(): Promise<DefaultMicrophone | undefined> {
 		return {
 			key: JSON.stringify([chosen.groupId, chosen.label]),
 			...(real?.deviceId ? { deviceId: real.deviceId } : {}),
+			...(chosen.groupId ? { group: chosen.groupId } : {}),
 		}
 	} catch {
 		// Without the list the open microphone stays in use.
@@ -889,8 +904,14 @@ export class PlanVoicePeer {
 			}
 			this.options.retain?.captured(stream)
 			const opened = stream
+			const recording = opened.getAudioTracks()[0]
+			const captured = recording && settingsOf(recording)?.groupId
 			void defaultMicrophone().then((current) => {
-				if (current && !openedOn.has(opened)) openedOn.set(opened, current.key)
+				if (!current || openedOn.has(opened)) return
+				// The default can change while the microphone opens: what was captured says which it is.
+				const same = !captured || !current.group || captured === current.group
+				openedOn.set(opened, same ? current.key : JSON.stringify([captured]))
+				if (!same) this.followDefault?.()
 			})
 		}
 		if (this.closed) return

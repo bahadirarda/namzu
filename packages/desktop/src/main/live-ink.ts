@@ -293,12 +293,14 @@ function rest(op: InkOp, drawn: number): InkOp | undefined {
 export class LiveInk {
 	private pens = NO_PENS
 	private stream?: { readonly id: string } & Stream
+	/** A command with a point that cannot be read. That stays so: it is read again only as a whole. */
+	private unreadable?: string
 
 	/** What to add to the board for a command as far as it has arrived. Only the points not yet read
 	 * are read, so that a long stroke costs no more with each of them: the finished command is checked
 	 * as a whole. */
 	preview(id: string, given: Record<string, unknown>, picture: PictureSize): readonly InkOp[] {
-		if (this.stream && this.stream.id !== id) return []
+		if (this.unreadable === id || (this.stream && this.stream.id !== id)) return []
 		const stream = this.stream
 		const points = Array.isArray(given.points) ? given.points : []
 		// Hand text has one point, and its words are read again as they grow.
@@ -307,7 +309,11 @@ export class LiveInk {
 		// The finished command is refused over the most points, so nothing over it is drawn either.
 		if (points.length > MAX_INK_POINTS || (read && points.length <= read)) return []
 		const command = parseInk(read ? { ...given, points: points.slice(read) } : given)
-		if ('invalid' in command) return []
+		if ('invalid' in command) {
+			// Only hand text can still become right as more of it comes.
+			if (!words && points.length > read) this.unreadable = id
+			return []
+		}
 		const from = stream?.from ?? this.pens
 		const before = stream && !words ? stream.pens : from
 		const result = run(before, command, picture)

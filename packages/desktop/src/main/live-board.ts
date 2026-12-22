@@ -59,6 +59,18 @@ const inside = (point: Point, rect: Rect) =>
 	point.x < rect.x + rect.width &&
 	point.y < rect.y + rect.height
 
+/** The smallest rectangle over both. */
+const around = (a: Rect, b: Rect): Rect => {
+	const x = Math.min(a.x, b.x)
+	const y = Math.min(a.y, b.y)
+	return {
+		x,
+		y,
+		width: Math.max(a.x + a.width, b.x + b.width) - x,
+		height: Math.max(a.y + a.height, b.y + b.height) - y,
+	}
+}
+
 /** A panel or a label: what the person can close or move. In points of the display. */
 interface Item {
 	readonly name: string
@@ -82,6 +94,9 @@ interface Board {
 	/** The page's own name for each drawing, by the name the model gave it or one made here. */
 	readonly drawings: Map<string, string>
 	readonly items: Map<string, Item>
+	/** Where panels that are being replaced are still seen: until the page has drawn what takes their
+	 * place, and counted by how many such drawings it still has to draw. */
+	readonly replaced: Map<string, { frame: Rect; pending: number }>
 	next: number
 	inkScript?: true
 	/** Ink has been put on it. */
@@ -233,8 +248,12 @@ export class LiveBoard {
 		const key = drawing.id === undefined ? `#${from ?? board.next}` : drawing.id
 		let known = board.drawings.get(key)
 		const dropped: string[] = []
+		/** What this drawing takes the place of, by its name. */
+		const going: [string, Item][] = []
 		if (from !== undefined && takes !== undefined && takes !== key) {
 			board.drawings.delete(takes)
+			const taken = board.items.get(takes)
+			if (taken) going.push([takes, taken])
 			board.items.delete(takes)
 			if (known) dropped.push(from)
 			else {
@@ -247,6 +266,8 @@ export class LiveBoard {
 			for (const [old, element] of board.drawings) {
 				if (board.drawings.size < MAX_DRAWINGS) break
 				board.drawings.delete(old)
+				const oldest = board.items.get(old)
+				if (oldest) going.push([old, oldest])
 				board.items.delete(old)
 				dropped.push(element)
 			}
@@ -255,6 +276,17 @@ export class LiveBoard {
 		const place = drawingPlace(drawing, picture, display.bounds)
 		const before = board.items.get(key)
 		const offset = before && before.place.kind === place?.kind ? before.offset : { x: 0, y: 0 }
+		if (before) going.push([key, before])
+		// A panel there now stays seen until the page has drawn what comes, and protected as long.
+		const held = going.flatMap(([at, item]) => {
+			if (item.place.kind !== 'platter') return []
+			const frame = this.rect(item)
+			const entry = board.replaced.get(at) ?? { frame, pending: 0 }
+			entry.frame = around(entry.frame, frame)
+			entry.pending++
+			board.replaced.set(at, entry)
+			return [[at, entry] as const]
+		})
 		if (place)
 			board.items.set(key, {
 				name,
@@ -272,7 +304,8 @@ export class LiveBoard {
 		// What takes a press is there before the panel is seen, and a panel that cannot have it is not.
 		this.watch()
 		const item = board.items.get(key)
-		if (item?.place.kind === 'platter' && !this.placeControls(board, key, item)) {
+		const frame = this.frame(board, key)
+		if (item?.place.kind === 'platter' && frame && !this.placeControls(board, key, frame)) {
 			this.remove(key)
 			return false
 		}
@@ -281,6 +314,10 @@ export class LiveBoard {
 		} catch {
 			if (live()) this.clear()
 			return false
+		} finally {
+			// What it replaced is off the page: the protection goes to where the panels are now.
+			for (const [at, entry] of held)
+				if (--entry.pending === 0 && board.replaced.get(at) === entry) board.replaced.delete(at)
 		}
 		if (!live()) return false
 		this.show(board)
@@ -348,6 +385,7 @@ export class LiveBoard {
 		if (!board || name === undefined) return
 		board.drawings.delete(key)
 		board.items.delete(key)
+		board.replaced.delete(key)
 		this.watch()
 		if (board.window.isDestroyed()) return
 		void board.window.webContents
@@ -413,6 +451,9 @@ export class LiveBoard {
 	 */
 	press(at: Point, plain: boolean): 'closed' | 'refused' | 'changed' | undefined {
 		if (this.used && inside(at, this.used)) return 'changed'
+		// A panel on its way to being another one is not the one the model looked at.
+		for (const { frame } of this.board?.replaced.values() ?? [])
+			if (inside(at, frame)) return 'changed'
 		const key = this.hovered?.key
 		const shown = this.hovered?.at
 		if (key === undefined || !shown) return
@@ -443,6 +484,14 @@ export class LiveBoard {
 		}
 	}
 
+	/** What takes the presses for a panel: where it is, and where it is still seen. */
+	private frame(board: Board, key: string): Rect | undefined {
+		const item = board.items.get(key)
+		const now = item?.place.kind === 'platter' ? this.rect(item) : undefined
+		const before = board.replaced.get(key)?.frame
+		return now && before ? around(now, before) : (now ?? before)
+	}
+
 	/** A panel and every label placed inside it. */
 	private group(board: Board, key: string): [string, Item][] {
 		const panel = board.items.get(key)
@@ -465,6 +514,7 @@ export class LiveBoard {
 			keys.push(other)
 			board.items.delete(other)
 			board.drawings.delete(other)
+			board.replaced.delete(other)
 		}
 		this.revision++
 		// Its name is let go of at once, so that a new drawing does not land in the one that leaves. The
@@ -482,15 +532,25 @@ export class LiveBoard {
 	 * `faded`: the panels that just went are still seen until it settles. */
 	private watch(faded?: Promise<unknown>) {
 		const board = this.board
-		const panels = [...(board?.items ?? [])].filter(([, item]) => item.place.kind === 'platter')
+		const panels = [
+			...new Set([
+				...[...(board?.items ?? [])]
+					.filter(([, item]) => item.place.kind === 'platter')
+					.map(([key]) => key),
+				...(board?.replaced.keys() ?? []),
+			]),
+		]
 		if (!board || !panels.length) {
 			this.unwatch(faded)
 			return
 		}
 		for (const key of [...this.controls.keys()])
-			if (!panels.some(([name]) => name === key)) this.dropControls(key, faded)
+			if (!panels.includes(key)) this.dropControls(key, faded)
 		// In the order they are drawn in, so that the one on top also takes the press.
-		for (const [key, item] of panels) this.placeControls(board, key, item)
+		for (const key of panels) {
+			const frame = this.frame(board, key)
+			if (frame) this.placeControls(board, key, frame)
+		}
 		if (this.hover) return
 		this.hover = setInterval(() => this.follow(), HOVER_MS)
 		this.hover.unref?.()
@@ -552,10 +612,9 @@ export class LiveBoard {
 	}
 
 	/** False where the panel is on the screen and no window can take its presses. */
-	private placeControls(board: Board, key: string, item: Item): boolean {
+	private placeControls(board: Board, key: string, frame: Rect): boolean {
 		// Over the part of the panel that is on the screen and nothing beside it: a press next to what is
 		// seen is the app's.
-		const frame = this.rect(item)
 		const across = (from: number, size: number, limit: number) => {
 			const start = Math.max(Math.round(from), 0)
 			const end = Math.min(Math.round(from + size), limit)
@@ -697,7 +756,7 @@ export class LiveBoard {
 			moved.push([item.name, offsetStyle(offset)])
 		}
 		if (!moved.length || board.window.isDestroyed()) return
-		const panel = board.items.get(drag.key)
+		const panel = this.frame(board, drag.key)
 		if (panel) this.placeControls(board, drag.key, panel)
 		void board.window.webContents
 			.executeJavaScript(
@@ -721,7 +780,8 @@ export class LiveBoard {
 		if (controls) controls.pressed = undefined
 		const item = this.board?.items.get(drag.key)
 		// Let go off the screen, the panel has no part left to take a press with.
-		if (tell && this.board && item) this.placeControls(this.board, drag.key, item)
+		const left = this.board && this.frame(this.board, drag.key)
+		if (tell && this.board && left) this.placeControls(this.board, drag.key, left)
 		if (!tell || !drag.moved || !item) return
 		const frame = this.rect(item)
 		const at = (x: number, y: number): [number, number] => [
@@ -773,6 +833,7 @@ export class LiveBoard {
 			closing,
 			drawings: new Map(),
 			items: new Map(),
+			replaced: new Map(),
 			next: 1,
 			stop: () => {
 				clearTimeout(timer)

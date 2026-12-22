@@ -624,7 +624,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		>
 			{!continuous && dictating ? (
 				<span className="control-square" aria-hidden="true" />
-			) : paused || (busy && !dictating) ? (
+			) : (paused && keys.typing) || (busy && !dictating) ? (
+				// Off only where it is off: a microphone that delivers nothing can be heard again at any time.
 				<MicOff className="size-4" aria-hidden="true" />
 			) : !notchMeter && liveAudio && activity === 'audio' ? (
 				<AudioLines className="control-wave size-4" aria-hidden="true" />
@@ -659,11 +660,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				: status === 'Voice paused'
 					? 'Paused'
 					: status === 'Waiting for the microphone'
-						? 'No mic'
+						? 'Mic waiting'
 						: status === 'Starting voice…' || status === voiceStatus.starting
 							? 'Starting…'
 							: status === activityStatus.screenStalled
-								? 'Screen paused'
+								? 'Screen delayed'
 								: status === activityStatus.stalled
 									? 'Restart voice'
 									: status

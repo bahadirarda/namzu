@@ -349,6 +349,8 @@ interface ActiveCommand {
 	/** Ink whose points and words are drawn as they come, from what its begin said of it. */
 	ink?: {
 		readonly command: Record<string, unknown>
+		/** Every point so far, the ones it began with among them. Only added to, so that a point costs no
+		 * copy of those before it: what is handed on is read at once. */
 		readonly points: unknown[]
 		text: string
 		readonly picture: LivePictureSize
@@ -559,10 +561,12 @@ export class ScreenVoiceEvents {
 	private readonly planned = new Map<string, number>()
 	/** When a system shortcut last left something else to act on than the rest was planned for. */
 	private shortcutFloor = 0
-	/** When the person last used the computer. */
-	private personFloor = 0
-	private gapFloor = 0
-	private askedFloor = 0
+	/** When what was planned was last ended. Nothing planned before it runs, in whatever packet it comes. */
+	private ended = 0
+	/** The first packet that can answer a command the model was told came too late since then. */
+	private toldAt?: number
+	/** The packet each command first came in. */
+	private readonly cameIn = new Map<string, number>()
 	private blind = false
 	/** Commands that began while there was no picture to plan them on. */
 	private readonly blindBegun = new Set<string>()
@@ -611,6 +615,7 @@ export class ScreenVoiceEvents {
 	 * streamed during the check runs, and nothing is approved by the check ending this way. */
 	private endReview(outcome: SafetyEnd, check?: string, explanation?: string) {
 		if (!this.review) return
+		this.endPlanned()
 		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 		this.nativeFloor = this.pictureFloor
 		this.discardActive()
@@ -672,12 +677,35 @@ export class ScreenVoiceEvents {
 
 	/** Whether anything since the session began has outdated what was planned before it. */
 	get boundaries(): boolean {
-		return this.shortcutFloor > 0 || this.personFloor > 0 || this.gapFloor > 0
+		return this.shortcutFloor > 0 || this.ended > 0
 	}
 
-	/** Whether this native command was planned before the last gap in the picture. */
-	plannedBeforeGap(id: string): boolean {
-		return this.plannedBefore(id, this.gapFloor)
+	/** The one boundary. A stop, Escape, a lost hold or drop, a safety check, the person, a gap in the
+	 * picture, a request asked again and the end of the session all set it: nothing planned before `at`
+	 * runs from here on. */
+	endPlanned(at = Date.now()): void {
+		if (!(at > this.ended)) return
+		this.ended = at
+		this.toldAt = undefined
+	}
+
+	/**
+	 * The one decision for a command and `endPlanned`: whether it may have been planned before. A picture
+	 * time says it. A command without one says nothing about what it was planned on, so it counts as before
+	 * until the model has shown a picture from after, or has been told that one came too late and this came
+	 * after that answer.
+	 */
+	plannedBeforeEnd(id: string): boolean {
+		const at = this.planned.get(id)
+		if (this.ended <= 0 || at === undefined) return false
+		if (at <= this.ended) return true
+		if (this.captured.has(id) || (this.untimed.get(id) ?? 0) > this.ended) return false
+		return this.toldAt === undefined || (this.cameIn.get(id) ?? 0) < this.toldAt
+	}
+
+	/** The model is told that this command came too late. What it sends from here on answers that. */
+	toldLate(id: string): void {
+		if (this.planned.has(id) && !this.captured.has(id)) this.toldAt ??= this.nextBatch
 	}
 
 	/** Native commands that arrive before the next measured picture are marked `blind`. */
@@ -687,8 +715,8 @@ export class ScreenVoiceEvents {
 
 	/** The picture was established again at `boundary`, after a gap: nothing planned before it counts. */
 	pictureSince(boundary: number): void {
-		if (!(boundary > this.gapFloor) || boundary > Date.now()) return
-		this.gapFloor = boundary
+		if (!(boundary > 0) || boundary > Date.now()) return
+		this.endPlanned(boundary)
 		this.pictureFloor = Math.max(this.pictureFloor, boundary)
 		this.nativeFloor = Math.max(this.nativeFloor, boundary)
 	}
@@ -696,13 +724,7 @@ export class ScreenVoiceEvents {
 	/** The person asked again after a request that got no reply: as after a gap, nothing planned
 	 * before counts, and neither does work of that time which no picture was needed for. */
 	askedAgain(at: number): void {
-		this.askedFloor = at
 		this.pictureSince(at)
-	}
-
-	/** Whether this command was planned before the person last asked again. */
-	plannedBeforeAsking(id: string): boolean {
-		return this.plannedBefore(id, this.askedFloor)
 	}
 
 	/** Something else than the model's own input changed the screen: where its last move put the
@@ -717,6 +739,7 @@ export class ScreenVoiceEvents {
 		this.planned.delete(id)
 		this.captured.delete(id)
 		this.untimed.delete(id)
+		this.cameIn.delete(id)
 		this.blindBegun.delete(id)
 		if (this.seen.get(id) === 'reserved') this.seen.set(id, 'answered')
 	}
@@ -747,12 +770,7 @@ export class ScreenVoiceEvents {
 	/** The person used the computer: no picture from before counts, and no input planned on one is sent. */
 	personActed(): void {
 		this.retirePictures()
-		this.personFloor = Date.now()
-	}
-
-	/** Whether this native command was planned before the person last used the computer. */
-	plannedBeforePerson(id: string): boolean {
-		return this.plannedBefore(id, this.personFloor)
+		this.endPlanned()
 	}
 
 	/** When the picture this native command was planned on was taken. */
@@ -768,6 +786,8 @@ export class ScreenVoiceEvents {
 			this.captured.set(id, Math.min(this.captured.get(id) ?? at, at))
 			this.newestCapture = Math.max(this.newestCapture, at)
 		} else if (!this.planned.has(id)) this.untimed.set(id, this.newestCapture)
+		// The packet being read is the one before the next.
+		if (!this.planned.has(id)) this.cameIn.set(id, this.nextBatch - 1)
 		this.planned.set(id, Math.min(this.planned.get(id) ?? at, at))
 	}
 
@@ -920,7 +940,7 @@ export class ScreenVoiceEvents {
 
 	pictureGap() {
 		this.requireLocalPicture = true
-		this.gapFloor = Date.now()
+		this.endPlanned()
 		this.blind = true
 		this.retirePictures()
 	}
@@ -1586,14 +1606,13 @@ export class ScreenVoiceEvents {
 		// from where they leave the tool, so it waits for them.
 		if (this.reading?.natives.length) return
 		const { command, points, text, picture } = ink
-		const given = Array.isArray(command.points) ? command.points : []
 		const words = `${typeof command.text === 'string' ? command.text : ''}${text}`
 		ink.shown = true
 		this.options.inkPreview?.(active.id, {
 			command: {
 				...command,
 				type: 'computer.ink',
-				points: [...given, ...points],
+				points,
 				...(words ? { text: words } : {}),
 			},
 			picture,
@@ -1914,7 +1933,7 @@ export class ScreenVoiceEvents {
 			) {
 				this.active.ink = {
 					command: update.preview,
-					points: [],
+					points: Array.isArray(update.preview.points) ? [...update.preview.points] : [],
 					text: '',
 					picture: this.measured,
 					shown: false,

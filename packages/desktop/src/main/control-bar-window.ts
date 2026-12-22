@@ -142,7 +142,9 @@ interface ControlOptions {
 			preview: (point: { x: number; y: number }) => Promise<boolean>
 		},
 		signal: AbortSignal,
-	): Promise<DraftBoundary & { pressed: boolean; x: number; y: number }>
+	): Promise<
+		DraftBoundary & { pressed: boolean; x: number; y: number; hwnd?: number; pid?: number }
+	>
 	readDraftBoundary?(
 		input: { app: string; x: number; y: number; focusIfNeeded?: () => boolean },
 		signal: AbortSignal,
@@ -1495,9 +1497,12 @@ export class ControlBar {
 							// it is. The input still answers its own request.
 							const stop = () => {
 								for (const step of steps) clearTimeout(step)
-								letGos++
-								buttonAt = undefined
-								this.pointer.pressed = false
+								// The pointer is the session's that shows now: a replaced one touches nothing of it.
+								if (p.shared === shared) {
+									letGos++
+									buttonAt = undefined
+									this.pointer.pressed = false
+								}
 								void this.options.operator
 									.computerLiveStop(target.sessionId, liveScreen, input.expiresAt)
 									.catch(() => {})
@@ -1526,8 +1531,10 @@ export class ControlBar {
 								)
 								went(reply.status)
 							} catch (error) {
-								buttonAt = undefined
-								this.pointer.pressed = false
+								if (p.shared === shared) {
+									buttonAt = undefined
+									this.pointer.pressed = false
+								}
 								went(error instanceof LiveInputNotSent ? 'refused' : 'uncertain')
 								throw error
 							} finally {
@@ -1610,7 +1617,7 @@ export class ControlBar {
 								signal,
 							)
 							pressReported = result?.pressed === true
-							const { x, y, pressed, boundary, atEnd, stamp, review } = result
+							const { x, y, pressed, boundary, atEnd, stamp, review, hwnd, pid } = result
 							if (
 								!current() ||
 								!matches(result) ||
@@ -1621,7 +1628,7 @@ export class ControlBar {
 								throw new Error('Draft focus changed.')
 							if (pressed) this.pointer.show({ kind: 'click', x, y }, true)
 							this.voiceOperation(p, pressed ? 'voiceDraftPressed' : 'voiceDraftAlreadyFocused')
-							return { boundary, atEnd, stamp, pressed, ...(review ? { review } : {}) }
+							return { boundary, atEnd, stamp, pressed, hwnd, pid, ...(review ? { review } : {}) }
 						} catch (error) {
 							// Once the press was shown it may have gone out, whatever an older helper or a check
 							// here says after it. Nothing may press the point again or answer that nothing ran.

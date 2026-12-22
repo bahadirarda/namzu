@@ -290,6 +290,14 @@ export interface DraftBoundary {
 	readonly review?: true
 }
 
+/** A field that was given the keyboard, and the window that was checked to have it. */
+type FocusedDraft = DraftBoundary & {
+	readonly pressed: boolean
+	readonly hwnd?: number
+	readonly pid?: number
+}
+
+const draftUnverified = 'I couldn’t verify the draft. Check the message before trying again.'
 const draftTask = 'Type the draft in the focused text field without sending.'
 const terminalApp = (app: string) => app.toLowerCase() === 'terminal'
 
@@ -329,11 +337,7 @@ interface Output {
 	liveSelection?(): void
 	prepareClear?(app: string, point: LiveScreenPoint, signal: AbortSignal): Promise<ClearPermit>
 	boundary?(app: string, point: LiveScreenPoint, signal: AbortSignal): Promise<DraftBoundary>
-	focusDraft?(
-		app: string,
-		point: LiveScreenPoint,
-		signal: AbortSignal,
-	): Promise<DraftBoundary & { pressed: boolean }>
+	focusDraft?(app: string, point: LiveScreenPoint, signal: AbortSignal): Promise<FocusedDraft>
 	prepareDraft?(
 		text: string,
 		point: LiveScreenPoint,
@@ -1519,6 +1523,8 @@ export class ScreenVoice {
 		this.dropPreview(result.commandId)
 		if (this.answeredCommands.has(result.commandId)) return
 		this.keepAnswered(result.commandId, result.status)
+		if (result.status === 'skipped' && result.code === 'stale_context')
+			this.events?.toldLate(result.commandId)
 		this.host.clickResult?.(result)
 		// Nothing asks about its planning again; its id is what keeps it from running twice.
 		this.events?.forget(result.commandId)
@@ -1530,7 +1536,8 @@ export class ScreenVoice {
 	) {
 		if (!label) return this.dropPreview(id)
 		if (this.closed || this.answeredCommands.has(id) || !this.host.preview) return
-		if (this.closedLabels.has(id)) return
+		// Nothing of a command that is not to run is shown as it arrives.
+		if (this.closedLabels.has(id) || this.events?.plannedBeforeEnd(id)) return
 		this.previews.add(id)
 		const key = previewKey(id)
 		this.host.preview(
@@ -1559,7 +1566,8 @@ export class ScreenVoice {
 			this.lateQuestion ||
 			this.answeredCommands.has(id) ||
 			this.queuedNative.size ||
-			this.nativeRunning
+			this.nativeRunning ||
+			this.events?.plannedBeforeEnd(id)
 		)
 			return
 		// Nothing is drawn while too little of it has come to say what it draws.
@@ -1623,13 +1631,13 @@ export class ScreenVoice {
 			return
 		}
 		const commandId = this.answering
-		// Work planned before the person asked again, after no reply, is not run against what they say now.
+		// Work planned before what was planned was last ended does nothing, however late it comes.
 		if (
 			commandId &&
 			value.kind !== 'reply' &&
 			value.kind !== 'clarify' &&
 			value.kind !== 'stop' &&
-			this.events?.plannedBeforeAsking(commandId)
+			this.events?.plannedBeforeEnd(commandId)
 		) {
 			this.claimed = true
 			this.skipCommand(commandId)
@@ -2182,11 +2190,11 @@ export class ScreenVoice {
 		// As the live session does, with Full access a field this check cannot read is still typed into: the virtual
 		// pointer clicks it unless it already has the keyboard, then the text goes to the field in front.
 		// A terminal keeps its own path. A secure field, such as a password, refuses the text in the helper.
-		const typeLive = (focused: boolean, unsent: boolean) =>
+		const typeLive = (focused: boolean, unsent: boolean, found?: FocusedDraft) =>
 			this.host.direct && this.automaticActions && this.host.liveInput && !terminalApp(value.app)
-				? this.typeLive(id, value, point, focused, unsent, key, refuse, command)
+				? this.typeLive(id, value, point, focused, unsent, key, refuse, command, found)
 				: refuse(undefined, unsent)
-		let boundary: DraftBoundary | (DraftBoundary & { pressed: boolean }) | undefined
+		let boundary: DraftBoundary | FocusedDraft | undefined
 		try {
 			// A failed focus check must never fall back to typing into another field.
 			boundary = focus
@@ -2230,7 +2238,9 @@ export class ScreenVoice {
 				!/^[0-9a-f]{64}$/u.test(boundary.stamp)
 			)
 				// The field has the keyboard now, so only the text is left to go.
-				return !boundary || (drawn && !atCaret) ? refuse(undefined, unsent) : typeLive(true, unsent)
+				return !boundary || (drawn && !atCaret)
+					? refuse(undefined, unsent)
+					: typeLive(true, unsent, focus ? (boundary as FocusedDraft) : undefined)
 			const text = value.prose
 				? joinDictation(value.text, atCaret ? { ...boundary, atEnd: true } : boundary)
 				: value.text
@@ -2279,8 +2289,8 @@ export class ScreenVoice {
 	}
 
 	/**
-	 * the live service's click, then its text: each one answered by the helper, never repeated. The text after the
-	 * click goes only to the window the click went to, and only while its app is the one named.
+	 * the live service's click, then its text: each one answered by the helper, never repeated. The text goes only to
+	 * the window the click went to, or the one the focus check found, and only while its app is the one named.
 	 */
 	private async typeLive(
 		id: string,
@@ -2292,6 +2302,8 @@ export class ScreenVoice {
 		key: string | undefined,
 		refuse: (reason?: DraftRefusal | VoiceDraftRoute, unsent?: boolean) => void,
 		command?: TextCommand,
+		/** What the focus check found, where one gave the field the keyboard. */
+		found?: FocusedDraft,
 	) {
 		const input = this.host.liveInput
 		const signal = this.draft?.controller.signal
@@ -2304,6 +2316,12 @@ export class ScreenVoice {
 			return refuse(undefined, unsent)
 		if (this.draft?.id !== id) return refuse(undefined, unsent)
 		let window: LiveTextWindow | undefined
+		if (focused && found) {
+			// Without the window that was checked, the words could reach another one: they are not sent.
+			if (!liveTextApp(value.app)) return refuse('voiceDraftInvalid', unsent)
+			if (!liveWindowIds(found.hwnd, found.pid)) return refuse('voiceDraftClickUnbound', unsent)
+			window = { hwnd: found.hwnd as number, pid: found.pid as number, app: value.app }
+		}
 		if (!focused) {
 			// The text is held to the clicked window by the app's name, so the click runs only for a name the
 			// engine can hold it to.
@@ -2344,7 +2362,7 @@ export class ScreenVoice {
 		// The text depends on the field that has the keyboard, not on the picture any more. Once it goes
 		// out, only its result says what is in that field, so an expiry does not take the draft away.
 		clearTimeout(this.timer)
-		if (window) {
+		if (window && !focused) {
 			// A field takes the keyboard a moment after a click, as after a person's click.
 			await pause(80, signal).catch(() => {})
 			if (this.draft?.id !== id || signal.aborted) return this.settleDraft(command)
@@ -2370,19 +2388,19 @@ export class ScreenVoice {
 		// After a click that went out the field may have changed: an answer would invite that click again.
 		if (typed.status === 'refused')
 			return refuse(`voiceDraftTextRefused.${draftInputCause(typed.cause)}`, focused && unsent)
-		if (this.draft?.id !== id) return this.settleDraft(command)
+		const owns = this.draft?.id === id
+		const shows = owns && this.host.available() && !this.host.working?.()
+		// Words that may be in the field, in part or whole, are the person's to check, also when a stop or
+		// something newer has taken the draft's place: then in the warning that stays until it is read.
+		if (typed.status !== 'sent' && !shows) this.host.warned?.(draftUnverified)
+		if (!owns) return this.settleDraft(command)
 		this.host.turnIssue?.(typed.status === 'sent' ? 'voiceTextTyped' : 'voiceTextUncertain')
 		// Text that may have stopped partway is never answered, so it is never typed again.
 		this.settleDraft(command, typed.status === 'sent' ? 'succeeded' : undefined)
 		this.presentKey = key
 		this.acted()
 		this.reset()
-		// Words that may be in the field, in part or whole, are the person's to check.
-		if (typed.status !== 'sent' && this.host.available() && !this.host.working?.())
-			this.view = {
-				running: false,
-				error: 'I couldn’t verify the draft. Check the message before trying again.',
-			}
+		if (typed.status !== 'sent' && shows) this.view = { running: false, error: draftUnverified }
 		this.host.refresh()
 	}
 
@@ -2770,7 +2788,7 @@ export class ScreenVoice {
 			this.button = undefined
 			this.host.buttonUp?.()
 		}
-		this.stopPlanned('interrupted')
+		this.endPlanned('interrupted')
 		this.holdLost()
 		// Keys the helper still holds stay, and the next answer names them.
 		if (!held.keys && !this.button) void this.letGo()
@@ -2838,14 +2856,16 @@ export class ScreenVoice {
 	 * without it. */
 	private takeHolds(): Promise<LetGo> {
 		if (this.lease !== undefined) {
-			this.stopPlanned('interrupted')
+			this.endPlanned('interrupted')
 			this.holdLost()
 		}
 		return this.letGo()
 	}
 
-	/** Nothing queued from before runs. */
-	private stopPlanned(why: 'interrupted' | 'stale') {
+	/** The one end of what was planned, whatever ends it: nothing queued runs any more, and nothing
+	 * planned before that only arrives later does either. */
+	private endPlanned(why: 'interrupted' | 'stale') {
+		this.events?.endPlanned()
 		this.events?.endDrag()
 		this.refusedDrag = undefined
 		this.nativeEpoch++
@@ -2855,7 +2875,7 @@ export class ScreenVoice {
 
 	/** Nothing queued from before runs, and what is held is let go. */
 	private endCommands(why: 'interrupted' | 'stale') {
-		this.stopPlanned(why)
+		this.endPlanned(why)
 		void this.letGo()
 	}
 
@@ -3021,6 +3041,10 @@ export class ScreenVoice {
 				const [status, code] = nativeStopped(stop)
 				return answer(status, code)
 			}
+			if (this.events?.plannedBeforeEnd(id)) {
+				packet.outdated = true
+				return answer('skipped', 'stale_context')
+			}
 			if (packet.broken) return answer('failed', 'execution_failed')
 			if (parsed.type === 'clearDrawings') {
 				this.ink.reset()
@@ -3063,16 +3087,29 @@ export class ScreenVoice {
 			const lost = this.lost
 			this.lost = false
 			const went = await this.letGo(dragged)
+			// A drop that failed, or that is not known to have happened: what was planned after it, queued or
+			// still arriving, was planned on it, and nothing of it runs.
+			if (dragged && went !== 'done') this.endPlanned('interrupted')
 			// What the button did shows in the next picture.
 			if (dragged) this.ownEffect(true)
-			if (went === 'done' && !lost) return answer('succeeded')
+			// The helper cannot see the app take a drop, so the model is never told that it did.
+			if (went === 'done' && !lost)
+				return answer(
+					'succeeded',
+					undefined,
+					dragged
+						? 'The button came up at the destination. Whether the app took the drop is not certain: check the next picture.'
+						: undefined,
+				)
 			// What is still down, or where a drag ended, is not as asked: nothing that follows it runs.
 			return answer(
 				'interrupted',
 				'user_input',
 				dragged && went === 'lost'
 					? 'Nothing was dropped: the button came up where the drag started.'
-					: undefined,
+					: dragged && went === 'unknown'
+						? 'The drop may or may not have happened: check the next picture.'
+						: undefined,
 			)
 		}
 		const interrupted = () => epoch !== this.nativeEpoch || stop.aborted
@@ -3099,22 +3136,10 @@ export class ScreenVoice {
 			packet.outdated = true
 			return released ? unsent('skipped', 'stale_context') : unsent('interrupted', 'user_input')
 		}
-		// Nothing planned before the person used the computer, or before a gap in the picture, is sent,
-		// and nothing that arrived while there was none to plan it on.
-		// A move only places the session's pointer, but on a place that may be gone.
-		if (
-			takesPart &&
-			(blind ||
-				this.events?.plannedBeforePerson(id) ||
-				// A pointer command with no place fails for that; one with a place from a later move was
-				// still planned before the gap.
-				((pointer ||
-					parsed.type === 'press' ||
-					parsed.type === 'hotkey' ||
-					parsed.type === 'hold' ||
-					parsed.type === 'type') &&
-					this.events?.plannedBeforeGap(id)))
-		) {
+		// Nothing planned before what was planned was last ended is sent, and nothing that arrived while
+		// there was no picture to plan it on. A move only places the session's pointer, but on a place that
+		// may be gone.
+		if ((takesPart && blind) || this.events?.plannedBeforeEnd(id)) {
 			packet.outdated = true
 			return unsent('skipped', 'stale_context')
 		}
@@ -3309,9 +3334,7 @@ export class ScreenVoice {
 			if (this.closed) return false
 		}
 		const outdatedNow = () =>
-			this.events?.plannedBeforeShortcut(id) === true ||
-			this.events?.plannedBeforePerson(id) === true ||
-			this.events?.plannedBeforeGap(id) === true
+			this.events?.plannedBeforeShortcut(id) === true || this.events?.plannedBeforeEnd(id) === true
 		if (outdated || (epoch === this.nativeEpoch && !waiting.aborted && outdatedNow())) {
 			this.waitedOut = true
 			note('Unsent')
@@ -3663,8 +3686,8 @@ export class ScreenVoice {
 		if (this.draft) this.draft.command = undefined
 		if (this.proposal) this.proposal.command = undefined
 		this.nativeStop.abort()
-		// Whatever is held comes up with the session.
-		void this.letGo()
+		// What was planned ends with the session, and whatever is held comes up.
+		this.endCommands('interrupted')
 		this.pendingEdit = undefined
 		this.closed = true
 		this.settleConnection(false)
