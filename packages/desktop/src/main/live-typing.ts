@@ -107,11 +107,21 @@ export class LiveTyping {
 	}
 }
 
+/** JSON as the model writes it: a line break, tab or other control character left raw inside a string
+ * stands for itself. Nothing outside a string changes. */
+export function repairJson(raw: string): string {
+	return raw.replace(/"(?:[^"\\]+|\\[\s\S])*"?/gu, (string) =>
+		string.replace(/\\[\s\S]|\p{Cc}/gu, (found) =>
+			found.length > 1 ? found : JSON.stringify(found).slice(1, -1),
+		),
+	)
+}
+
 /** The text of a whole typing command, or undefined when it cannot be typed. A field that this host does
  * not know is ignored once the words are on their way: they are what the command asked for. */
 export function typedText(raw: string): string | undefined {
 	try {
-		const value: unknown = JSON.parse(raw)
+		const value: unknown = JSON.parse(repairJson(raw))
 		if (!value || typeof value !== 'object' || !('kind' in value) || value.kind !== 'type') return
 		return 'text' in value && typeof value.text === 'string' && typeable(value.text)
 			? value.text
@@ -130,7 +140,7 @@ export function streamedTyping(raw: string): string | undefined {
 	if (!head) return
 	const body = /^(?:[^"\\]|\\(?:["\\/bfnrt]|u[0-9a-f]{4}))*/iu.exec(raw.slice(head[0].length))
 	try {
-		const text: unknown = JSON.parse(`"${body?.[0] ?? ''}"`)
+		const text: unknown = JSON.parse(repairJson(`"${body?.[0] ?? ''}"`))
 		return typeof text === 'string' && typeable(text) ? text : undefined
 	} catch {
 		return

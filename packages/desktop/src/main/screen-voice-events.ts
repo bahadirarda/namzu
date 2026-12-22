@@ -873,6 +873,8 @@ export class ScreenVoiceEvents {
 		command: Record<string, unknown>,
 		batch: CommandBatch,
 		update: Record<string, unknown>,
+		/** The picture what arrived of a drawing was placed on. */
+		placedOn?: LivePictureSize,
 	) {
 		this.notePlanned(id, update.input_video_capture_ntp_ms)
 		const type = command.type
@@ -887,10 +889,13 @@ export class ScreenVoiceEvents {
 			const capture = update.input_video_capture_ntp_ms
 			const current =
 				capture === undefined || sentScreenCapture(capture, this.nativeFloor) !== undefined
+			// An end that names no picture of its own is measured on the one it began on: a sharper
+			// picture may have been sent since.
+			const size = capture === undefined ? (placedOn ?? this.measured) : this.measured
 			batch.natives.push({
 				id,
 				command,
-				...(this.measured && current ? { picture: this.measured } : {}),
+				...(this.measured && size && current ? { picture: size } : {}),
 			})
 			return
 		}
@@ -966,7 +971,9 @@ export class ScreenVoiceEvents {
 	}
 
 	/** A native command that came as the text of a text command. It is a complete command that says what
-	 * to do, so it runs exactly as it would have on its own, on its own picture. */
+	 * to do, so it runs exactly as it would have on its own, on its own picture. Words that came
+	 * unwrapped are not one: the same channel carries replies and questions, and typing those into the
+	 * focused app could send them. */
 	private runsWrapped(
 		active: NonNullable<ScreenVoiceEvents['active']>,
 		wrapper: Record<string, unknown>,
@@ -979,7 +986,6 @@ export class ScreenVoiceEvents {
 			active.discard ||
 			this.pointer ||
 			typeof text !== 'string' ||
-			Object.keys(wrapper).length !== 2 ||
 			(active.text && active.text !== text)
 		)
 			return false
@@ -1802,8 +1808,7 @@ export class ScreenVoiceEvents {
 			if (
 				expired.type !== COMMAND_TYPE ||
 				update.field !== 'text' ||
-				typeof update.append !== 'string' ||
-				!update.append
+				typeof update.append !== 'string'
 			)
 				return 'screenDelta'
 			expired.length += update.append.length
@@ -1816,8 +1821,8 @@ export class ScreenVoiceEvents {
 		if (!record(command)) return 'screenEnvelope'
 		if (command.type !== expired.type) return 'screenCommandType'
 		if (expired.type === COMMAND_TYPE) {
-			if (typeof command.text !== 'string' || !command.text) return 'screenEnvelope'
 			if (
+				typeof command.text === 'string' &&
 				expired.length &&
 				expired.length <= MAX_BODY_LENGTH &&
 				(command.text.length !== expired.length ||
@@ -1903,20 +1908,22 @@ export class ScreenVoiceEvents {
 		}
 		// Where native commands run, a label is written on the screen at its place. One can come whole
 		// while the text of another command still streams, and leaves that command as it is.
+		// One that was begun ends below, as the command it is.
 		const label =
-			update.op === 'ready' && record(update.command) && update.command.type === 'computer.label'
+			update.op === 'ready' &&
+			record(update.command) &&
+			update.command.type === 'computer.label' &&
+			this.active?.id !== id
 		if (label && record(update.command) && this.runsNative('computer.label')) {
-			if (this.active?.id !== id) {
-				if (this.seen.has(id)) return 'screenReplay'
-				this.seen.set(id, 'reserved')
-				this.queueNative(id, update.command, batch, update)
-				return
-			}
+			if (this.seen.has(id)) return 'screenReplay'
+			this.seen.set(id, 'reserved')
+			this.queueNative(id, update.command, batch, update)
+			return
 		}
 		// Elsewhere a display label can arrive atomically, with no begin/delta sequence.
 		// It is untrusted *display text* only. Ignore remote positioning and style.
 		// In particular, a label containing an intent must never submit a task.
-		else if (label && record(update.command)) {
+		if (label && record(update.command)) {
 			if (this.active && !this.options.interrupted) return 'screenLabelOverlap'
 			if (this.seen.has(id)) return 'screenReplay'
 			batch.label = true
@@ -2088,11 +2095,6 @@ export class ScreenVoiceEvents {
 			// A late click can follow a discarded move. Atomic text also has
 			// no trusted begin. Neither can authorize anything, even if its
 			// payload looks exactly like a supported action.
-			if (
-				command.type === COMMAND_TYPE &&
-				(Object.keys(command).length !== 2 || typeof command.text !== 'string' || !command.text)
-			)
-				return 'screenEnvelope'
 			if (unfamiliar) this.options.unknownCommand?.(unknownCommandName(command.type))
 			this.seen.set(id, 'droppedTask')
 			const captured = sentScreenCapture(update.input_video_capture_ntp_ms, this.pictureFloor)
@@ -2139,9 +2141,9 @@ export class ScreenVoiceEvents {
 			// Besides ink only a text command and a label stream words here. What another command streams
 			// is not read: it runs, or not, whole from its ready update.
 			if (active.type !== COMMAND_TYPE && active.type !== 'computer.label') return
-			if (update.field !== 'text' || typeof update.append !== 'string' || !update.append)
-				return 'screenDelta'
-			if (active.oversized) return
+			if (update.field !== 'text' || typeof update.append !== 'string') return 'screenDelta'
+			// An empty piece adds nothing.
+			if (!update.append || active.oversized) return
 			const text = active.text + update.append
 			if (overLimit(text)) {
 				this.diagnose('screenTextTooLong')
@@ -2168,7 +2170,7 @@ export class ScreenVoiceEvents {
 			// whoever types them.
 			if (!active.typing) {
 				this.clearPointer()
-				this.skipTexts([id], active.interrupted ? 'user_input' : 'invalid_command')
+				this.failText(id, !!active.interrupted, batch)
 			}
 			return
 		}
@@ -2185,9 +2187,10 @@ export class ScreenVoiceEvents {
 		// A label or ink that now runs takes over its preview instead of losing it first.
 		if (runs && active.preview) active.preview.shown = false
 		if (runs && active.ink) active.ink.shown = false
+		const placedOn = active.preview?.picture ?? active.ink?.picture
 		this.clearActive()
 		if (runs) {
-			this.queueNative(id, update.command, batch, update)
+			this.queueNative(id, update.command, batch, update, placedOn)
 			return
 		}
 		if (this.runsWrapped(active, update.command, batch, update)) return
@@ -2213,14 +2216,19 @@ export class ScreenVoiceEvents {
 			)
 			return
 		}
-		if (typeof update.command.text !== 'string' || !update.command.text) return 'screenEnvelope'
 		const hint = this.pointer
 		this.clearPointer()
+		// No words, or none that can be read, fail this command alone. Words already on their way to the
+		// keyboard are answered by whoever types them.
+		if (typeof update.command.text !== 'string' || !update.command.text) {
+			if (!active.typing) this.failText(id, !!active.interrupted, batch)
+			return
+		}
 		// The command ended with other words than it streamed: it fails, as in the live session, and the
 		// session goes on.
 		if (active.text && active.text !== update.command.text) {
 			this.diagnose('screenMismatch')
-			if (!active.typing) this.skipTexts([id], 'invalid_command')
+			if (!active.typing) this.failText(id, !!active.interrupted, batch)
 			return
 		}
 		if (active.discard) {
@@ -2253,7 +2261,14 @@ export class ScreenVoiceEvents {
 			: parseLiveIntent(update.command.text)
 		if (!result) {
 			const cause = hint ? 'voiceIntentLabel' : rejectedLiveIntent(update.command.text)
-			refuseText(batch, id, cause)
+			// What could not be read may have been typing. Only an answer to the person surely was not.
+			if (
+				textSkip(cause) === 'invalid_command' &&
+				cause !== 'voiceIntentAnswer' &&
+				this.failInPlace(id, batch)
+			)
+				batch.texts.pop()
+			else refuseText(batch, id, cause)
 			batch.unrecognized ??= cause
 			return
 		}
@@ -2430,6 +2445,21 @@ export class ScreenVoiceEvents {
 			this.diagnose('screenEndService')
 			return this.fail('service')
 		}
+	}
+
+	/** A text command that could not be run as sent. */
+	private failText(id: string, interrupted: boolean, batch: CommandBatch) {
+		if (interrupted) this.skipTexts([id], 'user_input')
+		else if (!this.failInPlace(id, batch)) this.skipTexts([id], 'invalid_command')
+	}
+
+	/** Where native commands run, a text command that cannot be read takes its turn among them and
+	 * fails there, as any of them does: what was sent after it was planned on it having run, so Return
+	 * after words that were never typed is not pressed. A release still runs. */
+	private failInPlace(id: string, batch: CommandBatch): boolean {
+		if (!this.options.native || !this.options.interrupted || this.reviewing) return false
+		batch.natives.push({ id, command: { type: COMMAND_TYPE } })
+		return true
 	}
 
 	/** Nothing of these ran. Each is answered once, like any command a the live session session skips. */

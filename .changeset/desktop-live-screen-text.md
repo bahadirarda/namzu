@@ -1,0 +1,5 @@
+---
+'@namzu/desktop': patch
+---
+
+Live voice: text written on the screen now uses the system font, wraps at the right edge of the screen and, where a background is on, sits in a padded rounded box with a soft shadow; turning a background on without a color gives the system's own. Labels lose their outline. Words that were still arriving no longer stay on screen when their command is refused, a safety check starts or the session is replaced, and text with nothing visible in it draws nothing. An empty or missing text no longer ends the session: that command fails, and keys and clicks sent after it in the same reply do not run. Commands with extra or null fields, or with a raw line break inside a text, are now accepted, except that a key, click, scroll or typing command that names modifiers, an app or a position of its own is refused. Words still waiting behind a long stroke are no longer written after they were refused, a label keeps its place on a panel you moved, is not lost when a safety check is running, and no longer pushes out an older drawing before it is finished.

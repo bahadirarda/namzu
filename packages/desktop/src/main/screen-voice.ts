@@ -1595,7 +1595,11 @@ export class ScreenVoice {
 	private putInk(ops: readonly InkOp[]) {
 		if (!ops.length) return
 		const epoch = this.nativeEpoch
-		void this.host.ink?.(ops, () => !this.closed && epoch === this.nativeEpoch).catch(() => false)
+		// Taking words back off the screen is right whatever was ended since it was asked.
+		const dropping = ops.every((op) => op.kind === 'drop')
+		void this.host
+			.ink?.(ops, () => !this.closed && (dropping || epoch === this.nativeEpoch))
+			.catch(() => false)
 	}
 
 	/** The person cleared the drawings, or closed or moved a panel. The model hears of it with the
@@ -3155,6 +3159,8 @@ export class ScreenVoice {
 				const drawn = !ops.length || (await this.host.ink(ops, current)) === true
 				this.host.turnIssue?.(drawn ? 'voiceDrawn' : 'voiceDrawFailed')
 				if (drawn) return answer('succeeded')
+				// Words that were not written do not stay as they arrived either.
+				if (parsed.ink.tool === 'text1') this.putInk([{ kind: 'drop', key: id }])
 				if (current()) return answer('failed', 'execution_failed')
 				const [status, code] = nativeStopped(stop)
 				return answer(status, code)
@@ -3848,8 +3854,11 @@ export class ScreenVoice {
 		if (this.draft) this.draft.command = undefined
 		if (this.proposal) this.proposal.command = undefined
 		this.nativeStop.abort()
-		// What was planned ends with the session, and whatever is held comes up.
-		this.endCommands('interrupted')
+		// What was planned ends with the session, whatever is held comes up, and words still arriving
+		// leave the screen.
+		this.endNativeEpoch()
+		// Also a label already waiting to be drawn: nothing answers it from here on.
+		for (const id of this.previews) this.dropPreview(id)
 		this.pendingEdit = undefined
 		this.closed = true
 		this.settleConnection(false)

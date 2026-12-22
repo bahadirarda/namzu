@@ -119,7 +119,7 @@ interface Controls {
 interface Drag {
 	readonly from: Point
 	/** What moves, and how far each had been moved before. */
-	readonly moving: ReadonlyMap<string, Point>
+	readonly moving: Map<string, Point>
 	readonly key: string
 	readonly timer: ReturnType<typeof setInterval>
 	readonly until: number
@@ -185,6 +185,11 @@ function reducedMotion(): boolean {
 const offsetStyle = (offset?: Point) =>
 	offset && (offset.x || offset.y) ? `${offset.x}px ${offset.y}px` : ''
 
+/** Whether a drawing shows words still arriving. Only such a name holds a slash. */
+function arriving(key: string): boolean {
+	return key.startsWith('preview/')
+}
+
 /**
  * What the live voice model writes and draws on the screen. As in the live session, a drawing stays until the
  * model clears it or the session ends, and one with the name of an earlier one takes its place. The
@@ -248,13 +253,21 @@ export class LiveBoard {
 		const from = takes === undefined ? undefined : board.drawings.get(takes)
 		const key = drawing.id === undefined ? `#${from ?? board.next}` : drawing.id
 		let known = board.drawings.get(key)
+		const added = !board.drawings.has(key)
 		const dropped: string[] = []
 		/** What this drawing takes the place of, by its name. */
 		const going: [string, Item][] = []
+		let taken: Item | undefined
 		if (from !== undefined && takes !== undefined && takes !== key) {
 			board.drawings.delete(takes)
-			const taken = board.items.get(takes)
+			taken = board.items.get(takes)
 			if (taken) going.push([takes, taken])
+			// A drag under way goes on with the label under its new name.
+			const dragged = this.drag?.moving.get(takes)
+			if (dragged) {
+				this.drag?.moving.delete(takes)
+				this.drag?.moving.set(key, dragged)
+			}
 			board.items.delete(takes)
 			if (known) dropped.push(from)
 			else {
@@ -263,20 +276,26 @@ export class LiveBoard {
 			}
 		}
 		const name = known ?? `d${board.next++}`
-		if (!known) {
-			for (const [old, element] of board.drawings) {
-				if (board.drawings.size < MAX_DRAWINGS) break
+		if (!known) board.drawings.set(key, name)
+		// An old drawing makes room only for one that stays: words still arriving may yet be withdrawn.
+		if (added && !arriving(key)) {
+			const staying = [...board.drawings].filter(([other]) => other !== key && !arriving(other))
+			for (const [old, element] of staying.slice(
+				0,
+				Math.max(0, staying.length + 1 - MAX_DRAWINGS),
+			)) {
 				board.drawings.delete(old)
 				const oldest = board.items.get(old)
 				if (oldest) going.push([old, oldest])
 				board.items.delete(old)
 				dropped.push(element)
 			}
-			board.drawings.set(key, name)
 		}
 		const place = drawingPlace(drawing, picture, display.bounds)
 		const before = board.items.get(key)
-		const offset = before && before.place.kind === place?.kind ? before.offset : { x: 0, y: 0 }
+		// A finished label stays where the person moved it while its words arrived.
+		const stood = before ?? taken
+		const offset = stood && stood.place.kind === place?.kind ? stood.offset : { x: 0, y: 0 }
 		if (before) going.push([key, before])
 		// A panel there now stays seen until the page has drawn what comes, and protected as long: each
 		// place on its own, so that what lies between them stays the app's.
@@ -331,7 +350,10 @@ export class LiveBoard {
 	): Promise<boolean> {
 		if (!ops.length) return true
 		if (!current()) return false
-		if (this.board && this.board.display !== display.id) this.clear()
+		// Words taken back are taken from where they are: that opens no board and leaves this one.
+		const dropping = ops.every((op) => op.kind === 'drop')
+		if (dropping && !this.board) return true
+		if (!dropping && this.board && this.board.display !== display.id) this.clear()
 		this.board ??= this.open(display)
 		const board = this.board
 		if (!board || !(await board.ready)) return false
@@ -347,7 +369,7 @@ export class LiveBoard {
 				board.inkScript = true
 				void contents.executeJavaScript(INK_SCRIPT).catch(() => {})
 			}
-			board.inked = true
+			if (!dropping) board.inked = true
 			// A promise of this batch's own: one the board kept would hold a reaction for every batch.
 			const gone = new Promise<false>((resolve) => {
 				end = () => resolve(false)

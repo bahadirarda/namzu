@@ -4,13 +4,15 @@
  * markup or script.
  */
 
+import { TEXT_FONT, liveColor } from './live-drawing.js'
+
 /** The close button is a square of this side, this far in from the panel's top left corner. */
 export const CONTROL_SIZE = 20
 export const CONTROL_INSET = 6
 
 /**
- * From the bottom up: panels, the highlighter, shapes and labels, then pen ink. `accent` is the
- * person's own color.
+ * From the bottom up: panels, the highlighter, shapes and labels, pen ink and written words, then
+ * the words still arriving. `accent` is the person's own color.
  */
 export function boardPage(accent: string): string {
 	return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>
@@ -22,7 +24,7 @@ svg{display:block}
 @media (prefers-reduced-motion:no-preference){svg>g{animation:appear 140ms ease-out backwards}.leaving{animation:leave 240ms ease-in forwards}}
 @keyframes appear{from{opacity:0}}
 @keyframes leave{to{opacity:0;filter:blur(8px);transform:translateY(6px)}}
-</style><svg id="panels" xmlns="http://www.w3.org/2000/svg"></svg><canvas id="marker"></canvas><svg id="board" xmlns="http://www.w3.org/2000/svg"></svg><canvas id="ink"></canvas>`
+</style><svg id="panels" xmlns="http://www.w3.org/2000/svg"></svg><canvas id="marker"></canvas><svg id="board" xmlns="http://www.w3.org/2000/svg"></svg><canvas id="ink"></canvas><canvas id="live"></canvas>`
 }
 
 /** Strokes grow point by point at their own speed; no command takes longer than this to draw. */
@@ -30,11 +32,26 @@ const LONGEST_STROKE_SECONDS = 4
 /** With more than this waiting, the oldest are drawn at once, so that a long session keeps up. */
 const MOST_WAITING = 32
 
+/** How hand text looks draws it: each row this many letter sizes under the one before. */
+const LINE_PITCH = 1.08
+/** The room a background leaves around the words, and its soft shadow below, all in letter sizes. */
+const GROUND_PAD = 0.45
+const SHADOW_OFFSET = 0.09
+const SHADOW_BLUR = 0.675
+const SHADOW = 'rgba(0,0,0,.0915)'
+/** The system's background and the text on it, for words that are given a background and no color. */
+const SYSTEM_GROUND = 'light-dark(#ecececeb,#323232eb)'
+const SYSTEM_TEXT = 'light-dark(#000000,#ffffff)'
+/** Over a background lighter than this the letters are black, else white. */
+const DARK_LETTERS_FROM = 0.179
+
 /**
- * Puts ink on the two canvases. Ink is painted once and kept only as pixels, so a long session is no
- * slower than a short one. `__ink` resolves once its operations are on the board.
+ * Puts ink on the canvases. Ink is painted once and kept only as pixels, so a long session is no
+ * slower than a short one. `__ink` resolves once its operations are on the board. Hand text is painted
+ * by one function, on a canvas of its own while it arrives and then on the ink, so that nothing moves
+ * when it is finished.
  */
-export const INK_SCRIPT = `(()=>{
+export const INK_SCRIPT = String.raw`(()=>{
 if(window.__ink)return
 const sheets={},jobs=[]
 let timer,last
@@ -45,24 +62,67 @@ const paint=(color)=>{probe.style.color='';probe.style.color=color;return getCom
 const at=(p)=>[p[0]*innerWidth,p[1]*innerHeight]
 const pen=(job,draw)=>{const erase=job.op.layer==='erase';for(const id of erase?['marker','ink']:[job.op.layer]){const s=sheet(id);s.save();s.globalCompositeOperation=erase?'destination-out':'source-over';s.strokeStyle=s.fillStyle=job.color;s.lineWidth=job.op.width;s.lineCap=s.lineJoin='round';s.beginPath();draw(s);s.restore()}}
 const line=(job,a,b)=>pen(job,(s)=>{s.moveTo(a[0],a[1]);s.lineTo(b[0],b[1]);s.stroke()})
-const words=(op)=>{
-const [x,y]=at(op.at),font=op.size+'px "Noteworthy","Bradley Hand",cursive'
-const id=op.key===undefined?undefined:'words-'+op.key
-let shown=id&&document.getElementById(id)
-if(op.live){
-if(!shown){shown=document.body.appendChild(document.createElement('div'));shown.id=id}
-shown.style.cssText='position:fixed;white-space:pre;line-height:1.25;color-scheme:light dark;text-shadow:0 0 3px light-dark(#ffffff,#131720)'
-shown.style.left=x+'px';shown.style.top=y+'px';shown.style.font=font;shown.style.color=op.color
-if(op.background)shown.style.background='color-mix(in srgb,'+op.background+' 40%,transparent)'
-shown.textContent=op.text
-return}
-shown?.remove()
-const s=sheet('ink')
-s.save();s.font=font;s.textBaseline='top';s.lineJoin='round'
-if(op.background){const m=sheet('marker');m.save();m.fillStyle=paint(op.background);m.fillRect(x-3,y-2,s.measureText(op.text).width+6,op.size*1.25+4);m.restore()}
-s.lineWidth=3;s.globalAlpha=.7;s.strokeStyle=paint('light-dark(#ffffff,#131720)');s.strokeText(op.text,x,y)
-s.globalAlpha=1;s.fillStyle=paint(op.color);s.fillText(op.text,x,y)
+const FONT=${JSON.stringify(TEXT_FONT)}
+const graphemes=new Intl.Segmenter(undefined,{granularity:'grapheme'})
+const channels=(color)=>color.match(/[\d.]+/g).map(Number)
+const lettersOn=(color)=>{const [r,g,b]=channels(color).map((c)=>c/255<=.04045?c/255/12.92:((c/255+.055)/1.055)**2.4);return .2126*r+.7152*g+.0722*b>${DARK_LETTERS_FROM}?'#000000':'#ffffff'}
+// A paragraph runs the way its first letter does.
+const rightToLeft=(text)=>/[\p{sc=Arab}\p{sc=Hebr}\p{sc=Syrc}\p{sc=Thaa}\p{sc=Nkoo}\p{sc=Adlm}]/u.test(/\p{L}/u.exec(text)?.[0]??'')
+// Rows break between words, and inside a word only when it alone is too long for one.
+const wrap=(s,text,room)=>{
+const fits=(t)=>s.measureText(t.trimEnd()).width<=room
+const rows=[]
+let row=''
+for(const word of text.match(/ *[^ \u3000]+[ \u3000]*|[ \u3000]+/gu)??[]){
+if(fits(row+word)){row+=word;continue}
+if(row){rows.push(row.trimEnd());row=''}
+if(fits(word)){row=word;continue}
+for(const {segment} of graphemes.segment(word)){
+if(row&&!fits(row+segment)){rows.push(row.trimEnd());row=''}
+row+=segment}}
+if(row.trim())rows.push(row.trimEnd())
+return rows}
+const write=(s,op)=>{
+// Half of a character's two units is not drawn, whether or not the other half is still to come.
+const text=op.text.replace(/\p{Cs}/gu,'')
+const [x,y]=at(op.at),size=op.size
+s.save()
+s.font=size+'px '+FONT
+s.direction=rightToLeft(text)?'rtl':'ltr'
+s.textAlign='left';s.textBaseline='alphabetic'
+const system=op.background==='system'
+const ground=op.background===undefined?undefined:paint(system?'${SYSTEM_GROUND}':op.background)
+const color=paint(op.color??(system?'${SYSTEM_TEXT}':ground?lettersOn(ground):'${liveColor('primary')}'))
+const pad=ground?size*${GROUND_PAD}:0
+const rows=wrap(s,text,innerWidth-x-pad)
+const ascent=s.measureText('x').fontBoundingBoxAscent
+// Words with nothing to see on the screen put nothing there, not even their background: no letter has
+// ink, or all of it lies past an edge.
+const seen=channels(color)[3]!==0&&rows.some((row,i)=>{const m=s.measureText(row),base=y+ascent+i*size*${LINE_PITCH}
+const left=Math.max(0,x-m.actualBoundingBoxLeft),right=Math.min(innerWidth,x+m.actualBoundingBoxRight)
+const top=Math.max(0,base-m.actualBoundingBoxAscent),bottom=Math.min(innerHeight,base+m.actualBoundingBoxDescent)
+return right-left>=1&&bottom-top>=1})
+if(seen){
+if(ground){
+const wide=Math.max(...rows.map((row)=>s.measureText(row).width))+2*pad,tall=rows.length*size*${LINE_PITCH}+2*pad
+const [r,g,b,a=1]=channels(ground),dots=window.devicePixelRatio||1
+s.save()
+s.globalAlpha=a;s.fillStyle='rgb('+r+','+g+','+b+')'
+s.shadowColor='${SHADOW}';s.shadowOffsetY=size*${SHADOW_OFFSET}*dots;s.shadowBlur=size*${SHADOW_BLUR}*dots
+s.beginPath();s.roundRect(x-pad,y-pad,wide,tall,rows.length>1?Math.min(wide/2,tall/2,size):Math.min(wide,tall)/2);s.fill()
 s.restore()}
+s.fillStyle=color
+rows.forEach((row,i)=>s.fillText(row,x,y+ascent+i*size*${LINE_PITCH}))}
+s.restore()}
+// The words still arriving have a canvas to themselves: one command's at a time.
+let arriving
+const wipe=()=>sheet('live').clearRect(0,0,innerWidth,innerHeight)
+const drop=(key)=>{if(key===undefined||key!==arriving)return;arriving=undefined;wipe()}
+const words=(op)=>{
+if(!op.live){drop(op.key);write(sheet('ink'),op);return}
+arriving=op.key
+wipe()
+write(sheet('live'),op)}
 const start=(job)=>{
 const op=job.op
 job.points=op.points.map(at)
@@ -75,7 +135,6 @@ job.next=1
 pen(job,(s)=>{s.arc(job.from[0],job.from[1],op.width/2,0,7);s.fill()})}
 const step=(job,seconds)=>{
 if(job.op.kind==='text'){words(job.op);return seconds}
-if(job.op.kind==='drop'){document.getElementById('words-'+job.op.key)?.remove();return seconds}
 if(!job.points)start(job)
 let room=job.speed*seconds
 while(job.next<job.points.length){
@@ -96,14 +155,21 @@ jobs.shift()
 job.done?.(true)
 if(left!==Infinity)seconds=left}
 if(jobs.length)timer=setTimeout(tick,16)}
-window.__ink=(ops)=>new Promise((done)=>{
+// Words taken back are taken at once, also those still waiting their turn: behind a long stroke they
+// would otherwise be written after they were refused.
+const unwrite=(key)=>{
+for(let i=jobs.length-1;i>=0;i--)if(jobs[i].op.kind==='text'&&jobs[i].op.key===key)jobs.splice(i,1)[0].done?.(false)
+drop(key)}
+window.__ink=(all)=>new Promise((done)=>{
+for(const op of all)if(op.kind==='drop')unwrite(op.key)
+const ops=all.filter((op)=>op.kind!=='drop')
 if(!ops.length)return done(true)
 ops.forEach((op,i)=>jobs.push({op,done:i===ops.length-1?done:undefined}))
 if(!timer){last=performance.now();timer=setTimeout(tick,16)}})
 window.__stopInk=()=>{
 clearTimeout(timer);timer=undefined
 for(const job of jobs.splice(0))job.done?.(false)
-for(const shown of document.querySelectorAll('div[id^="words-"]'))shown.remove()}
+drop(arriving)}
 })()`
 
 /**

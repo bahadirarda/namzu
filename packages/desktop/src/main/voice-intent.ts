@@ -2,7 +2,7 @@ import type { ControlMark } from './control-ink.js'
 import { parseLiveMark } from './live-mark.js'
 import type { DisplayPoint } from './live-screen-point.js'
 import { namedRoute } from './live-screen-session.js'
-import { typedText } from './live-typing.js'
+import { repairJson, typedText } from './live-typing.js'
 import { parseNativeCommand } from './screen-native-commands.js'
 
 /** A voice intent is data. The host decides what the current session permits. */
@@ -86,7 +86,7 @@ export function rejectedLiveIntent(raw: string): RejectedLiveIntent {
 	if (typeof raw !== 'string' || raw.length > 4096) return 'voiceIntentShape'
 	let value: unknown
 	try {
-		value = JSON.parse(raw)
+		value = JSON.parse(repairJson(raw))
 	} catch {
 		return 'voiceIntentJson'
 	}
@@ -146,7 +146,7 @@ export function nativeInText(
 	if (raw.length > 4096 && typedText(raw) === undefined) return
 	let value: unknown
 	try {
-		value = JSON.parse(raw)
+		value = JSON.parse(repairJson(raw))
 	} catch {
 		return
 	}
@@ -166,7 +166,7 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 	if (typeof raw !== 'string' || raw.length > 4096) return
 	let message: unknown
 	try {
-		message = JSON.parse(raw)
+		message = JSON.parse(repairJson(raw))
 	} catch {
 		return
 	}

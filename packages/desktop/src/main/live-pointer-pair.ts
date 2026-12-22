@@ -92,17 +92,20 @@ export function livePointerPair(
 	return { at: { x, y, pixel }, capturedAt, captureNtp }
 }
 
-/** A move's own fields: where it goes and, for a timed one, how long it takes. */
+/** A record without the fields that are null, which the live session leaves out. */
+function present(value: unknown): Record<string, unknown> | undefined {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return
+	return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== null))
+}
+
+/** A move's own fields: where it goes and, for a timed one, how long it takes. Others are ignored, as
+ * the live session ignores them. */
 function moveCommand(update: Record<string, unknown>) {
-	const command = update.command
-	if (
-		!(fields(command, 'type', 'x', 'y') || fields(command, 'type', 'x', 'y', 'ms')) ||
-		command.type !== 'computer.move'
-	)
-		return
+	const command = present(update.command)
+	if (!command || command.type !== 'computer.move') return
 	const ms = moveMilliseconds(command)
 	if (ms === undefined) return
-	return { x: command.x, y: command.y, ms }
+	return { x: present(command.x), y: present(command.y), ms }
 }
 
 /** One axis of a move: an absolute pixel, or with `from` an offset from it. */

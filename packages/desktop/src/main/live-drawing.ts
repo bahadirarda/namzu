@@ -49,6 +49,9 @@ export type LiveDrawing = {
 )
 
 export const MAX_LABEL = 500
+/** The family of every text on the board: the system's own, as in the live session, which on a Mac is San
+ * Francisco and on Windows Segoe UI. */
+export const TEXT_FONT = "system-ui,'Segoe UI',sans-serif"
 const MAX_POINTS = 256
 /** its own default stroke, in points of the display. */
 const STROKE = 2
@@ -110,13 +113,6 @@ const FONTS: Readonly<Record<string, Font>> = {
 }
 const BODY = FONTS.body as Font
 
-function only(value: Record<string, unknown>, required: string[], optional: string[]): boolean {
-	return (
-		required.every((key) => Object.hasOwn(value, key)) &&
-		Object.keys(value).every((key) => required.includes(key) || optional.includes(key))
-	)
-}
-
 function record(value: unknown): value is Record<string, unknown> {
 	return !!value && typeof value === 'object' && !Array.isArray(value)
 }
@@ -138,7 +134,7 @@ export function liveColor(value: unknown): string | undefined {
 
 function style(value: unknown): Style | undefined {
 	if (value === undefined || value === null) return {}
-	if (!record(value) || !only(value, [], ['color', 'fill', 'stroke', 'width', 'text_style'])) return
+	if (!record(value)) return
 	const result: { -readonly [K in keyof Style]: Style[K] } = {}
 	for (const key of ['color', 'fill', 'stroke'] as const) {
 		if (value[key] === undefined || value[key] === null) continue
@@ -185,7 +181,8 @@ export function previewLiveLabel(
 	return drawing && !('invalid' in drawing) ? drawing : undefined
 }
 
-/** Undefined when the command does not draw. */
+/** Undefined when the command does not draw. As the live session decodes a command, a field it does not know
+ * is ignored. */
 export function parseLiveDrawing(
 	command: Record<string, unknown>,
 ): LiveDrawing | { readonly invalid: string } | undefined {
@@ -200,7 +197,6 @@ export function parseLiveDrawing(
 		type !== 'computer.label'
 	)
 		return
-	const optional = ['style', 'drawing_id']
 	const named = command.drawing_id
 	if (
 		named !== undefined &&
@@ -216,11 +212,8 @@ export function parseLiveDrawing(
 		const from = point(command.from)
 		const to = point(command.to)
 		const panel = shape === 'platter'
-		if (
-			!only(command, ['type', 'from', 'to'], panel ? [...optional, 'radius'] : optional) ||
-			!from ||
-			!to
-		)
+		// Only a panel has corners to round: the live session refuses a radius on any other shape.
+		if (!from || !to || (!panel && command.radius !== undefined && command.radius !== null))
 			return invalid
 		const flat = from[0] === to[0]
 		const level = from[1] === to[1]
@@ -232,12 +225,7 @@ export function parseLiveDrawing(
 	}
 	if (type === 'computer.polyline') {
 		const { points: given } = command
-		if (
-			!only(command, ['type', 'points'], optional) ||
-			!Array.isArray(given) ||
-			given.length > MAX_POINTS
-		)
-			return invalid
+		if (!Array.isArray(given) || given.length > MAX_POINTS) return invalid
 		const points = given.map(point)
 		const first = points[0]
 		if (!first || !points.some((p) => p && (p[0] !== first[0] || p[1] !== first[1]))) return invalid
@@ -246,7 +234,7 @@ export function parseLiveDrawing(
 	}
 	if (type === 'computer.label') {
 		const at = point(command.at)
-		if (!only(command, ['type', 'at', 'text'], optional) || !at) return invalid
+		if (!at) return invalid
 		if (typeof command.text !== 'string') return { invalid: 'A label needs text.' }
 		const text = command.text
 			.replace(/\[\[sf:[a-zA-Z0-9.-]+\]\]/gu, '')
@@ -262,13 +250,9 @@ export function parseLiveDrawing(
 	const { radius } = command
 	if (!center || typeof radius !== 'number' || !Number.isFinite(radius) || radius <= 0)
 		return invalid
-	if (type === 'computer.circle')
-		return only(command, ['type', 'center', 'radius'], optional)
-			? { ...base, kind: 'circle', center, radius }
-			: invalid
+	if (type === 'computer.circle') return { ...base, kind: 'circle', center, radius }
 	const { start_degrees: start, end_degrees: end } = command
 	if (
-		!only(command, ['type', 'center', 'radius', 'start_degrees', 'end_degrees'], optional) ||
 		typeof start !== 'number' ||
 		typeof end !== 'number' ||
 		!Number.isFinite(start) ||
@@ -277,6 +261,12 @@ export function parseLiveDrawing(
 	)
 		return invalid
 	return { ...base, kind: 'arc', center, radius, start, end }
+}
+
+/** A paragraph runs the way its first letter does. */
+function rightToLeft(text: string): boolean {
+	const first = /\p{L}/u.exec(text)?.[0] ?? ''
+	return /[\p{sc=Arab}\p{sc=Hebr}\p{sc=Syrc}\p{sc=Thaa}\p{sc=Nkoo}\p{sc=Adlm}]/u.test(first)
 }
 
 function escapeText(text: string): string {
@@ -403,22 +393,17 @@ export function liveDrawingSvg(
 			const [left, top] = at(drawing.at)
 			const font = look.font ?? BODY
 			// The point is the top left corner and stays it while the words arrive: as in the live session a line
-			// does not wrap and nothing moves the label.
+			// does not wrap and nothing moves the label. Its letters have no outline or shadow.
 			const paint = look.color ?? LABEL
-			const edge =
-				paint === LABEL
-					? either('#ffffff', '#131720')
-					: paint === COLORS.black
-						? '#ffffff'
-						: '#131720'
-			const rows = drawing.text
+			// Each line is a paragraph of its own. One read from right to left ends where it begins on the
+			// screen: at the same corner.
+			return drawing.text
 				.split('\n')
-				.map(
-					(line, i) =>
-						`<tspan x="${left}" y="${n(top + i * font.line + font.line * 0.78)}">${escapeText(line)}</tspan>`,
-				)
+				.map((line, i) => {
+					const turned = rightToLeft(line) ? ' direction="rtl" text-anchor="end"' : ''
+					return `<text font-family="${TEXT_FONT}" font-size="${font.size}" font-weight="${font.weight}" ${css({ fill: paint })}${turned} xml:space="preserve"><tspan x="${left}" y="${n(top + i * font.line + font.line * 0.78)}">${escapeText(line)}</tspan></text>`
+				})
 				.join('')
-			return `<text font-family="system-ui,sans-serif" font-size="${font.size}" font-weight="${font.weight}" ${css({ fill: paint, stroke: edge })} stroke-opacity=".7" stroke-width="3" stroke-linejoin="round" paint-order="stroke" xml:space="preserve">${rows}</text>`
 		}
 	}
 }
