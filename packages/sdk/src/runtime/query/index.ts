@@ -668,6 +668,14 @@ export interface QueryParams {
 	 */
 	outsideRootRefusal?: string
 	/**
+	 * Asked at every call of an `outsideRootAccess: 'review'` turn, when it is
+	 * prepared and again before it runs: true refuses a call that reaches
+	 * outside the roots, with `outsideRootRefusal`, without asking anybody and
+	 * even after an approval. For a host whose person may withdraw that access
+	 * while the turn runs. It only refuses; it never grants.
+	 */
+	outsideRootRefused?: () => boolean
+	/**
 	 * Whether a call may ask to run outside the turn's sandbox (the shipped
 	 * `bash` tool's `dangerously_disable_sandbox`).
 	 *
@@ -1773,6 +1781,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 				...(scratchpadDirectory ? { scratchpadDirectory } : {}),
 				...(params.outsideRootAccess ? { outsideRootAccess: params.outsideRootAccess } : {}),
 				...(params.outsideRootRefusal ? { outsideRootRefusal: params.outsideRootRefusal } : {}),
+				...(params.outsideRootRefused ? { outsideRootRefused: params.outsideRootRefused } : {}),
 				...(params.sandboxEscape ? { sandboxEscape: params.sandboxEscape } : {}),
 				...(params.sandboxExcludedCommands?.length
 					? { sandboxExcludedCommands: params.sandboxExcludedCommands }

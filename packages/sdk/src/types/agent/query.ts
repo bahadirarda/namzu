@@ -84,6 +84,8 @@ export interface QueryAgentConfig extends BaseAgentConfig {
 	outsideRootAccess?: 'refuse' | 'review'
 	/** See {@link QueryParams.outsideRootRefusal}. */
 	outsideRootRefusal?: string
+	/** See {@link QueryParams.outsideRootRefused}. */
+	outsideRootRefused?: () => boolean
 	/** See {@link QueryParams.sandboxEscape}. Default `'refuse'`. */
 	sandboxEscape?: 'refuse' | 'review'
 	/** See {@link QueryParams.sandboxExcludedCommands}. */
