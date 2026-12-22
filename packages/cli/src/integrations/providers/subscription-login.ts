@@ -10,11 +10,15 @@
  *
  * ## The flow
  *
- * Authorization code with PKCE (RFC 7636, S256), redirected to the platform
- * callback registered for the owner client's public identity. The operator
- * copies the code — or the whole finished address — back to the initiating
- * surface. This flow deliberately does not invent a localhost redirect: the
- * authorization server rejects an unregistered callback before sign-in.
+ * Authorization code with PKCE (RFC 7636, S256). Two redirects:
+ *
+ * - `loopback`: the browser returns to a listener on this machine
+ *   (`loopback-callback.ts`), and a paste of the address or code works beside it.
+ *   Whether the authorization server accepts this address for this client is
+ *   not proven, so every surface that uses it keeps the second way one key away.
+ * - otherwise: the platform callback registered for the owner client's public
+ *   identity, which shows a code the operator copies back. Used over SSH,
+ *   without a terminal, with `--no-browser`, and by choice.
  *
  * ## What never happens here
  *
@@ -25,7 +29,7 @@
  * login leaves no partial credential behind.
  */
 
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 
 import { writeStoredSubscriptionCredential } from '../credentials/index.js'
 import { credentialWorkFolder, credentialsPath } from './credential-store.js'
@@ -38,6 +42,12 @@ import {
 	OAUTH_TOKEN_URL,
 } from './identity.js'
 import type { AgentOAuthCredential } from './keychain.js'
+import {
+	type BrowserAttempt,
+	browserAttempt,
+	listenForCallback,
+	sameState,
+} from './loopback-callback.js'
 import { clearPendingLogin, readPendingLogin, writePendingLogin } from './pending-login.js'
 import { PROVIDER_REGISTRY } from './registry.js'
 import { reportStoreFailure, requireSignInStorage } from './store-failure.js'
@@ -64,6 +74,8 @@ export interface SubscriptionLogin {
 	 * minutes so a later `namzu auth login claude --code` can finish it. Returns the path.
 	 */
 	savePending?(): string
+	/** Set when the browser returns to this machine by itself; absent for the code page. */
+	readonly browser?: BrowserAttempt<LoginOutcome>
 	/** Withdraw the attempt. Safe to call twice, and safe to call after success. */
 	cancel(): void
 }
@@ -75,6 +87,10 @@ export interface SubscriptionLoginOptions {
 	readonly fetch?: typeof fetch
 	/** Authority of the surface that started this attempt. */
 	readonly signal?: AbortSignal
+	/** Return to a listener on this machine instead of the code page, when one can start. */
+	readonly loopback?: boolean
+	/** How long the listener waits; the default is ten minutes. */
+	readonly timeoutMs?: number
 }
 
 /**
@@ -113,12 +129,21 @@ export async function beginSubscriptionLogin(
 	// 32 bytes, like the verifier: the sign-in endpoint refuses a shorter state as an invalid request.
 	const state = base64Url(randomBytes(32))
 
-	const redirectUri = MANUAL_REDIRECT_URI
+	const listener = options.loopback
+		? await listenForCallback({
+				ports: [0],
+				path: '/callback',
+				state,
+				signal: attemptSignal,
+				...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+			})
+		: null
+	const redirectUri = listener ? `http://localhost:${listener.port}/callback` : MANUAL_REDIRECT_URI
 
 	let settled = false
 	const exchangeOnce = async (code: string, seenState: string): Promise<LoginOutcome> => {
 		if (settled) return { ok: false, reason: 'This login was already completed.' }
-		if (!constantTimeEquals(seenState, state)) {
+		if (!sameState(seenState, state)) {
 			return {
 				ok: false,
 				reason:
@@ -129,9 +154,25 @@ export async function beginSubscriptionLogin(
 		return exchange(code, state, verifier, redirectUri, exchangeOptions)
 	}
 
+	const browser = listener
+		? browserAttempt<LoginOutcome>({
+				listener,
+				state,
+				signal: attemptSignal,
+				parse: parsePastedInput,
+				exchange: (code) => exchangeOnce(code, state),
+				failed: (reason) => ({ ok: false, reason }),
+			})
+		: undefined
+	const cancel = () => {
+		cancelController.abort(new Error('The sign-in attempt was cancelled.'))
+		listener?.close()
+	}
+
 	return {
 		url: authorizeUrl(challenge, state, redirectUri),
 		redirectUri,
+		...(browser ? { browser } : {}),
 		completeWithPastedCode: async (input) => {
 			const parsed = parsePastedInput(input)
 			if (!parsed.code) {
@@ -143,11 +184,17 @@ export async function beginSubscriptionLogin(
 			}
 			return exchangeOnce(parsed.code, parsed.state ?? state)
 		},
-		savePending: () =>
-			writePendingLogin({ verifier, state, redirectUri, createdAt: Date.now() }, options.home),
-		cancel: () => {
-			cancelController.abort(new Error('The sign-in attempt was cancelled.'))
-		},
+		// A loopback address is dead once this process is gone, so only the code page is kept.
+		...(listener
+			? {}
+			: {
+					savePending: () =>
+						writePendingLogin(
+							{ verifier, state, redirectUri, createdAt: Date.now() },
+							options.home,
+						),
+				}),
+		cancel,
 	}
 }
 
@@ -187,7 +234,7 @@ export async function completePendingSubscriptionLogin(
 		}
 	}
 	const { pending } = read
-	if (parsed.state !== undefined && !constantTimeEquals(parsed.state, pending.state)) {
+	if (parsed.state !== undefined && !sameState(parsed.state, pending.state)) {
 		return {
 			ok: false,
 			reason:
@@ -439,21 +486,6 @@ export function parsePastedInput(input: string): {
 	// (a sentence, a wrapped line) rather than posting it.
 	if (/\s/.test(value)) return {}
 	return { code: value }
-}
-
-/**
- * Compare two opaque values without leaking their relationship through timing.
- *
- * `state` is compared, not a secret, so this is belt-and-braces — but the
- * cheap version of this comparison is `===`, and `===` on strings of equal
- * length is the shape that teaches the next person to write it for the
- * verifier too.
- */
-function constantTimeEquals(a: string, b: string): boolean {
-	const left = Buffer.from(a, 'utf8')
-	const right = Buffer.from(b, 'utf8')
-	if (left.length !== right.length) return false
-	return timingSafeEqual(left, right)
 }
 
 function base64Url(bytes: Buffer): string {

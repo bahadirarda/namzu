@@ -29,6 +29,8 @@ export interface CodexDeviceLoginOptions {
 	readonly signal?: AbortSignal
 	readonly authOrigin?: string
 	readonly pollTimeoutMs?: number
+	/** A short note while the wait is having trouble, `null` when it is well again. */
+	readonly onTrouble?: (note: string | null) => void
 }
 
 interface UserCodeResponse {
@@ -138,17 +140,37 @@ async function delay(ms: number, signal: AbortSignal): Promise<void> {
 	}
 }
 
-async function complete(
+/** One check of whether the code was approved may take this long. */
+const POLL_LIMIT_MS = 20_000
+/** Added to the pause after `slow_down` or 429, and after each failed check. */
+const PAUSE_STEP_MS = 5_000
+const MAX_BACKOFF_MS = 30_000
+
+type Poll =
+	| { readonly kind: 'approved'; readonly body: Record<string, unknown> }
+	| { readonly kind: 'pending'; readonly slower?: boolean }
+	| { readonly kind: 'trouble'; readonly note: string; readonly slower?: boolean }
+	| { readonly kind: 'refused'; readonly status: number }
+
+/** The service's short error code. Read to decide, never shown. */
+async function errorCode(response: Response, signal: AbortSignal): Promise<unknown> {
+	try {
+		const error = (await parseJson(response, signal)).error
+		return asRecord(error)?.code ?? error
+	} catch {
+		return undefined
+	}
+}
+
+/** Ask once. Asking again is harmless, so anything passing keeps the wait alive. */
+async function poll(
 	code: UserCodeResponse,
-	options: CodexDeviceLoginOptions,
+	fetchFn: typeof fetch,
+	origin: string,
 	signal: AbortSignal,
-): Promise<CodexDeviceLoginOutcome> {
-	const fetchFn = options.fetch ?? globalThis.fetch
-	const origin = (options.authOrigin ?? CODEX_AUTH_ORIGIN).replace(/\/$/, '')
-	const deadlineAt = Date.now() + (options.pollTimeoutMs ?? 15 * 60_000)
-	let authorization: Record<string, unknown> | null = null
-	while (Date.now() < deadlineAt) {
-		signal.throwIfAborted()
+): Promise<Poll> {
+	const bounded = AbortSignal.any([signal, AbortSignal.timeout(POLL_LIMIT_MS)])
+	try {
 		const response = await withSignal(
 			fetchFn(`${origin}/api/accounts/deviceauth/token`, {
 				method: 'POST',
@@ -160,24 +182,168 @@ async function complete(
 					device_auth_id: code.deviceAuthId,
 					user_code: code.userCode,
 				}),
-				signal,
+				signal: bounded,
 			}),
-			signal,
+			bounded,
 		)
-		if (response.ok) {
-			authorization = await parseJson(response, signal)
-			break
+		if (response.ok) return { kind: 'approved', body: await parseJson(response, bounded) }
+		const status = response.status
+		const named = await errorCode(response, bounded)
+		if (status === 429) {
+			return { kind: 'trouble', note: 'ChatGPT asked Namzu to slow down.', slower: true }
 		}
-		if (response.status !== 403 && response.status !== 404) {
+		if (named === 'slow_down') return { kind: 'pending', slower: true }
+		if (status === 403 || status === 404 || named === 'deviceauth_authorization_pending') {
+			return { kind: 'pending' }
+		}
+		if (status === 408 || status >= 500) {
+			return { kind: 'trouble', note: 'ChatGPT is having problems just now.' }
+		}
+		return { kind: 'refused', status }
+	} catch {
+		signal.throwIfAborted()
+		return { kind: 'trouble', note: 'ChatGPT could not be reached just now.' }
+	}
+}
+
+/**
+ * Exchange an authorization code for a sign-in and store it. Sent once: the code
+ * is single use, so a failed exchange is never repeated.
+ */
+export async function redeemCodexCode(grant: {
+	readonly code: string
+	readonly verifier: string
+	readonly redirectUri: string
+	readonly origin: string
+	readonly signal: AbortSignal
+	readonly fetch?: typeof fetch
+	readonly home?: string
+}): Promise<CodexDeviceLoginOutcome> {
+	const { signal } = grant
+	const limit = AbortSignal.timeout(START_LIMIT_MS)
+	const bounded = AbortSignal.any([signal, limit])
+	try {
+		const form = new URLSearchParams({
+			grant_type: 'authorization_code',
+			code: grant.code,
+			redirect_uri: grant.redirectUri,
+			client_id: CODEX_OAUTH_CLIENT_ID,
+			code_verifier: grant.verifier,
+		})
+		const exchanged = await withSignal(
+			(grant.fetch ?? globalThis.fetch)(`${grant.origin}/oauth/token`, {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/x-www-form-urlencoded',
+					accept: 'application/json',
+				},
+				body: form.toString(),
+				signal: bounded,
+			}),
+			bounded,
+		)
+		if (!exchanged.ok) {
 			return {
 				ok: false,
-				reason:
-					response.status === 408 || response.status === 429 || response.status >= 500
-						? 'ChatGPT is busy or having problems just now. Nothing was stored. Try again in a minute.'
-						: `The Codex device sign-in was refused (HTTP ${response.status}). Nothing was stored.`,
+				reason: `The Codex token exchange was refused (HTTP ${exchanged.status}). Nothing was stored.`,
 			}
 		}
-		await delay(code.intervalMs, signal)
+		const tokens = await parseJson(exchanged, bounded)
+		const accessToken = tokens.access_token
+		const refreshToken = tokens.refresh_token
+		const credential =
+			typeof accessToken === 'string'
+				? codexCredentialFromTokens({
+						accessToken,
+						...(typeof refreshToken === 'string' ? { refreshToken } : {}),
+					})
+				: null
+		if (!credential) {
+			return {
+				ok: false,
+				reason: 'The Codex token exchange did not identify an account. Nothing was stored.',
+			}
+		}
+		signal.throwIfAborted()
+		try {
+			const storedAt = writeStoredCodexCredential(credential, grant.home)
+			return { ok: true, credential, storedAt }
+		} catch (error) {
+			return {
+				ok: false,
+				reason: reportStoreFailure(error, {
+					sign: 'chatgpt',
+					folder: credentialWorkFolder(credentialsPath(grant.home)),
+					lead: 'Signed in to Codex',
+				}),
+			}
+		}
+	} catch (error) {
+		return failedSignIn(error, signal, limit)
+	}
+}
+
+function failedSignIn(
+	error: unknown,
+	signal: AbortSignal,
+	limit?: AbortSignal,
+): CodexDeviceLoginOutcome {
+	if (signal.aborted) {
+		return { ok: false, reason: 'The Codex sign-in was cancelled. Nothing was stored.' }
+	}
+	if (limit?.aborted) {
+		return {
+			ok: false,
+			reason: 'ChatGPT did not answer in time. Nothing was stored. Check your connection.',
+		}
+	}
+	return {
+		ok: false,
+		reason:
+			error instanceof TypeError
+				? 'Namzu lost the connection to ChatGPT while signing in. Nothing was stored. Check your connection and try again.'
+				: 'ChatGPT sent an answer Namzu could not use. Nothing was stored.',
+	}
+}
+
+async function complete(
+	code: UserCodeResponse,
+	options: CodexDeviceLoginOptions,
+	signal: AbortSignal,
+): Promise<CodexDeviceLoginOutcome> {
+	const fetchFn = options.fetch ?? globalThis.fetch
+	const origin = (options.authOrigin ?? CODEX_AUTH_ORIGIN).replace(/\/$/, '')
+	const deadlineAt = Date.now() + (options.pollTimeoutMs ?? 15 * 60_000)
+	let authorization: Record<string, unknown> | null = null
+	let slowed = 0
+	let backoff = 0
+	let troubled = false
+	while (Date.now() < deadlineAt) {
+		signal.throwIfAborted()
+		const answer = await poll(code, fetchFn, origin, signal)
+		if (answer.kind === 'approved') {
+			authorization = answer.body
+			break
+		}
+		if (answer.kind === 'refused') {
+			return {
+				ok: false,
+				reason: `The Codex device sign-in was refused (HTTP ${answer.status}). Nothing was stored.`,
+			}
+		}
+		if (answer.slower) slowed += PAUSE_STEP_MS
+		if (answer.kind === 'trouble') {
+			if (!answer.slower) backoff = Math.min(backoff + PAUSE_STEP_MS, MAX_BACKOFF_MS)
+			troubled = true
+			options.onTrouble?.(`${answer.note} Still waiting; the code stays valid.`)
+		} else {
+			backoff = 0
+			if (troubled) options.onTrouble?.(null)
+			troubled = false
+		}
+		const left = deadlineAt - Date.now()
+		if (left <= 0) break
+		await delay(Math.min(code.intervalMs + slowed + backoff, left), signal)
 	}
 	if (!authorization) {
 		return {
@@ -198,63 +364,15 @@ async function complete(
 			reason: 'The Codex device sign-in returned no exchange code. Nothing was stored.',
 		}
 	}
-
-	const redirectUri = `${origin}/deviceauth/callback`
-	const form = new URLSearchParams({
-		grant_type: 'authorization_code',
+	return redeemCodexCode({
 		code: authorizationCode,
-		redirect_uri: redirectUri,
-		client_id: CODEX_OAUTH_CLIENT_ID,
-		code_verifier: verifier,
-	})
-	const exchanged = await withSignal(
-		fetchFn(`${origin}/oauth/token`, {
-			method: 'POST',
-			headers: {
-				'content-type': 'application/x-www-form-urlencoded',
-				accept: 'application/json',
-			},
-			body: form.toString(),
-			signal,
-		}),
+		verifier,
+		redirectUri: `${origin}/deviceauth/callback`,
+		origin,
 		signal,
-	)
-	if (!exchanged.ok) {
-		return {
-			ok: false,
-			reason: `The Codex token exchange was refused (HTTP ${exchanged.status}). Nothing was stored.`,
-		}
-	}
-	const tokens = await parseJson(exchanged, signal)
-	const accessToken = tokens.access_token
-	const refreshToken = tokens.refresh_token
-	const credential =
-		typeof accessToken === 'string'
-			? codexCredentialFromTokens({
-					accessToken,
-					...(typeof refreshToken === 'string' ? { refreshToken } : {}),
-				})
-			: null
-	if (!credential) {
-		return {
-			ok: false,
-			reason: 'The Codex token exchange did not identify an account. Nothing was stored.',
-		}
-	}
-	signal.throwIfAborted()
-	try {
-		const storedAt = writeStoredCodexCredential(credential, options.home)
-		return { ok: true, credential, storedAt }
-	} catch (error) {
-		return {
-			ok: false,
-			reason: reportStoreFailure(error, {
-				sign: 'chatgpt',
-				folder: credentialWorkFolder(credentialsPath(options.home)),
-				lead: 'Signed in to Codex',
-			}),
-		}
-	}
+		fetch: fetchFn,
+		...(options.home === undefined ? {} : { home: options.home }),
+	})
 }
 
 export async function beginCodexDeviceLogin(
@@ -271,21 +389,9 @@ export async function beginCodexDeviceLogin(
 		url: `${origin}/codex/device`,
 		userCode: userCode.userCode,
 		waitForCompletion: () => {
-			completion ??= complete(userCode, options, signal).catch((error) => {
-				if (signal.aborted) {
-					return {
-						ok: false,
-						reason: 'The Codex sign-in was cancelled. Nothing was stored.',
-					}
-				}
-				return {
-					ok: false,
-					reason:
-						error instanceof TypeError
-							? 'Namzu lost the connection to ChatGPT while signing in. Nothing was stored. Check your connection and try again.'
-							: 'ChatGPT sent an answer Namzu could not use. Nothing was stored.',
-				}
-			})
+			completion ??= complete(userCode, options, signal).catch((error) =>
+				failedSignIn(error, signal),
+			)
 			return completion
 		},
 		cancel: () => owner.abort(new Error('The Codex sign-in attempt was cancelled.')),

@@ -283,8 +283,11 @@ import { canSelectModel, hasApiCredential } from '../integrations/providers/acce
 import { readCodexCredentialFile } from '../integrations/providers/harness-credentials.js'
 import {
 	type ApiKeyLogoutTarget,
+	type CodexBrowserLogin,
 	type CodexDeviceLogin,
+	type CodexDeviceLoginOutcome,
 	type DetectedProvider,
+	type LoginOutcome,
 	PROVIDER_REGISTRY,
 	type Preferences,
 	type ProviderChoice,
@@ -294,6 +297,7 @@ import {
 	apiKeysPath,
 	automaticChoice,
 	automaticKind,
+	beginCodexBrowserLogin,
 	beginCodexDeviceLogin,
 	beginSubscriptionLogin,
 	clearAllStoredApiKeys,
@@ -307,6 +311,7 @@ import {
 	describeAutomaticChoice,
 	googleApiKeyPath,
 	isApiKeyLogoutTarget,
+	isRemoteShell,
 	listStoredApiKeyProviders,
 	m365CredentialPath,
 	parsePastedInput,
@@ -766,15 +771,18 @@ import {
 	settledBeforeStreaming,
 } from './live-window.js'
 import {
+	type SignInView,
+	codexBrowserView,
+	codexCodeView,
 	describeAllCredentialsLogout,
 	describeApiKeyLogout,
 	describeBorrowedAgain,
-	describeCodexDeviceLoginStart,
 	describeLoginOutcome,
-	describeLoginStart,
 	describeM365Logout,
 	describeProviderLogout,
+	describeSignInCopy,
 	describeSignedIn,
+	subscriptionSignInView,
 } from './login-prompt.js'
 import { memoryCuratedRow } from './memory-curated-row.js'
 import { type UsedMemory, memoryUsedRow, mergeUsedMemories } from './memory-used-row.js'
@@ -3842,7 +3850,7 @@ function AppBody({
 	 * which the code that comes back cannot be exchanged for anything.
 	 */
 	const loginRef = useRef<SubscriptionLogin | null>(null)
-	const codexLoginRef = useRef<CodexDeviceLogin | null>(null)
+	const codexLoginRef = useRef<CodexDeviceLogin | CodexBrowserLogin | null>(null)
 	const loginAbortCleanupRef = useRef<(() => void) | null>(null)
 	/** Revokes automatic first-run construction when this App no longer exists. */
 	const [appLifetime] = useState(() => new AbortController())
@@ -8448,6 +8456,12 @@ function AppBody({
 		],
 	)
 
+	const copySignIn = useCallback(
+		async (text: string, what: 'address' | 'code') =>
+			describeSignInCopy(await clipboard.copy(text), what),
+		[clipboard],
+	)
+
 	/**
 	 * Sign in to a subscription without leaving namzu.
 	 *
@@ -8511,26 +8525,80 @@ function AppBody({
 	 * Separate from `startOrFinishLogin` for one reason, and it is the reason
 	 * the sign-in was unreachable in the first place: during this phase the
 	 * picker replaces the transcript, so `pushMessage` writes to a surface
-	 * nobody can see. Everything this path says goes into `pickerNotice`, which
-	 * the picker renders.
+	 * nobody can see. What the person needs during the wait goes through `show`;
+	 * how it ended goes into `pickerNotice`, which the picker renders.
 	 *
-	 * The registered browser callback shows a code rather than returning to a
-	 * local listener. The picker therefore owns the matching paste field; sending a
-	 * first-run operator to another terminal would make the sign-in technically
-	 * started here but impossible to finish on the screen that started it.
+	 * On a local terminal the browser returns here by itself, with a paste field
+	 * open beside it. Over SSH, with no browser to start, or on tab, one service shows
+	 * a code to paste and the other takes a one-time code.
 	 */
 	const startLoginFromPicker = useCallback(
 		async (
 			provider: SubscriptionProviderId,
 			signal: AbortSignal,
+			attempt: { readonly useCode: boolean; readonly show: (view: SignInView) => void },
 		): Promise<'awaiting-input' | 'finished' | 'failed'> => {
 			if (signal.aborted) return 'failed'
 			cancelPendingLogin()
 			setPickerSignIn(null)
+			setPickerNotice(null)
+			const local = !attempt.useCode && !isRemoteShell()
+			const conclude = async (
+				outcome: LoginOutcome | CodexDeviceLoginOutcome,
+				signedIn: 'anthropic' | 'codex',
+			): Promise<'finished'> => {
+				setPickerNotice(
+					describeLoginOutcome(outcome, { again: 'To try again, choose that sign-in again.' }),
+				)
+				if (outcome.ok) {
+					setPickerInitialView('providers')
+					await runProbeRef.current?.({ signal, signedIn })
+				}
+				return 'finished'
+			}
 			if (provider === 'codex') {
+				if (local) {
+					let browser: CodexBrowserLogin
+					try {
+						browser = await beginCodexBrowserLogin({ signal })
+					} catch (error) {
+						if (!signal.aborted) {
+							setPickerNotice(explainFailure(error, 'Could not start Codex sign-in.'))
+						}
+						return 'failed'
+					}
+					if (signal.aborted) {
+						browser.cancel()
+						return 'failed'
+					}
+					const browserOpened = openInBrowser(browser.url)
+					// With no browser to start on this machine, the one-time code is the way.
+					if (!browserOpened) browser.cancel()
+					else {
+						codexLoginRef.current = browser
+						const view = codexBrowserView({
+							url: browser.url,
+							browserOpened,
+							listening: browser.browser.listening,
+						})
+						attempt.show(view)
+						void browser.browser.received.then(() => attempt.show({ ...view, finishing: true }))
+						const outcome = await browser.browser.completion
+						if (codexLoginRef.current !== browser || signal.aborted) return 'failed'
+						codexLoginRef.current = null
+						browser.cancel()
+						return conclude(outcome, 'codex')
+					}
+				}
+				let view: SignInView | undefined
 				let start: CodexDeviceLogin
 				try {
-					start = await beginCodexDeviceLogin({ signal })
+					start = await beginCodexDeviceLogin({
+						signal,
+						onTrouble: (note) => {
+							if (view) attempt.show(note ? { ...view, note } : view)
+						},
+					})
 				} catch (error) {
 					if (!signal.aborted) {
 						setPickerNotice(explainFailure(error, 'Could not start Codex sign-in.'))
@@ -8542,29 +8610,32 @@ function AppBody({
 					return 'failed'
 				}
 				codexLoginRef.current = start
-				setPickerNotice(
-					describeCodexDeviceLoginStart({
-						url: start.url,
-						userCode: start.userCode,
-						browserOpened: openInBrowser(start.url),
-					}),
-				)
+				view = codexCodeView({
+					url: start.url,
+					userCode: start.userCode,
+					browserOpened: openInBrowser(start.url),
+				})
+				attempt.show(view)
 				const outcome = await start.waitForCompletion()
 				if (codexLoginRef.current !== start || signal.aborted) return 'failed'
 				codexLoginRef.current = null
 				start.cancel()
-				setPickerNotice(
-					describeLoginOutcome(outcome, { again: 'To try again, choose that sign-in again.' }),
-				)
-				if (outcome.ok) {
-					setPickerInitialView('providers')
-					await runProbeRef.current?.({ signal, signedIn: 'codex' })
-				}
-				return 'finished'
+				return conclude(outcome, 'codex')
 			}
 			let start: SubscriptionLogin
+			let browserOpened: boolean
 			try {
-				start = await beginSubscriptionLogin({ signal })
+				start = await beginSubscriptionLogin({ signal, loopback: local })
+				if (signal.aborted) {
+					start.cancel()
+					return 'failed'
+				}
+				browserOpened = openInBrowser(start.url)
+				// With no browser to start on this machine, the code page is the way.
+				if (start.browser && !browserOpened) {
+					start.cancel()
+					start = await beginSubscriptionLogin({ signal })
+				}
 			} catch (err) {
 				if (signal.aborted) return 'failed'
 				setPickerNotice(explainFailure(err, 'Could not start a sign-in.'))
@@ -8587,25 +8658,39 @@ function AppBody({
 				cancelForPicker()
 				return 'failed'
 			}
-			setPickerNotice(
-				describeLoginStart({
-					url: start.url,
-					browserOpened: openInBrowser(start.url),
-					completionHint: 'paste it below and press enter',
-				}),
-			)
-			return 'awaiting-input'
+			const view = subscriptionSignInView({
+				url: start.url,
+				browserOpened,
+				returns: start.browser !== undefined,
+			})
+			attempt.show(view)
+			// The code page ends through the paste field: `finishLoginFromPicker`.
+			if (!start.browser) return 'awaiting-input'
+			void start.browser.received.then(() => attempt.show({ ...view, finishing: true }))
+			const outcome = await start.browser.completion
+			if (loginRef.current !== start || signal.aborted) return 'failed'
+			loginRef.current = null
+			cleanup()
+			loginAbortCleanupRef.current = null
+			start.cancel()
+			return conclude(outcome, 'anthropic')
 		},
 		[cancelPendingLogin],
 	)
 
 	const finishLoginFromPicker = useCallback(
-		async (pasted: string, signal: AbortSignal): Promise<'retry' | 'finished'> => {
+		async (pasted: string, signal: AbortSignal): Promise<'retry' | 'finished' | 'submitted'> => {
+			// A sign-in waiting on the browser takes the paste too, and ends where it started.
+			const waiting = codexLoginRef.current
+			if (waiting && 'browser' in waiting) {
+				return waiting.browser.submit(pasted) ? 'submitted' : 'retry'
+			}
 			const pending = loginRef.current
 			if (!pending) {
 				setPickerNotice('There is no Claude sign-in waiting for this code. Start it again.')
 				return 'finished'
 			}
+			if (pending.browser) return pending.browser.submit(pasted) ? 'submitted' : 'retry'
 			if (!parsePastedInput(pasted).code) {
 				setPickerNotice(
 					'That does not contain an authorization code. Paste the whole finished address, or the code Claude showed.',
@@ -22297,6 +22382,7 @@ function AppBody({
 							onCredential={handleTypedCredential}
 							onLogin={startLoginFromPicker}
 							onLoginComplete={finishLoginFromPicker}
+							onCopySignIn={copySignIn}
 							keyEntryFor={keyEntryFor}
 							startSignInFor={pickerSignIn}
 							notice={pickerNotice}

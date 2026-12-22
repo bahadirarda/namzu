@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { render } from 'ink-testing-library'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { MarkdownMemoryStore, type Message } from '@namzu/sdk'
 import {
@@ -2533,6 +2533,11 @@ describe('subscription selection from the ready TUI', () => {
 	)
 
 	it('routes /login through the Claude-or-Codex picker and starts the chosen device flow', async () => {
+		// The one-time code is the way over SSH; a local terminal signs in through the browser.
+		vi.stubEnv('SSH_CONNECTION', 'client server')
+		onTestFinished(() => {
+			vi.unstubAllEnvs()
+		})
 		const cancel = vi.fn()
 		let ownedSignal: AbortSignal | undefined
 		beginCodexLogin = async (options = {}) => {

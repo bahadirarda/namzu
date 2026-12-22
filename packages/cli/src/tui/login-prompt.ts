@@ -13,6 +13,7 @@
  * protocol layer, and the success arm is handed a path, not a credential.
  */
 
+import type { CopyOutcome } from '../integrations/clipboard/copy.js'
 import type { LoginOutcome } from '../integrations/providers/index.js'
 
 /**
@@ -70,6 +71,111 @@ export function describeCodexDeviceLoginStart(start: {
 		`  ${start.userCode}`,
 		'',
 		'Continue only if you started this sign-in in Namzu. The code expires after 15 minutes.',
+		DEVICE_CODE_MAY_NEED_ENABLING,
+	].join('\n')
+}
+
+/**
+ * A sign-in in progress on the picker. The address and the one-time code are
+ * fields of their own, so the screen can draw, link and copy each one whole.
+ */
+export interface SignInView {
+	readonly url: string
+	readonly userCode?: string
+	/** What to do. */
+	readonly lead: string
+	/** A paste field is open. */
+	readonly paste: boolean
+	/** Said on the hint line when tab takes the other way in. */
+	readonly switchHint?: string
+	readonly note?: string
+	/** The browser has answered; the code is being exchanged. */
+	readonly finishing?: boolean
+}
+
+const opened = (browserOpened: boolean): string =>
+	browserOpened ? 'Approve the sign-in in your browser' : 'Open the address below and approve'
+
+export function subscriptionSignInView(start: {
+	readonly url: string
+	readonly browserOpened: boolean
+	/** The browser returns to this computer by itself. */
+	readonly returns: boolean
+}): SignInView {
+	return start.returns
+		? {
+				url: start.url,
+				lead: `${opened(start.browserOpened)}; Namzu continues by itself. If the browser is on another machine, paste the address it ends on below. If the sign-in page refuses, press tab.`,
+				paste: true,
+				switchHint: 'tab use a code instead',
+			}
+		: {
+				url: start.url,
+				lead: `${opened(start.browserOpened)}. Claude then shows a code: copy it, or the finished address, paste it below and press enter.`,
+				paste: true,
+			}
+}
+
+export function codexBrowserView(start: {
+	readonly url: string
+	readonly browserOpened: boolean
+	readonly listening: boolean
+}): SignInView {
+	return {
+		url: start.url,
+		lead: start.listening
+			? `${opened(start.browserOpened)}; Namzu continues by itself. If it ends on a page that does not load, paste that address (or the code) below.`
+			: 'Ports 1455 and 1457 are in use, so Namzu cannot hear the browser. Approve the sign-in, then paste the address it ends on (or the code) below.',
+		paste: true,
+		switchHint: 'tab use a one-time code',
+	}
+}
+
+/** Said wherever a one-time code is shown: many accounts have it switched off. */
+export const DEVICE_CODE_MAY_NEED_ENABLING =
+	'If ChatGPT refuses the code, switch on device code sign-in in your ChatGPT security settings.'
+
+export function codexCodeView(start: {
+	readonly url: string
+	readonly userCode: string
+	readonly browserOpened: boolean
+}): SignInView {
+	return {
+		url: start.url,
+		userCode: start.userCode,
+		lead: `${start.browserOpened ? 'In your browser' : 'Open the address below'}, enter the one-time code and approve. Continue only if you started this sign-in in Namzu; the code lasts 15 minutes. ${DEVICE_CODE_MAY_NEED_ENABLING}`,
+		paste: false,
+	}
+}
+
+/** What became of ctrl+x, without claiming more than is known. */
+export function describeSignInCopy(outcome: CopyOutcome | null, what: 'address' | 'code'): string {
+	if (outcome?.native) return `Copied the ${what}.`
+	if (outcome?.tmuxBuffer) return `Copied the ${what} to the tmux buffer.`
+	if (outcome?.osc52 === 'sent') {
+		return `Sent the ${what} to your terminal's clipboard. If paste gives nothing, select it instead.`
+	}
+	return `Could not copy the ${what}. Select it instead.`
+}
+
+/** The shell's words for a sign-in that returns by itself. */
+export function describeBrowserLoginStart(start: {
+	readonly url: string
+	readonly browserOpened: boolean
+	readonly listening: boolean
+	readonly codeWay: string
+}): string {
+	return [
+		start.browserOpened
+			? 'Opening your browser to sign in. If nothing opened, use this address:'
+			: 'Open this address to sign in:',
+		'',
+		start.url,
+		'',
+		start.listening
+			? 'Waiting for the browser. You can also paste the address it ends on, or the code, and press enter.'
+			: 'Namzu cannot hear the browser (the sign-in ports are in use). Paste the address it ends on, or the code, and press enter.',
+		`Or type c and press enter to use ${start.codeWay} instead.`,
 	].join('\n')
 }
 
