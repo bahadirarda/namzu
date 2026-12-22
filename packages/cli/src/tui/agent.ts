@@ -28,21 +28,11 @@ import {
 	fastModelUnusableNotice,
 	notingUse,
 } from '../integrations/computer-use/operator.js'
-import {
-	type PanelEvidence,
-	createPanelActions,
-	isForegroundSelection,
-	liveSelectionPrompt,
-} from '../integrations/computer-use/panel-actions.js'
+import type { PanelEvidence } from '../integrations/computer-use/panel-actions.js'
 import { type FieldDraft, draftPrompt } from '../integrations/computer-use/panel-draft.js'
 import { verifyFrontmost } from '../integrations/computer-use/panel-frontmost.js'
 import { PanelHistory } from '../integrations/computer-use/panel-history.js'
-import {
-	panelLaunch,
-	panelLaunchClarificationProvider,
-	unresolvedCanonicalLaunch,
-	unresolvedPanelLaunch,
-} from '../integrations/computer-use/panel-launch.js'
+import type { panelLaunch } from '../integrations/computer-use/panel-launch.js'
 import { observationTool } from '../integrations/computer-use/panel-observe.js'
 import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
 import {
@@ -4940,6 +4930,12 @@ export async function createAgentSession(
 		modes: options.decision?.points,
 	})
 	const panel = options.standaloneComputer === true && options.ephemeral === true
+	// The control bar's own screen code. A terminal session never runs it, so its start does not read
+	// it.
+	const barActions = panel
+		? await import('../integrations/computer-use/panel-actions.js')
+		: undefined
+	const barLaunch = panel ? await import('../integrations/computer-use/panel-launch.js') : undefined
 	// The standalone bar can reuse the primary's effort lookup for the operator and the decision.
 	// Every other connection still warms its own route in the background.
 	const panelPlan =
@@ -9472,10 +9468,10 @@ export async function createAgentSession(
 								? async () => {
 										const text = lastPromptText(messages)
 										if (!allowsActivation()) {
-											clarification = unresolvedPanelLaunch(text, false)
+											clarification = barLaunch?.unresolvedPanelLaunch(text, false)
 											return !clarification
 										}
-										launch = await panelLaunch(
+										launch = await barLaunch?.panelLaunch(
 											text,
 											options.deniedComputerApps ?? [],
 											signal,
@@ -9497,7 +9493,7 @@ export async function createAgentSession(
 											},
 										)
 										if (!launch && !screenTarget)
-											clarification ??= unresolvedPanelLaunch(text, true)
+											clarification ??= barLaunch?.unresolvedPanelLaunch(text, true)
 										// Icon presses use the same cursor and intervention checks as
 										// other bar controls, including on the first request.
 										return !clarification
@@ -9510,7 +9506,7 @@ export async function createAgentSession(
 					}
 					// A disabled or unavailable host can skip the launch lookup entirely.
 					if (panel && !resolvePoint && !conversationOnly && !inspectOnly && !launch)
-						clarification ??= unresolvedCanonicalLaunch(
+						clarification ??= barLaunch?.unresolvedCanonicalLaunch(
 							lastPromptText(messages),
 							() => computerToolsOffered(turnOnlyTools) && allowsActivation(),
 						)
@@ -9669,7 +9665,7 @@ export async function createAgentSession(
 								// The form only. The label is checked once the point has
 								// supplied the session's access, below.
 								(lastPromptText(messages) !== draftPrompt &&
-									!liveSelectionPrompt(lastPromptText(messages), true, 'framed')))
+									!barActions?.liveSelectionPrompt(lastPromptText(messages), true, 'framed')))
 						)
 							throw new Error('Live screen selection is unavailable.')
 						// A reviewed application press has an exclusive tool and receipt path.
@@ -9700,8 +9696,8 @@ export async function createAgentSession(
 								? { provider: smallTurn.provider, model: smallTurn.model }
 								: await autoRouteFor(messages, turnScope.sessionId, signal)
 						// Which model runs the screen steps this turn, decided before building the tool list.
-						if (clarification) {
-							const provider = panelLaunchClarificationProvider(clarification)
+						if (clarification && barLaunch) {
+							const provider = barLaunch.panelLaunchClarificationProvider(clarification)
 							turnComputerChoice = { kind: 'same' }
 							turnComputerOffered = false
 							autoRoute = { provider, model: provider.id }
@@ -9751,14 +9747,14 @@ export async function createAgentSession(
 								if (
 									point &&
 									!point.draft &&
-									!liveSelectionPrompt(
+									!barActions?.liveSelectionPrompt(
 										lastPromptText(messages),
 										true,
 										point.fullAccess === true ? 'framed' : 'ordinary',
 									)
 								)
 									throw new Error('Live screen selection is unavailable.')
-								const direct = createPanelActions(lastPromptText(messages), observed, {
+								const direct = barActions?.createPanelActions(lastPromptText(messages), observed, {
 									visiblePress: process.platform === 'darwin',
 									liveTargets: process.platform === 'darwin',
 									...(point
@@ -9837,7 +9833,8 @@ export async function createAgentSession(
 							turnComputerChoice = { kind: 'same' }
 						}
 						if (
-							(resolvePoint || (panel && isForegroundSelection(lastPromptText(messages)))) &&
+							(resolvePoint ||
+								(panel && barActions?.isForegroundSelection(lastPromptText(messages)))) &&
 							!panelEvidence
 						)
 							throw new Error('Live screen selection is unavailable.')
