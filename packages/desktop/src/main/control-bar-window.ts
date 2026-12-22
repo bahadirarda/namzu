@@ -880,8 +880,9 @@ export class ControlBar {
 		})
 	}
 
-	/** As in the live session: one Escape on the keyboard interrupts what the live session was doing, two within a
-	 * second stop it, as the stop button does. An Escape the session itself sends never counts. */
+	/** As in the live session: one Escape on the keyboard interrupts what the live session was doing and leaves
+	 * its drawings, two within a second stop it, as the stop button does. An Escape the session itself
+	 * sends never counts. */
 	private watchEscapes(p: Panel, shared: ScreenVoice, screenId: string) {
 		// The count goes on where a watcher of an earlier session left it.
 		const counted = p.escapes?.handOver()
@@ -946,10 +947,8 @@ export class ControlBar {
 					p.recap?.stopped()
 					// A task stops with everything else, and the model hears that it was interrupted.
 					p.live?.escape()
-					// Told to the model, as its tools start again from nothing.
-					if (this.board.drawn) shared.drawingChanged({ kind: 'cleared' })
+					// What is drawn stays to be read: one Escape may only have closed a menu of theirs.
 					shared.escapePressed(false)
-					this.board.clear()
 					this.forgetWorkTitle(p)
 				},
 				double: () => {
