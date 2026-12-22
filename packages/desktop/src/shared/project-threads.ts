@@ -32,6 +32,8 @@ export interface ThreadRow {
 	model?: string
 	effort?: string
 	worktree?: string
+	/** The branch of its own copy, while that copy is there. */
+	branch?: string
 	paths: string[]
 	/** The provider's limit stopped it and it continues at this time (ms since the epoch). */
 	resumesAt?: number
@@ -133,6 +135,7 @@ export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 			...(row.model ? { model: row.model } : {}),
 			...(row.effort ? { effort: row.effort } : {}),
 			...(row.worktree ? { worktree: row.worktree } : {}),
+			...(row.branch ? { branch: row.branch } : {}),
 			paths: row.paths ?? [],
 			...(row.resumesAt !== undefined ? { resumesAt: row.resumesAt } : {}),
 			...(status === 'queued' && row.ask ? { waiting: true } : {}),

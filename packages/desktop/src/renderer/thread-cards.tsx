@@ -9,6 +9,7 @@ import {
 import type { ThreadState, TimelineEntry } from '../shared/projection.js'
 import { type ThreadCardActions, ThreadCardsContext } from './activity-actions.js'
 import { CheckIcon } from './icons.js'
+import { middleEllipsis } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
 import { threadNamed, useThreadRows } from './thread-rows-store.js'
 import { Button } from './ui/button.js'
@@ -158,6 +159,7 @@ function Card({
 				aria-label={[
 					openable ? `Open thread ${title}` : title,
 					unread ? 'New messages' : undefined,
+					!resolved && row?.branch ? `Own copy on ${row.branch}` : undefined,
 					state,
 					step,
 				]
@@ -174,6 +176,11 @@ function Card({
 					{unread && (
 						<span className="thread-row-tag" data-tag="unread">
 							New messages
+						</span>
+					)}
+					{!resolved && row?.branch && (
+						<span className="thread-row-tag" title={`Worked in its own copy, on ${row.branch}`}>
+							own copy · {middleEllipsis(row.branch, 24)}
 						</span>
 					)}
 					{state && (

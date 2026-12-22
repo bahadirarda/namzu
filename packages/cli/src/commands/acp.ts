@@ -75,6 +75,7 @@ import {
 	savedThreadViews,
 	threadOnlyRow,
 } from '../integrations/threads/controller.js'
+import { type ThreadCopyReport, describeThreadCopy } from '../integrations/threads/copies.js'
 import {
 	OVERVIEW_FIRST_TURN_EFFORT,
 	OVERVIEW_FIRST_TURN_PREFIX,
@@ -1067,6 +1068,14 @@ export interface CliAcpRuntime {
 				tokens: number
 		  }
 		| undefined
+	/**
+	 * What a thread did in the Git worktrees it was given, oldest first; undefined for a thread that
+	 * had none, or an agent that is not a thread.
+	 */
+	threadCopies?(
+		sessionId: string,
+		childSessionId: string,
+	): Promise<readonly ThreadCopyReport[] | undefined>
 	liveAgents?(sessionId: string): readonly {
 		sessionId?: string
 		status: string
@@ -1410,8 +1419,36 @@ export function createCliAcpRuntime(
 		if (!coordinatorOn(config)) return undefined
 		return {
 			projectId: chosen.projectId,
+			folder,
 			entries: fileThreadStore(threadsFileFor(folder)).load(),
 		}
+	}
+	// An open panel reads its thread every second: what Git says about a copy is kept for a few.
+	const copyReads = new Map<string, { at: number; report: Promise<ThreadCopyReport> }>()
+	const readThreadCopies = async (
+		sessionId: string,
+		childSessionId: string,
+	): Promise<readonly ThreadCopyReport[] | undefined> => {
+		const saved = savedThreadEntriesOf(sessionId)
+		const named = childSessionId.startsWith(THREAD_ONLY_PREFIX)
+			? childSessionId.slice(THREAD_ONLY_PREFIX.length)
+			: undefined
+		const entry = saved?.entries.find(
+			(item) =>
+				item.projectId === saved.projectId &&
+				(named === undefined ? item.sessionId === childSessionId : item.name === named),
+		)
+		if (!saved || !entry?.copies?.length) return undefined
+		const now = Date.now()
+		return Promise.all(
+			entry.copies.map((copy) => {
+				const held = copyReads.get(copy.path)
+				if (held && now - held.at < 4_000) return held.report
+				const report = describeThreadCopy(copy, saved.folder)
+				copyReads.set(copy.path, { at: now, report })
+				return report
+			}),
+		)
 	}
 	const savedThreadRowsOf = (sessionId: string) => {
 		const saved = savedThreadEntriesOf(sessionId)
@@ -4863,6 +4900,7 @@ export function createCliAcpRuntime(
 					}
 				: undefined
 		},
+		threadCopies: readThreadCopies,
 		liveAgents: (sessionId) => {
 			const session = records.get(sessionId)?.session
 			if (!session) return savedThreadRowsOf(sessionId)

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { isEntityId, resolveNamzuHome, slugForCwd } from '@namzu/sdk'
 import { atomicWrite } from '../extensions/store.js'
+import { THREAD_COPIES_KEPT, readThreadCopy } from './copies.js'
 import type { ThreadEntry, ThreadStatus, ThreadStorePort } from './scheduler.js'
 
 /**
@@ -44,6 +45,10 @@ export function readThreadEntry(raw: unknown): ThreadEntry | undefined {
 	const prompt = text(row.prompt, 100_000)
 	if (!name || !title || !projectId || prompt === undefined) return undefined
 	if (typeof row.status !== 'string' || !STATUSES.has(row.status)) return undefined
+	const copies = (Array.isArray(row.copies) ? row.copies : [])
+		.map(readThreadCopy)
+		.filter((copy) => copy !== undefined)
+		.slice(-THREAD_COPIES_KEPT)
 	const usage = (row.usage ?? {}) as Record<string, unknown>
 	const model = text(row.model, 300)
 	const effort = text(row.effort, 40)
@@ -64,6 +69,7 @@ export function readThreadEntry(raw: unknown): ThreadEntry | undefined {
 		worktree: row.worktree === true,
 		...(text(row.helperKey, 500) ? { helperKey: text(row.helperKey, 500) as string } : {}),
 		...(sessionId ? { sessionId } : {}),
+		...(copies.length > 0 ? { copies } : {}),
 		...(row.launched === true ? { launched: true } : {}),
 		status: row.status as ThreadStatus,
 		waitingOn: names(row.waitingOn),

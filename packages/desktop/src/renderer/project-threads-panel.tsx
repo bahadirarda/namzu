@@ -366,7 +366,13 @@ function ThreadCard({
 					<span className="thread-row-tag" data-tag="state">
 						{state}
 					</span>
-					{row.worktree && <span className="thread-row-tag">own worktree</span>}
+					{row.branch ? (
+						<span className="thread-row-tag" title={`Worked in its own copy, on ${row.branch}`}>
+							own copy · {middleEllipsis(row.branch, 28)}
+						</span>
+					) : (
+						row.worktree && <span className="thread-row-tag">own worktree</span>
+					)}
 					{row.paths.slice(0, 2).map((path) => (
 						<span key={path} className="thread-row-tag" title={path}>
 							{middleEllipsis(path, 28)}

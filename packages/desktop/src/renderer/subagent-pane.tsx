@@ -13,6 +13,7 @@ import {
 	steady,
 	stoppedLabel,
 } from './subagent-pane-model.js'
+import { ThreadCopies } from './thread-copies.js'
 import { Transcript } from './transcript.js'
 import { Button } from './ui/button.js'
 
@@ -369,6 +370,7 @@ export function SubagentPaneView({
 						<span>Model</span> {first.model}
 					</p>
 				)}
+				{first?.copies && <ThreadCopies copies={first.copies} running={running} />}
 				{[...pages].map(([offset, page]) => (
 					<PageTranscript
 						key={offset}

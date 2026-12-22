@@ -2603,6 +2603,30 @@ export interface AgentTranscriptPage {
 	stats?: { toolCalls: number; tokens: number; durationMs: number }
 	/** A saved record: nothing is attached to it, so nobody can write to it. */
 	replayed?: boolean
+	/** The Git worktrees a thread was given and what it changed in them, oldest first. */
+	copies?: AgentCopy[]
+}
+
+/** One Git worktree a thread worked in. Read only: nothing in the app merges or removes it. */
+export interface AgentCopy {
+	branch: string
+	path: string
+	folderGone?: boolean
+	branchGone?: boolean
+	files: {
+		path: string
+		change: 'added' | 'changed' | 'deleted'
+		/** Not in a commit yet, so a merge of the branch leaves it out. */
+		uncommitted?: boolean
+	}[]
+	/** Further changed files that are not listed. */
+	more?: number
+	/** Commits the branch has that it did not start with. */
+	commits?: number
+	/** Those commits are already in the project folder's branch. */
+	merged?: boolean
+	/** Git could not be read, so the list may be incomplete. */
+	unread?: boolean
 }
 
 export interface LiveAgentActivity {
@@ -2642,6 +2666,8 @@ export interface LiveAgentActivity {
 	unopened?: boolean
 	/** The folder copy or branch the thread works in, and the files it said it would change. */
 	worktree?: string
+	/** The branch of the thread's own copy, while that copy is there. */
+	branch?: string
 	paths?: string[]
 	/** Effort the thread runs with. */
 	effort?: string

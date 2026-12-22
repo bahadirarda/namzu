@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import type { ThreadEntry, ThreadStatus } from './scheduler.js'
 
 /**
@@ -160,6 +161,8 @@ export interface ThreadRowFields {
 	readonly resumesAt?: number
 	/** Present when the thread works in a Git worktree of its own. */
 	readonly worktree?: string
+	/** The branch of its newest worktree. */
+	readonly branch?: string
 	readonly paths: readonly string[]
 	readonly effort?: string
 	readonly costUsd: number
@@ -213,6 +216,7 @@ export function threadOnlyRow(entry: ThreadEntry, view: ThreadView): ThreadOnlyR
 }
 
 export function threadRowFields(entry: ThreadEntry, view: ThreadView): ThreadRowFields {
+	const newest = entry.copies?.at(-1)
 	const limited =
 		view.state === 'waiting-limit' || (view.state === 'queued' && entry.waitReason === 'limit')
 	// A thread in a checkout of its own cannot go on once its work there has ended.
@@ -235,6 +239,8 @@ export function threadRowFields(entry: ThreadEntry, view: ThreadView): ThreadRow
 		...(view.state === 'interrupted' ? { interrupted: true } : {}),
 		...(limited && entry.resumeAt !== undefined ? { resumesAt: entry.resumeAt } : {}),
 		...(entry.worktree ? { worktree: 'its own worktree' } : {}),
+		// A copy that changed nothing is removed with its branch: only one still there is named.
+		...(newest && existsSync(newest.path) ? { branch: newest.branch } : {}),
 		paths: entry.paths.filter((path) => path !== ''),
 		...(entry.effort !== undefined ? { effort: entry.effort } : {}),
 		costUsd: entry.usage.costUsd,

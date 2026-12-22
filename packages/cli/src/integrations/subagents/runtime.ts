@@ -2304,6 +2304,14 @@ export async function createSubagentRuntime(
 						...(hooks.teammate ? { teammate: hooks.teammate } : {}),
 					}
 					conversations.set(tracker.viewId, retained)
+					// What a thread did in a worktree of its own is found again by this.
+					const checkout = task.workspace?.meta
+					if (hooks.thread && hooks.teammate && checkout?.backend === 'git-worktree')
+						threadScheduler?.copied(hooks.teammate.name, {
+							path: checkout.worktreePath,
+							branch: checkout.branch,
+							...(checkout.baseCommit ? { base: checkout.baseCommit } : {}),
+						})
 					// Whoever made a checkout is written beside it, so none is left without an owner.
 					if (task.workspace && gatewayRuntime)
 						ownerWritten = worktreeDriver.recordOwner(task.workspace, {
@@ -5049,6 +5057,17 @@ export async function createSubagentRuntime(
 		showLead(findTeammate(team, from), from, team, 'a note about the threads', text)
 	}
 
+	/** A thread that starts again in a new worktree is told where its earlier work is. */
+	const resumedText = (
+		entry: ThreadEntry,
+		how: { readonly worktree: boolean; readonly text?: string },
+	): string => {
+		const earlier = entry.copies?.at(-1)
+		return how.worktree && earlier
+			? `${how.text}\n\nWhat you changed before is not in the folder you are in now. It is in the worktree ${earlier.path}, on the branch ${earlier.branch}: look there first.`
+			: (how.text ?? '')
+	}
+
 	const launchThread = async (
 		entry: ThreadEntry,
 		how: { readonly worktree: boolean; readonly resume: boolean; readonly text?: string },
@@ -5062,7 +5081,7 @@ export async function createSubagentRuntime(
 				: undefined
 		const prompt = threadBrief(project, entry.title, entry.prompt, {
 			...(own ? { own } : {}),
-			...(how.resume && how.text ? { resumeText: how.text } : {}),
+			...(how.resume && how.text ? { resumeText: resumedText(entry, how) } : {}),
 		})
 		const model = entry.model ?? undefined
 		const effort = entry.effort

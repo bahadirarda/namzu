@@ -1,3 +1,4 @@
+import { THREAD_COPIES_KEPT, type ThreadCopy } from './copies.js'
 import { clockText, isLimitFailure, limitResetAt } from './limits.js'
 import { pathsOverlap } from './paths.js'
 import { HAD_FINISHED, PERSON_WRITES, WAS_CUT_OFF } from './person.js'
@@ -56,6 +57,8 @@ export interface ThreadEntry {
 	 * was relaunched reads its own transcript. Absent on a record saved before this was kept.
 	 */
 	sessionId?: string
+	/** The Git worktrees this thread was given, oldest first; a thread that started over has several. */
+	copies?: readonly ThreadCopy[]
 	/** True once its conversation was started: a thread held before that goes back in line, not straight to work. */
 	launched?: boolean
 	status: ThreadStatus
@@ -893,6 +896,14 @@ export class ThreadScheduler {
 		const entry = this.entries.get(name)
 		if (!entry || entry.sessionId === sessionId) return
 		entry.sessionId = sessionId
+		this.persist()
+	}
+
+	/** Remember a Git worktree the thread was given, so what it did there can be found later. */
+	copied(name: string, copy: ThreadCopy): void {
+		const entry = this.entries.get(name)
+		if (!entry || entry.copies?.some((kept) => kept.path === copy.path)) return
+		entry.copies = [...(entry.copies ?? []), copy].slice(-THREAD_COPIES_KEPT)
 		this.persist()
 	}
 

@@ -3303,9 +3303,14 @@ export function createDesktopHostExtensions(
 					savedThread && linkedId && isEntityId(linkedId, 'session')
 						? await history.transcript(asSessionId(linkedId)).catch(() => undefined)
 						: undefined
+				// What the thread did in a worktree of its own, shown beside its transcript.
+				const copies = (params.cursor as number | undefined)
+					? undefined
+					: await runtime.threadCopies?.(id, childText)
 				if (savedThread && !linkedTranscript) {
 					const saved = savedThread
 					return {
+						...(copies ? { copies } : {}),
 						messages: [
 							{
 								role: 'user' as const,
@@ -3402,6 +3407,7 @@ export function createDesktopHostExtensions(
 					...(end < display.length ? { nextCursor: end } : {}),
 					...(start === 0 && task ? { task } : {}),
 					...(start === 0 && threadTask ? { threadTask } : {}),
+					...(copies ? { copies } : {}),
 					...(live
 						? {
 								status: live.status,
