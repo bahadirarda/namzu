@@ -55,6 +55,8 @@ interface CaptureRun {
 	/** The mode at capture start. A mode change retires this run's speech metadata. */
 	turnAccess?: boolean
 	retireTurn?: (reason: 'question' | 'gap' | 'picture') => void
+	/** The person sent typed words: what follows answers them, as it would speech. */
+	typedTurn?: () => void
 	screenReady?: boolean
 	screenStalled?: boolean
 	onBuffer?: (quiet: boolean) => void
@@ -379,6 +381,41 @@ export class ControlBarVoiceController {
 		return false
 	}
 
+	/** Typed words join the running live session, with the authority speech has. False when there
+	 * is no session that could take them, and the draft then stays. Rejects with the host's reason. */
+	type = async (draft: string): Promise<boolean> => {
+		const run = this.current
+		const signal = run?.screenEvents?.signal
+		const text = draft.trim()
+		const active = () =>
+			run?.screenReady === true &&
+			run.shareScreen &&
+			this.current === run &&
+			this.callbacks.continuous === true &&
+			this.callbacks.screenShareAvailable === true &&
+			!document.hidden
+		if (
+			!run?.peer ||
+			!signal ||
+			signal.aborted ||
+			run.asking ||
+			!active() ||
+			!this.api.screenVoiceType ||
+			!text ||
+			text.length > REQUEST_LIMIT ||
+			text.includes('\0')
+		)
+			return false
+		const peer = run.peer
+		// The host first stops what was not sent yet, so that its answers go out before the words.
+		const request = await this.api.screenVoiceType(text)
+		if (!active() || signal.aborted || run.peer !== peer) return false
+		if (request.text !== text || !peer.type(request)) return false
+		run.feedback?.reset()
+		run.typedTurn?.()
+		return true
+	}
+
 	/** The peer may send silence before it enables the mic. Use a new baseline
 	 * after enablement. Neither local RTP progress nor a buffer proves speech. */
 	private async startScreenAudio(run: CaptureRun, peer: PlanVoicePeer, signal: AbortSignal) {
@@ -536,6 +573,7 @@ export class ControlBarVoiceController {
 		run.onBuffer = undefined
 		run.resetAudioCheck = undefined
 		run.retireTurn = undefined
+		run.typedTurn = undefined
 		this.callbacks.onActivity?.(undefined)
 		this.callbacks.onPhase('starting')
 		const wait = Math.min(2 ** (run.attempts - 1), RECONNECT_LONGEST_S)
@@ -599,7 +637,7 @@ export class ControlBarVoiceController {
 		const canShare = () => this.callbacks.screenShareAvailable !== false
 		// Audio dictation and screen events use separate host handlers.
 		let microphoneTurn:
-			| ((purpose?: 'observe' | 'command' | 'retire') => MicrophoneTurn | undefined)
+			| ((purpose?: 'observe' | 'command' | 'retire' | 'typed') => MicrophoneTurn | undefined)
 			| undefined
 		let retiredTurn = 0
 		let retiredLive = 0
@@ -626,6 +664,11 @@ export class ControlBarVoiceController {
 		}
 		if (screen) {
 			run.retireTurn = retireTurn
+			run.typedTurn = () => {
+				// A command of the words spoken before is not finished by what was typed after them.
+				boundary = undefined
+				microphoneTurn?.('typed')
+			}
 			run.screenEvents = new AbortController()
 			run.feedback = new ScreenVoiceFeedback(
 				() =>
@@ -1130,5 +1173,14 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 	useEffect(() => {
 		voice.syncAccess(callbacks.fullAccess)
 	}, [voice, callbacks.fullAccess])
-	return { phase, sharingScreen, toggle: voice.toggle, cancel: voice.cancel, ask: voice.ask }
+	// Optional: a view that has no live session to type into has none of this.
+	const typing: { type?: (draft: string) => Promise<boolean> } = { type: voice.type }
+	return {
+		phase,
+		sharingScreen,
+		toggle: voice.toggle,
+		cancel: voice.cancel,
+		ask: voice.ask,
+		...typing,
+	}
 }

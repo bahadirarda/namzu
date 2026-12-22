@@ -646,6 +646,31 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		],
 	},
 	{
+		id: 'control-bar-shortcut',
+		key: 'controlBarShortcut',
+		owner: 'desktop',
+		label: 'Computer Use shortcut',
+		description:
+			'On macOS, press it anywhere to open the Computer Use bar, or to hide it. During a live voice session it ends the session. Held only once Namzu Computer Use is set up and macOS does not use the keys itself.',
+		// Not Option+Space and not Ctrl+Alt+Space: other assistants and macOS itself hold those.
+		control: { kind: 'shortcut', placeholder: 'Ctrl+Alt+B' },
+		default: 'Ctrl+Alt+B',
+		appliesWhen: 'now',
+		keywords: ['computer use', 'control bar', 'screen', 'hotkey', 'global', 'shortcut', 'keys'],
+	},
+	{
+		id: 'control-stop-shortcut',
+		key: 'controlStopShortcut',
+		owner: 'desktop',
+		label: 'Stop Computer Use shortcut',
+		description:
+			'On macOS, press it anywhere to stop what the Computer Use bar is doing and end its voice session. Held only while the bar runs something. Two presses of Escape still stop a live session.',
+		control: { kind: 'shortcut', placeholder: 'Cmd+Shift+.' },
+		default: 'Super+Shift+.',
+		appliesWhen: 'now',
+		keywords: ['computer use', 'control bar', 'stop', 'hotkey', 'global', 'shortcut', 'keys'],
+	},
+	{
 		id: 'voice-consent',
 		key: 'voiceInputAccepted',
 		owner: 'desktop',

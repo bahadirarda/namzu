@@ -6,6 +6,8 @@ export interface PendingEntries {
 	quickEntries: string[]
 	/** A global voice shortcut was pressed. */
 	voice: boolean
+	/** The Computer Use shortcut was pressed while there was no bar. */
+	computerUse?: true
 }
 
 /**
@@ -15,6 +17,7 @@ export interface PendingEntries {
 export class PendingQueue {
 	private lines: string[] = []
 	private voice = false
+	private computerUse = false
 
 	/** Keep a line from Quick Entry; returns whether anything was kept. */
 	addLine(text: string): boolean {
@@ -28,10 +31,19 @@ export class PendingQueue {
 		this.voice = true
 	}
 
+	addComputerUse(): void {
+		this.computerUse = true
+	}
+
 	take(): PendingEntries {
-		const taken = { quickEntries: this.lines, voice: this.voice }
+		const taken: PendingEntries = {
+			quickEntries: this.lines,
+			voice: this.voice,
+			...(this.computerUse ? { computerUse: true as const } : {}),
+		}
 		this.lines = []
 		this.voice = false
+		this.computerUse = false
 		return taken
 	}
 }

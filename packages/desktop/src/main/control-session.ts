@@ -1,5 +1,5 @@
 import { panelActionWarning } from '@namzu/sdk'
-import type { ControlBarState } from '../shared/control-bar.js'
+import { type ControlBarState, TASK_STOPPED } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { liveSelectionRefusal } from './diagnostics.js'
@@ -115,6 +115,25 @@ function windowCause(result: string | undefined): UnverifiedVoiceCause {
 
 const uncertainPress = 'I couldn’t verify the click. Check the control before trying again.'
 
+/** Refusals and unconfirmed actions of a window report. A live session says nothing of them on the
+ * bar: the voice model gets the result and looks again, and the cause is recorded. */
+const liveQuietCauses: ReadonlySet<UnverifiedVoiceCause> = new Set<UnverifiedVoiceCause>([
+	...refusedCauses,
+	'voiceWindowPointUnverified',
+	'voiceWindowClickUnverified',
+	'voiceWindowActionStopped',
+])
+
+/** The last words of the host's refusals of a screen target that changed. */
+const askAgain = 'Please repeat the request.'
+
+const targetAgain = (nothing: string) =>
+	`That screen target couldn’t be used. ${nothing} Point at it again and repeat the request.`
+const liveRepeatRefusals: ReadonlySet<string> = new Set([
+	targetAgain('Nothing was typed.'),
+	targetAgain('Nothing was clicked.'),
+])
+
 /** Actionable words for a proven pre-input refusal; undefined keeps the ordinary failure. */
 export function liveSelectionFeedback(error: unknown, draft: boolean): string | undefined {
 	const refusal = error instanceof Error ? liveSelectionRefusal(error.message) : undefined
@@ -122,7 +141,7 @@ export function liveSelectionFeedback(error: unknown, draft: boolean): string | 
 	const nothing = draft ? 'Nothing was typed.' : 'Nothing was clicked.'
 	if (refusal === 'label-review')
 		return `That control’s name needs your review. ${nothing} Check it and use it yourself.`
-	return `That screen target couldn’t be used. ${nothing} Point at it again and repeat the request.`
+	return targetAgain(nothing)
 }
 interface TaskHost {
 	finished?(outcome: TaskOutcome, appName?: string): void
@@ -310,7 +329,9 @@ export class ControlSession {
 				error instanceof ExpectedHostAnswer
 					? error.message
 					: 'Could not start the computer task. Check your project and model.'
-			this.paint({ running: false, error: message })
+			// A screen that changed under a live step: the voice model looks again.
+			const quiet = this.live && message.endsWith(askAgain)
+			this.paint({ running: false, ...(quiet ? {} : { error: message }) })
 			throw new ExpectedHostAnswer(message)
 		}
 	}
@@ -464,27 +485,33 @@ export class ControlSession {
 			) {
 				this.selection = 'uncertain'
 				this.host.settled?.()
-				this.paint({ running: false, error: this.unverifiedInput() })
+				this.paint({
+					running: false,
+					...(this.live && !this.fieldDraft ? {} : { error: this.unverifiedInput() }),
+				})
 				this.noteUnverified('voiceReceiptInterrupted')
 				this.host.finished?.('unverified')
 				return
 			}
 			const answer = result?.trim()
 			const local = turnId && (panelReport === 'app' || panelReport === 'window')
+			// A claim nothing confirms, and a target that has to be named again, are not told in a live
+			// session: the voice model hears how the step went.
+			const warning =
+				stopReason === 'end_turn' && !local && answer ? panelActionWarning(answer) : undefined
 			const issue =
 				this.current.error ||
 				error ||
 				(stopReason === 'cancelled'
-					? 'Task stopped.'
+					? TASK_STOPPED
 					: stopReason !== 'end_turn'
 						? 'The task could not finish.'
-						: !local && answer
-							? panelActionWarning(answer)
-							: undefined)
+						: warning)
 			// Cursor, inline result and recall share one admission decision.
 			if (issue) {
 				this.host.settled?.()
-				this.paint({ running: false, error: issue })
+				const quiet = this.live && (issue === warning || liveRepeatRefusals.has(issue))
+				this.paint({ running: false, ...(quiet ? {} : { error: issue }) })
 				this.host.finished?.('failed')
 				return
 			}
@@ -493,7 +520,11 @@ export class ControlSession {
 				this.host.settled?.()
 				this.paint({
 					running: false,
-					error: this.selection ? this.unverifiedInput() : 'The task ended without a result.',
+					...(this.live && !this.fieldDraft
+						? {}
+						: {
+								error: this.selection ? this.unverifiedInput() : 'The task ended without a result.',
+							}),
 				})
 				// ACP distinguishes an omitted result from an explicitly cleared answer.
 				this.noteUnverified(result === undefined ? 'voiceReceiptNoResult' : 'voiceReceiptEmpty')
@@ -554,7 +585,16 @@ export class ControlSession {
 				windowCause(result) === 'voiceWindowVisualInput'
 			if (local && panelReport === 'window' && deliveredCauses.has(windowCause(result))) {
 				this.settleClick(answer)
-			} else if (heldBack) {
+			} else if (
+				heldBack ||
+				(this.live &&
+					local &&
+					!this.fieldDraft &&
+					panelReport === 'window' &&
+					event.update.panelEffect === undefined &&
+					event.update.panelToggleOff === undefined &&
+					liveQuietCauses.has(windowCause(result)))
+			) {
 				this.host.settled?.()
 				this.paint({ running: false })
 			} else if (
@@ -641,7 +681,7 @@ export class ControlSession {
 		this.host.answer(this.session, approval.id, choice)
 	}
 
-	stop(reason = 'Task stopped.') {
+	stop(reason = TASK_STOPPED) {
 		if (!this.closed && this.continuation) return this.finish('failed')
 		if (this.closed || !this.current.running || this.phase === 'stopping') return
 		const epoch = ++this.epoch

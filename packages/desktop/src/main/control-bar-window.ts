@@ -26,7 +26,7 @@ import {
 import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer, LiveInputNotSent } from '../shared/expected-host-answer.js'
 import { planLanguage, preferredLanguage } from '../shared/plan-voice-language.js'
-import type { DesktopEvent } from '../shared/protocol.js'
+import type { DesktopEvent, MacHelperStatus } from '../shared/protocol.js'
 import type { VoiceDraftRoute } from '../shared/screen-command-types.js'
 import { ControlBarPosition } from './control-bar-position.js'
 import { ControlBarVoice } from './control-bar-voice.js'
@@ -65,7 +65,7 @@ import {
 	ScreenVoice,
 	type VoiceTurnIssue,
 } from './screen-voice.js'
-import { isControlCorrection, isControlStop } from './voice-endpointing.js'
+import { isControlCorrection } from './voice-endpointing.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
 // Recheck every local label form at acceptance, including the app-first and
@@ -110,8 +110,7 @@ function pressUnconfirmed(error: unknown): Error {
 		check: typeof known.check === 'string' ? known.check : 'after_press',
 	})
 }
-const changedScreenTarget =
-	'The shared display or task session changed. Restart screen sharing and repeat the request.'
+const changedScreenTarget = 'The shared display or task session changed. Restart screen sharing.'
 
 const screenFailure = {
 	handshake: 'Could not verify the screen session. Start voice input again.',
@@ -192,6 +191,12 @@ interface ControlOptions {
 	screenIssue?(code: string): void
 	voiceHealth?(operation: VoiceDiagnosticOperation): void
 	notch(): boolean
+	/** Read before a live session that controls the screen starts. Nothing is asked for. */
+	helperPermissions?(): Promise<MacHelperStatus>
+	/** Whether the bar has work or a voice session under way, told when that changes. */
+	running?(active: boolean): void
+	/** The keys that stop from anywhere, as shown to the person, while they are registered. */
+	stopKeys?(): string | undefined
 }
 
 type VoiceDiagnosticOperation =
@@ -305,6 +310,14 @@ export function activityTitle(view: PillView): string {
 // The renderer either sends from its transcript callback or releases the offer.
 // Expire the offer as well in case the panel stalls or has no listener.
 const DICTATION_TTL_MS = 2000
+/** How long the model's name for its work waits before the bar shows it, as in the live session. */
+const TITLE_REVEAL_MS = 500
+const TITLE_MAX_CHARS = 80
+/** The longest a new live session waits to hear whether Accessibility is on. Its click allows five
+ * seconds for the display to be picked. */
+const HELPER_CHECK_MS = 2500
+/** Issues that say macOS refused the helper: the bar reads the permissions again and shows them. */
+const HELPER_PERMISSION_ISSUES = new Set(['voiceNativePermission', 'voiceDraftPermissions'])
 
 export class DictationGate {
 	private sequence = 0
@@ -346,7 +359,7 @@ interface Panel {
 	display?: ControlDisplay
 	screenAccess?: ControlScreenAccess
 	shared?: ScreenVoice
-	/** Reads the keyboard's Escape count while a live voice session with Full access runs. */
+	/** Reads the keyboard's Escape count while a live voice session on the screen runs. */
 	escapes?: EscapeStop
 	question?: { events?: ScreenVoiceEvents; finish(text?: string): void; current(): boolean }
 	live?: LiveScreenSession
@@ -378,6 +391,13 @@ interface Panel {
 	reply?: { result: string; dismiss?: () => void }
 	drawing?: object
 	dictation: DictationGate
+	/** The live model's name for its work, and the one still waiting to be shown. */
+	title?: string
+	naming?: { title: string; timer: ReturnType<typeof setTimeout> }
+	/** The bar showed running work at its last update. */
+	wasBusy?: boolean
+	/** Counts the times macOS refused the helper, so that the permissions are read again. */
+	helperNeeded?: number
 	voiceDiagnostics?: {
 		startup: Set<VoiceDiagnosticOperation>
 		activity: Set<VoiceDiagnosticOperation>
@@ -396,6 +416,9 @@ export class ControlBar {
 	private readonly board = new LiveBoard()
 	private readonly pointer = new ControlPointer()
 	private readonly url: string
+	/** Words not yet sent, by project, so that closing the bar loses none. Kept in memory only. */
+	private readonly drafts = new Map<string, string>()
+	private active = false
 
 	constructor(private readonly options: ControlOptions) {
 		this.url = new URL('control-bar.html', options.page).href
@@ -404,8 +427,11 @@ export class ControlBar {
 				const panel = this.authorized(event)
 				if (!panel) return { problem: 'Control panel is not available.' }
 				try {
-					return { value: await act(panel, ...args) }
+					const value = await act(panel, ...args)
+					this.noteRun()
+					return { value }
 				} catch (error) {
+					this.noteRun()
 					return {
 						problem:
 							error instanceof ExpectedHostAnswer
@@ -418,22 +444,15 @@ export class ControlBar {
 		const on = (name: string, act: (panel: Panel, ...args: unknown[]) => void) => {
 			ipcMain.on(`control-bar:${name}`, (event, ...args: unknown[]) => {
 				const panel = this.authorized(event)
-				if (panel) act(panel, ...args)
+				if (panel) {
+					act(panel, ...args)
+					this.noteRun()
+				}
 			})
 		}
 		call('state', (p) => this.snapshot(p, p.session.state))
 		call('send', (p, text, dictation) => {
 			if (p.question) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
-			if (
-				dictation === undefined &&
-				typeof text === 'string' &&
-				(isControlStop(text) || isControlCorrection(text)) &&
-				(p.session.state.running || p.plan?.replies.view?.running || p.shared?.view?.running)
-			) {
-				p.dictation.clear()
-				this.stop()
-				return
-			}
 			if (p.shared?.view?.running) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			if (dictation === undefined) p.shared?.skip()
 			if (p.plan?.replies.view?.running) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
@@ -563,11 +582,27 @@ export class ControlBar {
 			return p.screenAccess.act(action, (item) => p.window.webContents.startDrag(item))
 		})
 		call('screen-voice-prepare', (p) => {
-			if (!p.display?.prepare()) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.focus)
-			if (p.screenAccess?.blocked()) {
-				p.display.clear()
-				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenAccess)
+			const prepare = () => {
+				if (!p.display?.prepare()) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.focus)
+				if (p.screenAccess?.blocked()) {
+					p.display.clear()
+					throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenAccess)
+				}
 			}
+			// A session that clicks and types needs Accessibility too: said before it starts.
+			const read = this.options.fullAccess?.() === true ? this.options.helperPermissions : undefined
+			if (!read) return prepare()
+			const late = new Promise<undefined>((resolve) => {
+				AbortSignal.timeout(HELPER_CHECK_MS).addEventListener('abort', () => resolve(undefined))
+			})
+			return Promise.race([read().catch(() => undefined), late]).then((status) => {
+				if (this.panel !== p) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenUnavailable)
+				if (status?.status === 'ready' && !status.accessibility) {
+					this.needHelper(p)
+					throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.accessibility)
+				}
+				prepare()
+			})
 		})
 		call('screen-voice-start', (p, sdp) => this.connectScreen(p, sdp))
 		call('screen-voice-ready', async (p) => {
@@ -614,8 +649,28 @@ export class ControlBar {
 			const request = p.shared.ask(text.trim())
 			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			p.recap?.asked(request.text)
+			this.forgetWorkTitle(p)
 			this.clearPresentation(p, this.heldPointer())
 			this.ink.clear()
+			return request
+		})
+		call('screen-voice-type', (p, text) => {
+			if (
+				!p.shared?.signaled ||
+				!p.display?.selected ||
+				!p.sharedTaskTarget?.current() ||
+				typeof text !== 'string' ||
+				!text.trim() ||
+				text.length > 4000 ||
+				text.includes('\0')
+			)
+				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenUnavailable)
+			if (new TextEncoder().encode(text.trim()).length > SCREEN_TYPED_BYTES)
+				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.typedLimit)
+			const request = p.shared.type(text.trim())
+			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+			p.recap?.requested(request.text)
+			this.forgetWorkTitle(p)
 			return request
 		})
 		call('screen-question-start', (p, sdp, text) => this.askScreen(p, sdp, text))
@@ -656,7 +711,10 @@ export class ControlBar {
 					? p.display?.pictureSize(size)
 					: undefined
 			if (raw && typeof raw === 'object' && 'type' in raw && 'title' in raw)
-				if (raw.type === 'computer.label.updated') p.recap?.titled(raw.title)
+				if (raw.type === 'computer.label.updated') {
+					p.recap?.titled(raw.title)
+					this.nameWork(p, raw.title)
+				}
 			p.shared.receive(raw, turn, picture, reviewOnly === true)
 		})
 		on('screen-voice-health', (p, stage) => {
@@ -729,6 +787,11 @@ export class ControlBar {
 			else if (!p.voice.active && !p.plan && !p.shared && !p.reconnect && !p.question)
 				p.session.discardPreparation()
 		})
+		on('draft', (p, text) => {
+			if (typeof text !== 'string' || text.length > 4000) return
+			if (text.trim()) this.drafts.set(p.projectId, text)
+			else this.drafts.delete(p.projectId)
+		})
 		on('close', () => this.close())
 		on('stop', () => this.stop())
 		on('hit-regions', (p, regions) => p.position.setHitRegions(regions))
@@ -769,15 +832,17 @@ export class ControlBar {
 				// While a successor is awaited, Escape is all that is read: it ends voice.
 				const lost = p.reconnect
 				if (lost) {
-					if (this.panel !== p || !lost.sessionId || this.options.fullAccess?.() !== true) return
+					if (this.panel !== p || !lost.sessionId) return
 					return this.options.operator.computerLiveEscapes(lost.sessionId, screenId)
 				}
 				// The same conversation a live input goes to.
 				const target = p.sharedTaskTarget
-				if (!current() || !target?.current() || this.options.fullAccess?.() !== true) return
+				if (!current() || !target?.current()) return
 				const count = await this.options.operator.computerLiveEscapes(target.sessionId, screenId)
 				const activity = this.options.operator.takeLivePerson?.(screenId)
-				if (activity && count !== undefined && current()) {
+				// Only a session that acts on its own has anything planned that their input overtakes.
+				const acts = this.options.fullAccess?.() === true
+				if (acts && activity && count !== undefined && current()) {
 					person.read(activity, count)
 					shared.personRead(activity.acting)
 				}
@@ -793,6 +858,7 @@ export class ControlBar {
 					p.live?.escape()
 					shared.escapePressed(false)
 					this.board.clear()
+					this.forgetWorkTitle(p)
 				},
 				double: () => {
 					if (p.reconnect && this.panel === p) return this.interruptVoice()
@@ -831,7 +897,9 @@ export class ControlBar {
 		p.recap = undefined
 		plan?.replies.close()
 		plan?.server.close()
+		this.forgetWorkTitle(p)
 		if (hadReply) this.showState(p, p.session.state)
+		this.noteRun()
 	}
 
 	/** Lets go of a lost live screen session and everything bound to it: its commands, held keys,
@@ -1148,13 +1216,8 @@ export class ControlBar {
 				if (this.panel === p) this.clearPresentation(p, this.heldPointer())
 				taskSession.stop()
 			},
-			expired: () => {
-				if (p.live === live && visible() && !taskSession.state.running && !taskSession.state.error)
-					this.showState(p, {
-						running: false,
-						error: 'The screen or task changed. Please repeat the next request.',
-					})
-			},
+			// A queued step that can no longer run: the model is answered, and the bar says nothing.
+			expired: () => {},
 		})
 		p.live = live
 		let screenId: string | undefined
@@ -1484,7 +1547,10 @@ export class ControlBar {
 				})
 			},
 			issue: this.options.screenIssue,
-			turnIssue: (cause) => this.voiceOperation(p, cause),
+			turnIssue: (cause) => {
+				this.voiceOperation(p, cause)
+				if (HELPER_PERMISSION_ISSUES.has(cause) && this.panel === p) this.needHelper(p)
+			},
 			// Which way a draft went is always recorded: it is what explains a draft that did nothing.
 			draftRoute: (word) => {
 				this.voiceOperation(p, word)
@@ -1635,7 +1701,7 @@ export class ControlBar {
 			shared.attach(answer.id)
 			// A successor starts before it has a picture: keys and text wait for one.
 			if (resume) shared.awaitPicture()
-			if (direct) this.watchEscapes(p, shared, answer.id)
+			this.watchEscapes(p, shared, answer.id)
 			if (this.options.voiceHealth)
 				void shared.connected.then((verified) => {
 					if (verified && p.shared === shared && shared.signaled)
@@ -1769,6 +1835,10 @@ export class ControlBar {
 			fullAccess: this.options.fullAccess?.() === true,
 			docked,
 			...(p.position.notch ? { notch: p.position.notch } : {}),
+			...(p.title && state.running ? { title: p.title } : {}),
+			...(this.drafts.has(p.projectId) ? { draft: this.drafts.get(p.projectId) } : {}),
+			...(p.helperNeeded ? { helperNeeded: p.helperNeeded } : {}),
+			...(this.options.stopKeys?.() ? { stopKeys: this.options.stopKeys() } : {}),
 			...(status
 				? {
 						step: activityTitle(status),
@@ -1859,7 +1929,117 @@ export class ControlBar {
 		if (state.running || state.approval) p.dictation.clear()
 		if (this.panel !== p || !p.ready || p.window.isDestroyed()) return
 		if (!state.running) p.status = undefined
+		const busy = !!(state.running || state.approval || p.shared?.view?.running)
+		// Work that is over takes its name with it. A name given just before the next work stays.
+		if (p.wasBusy && !busy) p.title = undefined
+		p.wasBusy = busy
 		p.window.webContents.send('control-bar:state', this.snapshot(p, state))
+		this.noteRun()
+	}
+
+	/** The live model's name for its work. As in the live session it shows after a moment, so that work that is
+	 * over at once names nothing. */
+	private nameWork(p: Panel, value: unknown) {
+		const text =
+			typeof value === 'string'
+				? value
+						.slice(0, TITLE_MAX_CHARS * 4)
+						.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
+						.replace(/\s+/gu, ' ')
+						.trim()
+				: ''
+		const title = [...text].slice(0, TITLE_MAX_CHARS).join('')
+		if (!title) return this.forgetWorkTitle(p)
+		if (p.title !== undefined) {
+			if (p.title === title) return
+			p.title = title
+			return this.showState(p, p.session.state)
+		}
+		if (p.naming) {
+			p.naming.title = title
+			return
+		}
+		const naming = {
+			title,
+			timer: setTimeout(() => {
+				if (p.naming !== naming || this.panel !== p) return
+				p.naming = undefined
+				p.title = naming.title
+				this.showState(p, p.session.state)
+			}, TITLE_REVEAL_MS),
+		}
+		p.naming = naming
+	}
+
+	private forgetWorkTitle(p: Panel) {
+		clearTimeout(p.naming?.timer)
+		p.naming = undefined
+		if (p.title === undefined) return
+		p.title = undefined
+		this.showState(p, p.session.state)
+	}
+
+	private needHelper(p: Panel) {
+		p.helperNeeded = (p.helperNeeded ?? 0) + 1
+		this.showState(p, p.session.state)
+	}
+
+	/** Tells the app when the bar starts or stops having work or voice under way. */
+	private noteRun() {
+		const p = this.panel
+		const active = !!(
+			p &&
+			(p.session?.state.running ||
+				p.session?.state.approval ||
+				p.question ||
+				p.shared ||
+				p.plan ||
+				p.reconnect ||
+				p.voice?.active)
+		)
+		if (active === this.active) return
+		this.active = active
+		this.options.running?.(active)
+	}
+
+	/** Tells the bar that the keys that stop from anywhere changed. */
+	refresh() {
+		const p = this.panel
+		if (p) this.showState(p, p.session.state)
+	}
+
+	/** The key that opens the bar from anywhere. During a live session it ends it, as in the live session;
+	 * otherwise it shows the bar, or hides an idle one that shows. False when there is no bar. */
+	shortcut(): boolean {
+		const p = this.panel
+		if (!p || p.window.isDestroyed()) return false
+		if (p.shared || p.plan || p.reconnect || p.voice.active) {
+			this.stopAll()
+			return true
+		}
+		if (p.visible && p.window.isVisible() && !p.session.state.running) {
+			p.visible = false
+			p.window.hide()
+			return true
+		}
+		p.visible = true
+		if (p.ready) {
+			if (process.platform === 'darwin') p.window.showInactive()
+			else p.window.show()
+			p.window.focus()
+		}
+		this.showState(p, p.session.state)
+		return true
+	}
+
+	/** The key that stops from anywhere: the work stops and a voice session ends, as two Escapes do. */
+	stopAll() {
+		const p = this.panel
+		if (!p) return
+		const voice = !!(p.shared || p.plan || p.reconnect || p.voice.active)
+		this.stop()
+		if (voice) this.interruptVoice()
+		this.noteRun()
 	}
 
 	/** Keep one visible, protected surface. Hiding an active microphone would be misleading. */
@@ -2251,6 +2431,7 @@ export class ControlBar {
 		p.recap?.stopped()
 		p.live?.interrupt()
 		p.shared?.skip()
+		this.forgetWorkTitle(p)
 		if (p.plan?.replies.view?.running) {
 			p.plan.replies.skip()
 			this.showState(p, p.session.state)
@@ -2277,5 +2458,6 @@ export class ControlBar {
 		this.cancelVoice(p)
 		p.session.close()
 		if (!p.window.isDestroyed()) p.window.destroy()
+		this.noteRun()
 	}
 }

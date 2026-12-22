@@ -1213,6 +1213,36 @@ export class PlanVoicePeer {
 		}
 	}
 
+	/** Words the person typed for the live work, sent once into the session that listens. Unlike a
+	 * question it does not wait for a command under way: the words may be about it. */
+	type(request: ScreenInput): boolean {
+		if (
+			!this.ready ||
+			this.closed ||
+			this.screenOnly ||
+			!this.screenSession ||
+			request.sessionId !== this.screenSession ||
+			!request.eventId ||
+			this.channel?.readyState !== 'open'
+		)
+			return false
+		try {
+			this.channel.send(
+				JSON.stringify({
+					type: 'input.text.append',
+					event_id: request.eventId,
+					source: 'typed',
+					text: request.text,
+				}),
+			)
+			// Pending until the service takes it, so that an error about it is read as for speech.
+			this.remember(request.eventId, 'typedAsk', true)
+			return true
+		} catch {
+			return false
+		}
+	}
+
 	/** The service no longer wants an answer to the one command it names. Nothing else is touched:
 	 * every other command is still answered. A cancellation the host cannot place as late ends the
 	 * sharper inspect picture too. */

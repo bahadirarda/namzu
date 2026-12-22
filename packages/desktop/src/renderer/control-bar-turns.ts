@@ -438,6 +438,19 @@ export class MicrophoneTurns {
 		return serial
 	}
 
+	/** Words the person typed and sent: a newer turn than anything heard before, finished as it is
+	 * sent. It then counts as a spoken one does, for as long, and newer speech takes its place. */
+	typed(now: number) {
+		this.foreground.reset()
+		this.frames = 0
+		this.last = Number.NEGATIVE_INFINITY
+		this.strongTimes.length = 0
+		this.resumedFrames = undefined
+		this.unread = undefined
+		this.finished = now
+		return ++this.serial
+	}
+
 	/** Only the existing quiet check can return a settled numeric turn.
 	 * A fresh run of strong input can also identify speech still in progress. */
 	commandTurn(now: number): MicrophoneTurn | undefined {
@@ -552,10 +565,11 @@ export function prepareMicrophoneObserver(
 				mic.addEventListener('unmute', interrupt, { signal: lifetime })
 				clock.addEventListener('statechange', interrupt, { signal: lifetime })
 				if (node) source.connect(node)
-				return (purpose?: 'observe' | 'command' | 'retire') => {
+				return (purpose?: 'observe' | 'command' | 'retire' | 'typed') => {
 					if (!live()) return
 					const at = clock.currentTime * 1000
 					if (purpose === 'retire') return turns.retire(at)
+					if (purpose === 'typed') return turns.typed(at)
 					return purpose === 'command' ? turns.commandTurn(at) : turns.recent(at)
 				}
 			} catch {

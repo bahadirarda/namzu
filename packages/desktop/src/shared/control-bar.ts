@@ -17,6 +17,9 @@ export interface ControlBarPositionApi {
 	pointerHeld(held: boolean): void
 }
 
+/** The person's own stop, as the bar says it: told once, with nothing to act on. */
+export const TASK_STOPPED = 'Task stopped.'
+
 export interface ControlBarState {
 	running: boolean
 	/** The permission mode currently in effect for this panel. */
@@ -27,6 +30,14 @@ export interface ControlBarState {
 	/** Physical gap in the camera strip, in logical screen points. */
 	notch?: { width: number; height: number }
 	paused?: boolean
+	/** The live model's name for the work it is on. */
+	title?: string
+	/** Words typed in this project's bar and not sent. */
+	draft?: string
+	/** macOS refused the Mac helper this many times; the permissions are read again. */
+	helperNeeded?: number
+	/** The keys that stop from anywhere, while they are registered. */
+	stopKeys?: string
 	/** The voice service is checking an action of the live session before it may run. */
 	checking?: true
 	step?: string
@@ -53,6 +64,8 @@ export interface ControlBarApi
 	onState(listener: (state: ControlBarState) => void): () => void
 	send(text: string, dictation?: number): Promise<void>
 	draftPresence(present: boolean): void
+	/** The unsent words, to be there when the bar is opened again. */
+	keepDraft?(text: string): void
 	close(): void
 	stop(): void
 	resize(height: number): void

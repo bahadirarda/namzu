@@ -135,6 +135,10 @@ export interface DesktopSettings {
 	dictationShortcut: string
 	/** Global keys that bring Namzu forward and start voice input; empty is off. */
 	voiceShortcut: string
+	/** Global keys that open the Computer Use bar, or end its live session; empty is off. macOS. */
+	controlBarShortcut?: string
+	/** Global keys that stop what the bar runs, held only while it runs something; empty is off. */
+	controlStopShortcut?: string
 	/** Open a page or picture a turn writes in the built-in browser, and a document in Files, as it is written. */
 	autoOpenFiles: boolean
 	/**

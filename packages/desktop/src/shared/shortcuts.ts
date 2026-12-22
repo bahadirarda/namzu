@@ -19,6 +19,7 @@ const NAMED_KEYS = [
 	'PageDown',
 	'Insert',
 	'Delete',
+	'.',
 ] as const
 
 const FUNCTION_KEY = /^F([1-9]|1[0-9]|2[0-4])$/
@@ -75,6 +76,7 @@ const CODE_NAMES: Readonly<Record<string, string>> = {
 	PageDown: 'PageDown',
 	Insert: 'Insert',
 	Delete: 'Delete',
+	Period: '.',
 }
 
 function keyName(code: string): string | undefined {

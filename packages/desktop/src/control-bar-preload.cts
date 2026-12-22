@@ -35,6 +35,7 @@ const panel: ControlBarApi = {
 	},
 	close: () => ipcRenderer.send('control-bar:close'),
 	draftPresence: (present) => ipcRenderer.send('control-bar:draft-presence', present === true),
+	keepDraft: (text) => ipcRenderer.send('control-bar:draft', text),
 	stop: () => ipcRenderer.send('control-bar:stop'),
 	resize: (height) => ipcRenderer.send('control-bar:resize', height),
 	answer: (id, choice) => call('answer', id, choice),
@@ -78,6 +79,7 @@ const panel: ControlBarApi = {
 				screenVoiceLost: () => call<boolean>('screen-voice-lost'),
 				onScreenVoiceLost: (listener) => listen('control-bar:screen-voice-lost', listener),
 				screenVoiceAsk: (text: string) => call<ScreenInput>('screen-voice-ask', text),
+				screenVoiceType: (text: string) => call<ScreenInput>('screen-voice-type', text),
 				onScreenVoiceAnswer: (listener) =>
 					listen<{ eventId: string; answered: boolean }>(
 						'control-bar:screen-voice-answer',

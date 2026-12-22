@@ -2,13 +2,13 @@ import { AudioLines, MicOff, ScreenShare } from 'lucide-react'
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
-import { isControlCorrection, isControlStop } from '../main/voice-endpointing.js'
+import { isControlCorrection } from '../main/voice-endpointing.js'
 import { BAR_VOICE_MESSAGES } from '../shared/control-bar-voice.js'
-import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
+import { type ControlBarApi, type ControlBarState, TASK_STOPPED } from '../shared/control-bar.js'
 import { ControlBarAccess } from './control-bar-access.js'
 import { useControlBarPosition } from './control-bar-position.js'
 import type { ScreenVoiceActivity } from './control-bar-turns.js'
-import { useControlBarVoice } from './control-bar-voice.js'
+import { failureMessage, useControlBarVoice } from './control-bar-voice.js'
 import { useScreenQuestion } from './control-screen-question.js'
 import {
 	ControlTaskQueue,
@@ -116,10 +116,10 @@ const activityStatus: Record<ScreenVoiceActivity, string> = {
 	audio: 'Listening',
 	waiting: 'Listening',
 	sent: 'Listening',
-	low: 'No reply yet',
+	low: 'Listening',
 	stalled: 'Voice connection stalled. Restart listening.',
 	screenStalled: 'Waiting for screen…',
-	unanswered: 'No reply yet',
+	unanswered: 'Listening',
 }
 
 const emptyDraft = { text: '', typed: false }
@@ -140,6 +140,29 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		setEditor((value) => (value.text.trim() === text ? emptyDraft : value))
 	const hasDraft = !!draft.trim()
 	useEffect(() => api.draftPresence(hasDraft), [api, hasDraft])
+	// What was typed and not sent is there again when the bar is opened again.
+	const ready = !!state
+	const restored = useRef(false)
+	const kept = state?.draft
+	useEffect(() => {
+		if (!ready) return
+		if (!restored.current) {
+			restored.current = true
+			if (kept && !draft) return setEditor({ text: kept, typed: true })
+		}
+		api.keepDraft?.(draft)
+	}, [api, ready, draft, kept])
+	const [focused, setFocused] = useState(true)
+	useEffect(() => {
+		const read = () => setFocused(document.hasFocus?.() !== false)
+		read()
+		window.addEventListener('focus', read)
+		window.addEventListener('blur', read)
+		return () => {
+			window.removeEventListener('focus', read)
+			window.removeEventListener('blur', read)
+		}
+	}, [])
 	const [chooseVoice, setChooseVoice] = useState(false)
 	const [source, setSource] = useState<'plan' | 'local'>()
 	const [sending, setSending] = useState(false)
@@ -149,12 +172,16 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const reconnecting = reconnect !== undefined
 	const tasks = useControlQueue()
 	const { queue, dispatch } = tasks
+	/** A problem the person has to act on. It stays until they dismiss it or try again. */
 	const [issue, setIssue] = useState<{
 		message: string
 		setup?: boolean
 		sendFailed?: boolean
-		repeat?: number
+		/** Voice could not start or was lost: typing does not take it away, and it offers a retry. */
+		voice?: boolean
 	}>()
+	const [dismissedError, setDismissedError] = useState<string>()
+	const lastVoice = useRef<{ mode: 'plan' | 'local'; withScreen: boolean }>(undefined)
 	const questionAvailable =
 		state?.shareScreenAvailable === true &&
 		!!api.screenVoicePrepare &&
@@ -172,16 +199,12 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const continuous = state?.continuous === true
 	const available = !!state && !busy && !sending && !reconnecting
 	const inFlight = useRef(false)
-	const repeat = useRef(0)
+	/** Sends typed words into the live session when one is running; assigned once voice is known. */
+	const typing = useRef<(text: string) => Promise<boolean>>(undefined)
 	const send = async (request: string, voiceRequest?: { dictation?: number }): Promise<boolean> => {
 		const text = request.trim()
-		if (
-			(!available &&
-				!(busy && !voiceRequest && (isControlStop(text) || isControlCorrection(text)))) ||
-			!text ||
-			inFlight.current
-		)
-			return false
+		const live = voiceRequest ? undefined : typing.current
+		if ((!available && !live) || !text || inFlight.current) return false
 		if (text.length > limit) {
 			setIssue({ message: 'That request is too long. Try a shorter one.' })
 			return false
@@ -189,12 +212,19 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		setIssue(undefined)
 		inFlight.current = true
 		setSending(true)
+		const unsent = 'Couldn’t send the request. Try again.'
 		try {
-			await api.send(text, voiceRequest?.dictation)
-			if (!voiceRequest && !isControlCorrection(text)) clearDraft(text)
+			if (live) {
+				if (!(await live(text))) {
+					setIssue({ message: unsent, sendFailed: true })
+					return false
+				}
+			} else await api.send(text, voiceRequest?.dictation)
+			if (!voiceRequest) clearDraft(text)
 			return true
-		} catch {
-			setIssue({ message: 'Couldn’t send the request. Try again.', sendFailed: true })
+		} catch (error) {
+			const message = live ? failureMessage(error, unsent) : unsent
+			setIssue({ message, sendFailed: true })
 			return false
 		} finally {
 			inFlight.current = false
@@ -209,8 +239,6 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		!!api.screenVoicePrepare &&
 		!!api.screenVoiceStart &&
 		!!api.screenVoiceEvent
-	const askToRepeat = () =>
-		setIssue({ message: 'Could you repeat that?', repeat: ++repeat.current })
 	const voice = useControlBarVoice(api, {
 		continuous,
 		screenShareAvailable: shareScreenAvailable,
@@ -220,15 +248,10 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		onActivity: setActivity,
 		onReconnect: setReconnect,
 		onLevel: (height) => bar.current?.style.setProperty('--mic-level', String(height)),
-		onRepeat: () => {
-			if (available && !draft && !inFlight.current && !document.hidden) askToRepeat()
-		},
 		onTranscript: (text, dictation) => {
 			if (document.hidden) return
 			if (dictation === -1 && isControlCorrection(text)) {
-				if (!draft && !(queue.open && queue.draft)) {
-					setEditor({ text, typed: false })
-				} else askToRepeat()
+				if (!draft && !(queue.open && queue.draft)) setEditor({ text, typed: false })
 				return
 			}
 			// A zero token means speech overlapped another task or could not be trusted.
@@ -236,15 +259,12 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			const allowed = continuous
 				? typeof dictation === 'number' && Number.isSafeInteger(dictation) && dictation > 0
 				: dictation === undefined
-			if (!allowed || !available || draft || (queue.open && queue.draft) || inFlight.current) {
-				askToRepeat()
-				return
-			}
+			if (!allowed || !available || draft || (queue.open && queue.draft) || inFlight.current) return
 			void send(text, { dictation })
 		},
 		onError: (message, setup) => {
 			setSource(undefined)
-			setIssue({ message, setup })
+			setIssue({ message, setup, voice: true })
 		},
 	})
 	const dictating = voice.phase !== 'off'
@@ -267,6 +287,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const chooseSource = liveChoice && (!source || (source === 'plan' && shareScreenAvailable))
 	const startVoice = (mode: 'plan' | 'local', withScreen = false) => {
 		setIssue(undefined)
+		lastVoice.current = { mode, withScreen }
 		setSource(withScreen ? undefined : mode)
 		setChooseVoice(false)
 		void voice.toggle(mode === 'plan', 'auto', withScreen)
@@ -277,8 +298,16 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			setSource(undefined)
 		}
 	}, [continuous])
-	const canSend =
-		canType && !!draft.trim() && (!busy || isControlStop(draft) || isControlCorrection(draft))
+	// While the live session listens, typed words go to it as speech does, also while it works.
+	const liveTyping =
+		voice.phase === 'listening' &&
+		voice.sharingScreen &&
+		shareScreenAvailable &&
+		!!voice.type &&
+		!!api.screenVoiceType &&
+		!asking
+	typing.current = liveTyping ? voice.type : undefined
+	const canSend = canType && !!draft.trim() && (!busy || liveTyping)
 	const liveAsk =
 		editor.typed &&
 		voice.phase === 'listening' &&
@@ -395,6 +424,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	// A question of the app's own stays in front of the service's check.
 	const checking = !!state?.checking && !state.approval
 	const reconnectStatus = reconnect ? `Reconnecting in ${reconnect} s` : 'Reconnecting'
+	// Never a line for each step: the model's name for its work, or a plain state.
+	const stopHint = !focused && state?.stopKeys ? `${state.stopKeys} to stop` : undefined
+	const work = state?.paused ? step || 'Paused' : state?.title || stopHint || 'Working…'
 	const status = reconnecting
 		? `${reconnectStatus}… Esc to stop`
 		: checking
@@ -404,9 +436,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				: state?.approval
 					? 'Waiting for permission'
 					: busy
-						? !step || preparing
-							? 'Working…'
-							: step
+						? work
 						: sending
 							? 'Sending…'
 							: continuous && voice.phase === 'listening'
@@ -479,6 +509,10 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		</button>
 	)
 	const taskError = state?.error
+	useEffect(() => {
+		if (!taskError) setDismissedError(undefined)
+	}, [taskError])
+	const retry = issue?.voice && !issue.setup ? lastVoice.current : undefined
 	const transientIssue =
 		issue && issue.message !== taskError && !(issue.sendFailed && taskError) ? issue : undefined
 	const working =
@@ -587,7 +621,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						data-over-status={showStatus && canType ? 'true' : undefined}
 						disabled={!canType}
 						aria-label={
-							busy ? 'Correct or stop this task' : status ? 'Type a request' : 'Control computer'
+							busy && liveTyping
+								? 'Correct or stop this task'
+								: busy || status
+									? 'Type a request'
+									: 'Control computer'
 						}
 						placeholder={status ? undefined : 'Control computer'}
 						title={showStatus && canType ? statusTitle : undefined}
@@ -595,7 +633,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						value={draft}
 						onChange={(event) => {
 							setEditor({ text: event.target.value, typed: true })
-							setIssue(undefined)
+							setIssue((value) => (value?.voice ? value : undefined))
 						}}
 						onKeyDown={(event) => {
 							if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
@@ -740,38 +778,60 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						start={send}
 					/>
 				)}
-				{taskError && (
-					// A finished task's message goes away like every other notice. One about a
-					// task that still runs stays until that task changes.
-					<TemporaryControlNote
-						key={taskError}
-						label="Task notice"
-						durationMs={12000}
-						paused={state.running}
-					>
+				{taskError === TASK_STOPPED && (
+					<TemporaryControlNote label="Task notice" durationMs={3200} paused={state?.running}>
 						<section className="control-note">
 							<p role="alert">{taskError}</p>
 						</section>
 					</TemporaryControlNote>
 				)}
+				{taskError && taskError !== TASK_STOPPED && taskError !== dismissedError && (
+					// What went wrong stays until it is read: dismissed, or replaced by new work.
+					<section className="control-note" aria-label="Task notice">
+						<p role="alert">{taskError}</p>
+						<div className="control-choices">
+							<button type="button" onClick={() => setDismissedError(taskError)}>
+								Dismiss
+							</button>
+						</div>
+					</section>
+				)}
 				{transientIssue?.message === BAR_VOICE_MESSAGES.screenAccess && api.screenAccess ? (
 					<ControlBarAccess api={api} dismiss={() => setIssue(undefined)} />
 				) : (
 					transientIssue && (
-						<TemporaryControlNote
-							key={transientIssue.repeat ?? transientIssue.message}
-							label="Notice"
-							durationMs={transientIssue.repeat ? 3200 : 12000}
-						>
-							<section className="control-note">
-								<p role="alert">{transientIssue.message}</p>
-								{transientIssue.setup && (
-									<button type="button" className="control-link" onClick={() => api.settings()}>
-										Open Speech settings
+						<section className="control-note" aria-label="Notice">
+							<p role="alert">{transientIssue.message}</p>
+							{transientIssue.setup && (
+								<button type="button" className="control-link" onClick={() => api.settings()}>
+									Open Speech settings
+								</button>
+							)}
+							<div className="control-choices">
+								{transientIssue.message === BAR_VOICE_MESSAGES.accessibility &&
+									api.macHelperAction && (
+										<button
+											type="button"
+											onClick={() => void api.macHelperAction?.('accessibility').catch(() => {})}
+										>
+											Open Settings
+										</button>
+									)}
+								{transientIssue.message === BAR_VOICE_MESSAGES.planAccount && (
+									<button type="button" onClick={() => api.settings()}>
+										Sign In
 									</button>
 								)}
-							</section>
-						</TemporaryControlNote>
+								{retry && (
+									<button type="button" onClick={() => startVoice(retry.mode, retry.withScreen)}>
+										Retry
+									</button>
+								)}
+								<button type="button" onClick={() => setIssue(undefined)}>
+									Dismiss
+								</button>
+							</div>
+						</section>
 					)
 				)}
 				{state?.voiceNote && !state.approval && !state.error && !sending && (
@@ -792,8 +852,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					</TemporaryControlNote>
 				)}
 				{state && api.macHelperPermissions && (
-					<div hidden={busy || sending}>
-						<MacHelperCard api={api} placement="chat" />
+					// A refusal by macOS reads the permissions again at once and shows them, also during work.
+					<div hidden={(busy || sending) && !state.helperNeeded}>
+						<MacHelperCard key={state.helperNeeded ?? 0} api={api} placement="chat" />
 					</div>
 				)}
 			</div>

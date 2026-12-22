@@ -129,7 +129,7 @@ import { ComputerInputQueue, computerInputOwnerMatches } from './computer-input-
 import { ComputerKeyboardOwners } from './computer-keyboard-owner.js'
 import { createComputerReadScheduler } from './computer-read-pace.js'
 import { ComputerUseDecisionOfferCard } from './computer-use-decision-offer-card.js'
-import { ComputerUseLauncher } from './computer-use-launcher.js'
+import { ComputerUseLauncher, computerUseSetup } from './computer-use-launcher.js'
 import { computerWorkspaceIds } from './computer-workspace-toolbar.js'
 import { ConfirmRemovalDialog } from './confirm-removal-dialog.js'
 import type { ContextPanelSource } from './context-panel.js'
@@ -7054,6 +7054,26 @@ export function App({
 				}}
 			/>
 		) : undefined
+	/** The Computer Use shortcut was pressed while there was no bar. */
+	const computerUseRequested = useRef(false)
+	const [computerUseRequests, setComputerUseRequests] = useState(0)
+	// The shortcut opens the bar as the button does, once this window can.
+	const computerUseReady =
+		!!computerUseLauncher && composerConnected && !composerDraftDisabled && !sending[draftOwner]
+	const openRequestedRef = useRef<() => void>(() => undefined)
+	openRequestedRef.current = () => {
+		if (!computerUseRequested.current || !project || !api.configSettings) return
+		computerUseRequested.current = false
+		const projectId = project.id
+		void computerUseSetup(api.configSettings, projectId).then((setting) => {
+			if (setting) openSettings(setting.section, setting.focusId)
+			else
+				void act(() => api.openControlBar?.(projectId, sessionId || undefined) ?? Promise.resolve())
+		})
+	}
+	useEffect(() => {
+		if (computerUseRequests && computerUseReady) openRequestedRef.current()
+	}, [computerUseRequests, computerUseReady])
 	const frameFocus = useRef<string | null>(null)
 	useEffect(() => {
 		const track = (event: FocusEvent) => {
@@ -7775,6 +7795,14 @@ export function App({
 			(pending) => {
 				if (!pending || !mounted.current) return
 				quickQueue.current.push(...pending.quickEntries)
+				if (pending.computerUse) {
+					computerUseRequested.current = true
+					// Dropped when it cannot open soon, so that it does not open much later by itself.
+					window.setTimeout(() => {
+						computerUseRequested.current = false
+					}, VOICE_REQUEST_WAIT_MS)
+					setComputerUseRequests((count) => count + 1)
+				}
 				if (pending.voice) {
 					voiceRequested.current = true
 					// A request that never becomes possible is dropped, so it cannot start the microphone much later.

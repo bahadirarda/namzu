@@ -77,6 +77,12 @@ export class LiveRecap {
 		this.question = line(question)
 	}
 
+	/** Words the person typed for the live work. */
+	requested(text: string): void {
+		this.request = line(text)
+		this.touch()
+	}
+
 	answeredQuestion(): void {
 		this.question = undefined
 	}

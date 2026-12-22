@@ -396,7 +396,13 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{ heading: 'Command shortcuts', ids: ['command-shortcuts'] },
 		{
 			heading: 'Global shortcuts',
-			ids: ['quick-entry-shortcut', 'dictation-shortcut', 'voice-shortcut'],
+			ids: [
+				'quick-entry-shortcut',
+				'dictation-shortcut',
+				'voice-shortcut',
+				'control-bar-shortcut',
+				'control-stop-shortcut',
+			],
 		},
 	],
 	desktop: [
@@ -527,4 +533,6 @@ export const LEGACY_ID_WORDS: Readonly<Record<string, readonly string[]>> = {
 	'quick-entry-shortcut': ['Desktop app'],
 	'dictation-shortcut': ['Desktop app'],
 	'voice-shortcut': ['Desktop app'],
+	'control-bar-shortcut': ['Desktop app'],
+	'control-stop-shortcut': ['Desktop app'],
 }

@@ -2527,7 +2527,11 @@ export interface DesktopApi {
 	/** Starts an empty list in place of one that cannot be read; the old one is kept in backups/. */
 	startNewTrustedFolders?(): Promise<import('./storage-protocol.js').TrustedFoldersView>
 	/** What global shortcuts left for a window: Quick Entry lines and a voice request. Each is handed out once. */
-	takePendingEntries?(): Promise<{ quickEntries: string[]; voice: boolean }>
+	takePendingEntries?(): Promise<{
+		quickEntries: string[]
+		voice: boolean
+		computerUse?: true
+	}>
 	/** Scheduled-run notices sent while the window was still opening; each is handed out once, and only for a minute. */
 	takeScheduledRunNotices?(): Promise<Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>[]>
 	terminalShells?(): Promise<TerminalShellChoice[]>

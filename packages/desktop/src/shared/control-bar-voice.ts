@@ -271,6 +271,8 @@ export interface ControlBarVoiceApi {
 	/** The host saw the live screen session end in a way a new one may take over. */
 	onScreenVoiceLost?(listener: () => void): () => void
 	screenVoiceAsk?(text: string): Promise<ScreenInput>
+	/** Words typed for the running live work. They act as speech does. */
+	screenVoiceType?(text: string): Promise<ScreenInput>
 	/** Local loss of picture continuity can only invalidate a pending selection. */
 	screenPictureGap?(sessionId: string): void
 	/** Local microphone evidence only. Never carry a remote event or any audio. */
@@ -309,6 +311,7 @@ export interface ControlBarVoiceApi {
 
 export const BAR_VOICE_MESSAGES = {
 	screenAccess: 'Allow Screen & System Audio Recording in macOS Settings.',
+	accessibility: 'Turn on Accessibility for Namzu Computer Use in macOS Settings.',
 	screenUnavailable: 'Could not start screen sharing. Focus the control bar and try again.',
 	plan: 'Couldn’t start subscription voice. Check your connection and try again.',
 	planCodex: 'Codex CLI was not found. Install Codex CLI to use subscription voice.',

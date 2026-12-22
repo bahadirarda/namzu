@@ -83,7 +83,6 @@ const SENDS_INPUT: ReadonlySet<string> = new Set([
 ])
 /** How long a drag waits for its release before it is dropped, unsent. */
 const DRAG_RECORD_MS = 15_000
-const repeatWhenIdle = 'Please repeat that request when the current task is done.'
 
 /** The native commands of one packet, as the session sent them together. Once one of them does not
  * succeed, the rest do not run. */
@@ -755,28 +754,11 @@ export class ScreenVoice {
 		this.showRejection(cause)
 		this.host.refresh()
 	}
+	/** Only the service's safety check is news to the person. Every other command that does not run is
+	 * answered to the model and recorded, and the bar says nothing of it. */
 	private showRejection(cause: VoiceTurnIssue, explanation?: string) {
-		const message: Partial<Record<VoiceTurnIssue, string>> = {
-			voiceTurnEarly: 'Please repeat the request.',
-			voiceTurnChanged: 'Please repeat the last request.',
-			voiceTurnUnbound: 'Please repeat the request.',
-			voiceIntentJson: 'The response format was unreadable. Nothing ran.',
-			voiceIntentTask: 'I couldn’t safely run that action. Still listening.',
-			voiceIntentDraft: 'I couldn’t verify the draft request. Nothing was changed.',
-			voiceIntentTarget: 'The click location was missing. Nothing was clicked.',
-			voiceIntentSelection: 'I couldn’t verify the selected control. Nothing was clicked.',
-			voiceIntentLabel: 'I couldn’t verify the label. Nothing was clicked.',
-			voiceIntentPoint: 'The click didn’t match the picture. Nothing was clicked.',
-			voiceIntentPointTurn:
-				'The voice request changed or ended before the click. Nothing was clicked.',
-			voiceIntentFrame: 'The screen image was out of date or unavailable. Still listening.',
-			voiceIntentCoordinates: 'The screen position was unclear. Nothing was changed.',
-			voiceIntentAnswer: 'I couldn’t display that response. Still listening.',
-			voiceIntentPartial: 'The command stopped midway. Still listening.',
-			voiceIntentPointerTimeout: 'The click was incomplete. Still listening.',
-			voiceSafetyBlocked: 'A safety check stopped that action. Nothing ran. Still listening.',
-		}
-		const said = message[cause] ?? 'I couldn’t use that response. Still listening.'
+		if (cause !== 'voiceSafetyBlocked') return
+		const said = 'A safety check stopped that action. Nothing ran. Still listening.'
 		const view = {
 			running: false,
 			// The service's own words stay apart from the app's, as plain text.
@@ -860,6 +842,39 @@ export class ScreenVoice {
 		return { sessionId: this.sessionId, eventId, text }
 	}
 
+	/** Words the person typed for the live work. They go on as speech does, so what the model
+	 * planned before them and has not sent does not run; work of a task it started goes on, for the
+	 * model to change or stop. */
+	type(text: string): ScreenInput | undefined {
+		if (
+			this.closed ||
+			!this.sessionId ||
+			!this.events ||
+			this.question ||
+			// While a task of this session works, speech still reaches it, and so do typed words.
+			!(this.host.available() || this.host.working?.()) ||
+			this.host.targetIssue?.()
+		)
+			return
+		if (
+			!this.events.idle ||
+			this.queuedNative.size ||
+			this.drag ||
+			this.pendingBoundary ||
+			this.heldSkips.length
+		) {
+			this.events.interrupt()
+			this.dropUnsent()
+			this.events.endPreview()
+		}
+		// A card of what was asked before is no longer what the person wants.
+		if (this.proposal || this.draft) this.clearPresentation()
+		this.lateQuestion = false
+		// The keys that typed this are not a use of the computer the model has to hear of.
+		this.personUsing = false
+		return { sessionId: this.sessionId, eventId: randomUUID(), text }
+	}
+
 	/** True when the answer was taken and is shown. */
 	private finishQuestion(value?: LiveIntent): boolean {
 		this.consumeTurn()
@@ -871,7 +886,7 @@ export class ScreenVoice {
 		const error = this.host.targetIssue?.()
 		if (!this.host.available()) this.view = undefined
 		else if (!error && (value?.kind === 'reply' || value?.kind === 'clarify'))
-			this.showAnswer(value)
+			this.showAnswer(value, undefined, true)
 		else this.view = { running: false, error: error || 'No answer received. No action was taken.' }
 		this.host.refresh()
 		const shown = !!this.view?.result
@@ -912,21 +927,32 @@ export class ScreenVoice {
 	/** What the session was doing ends: nothing queued or held from before runs, and the utterance it
 	 * came from is spent. */
 	private interrupted() {
+		if (this.question) {
+			this.dropQueued()
+			return this.endQuestion('voiceQuestionInterrupted')
+		}
+		this.dropUnsent()
+		this.host.interrupt?.()
+		this.clearPresentation()
+	}
+	/** Nothing queued or held from before goes out, and each is answered as interrupted. */
+	private dropQueued() {
 		this.endNativeEpoch()
 		// A step still waiting for the end of speech is stopped too, not asked for again.
 		const waiting = this.pendingBoundary?.commandId
 		this.discardBoundary()
 		this.skipCommand(waiting, 'user_input')
 		this.releaseHeld('user_input')
-		if (this.question) return this.endQuestion('voiceQuestionInterrupted')
+	}
+	/** As {@link dropQueued}, and the utterance it came from is spent. */
+	private dropUnsent() {
+		this.dropQueued()
 		// A NACK can arrive before quiet or without a meter reading.
 		// Retire the interrupted serial even if the peer changes command IDs.
 		this.lastTurn = Math.max(this.lastTurn, this.startedTurn, this.beganSpeaking, this.speaking)
 		this.actedTurn = 0
 		this.consumeTurn()
 		this.startedTurn = 0
-		this.host.interrupt?.()
-		this.clearPresentation()
 	}
 	/** Until a picture of the current screen is measured, nothing that types or points runs. */
 	awaitPicture() {
@@ -1517,11 +1543,6 @@ export class ScreenVoice {
 				this.skipCommand(this.answering)
 				this.host.issue?.('screenTaskBlocked')
 				this.reset()
-				if (this.host.available())
-					this.view = {
-						running: false,
-						error: 'The screen target expired. Please repeat the request.',
-					}
 				this.host.refresh()
 				return
 			}
@@ -1568,13 +1589,6 @@ export class ScreenVoice {
 				(value.kind === 'clearDraft' && !this.host.prepareClear)
 			) {
 				this.host.issue?.('screenTaskBlocked')
-				if (this.host.available() && !this.host.working?.()) {
-					this.view = {
-						running: false,
-						error: 'Keep the message input focused and repeat the request.',
-					}
-					this.host.refresh()
-				}
 				return
 			}
 			if (value.kind === 'clearDraft') {
@@ -1606,10 +1620,9 @@ export class ScreenVoice {
 				if (this.host.targetIssue?.()) return
 				const text = screenReply(value.kind === 'reply' ? value.text : value.question)
 				this.answerCommand(this.answeringCommand, 'succeeded')
-				this.voiceNote = {
-					id: randomUUID(),
-					text: text ? panelActionWarning(text) || text : 'Please ask again.',
-				}
+				// A reply that claims what nothing confirmed is not shown.
+				if (!text || panelActionWarning(text)) return
+				this.voiceNote = { id: randomUUID(), text }
 				this.host.refresh()
 				return
 			}
@@ -1630,14 +1643,7 @@ export class ScreenVoice {
 					this.claimed = true
 					this.acted()
 				}
-				if (!accepted) {
-					this.host.issue?.('screenTaskBlocked')
-					this.voiceNote = { id: randomUUID(), text: repeatWhenIdle }
-					this.host.refresh()
-				} else if (this.voiceNote?.text === repeatWhenIdle) {
-					this.voiceNote = undefined
-					this.host.refresh()
-				}
+				if (!accepted) this.host.issue?.('screenTaskBlocked')
 			}
 			return
 		}
@@ -1788,14 +1794,8 @@ export class ScreenVoice {
 		) {
 			value = { ...value, kind: 'task' }
 		}
-		if (value.kind === 'correct') {
-			this.view = {
-				running: false,
-				error: 'The previous task has ended. Please repeat your request.',
-			}
-			this.host.refresh()
-			return
-		}
+		// The task it corrects is over: the command is answered as not run.
+		if (value.kind === 'correct') return
 		if (value.kind === 'point' || value.kind === 'mark') {
 			const drawing = this.drawingRevision
 			const picture = this.pictureRevision
@@ -1818,18 +1818,14 @@ export class ScreenVoice {
 				const finish = (visible: boolean) => {
 					this.answerCommand(command, visible ? 'succeeded' : 'failed')
 					if (!current()) return
-					this.view = visible
-						? { running: false, replyId: randomUUID() }
-						: { running: false, error: 'I couldn’t show that on the shared screen.' }
+					this.view = visible ? { running: false, replyId: randomUUID() } : undefined
 					this.host.refresh()
 				}
 				void shown.then(finish, () => finish(false))
 				return
 			}
 			this.answerCommand(command, shown ? 'succeeded' : 'failed')
-			this.view = shown
-				? { running: false, replyId: randomUUID() }
-				: { running: false, error: 'I couldn’t locate that on the shared screen.' }
+			this.view = shown ? { running: false, replyId: randomUUID() } : undefined
 			this.host.refresh()
 			return
 		}
@@ -1878,20 +1874,11 @@ export class ScreenVoice {
 					status: 'failed',
 				})
 			this.host.issue?.('screenTaskBlocked')
-			this.view = {
-				running: false,
-				error: 'Finish editing or check Computer Use access, then try again.',
-			}
-			this.host.refresh()
 			return
 		}
 		const automatic = this.automaticActions && this.host.allowLiveNavigation === true
 		if (!canReviewNavigation(value.task, point, automatic)) {
-			this.view = {
-				running: false,
-				error: 'Please request one step at a time so you can review each action.',
-			}
-			this.host.refresh()
+			this.host.issue?.('screenTaskBlocked')
 			return
 		}
 		const id = `voice-proposal:${randomUUID()}`
@@ -1906,13 +1893,6 @@ export class ScreenVoice {
 				const location = this.proposal.point
 				this.releaseHeld('stale_context')
 				this.skip()
-				if (location && !this.closed && this.host.available()) {
-					this.view = {
-						running: false,
-						error: 'The screen target expired. Please repeat the request.',
-					}
-					this.host.refresh()
-				}
 				if (location?.clickId && !this.closed)
 					this.sendAnswer({
 						sessionId: location.screenId,
@@ -2212,12 +2192,19 @@ export class ScreenVoice {
 		}
 	}
 
-	private showAnswer(value: Extract<LiveIntent, { kind: 'reply' | 'clarify' }>, previous?: string) {
+	private showAnswer(
+		value: Extract<LiveIntent, { kind: 'reply' | 'clarify' }>,
+		previous?: string,
+		/** It answers a question the person typed and waits for. */
+		asked?: boolean,
+	) {
 		const text = screenReply(value.kind === 'reply' ? value.text : value.question)
 		const error = text && panelActionWarning(text)
 		if (!text || error) {
 			this.last = undefined
-			this.view = { running: false, error: error || 'Please ask again.' }
+			// The person who typed a question is told that it got no answer. A spoken reply that cannot
+			// be shown, or that claims what nothing confirmed, is left out.
+			this.view = asked ? { running: false, error: error || 'Please ask again.' } : undefined
 		} else if (value.kind === 'clarify') {
 			this.last = undefined
 			this.view = { running: false, result: text, replyId: randomUUID() }
@@ -2229,7 +2216,7 @@ export class ScreenVoice {
 			const warning = joined && panelActionWarning(joined)
 			if (warning) {
 				this.last = undefined
-				this.view = { running: false, error: warning }
+				this.view = asked ? { running: false, error: warning } : undefined
 			} else {
 				this.last = { at, text: result, turn: this.startedTurn }
 				this.view = { running: false, result, replyId: randomUUID() }

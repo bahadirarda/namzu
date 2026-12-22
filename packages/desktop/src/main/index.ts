@@ -12,6 +12,7 @@ import {
 	prepareMacTerminalDraft,
 	readMacDraftBoundary,
 	readMacHelperPermissions,
+	readMacSystemShortcuts,
 } from '@namzu/computer-use'
 import { rehomeProject, renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import {
@@ -89,6 +90,7 @@ import type {
 import { readProviderSnapshot } from '../shared/provider-snapshot.js'
 import { PLAN_APPROVAL_CAPABILITY } from '../shared/question-protocol.js'
 import type { DataFolderKind, DesktopInfo, DesktopSettings } from '../shared/settings-protocol.js'
+import { shortcutLabel } from '../shared/shortcuts.js'
 import { defineOf } from '../shared/state-registry.js'
 import { SHELL_CHOICE_LABELS, availableShells, isTerminalTabId } from '../shared/terminal-tabs.js'
 import {
@@ -197,6 +199,7 @@ import { LocalSpeechRouting } from './local-speech-routing.js'
 import { LocalSpeechService } from './local-speech.js'
 import { applyLoginItem, loginItemAvailable, readLoginItem } from './login-item.js'
 import { MacHelperSetup } from './mac-helper-setup.js'
+import { MacSystemShortcuts } from './mac-system-shortcuts.js'
 import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
@@ -2012,7 +2015,9 @@ function osRowsChanged(settings: DesktopSettings, previous: DesktopSettings): vo
 		void trayController.sync(settings.systemTray, trayName(process.platform))
 	if (
 		settings.quickEntryShortcut !== previous.quickEntryShortcut ||
-		settings.voiceShortcut !== previous.voiceShortcut
+		settings.voiceShortcut !== previous.voiceShortcut ||
+		settings.controlBarShortcut !== previous.controlBarShortcut ||
+		settings.controlStopShortcut !== previous.controlStopShortcut
 	)
 		syncShortcuts()
 	sleepGuard.update()
@@ -2103,6 +2108,10 @@ const shortcuts = new ShortcutController(
 	{
 		register: (accelerator, run) => globalShortcut.register(accelerator, run),
 		unregister: (accelerator) => globalShortcut.unregister(accelerator),
+		reserved: (slot, accelerator) =>
+			slot === 'controlBar' || slot === 'controlStop'
+				? macSystemShortcuts.reserved(accelerator)
+				: undefined,
 	},
 	{
 		quickEntry: openQuickEntry,
@@ -2110,11 +2119,44 @@ const shortcuts = new ShortcutController(
 			pendingEntries.addVoice()
 			deliverPending()
 		},
+		controlBar: () => {
+			if (working.bar?.shortcut()) return
+			// With no bar yet, the app window opens one for the project it shows.
+			pendingEntries.addComputerUse()
+			deliverPending()
+		},
+		controlStop: () => working.bar?.stopAll(),
 	},
 )
+const macSystemShortcuts = new MacSystemShortcuts((asked) =>
+	readMacSystemShortcuts(asked, { env: { ...process.env, NAMZU_HOME: namzuHome() } }),
+)
+/** The bar has work or voice under way: only then is its stop key held. */
+let controlBarRunning = false
 function syncShortcuts(): void {
 	const settings = settingsStore.get()
-	shortcuts.sync({ quickEntry: settings.quickEntryShortcut, voice: settings.voiceShortcut })
+	const mac = process.platform === 'darwin'
+	const controlBar = (mac && settings.controlBarShortcut) || ''
+	const controlStop = (mac && settings.controlStopShortcut) || ''
+	const apply = () =>
+		shortcuts.sync({
+			quickEntry: settings.quickEntryShortcut,
+			voice: settings.voiceShortcut,
+			controlBar,
+			controlStop: controlBarRunning ? controlStop : '',
+		})
+	apply()
+	// What macOS uses itself is read once for each choice, and the keys are taken after that.
+	void macSystemShortcuts.check([controlBar, controlStop]).then((learned) => {
+		if (!learned) return
+		syncShortcuts()
+		working.bar?.refresh()
+	})
+}
+function controlStopKeys(): string | undefined {
+	return shortcuts.state('controlStop').registered
+		? shortcutLabel(settingsStore.get().controlStopShortcut ?? '', true)
+		: undefined
 }
 let canOpenMainWindow = false
 const windowFocusOrder = new Map<string, number>()
@@ -2163,7 +2205,16 @@ async function osState(): Promise<OsState> {
 				}
 			: {}),
 		tray: { shown: trayController.shown(), ...(tray ? { problem: tray } : {}) },
-		shortcuts: { quickEntry: shortcuts.state('quickEntry'), voice: shortcuts.state('voice') },
+		shortcuts: {
+			quickEntry: shortcuts.state('quickEntry'),
+			voice: shortcuts.state('voice'),
+			...(process.platform === 'darwin'
+				? {
+						controlBar: shortcuts.state('controlBar'),
+						controlStop: shortcuts.state('controlStop'),
+					}
+				: {}),
+		},
 		...(meteredWatch.available() ? { metered: { state: meteredWatch.state() } } : {}),
 	}
 }
@@ -2940,6 +2991,13 @@ function register(): void {
 		notch: () => process.platform === 'darwin' && settingsStore.get().screenTaskNotch,
 		accepted: () => settingsStore.get().voiceInputAccepted,
 		computerAllowed: (projectId) => projectAccess.computerAllowed(projectId),
+		helperPermissions: helper ? () => helper.permissions() : undefined,
+		running: (active) => {
+			controlBarRunning = active
+			syncShortcuts()
+			working.bar?.refresh()
+		},
+		stopKeys: controlStopKeys,
 	})
 	working.bar = control
 	handleWindow('openControlBar', ({ window, id }, projectId: unknown, source: unknown) => {
