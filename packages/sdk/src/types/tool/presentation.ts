@@ -267,6 +267,8 @@ export type ToolFacts =
 				readonly question: string
 				/** The short label a batch answer is keyed by. */
 				readonly header?: string
+				/** What a number answer is counted in, when the question named it. */
+				readonly unit?: string
 				/** The options offered, in order (what a talk-it-over lists). */
 				readonly options?: readonly string[]
 				/** The labels the person picked. */

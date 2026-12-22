@@ -202,6 +202,7 @@ export function toAcpSessionUpdate(
 				// The runtime already presented the result with its real input and
 				// data. Older producers may only carry text; keep that fallback.
 				status: event.isError === true ? 'failed' : 'completed',
+				...(event.skipped ? { skipped: true as const } : {}),
 				...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
 				...(facts?.kind === 'delegate' ? childFields(facts) : {}),
 				...(facts === undefined ? {} : { facts }),

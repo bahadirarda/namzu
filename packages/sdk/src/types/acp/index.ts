@@ -369,6 +369,11 @@ export type AcpSessionUpdate =
 			readonly toolCallId: string
 			readonly title: string
 			readonly status: 'pending' | 'completed' | 'failed'
+			/**
+			 * The call did not run: a pre-tool hook skipped it. `status` is still `completed`, and
+			 * nothing the call would have done happened.
+			 */
+			readonly skipped?: true
 			readonly view: ToolCallView
 			/**
 			 * What a finished call did, as typed fields (`ToolResult.facts`): the

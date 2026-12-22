@@ -276,6 +276,7 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 			const questions: {
 				question: string
 				header?: string
+				unit?: string
 				options?: readonly string[]
 				picked?: readonly string[]
 				freeText?: string
@@ -286,12 +287,14 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 				const question = answerText(entry.question)
 				if (question === undefined || typeof entry.answered !== 'boolean') return undefined
 				const header = answerText(entry.header)
+				const unit = answerText(entry.unit)
 				const options = labels(entry.options)
 				const picked = labels(entry.picked)
 				const freeText = ownWords(entry.freeText)
 				questions.push({
 					question,
 					...(header === undefined ? {} : { header }),
+					...(unit === undefined ? {} : { unit }),
 					...(options === undefined ? {} : { options }),
 					...(picked === undefined ? {} : { picked }),
 					...(freeText === undefined ? {} : { freeText }),

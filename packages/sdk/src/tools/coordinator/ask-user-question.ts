@@ -471,6 +471,15 @@ function pickedMeanings(answers: readonly ReadAnswer[], batch: boolean): string 
 	return lines.length > 0 ? `\nWhat the picked options mean:\n${lines.join('\n')}` : ''
 }
 
+/**
+ * The longest question a host is sent back with the answers, the longest its card accepts. A longer
+ * one is cut and ends in an ellipsis.
+ */
+const MAX_FACT_QUESTION = 2_000
+
+const factQuestion = (question: string): string =>
+	question.length > MAX_FACT_QUESTION ? `${question.slice(0, MAX_FACT_QUESTION - 1)}…` : question
+
 /** What the person answered, as typed fields: the host draws its block from these, not from the receipt text. */
 function questionFacts(
 	outcome: 'answered' | 'discussed' | 'unanswered',
@@ -480,8 +489,9 @@ function questionFacts(
 		kind: 'questions',
 		outcome,
 		questions: answers.map(({ item, selected, freeText }) => ({
-			question: item.question,
+			question: factQuestion(item.question),
 			...(item.header !== undefined ? { header: item.header } : {}),
+			...(item.kind === 'number' && item.unit !== undefined ? { unit: item.unit } : {}),
 			options: item.options.map((o) => o.label),
 			...(selected.length > 0 ? { picked: selected.map((s) => s.label) } : {}),
 			...(freeText ? { freeText } : {}),
