@@ -8995,10 +8995,19 @@ export function App({
 		/>
 	)
 	latestSend.current = send
+	// Only this window knows that a box holds the last message being edited: after a restart its
+	// words would come back as an ordinary draft, and sending it would add a second message.
+	const editUnderWay = Object.entries(editing).some(
+		([owner, edit]) =>
+			threads[owner]?.messages
+				.filter((message) => message.role === 'user' && !message.unsent && !message.hidden)
+				.at(-1)?.messageId === edit.messageId,
+	)
 	// A message promised for when the connection is back, still being handed over, or drawn and not yet
 	// kept by the app, is not anyone's but this window's. Emptying its box takes a promise back.
 	useUnsavedWork(
-		Object.values(sending).some(Boolean) ||
+		editUnderWay ||
+			Object.values(sending).some(Boolean) ||
 			outgoing.length > 0 ||
 			(heldSend !== undefined &&
 				(Boolean(drafts[heldSend.owner]?.trim()) || attached.get(heldSend.owner).length > 0)),
