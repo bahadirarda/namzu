@@ -1012,9 +1012,13 @@ export function confirmationReview(
 /** Records a person's confirmation made in Desktop: the same update the terminal and the TUI make. */
 export function confirmJobFromDesktop(paths: SchedulePaths, current: ScheduleJob): ScheduleJob {
 	const now = new Date()
-	const next = updateJob(paths, current.id, current.revision, (job) =>
-		confirmJob(job, 'desktop', now, { paths }),
-	)
+	const next = updateJob(paths, current.id, current.revision, (job) => {
+		// Confirming is not switching on: a task that was off stays off, for the reason it was.
+		const confirmed = confirmJob(job, 'desktop', now, { paused: job.state === 'paused', paths })
+		return confirmed.state === 'paused'
+			? { ...confirmed, pausedAt: job.pausedAt, pausedBy: job.pausedBy }
+			: confirmed
+	})
 	restartFailureStreak(paths, next.id)
 	appendHistory(paths, next.id, {
 		v: 1,

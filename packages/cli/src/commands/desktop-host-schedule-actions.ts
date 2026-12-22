@@ -24,11 +24,12 @@ import { confirmJobFromDesktop, confirmationReview } from '../schedule/commands/
 import { pauseJob, performRemove, queueRunNow } from '../schedule/commands/lifecycle.js'
 import { installCommand, uninstallCommand } from '../schedule/commands/service.js'
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
+import { computeProjectDigest } from '../schedule/store/digest.js'
 import { appendHistory } from '../schedule/store/history.js'
 import { confirmationHolds, createJob, jobSecurityDigest, readJob } from '../schedule/store/jobs.js'
 import { TIME_OVER_NOTE, readState } from '../schedule/store/state.js'
 import { daemonCameUp, serviceReason } from './desktop-host-schedule-service.js'
-import { SCHEDULE_JOB_ID } from './desktop-host-schedule.js'
+import { SCHEDULE_JOB_ID, settingsChanges } from './desktop-host-schedule.js'
 import type { CommandContext } from './types.js'
 
 export interface ScheduleActionAnswer {
@@ -132,8 +133,19 @@ export function withoutCommands(message: string): string {
 }
 
 /** The preview as a person in Desktop reads it: the one terminal command it names is dropped, its sentence stays. */
-function reviewText(shown: { sections: string[]; warning?: string }): string {
-	return [...shown.sections, ...(shown.warning ? [shown.warning] : [])]
+function reviewText(
+	shown: { sections: string[]; warning?: string },
+	settings: readonly string[],
+): string {
+	return [
+		...(settings.length > 0
+			? [
+					`The folder’s Namzu settings changed since you confirmed this task: ${settings.join(', ')}. Confirming accepts them as they are now.`,
+				]
+			: []),
+		...shown.sections,
+		...(shown.warning ? [shown.warning] : []),
+	]
 		.join('\n\n')
 		.replace(/ \(namzu send schedule:[^)]*\)/g, '')
 }
@@ -149,8 +161,10 @@ function jobIdOf(params: unknown): string {
 }
 
 function confirmToken(job: NonNullable<ReturnType<typeof readJob>>, review: string): string {
+	// The folder's settings are pinned by confirming, so the token covers them as they were shown.
+	const settings = job.workspace === 'none' ? null : computeProjectDigest(job.folder.canonical)
 	return createHash('sha256')
-		.update(JSON.stringify([job.id, job.revision, jobSecurityDigest(job), review]))
+		.update(JSON.stringify([job.id, job.revision, jobSecurityDigest(job), review, settings]))
 		.digest('hex')
 }
 
@@ -356,11 +370,12 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				params?: Record<string, unknown>,
 			): Promise<ScheduleConfirmReviewAnswer> => {
 				const { paths, job } = target(params)
-				if (job.state !== 'pending-confirmation' && confirmationHolds(job))
+				const settings = settingsChanges(job)
+				if (job.state !== 'pending-confirmation' && confirmationHolds(job) && !settings.length)
 					return { v: 1, ok: false, message: `${job.name} is already confirmed.` }
 				try {
 					const shown = confirmationReview(paths, job)
-					const review = reviewText(shown)
+					const review = reviewText(shown, settings)
 					return {
 						v: 1,
 						ok: true,
@@ -386,7 +401,7 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				)
 				try {
 					const shown = confirmationReview(paths, job)
-					const review = reviewText(shown)
+					const review = reviewText(shown, settingsChanges(job))
 					if (confirmToken(job, review) !== token)
 						return answer({
 							ok: false,
@@ -398,7 +413,9 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 						message:
 							next.state === 'expired'
 								? `${next.name} is confirmed. ${TIME_OVER_NOTE}`
-								: `${next.name} is confirmed.`,
+								: next.state === 'paused'
+									? `${next.name} is confirmed. It is still switched off.`
+									: `${next.name} is confirmed.`,
 						state: next.state,
 					})
 				} catch (error) {

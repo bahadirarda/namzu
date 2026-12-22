@@ -15,8 +15,10 @@ import { existsSync, readFileSync } from 'node:fs'
 import { describeSchedule, hostTimeZone } from '@namzu/sdk'
 import { sanitizeLine } from '../integrations/notifications/desktop/sanitize.js'
 import { namzuHomePath } from '../integrations/state/home.js'
+import { GATE_START_FAILURES_BEFORE_NOTICE } from '../schedule/gate.js'
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
 import { readManifest } from '../schedule/service/manifest.js'
+import { computeProjectDigest, projectDigestChanges } from '../schedule/store/digest.js'
 import { foldHistory, readHistory, readHistoryTail } from '../schedule/store/history.js'
 import { confirmationHolds, listJobs, readJob } from '../schedule/store/jobs.js'
 import { MAX_NOTE_BYTES, readNotes } from '../schedule/store/notes.js'
@@ -75,11 +77,23 @@ export interface ScheduleJobSummaryAnswer {
 	workspace?: 'none'
 	kind?: 'script' | 'script+agent'
 	gated?: true
+	/** Set when the task cannot do its work until something is put right. */
+	blocked?: ScheduleBlockedAnswer
+	/** A task waiting for its first confirmation that was made with the app's form. */
+	form?: true
 	/** What the task itself asks to be told about. */
 	notify?: { finished: boolean; failed: boolean; awaitingApproval: boolean }
 	nextFireAt?: string
 	lastRun?: ScheduleLastRunAnswer
 	activeRun?: { status: 'running' | 'awaiting-approval'; sessionId?: string; handoff?: string }
+}
+
+/** What keeps a task that is switched on from doing its work. */
+export interface ScheduleBlockedAnswer {
+	/** The folder's Namzu settings changed, its watch is on hold, or its check cannot start. */
+	kind: 'settings' | 'watch' | 'gate'
+	/** What changed, or why, in one line. */
+	detail?: string
 }
 
 export interface ScheduleProblemAnswer {
@@ -243,12 +257,16 @@ function tzOf(job: ScheduleJob): string {
 
 /**
  * `held` is a task that was confirmed once and no longer matches that confirmation: the scheduler
- * sets such a task back to waiting, which would otherwise read as one nobody ever confirmed.
+ * sets such a task back to waiting, which would otherwise read as one nobody ever confirmed. A task
+ * switched off before anybody confirmed it still waits for that, and is shown as doing so, since
+ * confirming is its only way on.
  */
 function stateCode(job: ScheduleJob): ScheduleStateCode {
-	if (job.state === 'active' && !confirmationHolds(job)) return 'held'
-	if (job.state === 'pending-confirmation' && job.confirmation) return 'held'
-	return job.state
+	if (job.state === 'completed' || job.state === 'expired') return job.state
+	if (job.confirmation)
+		return job.state === 'pending-confirmation' || !confirmationHolds(job) ? 'held' : job.state
+	if (job.state === 'active') return 'held'
+	return 'pending-confirmation'
 }
 
 function lastRunOf(state: ScheduleJobState): ScheduleLastRunAnswer | undefined {
@@ -265,11 +283,52 @@ function lastRunOf(state: ScheduleJobState): ScheduleLastRunAnswer | undefined {
 	}
 }
 
-function summaryOf(job: ScheduleJob, state: ScheduleJobState, now: Date): ScheduleJobSummaryAnswer {
+/**
+ * The files of the folder's Namzu settings that differ from what the task was confirmed with: every
+ * run of it stops until it is confirmed again. Empty for a task that does not stand confirmed.
+ */
+export function settingsChanges(job: ScheduleJob, digest = computeProjectDigest): string[] {
+	if (job.state !== 'active' && job.state !== 'paused') return []
+	if (job.workspace === 'none' || !job.projectDigest || !confirmationHolds(job)) return []
+	// A folder that is gone is a different matter, told when a run meets it.
+	if (!existsSync(job.folder.canonical)) return []
+	return projectDigestChanges(job.projectDigest, digest(job.folder.canonical))
+}
+
+function blockedOf(
+	job: ScheduleJob,
+	state: ScheduleJobState,
+	digest: typeof computeProjectDigest,
+): ScheduleBlockedAnswer | undefined {
+	const changed = settingsChanges(job, digest)
+	if (changed.length > 0) return { kind: 'settings', detail: line(changed.join(', '), 300) }
+	if (job.state !== 'active') return undefined
+	const watch = state.watch?.status
+	if (job.schedule.kind === 'watch' && watch?.kind === 'held')
+		return { kind: 'watch', ...(watch.reason ? { detail: line(watch.reason, 300) } : {}) }
+	if ((state.counters.gateStartFailures ?? 0) >= GATE_START_FAILURES_BEFORE_NOTICE) {
+		const reason = state.lastRun?.reason
+		return {
+			kind: 'gate',
+			...(reason ? { detail: line(withoutCommands(reason), 300) } : {}),
+		}
+	}
+	return undefined
+}
+
+function summaryOf(
+	job: ScheduleJob,
+	state: ScheduleJobState,
+	now: Date,
+	paths: SchedulePaths,
+	digest: typeof computeProjectDigest,
+): ScheduleJobSummaryAnswer {
 	const tz = tzOf(job)
 	const next = nextFireOf(job, state, now)
 	const last = lastRunOf(state)
 	const active = state.activeRun
+	const blocked = blockedOf(job, state, digest)
+	const form = job.state === 'pending-confirmation' && madeWith(paths, job).made === 'form'
 	return {
 		id: job.id,
 		name: line(job.name, 64),
@@ -282,6 +341,8 @@ function summaryOf(job: ScheduleJob, state: ScheduleJobState, now: Date): Schedu
 			: { folder: line(job.folder.canonical, 1_024) }),
 		...(job.runKind && job.runKind !== 'agent' ? { kind: job.runKind } : {}),
 		...(job.gate ? { gated: true as const } : {}),
+		...(blocked ? { blocked } : {}),
+		...(form ? { form: true as const } : {}),
 		notify: {
 			finished: job.notify.finished,
 			failed: job.notify.failed,
@@ -343,6 +404,7 @@ function detailOf(
 	state: ScheduleJobState,
 	now: Date,
 	paths: SchedulePaths,
+	digest: typeof computeProjectDigest,
 ): ScheduleJobDetailAnswer {
 	const notes = readNotes(paths, job.id)
 	const staged = readPendingEdit(paths, job.id)
@@ -353,7 +415,7 @@ function detailOf(
 		? Object.keys(job.permissions.browser.sites).sort()
 		: undefined
 	return {
-		...summaryOf(job, state, now),
+		...summaryOf(job, state, now, paths, digest),
 		createdAt: job.createdAt,
 		updatedAt: job.updatedAt,
 		createdBy: job.createdBy.surface,
@@ -491,6 +553,9 @@ function entryOf(record: ScheduleHistoryRecord): ScheduleHistoryEntryAnswer {
 	}
 }
 
+/** How long a folder's settings digest is reused. */
+const DIGEST_FRESH_MS = 20_000
+
 /** The daemon's own heartbeat time, read as a bare file: nothing is called, nothing is started. */
 export function scheduleHeartbeatAt(paths: SchedulePaths): string | undefined {
 	try {
@@ -518,6 +583,16 @@ export function scheduleStandbyAt(paths: SchedulePaths): string | undefined {
 
 export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 	const now = deps.now ?? Date.now
+	// The list is read every few seconds and by three readers; a folder's settings are hashed
+	// once for all of them within a short while.
+	const digests = new Map<string, { at: number; digest: ReturnType<typeof computeProjectDigest> }>()
+	const digest: typeof computeProjectDigest = (folder) => {
+		const kept = digests.get(folder)
+		if (kept && now() - kept.at < DIGEST_FRESH_MS) return kept.digest
+		const fresh = computeProjectDigest(folder)
+		digests.set(folder, { at: now(), digest: fresh })
+		return fresh
+	}
 	const paths = () => {
 		if (deps.pal()) throw new Error(SCHEDULE_PAL_MESSAGE)
 		return schedulePaths(namzuHomePath(deps.home))
@@ -551,7 +626,7 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 						problems.push({ id: job.id, name: line(job.name, 64), message: STATE_UNREADABLE })
 						state = emptyState(job.id)
 					}
-					shown.push(summaryOf(job, state, clock))
+					shown.push(summaryOf(job, state, clock, at, digest))
 				}
 				return {
 					v: 1,
@@ -579,7 +654,7 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 				} catch {
 					throw new Error('This job cannot be read.')
 				}
-				return { v: 1, job: detailOf(job, state, new Date(now()), at) }
+				return { v: 1, job: detailOf(job, state, new Date(now()), at, digest) }
 			},
 			/** A job's recent runs and changes, newest first. */
 			'namzu/schedule/history': async (
