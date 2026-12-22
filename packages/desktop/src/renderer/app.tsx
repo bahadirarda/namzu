@@ -7995,12 +7995,13 @@ export function App({
 	const menuQueue = useRef<MenuCommand[]>([])
 	const [menuRequests, setMenuRequests] = useState(0)
 	useEffect(() => {
-		if (!menuRequests || loading || frozen) return
+		// A window just opened does not know its projects yet: "New conversation" waits for them.
+		if (!menuRequests || loading || frozen || !projectsLoaded) return
 		const command = menuQueue.current.shift()
 		if (!command) return
 		runMenuCommandRef.current(command)
 		if (menuQueue.current.length) setMenuRequests((count) => count + 1)
-	}, [menuRequests, loading, frozen])
+	}, [menuRequests, loading, frozen, projectsLoaded])
 	pullPendingRef.current = () => {
 		// One pane answers for the window: the one the person is in.
 		if (!context.current.focused) return
@@ -8058,6 +8059,7 @@ export function App({
 				: undefined
 			if (!projectsLoaded || named?.status === 'connecting') return
 			setQuickEntry({ item, stage: 'creating' })
+			setSettingsOpen(false)
 			createdSession.current = undefined
 			void act(() => newConversation({ projectId: item.projectId })).then(() => {
 				const made = createdSession.current
