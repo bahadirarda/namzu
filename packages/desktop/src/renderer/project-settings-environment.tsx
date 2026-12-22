@@ -5,7 +5,7 @@ import { FolderIcon, FolderPlusIcon } from './icons.js'
 import { middleEllipsis, tildePath } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
 import { publishProjectAccess, subscribeProjectAccess } from './project-access-store.js'
-import { baseName, startLabel } from './project-folder-strip-model.js'
+import { baseName } from './project-folder-strip-model.js'
 import { ProjectGroup, ProjectSelect } from './project-settings-group.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { Button } from './ui/button.js'
@@ -91,9 +91,6 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 		)
 	const granted = view.folders.filter((folder) => !folder.own).length
 	const full = view.folders.length >= view.limit
-	const choices = view.folders.filter((folder) => folder.state === 'active')
-	const startValue =
-		view.start.kind === 'ask' ? 'ask' : view.start.kind === 'folder' ? view.start.path : ''
 	return (
 		<div className="project-environment" data-project-environment>
 			{error && (
@@ -131,8 +128,8 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 				title="Folders Namzu can use without asking"
 				description={
 					view.folderless
-						? 'Namzu can go to these folders without asking first. Your permission mode still decides each edit and command. This project has no folder of its own: a conversation that uses none works in the project’s own files.'
-						: 'Namzu can go to these folders without asking first. Your permission mode still decides each edit and command. This project’s own folder is always included.'
+						? 'Namzu can go to these folders without asking first. Your permission mode still decides each edit and command. This project has no folder of its own: new conversations work in the folder marked Default, or in the project’s own files while there is none.'
+						: 'Namzu can go to these folders without asking first. Your permission mode still decides each edit and command. This project’s own folder is always included, and new conversations work in the folder marked Default.'
 				}
 				action={
 					<Button
@@ -249,29 +246,6 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 					</p>
 				)}
 			</ProjectGroup>
-			{choices.length > 0 && (
-				<ProjectGroup
-					id="pe-default-folder"
-					title="Default folder"
-					description="Where new conversations start. Choose Ask every time to pick a folder for each one."
-					action={
-						<ProjectSelect
-							label="Default folder"
-							value={startValue}
-							disabled={busy}
-							options={[
-								...choices.map((folder) => ({ value: folder.path, label: baseName(folder.path) })),
-								{ value: 'ask', label: 'Ask every time' },
-								...(startValue === '' ? [{ value: '', label: startLabel(view.start) }] : []),
-							]}
-							onChange={(next) => {
-								if (next === '') return
-								void run(() => api?.setProjectStart?.(projectId, next), 'set the default')
-							}}
-						/>
-					}
-				/>
-			)}
 			{give.dialog}
 			{removing && (
 				<SettingsConfirmDialog

@@ -1120,7 +1120,7 @@ export class Operator {
 			namzuHome?: () => string
 			/**
 			 * The folder, out of the ones the project was given, a conversation's next prompt is told
-			 * to work in: the one the person chose for it, or the project's default for its first.
+			 * to work in: the one it already has, or the one marked Default.
 			 */
 			conversationFolders?: {
 				forPrompt(projectId: string, sessionId: string, first: boolean): string | undefined
@@ -4125,9 +4125,17 @@ export class Operator {
 					(entry) => entry.isDirectory(),
 					() => false,
 				)
-				return there
-					? { kind: 'not-a-project', folder: path }
-					: { kind: 'folder-gone', folder: path }
+				if (!there) return { kind: 'folder-gone', folder: path }
+				const given = [...this.projects.values()].find(
+					({ view }) =>
+						!view.palId &&
+						this.options.extraFolders?.(view.path).some((item) => normalizeFolder(item) === same),
+				)
+				return {
+					kind: 'not-a-project',
+					folder: path,
+					...(given ? { folderOf: given.view.name } : {}),
+				}
 			}
 			// A chat's own folder: it is opened and trusted the way a new chat is, and only when its
 			// marker says this app made it.

@@ -214,7 +214,6 @@ export function Composer({
 	onCreateProject,
 	emptyHeading = DEFAULT_HOME_HEADING,
 	emptyHeadingParts,
-	homeAside,
 	empty,
 	permissions,
 	palNames,
@@ -356,8 +355,6 @@ export function Composer({
 	emptyHeading?: string
 	/** The heading in parts, when it names a project: the name is drawn in the display face. */
 	emptyHeadingParts?: { before: string; name: string; after: string }
-	/** Under the heading of an empty conversation: a project's folder chip and, with none, its card. */
-	homeAside?: ReactNode
 	empty: boolean
 	permissions: PermissionView[]
 	/** Pal names by ID, for an approval that names a Pal only by ID. */
@@ -1122,7 +1119,6 @@ export function Composer({
 								emptyHeading
 							)}
 						</h1>
-						{homeAside}
 						{startersShown && (
 							<div
 								className="starter-actions"

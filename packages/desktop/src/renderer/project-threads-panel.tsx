@@ -12,21 +12,15 @@ import {
 	threadsIn,
 	tokenWords,
 } from '../shared/project-threads.js'
-import type { ProjectAccessFolder, ProjectAccessView } from '../shared/project-usage-protocol.js'
 import type { DesktopApi, LiveAgentActivity, ProjectView } from '../shared/protocol.js'
-import { useGiveFolderAccess } from './give-folder-access.js'
-import { FolderIcon, FolderPlusIcon, Maximize2Icon, SearchIcon, XIcon } from './icons.js'
-import { middleEllipsis, tildePath } from './path-display.js'
+import { Maximize2Icon, SearchIcon, XIcon } from './icons.js'
+import { middleEllipsis } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
-import { publishProjectAccess, useProjectAccess } from './project-access-store.js'
 import { keepsFiles } from './project-files-model.js'
 import { ProjectContextFiles } from './project-files.js'
-import { baseName } from './project-folder-strip-model.js'
 import { ProjectInstructionsCard } from './project-instructions-card.js'
-import { removeFolderCopy } from './project-settings-environment.js'
 import { openProjectSettings } from './project-settings-open.js'
 import { publishThreadCount } from './project-thread-counts.js'
-import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { Button } from './ui/button.js'
 import './project-threads-panel.css'
 
@@ -407,12 +401,8 @@ function ContextTab({
 	api: DesktopApi
 	project: Pick<ProjectView, 'id' | 'name' | 'path' | 'folderless' | 'kind'>
 }) {
-	const access = useProjectAccess(project.id)
-	const give = useGiveFolderAccess({ projectId: project.id, projectName: project.name })
 	const [instructions, setInstructions] = useState<string>()
 	const [notes, setNotes] = useState<number>()
-	const [removing, setRemoving] = useState<ProjectAccessFolder>()
-	const [failure, setFailure] = useState<string>()
 	const ownFiles = keepsFiles(project)
 
 	useEffect(() => {
@@ -434,17 +424,6 @@ function ContextTab({
 		}
 	}, [api, project.id, ownFiles])
 
-	const run = async (action: () => Promise<ProjectAccessView> | undefined, what: string) => {
-		setFailure(undefined)
-		try {
-			const next = await action()
-			if (next) publishProjectAccess(project.id, next)
-		} catch (error) {
-			setFailure(plainErrorText(error, what))
-		}
-	}
-	const folders = access?.folders ?? []
-	const full = access ? folders.length >= access.limit : false
 	const firstLines = (instructions ?? '')
 		.split('\n')
 		.map((line) => line.trim())
@@ -452,130 +431,21 @@ function ContextTab({
 		.slice(0, 3)
 		.join('\n')
 	const memoryCard = (
-		<>
-			<button
-				type="button"
-				className="context-card"
-				data-context-card="memory"
-				onClick={() => openProjectSettings(project.id, 'memory')}
-			>
-				<span className="context-card-head">
-					<span className="context-card-title">Memory</span>
-				</span>
-				<span className="context-card-text">
-					{notes === undefined
-						? 'Reading…'
-						: `${notes} ${notes === 1 ? 'note' : 'notes'} Namzu wrote itself · read by every thread`}
-				</span>
-			</button>
-		</>
-	)
-	const foldersBlock = (
-		<>
-			<h3 className="project-threads-group project-context-group">
-				<span>Folders Namzu can use · {folders.length}</span>
-				<button
-					type="button"
-					className="project-context-link"
-					onClick={() => openProjectSettings(project.id, 'environment')}
-				>
-					Environment
-				</button>
-			</h3>
-			{failure && (
-				<p role="alert" className="project-threads-error">
-					{failure}
-				</p>
-			)}
-			{give.failure && (
-				<p role="alert" className="project-threads-error">
-					{give.failure}
-				</p>
-			)}
-			{folders.length === 0 && access ? (
-				<div className="context-nofolder" data-context-no-folder>
-					<p className="context-nofolder-title">No folder yet</p>
-					<p>
-						Chat, research, web and documents work now, kept in this project’s own files. Give
-						access to a folder when threads should change code.
-					</p>
-				</div>
-			) : (
-				<ul className="context-folders" aria-label="Folders Namzu can use">
-					{folders.map((folder) => (
-						<li key={folder.path} data-state={folder.state} data-own={folder.own || undefined}>
-							<FolderIcon className="context-folder-icon" aria-hidden="true" />
-							<span className="context-folder-text">
-								<span className="context-folder-name">
-									{baseName(folder.path)}
-									{folder.default && <span className="context-folder-badge">Default</span>}
-									{folder.own && !folder.default && (
-										<span className="context-folder-badge">Project folder</span>
-									)}
-								</span>
-								<span className="context-folder-path" title={folder.path}>
-									{middleEllipsis(tildePath(folder.path), 40)}
-								</span>
-								{folder.state === 'revoked' && (
-									<span className="context-folder-needs">Needs your approval</span>
-								)}
-								{folder.missing && <span className="context-folder-needs">Not found</span>}
-							</span>
-							<span className="context-folder-actions">
-								{folder.state === 'revoked' && (
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										aria-label={`Allow ${folder.path}`}
-										onClick={() =>
-											void run(() => api.allowProjectFolder?.(project.id, folder.path), 'allow it')
-										}
-									>
-										Allow
-									</Button>
-								)}
-								{!folder.own && (
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										aria-label={`Remove ${folder.path}`}
-										onClick={() => setRemoving(folder)}
-									>
-										Remove
-									</Button>
-								)}
-							</span>
-						</li>
-					))}
-				</ul>
-			)}
-			<Button
-				type="button"
-				variant="outline"
-				size="sm"
-				className="context-give"
-				disabled={give.busy || full || !api.chooseProjectFolder}
-				title={full ? `A project can carry ${access?.limit} folders at most.` : undefined}
-				onClick={() => void give.start()}
-			>
-				<FolderPlusIcon aria-hidden="true" />
-				Give access to a folder
-			</Button>
-			{give.dialog}
-			{removing && (
-				<SettingsConfirmDialog
-					copy={removeFolderCopy(removing.path)}
-					onCancel={() => setRemoving(undefined)}
-					onConfirm={async () => {
-						const next = await api.removeProjectFolder?.(project.id, removing.path)
-						if (next) publishProjectAccess(project.id, next)
-						setRemoving(undefined)
-					}}
-				/>
-			)}
-		</>
+		<button
+			type="button"
+			className="context-card"
+			data-context-card="memory"
+			onClick={() => openProjectSettings(project.id, 'memory')}
+		>
+			<span className="context-card-head">
+				<span className="context-card-title">Memory</span>
+			</span>
+			<span className="context-card-text">
+				{notes === undefined
+					? 'Reading…'
+					: `${notes} ${notes === 1 ? 'note' : 'notes'} Namzu wrote itself · read by every thread`}
+			</span>
+		</button>
 	)
 	if (ownFiles)
 		return (
@@ -585,7 +455,6 @@ function ContextTab({
 				top={<ProjectInstructionsCard api={api} projectId={project.id} />}
 			>
 				{memoryCard}
-				{foldersBlock}
 			</ProjectContextFiles>
 		)
 	return (
@@ -607,7 +476,6 @@ function ContextTab({
 				{instructions === '' && <span className="context-card-sample">Nothing written yet.</span>}
 			</button>
 			{memoryCard}
-			{foldersBlock}
 		</div>
 	)
 }

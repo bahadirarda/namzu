@@ -157,8 +157,7 @@ export interface ProjectAccessDeps {
 /**
  * What one project may do without asking, set on the Environment page and by "Give access to a
  * folder": whether its conversations may drive the computer, which folders Namzu may read, edit
- * and run commands in, which of them new conversations start in, and which folders are switched
- * off. All of it lives in the project record; the older `project-folders.json` and
+ * and run commands in, which of them is the Default, and which folders are switched off. All of it lives in the project record; the older `project-folders.json` and
  * `project-access.json` are written in step through `deps.mirror`. A folder reaches the engine as
  * `--add-dir` when the project's engine starts, and only ever after the person said yes to the
  * exact path main had them pick.
@@ -208,23 +207,14 @@ export class ProjectAccess {
 			folders.push({
 				path: item.path,
 				state: item.state,
-				...(item.path === startPath && record?.startIn !== undefined
-					? { default: true as const }
-					: item.path === startPath && own === undefined
-						? { default: true as const }
-						: {}),
+				...(item.path === startPath ? { default: true as const } : {}),
 				...(existsSync(item.path) ? {} : { missing: true as const }),
 			})
 		return {
 			...(record ? { name: record.name } : {}),
 			computer: record?.computer !== false,
 			folders,
-			start:
-				start.kind === 'ask'
-					? { kind: 'ask' }
-					: start.kind === 'folder'
-						? { kind: 'folder', path: start.path }
-						: { kind: 'files' },
+			start,
 			limit: MAX_ACCESS_FOLDERS,
 			...(this.stale.has(id) ? { restartNeeded: true as const } : {}),
 			...(record && isFolderless(record) ? { folderless: true as const } : {}),
@@ -352,7 +342,7 @@ export class ProjectAccess {
 		return this.view(id)
 	}
 
-	/** Where new conversations start: `ask`, a folder, or `natural` for the project's own choice. */
+	/** Marks a folder as Default, or `natural` for the project's own choice. */
 	setStart(projectId: unknown, value: unknown): ProjectAccessView {
 		const id = readProjectId(projectId)
 		if (value !== 'ask' && value !== 'natural' && typeof value !== 'string')

@@ -123,7 +123,6 @@ import type {
 } from './project-files-protocol.js'
 import type {
 	PickFolderOptions,
-	ProjectFoldersView,
 	SaveProjectInput,
 	SaveProjectResult,
 } from './project-folders-protocol.js'
@@ -473,8 +472,11 @@ export interface ConversationUnreadView {
 /** What opening a scheduled task's run came to. */
 export type ScheduledRunOpening =
 	| { kind: 'opened'; conversation: ConversationView; project: ProjectView }
-	/** The task works in a real folder that is not a project in this window. */
-	| { kind: 'not-a-project'; folder: string }
+	/**
+	 * The task works in a real folder that is not a project in this window. `folderOf` names the
+	 * project that was given that folder, when one was.
+	 */
+	| { kind: 'not-a-project'; folder: string; folderOf?: string }
 	/** The task's folder is not on this computer any more. */
 	| { kind: 'folder-gone'; folder: string }
 	/** The folder is open but holds no conversation with that id, or no task has that run. */
@@ -2083,12 +2085,7 @@ export interface DesktopApi {
 	 * a Namzu folder could not move. An empty name clears the choice.
 	 */
 	renameProject?(projectId: string, name: string): Promise<ProjectView & { folderRenamed?: true }>
-	/** The folders a project carries: its own, the one listed first, and the others Namzu can read and edit. */
-	projectFolders?(projectId: string): Promise<ProjectFoldersView>
-	/**
-	 * Saves the Edit project dialog in one step: the folders (checked on disk) and the name. A
-	 * part that could not be saved is told in the error or in `note`; nothing is deleted from disk.
-	 */
+	/** Saves the Edit project dialog: the project's name. Its folders are not touched. */
 	saveProject?(projectId: string, input: SaveProjectInput): Promise<SaveProjectResult>
 	/**
 	 * Asks for the folder a missing project moved to, in the native picker, and keeps the
@@ -2106,9 +2103,9 @@ export interface DesktopApi {
 	 */
 	openScheduledRun?(sessionId: string, folder?: string): Promise<ScheduledRunOpening>
 	/**
-	 * Creates a project from the new-project form. Without a folder, Namzu makes one in
-	 * the default projects folder (`Documents/Namzu` unless Settings or `NAMZU_PROJECTS_DIR` say otherwise) named after the project; with one from `pickProjectFolder`, that folder is
-	 * used as it is. A folder that needs the person's say first comes back pending, as from a pick.
+	 * Creates a project from the new-project form. Without a folder, the project keeps its files in
+	 * Namzu's own files area for it; with one from `pickProjectFolder`, that folder is used as it
+	 * is. A folder that needs the person's say first comes back pending, as from a pick.
 	 */
 	createProject?(input: NewProjectInput): Promise<ProjectView>
 	/** The folder a new project is made in when none is chosen, as the form shows it. */
@@ -2519,27 +2516,11 @@ export interface DesktopApi {
 		projectId: string,
 		path: string,
 	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
-	/** Where new conversations start: `ask`, a folder's path, or `natural` for the project's own choice. */
+	/** Marks the folder new conversations work in: its path, or `natural` for the project's own choice. */
 	setProjectStart?(
 		projectId: string,
 		value: string,
 	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
-	/** Whether a new conversation in the project asks which folder to work in, and the folders to offer. */
-	projectFolderChoice?(projectId: string): Promise<
-		| { ask: false }
-		| {
-				ask: true
-				options: { path: string; own?: true }[]
-				/** The project has no folder of its own, so its files area is a choice too. */
-				files: boolean
-		  }
-	>
-	/** The folder a conversation works in, out of the ones the project was given; null for the project's own. */
-	chooseConversationFolder?(
-		projectId: string,
-		sessionId: string,
-		path: string | null,
-	): Promise<void>
 	removeProjectFolder?(
 		projectId: string,
 		path: string,

@@ -183,6 +183,9 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		control: { kind: 'text', maxLength: 400, placeholder: 'Default · Documents/Namzu' },
 		default: '',
 		appliesWhen: 'now',
+		// New projects are no longer made there; the value is still read, to know the folders an
+		// earlier version made and renames with their project.
+		hidden: true,
 		keywords: [
 			'projects folder',
 			'new project',

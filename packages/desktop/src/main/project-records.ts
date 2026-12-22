@@ -77,9 +77,9 @@ export interface ProjectRecord {
 	/** `false` only when the person turned "Your computer" off for the project. */
 	computer?: false
 	/**
-	 * Where new conversations start: `ask` (Namzu asks for each new conversation), or the path of
-	 * an active folder. Absent: a folder project starts in its own folder; a project with no folder
-	 * of its own and folders given asks.
+	 * The folder marked Default: the path of an active one. Absent: a folder project starts in its
+	 * own folder; a project with no folder of its own starts in the first folder given. `ask` is
+	 * what an earlier version wrote when it asked for each conversation; it reads as no default.
 	 */
 	startIn?: 'ask' | string
 	/** The folder each conversation was set to work in, by conversation id. */
@@ -127,45 +127,19 @@ export function activeDirectories(record: ProjectRecord): string[] {
 }
 
 /** What a new conversation does about its folder. */
-export type StartFolder =
-	| { kind: 'files' }
-	| { kind: 'folder'; path: string }
-	| {
-			kind: 'ask'
-			/** The folders to choose from; a project with no folder of its own also offers its files. */
-			options: { path: string; own?: true }[]
-			files: boolean
-	  }
-
-/** The folders a new conversation may be set to work in: the project's own, then the active granted ones. */
-function startCandidates(record: ProjectRecord): { path: string; own?: true }[] {
-	const own = ownFolderOf(record)
-	return [
-		...(own ? [{ path: own, own: true as const }] : []),
-		...activeDirectories(record).map((path) => ({ path })),
-	]
-}
+export type StartFolder = { kind: 'files' } | { kind: 'folder'; path: string }
 
 /**
- * What a new conversation does: work in the folder chosen as the default, or in the project's own
- * folder, or in its files area, or ask which. A default that is no longer active is not used.
+ * The folder new work goes into: the one marked Default when it is still usable, else the
+ * project's own folder, else the first folder given that is active. A project with none of these
+ * works in its files area.
  */
 export function startFolderOf(record: ProjectRecord): StartFolder {
-	const candidates = startCandidates(record)
 	const own = ownFolderOf(record)
+	const usable = [...(own ? [own] : []), ...activeDirectories(record)]
 	const chosen = record.startIn
-	if (chosen === 'ask')
-		return candidates.length > 1 || (own === undefined && candidates.length > 0)
-			? { kind: 'ask', options: candidates, files: own === undefined }
-			: own !== undefined
-				? { kind: 'folder', path: own }
-				: { kind: 'files' }
-	if (chosen !== undefined && candidates.some((item) => item.path === chosen))
-		return { kind: 'folder', path: chosen }
-	if (own !== undefined) return { kind: 'folder', path: own }
-	return candidates.length > 0
-		? { kind: 'ask', options: candidates, files: true }
-		: { kind: 'files' }
+	const path = chosen !== undefined && usable.includes(chosen) ? chosen : usable[0]
+	return path === undefined ? { kind: 'files' } : { kind: 'folder', path }
 }
 
 /** The folder the project's engine runs in: its files area, or its one folder. */
@@ -436,7 +410,7 @@ export class ProjectRecords {
 		})
 	}
 
-	/** Where new conversations start: `ask`, an active folder, or null to go back to the natural choice. */
+	/** Marks an active folder as Default, or null to go back to the natural choice. */
 	setStartIn(id: string, value: 'ask' | string | null): ProjectRecord {
 		return this.mutate(id, (record) => {
 			if (value === null) delete record.startIn
@@ -451,7 +425,10 @@ export class ProjectRecords {
 		})
 	}
 
-	/** The folders the Edit project dialog saved: new ones join as active, ones it dropped leave. */
+	/**
+	 * Replaces the granted folders with a whole list: new ones join as active, ones left out leave.
+	 * The app no longer saves a list this way; folders are given and taken away one at a time.
+	 */
 	replaceGranted(id: string, paths: readonly string[]): void {
 		const found = this.projects.find((item) => item.id === id)
 		if (!found) return

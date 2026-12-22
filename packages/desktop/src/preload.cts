@@ -353,7 +353,6 @@ const api: DesktopApi = {
 	projectPins: () => invoke('projectPins'),
 	setProjectPinned: (id, pinned) => invoke('setProjectPinned', id, pinned),
 	renameProject: (id, name) => invoke('renameProject', id, name),
-	projectFolders: (id) => invoke('projectFolders', id),
 	saveProject: (id, input) => invoke('saveProject', id, input),
 	locateProject: (id) => invoke('locateProject', id),
 	restoreProject: (token) => invoke('restoreProject', token),
@@ -539,9 +538,6 @@ const api: DesktopApi = {
 	grantProjectFolder: (id, path) => invoke('grantProjectFolder', id, path),
 	allowProjectFolder: (id, path) => invoke('allowProjectFolder', id, path),
 	setProjectStart: (id, value) => invoke('setProjectStart', id, value),
-	projectFolderChoice: (id) => invoke('projectFolderChoice', id),
-	chooseConversationFolder: (id, sessionId, path) =>
-		invoke('chooseConversationFolder', id, sessionId, path),
 	removeProjectFolder: (id, path) => invoke('removeProjectFolder', id, path),
 	projectPaused: (id) => invoke('projectPaused', id),
 	projectThreadWork: (id) => invoke('projectThreadWork', id),

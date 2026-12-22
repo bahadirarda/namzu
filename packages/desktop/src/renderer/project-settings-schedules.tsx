@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ProjectView } from '../shared/protocol.js'
 import type { ScheduleJobSummaryAnswer } from '../shared/schedule-protocol.js'
 import { notify } from './notify.js'
+import { useGivenFolders } from './project-access-store.js'
 import { ProjectGroup } from './project-settings-group.js'
 import type { ProjectSectionProps } from './project-settings-sections.js'
 import { controlsFor, scheduleParts, statusChip } from './schedule-model.js'
@@ -13,7 +14,7 @@ import { Button } from './ui/button.js'
 
 export const SCHEDULES_ERROR = 'Couldn’t load scheduled tasks. Try again.'
 
-/** Project settings, Schedules: the scheduled tasks that work in this project's folder. */
+/** Project settings, Schedules: the scheduled tasks that work in this project's folders. */
 export function ProjectSettingsSchedules({ projectId, close }: ProjectSectionProps) {
 	const api = typeof window === 'undefined' ? undefined : window.namzu
 	const schedule = useSchedule(api, true)
@@ -31,7 +32,13 @@ export function ProjectSettingsSchedules({ projectId, close }: ProjectSectionPro
 			current = false
 		}
 	}, [api])
-	const refs = (projects ?? []).map((item) => ({ id: item.id, path: item.path, name: item.name }))
+	const given = useGivenFolders((projects ?? []).map((item) => item.id))
+	const refs = (projects ?? []).map((item) => ({
+		id: item.id,
+		path: item.path,
+		name: item.name,
+		folders: given.get(item.id) ?? [],
+	}))
 	const project = refs.find((item) => item.id === projectId)
 	const jobs = jobsInScope(schedule.jobs?.jobs ?? [], refs, { projectId })
 
@@ -72,7 +79,7 @@ export function ProjectSettingsSchedules({ projectId, close }: ProjectSectionPro
 			<ProjectGroup
 				id="ps-tasks"
 				title="Scheduled tasks"
-				description="Tasks that run on a schedule in this project’s folder."
+				description="Tasks that run on a schedule in this project’s folders."
 				action={
 					project && schedule.supported !== false ? (
 						<Button type="button" size="sm" variant="outline" onClick={() => setCreating(true)}>

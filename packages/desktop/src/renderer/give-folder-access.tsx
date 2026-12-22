@@ -122,9 +122,8 @@ export function GrantFolderDialog({
 }
 
 /**
- * "Give access to a folder" for one project, from wherever it is offered (the folder chip, the No
- * folder card, the Environment page): `start` opens the folder dialog, then the consent for what
- * was picked; `dialog` is drawn once, by the caller.
+ * "Give access to a folder" for one project, from the Environment page: `start` opens the folder
+ * dialog, then the consent for what was picked; `dialog` is drawn once, by the caller.
  */
 export function useGiveFolderAccess({
 	projectId,

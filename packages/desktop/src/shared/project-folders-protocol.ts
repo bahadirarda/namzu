@@ -26,8 +26,8 @@ export interface ProjectFoldersView {
 /** What the Edit project dialog sends when the person presses Save. */
 export interface SaveProjectInput {
 	name: string
-	/** The folders in the order shown: the first is the primary. */
-	folders: string[]
+	/** A whole folder list. The dialog no longer sends one, and the app does not write it. */
+	folders?: string[]
 }
 
 export interface SaveProjectResult {
@@ -55,6 +55,7 @@ export function readSaveProjectInput(value: unknown): SaveProjectInput {
 		throw new Error('Choose the project to save.')
 	const { name, folders } = value as Record<string, unknown>
 	if (typeof name !== 'string') throw new Error('Give the project a name.')
+	if (folders === undefined) return { name }
 	if (!Array.isArray(folders) || folders.length === 0)
 		throw new Error('A project needs at least one folder.')
 	if (folders.length > PROJECT_FOLDERS_LIMIT)

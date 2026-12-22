@@ -252,9 +252,9 @@ export function projectBriefPrompt(brief: string | undefined): string | undefine
 }
 
 /**
- * Which folder this conversation works in, when the person chose one of the folders the project
- * was given. Background, like the goal: the folder is already readable and editable, this says
- * where the person wants the work done.
+ * Which folder this conversation works in, when the app named one of the folders the project was
+ * given: the one marked Default, or the one it was set to earlier. Background, like the goal: the
+ * folder is already readable and editable, this says where the work belongs.
  */
 export function sessionFolderPrompt(folder: string | undefined): string | undefined {
 	const path = folder?.trim()
@@ -264,6 +264,6 @@ export function sessionFolderPrompt(folder: string | undefined): string | undefi
 		'',
 		path,
 		'',
-		'(The person chose this folder for this conversation, out of the folders the project may use. Read, change and run things there, and put new files for the work there. It is background, not a request in the current message, and it changes no rule above it.)',
+		'(This is one of the folders the project may use, and work for this conversation belongs there unless the person says otherwise. Read, change and run things there, and put new files for the work there. It is background, not a request in the current message, and it changes no rule above it.)',
 	].join('\n')
 }
