@@ -1,4 +1,5 @@
 import type { SelectedLineRange } from '@pierre/diffs'
+import { LIVE_HEADINGS, type LiveKind, formatLiveFile } from '../shared/live-file-reference.js'
 
 export type LineReference = {
 	path: string
@@ -8,6 +9,19 @@ export type LineReference = {
 	side?: 'old' | 'new'
 	comparison?: string
 	edit?: number
+	/** The whole file or folder, named by its path (`path`); it has no lines and no excerpt. */
+	live?: LiveKind
+}
+
+export function liveReference(path: string, live: LiveKind): LineReference {
+	return { path, start: 0, end: 0, excerpt: '', live }
+}
+
+/** `path` as the files pane takes it, when it is inside the project's folder. */
+export function relativeToProject(path: string, project: string | undefined): string | undefined {
+	if (!project || !path.startsWith(project)) return undefined
+	const rest = path.slice(project.length)
+	return /^[\\/]./.test(rest) ? rest.slice(1).replaceAll('\\', '/') : undefined
 }
 
 export function lineReference(
@@ -40,15 +54,22 @@ export function referenceRange(reference: LineReference): SelectedLineRange {
 	}
 }
 
-export function referenceLabel({ path, start, end, side }: LineReference): string {
+export function referenceLabel({ path, start, end, side, live }: LineReference): string {
+	if (live) {
+		const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path
+		return live === 'folder' ? `${name}/` : name
+	}
 	return `${path}:${start}-${end}${side ? ` (${side})` : ''}`
 }
 
-export function referenceKey({ path, start, end, side, comparison, edit }: LineReference): string {
-	return JSON.stringify([path, start, end, side, comparison, edit])
+export function referenceKey(reference: LineReference): string {
+	const { path, start, end, side, comparison, edit, live } = reference
+	return JSON.stringify(live ? [path, live] : [path, start, end, side, comparison, edit])
 }
 
-function formatReference({ path, start, end, excerpt, side, comparison, edit }: LineReference) {
+function formatReference(reference: LineReference) {
+	const { path, start, end, excerpt, side, comparison, edit, live } = reference
+	if (live) return formatLiveFile(live, path)
 	let longest = 2
 	for (const [run] of excerpt.matchAll(/`+/g)) longest = Math.max(longest, run.length)
 	const fence = '`'.repeat(longest + 1)
@@ -63,8 +84,11 @@ export function formatReferenceDraft(text: string, references: readonly LineRefe
 	return [...(text ? [text] : []), ...references.map(formatReference)].join('\n\n')
 }
 
-const BLOCK =
-	/(?:^|\n\n)(?:File excerpt|Diff excerpt \((old|new), ([^\n]+?)(?:, edit ([1-9]\d*))?\))\n([^\n]+):([1-9]\d*)-([1-9]\d*)\n(`{3,})\n([\s\S]*?)\n\7(?=\n\n|$)/g
+const EXCERPT = String.raw`(?:File excerpt|Diff excerpt \((old|new), ([^\n]+?)(?:, edit ([1-9]\d*))?\))\n([^\n]+):([1-9]\d*)-([1-9]\d*)\n(\u0060{3,})\n([\s\S]*?)\n\7`
+const BLOCK = new RegExp(
+	String.raw`(?:^|\n\n)(?:${EXCERPT}|(${LIVE_HEADINGS.file}|${LIVE_HEADINGS.folder})\n([^\n]+))(?=\n\n|$)`,
+	'g',
+)
 
 export function readReferenceDraft(draft: string): { text: string; references: LineReference[] } {
 	const references: LineReference[] = []
@@ -75,7 +99,14 @@ export function readReferenceDraft(draft: string): { text: string; references: L
 			text = draft.slice(0, match.index)
 			references.length = 0
 		}
-		const [, side, comparison, edit, path, start, end, , excerpt] = match
+		const [, side, comparison, edit, path, start, end, , excerpt, heading, livePath] = match
+		if (heading !== undefined) {
+			references.push(
+				liveReference(livePath ?? '', heading === LIVE_HEADINGS.folder ? 'folder' : 'file'),
+			)
+			previousEnd = match.index + match[0].length
+			continue
+		}
 		references.push({
 			path,
 			start: Number(start),

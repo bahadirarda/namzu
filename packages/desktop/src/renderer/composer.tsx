@@ -105,6 +105,7 @@ import {
 	readReferenceDraft,
 	referenceKey,
 	referenceLabel,
+	relativeToProject,
 } from './line-reference.js'
 import { effortLabel } from './model-choice.js'
 import { HYPERMODE_BLOCKED, type ModelChoice, ModelPicker } from './model-picker.js'
@@ -253,6 +254,7 @@ export function Composer({
 	surface,
 	slashHandlers,
 	userCommands = NO_COMMANDS,
+	onAttachCopy,
 	onCommandsWanted,
 	loadProjectFiles,
 	toolServers,
@@ -266,6 +268,8 @@ export function Composer({
 	userCommands?: readonly DesktopCommand[]
 	/** The "/" menu opened: the list of the person's commands is read again. */
 	onCommandsWanted?: () => void
+	/** Attaches a copy of a file the draft names by path, in place of the name. */
+	onAttachCopy?: (path: string) => void
 	/** Reads the project's file list for the "@" list; absent where files cannot be named. */
 	loadProjectFiles?: (projectId: string) => Promise<{ paths: string[]; truncated: boolean }>
 	/** The plus menu's tool server list; absent where the project has none to show. */
@@ -1291,6 +1295,33 @@ export function Composer({
 												}))}
 												disabled={sending || draftDisabled}
 												fallbackFocus={inputRef}
+												label={
+													references.some((reference) => reference.live)
+														? 'Referenced files'
+														: undefined
+												}
+												describe={(id) => {
+													const reference = references.find((item) => referenceKey(item) === id)
+													if (!reference?.live) return undefined
+													const { live, path } = reference
+													return {
+														note:
+															live === 'folder'
+																? 'This folder, not a copy'
+																: 'This file, not a copy',
+														title: path,
+														openable:
+															live === 'file' && relativeToProject(path, projectPath) !== undefined,
+														...(live === 'file' && onAttachCopy
+															? {
+																	action: {
+																		label: 'Attach a copy',
+																		onClick: () => onAttachCopy(path),
+																	},
+																}
+															: {}),
+													}
+												}}
 												onOpen={(id) => {
 													const reference = references.find((item) => referenceKey(item) === id)
 													if (reference) onOpenReference(reference)

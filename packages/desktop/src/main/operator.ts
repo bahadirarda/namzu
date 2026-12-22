@@ -169,6 +169,7 @@ import {
 	type LimitsNotification,
 	readLimitsNotice,
 } from '../shared/limits-protocol.js'
+import { liveFilesIn, withShortFileNames } from '../shared/live-file-reference.js'
 import {
 	type SavedMemoriesView,
 	type SavedMemoryDetail,
@@ -249,6 +250,7 @@ import type {
 	HarnessView,
 	HooksView,
 	JobView,
+	LocatedFile,
 	McpServersView,
 	ModelCatalogueView,
 	PalChanges,
@@ -413,6 +415,7 @@ import type { ShownEntry } from './folder-hooks.js'
 import { homeChange, homeChangeText, readSavedHome } from './home-change.js'
 import { jobRows, jobTail } from './job-view.js'
 import { scrub } from './kernel/log.js'
+import { locateFile, stillReachable } from './live-files.js'
 import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { type MadeFile, madeSince, reportedCandidates, scanFolder } from './made-files.js'
 import { ModelListStore, type StoredModelList, modelListKey } from './model-list-store.js'
@@ -9984,6 +9987,45 @@ export class Operator {
 		this.attachmentFiles.set(incoming.view.id, { ...incoming, ownerId, draft: true })
 		return this.attachments(ownerId)
 	}
+	/** The folders a draft's conversation reaches: the project's own, then those added to it. */
+	private reachableRoots(projectId: string): string[] {
+		const { view } = this.project(projectId)
+		if (view.palId) return []
+		return [
+			view.path,
+			...(this.options.extraFolders?.(view.path) ?? []),
+			...(this.options.environment?.directories(projectId) ?? []),
+		]
+	}
+	locateFiles(ownerId: string, paths: unknown): LocatedFile[] {
+		const projectId = this.attachmentProject(ownerId)
+		if (!this.project(projectId).view.trusted)
+			throw new ExpectedHostAnswer('Trust this folder before attaching files.')
+		if (!Array.isArray(paths)) throw new ExpectedHostAnswer('Choose an image or a text file.')
+		const roots = this.reachableRoots(projectId)
+		return paths.slice(0, 100).map((path) => locateFile(path, roots))
+	}
+	/** A copy of a file the draft names by its path: only one the conversation reaches anyway. */
+	async attachFileCopy(ownerId: string, path: unknown): Promise<AttachmentView[]> {
+		const [located] = this.locateFiles(ownerId, [path])
+		if (located?.kind !== 'inside' || located.folder)
+			throw new ExpectedHostAnswer('That file can’t be copied from here. Attach it again.')
+		return this.addAttachments(ownerId, [await readChosenFile(located.path)])
+	}
+	/** A message never goes without a file it names: one that left says so and stays in the box. */
+	private assertLiveFiles(projectId: string, prompt: string): void {
+		const named = liveFilesIn(prompt)
+		if (!named.length) return
+		const roots = this.reachableRoots(projectId)
+		const gone = named.find((file) => !stillReachable(file.path, roots))
+		if (gone)
+			throw Object.assign(
+				new ExpectedHostAnswer(
+					`“${basename(gone.path)}” isn’t in this conversation’s folders any more. Remove it from the message, then send again.`,
+				),
+				{ data: { notSent: true } },
+			)
+	}
 	async readChosenFiles(ownerId: string, paths: string[]): Promise<AttachmentInput[]> {
 		const projectId = this.attachmentProject(ownerId)
 		if (!this.project(projectId).view.trusted)
@@ -9993,7 +10035,13 @@ export class Operator {
 		let refusal: unknown
 		// Everything read here is held in memory until it is added: stop reading at the storage cap.
 		let held = 0
+		const roots = this.reachableRoots(projectId)
 		for (const path of paths.slice(0, MAX_ATTACHMENT_COUNT)) {
+			const located = locateFile(path, roots)
+			if (located.kind === 'inside') {
+				files.push({ name: basename(path), bytes: new Uint8Array(0), live: located })
+				continue
+			}
 			try {
 				if (held >= MAX_STORED_ATTACHMENT_BYTES)
 					throw new ExpectedHostAnswer(
@@ -10183,6 +10231,7 @@ export class Operator {
 			if (fixedInputId === undefined) await this.send(sessionId, prompt, options)
 			return 'queued'
 		}
+		this.assertLiveFiles(session.view.projectId, prompt)
 		const client = session.client
 		const runtimeId = session.runtimeSessionId
 		const revision = session.executionRevision ?? 0
@@ -12010,10 +12059,9 @@ export class Operator {
 				session.projection.messages.some((message) => message.role === 'user' && !message.unsent))
 		session.turn.submit()
 		if (!wake && session.view.title === 'New conversation') {
-			session.view.title = (prompt.trim() || files.map((file) => file.view.name).join(', ')).slice(
-				0,
-				80,
-			)
+			session.view.title = (
+				withShortFileNames(prompt).trim() || files.map((file) => file.view.name).join(', ')
+			).slice(0, 80)
 			session.promptTitle = session.view.title
 		}
 		const messageId = `live:${randomUUID()}`
@@ -12093,6 +12141,7 @@ export class Operator {
 				file.images ? file.images : file.image ? [file.image] : [],
 			)
 			if (session.computerClosing) return
+			if (!repeatFailed && !point) this.assertLiveFiles(session.view.projectId, prompt)
 			if (
 				point &&
 				(!session.computerSession ||

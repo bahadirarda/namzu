@@ -236,8 +236,10 @@ import { LineFeedback, type ReferenceJump } from './line-feedback.js'
 import {
 	type LineReference,
 	formatReferenceDraft,
+	liveReference,
 	readReferenceDraft,
 	referenceKey,
+	relativeToProject,
 } from './line-reference.js'
 import { LinkRoutedToasts } from './link-route.js'
 import { LocalSpeechReadAloud } from './local-speech-settings.js'
@@ -470,7 +472,7 @@ import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { useAppearancePrefs } from './use-appearance-prefs.js'
 import { useArchivedConversations } from './use-archived-conversations.js'
 import { useArchivedProjects } from './use-archived-projects.js'
-import { useAttachments } from './use-attachments.js'
+import { type FoundFiles, useAttachments } from './use-attachments.js'
 import { useClock } from './use-clock.js'
 import { useComputerUseDecisionOffer } from './use-computer-use-decision-offer.js'
 import { useConversationSearch } from './use-conversation-search.js'
@@ -2675,7 +2677,10 @@ export function App({
 		)
 	}, [])
 	const openReference = (reference: LineReference) => {
-		if (reference.side) {
+		if (reference.live) {
+			const inProject = relativeToProject(reference.path, project?.path)
+			if (inProject && reference.live === 'file') openProjectFile(inProject)
+		} else if (reference.side) {
 			setReferenceJump({ reference, owner: sessionId, sequence: ++referenceJumpSequence.current })
 			openPane('changes')
 		} else openProjectFile(reference.path, reference.start, reference)
@@ -7393,6 +7398,53 @@ export function App({
 		setDrafts((all) => ({ ...all, [target]: value }))
 		void api.saveDraft(target, value).catch((failure) => showError(failure, 'save your draft'))
 	}
+	/** What an add found that is not a copy: files are named in the draft, outside folders said. */
+	const takeFound = async (owner: string, adding: Promise<FoundFiles>) => {
+		const { live, outsideFolders } = await adding
+		if (live.length) {
+			const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
+			const named = new Set(references.filter((item) => item.live).map((item) => item.path))
+			changeDraft(
+				owner,
+				formatReferenceDraft(text, [
+					...references,
+					...live
+						.filter((item) => !named.has(item.path))
+						.map((item) => liveReference(item.path, item.folder ? 'folder' : 'file')),
+				]),
+			)
+		}
+		const [first] = outsideFolders
+		if (first === undefined) return
+		const owned = project && !project.isChat && !project.palId ? project.id : undefined
+		const said =
+			outsideFolders.length === 1
+				? `“${first}” is a folder outside this ${owned ? 'project' : 'chat'}, so it wasn’t attached.`
+				: `${outsideFolders.length} folders outside this ${owned ? 'project' : 'chat'} weren’t attached.`
+		notify(
+			owned ? `${said} Add it to the project to let Namzu read it.` : said,
+			owned
+				? {
+						action: {
+							label: 'Project settings',
+							onClick: () => openProjectSettings(owned, 'environment'),
+						},
+					}
+				: {},
+		)
+	}
+	/** The person wants a copy after all: the copy takes the place of the name in the draft. */
+	const attachCopy = async (owner: string, path: string) => {
+		await attached.copy(path)
+		const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
+		changeDraft(
+			owner,
+			formatReferenceDraft(
+				text,
+				references.filter((item) => !(item.live && item.path === path)),
+			),
+		)
+	}
 	// Which waiting message is open for editing in the conversation. It is only what the person is doing
 	// right now, like an open dialog: it is not kept, and it is not part of the conversation.
 	const [pendingEditing, setPendingEditing] = useState<{ sessionId: string; id: string } | null>(
@@ -11662,8 +11714,9 @@ export function App({
 								}
 								attachments={attached.files}
 								attachmentsBusy={attached.busy}
-								onAttach={() => void act(attached.pick)}
-								onAddFiles={(files) => void act(() => attached.add(files))}
+								onAttach={() => void act(() => takeFound(draftOwner, attached.pick()))}
+								onAddFiles={(files) => void act(() => takeFound(draftOwner, attached.add(files)))}
+								onAttachCopy={(path) => void act(() => attachCopy(draftOwner, path))}
 								onRemoveAttachment={(id) => void act(() => attached.remove(id))}
 								settings={settings}
 								capabilities={capabilities}
@@ -11859,7 +11912,7 @@ export function App({
 												? 'Wait for the conversation to finish loading.'
 												: undefined
 									}
-									onAttach={() => void act(attached.pick)}
+									onAttach={() => void act(() => takeFound(draftOwner, attached.pick()))}
 									sessionId={sessionId}
 									onShowSource={(key) => {
 										const chips = [...document.querySelectorAll('[data-attachment-id]')].filter(

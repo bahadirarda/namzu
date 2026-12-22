@@ -262,7 +262,14 @@ export interface AttachmentInput {
 	bytes: Uint8Array
 	/** A file that could not be read: the plain reason. It carries no bytes and is never attached. */
 	skipped?: string
+	/** The file is in the conversation's folders: it is named by its path, not copied. No bytes. */
+	live?: { path: string; folder: boolean }
 }
+/** What a dropped file turned out to be. `other` is attached as a copy. */
+export type LocatedFile =
+	| { kind: 'inside'; path: string; folder: boolean }
+	| { kind: 'outsideFolder'; name: string }
+	| { kind: 'other' }
 export interface DesktopSendOptions {
 	attachmentIds?: string[]
 	/**
@@ -2431,6 +2438,13 @@ export interface DesktopApi {
 		byteOffset?: number,
 	): Promise<SavedToolOutput>
 	turnRestoreSupport?(sessionId: string): Promise<{ redo: boolean; rewind: boolean }>
+	/**
+	 * Which of these dropped files the draft's conversation can already reach, in their order.
+	 * A file another app handed over without a path answers `other`.
+	 */
+	locateFiles?(owner: string, files: File[]): Promise<LocatedFile[]>
+	/** Attaches a copy of a file the draft names by its path. */
+	attachFileCopy?(owner: string, path: string): Promise<AttachmentView[]>
 	/** The person's own commands and skills for a project's conversation; empty where they cannot run. */
 	listCommands?(projectId: string, sessionId?: string): Promise<DesktopCommands>
 	compactConversation?(sessionId: string, instructions?: string): Promise<DesktopCompaction>

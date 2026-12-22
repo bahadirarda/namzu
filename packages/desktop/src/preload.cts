@@ -473,6 +473,16 @@ const api: DesktopApi = {
 	pickAttachments: (owner) => invoke('pickAttachments', owner),
 	addAttachments: (owner, files) => invoke('addAttachments', owner, files),
 	attachments: (owner) => invoke('attachments', owner),
+	// A dropped file's path is read here, where Electron allows it.
+	locateFiles: (owner, files) =>
+		invoke(
+			'locateFiles',
+			owner,
+			Array.from(files)
+				.slice(0, 100)
+				.map((file) => webUtils.getPathForFile(file)),
+		),
+	attachFileCopy: (owner, path) => invoke('attachFileCopy', owner, path),
 	unsentOfTab: (tabId) => invoke('unsentOfTab', tabId),
 	removeAttachment: (owner, id) => invoke('removeAttachment', owner, id),
 	moveAttachments: (owner, target) => invoke('moveAttachments', owner, target),

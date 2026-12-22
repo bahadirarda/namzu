@@ -2703,6 +2703,7 @@ function register(): void {
 		['undoPreview', 0],
 		['turnRestoreSupport', 0],
 		['listCommands', 1],
+		['locateFiles', 0],
 		['toolOutput', 0],
 		['readToolImage', 0],
 		['readAttachmentImage', 0],
@@ -2734,6 +2735,7 @@ function register(): void {
 		['undoTurn', 0],
 		['rewindCode', 0],
 		['compactConversation', 0],
+		['attachFileCopy', 0],
 		['saveDraft', 0],
 		['saveDraftSettings', 0],
 		['voiceInputStart', 0],
@@ -4867,6 +4869,8 @@ function register(): void {
 		operator.addAttachments(owner, files),
 	)
 	handle('attachments', (owner: string) => operator.attachments(owner))
+	handle('locateFiles', (owner: string, paths: string[]) => operator.locateFiles(owner, paths))
+	handle('attachFileCopy', (owner: string, path: string) => operator.attachFileCopy(owner, path))
 	handle('removeAttachment', (owner: string, id: string) => operator.removeAttachment(owner, id))
 	handle('moveAttachments', (owner: string, target: string) =>
 		operator.moveAttachments(owner, target),
