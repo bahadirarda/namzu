@@ -23,9 +23,16 @@ export type UpdateState =
 	| { status: 'disabled' }
 	| { status: 'idle' }
 	| { status: 'checking' }
-	/** Found, not downloaded: automatic download is off and the person has not asked yet. */
-	| { status: 'available'; version: string }
-	| { status: 'downloading'; percent: number; bytesPerSecond: number }
+	/** Found, not downloaded: nothing starts it until the person asks. `held` says why. */
+	| { status: 'available'; version: string; held?: 'metered' | 'off' }
+	/** `asked`: the person wanted this download, so the screens show it; otherwise it is silent. */
+	| {
+			status: 'downloading'
+			percent: number
+			bytesPerSecond: number
+			version?: string
+			asked?: boolean
+	  }
 	| {
 			status: 'ready'
 			version: string
@@ -37,7 +44,8 @@ export type UpdateState =
 			closable?: boolean
 	  }
 	| { status: 'installing'; version: string; phase: 'preparing' | 'installing' | 'restarting' }
-	| { status: 'error'; message: string }
+	/** `step` says what failed; `asked` that the person was waiting for it. */
+	| { status: 'error'; message: string; step?: 'check' | 'download'; asked?: boolean }
 
 /** What the person chose when they pressed Restart. */
 export interface UpdateInstallOptions {
@@ -91,6 +99,36 @@ export const updateBlockerText: Record<UpdateBlocker, string> = {
 	'unsaved-edits': 'Changes are not saved yet',
 	'terminal-open': 'A terminal you used is still open',
 	'program-update': 'A program is still updating',
+}
+
+/** The one row a menu carries for updates: what it says, and what choosing it does. */
+export interface UpdateMenuEntry {
+	label: string
+	/** Absent while there is nothing to choose: the row is shown dimmed. */
+	action?: 'check' | 'download' | 'restart'
+}
+
+/** Undefined in a copy that cannot update itself: a menu row that does nothing is not drawn. */
+export function updateMenuEntry(state: UpdateState): UpdateMenuEntry | undefined {
+	switch (state.status) {
+		case 'disabled':
+			return undefined
+		case 'idle':
+		case 'error':
+			return { label: 'Check for updates…', action: 'check' }
+		case 'checking':
+			return { label: 'Checking for updates…' }
+		case 'available':
+			return { label: 'Download update', action: 'download' }
+		case 'downloading':
+			return { label: 'Downloading update…' }
+		case 'ready':
+			return state.waiting
+				? { label: 'Waiting to restart…' }
+				: { label: 'Restart to update', action: 'restart' }
+		case 'installing':
+			return { label: 'Restarting…' }
+	}
 }
 
 /** Facts the Settings page shows beside the state. */

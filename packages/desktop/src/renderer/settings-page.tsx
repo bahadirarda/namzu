@@ -13,7 +13,6 @@ import {
 } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { CODE_FONT_SIZE_DEFAULT, type CodeThemeKey } from '../shared/code-themes.js'
-import { newerKernelText } from '../shared/engine-update-protocol.js'
 import { type OsState, meteredLine, trayName } from '../shared/os-state.js'
 import type { DesktopApi, ProjectView } from '../shared/protocol.js'
 import {
@@ -2214,21 +2213,6 @@ function UpdateStatusBlock({
 	)
 }
 
-/** The version on About, with the same update state and buttons as the Desktop app page. */
-function AboutUpdate({ update }: { update: SettingsPageProps['update'] }) {
-	if (!update || update.state.status === 'disabled') return null
-	const view = updateStatusView(update.state, (update.info?.lastCheckedAt ?? 0) > 0)
-	return (
-		<UpdateStatusBlock
-			update={update}
-			view={view}
-			canCheck={view.canCheck}
-			checking={update.state.status === 'checking'}
-			onCheck={update.onCheck}
-		/>
-	)
-}
-
 function UpdatesRows({
 	update,
 	settings,
@@ -2250,7 +2234,8 @@ function UpdatesRows({
 				This app's own updates are managed outside this window in this build.
 			</p>
 		)
-	const checkedAt = Math.max(update?.info?.lastCheckedAt ?? 0, engines?.state.checkedAt ?? 0)
+	// The app's own check only: a check of the programs says nothing about the app.
+	const checkedAt = update?.info?.lastCheckedAt ?? 0
 	const view = update
 		? updateStatusView(update.state, (update.info?.lastCheckedAt ?? 0) > 0)
 		: undefined
@@ -2541,10 +2526,10 @@ function CopyDetails({ text }: { text: string }) {
 	)
 }
 
-function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPageProps) {
+function AboutSection({ info, infoError, onOpenFolder, now }: SettingsPageProps) {
 	// The brand's name beside the app's own facts: the components below keep the names a support person asks for.
 	const brandName = readBrand()?.productName
-	// What the registry knows to be newer than what is bundled: live, since a check may finish after About opens.
+	// What the registry knows to be newer than what is bundled goes into the copied details only.
 	const newer = useEngineUpdates()?.state.kernel ?? {}
 	// Which engine runs and where it came from; absent in a build that cannot fetch engines.
 	const deliveryControl = useEngineDelivery()
@@ -2579,7 +2564,6 @@ function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPa
 						</dt>
 						<dd>{cliShown ?? 'Not found'}</dd>
 						{deliveryControl && <EngineSwitchNote delivery={deliveryControl} />}
-						{newer.cli && <dd className="settings-fact-note">{newerKernelText(newer.cli)}</dd>}
 					</div>
 					{fetched && delivery && (
 						<div>
@@ -2597,9 +2581,6 @@ function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPa
 					<div>
 						<dt>Namzu engine</dt>
 						<dd>{engineShown ?? 'Not found'}</dd>
-						{newer.engine && (
-							<dd className="settings-fact-note">{newerKernelText(newer.engine)}</dd>
-						)}
 						{delivery && (
 							<dd className="settings-fact-note">{engineSourceText(delivery.runs, clock)}</dd>
 						)}
@@ -2609,7 +2590,6 @@ function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPa
 						<dd>{platformText(info.platform)}</dd>
 					</div>
 				</dl>
-				<AboutUpdate update={update} />
 				<div className="settings-actions">
 					<CopyDetails
 						text={aboutDetailsText(

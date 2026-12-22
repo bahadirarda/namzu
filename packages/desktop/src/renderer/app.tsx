@@ -10220,6 +10220,7 @@ export function App({
 							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
 							newConversationDisabled={loading}
+							update={update}
 							onError={setError}
 						/>
 						{railDrawn && (

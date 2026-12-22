@@ -268,7 +268,7 @@ export function updateStatusView(state: UpdateState, checked = true): UpdateStat
 	switch (state.status) {
 		case 'disabled':
 			return {
-				text: 'This copy can’t update itself. Install the latest version once to turn updates on.',
+				text: 'This copy doesn’t update itself.',
 				canCheck: false,
 			}
 		case 'idle':
@@ -305,7 +305,7 @@ export function updateStatusView(state: UpdateState, checked = true): UpdateStat
 				canCheck: false,
 			}
 		case 'error':
-			return { text: 'Couldn’t reach the update feed.', action: 'check', canCheck: true }
+			return { text: state.message, action: 'check', canCheck: true }
 	}
 }
 

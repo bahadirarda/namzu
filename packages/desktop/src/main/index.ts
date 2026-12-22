@@ -102,6 +102,7 @@ import {
 	readTerminalOpenRequest,
 } from '../shared/terminal-view.js'
 import { readTranscriptSnapshot } from '../shared/transcript-snapshot.js'
+import { updateMenuEntry } from '../shared/update-protocol.js'
 import type { UsageGroupBy } from '../shared/usage-report-protocol.js'
 import { readVoiceChunk } from '../shared/voice-input-protocol.js'
 import {
@@ -366,6 +367,7 @@ import {
 	windowsSurvivorList,
 	writeUpdateAttempt,
 } from './update-attempt.js'
+import { type ProgramsCheckAnswer, updateCheckDialog } from './update-check-dialog.js'
 import { BUILT_IN_FEED_BASE, feedBaseFromAppUpdate } from './update-feed.js'
 import { recoverCutShortSwap, scheduleLeftoverSweep } from './update-gc.js'
 import { startUpdater } from './update-handover.js'
@@ -3775,8 +3777,12 @@ function register(): void {
 	})
 	handle('updateState', () => updates.state)
 	handle('updateInfo', () => updates.info())
-	handle('downloadUpdate', () => updates.download())
+	handle('downloadUpdate', () => updates.download(true))
 	handle('checkForUpdate', () => updates.check())
+	// Answered by a dialog of its own, so the window does not wait for it to close.
+	handle('checkForUpdateByHand', () => {
+		void askAboutUpdates()
+	})
 	handle('installUpdate', (options?: unknown) =>
 		updates.install({
 			closeCopies: (options as { closeCopies?: unknown } | undefined)?.closeCopies === true,
@@ -5427,6 +5433,82 @@ const appCanUpdate =
 let handoverServiceWasOn = false
 /** Scheduled runs the last hand-over step had to end: told once after the restart, as a count. */
 let handoverRunsEnded = 0
+/** What a check by hand learns about the programs, whatever it learns about the app. */
+async function checkPrograms(): Promise<ProgramsCheckAnswer> {
+	try {
+		await engineUpdates.check()
+	} catch {
+		return { behind: [], unchecked: true }
+	}
+	const { items, checkFailure } = engineUpdates.state()
+	return {
+		behind: items.filter((item) => item.status === 'available').map((item) => item.name),
+		unchecked:
+			checkFailure !== undefined ||
+			items.some((item) => item.status === 'unknown' && item.installed !== undefined),
+	}
+}
+let askingAboutUpdates: Promise<void> | undefined
+/** "Check for updates" from a menu: looks, then answers in a dialog of the system's own. */
+function askAboutUpdates(): Promise<void> {
+	askingAboutUpdates ??= answerAboutUpdates()
+		.catch((error: unknown) =>
+			diagnostics.record('ipc_failed', { operation: 'checkForUpdateByHand', error }),
+		)
+		.finally(() => {
+			askingAboutUpdates = undefined
+		})
+	return askingAboutUpdates
+}
+async function answerAboutUpdates(): Promise<void> {
+	// The engine keeps itself current: it is asked to look, and reports nothing here.
+	void engineDelivery?.check().catch(() => undefined)
+	const [found, programs] = await Promise.all([updates.checkByHand(), checkPrograms()])
+	const model = updateCheckDialog({ app: found, programs }, app.getVersion())
+	if (!model) return
+	const options: Electron.MessageBoxOptions = {
+		type: 'info',
+		title: brandName(),
+		message: brandWords(model.message),
+		detail: brandWords(model.detail),
+		buttons: model.buttons.map((button) => button.label),
+		defaultId: 0,
+		cancelId: model.cancel,
+		noLink: true,
+	}
+	const parent = BrowserWindow.getFocusedWindow()
+	const { response } = parent
+		? await dialog.showMessageBox(parent, options)
+		: await dialog.showMessageBox(options)
+	const choice = model.buttons[response]?.choice
+	if (choice === 'download') void updates.download(true)
+	else if (choice === 'restart') void updates.install()
+	else if (choice === 'keep-running') updates.cancel()
+	else if (choice === 'programs') openUpdateSettings()
+}
+/** Settings on the update page, in the window in front; a window is opened when there is none. */
+function openUpdateSettings(): void {
+	const target =
+		BrowserWindow.getFocusedWindow() ??
+		windows
+			.entries()
+			.map(([, window]) => window)
+			.find((window) => !window.isDestroyed())
+	if (!target) {
+		showMainWindow()
+		return
+	}
+	if (target.isMinimized()) target.restore()
+	target.show()
+	target.focus()
+	target.webContents.send('namzu:event', {
+		kind: 'open-settings',
+		section: 'desktop',
+		focusId: 'version',
+	} satisfies DesktopEvent)
+}
+/** What the menu's update row says now; the menu is rebuilt only when that changes. */
+let updateMenuLabel: string | undefined
 const updates = new UpdateController({
 	// Required lazily: a development install carries no updater package, and only an enabled updater needs it.
 	updater: () =>
@@ -5443,6 +5525,8 @@ const updates = new UpdateController({
 	// came from one, so a missing feed file there is a failed check, not "up to date".
 	feedMayHoldNoRelease: updateFeed !== undefined,
 	autoDownload: () => settingsStore.get().autoDownloadUpdates && !downloadsPaused(),
+	held: () =>
+		!settingsStore.get().autoDownloadUpdates ? 'off' : downloadsPaused() ? 'metered' : undefined,
 	currentVersion: app.getVersion(),
 	// electron-updater leaves each installed update's installer (about 500 MB) in its cache.
 	onUpToDate: () => {
@@ -5610,6 +5694,10 @@ const updates = new UpdateController({
 	broadcast: (state) => {
 		for (const [, window] of windows.entries())
 			if (!window.isDestroyed()) window.webContents.send('namzu:update-state', state)
+		const label = updateMenuEntry(state)?.label
+		if (label === updateMenuLabel) return
+		updateMenuLabel = label
+		refreshCommandMenu?.()
 	},
 	record: (event, details) =>
 		event === 'update_staged' || event === 'update_check'
@@ -6153,6 +6241,20 @@ void app
 				...commandMenuKeys(process.platform, 'open-settings', 'Settings…', shortcuts),
 				click: openSettingsFromMenu,
 			}
+			const update = updateMenuEntry(updates.state)
+			const updateItems = update
+				? [
+						{
+							label: brandWords(update.label),
+							enabled: update.action !== undefined,
+							click: () => {
+								if (update.action === 'check') void askAboutUpdates()
+								else if (update.action === 'download') void updates.download(true)
+								else if (update.action === 'restart') void updates.install()
+							},
+						},
+					]
+				: []
 			Menu.setApplicationMenu(
 				Menu.buildFromTemplate([
 					...(process.platform === 'darwin'
@@ -6161,6 +6263,7 @@ void app
 									label: app.name,
 									submenu: [
 										{ role: 'about' as const },
+										...updateItems,
 										{ type: 'separator' as const },
 										settingsItem,
 										{ type: 'separator' as const },

@@ -8,6 +8,7 @@ import {
 	isUpdateUiBusy,
 } from '../shared/update-protocol.js'
 import { releaseDerivedEnvironment } from './derived-environment.js'
+import { type AppCheckAnswer, appCheckAnswer } from './update-check-dialog.js'
 import type { HandoverResult } from './update-handover.js'
 import { type Holder, blockedMessage, canCloseCopies } from './update-quiesce.js'
 import {
@@ -130,8 +131,31 @@ export function feedHasNoRelease(error: unknown): boolean {
 	)
 }
 
-/** Shown when the feed file answered 404: the check did not happen, which is not the same as being current. */
-export const feedUnreachable = "Couldn't reach the update feed. Try again later."
+/**
+ * The server answered, but with nothing that says what the newest release is: no feed file, or one
+ * that cannot be read. The check did not happen, which is not the same as being current.
+ */
+export const feedUnreachable =
+	'The update server has no readable release right now. Try again later.'
+
+/** What a failed check or download says to the person, by what went wrong. */
+export function updateFailureMessage(error: unknown, step: 'check' | 'download'): string {
+	switch (updateFailureClass(error).kind) {
+		case 'network':
+			return 'Couldn’t reach the update server. Check your connection and try again.'
+		case 'http':
+			return 'The update server didn’t answer properly. Try again later.'
+		case 'no-feed':
+		case 'parse':
+			return feedUnreachable
+		case 'verify':
+			return 'The download was damaged. Try again to download it afresh.'
+		case 'other':
+			return step === 'check'
+				? 'Couldn’t check for updates. Try again.'
+				: 'Couldn’t download the update. Try again.'
+	}
+}
 
 /** The slice of electron-updater's `AppUpdater` this controller drives. */
 export interface AutoUpdaterLike {
@@ -308,6 +332,8 @@ export interface UpdateControllerOptions {
 	broadcast: (state: UpdateState) => void
 	/** Read each time an update is found; absent means download on its own. */
 	autoDownload?: () => boolean
+	/** Why an update that was found is not downloading by itself. */
+	held?: () => 'metered' | 'off' | undefined
 	/** Runs when a check finds nothing newer: the place to drop installers left by earlier updates. */
 	onUpToDate?: () => void
 	/** The running version, for the Settings page. */
@@ -328,8 +354,10 @@ export class UpdateController {
 	private schedule?: UpdateSchedule
 	/** A scheduled check runs without showing "checking" in the screens. */
 	private quiet = false
-	/** One look at the feed at a time: a Settings check during a quiet scheduled one is skipped. */
-	private looking = false
+	/** One look at the feed at a time: a check by hand during a quiet one joins it. */
+	private looking?: Promise<CheckReport>
+	/** The person is waiting for the running check, and for the download it starts. */
+	private asked = false
 	private idleTimer?: ReturnType<typeof setTimeout>
 	/** The restart the person asked for, kept until it happens or they take it back. */
 	private request?: { closeCopies: boolean }
@@ -407,18 +435,43 @@ export class UpdateController {
 		return this.options.autoDownload?.() ?? true
 	}
 
-	/** The setting changed. Turning it on takes an update that was only offered. */
+	/** The setting or the connection changed. A download no longer held starts by itself. */
 	autoDownloadChanged(): void {
 		if (!this.started) return
 		this.options.updater().autoDownload = this.autoDownload
-		if (this.autoDownload && this.current.status === 'available') void this.download()
+		if (this.current.status !== 'available') return
+		if (this.autoDownload) void this.download()
+		else this.offer(this.current.version)
 	}
 
-	/** Fetch an update that was only offered. Nothing else starts a download when auto is off. */
-	async download(): Promise<void> {
+	private offer(version: string): void {
+		const held = this.options.held?.()
+		this.set({ status: 'available', version, ...(held ? { held } : {}) })
+	}
+
+	private downloading(
+		percent: number,
+		bytesPerSecond: number,
+		version: string | undefined,
+		asked: boolean,
+	): void {
+		this.set({
+			status: 'downloading',
+			percent,
+			bytesPerSecond,
+			...(version === undefined ? {} : { version }),
+			...(asked ? { asked: true } : {}),
+		})
+	}
+
+	/**
+	 * Fetch an update that was only offered. Nothing else starts a download when auto is off.
+	 * `asked`: the person chose this, so its progress and its failure are shown.
+	 */
+	async download(asked = false): Promise<void> {
 		const state = this.current
 		if (state.status !== 'available') return
-		this.set({ status: 'downloading', percent: 0, bytesPerSecond: 0 })
+		this.downloading(0, 0, state.version, asked)
 		try {
 			await this.options.updater().downloadUpdate()
 		} catch (error) {
@@ -452,8 +505,8 @@ export class UpdateController {
 		updater.on('update-available', ((info: { version?: string }) => {
 			this.checked()
 			if (this.current.status !== 'checking' && this.current.status !== 'idle') return
-			if (this.autoDownload) this.set({ status: 'downloading', percent: 0, bytesPerSecond: 0 })
-			else this.set({ status: 'available', version: info?.version ?? 'new' })
+			if (this.autoDownload) this.downloading(0, 0, info?.version, this.asked)
+			else this.offer(info?.version ?? 'new')
 		}) as never)
 		updater.on('update-not-available', () => {
 			this.checked()
@@ -468,12 +521,14 @@ export class UpdateController {
 			percent?: number
 			bytesPerSecond?: number
 		}) => {
-			if (this.current.status !== 'downloading' && this.current.status !== 'checking') return
-			this.set({
-				status: 'downloading',
-				percent: clampPercent(progress.percent),
-				bytesPerSecond: Math.max(0, clampNumber(progress.bytesPerSecond)),
-			})
+			const state = this.current
+			if (state.status !== 'downloading' && state.status !== 'checking') return
+			this.downloading(
+				clampPercent(progress.percent),
+				Math.max(0, clampNumber(progress.bytesPerSecond)),
+				state.status === 'downloading' ? state.version : undefined,
+				state.status === 'downloading' ? state.asked === true : this.asked,
+			)
 		}) as never)
 		updater.on('update-downloaded', ((info: { version?: string; downloadedFile?: string }) => {
 			if (this.current.status === 'installing') return
@@ -485,7 +540,9 @@ export class UpdateController {
 			// is offered. While it unpacks the state stays a quiet, finished download.
 			if (this.willStage(version, info.downloadedFile)) {
 				this.unpacking = version
-				this.set({ status: 'downloading', percent: 100, bytesPerSecond: 0 })
+				const asked =
+					this.current.status === 'downloading' ? this.current.asked === true : this.asked
+				this.downloading(100, 0, version, asked)
 			} else {
 				this.set({ status: 'ready', version, staged: false })
 			}
@@ -528,30 +585,40 @@ export class UpdateController {
 	}
 
 	private async scheduledCheck(_trigger: CheckTrigger): Promise<CheckReport> {
+		if (this.looking) return { outcome: 'skipped', detail: 'a check is already running' }
 		this.quiet = true
-		try {
-			return await this.checkOnce()
-		} finally {
-			this.quiet = false
-		}
+		return this.checkOnce()
 	}
 
 	/** One look at the feed, and how it went in a few fixed words. */
 	private async checkOnce(): Promise<CheckReport> {
-		if (!this.options.enabled) return { outcome: 'skipped', detail: 'updates are off' }
+		if (this.looking) return this.looking
 		const status = this.current.status
-		if (status !== 'idle' && status !== 'error')
-			return { outcome: 'skipped', detail: `nothing to check while ${status}` }
-		if (this.looking) return { outcome: 'skipped', detail: 'a check is already running' }
-		this.looking = true
+		if (!this.options.enabled || (status !== 'idle' && status !== 'error')) {
+			this.quiet = false
+			this.asked = false
+			return {
+				outcome: 'skipped',
+				detail: this.options.enabled ? `nothing to check while ${status}` : 'updates are off',
+			}
+		}
+		this.looking = this.look()
+		try {
+			return await this.looking
+		} finally {
+			this.looking = undefined
+			this.quiet = false
+			this.asked = false
+		}
+	}
+
+	private async look(): Promise<CheckReport> {
 		let thrown: unknown
 		try {
 			await this.options.updater().checkForUpdates()
 		} catch (error) {
 			thrown = error
 			this.failed(error)
-		} finally {
-			this.looking = false
 		}
 		const after = (this.current as UpdateState).status
 		if (after === 'error')
@@ -561,10 +628,26 @@ export class UpdateController {
 		return { outcome: 'ok', detail: 'no newer version' }
 	}
 
-	/** Manual check (Settings). Skipped while a download or install owns the updater. */
+	/**
+	 * A check the person asked for. It joins a quiet one that is already running, which stops being
+	 * quiet, and a download it finds or finds running counts as asked for.
+	 */
 	async check(): Promise<void> {
+		this.asked = true
+		this.quiet = false
+		const state = this.current
+		if (state.status === 'downloading' && !state.asked) this.set({ ...state, asked: true })
+		const joined = this.looking !== undefined
+		if (joined && (this.current.status === 'idle' || this.current.status === 'error'))
+			this.set({ status: 'checking' })
 		const report = await this.checkOnce()
-		if (report.outcome !== 'skipped') this.schedule?.noteManual(report)
+		if (!joined && report.outcome !== 'skipped') this.schedule?.noteManual(report)
+	}
+
+	/** A check by hand, and what it left the app with. */
+	async checkByHand(): Promise<AppCheckAnswer> {
+		await this.check()
+		return appCheckAnswer(this.current)
 	}
 
 	/** The renderer's own facts for one window; the latest report replaces the last. */
@@ -682,7 +765,7 @@ export class UpdateController {
 		const updater = this.options.updater()
 		this.fetchedVersion = undefined
 		this.fetching = true
-		this.set({ status: 'downloading', percent: 0, bytesPerSecond: 0 })
+		this.downloading(0, 0, version, true)
 		updater.autoDownload = false
 		try {
 			await updater.checkForUpdates()
@@ -1028,29 +1111,34 @@ export class UpdateController {
 			if (this.seenFailures.has(error)) return
 			this.seenFailures.add(error)
 		}
-		const status = this.current.status
+		const state = this.current
+		const status = state.status
 		if (status === 'installing') {
 			this.installerFailed(error)
 			return
 		}
 		this.options.record('update_failed', { stage: status, error })
-		// No release published yet is not a failure: stay current, only the diagnostic remains.
-		if (status === 'checking' || status === 'idle' || status === 'error') {
-			if (feedHasNoRelease(error)) {
-				if (this.options.feedMayHoldNoRelease && status !== 'error') {
-					this.checked()
-					this.set({ status: 'idle' })
-					return
-				}
-				// A published build always has a feed file; a 404 is a feed that could not be read
-				// (for instance while a release is being replaced), so the check did not happen.
-				this.set({ status: 'error', message: feedUnreachable })
-				return
-			}
+		// No release published yet is not a failure where that can happen: stay current. A published
+		// build always has a feed file, so there a missing one means the check did not happen.
+		if (
+			this.options.feedMayHoldNoRelease &&
+			(status === 'checking' || status === 'idle') &&
+			feedHasNoRelease(error)
+		) {
+			this.checked()
+			this.set({ status: 'idle' })
+			return
 		}
-		// A downloaded update stays installable; only a check or download is reported quietly.
+		// A downloaded update stays installable; only a check or download is reported.
 		if (status === 'ready') return
-		this.set({ status: 'error', message: 'Update check failed.' })
+		const step = status === 'downloading' ? 'download' : 'check'
+		const asked = state.status === 'downloading' ? state.asked === true : this.asked
+		this.set({
+			status: 'error',
+			message: updateFailureMessage(error, step),
+			step,
+			...(asked ? { asked: true } : {}),
+		})
 	}
 
 	/**

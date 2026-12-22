@@ -7,6 +7,7 @@ import type {
 	WindowMenuEntry,
 	WindowMenuModel,
 } from '../shared/protocol.js'
+import { type UpdateState, updateMenuEntry } from '../shared/update-protocol.js'
 import { NEW_PROJECT_LABEL, USE_EXISTING_FOLDER_LABEL } from './add-project-menu.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import {
@@ -53,6 +54,7 @@ export function WindowTitlebar({
 	onCreateProject,
 	onNewConversation,
 	newConversationDisabled = false,
+	update,
 	onError,
 }: {
 	appearance: 'light' | 'dark' | 'system'
@@ -66,6 +68,8 @@ export function WindowTitlebar({
 	onCreateProject?: () => void
 	onNewConversation: () => void
 	newConversationDisabled?: boolean
+	/** The app's update, for the menu's one row about it. */
+	update?: MenuUpdate
 	onError: (message: string) => void
 }) {
 	const shortcuts = useCommandShortcuts()
@@ -127,6 +131,7 @@ export function WindowTitlebar({
 						onCreateProject={onCreateProject}
 						onNewConversation={onNewConversation}
 						newConversationDisabled={newConversationDisabled}
+						update={update}
 						onError={onError}
 					/>
 				)}
@@ -212,6 +217,13 @@ function Row({
 	)
 }
 
+export interface MenuUpdate {
+	state: UpdateState
+	onCheckByHand?: () => void
+	onDownload?: () => void
+	onRestart?: () => void
+}
+
 /**
  * One menu with File, Edit, View and Window as rows, each opening its commands beside it. File is the
  * app's own; the other three are the application menu's items as the main process holds them, so a
@@ -223,6 +235,7 @@ function ApplicationMenu({
 	onCreateProject,
 	onNewConversation,
 	newConversationDisabled,
+	update,
 	onError,
 }: {
 	mac: boolean
@@ -230,8 +243,18 @@ function ApplicationMenu({
 	onCreateProject?: () => void
 	onNewConversation: () => void
 	newConversationDisabled: boolean
+	update?: MenuUpdate
 	onError: (message: string) => void
 }) {
+	const updateRow = update ? updateMenuEntry(update.state) : undefined
+	const updateRun =
+		updateRow?.action === 'check'
+			? update?.onCheckByHand
+			: updateRow?.action === 'download'
+				? update?.onDownload
+				: updateRow?.action === 'restart'
+					? update?.onRestart
+					: undefined
 	const [open, setOpen] = useState(false)
 	const [model, setModel] = useState<WindowMenuModel>({ edit: [], view: [], window: [] })
 	const button = useRef<HTMLButtonElement>(null)
@@ -404,6 +427,19 @@ function ApplicationMenu({
 								</Menu.SubmenuRoot>
 							)
 						})}
+						{updateRow && (
+							<>
+								<Menu.Separator className="window-titlebar-separator" />
+								<Menu.Item
+									className="window-titlebar-item"
+									data-menu-update=""
+									disabled={!updateRun}
+									onClick={() => updateRun && run(updateRun)}
+								>
+									<span>{updateRow.label}</span>
+								</Menu.Item>
+							</>
+						)}
 					</Menu.Popup>
 				</Menu.Positioner>
 			</Menu.Portal>

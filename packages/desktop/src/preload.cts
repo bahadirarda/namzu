@@ -526,6 +526,7 @@ const api: DesktopApi = {
 	updateState: () => invoke('updateState'),
 	updateInfo: () => invoke('updateInfo'),
 	checkForUpdate: () => invoke('checkForUpdate'),
+	checkForUpdateByHand: () => invoke('checkForUpdateByHand'),
 	downloadUpdate: () => invoke('downloadUpdate'),
 	installUpdate: (options) => invoke('installUpdate', options),
 	cancelUpdateInstall: () => invoke('cancelUpdateInstall'),

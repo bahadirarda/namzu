@@ -1676,6 +1676,10 @@ const api: DesktopApi = {
 	skipWorkflowAgent: async () => ({ skipped: false }),
 	updateState: async () => updateStateValue,
 	updateInfo: async () => ({ currentVersion: '0.1.0', lastCheckedAt }),
+	// The real answer is a dialog of the system's own, which a browser has none of.
+	checkForUpdateByHand: async () => {
+		await api.checkForUpdate?.()
+	},
 	checkForUpdate: async () => {
 		setPreviewUpdate({ status: 'checking' })
 		lastCheckedAt = Date.now()

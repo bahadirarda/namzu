@@ -490,6 +490,7 @@ const OPERATIONS = new Set([
 	'updateState',
 	'updateInfo',
 	'checkForUpdate',
+	'checkForUpdateByHand',
 	'downloadUpdate',
 	'installUpdate',
 	'cancelUpdateInstall',

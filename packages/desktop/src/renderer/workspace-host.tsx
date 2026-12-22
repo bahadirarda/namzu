@@ -121,6 +121,7 @@ export function WorkspaceHost() {
 					},
 					onRestart: () => void api.installUpdate?.().catch(report),
 					onCheck: () => void api.checkForUpdate?.().catch(report),
+					onCheckByHand: () => void api.checkForUpdateByHand?.().catch(report),
 					onDownload: () => void api.downloadUpdate?.().catch(report),
 				}
 	const keyboardCapture = useRef<boolean | null>(null)
