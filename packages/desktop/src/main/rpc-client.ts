@@ -29,7 +29,11 @@ const NOT_ANSWERING_AFTER_MS = 90_000
 /** Set while the engine is being woken, so the wake's own requests do not wait for the wake. */
 const waking = new AsyncLocalStorage<true>()
 /** Reads that only look at background work: they neither count as use nor wake a sleeping engine's owner. */
-const PASSIVE_METHODS: ReadonlySet<string> = new Set(['namzu/jobs/list', 'namzu/workflows/list'])
+const PASSIVE_METHODS: ReadonlySet<string> = new Set([
+	'namzu/jobs/list',
+	'namzu/workflows/list',
+	'namzu/project/threads/list',
+])
 
 /** The engine answered other things but not this one in time. Nothing was lost; asking again is safe. */
 export class EngineSlowError extends Error {
@@ -206,6 +210,11 @@ export class RuntimeClient extends EventEmitter {
 	/** The engine takes a project's brief and helper agents choice (`namzu/project/context`). */
 	supportsProjectContext(): boolean {
 		return this.projectContext
+	}
+	private projectThreads = false
+	/** The engine lists, pauses and stops a project's threads (`namzu/project/threads/*`). */
+	supportsProjectThreads(): boolean {
+		return this.projectThreads
 	}
 	private sessionFolder = false
 	/** The engine takes the folder a conversation was set to work in (`namzu/project/session-folder`). */

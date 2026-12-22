@@ -4910,7 +4910,11 @@ export async function createSubagentRuntime(
 				member && (member.awaitingPlan || member.state === 'waiting') ? 'needs-you' : 'working'
 		} else if (entry.status === 'queued') state = 'queued'
 		else if (entry.status === 'waiting-limit') state = 'waiting-limit'
-		else state = entry.status
+		else if (entry.status === 'done') {
+			// Mail or a task can wake a finished thread without the scheduler: it is at work again.
+			const woken = memberState(entry.name)?.state
+			state = woken === 'working' ? 'working' : woken === 'waiting' ? 'needs-you' : 'done'
+		} else state = entry.status
 		return viewOf(entry, state, threadScheduler?.describe(entry))
 	}
 	const threadRows = (): readonly ThreadRow[] => {

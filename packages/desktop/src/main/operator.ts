@@ -319,6 +319,7 @@ import {
 	sidebarViewFrom,
 } from '../shared/sidebar-sections.js'
 import { readTaskUpdate, readTasks } from '../shared/task-protocol.js'
+import { countThreadsAtWork } from '../shared/thread-work.js'
 import { TITLE_NOTIFICATION, readTitleNotice } from '../shared/title-protocol.js'
 import { readUndoPreview, readUndoResult, readUndoStatus } from '../shared/undo-protocol.js'
 import type { UpdateBlocker } from '../shared/update-protocol.js'
@@ -1072,6 +1073,8 @@ export class Operator {
 			autoReconnect?: boolean
 			/** Whether a terminal tab of the project is open: its shell lives in the engine, so the engine stays awake. */
 			terminalsOpen?: (projectId: string) => boolean
+			/** The number of threads at work in some project changed. */
+			threadWorkChanged?: () => void
 			/** When idle engines sleep; absent: 15 minutes, six engines or one per 3 GiB of memory. */
 			engineSleep?: Partial<SleepPolicy> & { now?: () => number; underPressure?: () => boolean }
 			newConversationModel?: (projectId?: string) => DesktopSettings['newConversationModel']
@@ -1217,6 +1220,7 @@ export class Operator {
 		}
 		for (const status of Object.values(this.backgroundWork.snapshot()))
 			if (status.state === 'known' && status.runningCount > 0) found.add('background-work')
+		if (this.threadsAtWorkTotal() > 0) found.add('thread-working')
 		return [...found]
 	}
 	/** Whether a conversation on this engine has a reply running, queued, or a permission waiting. */
@@ -4919,16 +4923,27 @@ export class Operator {
 			throw new ExpectedHostAnswer('Pal conversations are archived one by one.')
 		return archiveProjectChats(
 			{
-				chats: async () =>
-					(await this.listConversations(projectId))
-						.filter((row) => !row.palId)
-						.map((row) => ({
-							id: row.id,
-							running: Boolean(this.conversations.get(row.id)?.running),
-						})),
+				chats: async () => {
+					const rows = (await this.listConversations(projectId)).filter((row) => !row.palId)
+					// The project chat is working while its threads are, with or without a reply.
+					const threads = await this.threadsNow(project)
+					return rows.map((row) => ({
+						id: row.id,
+						running:
+							Boolean(this.conversations.get(row.id)?.running) ||
+							(threads > 0 && this.isProjectChat(row.id)),
+					}))
+				},
 				stop: async (id) => {
-					await this.cancel(id)
-					await this.conversations.get(id)?.runSettled
+					if (this.conversations.get(id)?.running) {
+						await this.cancel(id)
+						await this.conversations.get(id)?.runSettled
+					}
+					if (this.isProjectChat(id))
+						await this.stopThreads(
+							project,
+							'The project chat was archived, so this thread was stopped.',
+						)
 				},
 				archive: async (id) => ({ archived: (await this.removeConversation(id)).archived }),
 			},
@@ -5004,6 +5019,12 @@ export class Operator {
 			if (view.palId && this.changingPals.has(view.palId))
 				throw new ExpectedHostAnswer('Wait for this Pal’s changes to finish.')
 		}
+		assertIdle()
+		// Archiving the project chat would leave its threads working with nowhere to report.
+		if (this.isProjectChat(sessionId) && (await this.threadsNow(project)) > 0)
+			throw new ExpectedHostAnswer(
+				'Threads of this project are still working. Stop or pause them, then archive the project chat.',
+			)
 		assertIdle()
 		this.archivingConversations.add(sessionId)
 		try {
@@ -5253,6 +5274,7 @@ export class Operator {
 				projectBusyReason(view.name, ofProject(), this.changingPlugins) !== undefined ||
 				this.restartingProjects.has(projectId) ||
 				this.removingProjects.has(projectId) ||
+				this.threadsAtWork(projectId) > 0 ||
 				ofProject().some(
 					(item) =>
 						this.archivingConversations.has(item.view.id) ||
@@ -5261,6 +5283,7 @@ export class Operator {
 				)
 			)
 		}
+		await this.threadsNow(project)
 		if (isBusy()) return kept(FOLDER_KEPT_BUSY)
 		if (this.closing) throw release(new ExpectedHostAnswer('Namzu is closing.'))
 		// A scheduled task keeps the folder's path as written; moving the folder would leave it
@@ -5558,8 +5581,13 @@ export class Operator {
 				}
 				assertIdle()
 			}
+			// Threads are stopped with the reason on their rows, not cut off by the engine closing.
+			if ((await this.threadsNow(project)) > 0)
+				await this.stopThreads(project, 'The project was removed, so this thread was stopped.')
+			assertIdle()
 			// Leave the map first so the connection's own close is not reported as a failure.
 			this.projects.delete(projectId)
+			this.noteThreadWork(projectId, 0)
 			this.forgetFolderRecord(view.path)
 			this.undoRetries.drop(projectId)
 			this.backgroundWork.invalidateProject(projectId)
@@ -5983,6 +6011,10 @@ export class Operator {
 			session.selectionPending
 		)
 			throw new MoveRefusedRunning(MOVE_RUNNING_REASON)
+		if (session.view.overview && (await this.threadsNow(source)) > 0)
+			throw new ExpectedHostAnswer(
+				'Threads of this project are still working. Stop or pause them, then move the project chat.',
+			)
 		if (!session.hasPrompted && !session.needsHistory)
 			throw new ExpectedHostAnswer(
 				'Send a message first, or start a new conversation in that project.',
@@ -8310,6 +8342,21 @@ export class Operator {
 			throw new ExpectedHostAnswer(
 				'Wait for the reply in progress to finish, or stop it, then pause.',
 			)
+		// Working threads are held first, so each carries on from where it was when resumed.
+		if ((await this.threadsNow(project)) > 0) {
+			try {
+				await project.client.request('namzu/project/threads/pause', {
+					projectId: id,
+					paused: true,
+				})
+			} catch (error) {
+				this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/threads/pause', error })
+				throw new ExpectedHostAnswer(
+					'Namzu could not pause this project’s threads, so the project was not paused. Try again.',
+				)
+			}
+			this.noteThreadWork(id, 0)
+		}
 		project.view.status = 'error'
 		project.view.error = Operator.PAUSED_TEXT
 		this.emit({ kind: 'connection', project: { ...project.view } })
@@ -8343,6 +8390,7 @@ export class Operator {
 		if (sessions.some((s) => s.computerSession && !s.needsLoad)) return 'computer'
 		if (projectBusyReason(project.view.name, sessions, this.changingPlugins) !== undefined)
 			return 'reply'
+		if (this.threadsAtWork(id) > 0) return 'threads'
 		for (const s of sessions)
 			if (
 				s.historyRead ||
@@ -8396,6 +8444,8 @@ export class Operator {
 				return false
 			}
 		}
+		// A thread works without a reply; one that cannot be told keeps the engine awake.
+		if ((await this.readThreadWork(project).catch(() => 1)) > 0) return false
 		// The look took time: it all counts again, in the same step as the stop.
 		if (this.projects.get(id) !== project || this.awakeReason(project)) return false
 		const was = new Map(sessions.map((s) => [s, s.needsLoad]))
@@ -8459,6 +8509,96 @@ export class Operator {
 		timer.unref?.()
 		return () => clearInterval(timer)
 	}
+	/** Threads working or waiting in each project's engine, as it last said. */
+	private readonly threadWork = new Map<string, number>()
+	/** What the engine last said of one project, while that engine is still there to run them. */
+	threadsAtWork(id: string): number {
+		const project = this.projects.get(id)
+		if (!project || project.view.status !== 'ready' || project.client.isSleeping?.()) return 0
+		return this.threadWork.get(id) ?? 0
+	}
+	threadsAtWorkTotal(): number {
+		let total = 0
+		for (const id of this.threadWork.keys()) total += this.threadsAtWork(id)
+		return total
+	}
+	private noteThreadWork(id: string, count: number): void {
+		if ((this.threadWork.get(id) ?? 0) === count) return
+		if (count > 0) this.threadWork.set(id, count)
+		else this.threadWork.delete(id)
+		this.options.threadWorkChanged?.()
+	}
+	/** Asks a project's engine now. An engine that sleeps, or predates threads, has none. */
+	private async readThreadWork(project: Project): Promise<number> {
+		const { id } = project.view
+		const { client } = project
+		if (
+			project.view.status !== 'ready' ||
+			project.view.palId ||
+			client.isSleeping?.() ||
+			!client.supportsProjectThreads?.()
+		) {
+			this.noteThreadWork(id, 0)
+			return 0
+		}
+		const answer = await client.request('namzu/project/threads/list', { projectId: id }, 8_000)
+		const count = countThreadsAtWork(answer)
+		if (this.projects.get(id) === project) this.noteThreadWork(id, count)
+		return count
+	}
+	/** As {@link readThreadWork}; an engine that does not answer leaves what it said last. */
+	private threadsNow(project: Project): Promise<number> {
+		return this.readThreadWork(project).catch(() => this.threadsAtWork(project.view.id))
+	}
+	/** The threads at work in one project, asked now. */
+	async projectThreadWork(id: string): Promise<number> {
+		const project = this.projects.get(id)
+		return project ? this.threadsNow(project) : 0
+	}
+	/** Reads every project's threads again; asked before something that would cut them short. */
+	async refreshThreadWork(): Promise<void> {
+		await Promise.all([...this.projects.values()].map((project) => this.threadsNow(project)))
+	}
+	private async stopThreads(project: Project, reason: string): Promise<void> {
+		if (!project.client.supportsProjectThreads?.() || project.client.isSleeping?.()) return
+		try {
+			await project.client.request('namzu/project/threads/stop-all', {
+				projectId: project.view.id,
+				reason,
+			})
+			this.noteThreadWork(project.view.id, 0)
+		} catch (error) {
+			this.diagnostics?.record('ipc_failed', {
+				operation: 'namzu/project/threads/stop-all',
+				error,
+			})
+		}
+	}
+	private isProjectChat(sessionId: string): boolean {
+		return this.conversations.get(sessionId)?.view.overview === true
+	}
+	/**
+	 * Keeps the thread counts current: threads start and end without a reply, so a project whose chat
+	 * is open in its engine, or that had threads at work, is asked every few seconds.
+	 */
+	startThreadWatch(everyMs = 3_000): () => void {
+		const timer = setInterval(() => {
+			if (this.closing) return
+			for (const [id, project] of this.projects) {
+				const open = () =>
+					[...this.conversations.values()].some(
+						(s) =>
+							s.view.projectId === id &&
+							s.view.overview === true &&
+							s.client === project.client &&
+							!s.needsLoad,
+					)
+				if (this.threadWork.has(id) || open()) void this.threadsNow(project)
+			}
+		}, everyMs)
+		timer.unref?.()
+		return () => clearInterval(timer)
+	}
 	/** The conversations of a project as the Usage page lists them. */
 	usageConversations(id: string): { id: string; title: string; replied: boolean }[] {
 		return [...this.conversations.values()]
@@ -8476,6 +8616,7 @@ export class Operator {
 				project: ProjectView
 				replies: boolean
 				permissions: boolean
+				threads?: boolean
 				confirm: () => Promise<ProjectView>
 		  }
 	> {
@@ -8485,14 +8626,21 @@ export class Operator {
 		const project = this.projects.get(id)
 		if (!project) throw new ExpectedHostAnswer('This project is not open.')
 		if (project.view.status === 'connecting') return { project: { ...project.view } }
+		const threads = (await this.threadsNow(project)) > 0
 		const sessions = [...this.conversations.values()].filter(
 			(session) => session.view.projectId === id,
 		)
 		const replies = sessions.some((session) => session.running || !!session.admitting)
 		const permissions = sessions.some((session) => session.permissions.size > 0)
 		const confirm = () => this.restartConnection(project)
-		return replies || permissions
-			? { project: { ...project.view }, replies, permissions, confirm }
+		return replies || permissions || threads
+			? {
+					project: { ...project.view },
+					replies,
+					permissions,
+					...(threads ? { threads } : {}),
+					confirm,
+				}
 			: { project: await confirm() }
 	}
 
@@ -8512,7 +8660,10 @@ export class Operator {
 			const sessions = [...this.conversations.values()].filter(
 				(session) => session.view.projectId === id,
 			)
-			if (sessions.some((s) => s.running || !!s.admitting || s.permissions.size > 0)) {
+			if (
+				(await this.threadsNow(project)) > 0 ||
+				sessions.some((s) => s.running || !!s.admitting || s.permissions.size > 0)
+			) {
 				busy++
 				continue
 			}
@@ -8538,6 +8689,7 @@ export class Operator {
 	 * schedule that cannot be read is not a reason: an engine that does not answer is no use to wait on.
 	 */
 	async engineSwitchRunning(): Promise<string[]> {
+		await this.refreshThreadWork()
 		const found: string[] = []
 		const live = (s: {
 			running: boolean
@@ -8554,6 +8706,7 @@ export class Operator {
 			)
 		)
 			found.push('background work')
+		if (this.threadsAtWorkTotal() > 0) found.push('threads of a project')
 		for (const name of await this.runningScheduledTasks())
 			found.push(`the scheduled task “${name}”`)
 		return found
@@ -8593,7 +8746,10 @@ export class Operator {
 			)
 			if (
 				options.force !== true &&
-				sessions.some((s) => s.running || !!s.admitting || s.permissions.size > 0 || s.queue.length)
+				((await this.threadsNow(project)) > 0 ||
+					sessions.some(
+						(s) => s.running || !!s.admitting || s.permissions.size > 0 || s.queue.length,
+					))
 			) {
 				skipped++
 				continue
@@ -11355,6 +11511,11 @@ export class Operator {
 						? restoredDraft
 						: undefined),
 			)
+			// A reply of a project chat may have started threads, or ended the last of them.
+			if (session.view.overview) {
+				const owner = this.projects.get(session.view.projectId)
+				if (owner) void this.threadsNow(owner)
+			}
 			if (session.turn.releaseAdmission(settlement)) {
 				// Release and hand off in one synchronous span; new admission cannot
 				// race the previous run's status read or consume its authored queue.
@@ -12496,11 +12657,12 @@ export class Operator {
 		for (const item of this.conversations.values()) if (item.running || item.admitting) count++
 		return count
 	}
-	shutdownActivity(): { replies: number; backgroundJobs: number } {
+	shutdownActivity(): { replies: number; backgroundJobs: number; threads?: number } {
 		let backgroundJobs = 0
 		for (const status of Object.values(this.backgroundWork.snapshot()))
 			if (status.state === 'known' && status.runningCount > 0) backgroundJobs += status.runningCount
-		return { replies: this.runningReplies(), backgroundJobs }
+		const threads = this.threadsAtWorkTotal()
+		return { replies: this.runningReplies(), backgroundJobs, ...(threads ? { threads } : {}) }
 	}
 	async close(): Promise<void> {
 		this.closing = true

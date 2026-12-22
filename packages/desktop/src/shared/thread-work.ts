@@ -1,0 +1,47 @@
+/**
+ * How many of a project's threads are at work, read from the engine's answer to
+ * `namzu/project/threads/list`. "At work" means that closing the engine would cut something short:
+ * a thread that works or waits for an answer, one that waits to start, and one that continues by
+ * itself when a usage limit lifts. A held thread (paused, cut off, stopped on a limit with no known
+ * end) loses nothing when the engine closes, and neither does one queued behind a held thread.
+ */
+export function countThreadsAtWork(answer: unknown): number {
+	const threads = (answer as { threads?: unknown } | null | undefined)?.threads
+	if (!Array.isArray(threads)) return 0
+	const rows = threads.filter(
+		(row): row is { name?: unknown; state?: unknown; after?: unknown; continuesAt?: unknown } =>
+			!!row && typeof row === 'object',
+	)
+	const held = new Set<unknown>()
+	for (const row of rows)
+		if (
+			row.state === 'paused' ||
+			row.state === 'interrupted' ||
+			(row.state === 'waiting-limit' && typeof row.continuesAt !== 'number')
+		)
+			held.add(row.name)
+	const behindHeld = (row: { after?: unknown }) =>
+		Array.isArray(row.after) && row.after.some((name) => held.has(name))
+	// A chain of waits ends at the same held thread.
+	for (let grew = true; grew; ) {
+		grew = false
+		for (const row of rows)
+			if (row.state === 'queued' && !held.has(row.name) && behindHeld(row)) {
+				held.add(row.name)
+				grew = true
+			}
+	}
+	return rows.filter(
+		(row) =>
+			!held.has(row.name) &&
+			(row.state === 'working' ||
+				row.state === 'needs-you' ||
+				row.state === 'queued' ||
+				row.state === 'waiting-limit'),
+	).length
+}
+
+/** "A thread is still working", "3 threads are still working". */
+export function threadsStillWorking(count: number): string {
+	return count === 1 ? 'A thread is still working' : `${count} threads are still working`
+}

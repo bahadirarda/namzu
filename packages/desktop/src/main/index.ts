@@ -1531,6 +1531,7 @@ const operator = new Operator(
 		},
 		autoReconnect: true,
 		terminalsOpen: (projectId: string): boolean => terminalTabsOpen(projectId),
+		threadWorkChanged: () => sleepGuard.update(),
 		engineSleep: engineSleepFromEnvironment(),
 		// Background runs of scheduled tasks are on unless the person turned them off.
 		scheduleBackground: {
@@ -2027,7 +2028,8 @@ const sleepGuard = new SleepGuard(
 			}
 		},
 	},
-	() => operator.runningReplies(),
+	// A thread at work keeps the computer awake like a reply does.
+	() => operator.runningReplies() + operator.threadsAtWorkTotal(),
 	() => {
 		const settings = settingsStore.get()
 		return {
@@ -3390,6 +3392,10 @@ function register(): void {
 		else throw new ExpectedHostAnswer('That folder is not on the list now. Choose another one.')
 	})
 	handle('projectPaused', (id: unknown) => ({ paused: projectPause.isPaused(readProjectId(id)) }))
+	// What removing a project or archiving its chats would stop, asked as the question opens.
+	handle('projectThreadWork', async (id: unknown) => ({
+		working: await operator.projectThreadWork(readProjectId(id)),
+	}))
 	handle('pauseProject', async (id: unknown) => {
 		const projectId = readProjectId(id)
 		projectPause.set(projectId, true)
@@ -4474,6 +4480,7 @@ function register(): void {
 		const detail = [
 			result.replies ? 'Any replies in progress will stop.' : '',
 			result.permissions ? 'Any unanswered permission requests will close.' : '',
+			result.threads ? 'Threads that are working will stop; you can resume them afterwards.' : '',
 			'Your saved conversation history will still be available.',
 		]
 			.filter(Boolean)
@@ -5593,8 +5600,8 @@ let quitting = false
 let stopped = false
 const replyGuard = new RunningReplyGuard(dialog)
 function confirmStoppingWork() {
-	const { replies, backgroundJobs } = operator.shutdownActivity()
-	return replyGuard.confirm({ replies, jobs: backgroundJobs })
+	const { replies, backgroundJobs, threads } = operator.shutdownActivity()
+	return replyGuard.confirm({ replies, jobs: backgroundJobs, ...(threads ? { threads } : {}) })
 }
 const recordingGuard = new RecordingQuitGuard(dialog, () => recording.holdsRecording)
 const flushForSessionEnd = createSessionEndFlush({
@@ -6146,6 +6153,7 @@ void app
 		})
 		canOpenMainWindow = true
 		operator.startEngineSleeper(sleepLookEveryMs)
+		operator.startThreadWatch()
 		if (engineSwitcher) {
 			const looking = setInterval(
 				() => void engineSwitcher.consider().catch(() => undefined),

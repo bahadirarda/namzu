@@ -10,6 +10,7 @@ import {
 	isSettingsSection,
 } from '../shared/settings-protocol.js'
 import { LEGACY_SECTION_REDIRECTS } from '../shared/settings-sections.js'
+import { threadsStillWorking } from '../shared/thread-work.js'
 import type { UpdateState } from '../shared/update-protocol.js'
 import { engineDetailsLines } from './engine-delivery-model.js'
 import { foldSearchText } from './text-fold.js'
@@ -369,18 +370,24 @@ export function projectTrustText(project: ProjectView): string {
 }
 
 /** The confirmation the spec words exactly. */
-export function projectRemovalCopy(project: Pick<ProjectView, 'name' | 'missing'>): {
+export function projectRemovalCopy(
+	project: Pick<ProjectView, 'name' | 'missing'>,
+	workingThreads = 0,
+): {
 	title: string
 	description: string
 	actionLabel: string
 	pendingLabel: string
 } {
 	const quoted = `\u201c${project.name}\u201d`
+	const stops = workingThreads
+		? ` ${threadsStillWorking(workingThreads)}; removing the project stops ${workingThreads === 1 ? 'it' : 'them'}.`
+		: ''
 	return {
 		title: `Remove ${quoted} from Namzu?`,
 		description: project.missing
 			? `Namzu can\u2019t find the folder for ${quoted}. This only removes the project from Namzu. Nothing on your computer is deleted.`
-			: `This removes ${quoted} from Namzu and takes the folder off Namzu\u2019s trusted list and forgets what this app recorded about it, so Namzu asks again if you add it back. Its open tabs close. Files on your computer and existing conversations won\u2019t be deleted.`,
+			: `This removes ${quoted} from Namzu and takes the folder off Namzu\u2019s trusted list and forgets what this app recorded about it, so Namzu asks again if you add it back. Its open tabs close. Files on your computer and existing conversations won\u2019t be deleted.${stops}`,
 		actionLabel: 'Remove project',
 		pendingLabel: 'Removing\u2026',
 	}

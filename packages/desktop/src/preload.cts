@@ -543,6 +543,7 @@ const api: DesktopApi = {
 		invoke('chooseConversationFolder', id, sessionId, path),
 	removeProjectFolder: (id, path) => invoke('removeProjectFolder', id, path),
 	projectPaused: (id) => invoke('projectPaused', id),
+	projectThreadWork: (id) => invoke('projectThreadWork', id),
 	pauseProject: (id) => invoke('pauseProject', id),
 	resumeProject: (id) => invoke('resumeProject', id),
 	clearStorage: (id) => invoke('clearStorage', id),

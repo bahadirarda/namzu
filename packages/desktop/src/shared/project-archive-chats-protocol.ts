@@ -1,3 +1,4 @@
+import { threadsStillWorking } from './thread-work.js'
 /** What "Archive chats" on a project asks the host to do, and what it answers. */
 export interface ArchiveProjectChatsOptions {
 	/** Stop a conversation that is still working before archiving it; otherwise it is left as it is. */
@@ -47,9 +48,21 @@ export function archiveProjectChatsCopy(
 	name: string,
 	total: number,
 	running: number,
+	/** Threads of the project that are working or waiting; archiving its chat stops them. */
+	workingThreads = 0,
 ): { title: string; description: string; actionLabel: string; pendingLabel: string } {
 	const chats = total === 1 ? '1 chat' : `${total} chats`
 	const base = `This will archive the chats in ${name}. You can find them later in your archived chats.`
+	if (workingThreads > 0) {
+		const replies =
+			running > 0 ? ` ${running === 1 ? '1 chat is' : `${running} chats are`} still working.` : ''
+		return {
+			title: `Archive ${chats}?`,
+			description: `${base}${replies} ${threadsStillWorking(workingThreads)}: archiving will stop any ongoing work.`,
+			actionLabel: 'Stop and archive',
+			pendingLabel: 'Archiving…',
+		}
+	}
 	return running > 0
 		? {
 				title: `Archive ${chats}?`,

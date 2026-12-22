@@ -764,6 +764,8 @@ export function App({
 	const [stopRequests, setStopRequests] = useState<StopRequests>({})
 	const [removingProject, setRemovingProject] = useState<ProjectView>()
 	const [renamingProject, setRenamingProject] = useState<ProjectView>()
+	// The threads the open "Remove project" or "Archive chats" question would stop.
+	const [threadsToStop, setThreadsToStop] = useState<{ projectId: string; working: number }>()
 	// The project row's pins (by folder) and the "Archive chats" question that is open.
 	const [pinnedFolders, setPinnedFolders] = useState<ReadonlySet<string>>(() => new Set())
 	const [archivingChats, setArchivingChats] = useState<{
@@ -5301,7 +5303,17 @@ export function App({
 		if (context.current.frozen || value.palId || value.isChat || !api.removeProject) return
 		projectRemovalTrigger.current = trigger
 		setRemovingProject(value)
+		askThreadWork(value.id)
 	}
+	const askThreadWork = (projectId: string) => {
+		setThreadsToStop(undefined)
+		void api
+			.projectThreadWork?.(projectId)
+			.then((work) => setThreadsToStop({ projectId, working: work.working }))
+			.catch(() => undefined)
+	}
+	const workingThreadsIn = (projectId: string) =>
+		threadsToStop?.projectId === projectId ? threadsToStop.working : 0
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the pins are read once, when the window opens
 	useEffect(() => {
 		let current = true
@@ -5365,10 +5377,13 @@ export function App({
 		if (chats.total === 0) return
 		projectRemovalTrigger.current = trigger
 		setArchivingChats({ project: value, ...chats })
+		askThreadWork(value.id)
 	}
 	const archiveProjectChats = async (value: ProjectView, running: number) => {
 		if (!api.archiveProjectChats) throw new Error('Archiving chats is unavailable.')
-		const result = await api.archiveProjectChats(value.id, { stopRunning: running > 0 })
+		const result = await api.archiveProjectChats(value.id, {
+			stopRunning: running > 0 || workingThreadsIn(value.id) > 0,
+		})
 		archived.refresh()
 		notify(archiveProjectChatsNotice(value.name, result), {
 			tone: result.skipped > 0 ? 'warning' : 'success',
@@ -6985,7 +7000,7 @@ export function App({
 	/** The confirmation for removing a project; while Settings is open it stacks inside that dialog. */
 	const projectRemovalDialog = removingProject
 		? (() => {
-				const copy = projectRemovalCopy(removingProject)
+				const copy = projectRemovalCopy(removingProject, workingThreadsIn(removingProject.id))
 				return (
 					<ConfirmRemovalDialog
 						key={`remove-project:${removingProject.id}`}
@@ -9863,9 +9878,14 @@ export function App({
 									archivingChats.project.name,
 									archivingChats.total,
 									archivingChats.running,
+									workingThreadsIn(archivingChats.project.id),
 								)}
 								failureAction="archive these chats"
-								tone={archivingChats.running > 0 ? 'destructive' : 'default'}
+								tone={
+									archivingChats.running > 0 || workingThreadsIn(archivingChats.project.id) > 0
+										? 'destructive'
+										: 'default'
+								}
 								onClose={() => setArchivingChats(undefined)}
 								returnFocus={projectRemovalReturnFocus}
 								onConfirm={() =>

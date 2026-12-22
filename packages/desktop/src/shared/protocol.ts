@@ -2518,6 +2518,8 @@ export interface DesktopApi {
 	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
 	/** Project settings, Advanced: whether a project is paused; pausing stops its engine. */
 	projectPaused?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
+	/** How many threads of a project are working or waiting to go on. */
+	projectThreadWork?(projectId: string): Promise<{ working: number }>
 	pauseProject?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
 	resumeProject?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
 	/** The folders the engine trusts: the list that decides trust. */

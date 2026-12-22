@@ -1,3 +1,5 @@
+import { threadsStillWorking } from '../shared/thread-work.js'
+
 /** What the window needs from Electron's dialog, so the question can be tested without Electron. */
 export interface MessageDialog {
 	showMessageBox(options: {
@@ -18,27 +20,41 @@ export const QUIT_AND_STOP = 1
 interface ShutdownWork {
 	replies: number
 	jobs: number
+	/** Threads of projects that work or wait to go on. */
+	threads?: number
 }
 
 /** The wording, kept in one place so the question and its tests agree. */
-export function stopQuestion({ replies, jobs }: ShutdownWork) {
-	const reply =
-		replies === 1 ? 'A reply is still running.' : `${replies} replies are still running.`
-	const background =
-		jobs === 1
-			? 'A background task is still running.'
-			: `${jobs} background tasks are still running.`
-	const message = replies ? (jobs ? `${reply} ${background}` : reply) : background
-	const consequence = `If you quit now, Namzu stops ${replies + jobs === 1 ? 'it' : 'them'}.`
+export function stopQuestion({ replies, jobs, threads = 0 }: ShutdownWork) {
+	const running = [
+		replies
+			? replies === 1
+				? 'A reply is still running.'
+				: `${replies} replies are still running.`
+			: undefined,
+		jobs
+			? jobs === 1
+				? 'A background task is still running.'
+				: `${jobs} background tasks are still running.`
+			: undefined,
+		threads ? `${threadsStillWorking(threads)}.` : undefined,
+	].filter((line) => line !== undefined)
+	const message = running.join(' ')
+	const consequence = `If you quit now, Namzu stops ${replies + jobs + threads === 1 ? 'it' : 'them'}.`
 	const replyRecord =
-		replies === 1
-			? 'The conversation will say it was stopped because Namzu was closed.'
-			: 'Each conversation will say it was stopped because Namzu was closed.'
+		replies === 0
+			? undefined
+			: replies === 1
+				? 'The conversation will say it was stopped because Namzu was closed.'
+				: 'Each conversation will say it was stopped because Namzu was closed.'
+	const threadRecord = threads
+		? `You can resume ${threads === 1 ? 'the thread' : 'threads'} from the project when you open Namzu again.`
+		: undefined
 	return {
 		type: 'warning' as const,
-		title: replies && jobs ? 'Work is still running' : message.slice(0, -1),
+		title: running.length > 1 ? 'Work is still running' : message.slice(0, -1),
 		message,
-		detail: replies ? `${consequence} ${replyRecord}` : consequence,
+		detail: [consequence, replyRecord, threadRecord].filter(Boolean).join(' '),
 		buttons: ['Keep working', 'Quit and stop'],
 		defaultId: KEEP_WORKING,
 		cancelId: KEEP_WORKING,
@@ -56,7 +72,7 @@ export class RunningReplyGuard {
 	/** Returns undefined when quitting can proceed without a question. */
 	confirm(work: ShutdownWork): Promise<boolean> | undefined {
 		if (this.asking) return this.asking
-		if (this.confirmed || (work.replies === 0 && work.jobs === 0)) return
+		if (this.confirmed || (work.replies === 0 && work.jobs === 0 && !work.threads)) return
 		this.asking = this.dialog
 			.showMessageBox(stopQuestion(work))
 			.then((result) => {
