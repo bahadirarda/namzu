@@ -15,6 +15,6 @@ export function escapeAnswersCard(root: ParentNode | null): boolean {
 	if (!card || card.closest(':disabled')) return false
 	const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
 	forwarded.add(event)
-	card.dispatchEvent(event)
-	return true
+	// A card that answers the key claims it; one with nothing to answer leaves it to stop the reply.
+	return !card.dispatchEvent(event)
 }

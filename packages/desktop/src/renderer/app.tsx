@@ -4139,6 +4139,7 @@ export function App({
 	const draftHoldsRef = useRef<(id: string) => boolean>(() => false)
 	draftHoldsRef.current = (id) =>
 		Boolean(draftsRef.current[id]?.trim()) ||
+		attached.isBusy(id) ||
 		filesInBox(attached.get(id), outgoingRef.current, id).length > 0
 	const bringDraftToFrontRef = useRef<(draftId: string) => Promise<void>>(async () => {})
 	/**
@@ -4147,7 +4148,10 @@ export function App({
 	 */
 	const draftOccupied = useCallback(
 		async (id: string): Promise<boolean> => {
-			const holds = () => sendingRef.current.has(id) || draftHoldsRef.current(id)
+			const holds = () =>
+				sendingRef.current.has(id) ||
+				draftHoldsRef.current(id) ||
+				Boolean(threadsRef.current[id]?.queuedItems.length)
 			if (holds()) return true
 			try {
 				const [text, files] = await Promise.all([api.draft(id), api.attachments(id)])
@@ -7505,9 +7509,10 @@ export function App({
 							options: {
 								effort: item.effort,
 								// A parked message does not bring back the mode it was written under.
-								permissionMode: item.paused
-									? savedSettings.get(target).options?.permissionMode
-									: (item.permissionMode ?? (pal ? 'auto' : 'prompt')),
+								permissionMode:
+									item.paused || item.uncertain
+										? savedSettings.get(target).options?.permissionMode
+										: (item.permissionMode ?? (pal ? 'auto' : 'prompt')),
 							},
 						})
 				}
@@ -7869,6 +7874,8 @@ export function App({
 		owner: string
 		signature: string
 		delivery: 'current' | 'queue'
+		/** A reply was running at Enter. That it ends meanwhile changes nothing of the message. */
+		running: boolean
 	}>()
 	// The conversation whose held send was dropped, until it is sent or held again.
 	const [droppedHold, setDroppedHold] = useState<string>()
@@ -7881,7 +7888,6 @@ export function App({
 			choice.model,
 			settings,
 			autoRouting.active,
-			thread.running,
 			editActive?.messageId,
 		])
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
@@ -7945,7 +7951,12 @@ export function App({
 			})
 		) {
 			setDroppedHold(undefined)
-			setHeldSend({ owner: draftOwner, signature: heldSignature(), delivery })
+			setHeldSend({
+				owner: draftOwner,
+				signature: heldSignature(),
+				delivery,
+				running: thread.running,
+			})
 			return
 		}
 		if (editActive && thread.running) {
@@ -8207,20 +8218,19 @@ export function App({
 		const target = sessionId
 		if (!message || message.state !== 'not-sent' || !target || message.owner !== target) return
 		if (sendingRef.current.has(target)) return
-		const state = (value: OutgoingMessage['state']) =>
-			changeOutgoing((all) =>
-				all.map((item) =>
-					item.id === id
-						? { ...item, state: value, ...(value === 'sending' ? { handedOver: true } : {}) }
-						: item,
-				),
-			)
+		const update = (change: Partial<OutgoingMessage>) =>
+			changeOutgoing((all) => all.map((item) => (item.id === id ? { ...item, ...change } : item)))
 		const attachmentIds = message.attachments.map((file) => file.id)
 		sendingRef.current.add(target)
 		setSending((all) => ({ ...all, [target]: true }))
-		state('sending')
+		// A new try: what was stopped or handed over the last time does not count.
+		stoppedSends.current.delete(id)
+		update({ state: 'sending', handedOver: undefined })
 		try {
 			if (!thread.running) await applyRoute(target, { ...choice }, autoRouting.active)
+			// Stopped meanwhile: the Stop has already given the message back.
+			if (stoppedSends.current.has(id)) return
+			update({ handedOver: true })
 			await api.send(target, message.text, {
 				...settings,
 				effort: effortToSend(capabilities, settings.effort),
@@ -8235,8 +8245,8 @@ export function App({
 			follow.current = true
 			transcriptScroll.pinNow()
 		} catch (failure) {
-			state('not-sent')
-			throw failure
+			update({ state: 'not-sent' })
+			if (!stoppedSends.current.has(id)) throw failure
 		} finally {
 			sendingRef.current.delete(target)
 			setSending((all) => ({ ...all, [target]: false }))
@@ -8311,7 +8321,9 @@ export function App({
 		/>
 	)
 	latestSend.current = send
-	const changedSinceHeld = heldSend !== undefined && heldSignature() !== heldSend.signature
+	const changedSinceHeld =
+		heldSend !== undefined &&
+		(heldSignature() !== heldSend.signature || (thread.running && !heldSend.running))
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
 		const step = releaseHeld({
@@ -8463,7 +8475,13 @@ export function App({
 			)
 				return
 			setQuickEntry(null)
-			void act(() => latestSend.current())
+			// Only the line itself goes by itself: a file added meanwhile is for the person to send.
+			if (attached.isBusy(draftOwner) || attached.get(draftOwner).length > 0)
+				notify(
+					'Your Quick Entry line is in the message box with a file, not sent. Press Enter to send both.',
+					{ tone: 'warning' },
+				)
+			else void act(() => latestSend.current())
 		}
 	}, [
 		quickEntry,
@@ -11562,7 +11580,12 @@ export function App({
 						role={palWorkspace && stripVisible ? 'tabpanel' : undefined}
 						aria-labelledby={palWorkspace && stripVisible ? computerIds.chatTab : undefined}
 						data-empty={
-							!pal && !historyPending && thread.messages.length === 0 && !welcomeCard && !drawnHere
+							!pal &&
+							!historyPending &&
+							thread.messages.length === 0 &&
+							!welcomeCard &&
+							!drawnHere &&
+							!thread.queuedItems.length
 						}
 						data-pal-context={Boolean(palContextProps) && !computerPage && palProfileOpen}
 					>
@@ -11996,7 +12019,8 @@ export function App({
 									!historyPending &&
 									thread.messages.length === 0 &&
 									!welcomeCard &&
-									!drawnHere
+									!drawnHere &&
+									!thread.queuedItems.length
 								}
 								draft={draft}
 								onOpenReference={openReference}
