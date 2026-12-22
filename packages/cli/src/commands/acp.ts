@@ -208,6 +208,7 @@ import { palAtWorkspace } from '../pals/store.js'
 import { warnBroadAllowRules } from '../permissions/broad-allow.js'
 import { compileBrowserSites, withBrowserSiteRules } from '../permissions/browser-sites.js'
 import { canonicalProjectPath } from '../permissions/canonical-project.js'
+import { unaskedUnderFullAccess } from '../permissions/full-access.js'
 import { decideHeadlessTrust } from '../permissions/headless-trust.js'
 import { launchRefusal } from '../permissions/launch.js'
 import type { PermissionMode } from '../permissions/mode.js'
@@ -1664,6 +1665,9 @@ export function createCliAcpRuntime(
 	const questionRelay = runtimeOptions.announce
 		? createQuestionRelay(runtimeOptions.announce)
 		: undefined
+	/** The mode a question raised now is judged by: the running reply's, or the last one's. */
+	const reviewModeOf = (record: AcpRuntimeRecord | undefined) =>
+		record?.liveMode?.mode ?? record?.lastMode
 	const onQuestionOf = (
 		sessionId: string,
 		ask: Parameters<typeof questionsOverPermission>[1],
@@ -1672,8 +1676,7 @@ export function createCliAcpRuntime(
 		const onQuestion = routeQuestions(
 			runtimeOptions.computerUse === true
 				? questionsOverPermission(sessionId, ask, signal, () => {
-						const record = records.get(sessionId)
-						const mode = record?.liveMode?.mode ?? record?.lastMode
+						const mode = reviewModeOf(records.get(sessionId))
 						return mode === 'bypass' || mode === 'auto'
 					})
 				: undefined,
@@ -1707,6 +1710,8 @@ export function createCliAcpRuntime(
 		const teammate = record.threadsApart ? record.session.teammateAsking?.(request) : undefined
 		if (!put || !teammate) return undefined
 		return async () => {
+			const unasked = unaskedUnderFullAccess(reviewModeOf(record), request.toolCalls)
+			if (unasked) return unasked
 			const toolCalls = await withPreviews(request.toolCalls, askerRootsOf(record, teammate), {
 				askEveryCall: request.screenConsent === true,
 				...(request.reason ? { reason: request.reason } : {}),
@@ -3192,6 +3197,8 @@ export function createCliAcpRuntime(
 							feedback: 'This action requires personal review. Turn off Full access to review it.',
 							endTurn: true as const,
 						}
+					const unasked = unaskedUnderFullAccess(reviewModeOf(record), request.toolCalls)
+					if (unasked) return unasked
 					const thread = threadAskOf(sessionId, record, request)
 					if (thread) return thread()
 					// A teammate's ask is put to the person with the member's name on it.
@@ -3731,6 +3738,8 @@ export function createCliAcpRuntime(
 					...onQuestionOf(sessionId, ask, signal),
 					...planOptionsOf(sessionId, record, signal),
 					onPermission: async (request) => {
+						const unasked = unaskedUnderFullAccess(reviewModeOf(record), request.toolCalls)
+						if (unasked) return unasked
 						const thread = threadAskOf(sessionId, record, request)
 						if (thread) return thread()
 						const teammate = record.session.teammateAsking?.(request)

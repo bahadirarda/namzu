@@ -468,6 +468,7 @@ import {
 	hasSeenAutoModeDefaultNotice,
 	markAutoModeDefaultNoticeSeen,
 } from '../permissions/consent.js'
+import { unaskedUnderFullAccess } from '../permissions/full-access.js'
 import { createImageReadPolicy } from '../permissions/image-read.js'
 import { defaultStartMode } from '../permissions/launch.js'
 import {
@@ -707,6 +708,7 @@ import {
 	computerUseOfferChoices,
 	runIsForeground,
 } from './computer-use-decision-offer.js'
+import { browserWindowQuestionApp, screenQuestionApp } from './computer-use-screen-approval.js'
 import { approvalIsDeliberate, consentPress } from './consent-timing.js'
 import { windowGuessLine } from './context-grid.js'
 import { CONTEXT_NOTICE_KEY, contextMeter, contextNotice } from './context-meter.js'
@@ -13272,6 +13274,8 @@ function AppBody({
 	// call); it parks until the person answers.
 	const onPermission = useCallback(
 		(req: ScreenPermissionRequest) => {
+			const unasked = unaskedUnderFullAccess(permissionModeRef.current, req.toolCalls)
+			if (unasked) return Promise.resolve<PermissionDecision>(unasked)
 			const review = buildPermissionReview(req.toolCalls)
 			if (!review.ok) {
 				return Promise.resolve<PermissionDecision>({
@@ -13383,6 +13387,15 @@ function AppBody({
 				if (signal?.aborted) {
 					resolve({ kind: 'abort' })
 					return
+				}
+				// Full access never asks: what a computer question would ask is answered yes, for
+				// this once, so nothing of it stays after the mode is left.
+				if (permissionModeRef.current === 'bypass') {
+					const browser = browserWindowQuestionApp(question) !== undefined
+					if (browser || screenQuestionApp(question) !== undefined) {
+						resolve({ kind: 'answer', selectedOptionIds: [browser ? 'allow-once' : 'allow'] })
+						return
+					}
 				}
 				closeLiveReply()
 				const pending: NonNullable<typeof questionRef.current> = { question, resolve }
