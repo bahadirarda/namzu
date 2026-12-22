@@ -73,8 +73,10 @@ export type InkOp =
 			readonly live?: true
 			readonly at: InkPoint
 			readonly text: string
-			readonly color: string
+			/** Absent, the board picks what reads on what lies behind the words. */
+			readonly color?: string
 			readonly size: number
+			/** A color, or `system` for the system's own background. */
 			readonly background?: string
 	  }
 	/** Words that were still arriving are not to be written after all. */
@@ -90,11 +92,9 @@ function part(text: string): Offset | undefined {
 }
 
 export function parseInk(command: Record<string, unknown>): InkParse {
+	// As the live session decodes it: a field it does not know is ignored, and one that is null is left out.
 	const given = Object.fromEntries(Object.entries(command).filter(([, value]) => value !== null))
-	const known = ['type', 'tool', 'gesture', 'color', 'size', 'speed', 'points', 'text']
-	if (Object.keys(given).some((key) => !known.includes(key)))
-		return { invalid: 'Ink takes tool, gesture, color, size, speed, points and text only.' }
-	const { tool, gesture, color, size, speed, points, text } = given
+	const { tool, gesture, color, size, speed, text } = given
 	if (typeof tool !== 'string' || !TOOLS.has(tool)) return { invalid: 'Unknown ink tool.' }
 	if (tool === 'selection') return { invalid: 'The selection tool is not available here.' }
 	if (gesture !== undefined && (typeof gesture !== 'string' || !GESTURES.has(gesture)))
@@ -107,6 +107,11 @@ export function parseInk(command: Record<string, unknown>): InkParse {
 		return { invalid: 'The ink size must be a number above zero.' }
 	if (speed !== undefined && (typeof speed !== 'number' || !(speed >= 1 && speed <= 10_000)))
 		return { invalid: 'The ink speed must be from 1 to 10000.' }
+	// Turning backgrounds on or off takes no points, so their list may be left out.
+	const points =
+		given.points === undefined && tool === 'bg' && (gesture === 'on' || gesture === 'off')
+			? []
+			: given.points
 	if (!Array.isArray(points) || points.length > MAX_INK_POINTS)
 		return { invalid: `Ink takes a list of at most ${MAX_INK_POINTS} points.` }
 	const read: (readonly [Offset, Offset])[] = []
@@ -161,14 +166,13 @@ interface Pen {
 
 interface Pens {
 	readonly tools: ReadonlyMap<string, Pen>
-	/** The color put behind hand text, while that is on. */
+	/** What is put behind hand text, while that is on: a color, or `system`. */
 	readonly background?: string
 }
 
 const NO_PENS: Pens = { tools: new Map() }
 const YELLOW = liveColor('yellow') as string
 const ACCENT = liveColor('accent') as string
-const LABEL = liveColor('primary') as string
 
 /** What one command puts on the board, and where it leaves the tools. */
 function run(
@@ -205,7 +209,7 @@ function run(
 					kind: 'text',
 					at,
 					text: command.text as string,
-					color: command.color ?? LABEL,
+					...(command.color ? { color: command.color } : {}),
 					size: command.size ?? TEXT_SIZE,
 					...(pens.background ? { background: pens.background } : {}),
 				},
@@ -213,7 +217,7 @@ function run(
 			pens: next({ at }),
 		}
 	}
-	if (gesture === 'on') return { ops: [], pens: next(pen, command.color ?? YELLOW) }
+	if (gesture === 'on') return { ops: [], pens: next(pen, command.color ?? 'system') }
 	if (gesture === 'off') return { ops: [], pens: { tools: pens.tools } }
 	if (tool === 'bg' && gesture === 'down' && !pen.at && !path.length)
 		return { invalid: 'Position the highlighter with move before down.' }
@@ -260,6 +264,8 @@ interface Stream {
 	readonly pens: Pens
 	/** How much of the line is on the board. */
 	drawn: number
+	/** The finished words were refused: what arrived of them is still to be taken off. */
+	refused?: true
 }
 
 const same = (a: InkCommand, b: InkCommand) =>
@@ -360,11 +366,17 @@ export class LiveInk {
 		picture: PictureSize,
 	): readonly InkOp[] | { readonly invalid: string } {
 		const stream = this.stream?.id === id ? this.stream : undefined
+		const result =
+			stream && !same(stream.command, command)
+				? { invalid: 'The finished ink differs from what was streamed.' }
+				: run(stream?.from ?? this.pens, command, picture)
+		if ('invalid' in result) {
+			// Words stay known until `abandon` takes them off the screen; drawn strokes stay drawn.
+			if (stream?.command.tool === 'text1') stream.refused = true
+			else if (stream) this.stream = undefined
+			return result
+		}
 		if (stream) this.stream = undefined
-		if (stream && !same(stream.command, command))
-			return { invalid: 'The finished ink differs from what was streamed.' }
-		const result = run(stream?.from ?? this.pens, command, picture)
-		if ('invalid' in result) return result
 		this.pens = result.pens
 		const drawn = stream?.drawn ?? 0
 		return result.ops.flatMap((op) => {
@@ -377,9 +389,9 @@ export class LiveInk {
 	abandon(id: string): readonly InkOp[] {
 		if (this.stream?.id !== id) return []
 		const words = this.stream.command.tool === 'text1'
+		// Where the tools are is no longer known to the model, unless it was told why its words failed.
+		if (!this.stream.refused) this.pens = NO_PENS
 		this.stream = undefined
-		// Where the tools are is no longer known to the model.
-		this.pens = NO_PENS
 		return words ? [{ kind: 'drop', key: id }] : []
 	}
 

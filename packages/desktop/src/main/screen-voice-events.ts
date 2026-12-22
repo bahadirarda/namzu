@@ -29,7 +29,7 @@ import {
 	selectionCapture,
 } from './live-screen-point.js'
 import { isNamedNavigation } from './live-screen-session.js'
-import { LiveTyping, streamedTyping, typedText } from './live-typing.js'
+import { LiveTyping, bareText, streamedBare, streamedTyping, typedText } from './live-typing.js'
 import {
 	type LiveIntent,
 	nativeInText,
@@ -266,10 +266,10 @@ function checkExplanation(value: unknown): string | undefined {
 }
 
 /** Whether a text command's body is more than this host takes: a typing command by the bytes of its
- * words, anything else by its length. */
-function overLimit(body: string): boolean {
+ * words, anything else by its length. `bare`: words that are not wrapped are typed as they are. */
+function overLimit(body: string, bare: boolean): boolean {
 	if (body.length > MAX_BODY_LENGTH) return true
-	const typed = streamedTyping(body) ?? typedText(body)
+	const typed = streamedTyping(body) ?? typedText(body) ?? (bare ? streamedBare(body) : undefined)
 	return typed === undefined
 		? body.length > MAX_TEXT_LENGTH
 		: Buffer.byteLength(typed) > MAX_TYPED_BYTES
@@ -938,16 +938,22 @@ export class ScreenVoiceEvents {
 		})
 	}
 
+	/** Whether words that are not wrapped are typed as they are types the body of a text
+	 * command: only with Full access, and only while typing can run. */
+	private typesBare(): boolean {
+		return !!this.options.clicks && this.runsNative('computer.type')
+	}
+
 	/** Types the words of a typing command as they come, instead of waiting for its end. */
 	private streamTyping(active: ActiveCommand, batch: CommandBatch) {
 		if (active.typing) {
-			const text = streamedTyping(active.text)
+			const text = streamedTyping(active.text) ?? streamedBare(active.text)
 			if (text !== undefined) active.typing.update(text)
 			return
 		}
 		if (active.type !== COMMAND_TYPE || active.discard || this.pointer) return
 		if (!this.options.clicks || !this.runsNative('computer.type')) return
-		const text = streamedTyping(active.text)
+		const text = streamedTyping(active.text) ?? streamedBare(active.text)
 		if (!text) return
 		active.typing = new LiveTyping(text)
 		this.notePlanned(active.id, active.captureNtp)
@@ -960,7 +966,8 @@ export class ScreenVoiceEvents {
 	}
 
 	/** A native command that came as the text of a text command. It is a complete command that says what
-	 * to do, so it runs exactly as it would have on its own, on its own picture. */
+	 * to do, so it runs exactly as it would have on its own, on its own picture. With Full access, words
+	 * that came unwrapped are such a command too: they are typed. */
 	private runsWrapped(
 		active: NonNullable<ScreenVoiceEvents['active']>,
 		wrapper: Record<string, unknown>,
@@ -973,11 +980,12 @@ export class ScreenVoiceEvents {
 			active.discard ||
 			this.pointer ||
 			typeof text !== 'string' ||
-			Object.keys(wrapper).length !== 2 ||
 			(active.text && active.text !== text)
 		)
 			return false
-		const command = nativeInText(text)
+		const bare = this.typesBare() ? bareText(text) : undefined
+		const command =
+			nativeInText(text) ?? (bare === undefined ? undefined : { type: 'computer.type', text: bare })
 		if (!command) return false
 		const own = {
 			op: 'ready',
@@ -1796,8 +1804,7 @@ export class ScreenVoiceEvents {
 			if (
 				expired.type !== COMMAND_TYPE ||
 				update.field !== 'text' ||
-				typeof update.append !== 'string' ||
-				!update.append
+				typeof update.append !== 'string'
 			)
 				return 'screenDelta'
 			expired.length += update.append.length
@@ -1810,8 +1817,8 @@ export class ScreenVoiceEvents {
 		if (!record(command)) return 'screenEnvelope'
 		if (command.type !== expired.type) return 'screenCommandType'
 		if (expired.type === COMMAND_TYPE) {
-			if (typeof command.text !== 'string' || !command.text) return 'screenEnvelope'
 			if (
+				typeof command.text === 'string' &&
 				expired.length &&
 				expired.length <= MAX_BODY_LENGTH &&
 				(command.text.length !== expired.length ||
@@ -2082,11 +2089,6 @@ export class ScreenVoiceEvents {
 			// A late click can follow a discarded move. Atomic text also has
 			// no trusted begin. Neither can authorize anything, even if its
 			// payload looks exactly like a supported action.
-			if (
-				command.type === COMMAND_TYPE &&
-				(Object.keys(command).length !== 2 || typeof command.text !== 'string' || !command.text)
-			)
-				return 'screenEnvelope'
 			if (unfamiliar) this.options.unknownCommand?.(unknownCommandName(command.type))
 			this.seen.set(id, 'droppedTask')
 			const captured = sentScreenCapture(update.input_video_capture_ntp_ms, this.pictureFloor)
@@ -2133,11 +2135,11 @@ export class ScreenVoiceEvents {
 			// Besides ink only a text command and a label stream words here. What another command streams
 			// is not read: it runs, or not, whole from its ready update.
 			if (active.type !== COMMAND_TYPE && active.type !== 'computer.label') return
-			if (update.field !== 'text' || typeof update.append !== 'string' || !update.append)
-				return 'screenDelta'
-			if (active.oversized) return
+			if (update.field !== 'text' || typeof update.append !== 'string') return 'screenDelta'
+			// An empty piece adds nothing.
+			if (!update.append || active.oversized) return
 			const text = active.text + update.append
-			if (overLimit(text)) {
+			if (overLimit(text, active.type === COMMAND_TYPE && this.typesBare())) {
 				this.diagnose('screenTextTooLong')
 				active.oversized = true
 				active.text = ''
@@ -2153,7 +2155,7 @@ export class ScreenVoiceEvents {
 		if (!record(update.command)) return 'screenEnvelope'
 		if (update.command.type !== active.type) return 'screenCommandType'
 		const body = active.type === COMMAND_TYPE ? update.command.text : undefined
-		const tooLong = typeof body === 'string' && overLimit(body)
+		const tooLong = typeof body === 'string' && overLimit(body, this.typesBare())
 		if (tooLong || active.oversized) {
 			if (tooLong && !active.oversized) this.diagnose('screenTextTooLong')
 			this.clearActive()
@@ -2168,7 +2170,7 @@ export class ScreenVoiceEvents {
 		}
 		if (active.typing && !active.discard && active.text === update.command.text) {
 			// Its words are already on their way to the keyboard, so whoever types them answers it.
-			const text = typedText(active.text)
+			const text = typedText(active.text) ?? bareText(active.text)
 			if (text === undefined) active.typing.drop()
 			else active.typing.complete(text)
 			this.clearActive()
@@ -2207,9 +2209,15 @@ export class ScreenVoiceEvents {
 			)
 			return
 		}
-		if (typeof update.command.text !== 'string' || !update.command.text) return 'screenEnvelope'
 		const hint = this.pointer
 		this.clearPointer()
+		// No words, or none that can be read, fail this command alone. Words already on their way to the
+		// keyboard are answered by whoever types them.
+		if (typeof update.command.text !== 'string' || !update.command.text) {
+			if (!active.typing)
+				this.skipTexts([id], active.interrupted ? 'user_input' : 'invalid_command')
+			return
+		}
 		// The command ended with other words than it streamed: it fails, as in the live session, and the
 		// session goes on.
 		if (active.text && active.text !== update.command.text) {

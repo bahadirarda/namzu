@@ -1884,9 +1884,11 @@ export class ControlBar {
 				this.board.clear({ animate: true })
 			},
 			ink: async (ops, current) => {
-				if (!onTarget(current)) return false
+				// Taking words back off the screen is right wherever the bar now is.
+				const still = ops.every((op) => op.kind === 'drop') ? current : () => onTarget(current)
+				if (!still()) return false
 				const shownOn = screen.getDisplayMatching(p.window.getBounds())
-				return this.board.ink(shownOn, ops, () => onTarget(current))
+				return this.board.ink(shownOn, ops, still)
 			},
 			stopInk: () => {
 				if (p.shared === shared) this.board.stopInk()

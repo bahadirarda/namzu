@@ -211,7 +211,8 @@ function keyOf(
 	| { invalid: string } {
 	const named = command.key
 	const character = command.character
-	if (exactly(command, 'type', 'key') && typeof named === 'string') {
+	// One of the two names the key: with both, it is not known which was meant.
+	if (character === undefined && typeof named === 'string') {
 		const raw = named.trim()
 		if (!raw || raw.length > 32) return { invalid: 'The key name is empty or too long.' }
 		// As in the live session, only a name longer than one character is read without its case.
@@ -224,7 +225,7 @@ function keyOf(
 		if (!key) return { invalid: `Key ${name} is unavailable. Use text for literal text.` }
 		return { key, label: name, modifiers: [] }
 	}
-	if (exactly(command, 'type', 'character') && typeof character === 'string') {
+	if (named === undefined && typeof character === 'string') {
 		if (character === ' ') return { key: 'space', label: character, modifiers: [] }
 		const text = oneCharacter(character)
 		if (!text) return { invalid: 'A character command needs exactly one character.' }
@@ -233,8 +234,12 @@ function keyOf(
 	return { invalid: 'A key command needs one key or one character.' }
 }
 
-export function parseNativeCommand(command: unknown): NativeParse | undefined {
-	if (!plain(command) || typeof command.type !== 'string') return
+export function parseNativeCommand(given: unknown): NativeParse | undefined {
+	if (!plain(given) || typeof given.type !== 'string') return
+	// As the live session decodes a command: a field it does not know is ignored, and one that is null is left out.
+	const command: Record<string, unknown> = Object.fromEntries(
+		Object.entries(given).filter(([, value]) => value !== null),
+	)
 	const drawing = parseLiveDrawing(command)
 	if (drawing) return 'invalid' in drawing ? drawing : { type: 'draw', drawing }
 	if (command.type === 'computer.ink') {
@@ -243,13 +248,13 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 	}
 	switch (command.type) {
 		case 'computer.annotations.clear':
-			return exactly(command, 'type')
+			// The one command whose fields the live session counts.
+			return exactly(given, 'type')
 				? { type: 'clearDrawings' }
 				: { invalid: 'Clear takes no fields.' }
 		case 'computer.type': {
 			const { text } = command
-			if (!exactly(command, 'type', 'text') || typeof text !== 'string' || !text)
-				return { invalid: 'Typing needs text.' }
+			if (typeof text !== 'string' || !text) return { invalid: 'Typing needs text.' }
 			if (!typeable(text)) return { invalid: 'Text cannot hold control characters.' }
 			return { type: 'type', text }
 		}
@@ -276,9 +281,7 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 				: { type: 'hold', key: key.key, label: key.label }
 		}
 		case 'computer.release':
-			return exactly(command, 'type')
-				? { type: 'release' }
-				: { invalid: 'Release takes no fields.' }
+			return { type: 'release' }
 		case 'computer.move': {
 			// Where it goes is read by the events layer, on the picture it was measured on.
 			const ms = moveMilliseconds(command)
@@ -287,23 +290,19 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 			return ms ? { type: 'move', ms } : { type: 'move' }
 		}
 		case 'computer.drag':
-			return exactly(command, 'type', 'button') &&
-				(command.button === 'left' || command.button === 'right' || command.button === 'middle')
+			return command.button === 'left' || command.button === 'right' || command.button === 'middle'
 				? { type: 'drag', button: command.button }
 				: { invalid: 'A drag takes one button: left, right or middle.' }
 		case 'computer.angle': {
 			const { degrees } = command
-			return exactly(command, 'type', 'degrees') &&
-				typeof degrees === 'number' &&
-				Number.isFinite(degrees)
+			return typeof degrees === 'number' && Number.isFinite(degrees)
 				? { type: 'angle', degrees }
 				: { invalid: 'An angle takes a number of degrees.' }
 		}
 		case 'computer.hangup':
-			return exactly(command, 'type') ? { type: 'hangup' } : { invalid: 'Hangup takes no fields.' }
+			return { type: 'hangup' }
 		case 'computer.click':
-			return exactly(command, 'type', 'button') &&
-				(command.button === 'left' || command.button === 'right' || command.button === 'middle')
+			return command.button === 'left' || command.button === 'right' || command.button === 'middle'
 				? { type: 'click', button: command.button }
 				: { invalid: 'A click takes one button: left, right or middle.' }
 		case 'computer.scroll': {
@@ -311,7 +310,6 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 			const { dy } = command
 			const dx = Object.hasOwn(command, 'dx') ? command.dx : 0
 			if (
-				!(exactly(command, 'type', 'dy', 'dx') || exactly(command, 'type', 'dy')) ||
 				!Number.isSafeInteger(dy) ||
 				!Number.isSafeInteger(dx) ||
 				Math.abs(dy as number) > 10_000 ||
@@ -323,30 +321,19 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 		}
 		case 'computer.hotkey': {
 			const name = LIVE_HOTKEYS.find((known) => known === command.name)
-			if (!exactly(command, 'type', 'name') || !name)
-				return { invalid: 'Unsupported the live session hotkey.' }
+			if (!name) return { invalid: 'Unsupported the live session hotkey.' }
 			return { type: 'hotkey', name }
 		}
 		case 'computer.sleep': {
 			const { ms } = command
-			if (
-				!exactly(command, 'type', 'ms') ||
-				typeof ms !== 'number' ||
-				!Number.isFinite(ms) ||
-				ms < 0
-			)
+			if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0)
 				return { invalid: 'A sleep takes a whole number of milliseconds, zero or more.' }
 			if (ms > MAX_NATIVE_WAIT_MS) return { invalid: 'The sleep is too long.' }
 			return { type: 'sleep', ms }
 		}
 		case 'computer.wait': {
 			const { timestamp } = command
-			if (
-				!exactly(command, 'type', 'timestamp') ||
-				typeof timestamp !== 'number' ||
-				!Number.isFinite(timestamp) ||
-				timestamp < 0
-			)
+			if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp < 0)
 				return { invalid: 'Invalid the live session wait timestamp.' }
 			return { type: 'wait', timestamp }
 		}

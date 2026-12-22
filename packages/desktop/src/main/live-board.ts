@@ -331,7 +331,10 @@ export class LiveBoard {
 	): Promise<boolean> {
 		if (!ops.length) return true
 		if (!current()) return false
-		if (this.board && this.board.display !== display.id) this.clear()
+		// Words taken back are taken from where they are: that opens no board and leaves this one.
+		const dropping = ops.every((op) => op.kind === 'drop')
+		if (dropping && !this.board) return true
+		if (!dropping && this.board && this.board.display !== display.id) this.clear()
 		this.board ??= this.open(display)
 		const board = this.board
 		if (!board || !(await board.ready)) return false
@@ -347,7 +350,7 @@ export class LiveBoard {
 				board.inkScript = true
 				void contents.executeJavaScript(INK_SCRIPT).catch(() => {})
 			}
-			board.inked = true
+			if (!dropping) board.inked = true
 			// A promise of this batch's own: one the board kept would hold a reaction for every batch.
 			const gone = new Promise<false>((resolve) => {
 				end = () => resolve(false)
