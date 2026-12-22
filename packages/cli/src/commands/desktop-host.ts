@@ -2954,6 +2954,7 @@ export function createDesktopHostExtensions(
 						paths: Array.isArray(params.paths) ? params.paths : [],
 						message: params.message,
 						fingerprints: params.fingerprints,
+						head: params.head,
 						...(typeof params.sessionId === 'string' ? { sessionId: params.sessionId } : {}),
 					})),
 				}

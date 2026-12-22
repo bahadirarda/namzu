@@ -45,7 +45,7 @@ export interface CommitFile {
 	readonly state: CommitFileState
 	/** Where a renamed file was: committed with it, so the old name does not stay behind. */
 	readonly oldPath?: string
-	/** What the file held at the preview; the commit refuses a file that has changed since. */
+	/** The change as shown (kind, old name, contents); the commit refuses one that is no longer it. */
 	readonly fingerprint: string
 }
 
@@ -64,6 +64,10 @@ export interface CommitPreview {
 	readonly skippedSecrets: number
 	/** Namzu's settings for this computer that the conversation changed: never committed from here. */
 	readonly skippedLocalSettings?: number
+	/** Files staged for removal that are still in the folder: a commit from here would keep them. */
+	readonly keptUntracked?: number
+	/** Which branch and commit these changes were read against; sent back with the commit. */
+	readonly head?: string
 	readonly branch: string | null
 	readonly detached: boolean
 	/** A plain message naming the conversation's files, for an application that shows one. */
@@ -144,6 +148,10 @@ interface StatusEntry {
 	readonly state: CommitFileState
 	readonly untracked: boolean
 	readonly oldPath?: string
+	/** The index no longer has the file (`git rm --cached`), and it may still be in the folder. */
+	readonly removedFromIndex?: true
+	/** It is: committing the path would read it from the folder again and undo the removal. */
+	readonly untracking?: true
 }
 
 /**
@@ -177,7 +185,13 @@ export function parseStatus(output: string): StatusEntry[] {
 						: code.includes('R')
 							? 'renamed'
 							: 'modified'
-		entries.push({ path, state, untracked, ...(oldPath ? { oldPath } : {}) })
+		entries.push({
+			path,
+			state,
+			untracked,
+			...(oldPath ? { oldPath } : {}),
+			...(code === 'D ' ? { removedFromIndex: true as const } : {}),
+		})
 	}
 	return entries
 }
@@ -244,6 +258,8 @@ export interface ProjectCommit {
 			paths: readonly unknown[]
 			message: unknown
 			fingerprints: unknown
+			/** The preview's `head`: a commit on another branch or commit than that is refused. */
+			head?: unknown
 			/** Whose small model writes a blank message; without it the plain message is used. */
 			sessionId?: string
 		},
@@ -273,7 +289,11 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 	const text = async (args: readonly string[], cwd: string): Promise<string> =>
 		(await git(args, cwd)).stdout
 
+	/** Why the repository takes no commit just now, or undefined. */
 	const inProgress = async (cwd: string): Promise<string | undefined> => {
+		// A stash or a patch can leave conflicts with no merge to finish.
+		if ((await text(['ls-files', '-u', '--', ':/'], cwd)) !== '')
+			return 'Some files have conflicts. Resolve them first.'
 		const dir = (await text(['rev-parse', '--absolute-git-dir'], cwd)).trim()
 		for (const name of IN_PROGRESS)
 			if (await exists(join(dir, name)))
@@ -281,7 +301,24 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 		return undefined
 	}
 
-	/** What each file holds now. A file that cannot be read has no fingerprint and is not offered. */
+	/** The branch and the commit it stands on, as one value; either may be missing. */
+	const headOf = async (cwd: string): Promise<string> => {
+		const read = (args: readonly string[]): Promise<string> =>
+			text(args, cwd).then(
+				(out) => out.trim(),
+				() => '',
+			)
+		const ref = await read(['symbolic-ref', '-q', 'HEAD'])
+		const commit = await read(['rev-parse', '-q', '--verify', 'HEAD'])
+		return createHash('sha256')
+			.update(JSON.stringify([ref, commit]))
+			.digest('hex')
+	}
+
+	/**
+	 * Each change as it is now: its kind, its old name and what the file holds, so a rename that
+	 * appears or goes counts as a change too. A file that cannot be read is not offered.
+	 */
 	const fingerprintsOf = async (
 		cwd: string,
 		entries: readonly StatusEntry[],
@@ -330,6 +367,16 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 				for (const path of batch) await hash([path]).catch(() => undefined)
 			}
 		}
+		for (const { path, state, oldPath } of entries) {
+			const content = out.get(path)
+			if (content === undefined) continue
+			out.set(
+				path,
+				createHash('sha256')
+					.update(JSON.stringify([state, oldPath ?? '', content]))
+					.digest('hex'),
+			)
+		}
 		return out
 	}
 
@@ -340,7 +387,7 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 	const changed = async (cwd: string): Promise<StatusEntry[]> => {
 		const prefix = (await text(['rev-parse', '--show-prefix'], cwd)).replace(/\r?\n$/u, '')
 		const inside = (path: string): string => path.slice(prefix.length)
-		return parseStatus(
+		const entries = parseStatus(
 			await text(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'], cwd),
 		)
 			.filter((entry) => entry.path.startsWith(prefix))
@@ -349,29 +396,77 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 				path: inside(entry.path),
 				...(oldPath?.startsWith(prefix) ? { oldPath: inside(oldPath) } : {}),
 			}))
+		const kept = new Set<string>()
+		for (const entry of entries) {
+			if (!entry.removedFromIndex) continue
+			const stats = await lstat(join(cwd, entry.path)).catch(() => undefined)
+			if (stats && !stats.isDirectory()) kept.add(entry.path)
+		}
+		return entries.map((entry) =>
+			kept.has(entry.path) ? { ...entry, untracking: true as const } : entry,
+		)
 	}
 
 	const names = (entry: StatusEntry): string[] =>
 		entry.oldPath ? [entry.path, entry.oldPath] : [entry.path]
 
-	/** Refuses files that are gone or that changed since the preview showed them. */
+	const refuseProtected = (candidates: readonly string[]): void => {
+		if (candidates.some((path) => looksSecret(path)))
+			throw new CommitRefused('A file that may hold a secret is never committed from here.')
+		if (candidates.some((path) => isLocalSettingsPath(path)))
+			throw new CommitRefused(
+				'Namzu’s settings for this computer (.namzu/settings.local.json) are never committed from here.',
+			)
+	}
+
+	/**
+	 * Everything that has to hold for exactly these files to be committed, asked before any of their
+	 * changes is read for a message and again before they are staged. `all` is every name the commit
+	 * takes, old names included.
+	 */
 	const confirm = async (
 		cwd: string,
 		paths: readonly string[],
 		seen: Record<string, unknown>,
-	): Promise<{ status: StatusEntry[]; chosen: StatusEntry[] }> => {
+		head: unknown,
+	): Promise<{ chosen: StatusEntry[]; all: string[] }> => {
 		const status = await changed(cwd)
 		const byPath = new Map(status.map((entry) => [entry.path, entry]))
 		const chosen = paths.map((path) => {
 			const entry = byPath.get(path)
 			if (!entry) throw new CommitRefused(`${path} no longer has changes. Check again.`)
+			if (entry.untracking)
+				throw new CommitRefused(
+					`${path} is staged for removal but still in the folder. Commit it in a terminal.`,
+				)
 			return entry
 		})
 		const now = await fingerprintsOf(cwd, chosen)
 		for (const { path } of chosen)
 			if (seen[path] !== now.get(path))
 				throw new CommitRefused(`${path} changed since you looked. Check again.`)
-		return { status, chosen }
+		const all = [...new Set(chosen.flatMap(names))]
+		refuseProtected(all)
+		// A name that was a file and is now a folder, or the other way round, would take what is
+		// staged under it along.
+		for (const entry of status) {
+			if (entry.untracked) continue
+			const other = names(entry).find(
+				(name) =>
+					!all.includes(name) &&
+					all.some((path) => name.startsWith(`${path}/`) || path.startsWith(`${name}/`)),
+			)
+			if (other)
+				throw new CommitRefused(
+					`${other} is staged inside a path you chose, or around it. Choose it too, or unstage it.`,
+				)
+		}
+		// An application that sends no `head` is an older one, which was never shown one.
+		if (typeof head === 'string' && head !== (await headOf(cwd)))
+			throw new CommitRefused(
+				'The branch or its last commit changed since you looked. Check again.',
+			)
+		return { chosen, all }
 	}
 
 	const writeMessage = async (
@@ -418,6 +513,8 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 			} catch {
 				return empty('Commit needs a Git repository.')
 			}
+			// Read before the changes: a branch switched while they are listed is then caught.
+			const head = await headOf(cwd)
 			let status: StatusEntry[]
 			try {
 				status = await changed(cwd)
@@ -430,8 +527,12 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 			const settings = status.filter((entry) => names(entry).some(isLocalSettingsPath))
 			const rest = status.filter((entry) => !settings.includes(entry))
 			const safe = rest.filter((entry) => !names(entry).some(looksSecret))
+			const offered = safe.filter((entry) => !entry.untracking)
+			const keptUntracked = new Set(
+				safe.filter((entry) => entry.untracking).map((entry) => entry.path),
+			).size
 			// A name the commit would not accept back is counted, never offered.
-			const nameable = safe.filter(
+			const nameable = offered.filter(
 				(entry) => normalizeCommitPaths(cwd, [entry.path])[0] === entry.path,
 			)
 			const mine = nameable.filter(isMine).slice(0, COMMIT_MAX_FILES)
@@ -446,7 +547,7 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 				})
 			const files = listed(mine)
 			const others = listed(theirs)
-			const unlisted = safe.length - files.length - others.length
+			const unlisted = offered.length - files.length - others.length
 			let branch: string | null = null
 			let detached = false
 			try {
@@ -471,6 +572,8 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 				otherDirty: status.filter((entry) => !isMine(entry)).length,
 				skippedSecrets: rest.length - safe.length,
 				...(settings.length > 0 ? { skippedLocalSettings: settings.length } : {}),
+				...(keptUntracked > 0 ? { keptUntracked } : {}),
+				head,
 				branch,
 				detached,
 				suggestedMessage: plainCommitMessage(files),
@@ -489,14 +592,6 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 			const paths = normalizeCommitPaths(cwd, Array.isArray(request.paths) ? request.paths : [])
 			if (paths.length === 0) throw new CommitRefused('Choose at least one file to commit.')
 			if (paths.length > COMMIT_MAX_FILES) throw new CommitRefused('Too many files for one commit.')
-			const refuseProtected = (candidates: readonly string[]): void => {
-				if (candidates.some((path) => looksSecret(path)))
-					throw new CommitRefused('A file that may hold a secret is never committed from here.')
-				if (candidates.some((path) => isLocalSettingsPath(path)))
-					throw new CommitRefused(
-						'Namzu’s settings for this computer (.namzu/settings.local.json) are never committed from here.',
-					)
-			}
 			refuseProtected(paths)
 			const blocker = await inProgress(cwd)
 			if (blocker) throw new CommitRefused(blocker)
@@ -506,35 +601,28 @@ export function createProjectCommit(options: ProjectCommitOptions): ProjectCommi
 				!Array.isArray(request.fingerprints)
 					? (request.fingerprints as Record<string, unknown>)
 					: {}
-			let { status, chosen } = await confirm(cwd, paths, fingerprints)
+			let { chosen, all } = await confirm(cwd, paths, fingerprints, request.head)
 			let message = typed
 			if (message === '') {
-				refuseProtected(chosen.flatMap(names))
 				message = await writeMessage(cwd, chosen, request.sessionId)
 				// Writing it takes a moment; what is committed is still what was shown.
-				;({ status, chosen } = await confirm(cwd, paths, fingerprints))
+				;({ chosen, all } = await confirm(cwd, paths, fingerprints, request.head))
 			}
-			const all = [...new Set(chosen.flatMap(names))]
-			refuseProtected(all)
-			// A name that was a file and is now a folder would take what is staged inside it along.
-			const along = status.find(
-				(entry) =>
-					!entry.untracked &&
-					!all.includes(entry.path) &&
-					all.some((path) => entry.path.startsWith(`${path}/`)),
-			)
-			if (along)
-				throw new CommitRefused(
-					`${along.path} is staged inside a path you chose. Choose it too, or unstage it.`,
-				)
 			const literal = (path: string): string => `:(literal)${path}`
 			const fresh = chosen.filter((entry) => entry.untracked).map((entry) => literal(entry.path))
+			let staged = false
 			try {
-				if (fresh.length > 0) await git(['add', '--', ...fresh], cwd)
+				if (fresh.length > 0) {
+					await git(['add', '--', ...fresh], cwd)
+					staged = true
+				}
 				await git(['commit', '-m', message, '--', ...all.map(literal)], cwd)
 			} catch (failure) {
+				// New files were staged only for this commit: without it they go back as they were.
+				if (staged) await git(['reset', '-q', '--', ...fresh], cwd).catch(() => undefined)
 				const output = (failure as { output?: string }).output
-				throw new CommitRefused(output ? output.slice(0, 2000) : 'Git could not make the commit.')
+				// The end of a long hook report is where the failure is.
+				throw new CommitRefused(output ? output.slice(-2000) : 'Git could not make the commit.')
 			}
 			// The commit is made. Failing to read it back does not unmake it.
 			try {

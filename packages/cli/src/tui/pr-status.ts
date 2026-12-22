@@ -128,26 +128,54 @@ const PR_CHECK_FIELDS = `${PR_FIELDS},headRefOid,mergeable,statusCheckRollup`
 /** `gh pr view` hands over this many checks at most; a full list may have left a failure out. */
 const ROLLUP_PAGE = 100
 
+/** The workflow run a check of GitHub Actions belongs to; nothing else says what replaced what. */
+const workflowRun = (check: Record<string, unknown>): string | undefined =>
+	/\/actions\/runs\/(\d+)\//u.exec(String(check.detailsUrl ?? ''))?.[1]
+
+const checkName = (check: Record<string, unknown>): string =>
+	JSON.stringify([check.__typename, check.workflowName, check.name, check.context])
+
+/**
+ * Whether a later workflow run of the same job took this check's place: one that started after it
+ * ended, or any later one when it was cancelled. Jobs of one run that share a name (a matrix may)
+ * are separate checks, so none of them hides another's failure.
+ */
+function replaced(
+	check: Record<string, unknown>,
+	all: readonly Record<string, unknown>[],
+): boolean {
+	const run = workflowRun(check)
+	if (!run) return false
+	const cancelled = check.conclusion === 'CANCELLED'
+	if (!cancelled && check.status !== 'COMPLETED') return false
+	const from = String((cancelled ? check.startedAt : check.completedAt) ?? '')
+	if (!from) return false
+	const name = checkName(check)
+	return all.some((other) => {
+		const later = workflowRun(other)
+		return (
+			later !== undefined &&
+			later !== run &&
+			checkName(other) === name &&
+			String(other.startedAt ?? '') >= from
+		)
+	})
+}
+
 /**
  * One word for `statusCheckRollup`: failing beats running, and passing is said only when nothing else
  * is true of any check. Undefined when the answer cannot carry a claim (cancelled, unrecognised or cut
- * off). A check that ran again counts by its latest run.
+ * off). A check that a later run replaced does not count.
  */
 export function rollupChecks(
 	rollup: unknown,
 ): 'none' | 'pending' | 'passing' | 'failing' | undefined {
 	if (!Array.isArray(rollup)) return undefined
-	const latest = new Map<string, Record<string, unknown>>()
-	for (const item of rollup) {
-		if (typeof item !== 'object' || item === null) return undefined
-		const check = item as Record<string, unknown>
-		const key = JSON.stringify([check.__typename, check.workflowName, check.name, check.context])
-		const seen = latest.get(key)
-		if (!seen || String(check.startedAt ?? '') >= String(seen.startedAt ?? ''))
-			latest.set(key, check)
-	}
+	if (rollup.some((item) => typeof item !== 'object' || item === null)) return undefined
+	const checks = rollup as readonly Record<string, unknown>[]
 	const verdicts = new Set<'passing' | 'failing' | 'pending' | 'skipped' | 'unsure'>()
-	for (const check of latest.values()) {
+	for (const check of checks) {
+		if (replaced(check, checks)) continue
 		// A check run has a status and then a conclusion; a commit status has a state only.
 		const word = String(
 			check.state ?? (check.status === 'COMPLETED' ? check.conclusion : check.status) ?? '',
@@ -205,6 +233,9 @@ export function parsePrView(stdout: string): PrInfo | null {
 
 type Failure = 'missing' | 'signed-out' | 'no-pr' | 'other'
 
+/** An older `gh`, or a sign-in that may not read a field, says so; a network failure does not. */
+const FIELDS_REFUSED = /unknown json field|graphql:|not accessible|permission|forbidden|scope/iu
+
 function classifyFailure(error: unknown): Failure {
 	const err = error as { code?: unknown; stderr?: unknown; message?: unknown }
 	if (err?.code === 'ENOENT') return 'missing'
@@ -253,7 +284,8 @@ async function viewPr(run: RunCommand, cwd: string, checks: boolean): Promise<Pr
 	try {
 		answer = await ask(PR_CHECK_FIELDS)
 	} catch (error) {
-		if (classifyFailure(error) !== 'other') throw error
+		const said = String((error as { stderr?: unknown } | null)?.stderr ?? '')
+		if (classifyFailure(error) !== 'other' || !FIELDS_REFUSED.test(said)) throw error
 		return parsePrView((await ask(PR_FIELDS)).stdout)
 	}
 	const info = parsePrView(answer.stdout)

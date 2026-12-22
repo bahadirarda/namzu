@@ -395,8 +395,8 @@
       "reason": "Asks for the folder's other changed files too, listed apart and unticked. A host that does not know it lists the conversation's files only."
     },
     "namzu/project/commit": {
-      "optional": ["sessionId"],
-      "reason": "Names whose small model writes a message left blank. A host that does not know it is only ever sent a written message."
+      "optional": ["sessionId", "head"],
+      "reason": "sessionId names whose small model writes a message left blank; a host that does not know it is only ever sent a written message. head is the preview's branch and commit, sent back so a host can refuse a commit on another one; an older host sends none and ignores it."
     }
   },
   "otherMethods": {
@@ -890,7 +890,13 @@
     ],
     "namzu/conversations/history.messages[]": ["textParts"],
     "session/update.tool_call": ["skipped"],
-    "namzu/project/commit-preview": ["others", "unlisted", "writesMessage"],
+    "namzu/project/commit-preview": [
+      "others",
+      "unlisted",
+      "writesMessage",
+      "head",
+      "keptUntracked"
+    ],
     "namzu/project/commit-preview.files[]": ["oldPath"],
     "namzu/project/pr": ["branch", "unread"],
     "namzu/project/pr.pr": ["checks", "conflicting"],
