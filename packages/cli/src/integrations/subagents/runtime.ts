@@ -73,6 +73,7 @@ import {
 	PLAN_AGENT_DESCRIPTION,
 	PLAN_AGENT_ID,
 	PLAN_AGENT_PROMPT,
+	type PrepareStep,
 	type Project,
 	type ProjectInstructionContext,
 	type ReasoningEffort,
@@ -397,6 +398,8 @@ interface ChildLaunchHooks {
 	readonly onEvent?: (event: SessionEvent) => void
 	/** What a cancelled child is recorded as: a workflow's agents are stopped by the operator. */
 	readonly cancelCause?: CancelCause
+	/** The child is a thread of a project: it is told the project's memory. */
+	readonly thread?: boolean
 	/** The child is a team member: it runs under the team's turn and works from the team's task list. */
 	readonly teammate?: {
 		readonly team: string
@@ -461,6 +464,14 @@ export interface SubagentRuntimeOptions {
 	 * can say something to the conversation.
 	 */
 	readonly childExtraTools?: () => readonly Toolset[]
+	/**
+	 * What a thread is told beside its prompt at every request: the project's memory, as the
+	 * conversation that started it is told. Asked each time a thread's run starts, so a note saved
+	 * since is read. Absent: a thread is told none.
+	 */
+	readonly threadContextSteps?: () => Promise<readonly PrepareStep[]>
+	/** Set by the runtime itself on a thread's definition, never by a host: `threadContextSteps`. */
+	readonly childContextSteps?: () => Promise<readonly PrepareStep[]>
 	/** Resolve the actual invoking turn; reject calls whose parent no longer exists. */
 	readonly resolveParent: (turnId: TurnId) => Promise<SubagentParent>
 	/** Lazy because the host initializes plugins after its delegation runtime. */
@@ -2137,6 +2148,7 @@ export async function createSubagentRuntime(
 				model: selection?.model ?? fileAgent?.model ?? parentModel,
 				...(forked ? { inheritedPrompt: forked.systemPrompt } : {}),
 				...(hooks.teammate ? { teammate: true } : {}),
+				...(hooks.thread ? { thread: true } : {}),
 			})
 		}
 		const seed = {
@@ -2480,6 +2492,8 @@ export async function createSubagentRuntime(
 		readonly inheritedPrompt?: string
 		/** A team member: it holds the team's message tool, not the one that reaches only the main conversation. */
 		readonly teammate?: boolean
+		/** A thread of a project, which is a team member told the project's memory. */
+		readonly thread?: boolean
 	}): string => {
 		const { fileAgent, readOnlyType, persona, selection } = input
 		const id = `dyn-${++dynCounter}`
@@ -2495,7 +2509,11 @@ export async function createSubagentRuntime(
 							(readOnlyType !== undefined
 								? (READ_ONLY_PROMPTS.get(readOnlyType) ?? SUBAGENT_PROMPT)
 								: SUBAGENT_PROMPT),
-				input.teammate === true ? teammateOpts : opts,
+				input.teammate !== true
+					? opts
+					: input.thread === true && opts.threadContextSteps
+						? { ...teammateOpts, childContextSteps: opts.threadContextSteps }
+						: teammateOpts,
 				fileAgent
 					? fileAgentTools(fileAgent, opts)
 					: readOnlyType !== undefined
@@ -4371,6 +4389,7 @@ export async function createSubagentRuntime(
 		{
 			readonly call: AgentCallInput
 			readonly context: ChildLaunchContext
+			readonly thread: boolean
 			started?: { readonly taskId: string; readonly state: string }
 		}
 	>()
@@ -4543,6 +4562,7 @@ export async function createSubagentRuntime(
 				},
 				pending.context,
 				{
+					...(pending.thread ? { thread: true } : {}),
 					teammate: {
 						team: spec.team,
 						name: spec.member.name,
@@ -4887,7 +4907,12 @@ export async function createSubagentRuntime(
 		if (problem) return fail(problem)
 		const parent = await resolveParent(context.turnId)
 		await teamTurnFor(context)
-		const handover: NonNullable<ReturnType<typeof launching.get>> = { call, context }
+		const handover: NonNullable<ReturnType<typeof launching.get>> = {
+			call,
+			context,
+			// Only a thread is started with a project.
+			thread: extra.project !== undefined,
+		}
 		launching.set(name, handover)
 		try {
 			const { team, member } = await runner.spawn({
@@ -6093,6 +6118,7 @@ function buildDefinition(
 				? toolsets.map((ts) => filtered(ts, (tool) => tool.name !== 'web_search'))
 				: toolsets
 			const folders = opts.additionalDirectories?.()
+			const contextSteps = await opts.childContextSteps?.()
 			const environment = await opts.readEnvironment?.(
 				childCwd,
 				resolvedToolsets.flatMap((ts) => ts.tools().map((tool) => tool.name)),
@@ -6161,6 +6187,8 @@ function buildDefinition(
 					? { sandboxTeardownTimeoutMs: opts.sandboxTeardownTimeoutMs }
 					: {}),
 				...(folders ? { additionalDirectories: folders } : {}),
+				// Request context, not system prompt: a model may have written what memory holds.
+				...(contextSteps?.length ? { prepareStep: [...contextSteps] } : {}),
 				...(opts.outsideRootAccess ? { outsideRootAccess: opts.outsideRootAccess } : {}),
 				...(opts.outsideRootRefusal ? { outsideRootRefusal: opts.outsideRootRefusal } : {}),
 				...(opts.sandboxEscape ? { sandboxEscape: opts.sandboxEscape } : {}),

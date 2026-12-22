@@ -6189,6 +6189,14 @@ export async function createAgentSession(
 				: {}),
 			// The session's own list, not a copy: a folder taken away leaves the helpers with it.
 			additionalDirectories: () => directories,
+			// A thread reads what the project remembers, bounded and placed as in this conversation:
+			// the curated notes and the index of stored memories.
+			threadContextSteps: async () => {
+				const curated = options.bare ? NO_CURATED_MEMORY : readMemory(undefined, cwd)
+				const stored = await storedMemoryPrompt()
+				if (stored.notice) cliLogger().warn(stored.notice)
+				return memoryContextSteps(composeMemoryPrompt(curated), stored.prompt)
+			},
 			// A child is reviewed through its parent's channel, so the same two
 			// questions reach the same person — or the same refusal.
 			...escalation,
