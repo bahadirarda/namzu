@@ -2495,7 +2495,15 @@ export interface AgentSession {
 		name: string,
 		input: unknown,
 	) => Promise<
-		{ app?: string; apps?: string[]; consequence?: string; browserAsk?: string[] } | undefined
+		| {
+				app?: string
+				apps?: string[]
+				consequence?: string
+				browserAsk?: string[]
+				/** Every step names the window it works on. */
+				named?: true
+		  }
+		| undefined
 	>
 	send(messages: readonly Message[], opts?: SendOptions): AsyncIterable<AgentEvent>
 	/**
@@ -9535,11 +9543,23 @@ export async function createAgentSession(
 			const apps = await computerUseTool.appsOf(input)
 			const app = apps[0]
 			const consequence = computerUseTool.consequence(input)
+			// Every step says which window it works on, so the application is not a guess from
+			// whatever is in front: not a list of windows, not a picture of the whole display.
+			const shape = input as { type?: unknown; actions?: unknown } | null
+			const steps: readonly unknown[] =
+				shape?.type === 'batch' && Array.isArray(shape.actions) ? shape.actions : [input]
+			const named =
+				app !== undefined &&
+				steps.every((step) => {
+					const one = step as { type?: unknown; window_id?: unknown } | null
+					return typeof one?.window_id === 'string' || one?.type === 'focus_window_by_title'
+				})
 			return app || consequence
 				? {
 						...(app ? { app } : {}),
 						...(apps.length > 1 ? { apps } : {}),
 						...(consequence ? { consequence } : {}),
+						...(named ? { named: true as const } : {}),
 					}
 				: undefined
 		},

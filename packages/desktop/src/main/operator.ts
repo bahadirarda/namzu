@@ -12900,10 +12900,10 @@ export class Operator {
 			// The yes of a whole conversation is Namzu's to keep; the engine is told one plain yes,
 			// so its own "approve all" is never set by a question about an application.
 			if (answer.outcome === 'approve_all') {
-				this.grantsFor(sessionId).grant(
-					appRequest.apps,
-					appRequest.browser ? { browser: true } : undefined,
-				)
+				this.grantsFor(sessionId).grant(appRequest.apps, {
+					...(appRequest.browser ? { browser: true } : {}),
+					...(appRequest.look ? { look: true } : {}),
+				})
 				this.announceComputerApps(sessionId)
 			}
 			session.client.answer(
@@ -12915,7 +12915,7 @@ export class Operator {
 								answer.feedback ??
 								(appRequest.browser
 									? `The person said not now to clicking and typing in ${appRequest.apps.join(' and ')} for this action.`
-									: `The person did not allow Namzu to use ${appRequest.apps.join(' and ')} in this conversation.`),
+									: `The person did not allow Namzu to ${appRequest.look ? 'see or ' : ''}use ${appRequest.apps.join(' and ')} in this conversation.`),
 							declined: answer.note ? { note: answer.note } : {},
 						}
 					: { outcome: 'approve' },
@@ -13356,6 +13356,7 @@ export class Operator {
 							appRequest: {
 								apps: decision.apps,
 								...(decision.browser ? { browser: true as const } : {}),
+								...(decision.look ? { look: true as const } : {}),
 							},
 						}
 					: {}),

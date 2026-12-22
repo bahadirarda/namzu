@@ -56,7 +56,7 @@ export interface ApprovalCardModel {
 	/** The engine's question that needs the person's own answer: the real keyboard and mouse for a moment, or a browser window to click and type in. */
 	screenMoment?: { app: string; browser?: true }
 	/** The question whether Namzu may use these applications in this conversation. */
-	appAccess?: { apps: string[]; browser?: true }
+	appAccess?: { apps: string[]; browser?: true; look?: true }
 	/** A change to one of the person's settings: its name and the old and new value in Settings' words. */
 	settingChange?: { setting: string; from: string; to: string }
 	/** The start of a workflow: what it is, its steps and limits, and the script behind a disclosure. */
@@ -257,9 +257,12 @@ function palMessageTitle(call: Call, palNames?: ReadonlyMap<string, string>): st
 }
 
 /** What saying yes to an application lets happen, and for how long. */
-export function appAccessNote(apps: readonly string[]): string {
+export function appAccessNote(apps: readonly string[], look = false): string {
 	const them = apps.join(' and ')
-	return `Allow lets Namzu click, type and press keys in ${them} for the rest of this conversation without asking again. It still asks before steps it recognises as closing, deleting, sending or submitting, and is told to ask before it sends or deletes, but that is no guarantee. Access is to the whole application, every window in it. You can take it back from the conversation details. Allow once covers this step only.`
+	const lets = look
+		? `Allow lets Namzu look at your screen and click, type and press keys in ${them} for the rest of this conversation without asking again. Pictures and text of what it sees are sent to your model provider.`
+		: `Allow lets Namzu click, type and press keys in ${them} for the rest of this conversation without asking again.`
+	return `${lets} It still asks before steps it recognises as closing, deleting, sending or submitting, and is told to ask before it sends or deletes, but that is no guarantee. Access is to the whole application, every window in it. You can take it back from the conversation details.${look ? '' : ' Allow once covers this step only.'}`
 }
 
 export function buildApprovalCard(
@@ -269,12 +272,13 @@ export function buildApprovalCard(
 	if (permission.appRequest && permission.appRequest.apps.length > 0) {
 		const apps = permission.appRequest.apps
 		const browser = permission.appRequest.browser === true
+		const look = permission.appRequest.look === true
 		return {
 			kind: 'other',
 			title: browser
 				? `Let Namzu click and type in ${apps.join(' and ')} in this conversation?`
-				: `Allow Namzu to use ${apps.join(' and ')} in this conversation?`,
-			appAccess: browser ? { apps, browser: true } : { apps },
+				: `Allow Namzu to ${look ? 'see and ' : ''}use ${apps.join(' and ')} in this conversation?`,
+			appAccess: browser ? { apps, browser: true } : { apps, ...(look ? { look: true } : {}) },
 			previewMissing: false,
 			entries: [],
 			destructive: false,

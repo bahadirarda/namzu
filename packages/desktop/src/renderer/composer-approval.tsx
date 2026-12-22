@@ -939,7 +939,7 @@ export function ComposerApproval({
 					<p className="approval-note approval-consequence">
 						{browserApp
 							? browserWindowNote(appAccess.apps.join(' and '))
-							: appAccessNote(appAccess.apps)}
+							: appAccessNote(appAccess.apps, appAccess.look)}
 					</p>
 				)}
 				{model.others.length > 0 && (
@@ -1131,7 +1131,7 @@ export function ComposerApproval({
 										</button>
 									)
 								)}
-								{appAccess && !browserApp && (
+								{appAccess && !browserApp && !appAccess.look && (
 									<button
 										type="button"
 										className="approval-button"

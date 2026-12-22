@@ -20,7 +20,7 @@ export type ComputerDecision =
 	/** Every action is in an application this conversation allowed: answer yes without a card. */
 	| { kind: 'allow' }
 	/** Some application has not been allowed: ask once about it, not about each action. */
-	| { kind: 'ask-app'; apps: string[]; browser?: true }
+	| { kind: 'ask-app'; apps: string[]; browser?: true; look?: true }
 	/** Draw the ordinary card: the request holds something these grants do not cover. */
 	| { kind: 'ask' }
 
@@ -38,6 +38,8 @@ export class ComputerGrants {
 	private readonly used = new Map<string, string>()
 	/** Browsers the person allowed to be clicked and typed in, by the card that says so. */
 	private readonly browsers = new Set<string>()
+	/** Applications allowed by a card that said the screen is looked at as well. */
+	private readonly seen = new Set<string>()
 
 	/** `ownApps` names this application's own windows: the agent is never allowed to approve itself. */
 	constructor(private readonly ownApps: () => readonly string[]) {}
@@ -80,6 +82,7 @@ export class ComputerGrants {
 		const missing = new Map<string, string>()
 		// Browsers the engine itself will put its question about: asked once, in the browser's words.
 		const missingBrowsers = new Map<string, string>()
+		let look = false
 		for (const call of calls) {
 			if (call.name === SCREEN_MOMENT_TOOL) {
 				const raw = record(call.input) ? call.input.app : undefined
@@ -88,26 +91,39 @@ export class ComputerGrants {
 				continue
 			}
 			if (call.name !== COMPUTER_TOOL) return { kind: 'ask' }
-			// The agent said to ask every time (the first look at the screen), or the action itself
-			// closes, deletes, sends or submits: the person answers for that one.
-			if (call.alwaysAsk === true || call.computer?.consequence) return { kind: 'ask' }
+			// The first look at the screen, at a window the call itself names: one question covers
+			// seeing and using that application. A list of windows or the whole display keeps its own.
+			const first =
+				call.firstLook === true &&
+				call.computer?.named === true &&
+				!call.computer.browserAsk?.length
+			// The agent said to ask every time, or the action itself closes, deletes, sends or
+			// submits: the person answers for that one.
+			if ((call.alwaysAsk === true && !first) || call.computer?.consequence) return { kind: 'ask' }
 			// A batch can act in several applications; each needs its own yes.
 			const browserAsk = new Set((call.computer?.browserAsk ?? []).map(appKey))
 			for (const app of this.appsOf(call)) {
 				// Namzu's own window is not an application it may be allowed into: a click there
 				// could answer its own question.
-				if (this.own(app)) return { kind: 'ask' }
+				if (this.own(app) || (first && app === WHOLE_SCREEN)) return { kind: 'ask' }
 				if (browserAsk.has(appKey(app))) {
 					// An acting call the engine will ask about needs the browser's own yes; the plain
 					// yes that a look was given does not cover clicking and typing.
 					if (!this.browsers.has(appKey(app))) missingBrowsers.set(appKey(app), appLabel(app))
 					continue
 				}
-				if (this.granted.has(appKey(app))) continue
+				// A look is covered only where the card for this application said it would be.
+				if (this.granted.has(appKey(app)) && (!first || this.seen.has(appKey(app)))) continue
+				if (first) look = true
 				missing.set(appKey(app), appLabel(app))
 			}
 		}
-		if (missing.size > 0) return { kind: 'ask-app', apps: [...missing.values()] }
+		if (missing.size > 0)
+			return {
+				kind: 'ask-app',
+				apps: [...missing.values()],
+				...(look ? { look: true as const } : {}),
+			}
 		// One card per browser: the ordinary application card is not drawn for it as well.
 		if (missingBrowsers.size > 0)
 			return { kind: 'ask-app', apps: [...missingBrowsers.values()], browser: true }
@@ -119,11 +135,12 @@ export class ComputerGrants {
 	 * answered was the browser's (click and type in it), which also answers the engine's own
 	 * browser question for it.
 	 */
-	grant(apps: readonly string[], options: { browser?: boolean } = {}): void {
+	grant(apps: readonly string[], options: { browser?: boolean; look?: boolean } = {}): void {
 		for (const app of apps) {
 			this.granted.set(appKey(app), appLabel(app))
 			this.used.set(appKey(app), appLabel(app))
 			if (options.browser) this.browsers.add(appKey(app))
+			if (options.look) this.seen.add(appKey(app))
 		}
 	}
 
@@ -135,6 +152,7 @@ export class ComputerGrants {
 	/** The person took an application back. Returns whether it was allowed. */
 	revoke(app: string): boolean {
 		this.browsers.delete(appKey(app))
+		this.seen.delete(appKey(app))
 		return this.granted.delete(appKey(app))
 	}
 

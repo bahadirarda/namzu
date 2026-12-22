@@ -1037,7 +1037,12 @@ export interface PermissionView {
 	 * this conversation, instead of asking about one action. "Allow" (`approve_all`) allows them for
 	 * the conversation, "Allow once" (`approve`) answers this action only, and No refuses.
 	 */
-	appRequest?: { apps: string[]; browser?: true }
+	appRequest?: {
+		apps: string[]
+		browser?: true
+		/** The yes also covers looking at the screen, whose pictures go to the model provider. */
+		look?: true
+	}
 	/**
 	 * Set when a teammate or thread asks, not the conversation itself. `detached` means the question
 	 * is not part of a reply: it stays when the reply ends or is stopped, and "allow for this

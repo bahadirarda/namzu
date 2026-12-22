@@ -425,6 +425,13 @@ export class WorkingPill {
 					title: `Let Namzu click and type in ${apps.join(' and ')} in this conversation?`,
 					choices: ['allow', 'deny'],
 				}
+			// Looking is allowed for the conversation, so a card that covers it has no "once".
+			if (request.appRequest.look)
+				return {
+					requestId: request.id,
+					title: `Allow Namzu to see and use ${apps.join(' and ')} in this conversation?`,
+					choices: ['allow', 'deny'],
+				}
 			return {
 				requestId: request.id,
 				title: `Allow Namzu to use ${apps.join(' and ')} in this conversation?`,
