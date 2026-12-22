@@ -35,7 +35,12 @@ const panel: ControlBarApi = {
 	},
 	close: () => ipcRenderer.send('control-bar:close'),
 	draftPresence: (present, typing) =>
-		ipcRenderer.send('control-bar:draft-presence', present === true, typing === true),
+		ipcRenderer.send(
+			'control-bar:draft-presence',
+			present === true,
+			// Left out, it stays out: the main process then counts the draft itself as typing.
+			...(typing === undefined ? [] : [typing === true]),
+		),
 	keepDraft: (text) => ipcRenderer.send('control-bar:draft', text),
 	stop: () => ipcRenderer.send('control-bar:stop'),
 	resize: (height) => ipcRenderer.send('control-bar:resize', height),
