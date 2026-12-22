@@ -666,6 +666,8 @@ export interface SubagentRuntimeOptions {
 	readonly outsideRootAccess?: 'refuse' | 'review'
 	/** The parent's `QueryParams.outsideRootRefusal`. */
 	readonly outsideRootRefusal?: string
+	/** The parent's `QueryParams.outsideRootRefused`: a refusal chosen while a child runs. */
+	readonly outsideRootRefused?: () => boolean
 	/** The parent's `QueryParams.sandboxEscape`. */
 	readonly sandboxEscape?: 'refuse' | 'review'
 	/** A fresh drain cursor over the session's shared project-policy state. */
@@ -6497,6 +6499,7 @@ function buildDefinition(
 				...(contextSteps?.length ? { prepareStep: [...contextSteps] } : {}),
 				...(opts.outsideRootAccess ? { outsideRootAccess: opts.outsideRootAccess } : {}),
 				...(opts.outsideRootRefusal ? { outsideRootRefusal: opts.outsideRootRefusal } : {}),
+				...(opts.outsideRootRefused ? { outsideRootRefused: opts.outsideRootRefused } : {}),
 				...(opts.sandboxEscape ? { sandboxEscape: opts.sandboxEscape } : {}),
 				...(opts.paths ? { paths: opts.paths } : {}),
 			}

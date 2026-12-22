@@ -15,9 +15,10 @@ export function heldForTheTurn<T extends string>(read: () => T, strictestFirst: 
 		},
 		read: (): T => {
 			const now = read()
-			return held !== undefined && strictestFirst.indexOf(held) < strictestFirst.indexOf(now)
-				? held
-				: now
+			if (held === undefined) return now
+			// The strictest value seen so far stays: a tightening taken back waits too.
+			if (strictestFirst.indexOf(now) < strictestFirst.indexOf(held)) held = now
+			return held
 		},
 	}
 }

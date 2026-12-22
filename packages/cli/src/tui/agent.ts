@@ -4692,18 +4692,21 @@ export async function createAgentSession(
 		sandboxEscape === 'review' && (options.sandbox?.excludedCommands?.length ?? 0) > 0
 			? { sandboxExcludedCommands: options.sandbox?.excludedCommands }
 			: {}
-	// Read where it is spread into a turn, so a refusal chosen since this session began holds.
+	// The access is read where it is spread into a turn; `outsideRootRefused` is asked at every
+	// call, so a refusal chosen while a reply runs holds for the rest of it.
 	const escalation: {
 		readonly outsideRootAccess: 'refuse' | 'review'
 		readonly outsideRootRefusal?: string
+		readonly outsideRootRefused?: () => boolean
 		readonly sandboxEscape: 'refuse' | 'review'
 		readonly sandboxExcludedCommands?: readonly string[]
 	} = {
 		get outsideRootAccess(): 'refuse' | 'review' {
 			return outsideRootRefused() ? 'refuse' : 'review'
 		},
-		// Said only where the access above refuses.
+		// Said only where a path is refused.
 		outsideRootRefusal: OUTSIDE_ROOT_REFUSAL,
+		outsideRootRefused,
 		sandboxEscape,
 		...excludedCommands,
 	}
@@ -11895,6 +11898,8 @@ interface TurnParams {
 		readonly outsideRootAccess: 'refuse' | 'review'
 		/** See `QueryParams.outsideRootRefusal`. */
 		readonly outsideRootRefusal?: string
+		/** See `QueryParams.outsideRootRefused`. */
+		readonly outsideRootRefused?: () => boolean
 		readonly sandboxEscape: 'refuse' | 'review'
 		/** See `QueryParams.sandboxExcludedCommands`. */
 		readonly sandboxExcludedCommands?: readonly string[]

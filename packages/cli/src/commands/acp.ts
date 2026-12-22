@@ -2182,6 +2182,14 @@ export function createCliAcpRuntime(
 				const heldBrowserWindows =
 					capabilityOptions.readBrowserWindows &&
 					heldForTheTurn(capabilityOptions.readBrowserWindows, ['look', 'ask', 'act'])
+				const heldOutsideRoot = heldForTheTurn<'refuse' | 'ask'>(() => {
+					try {
+						return liveConfig().permissionSettings?.outsideRoot === 'refuse' ? 'refuse' : 'ask'
+					} catch {
+						// A config file that cannot be read just now changes nothing.
+						return 'ask'
+					}
+				}, ['refuse', 'ask'])
 				// The project this conversation is the Overview of, as the app last said, or nothing.
 				const overviewProjectOf = () => {
 					const context = runtimeOptions.projectContext?.()
@@ -2352,13 +2360,7 @@ export function createCliAcpRuntime(
 							return built
 						}
 					},
-					readOutsideRootRefused: () => {
-						try {
-							return liveConfig().permissionSettings?.outsideRoot === 'refuse'
-						} catch {
-							return false
-						}
-					},
+					readOutsideRootRefused: () => heldOutsideRoot.read() === 'refuse',
 					readCurrentRules: () => {
 						try {
 							const config = liveConfig()
@@ -2591,10 +2593,12 @@ export function createCliAcpRuntime(
 						begin: () => {
 							heldForeground?.begin()
 							heldBrowserWindows?.begin()
+							heldOutsideRoot.begin()
 						},
 						end: () => {
 							heldForeground?.end()
 							heldBrowserWindows?.end()
+							heldOutsideRoot.end()
 						},
 					},
 					turnOptions: turnOptionsFromConfig(projectCtx.config),

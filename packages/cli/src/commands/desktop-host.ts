@@ -1705,6 +1705,8 @@ export function createDesktopHostExtensions(
 		withState((state) => ownedSessionIn(params, state))
 	const ownedReadSession = (params: Record<string, unknown>) =>
 		withReadScope((state) => ownedSessionIn(params, state))
+	/** The newest allowance list received for each conversation, by what the request named. */
+	const latestAllows = new Map<unknown, symbol>()
 	const withAgents = <T>(
 		params: Record<string, unknown>,
 		method: 'list' | 'read' | 'stop' | 'send' | 'pause',
@@ -3659,10 +3661,14 @@ export function createDesktopHostExtensions(
 						if (Object.keys(params).some((key) => !['sessionId', 'allows'].includes(key)))
 							throw new Error('Keeping allowances accepts only sessionId and allows.')
 						const allows = readHeldAllows(params.allows, builtinCommandArguments())
-						;(runtime.holdAllows as NonNullable<CliAcpRuntime['holdAllows']>)(
-							await ownedSession(params),
-							allows,
-						)
+						// Each request carries the whole list, so only the last one received may land:
+						// finding the session takes a while, and a slow older list would bring back
+						// what a newer one took away.
+						const order = Symbol()
+						latestAllows.set(params.sessionId, order)
+						const sessionId = await ownedSession(params)
+						if (latestAllows.get(params.sessionId) === order)
+							(runtime.holdAllows as NonNullable<CliAcpRuntime['holdAllows']>)(sessionId, allows)
 						return { held: allows.length }
 					},
 				}

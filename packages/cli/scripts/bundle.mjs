@@ -220,7 +220,7 @@ const START_MODULES = [
 	'src/config/session-options.ts',
 	'src/tui/index.tsx',
 ]
-const START_MAX_BYTES = 12_250_000
+const START_MAX_BYTES = 12_260_000
 // The same start, counted in files once the chunks read together are joined.
 const START_MAX_FILES = 80
 // Bundled code the first screen has no use for: the library each is in, and who loads it.

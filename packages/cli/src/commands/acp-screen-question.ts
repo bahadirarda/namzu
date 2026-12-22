@@ -53,7 +53,13 @@ export function questionsOverPermission(
 			],
 		}).then(
 			(outcome): QuestionAnswer => {
-				if (outcome.kind !== 'reject') return { kind: 'answer', selectedOptionIds: ['allow'] }
+				if (outcome.kind !== 'reject') {
+					// The client gave this yes by itself, for this once (Full access): the person was
+					// not asked, so it must not stay as their yes for the conversation.
+					const once =
+						browser !== undefined && outcome.kind === 'approve' && outcome.screenOnce === true
+					return { kind: 'answer', selectedOptionIds: [once ? 'allow-once' : 'allow'] }
+				}
 				// Desktop sends this feedback when it could not present the card.
 				if (
 					!outcome.declined &&
