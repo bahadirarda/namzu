@@ -60,18 +60,12 @@ export function updateAnnouncement(previous: UpdateState, next: UpdateState): st
 	}
 }
 
-export type UpdateDialogAction = 'download' | 'restart' | 'retry' | 'later' | 'close'
-
+/** The one window over the app: a restart that has started and cannot be taken back. */
 export interface UpdateDialogModel {
 	title: string
 	body: string
-	/** Plain-language reasons a restart is waiting. */
-	reasons: string[]
-	/** `value` null is an indeterminate bar; no install percentage is ever invented. */
-	progress?: { value: number | null; text: string }
-	actions: UpdateDialogAction[]
-	/** Escape and the backdrop close it, except while the installer is taking over. */
-	dismissible: boolean
+	/** An endless bar; no percentage is ever invented. */
+	progress: { value: null; text: string }
 }
 
 /** What a restart is waiting for, in the words of the first thing in the way. */
@@ -112,46 +106,13 @@ export function waitingBody(waiting: readonly UpdateBlocker[], inSettings = fals
 	return first ? waitingFor[first] : 'Restarts when the work in the way is done'
 }
 
-const restartBody = 'Namzu will restart when installation finishes.'
-
+/** Only a restart under way opens a window. Everything before it is the notice. */
 export function updateDialogModel(state: UpdateState): UpdateDialogModel | undefined {
-	switch (state.status) {
-		case 'available':
-			return {
-				title: 'Update available',
-				body: `Version ${state.version} is available. Download it now, then restart when you are ready.`,
-				reasons: [],
-				actions: ['download', 'later'],
-				dismissible: true,
-			}
-		case 'downloading':
-			return {
-				title: 'Downloading update',
-				body: 'Namzu will offer to restart when the download finishes.',
-				reasons: [],
-				progress: { value: state.percent, text: `${state.percent}%` },
-				actions: ['close'],
-				dismissible: true,
-			}
-		// A ready update is not a dialog: it interrupts nothing. See `updateBannerModel`.
-		case 'ready':
-			return undefined
-		case 'installing':
-			// The versioned layout only switches folders: a small line, never a window (see `updateBannerModel`).
-			if (state.phase === 'restarting') return undefined
-			return {
-				title: 'Installing update',
-				body: `Namzu closes while the update installs. ${restartBody}`,
-				reasons: [],
-				progress: {
-					value: null,
-					text: state.phase === 'preparing' ? 'Preparing…' : 'Installing…',
-				},
-				actions: [],
-				dismissible: false,
-			}
-		default:
-			return undefined
+	if (state.status !== 'installing') return undefined
+	return {
+		title: 'Restarting to update',
+		body: 'Namzu closes and opens again when this is done.',
+		progress: { value: null, text: 'Restarting…' },
 	}
 }
 
@@ -162,9 +123,17 @@ export type UpdateBannerAction =
 	| 'close-copies'
 	| 'cancel'
 	| 'check'
+	| 'dismiss'
 
 export interface UpdateBannerModel {
-	kind: 'available' | 'downloading' | 'ready' | 'waiting' | 'failed' | 'download-failed'
+	kind:
+		| 'available'
+		| 'downloading'
+		| 'ready'
+		| 'waiting'
+		| 'failed'
+		| 'download-failed'
+		| 'rolled-back'
 	/** The notice's one line, or its title when it has more. */
 	text: string
 	/** A second line: why it waits, or why it did not happen. */
@@ -191,6 +160,14 @@ export function updateBannerModel(
 	options: { inSettings?: boolean } = {},
 ): UpdateBannerModel | undefined {
 	switch (state.status) {
+		case 'idle':
+			if (!state.rolledBack) return undefined
+			return {
+				kind: 'rolled-back',
+				text: 'Update didn’t start',
+				detail: `${versionName(state.rolledBack)} didn’t start, so you still have this version.`,
+				actions: ['dismiss'],
+			}
 		case 'available':
 			return {
 				kind: 'available',

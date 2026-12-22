@@ -185,7 +185,10 @@ export const checkIntervalMs = 4 * 60 * 60_000
 export const idleRetryMs = 3_000
 /** The installer takes over within this long of the hand-over, or the app starts itself again. */
 export const handoverGuardMs = 10_000
-/** A restart that switches the version takes about a second at most; only a slower one shows its line. */
+/**
+ * How long a restart that only switches the version once ran before anything was said. The screens
+ * now say it at once; the number stays for the code that still reads it.
+ */
 export const restartNoticeMs = 1_000
 
 /**
@@ -245,8 +248,7 @@ export function uiBlockers(reports: Iterable<UpdateUiBusy>): UpdateBlocker[] {
  * Shown when the versioned layout could not switch to the new version at Restart: nothing ran an
  * installer, the old version is back, and the start after this one tries again.
  */
-export const layoutApplyFailed =
-	'The update is ready but could not be applied. Namzu will try again the next time it starts.'
+export const layoutApplyFailed = 'It will be tried again the next time Namzu starts.'
 
 /** Shown when the download that a restart needed again did not arrive. */
 export const downloadAgainFailed =
@@ -254,7 +256,7 @@ export const downloadAgainFailed =
 
 /** Shown when the installer ran after the app quit and the old version is still the one running. */
 export const installerLeftOldFiles =
-	'Couldn’t update Namzu. Your current version is still in place and nothing was changed. Press Try again; if it keeps failing, restart Windows first.'
+	'Your current version is unchanged. If it fails again, restart Windows first.'
 
 /**
  * Shown when the versioned layout had a switch that did not happen and nothing says who held it
@@ -262,7 +264,7 @@ export const installerLeftOldFiles =
  * file, so it does not tell the person to close windows.
  */
 export const layoutSwitchNotDone =
-	'Couldn’t update Namzu. The old version was still running when the new one was due to start, so the switch did not happen and nothing was changed. Quit Namzu completely (also from the tray), start it again, then press Try again.'
+	'Namzu was still running. Quit it fully, also from the tray, start it and try again.'
 
 export interface UpdateControllerOptions {
 	/** Read lazily: electron-updater is touched only when updates are enabled. */
@@ -329,6 +331,8 @@ export interface UpdateControllerOptions {
 	 * quit and the old version is still the one running. The update is offered again.
 	 */
 	failedAttempt?: { to: string; message?: string; closable?: boolean }
+	/** The last switch was to this version, which did not start: said once, until put away. */
+	rolledBack?: string
 	broadcast: (state: UpdateState) => void
 	/** Read each time an update is found; absent means download on its own. */
 	autoDownload?: () => boolean
@@ -380,7 +384,8 @@ export class UpdateController {
 	private readonly seenFailures = new WeakSet<object>()
 	/** The staging of the downloaded copy while it runs: Restart waits for it instead of racing it. */
 	private stagePromise?: Promise<void>
-	private restartNoticeTimer?: ReturnType<typeof setTimeout>
+	/** The version that did not start, while its line is still to be read. */
+	private rolledBack?: string
 	/** namzu-updater is running for the staged copy; the library's install on quit is off. */
 	private helperStarted = false
 	private handoverTimer?: ReturnType<typeof setTimeout>
@@ -389,7 +394,10 @@ export class UpdateController {
 	private quitPrepared = false
 
 	constructor(private readonly options: UpdateControllerOptions) {
-		this.current = { status: options.enabled ? 'idle' : 'disabled' }
+		this.rolledBack = options.enabled ? options.rolledBack : undefined
+		this.current = options.enabled
+			? { status: 'idle', ...(this.rolledBack ? { rolledBack: this.rolledBack } : {}) }
+			: { status: 'disabled' }
 		const failed = options.enabled ? options.failedAttempt : undefined
 		if (failed) {
 			this.needsFetch = true
@@ -417,6 +425,7 @@ export class UpdateController {
 	holdsUpdateFiles(): boolean {
 		return (
 			this.staging ||
+			this.installing ||
 			this.current.status === 'downloading' ||
 			(this.current.status === 'ready' && this.downloadedFile !== undefined)
 		)
@@ -445,6 +454,8 @@ export class UpdateController {
 	}
 
 	private offer(version: string): void {
+		// Another version takes the place of the line about the one that did not start.
+		this.rolledBack = undefined
 		const held = this.options.held?.()
 		this.set({ status: 'available', version, ...(held ? { held } : {}) })
 	}
@@ -787,19 +798,23 @@ export class UpdateController {
 		}
 	}
 
-	/** Don't restart: forget the request. The update stays ready. */
+	/** Don't restart: forget the request, the update stays ready. Also puts the rolled-back line away. */
 	cancel(): void {
 		if (this.installing) return
 		this.request = undefined
 		this.clearIdleTimer()
 		const state = this.current
+		if (state.status === 'idle' && state.rolledBack) {
+			this.rolledBack = undefined
+			this.set({ status: 'idle' })
+			return
+		}
 		if (state.status === 'ready' && (state.waiting || state.error))
 			this.set({ status: 'ready', version: state.version })
 	}
 
 	dispose(): void {
 		clearTimeout(this.handoverTimer)
-		this.clearRestartNotice()
 		this.schedule?.stop()
 		this.clearIdleTimer()
 	}
@@ -1114,7 +1129,10 @@ export class UpdateController {
 		const state = this.current
 		const status = state.status
 		if (status === 'installing') {
-			this.installerFailed(error)
+			// The versioned layout has no installer to give up on: the restart goes on and ends by
+			// itself, so a late failure of the updater is only written down.
+			if (this.options.layout) this.options.record('update_failed', { stage: status, error })
+			else this.installerFailed(error)
 			return
 		}
 		this.options.record('update_failed', { stage: status, error })
@@ -1142,33 +1160,25 @@ export class UpdateController {
 	}
 
 	/**
-	 * What the screens say while Restart works. The installer path says "preparing" and "installing"
-	 * in a dialog; the layout only switches a folder, so it says nothing unless that takes longer
-	 * than a moment, and then one small line.
+	 * What the screens say while Restart works, from the moment nothing can take it back. The
+	 * installer path has two phases; the versioned layout only switches a folder.
 	 */
 	private showPhase(version: string, phase: 'preparing' | 'installing'): void {
-		if (!this.options.layout) {
-			this.set({ status: 'installing', version, phase })
-			return
-		}
-		if (phase !== 'preparing' || this.restartNoticeTimer) return
-		this.restartNoticeTimer = setTimeout(() => {
-			this.restartNoticeTimer = undefined
-			if (this.installing) this.set({ status: 'installing', version, phase: 'restarting' })
-		}, restartNoticeMs)
-		this.restartNoticeTimer.unref?.()
-	}
-
-	private clearRestartNotice(): void {
-		clearTimeout(this.restartNoticeTimer)
-		this.restartNoticeTimer = undefined
+		const shown = this.options.layout ? 'restarting' : phase
+		const state = this.current
+		if (state.status === 'installing' && state.phase === shown) return
+		this.set({ status: 'installing', version, phase: shown })
 	}
 
 	private set(next: UpdateState): void {
-		if (next.status !== 'installing') this.clearRestartNotice()
-		// Every ready state says whether the copy is staged, whoever built it.
+		// Every ready state says whether the copy is staged, whoever built it, and every idle one
+		// whether a version that did not start is still to be said.
 		const state: UpdateState =
-			next.status === 'ready' && next.staged === undefined ? { ...next, staged: this.staged } : next
+			next.status === 'ready' && next.staged === undefined
+				? { ...next, staged: this.staged }
+				: next.status === 'idle' && this.rolledBack
+					? { ...next, rolledBack: this.rolledBack }
+					: next
 		this.current = state
 		this.syncQuitInstall()
 		this.options.broadcast(state)

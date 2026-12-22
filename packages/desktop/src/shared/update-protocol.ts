@@ -21,7 +21,8 @@ export type UpdateBlocker =
  */
 export type UpdateState =
 	| { status: 'disabled' }
-	| { status: 'idle' }
+	/** `rolledBack`: this version was started and failed, so the one before it runs again. */
+	| { status: 'idle'; rolledBack?: string }
 	| { status: 'checking' }
 	/** Found, not downloaded: nothing starts it until the person asks. `held` says why. */
 	| { status: 'available'; version: string; held?: 'metered' | 'off' }

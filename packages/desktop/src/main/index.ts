@@ -5388,6 +5388,13 @@ const layoutRuntime =
 		: undefined
 // A normal quit before the trial ended is not a failed start (a crash never reaches this event).
 if (layoutRuntime) app.on('will-quit', () => layoutRuntime.onQuit())
+// A version that started and failed was rolled back by the launcher: that is said once, and it is
+// not an update to try again.
+const rolledBackAttempt =
+	lastUpdateOutcome === 'failed' &&
+	lastUpdateAttempt !== undefined &&
+	layoutRuntime?.failedVersions().includes(lastUpdateAttempt.to) === true
+if (rolledBackAttempt) clearUpdateAttempt(updateAttemptDir)
 // Who kept the last switch from happening: the app's own finding, or the launcher's note.
 const lastHolders: Holder[] =
 	lastUpdateAttempt?.holders ??
@@ -5395,12 +5402,15 @@ const lastHolders: Holder[] =
 		? readBlockedNote(layoutRuntime.layout.root, lastUpdateAttempt.at)
 		: [])
 let layoutNotice: string | undefined
+let rolledBackVersion: string | undefined
 for (const note of layoutRuntime?.takeNotes() ?? []) {
 	diagnostics.record('update_result', {
 		detail: `${note.kind} ${note.version}: ${note.text}`,
 		severity: note.kind === 'rolled-back' ? 'warn' : 'info',
 	})
-	layoutNotice = note.text
+	if (note.kind === 'rolled-back') rolledBackVersion = note.version
+	// Of several notes the rolled-back one is the one kept beside the version.
+	if (note.kind === 'rolled-back' || !rolledBackVersion) layoutNotice = note.text
 }
 // A versioned install always knows its feed (app-update.yml, else the built-in one); only an
 // unpackaged copy, a portable one or an old-style install without a feed stays off, and says why.
@@ -5582,8 +5592,9 @@ const updates = new UpdateController({
 				}
 			: undefined,
 	quit: () => app.quit(),
+	rolledBack: rolledBackVersion,
 	failedAttempt:
-		lastUpdateOutcome === 'failed' && lastUpdateAttempt
+		lastUpdateOutcome === 'failed' && lastUpdateAttempt && !rolledBackAttempt
 			? {
 					to: lastUpdateAttempt.to,
 					// The helper's line says why, and what was kept; failing that, who held the switch.

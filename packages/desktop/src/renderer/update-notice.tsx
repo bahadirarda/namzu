@@ -67,6 +67,7 @@ export function UpdateNotice({
 		'close-copies': () => press(controls.onCloseCopies),
 		cancel: () => controls.onCancel?.(),
 		check: () => controls.onCheck(),
+		dismiss: () => controls.onDismiss?.(),
 	}
 	// Found, downloading and ready are one row that is itself the button.
 	const single =
@@ -141,6 +142,7 @@ const actionLabel: Record<UpdateBannerAction, string> = {
 	'close-copies': 'Close the other copy and update',
 	cancel: 'Don’t restart',
 	check: 'Try again',
+	dismiss: 'Dismiss',
 }
 
 /**

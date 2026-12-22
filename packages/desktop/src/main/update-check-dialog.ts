@@ -7,7 +7,8 @@ export type AppCheckAnswer =
 	| { kind: 'ready'; version: string; error?: string }
 	| { kind: 'waiting'; version: string }
 	| { kind: 'installing' }
-	| { kind: 'nothing' }
+	/** `rolledBack`: the newest version was tried and did not start. */
+	| { kind: 'nothing'; rolledBack?: string }
 	| { kind: 'failed'; message: string }
 
 /** What it learned about the programs Namzu works with. */
@@ -45,6 +46,8 @@ export function appCheckAnswer(state: UpdateState): AppCheckAnswer {
 			return { kind: 'installing' }
 		case 'error':
 			return { kind: 'failed', message: state.message }
+		case 'idle':
+			return { kind: 'nothing', ...(state.rolledBack ? { rolledBack: state.rolledBack } : {}) }
 		default:
 			return { kind: 'nothing' }
 	}
@@ -153,7 +156,9 @@ export function updateCheckDialog(
 		case 'nothing':
 			return dialog(
 				programs.behind.length ? 'No Namzu update found' : 'No updates found',
-				`You have Namzu ${currentVersion}.`,
+				app.rolledBack
+					? `${named(app.rolledBack)} didn’t start, so you still have Namzu ${currentVersion}.`
+					: `You have Namzu ${currentVersion}.`,
 				undefined,
 				'OK',
 			)

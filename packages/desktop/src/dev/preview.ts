@@ -865,7 +865,8 @@ const previewUpdates: Record<string, UpdateState> = {
 		message: 'Couldn’t reach the update server. Check your connection and try again.',
 		step: 'check',
 	},
-	installing: { status: 'installing', version: previewVersion, phase: 'preparing' },
+	installing: { status: 'installing', version: previewVersion, phase: 'restarting' },
+	'rolled-back': { status: 'idle', rolledBack: previewVersion },
 	disabled: { status: 'disabled' },
 }
 let updateStateValue: UpdateState = previewUpdates[updateStart ?? ''] ?? { status: 'idle' }
@@ -1746,6 +1747,7 @@ const api: DesktopApi = {
 		return { ok: true }
 	},
 	cancelUpdateInstall: async () => {
+		if (updateStateValue.status === 'idle') setPreviewUpdate({ status: 'idle' })
 		if (updateStateValue.status === 'ready')
 			setPreviewUpdate({ status: 'ready', version: updateStateValue.version })
 	},

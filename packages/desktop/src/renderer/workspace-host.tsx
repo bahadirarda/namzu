@@ -10,7 +10,7 @@ import { rememberConversation, splitTerminalGroup } from './terminal-group.js'
 import { terminalApi, terminalSessions } from './terminal-registry.js'
 import { useTerminalTabs } from './terminal-store.js'
 import { UpdateDialog } from './update-dialog.js'
-import { type UpdateControls, type UpdateDialogAction, updateDialogModel } from './update-model.js'
+import type { UpdateControls } from './update-model.js'
 import { EngineDeliveryContext, useEngineDeliveryController } from './use-engine-delivery.js'
 import { EngineUpdatesContext, useEngineUpdatesController } from './use-engine-updates.js'
 import { useUpdateBusyReporter, useUpdateState } from './use-update.js'
@@ -77,20 +77,7 @@ export function WorkspaceHost() {
 	const updateState = useUpdateState(api)
 	const engineUpdates = useEngineUpdatesController(api, report)
 	const engineDelivery = useEngineDeliveryController(api)
-	const [updateOpen, setUpdateOpen] = useState(false)
-	const updateDialogShown = updateOpen || updateState.status === 'installing'
-	useEffect(() => {
-		if (!updateDialogModel(updateState)) setUpdateOpen(false)
-	}, [updateState])
 	useUpdateBusyReporter(api, updateState.status !== 'disabled')
-	const updateAction = (action: UpdateDialogAction) => {
-		if (action === 'restart' || action === 'retry') void api.installUpdate?.().catch(report)
-		else if (action === 'download') void api.downloadUpdate?.().catch(report)
-		else if (action === 'later') {
-			void api.cancelUpdateInstall?.().catch(report)
-			setUpdateOpen(false)
-		} else setUpdateOpen(false)
-	}
 	const restart = (options?: { closeCopies: boolean }) => api.installUpdate?.(options).catch(report)
 	const cancelRestart = () => void api.cancelUpdateInstall?.().catch(report)
 	const update: UpdateControls | undefined =
@@ -98,7 +85,8 @@ export function WorkspaceHost() {
 			? undefined
 			: {
 					state: updateState,
-					onOpen: () => setUpdateOpen(true),
+					// Nothing opens on its own: a restart is the one thing left to ask for.
+					onOpen: () => void restart(),
 					onRestart: () => restart(),
 					onRetry: () => restart(),
 					onCloseCopies: () => restart({ closeCopies: true }),
@@ -537,14 +525,10 @@ export function WorkspaceHost() {
 					/>
 				)}
 			</div>
-			{updateDialogShown && (
+			{updateState.status === 'installing' && (
 				<UpdateDialog
 					state={updateState}
-					onAction={updateAction}
-					onClose={() => setUpdateOpen(false)}
-					returnFocus={() =>
-						document.querySelector<HTMLElement>('.navigation-rail [aria-label="Settings"]')
-					}
+					returnFocus={() => document.querySelector<HTMLElement>('.composer-input')}
 				/>
 			)}
 		</div>

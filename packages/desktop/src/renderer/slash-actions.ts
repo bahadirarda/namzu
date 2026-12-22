@@ -78,7 +78,10 @@ export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
 	def('new', 'Start a new conversation', false, { aliases: ['clear'] }),
 	def('archive', 'Archive this conversation', true),
 	// Spelled as keywords: "/release notes". The id stays a code name, not a spelling.
-	{ ...def('release-notes', 'See what changed in this version', false), name: 'release notes' },
+	{
+		...def('release-notes', 'See the version and check for updates', false),
+		name: 'release notes',
+	},
 	// Spelled as keywords too: "/skills new". Nothing is saved without a card the person answers.
 	{
 		...def(
