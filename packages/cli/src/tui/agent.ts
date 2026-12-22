@@ -1927,6 +1927,8 @@ export interface AgentSession {
 	readonly pluginSkillDirs?: readonly {
 		readonly plugin: string
 		readonly dir: string
+		/** The plugin's own folder, for `${NAMZU_PLUGIN_ROOT}` in a skill's text. */
+		readonly root?: string
 		readonly commonLayout?: boolean
 	}[]
 	readonly webSearchSummary?: string

@@ -251,7 +251,9 @@ async function viewPr(run: RunCommand, cwd: string, checks: boolean): Promise<Pr
 		answer = await ask(PR_CHECK_FIELDS)
 	} catch (error) {
 		const said = String((error as { stderr?: unknown } | null)?.stderr ?? '')
-		if (classifyFailure(error) !== 'other' || !FIELDS_REFUSED.test(said)) throw error
+		// A rate limit is also a GraphQL answer, and a second question would only spend more of it.
+		if (classifyFailure(error) !== 'other' || /rate limit/iu.test(said)) throw error
+		if (!FIELDS_REFUSED.test(said)) throw error
 		return parsePrView((await ask(PR_FIELDS)).stdout)
 	}
 	const info = parsePrView(answer.stdout)

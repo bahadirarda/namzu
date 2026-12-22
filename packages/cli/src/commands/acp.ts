@@ -669,6 +669,8 @@ function askerRootsOf(
 }
 
 interface AcpRuntimeRecord {
+	/** The command and skill folders read again after the person turned a plugin on. */
+	pluginFolders?: Pick<AgentSession, 'pluginCommandDirs' | 'pluginSkillDirs'>
 	pluginMcpRetries?: Set<string>
 	mcpRetries?: Map<string, McpServerSpec>
 	stopProjectMcpReview?: () => void
@@ -2256,6 +2258,17 @@ export function createCliAcpRuntime(
 						return 'ask'
 					}
 				}, ['refuse', 'ask'])
+				// The denied applications of the reply that is running: a name added applies at once, one
+				// taken off from the next message, also for a conversation that is never built again.
+				const savedDeniedApps = (): readonly string[] | undefined => {
+					try {
+						return liveConfig().computerUse?.deniedApps ?? []
+					} catch {
+						// A config file that cannot be read just now takes no name off the list.
+						return undefined
+					}
+				}
+				let deniedApps: readonly string[] = projectCtx.config.computerUse?.deniedApps ?? []
 				// The project this conversation is the Overview of, as the app last said, or nothing.
 				const overviewProjectOf = () => {
 					const context = runtimeOptions.projectContext?.()
@@ -2415,16 +2428,9 @@ export function createCliAcpRuntime(
 					rules: browserSites
 						? withBrowserSiteRules(permissions.rules, browserSites.rules)
 						: permissions.rules,
-					// A name added to the denied applications is refused at once; one taken off, when the
-					// conversation is next built.
 					readDeniedComputerApps: () => {
-						const built = projectCtx.config.computerUse?.deniedApps ?? []
-						try {
-							return [...new Set([...built, ...(liveConfig().computerUse?.deniedApps ?? [])])]
-						} catch {
-							// A config file that cannot be read just now takes no name off the list.
-							return built
-						}
+						deniedApps = [...new Set([...deniedApps, ...(savedDeniedApps() ?? [])])]
+						return [...deniedApps]
 					},
 					readOutsideRootRefused: () => heldOutsideRoot.read() === 'refuse',
 					readCurrentRules: () => {
@@ -2653,6 +2659,7 @@ export function createCliAcpRuntime(
 							heldForeground?.begin()
 							heldBrowserWindows?.begin()
 							heldOutsideRoot.begin()
+							deniedApps = savedDeniedApps() ?? deniedApps
 						},
 						end: () => {
 							heldForeground?.end()
@@ -2913,14 +2920,24 @@ export function createCliAcpRuntime(
 	/** The plugins' command and skill folders a conversation still has on. */
 	function pluginSourcesOn(
 		session: Partial<Pick<AgentSession, 'plugins' | 'pluginCommandDirs' | 'pluginSkillDirs'>>,
+		later?: AcpRuntimeRecord['pluginFolders'],
 	) {
 		const off = new Set<string>()
 		for (const plugin of session.plugins?.list() ?? [])
 			if (plugin.status !== 'enabled') off.add(plugin.name)
 		const on = (source: { readonly plugin: string }) => !off.has(source.plugin)
+		// A plugin that was off when the conversation started is only in what was read later.
+		const once = <T extends { readonly plugin: string; readonly dir: string; only?: string }>(
+			first: readonly T[] = [],
+			then: readonly T[] = [],
+		) => [
+			...new Map(
+				[...first, ...then].map((item) => [`${item.plugin}\n${item.dir}\n${item.only}`, item]),
+			).values(),
+		]
 		return {
-			pluginCommandDirs: session.pluginCommandDirs?.filter(on) ?? [],
-			pluginSkillDirs: session.pluginSkillDirs?.filter(on) ?? [],
+			pluginCommandDirs: once(session.pluginCommandDirs, later?.pluginCommandDirs).filter(on),
+			pluginSkillDirs: once(session.pluginSkillDirs, later?.pluginSkillDirs).filter(on),
 		}
 	}
 
@@ -3405,7 +3422,7 @@ export function createCliAcpRuntime(
 						commands: await conversationCommands({
 							cwd: record.cwd,
 							skills: record.skillsConfig,
-							...pluginSourcesOn(record.session),
+							...pluginSourcesOn(record.session, record.pluginFolders),
 						}),
 						session: record.session,
 						mode: () => turn.mode,
@@ -3742,6 +3759,9 @@ export function createCliAcpRuntime(
 			try {
 				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
 					await retryPluginMcpServers(record)
+				// As on a message: what is missing is said once a plugin's server has had its say.
+				if (!record.ownedPal && showsMissingToolServers())
+					await waitForOperation(record.session.pluginsSettled?.() ?? Promise.resolve(), signal)
 				let stopReason: string | undefined
 				let failureMessage: string | undefined
 				const undoNote = undoNotes.get(sessionId)?.join('\n\n')
@@ -4912,6 +4932,7 @@ export function createCliAcpRuntime(
 							pluginCommandDirs: files?.commands ?? [],
 							pluginSkillDirs: files?.skills ?? [],
 						},
+						record?.pluginFolders,
 					),
 				}),
 			)
@@ -5071,6 +5092,18 @@ export function createCliAcpRuntime(
 							{ cause: error },
 						)
 					}
+				}
+				if (enabled) {
+					const { config } = deps.resolveProjectContext(bootstrapCtx, record.cwd)
+					const files = await readPluginFileSources({
+						config: config.plugins,
+						cwd: record.cwd,
+					}).catch(() => undefined)
+					if (files)
+						record.pluginFolders = {
+							pluginCommandDirs: files.commands,
+							pluginSkillDirs: files.skills,
+						}
 				}
 				return await (deps.readPlugins ?? readPluginInventory)({
 					cwd: record.cwd,

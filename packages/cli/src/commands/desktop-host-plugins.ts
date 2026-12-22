@@ -1395,8 +1395,9 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 				currentEnabledAnswer({ home, cwd: effectiveCwd(), projectTrusted: trusted() }, id)
 			let changed = false
 			let answer: ReturnType<typeof answered>
+			const previous = own.enabledPlugins.get(id)
 			try {
-				if (own.enabledPlugins.get(id) !== record.enabled) {
+				if (previous !== record.enabled) {
 					setEnabledPlugin(path, home, id, record.enabled)
 					changed = true
 				}
@@ -1404,12 +1405,18 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 				// This computer's file for the folder outranks the others, so a yes or no left there
 				// would still decide and the switch would not mean what it says. Write it there too.
 				if (answer.on !== record.enabled && scope !== 'local') {
-					setEnabledPlugin(
-						recordLayerPath('local', { home, cwd: effectiveCwd() }),
-						home,
-						id,
-						record.enabled,
-					)
+					try {
+						setEnabledPlugin(
+							recordLayerPath('local', { home, cwd: effectiveCwd() }),
+							home,
+							id,
+							record.enabled,
+						)
+					} catch (error) {
+						// Half a change is none: the first file goes back to what it said.
+						if (changed) setEnabledPlugin(path, home, id, previous)
+						throw error
+					}
 					changed = true
 					answer = answered()
 				}

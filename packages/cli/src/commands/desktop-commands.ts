@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 
-import { InlineShellError } from '@namzu/sdk'
+import { InlineShellError, expandPluginRootText } from '@namzu/sdk'
 
 import { redactSecrets } from '../agents-screen/redact.js'
 import type { SkillsConfig } from '../config/schema.js'
@@ -107,6 +107,10 @@ function pluginSkillCommands(
 		return [
 			{
 				...command,
+				// As the session's own loading of the skill does.
+				...(source.root !== undefined && command.template
+					? { template: expandPluginRootText(command.template, source.root) }
+					: {}),
 				shellOrigin: 'plugin' as const,
 				...(source.commonLayout ? { commonLayout: true as const } : {}),
 			},

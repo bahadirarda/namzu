@@ -24,7 +24,7 @@ import { cliLogger } from '../../logging.js'
 import { type PluginRemoteServer, remoteServersOfPlugin } from '../mcp/plugin-remote.js'
 import { resolveNamzuHome } from '../state/home.js'
 import { isTrusted } from '../trust/store.js'
-import { recordLayerPath, setEnabledPlugin } from './enabled-records.js'
+import { readRecordLayer, recordLayerPath, setEnabledPlugin } from './enabled-records.js'
 import { listMarkdownNames, resolvePluginFileDirs } from './files.js'
 import { type SessionHookActivity, createSessionHookActivity } from './hook-activity.js'
 import {
@@ -778,12 +778,11 @@ export async function createCliPluginRuntime(
 				// install, this computer's file for the folder otherwise, so a shared
 				// file is never edited by a toggle.
 				const layer = from.scope === 'user' ? 'user' : 'local'
-				setEnabledPlugin(
-					recordLayerPath(layer, { home: userRoot, cwd }),
-					userRoot,
-					from.id,
-					enabled,
-				)
+				const path = recordLayerPath(layer, { home: userRoot, cwd })
+				const before = readRecordLayer(path)
+				const previous =
+					before.state === 'unreadable' ? undefined : before.enabledPlugins.get(from.id)
+				setEnabledPlugin(path, userRoot, from.id, enabled)
 				// This computer's file for the folder outranks the shared and the user
 				// file, so a yes or no left there still decides: write it there too.
 				if (
@@ -791,12 +790,18 @@ export async function createCliPluginRuntime(
 					currentEnabledAnswer({ home: userRoot, cwd, projectTrusted: folderIsTrusted() }, from.id)
 						.on !== enabled
 				) {
-					setEnabledPlugin(
-						recordLayerPath('local', { home: userRoot, cwd }),
-						userRoot,
-						from.id,
-						enabled,
-					)
+					try {
+						setEnabledPlugin(
+							recordLayerPath('local', { home: userRoot, cwd }),
+							userRoot,
+							from.id,
+							enabled,
+						)
+					} catch (error) {
+						// Half a change is none: the first file goes back to what it said.
+						setEnabledPlugin(path, userRoot, from.id, previous)
+						throw error
+					}
 				}
 				return
 			}
