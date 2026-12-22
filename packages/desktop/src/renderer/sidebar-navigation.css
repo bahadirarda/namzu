@@ -141,12 +141,6 @@
 	min-width: var(--frame-row-action);
 	min-height: var(--frame-row-action);
 }
-.sidebar-section-head .sidebar-open-project {
-	width: var(--frame-row-action);
-	height: var(--frame-row-action);
-	min-width: var(--frame-row-action);
-	min-height: var(--frame-row-action);
-}
 .sidebar-project-heading .project-row:hover,
 .sidebar-project-heading .project-row[aria-current] {
 	background: transparent;
@@ -548,8 +542,7 @@
 .sidebar-section-heading {
 	justify-content: space-between;
 }
-.sidebar-section-heading .sidebar-add-project,
-.sidebar-section-heading .sidebar-open-project {
+.sidebar-section-heading .sidebar-add-project {
 	flex: none;
 	color: var(--sidebar-muted-foreground);
 }
@@ -666,7 +659,7 @@
 	font-size: var(--text-caption);
 }
 
-/* A project made in the app shows its own icon on a small square tile where a folder shows the folder glyph. */
+/* A project with an icon of its own, or with no folder of the person's, shows it on a small square tile. */
 .sidebar-project-tile {
 	display: grid;
 	place-items: center;

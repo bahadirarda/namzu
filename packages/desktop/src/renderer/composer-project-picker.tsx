@@ -79,7 +79,7 @@ export function ComposerProjectPicker({
 	const control = (
 		<ComposerControl
 			size="xs"
-			aria-label="Choose project folder"
+			aria-label="Choose project"
 			className="composer-project-control"
 			title={projectPath}
 		/>
@@ -88,7 +88,7 @@ export function ComposerProjectPicker({
 		const fallback = (
 			<ComposerControl
 				size="xs"
-				aria-label={onCreateProject ? ADD_PROJECT_LABEL : 'Choose project folder'}
+				aria-label={onCreateProject ? ADD_PROJECT_LABEL : 'Choose project'}
 				className="composer-project-control"
 				title={projectPath}
 				onClick={onCreateProject ? undefined : onOpenProject}

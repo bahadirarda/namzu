@@ -3,20 +3,20 @@ import type { ProjectIcon } from '../shared/project-settings-protocol.js'
 import type { DesktopApi, ProjectView } from '../shared/protocol.js'
 
 /**
- * The icon each project made in the app chose, by project id. Read once per project when it
- * first shows up and kept current by the settings change event; a project that chose none is
- * simply absent, and the row draws the default.
+ * The icon each project chose, by project id. Read once per project when it first shows up and
+ * kept current by the settings change event; a project that chose none is simply absent, and the
+ * row draws the default.
  */
 export function useProjectIcons(
 	api: Pick<DesktopApi, 'projectSettings' | 'onEvent'> | undefined,
-	projects: readonly Pick<ProjectView, 'id' | 'kind'>[],
+	projects: readonly Pick<ProjectView, 'id' | 'palId' | 'isChat'>[],
 ): ReadonlyMap<string, ProjectIcon> {
 	const [icons, setIcons] = useState<ReadonlyMap<string, ProjectIcon>>(() => new Map())
 	const [asked, setAsked] = useState<ReadonlySet<string>>(() => new Set())
 	const wanted = useMemo(
 		() =>
 			projects
-				.filter((item) => item.kind === 'project')
+				.filter((item) => !item.palId && !item.isChat)
 				.map((item) => item.id)
 				.sort()
 				.join('\n'),

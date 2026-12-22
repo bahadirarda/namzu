@@ -14,7 +14,7 @@ import './sidebar-group-sort.css'
 
 export const GROUP_BY_LABELS: Record<SidebarGroupBy, string> = {
 	date: 'Date',
-	folder: 'Folder',
+	folder: 'Project',
 	none: 'None',
 }
 export const SORT_BY_LABELS: Record<SidebarSortBy, string> = {
@@ -77,8 +77,8 @@ function walk(event: KeyboardEvent<HTMLElement>) {
 }
 
 /**
- * "Group and sort": one button on the Recents heading. Group by (Date, Folder, None), Sort by (Last
- * updated, Date created, Name) with its direction, Show (Empty folders) and a reset that is off while
+ * "Group and sort": one button on the Recents heading. Group by (Date, Project, None), Sort by (Last
+ * updated, Date created, Name) with its direction, Show (Empty projects) and a reset that is off while
  * everything is at its default. Needs you and Running keep their own order: the popover says so.
  */
 export function SidebarGroupSortMenu({
@@ -167,7 +167,7 @@ export function SidebarGroupSortMenu({
 						checked={view.showEmptyFolders}
 						onSelect={() => onChange({ ...view, showEmptyFolders: !view.showEmptyFolders })}
 					>
-						Empty folders
+						Empty projects
 					</Row>
 					<div className="menu-separator" aria-hidden="true" />
 					<button

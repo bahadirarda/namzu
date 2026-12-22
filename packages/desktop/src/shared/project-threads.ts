@@ -192,15 +192,7 @@ export function runningLabel(count: number): string | undefined {
 /** What the tab says when nothing was started. */
 export const NO_THREADS_TEXT = 'No threads yet. Ask for some work and it will show up here.'
 
-/** What an empty Overview says under its heading ("Welcome to <project>"). */
-export function overviewGreeting(): readonly string[] {
-	return [
-		'Give me one thing or a whole list and I’ll split it into threads, run them side by side and keep you posted. You can also give me instructions for this project or set up scheduled tasks.',
-		'Nothing starts until you ask, and nothing is merged, sent or deleted without you.',
-	]
-}
-
-/** The welcome card's words: the project's chat, for a project made in the app. A folder project has none. */
+/** The welcome card's words, at the top of a project's chat. */
 export interface ProjectWelcome {
 	/** Said first, with the project's name in it. */
 	heading: string
@@ -218,29 +210,30 @@ export function projectWelcome(
 	kind: 'folder' | 'project' | undefined,
 	name: string,
 	goal?: string,
-): ProjectWelcome | undefined {
-	if (kind !== 'project') return undefined
-	// The first line that says something: the goal reads as one line, however much the instructions hold.
+): ProjectWelcome {
+	// The first line that says something: the goal reads as one line, however long it is.
 	const oneLine = goal
 		?.split(/\r?\n/)
 		.map((line) => line.replace(/\s+/g, ' ').trim())
 		.find((line) => line.length > 0)
+	// Only a project without a folder takes files in the Context tab.
+	const added = kind === 'project' ? 'Files and instructions' : 'Instructions'
 	return {
 		heading: `Welcome to ${name}. Describe what you need, one task or a whole list.`,
 		...(oneLine ? { goal: oneLine } : {}),
 		lines: [
 			'Tasks that do not depend on each other run in parallel as threads in the right panel. Results come back to this chat.',
-			'Files and instructions you add in the Context tab are used by every thread. More options are behind the gear.',
+			`${added} you add in the Context tab are used by every thread. More options are behind the gear.`,
 		],
 	}
 }
 
-/** Whether Namzu asks the engine for a first message when the project's chat opens: only for a folder. */
+/** Whether a chat of this kind of project once opened on a model's greeting. Nothing asks for one now. */
 export function overviewOpensWithTurn(kind: 'folder' | 'project' | undefined): boolean {
 	return kind !== 'project'
 }
 
-/** Starters of an empty Overview: a folderless project has no code to explore yet. */
+/** Starters of an empty project chat: a folderless project has no code to explore yet. */
 export function overviewStarters(folderless: boolean): readonly [string, string, string] {
 	return folderless
 		? ['Plan a task', 'Research a topic', 'What can you do?']
@@ -256,13 +249,13 @@ export function starterDraft(label: string): string {
 	return label.endsWith('?') ? label : `${label}. `
 }
 
-/** What a click on the Overview row says when the project's engine will not connect. */
+/** What opening a project's chat says when the project's engine will not connect. */
 export function overviewNotReadyText(): string {
 	return 'Namzu is not connected to this project. Reconnect it, then open it again.'
 }
 
 /**
- * What a click on a project's Overview row does for the project's connection: open it now, wait for the
+ * What opening a project's chat does for the project's connection: open it now, wait for the
  * connection and open it then (the project's engine is still starting), or say it cannot be opened.
  */
 export function overviewClick(status: string | undefined): 'open' | 'wait' | 'refuse' {

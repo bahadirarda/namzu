@@ -167,7 +167,17 @@ export function projectMenuKeyFor(event: {
 }
 
 export interface ProjectMenuEntry {
-	id: 'pin' | 'edit' | 'settings' | 'open' | 'archive' | 'archived' | 'restart' | 'remove'
+	id:
+		| 'pin'
+		| 'edit'
+		| 'settings'
+		| 'editor'
+		| 'open'
+		| 'terminal'
+		| 'archive'
+		| 'archived'
+		| 'restart'
+		| 'remove'
 	label: string
 	/** The key that picks it while the menu is open; absent for an item without one. */
 	key?: string
@@ -183,6 +193,9 @@ export function projectMenuEntries(can: {
 	pinned?: boolean
 	onEdit?: unknown
 	onSettings?: unknown
+	onOpenEditor?: unknown
+	editorLabel?: string
+	onOpenTerminal?: unknown
 	onOpenFolder?: unknown
 	openFolderLabel?: string
 	onArchiveChats?: unknown
@@ -195,12 +208,15 @@ export function projectMenuEntries(can: {
 		entries.push({ id: 'pin', label: can.pinned ? 'Unpin' : 'Pin', key: PROJECT_MENU_KEYS.pin })
 	if (can.onEdit) entries.push({ id: 'edit', label: 'Edit', key: PROJECT_MENU_KEYS.edit })
 	if (can.onSettings) entries.push({ id: 'settings', label: 'Project settings' })
+	if (can.onOpenEditor)
+		entries.push({ id: 'editor', label: `Open in ${can.editorLabel ?? 'editor'}` })
 	if (can.onOpenFolder)
 		entries.push({
 			id: 'open',
 			label: can.openFolderLabel ?? 'Open in File Manager',
 			key: PROJECT_MENU_KEYS.open,
 		})
+	if (can.onOpenTerminal) entries.push({ id: 'terminal', label: 'Open terminal here' })
 	if (can.onArchiveChats)
 		entries.push({
 			id: 'archive',

@@ -206,7 +206,6 @@ import type {
 	ArchiveProjectChatsResult,
 } from '../shared/project-archive-chats-protocol.js'
 import { projectChatNeedsName, projectChatTitle } from '../shared/project-chat.js'
-import { overviewOpensWithTurn } from '../shared/project-threads.js'
 import { type ThreadState, applyEvent, emptyThread, threadPhase } from '../shared/projection.js'
 import {
 	PROMPT_SUGGESTION_EXCERPT_CHARS,
@@ -278,7 +277,6 @@ import {
 	readQuestionNoticeIds,
 	readQuestionResponse,
 } from '../shared/question-protocol.js'
-import { quietFirstTurnEvent } from '../shared/quiet-first-turn.js'
 import { ReconnectRetries } from '../shared/reconnect-retry.js'
 import { lastReplyText } from '../shared/reply.js'
 import { isReviewModeId } from '../shared/review-modes.js'
@@ -334,7 +332,6 @@ import {
 	readUsageReport,
 } from '../shared/usage-report-protocol.js'
 import {
-	OVERVIEW_FIRST_TURN_PREFIX,
 	WORKFLOW_ENDED_NOTIFICATION,
 	WORKFLOW_WAKE_PREFIX,
 	WORK_ENDED_NOTIFICATION,
@@ -566,8 +563,6 @@ interface ConversationRecord {
 	connectionLost?: boolean
 	selectionRevision?: number
 	selectionPending?: boolean
-	/** The Overview's first turn is running: a failure of it is not shown (see `quietFirstTurnEvent`). */
-	quietFirstTurn?: boolean
 	/** Settles when the selection in flight does; a read it overtook waits on it, then reads again. */
 	selectionSettled?: Promise<void>
 	client: RuntimeClient
@@ -3712,16 +3707,7 @@ export class Operator {
 		}
 	}
 	private emit(incoming: DesktopEvent): void {
-		let event = incoming
-		const quietKey =
-			'sessionId' in event && typeof event.sessionId === 'string' ? event.sessionId : undefined
-		const quiet =
-			quietKey === undefined ? undefined : this.conversations.get(quietKey)?.quietFirstTurn
-		if (quiet) {
-			const kept = quietFirstTurnEvent(event)
-			if (kept === null) return
-			event = kept
-		}
+		const event = incoming
 		if (
 			event.kind !== 'connection' &&
 			event.kind !== 'project-request-timeout' &&
@@ -7282,64 +7268,6 @@ export class Operator {
 			return { ...existing.view }
 		}
 		return this.newConversation(projectId, { overview: true })
-	}
-	/**
-	 * A new Overview's first turn: the engine looks at the folder and writes a short greeting before the person
-	 * types. It runs once, only in an Overview nobody has spoken in, only while the Overview and the first turn
-	 * are on, and says nothing at all when it cannot (no sign-in, a failed turn): the written greeting and the
-	 * starters on the empty Overview stay as they are.
-	 */
-	async overviewFirstTurn(sessionId: unknown): Promise<void> {
-		if (typeof sessionId !== 'string' || this.closing) return
-		const session = this.conversations.get(sessionId)
-		if (
-			!session ||
-			session.view.overview !== true ||
-			session.view.greeted ||
-			session.view.palId ||
-			session.hasPrompted ||
-			session.running ||
-			session.queue.length > 0 ||
-			session.projection.messages.length > 0
-		)
-			return
-		const projectId = session.view.projectId
-		// A project made in the app opens on a written welcome card the app shows itself: no model turn.
-		if (!overviewOpensWithTurn(this.project(projectId).view.kind)) return
-		let on = true
-		try {
-			const settings = (await this.configSettings(projectId)).settings
-			const read = (path: string) => {
-				const state = settings.find((entry) => entry.path === path)
-				const value = state?.effective !== undefined ? state.effective : state?.value
-				return !(value === false || value === 'false')
-			}
-			on = read('coordinator.enabled') && read('coordinator.firstTurn')
-		} catch {
-			// Settings that cannot be read leave the Overview as it is: no greeting is better than a wrong one.
-			return
-		}
-		if (!on || session.view.greeted || session.hasPrompted || session.running) return
-		session.view.greeted = true
-		session.quietFirstTurn = true
-		this.persistDesktop()
-		try {
-			const project = this.project(projectId)
-			// The engine must know which conversation is the Overview before it takes the turn.
-			await this.sendProjectContext(project.client, projectId, session.runtimeSessionId)
-		} catch {
-			session.quietFirstTurn = false
-			return
-		}
-		this.startRun(session, {
-			id: randomUUID(),
-			createdAt: Date.now(),
-			prompt: OVERVIEW_FIRST_TURN_PREFIX,
-			files: [],
-			draftRevision: session.draftRevision ?? 0,
-			wake: true,
-			firstTurn: true,
-		})
 	}
 	async newConversation(
 		projectId: string,
@@ -11247,10 +11175,7 @@ export class Operator {
 					result.reason !== 'pause_turn' &&
 					result.reason !== 'abandoned')
 			failed = result.stopReason === 'error' || unasked
-			// The first turn of an Overview that fails says nothing: the written greeting stays.
-			if (item.firstTurn) {
-				if (failed) session.hasPrompted = false
-			} else if (unasked && !session.projection.error) this.state(session, STOPPED_BY_ITSELF_TEXT)
+			if (unasked && !session.projection.error) this.state(session, STOPPED_BY_ITSELF_TEXT)
 			else if (result.stopReason === 'error' && !session.projection.error)
 				this.state(
 					session,
@@ -11258,7 +11183,6 @@ export class Operator {
 				)
 		} catch (error) {
 			failed = true
-			if (item.firstTurn) session.hasPrompted = false
 			const refusal = point ? liveSelectionFeedback(error, !!point.draft) : undefined
 			if (!session.projection.stopReason)
 				this.emit({
@@ -11281,7 +11205,6 @@ export class Operator {
 				this.state(session, refusal ?? notSentText(error))
 			} else this.state(session, refusal ?? engineFailureText(error))
 		} finally {
-			if (item.firstTurn) session.quietFirstTurn = false
 			if (
 				notSent &&
 				!this.closing &&

@@ -333,6 +333,7 @@ export function SubagentPaneView({
 						type="button"
 						size="icon-xs"
 						variant="ghost"
+						className="subagent-pane-widen"
 						aria-label={expanded ? 'Make narrower' : 'Make wider'}
 						aria-pressed={expanded}
 						onClick={onToggleExpanded}

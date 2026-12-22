@@ -22,6 +22,16 @@ export function projectActivityLabel(updatedAt: number | undefined, now: number)
 	return updatedAt === undefined ? 'No chats yet' : relativeTimeLabel(updatedAt, now)
 }
 
+/** What stands in the way of a project, said in place of its last activity; absent when nothing does. */
+export function projectCardNote(
+	project: Pick<ProjectView, 'status' | 'trusted' | 'missing'>,
+): string | undefined {
+	if (project.missing) return 'Folder not found'
+	if (project.status === 'connecting') return 'Connecting…'
+	if (project.status === 'error') return 'Not connected'
+	return project.trusted ? undefined : 'Folder access required'
+}
+
 /** The latest conversation time of each project, in milliseconds. */
 export function lastActivityByProject(
 	conversations: readonly Pick<ConversationView, 'projectId' | 'updatedAt'>[],
@@ -36,7 +46,7 @@ export function lastActivityByProject(
 }
 
 export interface ProjectsPageProps {
-	/** Only projects made in the app; plain folders are not listed here. */
+	/** Every project, with or without a folder of the person's. */
 	projects: readonly ProjectView[]
 	conversations: readonly Pick<ConversationView, 'projectId' | 'updatedAt'>[]
 	icons: ReadonlyMap<string, ProjectIcon>
@@ -45,6 +55,8 @@ export interface ProjectsPageProps {
 	onOpen: (id: string) => void
 	onCreate: () => void
 	onPin?: (project: ProjectView, pinned: boolean) => void
+	/** Points a project whose folder is gone at its new place. */
+	onLocate?: (project: ProjectView) => void
 	/** What the card's "..." menu offers; a missing action is left out of the menu. */
 	menuActions: (project: ProjectView) => ProjectRowActions | undefined
 }
@@ -62,6 +74,7 @@ export function ProjectsPage({
 	onOpen,
 	onCreate,
 	onPin,
+	onLocate,
 	menuActions,
 }: ProjectsPageProps) {
 	const [query, setQuery] = useState('')
@@ -175,6 +188,8 @@ export function ProjectsPage({
 						{shown.map((project) => {
 							const isPinned = pinned.has(project.path)
 							const actions = menuActions(project)
+							const note = projectCardNote(project)
+							const gone = project.missing === true
 							return (
 								<li
 									key={project.id}
@@ -185,16 +200,25 @@ export function ProjectsPage({
 									<button
 										type="button"
 										className="projects-card-main"
-										aria-label={`Open ${project.name}`}
-										onClick={() => onOpen(project.id)}
+										aria-label={
+											gone ? `Locate the folder for “${project.name}”` : `Open ${project.name}`
+										}
+										aria-describedby={note ? `project-card-note-${project.id}` : undefined}
+										disabled={gone && !onLocate}
+										onClick={() => (gone ? onLocate?.(project) : onOpen(project.id))}
 									>
 										<span className="projects-card-tile" aria-hidden="true">
-											<ProjectIconGlyph icon={icons.get(project.id)} size={18} />
+											<ProjectIconGlyph
+												icon={icons.get(project.id)}
+												kind={project.kind ?? 'folder'}
+												size={18}
+											/>
 										</span>
 										<span className="projects-card-text">
 											<span className="projects-card-name">{project.name}</span>
-											<span className="projects-card-when">
-												{projectActivityLabel(activity.get(project.id), now)}
+											<span className="projects-card-when" id={`project-card-note-${project.id}`}>
+												{note ?? projectActivityLabel(activity.get(project.id), now)}
+												{gone && onLocate ? '. Select to locate it.' : ''}
 											</span>
 										</span>
 									</button>

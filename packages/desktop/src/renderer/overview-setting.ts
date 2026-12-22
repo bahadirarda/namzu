@@ -38,7 +38,7 @@ let known = false
 const remembered = storedOn()
 const listeners = new Set<() => void>()
 
-/** Whether the setting has been read yet; before that a project made in the app assumes the default, on. */
+/** Whether the setting has been read yet; before that a project opens its chat, as with the default. */
 export function overviewKnown(): boolean {
 	return known
 }

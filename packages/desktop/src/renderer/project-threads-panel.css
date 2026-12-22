@@ -338,32 +338,6 @@
 	align-self: flex-start;
 }
 
-/* What an empty Overview says under its heading. */
-.overview-greeting {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	max-width: 520px;
-	margin: 12px auto 0;
-	color: var(--muted-foreground);
-	text-align: center;
-	pointer-events: auto;
-}
-.overview-greeting p {
-	margin: 0;
-}
-
-/* A narrow window gives the Overview's name the room: the folder chip keeps its icon and its tooltip. */
-@media (max-width: 1000px) {
-	.overview-header-chip {
-		flex-shrink: 0;
-		padding-inline: 6px;
-	}
-	.overview-header-chip .project-folder-chip-label {
-		display: none;
-	}
-}
-
 .project-threads-search {
 	display: flex;
 	align-items: center;

@@ -326,8 +326,8 @@ export function Composer({
 	/** The ideas under an empty conversation; a chat without a project gets ones that need no files. */
 	starters?: readonly [string, string, string]
 	/**
-	 * The conversation holds only Namzu's own opening message (an Overview that has greeted and not been
-	 * answered yet): the starters stay as a strip above the box, and a click fills the box, never sends.
+	 * A project chat that holds only the welcome (or an older greeting) and nothing of the person's
+	 * yet: the starters stay as a strip above the box, and a click fills the box, never sends.
 	 */
 	startersAfterGreeting?: boolean
 	projectId: string

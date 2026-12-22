@@ -124,6 +124,9 @@
 	text-align: left;
 	cursor: pointer;
 }
+.projects-card-main:disabled {
+	cursor: default;
+}
 .projects-card-tile {
 	display: grid;
 	flex: none;

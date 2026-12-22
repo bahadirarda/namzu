@@ -41,12 +41,7 @@ import {
 	archiveProjectChatsCopy,
 	archiveProjectChatsNotice,
 } from '../shared/project-archive-chats-protocol.js'
-import {
-	overviewClick,
-	overviewGreeting,
-	overviewNotReadyText,
-	overviewStarters,
-} from '../shared/project-threads.js'
+import { overviewClick, overviewNotReadyText, overviewStarters } from '../shared/project-threads.js'
 import { type ThreadState, applyEvent, emptyThread, restoreMessages } from '../shared/projection.js'
 import type {
 	ChatMessage,
@@ -297,7 +292,6 @@ import {
 	outputOpensInBrowser,
 	outputToOpen,
 } from './outputs-model.js'
-import { OverviewHeaderChip } from './overview-header-chip.js'
 import { overviewKnown, useOverviewOn, useOverviewSetting } from './overview-setting.js'
 import { PalBar } from './pal-bar.js'
 import { PalChatTranscript } from './pal-chat-transcript.js'
@@ -371,9 +365,9 @@ import {
 	projectHomeHeadingParts,
 } from './project-home.js'
 import { ProjectIconGlyph } from './project-icon-picker.js'
-import { splitByKind } from './project-kind-model.js'
 import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
 import { ProjectMoreMenu, type ProjectRowActions } from './project-row-actions.js'
+import { openFolderLabel } from './project-row-model.js'
 import { ProjectSettingsHost } from './project-settings-dialog.js'
 import { openProjectSettings } from './project-settings-open.js'
 import { projectStage } from './project-stage.js'
@@ -1443,12 +1437,7 @@ export function App({
 	const conversation = conversations.find((item) => item.id === sessionId)
 	// The Overview of a project: with the setting on it gets the Threads and Context panel.
 	const overviewOn = useOverviewOn()
-	const chatProject = projects.find((item) => item.id === conversation?.projectId)
 	const overviewHere = overviewOn && conversation?.overview === true && Boolean(api.listAgents)
-	const [overviewTab, setOverviewTab] = useState<{ tab: 'threads' | 'context'; nonce: number }>({
-		tab: 'threads',
-		nonce: 0,
-	})
 	const overviews = useMemo(
 		() =>
 			conversations
@@ -2232,13 +2221,16 @@ export function App({
 			: undefined
 	const openedAgent =
 		agentPane?.owner === sessionId && agentEngine === sessionId ? agentPane : undefined
-	// In a project made in the app a thread opens in the main area, with a way back to the chat, and the
-	// panel stays where it is; everywhere else a thread opens in the side area as before.
-	// A project made in the app reads as itself in the header: its tile and name, not a folder chip.
-	const projectHeader = overviewHere && project?.kind === 'project'
-	// The same chat opens on a written welcome card, always at the top, instead of the empty-screen greeting.
-	const welcomeCard = projectHeader
-	const threadInMain = Boolean(openedAgent) && overviewHere && chatProject?.kind === 'project'
+	// A project's chat reads as the project itself in the header: its tile and name.
+	const projectHeader = overviewHere && Boolean(project) && !project?.palId && !project?.isChat
+	// The chat opens on a written welcome card, always at the top. A chat an older Namzu greeted
+	// already begins with that greeting, so no card is stacked over it.
+	const welcomeCard =
+		projectHeader &&
+		!(
+			conversation?.greeted === true &&
+			(historyPending || thread.messages[0]?.role === 'assistant')
+		)
 	// The session panel reads the project's tool servers only while it is open.
 	// A conversation with nothing in it has no session yet: Session, Changes, Files and Background tasks
 	// stay closed there (a Terminal or Browser pane stays), and come back with the conversation's own
@@ -4301,48 +4293,38 @@ export function App({
 			return
 		}
 	}, [projects, folderAccess])
-	// A project made in the app opens on its Overview, which greets the person at once, when the
-	// Overview is on; every other way of landing on a project opens its draft conversation.
+	// A project opens on its own chat while the Overview setting is on; otherwise on its draft
+	// conversation.
 	const overviewLanded = useRef<ConversationView | undefined>(undefined)
 	const landOpenConversationRef = useRef<
 		(view: ConversationView, collection?: ConversationCollection) => Promise<void>
 	>(async () => {})
 	const landingTarget = useCallback(
-		async (item: ProjectView, overview: boolean): Promise<string> => {
-			// A project made in the app opens on its own chat, and a new folder on its Overview, while the Overview is on.
-			const chat =
-				(overview && overviewOnRef.current) ||
-				(item.kind === 'project' && (overviewOnRef.current || !overviewKnown()))
-			if (chat && api.openOverview && item.trusted) {
+		async (item: ProjectView): Promise<string> => {
+			const chat = !item.palId && !item.isChat && (overviewOnRef.current || !overviewKnown())
+			if (chat && api.openOverview && item.trusted && item.status === 'ready') {
 				try {
 					const view = await makeOverviewRef.current(item.id)
 					overviewLanded.current = view
 					return view.id
 				} catch {
-					// The Overview could not be made now: the project opens on its ordinary conversation.
+					// The chat could not be made now: the project opens on its ordinary conversation.
 				}
 			}
 			return createProjectDraft(item)
 		},
 		[api, createProjectDraft],
 	)
-	// The Overview a project landed on opens like any conversation (its tab, its history), and then greets.
-	const arriveOverview = useCallback(
-		(target: string): boolean => {
-			const view = overviewLanded.current
-			if (!view || view.id !== target) return false
-			overviewLanded.current = undefined
-			void landOpenConversationRef.current(view, 'projects').then(
-				() => api.overviewFirstTurn?.(view.id).catch(() => undefined),
-				() => undefined,
-			)
-			return true
-		},
-		[api],
-	)
-	const landedConnecting = useRef<
-		{ id: string; generation: number; overview?: boolean } | undefined
-	>(undefined)
+	// The chat a project landed on opens like any conversation: its tab, its history.
+	const arriveOverview = useCallback((target: string): boolean => {
+		const view = overviewLanded.current
+		if (!view || view.id !== target) return false
+		overviewLanded.current = undefined
+		void landOpenConversationRef.current(view, 'projects').catch(() => undefined)
+		return true
+	}, [])
+	// The project whose chat is owed: it is still connecting, or waits for the person's say.
+	const landedConnecting = useRef<{ id: string; generation: number } | undefined>(undefined)
 	// A new project opens at once, while its engine starts; when it is ready its first conversation
 	// is made and the screen moves onto it, unless the person went somewhere else meanwhile.
 	useEffect(() => {
@@ -4353,28 +4335,32 @@ export function App({
 			landedConnecting.current = undefined
 			return
 		}
-		if (item.status === 'connecting') return
-		landedConnecting.current = undefined
-		if (item.status !== 'ready' || !item.trusted) return
 		// The navigation at landing: if the person went elsewhere meanwhile, nothing moves them back.
 		const generation = landed.generation
-		if (generation !== navigation.current) return
+		if (generation !== navigation.current) {
+			landedConnecting.current = undefined
+			return
+		}
+		// Kept while the engine starts, fails and is asked again, or the folder waits for access.
+		if (item.status !== 'ready' || !item.trusted) return
+		landedConnecting.current = undefined
 		void (async () => {
-			const target = await landingTarget(item, landed.overview === true)
+			const target = await landingTarget(item)
 			if (!target || generation !== navigation.current) return
 			if (arriveOverview(target)) return
 			carryPendingDraft(item.id, target)
 			setSessionId(target)
 		})().catch((failure) => showError(failure, 'open the new project'))
 	}, [projects, landingTarget, arriveOverview, carryPendingDraft, showError])
-	// A project that was just added lands on its home with the composer focused; there is no
+	// A project that was just added lands on its chat with the composer focused; there is no
 	// step in between for a trusted one.
 	const landOnProject = useCallback(
-		async (item: ProjectView, generation: number, options: { overview?: boolean } = {}) => {
+		async (item: ProjectView, generation: number) => {
 			updateProject(item)
-			// A project whose engine is still starting (a new one) gets its draft when it is ready.
-			if (item.status === 'connecting')
-				landedConnecting.current = { id: item.id, generation, overview: options.overview }
+			// A project whose engine is still starting (a new one), or that waits for the person's
+			// say, gets its chat when it is ready.
+			if (item.status === 'connecting' || !item.trusted)
+				landedConnecting.current = { id: item.id, generation }
 			// Main trusted an ordinary pick itself; a broad folder or one with settings that run
 			// code waits for the dialog.
 			if (item.broadFolder) setFolderAccess({ projectId: item.id, broad: item.broadFolder })
@@ -4386,7 +4372,7 @@ export function App({
 			await landWithSendHeld({
 				hold: setLoading,
 				current: () => generation === navigation.current,
-				make: () => landingTarget(item, options.overview === true),
+				make: () => landingTarget(item),
 				arrive: (target) => {
 					if (arriveOverview(target)) return
 					carryPendingDraft(item.id, target)
@@ -4496,7 +4482,7 @@ export function App({
 					return
 				}
 				setNewProjectOpen(false)
-				await landOnProject(item, generation, { overview: !item.alreadyAdded })
+				await landOnProject(item, generation)
 				if (item.alreadyAdded) {
 					notify(`“${item.name}” is already in your projects, so it was opened.`)
 					return
@@ -4532,20 +4518,25 @@ export function App({
 			if (generation === navigation.current) setLoading(false)
 		}
 	}
-	const selectProject = async (id: string) => {
+	// A project opens on its own chat, with its panel beside it. `draft` is for choosing the
+	// project of an ordinary conversation, which stays an ordinary conversation.
+	const selectProject = async (id: string, opening: 'chat' | 'draft' = 'chat') => {
 		const item = projects.find((item) => item.id === id)
 		if (!item || context.current.frozen) return
-		// A project made in the app opens on its own chat, with its panel beside it.
-		if (
-			item.kind === 'project' &&
-			api.openOverview &&
+		const chat =
+			opening === 'chat' &&
+			!item.palId &&
+			!item.isChat &&
+			Boolean(api.openOverview) &&
 			(overviewOnRef.current || !overviewKnown())
-		) {
+		if (chat && item.status === 'ready' && item.trusted) {
 			await openOverview(id)
 			return
 		}
 		abandonTabRestore()
 		const generation = ++navigation.current
+		// Still connecting or waiting for access: its home says so now, and the chat opens once it can.
+		if (chat) landedConnecting.current = { id, generation }
 		setLoading(true)
 		try {
 			const target = await createProjectDraft(item)
@@ -5336,18 +5327,35 @@ export function App({
 		})
 	}
 	/** The project actions the Projects page and an open project's header share. */
-	const projectMenuActions = (item: ProjectView): ProjectRowActions | undefined =>
-		api.removeProject
-			? {
-					pinned: pinnedFolders.has(item.path),
-					...(api.setProjectPinned
-						? { onPin: () => requestProjectPin(item, !pinnedFolders.has(item.path)) }
-						: {}),
-					onEdit: () => requestProjectEdit(item, null),
-					onSettings: () => openProjectSettings(item.id),
-					onRemove: () => requestProjectRemoval(item, null),
-				}
-			: undefined
+	const projectMenuActions = (item: ProjectView): ProjectRowActions | undefined => {
+		if (!api.removeProject) return undefined
+		const openAt = (target: 'editor' | 'file-manager' | 'terminal') => () =>
+			void act(() => api.openProjectPath?.(item.id, '', target) ?? Promise.resolve())
+		return {
+			pinned: pinnedFolders.has(item.path),
+			...(api.setProjectPinned
+				? { onPin: () => requestProjectPin(item, !pinnedFolders.has(item.path)) }
+				: {}),
+			// A folder that is gone has nothing to edit: the project can be located or removed.
+			...(item.missing
+				? {}
+				: {
+						onEdit: () => requestProjectEdit(item, null),
+						onSettings: () => openProjectSettings(item.id),
+					}),
+			...(api.openProjectPath && item.trusted && item.status === 'ready' && !item.missing
+				? {
+						onOpenFolder: openAt('file-manager'),
+						openFolderLabel: openFolderLabel(navigator.platform),
+						onOpenTerminal: openAt('terminal'),
+						...(editors[0]
+							? { onOpenEditor: openAt('editor'), editorLabel: editors[0].label }
+							: {}),
+					}
+				: {}),
+			onRemove: () => requestProjectRemoval(item, null),
+		}
+	}
 	const requestArchiveChats = (
 		value: ProjectView,
 		trigger: HTMLElement | null,
@@ -6247,11 +6255,7 @@ export function App({
 				return void palStarts.start(target.id)
 		}
 	}
-	// The project's Overview row: the conversation is made on the first click and found again after that.
-	// A click before the project's engine is connected waits for the connection instead of doing nothing:
-	// the Overview opens as soon as the project is ready, and a project that cannot connect says so.
-	const overviewWaiting = useRef<string | undefined>(undefined)
-	const openOverviewRef = useRef<(id: string) => Promise<void>>(async () => {})
+	// A project's chat: the conversation is made the first time and found again after that.
 	const makeOverviewRef = useRef<(id: string) => Promise<ConversationView>>(
 		async () => undefined as never,
 	)
@@ -6266,28 +6270,17 @@ export function App({
 	const openOverview = async (id: string) => {
 		if (!api.openOverview) return
 		const item = projects.find((candidate) => candidate.id === id)
-		const click = overviewClick(item?.status)
-		if (click !== 'open') {
-			if (click === 'wait') overviewWaiting.current = id
-			else announce(overviewNotReadyText())
+		if (overviewClick(item?.status) !== 'open') {
+			announce(overviewNotReadyText())
 			return
 		}
+		abandonTabRestore()
+		const generation = ++navigation.current
 		const view = await makeOverview(id)
+		if (generation !== navigation.current) return
 		await openConversation(view, 'projects')
-		// An Overview nobody has spoken in greets the person before they type; the app decides whether it may.
-		void api.overviewFirstTurn?.(view.id).catch(() => undefined)
 	}
-	openOverviewRef.current = openOverview
 	makeOverviewRef.current = makeOverview
-	useEffect(() => {
-		const id = overviewWaiting.current
-		if (!id) return
-		const item = projects.find((candidate) => candidate.id === id)
-		if (item?.status === 'connecting') return
-		overviewWaiting.current = undefined
-		if (item?.status === 'ready') void act(() => openOverviewRef.current(id))
-		else announce(overviewNotReadyText())
-	}, [projects, act, announce])
 	const openPalScreen = (value: PalView) => {
 		if (palScreen?.palId === value.id && palScreen.activeTab === 'computer') return
 		invalidateComputerInput()
@@ -10235,9 +10228,6 @@ export function App({
 							onOpenProject={() => void act(openProject)}
 							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
-							onOpenOverview={
-								api.openOverview ? (id) => void act(() => openOverview(id)) : undefined
-							}
 							onSearch={openCommands}
 							onProject={(id) => void act(() => selectProject(id))}
 							onConversation={(view, collection) => {
@@ -10312,7 +10302,7 @@ export function App({
 									<span className="project-header-tile" data-project-header-tile aria-hidden="true">
 										<ProjectIconGlyph
 											icon={projectIcons.get(project.id)}
-											kind="project"
+											kind={project.kind ?? 'folder'}
 											size={16}
 										/>
 									</span>
@@ -10348,15 +10338,6 @@ export function App({
 										) : undefined
 									) : (
 										<>
-											{overviewHere && project && (
-												<OverviewHeaderChip
-													project={project}
-													onOpen={() => {
-														setOverviewTab((value) => ({ tab: 'context', nonce: value.nonce + 1 }))
-														setSessionPanelOpen(true)
-													}}
-												/>
-											)}
 											<ConversationActionsMenu
 												input={conversationActionInput(conversation)}
 												mac={macPlatform}
@@ -10595,7 +10576,7 @@ export function App({
 				)}
 				{railSection === 'projects' && !newProjectOpen && (
 					<ProjectsPage
-						projects={splitByKind(projects.filter((item) => !item.palId && !item.isChat)).projects}
+						projects={projects.filter((item) => !item.palId && !item.isChat)}
 						conversations={conversations}
 						icons={projectIcons}
 						pinned={pinnedFolders}
@@ -10603,6 +10584,9 @@ export function App({
 						onOpen={(id) => void act(() => selectProject(id))}
 						onCreate={openNewProject}
 						onPin={api.setProjectPinned ? requestProjectPin : undefined}
+						onLocate={
+							api.locateProject ? (value) => void act(() => locateProject(value)) : undefined
+						}
 						menuActions={projectMenuActions}
 					/>
 				)}
@@ -10916,7 +10900,6 @@ export function App({
 						role={palWorkspace && stripVisible ? 'tabpanel' : undefined}
 						aria-labelledby={palWorkspace && stripVisible ? computerIds.chatTab : undefined}
 						data-empty={!pal && !historyPending && thread.messages.length === 0 && !welcomeCard}
-						data-thread-open={threadInMain || undefined}
 						data-pal-context={Boolean(palContextProps) && !computerPage && palProfileOpen}
 					>
 						{palContextProps && !computerPage && palProfileOpen && (
@@ -11296,13 +11279,7 @@ export function App({
 										: projectHomeHeadingParts(project)
 								}
 								homeAside={
-									overviewHere ? (
-										<div className="overview-greeting" data-overview-greeting>
-											{overviewGreeting().map((line) => (
-												<p key={line}>{line}</p>
-											))}
-										</div>
-									) : !project.palId && !project.isChat ? (
+									!overviewHere && !project.palId && !project.isChat ? (
 										<ProjectFolderStrip
 											project={project}
 											onOpenSettings={() => openProjectSettings(project.id, 'environment')}
@@ -11322,7 +11299,7 @@ export function App({
 								permissionScope={draftOwner}
 								onLeaveProject={() => void act(leaveProject)}
 								projects={projects.filter((item) => !item.palId)}
-								onSelectProject={(item) => selectProject(item.id)}
+								onSelectProject={(item) => selectProject(item.id, overviewHere ? 'chat' : 'draft')}
 								onOpenProject={() => void act(openProject)}
 								onCreateProject={openNewProject}
 								empty={!pal && !historyPending && thread.messages.length === 0 && !welcomeCard}
@@ -11513,25 +11490,6 @@ export function App({
 						</div>
 					</div>
 				)}
-				{threadInMain && openedAgent && (
-					<section className="project-thread-main" aria-label="Thread" data-project-thread-main>
-						<SubagentPane
-							key={openedAgent.child}
-							title={openedAgent.label}
-							read={readDelegation}
-							send={sendToAgent}
-							close={() => setAgentPane(undefined)}
-							back={() => setAgentPane(undefined)}
-							backLabel="Back to the project chat"
-							choices={agentChoices}
-							activeChild={openedAgent.child}
-							onChoose={(child) => {
-								const row = agentChoices.find((choice) => choice.child === child)
-								setAgentPane({ owner: sessionId, child, label: row?.title ?? 'Thread' })
-							}}
-						/>
-					</section>
-				)}
 				{commitFor && commitFor.sessionId === sessionId && api.commitPreview && api.commit && (
 					<CommitDialog
 						load={() =>
@@ -11559,10 +11517,12 @@ export function App({
 						onHide={closeDetails}
 						onClosed={focusPaneButton}
 						onCloseSession={() =>
-							openedAgent && !threadInMain ? setAgentPane(undefined) : setSessionPanelOpen(false)
+							openedAgent ? setAgentPane(undefined) : setSessionPanelOpen(false)
 						}
+						// In a narrow window a thread of the project chat takes the whole width.
+						sessionFills={Boolean(openedAgent) && overviewHere}
 						session={
-							openedAgent && !threadInMain ? (
+							openedAgent ? (
 								<SubagentPane
 									key={openedAgent.child}
 									title={openedAgent.label}
@@ -11576,16 +11536,19 @@ export function App({
 									activeChild={openedAgent.child}
 									onChoose={(child) => {
 										const row = agentChoices.find((choice) => choice.child === child)
-										setAgentPane({ owner: sessionId, child, label: row?.title ?? 'Subagent' })
+										setAgentPane({
+											owner: sessionId,
+											child,
+											label: row?.title ?? (overviewHere ? 'Thread' : 'Subagent'),
+										})
 									}}
 								/>
 							) : overviewHere && project && sessionId ? (
 								<ProjectThreadsPanel
-									key={`${sessionId}:${overviewTab.nonce}`}
+									key={sessionId}
 									api={api}
 									project={project}
 									overviewId={sessionId}
-									initialTab={overviewTab.tab}
 									expanded={(paneLayout.sessionWidth ?? 0) >= SESSION_WIDE}
 									onToggleExpanded={() => updatePaneLayout(toggleSessionWide)}
 									onClose={() => setSessionPanelOpen(false)}
