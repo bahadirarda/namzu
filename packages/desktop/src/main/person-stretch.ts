@@ -1,8 +1,5 @@
 import { monotonicSeconds } from './live-screen-session.js'
 
-/** How long the person has to have left the computer alone for a stretch of use to be over. */
-export const PERSON_QUIET_MS = 1_000
-
 /** The person's keys, buttons and wheel, as the helper counts them. Pointer movement is not counted. */
 export interface PersonActivity {
 	/** Only grows. */
@@ -21,7 +18,8 @@ export interface PersonUse {
 
 /**
  * Turns readings of the person's input into stretches of use: it begins with their first action, goes on
- * while they act, and ends once they have left the computer alone for {@link PERSON_QUIET_MS}.
+ * while they act, and ends at the first reading with nothing new and nothing under way. As in the live session no quiet
+ * time is added: what is planned on a picture taken after that is accepted.
  */
 export class PersonStretch {
 	private last: { readonly actions: number; readonly escapes: number } | undefined
@@ -50,15 +48,14 @@ export class PersonStretch {
 			if (!more) return
 			this.open = { since: at, latest: at, actions: 0, escapes: 0 }
 			this.on.began()
-		} else if (!more && !person.acting && (now - this.open.latest) * 1000 >= PERSON_QUIET_MS) {
-			const { since, latest, actions, escapes: pressed } = this.open
-			this.open = undefined
-			this.on.ended(actions > pressed ? { since, latest } : undefined)
-			return
-		} else this.on.continued()
+		} else if (more || person.acting) this.on.continued()
 		this.open.actions += more
 		this.open.escapes += Math.max(0, escapes - last.escapes)
 		if (more) this.open.latest = at
 		if (person.acting) this.open.latest = now
+		if (more || person.acting) return
+		const { since, latest, actions, escapes: pressed } = this.open
+		this.open = undefined
+		this.on.ended(actions > pressed ? { since, latest } : undefined)
 	}
 }

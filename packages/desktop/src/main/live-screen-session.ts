@@ -340,13 +340,24 @@ export class LiveScreenSession {
 					? 'failed'
 					: undefined
 		if (click && status && this.host.sameTarget()) this.host.clickResult?.({ ...click, status })
+		// Held back for the person's own input: nothing went out, and the picture it was aimed on is old.
+		const outdated = outcome === 'outdated'
+		if (outdated) {
+			if (click && this.host.sameTarget())
+				this.host.clickResult?.({ ...click, status: 'skipped', code: 'stale_context' })
+			if (command) this.never(command)
+			if (path?.command) {
+				this.never(path.command)
+				path.command = undefined
+			}
+		}
 		// The text command is answered the same way, and an app it opened counts as done. A route
 		// answers once it completes, or as failed when its very first step was refused.
 		const done = status ?? (outcome === 'activated' && !path ? 'succeeded' : undefined)
 		if (command && done) this.answer(command, done)
-		else if (command) this.cut(command)
+		else if (command && !outdated) this.cut(command)
 		// What may have run only in part is an interruption, which is not sent again unasked.
-		if (click && !status) {
+		if (click && !status && !outdated) {
 			if (outcome !== 'activated') this.cut(click)
 			else if (this.host.sameTarget()) this.host.clickResult?.({ ...click, status: 'succeeded' })
 		}

@@ -124,8 +124,6 @@ class ReadFailed extends Error {
 /** How long an unused host keeps its adapter's process (see `idleReleaseMs`). */
 const DEFAULT_IDLE_RELEASE_MS = 60_000
 const WINDOW_SAMPLE_INTERVAL_MS = 750
-/** How long the person has to have left the computer alone before an input held for them is answered. */
-const PERSON_LOOK_QUIET_MS = 1_000
 /** The longest one input waits for the person before it is answered as not sent. */
 const PERSON_LOOK_WAIT_MS = 15_000
 
@@ -1160,6 +1158,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				LIVE_DRAG_STOPS.includes(error.code)
 			)
 				return { status: 'uncertain', cause: error.code }
+			// The desktop shortcut went out and no other desktop is there, so it moved nothing.
+			if (error instanceof A11yError && error.code === 'desktop_unchanged')
+				return { status: 'uncertain', cause: 'unchanged' }
 			return { status: 'uncertain' }
 		}
 	}
@@ -1199,11 +1200,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				// The icon press is aimed when it goes out, not on an earlier picture: it only waits.
 				const waiting = this.waitsForPerson()
 				if (waiting && (await waiting.personActing(callSignal).catch(() => false))) {
-					await waiting.personDone(
-						Date.now() + PERSON_LOOK_WAIT_MS,
-						callSignal,
-						PERSON_LOOK_QUIET_MS,
-					)
+					await waiting.personDone(Date.now() + PERSON_LOOK_WAIT_MS, callSignal)
 					if (!permitted()) return false
 					await this.checkDispatch()
 				}
@@ -1820,11 +1817,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		const acting = await helper.personActing(currentCallSignal()).catch(() => false)
 		this.seenActions ??= actions
 		if (!acting && (actions === undefined || actions === this.seenActions)) return false
-		await helper.personDone(
-			Date.now() + PERSON_LOOK_WAIT_MS,
-			currentCallSignal(),
-			PERSON_LOOK_QUIET_MS,
-		)
+		await helper.personDone(Date.now() + PERSON_LOOK_WAIT_MS, currentCallSignal())
 		// Escape or a cancelled call ends the wait, and the turn with it.
 		await this.checkDispatch()
 		return true

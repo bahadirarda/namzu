@@ -876,7 +876,8 @@ export class MacA11yHost extends WindowsA11yHost {
 	/** One system shortcut by the key the person's settings give it, while `pid` and `windowId` still have the
 	 * keyboard. A shortcut that is turned off is refused (`key_unavailable`). `spotlight` answers once the
 	 * search has the keyboard, and presses nothing when it has it already. A desktop shortcut answers once
-	 * another desktop shows. */
+	 * another desktop shows. One that surely moved nothing, as past the last desktop, is
+	 * `desktop_unchanged`; one that did not show what it did is `bad_reply`. */
 	async liveHotkey(
 		request: {
 			readonly name: LiveHotkey
@@ -901,6 +902,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			signal,
 			beforeSend,
 		)
+		if (reply.done === false && reply.unchanged === true)
+			throw new A11yError('desktop_unchanged', 'No other desktop is there to go to.')
 		return liveKeyEffect(reply, 'the system shortcut')
 	}
 

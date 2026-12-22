@@ -16,6 +16,8 @@ export type TaskOutcome =
 	| 'delivered'
 	/** Definitely no input. Asking again cannot repeat anything. */
 	| 'refused'
+	/** No input: the person used the computer, so the request was for an older picture. */
+	| 'outdated'
 export const unverifiedVoiceCauses = [
 	'voiceReceiptMissing',
 	'voiceReceiptNoResult',
@@ -216,7 +218,8 @@ export class ControlSession {
 				outcome === 'activated' ||
 				outcome === 'cancelled' ||
 				outcome === 'delivered' ||
-				outcome === 'refused')
+				outcome === 'refused' ||
+				outcome === 'outdated')
 		) {
 			this.continuation = { outcome, appName }
 			return
@@ -542,8 +545,18 @@ export class ControlSession {
 				panelEffect === undefined &&
 				event.update.panelAppFrontmost === undefined &&
 				panelToggleOff === undefined
+			// The person's own key or button held a live click back, and it was waited out: the voice model
+			// looks again and nothing is shown, as nothing failed.
+			const heldBack =
+				!!this.live &&
+				local &&
+				panelReport === 'window' &&
+				windowCause(result) === 'voiceWindowVisualInput'
 			if (local && panelReport === 'window' && deliveredCauses.has(windowCause(result))) {
 				this.settleClick(answer)
+			} else if (heldBack) {
+				this.host.settled?.()
+				this.paint({ running: false })
 			} else if (
 				this.live &&
 				(quietLaunch ||
@@ -587,6 +600,7 @@ export class ControlSession {
 					const cause = windowCause(result)
 					this.noteUnverified(cause)
 					if (deliveredCauses.has(cause)) outcome = 'delivered'
+					else if (heldBack) outcome = 'outdated'
 					else if (refusedCauses.has(cause)) outcome = 'refused'
 				} else this.noteUnverified('voiceWindowUnverified')
 			}

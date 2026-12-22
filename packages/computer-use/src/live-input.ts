@@ -186,13 +186,15 @@ export type LiveInputOutcome =
 			readonly pid?: number
 			/** A key or shortcut left the system search with the keyboard: what is typed for it says `search`. */
 			readonly search?: true
-			/** A key or shortcut showed another desktop: older pictures no longer show what is there. */
+			/** A key or shortcut showed another desktop, or a key may have: older pictures no longer show
+			 * what is there. */
 			readonly desktop?: true
 	  }
 	| { readonly status: 'refused'; readonly cause: string }
 	| {
 			readonly status: 'uncertain'
-			/** A fixed code word for what stopped a drag partway, when it is known. */
+			/** A fixed code word for what stopped a drag partway, when it is known, or `unchanged` for a
+			 * desktop shortcut that surely moved nothing, as past the last desktop. */
 			readonly cause?: string
 	  }
 

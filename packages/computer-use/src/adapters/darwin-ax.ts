@@ -274,6 +274,16 @@ function fieldCenter(frame: CaptureFrame, { bounds: b }: MacNode) {
 	}
 }
 
+/** Text the helper could not send, all of it or the rest of it, in its own words. */
+function unsentText(error: unknown): WindowInputResult | undefined {
+	if (!(error instanceof A11yError)) return
+	if (error.code === 'input_not_sent')
+		return { delivery: 'not_delivered', retrySafety: 'safe', detail: error.message }
+	if (error.code === 'input_partial')
+		return { delivery: 'delivered_unverified', retrySafety: 'unsafe', detail: error.message }
+	return
+}
+
 /** Text the person's own input stopped, `before` any of it went out or `partway`. */
 function personCut(stopped: 'before' | 'partway'): WindowInputResult {
 	return stopped === 'before'
@@ -1193,6 +1203,9 @@ export class MacAxSurface {
 		} catch (error) {
 			if (signal?.aborted) throw error
 			if (!posted) return typingRefusal()
+			// The helper says which of the text could not go out.
+			const unsent = unsentText(error)
+			if (unsent) return unsent
 			// A lost socket reply can still mean the text was inserted.
 		}
 		signal?.throwIfAborted()
@@ -1409,11 +1422,18 @@ export class MacAxSurface {
 				return unverified()
 			}
 			case 'type_text': {
-				const stopped = await this.host.typeText({
-					windowId,
-					text: action.text,
-					...this.plannedActions(),
-				})
+				let stopped: 'before' | 'partway' | undefined
+				try {
+					stopped = await this.host.typeText({
+						windowId,
+						text: action.text,
+						...this.plannedActions(),
+					})
+				} catch (error) {
+					const unsent = unsentText(error)
+					if (unsent) return unsent
+					throw error
+				}
 				if (stopped) return personCut(stopped)
 				// The arrow marks the focused field, not the caret or a click. Delivery remains unverified.
 				if (

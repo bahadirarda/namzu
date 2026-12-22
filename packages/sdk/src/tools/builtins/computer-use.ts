@@ -863,6 +863,17 @@ const TERMINAL_APPS =
 const REMOTE_DESKTOP_APPS =
 	/^(mstsc|msrdc|msrdcw|vmconnect|vmrc|anydesk|teamviewer|teamviewer_desktop|rustdesk|parsecd|parsec|screenconnect(\.windowsclient)?|connectwisecontrol|splashtop(remote)?|vncviewer|tvnviewer|realvnc-viewer|remotedesktopmanager|remmina|rdesktop|xfreerdp|wlfreerdp|jump desktop|microsoft remote desktop|windows app)$/i
 
+/**
+ * More remote-desktop and screen-sharing clients by the name macOS shows for them, which a live voice
+ * session refuses keys, text and system shortcuts for as well.
+ */
+const LIVE_REMOTE_DESKTOP_APPS =
+	/^(screen sharing|remote desktop|vnc viewer|realvnc viewer|tigervnc viewer|splashtop (business|personal)|teamviewer quicksupport)$/i
+
+function liveRemoteDesktop(app: string): boolean {
+	return appIs(REMOTE_DESKTOP_APPS, app) || appIs(LIVE_REMOTE_DESKTOP_APPS, app)
+}
+
 /** Keys that only move between fields or cancel: pressing them in a password field types nothing. */
 const FIELD_NAVIGATION_KEYS = /^\s*(tab|shift\+tab|esc(ape)?)\s*$/i
 
@@ -958,7 +969,7 @@ export function liveKeyAllowed(
 	const key = deniedAppKey(app)
 	if (!key || (options.deniedApps ?? []).some((denied) => deniedAppKey(denied) === key))
 		return false
-	if (appIs(REMOTE_DESKTOP_APPS, app)) return false
+	if (liveRemoteDesktop(app)) return false
 	const tier = appTier(app)
 	if (tier === 'click')
 		return (
@@ -979,7 +990,7 @@ export function liveEditorMayHoldTerminal(app: string): boolean {
  * pass the shortcut on to the other computer.
  */
 export function liveShortcutAllowed(app: string, deniedApps: readonly string[] = []): boolean {
-	return liveWheelAllowed(app, deniedApps) && !appIs(REMOTE_DESKTOP_APPS, app)
+	return liveWheelAllowed(app, deniedApps) && !liveRemoteDesktop(app)
 }
 
 /** Whether a live voice session may send a wheel input to an application: any but a denied one. */

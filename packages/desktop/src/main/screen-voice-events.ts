@@ -463,6 +463,11 @@ export class ScreenVoiceEvents {
 	private shortcutFloor = 0
 	/** When the person last used the computer. */
 	private personFloor = 0
+	/** The picture time of each native command that says one: the earliest of its updates. */
+	private readonly captured = new Map<string, number>()
+	/** The newest picture time any native command said, and what that was when a command without one came. */
+	private newestCapture = 0
+	private readonly untimed = new Map<string, number>()
 	/** Where the last move aimed, until a click is made there. */
 	private aimed?: { readonly capturedAt: number; readonly size: LivePictureSize }
 	private expiredTurn = 0
@@ -526,8 +531,30 @@ export class ScreenVoiceEvents {
 	/** Whether this native command was planned before the last such shortcut. One of the same millisecond
 	 * cannot be told apart, so it counts as before. */
 	plannedBeforeShortcut(id: string): boolean {
+		return this.plannedBefore(id, this.shortcutFloor)
+	}
+
+	/**
+	 * A command that says no picture time counts by when it came, and that says nothing about what it was
+	 * planned on. So in a session whose commands do say one, it also counts as before, until a command has
+	 * shown that the model has a picture from after `floor`.
+	 */
+	private plannedBefore(id: string, floor: number): boolean {
 		const at = this.planned.get(id)
-		return this.shortcutFloor > 0 && at !== undefined && at <= this.shortcutFloor
+		if (floor <= 0 || at === undefined) return false
+		if (at <= floor) return true
+		const seen = this.captured.has(id) ? undefined : this.untimed.get(id)
+		return seen !== undefined && seen > 0 && seen <= floor
+	}
+
+	/** Whether anything since the session began has outdated what was planned before it. */
+	get boundaries(): boolean {
+		return this.shortcutFloor > 0 || this.personFloor > 0
+	}
+
+	/** The picture time this native command said, if it said one. */
+	capturedAt(id: string): number | undefined {
+		return this.captured.get(id)
 	}
 
 	/** The person used the computer: no picture from before counts, and no input planned on one is sent. */
@@ -538,8 +565,7 @@ export class ScreenVoiceEvents {
 
 	/** Whether this native command was planned before the person last used the computer. */
 	plannedBeforePerson(id: string): boolean {
-		const at = this.planned.get(id)
-		return this.personFloor > 0 && at !== undefined && at <= this.personFloor
+		return this.plannedBefore(id, this.personFloor)
 	}
 
 	/** When the picture this native command was planned on was taken. */
@@ -549,7 +575,12 @@ export class ScreenVoiceEvents {
 
 	/** Every update of a command says when it was planned at the latest; the earliest of them counts. */
 	private notePlanned(id: string, capture: unknown) {
-		const at = Math.min(screenCaptureTime(capture) ?? Date.now(), Date.now())
+		const taken = screenCaptureTime(capture)
+		const at = Math.min(taken ?? Date.now(), Date.now())
+		if (taken !== undefined) {
+			this.captured.set(id, Math.min(this.captured.get(id) ?? at, at))
+			this.newestCapture = Math.max(this.newestCapture, at)
+		} else if (!this.planned.has(id)) this.untimed.set(id, this.newestCapture)
 		this.planned.set(id, Math.min(this.planned.get(id) ?? at, at))
 	}
 
@@ -1573,6 +1604,9 @@ export class ScreenVoiceEvents {
 			return
 		}
 		if (active.id !== id) return 'screenCommandId'
+		// A later update can be the first to say which picture the command was planned on, also one whose
+		// words are already being typed.
+		if (update.op !== 'cancelled') this.notePlanned(id, update.input_video_capture_ntp_ms)
 		if (update.op === 'cancelled') {
 			if (this.reviewing || !this.options.interrupted) return 'interrupted'
 			this.clearActive()

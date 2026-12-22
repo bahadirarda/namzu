@@ -88,6 +88,8 @@ const repeatWhenIdle = 'Please repeat that request when the current task is done
  * succeed, the rest do not run. */
 interface NativePacket {
 	broken: boolean
+	/** It broke because the person used the computer: the rest is looked at again, not failed. */
+	outdated?: boolean
 }
 
 /** A drag from its computer.drag to its release. Nothing of it is sent before the release, which
@@ -183,6 +185,9 @@ export type VoiceTurnIssue =
 
 /** How long a clicked field gets to take the keyboard before text goes to it. */
 const CLICK_FOCUS_MS = 80
+/** The longest a command waits for the person to let go of their keys and buttons. */
+const PERSON_RELEASE_WAIT_MS = 15_000
+
 /** Keys that leave the system search: what was planned after them was planned for something else. */
 const SEARCH_LEAVING_KEYS: ReadonlySet<string> = new Set(['return', 'escape'])
 
@@ -494,6 +499,13 @@ export class ScreenVoice {
 	private nativeEpoch = 0
 	/** From the person's first key, button or wheel input of a stretch until they leave the computer. */
 	private personUsing = false
+	/** Commands that wait for the person to be done, and whether their input is read at all. */
+	private readonly releaseWaiters = new Set<() => void>()
+	private personIsRead = false
+	/** The last command whose shortcut was sent, or may have been. */
+	private shortcutSent: string | undefined
+	/** The command at hand was kept back for the person's own input, and that was waited out. */
+	private waitedOut = false
 	/** When the last live click went out, in milliseconds of `performance.now`. */
 	private clickedAt = Number.NEGATIVE_INFINITY
 	/** Set from the moment a shortcut of the model's opened the system search, while what it types is meant
@@ -827,6 +839,7 @@ export class ScreenVoice {
 	 * go, as for an interruption. Twice in quick succession the control bar also stops the session. */
 	escapePressed(twice: boolean) {
 		if (this.closed) return
+		this.loseSearch()
 		this.endNativeEpoch()
 		this.host.turnIssue?.(twice ? 'voiceEscapeStop' : 'voiceEscape')
 	}
@@ -836,7 +849,37 @@ export class ScreenVoice {
 		if (this.closed || !this.events) return
 		this.personUsing = true
 		this.events.personActed()
+		this.loseSearch()
 		this.endNativeEpoch()
+	}
+	/** The person may have closed the system search, or left it: only what was planned on a picture from
+	 * after this moment is for what that picture shows. Anything else still goes to the search or nowhere. */
+	private loseSearch() {
+		if (this.search) this.search.lostAt = Date.now()
+	}
+	/** The person's input was read. `acting`: a key or button is down, or one was a moment ago. */
+	personRead(acting: boolean) {
+		this.personIsRead = true
+		if (acting || this.personUsing) return
+		for (const done of [...this.releaseWaiters]) done()
+	}
+	/** Waits until the person has let go of their keys and buttons. False where that cannot be read, when
+	 * `signal` ends first, or after a long hold. */
+	private personReleased(signal: AbortSignal): Promise<boolean> {
+		if (!this.personIsRead || signal.aborted) return Promise.resolve(false)
+		return new Promise((resolve) => {
+			const finish = (released: boolean) => {
+				clearTimeout(timer)
+				this.releaseWaiters.delete(letGo)
+				signal.removeEventListener('abort', stopped)
+				resolve(released)
+			}
+			const letGo = () => finish(true)
+			const stopped = () => finish(false)
+			const timer = setTimeout(stopped, PERSON_RELEASE_WAIT_MS)
+			this.releaseWaiters.add(letGo)
+			signal.addEventListener('abort', stopped, { once: true })
+		})
 	}
 	/** Still going: a picture taken meanwhile no longer counts either. */
 	personContinues() {
@@ -849,6 +892,7 @@ export class ScreenVoice {
 		if (this.closed || !this.events || !this.personUsing) return
 		this.personUsing = false
 		this.events.personActed()
+		this.loseSearch()
 		// A typed question is read-only and waits for its answer: nothing of the model's can act.
 		const sessionId = this.sessionId
 		if (!use || this.question || !sessionId) return
@@ -2426,12 +2470,18 @@ export class ScreenVoice {
 		for (const command of commands)
 			this.nativeChain = this.nativeChain
 				.then(async () => {
+					this.shortcutSent = undefined
+					this.waitedOut = false
 					const done = await this.executeNative(command, epoch, stop, packet)
+					if (this.waitedOut) packet.outdated = true
 					if (!done) packet.broken = true
 					// What the model types after the system search opened goes into it. Another desktop shows other
 					// windows, and after a search that did not open its words would go to the app behind it.
 					const { type, name } = command.command
-					if (type === 'computer.hotkey' && !(done && name === 'spotlight'))
+					// One that an interruption or the person kept from going out changed nothing, so what the next
+					// reply plans stays good.
+					const unsent = (stop.aborted || packet.outdated) && this.shortcutSent !== command.id
+					if (type === 'computer.hotkey' && !(done && name === 'spotlight') && !unsent)
 						this.events?.shortcutChanged()
 				})
 				.catch(() => {
@@ -2519,9 +2569,21 @@ export class ScreenVoice {
 			return answer(status, code)
 		}
 		if (interrupted() || signal.aborted) return stopped()
-		if (broken) return unsent('failed', 'execution_failed')
-		// Nothing is sent while the person uses the computer, and nothing planned before they did.
-		if (this.personUsing && SENDS_INPUT.has(parsed.type)) return unsent('interrupted', 'user_input')
+		if (broken)
+			return packet.outdated
+				? unsent('skipped', 'stale_context')
+				: unsent('failed', 'execution_failed')
+		// Nothing is sent while the person uses the computer. What comes meanwhile waits until they let go;
+		// it was planned on a picture from before that, so the model then looks again.
+		if (this.personUsing && (parsed.type === 'move' || SENDS_INPUT.has(parsed.type))) {
+			const released = await this.personReleased(AbortSignal.any([signal, stop]))
+			// An answer before a typing command has ended would name one the service has not sent yet.
+			await typing?.ended(AbortSignal.any([signal, stop]))
+			if (interrupted() || signal.aborted) return stopped()
+			packet.outdated = true
+			return released ? unsent('skipped', 'stale_context') : unsent('interrupted', 'user_input')
+		}
+		// Nothing planned before the person used the computer is sent.
 		// A move only places the session's pointer, but on a place that may be gone.
 		if (
 			(parsed.type === 'move' || SENDS_INPUT.has(parsed.type)) &&
@@ -2651,10 +2713,20 @@ export class ScreenVoice {
 		const note = (word: 'Unsent' | 'Refused' | 'Uncertain' | 'Typed') =>
 			this.host.turnIssue?.(word === 'Typed' ? 'voiceTextTyped' : `voiceNativeText${word}`)
 		const input = this.host.liveInput
-		if (outdated) {
+		// Words that have not said which picture they were planned on wait for their end after anything
+		// that outdates pictures: only then can that be told.
+		if (!outdated && this.events?.boundaries && this.events.capturedAt(id) === undefined) {
+			await typing.ended(waiting)
+			if (this.closed) return false
+		}
+		const outdatedNow = () =>
+			this.events?.plannedBeforeShortcut(id) === true ||
+			this.events?.plannedBeforePerson(id) === true
+		if (outdated || (epoch === this.nativeEpoch && !waiting.aborted && outdatedNow())) {
 			note('Unsent')
 			return answer('skipped', 'stale_context')
 		}
+		const dated = this.events?.plannedAt(id) ?? 0
 		// As in the live session, held keys would make shortcuts of the words.
 		if (!this.keyboard.empty || !input || !this.host.direct) {
 			note('Unsent')
@@ -2684,6 +2756,12 @@ export class ScreenVoice {
 				if (!stopped && !waiting.aborted) return answer('failed', 'invalid_command')
 				const [status, code] = nativeStopped(stop)
 				return answer(status, code)
+			}
+			// A later update can show that the words are older than they seemed.
+			if ((this.events?.plannedAt(id) ?? dated) < dated && outdatedNow()) {
+				note(sent ? 'Uncertain' : 'Unsent')
+				if (sent) return answer('interrupted', 'user_input')
+				return answer('skipped', 'stale_context')
 			}
 			const key = typedKey(piece)
 			const expiresAt = Date.now() + 4000
@@ -2725,7 +2803,7 @@ export class ScreenVoice {
 				return answer(status, code)
 			}
 			this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
-			const refusal = nativeRefusal(reply.cause)
+			const refusal = await this.refused(reply.cause, stop, signal)
 			return answer(refusal.status, refusal.code)
 		}
 	}
@@ -2734,7 +2812,8 @@ export class ScreenVoice {
 	 * after the search was seen to be gone is meant for what that picture shows. */
 	private meantForSearch(id: string): { readonly search?: true } {
 		const lost = this.search?.lostAt
-		if (lost !== undefined && (this.events?.plannedAt(id) ?? 0) > lost) this.search = undefined
+		// Only the command's own picture time says that. When it came does not.
+		if (lost !== undefined && (this.events?.capturedAt(id) ?? 0) > lost) this.search = undefined
 		return this.search ? { search: true } : {}
 	}
 
@@ -2940,7 +3019,26 @@ export class ScreenVoice {
 			return { status, code }
 		}
 		this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
-		return nativeRefusal(reply.cause)
+		return this.refused(reply.cause, stop, signal)
+	}
+
+	/** How an input the engine sent nothing of is answered. One kept back for the person's own key or button
+	 * is answered once they let go, as planned on a picture that is no longer current. */
+	private async refused(
+		cause: string,
+		stop: AbortSignal,
+		signal: AbortSignal,
+	): Promise<Exclude<NativeAnswer, { status: 'succeeded' }>> {
+		const refusal = nativeRefusal(cause)
+		if (refusal.code !== 'user_input') return refusal
+		const released = await this.personReleased(AbortSignal.any([signal, stop]))
+		if (stop.aborted) {
+			const [status, code] = nativeStopped(stop)
+			return { status, code }
+		}
+		if (!released) return refusal
+		this.waitedOut = true
+		return { status: 'skipped', code: 'stale_context' }
 	}
 
 	/** Undefined when nothing can be said: the input may have gone out, or the session ended. */
@@ -3016,9 +3114,13 @@ export class ScreenVoice {
 			if (command.type === 'click') this.effectObserved(true)
 			else if (command.type === 'hotkey') this.effectObserved(command.name === 'spotlight')
 		}
-		// A system shortcut that did not show its effect is answered as failed: a search only ever opens, and a
-		// desktop that did not change was not there to go to. Nothing else that may have gone out is answered.
-		const unknown = command.type === 'hotkey' ? unavailable : undefined
+		// A shortcut that did not show its effect is answered as failed where trying again is safe: the search
+		// only ever opens, and a desktop that surely did not change was not there to go to. One that may have
+		// moved is not sent again unasked, or it could move past the desktop that was meant.
+		const unknown = (cause?: string) =>
+			command.type === 'hotkey' && (command.name === 'spotlight' || cause === 'unchanged')
+				? unavailable
+				: undefined
 		let reply: LiveInputReply
 		try {
 			// An interruption or Escape keeps an input that still waits from going out.
@@ -3031,10 +3133,22 @@ export class ScreenVoice {
 				return unavailable
 			}
 			// Anything else may come after the input went out, a lost connection among them: it is not answered.
+			this.shortcutSent = id
 			this.noteNative(command.type, 'Uncertain')
 			changed()
-			return unknown
+			return unknown()
 		}
+		// An engine from before this says only that a shortcut went out, not what it did: not known.
+		const silent =
+			command.type === 'hotkey' &&
+			reply.status === 'sent' &&
+			!(command.name === 'spotlight' ? reply.search : reply.desktop)
+		if (silent) {
+			// What was typed for the search this may have opened goes to no other window.
+			if (command.name === 'spotlight') this.search = { lostAt: Date.now() }
+			reply = { status: 'uncertain' }
+		}
+		if (reply.status !== 'refused') this.shortcutSent = id
 		this.noteNative(
 			command.type,
 			reply.status === 'sent' ? 'Sent' : reply.status === 'uncertain' ? 'Uncertain' : 'Refused',
@@ -3057,13 +3171,13 @@ export class ScreenVoice {
 		}
 		if (reply.status === 'sent') return { status: 'succeeded' }
 		// The click path never answers an uncertain press, so that nothing invites a retry.
-		if (reply.status === 'uncertain') return unknown
+		if (reply.status === 'uncertain') return silent ? undefined : unknown(reply.cause)
 		if (stop.aborted) {
 			const [status, code] = nativeStopped(stop)
 			return { status, code }
 		}
 		this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
-		return nativeRefusal(reply.cause)
+		return this.refused(reply.cause, stop, signal)
 	}
 
 	close() {

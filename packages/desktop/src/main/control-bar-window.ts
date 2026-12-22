@@ -232,6 +232,7 @@ const outcomeOperations = {
 	unverified: 'voiceEffectUnverified',
 	delivered: 'voiceClickSent',
 	refused: 'voiceClickRefused',
+	outdated: 'voiceClickRefused',
 	failed: 'voiceActionFailed',
 	cancelled: 'voiceActionCancelled',
 } as const
@@ -730,7 +731,10 @@ export class ControlBar {
 				if (!current() || !target?.current() || this.options.fullAccess?.() !== true) return
 				const count = await this.options.operator.computerLiveEscapes(target.sessionId, screenId)
 				const activity = this.options.operator.takeLivePerson?.(screenId)
-				if (activity && count !== undefined && current()) person.read(activity, count)
+				if (activity && count !== undefined && current()) {
+					person.read(activity, count)
+					shared.personRead(activity.acting)
+				}
 				return count
 			},
 			{
