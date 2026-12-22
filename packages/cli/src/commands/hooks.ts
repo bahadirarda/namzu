@@ -242,11 +242,16 @@ function namedEntries(report: HooksReport) {
 			line: `${oneLine(server.file)}: tool server ${oneLine(server.name)} · ${oneLine(server.runs)}`,
 		})),
 	]
-	const byKey = new Map<string, (typeof rows)[number] & { approval: EntryApproval }>()
+	// Two declarations may share a name and not what they run: each has its own id.
+	const byReading = new Map<string, (typeof rows)[number] & { approval: EntryApproval }>()
 	for (const row of rows) {
-		if (row.approval) byKey.set(row.approval.key, { ...row, approval: row.approval })
+		if (row.approval)
+			byReading.set(`${row.approval.key}\0${row.approval.fingerprint}`, {
+				...row,
+				approval: row.approval,
+			})
 	}
-	return [...byKey.values()]
+	return [...byReading.values()]
 }
 
 /** `namzu hooks approve` and `namzu hooks off`. */

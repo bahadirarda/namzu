@@ -44,20 +44,21 @@ export function projectCarrierPaths(cwd: string): readonly string[] {
 	const skillDirs = skillRoots({ cwd })
 		.filter(({ tier }) => tier.endsWith('project'))
 		.map(({ dir }) => dir)
-	return [...skillDirs, projectAgentsDir(cwd)].flatMap((dir) => {
+	const listed = (dir: string, fileOf: (name: string) => string): string[] => {
 		let names: string[]
 		try {
 			names = readdirSync(dir).sort()
 		} catch {
 			return [dir]
 		}
-		return [
-			dir,
-			...names.map((name) =>
-				name.endsWith('.md') ? join(dir, name) : join(dir, name, 'SKILL.md'),
-			),
-		]
-	})
+		return [dir, ...names.map(fileOf)]
+	}
+	const agentsDir = projectAgentsDir(cwd)
+	return [
+		// A skill is a folder whatever it is called, `docs.md` included.
+		...skillDirs.flatMap((dir) => listed(dir, (name) => join(dir, name, 'SKILL.md'))),
+		...listed(agentsDir, (name) => join(agentsDir, name)),
+	]
 }
 
 export function projectSkillHookCarriers(

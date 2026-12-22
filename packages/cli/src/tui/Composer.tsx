@@ -469,6 +469,8 @@ export interface ComposerDraft {
 	readonly ahead?: true
 	/** The text is a `!` command (its `!` left off): the box goes into shell mode. */
 	readonly shell?: boolean
+	/** Stretches of `text` that were pasted: each goes back behind a chip, as it was held. */
+	readonly pasted?: readonly { readonly start: number; readonly end: number }[]
 }
 
 const MIN_SUGGESTIONS = 6
@@ -1435,6 +1437,17 @@ export function Composer({
 			if (missing.length > 0)
 				restoredText = `${missing.join(' ')}${restoredText ? ' ' : ''}${restoredText}`
 			if (!draft.ahead) clearPastes()
+			// A pasted stretch is held again, so what it quotes is not read as typed: an `@name`
+			// in it stays words. From the last one back, so the ones before keep their places.
+			const lead = restoredText.length - draft.text.length
+			for (const { start, end } of [...(draft.pasted ?? [])].sort((a, b) => b.start - a.start)) {
+				const body = draft.text.slice(start, end)
+				if (!body) continue
+				const id = nextPasteIdRef.current
+				nextPasteIdRef.current += 1
+				pasteStoreRef.current.set(id, body)
+				restoredText = `${restoredText.slice(0, lead + start)}${pasteChip(id, body)}${restoredText.slice(lead + end)}`
+			}
 			const boxText = typedText ? `${restoredText}\n${typedText}` : restoredText
 			// A message put back in the box is a fresh prompt: vim starts it in INSERT.
 			if (vimOnRef.current && vimRef.current.mode !== 'INSERT') {
@@ -1445,7 +1458,7 @@ export function Composer({
 			setBuffer(boxText, boxText.length, 'restored')
 			if (triggers && draft.triggers?.length) {
 				const selected = new Set(draft.triggers)
-				const hits = detectTriggers(draft.text, triggers.registry, triggers.context, {
+				const hits = detectTriggers(restoredText, triggers.registry, triggers.context, {
 					nonTyped: spansRef.current,
 					suggest: true,
 				}).hits

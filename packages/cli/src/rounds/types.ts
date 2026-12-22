@@ -33,6 +33,8 @@ export type QueuedPrompt<Trigger extends string = string> =
 			readonly mcpContext?: string
 			/** Only an operator-composed message can be returned to the composer. */
 			readonly recallable?: true
+			/** A loop or a timer wrote it: it does not take what waits for the person's next message. */
+			readonly automatic?: true
 			/** The typed command when a slash action expanded it into `text` for the model. */
 			readonly recallText?: string
 			/**

@@ -2767,11 +2767,15 @@ function AppBody({
 		},
 		[],
 	)
+	/** The conversation a resume is leaving, until the screen's id is the new one. */
+	const leavingConversationRef = useRef<SessionId | undefined>(undefined)
 	/** Whether something that began in `owner` belongs to the conversation on screen. */
 	const isThisConversation = useCallback(
 		(from: { readonly owner: SessionId | undefined; readonly generation: number }): boolean =>
 			from.generation === conversationGenRef.current ||
-			(from.owner !== undefined && from.owner === scopeRef.current?.sessionId),
+			(from.owner !== undefined &&
+				from.owner === scopeRef.current?.sessionId &&
+				from.owner !== leavingConversationRef.current),
 		[],
 	)
 	/** Keep records until their conversation is sent a message; `first` for ones given back. */
@@ -2787,17 +2791,25 @@ function AppBody({
 		},
 		[shellRecordDir],
 	)
-	/** The records of the conversation on screen, each handed out once. */
-	const takeShellRecords = useCallback((): readonly ShellRecord[] => {
-		const taken = shellRecordsRef.current.filter(isThisConversation)
-		if (taken.length === 0) return taken
-		shellRecordsRef.current = shellRecordsRef.current.filter((record) => !taken.includes(record))
-		// Another terminal on this conversation may have sent one already: it is not sent twice.
-		return taken.filter((record) => {
-			const dir = record.stored ? shellRecordDir(record.owner) : undefined
-			return dir === undefined || claimShellRecord(dir, record.id)
-		})
-	}, [isThisConversation, shellRecordDir])
+	/**
+	 * The records of the conversation on screen, each handed out once. `before` is an id made
+	 * when a message was sent: only what had finished by then goes ahead of that message.
+	 */
+	const takeShellRecords = useCallback(
+		(before?: string): readonly ShellRecord[] => {
+			const taken = shellRecordsRef.current.filter(
+				(record) => isThisConversation(record) && (before === undefined || record.id < before),
+			)
+			if (taken.length === 0) return taken
+			shellRecordsRef.current = shellRecordsRef.current.filter((record) => !taken.includes(record))
+			// Another terminal on this conversation may have sent one already: it is not sent twice.
+			return taken.filter((record) => {
+				const dir = record.stored ? shellRecordDir(record.owner) : undefined
+				return dir === undefined || claimShellRecord(dir, record.id)
+			})
+		},
+		[isThisConversation, shellRecordDir],
+	)
 	/** The unsent records of a conversation being opened, as messages. */
 	const restoreShellRecords = useCallback(
 		(owner: SessionId, from?: CliSessions): Message[] => {
@@ -5637,6 +5649,7 @@ function AppBody({
 				text: prompt.recallText ?? prompt.text,
 				...(prompt.attachments ? { attachments: prompt.attachments } : {}),
 				...(prompt.triggers ? { triggers: prompt.triggers } : {}),
+				...(prompt.pasted ? { pasted: prompt.pasted } : {}),
 			}
 		},
 		[replaceQueued, setQueuePause],
@@ -5672,10 +5685,22 @@ function AppBody({
 			if (remaining.length === 0) setQueuePause(null)
 			const attachments = taken.flatMap((prompt) => prompt.attachments ?? [])
 			const triggers = [...new Set(taken.flatMap((prompt) => prompt.triggers ?? []))]
+			const texts = taken.map((prompt) => prompt.recallText ?? prompt.text)
+			// Each message's pasted stretches, moved to where its text now begins.
+			let at = 0
+			const pasted = taken.flatMap((prompt, index) => {
+				const from = at
+				at += (texts[index]?.length ?? 0) + 1
+				return (prompt.pasted ?? []).map(({ start, end }) => ({
+					start: start + from,
+					end: end + from,
+				}))
+			})
 			return {
-				text: taken.map((prompt) => prompt.recallText ?? prompt.text).join('\n'),
+				text: texts.join('\n'),
 				...(attachments.length > 0 ? { attachments } : {}),
 				...(triggers.length > 0 ? { triggers } : {}),
+				...(pasted.length > 0 ? { pasted } : {}),
 			}
 		},
 		[replaceQueued, setQueuePause],
@@ -10224,6 +10249,8 @@ function AppBody({
 			}
 			liveStreamRef.current = st
 			let scheduledRun = false
+			// What the continued run's calls did, for the task's own record of it.
+			const scheduledCalls: Extract<AgentEvent, { kind: 'tool-end' }>[] = []
 			let restoreBrowser: (() => Promise<void>) | undefined
 			try {
 				// A scheduled run parked on a decision: the operator answers the
@@ -10290,6 +10317,7 @@ function AppBody({
 									: {}),
 							}),
 				})) {
+					if (scheduledRun && event.kind === 'tool-end') scheduledCalls.push(event)
 					applyEventRef.current?.(event, st)
 				}
 				flushStream(st)
@@ -10319,7 +10347,7 @@ function AppBody({
 				// A scheduled run answered here records its end in its job now —
 				// completed, failed or cancelled — not at a scheduler's next tick,
 				// which may never come. One that parked again stays waiting.
-				if (scheduledRun) await scheduleRef.current?.settleAnswered()
+				if (scheduledRun) await scheduleRef.current?.settleAnswered(scheduledCalls)
 				await restoreBrowser?.().catch(() => undefined)
 			}
 			return true
@@ -10972,6 +11000,7 @@ function AppBody({
 			...(held.prompt.triggers && held.prompt.triggers.length > 0
 				? { triggers: held.prompt.triggers }
 				: {}),
+			...(held.prompt.pasted ? { pasted: held.prompt.pasted } : {}),
 		})
 	}, [])
 	/**
@@ -11168,6 +11197,8 @@ function AppBody({
 			wakeGoalDriver()
 			cancelPendingModelSwitch()
 			conversationGenRef.current += 1
+			leavingConversationRef.current =
+				scope.sessionId === conv.id ? undefined : (scope.sessionId as SessionId)
 			setUsage(null)
 			// A pause belongs to the conversation it paused; another one does not inherit it.
 			setHandoffPark(null)
@@ -11210,6 +11241,7 @@ function AppBody({
 			pendingGoalResumeRef.current = conv.id
 			const leftConversation = scope.sessionId
 			scope.sessionId = conv.id // new turns now attribute to the resumed session
+			leavingConversationRef.current = undefined
 			// The account goes with the conversation, as it does for `--resume`. One the person
 			// saved in their preferences goes with every conversation; any other that the session
 			// runs on was the departing one's, and stays behind.
@@ -12778,6 +12810,9 @@ function AppBody({
 				}
 				// The fork owns the displayed history, except for host-only results
 				// delivered to the original conversation's sidecar inbox.
+				// What began in the original stays its own: a finished `!` command waiting for a
+				// message, and one still running.
+				conversationGenRef.current += 1
 				scope.sessionId = forked.id
 				void session?.changeConversation?.({
 					from: original as SessionId,
@@ -14761,7 +14796,8 @@ function AppBody({
 			const userMessage: Message = timeNote ? { ...pastedMessage, timeNote } : pastedMessage
 			// What `!` commands printed since the last message goes in ahead of this one.
 			// The person's message only: a wake, a peer's mail or a goal round leaves them waiting.
-			const carriedShellRecords = prompt.kind === 'human' ? takeShellRecords() : []
+			const carriedShellRecords =
+				prompt.kind === 'human' && !prompt.automatic ? takeShellRecords() : []
 			const shellMessages = carriedShellRecords.map((record) =>
 				createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE),
 			)
@@ -15031,6 +15067,8 @@ function AppBody({
 			}
 			let inboxOpen = true
 			const inboxEntries: LiveInput[] = []
+			// When each message sent during the reply was accepted, as a shell record id.
+			const inboxSentAt = new WeakMap<LiveInput, string>()
 			const inputWaiters = new Set<() => void>()
 			const operatorWaiters = new Set<() => void>()
 			const inbox: ActiveTurnInbox = {
@@ -15046,6 +15084,7 @@ function AppBody({
 						activeTurnInboxRef.current !== inbox
 					)
 						return false
+					inboxSentAt.set(input, newShellRecordId())
 					inboxEntries.push(input)
 					setPendingSteers([...inboxEntries])
 					for (const wake of [...inputWaiters]) wake()
@@ -15108,11 +15147,17 @@ function AppBody({
 					)
 						return []
 					const delivered = inboxEntries.splice(0, inboxEntries.length)
-					// What `!` commands printed goes in ahead of what the person says next. Taken
-					// only here, so a message taken back or held leaves the records waiting.
-					const carried = takeShellRecords().map((record) =>
-						createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE),
-					)
+					// What `!` commands printed goes in ahead of the message the person sent next
+					// after each of them ended. Taken only here, so a message taken back or held
+					// leaves the records waiting.
+					const messages = delivered.flatMap((input) => [
+						...(input.prompt.automatic
+							? []
+							: takeShellRecords(inboxSentAt.get(input)).map((record) =>
+									createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE),
+								)),
+						input.message,
+					])
 					// This callback runs at the kernel's provider-valid boundary: every
 					// delta from the prior answer has already crossed the event stream.
 					// Commit the user rows here, not at keypress time, so the transcript
@@ -15145,7 +15190,7 @@ function AppBody({
 						}
 						setPendingSteers([])
 					}
-					return [...carried, ...delivered.map((input) => input.message)]
+					return messages
 				},
 				withdraw(): readonly LiveInput[] {
 					if (!inboxOpen || ac.signal.aborted || activeTurnInboxRef.current !== inbox) return []
@@ -15539,8 +15584,10 @@ function AppBody({
 				const fallbackTurn: Message[] = began
 					? [...shellMessages, userMessage, ...(fileMessage ? [fileMessage] : [])]
 					: []
-				// Records that went nowhere wait for the message after this one.
-				if (!began || takenBack) {
+				// Records that went nowhere wait for the message after this one. A turn taken
+				// back after it was recorded keeps them in the conversation, so they are not
+				// held a second time.
+				if (!began || (takenBack && st.recorded !== true)) {
 					keepShellRecords(
 						[
 							...carriedShellRecords,
@@ -15614,6 +15661,7 @@ function AppBody({
 								text: prompt.recallText ?? prompt.text,
 								...(prompt.attachments ? { attachments: [...prompt.attachments] } : {}),
 								...(prompt.triggers ? { triggers: prompt.triggers } : {}),
+								...(prompt.pasted ? { pasted: prompt.pasted } : {}),
 							})
 							pushSystem('notice', 'Your message was not sent. It is back in the box.')
 						} else pushSystem('notice', 'Your message was not sent. Up brings it back.')
@@ -19712,6 +19760,7 @@ function AppBody({
 				...(skillFlow ? { skillFlow: true as const } : {}),
 				...(armedTriggers.length > 0 && !skillFlow ? { triggers: armedTriggers } : {}),
 				...(pastedSpans ? { pasted: pastedSpans } : {}),
+				...(fromLoop ? { automatic: true as const } : {}),
 			}
 			// `/skills save` and `/skills new` are turns of their own: steered into
 			// a running turn, they would lose the flag that keeps the skill-making

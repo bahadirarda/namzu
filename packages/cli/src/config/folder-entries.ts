@@ -7,7 +7,11 @@
  * Only for a folder that is trusted, since it loads the folder's configuration.
  */
 
-import { answerSettingsEntries, settingsAnswers } from '../integrations/mcp/project-approval.js'
+import {
+	answerSettingsEntries,
+	answeredAs,
+	settingsAnswers,
+} from '../integrations/mcp/project-approval.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import {
 	projectAgentHookCarriers,
@@ -102,7 +106,7 @@ export function approveEntriesOnTrust(
 	answerFolderEntries(
 		options,
 		'run',
-		entries.filter((entry) => off[entry.key] !== entry.fingerprint),
+		entries.filter((entry) => !answeredAs(off, entry)),
 	)
 }
 

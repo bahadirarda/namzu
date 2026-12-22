@@ -21,6 +21,7 @@ import { hookIdentity } from '../../config/hook-layers.js'
 import type { HookEntry, HooksConfig } from '../../config/schema.js'
 import {
 	answerSettingsEntries,
+	answeredAs,
 	fingerprintMcpServer,
 	settingsAnswers,
 	settingsBaseline,
@@ -236,7 +237,8 @@ export function judgeProjectEntries(
 	if (baseline && !approved[seen] && trustedByDirectories(cwd, baseline.trusted)) {
 		// What is in use comes last: one answer is kept per key, and it is for what runs now.
 		const already = [...unused, ...entries].filter(
-			(entry) => !off[entry.key] && unchangedSince(entry.file, baseline.since),
+			(entry) =>
+				!off[entry.key] && !answeredAs(off, entry) && unchangedSince(entry.file, baseline.since),
 		)
 		try {
 			answerSettingsEntries(namzuHome, cwd, 'run', [...already, { key: seen, fingerprint: 'seen' }])
@@ -252,15 +254,13 @@ export function judgeProjectEntries(
 	const main = mainCheckoutOf(cwd)
 	const there = main === undefined ? undefined : settingsAnswers(namzuHome, main)
 	return entries.map((entry) => {
-		const { key, fingerprint } = entry
-		const state: ProjectEntryState =
-			off[key] === fingerprint
-				? 'off'
-				: approved[key] === fingerprint || there?.approved[key] === fingerprint
-					? 'approved'
-					: there?.off[key] === fingerprint
-						? 'off'
-						: 'waiting'
+		const state: ProjectEntryState = answeredAs(off, entry)
+			? 'off'
+			: answeredAs(approved, entry) || (there && answeredAs(there.approved, entry))
+				? 'approved'
+				: there && answeredAs(there.off, entry)
+					? 'off'
+					: 'waiting'
 		return { ...entry, state }
 	})
 }

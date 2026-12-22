@@ -358,8 +358,25 @@ export function settingsAnswers(
 }
 
 /**
+ * A tool server is keyed by its name, which two places may declare differently (a profile beside
+ * the default): each reading keeps an answer of its own as well.
+ */
+function readingSlot(key: string, fingerprint: string): string | undefined {
+	return key.startsWith('server:') ? `${key}#${fingerprint}` : undefined
+}
+
+/** Whether `answers` hold one for this entry as it reads now. */
+export function answeredAs(
+	answers: Readonly<Record<string, string>>,
+	{ key, fingerprint }: { readonly key: string; readonly fingerprint: string },
+): boolean {
+	const slot = readingSlot(key, fingerprint)
+	return answers[key] === fingerprint || (slot !== undefined && answers[slot] === fingerprint)
+}
+
+/**
  * Record the person's answer for settings entries of `cwd`: `run` approves each as it was shown,
- * `off` turns it off. The other answer for the same key is taken back.
+ * `off` turns it off. The other answer for the same reading is taken back.
  */
 export function answerSettingsEntries(
 	namzuHome: string,
@@ -385,8 +402,12 @@ export function answerSettingsEntries(
 		const added = entryOf(to)
 		const removed = entryOf(from)
 		for (const { key, fingerprint } of entries) {
+			const slot = readingSlot(key, fingerprint)
 			added[key] = fingerprint
-			delete removed[key]
+			if (removed[key] === fingerprint) delete removed[key]
+			if (slot === undefined) continue
+			added[slot] = fingerprint
+			delete removed[slot]
 		}
 		const next = {
 			...raw,
