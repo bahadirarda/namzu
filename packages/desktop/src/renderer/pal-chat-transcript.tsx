@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { type ThreadState, threadPhase } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
 import { AttachmentList } from './attachment-list.js'
+import { WholeMessage } from './earlier-messages.js'
 import { providerWaitText } from './friendly-errors.js'
 import { Message, MessageContent, MessageFooter, MessageTime, timeRoleOf } from './message.js'
 import { messageStatus } from './pal-communication-dialog.js'
@@ -89,8 +90,11 @@ export function PalChatTranscript({
 	pendingActions,
 	pendingEditing = null,
 	onPendingEditingChange,
+	past = false,
 }: {
 	thread: ThreadState
+	/** Earlier messages loaded above the conversation: nothing of what is happening now is drawn. */
+	past?: boolean
 	name: string
 	/** The product name of the provider answering, for the wait line. */
 	providerName?: string
@@ -113,7 +117,7 @@ export function PalChatTranscript({
 		return () => window.clearInterval(timer)
 	}, [waiting])
 	const status = palChatStatus(thread, { now, provider: providerName })
-	const notice = !thread.running ? turnNotice(thread) : undefined
+	const notice = !past && !thread.running ? turnNotice(thread) : undefined
 	return (
 		<div
 			className="pal-chat-transcript"
@@ -172,6 +176,7 @@ export function PalChatTranscript({
 						) : (
 							<MessageContent className="pal-chat-bubble" text={message.text} markdown />
 						)}
+						{message.clipped && message.messageId && <WholeMessage messageId={message.messageId} />}
 						{message.attachments && message.attachments.length > 0 && (
 							<div className="pal-chat-attachments">
 								<AttachmentList attachments={message.attachments} />

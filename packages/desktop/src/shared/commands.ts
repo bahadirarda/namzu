@@ -116,6 +116,15 @@ export const COMMANDS = {
 	'composer-menu-page-down': command('Next page of suggestions', 'Composer menu', ['PageDown']),
 	'composer-menu-pick': command('Choose suggestion', 'Composer menu', ['Enter', 'Tab']),
 	'composer-menu-close': command('Close suggestions', 'Composer menu', ['Escape']),
+	'find-in-conversation': {
+		...command('Find in conversation', 'Window', ['Primary+F']),
+		logicalDefault: true,
+	},
+	'find-next': { ...command('Find next', 'Window', ['Primary+G']), logicalDefault: true },
+	'find-previous': {
+		...command('Find previous', 'Window', ['Primary+Shift+G']),
+		logicalDefault: true,
+	},
 	'find-in-terminal': {
 		...command('Find in terminal', 'Terminal', ['Primary+F']),
 		logicalDefault: true,

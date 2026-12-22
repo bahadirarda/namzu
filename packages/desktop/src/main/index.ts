@@ -21,6 +21,7 @@ import {
 	BrowserWindow,
 	ClipboardItem,
 	Menu,
+	MenuItem,
 	Notification,
 	Tray,
 	WebContentsView,
@@ -2704,6 +2705,8 @@ function register(): void {
 		['undoPreview', 0],
 		['turnRestoreSupport', 0],
 		['toolOutput', 0],
+		['earlierHistory', 0],
+		['wholeMessage', 0],
 		['readToolImage', 0],
 		['readAttachmentImage', 0],
 		['toolOutputSupported', 0],
@@ -2762,6 +2765,9 @@ function register(): void {
 		'setConversationPinned',
 		'forkConversation',
 		'conversationMarkdown',
+		// An archived conversation is read with no tab anywhere.
+		'earlierHistory',
+		'wholeMessage',
 	])
 	const globalWrites = new Set([
 		'openControlBar',
@@ -4903,6 +4909,8 @@ function register(): void {
 		operator.readAttachmentImage(id, messageId, index, full === true),
 	)
 	handle('toolOutputSupported', (id: string) => operator.toolOutputSupported(id))
+	handle('earlierHistory', (id: string, before: number) => operator.earlierHistory(id, before))
+	handle('wholeMessage', (id: string, messageId: string) => operator.wholeMessage(id, messageId))
 	handle('toolOutput', (id: string, turn: string, call: string, offset?: number) =>
 		operator.toolOutput(id, turn, call, offset),
 	)
@@ -6153,112 +6161,125 @@ void app
 				...commandMenuKeys(process.platform, 'open-settings', 'Settings…', shortcuts),
 				click: openSettingsFromMenu,
 			}
-			Menu.setApplicationMenu(
-				Menu.buildFromTemplate([
-					...(process.platform === 'darwin'
-						? [
-								{
-									label: app.name,
-									submenu: [
-										{ role: 'about' as const },
-										{ type: 'separator' as const },
-										settingsItem,
-										{ type: 'separator' as const },
-										{ role: 'services' as const },
-										{ type: 'separator' as const },
-										{ role: 'hide' as const },
-										{ role: 'hideOthers' as const },
-										{ role: 'unhide' as const },
-										{ type: 'separator' as const },
-										{ role: 'quit' as const },
-									],
-								},
-							]
-						: []),
-					{
-						label: 'File',
-						submenu:
-							process.platform === 'darwin'
-								? tabItems
-								: [...tabItems, { type: 'separator' as const }, settingsItem],
-					},
-					{ id: 'edit', role: 'editMenu' },
-					{
-						id: 'view',
-						label: 'View',
-						// Namzu is an app, not a browser: no Reload / Force Reload, and the
-						// developer tools only in a development build.
-						submenu: [
-							{ role: 'resetZoom' as const },
-							{ role: 'zoomIn' as const },
-							{ role: 'zoomOut' as const },
-							{ type: 'separator' as const },
-							showTabsMenuItem(settingsStore.get().showConversationTabs, (show) => {
-								try {
-									settingsStore.set({ showConversationTabs: show })
-								} catch (error) {
-									diagnostics.record('ipc_failed', { operation: 'setSettings', error })
-									const item = Menu.getApplicationMenu()?.getMenuItemById(SHOW_TABS_MENU_ID)
-									if (item) item.checked = settingsStore.get().showConversationTabs
-								}
-							}),
-							{ type: 'separator' as const },
-							{ role: 'togglefullscreen' as const },
-							...(app.isPackaged
-								? []
-								: [{ type: 'separator' as const }, { role: 'toggleDevTools' as const }]),
-						],
-					},
-					...(computerRuns.length > 0
-						? [
-								{
-									id: 'computer-use',
-									label: 'Computer',
-									submenu: computerStopItems(computerRuns, stopComputerRun),
-								},
-							]
-						: []),
-					{ id: 'window', role: 'windowMenu' },
-					{
-						label: 'Help',
-						submenu: [
+			const menu = Menu.buildFromTemplate([
+				...(process.platform === 'darwin'
+					? [
 							{
-								...commandMenuKeys(
-									process.platform,
-									'shortcuts-sheet',
-									'Keyboard shortcuts',
-									shortcuts,
-								),
-								click: () => sendToFocusedWindow({ kind: 'open-shortcuts' }),
+								label: app.name,
+								submenu: [
+									{ role: 'about' as const },
+									{ type: 'separator' as const },
+									settingsItem,
+									{ type: 'separator' as const },
+									{ role: 'services' as const },
+									{ type: 'separator' as const },
+									{ role: 'hide' as const },
+									{ role: 'hideOthers' as const },
+									{ role: 'unhide' as const },
+									{ type: 'separator' as const },
+									{ role: 'quit' as const },
+								],
 							},
+						]
+					: []),
+				{
+					label: 'File',
+					submenu:
+						process.platform === 'darwin'
+							? tabItems
+							: [...tabItems, { type: 'separator' as const }, settingsItem],
+				},
+				{ id: 'edit', role: 'editMenu' },
+				{
+					id: 'view',
+					label: 'View',
+					// Namzu is an app, not a browser: no Reload / Force Reload, and the
+					// developer tools only in a development build.
+					submenu: [
+						{ role: 'resetZoom' as const },
+						{ role: 'zoomIn' as const },
+						{ role: 'zoomOut' as const },
+						{ type: 'separator' as const },
+						showTabsMenuItem(settingsStore.get().showConversationTabs, (show) => {
+							try {
+								settingsStore.set({ showConversationTabs: show })
+							} catch (error) {
+								diagnostics.record('ipc_failed', { operation: 'setSettings', error })
+								const item = Menu.getApplicationMenu()?.getMenuItemById(SHOW_TABS_MENU_ID)
+								if (item) item.checked = settingsStore.get().showConversationTabs
+							}
+						}),
+						{ type: 'separator' as const },
+						{ role: 'togglefullscreen' as const },
+						...(app.isPackaged
+							? []
+							: [{ type: 'separator' as const }, { role: 'toggleDevTools' as const }]),
+					],
+				},
+				...(computerRuns.length > 0
+					? [
 							{
-								...commandMenuKeys(
-									process.platform,
-									'open-support-logs',
-									'Open support logs',
-									shortcuts,
-								),
-								click: () => {
-									void observeDesktopIpc(
-										diagnostics,
-										'openLogs',
-										async () => {
-											const error = await shell.openPath(diagnostics.directory)
-											if (error) throw new Error('Diagnostic storage is unavailable.')
-										},
-										0,
-									).catch(() =>
-										dialog.showErrorBox(
-											'Couldn’t open the support folder',
-											brandWords('Try again. If it keeps failing, restart Namzu.'),
-										),
-									)
-								},
+								id: 'computer-use',
+								label: 'Computer',
+								submenu: computerStopItems(computerRuns, stopComputerRun),
 							},
-						],
-					},
-				]),
-			)
+						]
+					: []),
+				{ id: 'window', role: 'windowMenu' },
+				{
+					label: 'Help',
+					submenu: [
+						{
+							...commandMenuKeys(
+								process.platform,
+								'shortcuts-sheet',
+								'Keyboard shortcuts',
+								shortcuts,
+							),
+							click: () => sendToFocusedWindow({ kind: 'open-shortcuts' }),
+						},
+						{
+							...commandMenuKeys(
+								process.platform,
+								'open-support-logs',
+								'Open support logs',
+								shortcuts,
+							),
+							click: () => {
+								void observeDesktopIpc(
+									diagnostics,
+									'openLogs',
+									async () => {
+										const error = await shell.openPath(diagnostics.directory)
+										if (error) throw new Error('Diagnostic storage is unavailable.')
+									},
+									0,
+								).catch(() =>
+									dialog.showErrorBox(
+										'Couldn’t open the support folder',
+										brandWords('Try again. If it keeps failing, restart Namzu.'),
+									),
+								)
+							},
+						},
+					],
+				},
+			])
+			// Added to the system's own Edit entries, which a template cannot list beside them.
+			const edit = menu.getMenuItemById('edit')?.submenu
+			edit?.append(new MenuItem({ type: 'separator' }))
+			for (const [id, command, label] of [
+				['find-in-conversation', 'open', 'Find…'],
+				['find-next', 'next', 'Find Next'],
+				['find-previous', 'previous', 'Find Previous'],
+			] as const)
+				edit?.append(
+					new MenuItem({
+						...commandMenuKeys(process.platform, id, label, shortcuts),
+						click: () => sendToFocusedWindow({ kind: 'find', command }),
+					}),
+				)
+			Menu.setApplicationMenu(menu)
 		}
 		refreshCommandMenu()
 		register()

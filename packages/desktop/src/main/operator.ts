@@ -220,7 +220,9 @@ import {
 	emptyThread,
 	isHostCard,
 	outlivesTurn,
+	restoreRows,
 	threadPhase,
+	withWholeText,
 } from '../shared/projection.js'
 import {
 	PROMPT_SUGGESTION_EXCERPT_CHARS,
@@ -3904,6 +3906,7 @@ export class Operator {
 			event.kind !== 'open-shortcuts' &&
 			event.kind !== 'extension-file-opened' &&
 			event.kind !== 'tab-command' &&
+			event.kind !== 'find' &&
 			event.kind !== 'show-conversation' &&
 			event.kind !== 'show-scheduled-task' &&
 			event.kind !== 'scheduled-run-notice' &&
@@ -6242,11 +6245,18 @@ export class Operator {
 		const durable = history.messages.filter(
 			(message) => message.role === 'user' && message.hidden !== true,
 		)
-		const matchesText = (prompt: ChatMessage, row: ChatMessage | undefined) =>
-			row !== undefined &&
-			(prompt.text === row.text ||
-				(Boolean(prompt.attachments?.length) &&
-					prompt.text === splitAttachmentWrapper(row.text, 'fork').text))
+		const matchesText = (prompt: ChatMessage, row: ChatMessage | undefined) => {
+			if (row === undefined) return false
+			const shown = prompt.attachments?.length
+				? [row.text, splitAttachmentWrapper(row.text, 'fork').text]
+				: [row.text]
+			// A very long saved message is sent only from its start, which either side may hold.
+			return shown.some((text) =>
+				row.clipped || prompt.clipped
+					? prompt.text.startsWith(text) || text.startsWith(prompt.text)
+					: prompt.text === text,
+			)
+		}
 		let row = durable.find((message) => message.messageId === selected.messageId)
 		if (selected.messageId.startsWith('live:')) {
 			// Live prompts have local ids until their journal rows are read. Match the
@@ -6269,9 +6279,28 @@ export class Operator {
 				throw changed()
 			row = durable[offset + before.userOrdinal]
 		}
+		if (row?.shortened)
+			throw new ExpectedHostAnswer(
+				'This message is from before the conversation was shortened, so it cannot be forked or rewound from.',
+			)
 		if (!row || row.userOrdinal === undefined || !matchesText(selected, row)) throw changed()
-		this.assertDraftSpace(selected.text)
-		return { userOrdinal: row.userOrdinal, expectedText: row.text, composerText: selected.text }
+		let expectedText = row.text
+		let composerText = selected.text
+		if (row.clipped) {
+			// The fork is made from the message, not from the start of it.
+			const whole = (await client.request('namzu/conversations/message', {
+				sessionId: runtimeId,
+				messageId: row.messageId,
+			})) as { text?: unknown; clipped?: unknown }
+			if (typeof whole?.text !== 'string' || whole.clipped === true)
+				throw new ExpectedHostAnswer('This message is too long to fork from.')
+			expectedText = whole.text
+			composerText = selected.attachments?.length
+				? splitAttachmentWrapper(whole.text, 'fork').text
+				: whole.text
+		}
+		this.assertDraftSpace(composerText)
+		return { userOrdinal: row.userOrdinal, expectedText, composerText }
 	}
 
 	async forkConversation(sessionId: string, before?: ForkPrompt): Promise<ForkedConversation> {
@@ -7655,6 +7684,7 @@ export class Operator {
 		})) as {
 			messages: ChatMessage[]
 			partial: boolean
+			start?: number
 			work?: HistoryWorkSnapshot
 			conversation?: { title?: unknown }
 		}
@@ -7669,8 +7699,110 @@ export class Operator {
 			thread: {
 				...restoreHistoryWork(emptyThread(), history.messages, history.work),
 				partial: history.partial,
+				historyStart: history.start,
 			},
 		}
+	}
+
+	/** One read of a conversation's saved history, open or archived. */
+	private async savedRead<T>(
+		sessionId: string,
+		method: string,
+		params: Record<string, unknown>,
+	): Promise<T> {
+		const session = this.conversations.get(sessionId)
+		if (session) {
+			const { client, runtimeSessionId } = this.session(sessionId)
+			const answer = (await client.request(method, {
+				sessionId: runtimeSessionId,
+				...params,
+			})) as T
+			if (
+				this.session(sessionId) !== session ||
+				session.client !== client ||
+				session.runtimeSessionId !== runtimeSessionId
+			)
+				throw new ExpectedHostAnswer('The connection changed while reading. Try again.')
+			return answer
+		}
+		const projectId = this.archivedOwners.get(sessionId)
+		if (!projectId) throw new ExpectedHostAnswer('Open this conversation first.')
+		const project = this.project(projectId)
+		const client = this.archivedClient(project)
+		const assertCurrent = this.metadataRead(project)
+		const answer = (await client.request(method, { sessionId, ...params })) as T
+		assertCurrent()
+		return answer
+	}
+
+	/** The page of saved messages that ends before position `before`, as a thread of its own. */
+	async earlierHistory(
+		sessionId: string,
+		before: number,
+	): Promise<{ start: number; thread: ThreadState }> {
+		if (typeof sessionId !== 'string' || !Number.isSafeInteger(before) || before <= 0)
+			throw new Error('Invalid history request.')
+		const history = await this.savedRead<{
+			messages: ChatMessage[]
+			partial: boolean
+			start?: unknown
+			work?: HistoryWorkSnapshot
+		}>(sessionId, 'namzu/conversations/history', { before })
+		const { start } = history
+		if (typeof start !== 'number' || !Number.isSafeInteger(start) || start < 0 || start >= before)
+			throw new ExpectedHostAnswer('Earlier messages could not be read.')
+		return {
+			start,
+			thread: {
+				...restoreHistoryWork(emptyThread(), history.messages, history.work),
+				partial: history.partial,
+				historyStart: start,
+			},
+		}
+	}
+
+	/** A saved message in full, kept in place of its start where the conversation holds it. */
+	async wholeMessage(
+		sessionId: string,
+		messageId: string,
+	): Promise<{ text: string; attachments?: AttachmentView[]; clipped?: true }> {
+		if (typeof sessionId !== 'string' || typeof messageId !== 'string' || !messageId)
+			throw new Error('Invalid message request.')
+		const answer = await this.savedRead<{
+			role?: unknown
+			text?: unknown
+			textParts?: { text?: unknown }[]
+			clipped?: unknown
+		}>(sessionId, 'namzu/conversations/message', { messageId })
+		if (typeof answer?.text !== 'string')
+			throw new ExpectedHostAnswer('This message could not be read.')
+		const parts = answer.textParts?.flatMap((part) =>
+			typeof part.text === 'string' ? [part.text] : [],
+		)
+		// A user's saved text carries the wrapper around attached files, as a page's rows do.
+		const [read] = restoreRows(emptyThread(), [
+			{
+				role: answer.role === 'user' ? 'user' : 'assistant',
+				text: parts?.length ? parts.join('\n\n') : answer.text,
+				messageId,
+			},
+		]).messages
+		const whole = {
+			text: (read as ChatMessage).text,
+			...(read?.attachments ? { attachments: read.attachments } : {}),
+			...(answer.clipped === true ? { clipped: true as const } : {}),
+		}
+		const session = this.conversations.get(sessionId)
+		if (session)
+			session.projection = {
+				...session.projection,
+				messages: session.projection.messages.map((message) =>
+					message.messageId === messageId && message.clipped
+						? withWholeText(message, whole)
+						: message,
+				),
+			}
+		return whole
 	}
 
 	/**
@@ -8416,6 +8548,7 @@ export class Operator {
 			})) as {
 				messages: ChatMessage[]
 				partial: boolean
+				start?: number
 				work?: HistoryWorkSnapshot
 				usage?: unknown
 				conversation?: { title?: unknown; updatedAt?: unknown; harness?: unknown }
@@ -8454,6 +8587,7 @@ export class Operator {
 						history.usage,
 					),
 					partial: history.partial,
+					historyStart: history.start,
 				},
 			})
 			this.conversations.set(sessionId, record)
@@ -8506,6 +8640,7 @@ export class Operator {
 		})) as {
 			messages: ChatMessage[]
 			partial: boolean
+			start?: number
 			work?: HistoryWorkSnapshot
 			usage?: unknown
 		}
@@ -8516,6 +8651,7 @@ export class Operator {
 				history.usage,
 			),
 			partial: history.partial,
+			historyStart: history.start,
 			...(waiting === true && retryNotice ? { retryNotice } : {}),
 			...(session.projection.conversationAllows
 				? { conversationAllows: session.projection.conversationAllows }
@@ -8555,6 +8691,7 @@ export class Operator {
 			let history: {
 				messages: ChatMessage[]
 				partial: boolean
+				start?: number
 				work?: HistoryWorkSnapshot
 				usage?: unknown
 			}
@@ -8601,6 +8738,7 @@ export class Operator {
 					history.usage,
 				),
 				partial: history.partial,
+				historyStart: history.start,
 			}
 			session.needsHistory = false
 			await this.refreshUndoQuietly(session)

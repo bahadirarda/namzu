@@ -27,6 +27,7 @@ import { AttachmentSessionContext } from './attachment-picture.js'
 import { ReplySources } from './citation-pill.js'
 import { compactedText } from './context-ring.js'
 import { isDecisionTool } from './decision-model.js'
+import { WholeMessage } from './earlier-messages.js'
 import { type FinishedWork, finishedWorkBefore } from './finished-work-model.js'
 import { FinishedWorkRow } from './finished-work-row.js'
 import { FoldChevron } from './fold-chevron.js'
@@ -209,6 +210,7 @@ function Entry({
 						<AttachmentList attachments={message.attachments} />
 					</div>
 				)}
+				{message.clipped && message.messageId && <WholeMessage messageId={message.messageId} />}
 				{settled && <ReplySources citations={message.citations} />}
 			</div>
 		)
@@ -254,6 +256,7 @@ function Entry({
 					<AttachmentList attachments={message.attachments} />
 				</div>
 			)}
+			{message.clipped && message.messageId && <WholeMessage messageId={message.messageId} />}
 			{message.role === 'assistant' && settled && <ReplySources citations={message.citations} />}
 			{message.unsent && (
 				<div className="unsent-row">
@@ -1465,8 +1468,11 @@ export function Transcript({
 	scheduledResults,
 	scheduledResultsProblem,
 	onOpenScheduledRun,
+	past = false,
 }: {
 	thread: ThreadState
+	/** Earlier messages loaded above the conversation: nothing of what is happening now is drawn. */
+	past?: boolean
 	delegation?: DelegationActions
 	sessionId?: string
 	animate?: boolean
@@ -1569,7 +1575,7 @@ export function Transcript({
 		[],
 	)
 	const notice =
-		!thread.running && thread.stopReason !== 'abandoned'
+		!past && !thread.running && thread.stopReason !== 'abandoned'
 			? turnNotice(thread, closedWhileRunning)
 			: undefined
 	const groups = transcriptTurns(thread)
@@ -1662,7 +1668,7 @@ export function Transcript({
 	return (
 		<ThreadSuggestionsContext.Provider value={suggestions}>
 			<div className="normal-transcript" ref={ref}>
-				{thread.historyWorkPartial && (
+				{!past && thread.historyWorkPartial && (
 					<p className="notice">Some saved work details are unavailable.</p>
 				)}
 				{groups.map((group, position) => {
@@ -1752,8 +1758,17 @@ export function Transcript({
 						onEditingChange={onPendingEditingChange ?? (() => {})}
 					/>
 				)}
-				<LiveStatus thread={thread} animate={animate} now={now} visuallyHidden={visuallyHidden} />
-				<FailureAnnouncement thread={thread} />
+				{!past && (
+					<>
+						<LiveStatus
+							thread={thread}
+							animate={animate}
+							now={now}
+							visuallyHidden={visuallyHidden}
+						/>
+						<FailureAnnouncement thread={thread} />
+					</>
+				)}
 				{thread.mediaNotice && (
 					<output className="notice" data-media-notice>
 						{thread.mediaNotice}

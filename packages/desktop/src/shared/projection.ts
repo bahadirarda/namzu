@@ -212,6 +212,8 @@ export interface ThreadState {
 	activeReasoningId?: string
 	responding: boolean
 	partial?: boolean
+	/** How many saved messages stand before the ones held; absent when the engine does not say. */
+	historyStart?: number
 	/** Some saved action details were absent or exceeded their display bounds. */
 	historyWorkPartial?: boolean
 	stopReason?: string
@@ -333,6 +335,21 @@ export function withTextParts(thread: ThreadState): ThreadState {
 	}
 	release()
 	return { ...thread, messages, timeline }
+}
+/**
+ * A held message with its whole saved text in place of the start of it. Chips it already has stay,
+ * since they know their pictures.
+ */
+export function withWholeText(
+	message: ChatMessage,
+	whole: { text: string; attachments?: AttachmentView[] },
+): ChatMessage {
+	const { clipped: _clipped, ...held } = message
+	return {
+		...held,
+		text: whole.text,
+		...(whole.attachments && !held.attachments?.length ? { attachments: whole.attachments } : {}),
+	}
 }
 /** Durable text history provides no reasoning, tool receipts or host duration. */
 export function restoreMessages(thread: ThreadState, input: ChatMessage[]): ThreadState {

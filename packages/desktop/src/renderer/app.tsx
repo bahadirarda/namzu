@@ -42,7 +42,13 @@ import {
 	archiveProjectChatsNotice,
 } from '../shared/project-archive-chats-protocol.js'
 import { overviewClick, overviewNotReadyText, overviewStarters } from '../shared/project-threads.js'
-import { type ThreadState, applyEvent, emptyThread, restoreMessages } from '../shared/projection.js'
+import {
+	type ThreadState,
+	applyEvent,
+	emptyThread,
+	restoreMessages,
+	withWholeText,
+} from '../shared/projection.js'
 import type {
 	ChatMessage,
 	ComposerModelSettings,
@@ -149,6 +155,7 @@ import {
 	lastReplyText,
 } from './conversation-actions.js'
 import { ConversationBar, PaneButtons, paneAvailableBeforeStart } from './conversation-bar.js'
+import { ConversationFind, type FindRequest } from './conversation-find.js'
 import {
 	type LocalActivity,
 	compareConversationRecency,
@@ -172,6 +179,7 @@ import { useConversationUnread } from './conversation-unread-store.js'
 import { CopyButton, copyPlainText } from './copy-button.js'
 import { CustomizePage } from './customize-page.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
+import { EarlierMessages, WholeMessageContext, useEarlierMessages } from './earlier-messages.js'
 import { EditProjectDialog } from './edit-project-dialog.js'
 import { onOpenEditProject, openEditProject } from './edit-project-open.js'
 import { type ExternalEngine, signInHelpForConversation } from './engine-setup.js'
@@ -446,6 +454,7 @@ import {
 	shellTerminalRequest,
 	signInTerminalRequest,
 } from './terminal-request.js'
+import { foldedIncludes } from './text-fold.js'
 import type { ThreadRowActions } from './thread-card.js'
 import { ThreadPane } from './thread-pane.js'
 import { isWorkflowTool } from './tool-transcript-presentation.js'
@@ -1163,6 +1172,9 @@ export function App({
 	const [sideOpen, setSideOpen] = useState(false)
 	const [commandOpen, setCommandOpen] = useState(false)
 	const conversationSearch = useConversationSearch(api, commandOpen)
+	/** Find, open over one conversation, and over the archived one being looked at. */
+	const [find, setFind] = useState<FindRequest & { sessionId: string }>()
+	const [previewFind, setPreviewFind] = useState<FindRequest>()
 	const commandTrigger = useRef<HTMLElement | null>(null)
 	const commandRead = useRef(0)
 	const [commandListing, setCommandListing] = useState({
@@ -1513,6 +1525,61 @@ export function App({
 	const speech = useLocalSpeech(api, sessionId || undefined)
 	const historyPending = historyDisplay?.sessionId === sessionId && !!historyDisplay.pending
 	const thread = historyPending ? emptyThread() : (threads[sessionId] ?? emptyThread())
+	const earlier = useEarlierMessages({
+		api,
+		sessionId,
+		thread,
+		onNotice: notify,
+		onWhole: (id, messageId, whole) =>
+			setThreads((all) => {
+				const current = all[id]
+				if (!current) return all
+				return {
+					...all,
+					[id]: {
+						...current,
+						messages: current.messages.map((message) =>
+							message.messageId === messageId && message.clipped
+								? withWholeText(message, whole)
+								: message,
+						),
+					},
+				}
+			}),
+	})
+	const previewEarlier = useEarlierMessages({
+		api,
+		sessionId: archivedPreview?.view.id ?? '',
+		thread: archivedPreview?.thread,
+		onNotice: notify,
+		onWhole: (id, messageId, whole) =>
+			setArchivedPreview((value) =>
+				value?.view.id === id
+					? {
+							...value,
+							thread: {
+								...value.thread,
+								messages: value.thread.messages.map((message) =>
+									message.messageId === messageId && message.clipped
+										? withWholeText(message, whole)
+										: message,
+								),
+							},
+						}
+					: value,
+			),
+	})
+	/** Reading back or jumping to a match: the view no longer follows the newest message. */
+	const stopFollowing = useCallback(() => {
+		follow.current = false
+	}, [])
+	useEffect(() => {
+		setFind((value) => (value && value.sessionId !== sessionId ? undefined : value))
+	}, [sessionId])
+	useEffect(() => {
+		if (!archivedPreview) setPreviewFind(undefined)
+	}, [archivedPreview])
+	const previewBody = useRef<HTMLDivElement>(null)
 	const backgroundDelegation = Object.values(thread.tools)
 		.filter(
 			(tool) =>
@@ -3507,6 +3574,10 @@ export function App({
 				return
 			}
 			if (event.kind === 'settings' || event.kind === 'terminals') return
+			if (event.kind === 'find') {
+				if (context.current.focused && !context.current.frozen) runFindRef.current(event.command)
+				return
+			}
 			if (event.kind === 'tab-command') {
 				if (context.current.focused && !context.current.frozen)
 					runTabChordRef.current({ kind: event.command })
@@ -7681,14 +7752,18 @@ export function App({
 				return (
 					<Fragment key={`${userOrdinal}:${messageId}`}>
 						<CopyButton text={message.text} label="Copy message" />
-						<ForkMessageAction
-							reason={promptForkReason ?? (!messageId ? 'Open the conversation again.' : undefined)}
-							description="Starts a new conversation from before this message, with its text ready to send. This one stays as it is."
-							onFork={() => {
-								if (messageId) void act(() => openFork(conversation, { userOrdinal, messageId }))
-							}}
-						/>
-						{canRewind && (
+						{!message.shortened && (
+							<ForkMessageAction
+								reason={
+									promptForkReason ?? (!messageId ? 'Open the conversation again.' : undefined)
+								}
+								description="Starts a new conversation from before this message, with its text ready to send. This one stays as it is."
+								onFork={() => {
+									if (messageId) void act(() => openFork(conversation, { userOrdinal, messageId }))
+								}}
+							/>
+						)}
+						{canRewind && !message.shortened && (
 							<RewindMessageAction
 								disabled={Boolean(promptForkReason || !messageId)}
 								reason={promptForkReason}
@@ -7701,7 +7776,9 @@ export function App({
 							/>
 						)}
 						<EditMessageAction
-							reason={promptEditReason}
+							reason={
+								promptEditReason ?? (message.clipped ? 'Show the whole message first.' : undefined)
+							}
 							onEdit={() => {
 								draftsRef.current[sessionId] = message.text
 								setDrafts((all) => ({ ...all, [sessionId]: message.text }))
@@ -8385,6 +8462,39 @@ export function App({
 			detach()
 		}
 	}, [setupChat.controller, api])
+	/** Opens Find over what is in front, or moves to the next or previous match of an open one. */
+	const runFind = (command: 'open' | 'next' | 'previous'): boolean => {
+		const step = command === 'next' ? 1 : command === 'previous' ? -1 : undefined
+		const next = (value: FindRequest | undefined): FindRequest => ({
+			query: value?.query ?? '',
+			seek: false,
+			request: (value?.request ?? 0) + 1,
+			// Find Next with nothing open only opens it: there are no words to move through yet.
+			...(step && value ? { step } : {}),
+		})
+		if (archivedPreview) {
+			setPreviewFind(next)
+			return true
+		}
+		if (renamingConversation || removingConversation || deletingConversation) return false
+		// The menu's Find with the keyboard in a terminal is the terminal's own.
+		const terminal =
+			document.activeElement?.closest<HTMLElement>('[data-terminal-tab]')?.dataset.terminalTab ??
+			activeTerminal?.id
+		if (terminal) {
+			if (command !== 'open') return false
+			openTerminalFind(terminal)
+			return true
+		}
+		if (!sessionId || pageOpen) return false
+		setFind((value) => ({
+			...next(value?.sessionId === sessionId ? value : undefined),
+			sessionId,
+		}))
+		return true
+	}
+	const runFindRef = useRef(runFind)
+	runFindRef.current = runFind
 	const navigateHistoryRef = useRef(navigateHistory)
 	navigateHistoryRef.current = navigateHistory
 	const runTabChordRef = useRef(runTabChord)
@@ -8553,6 +8663,17 @@ export function App({
 				openSettingsRef.current()
 				return
 			}
+			const finding = pressed('find-in-conversation')
+				? 'open'
+				: pressed('find-next')
+					? 'next'
+					: pressed('find-previous')
+						? 'previous'
+						: undefined
+			if (finding && runFindRef.current(finding)) {
+				event.preventDefault()
+				return
+			}
 			const historyStep = pressed('history-back') ? -1 : pressed('history-forward') ? 1 : 0
 			if (historyStep && !renamingConversation && !removingConversation && !deletingConversation) {
 				event.preventDefault()
@@ -8673,6 +8794,21 @@ export function App({
 		})
 		return place ? `${place} · ${day}` : day
 	}
+	/** The words to open a chosen result at: none when its name, not what was said, matched. */
+	const soughtIn = (id: string, title: string): string | undefined => {
+		const found = conversationSearch.matches
+		if (!found?.hits?.some((hit) => hit.conversationId === id)) return undefined
+		return foldedIncludes(title, found.query) ? undefined : found.query
+	}
+	const seekIn = (value: FindRequest | undefined, query: string): FindRequest => ({
+		query,
+		seek: true,
+		request: (value?.request ?? 0) + 1,
+	})
+	const openAtMatch = async (view: ConversationView, query: string | undefined) => {
+		await openConversation(view)
+		if (query) setFind((value) => ({ ...seekIn(value, query), sessionId: view.id }))
+	}
 	const indexedSearchItems = (conversationSearch.matches?.hits ?? []).flatMap(
 		(hit): CommandPaletteItem[] => {
 			const owner = projects.find((item) => item.id === hit.projectId)
@@ -8699,16 +8835,18 @@ export function App({
 					group: hit.archived ? 'Archived' : 'Found in conversations',
 					onAction: () =>
 						void act(async () => {
+							const sought = soughtIn(target.id, view?.title ?? hit.title ?? '')
 							if (!hit.archived) {
-								await openConversation(target)
+								await openAtMatch(target, sought)
 								return
 							}
 							const preview = await api.openArchivedConversation?.(target.id)
-							if (preview)
-								setArchivedPreview({
-									view: { ...target, title: preview.title },
-									thread: preview.thread,
-								})
+							if (!preview) return
+							setArchivedPreview({
+								view: { ...target, title: preview.title },
+								thread: preview.thread,
+							})
+							if (sought) setPreviewFind((value) => seekIn(value, sought))
 						}),
 				},
 			]
@@ -8764,7 +8902,7 @@ export function App({
 				foundMeta: placeAndDay(owner?.name, view.updatedAt),
 				keywords: [owner?.name ?? '', view.id],
 				disabled: !owner?.trusted || owner.status !== 'ready',
-				onAction: () => void act(() => openConversation(view)),
+				onAction: () => void act(() => openAtMatch(view, soughtIn(view.id, view.title))),
 			}
 		}),
 		{
@@ -8850,6 +8988,19 @@ export function App({
 			disabled: loading,
 			onAction: () => newTabMenuAction('conversation-below'),
 		},
+		...(sessionId && !activeTerminal && !pageOpen
+			? [
+					{
+						id: 'find-in-conversation',
+						label: 'Find in conversation',
+						group: 'Actions',
+						icon: <SearchIcon aria-hidden="true" />,
+						shortcut: paletteKeys('find-in-conversation'),
+						keywords: ['search', 'find', 'words'],
+						onAction: () => void runFindRef.current('open'),
+					},
+				]
+			: []),
 		...(activeTerminal
 			? [
 					{
@@ -10290,8 +10441,30 @@ export function App({
 											<Dialog.Description className="dialog-body">
 												Restore this conversation to reply.
 											</Dialog.Description>
-											<div className="max-h-[55vh] overflow-y-auto">
-												<Transcript thread={archivedPreview.thread} />
+											<div className="relative">
+												{previewFind && (
+													<ConversationFind
+														key={archivedPreview.view.id}
+														ask={previewFind}
+														root={() => previewBody.current}
+														ready
+														earlier={previewEarlier}
+														onJump={() => {}}
+														onClose={() => setPreviewFind(undefined)}
+													/>
+												)}
+												<div className="max-h-[55vh] overflow-y-auto" ref={previewBody}>
+													<WholeMessageContext.Provider
+														value={api.wholeMessage ? previewEarlier.showWhole : null}
+													>
+														<EarlierMessages
+															key={archivedPreview.view.id}
+															earlier={previewEarlier}
+															page={(past) => <Transcript past thread={past} />}
+														/>
+														<Transcript thread={archivedPreview.thread} />
+													</WholeMessageContext.Provider>
+												</div>
 											</div>
 											<textarea
 												className="w-full"
@@ -11266,6 +11439,17 @@ export function App({
 									Models.
 								</output>
 							)}
+							{find && find.sessionId === sessionId && (
+								<ConversationFind
+									key={sessionId}
+									ask={find}
+									root={() => transcript.current}
+									ready={!historyPending}
+									earlier={earlier}
+									onJump={stopFollowing}
+									onClose={() => setFind(undefined)}
+								/>
+							)}
 							<div
 								className="transcript"
 								data-history-state={
@@ -11281,36 +11465,60 @@ export function App({
 								ref={transcriptScroll.ref}
 							>
 								<div className="conversation-body" aria-busy={historyPending}>
-									{thread.partial && (
+									{thread.partial && thread.historyStart === undefined && (
 										<p className="notice">
 											Showing the latest part of this conversation. The full record remains on this
 											device.
 										</p>
 									)}
 									{pal ? (
-										<PalChatTranscript
-											key={sessionId}
-											thread={thread}
-											name={pal.name}
-											providerName={providerName(choice.provider, failedProviderLabel)}
-											intro={conversation?.palGreeting}
-											received={palOperatorMessages}
-											pending={pendingMessages(thread)}
-											pendingActions={pendingActions}
-											pendingEditing={
-												pendingEditing?.sessionId === sessionId ? pendingEditing.id : null
-											}
-											onPendingEditingChange={onPendingEditingChange}
-											renderMessageAction={(message, key) => (
-												<MessageActions text={message.text}>
-													<LocalSpeechReadAloud
-														speech={speech}
-														messageId={key}
-														text={message.text}
+										<WholeMessageContext.Provider
+											value={api.wholeMessage ? earlier.showWhole : null}
+										>
+											<EarlierMessages
+												key={`earlier:${sessionId}`}
+												earlier={earlier}
+												onMove={stopFollowing}
+												page={(past) => (
+													<PalChatTranscript
+														past
+														thread={past}
+														name={pal.name}
+														intro={past.historyStart === 0 ? conversation?.palGreeting : undefined}
+														renderMessageAction={(message) => (
+															<MessageActions text={message.text} />
+														)}
 													/>
-												</MessageActions>
-											)}
-										/>
+												)}
+											/>
+											<PalChatTranscript
+												key={sessionId}
+												thread={thread}
+												name={pal.name}
+												providerName={providerName(choice.provider, failedProviderLabel)}
+												intro={
+													earlier.remaining || earlier.pages.length
+														? undefined
+														: conversation?.palGreeting
+												}
+												received={palOperatorMessages}
+												pending={pendingMessages(thread)}
+												pendingActions={pendingActions}
+												pendingEditing={
+													pendingEditing?.sessionId === sessionId ? pendingEditing.id : null
+												}
+												onPendingEditingChange={onPendingEditingChange}
+												renderMessageAction={(message, key) => (
+													<MessageActions text={message.text}>
+														<LocalSpeechReadAloud
+															speech={speech}
+															messageId={key}
+															text={message.text}
+														/>
+													</MessageActions>
+												)}
+											/>
+										</WholeMessageContext.Provider>
 									) : (
 										<>
 											{welcomeCard && project && <ProjectWelcomeCard project={project} />}
@@ -11331,111 +11539,150 @@ export function App({
 																	<WorkflowActionsContext.Provider value={workflowActions}>
 																		<PalStartContext.Provider value={palStartControls}>
 																			<OutputCardsContext.Provider value={outputCardsValue}>
-																				<Transcript
-																					key={sessionId || 'blank'}
-																					thread={thread}
-																					scheduledResults={scheduledRows}
-																					scheduledResultsProblem={postedResults?.problem}
-																					onOpenScheduledRun={
-																						api.openScheduledRun
-																							? (result) => void openResultRun(result)
-																							: undefined
-																					}
-																					delegation={delegationActions}
-																					sessionId={sessionId || undefined}
-																					pending={pendingMessages(thread)}
-																					pendingActions={pendingActions}
-																					pendingEditing={
-																						pendingEditing?.sessionId === sessionId
-																							? pendingEditing.id
-																							: null
-																					}
-																					onPendingEditingChange={onPendingEditingChange}
-																					animate={!historyPending && !restoringTabs}
-																					workDisclosures={
-																						workDisclosureView.sessionId === sessionId
-																							? workDisclosureView.choices
-																							: undefined
-																					}
-																					onWorkDisclosureChange={(key, open) =>
-																						onWorkDisclosureChange(sessionId, key, open)
-																					}
-																					onOpenTurnChanges={(path, turn) => {
-																						focusChangesFile(path, turn)
-																						openPane('changes')
-																					}}
-																					onOpenChangedFile={
-																						projectFiles ? openChangedFile : undefined
-																					}
-																					onOpenPalInbox={openPalInbox}
-																					onCopySummary={(text) =>
-																						void copyToClipboard(text, 'Summary copied.').catch(
-																							() =>
-																								notify('Copy is unavailable.', { tone: 'error' }),
-																						)
-																					}
-																					onOpenTasks={() => {
-																						openSessionPane()
-																					}}
-																					onUndoTurn={
-																						api.undoPreview && api.undoTurn
-																							? (turnId) => setUndoingTurn({ sessionId, turnId })
-																							: undefined
-																					}
-																					onRedoTurn={
-																						canRedo && api.undoPreview && api.undoTurn
-																							? (turnId) =>
-																									setUndoingTurn({ sessionId, turnId, redo: true })
-																							: undefined
-																					}
-																					undoKept={undoKept}
-																					projectRoot={project?.path}
-																					closedWhileRunning={
-																						conversation?.closedWhileRunning === true
-																					}
-																					threadNews={conversation?.threadNews}
-																					threadNewsNoun={
-																						conversation?.overview ? 'Thread' : 'Agent'
-																					}
-																					onContinueStopped={
-																						conversation?.closedWhileRunning === true &&
-																						!thread.running &&
-																						!loading &&
-																						!restoringTabs &&
-																						!frozen &&
-																						project?.trusted &&
-																						project.status === 'ready' &&
-																						choice.provider &&
-																						providerReady
-																							? () =>
-																									void act(() =>
-																										retryReply(CONTINUE_STOPPED_PROMPT),
-																									)
-																							: undefined
-																					}
-																					stopShownBelow={stopShownBelow}
-																					renderPromptAction={renderPromptAction}
-																					renderUnsentAction={renderUnsentAction}
-																					renderMessageAction={(message, key, text) => (
-																						<MessageActions
-																							text={text}
-																							citations={message.citations}
-																							onRetry={
-																								retryable && retryable.reply === message
-																									? () =>
-																											void act(() => retryReply(retryable.prompt))
-																									: undefined
-																							}
-																						>
-																							{renderReplyBranch?.(message)}
-																							<LocalSpeechReadAloud
-																								speech={speech}
-																								messageId={key}
-																								text={text}
+																				<WholeMessageContext.Provider
+																					value={api.wholeMessage ? earlier.showWhole : null}
+																				>
+																					<EarlierMessages
+																						key={`earlier:${sessionId}`}
+																						earlier={earlier}
+																						onMove={stopFollowing}
+																						page={(past) => (
+																							<Transcript
+																								past
+																								thread={past}
+																								sessionId={sessionId || undefined}
+																								projectRoot={project?.path}
+																								renderPromptAction={(message) => (
+																									<CopyButton
+																										text={message.text}
+																										label="Copy message"
+																									/>
+																								)}
+																								renderMessageAction={(message, key, text) => (
+																									<MessageActions
+																										text={text}
+																										citations={message.citations}
+																									>
+																										<LocalSpeechReadAloud
+																											speech={speech}
+																											messageId={key}
+																											text={text}
+																										/>
+																									</MessageActions>
+																								)}
 																							/>
-																						</MessageActions>
-																					)}
-																				/>
+																						)}
+																					/>
+																					<Transcript
+																						key={sessionId || 'blank'}
+																						thread={thread}
+																						scheduledResults={scheduledRows}
+																						scheduledResultsProblem={postedResults?.problem}
+																						onOpenScheduledRun={
+																							api.openScheduledRun
+																								? (result) => void openResultRun(result)
+																								: undefined
+																						}
+																						delegation={delegationActions}
+																						sessionId={sessionId || undefined}
+																						pending={pendingMessages(thread)}
+																						pendingActions={pendingActions}
+																						pendingEditing={
+																							pendingEditing?.sessionId === sessionId
+																								? pendingEditing.id
+																								: null
+																						}
+																						onPendingEditingChange={onPendingEditingChange}
+																						animate={!historyPending && !restoringTabs}
+																						workDisclosures={
+																							workDisclosureView.sessionId === sessionId
+																								? workDisclosureView.choices
+																								: undefined
+																						}
+																						onWorkDisclosureChange={(key, open) =>
+																							onWorkDisclosureChange(sessionId, key, open)
+																						}
+																						onOpenTurnChanges={(path, turn) => {
+																							focusChangesFile(path, turn)
+																							openPane('changes')
+																						}}
+																						onOpenChangedFile={
+																							projectFiles ? openChangedFile : undefined
+																						}
+																						onOpenPalInbox={openPalInbox}
+																						onCopySummary={(text) =>
+																							void copyToClipboard(text, 'Summary copied.').catch(
+																								() =>
+																									notify('Copy is unavailable.', { tone: 'error' }),
+																							)
+																						}
+																						onOpenTasks={() => {
+																							openSessionPane()
+																						}}
+																						onUndoTurn={
+																							api.undoPreview && api.undoTurn
+																								? (turnId) => setUndoingTurn({ sessionId, turnId })
+																								: undefined
+																						}
+																						onRedoTurn={
+																							canRedo && api.undoPreview && api.undoTurn
+																								? (turnId) =>
+																										setUndoingTurn({
+																											sessionId,
+																											turnId,
+																											redo: true,
+																										})
+																								: undefined
+																						}
+																						undoKept={undoKept}
+																						projectRoot={project?.path}
+																						closedWhileRunning={
+																							conversation?.closedWhileRunning === true
+																						}
+																						threadNews={conversation?.threadNews}
+																						threadNewsNoun={
+																							conversation?.overview ? 'Thread' : 'Agent'
+																						}
+																						onContinueStopped={
+																							conversation?.closedWhileRunning === true &&
+																							!thread.running &&
+																							!loading &&
+																							!restoringTabs &&
+																							!frozen &&
+																							project?.trusted &&
+																							project.status === 'ready' &&
+																							choice.provider &&
+																							providerReady
+																								? () =>
+																										void act(() =>
+																											retryReply(CONTINUE_STOPPED_PROMPT),
+																										)
+																								: undefined
+																						}
+																						stopShownBelow={stopShownBelow}
+																						renderPromptAction={renderPromptAction}
+																						renderUnsentAction={renderUnsentAction}
+																						renderMessageAction={(message, key, text) => (
+																							<MessageActions
+																								text={text}
+																								citations={message.citations}
+																								onRetry={
+																									retryable && retryable.reply === message
+																										? () =>
+																												void act(() => retryReply(retryable.prompt))
+																										: undefined
+																								}
+																							>
+																								{renderReplyBranch?.(message)}
+																								<LocalSpeechReadAloud
+																									speech={speech}
+																									messageId={key}
+																									text={text}
+																								/>
+																							</MessageActions>
+																						)}
+																					/>
+																				</WholeMessageContext.Provider>
 																			</OutputCardsContext.Provider>
 																		</PalStartContext.Provider>
 																	</WorkflowActionsContext.Provider>

@@ -669,6 +669,10 @@ export interface ChatMessage {
 	unsent?: true
 	/** A saved user message's pictures as the engine lists them (type and size, never the bytes). */
 	attachmentRefs?: { index: number; mediaType: string; bytes: number }[]
+	/** Only the start of a very long saved message is held; the rest is read when asked for. */
+	clipped?: true
+	/** From before the conversation was shortened: it can be read, not forked or rewound from. */
+	shortened?: true
 }
 export interface ProviderView {
 	available: {
@@ -1360,6 +1364,8 @@ export type DesktopEvent = (
 	| { kind: 'extension-file-opened' }
 	/** A File menu tab entry (Close tab, Next tab, Previous tab); only the focused window gets it. */
 	| { kind: 'tab-command'; command: TabCommand }
+	/** The Edit menu's Find entries; the window finds in what it has in front. */
+	| { kind: 'find'; command: 'open' | 'next' | 'previous' }
 	/** A system notification was clicked: show this conversation; only the focused window gets it. */
 	| { kind: 'show-conversation'; sessionId: string }
 	/** A notification about a scheduled task, with no conversation, was clicked. */
@@ -1667,6 +1673,19 @@ export interface DesktopApi {
 		title: string
 		thread: import('./projection.js').ThreadState
 	}>
+	/**
+	 * The saved messages that stand before position `before`, one bounded page of them, and where
+	 * that page starts (0: the conversation's first message).
+	 */
+	earlierHistory?(
+		sessionId: string,
+		before: number,
+	): Promise<{ start: number; thread: import('./projection.js').ThreadState }>
+	/** A saved message in full, for one a page sent only the start of. */
+	wholeMessage?(
+		sessionId: string,
+		messageId: string,
+	): Promise<{ text: string; attachments?: AttachmentView[]; clipped?: true }>
 	deleteConversation?(sessionId: string): Promise<void>
 	/** Bring an archived conversation back into the catalogue. */
 	restoreConversation?(sessionId: string): Promise<ConversationView>
