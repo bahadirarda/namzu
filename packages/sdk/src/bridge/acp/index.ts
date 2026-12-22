@@ -8,4 +8,4 @@ export type {
 	AcpPermissionOutcome,
 	AcpPermissionRequest,
 } from './permission.js'
-export { toAcpSessionUpdate, toAcpStopReason } from './update.js'
+export { toAcpSessionUpdate, toAcpStopReason, toAcpTurnFailure } from './update.js'

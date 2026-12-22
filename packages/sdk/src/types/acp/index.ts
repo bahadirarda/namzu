@@ -2,6 +2,8 @@ import type { ReviewMode } from '../../runtime/query/review-policy.js'
 import type { SerializableHostCommand } from '../command/index.js'
 import type { AssistantTextPart, DocumentAttachment, ImageAttachment } from '../message/index.js'
 import type { ReasoningEffort } from '../provider/chat.js'
+import type { ProviderErrorKind } from '../provider/error.js'
+import type { ProviderErrorCode } from '../provider/errors.js'
 import type { MessageStopReason } from '../session/stop-reason.js'
 import type { TaskStatus } from '../task/index.js'
 import type { ToolCallView, ToolFacts } from '../tool/presentation.js'
@@ -448,6 +450,8 @@ export type AcpSessionUpdate =
 			readonly panelDraftInserted?: true
 			readonly stopReason: AcpStopReason
 			readonly error?: string
+			/** Why the model provider stopped the turn, when it said so in a form that can be read. */
+			readonly failure?: AcpTurnFailure
 			readonly turnId?: string
 			/** The settled answer's actual message identity, when the runtime recorded one. */
 			readonly messageId?: string
@@ -456,6 +460,23 @@ export type AcpSessionUpdate =
 			/** Authoritative settled answer. An empty string deliberately clears rejected output. */
 			readonly result?: string
 	  }
+
+/**
+ * The typed cause of a turn that a model provider stopped, so a client words it from facts instead
+ * of reading the sentence. Holds no provider text and no credential.
+ */
+export interface AcpTurnFailure {
+	/** The runtime's classification, such as a spent allowance or a refused sign-in. */
+	readonly code?: ProviderErrorCode
+	/** The driver's own classification, where it says more than the code (credit, moderation). */
+	readonly kind?: ProviderErrorKind
+	readonly providerId?: string
+	readonly status?: number
+	/** Whether the same request could succeed if sent again. */
+	readonly retryable: boolean
+	/** How long after the failure the provider said to come back. */
+	readonly retryAfterMs?: number
+}
 
 export interface AcpSessionUpdateNotification {
 	readonly sessionId: string

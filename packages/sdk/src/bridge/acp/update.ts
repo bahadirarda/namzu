@@ -3,7 +3,10 @@ import { admitToolFacts } from '../../tools/admit-facts.js'
 import { admitSearchSample } from '../../tools/search-sample.js'
 import { limitOutputWindow } from '../../tools/shell-output-window.js'
 import { admitToolImageReferences, toolShowsImages } from '../../tools/tool-images.js'
-import type { AcpSessionUpdate, AcpStopReason } from '../../types/acp/index.js'
+import type { AcpSessionUpdate, AcpStopReason, AcpTurnFailure } from '../../types/acp/index.js'
+import type { PlatformError } from '../../types/common/index.js'
+import type { ProviderErrorInfo, ProviderErrorKind } from '../../types/provider/error.js'
+import type { ProviderErrorCode } from '../../types/provider/errors.js'
 import type { SessionEvent } from '../../types/session/events.js'
 import type { StopReason } from '../../types/session/stop-reason.js'
 
@@ -354,11 +357,13 @@ export function toAcpSessionUpdate(
 				...(event.result === undefined ? {} : { result: event.result }),
 			}
 
-		case 'turn_paused':
+		case 'turn_paused': {
+			const failure = toAcpTurnFailure(event)
 			return {
 				kind: 'turn_ended',
 				stopReason: 'cancelled',
 				reason: 'paused',
+				...(failure ? { failure } : {}),
 				// A checkpointed provider fault is still a failure the operator
 				// needs to see. Ordinary review/handoff pauses remain non-errors.
 				...(event.failure || event.providerError
@@ -366,15 +371,19 @@ export function toAcpSessionUpdate(
 					: {}),
 				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
 			}
+		}
 
-		case 'turn_failed':
+		case 'turn_failed': {
+			const failure = toAcpTurnFailure(event)
 			return {
 				kind: 'turn_ended',
 				stopReason: 'error',
 				reason: 'error',
 				error: event.error,
+				...(failure ? { failure } : {}),
 				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
 			}
+		}
 
 		default:
 			// Everything else: iteration boundaries, token accounting, plan and
@@ -382,6 +391,42 @@ export function toAcpSessionUpdate(
 			// protocol, and forwarding them as a generic blob would put text on a
 			// client's screen that nothing there knows how to lay out.
 			return null
+	}
+}
+
+/** A wait longer than this is a wrong number, not a reset time. */
+const LONGEST_RETRY_AFTER_MS = 32 * 24 * 60 * 60_000
+
+/**
+ * The provider cause of a failed or paused turn, from a live event or a saved record. `undefined`
+ * when no provider was involved, so a client never words a local failure as the provider's.
+ */
+export function toAcpTurnFailure(source: {
+	readonly failure?: PlatformError
+	/** The driver's classification; a saved record holds the same fields, unchecked. */
+	readonly providerError?:
+		| ProviderErrorInfo
+		| { readonly kind: string; readonly providerId: string; readonly [field: string]: unknown }
+}): AcpTurnFailure | undefined {
+	const provider = source.providerError
+	const details =
+		source.failure?.code === 'provider_error' ? (source.failure.details ?? {}) : undefined
+	if (!provider && !details) return undefined
+	const code = typeof details?.providerCode === 'string' ? details.providerCode : undefined
+	const providerId = provider?.providerId ?? details?.providerId
+	const status = provider?.status ?? details?.status
+	const retryAfterMs = provider?.retryAfterMs ?? details?.retryAfterMs
+	return {
+		...(code ? { code: code as ProviderErrorCode } : {}),
+		...(provider ? { kind: provider.kind as ProviderErrorKind } : {}),
+		...(typeof providerId === 'string' ? { providerId } : {}),
+		...(typeof status === 'number' ? { status } : {}),
+		retryable: source.failure?.retryable === true,
+		...(typeof retryAfterMs === 'number' &&
+		retryAfterMs > 0 &&
+		retryAfterMs <= LONGEST_RETRY_AFTER_MS
+			? { retryAfterMs }
+			: {}),
 	}
 }
 

@@ -1291,6 +1291,7 @@ export {
 	clientBackedSandbox,
 	toAcpSessionUpdate,
 	toAcpStopReason,
+	toAcpTurnFailure,
 	toResumeDecision,
 } from './bridge/acp/index.js'
 export type {
@@ -1325,6 +1326,7 @@ export type {
 	AcpSessionUpdate,
 	AcpSessionUpdateNotification,
 	AcpStopReason,
+	AcpTurnFailure,
 } from './types/acp/index.js'
 
 // ─── bus, verification ───────────────────────────────────────────────────
