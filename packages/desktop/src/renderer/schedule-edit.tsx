@@ -10,14 +10,7 @@ import type {
 import { TriangleAlertIcon } from './icons.js'
 import { notify } from './notify.js'
 import { plainErrorText } from './plain-error.js'
-import {
-	FREQUENCIES,
-	type Frequency,
-	WEEKDAYS,
-	cronFor,
-	formOfWhen,
-	stamp,
-} from './schedule-model.js'
+import { FREQUENCIES, type Frequency, WEEKDAYS, cronFor, formOfWhen } from './schedule-model.js'
 import { type EditReview, reviewScheduleEdit, saveScheduleEdit } from './schedule-store.js'
 
 type Bridge = Partial<
@@ -501,7 +494,13 @@ export function EditDialog({
 											checked={fields.noEndDate}
 											onChange={(event) => set({ noEndDate: event.target.checked })}
 										/>
-										<span>Remove the end date ({stamp(detail.expiresAt, new Date())})</span>
+										<span>
+											Remove the end date (
+											{new Date(detail.expiresAt).toLocaleDateString(undefined, {
+												dateStyle: 'medium',
+											})}
+											)
+										</span>
 									</label>
 								)}
 								<div className="dialog-actions">

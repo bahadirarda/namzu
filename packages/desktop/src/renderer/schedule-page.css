@@ -408,6 +408,15 @@
 	margin-top: 10px;
 	font-size: var(--text-caption);
 }
+.schedule-history li .schedule-link {
+	flex: none;
+	margin: 0;
+}
+.schedule-link.schedule-edit-ask {
+	margin: 0;
+	margin-inline-end: auto;
+	align-self: center;
+}
 
 /* Templates: two columns, one below the other on a narrow page, like the reference. */
 .schedule-templates {
@@ -714,9 +723,6 @@
 	flex: none;
 	margin: 0;
 	accent-color: var(--primary);
-}
-.schedule-edit-ask {
-	margin-inline-end: auto;
 }
 .schedule-history-at {
 	flex: none;
