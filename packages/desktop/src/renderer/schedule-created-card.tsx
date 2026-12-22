@@ -23,10 +23,10 @@ export function ScheduleCreatedCard({
 				<span className="skill-saved-title">Scheduled task "{name}"</span>
 				<span className="skill-saved-note">
 					{paused === undefined
-						? 'Created. Its page shows when it runs next.'
+						? 'Created. Its page shows when it runs.'
 						: paused
 							? 'Created paused. Resume it from the Scheduled page when you want it to run.'
-							: 'Created. It runs on its schedule with the permissions you confirmed.'}
+							: 'Created. It runs with the permissions you confirmed.'}
 				</span>
 			</span>
 			<button
