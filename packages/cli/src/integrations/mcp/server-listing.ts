@@ -40,7 +40,7 @@ export interface McpServerRow {
 	readonly sends?: readonly string[]
 	/** The person turned it off: nothing starts it until they turn it on. */
 	readonly off?: true
-	/** Set by the organisation: it has no switch. */
+	/** Set outside the person's settings (the organisation, this launch): it has no switch. */
 	readonly fixed?: true
 }
 

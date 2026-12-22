@@ -248,8 +248,7 @@ export function createDesktopMcpActions(
 			const { reason: _reason, ...base } = row
 			return {
 				...base,
-				// A test or a sign-in of a switched-off server says what it found, and it stays off.
-				state: row.off ? 'idle' : state,
+				state,
 				...(needsAuthorization
 					? { reason: 'This server needs authorization.', needsAuthorization }
 					: failure

@@ -80,11 +80,14 @@ export async function switchListedMcpServer(options: {
 	const gone = () =>
 		new Error('That tool server is no longer set up there. Look at the list again.')
 	const home = resolveNamzuHome()
-	if (cwd === undefined) {
-		if (origin !== 'your-config') throw new Error('Trust this folder first.')
-		if (!readUserMcpServers().some((server) => server.name === name)) throw gone()
+	// An entry of the person's own file is theirs in every folder, also where a project's hides it.
+	if (origin === 'your-config' && readUserMcpServers().some((server) => server.name === name)) {
 		setMcpServerSwitch(home, { origin }, name, on)
 		return
+	}
+	if (cwd === undefined) {
+		if (origin !== 'your-config') throw new Error('Trust this folder first.')
+		throw gone()
 	}
 	const listing = await listAllMcpServers({
 		cwd,
@@ -94,7 +97,9 @@ export async function switchListedMcpServer(options: {
 	const row = listing.servers.find((entry) => entry.name === name && entry.origin === origin)
 	if (!row) throw gone()
 	if (row.fixed)
-		throw new Error('Your organisation sets this tool server, so it can’t be turned off here.')
+		throw new Error(
+			'This tool server is set outside your settings, so it can’t be turned off here.',
+		)
 	if (origin === 'plugin') {
 		const remote = await readFolderRemoteServers({ cwd, plugins: pluginConfigFor(cwd) })
 		const server = remote.servers.find((entry) => entry.runtimeName === name)
