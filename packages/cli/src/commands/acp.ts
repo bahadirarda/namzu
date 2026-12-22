@@ -1842,8 +1842,8 @@ export function createCliAcpRuntime(
 		}
 		return probePromise
 	}
-	/** Which ChatGPT sign-in a discovery chose, or `undefined` when it found none. */
-	const chatGptSignIn = (detected: readonly DetectedProvider[]): string | undefined => {
+	/** Which account sign-in a discovery chose, or `undefined` when it found none. */
+	const chosenSignIn = (detected: readonly DetectedProvider[]): string | undefined => {
 		const codex = detected.find(({ entry }) => entry.id === 'codex')?.codex
 		return codex ? `${codex.origin}:${codex.accountId}` : undefined
 	}
@@ -4050,8 +4050,8 @@ export function createCliAcpRuntime(
 				// Discovery is kept for the engine's life, and a new call must not stay on a sign-in
 				// somebody has replaced since. A reconnect keeps the account it started with.
 				if (!resume && deps.signIns) {
-					const now = chatGptSignIn(await Promise.race([deps.signIns().catch(() => []), stopped]))
-					if (now !== undefined && now !== chatGptSignIn(probe.detected)) {
+					const now = chosenSignIn(await Promise.race([deps.signIns().catch(() => []), stopped]))
+					if (now !== undefined && now !== chosenSignIn(probe.detected)) {
 						probePromise = undefined
 						probe = await Promise.race([sharedProbe(), stopped])
 					}
