@@ -1179,7 +1179,13 @@ export class Operator {
 			 * Background runs of scheduled tasks: whether the person has left them on (the default), and a
 			 * way to remember that they turned them off or on themselves.
 			 */
-			scheduleBackground?: { wanted: () => boolean; remember: (on: boolean) => void }
+			scheduleBackground?: {
+				/** The person has not turned background runs off. */
+				wanted: () => boolean
+				/** They have been asked, or chose with the switch. */
+				asked: () => boolean
+				remember: (on: boolean) => void
+			}
 			notices?: {
 				/** Every conversation waiting on the person, Pals included, split by an approval or a question. */
 				needsYou(permission: string[], question: string[]): void
@@ -6502,19 +6508,9 @@ export class Operator {
 		const answer = readScheduleJobs(reply)
 		if (!answer)
 			throw new Error('Namzu answered the scheduled jobs question in a way this app cannot read.')
-		// The first task that is switched on turns background runs on, once per run of the app, unless
-		// the person turned them off. The page reads the service afterwards and says plainly if it could
-		// not start; nothing here waits for it.
-		if (!this.backgroundRunsTried && answer.jobs.some((job) => job.state === 'active')) {
-			this.backgroundRunsTried = true
-			void this.startBackgroundRuns(client).catch(() => {
-				this.backgroundRunsProblem = BACKGROUND_RUNS_FAILED
-			})
-		}
 		return answer
 	}
-	private backgroundRunsTried = false
-	/** Why the app's own attempt to turn background runs on failed, until one succeeds. */
+	/** Why turning background runs on at the person's answer failed, until it succeeds. */
 	private backgroundRunsProblem: string | undefined
 	async scheduleJob(id: unknown): Promise<ScheduleJobAnswer | null> {
 		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
@@ -6546,7 +6542,16 @@ export class Operator {
 		if (!answer)
 			throw new Error('Namzu answered the schedule service question in a way this app cannot read.')
 		if (answer.status !== 'not-installed') this.backgroundRunsProblem = undefined
-		return this.backgroundRunsProblem ? { ...answer, problem: this.backgroundRunsProblem } : answer
+		if (this.backgroundRunsProblem) return { ...answer, problem: this.backgroundRunsProblem }
+		// Nothing is installed by itself: the window asks, once, when a task first needs it.
+		const preference = this.options.scheduleBackground
+		const ask =
+			preference?.wanted() &&
+			!preference.asked() &&
+			client.supportsScheduleServiceSwitch() &&
+			!answer.installed &&
+			answer.status === 'not-installed'
+		return ask ? { ...answer, ask: true } : answer
 	}
 	/**
 	 * One action on one job: pause, resume, run now or delete. The name is checked against the four, the
@@ -6598,15 +6603,22 @@ export class Operator {
 		if (!answer) throw new Error('Namzu answered the new task in a way this app cannot read.')
 		return answer
 	}
-	private async startBackgroundRuns(client: RuntimeClient): Promise<void> {
+	/**
+	 * The person's answer to "also run tasks while Namzu is closed?". The answer is kept either way,
+	 * so it is asked once; only a yes installs the background service.
+	 */
+	async scheduleBackgroundAnswer(run: unknown): Promise<ScheduleActionAnswer | null> {
+		if (typeof run !== 'boolean') throw new Error('Invalid answer.')
 		const preference = this.options.scheduleBackground
-		if (!preference?.wanted() || !client.supportsScheduleServiceSwitch()) return
-		const service = readScheduleService(await client.request(SCHEDULE_METHODS.service, {}))
-		if (!service || service.installed || service.status !== 'not-installed') return
-		const answer = readScheduleAction(
-			await client.request(SCHEDULE_SERVICE_SET_METHOD, { enabled: true }),
-		)
-		if (!answer?.ok) this.backgroundRunsProblem = answer?.message ?? BACKGROUND_RUNS_FAILED
+		preference?.remember(run)
+		if (!run) return { v: 1, ok: true, message: 'Tasks run while Namzu is open.' }
+		const answer = await this.scheduleServiceSet(true).catch(() => ({
+			v: 1 as const,
+			ok: false,
+			message: BACKGROUND_RUNS_FAILED,
+		}))
+		if (answer && !answer.ok) this.backgroundRunsProblem = answer.message
+		return answer
 	}
 	/** What a held or unconfirmed task will run, as the engine words it, with the token that confirms exactly that. */
 	async scheduleConfirmReview(id: unknown): Promise<ScheduleConfirmReviewAnswer | null> {

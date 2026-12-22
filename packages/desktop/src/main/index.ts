@@ -1550,13 +1550,22 @@ const operator = new Operator(
 		autoReconnect: true,
 		terminalsOpen: (projectId: string): boolean => terminalTabsOpen(projectId),
 		engineSleep: engineSleepFromEnvironment(),
-		// Background runs of scheduled tasks are on unless the person turned them off.
+		// Background runs of scheduled tasks are installed only on the person's answer. The answer is
+		// kept beside the app's own files; a switch turned off before this stays off.
 		scheduleBackground: {
+			asked: () => existsSync(join(app.getPath('userData'), 'background-runs-answered')),
 			// A test copy never installs an operating-system service on its own.
 			wanted: () =>
 				settingsStore.get().scheduleBackground &&
 				(testProfile === undefined || process.env.NAMZU_E2E_SCHEDULE_BACKGROUND === '1'),
 			remember: (on) => {
+				try {
+					writeFileSync(join(app.getPath('userData'), 'background-runs-answered'), '', {
+						mode: 0o600,
+					})
+				} catch (error) {
+					diagnostics.record('ipc_failed', { operation: 'scheduleBackground.save', error })
+				}
 				if (settingsStore.get().scheduleBackground !== on)
 					settingsStore.set({ scheduleBackground: on })
 			},
@@ -2549,6 +2558,7 @@ function register(): void {
 		'scheduleEditReview',
 		'scheduleEditSave',
 		'scheduleEditDrop',
+		'scheduleBackgroundAnswer',
 		'removeProject',
 		'archiveProjectChats',
 		'setProjectPinned',
@@ -3974,6 +3984,7 @@ function register(): void {
 	handle('scheduleEditSave', (id: unknown, source: unknown, token: unknown, at: unknown) =>
 		operator.scheduleEditSave(id, source, token, at),
 	)
+	handle('scheduleBackgroundAnswer', (run: unknown) => operator.scheduleBackgroundAnswer(run))
 	handle('scheduleEditDrop', (id: unknown, source: unknown) =>
 		operator.scheduleEditDrop(id, source),
 	)

@@ -101,6 +101,7 @@ import {
 	removeFromArchiveBatch,
 } from './archive-notice.js'
 import { applyCachedAttachmentPreviewEviction } from './attachment-preview-events.js'
+import { BackgroundRunsQuestion } from './background-runs-question.js'
 import { showTasksButton } from './background-tasks-model.js'
 import {
 	BackgroundTasksPane,
@@ -11817,6 +11818,7 @@ export function App({
 	return (
 		<CommandShortcutsContext.Provider value={commandShortcuts}>
 			{content}
+			<BackgroundRunsQuestion api={api} />
 			<WindowDropOverlay />
 		</CommandShortcutsContext.Provider>
 	)

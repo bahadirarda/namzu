@@ -205,6 +205,8 @@ export interface ScheduleServiceAnswer {
 	waiting?: boolean
 	/** Set by the app, never by the engine: why turning background runs on did not work. */
 	problem?: string
+	/** Set by the app, never by the engine: the person has not yet been asked about background runs. */
+	ask?: true
 }
 
 export const SCHEDULE_METHODS = {

@@ -2259,6 +2259,8 @@ export interface DesktopApi {
 		token: string,
 		at: string,
 	): Promise<ScheduleActionAnswer | null>
+	/** The person's answer to "also run tasks while Namzu is closed?"; yes installs the service. */
+	scheduleBackgroundAnswer?(run: boolean): Promise<ScheduleActionAnswer | null>
 	/** Discards a suggested or waiting change. */
 	scheduleEditDrop?(id: string, source: ScheduleEditSource): Promise<ScheduleActionAnswer | null>
 	/**

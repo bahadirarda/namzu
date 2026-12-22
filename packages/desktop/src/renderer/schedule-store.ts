@@ -32,6 +32,7 @@ type Bridge = Pick<
 	| 'scheduleEditReview'
 	| 'scheduleEditSave'
 	| 'scheduleEditDrop'
+	| 'scheduleBackgroundAnswer'
 >
 
 export interface ScheduleSnapshot {
