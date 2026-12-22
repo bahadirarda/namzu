@@ -1359,6 +1359,9 @@ export interface SendOptions {
 		readonly named?: true
 		readonly following?: readonly { readonly x: number; readonly y: number }[]
 	}
+	/** A turn of a live voice session: the person's own input holds computer input up instead of ending
+	 * the turn. */
+	readonly liveVoice?: boolean
 	/** Host-owned durable peer input; the SDK records and acknowledges it at safe boundaries. */
 	readonly durableInbound?: import('@namzu/sdk').DurableInboundSource
 	/** Current host consent for an explicitly dispatched Pal turn; ordinary sessions do not mount it. */
@@ -1846,6 +1849,8 @@ export interface AgentSession {
 		/** Ends an input that has not gone out, such as one still waiting for the person's own input. */
 		cancel?: AbortSignal,
 	) => Promise<LiveInputOutcome>
+	/** Forgets what earlier live input clicked or typed into, as another session shares the screen now. */
+	readonly forgetLiveTargets?: () => void
 	/**
 	 * How many times the person pressed Escape on the keyboard, for a live voice session that stops on
 	 * two quick presses. Only a count; undefined until this session's computer use is ready.
@@ -5008,6 +5013,8 @@ export async function createAgentSession(
 	// The operator's own session ids, so what the person answered for this conversation covers them.
 	const operatorSessions = new Set<string>()
 	let panelEvidence: PanelEvidence | undefined
+	/** The turn under way is one of a live voice session. */
+	let panelLiveVoice = false
 	let turnLaunch: Awaited<ReturnType<typeof panelLaunch>>
 	let panelInterrupt: AbortController | undefined
 	let refreshPanelTool: (() => void) | undefined
@@ -5118,11 +5125,13 @@ export async function createAgentSession(
 									throw new Error('Draft target is no longer available.')
 								return panelEvidence?.draftTarget
 							},
-							// A panel turn never uses the person's pointer, so moving it changes nothing. Their
-							// keys, buttons and scrolling hold its input up until they are done, as in the live session;
-							// only Escape or a stop ends it.
-							pointerMovementIntervenes: () => false,
-							personInputIntervenes: () => false,
+							// A live voice turn never uses the person's pointer, so moving it changes nothing.
+							// Their keys, buttons and scrolling hold its input up until they are done, as in
+							// the live session; only Escape or a stop ends it. A typed turn ends when they take over,
+							// except while it waits to press the live point.
+							pointerMovementIntervenes: () =>
+								!panelLiveVoice && panelEvidence?.exactPoint !== true,
+							personInputIntervenes: () => !panelLiveVoice && panelEvidence?.exactPoint !== true,
 							onIntervention: () =>
 								panelInterrupt?.abort(
 									new DOMException('User took control of the computer', 'AbortError'),
@@ -9140,6 +9149,7 @@ export async function createAgentSession(
 							cancel,
 						)
 					},
+					forgetLiveTargets: () => computerUseHost?.forgetLiveTargets?.(),
 					// Read often while a voice session is live, so it never builds or refreshes anything.
 					liveEscapes: async (
 						signal: AbortSignal,
@@ -9313,7 +9323,8 @@ export async function createAgentSession(
 						reasoningEffortLevels?.includes(options.savedEffort)
 							? options.savedEffort
 							: undefined
-					const { livePoint: resolvePoint, ...forwarded } = opts ?? {}
+					const { livePoint: resolvePoint, liveVoice, ...forwarded } = opts ?? {}
+					panelLiveVoice = liveVoice === true
 					const turnOpts: SendOptions = {
 						...forwarded,
 						// The panel owns its short history. Do not give the ACP server
@@ -10468,6 +10479,7 @@ export async function createAgentSession(
 							panelEvidence.draftTarget = undefined
 						}
 						panelEvidence = undefined
+						panelLiveVoice = false
 						panelInterrupt = undefined
 						if (turnLaunch) {
 							turnLaunch = undefined

@@ -1412,12 +1412,14 @@ export class MacAxSurface {
 			}
 			case 'scroll': {
 				const at = await this.pointOf(frame, action.at.x, action.at.y)
-				await this.host.scroll({
+				const stopped = await this.host.scroll({
 					windowId,
 					direction: action.direction,
 					amount: action.amount,
 					at,
+					...this.plannedActions(),
 				})
+				if (stopped) return personCut(stopped)
 				reportPointer(this.options.onPointer, 'scroll', at)
 				return unverified()
 			}
@@ -1449,8 +1451,13 @@ export class MacAxSurface {
 			}
 			case 'key': {
 				const key = this.options.keyEvent(action.keys)
-				await this.host.pressKey({ windowId, code: key.code, flags: key.flags })
-				return unverified()
+				const stopped = await this.host.pressKey({
+					windowId,
+					code: key.code,
+					flags: key.flags,
+					...this.plannedActions(),
+				})
+				return stopped ? personCut(stopped) : unverified()
 			}
 		}
 	}

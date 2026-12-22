@@ -355,6 +355,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				readonly pid: number
 				readonly apps: readonly string[]
 				readonly front?: string
+				/** The person's keys, buttons and wheel at the click. Once they act, it says nothing. */
+				readonly actions?: number
 		  }
 		| undefined
 	/** The process and window that took the last live key or text, for the rest of a text that goes on
@@ -757,8 +759,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	 * `refused`; only a failure after that is `uncertain`. A click that went out names its window and
 	 * process in its `sent` outcome; a text that names a `window` goes to that window only.
 	 *
-	 * `cancel` ends an input that has not gone out, before it is written to the helper, as an
-	 * interruption does. One the helper has is answered as it comes.
+	 * `cancel` ends an input, as an interruption does: one not yet written to the helper does not go out,
+	 * and the helper is told to post nothing more of one it has. A drag stops when its `signal` ends.
 	 */
 	async liveInput(
 		input: LiveInput,
@@ -777,6 +779,16 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		} finally {
 			this.liveDragging = false
 		}
+	}
+
+	/**
+	 * Forgets what earlier live input clicked, typed into or opened, as when the session that shares the
+	 * screen is another one now.
+	 */
+	forgetLiveTargets(): void {
+		this.liveClicked = undefined
+		this.liveTyped = undefined
+		this.liveSearch = undefined
 	}
 
 	/**
@@ -842,6 +854,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		// Until the request for the input itself is written to the helper, nothing can have gone out: every
 		// failure before that, of a read-only question included, is a refusal. Only one after it is uncertain.
 		let written = false
+		// Ends what the helper already has of a key, shortcut, text, click or wheel input.
+		const stop = cancel ? AbortSignal.any([signal, cancel]) : undefined
 		const write = () => {
 			if (cancel?.aborted || surface?.claim?.() === false) return false
 			written = true
@@ -896,7 +910,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				? search && front && front.pid === search.pid && had === search.windowId
 					? { windowId: search.windowId, pid: search.pid, apps: [front.app] }
 					: undefined
-				: clicked && had !== clicked.windowId && had === clicked.front
+				: clicked &&
+						clicked.actions === seen.actionRevision &&
+						had !== clicked.windowId &&
+						had === clicked.front
 					? {
 							windowId: clicked.windowId,
 							pid: clicked.pid,
@@ -959,6 +976,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					},
 					signal,
 					write,
+					stop,
 				)
 				if (target.take) this.liveClicked = undefined
 				this.liveTyped = { pid: target.pid, windowId: target.windowId }
@@ -985,6 +1003,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						{ name, pid: has.pid, ...(windowId ? { windowId } : {}), expiresAt, exclude },
 						signal,
 						write,
+						stop,
 					),
 				)
 				// What was clicked before no longer says where the keyboard is.
@@ -1011,6 +1030,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					},
 					signal,
 					write,
+					stop,
 				)
 				took(done)
 				if (target.take) this.liveClicked = undefined
@@ -1094,6 +1114,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						},
 						signal,
 						write,
+						stop,
 					)
 					const had = before && keyboardOf(before)
 					if (before && clicked.pid !== undefined && !surface)
@@ -1102,6 +1123,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 							pid: clicked.pid,
 							apps: target.apps,
 							...(had ? { front: String(had.windowId) } : {}),
+							...(before.actionRevision !== undefined ? { actions: before.actionRevision } : {}),
 						}
 					// The window the click went to, so that text meant for it goes nowhere else.
 					return clicked.pid !== undefined
@@ -1122,6 +1144,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					},
 					signal,
 					write,
+					stop,
 				)
 			}
 			return {

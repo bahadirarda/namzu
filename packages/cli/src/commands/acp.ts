@@ -507,6 +507,7 @@ type AcpLiveSession = Pick<
 	readonly browser?: AgentSession['browser']
 	/** A live voice session's key or wheel input; absent without computer use. */
 	readonly liveInput?: AgentSession['liveInput']
+	readonly forgetLiveTargets?: AgentSession['forgetLiveTargets']
 	readonly liveEscapes?: AgentSession['liveEscapes']
 	readonly describeComputerUseCall?: AgentSession['describeComputerUseCall']
 	readonly revokeComputerBrowser?: AgentSession['revokeComputerBrowser']
@@ -1309,11 +1310,15 @@ export function createCliAcpRuntime(
 	>()
 	// The last screen cleared, for Escape to be read while its replacement is being opened.
 	const clearedScreens = new Map<string, string>()
+	// The account a conversation's voice session began on: a replacement resumes it on no other.
+	const voiceAccounts = new Map<string, string>()
 	function clearLiveScreen(id: string) {
 		const screen = liveScreens.get(id)
 		if (screen) clearedScreens.set(id, screen.id)
 		screen?.stop.abort()
 		liveScreens.delete(id)
+		// What the last session clicked or typed into says nothing to the next.
+		records.get(id)?.session.forgetLiveTargets?.()
 		// An input under way stops with its screen; a stop kept for one that never came goes too.
 		liveInputStops.delete(id)
 	}
@@ -2885,6 +2890,10 @@ export function createCliAcpRuntime(
 					...record.turnOptions,
 					...(panelScope ? { onlyTools: panelScope, permissionMode: 'prompt' as const } : {}),
 					...(livePoint ? { livePoint, refusalFallback: 'off' as const } : {}),
+					// A task of a live voice session lets the person go on using the computer.
+					...(standalone && (livePoint || liveScreens.has(sessionId))
+						? { liveVoice: true as const }
+						: {}),
 					// The composer's own choice for this conversation wins over the saved one, and is
 					// never sent while dynamic workflows are off.
 					...(record.workflowsOff || livePoint
@@ -3700,6 +3709,8 @@ export function createCliAcpRuntime(
 				)
 				const expected = found?.codex?.accountId
 				if (!found || !expected) return noSignIn
+				// What was said and done under one account is not handed to another: that takes a new start.
+				if (resume && (voiceAccounts.get(sessionId) ?? expected) !== expected) return noSignIn
 				const credential = await Promise.race([
 					readCurrentCodexCredential(found, controller.signal),
 					stopped,
@@ -3762,6 +3773,7 @@ export function createCliAcpRuntime(
 							stop: new AbortController(),
 						}
 						liveScreens.set(sessionId, screen)
+						voiceAccounts.set(sessionId, expected)
 						// Open the conversation now, while the person speaks. A live selection has only a
 						// few seconds to act, and the first one must not spend them opening it.
 						if (cwd && !records.has(sessionId) && !constructing.has(sessionId)) {

@@ -718,20 +718,24 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly amount: number
 			/** Global screen points (not pixels). */
 			readonly at?: { readonly x: number; readonly y: number }
+			/** The person's actions as of the look this was planned on; once they act, it does not go out. */
+			readonly actionRevision?: number
 		},
 		signal?: AbortSignal,
-	): Promise<void> {
-		await this.request(
+	): Promise<'before' | undefined> {
+		const reply = await this.request(
 			'scroll',
 			{
 				...(request.windowId ? { hwnd: cgWindowId(request.windowId) } : {}),
 				direction: request.direction,
 				amount: request.amount,
 				...(request.at ? { x: request.at.x, y: request.at.y } : {}),
+				...(request.actionRevision !== undefined ? { actionRevision: request.actionRevision } : {}),
 			},
 			5_000,
 			signal,
 		)
+		return reply.stopped === 'before' ? 'before' : undefined
 	}
 
 	/** Clicks, double-clicks or drags at global screen points, posted to the window's process. */
@@ -856,6 +860,40 @@ export class MacA11yHost extends WindowsA11yHost {
 	}
 
 	/**
+	 * A live input the helper can be told to stop. Once `stop` ends, the helper posts nothing more of it
+	 * and lets go of what it holds: an input that had not gone out is refused (`visual_stopped`), and a text
+	 * answers how far it got.
+	 */
+	private async stoppableInput(
+		cmd: string,
+		params: Record<string, unknown>,
+		timeoutMs: number,
+		signal: AbortSignal | undefined,
+		beforeSend: (() => boolean) | undefined,
+		stop: AbortSignal | undefined,
+	) {
+		if (!stop) return this.request(cmd, params, timeoutMs, signal, beforeSend)
+		// Requests run side by side in the helper, so the stop can reach it before the input does.
+		const token = randomInt(1, 2 ** 47)
+		let out = false
+		const halt = () => {
+			if (out)
+				void this.request('live_drag_stop', { version: 1, token }, LIVE_DRAG_STOP_MS).catch(
+					() => undefined,
+				)
+		}
+		stop.addEventListener('abort', halt, { once: true })
+		try {
+			return await this.request(cmd, { ...params, token }, timeoutMs, signal, () => {
+				out = !stop.aborted && (beforeSend?.() ?? true)
+				return out
+			})
+		} finally {
+			stop.removeEventListener('abort', halt)
+		}
+	}
+
+	/**
 	 * One key for the window that has the keyboard, which must still be `windowId` of `pid` right before it
 	 * goes down, or nothing is sent. A key is a virtual key code, or one character that the helper finds on
 	 * the keyboard layout selected when it presses, with the shift or option it needs there. A modifier's own
@@ -877,15 +915,17 @@ export class MacA11yHost extends WindowsA11yHost {
 		} & ({ readonly code: number } | { readonly character: string }),
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
+		stop?: AbortSignal,
 	): Promise<MacLiveKeyEffect> {
 		const { windowId, ...rest } = request
 		const hwnd = windowId === undefined ? undefined : cgWindowId(windowId)
-		const reply = await this.request(
+		const reply = await this.stoppableInput(
 			'live_key',
 			{ version: LIVE_KEYBOARD_VERSION, ...(hwnd === undefined ? {} : { hwnd }), ...rest },
 			3_000,
 			signal,
 			beforeSend,
+			stop,
 		)
 		if (reply.hwnd !== hwnd)
 			throw new A11yError('bad_reply', 'The helper could not confirm key delivery.')
@@ -908,9 +948,10 @@ export class MacA11yHost extends WindowsA11yHost {
 		},
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
+		stop?: AbortSignal,
 	): Promise<MacLiveKeyEffect> {
 		const { windowId, ...rest } = request
-		const reply = await this.request(
+		const reply = await this.stoppableInput(
 			'live_hotkey',
 			{
 				version: LIVE_KEYBOARD_VERSION,
@@ -920,6 +961,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			3_000,
 			signal,
 			beforeSend,
+			stop,
 		)
 		if (reply.done === false && reply.unchanged === true)
 			throw new A11yError('desktop_unchanged', 'No other desktop is there to go to.')
@@ -948,17 +990,19 @@ export class MacA11yHost extends WindowsA11yHost {
 		},
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
+		stop?: AbortSignal,
 	): Promise<number> {
 		const { windowId, app, ...rest } = request
 		const hwnd = cgWindowId(windowId)
 		if (app !== undefined && !validAppName(app))
 			throw new A11yError('bad_request', 'An app name must be a plain name.')
-		const reply = await this.request(
+		const reply = await this.stoppableInput(
 			'live_text',
 			{ version: LIVE_KEYBOARD_VERSION, hwnd, ...rest, ...(app !== undefined ? { app } : {}) },
 			10_000,
 			signal,
 			beforeSend,
+			stop,
 		)
 		const typed = reply.typed
 		if (
@@ -1041,15 +1085,17 @@ export class MacA11yHost extends WindowsA11yHost {
 		},
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
+		stop?: AbortSignal,
 	): Promise<{ readonly hwnd: number; readonly pid?: number }> {
 		const { windowId, flags = [], ...rest } = request
 		const hwnd = cgWindowId(windowId)
-		const reply = await this.request(
+		const reply = await this.stoppableInput(
 			'live_click',
 			{ version: 1, hwnd, ...rest, flags },
 			3_000,
 			signal,
 			beforeSend,
+			stop,
 		)
 		if (reply.done !== true || reply.hwnd !== hwnd)
 			throw new A11yError('bad_reply', 'The helper could not confirm click delivery.')
@@ -1140,15 +1186,17 @@ export class MacA11yHost extends WindowsA11yHost {
 		},
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
+		stop?: AbortSignal,
 	): Promise<void> {
 		const { windowId, ...rest } = request
 		const hwnd = cgWindowId(windowId)
-		const reply = await this.request(
+		const reply = await this.stoppableInput(
 			'live_scroll',
 			{ version: 1, hwnd, ...rest },
 			3_000,
 			signal,
 			beforeSend,
+			stop,
 		)
 		if (reply.done !== true || reply.hwnd !== hwnd)
 			throw new A11yError('bad_reply', 'The helper could not confirm wheel delivery.')
@@ -1724,19 +1772,23 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly windowId?: string | number
 			readonly code: number
 			readonly flags: readonly string[]
+			/** The person's actions as of the look this was planned on; once they act, it does not go out. */
+			readonly actionRevision?: number
 		},
 		signal?: AbortSignal,
-	): Promise<void> {
-		await this.request(
+	): Promise<'before' | undefined> {
+		const reply = await this.request(
 			'key',
 			{
 				...(request.windowId ? { hwnd: cgWindowId(request.windowId) } : {}),
 				code: request.code,
 				flags: request.flags,
+				...(request.actionRevision !== undefined ? { actionRevision: request.actionRevision } : {}),
 			},
 			5_000,
 			signal,
 		)
+		return reply.stopped === 'before' ? 'before' : undefined
 	}
 
 	/** One window as a PNG, whatever is in front of it. Needs Screen Recording. */

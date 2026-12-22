@@ -467,7 +467,7 @@ func liveEscapesReply() -> Json {
     return [
         "escapes": escapeWatcher.keyboardCount, "actions": personActionRevision(),
         "actionAgeMs": milliseconds(secondsSincePersonAction()),
-        "acting": personActedWithin(personSettle) || personHoldsInput(),
+        "acting": personActedWithin(personSettle) || personHoldsInput() || personHoldsKey(),
         "scopes": personScopes(),
     ]
 }
@@ -481,7 +481,8 @@ private let personSettle = 0.1
 /// is read of any window, and no key is named.
 func livePersonReply() -> Json {
     escapeWatcher.start()
-    return ["acting": personActedWithin(personSettle) || personHoldsInput(), "escaped": escapeWatcher.pressedWithin(1)]
+    return ["acting": personActedWithin(personSettle) || personHoldsInput() || personHoldsKey(),
+            "escaped": escapeWatcher.pressedWithin(1)]
 }
 
 /// What the host needs to tell whether the person is working in a window: idle milliseconds, Escape
@@ -2446,6 +2447,8 @@ struct LiveInputRequest: Equatable {
     var button: LiveButton = .left
     /// The visible name of what a click is meant for, where the session gave one.
     var label: String? = nil
+    /// Names this input for its stop (`live_drag_stop`).
+    var stop: Int? = nil
 }
 
 /// The visible name of a control as a live session gives it: one line, not blank, without padding.
@@ -2460,6 +2463,12 @@ private func visibleName(_ name: String) -> Bool {
 private let liveKeyboardVersion = 3
 
 func liveInputRequest(_ req: Json, wheel: Bool, click: Bool = false) -> LiveInputRequest? {
+    var request = liveInputShape(req, wheel: wheel, click: click)
+    request?.stop = liveDragToken(req["token"])
+    return request
+}
+
+private func liveInputShape(_ req: Json, wheel: Bool, click: Bool) -> LiveInputRequest? {
     func number(_ value: Any?) -> Double? {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
         return n.doubleValue
@@ -2810,16 +2819,22 @@ private func requireNoSecureInput(_ keyboard: pid_t, exclude: [pid_t]) throws {
     }
 }
 
+/// The host stopped this input, as at Escape or the end of its session. What is down comes up again.
+private func requireNotStopped(_ request: LiveInputRequest) throws {
+    if let token = request.stop, liveDragStops.stopped(token) { throw visualFailure("visual_stopped") }
+}
+
 /// The checks that follow the lookup of the target, which an app can be slow to answer: what can have changed while
 /// it did, read from the system only. The request's own deadline counts, so that a slow app is not refused. While
 /// this input's modifiers are down (`holding`) they are not read as the person's.
 private func liveInputStill(_ request: LiveInputRequest, keyboard: pid_t, since mark: PersonMark)
     -> (_ holding: Bool) throws -> Void {
     return { holding in
+        try requireNotStopped(request)
         try requireNoSecureInput(keyboard, exclude: request.exclude)
         guard mark.escapes == escapeWatcher.count,
               holding ? pressRevision() == mark.presses
-                  : personActionRevision() == mark.actions && inputClearForPress()
+                  : personActionRevision() == mark.actions && inputClearForPress() && !personHoldsKey()
         else { throw visualFailure("visual_input") }
         guard Date().timeIntervalSince1970 * 1000 < request.expires else { throw visualFailure("visual_frame") }
     }
@@ -2838,9 +2853,10 @@ private func liveInputGuard(_ request: LiveInputRequest, keyboard: pid_t? = nil,
     let actions = mark.actions, escapes = mark.escapes
     let deadline = ProcessInfo.processInfo.systemUptime + min(remaining, 1)
     return {
+        try requireNotStopped(request)
         if let keyboard { try requireNoSecureInput(keyboard, exclude: request.exclude) }
         guard personActionRevision() == actions, escapes == escapeWatcher.count, !personActedWithin(personSettle),
-              inputClearForPress() else { throw visualFailure("visual_input") }
+              inputClearForPress(), !personHoldsKey() else { throw visualFailure("visual_input") }
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
     }
 }
@@ -2954,8 +2970,9 @@ private func liveHotKeyReply(_ req: Json) throws -> Json {
           exclude.count <= 8, exclude.allSatisfy({ $0 > 0 }) else {
         throw HelperError(code: "bad_request", message: "A system shortcut, what has the keyboard and a deadline are required.")
     }
-    let request = LiveInputRequest(expires: expires, flags: [], code: nil, dy: 0, dx: 0, point: nil,
+    var request = LiveInputRequest(expires: expires, flags: [], code: nil, dy: 0, dx: 0, point: nil,
                                    hwnd: window, pid: pid, exclude: exclude)
+    request.stop = liveDragToken(req["token"])
     let mark = personMarkNow()
     let inputs = try liveInputGuard(request, keyboard: pid, since: mark)
     let still = liveInputStill(request, keyboard: pid, since: mark)
@@ -3131,8 +3148,9 @@ private func liveTextReply(_ req: Json) throws -> Json {
         throw HelperError(code: "bad_request", message: "An app name must be a plain name.")
     }
     let pid = pid_t(rawPid)
-    let request = LiveInputRequest(expires: expires, flags: [], code: nil, dy: 0, dx: 0, point: nil,
+    var request = LiveInputRequest(expires: expires, flags: [], code: nil, dy: 0, dx: 0, point: nil,
                                    hwnd: id, pid: pid, exclude: exclude)
+    request.stop = liveDragToken(req["token"])
     let legacy = version != liveKeyboardVersion
     let mark = personMarkNow()
     var inputs = try liveInputGuard(request, keyboard: pid, since: mark)
@@ -3412,7 +3430,7 @@ private func liveDragReply(_ req: Json) throws -> Json {
         guard physicalInputRevision() == moves, escapes == escapeWatcher.count else { throw byPerson }
         guard sessionOnConsole() else { throw cut }
         // With the session on the console, a key, a button or a modifier held is the person's.
-        guard inputClearForPress() else { throw byPerson }
+        guard inputClearForPress(), !personHoldsKey() else { throw byPerson }
         guard visibleAt(point, entry), mainScale() == scale else { throw cut }
         // Something of another app that came in front of the path since the button went down.
         guard let covers = liveDragCovers([point], in: entry, windows: screenWindows()) else { throw cut }
@@ -3806,6 +3824,7 @@ func scrollReply(_ req: Json) throws -> Json {
         throw HelperError(code: "event_failed", message: "could not create a scroll event")
     }
     ev.location = at
+    if personTookOver(req) { return ["done": true, "stopped": "before"] }
     if let e = entry { ev.postToPid(e.pid) } else { ev.post(tap: .cghidEventTap) }
     Thread.sleep(forTimeInterval: 0.1)
     return ["done": true]
@@ -3960,6 +3979,13 @@ func typeReply(_ req: Json) throws -> Json {
     return ["done": true]
 }
 
+/// Whether an input planned as of `actionRevision`, the person's actions at the look it was planned on, is now
+/// theirs to stop: they acted since, or hold something down. Without it, as outside a live session, never.
+private func personTookOver(_ req: Json) -> Bool {
+    guard let planned = (req["actionRevision"] as? NSNumber)?.uint64Value else { return false }
+    return personActionRevision() != planned || personHoldsInput() || personHoldsKey()
+}
+
 func keyReply(_ req: Json) throws -> Json {
     try requireAccessibility()
     guard let code = intOf(req["code"]) else { throw HelperError(code: "bad_request", message: "code is required") }
@@ -3969,6 +3995,7 @@ func keyReply(_ req: Json) throws -> Json {
     let unsent = HelperError(code: "input_not_sent", message: "The key was not sent: its events could not be sent.")
     guard events.count == 2 else { throw unsent }
     for event in events { event.flags = flags }
+    if personTookOver(req) { return ["done": true, "stopped": "before"] }
     guard heldKeys.down(events[0], release: events[1], send: { post($0, pid: pid) }) else { throw unsent }
     Thread.sleep(forTimeInterval: 0.01)
     heldKeys.up(events[1])
@@ -4769,6 +4796,14 @@ private func inputClearForPress() -> Bool {
           session["kCGSSessionOnConsoleKey"] as? Bool == true,
           session["CGSSessionScreenIsLocked"] as? Bool != true else { return false }
     return !personHoldsInput()
+}
+
+/// Any other key the person has down. Only hardware reaches this state, so nothing the helper posts counts.
+private func personHoldsKey() -> Bool {
+    // Modifiers and Caps Lock are read as flags.
+    (0..<128).contains { code in
+        !(54...63).contains(code) && CGEventSource.keyState(.hidSystemState, key: CGKeyCode(code))
+    }
 }
 
 /// Escape, a mouse button or a modifier key is down.
