@@ -130,11 +130,13 @@ export function startPullRequestLook(options: {
 export function usePullRequest(
 	api: Pick<DesktopApi, 'projectPr'> | undefined,
 	projectId: string | undefined,
-	options: { enabled: boolean; running: boolean },
+	/** `commits` counts the commits made from here: each one moves what the checks were about. */
+	options: { enabled: boolean; running: boolean; commits?: number },
 ): ProjectBranchView | null {
 	const [found, setFound] = useState<{ projectId: string; view: ProjectBranchView | null }>()
 	const lookup = api?.projectPr
-	const { enabled, running } = options
+	const { enabled, running, commits } = options
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new commit only asks for another look.
 	useEffect(() => {
 		if (!enabled || !lookup || !projectId || running) return
 		return startPullRequestLook({
@@ -147,6 +149,6 @@ export function usePullRequest(
 			document,
 			window,
 		})
-	}, [enabled, lookup, projectId, running])
+	}, [enabled, lookup, projectId, running, commits])
 	return enabled && found && found.projectId === projectId ? found.view : null
 }

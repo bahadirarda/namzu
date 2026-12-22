@@ -2270,7 +2270,9 @@ export function App({
 	const needsAttention = sessionWork.state === 'known' && sessionWork.needsAttention
 	// A chat without a project has no branch of its own to name.
 	const branchProject = !pal && !externalHarness && !project?.isChat ? project?.id : undefined
+	const [commitsMade, setCommitsMade] = useState(0)
 	const pullRequest = usePullRequest(api, branchProject, {
+		commits: commitsMade,
 		enabled: Boolean(project?.trusted) && project?.status === 'ready',
 		running: thread.running,
 	})
@@ -11820,10 +11822,13 @@ export function App({
 						}
 						run={(request) => {
 							const owner = commitFor.sessionId
-							return (
+							const made =
 								api.commit?.(owner, request) ??
 								Promise.reject(new Error('This engine cannot commit from here.'))
-							)
+							return made.then((outcome) => {
+								if (outcome.ok) setCommitsMade((count) => count + 1)
+								return outcome
+							})
 						}}
 						onClose={() => setCommitFor(undefined)}
 						returnFocus={() => commitTrigger.current}
