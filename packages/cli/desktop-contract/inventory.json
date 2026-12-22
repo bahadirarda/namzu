@@ -389,6 +389,10 @@
   },
   "requestFields": {
     "about": "Optional fields the application adds to a request's parameters. A host that does not know one ignores it.",
+    "namzu/conversations/history": {
+      "optional": ["before"],
+      "reason": "Earlier messages are asked for by position. A newer host answers the page that ends before it and names where that page starts; an older one ignores it, sends no start, and the app offers no earlier page."
+    },
     "namzu/conversations/list": {
       "optional": ["limit", "moreRow"],
       "reason": "Older conversations are listed when asked for. A newer host answers up to limit rows and, with moreRow, adds a marker row when older ones exist; an older host ignores both and lists 100."
@@ -410,6 +414,7 @@
       "namzu/config/get",
       "namzu/config/set",
       "namzu/conversations/archive",
+      "namzu/conversations/message",
       "namzu/harnesses/list",
       "namzu/harnesses/select",
       "namzu/harnesses/release",
@@ -889,7 +894,8 @@
       "decisions",
       "tools[].asked"
     ],
-    "namzu/conversations/history.messages[]": ["textParts"],
+    "namzu/conversations/history": ["start"],
+    "namzu/conversations/history.messages[]": ["textParts", "clipped", "shortened"],
     "session/update.tool_call": ["skipped"]
   },
   "enums": {
