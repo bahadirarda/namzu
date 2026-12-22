@@ -9480,7 +9480,8 @@ export class Operator {
 				} catch (error) {
 					const text = error instanceof Error ? error.message : String(error)
 					const account = signInFailure(text)?.account
-					if (account) reason = `The ${account.label} sign-in on this computer no longer works`
+					if (account)
+						reason = `The ${account.label} sign-in on this computer ${/has expired/i.test(text) ? 'has expired' : 'no longer works'}`
 					else if (/sign-in could not be read/i.test(text)) reason = 'Its sign-in could not be read'
 				}
 				return { id: row.id, label: row.label, ...(reason ? { reason } : {}) }
