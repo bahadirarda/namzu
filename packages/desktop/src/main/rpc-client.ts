@@ -35,6 +35,8 @@ const PASSIVE_METHODS: ReadonlySet<string> = new Set([
 	'namzu/project/threads/list',
 	// Read every few seconds by what draws threads; `keepAwake` says when it found work going on.
 	'namzu/agents/list',
+	// The branch and pull request under the box, asked again while a window is merely open.
+	'namzu/project/pr',
 ])
 
 /** The engine answered other things but not this one in time. Nothing was lost; asking again is safe. */
@@ -988,16 +990,6 @@ export class RuntimeClient extends EventEmitter {
 										operation: entry.method,
 										request: frame.id,
 										reason: 'turn-failed',
-									})
-								const notice =
-									frame.result && typeof frame.result === 'object' && 'notice' in frame.result
-										? frame.result.notice
-										: undefined
-								if (typeof notice === 'string' && notice)
-									this.report('cli_notice', {
-										operation: entry.method,
-										request: frame.id,
-										error: notice,
 									})
 								entry.resolve(frame.result)
 							}

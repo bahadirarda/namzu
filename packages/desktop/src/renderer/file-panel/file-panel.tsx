@@ -11,7 +11,7 @@ import type { FileEdits } from './file-editor.js'
 import { FolderTreeIcon } from './file-icons.js'
 import { type FileMark, FileTree, type TreeReveal } from './file-tree.js'
 import { FileBreadcrumb, FileView } from './file-view.js'
-import { type Editor, OpenInButton, type OpenTarget } from './open-in.js'
+import { type Editor, OpenInButton, type OpenTarget, preferredTarget } from './open-in.js'
 import { isMarkdownPath } from './project-refs.js'
 import './file-panel.css'
 import { plainErrorText } from '../plain-error.js'
@@ -184,6 +184,7 @@ export function FilePanelBody({
 					)}
 					{path && (
 						<OpenInButton
+							path={path}
 							editors={editors}
 							onOpen={openIn}
 							onOpenInBrowser={
@@ -208,6 +209,9 @@ export function FilePanelBody({
 							editorLabel={editor?.label}
 							onOpenPath={open}
 							onOpenInEditor={() => openIn('editor')}
+							onOpenInDefaultApp={
+								preferredTarget(path, editors) === 'system' ? () => openIn('system') : undefined
+							}
 							onShowInFolder={() => openIn('file-manager')}
 							refreshToken={previewRefreshToken ?? refreshToken}
 						/>

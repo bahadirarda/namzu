@@ -7,6 +7,7 @@ import { useCommandShortcuts } from './command-shortcuts-context.js'
 import {
 	type ComposerPlugin,
 	type ComposerPluginInventory,
+	pluginIsOff,
 	usePluginInventory,
 } from './composer-plugins.js'
 import {
@@ -223,8 +224,12 @@ export function ComposerAddMenu({
 									!plugins.loading && (
 										<p className="composer-add-note">No plugins are loaded in this conversation.</p>
 									)}
+								{plugins.view?.live && plugins.view.plugins.length > 0 && (
+									<p className="composer-add-note">A switch is kept for new conversations.</p>
+								)}
 								{plugins.view?.plugins.map((plugin) => {
-									const on = plugin.status === 'enabled'
+									const on =
+										plugin.status !== 'error' && !pluginIsOff(plugin, Boolean(plugins.view?.live))
 									return (
 										<Menu.CheckboxItem
 											key={`${plugin.scope}:${plugin.name}`}

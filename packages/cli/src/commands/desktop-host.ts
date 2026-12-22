@@ -157,7 +157,7 @@ import { type ProjectGitState, capMarkdown, createProjectGit } from './desktop-h
 import { createDesktopMcpActions } from './desktop-host-mcp.js'
 import { createMemoryHost } from './desktop-host-memory.js'
 import { createDesktopPluginActions } from './desktop-host-plugins.js'
-import { projectPr } from './desktop-host-pr.js'
+import { projectBranchPr } from './desktop-host-pr.js'
 import { createDesktopScheduleActions } from './desktop-host-schedule-actions.js'
 import { createDesktopScheduleAsk } from './desktop-host-schedule-ask.js'
 import { createDesktopScheduleEdit } from './desktop-host-schedule-edit.js'
@@ -1350,6 +1350,9 @@ export function createDesktopHostExtensions(
 					state: view.state,
 				})),
 	})
+	/** A plugin list as the app draws it, after a read and after a switch alike. */
+	const shownPlugins = async (view: Awaited<ReturnType<typeof runtime.plugins>>) =>
+		pluginActions.enrichList(await pluginActions.withInstalled(view))
 	const skillActions = createDesktopSkillActions({
 		cwd,
 		pal: () => Boolean(pal()),
@@ -2926,7 +2929,7 @@ export function createDesktopHostExtensions(
 			if (!request) throw new Error('Invalid usage report request.')
 			return buildUsageReport(request, { home: resolveNamzuHome(), clock: systemClock() })
 		},
-		/** What one conversation's changes would commit, and a suggested message; reads, writes nothing. */
+		/** What could be committed here, with one conversation's changes told apart; reads, writes nothing. */
 		[COMMIT_PREVIEW_METHOD]: async (params: Record<string, unknown> = {}) => {
 			const sessionId = params?.sessionId
 			if (
@@ -2938,9 +2941,9 @@ export function createDesktopHostExtensions(
 				params.paths.length > 5000
 			)
 				throw new Error('Invalid commit preview request.')
-			return commit.preview(cwd, params.paths, sessionId)
+			return commit.preview(cwd, params.paths, sessionId, { others: params.others === true })
 		},
-		/** Commits the confirmed files of one conversation, never pushing. */
+		/** Commits the confirmed files, writing a blank message first; never pushes. */
 		[COMMIT_METHOD]: async (params: Record<string, unknown> = {}) => {
 			if (!params || typeof params !== 'object' || Array.isArray(params))
 				throw new Error('Invalid commit request.')
@@ -2951,6 +2954,8 @@ export function createDesktopHostExtensions(
 						paths: Array.isArray(params.paths) ? params.paths : [],
 						message: params.message,
 						fingerprints: params.fingerprints,
+						head: params.head,
+						...(typeof params.sessionId === 'string' ? { sessionId: params.sessionId } : {}),
 					})),
 				}
 			} catch (failure) {
@@ -3206,7 +3211,7 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid project pull request request.')
 			// gh runs git, and repository config can execute code in a folder nobody trusted.
 			if (!isTrusted(cwd)) return { pr: null }
-			return { pr: await projectPr(cwd) }
+			return projectBranchPr(cwd)
 		},
 		'namzu/project/changes': async (params: Record<string, unknown> = {}) => {
 			if (
@@ -3296,18 +3301,18 @@ export function createDesktopHostExtensions(
 					canChange: false,
 					notice: 'Host plugins are not inherited by Pals.',
 				}
-			return pluginActions.enrichList(
-				await pluginActions.withInstalled(await runtime.plugins(cwd, id)),
-			)
+			return shownPlugins(await runtime.plugins(cwd, id))
 		},
 		'namzu/plugins/set_enabled': async (params: Record<string, unknown>) => {
 			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
 			if (typeof params.enabled !== 'boolean') throw new Error('Invalid plugin choice.')
-			return runtime.setPluginEnabled(
-				await ownedSession(params),
-				text(params, 'name'),
-				params.enabled,
-				cwd,
+			return shownPlugins(
+				await runtime.setPluginEnabled(
+					await ownedSession(params),
+					text(params, 'name'),
+					params.enabled,
+					cwd,
+				),
 			)
 		},
 		'namzu/providers/select': async (params: Record<string, unknown>) => {

@@ -145,7 +145,13 @@ export function commandBindings(
 		const key = parts.pop()
 		return mac ? [...parts, 'Super', key].join('+') : ['Ctrl', ...parts, key].join('+')
 	})
-	return terminal || !windowAlternates ? resolved : [...new Set([...resolved, ...windowAlternates])]
+	if (terminal || !windowAlternates) return resolved
+	// On a Mac, Control belongs to text editing (Control+N, K, B, O move and edit in a text box), so
+	// no extra binding may hold it. The Command ones stay: some layouts type the slash with Shift.
+	const alternates = mac
+		? windowAlternates.filter((binding) => !binding.split('+').includes('Ctrl'))
+		: windowAlternates
+	return [...new Set([...resolved, ...alternates])]
 }
 
 export type CommandKey = Omit<PressedKey, 'code'> & {

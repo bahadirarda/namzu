@@ -19,8 +19,10 @@ export function commandMenuKeys(
 	id: CommandId,
 	label: string,
 	overrides?: CommandShortcuts,
+	/** No window is open, so nothing else would hear the keys. */
+	windowless = false,
 ): Pick<TabMenuItem, 'label' | 'accelerator' | 'registerAccelerator'> {
-	if (platform === 'darwin') {
+	if (platform === 'darwin' && !windowless) {
 		// The native menu cannot show an accelerator without registering it on this platform.
 		const hint = commandHint(id, true, overrides)
 		return { label: hint ? `${label} (${hint})` : label, registerAccelerator: false }
@@ -43,6 +45,10 @@ export function tabMenuItems(
 		click: () => send(command),
 	}))
 }
+
+/** The View menu's history rows, greyed out while there is nowhere to go. */
+export const HISTORY_BACK_MENU_ID = 'history-back'
+export const HISTORY_FORWARD_MENU_ID = 'history-forward'
 
 /** The id of the View menu's tab-strip switch, so a change made in Settings can find it. */
 export const SHOW_TABS_MENU_ID = 'show-conversation-tabs'

@@ -3,6 +3,7 @@ import {
 	type CSSProperties,
 	type ReactNode,
 	type RefObject,
+	useEffect,
 	useLayoutEffect,
 	useRef,
 	useState,
@@ -325,6 +326,8 @@ export interface PaneGridProps {
 	onCloseSession: () => void
 	/** Where the Session pane would be a card over the conversation, it takes the whole workspace. */
 	sessionFills?: boolean
+	/** Told whether a pane now hides the conversation altogether. */
+	onHidesChat?: (hidden: boolean) => void
 	/** Which pane the narrow overlay shows. */
 	shown?: GridKind
 	onShow: (kind: GridKind) => void
@@ -343,6 +346,7 @@ export function PaneGrid({
 	session,
 	onCloseSession,
 	sessionFills,
+	onHidesChat,
 	shown,
 	onShow,
 	onHide,
@@ -375,6 +379,13 @@ export function PaneGrid({
 	const mode = drawn?.mode ?? 'none'
 	const front = drawn?.mode === 'overlay' ? drawn.front : undefined
 	const filled = Boolean(sessionFills && session && drawn?.session.mode === 'card')
+	// A conversation under a pane is not on screen, whatever the window's focus says.
+	const hidesChat = filled || mode === 'overlay' || mode === 'maximised'
+	useEffect(() => {
+		if (!hidesChat) return
+		onHidesChat?.(true)
+		return () => onHidesChat?.(false)
+	}, [hidesChat, onHidesChat])
 	// The conversation is told how much room the panes leave it; it is never removed.
 	useLayoutEffect(() => {
 		const node = host.current

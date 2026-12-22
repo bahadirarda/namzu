@@ -63,6 +63,10 @@ import {
 	planInstalledPlugins,
 	readLayers,
 } from '../integrations/plugins/installed-source.js'
+import {
+	INSTALLED_PLUGINS_NOTICE,
+	NO_PLUGINS_INSTALLED_NOTICE,
+} from '../integrations/plugins/inventory.js'
 import { readPluginManifestDetails } from '../integrations/plugins/manifest-details.js'
 import {
 	type Catalog,
@@ -1355,7 +1359,7 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 				context.end()
 			}
 		},
-		/** Writes the saved yes or no for an installed plugin; the per-conversation switch is separate. */
+		/** Writes the saved yes or no for an installed plugin, the same value the switch in a conversation writes. */
 		'namzu/plugins/enable': (params: Record<string, unknown>) => {
 			guard()
 			const record = exactKeys(
@@ -1387,19 +1391,31 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 				throw new Error(
 					`The plugin records in ${path} could not be read (${own.reason}), so nothing was changed.`,
 				)
+			const answered = () =>
+				currentEnabledAnswer({ home, cwd: effectiveCwd(), projectTrusted: trusted() }, id)
 			let changed = false
+			let answer: ReturnType<typeof answered>
 			try {
 				if (own.enabledPlugins.get(id) !== record.enabled) {
 					setEnabledPlugin(path, home, id, record.enabled)
 					changed = true
 				}
+				answer = answered()
+				// This computer's file for the folder outranks the others, so a yes or no left there
+				// would still decide and the switch would not mean what it says. Write it there too.
+				if (answer.on !== record.enabled && scope !== 'local') {
+					setEnabledPlugin(
+						recordLayerPath('local', { home, cwd: effectiveCwd() }),
+						home,
+						id,
+						record.enabled,
+					)
+					changed = true
+					answer = answered()
+				}
 			} catch (error) {
 				rethrow(error)
 			}
-			const answer = currentEnabledAnswer(
-				{ home, cwd: effectiveCwd(), projectTrusted: trusted() },
-				id,
-			)
 			return {
 				outcome: changed ? (record.enabled ? 'enabled' : 'disabled') : 'unchanged',
 				id,
@@ -1712,6 +1728,8 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 					scope: candidate.scope,
 					status: view.live === true && !candidate.answer.on ? 'disabled' : 'installed',
 					startupEnabled: candidate.answer.on,
+					// The open conversation did not load this one, so a switch can only change what is saved.
+					...(view.live === true ? { loaded: false } : {}),
 				})
 			} catch {
 				rows.push({
@@ -1724,7 +1742,16 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 				})
 			}
 		}
-		return { ...view, plugins: [...view.plugins, ...(rows as unknown as T['plugins'])] }
+		// The listing's note was written from the rows it found itself. With these added beside them it
+		// must not say that there are none, and it says what a listed row with no conversation means.
+		const fits =
+			view.live !== true &&
+			(view.notice === undefined || view.notice === NO_PLUGINS_INSTALLED_NOTICE)
+		return {
+			...view,
+			...(fits ? { notice: INSTALLED_PLUGINS_NOTICE } : {}),
+			plugins: [...view.plugins, ...(rows as unknown as T['plugins'])],
+		}
 	}
 
 	return { methods, enrichList, withInstalled, stages, plans, ops, prune }

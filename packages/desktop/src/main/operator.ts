@@ -260,6 +260,7 @@ import type {
 	PermissionResponse,
 	PermissionView,
 	PluginInventoryView,
+	ProjectBranchView,
 	ProjectChangeFile,
 	ProjectChangesView,
 	ProjectCompareReply,
@@ -733,6 +734,48 @@ export function checkedProjectChanges(value: unknown): ProjectChangesView | null
 
 /** One control-character filter for titles and git strings: C0, DEL and C1. */
 /** A provider status answer that lists no provider at all. */
+/** The host's branch and pull request, with nothing in it the window cannot vouch for. */
+function readBranchPr(value: unknown): ProjectBranchView | null {
+	const answer = (value ?? {}) as { pr?: unknown; branch?: unknown; unread?: unknown }
+	const branch =
+		typeof answer.branch === 'string' && answer.branch.length <= 255
+			? withoutControls(answer.branch)
+			: ''
+	const pr = readPr(answer.pr)
+	if (!branch && !pr) return null
+	return {
+		...(branch ? { branch } : {}),
+		...(pr ? { pr } : {}),
+		...(answer.unread === true ? { unread: true as const } : {}),
+	}
+}
+
+function readPr(value: unknown): ProjectPrView | undefined {
+	if (!value || typeof value !== 'object') return undefined
+	const { number, url, review, checks, conflicting } = value as Record<string, unknown>
+	if (
+		typeof number !== 'number' ||
+		!Number.isSafeInteger(number) ||
+		number <= 0 ||
+		typeof url !== 'string' ||
+		url.length > 2048 ||
+		!/^https:\/\/[^\s]+$/.test(url) ||
+		typeof review !== 'string' ||
+		!['approved', 'changes', 'pending', 'merged', 'draft'].includes(review)
+	)
+		return undefined
+	const known = ['none', 'pending', 'passing', 'failing', 'outdated'].find(
+		(word) => word === checks,
+	)
+	return {
+		number,
+		url,
+		review: review as ProjectPrView['review'],
+		...(known ? { checks: known as NonNullable<ProjectPrView['checks']> } : {}),
+		...(conflicting === true ? { conflicting: true as const } : {}),
+	}
+}
+
 function isEmptyProviderList(value: unknown): boolean {
 	const available = (value as { available?: unknown } | null)?.available
 	return Array.isArray(available) && available.length === 0
@@ -3812,6 +3855,7 @@ export class Operator {
 			event.kind !== 'terminals' &&
 			event.kind !== 'pal-deleted' &&
 			event.kind !== 'project-removed' &&
+			event.kind !== 'project-committed' &&
 			event.kind !== 'project-files-changed' &&
 			event.kind !== 'settings' &&
 			event.kind !== 'open-settings' &&
@@ -6494,7 +6538,7 @@ export class Operator {
 			})),
 		}
 	}
-	/** What this conversation's changes would commit. Reads only; the host asks the small model once. */
+	/** What could be committed here, with this conversation's changes told apart. Reads only. */
 	async commitPreview(sessionId: string, paths: string[]): Promise<CommitPreviewView | null> {
 		const session = this.namzuConversation(sessionId, 'be committed')
 		const project = this.project(session.view.projectId)
@@ -6505,6 +6549,7 @@ export class Operator {
 		const result = await client.request(COMMIT_PREVIEW_METHOD, {
 			sessionId: session.runtimeSessionId,
 			paths: paths.filter((path) => typeof path === 'string'),
+			others: true,
 		})
 		this.assertConversationAvailable(sessionId)
 		if (project.client !== client) return null
@@ -6534,11 +6579,15 @@ export class Operator {
 				paths: request.paths,
 				message: request.message,
 				fingerprints: request.fingerprints,
+				...(typeof request.head === 'string' ? { head: request.head } : {}),
+				sessionId: session.runtimeSessionId,
 			},
 			120_000,
 		)
 		const read = readCommitOutcome(result)
 		if (!read) throw new Error('Namzu returned an unreadable answer to the commit.')
+		// Said to every window: any of them may be showing this project's checks.
+		if (read.ok) this.emit({ kind: 'project-committed', projectId: session.view.projectId })
 		return read
 	}
 	async projectGit(projectId: string): Promise<ProjectGitView | null> {
@@ -7060,11 +7109,14 @@ export class Operator {
 			this.recentSearchRows.delete(this.recentSearchRows.keys().next().value as string)
 		return hits
 	}
-	async projectPr(projectId: string): Promise<ProjectPrView | null> {
+	async projectPr(projectId: string): Promise<ProjectBranchView | null> {
 		const project = this.project(projectId)
 		if (!project.view.trusted || project.view.palId || !project.client.supportsProjectPr())
 			return null
 		const client = project.client
+		// A look on a timer is no reason to start a sleeping engine again: the last answer stands.
+		const kept = this.branchAnswers.get(client)
+		if (kept && client.isSleeping?.()) return { ...kept, unread: true }
 		let result: unknown
 		try {
 			result = await client.request('namzu/project/pr', {})
@@ -7072,22 +7124,12 @@ export class Operator {
 			return null
 		}
 		if (this.projects.get(projectId) !== project || project.client !== client) return null
-		const pr = (result as { pr?: unknown } | null)?.pr
-		if (!pr || typeof pr !== 'object') return null
-		const { number, url, review } = pr as Record<string, unknown>
-		if (
-			typeof number !== 'number' ||
-			!Number.isSafeInteger(number) ||
-			number <= 0 ||
-			typeof url !== 'string' ||
-			url.length > 2048 ||
-			!/^https:\/\/[^\s]+$/.test(url) ||
-			typeof review !== 'string' ||
-			!['approved', 'changes', 'pending', 'merged', 'draft'].includes(review)
-		)
-			return null
-		return { number, url, review: review as ProjectPrView['review'] }
+		const found = readBranchPr(result)
+		if (found) this.branchAnswers.set(client, found)
+		return found
 	}
+	/** What each engine last said of its project's branch and pull request. */
+	private readonly branchAnswers = new WeakMap<object, ProjectBranchView>()
 	/** Working-tree changes from the host's git reader; null when there is nothing to review. */
 	async projectChanges(projectId: string): Promise<ProjectChangesView | null> {
 		const project = this.project(projectId)
@@ -7470,13 +7512,24 @@ export class Operator {
 		line?: number,
 	): Promise<void> {
 		if (!this.openIn) throw new ExpectedHostAnswer('Opening files is not available here.')
-		if (target !== 'editor' && target !== 'file-manager' && target !== 'terminal')
+		if (
+			target !== 'editor' &&
+			target !== 'file-manager' &&
+			target !== 'terminal' &&
+			target !== 'system'
+		)
 			throw new Error('That way of opening is not supported.')
 		const confined = await confineProjectPath(
 			(await this.projectRoots(projectId))[0] as string,
 			path,
 		)
 		const kind = (await stat(confined.absolute)).isDirectory() ? 'directory' : 'file'
+		// The kind is read from the file the path really leads to, so a link named like a document
+		// cannot hand a program or a macro file to the system.
+		if (target === 'system' && !mayOpenWithSystem(confined.absolute))
+			throw new ExpectedHostAnswer(
+				'Namzu only opens pages, documents, pictures, sheets and slides this way.',
+			)
 		await this.openIn.open(confined.absolute, kind, target, line)
 	}
 	async projectEditors(): Promise<{ id: 'vscode' | 'cursor'; label: string }[]> {

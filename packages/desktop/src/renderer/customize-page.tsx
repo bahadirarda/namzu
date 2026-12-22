@@ -26,12 +26,7 @@ import {
 	UpdateSheet,
 	UploadPluginPage,
 } from './customize-plugin-parts.js'
-import {
-	TURN_OFF_BODY,
-	installedFrom,
-	turnOffTitle,
-	updateWords,
-} from './customize-plugins-model.js'
+import { installedFrom, updateWords } from './customize-plugins-model.js'
 import {
 	PluginDetail,
 	type PluginDetailTab,
@@ -156,7 +151,6 @@ export function CustomizePage({
 		| { change: { name: string; tier: 'user' | 'project'; action: 'edit' | 'copy' } }
 		| { removePlugin: ComposerPlugin }
 		| { removeMarketplace: string }
-		| { turnOff: ComposerPlugin }
 		| { install: { id: string; name: string } }
 		| { update: true }
 	>()
@@ -236,11 +230,9 @@ export function CustomizePage({
 		return () => window.removeEventListener(PLUGINS_CHANGED_EVENT, again)
 	}, [disabled, onLoadPlugins])
 	const turnPlugin = (entry: ComposerPlugin, on: boolean) => {
-		if (on)
-			void pluginActions
-				.setSaved(entry, true)
-				.catch((failure) => notify(plainErrorText(failure, 'change the plugin'), { tone: 'error' }))
-		else openDialog({ turnOff: entry })
+		void pluginActions
+			.setSaved(entry, on)
+			.catch((failure) => notify(plainErrorText(failure, 'change the plugin'), { tone: 'error' }))
 	}
 	const rowActions: PluginRowActions | undefined = canManagePlugins
 		? {
@@ -560,20 +552,6 @@ export function CustomizePage({
 					onRemove={() =>
 						pluginActions.removeMarket((dialog as { removeMarketplace: string }).removeMarketplace)
 					}
-				/>
-			)}
-			{typeof dialog === 'object' && 'turnOff' in dialog && (
-				<ConfirmRemovalDialog
-					title={turnOffTitle(dialog.turnOff.name)}
-					description={TURN_OFF_BODY}
-					actionLabel="Turn off"
-					pendingLabel="Turning off…"
-					tone="default"
-					returnFocus={returnFocus}
-					onConfirm={() =>
-						pluginActions.setSaved((dialog as { turnOff: ComposerPlugin }).turnOff, false)
-					}
-					onClose={() => setDialog(undefined)}
 				/>
 			)}
 			{typeof dialog === 'object' && 'install' in dialog && (

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ComposerControl, ComposerControlChevron } from './composer-control.js'
+import { pluginIsOff } from './customize-plugins-model.js'
 import { LoaderCircleIcon, PuzzleIcon } from './icons.js'
 import { MENU_OFFSET } from './menu-metrics.js'
 import { plainErrorText } from './plain-error.js'
@@ -28,7 +29,11 @@ export interface ComposerPlugin {
 	readonly installed?: readonly ('user' | 'project' | 'local')[]
 	readonly findings?: Readonly<Record<string, number>>
 	readonly updateKnown?: true
+	/** Set when an open conversation did not load it: installed since the conversation started. */
+	readonly loaded?: false
 }
+export { pluginIsOff }
+
 export interface ComposerPluginInventory {
 	readonly plugins: readonly ComposerPlugin[]
 	readonly live: boolean
@@ -98,7 +103,11 @@ export function usePluginInventory({
 				? { ...current, error: undefined }
 				: { scope, generation: owner.current.generation },
 		)
-	const change = async (plugin: ComposerPlugin) => {
+	/** Turns the switch over, or sets it to `enabled` when the caller has already saved a value. */
+	const change = async (
+		plugin: ComposerPlugin,
+		enabled = pluginIsOff(plugin, Boolean(view?.live)),
+	) => {
 		if (!canChange(plugin) || owner.current.admitted || !owner.current.mounted) return
 		const target = scope
 		const generation = owner.current.generation
@@ -113,7 +122,7 @@ export function usePluginInventory({
 			changing: `${plugin.scope}:${plugin.name}`,
 		})
 		try {
-			await onSetEnabled(plugin, plugin.status !== 'enabled')
+			await onSetEnabled(plugin, enabled)
 		} catch (error) {
 			if (current())
 				setState({
@@ -161,7 +170,9 @@ export function PluginInventoryCard({
 			{plugin.description && (
 				<p className="mt-1 text-xs text-muted-foreground">{plugin.description}</p>
 			)}
-			<p className="mt-1 text-xs text-muted-foreground">{pluginStartupLabel(plugin)}</p>
+			{!view.live && (
+				<p className="mt-1 text-xs text-muted-foreground">{pluginStartupLabel(plugin)}</p>
+			)}
 			{plugin.startupError && (
 				<p className="mt-1 text-xs text-destructive">{plugin.startupError}</p>
 			)}
@@ -173,8 +184,8 @@ function pluginStartupLabel(plugin: ComposerPlugin) {
 	return plugin.startupEnabled === undefined
 		? 'Saved setting unavailable'
 		: plugin.startupEnabled
-			? 'Starts enabled next time'
-			: 'Starts disabled next time'
+			? 'On in new conversations'
+			: 'Off in new conversations'
 }
 
 function PluginInventoryAction({
@@ -186,15 +197,17 @@ function PluginInventoryAction({
 	inventory: ReturnType<typeof usePluginInventory>
 	changing: boolean
 }) {
+	// Drawn only for an open conversation, where the button reads what that conversation runs.
+	const off = pluginIsOff(plugin, true)
 	return (
 		<Button
 			variant="ghost-muted"
 			size="xs"
 			disabled={!inventory.canChange(plugin)}
 			onClick={() => void inventory.change(plugin)}
-			aria-label={`${plugin.status === 'enabled' ? 'Disable' : 'Enable'} ${plugin.name}`}
+			aria-label={`${off ? 'Turn on' : 'Turn off'} ${plugin.name}`}
 		>
-			{changing ? 'Changing…' : plugin.status === 'enabled' ? 'Disable' : 'Enable'}
+			{changing ? 'Changing…' : off ? 'Turn on' : 'Turn off'}
 		</Button>
 	)
 }

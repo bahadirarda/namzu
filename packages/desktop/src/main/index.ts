@@ -80,6 +80,8 @@ import type {
 	DesktopSendOptions,
 	DesktopUndoOptions,
 	DraftSettings,
+	HeldQuickEntry,
+	MenuCommand,
 	PalChanges,
 	PalComputerInput,
 	PalCreateInput,
@@ -186,6 +188,7 @@ import { FolderAccess } from './folder-access.js'
 import { createFolderHooksReader, inspectFolderWithHooks } from './folder-hooks.js'
 import { type FolderPickerKind, createFolderPicker } from './folder-picker.js'
 import { humanComputer } from './host-computer.js'
+import { ConversationsInView } from './in-view.js'
 import {
 	installerRolledBack,
 	readInstallerLogTail,
@@ -234,7 +237,7 @@ import {
 import { IdleStopper } from './pal-computer-idle.js'
 import { PalComputerSetupService } from './pal-computer-setup.js'
 import { PalStreamProxy } from './pal-stream-proxy.js'
-import { PendingQueue } from './pending-entries.js'
+import { PendingQueue, readQuickEntry } from './pending-entries.js'
 import { LegacyAccessMirror, ProjectAccess, mirrorToOlderFiles } from './project-access.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import {
@@ -273,6 +276,7 @@ import { ProjectWatch } from './project-watch.js'
 import { type ProjectsFolder, resolveProjectsFolder } from './projects-folder.js'
 import {
 	QUICK_ENTRY_CANCEL,
+	QUICK_ENTRY_MAX_HEIGHT,
 	QUICK_ENTRY_SIZE,
 	QUICK_ENTRY_SUBMIT,
 	quickEntryUrl,
@@ -340,7 +344,14 @@ import { type StorageLayout, clearStorage, measureStorage } from './storage-usag
 import { installStreamRendererPolicy, withStreamRendererPort } from './stream-renderer-policy.js'
 import { SupersededConversationSettingsError } from './superseded-settings.js'
 import { SystemNotices } from './system-notices.js'
-import { SHOW_TABS_MENU_ID, commandMenuKeys, showTabsMenuItem, tabMenuItems } from './tab-menu.js'
+import {
+	HISTORY_BACK_MENU_ID,
+	HISTORY_FORWARD_MENU_ID,
+	SHOW_TABS_MENU_ID,
+	commandMenuKeys,
+	showTabsMenuItem,
+	tabMenuItems,
+} from './tab-menu.js'
 import { TerminalHostClient } from './terminal-client.js'
 import { engineHost, findProgram, shellEnvironment } from './terminal-env.js'
 import { TerminalHub } from './terminal-hub.js'
@@ -413,6 +424,7 @@ import {
 } from './window-chrome.js'
 import { clickWindowMenuItem, windowMenuItem, windowMenuModel } from './window-menu.js'
 import { WindowRecovery } from './window-recovery.js'
+import { pickWindowTarget } from './window-target.js'
 import { createPillSurface } from './working-pill-window.js'
 import { WorkingPill } from './working-pill.js'
 import {
@@ -1128,7 +1140,18 @@ function countedForAttention(): string[] {
 	if (settings.notifyQuestion !== 'off') for (const id of waitingByKind.question) ids.add(id)
 	return [...ids]
 }
+/** What each window says it has on screen, and whether the person is looking at that window. */
+const conversationsShown = new ConversationsInView()
+function conversationInView(id: string): boolean {
+	return windows
+		.entries()
+		.some(
+			([windowId, window]) =>
+				!window.isDestroyed() && window.isFocused() && conversationsShown.shows(windowId, id),
+		)
+}
 const attention = new AttentionSignals({
+	inView: conversationInView,
 	platform: process.platform,
 	windows: () => windows.entries().map(([, window]) => window),
 	setBadgeCount: (count) => {
@@ -1211,6 +1234,8 @@ const notices = new SystemNotices({
 	supported: () => noticeHook || Notification.isSupported(),
 	windowFocused: () =>
 		windows.entries().some(([, window]) => !window.isDestroyed() && window.isFocused()),
+	inView: conversationInView,
+	locked: () => powerMonitor.getSystemIdleState(1) === 'locked',
 	show: (payload, onClick) => {
 		if (noticeHook) {
 			noticeLog.push({ ...payload })
@@ -1301,6 +1326,23 @@ function startScheduledRunNotices(): void {
 							: settings.notifyTaskComplete) !== 'off',
 			)
 			for (const notice of groupNotices(heard)) {
+				// A run that ended while the app was closed was already told by the background service.
+				// Only the first look can find those: what a later one finds is new, whatever the clock
+				// says, so putting the clock back silences nothing.
+				const banner =
+					!(opening && notice.at < launchedAt) &&
+					notices.scheduledRun({
+						key: notice.key,
+						kind: notice.kind,
+						title: notice.jobName || 'Scheduled tasks',
+						body: notice.text,
+						...(notice.sessionId ? { sessionId: notice.sessionId } : {}),
+						...(notice.jobName ? { task: notice.jobName } : {}),
+					})
+				// In an app the person is in, one notice is enough: the banner, or the window's own.
+				const bannered =
+					banner &&
+					windows.entries().some(([, window]) => !window.isDestroyed() && window.isFocused())
 				const event = {
 					kind: 'scheduled-run-notice' as const,
 					key: notice.key,
@@ -1309,22 +1351,11 @@ function startScheduledRunNotices(): void {
 					text: notice.text,
 					...(notice.sessionId ? { sessionId: notice.sessionId } : {}),
 					...(notice.folder ? { folder: notice.folder } : {}),
+					...(bannered ? { bannered: true as const } : {}),
 				}
 				// Also kept for a window that is still opening and so misses the event.
 				pendingRunNotices.add(event, Date.now())
 				windows.fanout(event, (error) => diagnostics.record('renderer_failed', { error }))
-				// A run that ended while the app was closed was already told by the background service.
-				// Only the first look can find those: what a later one finds is new, whatever the clock
-				// says, so putting the clock back silences nothing.
-				if (opening && notice.at < launchedAt) continue
-				notices.scheduledRun({
-					key: notice.key,
-					kind: notice.kind,
-					title: notice.jobName || 'Scheduled tasks',
-					body: notice.text,
-					...(notice.sessionId ? { sessionId: notice.sessionId } : {}),
-					...(notice.jobName ? { task: notice.jobName } : {}),
-				})
 			}
 		},
 	})
@@ -1987,9 +2018,11 @@ const settingsStore = new DesktopSettingsStore({
 		if (
 			settings.notifyPermission !== previous.notifyPermission ||
 			settings.notifyQuestion !== previous.notifyQuestion
-		)
+		) {
 			attention.update(countedForAttention())
-		else if (settings.attentionSignals !== previous.attentionSignals) attention.refresh()
+			// A banner of a kind just turned down is not shown, and one on screen goes.
+			notices.viewed()
+		} else if (settings.attentionSignals !== previous.attentionSignals) attention.refresh()
 		// Settings can change the tab strip's switch; the View menu's checkbox follows it.
 		if (settings.showConversationTabs !== previous.showConversationTabs) {
 			const item = Menu.getApplicationMenu()?.getMenuItemById(SHOW_TABS_MENU_ID)
@@ -2114,6 +2147,8 @@ const trayController = new TrayController({
 	makeTray: (icon) => new Tray(icon as Electron.NativeImage),
 	menu: (template) => Menu.buildFromTemplate(template),
 	open: () => showMainWindow(),
+	newConversation: () => runMenuCommand('new-conversation'),
+	quickEntry: () => openQuickEntry(),
 	quit: () => app.quit(),
 	record: (error) => diagnostics.record('ipc_failed', { operation: 'tray', error }),
 	title: appTitle,
@@ -2281,6 +2316,10 @@ function closeQuickEntry(): void {
 	quickEntryWindow = undefined
 	if (window && !window.isDestroyed()) window.close()
 }
+/** Out of sight, with its words and files kept for the next time. */
+function hideQuickEntry(): void {
+	if (quickEntryWindow && !quickEntryWindow.isDestroyed()) quickEntryWindow.hide()
+}
 /** The app's own face as a data address (a data page cannot reach the app's files); undefined when it is missing. */
 function quickEntryFont(): string | undefined {
 	try {
@@ -2290,23 +2329,64 @@ function quickEntryFont(): string | undefined {
 		return undefined
 	}
 }
-/** The small box a global shortcut opens: one line, closed by Enter, Escape or losing focus. */
+/** Where each window says a new conversation from it would be, and what the last one said. */
+const quickDestinations = new Map<string, string | null>()
+let lastQuickDestination: string | null | undefined
+/** The project a Quick Entry conversation can be started in now, if it can. */
+function quickEntryProject(id: string): ProjectView | undefined {
+	return operator
+		.projectsForWindow()
+		.find(
+			(project) =>
+				project.id === id && !project.palId && project.trusted && project.status !== 'error',
+		)
+}
+/** What the box shows and sends: the place New conversation would use in the window in front. */
+function quickEntryDestination(): { id?: string | null; label: string } {
+	const open = windows.entries()
+	const target = pickWindowTarget(open, windowFocusOrder, workspace.pendingNativeWindows())
+	const said = quickDestinations.get(open.find(([, window]) => window === target)?.[0] ?? '')
+	const id = said === undefined ? lastQuickDestination : said
+	if (id === null) return { id, label: 'New conversation with no project' }
+	const project = id === undefined ? undefined : quickEntryProject(id)
+	return project
+		? { id: project.id, label: `New conversation in ${project.name}` }
+		: { label: 'New conversation' }
+}
+function showQuickEntry(window: BrowserWindow): void {
+	const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+	window.setPosition(
+		Math.round(display.workArea.x + (display.workArea.width - QUICK_ENTRY_SIZE.width) / 2),
+		Math.round(display.workArea.y + display.workArea.height * 0.25),
+	)
+	window.show()
+	window.focus()
+	// The page keeps the destination its words were typed for; an empty box takes this one.
+	void window.webContents
+		.executeJavaScript(`window.showDestination(${JSON.stringify(quickEntryDestination())})`)
+		.catch((error) => diagnostics.record('renderer_failed', { error }))
+}
+/**
+ * The small box a global shortcut or the tray opens. Losing focus only hides it; Escape discards
+ * what it holds, and sending it closes it.
+ */
 function openQuickEntry(): void {
 	if (quickEntryWindow && !quickEntryWindow.isDestroyed()) {
-		closeQuickEntry()
+		// Still loading: it shows itself when it is ready.
+		if (quickEntryWindow.webContents.isLoading()) return
+		showQuickEntry(quickEntryWindow)
 		return
 	}
-	const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
 	const { width, height } = QUICK_ENTRY_SIZE
 	const window = new BrowserWindow({
 		width,
 		height,
-		x: Math.round(display.workArea.x + (display.workArea.width - width) / 2),
-		y: Math.round(display.workArea.y + display.workArea.height * 0.25),
+		useContentSize: true,
 		frame: false,
 		resizable: false,
 		minimizable: false,
 		maximizable: false,
+		fullscreenable: false,
 		skipTaskbar: true,
 		alwaysOnTop: true,
 		transparent: false,
@@ -2318,22 +2398,35 @@ function openQuickEntry(): void {
 			nodeIntegration: false,
 			sandbox: true,
 			webSecurity: true,
+			// The box grows with its words and files.
+			enablePreferredSizeMode: true,
 		},
 	})
 	quickEntryWindow = window
 	window.setMenuBarVisibility(false)
+	// Brought back where the person is now, not where it was left.
+	if (process.platform !== 'win32')
+		window.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true })
 	window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 	window.webContents.on('will-navigate', (event) => event.preventDefault())
+	window.webContents.on('preferred-size-changed', (_event, size) => {
+		if (window.isDestroyed()) return
+		const wanted = Math.min(QUICK_ENTRY_MAX_HEIGHT, Math.max(height, Math.ceil(size.height)))
+		if (window.getContentSize()[1] !== wanted) window.setContentSize(width, wanted)
+	})
 	window.once('ready-to-show', () => {
 		if (window.isDestroyed()) return
-		window.show()
-		window.focus()
+		showQuickEntry(window)
 	})
 	window.on('blur', () => {
-		if (quickEntryWindow === window) closeQuickEntry()
+		if (quickEntryWindow === window) window.hide()
 	})
 	window.on('closed', () => {
 		if (quickEntryWindow === window) quickEntryWindow = undefined
+	})
+	// A page that is gone cannot be shown again with its words; the next call makes a new box.
+	window.webContents.on('render-process-gone', () => {
+		if (quickEntryWindow === window) closeQuickEntry()
 	})
 	void window
 		.loadURL(quickEntryUrl({ appearance: heardAppearance, fontData: quickEntryFont() }))
@@ -2342,9 +2435,36 @@ function openQuickEntry(): void {
 			if (quickEntryWindow === window) closeQuickEntry()
 		})
 }
+/** The shortcut: hides the box when it is up, keeping what it holds, and brings it back otherwise. */
+function toggleQuickEntry(): void {
+	if (quickEntryWindow && !quickEntryWindow.isDestroyed() && quickEntryWindow.isVisible())
+		hideQuickEntry()
+	else openQuickEntry()
+}
+/** A menu or tray row: done in a main window, opening one when there is none. Never in Quick Entry. */
+function runMenuCommand(command: MenuCommand): void {
+	pendingEntries.addCommand(command)
+	deliverPending()
+}
+/** Whether each window can go back or forward, as it last said. */
+const historyStates = new Map<string, { back: boolean; forward: boolean }>()
+/** The Back and Forward rows answer for the window a command would go to. */
+function applyHistoryMenu(): void {
+	const menu = Menu.getApplicationMenu()
+	const back = menu?.getMenuItemById(HISTORY_BACK_MENU_ID)
+	const forward = menu?.getMenuItemById(HISTORY_FORWARD_MENU_ID)
+	if (!back || !forward) return
+	const open = windows.entries()
+	const target = pickWindowTarget(open, windowFocusOrder, workspace.pendingNativeWindows())
+	const state = historyStates.get(open.find(([, window]) => window === target)?.[0] ?? '')
+	back.enabled = state?.back === true
+	forward.enabled = state?.forward === true
+}
 /** Bring an app window forward and tell it something is waiting; a window not open yet asks on its own. */
 function deliverPending(): void {
 	const target = showMainWindow()
+	// What waits is for the window brought forward; with none open yet, for the first to ask.
+	pendingEntries.aim(windows.entries().find(([, window]) => window === target)?.[0])
 	if (!target) return
 	try {
 		target.webContents.send('namzu:event', { kind: 'pending-entry' })
@@ -2362,7 +2482,7 @@ const shortcuts = new ShortcutController(
 				: undefined,
 	},
 	{
-		quickEntry: openQuickEntry,
+		quickEntry: toggleQuickEntry,
 		voice: () => {
 			pendingEntries.addVoice()
 			deliverPending()
@@ -3184,14 +3304,44 @@ function register(): void {
 		return view
 	})
 	handle('startNewTrustedFolders', () => engineTrustList.startNewList())
-	handle('takePendingEntries', () => pendingEntries.take())
-	handle('takeScheduledRunNotices', () => pendingRunNotices.take(Date.now()))
-	ipcMain.on(QUICK_ENTRY_SUBMIT, (event, text: unknown) => {
-		if (!quickEntryWindow || event.sender !== quickEntryWindow.webContents) return
-		const kept = typeof text === 'string' && pendingEntries.addLine(text)
-		closeQuickEntry()
-		if (kept) deliverPending()
+	handleWindow('takePendingEntries', ({ id }) => pendingEntries.take(Date.now(), id))
+	handleWindow('holdQuickEntries', ({ id }, entries: unknown) => {
+		if (Array.isArray(entries)) pendingEntries.hold(id, entries as HeldQuickEntry[])
 	})
+	handleWindow('setQuickEntryDestination', ({ id }, projectId: unknown) => {
+		if (projectId !== null && (typeof projectId !== 'string' || projectId.length > 400)) return
+		quickDestinations.set(id, projectId)
+		lastQuickDestination = projectId
+	})
+	handleWindow('setHistoryState', ({ id }, back: unknown, forward: unknown) => {
+		historyStates.set(id, { back: back === true, forward: forward === true })
+		applyHistoryMenu()
+	})
+	handle('takeScheduledRunNotices', () => pendingRunNotices.take(Date.now()))
+	ipcMain.handle(QUICK_ENTRY_SUBMIT, (event, value: unknown) => {
+		if (!quickEntryWindow || event.sender !== quickEntryWindow.webContents)
+			return { problem: 'This box is no longer in use. Open Quick Entry again.' }
+		const read = readQuickEntry(value)
+		if ('problem' in read) return read
+		const { projectId } = read.item
+		if (typeof projectId === 'string' && !quickEntryProject(projectId)) {
+			// Never started elsewhere unasked: the box shows the other place and waits for Enter.
+			const other = quickEntryDestination()
+			const destination =
+				other.id === projectId ? { id: null, label: 'New conversation with no project' } : other
+			return {
+				problem: 'That project isn’t available. Press Enter again to send it where shown below.',
+				destination,
+			}
+		}
+		pendingEntries.addEntry(read.item)
+		// The answer has to reach the box before it goes.
+		setImmediate(closeQuickEntry)
+		hideQuickEntry()
+		deliverPending()
+		return {}
+	})
+	// Escape: the page has let go of what it held.
 	ipcMain.on(QUICK_ENTRY_CANCEL, (event) => {
 		if (quickEntryWindow && event.sender === quickEntryWindow.webContents) closeQuickEntry()
 	})
@@ -3953,6 +4103,16 @@ function register(): void {
 		if (process.platform === 'win32' || process.platform === 'linux')
 			window.setTitleBarOverlay(windowCaptionColors(heardAppearance, scrim))
 	})
+	handleWindow('reportInView', ({ id }, paneId: unknown, conversationId: unknown) => {
+		if (typeof paneId !== 'string' || !paneId || paneId.length > 200) return
+		const shown =
+			typeof conversationId === 'string' && conversationId && conversationId.length <= 400
+				? conversationId
+				: null
+		if (!conversationsShown.report(id, paneId, shown)) return
+		attention.refresh()
+		notices.viewed()
+	})
 	handle('windowMenuModel', () => windowMenuModel(Menu.getApplicationMenu()))
 	handleWindow('runWindowMenuItem', ({ window }, id: unknown) => {
 		if (window.isDestroyed()) return
@@ -4368,8 +4528,12 @@ function register(): void {
 	)
 	handle(
 		'openProjectPath',
-		(id: string, path: string, target: 'editor' | 'file-manager' | 'terminal', line?: number) =>
-			operator.openProjectPath(id, path, target, line),
+		(
+			id: string,
+			path: string,
+			target: 'editor' | 'file-manager' | 'terminal' | 'system',
+			line?: number,
+		) => operator.openProjectPath(id, path, target, line),
 	)
 	handle('projectEditors', () => operator.projectEditors())
 	handle('archivedConversations', (id: string, offset?: number) =>
@@ -5058,6 +5222,7 @@ async function createWindow(
 		},
 	})
 	windows.register(windowId, window)
+	if (process.platform === 'darwin' && windows.entries().length === 1) refreshCommandMenu?.()
 	attachContextMenu(window)
 	// The page names itself `Namzu`; a test profile keeps the title that says which profile it is.
 	if (testProfile !== undefined)
@@ -5185,6 +5350,8 @@ async function createWindow(
 		if (details.isMainFrame && !details.isSameDocument) {
 			localSpeechRouting.cancelWindow(windowId)
 			voiceInput.stopWindow(windowId)
+			// What the old page had of Quick Entry goes to the new one.
+			pendingEntries.leave(windowId)
 			// The old document's views are gone; the new one attaches afresh and may take the keyboard.
 			terminals.releaseWindow(windowId)
 			browserPanes.get(windowId)?.hide()
@@ -5206,7 +5373,12 @@ async function createWindow(
 		attention.refresh()
 		notices.focused()
 		bringBack.focused()
+		applyHistoryMenu()
 	})
+	// A page loaded anew says again what it shows; one that is gone shows nothing.
+	const showsNothing = () => conversationsShown.forget(windowId)
+	window.webContents.on('did-navigate', showsNothing)
+	window.webContents.on('render-process-gone', showsNothing)
 	// Moving between two windows blurs one before the other focuses: look again once it has settled.
 	window.on('blur', () => attention.windowBlurred())
 	// A window behind another one recedes. The window's own events are used, so focus moving into the
@@ -5288,7 +5460,29 @@ async function createWindow(
 		browserPanes.delete(windowId)
 		paneWindows.delete(windowId)
 		releaseAwake((_sessionId, hold) => hold.windowId === windowId)
+		conversationsShown.forget(windowId)
 		windows.remove(windowId)
+		historyStates.delete(windowId)
+		quickDestinations.delete(windowId)
+		// What this window still had of Quick Entry shows in the one in front, or in the next opened.
+		if (pendingEntries.release(windowId)) {
+			const other = pickWindowTarget(
+				windows.entries(),
+				windowFocusOrder,
+				workspace.pendingNativeWindows(),
+			)
+			try {
+				if (other && !other.isDestroyed())
+					other.webContents.send('namzu:event', { kind: 'pending-entry' })
+			} catch (error) {
+				diagnostics.record('renderer_failed', { error })
+			}
+		}
+		// A box kept out of sight is not a reason to stay running.
+		if (!staysRunningWithoutWindows() && windows.entries().length === 0) closeQuickEntry()
+		if (process.platform === 'darwin' && windows.entries().length === 0 && !quitting)
+			refreshCommandMenu?.()
+		else applyHistoryMenu()
 		const timer = closeTimers.get(windowId)
 		if (timer) clearTimeout(timer)
 		closeTimers.delete(windowId)
@@ -6102,6 +6296,7 @@ void app
 		// Listening never survives the computer going to sleep or being locked.
 		powerMonitor.on('suspend', () => working.bar?.interruptVoice())
 		powerMonitor.on('lock-screen', () => working.bar?.interruptVoice())
+		powerMonitor.on('lock-screen', () => notices.screenLocked())
 		powerMonitor.on('suspend', () => void voiceInput.stopAll('sleep'))
 		powerMonitor.on('lock-screen', () => void voiceInput.stopAll('sleep'))
 		// A recording stops on lock or sleep and can be taken up again within the hour.
@@ -6116,13 +6311,13 @@ void app
 			productionPage: pathToFileURL(join(here, '../renderer/index.html')).href,
 			port: streamPort,
 		})
+		/** To a window of the app's own, never the Quick Entry box or a recording window. */
 		const sendToFocusedWindow = (event: DesktopEvent) => {
-			const target =
-				BrowserWindow.getFocusedWindow() ??
-				windows
-					.entries()
-					.map(([, window]) => window)
-					.find((window) => !window.isDestroyed())
+			const target = pickWindowTarget(
+				windows.entries(),
+				windowFocusOrder,
+				workspace.pendingNativeWindows(),
+			)
 			if (!target || target.isDestroyed()) return
 			if (target.isMinimized()) target.restore()
 			target.show()
@@ -6133,7 +6328,7 @@ void app
 				diagnostics.record('renderer_failed', { error })
 			}
 		}
-		const openSettingsFromMenu = () => sendToFocusedWindow({ kind: 'open-settings' })
+		const openSettingsFromMenu = () => runMenuCommand('open-settings')
 		refreshCommandMenu = () => {
 			const shortcuts = settingsStore.get().commandShortcuts
 			const tabItems = tabMenuItems(
@@ -6141,10 +6336,30 @@ void app
 				(command) => sendToFocusedWindow({ kind: 'tab-command', command }),
 				shortcuts,
 			)
+			// On a Mac with no window open no page hears the keys, so the menu itself takes them.
+			const windowless = windows.entries().length === 0
 			const settingsItem = {
-				...commandMenuKeys(process.platform, 'open-settings', 'Settings…', shortcuts),
+				...commandMenuKeys(process.platform, 'open-settings', 'Settings…', shortcuts, windowless),
 				click: openSettingsFromMenu,
 			}
+			const createItems = [
+				{
+					...commandMenuKeys(
+						process.platform,
+						'new-conversation',
+						'New conversation',
+						shortcuts,
+						windowless,
+					),
+					click: () => runMenuCommand('new-conversation'),
+				},
+				{ label: 'New project', click: () => runMenuCommand('new-project') },
+				{
+					...commandMenuKeys(process.platform, 'open-project', 'Add folder', shortcuts, windowless),
+					click: () => runMenuCommand('add-folder'),
+				},
+				{ type: 'separator' as const },
+			]
 			Menu.setApplicationMenu(
 				Menu.buildFromTemplate([
 					...(process.platform === 'darwin'
@@ -6153,6 +6368,19 @@ void app
 									label: app.name,
 									submenu: [
 										{ role: 'about' as const },
+										// A copy that cannot update itself offers no check.
+										...(updates.state.status === 'disabled'
+											? []
+											: [
+													{
+														label: 'Check for Updates…',
+														click: () => {
+															// What the check finds, and any failure, shows where the version is.
+															void updates.check().catch(() => undefined)
+															runMenuCommand('open-updates')
+														},
+													},
+												]),
 										{ type: 'separator' as const },
 										settingsItem,
 										{ type: 'separator' as const },
@@ -6171,8 +6399,8 @@ void app
 						label: 'File',
 						submenu:
 							process.platform === 'darwin'
-								? tabItems
-								: [...tabItems, { type: 'separator' as const }, settingsItem],
+								? [...createItems, ...tabItems]
+								: [...createItems, ...tabItems, { type: 'separator' as const }, settingsItem],
 					},
 					{ id: 'edit', role: 'editMenu' },
 					{
@@ -6181,6 +6409,31 @@ void app
 						// Namzu is an app, not a browser: no Reload / Force Reload, and the
 						// developer tools only in a development build.
 						submenu: [
+							// Elsewhere these are buttons at the top of the window.
+							...(process.platform === 'darwin'
+								? [
+										{
+											id: HISTORY_BACK_MENU_ID,
+											label: 'Back',
+											click: () => runMenuCommand('back'),
+										},
+										{
+											id: HISTORY_FORWARD_MENU_ID,
+											label: 'Forward',
+											click: () => runMenuCommand('forward'),
+										},
+										{
+											...commandMenuKeys(
+												process.platform,
+												'toggle-sidebar',
+												'Toggle sidebar',
+												shortcuts,
+											),
+											click: () => runMenuCommand('toggle-sidebar'),
+										},
+										{ type: 'separator' as const },
+									]
+								: []),
 							{ role: 'resetZoom' as const },
 							{ role: 'zoomIn' as const },
 							{ role: 'zoomOut' as const },
@@ -6221,7 +6474,7 @@ void app
 									'Keyboard shortcuts',
 									shortcuts,
 								),
-								click: () => sendToFocusedWindow({ kind: 'open-shortcuts' }),
+								click: () => runMenuCommand('open-shortcuts'),
 							},
 							{
 								...commandMenuKeys(
@@ -6251,6 +6504,8 @@ void app
 					},
 				]),
 			)
+			// A new menu starts with every row enabled.
+			applyHistoryMenu()
 		}
 		refreshCommandMenu()
 		register()

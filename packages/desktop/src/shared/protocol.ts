@@ -540,6 +540,17 @@ export interface ProjectPrView {
 	number: number
 	url: string
 	review: 'approved' | 'changes' | 'pending' | 'merged' | 'draft'
+	/** `outdated`: they ran on another commit than the one checked out. Absent when not known. */
+	checks?: 'none' | 'pending' | 'passing' | 'failing' | 'outdated'
+	/** It cannot be merged into its base branch as it stands. */
+	conflicting?: true
+}
+/** The branch a project folder has checked out, and that branch's pull request. */
+export interface ProjectBranchView {
+	branch?: string
+	pr?: ProjectPrView
+	/** The last look could not reach GitHub; a `pr` here is an earlier answer. */
+	unread?: true
 }
 /** Where a tool server is defined. */
 export type McpServerOrigin = 'your-config' | 'this-project' | 'project-file' | 'plugin'
@@ -1351,8 +1362,12 @@ export type DesktopEvent = (
 			sessionId?: string
 			/** The folder the run's conversation is kept with. */
 			folder?: string
+			/** A system notification already told it in a focused app: the window adds none. */
+			bannered?: true
 	  }
-	/** A global shortcut left something for the window to pick up (`takePendingEntries`). */
+	/** A commit was made from the app: what was judged about the project's old commit no longer holds. */
+	| { kind: 'project-committed'; projectId: string }
+	/** A global shortcut, a menu or the tray left something for the window to pick up (`takePendingEntries`). */
 	| { kind: 'pending-entry' }
 	/** The folder chooser returned a folder: what follows is the app's own work, so the screen shows it is busy. */
 	| { kind: 'folder-chosen' }
@@ -1543,6 +1558,40 @@ export type MacHelperStatus =
 	| { status: 'ready'; accessibility: boolean; screenCapture: boolean }
 	| { status: 'unavailable'; reason: 'compiler' | 'disabled' | 'failed' }
 
+/** What the Quick Entry box hands to a window. */
+export interface QuickEntryItem {
+	text: string
+	files?: AttachmentInput[]
+	/**
+	 * Where the box said the conversation would be: a project, or `null` for none. Absent when no
+	 * window had said yet, and the window then chooses as New conversation does.
+	 */
+	projectId?: string | null
+}
+
+/** A Quick Entry message a window still has: neither sent nor discarded. */
+export interface HeldQuickEntry {
+	item: QuickEntryItem
+	/** The conversation made for it, which has the words in its message box. */
+	target?: string
+	/** The files that conversation did not take. */
+	missing?: AttachmentInput[]
+	/** It was still on its way, not refused, when the window said so. */
+	onTheWay?: true
+}
+
+/** What a menu or tray row asks of the app window; the window does it the way its own buttons do. */
+export type MenuCommand =
+	| 'new-conversation'
+	| 'new-project'
+	| 'add-folder'
+	| 'back'
+	| 'forward'
+	| 'toggle-sidebar'
+	| 'open-settings'
+	| 'open-updates'
+	| 'open-shortcuts'
+
 export interface DesktopApi {
 	/** Opens the screen control panel without sending a chat message. */
 	openControlBar?(projectId: string, sourceSessionId?: string): Promise<void>
@@ -1629,7 +1678,7 @@ export interface DesktopApi {
 	openProjectPath?(
 		projectId: string,
 		path: string,
-		target: 'editor' | 'file-manager' | 'terminal',
+		target: 'editor' | 'file-manager' | 'terminal' | 'system',
 		line?: number,
 	): Promise<void>
 	/** Editors found on this machine. */
@@ -1728,6 +1777,8 @@ export interface DesktopApi {
 	/** Native diagnostic paths and storage status; never journal or raw error payloads. */
 	diagnostics?(): Promise<DesktopDiagnosticsView>
 	setComputerKeyboardCapture?(enabled: boolean): Promise<void>
+	/** What one pane has on screen, so a conversation that waits unseen says so. */
+	reportInView?(paneId: string, conversationId: string | null): Promise<void>
 	/** Saved preferences main acts on; changes arrive as `settings` events. */
 	settings?(): Promise<DesktopSettings>
 	setSettings?(patch: Partial<DesktopSettings>, token?: string): Promise<SettingsChangeResult>
@@ -2215,8 +2266,8 @@ export interface DesktopApi {
 	 */
 	usageReport?(projectId: string, days: number, groupBy: UsageGroupBy): Promise<UsageReport | null>
 	/**
-	 * Which of the conversation's changed files would be committed, with a suggested message; null
-	 * where the engine cannot say. Reads only. `paths` are the files the conversation changed.
+	 * The folder's changed files, the conversation's own told apart; null when this engine or folder
+	 * cannot commit.
 	 */
 	commitPreview?(sessionId: string, paths: string[]): Promise<CommitPreviewView | null>
 	/** Commits the confirmed files of one conversation. Never pushes; a refusal carries git's own words. */
@@ -2327,8 +2378,8 @@ export interface DesktopApi {
 	): Promise<McpServersView | null>
 	/** Conversations whose text matches, from every ready project, with a short excerpt each. */
 	searchConversations?(query: string): Promise<ConversationSearchHit[]>
-	/** The pull request of the project's branch through `gh`; null without one, or without `gh`. */
-	projectPr?(projectId: string): Promise<ProjectPrView | null>
+	/** The project's branch and its pull request through `gh`; null when there is neither to show. */
+	projectPr?(projectId: string): Promise<ProjectBranchView | null>
 	/** Remove a conversation from active lists; its durable journal remains readable. */
 	removeConversation?(
 		sessionId: string,
@@ -2615,10 +2666,21 @@ export interface DesktopApi {
 	startNewTrustedFolders?(): Promise<import('./storage-protocol.js').TrustedFoldersView>
 	/** What global shortcuts left for a window: Quick Entry lines and a voice request. Each is handed out once. */
 	takePendingEntries?(): Promise<{
-		quickEntries: string[]
+		/** A bare line, or one that brought files or names where it goes. */
+		quickEntries: (string | QuickEntryItem)[]
 		voice: boolean
 		computerUse?: true
+		/** Menu and tray rows the person chose, oldest first. */
+		commands?: MenuCommand[]
+		/** Quick Entry messages a window that closed still had. */
+		unsent?: HeldQuickEntry[]
 	}>
+	/** Says what this window still has of Quick Entry, so that closing it loses none of it. */
+	holdQuickEntries?(entries: HeldQuickEntry[]): Promise<void>
+	/** Whether Back and Forward have somewhere to go, for their menu rows. */
+	setHistoryState?(back: boolean, forward: boolean): Promise<void>
+	/** Where a new conversation from here would be, for Quick Entry to show: a project, or none. */
+	setQuickEntryDestination?(projectId: string | null): Promise<void>
 	/** Scheduled-run notices sent while the window was still opening; each is handed out once, and only for a minute. */
 	takeScheduledRunNotices?(): Promise<Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>[]>
 	terminalShells?(): Promise<TerminalShellChoice[]>

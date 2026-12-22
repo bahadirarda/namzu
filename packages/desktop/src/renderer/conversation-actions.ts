@@ -80,6 +80,8 @@ export interface ConversationActionCapabilities {
 	moveWindow: boolean
 	/** The host can open a project folder in an editor, the file manager or a terminal. */
 	openIn?: boolean
+	/** An outside terminal opens on this computer. */
+	openTerminal?: boolean
 	/** The host keeps unread markers, so the menu can set or clear one. */
 	unread?: boolean
 }
@@ -246,10 +248,9 @@ export function conversationActionGroups(
 		const children: ConversationActionEntry[] = []
 		if (input.editorLabel)
 			children.push({ id: 'open-editor', label: input.editorLabel, icon: 'editor' })
-		children.push(
-			{ id: 'open-file-manager', label: 'Show in folder', icon: 'folder-open' },
-			{ id: 'open-terminal', label: 'Open terminal here', icon: 'terminal' },
-		)
+		children.push({ id: 'open-file-manager', label: 'Show in folder', icon: 'folder-open' })
+		if (input.can.openTerminal)
+			children.push({ id: 'open-terminal', label: 'Open terminal here', icon: 'terminal' })
 		groups.push([{ id: 'open-in', label: 'Open in', icon: 'open-in', children }])
 	}
 	const move: ConversationActionEntry[] = []

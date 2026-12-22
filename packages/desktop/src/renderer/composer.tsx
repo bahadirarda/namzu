@@ -21,7 +21,7 @@ import type {
 	ProjectView,
 	ProviderView,
 } from '../shared/protocol.js'
-import type { ProjectPrView } from '../shared/protocol.js'
+import type { ProjectBranchView } from '../shared/protocol.js'
 import type { DesktopTurnHandoff } from '../shared/protocol.js'
 import { usableProviders } from '../shared/provider-connections.js'
 import type { QuestionResponse } from '../shared/question-protocol.js'
@@ -73,6 +73,7 @@ import {
 	ComposerPlugins,
 } from './composer-plugins.js'
 import { ComposerProjectPicker } from './composer-project-picker.js'
+import { ComposerPullRequest } from './composer-pull-request.js'
 import { ComposerQuestion } from './composer-question.js'
 import { ComposerScheduleReview } from './composer-schedule-review.js'
 import {
@@ -135,14 +136,6 @@ const PROVIDER_EMPTY_HELP =
 	'Namzu needs a model to reply. Sign in, or add a key, and it can answer. If you already use Claude Code or Codex here, Namzu will use that sign-in.'
 
 /** The review state in plain words, for the pull request chip's tooltip and name. */
-const REVIEW_WORDS: Record<ProjectPrView['review'], string> = {
-	approved: 'approved',
-	changes: 'changes requested',
-	pending: 'waiting for review',
-	merged: 'merged',
-	draft: 'draft',
-}
-
 const DEFAULT_STARTERS = ['Explore this project', 'Review a change', 'Plan a task'] as const
 
 /** Whether this run has already told the person how to take a suggestion. */
@@ -318,8 +311,8 @@ export function Composer({
 	limits?: UsageLimitsControl
 	/** Lets the ring open the context panel; absent when the engine cannot say where the window goes. */
 	contextPanel?: ContextPanelSource
-	/** The branch's pull request; absent when there is none to show. */
-	pullRequest?: { pr: ProjectPrView; onOpen: () => void }
+	/** The project's branch and its pull request; absent when there is neither to show. */
+	pullRequest?: ProjectBranchView & { onOpen: () => void }
 	onSend: () => void
 	onQueue?: () => void
 	onStop: () => void
@@ -1757,18 +1750,18 @@ export function Composer({
 										onChange={(permissionMode) => onSettingsChange({ ...settings, permissionMode })}
 									/>
 									{!waiting && pullRequest && (
-										<Button
-											variant="ghost-muted"
-											size="xs"
-											className="composer-footer-chip composer-pr"
-											data-composer-pr={pullRequest.pr.number}
-											data-review={pullRequest.pr.review}
-											aria-label={`Pull request ${pullRequest.pr.number}, ${REVIEW_WORDS[pullRequest.pr.review]}. Open in browser`}
-											title={REVIEW_WORDS[pullRequest.pr.review]}
-											onClick={pullRequest.onOpen}
-										>
-											PR #{pullRequest.pr.number}
-										</Button>
+										<ComposerPullRequest
+											found={pullRequest}
+											running={running}
+											fixDisabled={sending || draftDisabled}
+											onOpen={pullRequest.onOpen}
+											onFix={(request) => {
+												// Added under what is written; nothing of the person's is replaced.
+												if (!draft.includes(request))
+													onDraftChange(draft.trim() ? `${draft.trimEnd()}\n\n${request}` : request)
+												requestAnimationFrame(() => inputRef.current?.focus())
+											}}
+										/>
 									)}
 								</div>
 								<div className="composer-row-end">

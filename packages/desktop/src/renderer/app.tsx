@@ -21,6 +21,7 @@ import {
 	conversationFilesId,
 	splitScratchPath,
 } from '../shared/conversation-files.js'
+import { conversationThreadGlyph } from '../shared/conversation-status.js'
 import { applyOrdered, hasGap, rebase } from '../shared/event-order.js'
 import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
@@ -44,6 +45,7 @@ import {
 import { overviewClick, overviewNotReadyText, overviewStarters } from '../shared/project-threads.js'
 import { type ThreadState, applyEvent, emptyThread, restoreMessages } from '../shared/projection.js'
 import type {
+	AttachmentInput,
 	ChatMessage,
 	ComposerModelSettings,
 	PalComputerView as ComputerState,
@@ -52,8 +54,10 @@ import type {
 	DraftSettings,
 	ForkPrompt,
 	HarnessView,
+	HeldQuickEntry,
 	HumanComputerView,
 	JobView,
+	MenuCommand,
 	PalComputerInput,
 	PalComputerStreamView,
 	PalCreateInput,
@@ -63,6 +67,7 @@ import type {
 	ProjectGitView,
 	ProjectView,
 	ProviderView,
+	QuickEntryItem,
 	ScheduledRunOpening,
 	WorkflowRunView,
 } from '../shared/protocol.js'
@@ -171,6 +176,7 @@ import {
 import { useConversationUnread } from './conversation-unread-store.js'
 import { CopyButton, copyPlainText } from './copy-button.js'
 import { CustomizePage } from './customize-page.js'
+import { recordScope, switchLayer } from './customize-plugins-model.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
 import { EditProjectDialog } from './edit-project-dialog.js'
 import { onOpenEditProject, openEditProject } from './edit-project-open.js'
@@ -195,7 +201,7 @@ import {
 	writePanelTabs,
 } from './file-panel/file-tabs.js'
 import { type FileMark, FileTree } from './file-panel/file-tree.js'
-import { useEditors } from './file-panel/open-in.js'
+import { terminalOpensHere, useEditors } from './file-panel/open-in.js'
 import { ProjectFilesContext } from './file-panel/project-files.js'
 import { createLinkCache, outputLinkPath, parentOf } from './file-panel/project-refs.js'
 import { FolderAccessDialog } from './folder-access-dialog.js'
@@ -229,6 +235,7 @@ import {
 	TerminalIcon,
 	XIcon,
 } from './icons.js'
+import { useConversationsInView, useReportInView, useWindowCover } from './in-view.js'
 import { KeepAwakeItem } from './keep-awake.js'
 import { LineFeedback, type ReferenceJump } from './line-feedback.js'
 import {
@@ -384,6 +391,14 @@ import { ProjectsPage } from './projects-page.js'
 import { wslStoppedHint } from './provider-connections-model.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { quickEntryReadyToSend } from './quick-entry-ready.js'
+import {
+	QuickEntryUnsent,
+	dropUnsent,
+	holdOnTheWay,
+	keepUnsent,
+	setUnsentMissing,
+	useUnsentQuickEntries,
+} from './quick-entry-unsent.js'
 import { reconnectFailure } from './reconnect-outcome.js'
 import { RecordingReview } from './record-review.js'
 import { RenameConversationDialog } from './rename-conversation-dialog.js'
@@ -483,7 +498,7 @@ import { usePalComputerSetup } from './use-pal-computer-setup.js'
 import { usePalOperatorMessages } from './use-pal-operator-messages.js'
 import { usePalStarts } from './use-pal-starts.js'
 import { useProjectIcons } from './use-project-icons.js'
-import { usePullRequest } from './use-pull-request.js'
+import { noteProjectCommit, usePullRequest } from './use-pull-request.js'
 import { useRecording } from './use-recording.js'
 import { useSetupChat } from './use-setup-chat.js'
 import { useTranscriptScroll } from './use-transcript-scroll.js'
@@ -736,6 +751,7 @@ export function App({
 	const [palsPage, setPalsPage] = useState(false)
 	// The new-project screen is a page over the main area; the view under it is left as it was.
 	const [newProjectOpen, setNewProjectOpen] = useState(false)
+	const [paneHidesChat, setPaneHidesChat] = useState(false)
 	const [creatingPal, setCreatingPal] = useState(false)
 	const [editingPal, setEditingPal] = useState<PalView>()
 	const [deletingPal, setDeletingPal] = useState<PalView>()
@@ -1412,6 +1428,8 @@ export function App({
 	const input = useRef<HTMLTextAreaElement>(null)
 	// Reads what a global shortcut left for this window (Quick Entry lines, a voice request).
 	const pullPendingRef = useRef<() => void>(() => undefined)
+	// What a chosen menu or tray row does here; filled in once the actions exist.
+	const runMenuCommandRef = useRef<(command: MenuCommand) => void>(() => undefined)
 	const toldRunNotices = useRef(new Set<string>())
 	// The runs a notice was shown for, by conversation: their task and folder.
 	const runNoticeSessions = useRef(new Map<string, { name: string; folder?: string }>())
@@ -2262,7 +2280,9 @@ export function App({
 		? ({ state: 'unavailable' } as const)
 		: freshBackgroundWorkStatus(backgroundWork[sessionId])
 	const needsAttention = sessionWork.state === 'known' && sessionWork.needsAttention
-	const pullRequest = usePullRequest(api, !pal && !externalHarness ? project?.id : undefined, {
+	// A chat without a project has no branch of its own to name.
+	const branchProject = !pal && !externalHarness && !project?.isChat ? project?.id : undefined
+	const pullRequest = usePullRequest(api, branchProject, {
 		enabled: Boolean(project?.trusted) && project?.status === 'ready',
 		running: thread.running,
 	})
@@ -2513,7 +2533,6 @@ export function App({
 		return changedPaths(receipts)
 	}, [sessionPanelActive, thread.tools])
 	const commitState = commitButtonState({
-		hasChanges: commitPaths.length > 0,
 		trusted: Boolean(project?.trusted),
 		repository: Boolean(git && git.projectId === gitProjectId && git.value),
 		running: thread.running,
@@ -3074,8 +3093,19 @@ export function App({
 		plugin: ComposerPluginInventory['plugins'][number],
 		enabled: boolean,
 	) => {
-		if (!sessionId) throw new Error('Send a message before changing conversation plugins.')
+		if (!sessionId) throw new Error('Send a message before changing plugins.')
 		const key = pluginsKey
+		// One this conversation did not load has only its saved value to change.
+		const scope = recordScope(plugin)
+		if (plugin.loaded === false && plugin.id && scope && api.enablePlugin) {
+			const saved = await api.enablePlugin(
+				{ id: plugin.id, scope: switchLayer(scope), enabled },
+				projectId,
+			)
+			if (!saved) throw new Error('Update Namzu to change plugins from here.')
+			await loadPlugins()
+			return
+		}
 		const value = await api.setPluginEnabled(sessionId, plugin.name, enabled)
 		setPluginStates((all) => ({ ...all, [key]: { loading: false, value } }))
 	}
@@ -3370,6 +3400,7 @@ export function App({
 				})
 			if (toldRunNotices.current.has(event.key)) return
 			toldRunNotices.current.add(event.key)
+			if (event.bannered) return
 			const shown = scheduledRunNoticeFor(event, {
 				focused: context.current.focused,
 				activeSession: activeSession.current,
@@ -3399,6 +3430,10 @@ export function App({
 		)
 		return api.onEvent((event: DesktopEvent) => {
 			if (event.kind === 'workspace' || event.kind === 'project-files-changed') return
+			if (event.kind === 'project-committed') {
+				noteProjectCommit(event.projectId)
+				return
+			}
 			if (event.kind === 'pending-entry') {
 				pullPendingRef.current()
 				return
@@ -4093,98 +4128,108 @@ export function App({
 	draftHoldsRef.current = (id) =>
 		Boolean(draftsRef.current[id]?.trim()) || attached.get(id).length > 0
 	const bringDraftToFrontRef = useRef<(draftId: string) => Promise<void>>(async () => {})
-	const newConversation = useCallback(async () => {
-		abandonTabRestore()
-		const generation = ++navigation.current
-		setLoading(true)
-		try {
-			let destination = normalConversationProject(
-				projects,
-				projectId,
-				previousNormalProject.current,
-			)
-			if (!destination) {
-				if (!api.openChat) throw new Error('Restart the desktop app to open a normal conversation.')
-				destination = await api.openChat()
-				updateProject(destination)
-			}
-			if (generation !== navigation.current) return
-			if (destination.palId) throw new Error('A normal conversation cannot use a Pal workspace.')
-			previousNormalProject.current = destination.id
-			setProjectId(destination.id)
-			if (destination.trusted && destination.status === 'ready') {
-				// New goes back to the project's draft while it has not been sent, so text typed there waits
-				// through a visit to a past conversation; only a used draft is followed by another one.
-				await catalogueWait.current.whenReady()
+	// `fill` is for words and files brought from outside: they get a conversation of their own, in the
+	// place named (`null` for none) and never in another when that one cannot take it.
+	const newConversation = useCallback(
+		async (fill?: { projectId?: string | null }) => {
+			abandonTabRestore()
+			const generation = ++navigation.current
+			setLoading(true)
+			try {
+				const named = fill?.projectId
+				let destination =
+					named === undefined
+						? normalConversationProject(projects, projectId, previousNormalProject.current)
+						: projects.find((item) => item.id === named && !item.palId)
+				if (named && !(destination?.trusted && destination.status === 'ready'))
+					throw new Error('That project isn’t available right now.')
+				if (!destination) {
+					if (!api.openChat)
+						throw new Error('Restart the desktop app to open a normal conversation.')
+					destination = await api.openChat()
+					updateProject(destination)
+				}
 				if (generation !== navigation.current) return
-				const candidate =
-					projectDrafts.current.get(destination.id) ??
-					emptyProjectConversation(catalogueRows.current.conversations, destination.id)
-				// An empty draft already in front is not left for another empty one; a draft the person
-				// went away from, or one that holds words or files, is the one New returns to.
-				const left = candidate !== sessionIdRef.current || draftHoldsRef.current(candidate ?? '')
-				const reusable = left
-					? reusableProjectDraft({
-							candidate,
-							projectId: destination.id,
-							conversations: catalogueRows.current.conversations,
-							thread: threadsRef.current[candidate ?? ''],
-						})
-					: undefined
-				const kept = reusable
-					? catalogueRows.current.conversations.find((item) => item.id === reusable)
-					: undefined
-				const view = kept ?? (await api.newConversation(destination.id))
-				projectDrafts.current.set(destination.id, view.id)
-				if (!kept) {
-					setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
-					setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
+				if (destination.palId) throw new Error('A normal conversation cannot use a Pal workspace.')
+				previousNormalProject.current = destination.id
+				setProjectId(destination.id)
+				if (destination.trusted && destination.status === 'ready') {
+					// New goes back to the project's draft while it has not been sent, so text typed there waits
+					// through a visit to a past conversation; only a used draft is followed by another one.
+					await catalogueWait.current.whenReady()
+					if (generation !== navigation.current) return
+					const candidate =
+						projectDrafts.current.get(destination.id) ??
+						emptyProjectConversation(catalogueRows.current.conversations, destination.id)
+					// An empty draft already in front is not left for another empty one; a draft the person
+					// went away from, or one that holds words or files, is the one New returns to.
+					const left = candidate !== sessionIdRef.current || draftHoldsRef.current(candidate ?? '')
+					const reusable =
+						left && !fill
+							? reusableProjectDraft({
+									candidate,
+									projectId: destination.id,
+									conversations: catalogueRows.current.conversations,
+									thread: threadsRef.current[candidate ?? ''],
+								})
+							: undefined
+					const kept = reusable
+						? catalogueRows.current.conversations.find((item) => item.id === reusable)
+						: undefined
+					const view = kept ?? (await api.newConversation(destination.id))
+					// The draft the person left stays the one New returns to.
+					if (!fill) projectDrafts.current.set(destination.id, view.id)
+					if (!kept) {
+						setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
+						setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
+					}
+					// A kept draft may be no tab of this pane (another conversation took its place, or the app
+					// restarted): it comes to the front as a tab, which also reads its saved text.
+					if (kept) await bringDraftToFrontRef.current(kept.id)
+					else setOpenTabIds((all) => [...all, view.id])
+					if (generation !== navigation.current) return
+					// With the strip hidden a new conversation takes the place of the one before, as a
+					// sidebar row does; otherwise the old tabs would stay open where nobody can see them.
+					if (!kept && !showTabsRef.current && !destination.palId) {
+						const groupId = context.current.group.id
+						const stale = tabsReplacedOnOpen(
+							view,
+							context.current.group.tabs,
+							catalogueRows.current.conversations,
+						)
+						// A close waits for the operation that asked for it before it holds the pane still, so it
+						// cannot be waited for here. The composer stays off until it has landed instead: it would
+						// otherwise take the first words typed and lose them to the pane being held.
+						retireTabsHeld(stale, groupId)
+					}
+					createdSession.current = view.id
+					setSessionId(view.id)
+					// "New skill" starts here with its request in the box, ready to send.
+					const seed = pendingSeed.current
+					pendingSeed.current = null
+					if (seed) {
+						draftsRef.current[view.id] = seed
+						setDrafts((all) => ({ ...all, [view.id]: seed }))
+						void api.saveDraft(view.id, seed).catch(() => undefined)
+					}
+				} else {
+					pendingSeed.current = null
+					setSessionId('')
 				}
-				// A kept draft may be no tab of this pane (another conversation took its place, or the app
-				// restarted): it comes to the front as a tab, which also reads its saved text.
-				if (kept) await bringDraftToFrontRef.current(kept.id)
-				else setOpenTabIds((all) => [...all, view.id])
-				if (generation !== navigation.current) return
-				// With the strip hidden a new conversation takes the place of the one before, as a
-				// sidebar row does; otherwise the old tabs would stay open where nobody can see them.
-				if (!kept && !showTabsRef.current && !destination.palId) {
-					const groupId = context.current.group.id
-					const stale = tabsReplacedOnOpen(
-						view,
-						context.current.group.tabs,
-						catalogueRows.current.conversations,
-					)
-					// A close waits for the operation that asked for it before it holds the pane still, so it
-					// cannot be waited for here. The composer stays off until it has landed instead: it would
-					// otherwise take the first words typed and lose them to the pane being held.
-					retireTabsHeld(stale, groupId)
-				}
-				createdSession.current = view.id
-				setSessionId(view.id)
-				// "New skill" starts here with its request in the box, ready to send.
-				const seed = pendingSeed.current
-				pendingSeed.current = null
-				if (seed) {
-					draftsRef.current[view.id] = seed
-					setDrafts((all) => ({ ...all, [view.id]: seed }))
-					void api.saveDraft(view.id, seed).catch(() => undefined)
-				}
-			} else {
-				pendingSeed.current = null
-				setSessionId('')
+				setConversationSelection(null)
+				setError('')
+				setPalScreen(undefined)
+				setRailSection(null)
+				setPalsPage(false)
+				setSideOpen(false)
+				setJobsOpen(false)
+				requestAnimationFrame(() => input.current?.focus())
+			} finally {
+				if (generation === navigation.current) setLoading(false)
 			}
-			setConversationSelection(null)
-			setError('')
-			setPalScreen(undefined)
-			setRailSection(null)
-			setPalsPage(false)
-			setSideOpen(false)
-			setJobsOpen(false)
-			requestAnimationFrame(() => input.current?.focus())
-		} finally {
-			if (generation === navigation.current) setLoading(false)
-		}
-	}, [projects, projectId, updateProject, abandonTabRestore, api, retireTabsHeld])
+		},
+		[projects, projectId, updateProject, abandonTabRestore, api, retireTabsHeld],
+	)
 
 	const selectHarness = async (engine: HarnessView['selected']) => {
 		if (
@@ -5492,7 +5537,7 @@ export function App({
 				? {
 						onOpenFolder: openAt('file-manager'),
 						openFolderLabel: openFolderLabel(navigator.platform),
-						onOpenTerminal: openAt('terminal'),
+						...(terminalOpensHere() ? { onOpenTerminal: openAt('terminal') } : {}),
 						...(editors[0]
 							? { onOpenEditor: openAt('editor'), editorLabel: editors[0].label }
 							: {}),
@@ -5623,6 +5668,7 @@ export function App({
 				moveRight: true,
 				moveWindow: true,
 				openIn: Boolean(api.openProjectPath),
+				openTerminal: terminalOpensHere(),
 				unread: Boolean(api.setConversationUnread),
 			},
 		}
@@ -6497,6 +6543,29 @@ export function App({
 		)
 		if (toast) notify(toast.message, { tone: toast.tone })
 	}, [setupOutcome, shownSetupNote, shownSetupAction, pal?.name])
+	// What a person can see of a conversation here, for the notices about ones they cannot.
+	const chatCovered =
+		paneHidesChat ||
+		newProjectOpen ||
+		palsPage ||
+		Boolean(activeTerminal) ||
+		railSection === 'customize' ||
+		railSection === 'scheduled' ||
+		railSection === 'projects' ||
+		(computerPage &&
+			(computerChat === 'hidden' || (computerChat === 'floating' && floatingChatMinimized)))
+	useReportInView(api, group.id, !chatCovered && sessionId ? sessionId : null)
+	useWindowCover(api, settingsOpen)
+	const conversationsInView = useConversationsInView()
+	const sidebarShown = mobile ? sideOpen : !sideCollapsed
+	// With the sidebar away no row can show its mark, so the button that brings it back does.
+	const waitingUnseen =
+		!sidebarShown &&
+		conversations.some((item) => {
+			if (item.palId || conversationsInView.has(item.id)) return false
+			const { kind } = conversationThreadGlyph(threads[item.id], false)
+			return kind === 'permission' || kind === 'question'
+		})
 	useEffect(() => {
 		if (focused)
 			onShellState({
@@ -7249,6 +7318,28 @@ export function App({
 	}, [railDrawn])
 	const openSettingsRef = useRef(openSettings)
 	openSettingsRef.current = openSettings
+	// Each menu row does what the window's own control does.
+	runMenuCommandRef.current = (command) => {
+		setCommandOpen(false)
+		setShortcutsOpen(false)
+		if (command === 'open-settings') return openSettings()
+		if (command === 'open-updates') return openSettings('desktop', 'version')
+		if (command === 'open-shortcuts') return setShortcutsOpen(true)
+		if (command === 'toggle-sidebar') return toggleSidebar()
+		closeSettings()
+		// A half-filled New project form stays until a folder is chosen; a cancelled chooser loses nothing.
+		if (command === 'add-folder') return void act(openProject)
+		closeNewProject()
+		if (command === 'new-conversation') void act(newConversation)
+		else if (command === 'new-project') openNewProject()
+		else void act(() => navigateHistory(command === 'back' ? -1 : 1))
+	}
+	const canGoBack = !historyLoading && navigationHistory.index > 0
+	const canGoForward =
+		!historyLoading && navigationHistory.index < navigationHistory.entries.length - 1
+	useEffect(() => {
+		if (focused) void api?.setHistoryState?.(canGoBack, canGoForward).catch(() => undefined)
+	}, [api, focused, canGoBack, canGoForward])
 	// Settings > Skills > New skill: a new conversation that opens with the skill request in its box.
 	const sessionIdRef = useRef(sessionId)
 	sessionIdRef.current = sessionId
@@ -7686,13 +7777,25 @@ export function App({
 		await attached.reload(from)
 	}
 	const online = useOnline()
-	const [heldSend, setHeldSend] = useState<string | undefined>()
+	// A send kept for the connection is the one the person pressed: these words, these files, this way.
+	const [heldSend, setHeldSend] = useState<{
+		owner: string
+		delivery: 'current' | 'queue'
+		request: string
+	}>()
+	const sendRequest = JSON.stringify([
+		draft,
+		attached.get(draftOwner).map((file) => file.id),
+		cliSurface,
+	])
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
 		async () => undefined,
 	)
 	const send = async (delivery: 'current' | 'queue' = 'current') => {
 		if (context.current.frozen) return
-		if (cliSurface) {
+		// A terminal takes only words: a message with files goes from here, so none is left behind.
+		const insteadOfTerminal = cliSurface && attached.get(draftOwner).length > 0
+		if (cliSurface && !insteadOfTerminal) {
 			await openEngineTerminal(draft)
 			return
 		}
@@ -7718,8 +7821,15 @@ export function App({
 			harnessBusy ||
 			sendingRef.current.has(draftOwner) ||
 			attached.isBusy(draftOwner)
-		)
+		) {
+			if (insteadOfTerminal)
+				notify(
+					'Not sent: a terminal can’t take files, and they can’t be sent from here yet. Your message is kept; remove the files to run it in a terminal.',
+					{ tone: 'warning' },
+				)
 			return
+		}
+		if (insteadOfTerminal) notify('A terminal can’t take files, so this message is sent here.')
 		// No connection: the message stays in the box and goes out by itself when it is back.
 		if (
 			holdsSend({
@@ -7727,7 +7837,7 @@ export function App({
 				providerVia: activeProviders.available.find((item) => item.id === choice.provider)?.via,
 			})
 		) {
-			setHeldSend(draftOwner)
+			setHeldSend({ owner: draftOwner, delivery, request: sendRequest })
 			return
 		}
 		const owner = draftOwner
@@ -7869,27 +7979,54 @@ export function App({
 	latestSend.current = send
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
-		const step = releaseHeld({ online, held: heldSend, draftOwner })
-		if (step === 'send') {
+		if (!heldSend) return
+		const step = releaseHeld({ online, held: heldSend.owner, draftOwner })
+		// Files still being read say nothing yet about whether they are the same.
+		if (heldSend.owner !== draftOwner || !attached.loaded) return
+		if (heldSend.request !== sendRequest) {
 			setHeldSend(undefined)
-			void act(() => latestSend.current())
+			if (draft.trim() || attached.get(draftOwner).length)
+				notify('You changed this message, so it won’t send by itself. Send it when it’s ready.')
+		} else if (step === 'send') {
+			setHeldSend(undefined)
+			void act(() => latestSend.current(heldSend.delivery))
 		}
-	}, [online, heldSend, draftOwner])
+	}, [online, heldSend, draftOwner, sendRequest, attached.loaded])
 
-	// Quick Entry: a line typed into the global box starts a new conversation with that text, in the
-	// project the last conversation used, or on Home. The steps wait for each render in between.
+	// Quick Entry: what the global box sent starts a conversation of its own, where the box said it
+	// would. The steps wait for each render in between, and only that conversation is filled or sent.
 	const [quickEntry, setQuickEntry] = useState<{
-		text: string
-		stage: 'new' | 'creating' | 'fill' | 'send'
+		item: QuickEntryItem
+		stage: 'new' | 'creating' | 'fill' | 'attaching' | 'send'
+		target?: string
 	} | null>(null)
-	const quickQueue = useRef<string[]>([])
+	const quickQueue = useRef<QuickEntryItem[]>([])
+	// A message asked to be tried again is picked up by the steps below.
+	const [quickRetries, setQuickRetries] = useState(0)
+	const unsentQuickEntries = useUnsentQuickEntries()
+	/**
+	 * Gives a conversation files one at a time, so that what it takes is told apart from what it
+	 * does not: returns those it did not take.
+	 */
+	const addQuickFiles = async (target: string, files: AttachmentInput[]) => {
+		const missing: AttachmentInput[] = []
+		if (!attached.get(target).length) await attached.reload(target).catch(() => undefined)
+		for (const file of files) {
+			const before = attached.get(target).length
+			await attached
+				.addTo(target, [file])
+				.catch((failure: unknown) => showError(failure, 'add the files'))
+			if (attached.get(target).length <= before) missing.push(file)
+		}
+		return missing
+	}
 	const voiceRequested = useRef(false)
 	const voiceRef = useRef({ voice, listening, hasConversation: Boolean(sessionId) })
 	voiceRef.current = { voice, listening, hasConversation: Boolean(sessionId) }
 	const startNextQuickEntry = useCallback(() => {
 		if (quickEntry) return
-		const text = quickQueue.current.shift()
-		if (text !== undefined) setQuickEntry({ text, stage: 'new' })
+		const item = quickQueue.current.shift()
+		if (item) setQuickEntry({ item, stage: 'new' })
 	}, [quickEntry])
 	const startVoiceRequest = useCallback(() => {
 		if (!voiceRequested.current) return
@@ -7903,11 +8040,35 @@ export function App({
 			controls.toggle()
 		}
 	}, [])
+	// Menu and tray rows chosen for this window, run one at a time once it can take them.
+	const menuQueue = useRef<MenuCommand[]>([])
+	const [menuRequests, setMenuRequests] = useState(0)
+	useEffect(() => {
+		// A window just opened does not know its projects yet: "New conversation" waits for them.
+		if (!menuRequests || loading || frozen || !projectsLoaded) return
+		const command = menuQueue.current.shift()
+		if (!command) return
+		runMenuCommandRef.current(command)
+		if (menuQueue.current.length) setMenuRequests((count) => count + 1)
+	}, [menuRequests, loading, frozen, projectsLoaded])
 	pullPendingRef.current = () => {
+		// One pane answers for the window: the one the person is in.
+		if (!context.current.focused) return
 		void api?.takePendingEntries?.().then(
 			(pending) => {
 				if (!pending || !mounted.current) return
-				quickQueue.current.push(...pending.quickEntries)
+				if (pending.commands) {
+					menuQueue.current.push(...pending.commands)
+					setMenuRequests((count) => count + 1)
+				}
+				quickQueue.current.push(
+					...pending.quickEntries.map((entry) =>
+						typeof entry === 'string' ? { text: entry } : entry,
+					),
+				)
+				// Says again what waits behind the one being sent.
+				if (pending.quickEntries.length) setQuickRetries((count) => count + 1)
+				for (const entry of pending.unsent ?? []) keepUnsent(entry)
 				if (pending.computerUse) {
 					computerUseRequested.current = true
 					// Dropped when it cannot open soon, so that it does not open much later by itself.
@@ -7933,28 +8094,73 @@ export function App({
 	useEffect(() => {
 		pullPendingRef.current()
 	}, [])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the queue is a ref; the count says it changed.
+	useEffect(() => {
+		const waiting: HeldQuickEntry[] = quickQueue.current.map((item) => ({ item, onTheWay: true }))
+		if (quickEntry) {
+			const { item, stage, target } = quickEntry
+			waiting.unshift({
+				item,
+				onTheWay: true,
+				...(target ? { target } : {}),
+				...(target && stage !== 'send' && item.files ? { missing: item.files } : {}),
+			})
+		}
+		holdOnTheWay(group.id, waiting, api?.holdQuickEntries)
+	}, [api, group.id, quickEntry, quickRetries])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the draft writer, the attachments and the notice are fresh closures each render; the stages drive this.
 	useEffect(() => {
 		if (!quickEntry) {
 			if (quickQueue.current.length > 0 && !loading && !context.current.frozen)
 				startNextQuickEntry()
 			return
 		}
-		if (quickEntry.stage !== 'creating' && (loading || context.current.frozen)) return
-		if (quickEntry.stage === 'new') {
-			setQuickEntry({ ...quickEntry, stage: 'creating' })
-			void act(newConversation).then(() =>
-				setQuickEntry((current) => (current ? { ...current, stage: 'fill' } : current)),
-			)
-		} else if (quickEntry.stage === 'creating') {
+		const { item, stage, target } = quickEntry
+		if (stage === 'creating' || stage === 'attaching') return
+		if (loading || context.current.frozen) return
+		if (stage === 'new') {
+			// A window just opened may not have the named project connected yet.
+			const named = item.projectId
+				? projects.find((entry) => entry.id === item.projectId)
+				: undefined
+			if (!projectsLoaded || named?.status === 'connecting') return
+			setQuickEntry({ item, stage: 'creating' })
+			setSettingsOpen(false)
+			createdSession.current = undefined
+			void act(() => newConversation({ projectId: item.projectId })).then(() => {
+				const made = createdSession.current
+				if (made) setQuickEntry({ item, stage: 'fill', target: made })
+				else {
+					setQuickEntry(null)
+					keepUnsent({ item })
+				}
+			})
 			return
-		} else if (quickEntry.stage === 'fill') {
-			draftsRef.current[draftOwner] = quickEntry.text
-			setDrafts((all) => ({ ...all, [draftOwner]: quickEntry.text }))
-			setQuickEntry({ ...quickEntry, stage: 'send' })
-		} else if (draft === quickEntry.text) {
+		}
+		if (!target) return
+		if (stage === 'fill') {
+			changeDraft(target, item.text)
+			const files = item.files
+			if (!files?.length) {
+				setQuickEntry({ item, stage: 'send', target })
+				return
+			}
+			setQuickEntry({ item, stage: 'attaching', target })
+			void addQuickFiles(target, files).then((missing) => {
+				// A message never goes with less than the person brought.
+				if (!missing.length) setQuickEntry({ item, stage: 'send', target })
+				else {
+					setQuickEntry(null)
+					keepUnsent({ item, target, missing })
+				}
+			})
+		} else if (target !== draftOwner) {
+			setQuickEntry(null)
+			keepUnsent({ item, target })
+		} else if (draft === item.text) {
 			// A new conversation reads its saved choices and attachments for a moment; sending before
 			// that ends would do nothing. Wait for them. When they never come (no model connected, say),
-			// the timer below lets go and the line stays in the box.
+			// the timer below lets go and the message stays in the box.
 			if (
 				!quickEntryReadyToSend({
 					savedChoicesLoading: savedSettings.loading,
@@ -7969,7 +8175,10 @@ export function App({
 		}
 	}, [
 		quickEntry,
+		quickRetries,
 		loading,
+		projects,
+		projectsLoaded,
 		draft,
 		draftOwner,
 		act,
@@ -7983,12 +8192,25 @@ export function App({
 	const quickEntryStage = quickEntry?.stage
 	useEffect(() => {
 		if (quickEntryStage !== 'send') return
-		const timer = window.setTimeout(
-			() => setQuickEntry((current) => (current?.stage === 'send' ? null : current)),
-			QUICK_ENTRY_WAIT_MS,
-		)
+		const timer = window.setTimeout(() => {
+			setQuickEntry((current) => (current?.stage === 'send' ? null : current))
+			notify(
+				'Your Quick Entry message is in the message box, not sent yet. Press Enter to send it.',
+				{ tone: 'warning' },
+			)
+		}, QUICK_ENTRY_WAIT_MS)
 		return () => window.clearTimeout(timer)
 	}, [quickEntryStage])
+	// Where a new conversation from here would be, for the box to show before anything is typed.
+	const quickEntryPlace = normalConversationProject(
+		projects,
+		projectId,
+		previousNormalProject.current,
+	)?.id
+	useEffect(() => {
+		if (focused && projectsLoaded)
+			void api?.setQuickEntryDestination?.(quickEntryPlace ?? null).catch(() => undefined)
+	}, [api, focused, projectsLoaded, quickEntryPlace])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a waiting voice request tries again when the conversation or the voice engine changes.
 	useEffect(() => {
 		if (voiceRequested.current) startVoiceRequest()
@@ -10210,12 +10432,11 @@ export function App({
 							appearance={appearance}
 							onBack={() => void act(() => navigateHistory(-1))}
 							onForward={() => void act(() => navigateHistory(1))}
-							canGoBack={!historyLoading && navigationHistory.index > 0}
-							canGoForward={
-								!historyLoading && navigationHistory.index < navigationHistory.entries.length - 1
-							}
+							canGoBack={canGoBack}
+							canGoForward={canGoForward}
 							onToggleSidebar={toggleSidebar}
-							sidebarExpanded={mobile ? sideOpen : !sideCollapsed}
+							sidebarExpanded={sidebarShown}
+							waitingUnseen={waitingUnseen}
 							onOpenProject={() => void act(openProject)}
 							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
@@ -10813,6 +11034,42 @@ export function App({
 							const next = [...replacedDismissed, replacedNotice.key]
 							setReplacedDismissed(next)
 							writeDismissed(viewState, next)
+						}}
+					/>
+				)}
+				{focused && (
+					<QuickEntryUnsent
+						entries={unsentQuickEntries}
+						elsewhere={({ item }) => {
+							if (!item.projectId) return undefined
+							const named = projects.find((entry) => entry.id === item.projectId && !entry.palId)
+							if (named?.trusted && named.status === 'ready') return undefined
+							const place = normalConversationProject(
+								projects,
+								projectId,
+								previousNormalProject.current,
+							)
+							return place && place.id !== item.projectId && !place.isChat
+								? { id: place.id, label: `Send to ${place.name}` }
+								: { id: null, label: 'Send with no project' }
+						}}
+						onRetry={(entry, instead) => {
+							dropUnsent(entry.key)
+							quickQueue.current.push(
+								instead === undefined ? entry.item : { ...entry.item, projectId: instead },
+							)
+							setQuickRetries((count) => count + 1)
+						}}
+						onOpen={(entry) => {
+							const target = entry.target
+							if (!target) return
+							if (!entry.missing?.length) dropUnsent(entry.key)
+							void act(() => bringDraftToFrontRef.current(target))
+						}}
+						onAddFiles={async (entry) => {
+							if (!entry.target || !entry.missing) return
+							const missing = await addQuickFiles(entry.target, entry.missing)
+							setUnsentMissing(entry.key, missing)
 						}}
 					/>
 				)}
@@ -11614,9 +11871,11 @@ export function App({
 								pullRequest={
 									pullRequest
 										? {
-												pr: pullRequest,
-												onOpen: () =>
-													void act(() => api.openExternal?.(pullRequest.url) ?? Promise.resolve()),
+												...pullRequest,
+												onOpen: () => {
+													const url = pullRequest.pr?.url
+													if (url) void act(() => api.openExternal?.(url) ?? Promise.resolve())
+												},
 											}
 										: undefined
 								}
@@ -11651,13 +11910,10 @@ export function App({
 						load={() =>
 							api.commitPreview?.(commitFor.sessionId, commitFor.paths) ?? Promise.resolve(null)
 						}
-						run={(request) => {
-							const owner = commitFor.sessionId
-							return (
-								api.commit?.(owner, request) ??
-								Promise.reject(new Error('This engine cannot commit from here.'))
-							)
-						}}
+						run={(request) =>
+							api.commit?.(commitFor.sessionId, request) ??
+							Promise.reject(new Error('This engine cannot commit from here.'))
+						}
 						onClose={() => setCommitFor(undefined)}
 						returnFocus={() => commitTrigger.current}
 					/>
@@ -11677,6 +11933,7 @@ export function App({
 						}
 						// In a narrow window a thread of the project chat takes the whole width.
 						sessionFills={Boolean(openedAgent) && overviewHere}
+						onHidesChat={setPaneHidesChat}
 						session={
 							openedAgent && overviewHere && project && sessionId ? (
 								<ThreadPane

@@ -1567,9 +1567,6 @@ export function createCliAcpRuntime(
 	) =>
 		autoAvailable(config, pal) &&
 		((sessionId ? autoChoices.get(sessionId) : undefined) ?? config.model === 'auto')
-	// Explicit changes belong to the wire conversation, including when a model
-	// change reconstructs its runtime. Never persist these into startup config.
-	const pluginOverrides = new Map<string, Map<string, boolean>>()
 	const selecting = new Set<string>()
 	/**
 	 * The approval settings of a paused turn, kept across a model change: choosing another model closes
@@ -2489,17 +2486,6 @@ export function createCliAcpRuntime(
 					throw new Error(failure)
 				}
 				mcpFailures.delete(mcpKey(cwd))
-				for (const [name, enabled] of pluginOverrides.get(sessionId) ?? []) {
-					if (!candidate.plugins?.list().some((plugin) => plugin.name === name)) {
-						throw new Error(
-							'A previously selected plugin is no longer available in this conversation.',
-						)
-					}
-					await candidate.plugins.setEnabled(name, enabled)
-					signal.throwIfAborted()
-					if (closed) throw new Error('The connection closed while restoring plugin choices.')
-				}
-
 				const record: AcpRuntimeRecord = {
 					cwd,
 					workspace,
@@ -4610,21 +4596,31 @@ export function createCliAcpRuntime(
 				record.session.jobs?.().some((job) => job.status === 'running')
 			)
 				throw new Error('Stop this conversation’s active work before changing plugins.')
-			if (!record.session.plugins.list().some((plugin) => plugin.name === name))
-				throw new Error('This plugin is not loaded in this conversation.')
+			const plugins = record.session.plugins
+			const loaded = () => plugins.list().find((plugin) => plugin.name === name)
+			const before = loaded()
+			if (!before) throw new Error('This plugin is not loaded in this conversation.')
 			selecting.add(sessionId)
 			try {
-				await record.session.plugins.setEnabled(name, enabled)
+				await plugins.setEnabled(name, enabled)
 				if (closed) throw new Error('The connection is closed.')
-				let overrides = pluginOverrides.get(sessionId)
-				if (!overrides) {
-					overrides = new Map()
-					pluginOverrides.set(sessionId, overrides)
+				// The switch has one meaning, the saved one: what it shows is what the next conversation,
+				// this one after a restart and the Plugins page read.
+				if (loaded()?.startupEnabled !== enabled) {
+					try {
+						await plugins.rememberState(name)
+					} catch (error) {
+						// Nothing is left changed that was not kept.
+						await plugins.setEnabled(name, before.status === 'enabled').catch(() => {})
+						throw new Error(
+							'The plugin was not changed because the choice could not be saved. Check that Namzu’s settings files can be read and written.',
+							{ cause: error },
+						)
+					}
 				}
-				overrides.set(name, enabled)
 				return await (deps.readPlugins ?? readPluginInventory)({
 					cwd: record.cwd,
-					runtime: record.session.plugins,
+					runtime: plugins,
 					canChange: true,
 				})
 			} finally {
@@ -5104,7 +5100,6 @@ export function createCliAcpRuntime(
 			for (const id of liveScreens.keys()) clearLiveScreen(id)
 			for (const inbox of liveInputs.values()) inbox.close()
 			liveInputs.clear()
-			pluginOverrides.clear()
 			catalogueController.abort(new Error('The connection is closed.'))
 			const owned = [...records.values()]
 			// A name chosen during a reply that never finished is written now, or stays in the file.

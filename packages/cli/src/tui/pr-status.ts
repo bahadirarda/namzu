@@ -30,10 +30,18 @@ import { hostGitEnv } from '@namzu/sdk'
 
 export type PrReview = 'approved' | 'changes' | 'pending' | 'merged' | 'draft'
 
+/** What the checks came to; `outdated` when they ran on another commit than the one checked out. */
+export type PrChecks = 'none' | 'pending' | 'passing' | 'failing' | 'outdated'
+
 export interface PrInfo {
 	readonly number: number
 	readonly url: string
 	readonly review: PrReview
+	/** The last three are read only when checks are asked for, and left out when `gh` cannot say. */
+	readonly checks?: PrChecks
+	readonly conflicting?: true
+	/** The commit GitHub judged. */
+	readonly head?: string
 }
 
 /** What the footer shows: nothing, a pull request, or one dim hint. */
@@ -115,7 +123,46 @@ const REVIEW_BY_DECISION: Readonly<Record<string, PrReview>> = {
 	CHANGES_REQUESTED: 'changes',
 }
 
-/** Read `gh pr view --json number,url,state,isDraft,reviewDecision`. Null when it is not a usable pull request. */
+const PR_FIELDS = 'number,url,state,isDraft,reviewDecision'
+const PR_CHECK_FIELDS = `${PR_FIELDS},headRefOid,mergeable,statusCheckRollup`
+/** `gh pr view` hands over this many checks at most; a full list may have left a failure out. */
+const ROLLUP_PAGE = 100
+
+/**
+ * One word for `statusCheckRollup`: failing beats running, and passing is said only when nothing else
+ * is true of any check. Undefined when the answer cannot carry a claim (cancelled, unrecognised or cut
+ * off). Every check counts: nothing in the answer says that one took another's place, and two
+ * workflows can show the same names.
+ */
+export function rollupChecks(
+	rollup: unknown,
+): 'none' | 'pending' | 'passing' | 'failing' | undefined {
+	if (!Array.isArray(rollup)) return undefined
+	if (rollup.some((item) => typeof item !== 'object' || item === null)) return undefined
+	const checks = rollup as readonly Record<string, unknown>[]
+	const verdicts = new Set<'passing' | 'failing' | 'pending' | 'skipped' | 'unsure'>()
+	for (const check of checks) {
+		// A check run has a status and then a conclusion; a commit status has a state only.
+		const word = String(
+			check.state ?? (check.status === 'COMPLETED' ? check.conclusion : check.status) ?? '',
+		).toUpperCase()
+		if (word === 'SUCCESS') verdicts.add('passing')
+		else if (word === 'NEUTRAL' || word === 'SKIPPED') verdicts.add('skipped')
+		else if (['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(word))
+			verdicts.add('failing')
+		else if (
+			['QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED', 'EXPECTED'].includes(word)
+		)
+			verdicts.add('pending')
+		else verdicts.add('unsure')
+	}
+	if (verdicts.has('failing')) return 'failing'
+	if (verdicts.has('pending')) return 'pending'
+	if (verdicts.has('unsure') || rollup.length >= ROLLUP_PAGE) return undefined
+	return verdicts.has('passing') ? 'passing' : 'none'
+}
+
+/** Read `gh pr view --json …`. Null when it is not a usable pull request. */
 export function parsePrView(stdout: string): PrInfo | null {
 	let raw: unknown
 	try {
@@ -136,10 +183,24 @@ export function parsePrView(stdout: string): PrInfo | null {
 	if (state === 'MERGED') review = 'merged'
 	else if (value.isDraft === true) review = 'draft'
 	else review = REVIEW_BY_DECISION[String(value.reviewDecision ?? '')] ?? 'pending'
-	return { number, url, review }
+	// A merged pull request has nothing left to check or to resolve.
+	const checks = state === 'MERGED' ? undefined : rollupChecks(value.statusCheckRollup)
+	const conflicting = state !== 'MERGED' && value.mergeable === 'CONFLICTING'
+	const head = typeof value.headRefOid === 'string' ? value.headRefOid : undefined
+	return {
+		number,
+		url,
+		review,
+		...(checks ? { checks } : {}),
+		...(conflicting ? { conflicting: true as const } : {}),
+		...(head ? { head } : {}),
+	}
 }
 
 type Failure = 'missing' | 'signed-out' | 'no-pr' | 'other'
+
+/** An older `gh`, or a sign-in that may not read a field, says so; a network failure does not. */
+const FIELDS_REFUSED = /unknown json field|graphql:|not accessible|permission|forbidden|scope/iu
 
 function classifyFailure(error: unknown): Failure {
 	const err = error as { code?: unknown; stderr?: unknown; message?: unknown }
@@ -164,19 +225,56 @@ export interface PrLookup {
 	readonly failed: boolean
 }
 
+/** The commit checked out, or null when git cannot say. */
+async function readHead(run: RunCommand, cwd: string): Promise<string | null> {
+	try {
+		const { stdout } = await run('git', ['rev-parse', 'HEAD'], {
+			cwd,
+			timeoutMs: PR_COMMAND_TIMEOUT_MS,
+		})
+		return stdout.trim() || null
+	} catch {
+		return null
+	}
+}
+
+/**
+ * The pull request with its checks and whether it conflicts. A sign-in or an older `gh` that may not
+ * read those still answers the plain question, so the second try asks for less rather than nothing.
+ */
+async function viewPr(run: RunCommand, cwd: string, checks: boolean): Promise<PrInfo | null> {
+	const ask = (fields: string) =>
+		run('gh', ['pr', 'view', '--json', fields], { cwd, timeoutMs: PR_COMMAND_TIMEOUT_MS })
+	if (!checks) return parsePrView((await ask(PR_FIELDS)).stdout)
+	let answer: { readonly stdout: string }
+	try {
+		answer = await ask(PR_CHECK_FIELDS)
+	} catch (error) {
+		const said = String((error as { stderr?: unknown } | null)?.stderr ?? '')
+		if (classifyFailure(error) !== 'other' || !FIELDS_REFUSED.test(said)) throw error
+		return parsePrView((await ask(PR_FIELDS)).stdout)
+	}
+	const info = parsePrView(answer.stdout)
+	if (!info?.checks) return info
+	// A verdict about another commit says nothing about this one.
+	const local = await readHead(run, cwd)
+	if (local && info.head === local) return info
+	const { checks: _verdict, ...rest } = info
+	return local && info.head ? { ...rest, checks: 'outdated' } : rest
+}
+
 /** One complete lookup: branch, then `gh`. Never rejects. */
-export async function lookupPr(run: RunCommand, cwd: string): Promise<PrLookup> {
+export async function lookupPr(
+	run: RunCommand,
+	cwd: string,
+	options: { readonly checks?: boolean } = {},
+): Promise<PrLookup> {
 	const branch = await readBranch(run, cwd)
 	if (branch === null || MAIN_BRANCHES.has(branch)) return { branch, state: PR_NONE, failed: false }
 	if (branch === (await readDefaultBranch(run, cwd)))
 		return { branch, state: PR_NONE, failed: false }
 	try {
-		const { stdout } = await run(
-			'gh',
-			['pr', 'view', '--json', 'number,url,state,isDraft,reviewDecision'],
-			{ cwd, timeoutMs: PR_COMMAND_TIMEOUT_MS },
-		)
-		const info = parsePrView(stdout)
+		const info = await viewPr(run, cwd, options.checks === true)
 		return { branch, state: info ? { kind: 'pr', ...info } : PR_NONE, failed: false }
 	} catch (error) {
 		switch (classifyFailure(error)) {

@@ -1,8 +1,9 @@
 import { Tabs } from '@base-ui/react/tabs'
-import type {
-	ComposerPlugin,
-	ComposerPluginInventory,
-	usePluginInventory,
+import {
+	type ComposerPlugin,
+	type ComposerPluginInventory,
+	pluginIsOff,
+	type usePluginInventory,
 } from './composer-plugins.js'
 import {
 	NO_PLUGINS,
@@ -36,9 +37,6 @@ import type { PluginActions } from './use-plugin-actions.js'
 
 type Inventory = ReturnType<typeof usePluginInventory>
 
-export const pluginIsOff = (plugin: ComposerPlugin, live: boolean): boolean =>
-	live ? plugin.status === 'disabled' : plugin.startupEnabled === false
-
 const pluginPlace = (plugin: ComposerPlugin) => (plugin.scope === 'user' ? 'Yours' : 'This project')
 
 /** Why a plugin cannot be switched now, in the words the old page used; nothing when it can. */
@@ -63,7 +61,7 @@ const turnEntry = (
 /** What the row and detail menus of a plugin can do beyond the live switch: only for one Namzu installed. */
 export interface PluginRowActions {
 	actions: PluginActions
-	/** Turns it off (after a confirm) or on, in its saved record. */
+	/** Turns it on or off, in its saved record. */
 	onToggle: (plugin: ComposerPlugin, on: boolean) => void
 	onRemove: (plugin: ComposerPlugin) => void
 }

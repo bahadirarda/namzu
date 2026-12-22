@@ -16,6 +16,7 @@ import type {
 	ProjectCompareRequest,
 	ProjectDiffView,
 } from '../../shared/protocol.js'
+import { primaryShortcutModifier } from '../../shared/shortcuts.js'
 import { receiptOf } from '../changes-totals.js'
 import { ListTreeIcon } from '../icons.js'
 import { LineFeedback, comparisonOf, comparisonTarget } from '../line-feedback.js'
@@ -553,12 +554,12 @@ export function ChangesReview({
 	const onKeyDown = (event: React.KeyboardEvent) => {
 		const target = event.target as HTMLElement
 		const key = event.key.toLowerCase()
-		if ((event.ctrlKey || event.metaKey) && !event.shiftKey && key === 'p') {
+		if (primaryShortcutModifier(event, isMac) && !event.shiftKey && key === 'p') {
 			event.preventDefault()
 			setGoOpen(true)
 			return
 		}
-		if ((event.ctrlKey || event.metaKey) && event.shiftKey && key === 'y' && listFits) {
+		if (primaryShortcutModifier(event, isMac) && event.shiftKey && key === 'y' && listFits) {
 			event.preventDefault()
 			setDisplay({ showFiles: !display.showFiles })
 			return
@@ -574,18 +575,20 @@ export function ChangesReview({
 	}
 
 	// Go to file opens from anywhere in this pane (a click on the diff's text leaves focus on the page
-	// itself, so the pane's own handler never hears the chord) and from the conversation beside it,
-	// unless the message box has a selection. A terminal keeps its own Ctrl+P.
+	// itself, so the pane's own handler never hears the chord) and from the conversation beside it.
+	// The message box is the one field there that gives the chord up, and only with nothing selected:
+	// an answer being typed keeps it. A terminal keeps its own Ctrl+P.
 	useEffect(() => {
 		const onChord = (event: KeyboardEvent) => {
 			if (event.defaultPrevented || event.shiftKey || event.altKey) return
-			if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'p') return
+			if (!primaryShortcutModifier(event, isMac) || event.key.toLowerCase() !== 'p') return
 			const target = event.target as HTMLElement | null
 			if (!target || target.closest('.changes-review')) return // the pane's handler has it
 			if (target.closest('.xterm, [role="menu"], [role="dialog"]')) return
 			const inPage = target === document.body || target === document.documentElement
 			if (!inPage && !target.closest('.chat-stage')) return
 			if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+				if (!target.closest('.composer-input')) return
 				if (target.selectionStart !== target.selectionEnd) return
 			}
 			event.preventDefault()
