@@ -26,7 +26,7 @@ import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
 import { editArgvFor, proposalProblem } from '../schedule/self-host.js'
 import { computeProjectDigest } from '../schedule/store/digest.js'
 import { appendHistory } from '../schedule/store/history.js'
-import { jobSecurityDigest, readJob } from '../schedule/store/jobs.js'
+import { confirmationHolds, jobSecurityDigest, readJob } from '../schedule/store/jobs.js'
 import { clearPendingEdit, readPendingEdit } from '../schedule/store/pending-edit.js'
 import { isOpen, readProposals, removeProposal } from '../schedule/store/proposals.js'
 import { TIME_OVER_NOTE, readState } from '../schedule/store/state.js'
@@ -222,6 +222,16 @@ export function createDesktopScheduleEdit(deps: EditDeps) {
 		source: Source,
 		at: Date,
 	): Promise<Prepared> => {
+		// A task that no longer matches its confirmation is read and confirmed as it is first: a
+		// save would otherwise confirm what was changed elsewhere without showing it as a change.
+		if (
+			job.confirmation
+				? job.state === 'pending-confirmation' || !confirmationHolds(job)
+				: job.state === 'active'
+		)
+			throw new JobRequestError(
+				'This task was changed outside Namzu. Review and confirm it first, then edit it.',
+			)
 		const argv = argvFor(paths, job, source, at)
 		const args = parseArgs(argv, EDIT_SPEC)
 		if (args.unknown.length > 0)

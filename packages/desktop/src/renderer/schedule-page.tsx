@@ -251,18 +251,22 @@ export function SchedulePage({
 		onCreateWithNamzu(
 			`Set up a scheduled task from the “${t.title}” template. It should run ${t.when.charAt(0).toLowerCase()}${t.when.slice(1)} (${t.cron}) and do this: ${t.prompt} Ask me which folder it works in and anything else that is missing, then set it up so I can confirm it.`,
 		)
+	const review = (job: ScheduleJobSummaryAnswer) => {
+		rememberFocus()
+		setConfirming(job)
+	}
 	const askToEdit = (job: ScheduleJobSummaryAnswer) =>
 		onCreateWithNamzu(
 			`I want to change the scheduled task “${job.name}”. Ask me what should change (its instructions, when it runs or anything else), then update it so I can confirm it again.`,
 		)
 	const edit = (job: ScheduleJobSummaryAnswer, source?: WaitingChange) => {
 		if (!api.scheduleEditReview) return askToEdit(job)
+		if (job.state === 'held') {
+			notify('Confirm the task as it is first, then edit it.')
+			return review(job)
+		}
 		rememberFocus()
 		setEditing({ job, ...(source ? { source } : {}) })
-	}
-	const review = (job: ScheduleJobSummaryAnswer) => {
-		rememberFocus()
-		setConfirming(job)
 	}
 	const openRun = async (sessionId: string, folder: string | undefined) => {
 		const opening = await onOpenSession(sessionId, folder).catch(() => undefined)
