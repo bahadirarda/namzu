@@ -29,6 +29,11 @@ export function trackRenewal<T>(work: Promise<T>): Promise<T> {
 /** How long a way out waits before it says why. Most renewals are saved by then. */
 const NOTICE_AFTER_MS = 1_000
 
+/** The way out says its lines here: no Logger is left, and stdout stays the command's own. */
+function say(line: string): void {
+	process.stderr.write(`${line}\n`)
+}
+
 /** Wait until no renewal is unsaved. Each has its own fixed limit, so this ends. Never throws. */
 export async function renewalsSaved(): Promise<void> {
 	if (unsaved.size > 0) await settled()
@@ -38,9 +43,7 @@ export async function renewalsSaved(): Promise<void> {
 		} catch (error) {
 			// A sign-in that was removed meanwhile has nothing left to save.
 			if ((error as Error | null)?.name !== 'CredentialWithdrawnError') {
-				process.stderr.write(
-					'Namzu could not save your renewed sign-in. You may have to sign in again.\n',
-				)
+				say('Namzu could not save your renewed sign-in. You may have to sign in again.')
 			}
 		}
 		unsavedAnswers.delete(id)
@@ -49,7 +52,7 @@ export async function renewalsSaved(): Promise<void> {
 
 async function settled(): Promise<void> {
 	const notice = setTimeout(() => {
-		process.stderr.write('Saving your renewed sign-in before leaving...\n')
+		say('Saving your renewed sign-in before leaving...')
 	}, NOTICE_AFTER_MS)
 	try {
 		while (unsaved.size > 0) await Promise.allSettled([...unsaved])
