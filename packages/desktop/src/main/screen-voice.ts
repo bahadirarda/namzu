@@ -22,7 +22,9 @@ import {
 	draftInputCause,
 } from '../shared/screen-command-types.js'
 import type { ControlMark } from './control-ink.js'
+import type { PanelChange } from './live-board.js'
 import type { LiveDrawing } from './live-drawing.js'
+import { type InkOp, LiveInk, parseInk } from './live-ink.js'
 import type { LivePictureSize } from './live-pointer-pair.js'
 import {
 	type DisplayPoint,
@@ -396,6 +398,13 @@ interface Output {
 		current?: () => boolean,
 	): void
 	clearDrawings?(): void
+	/** Puts ink on the board. True once it is all drawn. */
+	ink?(ops: readonly InkOp[], current: () => boolean): Promise<boolean>
+	/** Ends the strokes still being drawn. What is on the board stays. */
+	stopInk?(): void
+	/** A click of the model's about to go out. Undefined where no control of a panel is; otherwise
+	 * the click is not sent to what lies under it. */
+	panelPress?(at: DisplayPoint, plain: boolean): 'closed' | 'refused' | 'changed' | undefined
 	/** `byPerson`: the person stopped the work or replaced it. Otherwise the service or the session
 	 * interrupted it, and what was asked is still wanted. */
 	interrupt?(byPerson?: boolean): void
@@ -508,6 +517,12 @@ export class ScreenVoice {
 	private sceneRevision = 0
 	/** The commands whose label is shown while its words arrive. */
 	private readonly previews = new Set<string>()
+	/** Where the pen, highlighter and eraser are. */
+	private readonly ink = new LiveInk()
+	/** Native commands whose turn has come and is not over. */
+	private nativeRunning = 0
+	/** What the person did with the drawings, told with the next result. */
+	private drawingNotes: string[] = []
 	/** Commands that have already reopened the utterance they came with. */
 	private openedCommands = new Set<string>()
 	private skipTimer?: ReturnType<typeof setTimeout>
@@ -599,6 +614,7 @@ export class ScreenVoice {
 						...(this.host.direct && this.host.liveInput ? { clicks: true } : {}),
 						native: (commands) => this.runNative(commands),
 						preview: (id, label) => this.showPreview(id, label),
+						inkPreview: (id, ink) => this.showInk(id, ink),
 						// After the native commands before it, as the session sent them.
 						dragEnded: (drag) => {
 							this.nativeChain = this.nativeChain
@@ -1465,6 +1481,54 @@ export class ScreenVoice {
 
 	private dropPreview(id: string) {
 		if (this.previews.delete(id)) this.host.preview?.(previewKey(id))
+		// Ink that was arriving and is not to run after all: what is drawn stays.
+		this.putInk(this.ink.abandon(id))
+	}
+
+	/** Draws ink that is still arriving, when nothing that came before it is still to run: each stroke
+	 * goes on from where the one before it left the pen. Otherwise it is drawn when its turn comes. */
+	private showInk(
+		id: string,
+		ink?: { readonly command: Record<string, unknown>; readonly picture: LivePictureSize },
+	) {
+		if (!ink) return this.dropPreview(id)
+		if (
+			this.closed ||
+			this.question ||
+			this.lateQuestion ||
+			this.answeredCommands.has(id) ||
+			this.queuedNative.size ||
+			this.nativeRunning
+		)
+			return
+		// Not enough of it has come yet to say what it draws.
+		const parsed = parseInk(ink.command)
+		if ('invalid' in parsed) return
+		this.putInk(this.ink.preview(id, parsed, ink.picture))
+	}
+
+	private putInk(ops: readonly InkOp[]) {
+		if (!ops.length) return
+		const epoch = this.nativeEpoch
+		void this.host.ink?.(ops, () => !this.closed && epoch === this.nativeEpoch).catch(() => false)
+	}
+
+	/** The person cleared the drawings, or closed or moved a panel. The model hears of it with the
+	 * next result it gets, which starts no reply of its own. */
+	drawingChanged(change: PanelChange | { readonly kind: 'cleared' }) {
+		if (this.closed) return
+		if (change.kind === 'cleared') {
+			this.ink.reset()
+			this.drawingNotes = [
+				'The person cleared the drawings on the screen. The drawing tools are reset: start the next stroke with absolute coordinates.',
+			]
+			return
+		}
+		const note =
+			change.kind === 'closed'
+				? 'The person closed a panel you drew, with the labels on it.'
+				: `The person moved a panel you drew, with the labels on it. It now spans ${JSON.stringify(change.from)} to ${JSON.stringify(change.to)} in the picture.`
+		this.drawingNotes = [...this.drawingNotes, note].slice(-4)
 	}
 
 	private consumeTurn() {
@@ -2619,6 +2683,9 @@ export class ScreenVoice {
 		this.nativeEpochStop.abort(why)
 		this.nativeEpochStop = new AbortController()
 		void this.letGo()
+		// A stroke under way ends where it is, and every tool starts again.
+		this.ink.reset()
+		this.host.stopInk?.()
 	}
 
 	/** Answers one native command in the live service's shape. True when it succeeded. */
@@ -2633,13 +2700,16 @@ export class ScreenVoice {
 		if (status !== 'succeeded') void this.letGo()
 		const sessionId = this.sessionId
 		if (!sessionId || this.closed) return status === 'succeeded'
+		const told = [...this.drawingNotes, ...(output ? [output] : [])].join(' ')
+		this.drawingNotes = []
 		this.sendAnswer({
 			sessionId,
 			commandId: id,
 			status,
 			...(status === 'succeeded'
 				? { timestamp: monotonicSeconds() }
-				: { code: code ?? 'execution_failed', ...(output ? { output } : {}) }),
+				: { code: code ?? 'execution_failed' }),
+			...(told ? { output: told } : {}),
 			held: this.keyboard.names(),
 		})
 		return status === 'succeeded'
@@ -2674,7 +2744,10 @@ export class ScreenVoice {
 					}
 					this.shortcutSent = undefined
 					this.waitedOut = false
-					const done = await this.executeNative(command, epoch, stop, packet, passing)
+					this.nativeRunning++
+					const done = await this.executeNative(command, epoch, stop, packet, passing).finally(
+						() => this.nativeRunning--,
+					)
 					if (this.waitedOut) packet.outdated = true
 					if (!done) packet.broken = true
 					// What the model types after the system search opened goes into it. Another desktop shows other
@@ -2727,7 +2800,7 @@ export class ScreenVoice {
 		if (
 			parsed &&
 			!('invalid' in parsed) &&
-			(parsed.type === 'draw' || parsed.type === 'clearDrawings')
+			(parsed.type === 'draw' || parsed.type === 'clearDrawings' || parsed.type === 'ink')
 		) {
 			const current = () =>
 				epoch === this.nativeEpoch && !stop.aborted && !signal.aborted && !this.closed
@@ -2737,8 +2810,20 @@ export class ScreenVoice {
 			}
 			if (packet.broken) return answer('failed', 'execution_failed')
 			if (parsed.type === 'clearDrawings') {
+				this.ink.reset()
 				this.host.clearDrawings?.()
 				return answer('succeeded')
+			}
+			if (parsed.type === 'ink') {
+				if (!picture || !this.host.ink) return answer('failed', 'execution_failed')
+				const ops = this.ink.commit(id, parsed.ink, picture)
+				if ('invalid' in ops) return answer('failed', 'invalid_command', ops.invalid)
+				const drawn = !ops.length || (await this.host.ink(ops, current)) === true
+				this.host.turnIssue?.(drawn ? 'voiceDrawn' : 'voiceDrawFailed')
+				if (drawn) return answer('succeeded')
+				if (current()) return answer('failed', 'execution_failed')
+				const [status, code] = nativeStopped(stop)
+				return answer(status, code)
 			}
 			const takes = this.previews.has(id) ? previewKey(id) : undefined
 			const shown =
@@ -2750,7 +2835,13 @@ export class ScreenVoice {
 			return shown ? answer('succeeded') : answer('failed', 'execution_failed')
 		}
 		const broken = packet.broken
-		if (!parsed || 'invalid' in parsed) return answer('failed', 'invalid_command')
+		if (!parsed || 'invalid' in parsed)
+			// Ink says what is wrong with it, so that the next stroke can be put right.
+			return answer(
+				'failed',
+				'invalid_command',
+				command.type === 'computer.ink' ? parsed?.invalid : undefined,
+			)
 		// Letting go always succeeds, even after an interruption or with nothing held.
 		if (parsed.type === 'release') {
 			const dragged = !!this.button
@@ -2894,6 +2985,23 @@ export class ScreenVoice {
 				if (!pointer || !this.host.liveInput || !this.host.direct)
 					return unsent('failed', 'execution_failed')
 				break
+		}
+		// A click on a panel's close button or handle stays with the panel: nothing of it reaches what
+		// lies under the drawings.
+		if ((parsed.type === 'click' || parsed.type === 'drag') && pointer && this.host.direct) {
+			const control = this.host.panelPress?.(
+				pointer,
+				parsed.type === 'click' && parsed.button === 'left' && this.keyboard.empty,
+			)
+			if (control === 'closed') return answer('succeeded', undefined, 'Closed that panel.')
+			if (control)
+				return unsent(
+					'failed',
+					'execution_failed',
+					control === 'changed'
+						? 'That panel changed. Look at a new picture before you click.'
+						: 'Only a plain left click closes a panel, and nothing passes through it.',
+				)
 		}
 		const reply = await this.sendNative(id, parsed, pointer, epoch, stop, signal, packet.scene)
 		if (!reply) {

@@ -1,4 +1,5 @@
 import { type LiveDrawing, parseLiveDrawing } from './live-drawing.js'
+import { type InkCommand, parseInk } from './live-ink.js'
 import { typeable } from './live-typing.js'
 
 /**
@@ -49,6 +50,8 @@ export type NativeCommand =
 	| { readonly type: 'wait'; readonly timestamp: number }
 	/** Writes or draws on the screen, on the picture it came with. No input is sent. */
 	| { readonly type: 'draw'; readonly drawing: LiveDrawing }
+	/** Freehand ink: pen, highlighter, eraser or hand text. No input is sent. */
+	| { readonly type: 'ink'; readonly ink: InkCommand }
 	| { readonly type: 'clearDrawings' }
 
 export type NativeParse = NativeCommand | { readonly invalid: string }
@@ -229,6 +232,10 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 	if (!plain(command) || typeof command.type !== 'string') return
 	const drawing = parseLiveDrawing(command)
 	if (drawing) return 'invalid' in drawing ? drawing : { type: 'draw', drawing }
+	if (command.type === 'computer.ink') {
+		const ink = parseInk(command)
+		return 'invalid' in ink ? ink : { type: 'ink', ink }
+	}
 	switch (command.type) {
 		case 'computer.annotations.clear':
 			return exactly(command, 'type')

@@ -15,6 +15,7 @@ import {
 	serverCodeWord,
 } from '../shared/screen-command-types.js'
 import { type LiveDrawing, previewLiveLabel } from './live-drawing.js'
+import { MAX_INK_POINTS, MAX_INK_TEXT } from './live-ink.js'
 import {
 	type LivePictureSize,
 	liveDragPoint,
@@ -222,7 +223,8 @@ export type UnknownCommandName =
 	| 'voiceUnknownOther'
 
 /** Never the type itself: a name from a closed list, so nothing the service sends is kept. */
-/** the live service's drawing commands that nothing here draws: freehand ink and windows of its own. */
+/** the live service's drawing commands that are counted apart when they are dropped: windows of its own,
+ * which nothing here draws, and ink where this session runs no native command. */
 const UNDRAWN_COMMANDS: ReadonlySet<unknown> = new Set([
 	'computer.ink',
 	'computer.canvas',
@@ -313,6 +315,12 @@ interface ScreenVoiceEventsOptions {
 		id: string,
 		label?: { readonly drawing: LiveDrawing; readonly picture: LivePictureSize },
 	) => void
+	/** Ink as far as it has arrived, as one command with every point and word so far. Without one, what
+	 * was arriving under this id is not coming; a command that then runs takes it over instead. */
+	readonly inkPreview?: (
+		id: string,
+		ink?: { readonly command: Record<string, unknown>; readonly picture: LivePictureSize },
+	) => void
 	/** Something other than a move, a pause or the release came while this drag recorded, after the
 	 * native commands of the same packet were handed over. The drag is never sent. */
 	readonly dragEnded?: (drag: number) => void
@@ -335,6 +343,14 @@ interface ActiveCommand {
 	preview?: {
 		readonly at: unknown
 		readonly style: unknown
+		readonly picture: LivePictureSize
+		shown: boolean
+	}
+	/** Ink whose points and words are drawn as they come, from what its begin said of it. */
+	ink?: {
+		readonly command: Record<string, unknown>
+		readonly points: unknown[]
+		text: string
 		readonly picture: LivePictureSize
 		shown: boolean
 	}
@@ -1547,13 +1563,65 @@ export class ScreenVoiceEvents {
 		this.options.preview?.(active.id, { drawing, picture: preview.picture })
 	}
 
-	/** Stops showing the label that is arriving. The command itself goes on as before. */
+	private showInk(active: ActiveCommand) {
+		const ink = active.ink
+		if (!ink || active.discard) return
+		const { command, points, text, picture } = ink
+		const given = Array.isArray(command.points) ? command.points : []
+		const words = `${typeof command.text === 'string' ? command.text : ''}${text}`
+		ink.shown = true
+		this.options.inkPreview?.(active.id, {
+			command: {
+				...command,
+				type: 'computer.ink',
+				points: [...given, ...points],
+				...(words ? { text: words } : {}),
+			},
+			picture,
+		})
+	}
+
+	/** One piece of ink still arriving: more points, or more words. Anything else, or more than one
+	 * command holds, stops the drawing of it as it arrives; the finished command is read on its own. */
+	private moreInk(active: ActiveCommand, update: Record<string, unknown>) {
+		const ink = active.ink
+		if (!ink) return
+		const { field, append } = update
+		if (
+			field === 'points' &&
+			Array.isArray(append) &&
+			append.every((point) => typeof point === 'string') &&
+			ink.points.length + append.length <= MAX_INK_POINTS
+		)
+			ink.points.push(...append)
+		else if (
+			field === 'text' &&
+			typeof append === 'string' &&
+			ink.text.length + append.length <= MAX_INK_TEXT
+		)
+			ink.text += append
+		else {
+			this.dropPreview(active)
+			active.ink = undefined
+			return
+		}
+		this.showInk(active)
+	}
+
+	/** Stops showing the label or ink that is arriving. The command itself goes on as before. */
 	endPreview() {
 		this.dropPreview(this.active)
-		if (this.active) this.active.preview = undefined
+		if (this.active) {
+			this.active.preview = undefined
+			this.active.ink = undefined
+		}
 	}
 
 	private dropPreview(active: ActiveCommand | undefined) {
+		if (active?.ink?.shown) {
+			active.ink.shown = false
+			this.options.inkPreview?.(active.id)
+		}
 		if (!active?.preview?.shown) return
 		active.preview.shown = false
 		this.options.preview?.(active.id)
@@ -1817,6 +1885,23 @@ export class ScreenVoiceEvents {
 					picture: this.measured,
 					shown: false,
 				}
+			// Ink says its tool when it begins, so that its strokes are drawn as their points come.
+			if (
+				native &&
+				type === 'computer.ink' &&
+				record(update.preview) &&
+				this.measured &&
+				(capture === undefined || sentScreenCapture(capture, this.nativeFloor) !== undefined)
+			) {
+				this.active.ink = {
+					command: update.preview,
+					points: [],
+					text: '',
+					picture: this.measured,
+					shown: false,
+				}
+				this.showInk(this.active)
+			}
 			if (type !== INSPECT_TYPE && !native) {
 				batch.began = true
 				if (type !== COMMAND_TYPE) batch.inert = true
@@ -1905,8 +1990,12 @@ export class ScreenVoiceEvents {
 			return
 		}
 		if (update.op === 'delta') {
-			// Only a text command and a label stream words here. What another command streams is not
-			// read: it runs, or not, whole from its ready update.
+			if (active.type === 'computer.ink') {
+				this.moreInk(active, update)
+				return
+			}
+			// Besides ink only a text command and a label stream words here. What another command streams
+			// is not read: it runs, or not, whole from its ready update.
 			if (active.type !== COMMAND_TYPE && active.type !== 'computer.label') return
 			if (update.field !== 'text' || typeof update.append !== 'string' || !update.append)
 				return 'screenDelta'
@@ -1951,8 +2040,9 @@ export class ScreenVoiceEvents {
 			return
 		}
 		const runs = !!active.native && !active.discard && this.runsNative(active.type)
-		// A label that now runs takes over its preview instead of losing it first.
+		// A label or ink that now runs takes over its preview instead of losing it first.
 		if (runs && active.preview) active.preview.shown = false
+		if (runs && active.ink) active.ink.shown = false
 		this.clearActive()
 		if (runs) {
 			this.queueNative(id, update.command, batch, update)

@@ -33,6 +33,8 @@ export type LiveDrawing = {
 			readonly kind: 'box' | 'fill' | 'line' | 'platter'
 			readonly from: Point
 			readonly to: Point
+			/** A platter's corner radius, in pixels of the picture. */
+			readonly radius?: number
 	  }
 	| { readonly kind: 'circle'; readonly center: Point; readonly radius: number }
 	| {
@@ -50,26 +52,46 @@ export const MAX_LABEL = 500
 const MAX_POINTS = 256
 /** its own default stroke, in points of the display. */
 const STROKE = 2
+/** The corner radius of a platter that names none, in pixels of the picture, as in the live session. */
+const PLATTER_RADIUS = 20
 
+/** One color for each appearance. The page it is drawn in says which one holds. */
+const either = (light: string, dark: string) => `light-dark(${light},${dark})`
+const RED = either('#ff3b30', '#ff453a')
+const GRAY = either('#8e8e93', '#98989d')
+const LABEL = either('#000000d9', '#ffffffd9')
+
+/** macOS's own system colors by the names the live session takes, and a few more. `accent` is the person's,
+ * which the page is given. */
 const COLORS: Readonly<Record<string, string>> = {
-	black: '#000000',
-	blue: '#42c7ff',
-	brown: '#c39a6b',
-	cyan: '#41f4ff',
-	gray: '#a4acb8',
-	green: '#55eea1',
-	grey: '#a4acb8',
-	indigo: '#8a8cff',
-	mint: '#63e6d8',
-	orange: '#ffa24e',
-	pink: '#ff7eb6',
-	primary: '#f6f8ff',
-	purple: '#bf8aff',
-	red: '#ff6a76',
-	secondary: '#c8cdd9',
-	teal: '#40c8d8',
+	red: RED,
+	orange: either('#ff9500', '#ff9f0a'),
+	yellow: either('#ffcc00', '#ffd60a'),
+	green: either('#28cd41', '#32d74b'),
+	cyan: either('#55bef0', '#5ac8f5'),
+	blue: either('#007aff', '#0a84ff'),
+	purple: either('#af52de', '#bf5af2'),
+	pink: either('#ff2d55', '#ff375f'),
 	white: '#ffffff',
-	yellow: '#ffe264',
+	black: '#000000',
+	gray: GRAY,
+	grey: GRAY,
+	brown: either('#a2845e', '#ac8e68'),
+	indigo: either('#5856d6', '#5e5ce6'),
+	mint: either('#00c7be', '#63e6e2'),
+	teal: either('#59adc4', '#6ac4dc'),
+	primary: LABEL,
+	secondary: either('#00000080', '#ffffff8c'),
+	tertiary: either('#00000042', '#ffffff40'),
+	quaternary: either('#0000001a', '#ffffff1a'),
+	primaryfill: either('#0000001a', '#ffffff1a'),
+	secondaryfill: either('#00000014', '#ffffff14'),
+	tertiaryfill: either('#0000000d', '#ffffff0d'),
+	quaternaryfill: either('#00000008', '#ffffff08'),
+	accent: 'var(--accent)',
+	link: either('#0068da', '#419cff'),
+	separator: either('#0000001a', '#ffffff1a'),
+	placeholder: either('#00000040', '#ffffff40'),
 }
 
 /** The system's text styles in points, by the names the live session takes. */
@@ -106,7 +128,8 @@ function point(value: unknown): Point | undefined {
 	return [x, y]
 }
 
-function color(value: unknown): string | undefined {
+/** A color name or #RRGGBB(AA) as the value the page paints with, or undefined for anything else. */
+export function liveColor(value: unknown): string | undefined {
 	if (typeof value !== 'string') return
 	const name = value.trim().toLowerCase()
 	if (/^#(?:[0-9a-f]{6}|[0-9a-f]{8})$/u.test(name)) return name
@@ -119,7 +142,7 @@ function style(value: unknown): Style | undefined {
 	const result: { -readonly [K in keyof Style]: Style[K] } = {}
 	for (const key of ['color', 'fill', 'stroke'] as const) {
 		if (value[key] === undefined || value[key] === null) continue
-		const found = color(value[key])
+		const found = liveColor(value[key])
 		if (!found) return
 		result[key] = found
 	}
@@ -192,11 +215,20 @@ export function parseLiveDrawing(
 	if (shape) {
 		const from = point(command.from)
 		const to = point(command.to)
-		if (!only(command, ['type', 'from', 'to'], optional) || !from || !to) return invalid
+		const panel = shape === 'platter'
+		if (
+			!only(command, ['type', 'from', 'to'], panel ? [...optional, 'radius'] : optional) ||
+			!from ||
+			!to
+		)
+			return invalid
 		const flat = from[0] === to[0]
 		const level = from[1] === to[1]
 		if (shape === 'line' ? flat && level : flat || level) return invalid
-		return { ...base, kind: shape, from, to }
+		const corner = command.radius
+		if (corner === undefined || corner === null) return { ...base, kind: shape, from, to }
+		if (typeof corner !== 'number' || !Number.isFinite(corner) || corner < 0) return invalid
+		return { ...base, kind: shape, from, to, radius: corner }
 	}
 	if (type === 'computer.polyline') {
 		const { points: given } = command
@@ -251,6 +283,39 @@ function escapeText(text: string): string {
 	return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }
 
+/** What the person can act on: a platter's frame, and the point a label was placed at. In points of
+ * the display. */
+export type DrawingPlace =
+	| { readonly kind: 'platter'; x: number; y: number; width: number; height: number }
+	| { readonly kind: 'label'; x: number; y: number }
+
+export function drawingPlace(
+	drawing: LiveDrawing,
+	picture: PictureSize,
+	display: PictureSize,
+): DrawingPlace | undefined {
+	const sx = display.width / picture.width
+	const sy = display.height / picture.height
+	if (drawing.kind === 'label')
+		return { kind: 'label', x: drawing.at[0] * sx, y: drawing.at[1] * sy }
+	if (drawing.kind !== 'platter') return
+	const { from, to } = drawing
+	return {
+		kind: 'platter',
+		x: Math.min(from[0], to[0]) * sx,
+		y: Math.min(from[1], to[1]) * sy,
+		width: Math.abs(to[0] - from[0]) * sx,
+		height: Math.abs(to[1] - from[1]) * sy,
+	}
+}
+
+/** Style properties: a color that follows the appearance is read only as one. */
+function css(properties: Record<string, string | number>): string {
+	return `style="${Object.entries(properties)
+		.map(([name, value]) => `${name}:${value}`)
+		.join(';')}"`
+}
+
 /**
  * The drawing as SVG in points of the display, or undefined when it lies outside the picture it was
  * placed on. Every value in it is a number made here, a color from a closed form, or escaped text.
@@ -269,11 +334,13 @@ export function liveDrawingSvg(
 		n((y * display.height) / picture.height),
 	]
 	const { style: look } = drawing
-	const stroke = look.stroke ?? look.color ?? COLORS.blue
-	const width = n(look.width === undefined ? STROKE : Math.max(0.5, look.width * scale))
+	// Sizes follow the smaller of the two axes, as in the live session.
+	const smaller = Math.min(scale, display.height / picture.height)
+	const stroke = look.stroke ?? look.color ?? RED
+	const width = n(look.width === undefined ? STROKE : Math.max(0.5, look.width * smaller))
 	// A thin dark edge under each line, so that it shows on a light window as well as on a dark one.
 	const lines = (path: string, fill = 'none') =>
-		`<g fill="none" stroke-linecap="round" stroke-linejoin="round"><g stroke="#131720" stroke-opacity=".45" stroke-width="${n(width + 2)}">${path}</g><g fill="${fill}" stroke="${stroke}" stroke-width="${width}">${path}</g></g>`
+		`<g fill="none" stroke-linecap="round" stroke-linejoin="round"><g stroke="#131720" stroke-opacity=".45" stroke-width="${n(width + 2)}">${path}</g><g ${css({ fill, stroke })} stroke-width="${width}">${path}</g></g>`
 	switch (drawing.kind) {
 		case 'line': {
 			if (!inside(drawing.from) || !inside(drawing.to)) return
@@ -290,12 +357,19 @@ export function liveDrawingSvg(
 			const w = n(Math.abs(bx - ax))
 			const h = n(Math.abs(by - ay))
 			const frame = `x="${Math.min(ax, bx)}" y="${Math.min(ay, by)}" width="${w}" height="${h}"`
-			if (drawing.kind === 'platter')
-				return `<rect ${frame} rx="${n(Math.min(16, w / 2, h / 2))}" fill="${look.fill ?? look.color ?? '#1b1e26'}" fill-opacity=".86" stroke="#ffffff" stroke-opacity=".18"/>`
+			if (drawing.kind === 'platter') {
+				const corner = Math.max(
+					0,
+					Math.min((drawing.radius ?? PLATTER_RADIUS) * smaller, w / 2, h / 2),
+				)
+				// A material that follows the appearance, lifted from what lies under it.
+				const paint = look.fill ?? look.color ?? either('#f6f6f8', '#1e2026')
+				return `<rect ${frame} rx="${n(corner)}" ${css({ fill: paint, filter: 'drop-shadow(0 5px 16px rgba(0,0,0,.22))' })} fill-opacity=".86" stroke="#ffffff" stroke-opacity=".18"/>`
+			}
 			if (drawing.kind === 'fill') {
-				const paint = look.fill ?? look.color ?? COLORS.blue
-				const edge = look.stroke ? ` stroke="${look.stroke}" stroke-width="${width}"` : ''
-				return `<rect ${frame} fill="${paint}"${edge}/>`
+				const paint = look.fill ?? look.color ?? RED
+				const edge = look.stroke ? { stroke: look.stroke } : undefined
+				return `<rect ${frame} ${css({ fill: paint, ...edge })}${edge ? ` stroke-width="${width}"` : ''}/>`
 			}
 			return lines(`<rect ${frame} rx="${n(Math.min(4, w / 2, h / 2))}"/>`, look.fill)
 		}
@@ -307,15 +381,17 @@ export function liveDrawingSvg(
 			const r = n(Math.max(1, drawing.radius * scale))
 			if (drawing.kind === 'circle')
 				return lines(`<circle cx="${cx}" cy="${cy}" r="${r}"/>`, look.fill)
-			// From the right, turning the way y grows. A whole turn has no two ends to draw between.
-			const sweep = drawing.end - drawing.start
-			if (Math.abs(sweep) >= 360) return lines(`<circle cx="${cx}" cy="${cy}" r="${r}"/>`)
+			// From the right, always turning the way y grows: an end before the start
+			// goes the long way round. A whole turn has no two ends to draw between.
+			const given = drawing.end - drawing.start
+			const sweep = ((given % 360) + 360) % 360
+			if (sweep === 0) return lines(`<circle cx="${cx}" cy="${cy}" r="${r}"/>`)
 			const end = (degrees: number) => {
 				const angle = (degrees * Math.PI) / 180
 				return `${n(cx + r * Math.cos(angle))} ${n(cy + r * Math.sin(angle))}`
 			}
 			return lines(
-				`<path d="M ${end(drawing.start)} A ${r} ${r} 0 ${Math.abs(sweep) > 180 ? 1 : 0} ${sweep > 0 ? 1 : 0} ${end(drawing.end)}"/>`,
+				`<path d="M ${end(drawing.start)} A ${r} ${r} 0 ${sweep > 180 ? 1 : 0} 1 ${end(drawing.end)}"/>`,
 			)
 		}
 		case 'polyline': {
@@ -328,8 +404,13 @@ export function liveDrawingSvg(
 			const font = look.font ?? BODY
 			// The point is the top left corner and stays it while the words arrive: as in the live session a line
 			// does not wrap and nothing moves the label.
-			const paint = look.color ?? COLORS.primary
-			const edge = paint === COLORS.black ? '#ffffff' : '#131720'
+			const paint = look.color ?? LABEL
+			const edge =
+				paint === LABEL
+					? either('#ffffff', '#131720')
+					: paint === COLORS.black
+						? '#ffffff'
+						: '#131720'
 			const rows = drawing.text
 				.split('\n')
 				.map(
@@ -337,7 +418,7 @@ export function liveDrawingSvg(
 						`<tspan x="${left}" y="${n(top + i * font.line + font.line * 0.78)}">${escapeText(line)}</tspan>`,
 				)
 				.join('')
-			return `<text font-family="system-ui,sans-serif" font-size="${font.size}" font-weight="${font.weight}" fill="${paint}" stroke="${edge}" stroke-opacity=".7" stroke-width="3" stroke-linejoin="round" paint-order="stroke" xml:space="preserve">${rows}</text>`
+			return `<text font-family="system-ui,sans-serif" font-size="${font.size}" font-weight="${font.weight}" ${css({ fill: paint, stroke: edge })} stroke-opacity=".7" stroke-width="3" stroke-linejoin="round" paint-order="stroke" xml:space="preserve">${rows}</text>`
 		}
 	}
 }

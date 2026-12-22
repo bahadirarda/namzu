@@ -423,7 +423,7 @@ export class ControlBar {
 	private panel?: Panel
 	private readonly ink = new ControlInk()
 	/** What the live voice model writes on the screen. It stays until the model or the person clears it. */
-	private readonly board = new LiveBoard()
+	private readonly board = new LiveBoard((change) => this.panel?.shared?.drawingChanged(change))
 	private readonly pointer = new ControlPointer()
 	private readonly url: string
 	/** Words not yet sent, by project, so that closing the bar loses none. Kept in memory only. */
@@ -892,6 +892,8 @@ export class ControlBar {
 					p.recap?.stopped()
 					// A task stops with everything else, and the model hears that it was interrupted.
 					p.live?.escape()
+					// Told to the model, as its tools start again from nothing.
+					if (this.board.drawn) shared.drawingChanged({ kind: 'cleared' })
 					shared.escapePressed(false)
 					this.board.clear()
 					this.forgetWorkTitle(p)
@@ -1664,6 +1666,7 @@ export class ControlBar {
 				if (!shown) return
 				this.pointer.stays = true
 				this.pointer.show({ kind: 'move', x: shown.x, y: shown.y })
+				this.board.point()
 			},
 			turnPointer: (degrees) => {
 				if (!direct || !visible() || p.shared !== shared || this.options.fullAccess?.() !== true)
@@ -1733,7 +1736,21 @@ export class ControlBar {
 			clearDrawings: () => {
 				if (p.shared !== shared) return
 				this.ink.clear()
-				this.board.clear()
+				this.board.clear({ animate: true })
+			},
+			ink: async (ops, current) => {
+				if (!onTarget(current)) return false
+				const shownOn = screen.getDisplayMatching(p.window.getBounds())
+				return this.board.ink(shownOn, ops, () => onTarget(current))
+			},
+			stopInk: () => {
+				if (p.shared === shared) this.board.stopInk()
+			},
+			panelPress: (at, plain) => {
+				if (!visible() || p.shared !== shared) return
+				const control = display.controlPoint(at)
+				const shown = control && display.pointerPoint(control)
+				return shown && this.board.press(shown, plain)
 			},
 			failed: (reason) => {
 				if (p.shared !== shared) return
@@ -2525,6 +2542,7 @@ export class ControlBar {
 		if (p.reconnect) this.interruptVoice()
 		this.clearPresentation(p, this.heldPointer())
 		this.ink.clear()
+		if (this.board.drawn) p.shared?.drawingChanged({ kind: 'cleared' })
 		this.board.clear()
 		p.recap?.stopped()
 		p.live?.interrupt()

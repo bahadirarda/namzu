@@ -897,6 +897,8 @@ export interface CliAcpRuntime {
 		cwd?: string,
 		/** For a live session that replaces a lost one: what it is told about that one. */
 		resume?: ScreenResume,
+		/** What the app says it can draw. Only that is offered to the service. */
+		draws?: { readonly ink?: true },
 	): Promise<ScreenVoiceConnection | undefined>
 	/** Per-reply file undo; absent on a runtime that keeps no file history. */
 	readonly turnUndo?: CliTurnUndo
@@ -3699,7 +3701,7 @@ export function createCliAcpRuntime(
 				screen ? renew : undefined,
 			).catch(() => undefined)
 		},
-		async computerScreenVoice(sessionId, sdp, question, cwd, resume) {
+		async computerScreenVoice(sessionId, sdp, question, cwd, resume, draws) {
 			if (
 				closed ||
 				!runtimeOptions.computerUse ||
@@ -3757,7 +3759,11 @@ export function createCliAcpRuntime(
 								sdp,
 								controller.signal,
 								[
-									liveVoiceInstructions(terminalDraft, computerSessions.get(sessionId) === 'full'),
+									liveVoiceInstructions(
+										terminalDraft,
+										computerSessions.get(sessionId) === 'full',
+										draws?.ink,
+									),
 									...(resume ? [screenResumeInstructions(resume)] : []),
 								].join('\n'),
 								resume?.unfinished ? screenResumeBrief : undefined,
@@ -3767,7 +3773,7 @@ export function createCliAcpRuntime(
 									reasoningEffort: 'xhigh',
 									keys: liveScreenKeys(),
 									extensions: ['hangup'],
-									drawing: ['annotations.clear'],
+									drawing: draws?.ink ? ['ink', 'annotations.clear'] : ['annotations.clear'],
 									previews: ['label_text'],
 									...(computerSessions.get(sessionId) === 'full' && process.platform === 'darwin'
 										? { hotkeys: ['space_left', 'space_right'] as const }

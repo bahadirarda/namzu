@@ -7374,7 +7374,8 @@ export class Operator {
 			{
 				sessionId: session.runtimeSessionId,
 				sdp,
-				...(question !== undefined ? { question } : {}),
+				// What this app draws beyond shapes and labels, so that the engine offers it to the service.
+				...(question !== undefined ? { question } : { draws: ['ink'] }),
 				...(resume ? { resume } : {}),
 			},
 			14000,

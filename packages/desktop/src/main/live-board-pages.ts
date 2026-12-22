@@ -1,0 +1,115 @@
+/**
+ * The pages of the live board: the drawing surface itself, the script that puts ink on it, and the
+ * two small controls of a panel. Everything in them is made here; nothing of the model's is read as
+ * markup or script.
+ */
+
+/** The close button and the handle are squares of this side, this far apart. */
+export const CONTROL_SIZE = 20
+export const CONTROL_GAP = 4
+
+/**
+ * From the bottom up: panels, the highlighter, shapes and labels, then pen ink. `accent` is the
+ * person's own color.
+ */
+export function boardPage(accent: string): string {
+	return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>
+:root{--accent:${accent}}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+svg,canvas{position:fixed;left:0;top:0;width:100%;height:100%;color-scheme:light dark}
+svg{display:block}
+#marker{opacity:.4}
+@media (prefers-reduced-motion:no-preference){svg>g{animation:appear 140ms ease-out backwards}.leaving{animation:leave 240ms ease-in forwards}}
+@keyframes appear{from{opacity:0}}
+@keyframes leave{to{opacity:0;filter:blur(8px);transform:translateY(6px)}}
+</style><svg id="panels" xmlns="http://www.w3.org/2000/svg"></svg><canvas id="marker"></canvas><svg id="board" xmlns="http://www.w3.org/2000/svg"></svg><canvas id="ink"></canvas>`
+}
+
+/** Strokes grow point by point at their own speed; no command takes longer than this to draw. */
+const LONGEST_STROKE_SECONDS = 4
+/** With more than this waiting, the oldest are drawn at once, so that a long session keeps up. */
+const MOST_WAITING = 32
+
+/**
+ * Puts ink on the two canvases. Ink is painted once and kept only as pixels, so a long session is no
+ * slower than a short one. `__ink` resolves once its operations are on the board.
+ */
+export const INK_SCRIPT = `(()=>{
+if(window.__ink)return
+const sheets={},jobs=[]
+let timer,last
+const sheet=(id)=>{let s=sheets[id];if(!s){const c=document.getElementById(id),r=window.devicePixelRatio||1;c.width=Math.ceil(innerWidth*r);c.height=Math.ceil(innerHeight*r);s=sheets[id]=c.getContext('2d');s.scale(r,r)}return s}
+const probe=document.body.appendChild(document.createElement('i'))
+probe.style.colorScheme='light dark'
+const paint=(color)=>{probe.style.color='';probe.style.color=color;return getComputedStyle(probe).color}
+const at=(p)=>[p[0]*innerWidth,p[1]*innerHeight]
+const pen=(job,draw)=>{const erase=job.op.layer==='erase';for(const id of erase?['marker','ink']:[job.op.layer]){const s=sheet(id);s.save();s.globalCompositeOperation=erase?'destination-out':'source-over';s.strokeStyle=s.fillStyle=job.color;s.lineWidth=job.op.width;s.lineCap=s.lineJoin='round';s.beginPath();draw(s);s.restore()}}
+const line=(job,a,b)=>pen(job,(s)=>{s.moveTo(a[0],a[1]);s.lineTo(b[0],b[1]);s.stroke()})
+const words=(op)=>{
+const [x,y]=at(op.at),font=op.size+'px "Noteworthy","Bradley Hand",cursive'
+const id=op.key===undefined?undefined:'words-'+op.key
+let shown=id&&document.getElementById(id)
+if(op.live){
+if(!shown){shown=document.body.appendChild(document.createElement('div'));shown.id=id}
+shown.style.cssText='position:fixed;white-space:pre;line-height:1.25;color-scheme:light dark;text-shadow:0 0 3px light-dark(#ffffff,#131720)'
+shown.style.left=x+'px';shown.style.top=y+'px';shown.style.font=font;shown.style.color=op.color
+if(op.background)shown.style.background='color-mix(in srgb,'+op.background+' 40%,transparent)'
+shown.textContent=op.text
+return}
+shown?.remove()
+const s=sheet('ink')
+s.save();s.font=font;s.textBaseline='top';s.lineJoin='round'
+if(op.background){const m=sheet('marker');m.save();m.fillStyle=paint(op.background);m.fillRect(x-3,y-2,s.measureText(op.text).width+6,op.size*1.25+4);m.restore()}
+s.lineWidth=3;s.globalAlpha=.7;s.strokeStyle=paint('light-dark(#ffffff,#131720)');s.strokeText(op.text,x,y)
+s.globalAlpha=1;s.fillStyle=paint(op.color);s.fillText(op.text,x,y)
+s.restore()}
+const start=(job)=>{
+const op=job.op
+job.points=op.points.map(at)
+let length=0
+for(let i=1;i<job.points.length;i++)length+=Math.hypot(job.points[i][0]-job.points[i-1][0],job.points[i][1]-job.points[i-1][1])
+job.speed=Math.max(op.speed,length/${LONGEST_STROKE_SECONDS})
+job.color=op.layer==='erase'?'#000000':paint(op.color)
+job.from=job.points[0]
+job.next=1
+pen(job,(s)=>{s.arc(job.from[0],job.from[1],op.width/2,0,7);s.fill()})}
+const step=(job,seconds)=>{
+if(job.op.kind==='text'){words(job.op);return seconds}
+if(job.op.kind==='drop'){document.getElementById('words-'+job.op.key)?.remove();return seconds}
+if(!job.points)start(job)
+let room=job.speed*seconds
+while(job.next<job.points.length){
+const from=job.from,to=job.points[job.next],far=Math.hypot(to[0]-from[0],to[1]-from[1])
+if(far>room){if(!(room>0))return 0;const t=room/far,mid=[from[0]+(to[0]-from[0])*t,from[1]+(to[1]-from[1])*t];line(job,from,mid);job.from=mid;return 0}
+line(job,from,to);job.from=to;job.next++;room-=far}
+return room/job.speed}
+const tick=()=>{
+timer=undefined
+const now=performance.now()
+let seconds=Math.min((now-last)/1000,.05)
+last=now
+while(jobs.length){
+const job=jobs[0]
+const left=step(job,jobs.length>${MOST_WAITING}?Infinity:seconds)
+if(job.points&&job.next<job.points.length)break
+jobs.shift()
+job.done?.(true)
+if(left!==Infinity)seconds=left}
+if(jobs.length)timer=setTimeout(tick,16)}
+window.__ink=(ops)=>new Promise((done)=>{
+if(!ops.length)return done(true)
+ops.forEach((op,i)=>jobs.push({op,done:i===ops.length-1?done:undefined}))
+if(!timer){last=performance.now();timer=setTimeout(tick,16)}})
+window.__stopInk=()=>{
+clearTimeout(timer);timer=undefined
+for(const job of jobs.splice(0))job.done?.(false)
+for(const shown of document.querySelectorAll('div[id^="words-"]'))shown.remove()}
+})()`
+
+/** A panel's close button and, beside it, the handle it is dragged by. */
+export const CONTROLS_PAGE = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>
+html,body{margin:0;overflow:hidden;background:transparent;user-select:none;cursor:default}
+body{display:flex;gap:${CONTROL_GAP}px;color-scheme:light dark}
+i{width:${CONTROL_SIZE}px;height:${CONTROL_SIZE}px;border-radius:50%;box-sizing:border-box;border:1px solid light-dark(#0000001f,#ffffff2e);background:light-dark(#f6f6f8,#2a2c33);color:light-dark(#000000d9,#ffffffd9);font:normal 13px/17px system-ui,sans-serif;text-align:center}
+i+i{cursor:grab}
+</style><i title="Close panel">&#215;</i><i title="Move panel">&#8801;</i>`

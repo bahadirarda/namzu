@@ -1460,10 +1460,17 @@ export function createDesktopHostExtensions(
 							}
 							const resume = readScreenResume(params.resume)
 							const cwd = publishedSessionCwd(id)
+							// An older app names nothing it draws, and is offered nothing new.
+							const draws =
+								Array.isArray(params.draws) && params.draws.includes('ink')
+									? ({ ink: true } as const)
+									: undefined
 							return (
-								(resume
-									? await computerScreenVoice(id, params.sdp, undefined, cwd, resume)
-									: await computerScreenVoice(id, params.sdp, undefined, cwd)) ?? {}
+								(draws
+									? await computerScreenVoice(id, params.sdp, undefined, cwd, resume, draws)
+									: resume
+										? await computerScreenVoice(id, params.sdp, undefined, cwd, resume)
+										: await computerScreenVoice(id, params.sdp, undefined, cwd)) ?? {}
 							)
 						}),
 				}

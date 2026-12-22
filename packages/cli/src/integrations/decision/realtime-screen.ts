@@ -97,9 +97,9 @@ export interface ScreenSessionOptions {
 	readonly hotkeys?: readonly ScreenHotkey[]
 	/** Commands beyond the standard set that this client runs. Only `hangup` exists here. */
 	readonly extensions?: readonly 'hangup'[]
-	/** What this client declares it can do with drawings beyond the standard shapes. It draws no
-	 * freehand ink and opens no canvas, so only clearing is listed. */
-	readonly drawing?: readonly 'annotations.clear'[]
+	/** What this client declares it can do with drawings beyond the standard shapes: freehand ink,
+	 * where the app draws it, and clearing. It opens no canvas. */
+	readonly drawing?: readonly ('ink' | 'annotations.clear')[]
 	/** What this client shows while a command still streams: a label's words as they arrive. */
 	readonly previews?: readonly 'label_text'[]
 }
@@ -124,7 +124,7 @@ export async function signalScreenSession(
 	const extensions = [...new Set(options?.extensions ?? [])]
 	if (!extensions.every((name) => name === 'hangup')) invalid()
 	const drawing = [...new Set(options?.drawing ?? [])]
-	if (!drawing.every((name) => name === 'annotations.clear')) invalid()
+	if (!drawing.every((name) => name === 'ink' || name === 'annotations.clear')) invalid()
 	const previews = [...new Set(options?.previews ?? [])]
 	if (!previews.every((name) => name === 'label_text')) invalid()
 	const session = {

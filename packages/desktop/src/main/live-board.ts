@@ -1,35 +1,193 @@
-import { BrowserWindow, type Display, screen } from 'electron'
-import { type LiveDrawing, type PictureSize, liveDrawingSvg } from './live-drawing.js'
+import { BrowserWindow, type Display, screen, systemPreferences } from 'electron'
+import {
+	CONTROLS_PAGE,
+	CONTROL_GAP,
+	CONTROL_SIZE,
+	INK_SCRIPT,
+	boardPage,
+} from './live-board-pages.js'
+import {
+	type DrawingPlace,
+	type LiveDrawing,
+	type PictureSize,
+	drawingPlace,
+	liveDrawingSvg,
+} from './live-drawing.js'
+import type { InkOp } from './live-ink.js'
 import { markProtectedByDefault } from './recording/protection.js'
 
 /** The most drawings on screen at once. The oldest makes room for a new one. */
 const MAX_DRAWINGS = 64
 const LOAD_TIMEOUT_MS = 3000
+/** How long one batch of ink may take to be drawn before it counts as not shown. */
+const INK_TIMEOUT_MS = 15_000
+/** How long a drawing takes to leave. the live session names no time; this is our own. */
+const LEAVE_MS = 260
+/** How often the person's pointer is read while there is a panel to act on, and while one is dragged. */
+const HOVER_MS = 80
+const DRAG_MS = 16
+/** As in the live session: a panel moves once the pointer has gone this far. */
+const DRAG_FROM = 3
+/** A release that never arrives does not leave a panel stuck to the pointer. */
+const MAX_DRAG_MS = 30_000
+/** Where a panel's controls sit, from its top left corner. */
+const CONTROL_INSET = 6
 
-const PAGE = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>
-html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
-svg{display:block;width:100%;height:100%}
-@media (prefers-reduced-motion:no-preference){svg>g{animation:appear 140ms ease-out backwards}}
-@keyframes appear{from{opacity:0}}
-</style><svg id="board" xmlns="http://www.w3.org/2000/svg"></svg>`
+/** What the person did with a panel. A place is in pixels of the picture it was drawn on. */
+export type PanelChange =
+	| { readonly kind: 'closed' }
+	| {
+			readonly kind: 'moved'
+			readonly from: readonly [number, number]
+			readonly to: readonly [number, number]
+	  }
+
+interface Point {
+	x: number
+	y: number
+}
+interface Rect extends Point {
+	width: number
+	height: number
+}
+
+const inside = (point: Point, rect: Rect) =>
+	point.x >= rect.x &&
+	point.y >= rect.y &&
+	point.x < rect.x + rect.width &&
+	point.y < rect.y + rect.height
+
+/** A panel or a label: what the person can close or move. In points of the display. */
+interface Item {
+	readonly name: string
+	readonly place: DrawingPlace
+	/** Picture pixels for one point, to say where a moved panel now is. */
+	readonly scale: Point
+	/** How far the person moved it. It stays there when the same name is drawn again. */
+	offset: Point
+	/** The count of changes when this was last drawn or moved. */
+	revision: number
+}
 
 interface Board {
 	readonly window: BrowserWindow
 	readonly display: number
+	readonly origin: Point
+	readonly size: PictureSize
 	readonly ready: Promise<boolean>
+	/** Settles when the window is let go of. */
+	readonly closed: Promise<false>
 	/** The page's own name for each drawing, by the name the model gave it or one made here. */
 	readonly drawings: Map<string, string>
+	readonly items: Map<string, Item>
 	next: number
+	inkScript?: true
+	/** Ink has been put on it. */
+	inked?: true
 	stop(): void
 }
+
+interface Controls {
+	readonly window: BrowserWindow
+	/** Which panel they are shown for, and where, in points of the screen. Absent while hidden. */
+	at?: Point & { readonly key: string }
+	pressed?: 'close' | 'handle'
+}
+
+interface Drag {
+	readonly from: Point
+	/** What moves, and how far each had been moved before. */
+	readonly moving: ReadonlyMap<string, Point>
+	readonly key: string
+	readonly timer: ReturnType<typeof setInterval>
+	readonly until: number
+	moved: boolean
+}
+
+const WINDOW = {
+	show: false,
+	frame: false,
+	transparent: true,
+	backgroundColor: '#00000000',
+	focusable: false,
+	resizable: false,
+	movable: false,
+	minimizable: false,
+	maximizable: false,
+	fullscreenable: false,
+	skipTaskbar: true,
+	hasShadow: false,
+} as const
+
+const webPreferences = () => ({
+	partition: 'control-ink',
+	contextIsolation: true,
+	nodeIntegration: false,
+	sandbox: true,
+	webSecurity: true,
+	backgroundThrottling: false,
+})
+
+/** Above other apps, on every desktop, left out of pictures, and able to open nothing. */
+function overlay(window: BrowserWindow, level: number): void {
+	window.setAlwaysOnTop(true, 'screen-saver', level)
+	if (process.platform !== 'linux')
+		window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+	window.setContentProtection(true)
+	markProtectedByDefault(window)
+	window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+	window.webContents.on('will-navigate', (event) => event.preventDefault())
+}
+
+const page = (html: string) => `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
+
+function accent(): string {
+	try {
+		const color = systemPreferences.getAccentColor()
+		if (typeof color === 'string' && /^[0-9a-f]{6}(?:[0-9a-f]{2})?$/iu.test(color))
+			return `#${color}`
+	} catch {
+		// The system names none here.
+	}
+	return '#007aff'
+}
+
+function reducedMotion(): boolean {
+	try {
+		return systemPreferences.getAnimationSettings().prefersReducedMotion
+	} catch {
+		return false
+	}
+}
+
+const offsetStyle = (offset?: Point) =>
+	offset && (offset.x || offset.y) ? `${offset.x}px ${offset.y}px` : ''
 
 /**
  * What the live voice model writes and draws on the screen. As in the live session, a drawing stays until the
  * model clears it or the session ends, and one with the name of an earlier one takes its place. The
- * window takes no input, never has focus and is left out of the picture the model gets.
+ * drawing window takes no input, never has focus and is left out of the picture the model gets. Only
+ * a panel's close button and handle, shown while the person's pointer is over it, take a click.
  */
 export class LiveBoard {
 	private board?: Board
+	/** Windows whose drawings are still fading out. */
+	private readonly leaving = new Set<BrowserWindow>()
+	private controls?: Controls
+	private drag?: Drag
+	private hover?: ReturnType<typeof setInterval>
+	private revision = 0
+	/** The count of changes when the model's pointer was last placed. */
+	private pointed = 0
+	/** Where a close button was just used by the model, until its pointer is placed again. */
+	private used?: Rect
+
+	constructor(private readonly changed?: (change: PanelChange) => void) {}
+
+	/** Whether anything is on the screen. */
+	get drawn(): boolean {
+		return !!this.board && (this.board.drawings.size > 0 || !!this.board.inked)
+	}
 
 	/** `takes` names a label shown while its words arrived. This drawing is written into it, in place:
 	 * the same label with more words, or the finished one. */
@@ -51,7 +209,7 @@ export class LiveBoard {
 		if (!live()) return false
 		if (!current()) {
 			// A label still being written can be withdrawn while other drawings wait for this board.
-			if (!board.drawings.size && takes === undefined) this.clear()
+			if (!board.drawings.size && !board.inked && takes === undefined) this.clear()
 			return false
 		}
 		const from = takes === undefined ? undefined : board.drawings.get(takes)
@@ -60,6 +218,7 @@ export class LiveBoard {
 		const dropped: string[] = []
 		if (from !== undefined && takes !== undefined && takes !== key) {
 			board.drawings.delete(takes)
+			board.items.delete(takes)
 			if (known) dropped.push(from)
 			else {
 				known = from
@@ -71,11 +230,28 @@ export class LiveBoard {
 			for (const [old, element] of board.drawings) {
 				if (board.drawings.size < MAX_DRAWINGS) break
 				board.drawings.delete(old)
+				board.items.delete(old)
 				dropped.push(element)
 			}
 			board.drawings.set(key, name)
 		}
-		const script = `(()=>{const b=document.getElementById('board');for(const d of ${JSON.stringify(dropped)})document.getElementById(d)?.remove();const m=${JSON.stringify(`<g id="${name}">${markup}</g>`)};const o=document.getElementById('${name}');if(o)${from === undefined ? 'o.outerHTML=m' : `o.innerHTML=${JSON.stringify(markup)}`};else b.insertAdjacentHTML('beforeend',m);return !!document.getElementById('${name}')})()`
+		const place = drawingPlace(drawing, picture, display.bounds)
+		const before = board.items.get(key)
+		const offset = before && before.place.kind === place?.kind ? before.offset : { x: 0, y: 0 }
+		if (place)
+			board.items.set(key, {
+				name,
+				place,
+				scale: {
+					x: picture.width / display.bounds.width,
+					y: picture.height / display.bounds.height,
+				},
+				offset,
+				revision: ++this.revision,
+			})
+		else board.items.delete(key)
+		const layer = drawing.kind === 'platter' ? 'panels' : 'board'
+		const script = `(()=>{const b=document.getElementById('${layer}');for(const d of ${JSON.stringify(dropped)})document.getElementById(d)?.remove();const m=${JSON.stringify(`<g id="${name}">${markup}</g>`)};const o=document.getElementById('${name}');if(o){if(o.parentNode!==b)b.appendChild(o);o.innerHTML=${JSON.stringify(markup)}}else b.insertAdjacentHTML('beforeend',m);const e=document.getElementById('${name}');if(e?.style)e.style.translate='${offsetStyle(offset)}';return !!e})()`
 		try {
 			if ((await board.window.webContents.executeJavaScript(script)) !== true) return false
 		} catch {
@@ -83,11 +259,58 @@ export class LiveBoard {
 			return false
 		}
 		if (!live()) return false
-		if (!board.window.isVisible()) {
-			board.window.showInactive()
-			board.window.setAlwaysOnTop(true, 'screen-saver')
-		}
+		this.show(board)
+		this.watch()
 		return board.window.isVisible()
+	}
+
+	/** Puts ink on the board, after what was put there before. True once it is all drawn. */
+	async ink(
+		display: Display,
+		ops: readonly InkOp[],
+		current: () => boolean = () => true,
+	): Promise<boolean> {
+		if (!ops.length) return true
+		if (!current()) return false
+		if (this.board && this.board.display !== display.id) this.clear()
+		this.board ??= this.open(display)
+		const board = this.board
+		if (!board || !(await board.ready)) return false
+		const live = () => this.board === board && !board.window.isDestroyed()
+		if (!live() || !current()) return false
+		// Strokes are drawn over time, which a window that is not shown would not keep.
+		this.show(board)
+		let timer: ReturnType<typeof setTimeout> | undefined
+		try {
+			const contents = board.window.webContents
+			if (!board.inkScript) {
+				board.inkScript = true
+				void contents.executeJavaScript(INK_SCRIPT).catch(() => {})
+			}
+			board.inked = true
+			const late = new Promise<false>((resolve) => {
+				timer = setTimeout(() => resolve(false), INK_TIMEOUT_MS)
+				timer.unref?.()
+			})
+			const done = await Promise.race([
+				contents.executeJavaScript(`window.__ink(${JSON.stringify(ops)})`),
+				board.closed,
+				late,
+			])
+			return done === true && live() && board.window.isVisible()
+		} catch {
+			if (live()) this.clear()
+			return false
+		} finally {
+			clearTimeout(timer)
+		}
+	}
+
+	/** Ends the strokes still being drawn. What is on the board stays. */
+	stopInk(): void {
+		const board = this.board
+		if (!board?.inkScript || board.window.isDestroyed()) return
+		void board.window.webContents.executeJavaScript('window.__stopInk?.()').catch(() => {})
 	}
 
 	/** Takes one drawing away, such as a label whose command was withdrawn. */
@@ -96,6 +319,8 @@ export class LiveBoard {
 		const name = board?.drawings.get(key)
 		if (!board || name === undefined) return
 		board.drawings.delete(key)
+		board.items.delete(key)
+		this.watch()
 		if (board.window.isDestroyed()) return
 		void board.window.webContents
 			.executeJavaScript(`document.getElementById(${JSON.stringify(name)})?.remove()`)
@@ -104,14 +329,308 @@ export class LiveBoard {
 			})
 	}
 
-	clear(): void {
+	/** Takes everything away, at once unless `animate` asks for the drawings to fade out, as when the
+	 * model clears them. */
+	clear(options?: { readonly animate?: boolean }): void {
+		if (!options?.animate) {
+			for (const window of this.leaving) if (!window.isDestroyed()) window.destroy()
+			this.leaving.clear()
+		}
 		const board = this.board
 		if (!board) return
 		this.board = undefined
+		this.unwatch()
 		board.stop()
 		screen.removeListener('display-removed', this.onDisplayChange)
 		screen.removeListener('display-metrics-changed', this.onDisplayChange)
-		if (!board.window.isDestroyed()) board.window.destroy()
+		const { window } = board
+		if (window.isDestroyed()) return
+		if (!options?.animate || !window.isVisible() || reducedMotion()) {
+			window.destroy()
+			return
+		}
+		this.leaving.add(window)
+		const gone = () => {
+			this.leaving.delete(window)
+			if (!window.isDestroyed()) window.destroy()
+		}
+		void window.webContents
+			.executeJavaScript(`window.__stopInk?.();document.body.classList.add('leaving')`)
+			.catch(gone)
+		setTimeout(gone, LEAVE_MS).unref?.()
+	}
+
+	/** The model's pointer was placed: what is under it now is what its next click is meant for. */
+	point(): void {
+		this.pointed = this.revision
+		this.used = undefined
+	}
+
+	/**
+	 * A click of the model's at a point of the screen. Undefined where no control is, so that the
+	 * click goes to what lies under the drawings. On a control it never does: a plain left click on
+	 * the close button closes the panel, and anything else is refused. `changed` says the panel is
+	 * not the one the model looked at.
+	 */
+	press(at: Point, plain: boolean): 'closed' | 'refused' | 'changed' | undefined {
+		if (this.used && inside(at, this.used)) return 'changed'
+		const shown = this.controls?.at
+		if (!shown) return
+		const close = { x: shown.x, y: shown.y, width: CONTROL_SIZE, height: CONTROL_SIZE }
+		const handle = { ...close, x: shown.x + CONTROL_SIZE + CONTROL_GAP }
+		if (inside(at, handle)) return 'refused'
+		if (!inside(at, close)) return
+		const item = this.board?.items.get(shown.key)
+		if (!item || item.revision > this.pointed) return 'changed'
+		if (!plain) return 'refused'
+		this.close(shown.key)
+		this.used = close
+		return 'closed'
+	}
+
+	private show(board: Board) {
+		if (board.window.isVisible()) return
+		board.window.showInactive()
+		board.window.setAlwaysOnTop(true, 'screen-saver')
+	}
+
+	private rect(item: Item): Rect {
+		const { place, offset } = item
+		return {
+			x: place.x + offset.x,
+			y: place.y + offset.y,
+			width: place.kind === 'platter' ? place.width : 0,
+			height: place.kind === 'platter' ? place.height : 0,
+		}
+	}
+
+	/** A panel and every label placed inside it. */
+	private group(board: Board, key: string): [string, Item][] {
+		const panel = board.items.get(key)
+		if (!panel) return []
+		const frame = this.rect(panel)
+		return [...board.items].filter(
+			([other, item]) =>
+				other === key || (item.place.kind === 'label' && inside(this.rect(item), frame)),
+		)
+	}
+
+	private close(key: string) {
+		const board = this.board
+		if (!board || board.window.isDestroyed()) return
+		const names: string[] = []
+		for (const [other, item] of this.group(board, key)) {
+			names.push(item.name)
+			board.items.delete(other)
+			board.drawings.delete(other)
+		}
+		this.revision++
+		this.hideControls()
+		this.watch()
+		// Its name is let go of at once, so that a new drawing does not land in the one that leaves.
+		const script = `(()=>{const still=matchMedia('(prefers-reduced-motion:reduce)').matches;for(const n of ${JSON.stringify(names)}){const e=document.getElementById(n);if(!e)continue;e.removeAttribute('id');e.classList.add('leaving');setTimeout(()=>e.remove(),still?0:${LEAVE_MS})}})()`
+		void board.window.webContents.executeJavaScript(script).catch(() => {
+			if (this.board === board) this.clear()
+		})
+	}
+
+	/** Reads the person's pointer while there is a panel they could close or move. */
+	private watch() {
+		const panels = [...(this.board?.items.values() ?? [])].some(
+			(item) => item.place.kind === 'platter',
+		)
+		if (!panels) {
+			this.unwatch()
+			return
+		}
+		if (this.hover) return
+		this.hover = setInterval(() => this.follow(), HOVER_MS)
+		this.hover.unref?.()
+	}
+
+	private unwatch() {
+		clearInterval(this.hover)
+		this.hover = undefined
+		this.endDrag(false)
+		const controls = this.controls
+		this.controls = undefined
+		this.used = undefined
+		if (controls && !controls.window.isDestroyed()) controls.window.destroy()
+	}
+
+	private cursor(): Point | undefined {
+		try {
+			return screen.getCursorScreenPoint()
+		} catch {
+			return
+		}
+	}
+
+	private follow() {
+		const board = this.board
+		if (!board || this.drag || this.controls?.pressed) return
+		const cursor = this.cursor()
+		if (!cursor) return
+		const local = { x: cursor.x - board.origin.x, y: cursor.y - board.origin.y }
+		const shown = this.controls?.at
+		// Over the controls they stay, wherever on the panel they sit.
+		if (
+			shown &&
+			board.items.has(shown.key) &&
+			inside(cursor, {
+				x: shown.x,
+				y: shown.y,
+				width: CONTROL_SIZE * 2 + CONTROL_GAP,
+				height: CONTROL_SIZE,
+			})
+		)
+			return
+		// The panel drawn last lies on top.
+		const over = [...board.items]
+			.reverse()
+			.find(([, item]) => item.place.kind === 'platter' && inside(local, this.rect(item)))
+		if (!over) return this.hideControls()
+		this.showControls(board, over[0], over[1])
+	}
+
+	private showControls(board: Board, key: string, item: Item) {
+		this.controls ??= this.openControls()
+		const controls = this.controls
+		if (!controls || controls.window.isDestroyed()) return
+		const frame = this.rect(item)
+		const width = CONTROL_SIZE * 2 + CONTROL_GAP
+		const keep = (value: number, size: number, limit: number) =>
+			Math.min(Math.max(value, 0), Math.max(limit - size, 0))
+		const x = Math.round(board.origin.x + keep(frame.x + CONTROL_INSET, width, board.size.width))
+		const y = Math.round(
+			board.origin.y + keep(frame.y + CONTROL_INSET, CONTROL_SIZE, board.size.height),
+		)
+		if (controls.at?.key === key && controls.at.x === x && controls.at.y === y) return
+		controls.at = { key, x, y }
+		controls.window.setBounds({ x, y, width, height: CONTROL_SIZE })
+		if (!controls.window.isVisible()) controls.window.showInactive()
+	}
+
+	private hideControls() {
+		const controls = this.controls
+		if (!controls?.at) return
+		controls.at = undefined
+		controls.pressed = undefined
+		if (!controls.window.isDestroyed()) controls.window.hide()
+	}
+
+	private openControls(): Controls | undefined {
+		let window: BrowserWindow
+		try {
+			window = new BrowserWindow({
+				...WINDOW,
+				width: CONTROL_SIZE * 2 + CONTROL_GAP,
+				height: CONTROL_SIZE,
+				// A panel of its own takes a click without bringing this app forward.
+				...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
+				acceptFirstMouse: true,
+				webPreferences: { ...webPreferences(), javascript: false },
+			})
+		} catch {
+			return
+		}
+		const controls: Controls = { window }
+		overlay(window, 1)
+		window.webContents.on('input-event', (_event, input) => {
+			if (this.controls !== controls) return
+			if (input.type === 'mouseDown') {
+				const { x, button } = input as Electron.MouseInputEvent
+				if (button !== 'left' || !controls.at) return
+				controls.pressed = x < CONTROL_SIZE + CONTROL_GAP / 2 ? 'close' : 'handle'
+				if (controls.pressed === 'handle') this.startDrag(controls.at.key)
+			} else if (input.type === 'mouseUp') {
+				const pressed = controls.pressed
+				controls.pressed = undefined
+				if (pressed === 'handle') return this.endDrag(true)
+				const { x, y } = input as Electron.MouseInputEvent
+				// Let go off the button, nothing happens, as with any button.
+				if (pressed === 'close' && controls.at && inside({ x, y }, CLOSE)) {
+					this.close(controls.at.key)
+					this.changed?.({ kind: 'closed' })
+				}
+			}
+		})
+		void window.loadURL(page(CONTROLS_PAGE)).catch(() => {
+			if (this.controls === controls) this.controls = undefined
+			if (!window.isDestroyed()) window.destroy()
+		})
+		return controls
+	}
+
+	private startDrag(key: string) {
+		const board = this.board
+		const from = this.cursor()
+		if (!board || !from) return
+		this.endDrag(false)
+		const timer = setInterval(() => this.dragStep(), DRAG_MS)
+		timer.unref?.()
+		this.drag = {
+			key,
+			from,
+			moving: new Map(this.group(board, key).map(([other, item]) => [other, { ...item.offset }])),
+			timer,
+			until: Date.now() + MAX_DRAG_MS,
+			moved: false,
+		}
+	}
+
+	private dragStep() {
+		const board = this.board
+		const drag = this.drag
+		if (!board || !drag) return
+		if (Date.now() > drag.until) return this.endDrag(true)
+		const cursor = this.cursor()
+		if (!cursor) return
+		const dx = Math.round(cursor.x - drag.from.x)
+		const dy = Math.round(cursor.y - drag.from.y)
+		if (!drag.moved && Math.hypot(dx, dy) < DRAG_FROM) return
+		drag.moved = true
+		const moved: [string, string][] = []
+		for (const [key, before] of drag.moving) {
+			const item = board.items.get(key)
+			if (!item) continue
+			const offset = { x: before.x + dx, y: before.y + dy }
+			if (offset.x === item.offset.x && offset.y === item.offset.y) continue
+			item.offset = offset
+			item.revision = ++this.revision
+			moved.push([item.name, offsetStyle(offset)])
+		}
+		if (!moved.length || board.window.isDestroyed()) return
+		const panel = board.items.get(drag.key)
+		if (panel) this.showControls(board, drag.key, panel)
+		void board.window.webContents
+			.executeJavaScript(
+				`for(const [n,t] of ${JSON.stringify(moved)}){const e=document.getElementById(n);if(e)e.style.translate=t}`,
+			)
+			.catch(() => {})
+	}
+
+	private endDrag(tell: boolean) {
+		const drag = this.drag
+		if (!drag) return
+		// The pointer may have gone on since it was last read.
+		if (tell) this.dragStep()
+		if (this.drag !== drag) return
+		this.drag = undefined
+		clearInterval(drag.timer)
+		if (this.controls) this.controls.pressed = undefined
+		const item = this.board?.items.get(drag.key)
+		if (!tell || !drag.moved || !item) return
+		const frame = this.rect(item)
+		const at = (x: number, y: number): [number, number] => [
+			Math.round(x * item.scale.x),
+			Math.round(y * item.scale.y),
+		]
+		this.changed?.({
+			kind: 'moved',
+			from: at(frame.x, frame.y),
+			to: at(frame.x + frame.width, frame.y + frame.height),
+		})
 	}
 
 	private onDisplayChange = (_event: unknown, display: Display): void => {
@@ -124,56 +643,42 @@ export class LiveBoard {
 		let window: BrowserWindow
 		try {
 			window = new BrowserWindow({
+				...WINDOW,
 				x,
 				y,
 				width,
 				height,
-				show: false,
-				frame: false,
-				transparent: true,
-				backgroundColor: '#00000000',
-				focusable: false,
-				resizable: false,
-				movable: false,
-				minimizable: false,
-				maximizable: false,
-				fullscreenable: false,
-				skipTaskbar: true,
-				hasShadow: false,
-				webPreferences: {
-					partition: 'control-ink',
-					contextIsolation: true,
-					nodeIntegration: false,
-					sandbox: true,
-					webSecurity: true,
-				},
+				webPreferences: webPreferences(),
 			})
 		} catch {
 			return
 		}
-		window.setAlwaysOnTop(true, 'screen-saver')
-		if (process.platform !== 'linux')
-			window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+		overlay(window, 0)
 		window.setIgnoreMouseEvents(true)
-		window.setContentProtection(true)
-		markProtectedByDefault(window)
-		window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-		window.webContents.on('will-navigate', (event) => event.preventDefault())
 		let settle!: (ready: boolean) => void
 		const ready = new Promise<boolean>((resolve) => {
 			settle = resolve
+		})
+		let close!: (value: false) => void
+		const closed = new Promise<false>((resolve) => {
+			close = resolve
 		})
 		const timer = setTimeout(() => dismiss(), LOAD_TIMEOUT_MS)
 		timer.unref?.()
 		const board: Board = {
 			window,
 			display: display.id,
+			origin: { x, y },
+			size: { width, height },
 			ready,
+			closed,
 			drawings: new Map(),
+			items: new Map(),
 			next: 1,
 			stop: () => {
 				clearTimeout(timer)
 				settle(false)
+				close(false)
 			},
 		}
 		const dismiss = () => {
@@ -185,7 +690,7 @@ export class LiveBoard {
 		screen.on('display-removed', this.onDisplayChange)
 		screen.on('display-metrics-changed', this.onDisplayChange)
 		void window
-			.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PAGE)}`)
+			.loadURL(page(boardPage(accent())))
 			.then(() => {
 				clearTimeout(timer)
 				settle(true)
@@ -194,3 +699,6 @@ export class LiveBoard {
 		return board
 	}
 }
+
+/** The close button inside the controls' own window. */
+const CLOSE: Rect = { x: 0, y: 0, width: CONTROL_SIZE, height: CONTROL_SIZE }

@@ -21,6 +21,7 @@ export const DRAWING_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 	'computer.arc',
 	'computer.polyline',
 	'computer.platter',
+	'computer.ink',
 	'computer.annotations.clear',
 ])
 
