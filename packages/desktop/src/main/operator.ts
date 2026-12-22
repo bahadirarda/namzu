@@ -11236,6 +11236,8 @@ export class Operator {
 	private readonly personWrote = new Set<string>()
 	/** When each conversation was last woken for its threads, to cap it. */
 	private readonly threadWakes = new Map<string, number[]>()
+	/** The news a reply about to start is for, written down if that reply does not come through. */
+	private readonly reportingNews = new Map<string, readonly ThreadNews[]>()
 	private readonly ownThreadNews = new ThreadNewsStore()
 	private threadLines(): ThreadNewsStore {
 		return this.options.threadNews ?? this.ownThreadNews
@@ -11306,6 +11308,7 @@ export class Operator {
 			return
 		}
 		this.threadWakes.set(id, [...wakes, Date.now()])
+		this.reportingNews.set(id, held)
 		this.startWorkWake(session)
 	}
 	/** Starts the turn that says which background commands finished: no message of the person's. */
@@ -11365,6 +11368,9 @@ export class Operator {
 			taken = [...shown, ...(this.heldThreadNews.get(session.view.id) ?? [])]
 			this.heldThreadNews.delete(session.view.id)
 			if (shown.length > 0) this.emitThreadLines(session)
+		} else if (prompt === WORK_WAKE_PREFIX) {
+			taken = this.reportingNews.get(session.view.id) ?? []
+			this.reportingNews.delete(session.view.id)
 		}
 		// A turn started for a finished workflow has no message of the person's to draw: it opens the
 		// turn and nothing else.
@@ -11667,10 +11673,12 @@ export class Operator {
 			const heldAtReply = this.heldThreadNews.get(session.view.id)?.length ?? 0
 			const stoppedByPerson = session.turn.stopRequested && !released
 			if (stoppedByPerson) this.personWrote.delete(session.view.id)
-			// A message that never reached the engine took nothing with it.
-			if (taken.length > 0 && !completed && !admitted) this.writeThreadLines(session, taken)
+			// A message that never reached the engine took nothing with it, and a report that failed
+			// or was stopped told nothing: the lines say what happened.
+			const untold = wake ? !completed || stoppedByPerson : !completed && !admitted
+			if (taken.length > 0 && untold) this.writeThreadLines(session, taken)
 			// A turn nobody typed carries the news too: once it ends, its lines have been read.
-			if (wake && completed && this.threadLines().take(session.view.id).length > 0)
+			if (wake && !untold && this.threadLines().take(session.view.id).length > 0)
 				this.emitThreadLines(session)
 			session.turn.setSendNowRelease(false)
 			session.turn.clearReceipts()
