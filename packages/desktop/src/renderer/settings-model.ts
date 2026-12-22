@@ -276,7 +276,11 @@ export function updateStatusView(state: UpdateState, checked = true): UpdateStat
 			}
 		case 'idle':
 			return {
-				text: checked ? 'Up to date.' : 'Not checked yet.',
+				text: state.rolledBack
+					? `Namzu ${state.rolledBack} didn’t start, so you still have this version.`
+					: checked
+						? 'Up to date.'
+						: 'Not checked yet.',
 				action: 'check',
 				canCheck: true,
 			}

@@ -14,6 +14,10 @@ export type UpdateBlocker =
 	| 'terminal-open'
 	/** A program Namzu works with is being updated. */
 	| 'program-update'
+	/** The microphone is on, or the control bar has work or voice under way. */
+	| 'voice-active'
+	/** A screen recording is running, or waits to be sent or discarded. */
+	| 'recording-open'
 
 /**
  * One state for every window. `ready` keeps the downloaded version; `waiting` is set only after
@@ -46,7 +50,13 @@ export type UpdateState =
 	  }
 	| { status: 'installing'; version: string; phase: 'preparing' | 'installing' | 'restarting' }
 	/** `step` says what failed; `asked` that the person was waiting for it. */
-	| { status: 'error'; message: string; step?: 'check' | 'download'; asked?: boolean }
+	| {
+			status: 'error'
+			message: string
+			step?: 'check' | 'download'
+			asked?: boolean
+			rolledBack?: string
+	  }
 
 /** What the person chose when they pressed Restart. */
 export interface UpdateInstallOptions {
@@ -97,9 +107,11 @@ export const updateBlockerText: Record<UpdateBlocker, string> = {
 	'dialog-open': 'A dialog is open',
 	'typing-unsaved': 'You are typing',
 	'computer-session': 'A Pal’s computer is open',
-	'unsaved-edits': 'Changes are not saved yet',
+	'unsaved-edits': 'Something is not sent or saved yet',
 	'terminal-open': 'A terminal you used is still open',
 	'program-update': 'A program is still updating',
+	'voice-active': 'Voice input is on',
+	'recording-open': 'A recording is not sent yet',
 }
 
 /** The one row a menu carries for updates: what it says, and what choosing it does. */

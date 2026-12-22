@@ -1,6 +1,7 @@
-import { CircleArrowUp, LoaderCircle } from 'lucide-react'
+import { CircleArrowUp, Clock, LoaderCircle, TriangleAlert } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { type CommandShortcuts, commandHint } from '../shared/commands.js'
+import type { UpdateInstallResult } from '../shared/update-protocol.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { pageEntries } from './extensions-model.js'
 import { openExtensionPage, useExtensionsSnapshot } from './extensions-store.js'
@@ -313,7 +314,15 @@ function UpdateRailButton({ update, onShow }: { update: UpdateControls; onShow?:
 			tooltip={pressed ? preparingRestart : badge.tooltip}
 			onClick={() => {
 				if (pressed) return
-				if (model.kind === 'ready') press(update.onRestart ?? update.onOpen)
+				if (model.kind === 'ready')
+					press(() => {
+						const answer = (update.onRestart ?? update.onOpen)()
+						// Something is in the way: the sidebar opens on what, and on Don't restart.
+						void Promise.resolve(answer).then((result) => {
+							if ((result as UpdateInstallResult | undefined)?.ok === false) onShow?.()
+						})
+						return answer
+					})
 				else if (model.kind === 'available') update.onDownload?.()
 				else onShow?.()
 			}}
@@ -321,8 +330,12 @@ function UpdateRailButton({ update, onShow }: { update: UpdateControls; onShow?:
 			<span className="rail-update-badge" data-update="true" aria-hidden="true">
 				{model.kind === 'downloading' || pressed ? (
 					<LoaderCircle className="animate-spin motion-reduce:animate-none" />
-				) : (
+				) : model.kind === 'waiting' ? (
+					<Clock />
+				) : model.kind === 'available' || model.kind === 'ready' ? (
 					<CircleArrowUp />
+				) : (
+					<TriangleAlert />
 				)}
 			</span>
 		</RailButton>

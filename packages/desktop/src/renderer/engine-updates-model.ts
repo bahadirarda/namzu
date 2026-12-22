@@ -1,4 +1,4 @@
-import { compareVersions } from '../shared/engine-update-protocol.js'
+import { isProgramBehind } from '../shared/engine-update-protocol.js'
 import type {
 	EngineCheckFailure,
 	EngineUpdateId,
@@ -102,6 +102,16 @@ function rowView(item: EngineUpdateItem, context: EngineRowContext): EngineRowVi
 	// The command line that comes with the app is behind the registry: the row says so and says how
 	// the newer one arrives. It offers nothing to press and names nothing to run: a number the
 	// registry returned is never a reason to install anything.
+	// Fetched and waiting is not "up to date": what runs is still the older one.
+	if (item.bundled && item.installed && item.downloaded)
+		return {
+			title,
+			versions: item.installed,
+			status: 'Downloaded, not running yet',
+			tone: 'neutral',
+			note: `Running ${item.installed}. ${item.downloaded} is downloaded and starts by itself.`,
+			busy: false,
+		}
 	if (item.bundled && item.installed && item.newerThanBundled)
 		return {
 			title,
@@ -217,18 +227,7 @@ export function engineCheckNote(
 
 /** The programs that are behind, in the order Settings lists them. */
 export function availableEngineUpdates(state: EngineUpdatesState | undefined): EngineUpdateItem[] {
-	return (state?.items ?? []).filter(isBehind)
-}
-
-/** A failed update leaves the program behind, so it still counts until the version moves. */
-function isBehind(item: EngineUpdateItem): boolean {
-	if (item.status === 'available') return true
-	return (
-		item.status === 'failed' &&
-		item.installed !== undefined &&
-		item.latest !== undefined &&
-		compareVersions(item.latest, item.installed) > 0
-	)
+	return (state?.items ?? []).filter(isProgramBehind)
 }
 
 export type EngineBadge = { visible: false } | { visible: true; label: string; tooltip: string }
@@ -271,7 +270,7 @@ export function engineUpdateNote(
 	engine: string,
 ): string | undefined {
 	const item = state?.items.find((candidate) => candidate.id === (engine as EngineUpdateId))
-	if (!item || !isBehind(item)) return undefined
+	if (!item || !isProgramBehind(item)) return undefined
 	return item.latest ? `Update available (${item.latest})` : 'Update available'
 }
 

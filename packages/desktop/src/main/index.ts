@@ -48,6 +48,7 @@ import { VIEWER_SCHEME } from '../shared/document-preview-protocol.js'
 import type { DocumentRuntimeRequest } from '../shared/document-runtime-protocol.js'
 import { UNAVAILABLE_ENGINE_VIEW } from '../shared/engine-delivery-protocol.js'
 import {
+	isProgramBehind,
 	readEngineInstallRequest,
 	readEngineUpdateRequest,
 } from '../shared/engine-update-protocol.js'
@@ -367,7 +368,11 @@ import {
 	windowsSurvivorList,
 	writeUpdateAttempt,
 } from './update-attempt.js'
-import { type ProgramsCheckAnswer, updateCheckDialog } from './update-check-dialog.js'
+import {
+	type ProgramsCheckAnswer,
+	appCheckAnswer,
+	updateCheckDialog,
+} from './update-check-dialog.js'
 import { BUILT_IN_FEED_BASE, feedBaseFromAppUpdate } from './update-feed.js'
 import { recoverCutShortSwap, scheduleLeftoverSweep } from './update-gc.js'
 import { startUpdater } from './update-handover.js'
@@ -1480,6 +1485,7 @@ const sleepLookEveryMs = Math.max(
 
 /** Whether a project has a terminal tab; set once the terminals exist, which need the operator first. */
 let terminalTabsOpen: (projectId: string) => boolean = () => false
+let terminalTabsInUse: (projectId?: string) => boolean = () => false
 
 const operator = new Operator(
 	command,
@@ -1593,6 +1599,7 @@ const operator = new Operator(
 		},
 		autoReconnect: true,
 		terminalsOpen: (projectId: string): boolean => terminalTabsOpen(projectId),
+		terminalsInUse: (projectId?: string): boolean => terminalTabsInUse(projectId),
 		threadWorkChanged: () => sleepGuard.update(),
 		scheduledRunsWorking: () => scheduledRunsWorking,
 		threadNews: new ThreadNewsStore(join(app.getPath('userData'), 'thread-news.json'), (error) =>
@@ -2161,16 +2168,31 @@ function lookAtScheduledRuns(): Promise<void> {
 			})
 	})
 }
+/** What a restart is decided on: the scheduler's runs and the projects' threads, asked now. */
+async function lookBeforeRestart(): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	// An engine that is slow to answer is not waited for: what it said last stands.
+	const threads = Promise.race([
+		operator.refreshThreadWork(),
+		new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, 3_000)
+		}),
+	]).finally(() => clearTimeout(timer))
+	await Promise.all([lookAtScheduledRuns(), threads])
+}
 async function countScheduledRuns(jobs: readonly ScheduleJobSummaryAnswer[] | null) {
 	// The scheduler could not be read: the last count stands. Zero would claim that nothing runs.
 	if (!jobs) return
 	let working = jobs.filter((job) => job.activeRun?.status === 'running').length
-	// A run recorded as working with no scheduler alive is a record nobody has closed yet.
+	// A run recorded as working with no scheduler alive is a record nobody has closed yet. Only an
+	// answer can say that: without one the run stays counted, and whose it is stays as last known.
 	if (working > 0) {
 		// The app's own scheduler counts as much as the background service does.
 		const service = await operator.scheduleService().catch(() => null)
-		if (service?.status !== 'running' && !service?.scheduling) working = 0
-		scheduledRunsOwn = service?.status !== 'running'
+		if (service) {
+			if (service.status !== 'running' && !service.scheduling) working = 0
+			scheduledRunsOwn = service.status !== 'running'
+		}
 	}
 	if (working === scheduledRunsWorking) return
 	scheduledRunsWorking = working
@@ -2626,6 +2648,7 @@ const terminals = new TerminalHub({
 	onEnd: (info) => void engineUpdates.terminalEnded(info),
 })
 terminalTabsOpen = (projectId) => terminals.list().some((tab) => tab.projectId === projectId)
+terminalTabsInUse = (projectId) => terminals.inUse(projectId)
 const dataFolders = (): Record<DataFolderKind, string> => ({
 	app: app.getPath('userData'),
 	namzu: namzuHome(),
@@ -3780,8 +3803,8 @@ function register(): void {
 	handle('downloadUpdate', () => updates.download(true))
 	handle('checkForUpdate', () => updates.check())
 	// Answered by a dialog of its own, so the window does not wait for it to close.
-	handle('checkForUpdateByHand', () => {
-		void askAboutUpdates()
+	handleWindow('checkForUpdateByHand', ({ window }) => {
+		void askAboutUpdates(window)
 	})
 	handle('installUpdate', (options?: unknown) =>
 		updates.install({
@@ -5392,7 +5415,8 @@ const rolledBackAttempt =
 	lastUpdateOutcome === 'failed' &&
 	lastUpdateAttempt !== undefined &&
 	layoutRuntime?.failedVersions().includes(lastUpdateAttempt.to) === true
-if (rolledBackAttempt) clearUpdateAttempt(updateAttemptDir)
+if (rolledBackAttempt && !clearUpdateAttempt(updateAttemptDir))
+	diagnostics.record('update_failed', { operation: 'installUpdate' })
 // Who kept the last switch from happening: the app's own finding, or the launcher's note.
 const lastHolders: Holder[] =
 	lastUpdateAttempt?.holders ??
@@ -5450,15 +5474,21 @@ async function checkPrograms(): Promise<ProgramsCheckAnswer> {
 	}
 	const { items, checkFailure } = engineUpdates.state()
 	return {
-		behind: items.filter((item) => item.status === 'available').map((item) => item.name),
+		behind: items.filter(isProgramBehind).map((item) => item.name),
+		// A program that was found but whose version could not be read was not checked either.
 		unchecked:
 			checkFailure !== undefined ||
-			items.some((item) => item.status === 'unknown' && item.installed !== undefined),
+			items.some((item) => item.status === 'unknown' && !item.missing),
 	}
 }
 let askingAboutUpdates: Promise<void> | undefined
+/** The window the latest check by hand was asked from, and the wake for a wait on it. */
+let updateAsker: BrowserWindow | undefined
+let wakeUpdateAsker: (() => void) | undefined
 /** "Check for updates" from a menu: looks, then answers in a dialog of the system's own. */
-function askAboutUpdates(): Promise<void> {
+function askAboutUpdates(from?: BrowserWindow): Promise<void> {
+	updateAsker = from ?? BrowserWindow.getFocusedWindow() ?? undefined
+	wakeUpdateAsker?.()
 	askingAboutUpdates ??= answerAboutUpdates()
 		.catch((error: unknown) =>
 			diagnostics.record('ipc_failed', { operation: 'checkForUpdateByHand', error }),
@@ -5468,30 +5498,59 @@ function askAboutUpdates(): Promise<void> {
 		})
 	return askingAboutUpdates
 }
+/**
+ * The window to answer in, once the person is not at work in another of ours: a modal box must not
+ * take the keyboard from an approval or a question they went on to answer elsewhere.
+ */
+async function updateAnswerWindow(): Promise<BrowserWindow | undefined> {
+	for (;;) {
+		const asker = updateAsker && !updateAsker.isDestroyed() ? updateAsker : undefined
+		const focused = BrowserWindow.getFocusedWindow()
+		if (!asker || !focused || focused === asker) return asker
+		await new Promise<void>((resolve) => {
+			const wake = () => {
+				wakeUpdateAsker = undefined
+				app.removeListener('browser-window-focus', wake)
+				asker.removeListener('closed', wake)
+				resolve()
+			}
+			wakeUpdateAsker = wake
+			app.on('browser-window-focus', wake)
+			asker.on('closed', wake)
+		})
+	}
+}
 async function answerAboutUpdates(): Promise<void> {
 	// The engine keeps itself current: it is asked to look, and reports nothing here.
 	void engineDelivery?.check().catch(() => undefined)
-	const [found, programs] = await Promise.all([updates.checkByHand(), checkPrograms()])
-	const model = updateCheckDialog({ app: found, programs }, app.getVersion())
+	const [, programs] = await Promise.all([updates.checkByHand(), checkPrograms()])
+	const parent = await updateAnswerWindow()
+	// Read now: a download the check started may have finished or failed while the programs answered.
+	const model = updateCheckDialog(
+		{ app: appCheckAnswer(updates.state), programs },
+		app.getVersion(),
+	)
 	if (!model) return
+	const primary = model.buttons[0]?.choice
 	const options: Electron.MessageBoxOptions = {
 		type: 'info',
 		title: brandName(),
 		message: brandWords(model.message),
 		detail: brandWords(model.detail),
 		buttons: model.buttons.map((button) => button.label),
-		defaultId: 0,
+		// An Enter meant for something else must not start a download or a restart.
+		defaultId: primary === 'download' || primary === 'restart' ? model.cancel : 0,
 		cancelId: model.cancel,
 		noLink: true,
 	}
-	const parent = BrowserWindow.getFocusedWindow()
 	const { response } = parent
 		? await dialog.showMessageBox(parent, options)
 		: await dialog.showMessageBox(options)
 	const choice = model.buttons[response]?.choice
+	// Each choice does nothing once the state it was offered for has passed.
 	if (choice === 'download') void updates.download(true)
 	else if (choice === 'restart') void updates.install()
-	else if (choice === 'keep-running') updates.cancel()
+	else if (choice === 'keep-running' && updates.state.status === 'ready') updates.cancel()
 	else if (choice === 'programs') openUpdateSettings()
 }
 /** Settings on the update page, in the window in front; a window is opened when there is none. */
@@ -5517,7 +5576,7 @@ function openUpdateSettings(): void {
 }
 /** What the menu's update row says now; the menu is rebuilt only when that changes. */
 let updateMenuLabel: string | undefined
-const updates = new UpdateController({
+const updates: UpdateController = new UpdateController({
 	// Required lazily: a development install carries no updater package, and only an enabled updater needs it.
 	updater: () =>
 		layoutRuntime
@@ -5545,16 +5604,22 @@ const updates = new UpdateController({
 		)
 		if (removed > 0) diagnostics.record('update_cache_cleared', { count: removed })
 	},
-	refreshBlockers: lookAtScheduledRuns,
+	refreshBlockers: lookBeforeRestart,
 	mainBlockers: () => {
 		// A closed window can no longer be busy.
 		updates.retainWindows(windows.entries().map(([id]) => id))
 		return [
 			...operator.updateBlockers(),
 			...(terminals.inUse() ? (['terminal-open'] as const) : []),
-			...(engineUpdates.state().items.some((item) => item.status === 'updating')
-				? (['program-update'] as const)
+			...(engineUpdates.busy ? (['program-update'] as const) : []),
+			// A scheduled run waiting for an answer holds its card, and what is written on it.
+			...(waitingRuns.length > 0 ? (['permission-pending'] as const) : []),
+			...(controlBarRunning || windows.entries().some(([id]) => voiceInput.has(id))
+				? (['voice-active'] as const)
 				: []),
+			...(recording.holdsRecording ? (['recording-open'] as const) : []),
+			// Quick Entry saves nothing: it holds while it is open and until a window has its line.
+			...(quickEntryWindow || pendingEntries.hasLines ? (['typing-unsaved'] as const) : []),
 		]
 	},
 	shutdown: () => shutdown(true),
@@ -5601,13 +5666,20 @@ const updates = new UpdateController({
 						: lastHolders.length > 0
 							? {
 									message: blockedMessage(lastHolders),
-									...(canCloseCopies(lastHolders) ? { closable: true } : {}),
+									...(canCloseCopies(lastHolders)
+										? {
+												closable: true,
+												copies: lastHolders
+													.filter((holder) => holder.role === 'copy')
+													.map((holder) => holder.pid),
+											}
+										: {}),
 								}
 							: {}),
 				}
 			: undefined,
 	quiesce: layoutRuntime
-		? async ({ closeCopies }) => {
+		? async ({ closeCopies, covered }) => {
 				const began = Date.now()
 				const installRoot = layoutRuntime.layout.root
 				// From here until the launcher has started the app again, the background service of
@@ -5622,6 +5694,7 @@ const updates = new UpdateController({
 					sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
 					record: (line) => diagnostics.record('update_handover', { detail: line }),
 					closeCopies,
+					...(covered ? { covered: new Set(covered) } : {}),
 					// Before anything is ended: an app ended mid-step must still leave a note that
 					// says the service was on.
 					onServiceSeen: () =>
@@ -5734,6 +5807,8 @@ const updates = new UpdateController({
 							parse: 'update-parse',
 							verify: 'update-verify',
 							'no-feed': 'update-no-feed',
+							access: 'update-access',
+							space: 'update-space',
 							other: 'update-other',
 						} as const
 					)[updateFailureClass(details?.error).kind],
@@ -5800,7 +5875,7 @@ const documentRuntime = new DocumentRuntimeKeeper({
 	env: process.env,
 	envDir: join(app.getPath('userData'), 'python-env'),
 })
-const engineUpdates = new EngineUpdates({
+const engineUpdates: EngineUpdates = new EngineUpdates({
 	platform: process.platform,
 	install: {
 		platform: process.platform,
@@ -5832,6 +5907,7 @@ const engineUpdates = new EngineUpdates({
 		return id === 'namzu-cli' ? installed?.commandLine : installed?.engine
 	},
 	engineUpdatesItself: () => engineDelivery?.active ?? false,
+	closing: () => quitting || updates.state.status === 'installing',
 	appCanUpdate: () => appCanUpdate,
 	...(process.platform === 'win32' ? { commandPrompt: process.env.ComSpec ?? 'cmd.exe' } : {}),
 	cache: engineUpdateCacheFile(join(app.getPath('userData'), 'engine-updates.json'), (error) =>
@@ -5937,7 +6013,7 @@ const engineSwitcher: EngineSwitcher | undefined = engineDelivery
 			busy: async () =>
 				palComputerSetup.isRunning() ||
 				updates.state.status === 'downloading' ||
-				engineUpdates.state().items.some((item) => item.status === 'updating') ||
+				engineUpdates.busy ||
 				operator.engineSwitchBlocked() ||
 				(await operator.engineSwitchRunning()).length > 0,
 			restart: (version, options) =>

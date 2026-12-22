@@ -58,7 +58,7 @@ export type UpdateCheckChoice = 'download' | 'restart' | 'keep-running' | 'progr
 export interface UpdateCheckDialog {
 	message: string
 	detail: string
-	/** In the order they are drawn; the first is the default. */
+	/** In the order they are drawn. */
 	buttons: { label: string; choice: UpdateCheckChoice }[]
 	/** The button Escape presses. */
 	cancel: number
@@ -136,7 +136,7 @@ export function updateCheckDialog(
 				? dialog(
 						'Update didn’t finish',
 						app.error,
-						{ label: 'Try again', choice: 'restart' },
+						{ label: 'Try again and restart', choice: 'restart' },
 						'Not now',
 					)
 				: dialog(

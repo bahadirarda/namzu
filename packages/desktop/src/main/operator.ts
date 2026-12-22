@@ -1135,6 +1135,8 @@ export class Operator {
 			autoReconnect?: boolean
 			/** Whether a terminal tab of the project is open: its shell lives in the engine, so the engine stays awake. */
 			terminalsOpen?: (projectId: string) => boolean
+			/** Whether a used terminal is running, in one project or anywhere: its engine is not restarted. */
+			terminalsInUse?: (projectId?: string) => boolean
 			/** The number of threads at work in some project changed. */
 			threadWorkChanged?: () => void
 			/** Scheduled runs at work now; they run in their own processes, so no conversation has them. */
@@ -6059,13 +6061,23 @@ export class Operator {
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
 		if (!project.client.supportsSideChat())
 			throw new ExpectedHostAnswer('Update Namzu to use temporary side chats.')
-		const result = await project.client.request(
-			'namzu/side-chat/ask',
-			{ ...request, sessionId: session.runtimeSessionId },
-			50_000,
-		)
-		return typeof result === 'string' ? result : null
+		const { id } = project.view
+		this.askingSide.set(id, (this.askingSide.get(id) ?? 0) + 1)
+		try {
+			const result = await project.client.request(
+				'namzu/side-chat/ask',
+				{ ...request, sessionId: session.runtimeSessionId },
+				50_000,
+			)
+			return typeof result === 'string' ? result : null
+		} finally {
+			const left = (this.askingSide.get(id) ?? 1) - 1
+			if (left > 0) this.askingSide.set(id, left)
+			else this.askingSide.delete(id)
+		}
 	}
+	/** Side chat questions waiting for their answer, by project. */
+	private readonly askingSide = new Map<string, number>()
 
 	async cancelSideChat(sessionId: string, requestId: string): Promise<void> {
 		const session = this.conversations.get(sessionId)
@@ -9066,11 +9078,13 @@ export class Operator {
 			return
 		this.openingThreads.add(sessionId)
 		try {
-			const listed = (await session.client.request('namzu/agents/list', {
-				sessionId: session.runtimeSessionId,
-			})) as { live?: { thread?: unknown; status?: unknown }[] }
-			if (listed.live?.some((row) => row.thread === true && row.status === 'queued'))
-				await this.openThreads(session)
+			await this.holdThreadWork(project.view.id, async () => {
+				const listed = (await session.client.request('namzu/agents/list', {
+					sessionId: session.runtimeSessionId,
+				})) as { live?: { thread?: unknown; status?: unknown }[] }
+				if (listed.live?.some((row) => row.thread === true && row.status === 'queued'))
+					await this.openThreads(session)
+			})
 		} catch (error) {
 			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/threads/open', error })
 		} finally {
@@ -9263,6 +9277,8 @@ export class Operator {
 		)
 			found.push('background work')
 		if (this.threadsAtWorkTotal() > 0) found.push('threads of a project')
+		if (this.askingSide.size > 0) found.push('a side chat')
+		if (this.options.terminalsInUse?.()) found.push('a terminal you used')
 		for (const name of await this.runningScheduledTasks())
 			found.push(`the scheduled task “${name}”`)
 		return found
@@ -9305,7 +9321,10 @@ export class Operator {
 				((await this.threadsNow(project)) > 0 ||
 					sessions.some(
 						(s) => s.running || !!s.admitting || s.permissions.size > 0 || s.queue.length,
-					))
+					) ||
+					// Asked after the wait above, right before the engine and its terminals are closed.
+					this.askingSide.has(id) ||
+					this.options.terminalsInUse?.(id))
 			) {
 				skipped++
 				continue
@@ -12243,7 +12262,8 @@ export class Operator {
 			// A reply of a project chat may have started threads, or ended the last of them.
 			if (session.view.overview) {
 				const owner = this.projects.get(session.view.projectId)
-				if (owner) void this.threadsNow(owner)
+				// Counted until it has answered, so nothing that ends threads slips in before it has.
+				if (owner) void this.holdThreadWork(owner.view.id, () => this.threadsNow(owner))
 			}
 			if (session.turn.releaseAdmission(settlement)) {
 				// Release and hand off in one synchronous span; new admission cannot
@@ -13462,20 +13482,29 @@ export class Operator {
 	private async admitThreadWork<T>(session: Conversation, run: () => Promise<T>): Promise<T> {
 		if (!session.view.overview) return run()
 		const id = session.view.projectId
-		this.threadAdmissions.set(id, (this.threadAdmissions.get(id) ?? 0) + 1)
 		let accepted = false
+		return this.holdThreadWork(id, async () => {
+			try {
+				const result = await run()
+				accepted = true
+				return result
+			} finally {
+				const project = this.projects.get(id)
+				// Work the engine took stays counted until it has answered for it: the watch keeps asking
+				// a project that has a count.
+				if (project)
+					await this.readThreadWork(project).catch(() => {
+						if (accepted) this.noteThreadWork(id, Math.max(1, this.threadWork.get(id) ?? 0))
+					})
+			}
+		})
+	}
+	/** One more thread counted as at work in this project while `run` is under way. */
+	private async holdThreadWork<T>(id: string, run: () => Promise<T>): Promise<T> {
+		this.threadAdmissions.set(id, (this.threadAdmissions.get(id) ?? 0) + 1)
 		try {
-			const result = await run()
-			accepted = true
-			return result
+			return await run()
 		} finally {
-			const project = this.projects.get(id)
-			// Work the engine took stays counted until it has answered for it: the watch keeps asking
-			// a project that has a count.
-			if (project)
-				await this.readThreadWork(project).catch(() => {
-					if (accepted) this.noteThreadWork(id, Math.max(1, this.threadWork.get(id) ?? 0))
-				})
 			const left = (this.threadAdmissions.get(id) ?? 1) - 1
 			if (left > 0) this.threadAdmissions.set(id, left)
 			else this.threadAdmissions.delete(id)

@@ -27,6 +27,11 @@ export class PendingQueue {
 		return true
 	}
 
+	/** A line typed into Quick Entry that no window has taken yet. */
+	get hasLines(): boolean {
+		return this.lines.length > 0
+	}
+
 	addVoice(): void {
 		this.voice = true
 	}

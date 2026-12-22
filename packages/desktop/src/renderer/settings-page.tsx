@@ -11,7 +11,7 @@ import {
 	SquareTerminal,
 	Wrench,
 } from 'lucide-react'
-import { CircleArrowUp } from 'lucide-react'
+import { TimerOff } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { CODE_FONT_SIZE_DEFAULT, type CodeThemeKey } from '../shared/code-themes.js'
 import { type OsState, meteredLine, trayName } from '../shared/os-state.js'
@@ -579,6 +579,11 @@ function SettingsDialogLayout({
 		update?.state.status === 'ready' &&
 		update.state.waiting !== undefined &&
 		(props.section !== 'desktop' || searching)
+	// Taking it back removes the foot and the control that was pressed: the focus stays in Settings.
+	const cancelFromFoot = () => {
+		update?.onCancel?.()
+		document.getElementById('settings-content')?.focus()
+	}
 	return (
 		<div className="settings-dialog-body">
 			<aside className="settings-dialog-nav" aria-label="Settings navigation">
@@ -593,25 +598,21 @@ function SettingsDialogLayout({
 				{waitingElsewhere && update && (
 					<div className="settings-update-foot">
 						<UpdateNotice
-							controls={update}
+							controls={{ ...update, onCancel: cancelFromFoot }}
 							inSettings
 							onFocusLost={() => document.getElementById('settings-content')?.focus()}
 						/>
-						{/* The icon-only column has no room for the row: one button leads to the block. */}
+						{/* The icon-only column has no room for the row: one button takes the restart back.
+						    Going to the update page instead would end what holds it, this dialog. */}
 						<Button
 							variant="ghost-muted"
 							size="icon"
 							className="settings-update-foot-button"
-							aria-label="Update waiting. Open Desktop app"
-							title="Update waiting"
-							onClick={() => {
-								setQuery('')
-								props.onSection('desktop', 'version')
-							}}
+							aria-label="Don’t restart"
+							title="Update waiting. Don’t restart"
+							onClick={cancelFromFoot}
 						>
-							<span className="rail-update-badge" data-update="true" aria-hidden="true">
-								<CircleArrowUp />
-							</span>
+							<TimerOff aria-hidden="true" />
 						</Button>
 					</div>
 				)}
@@ -2213,7 +2214,7 @@ function UpdateStatusBlock({
 			: update && action === 'restart'
 				? { label: 'Restart to update', run: () => press(update.onRestart ?? update.onOpen) }
 				: update && action === 'retry'
-					? { label: 'Try again', run: () => press(update.onRetry ?? update.onRestart) }
+					? { label: 'Try again and restart', run: () => press(update.onRetry ?? update.onRestart) }
 					: update && action === 'cancel'
 						? { label: 'Don’t restart', run: () => update.onCancel?.() }
 						: undefined

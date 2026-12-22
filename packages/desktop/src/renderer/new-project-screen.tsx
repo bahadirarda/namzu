@@ -95,7 +95,13 @@ export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectS
 	const [failure, setFailure] = useState('')
 	const [folderFailure, setFolderFailure] = useState('')
 	const [dragging, setDragging] = useState(false)
-	useUnsavedWork(name.trim() !== '' || brief.trim() !== '')
+	useUnsavedWork(
+		name.trim() !== '' ||
+			brief.trim() !== '' ||
+			folders.added.length > 0 ||
+			folders.asking.length > 0 ||
+			icon !== undefined,
+	)
 	const field = useRef<HTMLInputElement>(null)
 	const inFlight = useRef(false)
 	const mounted = useRef(true)

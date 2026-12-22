@@ -456,6 +456,7 @@ import { Button } from './ui/button.js'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from './ui/empty.js'
 import { UndoDialog } from './undo-dialog.js'
 import { undoNotice } from './undo-model.js'
+import { useUnsavedWork } from './unsaved-work.js'
 import { UpdateAnnouncer } from './update-notice.js'
 import {
 	createLimitsRefresher,
@@ -7884,6 +7885,13 @@ export function App({
 	}
 
 	latestSend.current = send
+	// A message promised for when the connection is back, or still being handed over, is not yet
+	// anyone's but this window's. Emptying its box takes the promise back.
+	useUnsavedWork(
+		Object.values(sending).some(Boolean) ||
+			(heldSend !== undefined &&
+				(Boolean(drafts[heldSend]?.trim()) || attached.get(heldSend).length > 0)),
+	)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
 		const step = releaseHeld({ online, held: heldSend, draftOwner })
@@ -7900,6 +7908,7 @@ export function App({
 		stage: 'new' | 'creating' | 'fill' | 'send'
 	} | null>(null)
 	const quickQueue = useRef<string[]>([])
+	useUnsavedWork(quickEntry !== null)
 	const voiceRequested = useRef(false)
 	const voiceRef = useRef({ voice, listening, hasConversation: Boolean(sessionId) })
 	voiceRef.current = { voice, listening, hasConversation: Boolean(sessionId) }
@@ -7967,6 +7976,8 @@ export function App({
 		} else if (quickEntry.stage === 'fill') {
 			draftsRef.current[draftOwner] = quickEntry.text
 			setDrafts((all) => ({ ...all, [draftOwner]: quickEntry.text }))
+			// Saved like anything typed here: it stays if it cannot be sent.
+			void api?.saveDraft(draftOwner, quickEntry.text).catch(() => undefined)
 			setQuickEntry({ ...quickEntry, stage: 'send' })
 		} else if (draft === quickEntry.text) {
 			// A new conversation reads its saved choices and attachments for a moment; sending before
@@ -7985,6 +7996,7 @@ export function App({
 			void act(() => latestSend.current())
 		}
 	}, [
+		api,
 		quickEntry,
 		loading,
 		draft,

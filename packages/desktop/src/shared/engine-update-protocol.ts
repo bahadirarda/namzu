@@ -51,6 +51,8 @@ export interface EngineUpdateItem {
 	installing?: boolean
 	/** True for the bundled Namzu command line, which has no program of its own to update. */
 	bundled?: boolean
+	/** Only on the bundled command line: a newer one already on this computer that does not run yet. */
+	downloaded?: string
 	/** Updated since this app started: open conversations keep the old version until they restart. */
 	updated?: boolean
 	/**
@@ -179,6 +181,20 @@ export function compareVersions(a: string, b: string): number {
 	if (left[4] === undefined) return 1
 	if (right[4] === undefined) return -1
 	return left[4] < right[4] ? -1 : 1
+}
+
+/**
+ * A newer version is known and not installed. A failed update leaves the program behind, so it
+ * still counts until the version moves.
+ */
+export function isProgramBehind(item: EngineUpdateItem): boolean {
+	if (item.status === 'available') return true
+	return (
+		item.status === 'failed' &&
+		item.installed !== undefined &&
+		item.latest !== undefined &&
+		compareVersions(item.latest, item.installed) > 0
+	)
 }
 
 /** The engine the bundled command line carries: asked of the registry like the programs, but it has no row. */

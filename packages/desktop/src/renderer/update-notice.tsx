@@ -138,7 +138,8 @@ export function UpdateNotice({
 const actionLabel: Record<UpdateBannerAction, string> = {
 	restart: 'Restart to update',
 	download: 'Download update',
-	retry: 'Try again',
+	// Both restart once what they need is in hand, and say so.
+	retry: 'Try again and restart',
 	'close-copies': 'Close the other copy and update',
 	cancel: 'Don’t restart',
 	check: 'Try again',

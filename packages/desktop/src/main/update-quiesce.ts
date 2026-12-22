@@ -159,6 +159,8 @@ export interface QuiesceDeps {
 	onServiceSeen?: () => void
 	/** The person chose to close a second copy: it is ended with the rest. */
 	closeCopies?: boolean
+	/** The copies that choice was about; one opened since is left running and named. */
+	covered?: ReadonlySet<number>
 }
 
 export interface QuiesceResult {
@@ -215,7 +217,9 @@ export async function quiesceInstall(deps: QuiesceDeps): Promise<QuiesceResult> 
 	look()
 	// What this step ends: ours, and a second copy only on the person's word.
 	const targets = (): ClassifiedHolder[] =>
-		deps.closeCopies ? [...now.owned, ...now.foreign] : now.owned
+		deps.closeCopies
+			? [...now.owned, ...now.foreign.filter((h) => deps.covered?.has(h.pid) ?? true)]
+			: now.owned
 	const wait = async (limit: number, among: () => ClassifiedHolder[]): Promise<void> => {
 		let spent = 0
 		while (among().length > 0 && spent < limit) {

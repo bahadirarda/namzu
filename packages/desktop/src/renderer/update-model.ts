@@ -35,7 +35,8 @@ export function updateBadge(state: UpdateState): UpdateBadge {
 	return {
 		visible: true,
 		label: more ? `${model.text}. ${more}` : model.text,
-		tooltip: model.hover ?? model.text,
+		// The rail button shows no words of its own, so its tooltip says what a press does.
+		tooltip: model.hover ? `${model.text}. ${model.hover}` : model.text,
 	}
 }
 
@@ -78,9 +79,11 @@ const waitingFor: Record<UpdateBlocker, string> = {
 	'dialog-open': 'Restarts when you close the open dialog',
 	'typing-unsaved': 'Restarts when you stop typing',
 	'computer-session': 'Restarts when the computer view closes',
-	'unsaved-edits': 'Restarts when your unsaved changes are saved or discarded',
+	'unsaved-edits': 'Restarts when your unsent or unsaved work is finished or discarded',
 	'terminal-open': 'Restarts when you close the terminals you used',
 	'program-update': 'Restarts when the program update finishes',
+	'voice-active': 'Restarts when voice input ends',
+	'recording-open': 'Restarts when you send or discard the recording',
 }
 const blockerOrder: UpdateBlocker[] = [
 	'turn-running',
@@ -94,6 +97,8 @@ const blockerOrder: UpdateBlocker[] = [
 	'unsaved-edits',
 	'terminal-open',
 	'program-update',
+	'voice-active',
+	'recording-open',
 ]
 
 /**
@@ -151,6 +156,16 @@ const heldText: Record<'metered' | 'off', string> = {
 const versionName = (version: string | undefined) =>
 	version && version !== 'new' ? `Namzu ${version}` : 'A new version'
 
+function rolledBackNotice(version: string | undefined): UpdateBannerModel | undefined {
+	if (!version) return undefined
+	return {
+		kind: 'rolled-back',
+		text: 'Update didn’t start',
+		detail: `${versionName(version)} didn’t start, so you still have this version.`,
+		actions: ['dismiss'],
+	}
+}
+
 /**
  * The one notice about the app's own update, or nothing. Checking and downloading that the person
  * did not ask for draw nothing, and so does a failure of either.
@@ -161,13 +176,7 @@ export function updateBannerModel(
 ): UpdateBannerModel | undefined {
 	switch (state.status) {
 		case 'idle':
-			if (!state.rolledBack) return undefined
-			return {
-				kind: 'rolled-back',
-				text: 'Update didn’t start',
-				detail: `${versionName(state.rolledBack)} didn’t start, so you still have this version.`,
-				actions: ['dismiss'],
-			}
+			return rolledBackNotice(state.rolledBack)
 		case 'available':
 			return {
 				kind: 'available',
@@ -208,7 +217,8 @@ export function updateBannerModel(
 				actions: ['restart'],
 			}
 		case 'error':
-			if (state.step !== 'download' || !state.asked) return undefined
+			// A check that failed on its own does not take the unread line about a version away.
+			if (state.step !== 'download' || !state.asked) return rolledBackNotice(state.rolledBack)
 			return {
 				kind: 'download-failed',
 				text: 'Update didn’t download',

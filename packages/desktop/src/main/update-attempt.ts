@@ -76,8 +76,14 @@ export function readUpdateAttempt(dir: string): UpdateAttempt | undefined {
 	}
 }
 
-export function clearUpdateAttempt(dir: string): void {
-	rmSync(join(dir, updateAttemptFile), { force: true })
+/** Best effort: a record that is locked or not ours to remove must not keep the app from starting. */
+export function clearUpdateAttempt(dir: string): boolean {
+	try {
+		rmSync(join(dir, updateAttemptFile), { force: true })
+		return true
+	} catch {
+		return false
+	}
 }
 
 /** A record of a failed attempt older than this is told no more: the next check starts afresh. */

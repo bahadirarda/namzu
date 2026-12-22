@@ -77,7 +77,15 @@ export function updateFailureDetail(stage: unknown, error: unknown): string {
 }
 
 /** The class of an update failure, in fixed words for the log: never a URL, a path or a message. */
-export type UpdateFailureClass = 'network' | 'http' | 'parse' | 'verify' | 'no-feed' | 'other'
+export type UpdateFailureClass =
+	| 'network'
+	| 'http'
+	| 'parse'
+	| 'verify'
+	| 'no-feed'
+	| 'access'
+	| 'space'
+	| 'other'
 
 /**
  * Which kind of failure an update step ended in. The library and the layout updater both give a
@@ -96,6 +104,9 @@ export function updateFailureClass(error: unknown): { kind: UpdateFailureClass; 
 			? statusCode
 			: undefined
 	const text = typeof code === 'string' ? code : ''
+	// This computer's own refusals: the server answered, and trying the connection again changes nothing.
+	if (/^(EACCES|EPERM|EROFS|ERR_UPDATER_ACCESS)$/.test(text)) return { kind: 'access' }
+	if (/^(ENOSPC|ERR_UPDATER_NO_SPACE)$/.test(text)) return { kind: 'space' }
 	if (text === 'ERR_UPDATER_NO_FEED' || text === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND')
 		return { kind: 'no-feed', ...(status === undefined ? {} : { status }) }
 	if (text === 'ERR_UPDATER_FEED' || error instanceof SyntaxError) return { kind: 'parse' }
@@ -150,6 +161,10 @@ export function updateFailureMessage(error: unknown, step: 'check' | 'download')
 			return feedUnreachable
 		case 'verify':
 			return 'The download was damaged. Try again to download it afresh.'
+		case 'access':
+			return 'Namzu isn’t allowed to save the update. Check that you can change its folder, then try again.'
+		case 'space':
+			return 'There isn’t enough free disk space for the update. Free some space and try again.'
 		case 'other':
 			return step === 'check'
 				? 'Couldn’t check for updates. Try again.'
@@ -254,6 +269,10 @@ export const layoutApplyFailed = 'It will be tried again the next time Namzu sta
 export const downloadAgainFailed =
 	'Couldn’t download the update. Your version is unchanged. Try again.'
 
+/** Shown when the new copy could not be unpacked beside the installed one: nothing was stopped. */
+export const prepareFailed =
+	'Couldn’t prepare the update. Your version is unchanged. Check free disk space and that you can change the Namzu folder, then try again.'
+
 /** Shown when the installer ran after the app quit and the old version is still the one running. */
 export const installerLeftOldFiles =
 	'Your current version is unchanged. If it fails again, restart Windows first.'
@@ -292,7 +311,11 @@ export interface UpdateControllerOptions {
 	 * The versioned layout only: ends what the app owns of the install that would keep the
 	 * launcher from switching, and says what is left. Runs after the runtime stopped.
 	 */
-	quiesce?: (options: { closeCopies: boolean }) => Promise<{
+	quiesce?: (options: {
+		closeCopies: boolean
+		/** The other copies the person's word covers, by process number; no other one is closed. */
+		covered?: number[]
+	}) => Promise<{
 		holders: Holder[]
 		runsEnded?: number
 	}>
@@ -330,7 +353,7 @@ export interface UpdateControllerOptions {
 	 * The last hand-over that did not end in the new version: the installer ran after the app
 	 * quit and the old version is still the one running. The update is offered again.
 	 */
-	failedAttempt?: { to: string; message?: string; closable?: boolean }
+	failedAttempt?: { to: string; message?: string; closable?: boolean; copies?: number[] }
 	/** The last switch was to this version, which did not start: said once, until put away. */
 	rolledBack?: string
 	broadcast: (state: UpdateState) => void
@@ -364,7 +387,13 @@ export class UpdateController {
 	private asked = false
 	private idleTimer?: ReturnType<typeof setTimeout>
 	/** The restart the person asked for, kept until it happens or they take it back. */
-	private request?: { closeCopies: boolean }
+	private request?: { closeCopies: boolean; covered?: number[] }
+	/** The other copies the last refused switch named: what "Close the other copy" is about. */
+	private copies: number[] = []
+	/** Why the ready update did not finish: a restart asked for and taken back returns to it. */
+	private failure?: { error: string; closable?: boolean }
+	/** A download the person waited for failed: it stays said until a download succeeds. */
+	private downloadFailed = false
 	/** A restart is being prepared right now: a second one has nothing to add. */
 	private proceeding = false
 	private installing = false
@@ -401,6 +430,7 @@ export class UpdateController {
 		const failed = options.enabled ? options.failedAttempt : undefined
 		if (failed) {
 			this.needsFetch = true
+			this.copies = failed.copies ?? []
 			// The helper says why in its own line when it left one.
 			this.current = {
 				status: 'ready',
@@ -408,6 +438,7 @@ export class UpdateController {
 				error: failed.message ?? (options.layout ? layoutSwitchNotDone : installerLeftOldFiles),
 				...(failed.closable ? { closable: true } : {}),
 			}
+			this.noteFailure(this.current)
 			options.record('update_failed', { stage: 'install-after-quit' })
 		}
 	}
@@ -456,6 +487,7 @@ export class UpdateController {
 	private offer(version: string): void {
 		// Another version takes the place of the line about the one that did not start.
 		this.rolledBack = undefined
+		this.downloadFailed = false
 		const held = this.options.held?.()
 		this.set({ status: 'available', version, ...(held ? { held } : {}) })
 	}
@@ -509,14 +541,17 @@ export class UpdateController {
 			updater.setFeedURL(feed)
 		}
 		updater.on('checking-for-update', () => {
-			if (this.current.status === 'idle' && this.quiet) return
+			// A quiet check leaves what is on screen alone until it has an answer.
+			if (this.quiet) return
 			if (this.current.status === 'idle' || this.current.status === 'error')
 				this.set({ status: 'checking' })
 		})
 		updater.on('update-available', ((info: { version?: string }) => {
 			this.checked()
-			if (this.current.status !== 'checking' && this.current.status !== 'idle') return
-			if (this.autoDownload) this.downloading(0, 0, info?.version, this.asked)
+			const { status } = this.current
+			if (status !== 'checking' && status !== 'idle' && status !== 'error') return
+			if (this.autoDownload)
+				this.downloading(0, 0, info?.version, this.asked || this.downloadFailed)
 			else this.offer(info?.version ?? 'new')
 		}) as never)
 		updater.on('update-not-available', () => {
@@ -526,7 +561,9 @@ export class UpdateController {
 			} catch {
 				// Housekeeping never disturbs the update state.
 			}
-			if (this.current.status === 'checking') this.set({ status: 'idle' })
+			this.downloadFailed = false
+			if (this.current.status === 'checking' || this.current.status === 'error')
+				this.set({ status: 'idle' })
 		})
 		updater.on('download-progress', ((progress: {
 			percent?: number
@@ -547,6 +584,8 @@ export class UpdateController {
 			this.fetchedVersion = version
 			this.downloadedFile = info.downloadedFile
 			this.staged = false
+			this.failure = undefined
+			this.downloadFailed = false
 			// "Ready" is announced only once the copy is unpacked, so Restart is instant whenever it
 			// is offered. While it unpacks the state stays a quiet, finished download.
 			if (this.willStage(version, info.downloadedFile)) {
@@ -690,7 +729,10 @@ export class UpdateController {
 		if (this.proceeding || this.installing) return { ok: true }
 		if (this.current.status !== 'ready')
 			return { ok: false, error: 'No update is ready to install.' }
-		this.request = { closeCopies: options.closeCopies === true }
+		this.request =
+			options.closeCopies === true
+				? { closeCopies: true, covered: [...this.copies] }
+				: { closeCopies: false }
 		return this.proceed()
 	}
 
@@ -712,24 +754,26 @@ export class UpdateController {
 				const fetched = await this.fetchAgain(version)
 				if (fetched === undefined) {
 					this.request = undefined
-					return { ok: false, error: downloadAgainFailed }
+					return { ok: false, error: this.failure?.error ?? downloadAgainFailed }
 				}
 				version = fetched
 				if (!this.request) return this.takenBack()
 			}
-			if (this.options.layout) {
-				// A copy still being unpacked is finished first: switching before it is whole would only fail.
-				if (this.stagePromise) await this.stagePromise
-				// A copy that is not unpacked (the first unpacking failed or never ran) is tried again now;
-				// without this, Try again could only repeat the same refusal.
-				if (!this.staged) await this.stageDownloaded(version)
+			// A copy still being unpacked is finished first: switching, or running the installer beside
+			// the one that is staging, would only fail.
+			if (this.stagePromise) await this.stagePromise
+			// The versioned layout has no installer to fall back on. A copy that is not unpacked (the
+			// first unpacking failed or never ran) is tried again now, and without it nothing is stopped.
+			if (this.options.layout && !this.staged) {
+				await this.stageDownloaded(version)
+				if (!this.staged && this.options.stage) return this.notPrepared(version)
 			}
 			// Fetching and unpacking take a while, and work may have begun meanwhile.
 			const began = await this.heldBack()
 			if (began) return began
 			const request = this.request
 			if (!request || this.readyVersion() !== version) return this.takenBack()
-			return await this.perform(version, request.closeCopies)
+			return await this.perform(version, request)
 		} finally {
 			this.proceeding = false
 		}
@@ -737,6 +781,15 @@ export class UpdateController {
 
 	private readyVersion(): string | undefined {
 		return this.current.status === 'ready' ? this.current.version : undefined
+	}
+
+	/** The unpacking failed: it is said, and the next try downloads the removed archive again. */
+	private notPrepared(version: string): UpdateInstallResult {
+		if (!this.request || this.readyVersion() !== version) return this.takenBack()
+		this.request = undefined
+		this.needsFetch = true
+		this.set({ status: 'ready', version, error: prepareFailed })
+		return { ok: false, error: prepareFailed }
 	}
 
 	private takenBack(): UpdateInstallResult {
@@ -781,7 +834,10 @@ export class UpdateController {
 		try {
 			await updater.checkForUpdates()
 			await updater.downloadUpdate()
+			// Not announced as ready while it is still being unpacked.
+			if (this.stagePromise) await this.stagePromise
 			this.needsFetch = false
+			this.failure = undefined
 			// The feed may name a newer version than the failed attempt did (the app was updated
 			// again while the old attempt sat there): the copy that was just fetched is the one to
 			// switch to, not the version the failure record remembers.
@@ -790,7 +846,15 @@ export class UpdateController {
 			return fetched
 		} catch (error) {
 			this.options.record('update_failed', { stage: 'download', error })
-			this.set({ status: 'ready', version, error: downloadAgainFailed })
+			const { kind } = updateFailureClass(error)
+			this.set({
+				status: 'ready',
+				version,
+				error:
+					kind === 'access' || kind === 'space'
+						? updateFailureMessage(error, 'download')
+						: downloadAgainFailed,
+			})
 			return undefined
 		} finally {
 			updater.autoDownload = this.autoDownload
@@ -804,13 +868,19 @@ export class UpdateController {
 		this.request = undefined
 		this.clearIdleTimer()
 		const state = this.current
-		if (state.status === 'idle' && state.rolledBack) {
+		if ((state.status === 'idle' || state.status === 'error') && state.rolledBack) {
 			this.rolledBack = undefined
-			this.set({ status: 'idle' })
+			const { rolledBack: _, ...rest } = state
+			this.set(rest)
 			return
 		}
 		if (state.status === 'ready' && (state.waiting || state.error))
-			this.set({ status: 'ready', version: state.version })
+			this.set({
+				status: 'ready',
+				version: state.version,
+				// Taking a retry back does not undo the failure it was for.
+				...(state.waiting ? this.failure : {}),
+			})
 	}
 
 	dispose(): void {
@@ -980,7 +1050,10 @@ export class UpdateController {
 		}
 	}
 
-	private async perform(version: string, closeCopies = false): Promise<UpdateInstallResult> {
+	private async perform(
+		version: string,
+		request: { closeCopies: boolean; covered?: number[] },
+	): Promise<UpdateInstallResult> {
 		this.installing = true
 		this.request = undefined
 		this.clearIdleTimer()
@@ -999,7 +1072,7 @@ export class UpdateController {
 			return { ok: false, error: 'Namzu couldn’t stop, so the update wasn’t installed.' }
 		}
 		this.showPhase(version, 'installing')
-		const blocked = await this.quiesceInstall(version, closeCopies)
+		const blocked = await this.quiesceInstall(version, request)
 		if (blocked) return blocked
 		try {
 			await this.options.beforeHandover?.(version)
@@ -1059,18 +1132,20 @@ export class UpdateController {
 	 */
 	private async quiesceInstall(
 		version: string,
-		closeCopies: boolean,
+		{ closeCopies, covered }: { closeCopies: boolean; covered?: number[] },
 	): Promise<UpdateInstallResult | undefined> {
 		if (!this.options.layout || !this.options.quiesce) return undefined
 		let holders: Holder[] = []
 		try {
-			holders = (await this.options.quiesce({ closeCopies })).holders
+			holders = (await this.options.quiesce({ closeCopies, ...(covered ? { covered } : {}) }))
+				.holders
 		} catch (error) {
 			// A step that could not look must not block the update: the launcher decides.
 			this.options.record('update_failed', { stage: 'quiesce', error })
 			return undefined
 		}
 		if (holders.length === 0) return undefined
+		this.copies = holders.filter((h) => h.role === 'copy').map((h) => h.pid)
 		this.options.endHandover?.()
 		const message = blockedMessage(holders)
 		try {
@@ -1140,7 +1215,7 @@ export class UpdateController {
 		// build always has a feed file, so there a missing one means the check did not happen.
 		if (
 			this.options.feedMayHoldNoRelease &&
-			(status === 'checking' || status === 'idle') &&
+			(status === 'checking' || status === 'idle' || status === 'error') &&
 			feedHasNoRelease(error)
 		) {
 			this.checked()
@@ -1149,8 +1224,12 @@ export class UpdateController {
 		}
 		// A downloaded update stays installable; only a check or download is reported.
 		if (status === 'ready') return
-		const step = status === 'downloading' ? 'download' : 'check'
-		const asked = state.status === 'downloading' ? state.asked === true : this.asked
+		// While the download the person waited for is still missing, a check that fails is that
+		// download failing: its line and its way on stay.
+		const step = status === 'downloading' || this.downloadFailed ? 'download' : 'check'
+		const asked =
+			this.downloadFailed || (state.status === 'downloading' ? state.asked === true : this.asked)
+		if (step === 'download' && asked) this.downloadFailed = true
 		this.set({
 			status: 'error',
 			message: updateFailureMessage(error, step),
@@ -1170,15 +1249,21 @@ export class UpdateController {
 		this.set({ status: 'installing', version, phase: shown })
 	}
 
+	private noteFailure(state: UpdateState): void {
+		if (state.status !== 'ready' || !state.error) return
+		this.failure = { error: state.error, ...(state.closable ? { closable: true } : {}) }
+	}
+
 	private set(next: UpdateState): void {
-		// Every ready state says whether the copy is staged, whoever built it, and every idle one
-		// whether a version that did not start is still to be said.
+		// Every ready state says whether the copy is staged, whoever built it, and every idle or
+		// failed one whether a version that did not start is still to be said.
 		const state: UpdateState =
 			next.status === 'ready' && next.staged === undefined
 				? { ...next, staged: this.staged }
-				: next.status === 'idle' && this.rolledBack
+				: (next.status === 'idle' || next.status === 'error') && this.rolledBack
 					? { ...next, rolledBack: this.rolledBack }
 					: next
+		this.noteFailure(state)
 		this.current = state
 		this.syncQuitInstall()
 		this.options.broadcast(state)
