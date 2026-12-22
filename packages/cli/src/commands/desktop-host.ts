@@ -7,6 +7,7 @@ import {
 	type ACPServer,
 	type AcpSessionPromptParams,
 	type AcpSessionPromptResult,
+	type AssistantTextPart,
 	type Citation,
 	DiskTaskStore,
 	MESSAGES_WITHDRAWN_DETAIL,
@@ -21,6 +22,7 @@ import {
 	asSessionId,
 	createSessionTextEvidenceSource,
 	isEntityId,
+	selectAssistantText,
 	toolImageAt,
 } from '@namzu/sdk'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
@@ -493,6 +495,19 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 	return { replies, turnOf, seqOf }
 }
 
+/**
+ * The public text items of a saved reply that had several, when the stored text is the answer
+ * selected from them: a reader then shows what was said as it was said, not the selection alone.
+ */
+function storedTextParts(message: {
+	content: string | null
+	textParts?: readonly AssistantTextPart[]
+}): AssistantTextPart[] | undefined {
+	const parts = message.textParts
+	if (!parts || parts.length < 2 || selectAssistantText(parts) !== message.content) return undefined
+	return parts.map(({ id, text, phase }) => ({ id, text, ...(phase ? { phase } : {}) }))
+}
+
 // Additive display-only history wire. Keep this closed shape aligned with Desktop
 // shared/history-work.ts; it carries no execution, permission or recovery authority.
 interface HistoryTurnView {
@@ -923,10 +938,32 @@ function historyWork(
 	const wanted = new Set<string>()
 	const hostedWanted = new Set<string>()
 	const olderDecisions = new Set<string>()
+	// A shortening can take a turn's own message away while the log still holds what the person
+	// decided in it. That receipt is kept by itself and sent beside the line for the shortening.
+	const removedDecisions = new Set<string>()
+	const shortenedTo = records.reduce(
+		(last, record) =>
+			record.type === 'compaction' && record.strategy !== 'fork'
+				? Math.max(last, record.replacesSeqRange[1])
+				: last,
+		0,
+	)
+	const withdrawn = withdrawnTurns(records)
 	let full = false
 	for (let index = records.length - 1; index >= 0; index--) {
 		const record = records[index]
 		if (!record) continue
+		if (
+			record.type === 'tool_completed' &&
+			record.seq <= shortenedTo &&
+			removedDecisions.size < MAX_OLDER_DECISIONS &&
+			DECISION_TOOLS.has(record.toolName) &&
+			(record.facts?.kind === 'questions' || record.facts?.kind === 'plan') &&
+			historyId(record.toolUseId) &&
+			!turns.has(record.turnId) &&
+			!withdrawn.has(record.turnId)
+		)
+			removedDecisions.add(JSON.stringify([record.turnId, record.toolUseId]))
 		if (typeof record.turnId !== 'string' || !accepted.has(record.turnId)) continue
 		let key: string
 		let selected: Set<string>
@@ -952,10 +989,12 @@ function historyWork(
 			full = true
 		}
 		if (!full) selected.add(key)
-		else if (record.type !== 'hosted_tool' && DECISION_TOOLS.has(record.toolName)) {
+		else if (
+			record.type !== 'hosted_tool' &&
+			olderDecisions.size < MAX_OLDER_DECISIONS &&
+			DECISION_TOOLS.has(record.toolName)
+		)
 			olderDecisions.add(key)
-			if (olderDecisions.size >= MAX_OLDER_DECISIONS) break
-		}
 	}
 	const calls = new Map<
 		string,
@@ -971,7 +1010,7 @@ function historyWork(
 	for (const record of records) {
 		if (record.type !== 'tool_executing' && record.type !== 'tool_completed') continue
 		const key = JSON.stringify([record.turnId, record.toolUseId])
-		if (!wanted.has(key) && !olderDecisions.has(key)) continue
+		if (!wanted.has(key) && !olderDecisions.has(key) && !removedDecisions.has(key)) continue
 		const previous = calls.get(key)
 		calls.set(key, {
 			firstOrder: previous?.firstOrder ?? record.seq,
@@ -994,17 +1033,20 @@ function historyWork(
 	let presentationBytes = 0
 	const tools: HistoryToolView[] = []
 	const decisions: HistoryToolView[] = []
+	const receipts: HistoryToolView[] = []
 	for (const [key, call] of [...calls].sort(([, a], [, b]) => a.firstOrder - b.firstOrder)) {
 		const latest = call.latest
 		const turn = turns.get(latest.turnId)
+		const removed = removedDecisions.has(key)
 		if (
 			call.ambiguous ||
 			!historyId(call.name) ||
-			!turn ||
-			call.firstOrder <= turn.order ||
-			// A decision whose turn is still shown is kept through a shortening.
-			(!DECISION_TOOLS.has(call.name) &&
-				compacted.some((record) => call.firstOrder <= record.replacesSeqRange[1]))
+			(!removed &&
+				(!turn ||
+					call.firstOrder <= turn.order ||
+					// A decision whose turn is still shown is kept through a shortening.
+					(!DECISION_TOOLS.has(call.name) &&
+						compacted.some((record) => call.firstOrder <= record.replacesSeqRange[1]))))
 		) {
 			partial = true
 			continue
@@ -1072,7 +1114,7 @@ function historyWork(
 			call.name === 'ask_user_question' && facts?.kind !== 'questions'
 				? askedQuestions(call.input)
 				: undefined
-		;(olderDecisions.has(key) ? decisions : tools).push({
+		;(removed ? receipts : olderDecisions.has(key) ? decisions : tools).push({
 			turnId: latest.turnId,
 			toolUseId: latest.toolUseId,
 			name: call.name,
@@ -1166,7 +1208,13 @@ function historyWork(
 		})
 	}
 	tools.sort((a, b) => a.order - b.order)
-	const shortenings = historyShortenings(records, rows, page)
+	// Each receipt goes with the first shortening after it.
+	let after = 0
+	const shortenings = historyShortenings(records, rows, page).map((item) => {
+		const own = receipts.filter((receipt) => receipt.order > after && receipt.order < item.order)
+		after = item.order
+		return own.length ? { ...item, decisions: own } : item
+	})
 	return {
 		v: 1 as const,
 		partial,
@@ -2421,6 +2469,7 @@ export function createDesktopHostExtensions(
 					role: 'user' | 'assistant'
 					content: string | null
 					phase?: 'commentary' | 'final_answer'
+					textParts?: AssistantTextPart[]
 					time?: { at: number; source: 'journal' }
 					stopReason?: 'cancelled'
 					turnId?: string
@@ -2437,12 +2486,14 @@ export function createDesktopHostExtensions(
 							const phase =
 								storedAssistantPhase(message) ??
 								(message.toolCalls?.length && message.content?.trim() ? 'commentary' : undefined)
+							const textParts = storedTextParts(message)
 							return [
 								{
 									messageId: message.id,
 									role: message.role,
 									content: message.content,
 									...(phase ? { phase } : {}),
+									...(textParts ? { textParts } : {}),
 									...(historyCitations(message) ? { citations: historyCitations(message) } : {}),
 									...(messageTime(message.id, message.role)
 										? { time: messageTime(message.id, message.role) }
@@ -2540,6 +2591,7 @@ export function createDesktopHostExtensions(
 					role: 'user' | 'assistant'
 					text: string
 					phase?: 'commentary' | 'final_answer'
+					textParts?: AssistantTextPart[]
 					time?: { at: number; source: 'journal' }
 					stopReason?: 'cancelled'
 					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
@@ -2550,7 +2602,14 @@ export function createDesktopHostExtensions(
 					const content = typeof message.content === 'string' ? message.content : '[Media message]'
 					const value = content.slice(0, Math.min(32_000, remaining))
 					partial ||= value.length < content.length
-					remaining -= value.length
+					// The parts hold more than the selected answer and are sent only whole.
+					let textParts = message.textParts
+					const partsLength = textParts?.reduce((sum, part) => sum + part.text.length, 0) ?? 0
+					if (textParts && partsLength > Math.min(32_000, remaining)) {
+						textParts = undefined
+						partial = true
+					}
+					remaining -= textParts ? partsLength : value.length
 					retained.unshift({
 						messageId: message.messageId,
 						role: message.role,
@@ -2564,6 +2623,7 @@ export function createDesktopHostExtensions(
 						...(message.hidden ? { hidden: true as const } : {}),
 						...(message.userOrdinal !== undefined ? { userOrdinal: message.userOrdinal } : {}),
 						...(message.phase ? { phase: message.phase } : {}),
+						...(textParts ? { textParts } : {}),
 						...(message.time ? { time: message.time } : {}),
 						...(message.stopReason ? { stopReason: message.stopReason } : {}),
 						...(message.attachmentRefs ? { attachmentRefs: message.attachmentRefs } : {}),
