@@ -424,9 +424,9 @@ function withdrawnTurns(records: readonly SessionRecord[]): ReadonlySet<string> 
  * Ordinary conversations: the partial answer of a stopped or cut turn lives only on its
  * `message_completed` record (the SDK commits no `message` for it). Same guards as
  * `cancelledPalReplies`: one start in the same turn before the completion, no committed
- * message, no later replacement. A cut one completed as refused and its turn then paused
- * saying what sending again would repeat. `turnOf`/`seqOf` locate committed rows by turn
- * and seq.
+ * message, no later replacement. A cut one completed as refused and its turn then paused,
+ * or failed, saying what sending again would repeat. `turnOf`/`seqOf` locate committed rows
+ * by turn and seq.
  */
 function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 	const committed = new Map<string, { turnId: string; seq: number; ambiguous: boolean }>()
@@ -445,11 +445,11 @@ function unfinishedAssistantReplies(records: readonly SessionRecord[]) {
 	>()
 	const replacements = new Map<string, number>()
 	const promptTurns = new Map<string, string>()
-	// Per turn, the reply that just completed as refused; and those a pause showed were cut.
+	// Per turn, the reply that just completed as refused; and those its turn showed were cut.
 	const refused = new Map<string, string>()
 	const cut = new Set<string>()
 	for (const record of records) {
-		if (record.type === 'turn_paused') {
+		if (record.type === 'turn_paused' || record.type === 'turn_failed') {
 			const id = refused.get(record.turnId)
 			if (id && record.providerError?.replayRisk) cut.add(id)
 		} else if (record.type === 'message') {
