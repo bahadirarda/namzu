@@ -411,8 +411,14 @@ export function createWorkspacePaneApi(
 			: {}),
 		...(base.runInBackground
 			? {
-					runInBackground: (owner: string) =>
-						invoke(() => base.runInBackground?.(owner) ?? Promise.resolve(), [owner]),
+					runInBackground: (owner: string, itemId?: string) =>
+						invoke(() => base.runInBackground?.(owner, itemId) ?? Promise.resolve(), [owner]),
+				}
+			: {}),
+		...(base.dropReplacement
+			? {
+					dropReplacement: (owner: string, messageId: string) =>
+						invoke(() => base.dropReplacement?.(owner, messageId) ?? Promise.resolve(), [owner]),
 				}
 			: {}),
 		...(base.resumeQueued

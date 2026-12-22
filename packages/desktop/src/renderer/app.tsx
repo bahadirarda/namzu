@@ -1446,6 +1446,8 @@ export function App({
 	)
 	// Sends the person stopped. Kept by id, apart from the drawn messages, which go once given back.
 	const stoppedSends = useRef(new Set<string>())
+	// Stopped before there was a conversation to keep them in; kept once there is one.
+	const unkeptSends = useRef(new Set<string>())
 	const input = useRef<HTMLTextAreaElement>(null)
 	// Reads what a global shortcut left for this window (Quick Entry lines, a voice request).
 	const pullPendingRef = useRef<() => void>(() => undefined)
@@ -7475,11 +7477,13 @@ export function App({
 		...(sessionId && api.runInBackground
 			? {
 					onRunInBackground: (row) =>
-						void act(async () => {
-							await api.runInBackground?.(sessionId)
-							// One already in the reply is read as soon as the command is out of the way.
-							if (row.kind === 'queued') await api.sendNow?.(sessionId, row.id)
-						}),
+						void act(
+							// One already in the reply is read as soon as the command is out of the way. A
+							// waiting one is named, so the app's main process hands it over unless a Stop came.
+							() =>
+								api.runInBackground?.(sessionId, row.kind === 'queued' ? row.id : undefined) ??
+								Promise.resolve(),
+						),
 				}
 			: {}),
 		...(sessionId ? { onSendAgain: (id: string) => void act(() => sendAgain(id)) } : {}),
@@ -7756,6 +7760,15 @@ export function App({
 		if (!edit || !sessionId) return
 		const untouched = editUntouched(edit)
 		stopEditing(sessionId)
+		// What was already written as the replacement, and is still waiting, no longer replaces.
+		changeOutgoing((all) =>
+			all.map((item) =>
+				item.owner === sessionId && item.replaces === edit.messageId
+					? { ...item, replaces: undefined }
+					: item,
+			),
+		)
+		void act(() => api.dropReplacement?.(sessionId, edit.messageId) ?? Promise.resolve())
 		if (untouched) {
 			changeDraft(sessionId, '')
 			void act(async () => {
@@ -8072,7 +8085,14 @@ export function App({
 				await promotedSettings
 				if (savedSettings.get(owner) === originalSettings) await savedSettings.save(owner, {})
 			}
-			if (stopped()) return
+			if (stopped()) {
+				const unkept =
+					echo && unkeptSends.current.delete(echo.id)
+						? outgoingRef.current.find((item) => item.id === echo.id)
+						: undefined
+				if (unkept) keepNotSent(unkept)
+				return
+			}
 			// Preserve the actual route even when it came from a provider default.
 			// A Pal's conversation runs on the Pal's own model and never pins a copy of it.
 			await savedSettings.save(
@@ -8181,22 +8201,29 @@ export function App({
 			changeOutgoing((all) =>
 				all.map((item) => (item.id === id ? { ...item, state: 'not-sent' } : item)),
 			)
-			// Kept by the app, not only by this window: a reload or a quit must not lose it. The
-			// waiting row takes this one's place; should the app refuse, it stays drawn here.
-			const pasted = confirmedRanges(message.pasted, message.text)
-			void api
-				.send(box, message.text, {
-					...savedSettings.get(box).options,
-					attachmentIds: message.attachments.map((file) => file.id),
-					submissionId: id,
-					held: true,
-					...(pasted.length ? { pasted } : {}),
-					...(message.replaces && message.replaces === lastPrompt?.messageId
-						? { replaces: message.replaces }
-						: {}),
-				})
-				.catch(() => undefined)
+			if (box.startsWith('project:')) unkeptSends.current.add(id)
+			else keepNotSent(message)
 		}
+	}
+	/**
+	 * Kept by the app, not only by this window: a reload or a quit must not lose it. The waiting row
+	 * takes the drawn message's place; should the app refuse, it stays drawn and the person is told.
+	 */
+	const keepNotSent = (message: OutgoingMessage) => {
+		const box = message.owner
+		const pasted = confirmedRanges(message.pasted, message.text)
+		void api
+			.send(box, message.text, {
+				...savedSettings.get(box).options,
+				attachmentIds: message.attachments.map((file) => file.id),
+				submissionId: message.id,
+				held: true,
+				...(pasted.length ? { pasted } : {}),
+				...(message.replaces && message.replaces === lastPrompt?.messageId
+					? { replaces: message.replaces }
+					: {}),
+			})
+			.catch((failure) => showError(failure, 'keep your message'))
 	}
 	/** Moves a message that was not sent back into the box, after whatever is there. */
 	const putBack = (id: string) => {
@@ -8321,9 +8348,14 @@ export function App({
 		/>
 	)
 	latestSend.current = send
+	// A message held behind a reply outlives that reply only when it ends well: after a Stop or a
+	// failure nothing goes out by itself.
 	const changedSinceHeld =
 		heldSend !== undefined &&
-		(heldSignature() !== heldSend.signature || (thread.running && !heldSend.running))
+		(heldSignature() !== heldSend.signature ||
+			(thread.running
+				? !heldSend.running || isStopping(stopRequests, sessionId, thread)
+				: heldSend.running && thread.stopReason !== 'end_turn'))
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
 		const step = releaseHeld({

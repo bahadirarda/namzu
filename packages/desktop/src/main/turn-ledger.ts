@@ -354,6 +354,17 @@ export class TurnLedger {
 		return true
 	}
 
+	/** What waits to replace `messageId` waits as a message of its own instead. */
+	dropReplacement(messageId: string): void {
+		let changed = false
+		for (const row of this.waiting) {
+			if (row.replaces !== messageId) continue
+			row.replaces = undefined
+			changed = true
+		}
+		if (changed) this.changed()
+	}
+
 	removeQueued(index: number): PendingMessage | undefined {
 		if (index < 0) return undefined
 		const [row] = this.waiting.splice(index, 1)
@@ -363,15 +374,16 @@ export class TurnLedger {
 
 	/**
 	 * The message that starts next: the one named, or else the oldest that is not parked. One that
-	 * cannot be sent as it is never starts.
+	 * cannot be sent as it is never starts. `departing` hears of it while it is still in the queue.
 	 */
-	takeNextQueued(id?: string): QueueRow | undefined {
+	takeNextQueued(id?: string, departing?: (row: QueueRow) => void): QueueRow | undefined {
 		if (this.running || this.admission) return undefined
 		const index = this.waiting.findIndex((row) =>
 			id === undefined ? row.state === 'waiting' && !blocked(row) : row.id === id,
 		)
 		const found = this.waiting[index]
 		if (!found || blocked(found)) return undefined
+		departing?.(found)
 		return this.removeQueued(index) as QueueRow | undefined
 	}
 

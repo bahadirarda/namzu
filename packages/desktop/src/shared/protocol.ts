@@ -2489,8 +2489,13 @@ export interface DesktopApi {
 	sendNow?(sessionId: string, itemId?: string): Promise<void>
 	/** Release the parked messages: they run in order. Absent in an older shell. */
 	resumeQueued?(sessionId: string): Promise<void>
-	/** Move the command the running reply waits on to the background. Absent in an older shell. */
-	runInBackground?(sessionId: string): Promise<void>
+	/**
+	 * Move the command the running reply waits on to the background, then hand that reply the named
+	 * waiting message, unless a Stop came in between. Absent in an older shell.
+	 */
+	runInBackground?(sessionId: string, itemId?: string): Promise<void>
+	/** What waits to replace a message no longer does: its edit was cancelled. Absent in an older shell. */
+	dropReplacement?(sessionId: string, messageId: string): Promise<void>
 	/** Change the text of a waiting message in place. It cannot change one that has gone out. */
 	updateQueued?(sessionId: string, itemId: string, prompt: string): Promise<void>
 	respondPermission(

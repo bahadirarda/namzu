@@ -18,7 +18,7 @@ export const HELD_LINE =
 	'You are offline. This message is sent when the connection is back, unless you change it or leave.'
 
 export const HOLD_DROPPED_LINE =
-	'Not sent: it changed while you were offline. It is still in the box; press Enter to send it.'
+	'Not sent: the reply stopped, or this changed, while you were offline. It is still in the box; press Enter to send it.'
 
 /**
  * What to do with a held send. It goes out only while the conversation in front is still the one it

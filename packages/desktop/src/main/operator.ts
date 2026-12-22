@@ -503,6 +503,24 @@ function projectKindField(
 	return record?.kind ? { kind: record.kind } : {}
 }
 
+/** The settings a message may name, refused when they are not ones Namzu has. */
+function assertSendValues(options: DesktopSendOptions | undefined): void {
+	if (
+		options?.effort !== undefined &&
+		(typeof options.effort !== 'string' ||
+			!['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(
+				options.effort,
+			))
+	)
+		throw new Error('Invalid reasoning effort.')
+	if (options?.permissionMode !== undefined && !isReviewModeId(options.permissionMode))
+		throw new Error('Invalid permission mode.')
+	if (options?.speed !== undefined && options.speed !== 'fast' && options.speed !== 'ultrafast')
+		throw new Error('Invalid speed choice.')
+	if (options?.hypermode !== undefined && typeof options.hypermode !== 'boolean')
+		throw new Error('Invalid hypermode choice.')
+}
+
 function readPastedRanges(value: unknown, prompt: string): { start: number; end: number }[] {
 	if (!Array.isArray(value) || value.length > 64) return []
 	const ranges: { start: number; end: number }[] = []
@@ -688,12 +706,6 @@ interface ConversationRecord {
 	}
 	needsLoad?: boolean
 	needsHistory?: boolean
-	/**
-	 * The app holds this conversation as sent, but the engine wrote nothing for it: the window was
-	 * closed before the first turn reached the log. It reopens as an empty conversation of the same
-	 * project instead of failing to open.
-	 */
-	unjournaled?: boolean
 	historyRead?: {
 		client: RuntimeClient
 		runtimeId: string
@@ -3948,10 +3960,10 @@ export class Operator {
 		}
 	}
 	/** Puts what has not reached the engine on disk, so a quit or a crash loses none of it. */
-	private keepWaiting(session: Conversation): void {
-		if (!this.waitingMessages || session.computerSession) return
+	private keepWaiting(session: Conversation): boolean {
+		if (!this.waitingMessages || session.computerSession) return true
 		const { starting, turn } = session
-		this.waitingMessages.keep(session.view.id, [
+		return this.waitingMessages.keep(session.view.id, [
 			// Once asked of the engine it may already be there, so after a quit it is never sent again
 			// by itself.
 			...(starting && !turn.queue.some((row) => row.id === starting.id)
@@ -8653,7 +8665,7 @@ export class Operator {
 				)
 					throw error
 				assertCurrent()
-				session.unjournaled = true
+				session.hasPrompted = false
 				session.needsHistory = false
 				return
 			}
@@ -8810,7 +8822,7 @@ export class Operator {
 		}
 		const operation = (async () => {
 			if (session.hasPrompted) await this.restoreConversationHistory(session)
-			if (session.hasPrompted && !session.unjournaled) {
+			if (session.hasPrompted) {
 				stillOwned()
 				try {
 					await client.request('session/load', {
@@ -8838,7 +8850,6 @@ export class Operator {
 					session.runtimeSessionId = result.sessionId
 					this.backgroundWork.invalidate(session.view.id)
 					session.replacement = { client, id: result.sessionId }
-					session.unjournaled = undefined
 				}
 				if (session.view.palId)
 					await client.request('namzu/pals/conversations/claim', {
@@ -10136,6 +10147,15 @@ export class Operator {
 				if (file?.skipped !== undefined) continue
 				const admitted = admitAttachment(file)
 				validateAttachmentBatch([...existing, ...accepted, admitted])
+				if (
+					this.waitingMessages?.canKeepPaste(admitted, [
+						...this.attachmentFiles.values(),
+						...accepted.map((item) => ({ ...item, ownerId, draft: true })),
+					]) === false
+				)
+					throw new ExpectedHostAnswer(
+						'This paste is too large to keep beside the ones already waiting, so it wasn’t added. Send or remove one, then paste it again.',
+					)
 				const held = admitted.retained ?? admitted.view.size
 				if (storedBytes + held > MAX_STORED_ATTACHMENT_BYTES)
 					throw new ExpectedHostAnswer(
@@ -10540,6 +10560,7 @@ export class Operator {
 		point?: LiveScreenPoint,
 	): void | Promise<void> {
 		const session = this.session(sessionId)
+		if (options?.held) return this.holdMessage(session, prompt, options)
 		// Only the main-process control bar can supply a point. Never put it in
 		// composer options, an editable queue item, a saved draft or a retry.
 		if (
@@ -10588,42 +10609,13 @@ export class Operator {
 						: 'This assistant doesn’t support that approval choice. Pick another one.',
 				)
 		}
-		if (
-			!Array.isArray(ids) ||
-			ids.length > MAX_ATTACHMENT_COUNT ||
-			new Set(ids).size !== ids.length
-		)
-			throw new Error('Invalid attachments.')
-		const files = ids.map((id) => {
-			const file = this.attachmentFiles.get(id)
-			if (
-				!file ||
-				!file.draft ||
-				(file.ownerId !== sessionId && file.ownerId !== `project:${session.view.projectId}`)
-			)
-				throw new ExpectedHostAnswer('This attachment belongs to another draft.')
-			return file
-		})
-		validateAttachmentBatch(files)
+		const files = this.draftFiles(session, ids)
 		if (
 			files.some((file) => file.image || file.images?.length) &&
 			!session.client.supportsPromptAttachments()
 		)
 			throw new ExpectedHostAnswer('Update Namzu to a version that can receive image attachments.')
-		if (
-			options?.effort !== undefined &&
-			(typeof options.effort !== 'string' ||
-				!['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(
-					options.effort,
-				))
-		)
-			throw new Error('Invalid reasoning effort.')
-		if (options?.permissionMode !== undefined && !isReviewModeId(options.permissionMode))
-			throw new Error('Invalid permission mode.')
-		if (options?.speed !== undefined && options.speed !== 'fast' && options.speed !== 'ultrafast')
-			throw new Error('Invalid speed choice.')
-		if (options?.hypermode !== undefined && typeof options.hypermode !== 'boolean')
-			throw new Error('Invalid hypermode choice.')
+		assertSendValues(options)
 		if (
 			(options?.effort !== undefined ||
 				options?.speed !== undefined ||
@@ -10646,38 +10638,7 @@ export class Operator {
 					'This message can’t be replaced here. Cancel the edit to send it as a new one.',
 				)
 		}
-		const named = options?.submissionId
-		const captured: PendingMessage = {
-			id:
-				typeof named === 'string' &&
-				/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(named) &&
-				!session.queue.some((item) => item.id === named) &&
-				!session.turn.liveInputs.has(named)
-					? named
-					: randomUUID(),
-			createdAt: Date.now(),
-			prompt,
-			files,
-			draftRevision: session.draftRevision ?? 0,
-			...(pasted.length ? { pasted } : {}),
-			...(replaces ? { replaces } : {}),
-			...(options || session.view.palId
-				? {
-						options: resolveComposerSendOptions(options, session.view.palId),
-					}
-				: {}),
-		}
-		if (options?.held) {
-			// The window could not send it and its box holds other words: kept in the list, not sent.
-			for (const file of files) {
-				file.draft = false
-				file.ownerId = sessionId
-			}
-			const route = this.chosenRoute(session)
-			session.turn.holdBack({ ...captured, ...(route ? { route } : {}) })
-			this.state(session)
-			return
-		}
+		const captured = this.capturedMessage(session, prompt, files, pasted, options)
 		if (session.running) {
 			if (session.queue.length >= 20)
 				throw new ExpectedHostAnswer(
@@ -10691,9 +10652,6 @@ export class Operator {
 			// preflight failure must not put its prompt back over that ownership.
 			session.draftRevision = (session.draftRevision ?? 0) + 1
 			captured.draftRevision = session.draftRevision
-			// It starts on the model chosen now, whatever the reply it waits behind runs on.
-			const route = this.chosenRoute(session)
-			if (route) captured.route = route
 			session.turn.enqueue(captured)
 			if (session.draft === prompt) {
 				session.draft = ''
@@ -10763,6 +10721,92 @@ export class Operator {
 				'This reply is paused. Your draft is kept. Update Namzu to try it again.',
 			)
 		this.admitMessage(session, captured, point)
+	}
+	/** The draft files a message names, each checked to be this conversation's to send. */
+	private draftFiles(session: Conversation, ids: readonly string[]): OwnedAttachment[] {
+		if (
+			!Array.isArray(ids) ||
+			ids.length > MAX_ATTACHMENT_COUNT ||
+			new Set(ids).size !== ids.length
+		)
+			throw new Error('Invalid attachments.')
+		const files = ids.map((id) => {
+			const file = this.attachmentFiles.get(id)
+			if (
+				!file ||
+				!file.draft ||
+				(file.ownerId !== session.view.id && file.ownerId !== `project:${session.view.projectId}`)
+			)
+				throw new ExpectedHostAnswer('This attachment belongs to another draft.')
+			return file
+		})
+		validateAttachmentBatch(files)
+		return files
+	}
+	/** A message as it was written, with the model it was written for: wherever it starts, on that one. */
+	private capturedMessage(
+		session: Conversation,
+		prompt: string,
+		files: OwnedAttachment[],
+		pasted: { start: number; end: number }[],
+		options: DesktopSendOptions | undefined,
+	): PendingMessage {
+		const named = options?.submissionId
+		const replaces = options?.replaces
+		const route = this.chosenRoute(session)
+		return {
+			id:
+				typeof named === 'string' &&
+				/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(named) &&
+				!session.queue.some((item) => item.id === named) &&
+				!session.turn.liveInputs.has(named)
+					? named
+					: randomUUID(),
+			createdAt: Date.now(),
+			prompt,
+			files,
+			draftRevision: session.draftRevision ?? 0,
+			...(pasted.length ? { pasted } : {}),
+			...(replaces ? { replaces } : {}),
+			...(route ? { route } : {}),
+			...(options || session.view.palId
+				? { options: resolveComposerSendOptions(options, session.view.palId) }
+				: {}),
+		}
+	}
+	/**
+	 * Keeps a message the window could not send. It asks nothing of the engine, the model choice or
+	 * an admission, any of which may still be busy with the very send that was stopped.
+	 */
+	private holdMessage(session: Conversation, prompt: string, options: DesktopSendOptions): void {
+		const files = this.draftFiles(session, options.attachmentIds ?? [])
+		assertSendValues(options)
+		if (typeof prompt !== 'string' || (!prompt.trim() && !files.length) || prompt.length > 50_000)
+			throw new ExpectedHostAnswer('Enter a message under 50,000 characters.')
+		const { replaces } = options
+		if (
+			replaces !== undefined &&
+			(typeof replaces !== 'string' || !replaces || replaces.length > 200)
+		)
+			throw new Error('Invalid message to replace.')
+		const pasted = readPastedRanges(options.pasted, prompt)
+		const message = this.capturedMessage(session, prompt, files, pasted, options)
+		for (const file of files) {
+			file.draft = false
+			file.ownerId = session.view.id
+		}
+		session.turn.holdBack(message)
+		this.persistDesktop(true)
+		const kept = this.keepWaiting(session)
+		this.state(session)
+		if (!kept)
+			throw new ExpectedHostAnswer(
+				'Your message is in the waiting list, but it couldn’t be saved to disk. Copy it before you quit Namzu.',
+			)
+	}
+	/** The person cancelled an edit: what waits from it is an ordinary message now. */
+	dropReplacement(sessionId: string, messageId: string): void {
+		this.session(sessionId).turn.dropReplacement(messageId)
 	}
 	private admitMessage(
 		session: Conversation,
@@ -12315,7 +12359,11 @@ export class Operator {
 		if (session.view.palId || session.computerSession) return undefined
 		const saved = session.draftSettings
 		const namzu = session.view.harness === undefined || session.view.harness === 'namzu'
-		if (namzu && (saved?.autoRouting ?? session.providers?.auto?.active)) return { auto: true }
+		// Auto only where the engine has not said it offers none: a saved Auto it cannot run would
+		// refuse the message, when the window has already sent it on the model picked by hand.
+		const live = session.providers ?? this.projects.get(session.view.projectId)?.providers
+		const offered = !live || live.auto !== undefined
+		if (namzu && offered && (saved?.autoRouting ?? live?.auto?.active)) return { auto: true }
 		const choice = saved?.choice
 		if (!choice?.provider) return undefined
 		return {
@@ -12378,6 +12426,15 @@ export class Operator {
 		}
 		item.waited = true
 		this.startRun(session, item)
+	}
+	/**
+	 * Takes a message off the queue to start it. It is named as starting before it leaves, so no
+	 * write of the waiting messages is ever without it.
+	 */
+	private dequeueToStart(session: Conversation, id?: string) {
+		return session.turn.takeNextQueued(id, (row) => {
+			if (!session.computerSession) session.starting = row
+		})
 	}
 	private startRun(session: Conversation, item: PendingMessage, point?: LiveScreenPoint): void {
 		session.executionRevision = (session.executionRevision ?? 0) + 1
@@ -12606,6 +12663,9 @@ export class Operator {
 				item.sent = true
 				this.keepWaiting(session)
 			}
+			// The engine may write the conversation from here on: after a crash it is looked for there
+			// before a new engine session takes its place.
+			if (item.first) this.persistDesktop(true)
 			const result = (await request) as AcpSessionPromptResult
 			// Stopped while the engine was still making ready: the conversation never saw it.
 			if (wasNotSent(result) && !repeatFailed) {
@@ -12751,6 +12811,9 @@ export class Operator {
 					unsent = true
 				}
 			}
+			// The first message turned out never to have arrived: that is remembered as well.
+			if (item.first && dispatched && !session.hasPrompted && !this.closing)
+				this.persistDesktop(true)
 			// What the conversation never got goes back to an empty box. One that waited, or finds
 			// other words there, waits in the list instead, with its files.
 			if (
@@ -12928,7 +12991,7 @@ export class Operator {
 					!this.closing &&
 					(!session.view.palId || !this.changingPals.has(session.view.palId))
 				) {
-					const next = session.turn.takeNextQueued(released ? releaseTarget : undefined)
+					const next = this.dequeueToStart(session, released ? releaseTarget : undefined)
 					// "Send now" named a message that is gone: nothing else was asked to start.
 					if (!next && released && releaseTarget !== undefined) {
 						session.turn.park()
@@ -13141,7 +13204,7 @@ export class Operator {
 			const next = chosen()
 			if (!next) throw new ExpectedHostAnswer('This message has already started or was removed.')
 			this.assertPalAdmission(session.view.palId)
-			const row = session.turn.takeNextQueued(next.id)
+			const row = this.dequeueToStart(session, next.id)
 			if (row) this.startQueued(session, row)
 			return
 		}
@@ -13165,11 +13228,13 @@ export class Operator {
 	 * Moves the command the running reply is waiting on to the background, on the person's press: it
 	 * carries on there, listed and stoppable, and the reply can take their message.
 	 */
-	async runInBackground(sessionId: string): Promise<void> {
+	async runInBackground(sessionId: string, itemId?: string): Promise<void> {
 		const session = this.session(sessionId)
 		if (!session.running) return
 		if (!session.client.supportsBackgroundCommands?.())
 			throw new ExpectedHostAnswer('Update Namzu to move a running command to the background.')
+		const halts = session.turn.halts
+		const revision = session.executionRevision ?? 0
 		const result = (await session.client.request('namzu/jobs/background', {
 			sessionId: session.runtimeSessionId,
 		})) as { moved?: unknown }
@@ -13178,6 +13243,17 @@ export class Operator {
 				'That command can’t move to the background yet. Try again in a moment.',
 			)
 		this.backgroundWork.invalidate(session.view.id)
+		// The named message goes into the reply it was pressed on, now that the command is out of its
+		// way. A Stop pressed meanwhile wins, and a later reply is not the one that was meant.
+		if (
+			itemId === undefined ||
+			!session.running ||
+			session.turn.halts !== halts ||
+			(session.executionRevision ?? 0) !== revision ||
+			!session.queue.some((item) => item.id === itemId)
+		)
+			return
+		await this.sendNow(sessionId, itemId)
 	}
 	/** Releases the parked messages: they run in order, after the reply that runs now if there is one. */
 	async resumeQueued(sessionId: string): Promise<void> {
@@ -13194,7 +13270,7 @@ export class Operator {
 		}
 		session.turn.resume(this.chosenMode(session), this.chosenRoute(session))
 		if (!session.running) {
-			const next = session.turn.takeNextQueued()
+			const next = this.dequeueToStart(session)
 			if (next) this.startQueued(session, next)
 		}
 		this.state(session)

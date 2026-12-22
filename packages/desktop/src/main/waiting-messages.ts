@@ -19,8 +19,11 @@ import type { MessageRoute, OwnedAttachment, PendingMessage } from './turn-ledge
 
 const FILE = 'desktop-waiting-messages.json'
 const MAX_FILE_BYTES = 48 * 1024 * 1024
-/** What all kept files may take together. One over it is named as not kept. */
-const MAX_KEPT_BYTES = 24 * 1024 * 1024
+/**
+ * What all kept files may take together. One over it is named as not kept. It holds the largest paste
+ * that can be attached, and in base64 still fits in what the file is read back within.
+ */
+const MAX_KEPT_BYTES = 32 * 1024 * 1024
 /** The largest picture kept, as in the drafts file. */
 const MAX_IMAGE_DATA = 4 * 1024 * 1024
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
@@ -46,6 +49,11 @@ function readPaste(file: SavedFile): AdmittedAttachment {
 	const id = file.view.id
 	if (typeof id !== 'string' || !id) throw new Error('Invalid saved paste.')
 	return { ...read, view: { ...read.view, id } }
+}
+
+/** Which box holds which paste: the same list is not written again. */
+function pasteSignature(files: readonly { ownerId: string; view: { id?: unknown } }[]): string {
+	return files.map((file) => `${file.ownerId} ${String(file.view.id)}`).join('\n')
 }
 
 interface SavedMessage {
@@ -223,6 +231,17 @@ export class WaitingMessageStore {
 		})
 	}
 
+	/**
+	 * Whether this file would be kept beside what is kept already. Only a long paste is asked about:
+	 * any other file is also on the person's disk.
+	 */
+	canKeepPaste(file: AdmittedAttachment, attached: readonly OwnedAttachment[]): boolean {
+		if (!isPaste(file)) return true
+		let room = this.room()
+		for (const held of attached) if (held.draft && isPaste(held)) room -= held.view.size
+		return file.view.size <= room
+	}
+
 	/** Replaces the long pastes the message boxes hold now, out of every attached file. */
 	keepDraftPastes(attached: readonly OwnedAttachment[]): void {
 		// Under the same ceiling as the rows: a file too large to be read back would lose both.
@@ -232,7 +251,7 @@ export class WaitingMessageStore {
 			room -= file.view.size
 			return true
 		})
-		const signature = pastes.map((file) => `${file.ownerId} ${file.view.id}`).join('\n')
+		const signature = pasteSignature(pastes)
 		if (signature === this.draftSignature) return
 		this.drafts = pastes.map((file) => ({
 			ownerId: file.ownerId,
@@ -242,12 +261,12 @@ export class WaitingMessageStore {
 		this.draftSignature = this.write() ? signature : ''
 	}
 
-	/** Replaces what one conversation has waiting. Throws nothing: a failed write is reported. */
-	keep(sessionId: string, messages: readonly PendingMessage[]): void {
-		if (!messages.length) {
-			this.forget(sessionId)
-			return
-		}
+	/**
+	 * Replaces what one conversation has waiting. Throws nothing: a failed write is reported, and the
+	 * answer is then false.
+	 */
+	keep(sessionId: string, messages: readonly PendingMessage[]): boolean {
+		if (!messages.length) return this.forget(sessionId)
 		const signature = JSON.stringify(
 			messages.map((item) => [
 				item.id,
@@ -259,9 +278,14 @@ export class WaitingMessageStore {
 				item.lost,
 			]),
 		)
-		if (this.signatures.get(sessionId) === signature) return
+		if (this.signatures.get(sessionId) === signature) return true
+		// A paste leaving its message box for a message is the same bytes: they are counted once, and
+		// one write takes it from the box's list to the message.
+		const moving = new Set(messages.flatMap((item) => item.files.map((file) => file.view.id)))
+		const moved = new Set<string>()
 		let room = this.room(sessionId)
-		for (const file of this.drafts) room -= Number(file.view.size) || 0
+		for (const file of this.drafts)
+			if (!moving.has(String(file.view.id))) room -= Number(file.view.size) || 0
 		this.saved.set(
 			sessionId,
 			messages.map((item) => {
@@ -280,6 +304,7 @@ export class WaitingMessageStore {
 						continue
 					}
 					room -= file.view.size
+					moved.add(file.view.id)
 					const { preview: _preview, ...view } = file.view
 					files.push({
 						view,
@@ -301,14 +326,20 @@ export class WaitingMessageStore {
 				}
 			}),
 		)
-		if (this.write()) this.signatures.set(sessionId, signature)
+		if (this.drafts.some((file) => moved.has(String(file.view.id)))) {
+			this.drafts = this.drafts.filter((file) => !moved.has(String(file.view.id)))
+			this.draftSignature = pasteSignature(this.drafts)
+		}
+		const written = this.write()
+		if (written) this.signatures.set(sessionId, signature)
 		else this.signatures.delete(sessionId)
+		return written
 	}
 
 	/** The conversation has nothing waiting any more, or is gone for good. */
-	forget(sessionId: string): void {
+	forget(sessionId: string): boolean {
 		this.signatures.delete(sessionId)
-		if (this.saved.delete(sessionId)) this.write()
+		return !this.saved.delete(sessionId) || this.write()
 	}
 
 	private write(): boolean {

@@ -2744,6 +2744,7 @@ function register(): void {
 		['sendNow', 0],
 		['resumeQueued', 0],
 		['runInBackground', 0],
+		['dropReplacement', 0],
 		['respondPermission', 0],
 		['allowPermissionFolder', 0],
 		['answerQuestion', 0],
@@ -4951,7 +4952,10 @@ function register(): void {
 	)
 	handle('sendNow', (id: string, itemId?: string) => operator.sendNow(id, itemId))
 	handle('resumeQueued', (id: string) => operator.resumeQueued(id))
-	handle('runInBackground', (id: string) => operator.runInBackground(id))
+	handle('runInBackground', (id: string, itemId?: string) => operator.runInBackground(id, itemId))
+	handle('dropReplacement', (id: string, messageId: string) =>
+		operator.dropReplacement(id, messageId),
+	)
 	handle('removeQueued', (id: string, itemId: string) => operator.removeQueued(id, itemId))
 	handle('respondPermission', (id: string, request: string, response: PermissionResponse) =>
 		operator.respondPermission(id, request, response),

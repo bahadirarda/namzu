@@ -591,6 +591,7 @@ const OPERATIONS = new Set([
 	'sendNow',
 	'resumeQueued',
 	'runInBackground',
+	'dropReplacement',
 	'updateQueued',
 	'approve',
 	'jobs',
