@@ -411,6 +411,8 @@ export type AcpSessionUpdate =
 			readonly status?: number
 			/** The provider asked for this delay itself (for example `Retry-After`). */
 			readonly serverDirected: boolean
+			/** The turn had paused and the host is resuming it, so a reply it had begun was cut. */
+			readonly resumed?: true
 			readonly turnId?: string
 	  }
 	/**

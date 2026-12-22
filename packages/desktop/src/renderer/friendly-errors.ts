@@ -296,9 +296,17 @@ function describeEngineCode(message: string): FriendlyFailure | undefined {
 	}
 }
 
+/** The engine's own sentence, added after a provider's failure when it will not ask again. */
+const NOT_ASKED_AGAIN = 'A web search may already have started, so Namzu did not ask again.'
+
 /** One failed reply, as the runtime worded it. */
 export function describeFailure(raw: string, providerLabel?: string): FriendlyFailure {
 	const message = raw.trim()
+	// Kept beside the retry button, not filed under what the provider said.
+	if (message.endsWith(NOT_ASKED_AGAIN)) {
+		const failure = describeFailure(message.slice(0, -NOT_ASKED_AGAIN.length), providerLabel)
+		return { ...failure, text: `${failure.text} ${NOT_ASKED_AGAIN}` }
+	}
 	const engine = describeEngineCode(message)
 	if (engine) return engine
 	const matched = PROVIDER_FAILURE.exec(message)

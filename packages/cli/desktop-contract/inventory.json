@@ -880,8 +880,9 @@
       "decisions",
       "tools[].asked"
     ],
-    "namzu/conversations/history.messages[]": ["textParts"],
-    "session/update.tool_call": ["skipped"]
+    "namzu/conversations/history.messages[]": ["textParts", "cutOff"],
+    "session/update.tool_call": ["skipped"],
+    "session/update.provider_retry": ["resumed"]
   },
   "enums": {
     "about": "Closed sets of string values that an engine reply or notification carries and a Desktop reader compares against a fixed list. `engine` names the source the members are read from (see src/__fixtures__/enum-members.ts for the notation); `members` is what that source holds now. Guarded by src/desktop-contract.test.ts (the engine list must equal `members`) and by packages/desktop/src/main/desktop-contract-enums.test.ts (the reader must handle every member, or it is listed under `tolerated` with the reason).",

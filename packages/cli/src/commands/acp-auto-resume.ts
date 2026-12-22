@@ -116,7 +116,8 @@ export async function runWithAutoResume<R extends AutoResumeRun>(
 	while (held && !signal.aborted) {
 		const paused: Paused = held
 		const target = await options.resumable()
-		if (!target || target.turnId !== paused.turnId) break
+		// The person may have stopped the turn while it was looked up.
+		if (signal.aborted || !target || target.turnId !== paused.turnId) break
 		const delayMs = autoResumeDelayMs(attempts, paused.providerError?.retryAfterMs)
 		onEvent({
 			type: 'provider_retry',
@@ -139,13 +140,10 @@ export async function runWithAutoResume<R extends AutoResumeRun>(
 			waiting.abort()
 		}
 		const stopWatching = options.onPersonAction?.(wake)
-		const relay = (): void => waiting.abort()
-		signal.addEventListener('abort', relay, { once: true })
 		try {
-			await sleep(delayMs, waiting.signal)
+			await sleep(delayMs, AbortSignal.any([signal, waiting.signal]))
 		} finally {
 			stopWatching?.()
-			signal.removeEventListener('abort', relay)
 		}
 		// The person acted: the automatic wait is over and the pause is shown as it was.
 		if (woke || signal.aborted) break

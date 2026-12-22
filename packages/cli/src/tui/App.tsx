@@ -1761,6 +1761,8 @@ type StreamState = {
 	messageEnded?: boolean
 	/** The last complete reply had put text on screen. */
 	endedWithText?: boolean
+	/** A cut reply is being written again; said once the new one has begun. */
+	droppedNotice?: boolean
 	/** Exact provider-visible conversation state returned by the settled kernel run. */
 	conversationMessages?: readonly Message[]
 	/** The kernel's record of what the turn changed and checked, for a goal round's bookkeeping. */
@@ -10214,6 +10216,8 @@ function AppBody({
 			readonly automatic?: boolean
 			/** Say why in the transcript when there is nothing to continue, instead of returning false quietly. */
 			readonly explain?: boolean
+			/** The pause being continued, when the caller has already taken it off the screen. */
+			readonly park?: HandoffPark
 		}): Promise<boolean> => {
 			const sessions = sessionsRef.current
 			const scope = scopeRef.current
@@ -10253,8 +10257,8 @@ function AppBody({
 				}
 				return true
 			}
-			const cutReply =
-				handoffParkRef.current?.turnId === active.turnId && handoffParkRef.current.cutReply
+			const park = resume?.park ?? handoffParkRef.current
+			const cutReply = park?.turnId === active.turnId && park.cutReply === true
 			setHandoffPark(null)
 			pausedTurnMayBeWaitingRef.current = false
 			const ac = new AbortController()
@@ -10272,6 +10276,7 @@ function AppBody({
 				outcome: null,
 				sessionId: scope.sessionId,
 				notification: null,
+				droppedNotice: cutReply,
 			}
 			liveStreamRef.current = st
 			let scheduledRun = false
@@ -10318,7 +10323,6 @@ function AppBody({
 				// Said once the turn really continues: a scheduled park can still
 				// be left waiting or abandoned above.
 				if (!resume?.automatic) pushMessage('system', PAUSED_TURN_LINES.resuming)
-				if (cutReply) pushSystem('notice', DROPPED_REPLY_NOTICE)
 				for await (const event of session.resumePaused({
 					turnId: active.turnId,
 					signal: ac.signal,
@@ -13692,6 +13696,11 @@ function AppBody({
 	const applyEvent = useCallback(
 		(event: AgentEvent, st: StreamState) => {
 			if (st.learning) observeTurnEvent(st.learning, event)
+			// Above the first thing the new reply puts on screen, not before it has come.
+			if (st.droppedNotice && (event.kind === 'delta' || event.kind === 'tool-start')) {
+				st.droppedNotice = false
+				pushSystem('notice', DROPPED_REPLY_NOTICE)
+			}
 			// A request that starts over (a retry, or the next member of a chain):
 			// what the failed attempt showed of the reply is void.
 			const voidStreamedReply = () => {
@@ -14564,8 +14573,11 @@ function AppBody({
 					} else {
 						const pauseText = describePlainInterruption(event, plainOptions())
 						const risk = event.providerError?.replayRisk
+						// Still owed when this try brought nothing either.
 						const cutReply =
-							risk === 'shown_text' || (risk === 'hosted_tool' && st.endedWithText)
+							st.droppedNotice ||
+							risk === 'shown_text' ||
+							(risk === 'hosted_tool' && st.endedWithText)
 								? ({ cutReply: true } as const)
 								: {}
 						// Enter on an empty composer continues it, like a tool's pause;
@@ -22712,7 +22724,7 @@ function AppBody({
 				if (key.return) {
 					autoResumeAttemptRef.current = 0
 					selfMendingPauseRowRef.current.forget()
-					void resumeActiveTurn({ handoffReason: parked.reason, explain: true })
+					void resumeActiveTurn({ handoffReason: parked.reason, explain: true, park: parked })
 				} else void abandonActiveTurn('The operator stopped the turn a tool paused for them.')
 				return
 			}

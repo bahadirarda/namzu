@@ -682,8 +682,10 @@ function completedMessage(
 /**
  * The request is being made again. Thinking the failed attempt left after the turn's last reply
  * or call belongs to nothing that will be kept; a reply that was cut in the middle stays, marked.
+ * `resumed` says the turn had paused: a step's own retry follows a reply the model itself ended
+ * as refused, never a cut one.
  */
-function abandonedAttempt(thread: ThreadState): ThreadState {
+function abandonedAttempt(thread: ThreadState, resumed: boolean): ThreadState {
 	const dropped = new Set<string>()
 	let cut: number | undefined
 	for (let at = thread.timeline.length - 1; at >= 0; at--) {
@@ -692,7 +694,8 @@ function abandonedAttempt(thread: ThreadState): ThreadState {
 		if (entry.kind === 'reasoning') dropped.add(entry.id)
 		else if (entry.kind === 'message') {
 			const message = thread.messages[entry.index]
-			if (message?.role === 'assistant' && message.stopReason === 'refusal') cut = entry.index
+			if (resumed && message?.role === 'assistant' && message.stopReason === 'refusal')
+				cut = entry.index
 			break
 		} else if (entry.kind === 'tool') break
 	}
@@ -1075,9 +1078,9 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const turn =
 			Object.entries(thread.turns).find(([, state]) => state.turnId === event.turnId)?.[0] ??
 			thread.turn
+		const attempted = abandonedAttempt({ ...thread, turn: Number(turn) }, true)
 		return {
-			...thread,
-			turn: Number(turn),
+			...attempted,
 			turns: {
 				...thread.turns,
 				[turn]: {
@@ -1225,7 +1228,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const at = timestamp(event.at)
 		if (at === undefined) return thread
 		return {
-			...abandonedAttempt(thread),
+			...abandonedAttempt(thread, update.resumed === true),
 			providerWait: {
 				at,
 				delayMs: Math.max(0, update.delayMs),

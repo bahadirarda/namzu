@@ -873,7 +873,7 @@ export async function createPalAgentSession(
 				...(params.pendingDecision ? { pendingDecision: params.pendingDecision } : {}),
 				turnConfig: {
 					model,
-					...limits,
+					...turnConfigFields(limits),
 					sandbox: { workspace: 'working-directory' },
 					permissionMode: 'auto',
 					...(effort ? { effort: effort as ReasoningEffort } : {}),

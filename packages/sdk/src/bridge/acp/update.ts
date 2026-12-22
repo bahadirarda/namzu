@@ -287,6 +287,9 @@ export function toAcpSessionUpdate(
 				delayMs: event.delayMs,
 				...(event.status === undefined ? {} : { status: event.status }),
 				serverDirected: event.serverDirected,
+				// A step's own retry counts its iteration from 1; 0 is a host
+				// resuming the turn after it paused.
+				...(event.iteration === 0 ? { resumed: true as const } : {}),
 				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
 			}
 

@@ -282,7 +282,7 @@ function copyFor(
 			// Connected, then silent for the whole limit: nothing was unreachable.
 			if (event.providerError?.providerCode === 'stream_stalled') {
 				return {
-					what: `${name} stopped sending data, so the reply did not finish.`,
+					what: `No data arrived from ${name} in time, so the reply did not finish.`,
 					next: localAt
 						? 'Check that it is still running, then try again.'
 						: 'Check your internet connection, then try again.',
@@ -539,7 +539,7 @@ export function describeProviderWait(
 	const offline = event.code === 'network' || event.code === 'timeout'
 	const plain = limited || offline || event.attempt >= Math.min(3, event.maxRetries)
 	const what = event.stalled
-		? `${name} stopped sending data.`
+		? `No data arrived from ${name} in time.`
 		: !plain
 			? 'The request failed.'
 			: limited
