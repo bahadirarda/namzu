@@ -198,7 +198,8 @@ function standing(
 		}
 	if (blocked?.kind === 'gate') return { group: 'needs', status: 'its check cannot start' }
 	if (active) return { group: 'running', status: 'running' }
-	if (state.queued) return { group: 'running', status: 'waiting to start' }
+	if (state.queued || (!state.activeRun && state.queuedNext))
+		return { group: 'running', status: 'waiting to start' }
 	if (held) return { group: 'needs', status: 'a held change waits' }
 	const failed = state.lastRun !== undefined && FAILED.has(state.lastRun.status)
 	if (job.state === 'paused') {

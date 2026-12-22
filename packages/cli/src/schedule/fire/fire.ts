@@ -97,7 +97,7 @@ import { notesBlock } from '../notes-block.js'
 import { createScheduleSelfHost } from '../self-host.js'
 import { computeProjectDigest, projectDigestChanges } from '../store/digest.js'
 import { appendHistory } from '../store/history.js'
-import { confirmationHolds, readJob } from '../store/jobs.js'
+import { confirmationHolds, jobSecurityDigest, readJob } from '../store/jobs.js'
 import { restoreNotes, takeNotes } from '../store/notes.js'
 import { writeRunModel } from '../store/run-model.js'
 import { readScriptState } from '../store/script-state.js'
@@ -451,6 +451,18 @@ async function fireRun(
 	// is the one an unmoved job passes, so a paused, unconfirmed or invalid new
 	// revision still blocks.
 	const revisionMoved = job.revision !== args.revision
+	// A run a person asked for, and another try, are the task as it was when the scheduler started
+	// them: after an edit neither its gate, its script nor its instructions run.
+	const claimed = resuming ? undefined : readState(paths, args.jobId).activeRun
+	if (
+		claimed?.runId === args.runId &&
+		(args.trigger === 'manual' || claimed.retry !== undefined) &&
+		claimed.digest !== undefined &&
+		claimed.digest !== jobSecurityDigest(job)
+	)
+		return finish('cancelled', 1, {
+			reason: 'the task changed before this run started, so nothing was run',
+		})
 	// A run already started is carried on even when its task has since been switched
 	// off or finished, and a person may start such a task by hand; a task waiting to
 	// be confirmed again neither carries on nor starts.

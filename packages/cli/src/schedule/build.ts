@@ -737,18 +737,20 @@ function sameRules(before: ScheduleJob['permissions'], after: ScheduleJob['permi
 }
 
 /**
- * Rebuilt rules hold the same file allowances as before without the note that kept them to the
- * approved tool: each one still allowed keeps it, so an edit widens nothing unseen.
+ * What an edited job may do. Files allowed beside the rules stay while the rules they were allowed
+ * beside do; a set of permissions named again replaces them, as it replaces the other allowances.
  */
-function keepExactPaths(
+function editedPermissions(
 	before: ScheduleJob['permissions'],
 	after: ScheduleJob['permissions'],
 ): ScheduleJob['permissions'] {
-	const kept = (before.exactPaths ?? []).filter((entry) => {
-		const table = after.rules[entry.tool]
-		return typeof table === 'object' && table[entry.pattern] === 'allow'
-	})
-	return kept.length > 0 ? { ...after, exactPaths: kept } : after
+	const { exactPaths } = before
+	const rulesKept =
+		after.preset === 'custom' && stableStringify(before.rules) === stableStringify(after.rules)
+	// An edit that names no permissions rebuilds them from their rules, which drops the name of the
+	// set they came from. Nothing about them changed, so the task keeps what it had.
+	if (sameRules(before, after) && (rulesKept || !exactPaths)) return before
+	return rulesKept && exactPaths ? { ...after, exactPaths } : after
 }
 
 export function editedJob(current: ScheduleJob, rebuilt: ScheduleJob): ScheduleJob {
@@ -774,11 +776,7 @@ export function editedJob(current: ScheduleJob, rebuilt: ScheduleJob): ScheduleJ
 		schedule: rebuilt.schedule,
 		watch: rebuilt.watch,
 		expiresAt: rebuilt.expiresAt,
-		// An edit that names no permissions rebuilds them from their rules, which drops the name of the
-		// set they came from. Nothing about them changed, so the task keeps what it had.
-		permissions: sameRules(current.permissions, rebuilt.permissions)
-			? current.permissions
-			: keepExactPaths(current.permissions, rebuilt.permissions),
+		permissions: editedPermissions(current.permissions, rebuilt.permissions),
 		budget: rebuilt.budget,
 		// Keep an older pure script's real (unused) model field across edits,
 		// so a fresh confirmation still binds that field. New scripts omit it.

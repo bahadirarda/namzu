@@ -36,11 +36,13 @@ import {
 	findScheduledPark,
 	jobBrowserSites,
 	readScheduledPark,
+	waitKey,
 	waitingRunOf,
 } from '../../schedule/park.js'
 import { schedulePaths } from '../../schedule/paths.js'
 import { allowsCommands, compileJobPolicy } from '../../schedule/policy.js'
 import { resumeCommand } from '../../schedule/resume-command.js'
+import { claimAnswer } from '../../schedule/store/claims.js'
 import { readJob } from '../../schedule/store/jobs.js'
 import { readState } from '../../schedule/store/state.js'
 import { storedScheduleTimeZone } from '../../schedule/time-zone.js'
@@ -293,6 +295,23 @@ export async function prepareScheduledResume(input: {
 		input.say(why)
 		return { leave: true, told: true }
 	}
+	// The scheduler answers the same wait from another process. Only one answer is taken, and it is
+	// reserved before anything is saved or continued.
+	let reserved = false
+	const take = async (): Promise<string | undefined> => {
+		if (reserved) return undefined
+		const why = await moved()
+		if (why) return why
+		reserved = claimAnswer(
+			schedulePaths(input.home),
+			park.job.id,
+			waitKey(park, waiting.run),
+			`terminal:${process.pid}`,
+		)
+		return reserved
+			? undefined
+			: `${park.job.name} was just answered elsewhere, so your answer was not used.`
+	}
 	const resumeWith = (pendingDecision?: HITLResumeDecision): ScheduledResumeParams => ({
 		// The answer goes to this decision, never to one the turn opened since.
 		...(park.checkpointId ? { checkpointId: park.checkpointId } : {}),
@@ -312,7 +331,7 @@ export async function prepareScheduledResume(input: {
 	if (park.handoff) {
 		const choice = await chooseHandoffContinuation(park, input.choose, input.say)
 		if (choice !== 'leave') {
-			const why = await moved()
+			const why = await take()
 			if (why) return unused(why)
 		}
 		if (choice === 'continue') {
@@ -349,10 +368,11 @@ export async function prepareScheduledResume(input: {
 			: { action: 'approve_tools' },
 	)
 	if (answer.kind !== 'reject' && input.choose) {
-		const why = await offerForLater(input.home, park, input.choose, input.say, moved)
+		const why = await offerForLater(input.home, park, input.choose, input.say, take)
 		if (why) return unused(why)
 	}
-	return resumed
+	const lost = await take()
+	return lost ? unused(lost) : resumed
 }
 
 /**
@@ -382,7 +402,7 @@ async function whyNotAsShown(
 		const now = await readScheduledPark(home, job, run)
 		if (now?.turnId === park.turnId && now.checkpointId === park.checkpointId) return undefined
 	}
-	return `${park.job.name} changed, or was answered elsewhere, while you were asked. Your answer was not used and nothing was approved.`
+	return `${park.job.name} changed, or was answered elsewhere, while you were asked. Your answer was not used and nothing was saved.`
 }
 
 const ONCE = 'once'
@@ -397,7 +417,7 @@ async function offerForLater(
 	park: ScheduledPark,
 	choose: QuestionFn,
 	say: (text: string) => void,
-	moved: () => Promise<string | undefined>,
+	take: () => Promise<string | undefined>,
 ): Promise<string | undefined> {
 	const offer = laterOffer(park.job, park.toolCalls, {
 		layers: jobLayers(park.job, home),
@@ -430,13 +450,12 @@ async function offerForLater(
 		multiSelect: false,
 		allowFreeText: false,
 	})
-	// This question may have been left open too: nothing is saved for an answer that no longer counts.
-	const why = await moved()
-	if (why) return why
 	if (choice.kind !== 'answer' || !choice.selectedOptionIds.includes(LATER)) return
-	const current = readJob(schedulePaths(home), park.job.id)
-	if (!current) return
-	const saved = saveAllowed(schedulePaths(home), current, offer.rules, 'tui')
+	// This question may have been left open too: nothing is saved for an answer that no longer counts.
+	const why = await take()
+	if (why) return why
+	// Saved on the task as it was shown: one changed since refuses it.
+	const saved = saveAllowed(schedulePaths(home), park.job, offer.rules, 'tui')
 	say(
 		saved.ok
 			? `Saved. /schedule show ${park.job.name} lists what later runs may do, and how to take it back.`

@@ -187,7 +187,9 @@ function withTable(
 function presetOf(
 	before: ScheduleJob['permissions'],
 	rules: PermissionsConfig,
+	exact: readonly unknown[],
 ): ScheduleJob['permissions']['preset'] {
+	if (exact.length > 0) return 'custom'
 	for (const [name, preset] of Object.entries(PRESETS)) {
 		if (
 			isPresetName(name) &&
@@ -207,26 +209,20 @@ function withRules(job: ScheduleJob, added: readonly LaterRule[], now: Date): Sc
 	for (const rule of added) {
 		const table = tableOf(rules[rule.tool])
 		const previous = table[rule.pattern]
-		const held = exact.findIndex((e) => same(e, rule))
-		const known = exact[held]
-		// A second tool approved for a file the rule already holds for one.
-		if (known && previous === 'allow' && rule.call && !known.calls.includes(rule.call))
-			exact[held] = { ...known, calls: [...known.calls, rule.call] }
 		// A refusal is never turned into an allowance.
 		if (previous === 'deny' || previous === 'allow') continue
-		// Written under `read` or `edit`, a file rule covers the sibling tools too.
-		if (rule.call && pathRuleTools(rule.tool).length > 1)
+		// Written under `read` or `edit`, a file rule would cover the sibling tools too: it is
+		// held beside the rules, for the approved tool.
+		if (rule.call && pathRuleTools(rule.tool).length > 1) {
+			const held = exact.find((e) => same(e, rule))?.calls ?? []
 			exact = [
 				...exact.filter((e) => !same(e, rule)),
-				{
-					tool: rule.tool,
-					pattern: rule.pattern,
-					calls: [rule.call],
-					...(previous === 'ask' ? { previous } : {}),
-				},
+				{ tool: rule.tool, pattern: rule.pattern, calls: [...new Set([...held, rule.call])] },
 			]
-		table[rule.pattern] = 'allow'
-		rules = withTable(rules, rule.tool, table)
+		} else {
+			table[rule.pattern] = 'allow'
+			rules = withTable(rules, rule.tool, table)
+		}
 		const at = entries.findIndex((e) => same(e, rule))
 		const entry = {
 			tool: rule.tool,
@@ -242,7 +238,7 @@ function withRules(job: ScheduleJob, added: readonly LaterRule[], now: Date): Sc
 		permissions: {
 			...job.permissions,
 			rules,
-			preset: presetOf(job.permissions, rules),
+			preset: presetOf(job.permissions, rules, exact),
 			...(exact.length > 0 ? { exactPaths: exact } : {}),
 		},
 		allowedForLater: entries,
@@ -398,10 +394,14 @@ export interface AllowedEntry extends LaterRule {
 	readonly at: string
 }
 
-/** What the person allowed for later runs and the job's rules still allow, oldest first. */
+/** What the person allowed for later runs and the job still allows, oldest first. */
 export function allowedRules(job: ScheduleJob): AllowedEntry[] {
 	return (job.allowedForLater ?? [])
-		.filter((e) => tableOf(job.permissions.rules[e.tool])[e.pattern] === 'allow')
+		.filter(
+			(e) =>
+				tableOf(job.permissions.rules[e.tool])[e.pattern] === 'allow' ||
+				job.permissions.exactPaths?.some((held) => same(held, e)),
+		)
 		.map((e) => ({
 			tool: e.tool,
 			pattern: e.pattern,
@@ -510,8 +510,11 @@ export function forgetAllowed(
 		(e) => e.tool === entry.tool && e.pattern === entry.pattern,
 	)
 	const table = tableOf(job.permissions.rules[entry.tool])
-	if (stored?.previous) table[entry.pattern] = stored.previous
-	else delete table[entry.pattern]
+	// An allowance held beside the rules left them as they were.
+	if (table[entry.pattern] === 'allow') {
+		if (stored?.previous) table[entry.pattern] = stored.previous
+		else delete table[entry.pattern]
+	}
 	const rules = withTable(job.permissions.rules, entry.tool, table)
 	const { exactPaths, ...permissions } = job.permissions
 	const exact = (exactPaths ?? []).filter((e) => !same(e, entry))
@@ -520,7 +523,7 @@ export function forgetAllowed(
 		permissions: {
 			...permissions,
 			rules,
-			preset: presetOf(job.permissions, rules),
+			preset: presetOf(job.permissions, rules, exact),
 			...(exact.length > 0 ? { exactPaths: exact } : {}),
 		},
 		allowedForLater: (job.allowedForLater ?? []).filter((e) => e !== stored),

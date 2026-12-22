@@ -43,7 +43,7 @@ import {
 	parseArgs,
 	parseCount,
 } from '../../schedule/commands/args.js'
-import { disallow, pauseJob } from '../../schedule/commands/lifecycle.js'
+import { askRunNow, disallow, pauseJob, runNowUnknown } from '../../schedule/commands/lifecycle.js'
 import {
 	blockedWords,
 	displayState,
@@ -871,18 +871,15 @@ export async function runScheduleCommand(
 				if (!where) return
 				const { job } = where
 				const paths = where.at.paths
-				const endpoint = readEndpoint(paths.endpoint)
-				const answer = endpoint
-					? await callEndpoint(endpoint, 'run-now', { jobId: job.id })
-					: undefined
+				const asked = await askRunNow(paths, job.id)
 				say(
-					answer
-						? answer.ok
+					asked.kind === 'answered'
+						? asked.ok
 							? `${job.name} queued; /schedule shows it running.`
-							: typeof answer.message === 'string' && answer.message.length > 0
-								? answer.message
-								: 'The scheduler did not accept that. Run namzu schedule service status for details.'
-						: `The scheduler is not running; run it here with: namzu schedule run ${job.name}`,
+							: asked.message
+						: asked.kind === 'unknown'
+							? runNowUnknown(job.name)
+							: `The scheduler is not running; run it here with: namzu schedule run ${job.name}`,
 				)
 				return
 			}

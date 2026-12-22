@@ -91,6 +91,15 @@ export function nextFireOf(
 	return next
 }
 
+/** `state` without the waiting occurrence `key`, wherever it waits. */
+export function withoutOccurrence(state: ScheduleJobState, key: string): ScheduleJobState {
+	return withoutUndefined({
+		...state,
+		queued: state.queued?.key === key ? undefined : state.queued,
+		queuedNext: state.queuedNext?.key === key ? undefined : state.queuedNext,
+	})
+}
+
 /** Drop optional keys whose value is undefined, so a spread can remove a field. */
 export function withoutUndefined<T extends object>(value: T): T {
 	return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T

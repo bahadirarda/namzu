@@ -73,13 +73,13 @@ import { deliverRunToSource } from '../delivery.js'
 import { childEnvironment } from '../env.js'
 import { isFinal, readRunResult, writeRunResult } from '../fire/result.js'
 import { GATE_START_FAILURES_BEFORE_NOTICE } from '../gate.js'
-import { parkToken, readScheduledPark } from '../park.js'
+import { parkToken, readScheduledPark, waitKey } from '../park.js'
 import type { SchedulePaths } from '../paths.js'
 import { allowsWrites } from '../policy.js'
 import { resumeCommand } from '../resume-command.js'
 import { deliverRunToSession } from '../session-target.js'
 import { PRIVATE_FILE_MODE, ensureDir, writeJsonAtomic } from '../store/atomic.js'
-import { claimOccurrence, isClaimed, pruneClaims } from '../store/claims.js'
+import { claimAnswer, claimOccurrence, isClaimed, pruneClaims } from '../store/claims.js'
 import { appendHistory, compactHistory, readHistory } from '../store/history.js'
 import {
 	confirmationHolds,
@@ -93,6 +93,7 @@ import {
 	pastEndDate,
 	readState,
 	startableByHand,
+	withoutOccurrence,
 	withoutUndefined,
 	writeState,
 } from '../store/state.js'
@@ -138,6 +139,15 @@ export const TICK_MS = 30_000
 const RETRY_DELAYS_MS = [5 * 60_000, 15 * 60_000, 30 * 60_000] as const
 /** A run with no result and no session this long after it started is gone. */
 const START_GRACE_MS = 120_000
+/** Who the scheduler is to `claimAnswer`, whichever process of it holds the home. */
+const SCHEDULER_ANSWER = 'scheduler'
+
+/** Another scheduler took the home during an await: nothing read before it may be written. */
+class OwnershipLost extends Error {
+	constructor() {
+		super('another scheduler has taken this home over')
+	}
+}
 
 /** Why a run that lost its process says so, in words a person reads on the run card. */
 export const RUN_STOPPED_BEFORE_START =
@@ -460,7 +470,7 @@ export class ScheduleDaemon {
 			{
 				status: () => this.status(),
 				reload: () => this.wake(),
-				runNow: (jobId, revision) => this.requestRunNow(jobId, revision),
+				runNow: (jobId, revision, runId) => this.requestRunNow(jobId, revision, runId),
 				answer: (request) => this.answerPark(request),
 				stop: () => {
 					if (!this.#o.desktop) this.stop()
@@ -555,6 +565,11 @@ export class ScheduleDaemon {
 		return this.#stillOwner()
 	}
 
+	/** Stops the step under way once the home is no longer ours (see {@link OwnershipLost}). */
+	async #ensureOwner(): Promise<void> {
+		if (this.#lease && !(await this.#stillOwner())) throw new OwnershipLost()
+	}
+
 	async #stillOwner(): Promise<boolean> {
 		const lease = this.#lease
 		return lease !== null && (await this.#leaseStore.fence()) === lease.fence
@@ -623,8 +638,13 @@ export class ScheduleDaemon {
 	 * Queue a manual run (`schedule run-now`). Refused while the job has a run. It is on disk before
 	 * the caller is told so: whoever schedules next starts it, this daemon or another.
 	 * `revision`: the job as the caller was shown it; a job changed since is refused.
+	 * `runId`: the caller's name for the run, so that it can look for it if no answer reaches it.
 	 */
-	requestRunNow(jobId: string, revision?: number): Promise<{ ok: boolean; message: string }> {
+	requestRunNow(
+		jobId: string,
+		revision?: number,
+		runId?: string,
+	): Promise<{ ok: boolean; message: string }> {
 		return this.#serializeState(async () => {
 			const paths = this.#o.paths
 			const refuse = (message: string) => ({ ok: false, message })
@@ -644,11 +664,12 @@ export class ScheduleDaemon {
 			const at = new Date(this.#now()).toISOString()
 			writeState(paths, {
 				...state,
-				queued: {
-					key: `${MANUAL_KEY_PREFIX}${generateScheduleRunId()}`,
+				queuedNext: {
+					key: `${MANUAL_KEY_PREFIX}${runId ?? generateScheduleRunId()}`,
 					scheduledFor: at,
 					trigger: 'manual',
 					queuedAt: at,
+					digest: jobSecurityDigest(job),
 				},
 			})
 			if (this.#draining)
@@ -696,15 +717,23 @@ export class ScheduleDaemon {
 					'This run is open somewhere else, such as a terminal. Answer it there, or close it and try again.',
 				)
 			let token = request.token
+			let offer: ReturnType<typeof laterOffer>
 			if (request.later !== undefined) {
 				if (request.answer !== 'approve')
 					return refuse('Only an approval can be allowed for later runs.')
-				const offer = laterOffer(job, park.toolCalls, {
+				offer = laterOffer(job, park.toolCalls, {
 					layers: jobLayers(job, paths.home),
 					namzuHome: paths.home,
 				})
 				if (offer?.token !== request.later)
 					return refuse('What would be allowed for later runs has changed. Look at this run again.')
+			}
+			if (this.#lease && !(await this.#stillOwner()))
+				return refuse('Another scheduler has just taken over. Try again in a moment.')
+			// A terminal answers the same wait from another process: only one answer is taken.
+			if (!claimAnswer(paths, job.id, waitKey(park, run), SCHEDULER_ANSWER, now))
+				return refuse('This run was just answered in a terminal. Look at it again in a moment.')
+			if (offer) {
 				const saved = saveAllowed(paths, job, offer.rules, 'desktop', new Date(now))
 				if (!saved.ok) return refuse(saved.message)
 				job = saved.job
@@ -722,7 +751,17 @@ export class ScheduleDaemon {
 				activeRun: withoutUndefined({ ...run, answer, resumeBlocked: undefined }),
 			}
 			writeState(paths, answered)
-			const next = await this.#reconcile(job, answered, now)
+			let next: ScheduleJobState
+			try {
+				next = await this.#reconcile(job, answered, now)
+			} catch (error) {
+				if (!(error instanceof OwnershipLost)) throw error
+				return {
+					ok: true,
+					message:
+						'Your answer is recorded. Another scheduler has just taken over and carries it out.',
+				}
+			}
 			const waits = next.activeRun?.status === 'awaiting-approval'
 			const said = {
 				approve: request.later
@@ -856,6 +895,12 @@ export class ScheduleDaemon {
 			try {
 				await this.#tickJob(job, now)
 			} catch (error) {
+				if (error instanceof OwnershipLost) {
+					this.#o.log.warn('scheduler lost its lease during a tick; nothing more is written', {
+						'namzu.schedule.epoch': this.#o.epoch,
+					})
+					return
+				}
 				this.#o.log.error('scheduled job evaluation failed', {
 					'namzu.schedule.job_id': job.id,
 					'exception.message': error instanceof Error ? error.message : String(error),
@@ -959,6 +1004,8 @@ export class ScheduleDaemon {
 		state = await this.#reconcile(job, state, now)
 		job = readJob(paths, job.id) ?? job
 		state = await this.#deliverPending(job, state)
+		// The computer may have slept through any of that, and another scheduler gone on from here.
+		await this.#ensureOwner()
 		state = this.#promoteNext(state)
 
 		// A draining daemon does not evaluate. Evaluating would move
@@ -1084,7 +1131,7 @@ export class ScheduleDaemon {
 				next = withoutUndefined({
 					...next,
 					retry: undefined,
-					queued: {
+					queuedNext: {
 						// An instant, the only kind of key besides a manual run an older Namzu accepts.
 						key: String(Date.parse(owed.notBefore)),
 						scheduledFor: owed.scheduledFor ?? owed.notBefore,
@@ -1097,6 +1144,7 @@ export class ScheduleDaemon {
 				})
 			}
 		}
+		await this.#ensureOwner()
 		const ends = yields && decision.fire !== undefined
 		if (ends && next.activeRun) {
 			next = {
@@ -1128,9 +1176,14 @@ export class ScheduleDaemon {
 		}
 	}
 
-	/** The occurrence held beside a run is queued once that run has ended. */
+	/**
+	 * The scheduled occurrence held beside a run is queued once that run has ended. A run asked for
+	 * by hand and another try stay held: an older Namzu reads what is queued.
+	 */
 	#promoteNext(state: ScheduleJobState): ScheduleJobState {
-		if (!state.queuedNext || state.activeRun || state.queued) return state
+		const held = state.queuedNext
+		if (!held || held.trigger === 'manual' || held.retry !== undefined) return state
+		if (state.activeRun || state.queued) return state
 		const next = withoutUndefined({ ...state, queued: state.queuedNext, queuedNext: undefined })
 		writeState(this.#o.paths, next)
 		return next
@@ -1203,6 +1256,7 @@ export class ScheduleDaemon {
 								item.result,
 							)
 						: { kind: 'quiet' as const }
+			await this.#ensureOwner()
 			if (outcome.kind === 'retry') continue
 			if (outcome.kind === 'delivered' && 'held' in outcome && outcome.held)
 				appendHistory(this.#o.paths, job.id, {
@@ -1380,7 +1434,9 @@ export class ScheduleDaemon {
 			const sessionId = result?.sessionId ?? run.sessionId
 			const ref =
 				slug && sessionId ? { home: this.#o.paths.home, projectSlug: slug, sessionId } : undefined
-			if (ref && (await sessionLeaseLive(ref, now))) {
+			const open = ref !== undefined && (await sessionLeaseLive(ref, now))
+			await this.#ensureOwner()
+			if (open) {
 				this.#running.set(run.runId, {
 					jobId: job.id,
 					runId: run.runId,
@@ -1408,6 +1464,7 @@ export class ScheduleDaemon {
 			this.#running.delete(run.runId)
 			// The process is gone. The session log says how far the turn got.
 			const facts = ref ? await sessionFacts(ref) : null
+			await this.#ensureOwner()
 			if (facts?.activeTurn?.paused) {
 				return this.#finalize(
 					job,
@@ -1448,6 +1505,7 @@ export class ScheduleDaemon {
 		}
 		const ref = { home: this.#o.paths.home, projectSlug: run.projectSlug, sessionId: run.sessionId }
 		const facts = await sessionFacts(ref)
+		await this.#ensureOwner()
 		if (!facts) {
 			return this.#finalize(
 				job,
@@ -1502,7 +1560,9 @@ export class ScheduleDaemon {
 			current = { ...current, activeRun: run }
 			writeState(paths, current)
 		}
-		if (await sessionLeaseLive(ref, now)) return current
+		const open = await sessionLeaseLive(ref, now)
+		await this.#ensureOwner()
+		if (open) return current
 		let answer = run.answer
 		// A decline kept while the folder was busy says nothing about a later ask: the run has been
 		// answered elsewhere since and asks again, with its own time to be answered.
@@ -1526,6 +1586,7 @@ export class ScheduleDaemon {
 			answer = { kind: 'unanswered', at: new Date(now).toISOString() }
 		}
 		const park = await readScheduledPark(paths.home, job, run)
+		await this.#ensureOwner()
 		if (answer.token && (!park || parkToken(park, run) !== answer.token)) {
 			// The person answered something that is no longer what waits: they are told, and have
 			// the whole time again.
@@ -1542,6 +1603,9 @@ export class ScheduleDaemon {
 			writeState(paths, current)
 			return current
 		}
+		// A terminal that has taken this wait is about to carry the run on.
+		if (park && !claimAnswer(paths, job.id, waitKey(park, run), SCHEDULER_ANSWER, now))
+			return current
 		// Nothing to decline: a tool paused the run for a person, or the log records nothing open.
 		if (answer.kind === 'abandon' || (answer.kind === 'unanswered' && (!park || park.handoff))) {
 			return this.#endWait(job, current, run, ref, answer.kind, now)
@@ -1580,6 +1644,7 @@ export class ScheduleDaemon {
 		writeState(paths, next)
 		if (answer.kind === 'unanswered')
 			await this.#notice('approval-expired', job, { at: new Date(now), declined: true })
+		await this.#ensureOwner()
 		let spawned: SpawnedRun
 		try {
 			spawned = this.#o.spawnFire({
@@ -1633,6 +1698,7 @@ export class ScheduleDaemon {
 			})
 			return state
 		}
+		await this.#ensureOwner()
 		return this.#finalize(
 			job,
 			run,
@@ -1659,6 +1725,7 @@ export class ScheduleDaemon {
 		const ref = runSession(this.#o.paths.home, run)
 		if (!answer || !ref) return false
 		const active = (await sessionFacts(ref))?.activeTurn
+		await this.#ensureOwner()
 		if (!active?.paused) return false
 		if (answer.kind === 'unanswered') {
 			await this.#endWait(
@@ -2054,17 +2121,14 @@ export class ScheduleDaemon {
 	/** Start queued runs, oldest first, within the cap and the folder lanes. */
 	async #dispatch(now: number): Promise<void> {
 		const paths = this.#o.paths
-		const queue: { job: ScheduleJob; state: ScheduleJobState }[] = []
+		const queue: { job: ScheduleJob; queued: ScheduleQueuedOccurrence }[] = []
 		for (const job of listJobs(paths).jobs) {
 			const state = readState(paths, job.id)
-			if (state.queued) queue.push({ job, state })
+			const queued = state.queued ?? (state.activeRun ? undefined : state.queuedNext)
+			if (queued) queue.push({ job, queued })
 		}
-		queue.sort((a, b) =>
-			(a.state.queued?.queuedAt ?? '').localeCompare(b.state.queued?.queuedAt ?? ''),
-		)
-		for (const entry of queue) {
-			const { job } = entry
-			const queued = entry.state.queued
+		queue.sort((a, b) => a.queued.queuedAt.localeCompare(b.queued.queuedAt))
+		for (const { job, queued } of queue) {
 			if (!(await this.#stillOwner())) {
 				this.#o.log.warn('scheduler fenced out; not dispatching', {
 					'namzu.schedule.epoch': this.#o.epoch,
@@ -2073,11 +2137,22 @@ export class ScheduleDaemon {
 			}
 			const latest = readJob(paths, job.id)
 			// A run a person asked for starts though the task is switched off or finished.
-			const byHand = queued?.trigger === 'manual'
-			const drop = () =>
-				writeState(paths, withoutUndefined({ ...readState(paths, job.id), queued: undefined }))
+			const byHand = queued.trigger === 'manual'
+			const drop = () => writeState(paths, withoutOccurrence(readState(paths, job.id), queued.key))
+			// What was asked for is the task as it was then; after an edit it is not run.
+			if (latest && queued.digest !== undefined && queued.digest !== jobSecurityDigest(latest)) {
+				drop()
+				appendHistory(paths, job.id, {
+					v: 1,
+					kind: 'skip',
+					at: new Date(now).toISOString(),
+					scheduledFor: queued.scheduledFor,
+					reason: 'changed-after-asked',
+					count: 1,
+				})
+				continue
+			}
 			if (
-				!queued ||
 				!latest ||
 				// A task made to run only when asked starts nothing that was due before.
 				(byHand
@@ -2159,6 +2234,7 @@ export class ScheduleDaemon {
 				noSessionGraceMs: noSessionStartGraceMs(latest),
 				delivery: latest.delivery,
 				revision: latest.revision,
+				digest: jobSecurityDigest(latest),
 				folder: latest.folder.canonical,
 				retry: queued.retry,
 				retryOf: queued.retryOf,
@@ -2168,8 +2244,7 @@ export class ScheduleDaemon {
 			writeState(
 				paths,
 				withoutUndefined({
-					...readState(paths, job.id),
-					queued: undefined,
+					...withoutOccurrence(readState(paths, job.id), key),
 					// A run of any kind takes the place of a try still waiting.
 					retry: undefined,
 					activeRun: run,

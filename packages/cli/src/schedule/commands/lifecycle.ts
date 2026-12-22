@@ -28,7 +28,7 @@ import {
 	appendRunRecord,
 	noSessionStartGraceMs,
 } from '../daemon/daemon.js'
-import { callEndpoint, readEndpoint } from '../daemon/endpoint.js'
+import { ANSWER_TIMEOUT_MS, callEndpoint, readEndpoint } from '../daemon/endpoint.js'
 import { abandonParkedTurn, sessionFacts, sessionLeaseLive } from '../daemon/sessions.js'
 import { callsLine } from '../fire/calls.js'
 import { type FireDependencies, runFire } from '../fire/fire.js'
@@ -36,7 +36,7 @@ import { isFinal, readRunResult } from '../fire/result.js'
 import type { SchedulePaths } from '../paths.js'
 import { resumeCommand } from '../resume-command.js'
 import { removeSessionMarkers } from '../session-target.js'
-import { claimOccurrence } from '../store/claims.js'
+import { claimOccurrence, isClaimed } from '../store/claims.js'
 import { appendHistory, foldHistory, readHistory } from '../store/history.js'
 import {
 	confirmationHolds,
@@ -397,21 +397,66 @@ export async function queueRunNow(
 		const job = typeof ref === 'string' ? findJob(paths, ref) : ref
 		const refusal = runNowRefusal(paths, job)
 		if (refusal) return { ok: false, message: refusal }
-		const endpoint = readEndpoint(paths.endpoint)
-		const answer = endpoint
-			? await callEndpoint(endpoint, 'run-now', { jobId: job.id, revision: job.revision })
-			: undefined
-		if (!answer) {
+		const asked = await askRunNow(paths, job.id, job.revision)
+		if (asked.kind === 'nobody') {
 			return {
 				ok: false,
 				message: `No schedule service is answering. Run it from a terminal: namzu schedule run ${job.name}`,
 			}
 		}
-		if (!answer.ok) return { ok: false, message: String(answer.message ?? 'refused') }
+		if (asked.kind === 'unknown') return { ok: false, message: runNowUnknown(job.name) }
+		if (!asked.ok) return { ok: false, message: asked.message }
 		return { ok: true, message: `${job.name} queued with the scheduler.` }
 	} catch (error) {
 		return { ok: false, message: error instanceof Error ? error.message : String(error) }
 	}
+}
+
+/** How the scheduler that answers this home took a request to run a job. */
+export type RunNowAsked =
+	| { readonly kind: 'answered'; readonly ok: boolean; readonly message: string }
+	/** The request reached a scheduler that has not said: it may still take it. */
+	| { readonly kind: 'unknown' }
+	/** Nothing was sent: no scheduler answers. */
+	| { readonly kind: 'nobody' }
+
+export async function askRunNow(
+	paths: SchedulePaths,
+	jobId: string,
+	revision?: number,
+): Promise<RunNowAsked> {
+	const endpoint = readEndpoint(paths.endpoint)
+	if (!endpoint) return { kind: 'nobody' }
+	const runId = generateScheduleRunId()
+	let sent = false
+	const answer = await callEndpoint(
+		endpoint,
+		'run-now',
+		{ jobId, runId, ...(revision !== undefined ? { revision } : {}) },
+		// The scheduler answers once the run is on disk, after what it is writing now.
+		ANSWER_TIMEOUT_MS,
+		() => {
+			sent = true
+		},
+	)
+	if (answer)
+		return {
+			kind: 'answered',
+			ok: answer.ok === true,
+			message: String(answer.message ?? 'refused'),
+		}
+	if (!sent) return { kind: 'nobody' }
+	// The answer was lost or is late: the run is looked for under the name it was asked with.
+	const key = `${MANUAL_KEY_PREFIX}${runId}`
+	const state = readState(paths, jobId)
+	const taken =
+		state.queuedNext?.key === key || state.activeRun?.key === key || isClaimed(paths, jobId, key)
+	return taken ? { kind: 'answered', ok: true, message: '' } : { kind: 'unknown' }
+}
+
+/** What is said when nobody knows yet whether a run was taken. */
+export function runNowUnknown(name: string): string {
+	return `The schedule service has not answered, so it is not known yet whether ${name} was queued. Check its history before you ask again.`
 }
 
 /** Why Run now refuses a job whose end date has passed. */
@@ -479,19 +524,21 @@ export async function runNowCommand(
 	const paths = pathsFor(args)
 	try {
 		const job = findJob(paths, args.positionals[0])
-		const endpoint = readEndpoint(paths.endpoint)
-		if (endpoint) {
-			const answer = await callEndpoint(endpoint, 'run-now', { jobId: job.id })
-			if (answer) {
-				if (answer.ok) {
-					ctx.formatter.print({
-						text: `${job.name} queued with the scheduler; follow it with \`namzu schedule history ${job.name}\`.`,
-					})
-					return EXIT_OK
-				}
-				ctx.formatter.error({ message: String(answer.message ?? 'refused') })
-				return 1
+		const asked = await askRunNow(paths, job.id)
+		if (asked.kind === 'answered') {
+			if (asked.ok) {
+				ctx.formatter.print({
+					text: `${job.name} queued with the scheduler; follow it with \`namzu schedule history ${job.name}\`.`,
+				})
+				return EXIT_OK
 			}
+			ctx.formatter.error({ message: asked.message })
+			return 1
+		}
+		// It may still be taken, so it is not started here as well.
+		if (asked.kind === 'unknown') {
+			ctx.formatter.error({ message: runNowUnknown(job.name) })
+			return 1
 		}
 		// The endpoint may be absent while the daemon still owns this home.
 		// Hold its fenced lease through admission so it cannot dispatch between
@@ -581,7 +628,12 @@ export async function runNowCommand(
 			}
 			writeState(
 				paths,
-				withoutUndefined({ ...readState(paths, job.id), queued: undefined, activeRun: run }),
+				withoutUndefined({
+					...readState(paths, job.id),
+					queued: undefined,
+					queuedNext: undefined,
+					activeRun: run,
+				}),
 			)
 			// The try given up was what would have completed a one-time task whose time it used.
 			if (

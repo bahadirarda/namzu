@@ -368,8 +368,34 @@ export function bySpecificity(a: string, b: string): number {
 export interface ExactPathAllowance {
 	readonly tool: string
 	readonly pattern: string
+	/** The tools the allowance holds for. */
 	readonly calls: readonly string[]
-	readonly previous?: 'ask'
+}
+
+/** An allowance written into the table, and what the table said at its place. */
+type LaidAllowance = ExactPathAllowance & { readonly previous?: PermissionEffect }
+
+/**
+ * `config` with each exact allowance written where it holds. They are stored beside the table, not
+ * in it, so that a reader that knows nothing of them asks rather than allowing the sibling tools.
+ * Nothing is laid over a refusal written at the same place.
+ */
+function layExact(
+	config: PermissionsConfig,
+	exact: readonly ExactPathAllowance[],
+): { readonly table: PermissionsConfig; readonly laid: readonly LaidAllowance[] } {
+	const table: Record<string, ToolPermission> = { ...config }
+	const laid: LaidAllowance[] = []
+	for (const entry of exact) {
+		const at = table[entry.tool]
+		const patterns: Record<string, PermissionEffect> =
+			at === undefined ? {} : isPermissionEffect(at) ? { '*': at } : { ...at }
+		const previous = patterns[entry.pattern]
+		if (previous === 'deny') continue
+		table[entry.tool] = { ...patterns, [entry.pattern]: 'allow' }
+		laid.push({ ...entry, ...(previous ? { previous } : {}) })
+	}
+	return { table, laid }
 }
 
 /**
@@ -382,7 +408,7 @@ export function compilePermissions(
 	config: PermissionsConfig | undefined,
 	checks?: PermissionChecksConfig,
 	context?: PathRuleContext,
-	/** File allowances of `config` that hold for the named tools only, not their siblings. */
+	/** File allowances beside `config` that hold for the named tools only, not their siblings. */
 	exact: readonly ExactPathAllowance[] = [],
 ): CompiledPermissions {
 	const rules: AuthorizationRule[] = []
@@ -404,7 +430,8 @@ export function compilePermissions(
 	const ruleRoot = permissionRuleRoots.get(config)
 	const pathContext = ruleRoot === undefined ? context : { ...context, ruleRoot }
 
-	for (const [tool, permission] of entriesByTool(config)) {
+	const { table, laid } = layExact(config, exact)
+	for (const [tool, permission] of entriesByTool(table)) {
 		if (tool === 'sources') {
 			if (typeof permission !== 'object' || permission === null || Array.isArray(permission)) {
 				diagnostics.push({ tool, message: 'expected a table of source id globs and effects' })
@@ -487,7 +514,7 @@ export function compilePermissions(
 			if (isPathRuleTool(tool) && pattern.replaceAll('*', '') !== '') {
 				const only =
 					effect === 'allow'
-						? exact.find((e) => e.tool === tool && e.pattern === pattern)
+						? laid.find((e) => e.tool === tool && e.pattern === pattern)
 						: undefined
 				if (only) {
 					rules.push(pathRule(tool, pattern, 'allow', pathContext, only.calls))

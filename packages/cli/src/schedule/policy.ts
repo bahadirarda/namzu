@@ -346,6 +346,7 @@ export function compileJobPolicy(
 		`the scheduler’s commands (but ${READ_ONLY_VERBS.join(', ')}), and anything naming NAMZU_HOME or the browser’s profiles: deny`,
 		...denyLines,
 		...Object.entries(set.rules).flatMap(([tool, permission]) => lineFor(tool, permission)),
+		...(set.exactPaths ?? []).map((e) => `${e.calls.join(', ')} "${e.pattern}": allow`),
 		...(set.browser ? browserGrantLines(set.browser, siteDenies) : []),
 		`anything else: ${set.unmatched === 'park' ? 'wait for the operator' : set.unmatched === 'deny' ? 'deny' : 'run without asking'}`,
 	]

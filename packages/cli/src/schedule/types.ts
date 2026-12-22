@@ -34,9 +34,9 @@ export interface SchedulePermissionSet {
 	/** The expanded rules, in the `[permissions]` vocabulary, stored verbatim. */
 	readonly rules: PermissionsConfig
 	/**
-	 * File allowances in {@link rules} that hold for the approved tool only. A file rule written
-	 * under `read` or `edit` otherwise covers its sibling tools too (see `path-rules.ts`), which
-	 * would allow what nobody was shown. An older Namzu ignores this and reads the rule broadly.
+	 * Files allowed for the approved tool only, kept apart from {@link rules}: a file rule written
+	 * under `read` or `edit` covers its sibling tools too (see `path-rules.ts`), which would allow
+	 * what nobody was shown. An older Namzu ignores this and asks again.
 	 */
 	readonly exactPaths?: readonly ScheduleExactPath[]
 	/** Extra roots besides the folder, canonical. */
@@ -55,13 +55,11 @@ export interface SchedulePermissionSet {
 }
 
 export interface ScheduleExactPath {
-	/** The key and pattern of the rule in `rules`. */
+	/** Where the allowance would stand in `rules`: the key and the pattern. */
 	readonly tool: string
 	readonly pattern: string
-	/** The tools a person approved that the rule may allow. */
+	/** The tools a person approved for it. */
 	readonly calls: readonly string[]
-	/** The rule said `ask` before: the sibling tools are still asked about. */
-	readonly previous?: 'ask'
 }
 
 export interface ScheduleBudget {
@@ -411,6 +409,8 @@ export interface ActiveRun {
 	readonly folder?: string
 	/** When a parked run was last started again. */
 	readonly resumedAt?: string
+	/** The task as it was when the run was started (`jobSecurityDigest`). */
+	readonly digest?: string
 	/** Source binding captured at dispatch, so later edits do not redirect this run. */
 	readonly delivery?: NonNullable<ScheduleJob['delivery']>
 	readonly sessionId?: string
@@ -481,6 +481,8 @@ export interface ScheduleQueuedOccurrence {
 	readonly retryOf?: string
 	/** For another try: the job revision it is owed for. */
 	readonly retryRevision?: number
+	/** For a run a person asked for: the task as it was then (`jobSecurityDigest`). */
+	readonly digest?: string
 }
 
 export interface ScheduleJobState {
@@ -493,8 +495,10 @@ export interface ScheduleJobState {
 	/** An occurrence decided but not yet started (waiting for a slot or a lane). Claimed at dispatch. */
 	readonly queued?: ScheduleQueuedOccurrence
 	/**
-	 * The occurrence that waits for `activeRun` to settle, then becomes `queued`. Apart from
-	 * `queued` because an older Namzu starts whatever is queued over the run that still waits.
+	 * An occurrence an older Namzu must neither start nor drop, apart from `queued`: one that waits
+	 * for `activeRun` to settle (it then becomes `queued`), and, until it is dispatched, a run a
+	 * person asked for or another try. An older Namzu starts what is queued over a waiting run,
+	 * drops a run asked for on a task that is off, and runs a try on a task edited since.
 	 */
 	readonly queuedNext?: ScheduleQueuedOccurrence
 	readonly activeRun?: ActiveRun

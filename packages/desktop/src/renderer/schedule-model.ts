@@ -830,6 +830,7 @@ const SKIP_WORDS: Readonly<Record<string, string>> = {
 	'one-shot-expired': 'Its one time was too long ago.',
 	'quota-hold': 'The model service had asked to wait.',
 	'job-expired': 'The task had reached its end date.',
+	'changed-after-asked': 'The task was changed before the run you asked for started.',
 }
 const MISSED_WORDS: Readonly<Record<string, string>> = {
 	'daemon-not-running': 'Namzu was not running.',

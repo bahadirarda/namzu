@@ -125,6 +125,25 @@ export function parkToken(park: ScheduledPark, run: ActiveRun): string {
 		.digest('hex')
 }
 
+/**
+ * Names one wait of a run, whatever is changed about its task meanwhile: the thing only one answer
+ * is taken for (`claimAnswer`).
+ */
+export function waitKey(park: ScheduledPark, run: ActiveRun): string {
+	return createHash('sha256')
+		.update(
+			JSON.stringify([
+				run.runId,
+				park.turnId,
+				park.checkpointId ?? null,
+				run.parkedAt ?? null,
+				park.toolCalls.map((call) => call.id),
+			]),
+		)
+		.digest('hex')
+		.slice(0, 32)
+}
+
 /** The sites a resumed run's browser is held to: the job's grant and what config files deny. */
 export function jobBrowserSites(
 	grant: NonNullable<ScheduleJob['permissions']['browser']>,

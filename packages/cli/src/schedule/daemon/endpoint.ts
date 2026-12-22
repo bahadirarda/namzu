@@ -17,6 +17,7 @@ const MAX_MESSAGE = 8_192
 const TIMEOUT_MS = 2_000
 /** An answer is checked against the session log before it is taken. */
 export const ANSWER_TIMEOUT_MS = 15_000
+const RUN_ID = /^[0-9a-f-]{8,64}$/
 
 export type EndpointAction =
 	| 'status'
@@ -40,7 +41,11 @@ export interface EndpointHandlers {
 	status(): Record<string, unknown>
 	reload(): void
 	/** `revision`: the job as the person was shown it, when the caller said. */
-	runNow(jobId: string, revision?: number): Promise<{ ok: boolean; message: string }>
+	runNow(
+		jobId: string,
+		revision?: number,
+		runId?: string,
+	): Promise<{ ok: boolean; message: string }>
 	answer(request: ParkAnswerRequest): Promise<{ ok: boolean; message: string }>
 	stop(): void
 	drainAndRestart(): void
@@ -132,6 +137,9 @@ export async function startEndpoint(
 							.runNow(
 								request.jobId,
 								typeof request.revision === 'number' ? request.revision : undefined,
+								typeof request.runId === 'string' && RUN_ID.test(request.runId)
+									? request.runId
+									: undefined,
 							)
 							.then(
 								(said) => socket.end(`${JSON.stringify(said)}\n`),
@@ -227,6 +235,7 @@ export function callEndpoint(
 		readonly jobId?: string
 		/** `run-now` only: the job's revision as the person was shown it. */
 		readonly revision?: number
+		/** The run waited on (`answer`), or the caller's name for the one asked for (`run-now`). */
 		readonly runId?: string
 		/** `answer` only: the park the person was shown; `token` names the endpoint's own secret. */
 		readonly park?: string
@@ -235,6 +244,8 @@ export function callEndpoint(
 		readonly later?: string
 	} = {},
 	timeoutMs = TIMEOUT_MS,
+	/** Called once the request is on its way: from then on no answer does not mean not taken. */
+	onSent?: () => void,
 ): Promise<Record<string, unknown> | undefined> {
 	return new Promise((resolve) => {
 		const socket = createConnection({ host: '127.0.0.1', port: record.port })
@@ -252,6 +263,7 @@ export function callEndpoint(
 		socket.once('close', () => done(undefined))
 		socket.once('connect', () => {
 			socket.write(`${JSON.stringify({ token: record.token, action, ...extra })}\n`)
+			onSent?.()
 		})
 		socket.on('data', (chunk: Buffer) => {
 			buffered = Buffer.concat([buffered, chunk])
