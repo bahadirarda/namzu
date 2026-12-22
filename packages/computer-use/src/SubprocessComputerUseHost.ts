@@ -980,19 +980,20 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 							? { pid: bare.pid, apps: [bare.app] }
 							: undefined
 			const terminal = 'mayHoldTerminal' in input ? input.mayHoldTerminal : undefined
-			return target &&
-				!input.exclude.includes(target.pid) &&
-				!(
-					'continues' in input &&
+			if (
+				!target ||
+				input.exclude.includes(target.pid) ||
+				('continues' in input &&
 					input.continues &&
-					(target.pid !== live.typed?.pid || target.windowId !== live.typed.windowId)
-				) &&
-				target.apps.every((app) => input.refuseApp?.(app) === false)
-				? {
-						...target,
-						...(target.apps.some((app) => terminal?.(app)) ? { editor: true as const } : {}),
-					}
-				: undefined
+					(target.pid !== live.typed?.pid || target.windowId !== live.typed.windowId))
+			)
+				return 'owner' as const
+			// The window is there, and its app is not let take these keys or this text.
+			if (!target.apps.every((app) => input.refuseApp?.(app) === false)) return 'app_keys' as const
+			return {
+				...target,
+				...(target.apps.some((app) => terminal?.(app)) ? { editor: true as const } : {}),
+			}
 		}
 		try {
 			if (input.kind === 'text') {
@@ -1002,7 +1003,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				const window = input.window
 				if (window !== undefined && !liveTextWindowShape(window)) return refused('visual_owner')
 				const target = await keyboardTarget()
-				if (!target?.windowId) return refused('owner')
+				if (typeof target === 'string') return refused(target)
+				if (!target.windowId) return refused('owner')
 				// The text goes only to the window it was meant for, while it has the keyboard, and only if its app
 				// is the one named. The helper checks all of it again before the first character.
 				if (
@@ -1039,13 +1041,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				// The shortcut is for macOS, but what has the keyboard can take it too, as a remote desktop does:
 				// that app is asked about, and the shortcut goes out only while it still has the keyboard.
 				const has = keyboardOf(seen) ?? seen.windowless
-				if (
-					!has ||
-					has.pid <= 0 ||
-					exclude.includes(has.pid) ||
-					input.refuseApp?.(has.app) !== false
-				)
-					return refused('owner')
+				if (!has || has.pid <= 0 || exclude.includes(has.pid)) return refused('owner')
+				if (input.refuseApp?.(has.app) !== false) return refused('app')
 				const windowId = 'windowId' in has ? String(has.windowId) : undefined
 				if (name === 'spotlight') live.search = undefined
 				took(
@@ -1063,7 +1060,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				const key = liveKeyOf(input.key)
 				if (!key) return refused('key')
 				const target = await keyboardTarget()
-				if (!target) return refused('owner')
+				if (typeof target === 'string') return refused(target)
 				// Marked before it is written: from then on something may be down.
 				const held = () => {
 					const going = write()
@@ -1095,12 +1092,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				const target = await read(() =>
 					helper.liveTarget({ x, y, scale: scaleFactor, exclude: input.exclude }, signal),
 				)
-				if (
-					!target ||
-					target.pids.some((pid) => input.exclude.includes(pid)) ||
-					target.apps.some((app) => input.refuseApp?.(app) !== false)
-				)
+				if (!target || target.pids.some((pid) => input.exclude.includes(pid)))
 					return refused('owner')
+				if (target.apps.some((app) => input.refuseApp?.(app) !== false)) return refused('app')
 				const at = {
 					windowId: target.windowId,
 					x,
@@ -1156,7 +1150,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				)
 					return refused('key')
 				const target = await keyboardTarget()
-				if (!target) return refused('owner')
+				if (typeof target === 'string') return refused(target)
 				const done = await helper.liveKey(
 					{
 						...(target.windowId ? { windowId: target.windowId } : {}),
@@ -1198,12 +1192,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						.sort((a, b) => a.z - b.z)[0]
 				const [start] = path
 				const target = start && seenAt(start)
-				if (
-					!target ||
-					input.exclude.includes(target.processId) ||
-					input.refuseApp?.(target.processName) !== false
-				)
-					return refused('owner')
+				if (!target || input.exclude.includes(target.processId)) return refused('owner')
+				if (input.refuseApp?.(target.processName) !== false) return refused('app')
 				// The whole drag stays in that one window, which nothing else covers at any of its points.
 				if (path.some((point) => seenAt(point)?.windowId !== target.windowId))
 					return refused('path')
@@ -1232,12 +1222,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					helper.liveTarget({ x, y, scale: scaleFactor, exclude: input.exclude }, signal),
 				)
 				if (surface && target?.surface !== true) return { status: 'window' }
-				if (
-					!target ||
-					target.pids.some((pid) => input.exclude.includes(pid)) ||
-					target.apps.some((app) => input.refuseApp?.(app) !== false)
-				)
+				if (!target || target.pids.some((pid) => input.exclude.includes(pid)))
 					return refused('owner')
+				if (target.apps.some((app) => input.refuseApp?.(app) !== false)) return refused('app')
 				if (input.kind === 'click') {
 					// What had the keyboard before it, to tell later whether anything else came to the front.
 					const before = await helper.presence(signal).catch(() => undefined)

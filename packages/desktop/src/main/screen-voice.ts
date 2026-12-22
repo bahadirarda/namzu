@@ -394,6 +394,8 @@ interface Output {
 	direct?: boolean
 	dispatch?(task: string, point?: LiveScreenPoint): boolean
 	working?(): boolean
+	/** The speaker is writing in the bar right now: no input goes out until they are done. */
+	typing?(): boolean
 	targetIssue?(): string | undefined
 	steer?(task: string, replace: boolean, point?: LiveScreenPoint): boolean
 	locate?(at: DisplayPoint, expiresAt: number): LiveScreenPoint | undefined
@@ -3235,6 +3237,15 @@ export class ScreenVoice {
 			packet.outdated = true
 			return released ? unsent('skipped', 'stale_context') : unsent('interrupted', 'user_input')
 		}
+		// Nothing is sent while the speaker writes to Namzu, so that they can correct what is to happen.
+		// It is said as that, not as a screen that changed.
+		if (takesPart && this.host.typing?.()) {
+			await typing?.ended(AbortSignal.any([signal, stop]))
+			if (interrupted() || signal.aborted) return stopped()
+			packet.outdated = true
+			const refusal = nativeRefusal('typing')
+			return unsent(refusal.status, refusal.code, refusal.output)
+		}
 		// Words that have not said which picture they were planned on wait for their end after anything that
 		// outdates pictures: only then can that be told.
 		if (typing && this.events?.mayBeDatedEarlier(id)) {
@@ -3370,9 +3381,8 @@ export class ScreenVoice {
 			return false
 		}
 		if ('code' in reply) {
-			// What a task changed meanwhile is looked at again, as after the person's input.
-			if (reply.code === 'stale_context' && packet.scene !== this.sceneRevision)
-				packet.outdated = true
+			// What was not current any more is looked at again, as after the person's input.
+			if (reply.status === 'skipped') packet.outdated = true
 			return answer(reply.status, reply.code, reply.output)
 		}
 		if (parsed.type === 'hold' || parsed.type === 'drag') {
@@ -3483,7 +3493,10 @@ export class ScreenVoice {
 				note(sent ? 'Uncertain' : 'Unsent')
 				// Part of the words may be there: said as an interruption, which is not sent again.
 				if (sent) return answer('interrupted', 'user_input')
-				if (piece !== DROPPED) return answer('failed', 'execution_failed')
+				if (piece !== DROPPED) {
+					const refusal = nativeRefusal('busy')
+					return answer(refusal.status, refusal.code, refusal.output)
+				}
 				// It ended as something that cannot be typed.
 				if (!stopped && !waiting.aborted) return answer('failed', 'invalid_command')
 				const [status, code] = nativeStopped(stop)
@@ -3514,7 +3527,7 @@ export class ScreenVoice {
 			} catch (error) {
 				reply =
 					error instanceof LiveInputNotSent
-						? { status: 'refused', cause: 'unavailable' }
+						? { status: 'refused', cause: error.reason }
 						: { status: 'uncertain' }
 			}
 			if (this.closed) return false
@@ -3638,7 +3651,7 @@ export class ScreenVoice {
 			const [status, code] = nativeStopped(stop)
 			return { status, code }
 		}
-		if (this.host.working?.()) return unavailable
+		if (this.host.working?.()) return nativeRefusal('busy')
 		await this.releasing
 		if (this.unreleased !== undefined && (await this.sendRelease(this.unreleased)) === 'unknown') {
 			this.noteNative(noted, 'Unsent')
@@ -3747,7 +3760,7 @@ export class ScreenVoice {
 			if (error instanceof LiveInputNotSent) {
 				unopened()
 				this.noteNative(noted, 'Unsent')
-				return unavailable
+				return this.refused(error.reason, stop, signal)
 			}
 			// Anything else may come after the input went out, a lost connection among them: it is not answered.
 			this.shortcutSent = id
@@ -3867,6 +3880,8 @@ function nativeRefusalIssue(cause: string): NativeIssue {
 		case 'secure':
 			return 'voiceNativeSecureInput'
 		case 'owner':
+		case 'app':
+		case 'app_keys':
 			return 'voiceNativeCauseOwner'
 		case 'surface':
 			return 'voiceNativeCauseSurface'
@@ -3877,6 +3892,7 @@ function nativeRefusalIssue(cause: string): NativeIssue {
 		case 'frame':
 			return 'voiceNativeCausePicture'
 		case 'busy':
+		case 'typing':
 			return 'voiceNativeCauseBusy'
 		case 'terminal':
 			return 'voiceNativeCauseTerminal'
@@ -3890,12 +3906,40 @@ function nativeRefusal(cause: string): Exclude<NativeAnswer, { status: 'succeede
 		return { status: 'interrupted', code: 'user_input' }
 	if (cause === 'frame' || cause === 'visual_frame')
 		return { status: 'skipped', code: 'stale_context' }
+	// The speaker writes to Namzu, or another screen is shared now: what was planned is looked at again.
+	if (cause === 'typing' || cause === 'screen')
+		return { status: 'skipped', code: 'stale_context', output: refusalSentence(cause) }
 	return { status: 'failed', code: 'execution_failed', output: refusalSentence(cause) }
 }
 
-/** What the model is told of a refused input. A cause is named only where the helper established it. */
+/** What the model is told of a refused input: why, and what to do instead. Fixed words only, and a
+ * cause is named only where it was established where the input was refused. */
 function refusalSentence(cause: string): string {
 	switch (cause.replace(/^visual_/u, '')) {
+		case 'label':
+			return 'This is a dialog, or a default or window button, so it is pressed by name: use select with its exact visible name.'
+		case 'typing':
+			return 'The speaker is typing in the bar. Wait for them, then look again.'
+		case 'screen':
+			return 'The shared screen changed. Look at a new picture.'
+		case 'grant':
+			return 'Full access ended. Tell the speaker to open Computer Use again.'
+		case 'busy':
+			return 'A task or a drag is using the screen. Wait for it to end, then look again.'
+		case 'owner':
+			return 'The window meant for this is covered, gone or without the keyboard. Look at a new picture.'
+		case 'path':
+			return 'Another window covers part of that path, or it leaves its window. Look at a new picture.'
+		case 'app':
+			return 'Computer use is not allowed in this app. Tell the speaker, and do not try another way.'
+		case 'app_keys':
+			return 'This app takes no keys or text from voice. Tell the speaker, and do not try another way to type there.'
+		case 'text':
+			return 'Those words hold a line break or a control character. Press return as a key instead.'
+		case 'locked':
+			return 'The Mac is locked.'
+		case 'setting':
+			return 'The speaker has set Namzu never to use their keyboard or mouse. Tell them, and do not try another way.'
 		case 'held':
 			return 'Not while a key or button is held. Release it first.'
 		case 'released':

@@ -7461,7 +7461,7 @@ export class Operator {
 		)
 			// Before the request is written: nothing went out. Any failure of the request itself may come
 			// after the input went out, and stays what it is.
-			throw new LiveInputNotSent('Full access ended. Reopen Computer Use.')
+			throw new LiveInputNotSent('Full access ended. Reopen Computer Use.', 'grant')
 		let reply: unknown
 		try {
 			reply = await session.client.request(

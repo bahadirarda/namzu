@@ -1449,7 +1449,8 @@ export class ControlBar {
 							if (input.kind === 'release') {
 								// To where the hold went, also once another conversation is the target.
 								const held = holdTarget ?? target
-								if (!liveScreen || !held) throw new LiveInputNotSent('The shared screen changed.')
+								if (!liveScreen || !held)
+									throw new LiveInputNotSent('The shared screen changed.', 'screen')
 								// A late one of a replaced session says nothing of what is drawn now.
 								if (p.shared === shared) {
 									letGos++
@@ -1471,9 +1472,12 @@ export class ControlBar {
 								}
 								return released
 							}
-							if (!liveScreen || !target || !open())
-								// Before the engine is asked for anything: nothing went out.
-								throw new LiveInputNotSent('The shared screen changed.')
+							// Before the engine is asked for anything: nothing went out.
+							const unsent = () =>
+								p.drafting
+									? new LiveInputNotSent('The person is typing.', 'typing')
+									: new LiveInputNotSent('The shared screen changed.', 'screen')
+							if (!liveScreen || !target || !open()) throw unsent()
 							if (input.kind === 'hold') holdTarget = target
 							// The virtual pointer shows where a click or scroll goes, or where a drag starts, as
 							// the live service's pointer stays in view while it works. The person's own pointer stays put.
@@ -1501,8 +1505,7 @@ export class ControlBar {
 							// sends nothing.
 							if (arriving) {
 								await untilAborted(arriving, signal)
-								if (signal?.aborted || !open())
-									throw new LiveInputNotSent('The shared screen changed.')
+								if (signal?.aborted || !open()) throw unsent()
 							}
 							// While a drag runs, the session's pointer passes its points as the helper's pace
 							// reaches them. The helper's checks before the
@@ -1852,6 +1855,7 @@ export class ControlBar {
 				return live.submit(task, false, point, shared.answeringCommand)
 			},
 			working: () => live.working,
+			typing: () => !!p.drafting,
 			steer: (task, replace, point) => {
 				const accepted = live.submit(task, replace, point, shared.answeringCommand)
 				if (accepted) this.voiceOperation(p, 'voiceTaskQueued')

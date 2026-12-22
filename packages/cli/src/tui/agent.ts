@@ -9132,10 +9132,12 @@ export async function createAgentSession(
 							// Without the host nothing can say what became of it.
 							return host ? host.liveInput(input, signal) : ({ status: 'uncertain' } as const)
 						}
-						const allowed = () =>
-							live?.wanted() === true &&
-							(options.readForegroundPolicy?.() ?? options.foregroundPolicy) !== 'never'
+						// The person's setting keeps the keyboard and mouse theirs, which is said as that.
+						const never = () =>
+							(options.readForegroundPolicy?.() ?? options.foregroundPolicy) === 'never'
+						const allowed = () => live?.wanted() === true && !never()
 						if (!live || signal.aborted) return unavailable
+						if (never()) return { status: 'refused', cause: 'setting' } as const
 						await live.refresh()
 						const host = computerUseHost
 						if (!host || !live.ready() || !allowed() || signal.aborted) return unavailable

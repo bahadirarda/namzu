@@ -40,7 +40,8 @@ export type LiveInput =
 			readonly exclude: readonly number[]
 			/** The lease of what is held for it. Refused (`visual_released`) once that was let go. */
 			readonly holding?: number
-			/** True for an app that must not take this input, by the name the host reports for it. */
+			/** True for an app that must not take this input, by the name the host reports for it. The input
+			 * is then refused as `app_keys` for a key or text, and as `app` for any other. */
 			readonly refuseApp: (app: string) => boolean
 			/** True for an editor that can hold a terminal: the key goes out only once the helper sees that
 			 * something else in it has the keyboard, and is refused (`visual_terminal`) otherwise. */

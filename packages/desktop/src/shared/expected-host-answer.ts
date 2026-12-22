@@ -13,12 +13,23 @@ export class ExpectedHostAnswer extends Error {
 	override readonly name = 'ExpectedHostAnswer'
 }
 
+/** Why this app sent nothing: the person is typing in the bar, the shared screen is another one now,
+ * Full access ended, or the engine refused it before sending. */
+export type LiveNotSentReason = 'typing' | 'screen' | 'grant' | 'unavailable'
+
 /**
  * A live input the host refused before it asked the engine for anything: nothing was written, so
  * nothing can have gone out. Only the checks that run before the request is written throw it. Any
  * other failure of a live input, a lost connection among them, may come after the input went out.
  */
-export class LiveInputNotSent extends ExpectedHostAnswer {}
+export class LiveInputNotSent extends ExpectedHostAnswer {
+	constructor(
+		message: string,
+		readonly reason: LiveNotSentReason = 'unavailable',
+	) {
+		super(message)
+	}
+}
 
 export interface ExpectedHostEnvelope {
 	readonly [MARK]: true
