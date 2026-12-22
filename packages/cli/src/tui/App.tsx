@@ -5387,36 +5387,45 @@ function AppBody({
 		return takeQueuedPrompt(index)
 	}, [pushMessage, takeQueuedPrompt])
 	/**
-	 * Up on an empty box (and Esc on one): every message waiting, the ones the
-	 * reply has not read yet and the ones queued for after it, moves into the box
-	 * in the order they were sent, one per line. Nothing is sent and the waiting
-	 * list is empty afterwards. A waiting item that is not a typed message (a
-	 * command, a notice) stays where it is.
+	 * Up on an empty box, and Esc: every message waiting, the ones the reply has
+	 * not read yet and the ones queued for after it, moves into the box in the
+	 * order they were sent, one per line. Nothing is sent. A waiting item that is
+	 * not a typed message (a notice) stays where it is, and with `messagesOnly`
+	 * so does a typed command: a stop never joins text onto a command line.
 	 */
-	const takeAllPending = useCallback((): Omit<ComposerDraft, 'token'> | null => {
-		const steers = activeTurnInboxRef.current?.withdraw() ?? []
-		const waiting = mergeUndeliveredLiveInput(roundQueueRef.current.items(), steers)
-		const taken = waiting.filter(isRecallableHumanPrompt)
-		if (taken.length === 0) return null
-		const remaining = waiting.filter((prompt) => !isRecallableHumanPrompt(prompt))
-		replaceQueued(remaining)
-		if (remaining.length === 0) setQueuePause(null)
-		const attachments = taken.flatMap((prompt) => prompt.attachments ?? [])
-		const triggers = [...new Set(taken.flatMap((prompt) => prompt.triggers ?? []))]
-		return {
-			text: taken.map((prompt) => prompt.recallText ?? prompt.text).join('\n'),
-			...(attachments.length > 0 ? { attachments } : {}),
-			...(triggers.length > 0 ? { triggers } : {}),
-		}
-	}, [replaceQueued, setQueuePause])
-	/** Esc on an empty box with messages waiting: they come back to the box instead of the reply stopping. */
-	const takeAllPendingIntoBox = useCallback((): boolean => {
-		const draft = takeAllPending()
-		if (!draft) return false
-		composerDraftTokenRef.current += 1
-		setComposerDraft({ token: composerDraftTokenRef.current, ...draft })
-		return true
-	}, [takeAllPending])
+	const takeAllPending = useCallback(
+		(messagesOnly?: boolean): Omit<ComposerDraft, 'token'> | null => {
+			const steers = activeTurnInboxRef.current?.withdraw() ?? []
+			const waiting = mergeUndeliveredLiveInput(roundQueueRef.current.items(), steers)
+			const taken = waiting
+				.filter(isRecallableHumanPrompt)
+				.filter((prompt) => !(messagesOnly && prompt.command))
+			if (taken.length === 0) return null
+			const leaving = new Set<QueuedPrompt>(taken)
+			const remaining = waiting.filter((prompt) => !leaving.has(prompt))
+			replaceQueued(remaining)
+			if (remaining.length === 0) setQueuePause(null)
+			const attachments = taken.flatMap((prompt) => prompt.attachments ?? [])
+			const triggers = [...new Set(taken.flatMap((prompt) => prompt.triggers ?? []))]
+			return {
+				text: taken.map((prompt) => prompt.recallText ?? prompt.text).join('\n'),
+				...(attachments.length > 0 ? { attachments } : {}),
+				...(triggers.length > 0 ? { triggers } : {}),
+			}
+		},
+		[replaceQueued, setQueuePause],
+	)
+	/** Esc with messages waiting: they come back to the box, ahead of anything typed there. */
+	const takeAllPendingIntoBox = useCallback(
+		(messagesOnly?: boolean): boolean => {
+			const draft = takeAllPending(messagesOnly)
+			if (!draft) return false
+			composerDraftTokenRef.current += 1
+			setComposerDraft({ token: composerDraftTokenRef.current, ahead: true, ...draft })
+			return true
+		},
+		[takeAllPending],
+	)
 
 	/**
 	 * The skill proposal's per-conversation facts: whether this conversation
@@ -7589,6 +7598,8 @@ function AppBody({
 
 	/** The running reply was cut off by the person (Esc, Ctrl+C): what it had written is not a finished text. */
 	const replyCutOffRef = useRef(false)
+	/** Jobs this reply moved aside so a typed message could reach the model; stopping the reply stops them. */
+	const movedAsideRef = useRef(new Set<string>())
 	const finalizeMessage = useCallback((id: string, finalContent?: string) => {
 		const cutOff = replyCutOffRef.current
 		setMessages((prev) =>
@@ -9424,6 +9435,7 @@ function AppBody({
 			const ac = new AbortController()
 			abortRef.current = ac
 			replyCutOffRef.current = false
+			movedAsideRef.current.clear()
 			setState('thinking')
 			thinkingForNextRowRef.current = ''
 			const st: StreamState = {
@@ -9996,6 +10008,24 @@ function AppBody({
 		permissionAsksRef.current?.answer(decision)
 	}, [])
 
+	const stopMovedAsideCommands = useCallback(() => {
+		const moved = [...movedAsideRef.current]
+		movedAsideRef.current.clear()
+		const running = new Set(
+			(session?.jobs?.() ?? []).filter((job) => job.status === 'running').map((job) => job.id),
+		)
+		for (const id of moved) {
+			if (!running.has(id)) continue
+			// Its own row says it was stopped, when it has been.
+			void session?.stopJob?.(id).catch((err) => {
+				pushSystem(
+					'error',
+					explainFailure(err, 'Couldn’t stop the command running in the background. See /tasks.'),
+				)
+			})
+		}
+	}, [session, pushSystem])
+
 	/**
 	 * Stop the running turn, and hand the screen back in a usable state.
 	 *
@@ -10015,7 +10045,7 @@ function AppBody({
 	 * sends at that prompt, for the same reason.
 	 */
 	const interruptTurn = useCallback(
-		(recoverInput = false): boolean => {
+		(recoverInput = false, keepCommands = false): boolean => {
 			const cancelledSwitch = cancelPendingModelSwitch()
 			permissionAsksRef.current?.closeAll({
 				kind: 'reject',
@@ -10046,10 +10076,12 @@ function AppBody({
 			}
 			replyCutOffRef.current = true
 			ac.abort(new TurnCancelled('user'))
-			// Esc with a pending steer means "let this instruction interrupt the
-			// answer". The kernel has not drained these inputs yet, so reclaim them
-			// before closing the inbox and let the queue pump start them first after
-			// the aborted turn settles. Ctrl+C keeps its deliberate cancel-all path.
+			// A command this reply moved aside, so a typed message could reach the
+			// model, is part of what is being stopped.
+			if (!keepCommands) stopMovedAsideCommands()
+			// The kernel has not drained these inputs yet, so reclaim them before
+			// closing the inbox. Esc holds them: nothing starts by itself (send-now
+			// releases them). Ctrl+C keeps its deliberate cancel-all path.
 			const undeliveredSteers = recoverInput ? (activeTurnInboxRef.current?.close() ?? []) : []
 			const activeSessionId = scopeRef.current?.sessionId
 			if (activeSessionId) goalActivation.disarm(activeSessionId)
@@ -10064,10 +10096,9 @@ function AppBody({
 					...undeliveredSteers.map((input) => input.prompt),
 					...roundQueueRef.current.items(),
 				])
-				setQueuePause(null)
+				setQueuePause({ outcome: 'stopped', source: 'operator-interrupt' })
 			} else if (recoverInput && roundQueueRef.current.items().length > 0) {
-				// Esc without a pending steer stops the current turn; queued future
-				// instructions stay visible but do not start on a cancelled answer.
+				// What still waits stays visible but does not start on a cancelled answer.
 				setQueuePause({ outcome: 'stopped', source: 'operator-interrupt' })
 			} else discardQueued()
 			clearActiveTools()
@@ -10082,6 +10113,7 @@ function AppBody({
 			goalActivation,
 			replaceQueued,
 			setQueuePause,
+			stopMovedAsideCommands,
 			wakeGoalDriver,
 		],
 	)
@@ -10130,46 +10162,40 @@ function AppBody({
 	 * running when there was one (read before the stop clears it), and says
 	 * only "Interrupted" after a send-now steer, whose answer is already on its
 	 * way. `always` draws the row even when nothing was running to stop.
+	 * `recalled` says the waiting messages are on their way into the box, so the
+	 * stopped turn's own message must not be put there over them.
 	 */
 	const interruptWithRow = useCallback(
 		(
 			recoverInput: boolean,
-			options?: { readonly steered?: boolean; readonly always?: boolean },
+			options?: {
+				readonly steered?: boolean
+				readonly always?: boolean
+				readonly recalled?: boolean
+			},
 		) => {
 			const callRunning = activeToolsRef.current.length > 0
 			// The calls the interrupt cuts off have no row of their own yet (a row is
 			// written when a call ends); the line under them must not stand alone.
 			const cutOff = interruptedCallHeads(activeToolsRef.current)
-			// An interrupt moves a running command to a job instead of stopping
-			// it, and does so before this returns: a job that was not there
-			// before is the command that carries on.
-			const jobsBefore = new Set((session?.jobs?.() ?? []).map((job) => job.id))
-			const takeBack = options?.steered ? undefined : planTakeBack()
-			const interrupted = interruptTurn(recoverInput)
+			const takeBack = options?.steered || options?.recalled ? undefined : planTakeBack()
+			// A send-now is not a stop: a command moved aside for the message runs on.
+			const interrupted = interruptTurn(recoverInput, options?.steered === true)
 			if (interrupted && takeBack) {
 				applyTakeBack(takeBack)
 				return interrupted
 			}
-			const movedToBackground = (session?.jobs?.() ?? []).some(
-				(job) => job.status === 'running' && !jobsBefore.has(job.id),
-			)
-			if (movedToBackground)
-				setJobSnapshot({
-					ownerSession: session,
-					jobs: session?.jobs?.() ?? [],
-				})
 			if (interrupted || options?.always === true) {
 				const row = interruptionRow({
 					callRunning,
 					...(options?.steered ? { steered: true } : {}),
-					...(movedToBackground ? { movedToBackground: true } : {}),
 				})
 				for (const head of cutOff) pushRow(head)
 				pushMessage('system', row.content, false, row.glyph, undefined, row.color)
 			}
 			return interrupted
 		},
-		[applyTakeBack, interruptTurn, planTakeBack, pushMessage, pushRow, session],
+		[applyTakeBack, interruptTurn, planTakeBack, pushMessage, pushRow],
 	)
 	/**
 	 * ctrl+x ctrl+s: send what is waiting now. Same effect as Esc with a
@@ -13962,6 +13988,7 @@ function AppBody({
 			}
 			abortRef.current = ac
 			replyCutOffRef.current = false
+			movedAsideRef.current.clear()
 			refusalEndedTurnRef.current = false
 			checkStoppedTurnRef.current = false
 			callsNotRunRef.current = 0
@@ -18644,7 +18671,10 @@ function AppBody({
 						bindSteeredTriggers(armedTriggers)
 						// A command still running would hold the message until it ends:
 						// it moves to the background so the message reaches the model now.
-						session?.foreground?.background('message')
+						const before = new Set((session?.jobs?.() ?? []).map((job) => job.id))
+						if ((session?.foreground?.background('message') ?? 0) > 0)
+							for (const job of session?.jobs?.() ?? [])
+								if (!before.has(job.id)) movedAsideRef.current.add(job.id)
 						return
 					}
 				}
@@ -21451,8 +21481,31 @@ function AppBody({
 				void resumeActiveTurn({ explain: true })
 				return
 			}
-			// Esc on an empty box with messages waiting takes them all back into the
-			// box (the reply goes on); the next Esc interrupts.
+			// One Esc stops what is running, a `!` command or the reply, and puts the
+			// messages still waiting back in the box. Nothing starts by itself.
+			const shellRun = shellRunRef.current
+			if (
+				key.escape &&
+				!vimOwnsEscapeRef.current &&
+				(shellRun || abortRef.current || pendingModelSwitchRef.current)
+			) {
+				// Messages are not joined onto a `/` or `!` line being typed: then they
+				// stay in the waiting list, held.
+				const box = boxContentRef.current.text
+				const recalled =
+					!composerShell &&
+					!box.startsWith('!') &&
+					parseSlash(box) === null &&
+					takeAllPendingIntoBox(true)
+				if (shellRun) {
+					// Its row says it was stopped and no turn follows.
+					if (roundQueueRef.current.items().length > 0)
+						setQueuePause({ outcome: 'stopped', source: 'operator-interrupt' })
+					shellRun.abort()
+				} else interruptWithRow(true, { always: true, recalled })
+				return
+			}
+			// With nothing running, Esc on an empty box takes waiting messages back.
 			if (
 				key.escape &&
 				!vimOwnsEscapeRef.current &&
@@ -21461,22 +21514,6 @@ function AppBody({
 				takeAllPendingIntoBox()
 			)
 				return
-			// Esc stops a running `!` command: its row says it was stopped and no
-			// turn follows. Messages typed meanwhile stay queued.
-			if (key.escape && !vimOwnsEscapeRef.current && shellRunRef.current) {
-				shellRunRef.current.abort()
-				return
-			}
-			// Esc interrupts the running turn. Its pending steer can start a fresh
-			// turn, while a next-turn queue remains visible for the operator.
-			if (
-				key.escape &&
-				!vimOwnsEscapeRef.current &&
-				(abortRef.current || pendingModelSwitchRef.current)
-			) {
-				interruptWithRow(true, { always: true })
-				return
-			}
 			// Ctrl+O opens the detailed transcript: every row whole, thinking
 			// included. It replaces the composer until a key closes it.
 			if (isAction('app:toggleTranscript', input, key)) {
@@ -22519,6 +22556,8 @@ function AppBody({
 												(state === 'thinking' ||
 													state === 'tool' ||
 													pendingModelSwitchRef.current !== null)) ||
+											// A running `!` command owns Esc too.
+											shellRunning ||
 											(handoffPark !== null && state === 'idle')
 										}
 										onSubmit={handleSubmit}

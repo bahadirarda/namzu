@@ -448,6 +448,8 @@ export interface ComposerDraft {
 	readonly attachments?: readonly MessageAttachment[]
 	/** Keep a queued message's explicit trigger decisions when it is recalled. */
 	readonly triggers?: readonly TriggerId[]
+	/** Put this ahead of what is in the box, on its own line, instead of replacing it. */
+	readonly ahead?: true
 }
 
 const MIN_SUGGESTIONS = 6
@@ -1339,8 +1341,11 @@ export function Composer({
 			// A stored image has no chip in text that never showed it: add one.
 			let restoredText = draft.text
 			const restoredAttachments = draft.attachments ? [...draft.attachments] : []
+			const typedText = draft.ahead ? valueRef.current : ''
+			const typedAttachments = draft.ahead ? attachmentsRef.current : []
 			// The text names its attachments by number; they keep those numbers.
-			attachmentIdsRef.current = new WeakMap()
+			// What is typed keeps its numbers and its held pastes.
+			if (!draft.ahead) attachmentIdsRef.current = new WeakMap()
 			const numbers = numberAttachments(
 				draft.text,
 				restoredAttachments.map((attachment) =>
@@ -1359,14 +1364,15 @@ export function Composer({
 				.filter((chip) => !restoredText.includes(chip))
 			if (missing.length > 0)
 				restoredText = `${missing.join(' ')}${restoredText ? ' ' : ''}${restoredText}`
-			clearPastes()
+			if (!draft.ahead) clearPastes()
+			const boxText = typedText ? `${restoredText}\n${typedText}` : restoredText
 			// A message put back in the box is a fresh prompt: vim starts it in INSERT.
 			if (vimOnRef.current && vimRef.current.mode !== 'INSERT') {
 				vimRef.current = resetVim(vimRef.current)
 				vimUndoBaseRef.current = null
 				publishVim()
 			}
-			setBuffer(restoredText, restoredText.length, 'restored')
+			setBuffer(boxText, boxText.length, 'restored')
 			if (triggers && draft.triggers?.length) {
 				const selected = new Set(draft.triggers)
 				const hits = detectTriggers(draft.text, triggers.registry, triggers.context, {
@@ -1383,7 +1389,7 @@ export function Composer({
 			verticalColumnRef.current = null
 			historyDraftRef.current = null
 			setHistorySearch(null)
-			replaceAttachments(restoredAttachments)
+			replaceAttachments([...restoredAttachments, ...typedAttachments])
 			setEditPreviousArmed(false)
 		},
 		[

@@ -487,9 +487,9 @@ export function execHostShell(
 		}) => string | undefined
 		/**
 		 * Takes the live process over for a hand-over the person asked for
-		 * (a key press, a message that must reach the model, an interrupt),
-		 * with the same contract as `onTimeout`. Absent, those hand-overs are
-		 * not offered and an interrupt kills the command as it always did.
+		 * (a key press, a message that must reach the model, or an interrupt
+		 * when `adoptOnInterrupt` says so), with the same contract as
+		 * `onTimeout`.
 		 */
 		adopt?: (running: {
 			child: ReturnType<typeof spawnHostShell>
@@ -498,7 +498,8 @@ export function execHostShell(
 		/**
 		 * An interrupt the person caused (Esc, Ctrl+C) hands the command to
 		 * `adopt` instead of killing it. Any other abort, a parent stopping a
-		 * child or a budget stop, still kills it.
+		 * child or a budget stop, still kills it. The `bash` and `powershell`
+		 * tools do not set it: there, stopping stops the command.
 		 */
 		adoptOnInterrupt?: boolean
 		/**
@@ -881,8 +882,8 @@ export function execHostShell(
 		if (options.signal) {
 			const signal = options.signal
 			const onAbort = () => {
-				// Esc or Ctrl+C keeps what the command was doing; any other stop
-				// (a parent cancelling a child, a budget) still ends it.
+				// Only for a caller that asked to keep a command its person
+				// interrupted; every other stop ends the process tree.
 				if (
 					options.adoptOnInterrupt === true &&
 					cancelCauseOf(signal.reason) === 'user' &&
@@ -1466,8 +1467,9 @@ const BashToolBase = defineTool({
 					...(canMoveOnTimeout ? { onTimeout: adoptRunning } : {}),
 					...(canHandOff
 						? {
+								// For the person's own "move this to the background" only. An
+								// interrupt is not one: it kills the command and what it started.
 								adopt: adoptRunning,
-								adoptOnInterrupt: true,
 								...(offer
 									? {
 											onRunning: (control: {
