@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type {
 	ComputerUseAction,
 	ComputerUseCapabilities,
@@ -383,6 +384,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	private intervened = false
 	/** The person's keys, buttons and wheel as of the last look of this turn, where they hold input up. */
 	private seenActions: number | undefined
+	private readonly checking = new AsyncLocalStorage<true>()
 	private interventionAbort: AbortController | undefined
 	private revision = 0
 
@@ -1018,6 +1020,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					{
 						windowId: target.windowId,
 						pid: target.pid,
+						// The rest of a text stays in the control its first part went to.
+						...(input.continues ? { continues: true } : {}),
 						...(target.take ? { take: true } : {}),
 						...(target.editor ? { editor: true } : {}),
 						...(target.actions !== undefined ? { actionRevision: target.actions } : {}),
@@ -1032,7 +1036,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				)
 				if (target.take) live.clicked = undefined
 				live.typed = { pid: target.pid, windowId: target.windowId }
-				return typed === input.text.length ? { status: 'sent' } : { status: 'uncertain' }
+				return typed === input.text.length ? { status: 'sent' } : { status: 'uncertain', typed }
 			}
 			if (input.kind === 'hotkey') {
 				if (!LIVE_HOTKEYS.includes(input.name) || flags.length) return refused('key')
@@ -1942,9 +1946,14 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		}
 	}
 
+	/** A read for a check of the caller's own: it is not a look, so the person's actions stay counted. */
+	readForCheck<T>(read: () => Promise<T>): Promise<T> {
+		return this.checking.run(true, read)
+	}
+
 	/** A picture or a read the next input is planned on: what the person did before it no longer matters. */
 	private async looked<T>(take: () => Promise<T>): Promise<T> {
-		if (!this.waitsForPerson()) return take()
+		if (!this.waitsForPerson() || this.checking.getStore()) return take()
 		const actions = await this.personMark()
 		const seen = await take()
 		this.seenActions = actions

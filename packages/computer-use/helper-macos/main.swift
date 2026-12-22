@@ -3070,6 +3070,8 @@ private func liveKeyReply(_ req: Json) throws -> Json {
         throw HelperError(code: "bad_request", message: "A key, the window in front and a deadline are required.")
     }
     let id = request.hwnd, legacy = intOf(req["version"]) != liveKeyboardVersion
+    // A key such as tab or return moves the keyboard on purpose: a text after it takes a new note of where it is.
+    liveTypingMemory.keep(nil)
     let mark = personMarkNow()
     // Every later check compares with these same actions.
     if let chosen = request.chosen, chosen != mark.actions { throw visualFailure("visual_input") }
@@ -3238,7 +3240,9 @@ private func liveTextReply(_ req: Json) throws -> Json {
         return target
     }
     if editor { readEditor(pid) }
-    held = TypingTarget(pid)
+    // The rest of a text is held to what its first part was held to.
+    let continues = (req["continues"] as? NSNumber)?.boolValue == true
+    held = (continues ? liveTypingMemory.target(for: pid) : nil) ?? TypingTarget(pid)
     let aim = try check()
     // A window's app never changes, so once before the first character is enough.
     if let app = app as? String {
@@ -3304,6 +3308,7 @@ private func liveTextReply(_ req: Json) throws -> Json {
         }
         sent += units.count
     }
+    liveTypingMemory.keep(held)
     return ["done": sent == text.utf16.count, "typed": sent, "hwnd": id]
 }
 
@@ -4350,11 +4355,16 @@ func typingPieces(_ text: String) -> [(units: [UniChar], characters: Int, moves:
 struct TypingTarget {
     let pid: pid_t
     private let window: Int?
-    private let field: AXUIElement?
+    private var field: AXUIElement?
 
     init(_ pid: pid_t) {
         self.pid = pid
         window = focusedWindowId(pid: pid)
+        field = TypingTarget.focused(pid)
+    }
+
+    /// A tab or a return may move the keyboard to another control. The app and its window stay what they were.
+    mutating func moved() {
         field = TypingTarget.focused(pid)
     }
 
@@ -4371,6 +4381,50 @@ struct TypingTarget {
         if let field, let now = TypingTarget.focused(pid), !CFEqual(now, field) { return false }
         return true
     }
+}
+
+/// What the last live text was held to, so that the rest of it goes on only in the same control. Requests run side
+/// by side.
+private final class LiveTypingMemory {
+    private let lock = NSLock()
+    private var last: TypingTarget?
+
+    func keep(_ target: TypingTarget?) {
+        lock.lock(); defer { lock.unlock() }
+        last = target
+    }
+
+    func target(for pid: pid_t) -> TypingTarget? {
+        lock.lock(); defer { lock.unlock() }
+        return last?.pid == pid ? last : nil
+    }
+}
+
+private let liveTypingMemory = LiveTypingMemory()
+
+/// Whether what is posted to the app of window `id` reaches that window: the app names no other window as the one
+/// with its keyboard. A sheet or a panel that belongs to the window counts as the window.
+private func windowHasKeyboard(_ id: Int, _ pid: pid_t) -> Bool {
+    func element(_ of: AXUIElement, _ name: String) -> AXUIElement? {
+        guard let value = attr(of, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+    func windowOf(_ of: AXUIElement) -> Int? {
+        var found: CGWindowID = 0
+        return _AXUIElementGetWindow(of, &found) == .success && found != 0 ? Int(found) : nil
+    }
+    let app = appElement(pid)
+    // An app that names no window is not taken for another one.
+    guard let focused = element(app, kAXFocusedWindowAttribute as String), windowOf(focused) != nil else { return true }
+    for start in [focused, element(app, kAXFocusedUIElementAttribute as String)] {
+        var next = start
+        for _ in 0..<64 {
+            guard let current = next else { break }
+            if windowOf(current) == id { return true }
+            next = element(current, kAXParentAttribute as String)
+        }
+    }
+    return false
 }
 
 /// Whether the person, from here on, pressed or scrolled over a window of `pid`, or typed while it had the keyboard.
@@ -4391,15 +4445,21 @@ private func personUses(_ pid: pid_t, keys: Bool) -> () -> Bool {
     }
 }
 
-/// Text posted to the process of the window it names, or without one to whatever has the keyboard. It stops before
-/// the next piece once the call is stopped, on Escape, once another window or field has the target's keyboard or,
-/// for no window, another app comes to the front, and on the person's own use of that app. A tab or a return may
-/// move the keyboard, so what it is held to is read again after one. The reply then says why and how many characters
+/// Text posted to the process of the window it names, or without one to whatever has the keyboard. Nothing goes out
+/// while that app's keyboard is in another of its windows. It stops before the next piece once the call is stopped, on
+/// Escape, once another window or field has the target's keyboard or, for no window, another app comes to the front,
+/// and on the person's own use of that app. A tab or a return may move the keyboard to another field, which is read
+/// again after one: the app and the window stay those it started in. The reply then says why and how many characters
 /// went out.
 func typeReply(_ req: Json) throws -> Json {
     try requireAccessibility()
     guard let text = req["text"] as? String else { throw HelperError(code: "bad_request", message: "text is required") }
-    let pid: pid_t? = try intOf(req["hwnd"]).map { try entryFor(windowId: $0).pid }
+    let id = intOf(req["hwnd"])
+    let pid: pid_t? = try id.map { try entryFor(windowId: $0).pid }
+    if let id, let pid, !windowHasKeyboard(id, pid) {
+        throw HelperError(code: "input_not_sent", message:
+            "Nothing was typed: another window of that app has its keyboard. Click in the field you mean first.")
+    }
     // The person's actions as of the look this text was planned on: once they acted since, none of it goes out.
     let planned = (req["actionRevision"] as? NSNumber)?.uint64Value
     if let planned { inputOwner.accepted { personActionRevision() == planned } }
@@ -4408,19 +4468,12 @@ func typeReply(_ req: Json) throws -> Json {
         let front = frontmostPid()
         return [front, keyboardPid() ?? front]
     }
-    var front: [pid_t?] = [], target: TypingTarget?, person: (() -> Bool)?
-    func note() {
-        if pid == nil { front = keyboard() }
-        guard let owner = pid ?? front[1] else {
-            (target, person) = (nil, nil)
-            return
-        }
-        if target?.pid != owner { person = personUses(owner, keys: pid != nil) }
-        target = TypingTarget(owner)
-    }
+    let front: [pid_t?] = pid == nil ? keyboard() : []
+    let owner = pid ?? (front.last ?? nil)
     escapeWatcher.start()
     let escapes = escapeWatcher.keyboardCount
-    note()
+    var target = owner.map { TypingTarget($0) }
+    let person = owner.map { personUses($0, keys: pid != nil) }
     var sent = 0, out = false
     func stopped(_ cause: String) -> Json {
         ["done": true, "stopped": out ? "partway" : "before", "cause": cause, "typed": sent, "total": text.count]
@@ -4460,7 +4513,7 @@ func typeReply(_ req: Json) throws -> Json {
         if piece.moves {
             // The app moves its keyboard only once it has read the key.
             Thread.sleep(forTimeInterval: 0.05)
-            note()
+            target?.moved()
         }
     }
     return ["done": true]
@@ -4497,7 +4550,12 @@ func keyReply(_ req: Json) throws -> Json {
     } else {
         throw HelperError(code: "bad_request", message: "code or character is required")
     }
-    let pid: pid_t? = try intOf(req["hwnd"]).map { try entryFor(windowId: $0).pid }
+    let id = intOf(req["hwnd"])
+    let pid: pid_t? = try id.map { try entryFor(windowId: $0).pid }
+    if let id, let pid, !windowHasKeyboard(id, pid) {
+        throw HelperError(code: "input_not_sent", message:
+            "The key was not sent: another window of that app has its keyboard. Click in the window you mean first.")
+    }
     let events = [true, false].compactMap { CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: $0) }
     let unsent = HelperError(code: "input_not_sent", message: "The key was not sent: its events could not be sent.")
     guard events.count == 2 else { throw unsent }

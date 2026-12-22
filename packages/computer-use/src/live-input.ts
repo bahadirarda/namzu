@@ -294,6 +294,8 @@ export type LiveInputOutcome =
 			/** A fixed code word for what stopped a drag partway, when it is known, or `unchanged` for a
 			 * desktop shortcut that surely moved nothing, as past the last desktop. */
 			readonly cause?: string
+			/** For a text that stopped partway: how many of its UTF-16 units went out. */
+			readonly typed?: number
 	  }
 
 /**

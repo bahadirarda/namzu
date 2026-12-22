@@ -1140,6 +1140,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
 			readonly app?: string
+			/** The rest of the text before this one: it goes on only in the control that one went to. */
+			readonly continues?: boolean
 			/** Give this window the keyboard first, as a person's click there would have. */
 			readonly take?: boolean
 			/** The app is an editor that can hold a terminal, which must not be what has the keyboard. */

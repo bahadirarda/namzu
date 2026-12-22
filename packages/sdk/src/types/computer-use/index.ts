@@ -461,6 +461,11 @@ export interface WindowInputResult {
 	readonly delivery: ActionDelivery
 	readonly retrySafety: ActionRetrySafety
 	readonly detail?: string
+	/**
+	 * Only part of the input went out, as typing that was stopped partway. The rest of the batch does
+	 * not run: it was planned on the whole of it having gone out.
+	 */
+	readonly interrupted?: true
 	/** What the window read afterwards, when the host verified the input by reading it. */
 	readonly readBack?: {
 		readonly expected?: string
@@ -542,6 +547,8 @@ export type ComputerUseResult =
 			readonly delivery?: ActionDelivery
 			readonly retrySafety?: ActionRetrySafety
 			readonly detail?: string
+			/** As {@link WindowInputResult.interrupted}. */
+			readonly interrupted?: true
 	  }
 
 /**
@@ -611,6 +618,12 @@ export interface ComputerUseHost {
 	 * {@link ComputerUseCapabilities.windows}.
 	 */
 	listWindows?(signal?: AbortSignal): Promise<readonly WindowInfo[]>
+	/**
+	 * Runs a read made only for a check of the caller's own. Nobody is shown what it returns, so a
+	 * host that holds input back once the person has acted since the last look does not count it as a
+	 * look.
+	 */
+	readForCheck?<T>(read: () => Promise<T>): Promise<T>
 	/**
 	 * Bring a window to the front, restoring it when minimized. Offered only
 	 * with {@link ComputerUseCapabilities.windows}.

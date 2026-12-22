@@ -299,7 +299,12 @@ function unsentText(error: unknown): WindowInputResult | undefined {
 	if (error.code === 'input_not_sent')
 		return { delivery: 'not_delivered', retrySafety: 'safe', detail: error.message }
 	if (error.code === 'input_partial')
-		return { delivery: 'delivered_unverified', retrySafety: 'unsafe', detail: error.message }
+		return {
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+			detail: error.message,
+			interrupted: true,
+		}
 	return
 }
 
@@ -313,7 +318,12 @@ function typingCut({ stopped, cause, typed, total }: MacTypingStop): WindowInput
 	if (stopped === 'before')
 		return { delivery: 'not_delivered', retrySafety: 'safe', detail: before }
 	const count = total === undefined ? '' : ` ${typed} of ${total} characters went out.`
-	return { delivery: 'delivered_unverified', retrySafety: 'unsafe', detail: `${partway}${count}` }
+	return {
+		delivery: 'delivered_unverified',
+		retrySafety: 'unsafe',
+		detail: `${partway}${count}`,
+		interrupted: true,
+	}
 }
 
 /** A key or a wheel step that the person's own input kept from going out. */
@@ -1500,13 +1510,19 @@ export class MacAxSurface {
 			}
 			case 'key': {
 				const key = this.options.keyEvent(action.keys)
-				const stopped = await this.host.pressKey({
-					windowId,
-					code: key.code,
-					flags: key.flags,
-					...this.plannedActions(),
-				})
-				return stopped ? personCut() : unverified()
+				try {
+					const stopped = await this.host.pressKey({
+						windowId,
+						code: key.code,
+						flags: key.flags,
+						...this.plannedActions(),
+					})
+					return stopped ? personCut() : unverified()
+				} catch (error) {
+					const unsent = unsentText(error)
+					if (unsent) return unsent
+					throw error
+				}
 			}
 		}
 	}

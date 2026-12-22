@@ -2105,11 +2105,13 @@ function hostOutcome(
 				readonly delivery?: ActionDelivery
 				readonly retrySafety?: ActionRetrySafety
 				readonly detail?: string
+				readonly interrupted?: true
 		  }
 		| undefined,
 ): StepOutcome {
 	if (!verdict || verdict.delivery === undefined) return { note: 'done' }
-	if (verdict.delivery === 'not_delivered') throw deliveryFailure(verdict)
+	// Input that stopped partway ends the batch too: what follows was planned on all of it.
+	if (verdict.delivery === 'not_delivered' || verdict.interrupted) throw deliveryFailure(verdict)
 	return deliveryOutcome(verdict)
 }
 
@@ -2861,6 +2863,10 @@ export function createComputerUseTool(
 			for (const key of [...frameMime.keys()].slice(0, frameMime.size - 16)) frameMime.delete(key)
 	}
 
+	/** A read for a check made here, which is no look of the model's at the screen. */
+	const readForCheck = <T>(read: () => Promise<T>): Promise<T> =>
+		host.readForCheck ? host.readForCheck(read) : read()
+
 	/**
 	 * The grey thumbnail of `frame` as the "before" of a local check: the picture the model saw
 	 * while it is recent, else a fresh capture of the same window or display, taken without
@@ -2891,19 +2897,22 @@ export function createComputerUseTool(
 		}
 		let data: Uint8Array | undefined
 		let rechecked: RecheckedWindow | undefined
-		if (frame.window) {
+		const window = frame.window
+		if (window) {
 			if (!windowCaptureAvailable(host, caps)) throw new StepFailure('window capture unavailable')
-			const shot = await (host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>)(
-				frame.window.window.id,
-				callSignal,
-				frame.window.marksDrawn ? { marks: true } : undefined,
+			const shot = await readForCheck(() =>
+				(host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>)(
+					window.window.id,
+					callSignal,
+					window.marksDrawn ? { marks: true } : undefined,
+				),
 			)
-			if (frames.latest() !== frame || !sameWindowCapture(frame.window, shot))
+			if (frames.latest() !== frame || !sameWindowCapture(window, shot))
 				throw new StepFailure('window capture changed')
 			rechecked = { frame, captureId: shot.captureId }
 			data = shot.data
 		} else if (hostActionAvailable(caps, 'screenshot')) {
-			const result = await host.execute({ type: 'screenshot' }, callSignal)
+			const result = await readForCheck(() => host.execute({ type: 'screenshot' }, callSignal))
 			if (result.type === 'screenshot') data = result.result.data
 		}
 		return data
@@ -4544,8 +4553,10 @@ export function createComputerUseTool(
 					host.uiSnapshot
 				) {
 					const id = actionFrame.window.window.id
-					const tree = await host.uiSnapshot(id, undefined, signal)
-					if (tree.windowId !== undefined && tree.windowId !== id)
+					const tree = await readForCheck(
+						async () => await host.uiSnapshot?.(id, undefined, signal),
+					)
+					if (!tree || (tree.windowId !== undefined && tree.windowId !== id))
 						throw new StepFailure('The input target changed. Nothing was typed.')
 					const protectedFocus = (node: UiElement, protectedParent = false): boolean => {
 						const secret = protectedParent || isSecretElement(node)
