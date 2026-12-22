@@ -338,9 +338,10 @@ export class LiveScreenSession {
 			// Receipt diagnostics cannot suppress verification or the next step.
 		}
 		const observed = (outcome === 'reported' || outcome === 'activated') && this.host.sameTarget()
-		// Input that went out, or may have, makes every older picture of the screen stale.
-		const sent = outcome === 'delivered' || (located && outcome === 'unverified')
-		if (observed || (sent && this.host.sameTarget())) this.host.effectObserved?.()
+		// A task that ran, confirmed or not, may have changed the screen, so every older picture of it is
+		// stale. Only one that sent nothing leaves them standing.
+		if (outcome !== 'refused' && outcome !== 'outdated' && this.host.sameTarget())
+			this.host.effectObserved?.()
 		// The peer's receipt says whether its command ran. The next picture shows the
 		// effect. A cancelled or uncertain press gets no receipt, so that it never
 		// invites an automatic retry.

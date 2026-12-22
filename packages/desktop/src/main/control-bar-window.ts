@@ -734,6 +734,7 @@ export class ControlBar {
 			// person does after them is.
 			p.person?.restart()
 			this.forgetWorkTitle(p)
+			p.session.retireResult()
 			return request
 		})
 		call('screen-question-start', (p, sdp, text) => this.askScreen(p, sdp, text))

@@ -1005,16 +1005,10 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					</TemporaryControlNote>
 				)}
 				{!busy && !sending && state?.result && (
-					<TemporaryControlNote
-						key={state.replyId ?? state.result}
-						label="Task result"
-						paused={chooseVoice || !!draft}
-						durationMs={10000}
-					>
-						<div hidden={chooseVoice || !!draft}>
-							<ControlBarReply text={state.result} />
-						</div>
-					</TemporaryControlNote>
+					// The task's answer or question stays until the person's next request.
+					<div key={state.replyId ?? state.result} hidden={chooseVoice || !!draft}>
+						<ControlBarReply text={state.result} />
+					</div>
 				)}
 				{state && api.macHelperPermissions && (
 					// A refusal by macOS reads the permissions again at once and shows them, also during work.

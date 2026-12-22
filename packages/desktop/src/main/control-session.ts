@@ -278,6 +278,13 @@ export class ControlSession {
 		if (reserved) void reserved.then(({ id }) => this.host.release(id)).catch(() => undefined)
 	}
 
+	/** The person's next request is under way, so what the last task said leaves the bar. */
+	retireResult() {
+		if (this.closed || this.current.running || !this.current.result) return
+		const { result: _read, ...rest } = this.current
+		this.paint(rest)
+	}
+
 	/** Resolve a local answer without starting a model or computer task. */
 	async showReply(resolve: () => Promise<string>, remember = true): Promise<void> {
 		if (this.closed || this.state.running || this.continuation)
