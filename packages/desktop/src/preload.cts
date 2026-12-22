@@ -282,6 +282,7 @@ const api: DesktopApi = {
 	setComputerKeyboardCapture: (enabled) => invoke('setComputerKeyboardCapture', enabled),
 	reportInView: (paneId, conversationId) => invoke('reportInView', paneId, conversationId),
 	setHistoryState: (back, forward) => invoke('setHistoryState', back, forward),
+	setQuickEntryDestination: (projectId) => invoke('setQuickEntryDestination', projectId),
 	setWindowAppearance: (appearance) => invoke('setWindowAppearance', appearance),
 	setWindowScrim: (strength) => invoke('setWindowScrim', strength),
 	windowMenuModel: () => invoke('windowMenuModel'),

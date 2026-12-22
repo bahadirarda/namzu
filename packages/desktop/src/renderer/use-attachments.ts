@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { AttachmentView, DesktopApi } from '../shared/protocol.js'
+import type { AttachmentInput, AttachmentView, DesktopApi } from '../shared/protocol.js'
 import { type PreparedAttachments, prepareAttachments } from './prepare-attachments.js'
 
 /** Draft ownership is captured before a chooser or file read yields. */
@@ -119,16 +119,19 @@ export function useAttachments(
 		}
 	}, [owner, connected, reload, scope])
 	// What can be attached is added; what cannot is named in one plain note, and never holds back the rest.
-	const admit = async (prepared: PreparedAttachments): Promise<AttachmentView[]> => {
+	const admit = async (
+		prepared: PreparedAttachments,
+		target = owner,
+	): Promise<AttachmentView[]> => {
 		const { uploads, notes } = prepared
-		const before = scope.values[owner] ?? []
+		const before = scope.values[target] ?? []
 		if (!uploads.length) {
 			if (notes.length) report.current(new Error(notes.join(' ')))
-			return api.attachments(owner)
+			return api.attachments(target)
 		}
 		let files: AttachmentView[]
 		try {
-			files = await api.addAttachments(owner, uploads)
+			files = await api.addAttachments(target, uploads)
 		} catch (error) {
 			if (notes.length && error instanceof Error)
 				throw new Error([...notes, error.message].join(' '))
@@ -188,6 +191,9 @@ export function useAttachments(
 				return files.length ? admit(await prepareAttachments(files)) : api.attachments(owner)
 			}),
 		add: (files: File[]) => change(owner, async () => admit(await prepareAttachments(files))),
+		/** For files brought from outside the window, into the conversation made for them. */
+		addTo: (target: string, files: AttachmentInput[]) =>
+			change(target, async () => admit(await prepareAttachments(files), target)),
 		remove: (id: string) =>
 			change(owner, async () => {
 				await api.removeAttachment(owner, id)

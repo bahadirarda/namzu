@@ -1543,6 +1543,17 @@ export type MacHelperStatus =
 	| { status: 'ready'; accessibility: boolean; screenCapture: boolean }
 	| { status: 'unavailable'; reason: 'compiler' | 'disabled' | 'failed' }
 
+/** What the Quick Entry box hands to a window. */
+export interface QuickEntryItem {
+	text: string
+	files?: AttachmentInput[]
+	/**
+	 * Where the box said the conversation would be: a project, or `null` for none. Absent when no
+	 * window had said yet, and the window then chooses as New conversation does.
+	 */
+	projectId?: string | null
+}
+
 /** What a menu or tray row asks of the app window; the window does it the way its own buttons do. */
 export type MenuCommand =
 	| 'new-conversation'
@@ -2629,7 +2640,8 @@ export interface DesktopApi {
 	startNewTrustedFolders?(): Promise<import('./storage-protocol.js').TrustedFoldersView>
 	/** What global shortcuts left for a window: Quick Entry lines and a voice request. Each is handed out once. */
 	takePendingEntries?(): Promise<{
-		quickEntries: string[]
+		/** A bare line, or one that brought files or names where it goes. */
+		quickEntries: (string | QuickEntryItem)[]
 		voice: boolean
 		computerUse?: true
 		/** Menu and tray rows the person chose, oldest first. */
@@ -2637,6 +2649,8 @@ export interface DesktopApi {
 	}>
 	/** Whether Back and Forward have somewhere to go, for their menu rows. */
 	setHistoryState?(back: boolean, forward: boolean): Promise<void>
+	/** Where a new conversation from here would be, for Quick Entry to show: a project, or none. */
+	setQuickEntryDestination?(projectId: string | null): Promise<void>
 	/** Scheduled-run notices sent while the window was still opening; each is handed out once, and only for a minute. */
 	takeScheduledRunNotices?(): Promise<Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>[]>
 	terminalShells?(): Promise<TerminalShellChoice[]>

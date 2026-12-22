@@ -236,7 +236,7 @@ import {
 import { IdleStopper } from './pal-computer-idle.js'
 import { PalComputerSetupService } from './pal-computer-setup.js'
 import { PalStreamProxy } from './pal-stream-proxy.js'
-import { PendingQueue } from './pending-entries.js'
+import { PendingQueue, readQuickEntry } from './pending-entries.js'
 import { LegacyAccessMirror, ProjectAccess, mirrorToOlderFiles } from './project-access.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import {
@@ -275,6 +275,7 @@ import { ProjectWatch } from './project-watch.js'
 import { type ProjectsFolder, resolveProjectsFolder } from './projects-folder.js'
 import {
 	QUICK_ENTRY_CANCEL,
+	QUICK_ENTRY_MAX_HEIGHT,
 	QUICK_ENTRY_SIZE,
 	QUICK_ENTRY_SUBMIT,
 	quickEntryUrl,
@@ -2305,6 +2306,10 @@ function closeQuickEntry(): void {
 	quickEntryWindow = undefined
 	if (window && !window.isDestroyed()) window.close()
 }
+/** Out of sight, with its words and files kept for the next time. */
+function hideQuickEntry(): void {
+	if (quickEntryWindow && !quickEntryWindow.isDestroyed()) quickEntryWindow.hide()
+}
 /** The app's own face as a data address (a data page cannot reach the app's files); undefined when it is missing. */
 function quickEntryFont(): string | undefined {
 	try {
@@ -2314,23 +2319,64 @@ function quickEntryFont(): string | undefined {
 		return undefined
 	}
 }
-/** The small box a global shortcut opens: one line, closed by Enter, Escape or losing focus. */
+/** Where each window says a new conversation from it would be, and what the last one said. */
+const quickDestinations = new Map<string, string | null>()
+let lastQuickDestination: string | null | undefined
+/** The project a Quick Entry conversation can be started in now, if it can. */
+function quickEntryProject(id: string): ProjectView | undefined {
+	return operator
+		.projectsForWindow()
+		.find(
+			(project) =>
+				project.id === id && !project.palId && project.trusted && project.status !== 'error',
+		)
+}
+/** What the box shows and sends: the place New conversation would use in the window in front. */
+function quickEntryDestination(): { id?: string | null; label: string } {
+	const open = windows.entries()
+	const target = pickWindowTarget(open, windowFocusOrder, workspace.pendingNativeWindows())
+	const said = quickDestinations.get(open.find(([, window]) => window === target)?.[0] ?? '')
+	const id = said === undefined ? lastQuickDestination : said
+	if (id === null) return { id, label: 'New conversation with no project' }
+	const project = id === undefined ? undefined : quickEntryProject(id)
+	return project
+		? { id: project.id, label: `New conversation in ${project.name}` }
+		: { label: 'New conversation' }
+}
+function showQuickEntry(window: BrowserWindow): void {
+	const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+	window.setPosition(
+		Math.round(display.workArea.x + (display.workArea.width - QUICK_ENTRY_SIZE.width) / 2),
+		Math.round(display.workArea.y + display.workArea.height * 0.25),
+	)
+	window.show()
+	window.focus()
+	// The page keeps the destination its words were typed for; an empty box takes this one.
+	void window.webContents
+		.executeJavaScript(`window.showDestination(${JSON.stringify(quickEntryDestination())})`)
+		.catch((error) => diagnostics.record('renderer_failed', { error }))
+}
+/**
+ * The small box a global shortcut or the tray opens. Losing focus only hides it; Escape discards
+ * what it holds, and sending it closes it.
+ */
 function openQuickEntry(): void {
 	if (quickEntryWindow && !quickEntryWindow.isDestroyed()) {
-		closeQuickEntry()
+		// Still loading: it shows itself when it is ready.
+		if (quickEntryWindow.webContents.isLoading()) return
+		showQuickEntry(quickEntryWindow)
 		return
 	}
-	const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
 	const { width, height } = QUICK_ENTRY_SIZE
 	const window = new BrowserWindow({
 		width,
 		height,
-		x: Math.round(display.workArea.x + (display.workArea.width - width) / 2),
-		y: Math.round(display.workArea.y + display.workArea.height * 0.25),
+		useContentSize: true,
 		frame: false,
 		resizable: false,
 		minimizable: false,
 		maximizable: false,
+		fullscreenable: false,
 		skipTaskbar: true,
 		alwaysOnTop: true,
 		transparent: false,
@@ -2342,22 +2388,35 @@ function openQuickEntry(): void {
 			nodeIntegration: false,
 			sandbox: true,
 			webSecurity: true,
+			// The box grows with its words and files.
+			enablePreferredSizeMode: true,
 		},
 	})
 	quickEntryWindow = window
 	window.setMenuBarVisibility(false)
+	// Brought back where the person is now, not where it was left.
+	if (process.platform !== 'win32')
+		window.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true })
 	window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 	window.webContents.on('will-navigate', (event) => event.preventDefault())
+	window.webContents.on('preferred-size-changed', (_event, size) => {
+		if (window.isDestroyed()) return
+		const wanted = Math.min(QUICK_ENTRY_MAX_HEIGHT, Math.max(height, Math.ceil(size.height)))
+		if (window.getContentSize()[1] !== wanted) window.setContentSize(width, wanted)
+	})
 	window.once('ready-to-show', () => {
 		if (window.isDestroyed()) return
-		window.show()
-		window.focus()
+		showQuickEntry(window)
 	})
 	window.on('blur', () => {
-		if (quickEntryWindow === window) closeQuickEntry()
+		if (quickEntryWindow === window) window.hide()
 	})
 	window.on('closed', () => {
 		if (quickEntryWindow === window) quickEntryWindow = undefined
+	})
+	// A page that is gone cannot be shown again with its words; the next call makes a new box.
+	window.webContents.on('render-process-gone', () => {
+		if (quickEntryWindow === window) closeQuickEntry()
 	})
 	void window
 		.loadURL(quickEntryUrl({ appearance: heardAppearance, fontData: quickEntryFont() }))
@@ -2365,6 +2424,12 @@ function openQuickEntry(): void {
 			diagnostics.record('renderer_load_failed', { error })
 			if (quickEntryWindow === window) closeQuickEntry()
 		})
+}
+/** The shortcut: hides the box when it is up, keeping what it holds, and brings it back otherwise. */
+function toggleQuickEntry(): void {
+	if (quickEntryWindow && !quickEntryWindow.isDestroyed() && quickEntryWindow.isVisible())
+		hideQuickEntry()
+	else openQuickEntry()
 }
 /** A menu or tray row: done in a main window, opening one when there is none. Never in Quick Entry. */
 function runMenuCommand(command: MenuCommand): void {
@@ -2405,7 +2470,7 @@ const shortcuts = new ShortcutController(
 				: undefined,
 	},
 	{
-		quickEntry: openQuickEntry,
+		quickEntry: toggleQuickEntry,
 		voice: () => {
 			pendingEntries.addVoice()
 			deliverPending()
@@ -3228,17 +3293,40 @@ function register(): void {
 	})
 	handle('startNewTrustedFolders', () => engineTrustList.startNewList())
 	handle('takePendingEntries', () => pendingEntries.take())
+	handleWindow('setQuickEntryDestination', ({ id }, projectId: unknown) => {
+		if (projectId !== null && (typeof projectId !== 'string' || projectId.length > 400)) return
+		quickDestinations.set(id, projectId)
+		lastQuickDestination = projectId
+	})
 	handleWindow('setHistoryState', ({ id }, back: unknown, forward: unknown) => {
 		historyStates.set(id, { back: back === true, forward: forward === true })
 		applyHistoryMenu()
 	})
 	handle('takeScheduledRunNotices', () => pendingRunNotices.take(Date.now()))
-	ipcMain.on(QUICK_ENTRY_SUBMIT, (event, text: unknown) => {
-		if (!quickEntryWindow || event.sender !== quickEntryWindow.webContents) return
-		const kept = typeof text === 'string' && pendingEntries.addLine(text)
-		closeQuickEntry()
-		if (kept) deliverPending()
+	ipcMain.handle(QUICK_ENTRY_SUBMIT, (event, value: unknown) => {
+		if (!quickEntryWindow || event.sender !== quickEntryWindow.webContents)
+			return { problem: 'This box is no longer in use. Open Quick Entry again.' }
+		const read = readQuickEntry(value)
+		if ('problem' in read) return read
+		const { projectId } = read.item
+		if (typeof projectId === 'string' && !quickEntryProject(projectId)) {
+			// Never started elsewhere unasked: the box shows the other place and waits for Enter.
+			const other = quickEntryDestination()
+			const destination =
+				other.id === projectId ? { id: null, label: 'New conversation with no project' } : other
+			return {
+				problem: 'That project isn’t available. Press Enter again to send it where shown below.',
+				destination,
+			}
+		}
+		pendingEntries.addEntry(read.item)
+		// The answer has to reach the box before it goes.
+		setImmediate(closeQuickEntry)
+		hideQuickEntry()
+		deliverPending()
+		return {}
 	})
+	// Escape: the page has let go of what it held.
 	ipcMain.on(QUICK_ENTRY_CANCEL, (event) => {
 		if (quickEntryWindow && event.sender === quickEntryWindow.webContents) closeQuickEntry()
 	})
@@ -5353,6 +5441,9 @@ async function createWindow(
 		conversationsShown.forget(windowId)
 		windows.remove(windowId)
 		historyStates.delete(windowId)
+		quickDestinations.delete(windowId)
+		// A box kept out of sight is not a reason to stay running.
+		if (!staysRunningWithoutWindows() && windows.entries().length === 0) closeQuickEntry()
 		applyHistoryMenu()
 		const timer = closeTimers.get(windowId)
 		if (timer) clearTimeout(timer)
