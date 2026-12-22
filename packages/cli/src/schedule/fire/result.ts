@@ -5,12 +5,36 @@
  * from an exit code alone.
  */
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import type { SchedulePaths } from '../paths.js'
 import { readVersioned, writeJsonAtomic } from '../store/atomic.js'
 import { SCHEDULE_FORMAT_VERSION, type ScheduleRunResult } from '../types.js'
 
 export function writeRunResult(paths: SchedulePaths, result: ScheduleRunResult): void {
 	writeJsonAtomic(paths.runResult(result.jobId, result.runId), result)
+}
+
+/**
+ * The folder a run worked in, from its stored result and the project record that names: for a
+ * history line written before the line held it. Undefined when it cannot be told.
+ */
+export function storedRunFolder(
+	paths: SchedulePaths,
+	jobId: string,
+	runId: string,
+): string | undefined {
+	try {
+		const slug = readRunResult(paths, jobId, runId)?.projectSlug
+		if (!slug || !/^[A-Za-z0-9-]+$/.test(slug)) return undefined
+		const project = JSON.parse(
+			readFileSync(join(paths.home, 'projects', slug, 'project.json'), 'utf8'),
+		) as { cwd?: unknown }
+		return typeof project.cwd === 'string' ? project.cwd : undefined
+	} catch {
+		return undefined
+	}
 }
 
 export function readRunResult(

@@ -20,6 +20,7 @@ import {
 import { migrateLegacyScheduleTask } from '../../commands/desktop-host-schedule-service.js'
 import type { NamzuCliConfig } from '../../config/schema.js'
 import type { PermissionMode } from '../../permissions/mode.js'
+import type { CallEnd } from '../../schedule/fire/calls.js'
 import { schedulePaths } from '../../schedule/paths.js'
 import { scheduleHomes } from '../../schedule/service/homes.js'
 import { listJobs } from '../../schedule/store/jobs.js'
@@ -100,7 +101,7 @@ export interface ScheduleIntegration {
 	 * end in its job, as a scheduler would, so `schedule list` and `status`
 	 * stop showing it waiting. A turn that parked again stays waiting.
 	 */
-	settleAnswered(): Promise<void>
+	settleAnswered(ended?: readonly CallEnd[]): Promise<void>
 	/** Whether the conversation on screen is a scheduled run parked on a decision or a handoff. */
 	isParked(): Promise<boolean>
 	/**
@@ -255,7 +256,7 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 				return undefined
 			}
 		},
-		async settleAnswered() {
+		async settleAnswered(ended) {
 			const value = deps.home()
 			const sessionId = deps.sessionId()
 			if (!value || !sessionId) return
@@ -266,7 +267,7 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 					if (run?.status === 'awaiting-approval' && run.sessionId === sessionId) {
 						// The scheduler's run code is large and no first screen needs it: load it here.
 						const { settleAnsweredPark } = await import('../../schedule/commands/lifecycle.js')
-						await settleAnsweredPark(paths, job.id)
+						await settleAnsweredPark(paths, job.id, ended)
 					}
 				}
 			} catch {

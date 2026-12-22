@@ -123,7 +123,8 @@ export interface ScheduledNoticeHost {
 	save(memory: ScheduledNoticeMemory): void
 	now(): number
 	/** Shows the notice, in the app and, when it should, as a system notification. */
-	deliver(notices: ScheduledRunNotice[]): void
+	/** `opening`: the first look since the app opened, so what it finds may be from before. */
+	deliver(notices: ScheduledRunNotice[], opening?: boolean): void
 	/**
 	 * The conversations of runs that just ended or began to wait, whether or not the task asks to
 	 * be told: they have something new to read.
@@ -274,11 +275,12 @@ export class ScheduledRunNotices {
 			next.mark !== memory.mark ||
 			next.seen.length !== memory.seen.length ||
 			JSON.stringify(next.stopped) !== JSON.stringify(memory.stopped)
+		const opening = !this.looked
 		this.looked = true
 		this.memory = next
 		if (changed) this.host.save(next)
 		if (ran.length > 0) this.host.ran?.(ran)
-		if (found.length > 0) this.host.deliver(found)
+		if (found.length > 0) this.host.deliver(found, opening)
 	}
 }
 

@@ -26,9 +26,9 @@ import { settingsChanges, settingsRefusal } from '../blocked.js'
 import type { ScheduleDaemon } from '../daemon/daemon.js'
 import { ANSWER_TIMEOUT_MS, callEndpoint, readEndpoint } from '../daemon/endpoint.js'
 import { abandonParkedTurn, sessionFacts, sessionLeaseLive } from '../daemon/sessions.js'
-import { callsLine } from '../fire/calls.js'
+import { type CallEnd, CallTally, callsLine } from '../fire/calls.js'
 import type { FireDependencies } from '../fire/fire.js'
-import { isFinal, readRunResult } from '../fire/result.js'
+import { isFinal, readRunResult, writeRunResult } from '../fire/result.js'
 import type { SchedulePaths } from '../paths.js'
 import { resumeCommand } from '../resume-command.js'
 import { removeSessionMarkers } from '../session-target.js'
@@ -493,6 +493,20 @@ async function foregroundRecorder(paths: SchedulePaths): Promise<ScheduleDaemon>
 }
 
 /**
+ * Count what a continuation run elsewhere refused or failed with what the run had already counted,
+ * in the stored result the run's end is recorded from.
+ */
+function countContinuedCalls(paths: SchedulePaths, jobId: string, ended: readonly CallEnd[]): void {
+	const run = readState(paths, jobId).activeRun
+	const result = run && ended.length > 0 ? readRunResult(paths, jobId, run.runId) : undefined
+	if (!result) return
+	const tally = new CallTally()
+	tally.carry(result)
+	for (const call of ended) tally.observe(call)
+	writeRunResult(paths, { ...result, ...tally.tallies() })
+}
+
+/**
  * Record the end of a job's parked run that was answered elsewhere (the TUI)
  * and has since finished, as a scheduler's tick would. A scheduler that
  * answers is asked to look now instead; with none, it is settled here.
@@ -503,7 +517,10 @@ async function foregroundRecorder(paths: SchedulePaths): Promise<ScheduleDaemon>
 export async function settleAnsweredPark(
 	paths: SchedulePaths,
 	jobId: string,
+	/** The tool calls the answered continuation ran. */
+	ended: readonly CallEnd[] = [],
 ): Promise<ScheduleJobState | undefined> {
+	countContinuedCalls(paths, jobId, ended)
 	const endpoint = readEndpoint(paths.endpoint)
 	if (endpoint && (await callEndpoint(endpoint, 'reload'))) return readState(paths, jobId)
 	const recorder = await foregroundRecorder(paths)

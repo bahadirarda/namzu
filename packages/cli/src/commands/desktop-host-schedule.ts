@@ -18,6 +18,7 @@ import { namzuHomePath } from '../integrations/state/home.js'
 import { allowedRules } from '../schedule/allow-later.js'
 import { type DigestReader, settingsChanges, stopOf } from '../schedule/blocked.js'
 import { type SourceDelivery, readSessionDeliveries } from '../schedule/delivery.js'
+import { storedRunFolder } from '../schedule/fire/result.js'
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
 import { readManifest } from '../schedule/service/manifest.js'
 import { computeProjectDigest } from '../schedule/store/digest.js'
@@ -619,9 +620,15 @@ function detailOf(
 	}
 }
 
-function entryOf(record: ScheduleHistoryRecord): ScheduleHistoryEntryAnswer {
+function entryOf(
+	record: ScheduleHistoryRecord,
+	paths: SchedulePaths,
+	jobId: string,
+): ScheduleHistoryEntryAnswer {
 	switch (record.kind) {
-		case 'run':
+		case 'run': {
+			// The task may have moved since: an older line's folder is read from its stored result.
+			const folder = record.folder ?? storedRunFolder(paths, jobId, record.runId)
 			return {
 				kind: 'run',
 				at: record.at,
@@ -631,7 +638,7 @@ function entryOf(record: ScheduleHistoryRecord): ScheduleHistoryEntryAnswer {
 				startedAt: record.startedAt,
 				...(record.endedAt ? { endedAt: record.endedAt } : {}),
 				...(record.sessionId ? { sessionId: record.sessionId } : {}),
-				...(record.folder ? { folder: line(record.folder, 1_024) } : {}),
+				...(folder ? { folder: line(folder, 1_024) } : {}),
 				...(record.reason ? { reason: line(withoutCommands(record.reason), 500) } : {}),
 				...(record.summary ? { summary: line(record.summary, 500) } : {}),
 				...(record.usage?.totalTokens !== undefined
@@ -644,6 +651,7 @@ function entryOf(record: ScheduleHistoryRecord): ScheduleHistoryEntryAnswer {
 				...(record.retry ? { retry: record.retry } : {}),
 				...(record.retryAt ? { retryAt: record.retryAt } : {}),
 			}
+		}
 		case 'skip':
 			return { kind: 'skip', at: record.at, count: record.count, reason: line(record.reason, 300) }
 		case 'missed':
@@ -800,7 +808,7 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 				return {
 					v: 1,
 					jobId: id,
-					entries: folded.slice(0, take).map(entryOf),
+					entries: folded.slice(0, take).map((record) => entryOf(record, at, id)),
 					more: Math.max(0, folded.length - take),
 				}
 			},
@@ -843,7 +851,7 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 						} catch {}
 						folders.set(jobId, known)
 					}
-					return known.runs.get(runId) ?? known.now
+					return known.runs.get(runId) ?? storedRunFolder(at, jobId, runId) ?? known.now
 				}
 				return {
 					v: 1,

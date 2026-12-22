@@ -1285,7 +1285,7 @@ function startScheduledRunNotices(): void {
 		},
 		now: () => Date.now(),
 		ran: (sessionIds) => operator.markScheduledRunsUnread(sessionIds),
-		deliver: (found) => {
+		deliver: (found, opening) => {
 			const settings = settingsStore.get()
 			// Settings > Notifications: a kind set to Off is neither a banner nor a notice here. Left out
 			// before the rest are grouped, so one kind switched off does not take the others with it.
@@ -1311,7 +1311,9 @@ function startScheduledRunNotices(): void {
 				pendingRunNotices.add(event, Date.now())
 				windows.fanout(event, (error) => diagnostics.record('renderer_failed', { error }))
 				// A run that ended while the app was closed was already told by the background service.
-				if (notice.at < launchedAt) continue
+				// Only the first look can find those: what a later one finds is new, whatever the clock
+				// says, so putting the clock back silences nothing.
+				if (opening && notice.at < launchedAt) continue
 				notices.scheduledRun({
 					key: notice.key,
 					kind: notice.kind,

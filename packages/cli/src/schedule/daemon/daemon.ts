@@ -77,7 +77,7 @@ import { parkToken, readScheduledPark, waitKey } from '../park.js'
 import type { SchedulePaths } from '../paths.js'
 import { allowsWrites } from '../policy.js'
 import { resumeCommand } from '../resume-command.js'
-import { deliverRunToSession } from '../session-target.js'
+import { deliverRunToSession, setWaitingWordApart } from '../session-target.js'
 import { PRIVATE_FILE_MODE, ensureDir, writeJsonAtomic } from '../store/atomic.js'
 import { claimAnswer, claimOccurrence, isClaimed, pruneClaims } from '../store/claims.js'
 import { appendHistory, compactHistory, readHistory } from '../store/history.js'
@@ -698,8 +698,13 @@ export class ScheduleDaemon {
 			const run = state.activeRun
 			if (run?.runId !== request.runId || run.status !== 'awaiting-approval')
 				return refuse('This run is no longer waiting for you.')
-			if (run.answer && run.answer.kind !== 'unanswered')
-				return refuse('This run already has an answer and is about to carry on.')
+			// Nobody answered in time is an answer: the terminal refuses a late one, and so does this.
+			if (run.answer)
+				return refuse(
+					run.answer.kind === 'unanswered'
+						? 'Nobody answered in time, so your answer was not used and nothing was approved.'
+						: 'This run already has an answer and is about to carry on.',
+				)
 			const park = await readScheduledPark(paths.home, job, run)
 			if (!park || parkToken(park, run) !== request.token)
 				return refuse('What this run is waiting for has changed. Look at it again.')
@@ -1556,6 +1561,8 @@ export class ScheduleDaemon {
 		if (!run.waitingSince) {
 			// A park recorded by an earlier version counts its time from the first look at it, so
 			// it is still there to be answered after an update.
+			const told = readRunResult(paths, job.id, run.runId)
+			setWaitingWordApart(paths, job.id, run.runId, told?.endedAt ?? run.parkedAt ?? run.startedAt)
 			run = { ...run, waitingSince: new Date(now).toISOString() }
 			current = { ...current, activeRun: run }
 			writeState(paths, current)

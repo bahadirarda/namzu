@@ -16,7 +16,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { readdirSync, realpathSync, rmSync } from 'node:fs'
+import { readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { type PeerRecord, isPeerRecordLive, readPeerRecords } from '@namzu/sdk'
 import { sanitizeLine } from '../integrations/notifications/desktop/sanitize.js'
@@ -204,6 +204,28 @@ function markerFile(
 		sessionDeliveryDir(paths, jobId),
 		`${runKey(jobId, runId)}${phase}.${kind === DONE_KIND ? 'done' : 'claim'}.json`,
 	)
+}
+
+/**
+ * An earlier version recorded the word that a run waits under the name its result uses now. Called
+ * for a run that still waits from such a version, so its result is not taken as told already.
+ */
+export function setWaitingWordApart(
+	paths: SchedulePaths,
+	jobId: string,
+	runId: string,
+	waiting: string,
+): void {
+	for (const kind of [CLAIM_KIND, DONE_KIND]) {
+		try {
+			renameSync(
+				markerFile(paths, jobId, runId, kind),
+				markerFile(paths, jobId, runId, kind, waiting),
+			)
+		} catch {
+			// No word of that kind was recorded.
+		}
+	}
 }
 
 /** The run's words as one block the receiving model reads as quoted data. */

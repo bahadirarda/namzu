@@ -25,7 +25,6 @@ import {
 	describeSchedule,
 	hostTimeZone,
 	installedScriptShell,
-	slugForCwd,
 	upcomingFireTimes,
 	validateTimeZone,
 } from '@namzu/sdk'
@@ -54,7 +53,7 @@ import {
 } from '../../schedule/changes.js'
 import { callEndpoint, readEndpoint } from '../../schedule/daemon/endpoint.js'
 import { callsCount } from '../../schedule/fire/calls.js'
-import { readRunResult } from '../../schedule/fire/result.js'
+import { storedRunFolder } from '../../schedule/fire/result.js'
 import { gateRefusal } from '../../schedule/gate.js'
 import { type SchedulePaths, schedulePaths } from '../../schedule/paths.js'
 import {
@@ -1048,17 +1047,12 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 			// As in `list`: another folder's run words stay out of this session's context. A run's
 			// words belong to the folder it worked in, which is not the job's after a move.
 			const cwd = canonicalCwd(ui.cwd())
-			const ranHere = (record: { readonly runId: string; readonly folder?: string }) => {
-				if (record.folder !== undefined) return record.folder === cwd
-				// An older record names no folder; its stored result names the conversation's.
-				let slug: string | undefined
-				try {
-					slug = readRunResult(paths(), job.id, record.runId)?.projectSlug
-				} catch {
-					return false
-				}
-				return slug === undefined ? job.folder.canonical === cwd : slug === slugForCwd(cwd)
-			}
+			// An older record names no folder; its stored result names the project it ran in. One
+			// that cannot be told is not taken as this folder's.
+			const ranHere = (record: {
+				readonly runId: string
+				readonly folder?: string
+			}) => (record.folder ?? storedRunFolder(paths(), job.id, record.runId)) === cwd
 			return foldHistory(readHistory(paths(), job.id))
 				.flatMap((record): ScheduleRunSummary[] => {
 					if (record.kind !== 'run') return []

@@ -93,7 +93,8 @@ export function ScheduledRunAsk({
 	}
 
 	const problem = failure ?? (read && !read.ok ? read.message : undefined)
-	const taken = ask?.answered !== undefined && ask.answered !== 'unanswered'
+	// A wait nobody answered in time is settled too: the scheduler takes no answer for it any more.
+	const taken = ask?.answered !== undefined
 	if (!ask && !problem && !said) return null
 	return (
 		<div className="scheduled-ask" data-testid="scheduled-ask">
@@ -163,6 +164,8 @@ const permissionOf = (ask: ScheduleAsk): PermissionView => ({
 })
 
 function answeredLine(ask: ScheduleAsk | undefined): string {
+	if (ask?.answered === 'unanswered')
+		return 'Nobody answered in time. The run stops once its folder is free.'
 	const word =
 		ask?.answered === 'approve'
 			? 'Approved.'
