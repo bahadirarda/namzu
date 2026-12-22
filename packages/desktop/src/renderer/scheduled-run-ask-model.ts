@@ -1,4 +1,6 @@
-import type { ScheduleAsk } from '../shared/schedule-protocol.js'
+import { type ThreadState, emptyThread } from '../shared/projection.js'
+import type { PermissionView } from '../shared/protocol.js'
+import type { ScheduleAsk, ScheduleJobSummaryAnswer } from '../shared/schedule-protocol.js'
 import { siteName } from './handoff-card-model.js'
 
 /** "at 14:30" today, "on Tue 14:30" further off. */
@@ -36,4 +38,46 @@ export function describeRunHandoff(handoff: NonNullable<ScheduleAsk['handoff']>)
 	if (handoff.tool === 'browser' && handoff.loginCommand)
 		return `Sign in${site ? ` to ${site}` : ''} for this task’s browser, then choose Continue. To open that window, run this in a terminal: ${handoff.loginCommand}`
 	return `${handoff.reason.replace(/[.\s]+$/, '')}. When that is done, choose Continue.`
+}
+
+/** What a waiting run holds, in the shape of a thread's card: it waits with no reply running. */
+function waitingRequest(
+	sessionId: string,
+	job: ScheduleJobSummaryAnswer,
+	handoff: boolean,
+): PermissionView {
+	return {
+		id: `scheduled-wait:${sessionId}`,
+		sessionId,
+		projectId: '',
+		asker: { name: job.name, detached: true },
+		// A run stopped for a sign-in holds no call to approve.
+		calls: handoff
+			? []
+			: [{ id: 'scheduled-wait', name: 'schedule', input: {}, isDestructive: false }],
+	}
+}
+
+/**
+ * The threads the sidebar draws its marks from, with every scheduled run that waits for the person
+ * added to its conversation, so it reads like a thread that waits. For marks only: the card that
+ * answers the run is drawn from the run itself.
+ */
+export function withWaitingRuns(
+	threads: Record<string, ThreadState>,
+	jobs: readonly ScheduleJobSummaryAnswer[] | undefined,
+): Record<string, ThreadState> {
+	let marked: Record<string, ThreadState> | undefined
+	for (const job of jobs ?? []) {
+		const run = job.activeRun
+		if (run?.status !== 'awaiting-approval' || !run.sessionId) continue
+		const thread = threads[run.sessionId] ?? emptyThread()
+		if (thread.running || thread.permissions.length > 0) continue
+		marked ??= { ...threads }
+		marked[run.sessionId] = {
+			...thread,
+			permissions: [waitingRequest(run.sessionId, job, run.handoff !== undefined)],
+		}
+	}
+	return marked ?? threads
 }

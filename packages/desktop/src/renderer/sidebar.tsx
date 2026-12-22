@@ -1,4 +1,12 @@
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+	Fragment,
+	type ReactNode,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react'
 import type { BackgroundWorkStatus } from '../shared/background-work-protocol.js'
 import type { ProjectIcon } from '../shared/project-settings-protocol.js'
 import { runningLabel } from '../shared/project-threads.js'
@@ -47,6 +55,8 @@ import {
 } from './project-row-model.js'
 import { openProjectSettings } from './project-settings-open.js'
 import { useNeedsYouThreads, useRunningThreads } from './project-thread-counts.js'
+import { useSchedule } from './schedule-store.js'
+import { withWaitingRuns } from './scheduled-run-ask-model.js'
 import { searchShortcutLabel } from './search-shortcut.js'
 import {
 	type ArchiveLoad,
@@ -128,7 +138,7 @@ export function Sidebar({
 	projectId,
 	sessionId,
 	conversationCollection,
-	threads,
+	threads: liveThreads,
 	backgroundWork,
 	open,
 	opening,
@@ -258,6 +268,12 @@ export function Sidebar({
 	/** Conversations with a finished turn nobody has looked at; main owns this set. */
 	unread?: ReadonlySet<string>
 }) {
+	// A scheduled run that waits is marked like a thread that waits.
+	const schedule = useSchedule(typeof window === 'undefined' ? undefined : window.namzu)
+	const threads = useMemo(
+		() => withWaitingRuns(liveThreads, schedule.jobs?.jobs),
+		[liveThreads, schedule.jobs],
+	)
 	const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>(() =>
 		Object.fromEntries((initialExpandedProjects ?? []).map((id) => [id, false])),
 	)

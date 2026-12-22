@@ -22,10 +22,12 @@ interface ShutdownWork {
 	jobs: number
 	/** Threads of projects that work or wait to go on. */
 	threads?: number
+	/** Scheduled runs that quitting would end. */
+	scheduled?: number
 }
 
 /** The wording, kept in one place so the question and its tests agree. */
-export function stopQuestion({ replies, jobs, threads = 0 }: ShutdownWork) {
+export function stopQuestion({ replies, jobs, threads = 0, scheduled = 0 }: ShutdownWork) {
 	const running = [
 		replies
 			? replies === 1
@@ -38,9 +40,14 @@ export function stopQuestion({ replies, jobs, threads = 0 }: ShutdownWork) {
 				: `${jobs} background tasks are still running.`
 			: undefined,
 		threads ? `${threadsStillWorking(threads)}.` : undefined,
+		scheduled
+			? scheduled === 1
+				? 'A scheduled task is still running.'
+				: `${scheduled} scheduled tasks are still running.`
+			: undefined,
 	].filter((line) => line !== undefined)
 	const message = running.join(' ')
-	const consequence = `If you quit now, Namzu stops ${replies + jobs + threads === 1 ? 'it' : 'them'}.`
+	const consequence = `If you quit now, Namzu stops ${replies + jobs + threads + scheduled === 1 ? 'it' : 'them'}.`
 	const replyRecord =
 		replies === 0
 			? undefined
@@ -72,7 +79,11 @@ export class RunningReplyGuard {
 	/** Returns undefined when quitting can proceed without a question. */
 	confirm(work: ShutdownWork): Promise<boolean> | undefined {
 		if (this.asking) return this.asking
-		if (this.confirmed || (work.replies === 0 && work.jobs === 0 && !work.threads)) return
+		if (
+			this.confirmed ||
+			(work.replies === 0 && work.jobs === 0 && !work.threads && !work.scheduled)
+		)
+			return
 		this.asking = this.dialog
 			.showMessageBox(stopQuestion(work))
 			.then((result) => {

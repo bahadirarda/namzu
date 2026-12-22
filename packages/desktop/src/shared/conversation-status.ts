@@ -46,7 +46,10 @@ export interface ConversationGlyphFacts {
  */
 export function conversationGlyph(facts: ConversationGlyphFacts): ConversationGlyph {
 	const kind = glyphKind(facts)
-	return { kind, label: LABELS[kind] }
+	// A request with no call is a run that stopped for the person to do something, not to approve.
+	const nothingToApprove =
+		kind === 'permission' && facts.permissions.every((request) => request.calls.length === 0)
+	return { kind, label: nothingToApprove ? 'Waiting for you' : LABELS[kind] }
 }
 
 /** The sidebar's marks and filters read the same projected turn and unread state. */

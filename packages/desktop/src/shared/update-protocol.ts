@@ -4,6 +4,7 @@ export type UpdateBlocker =
 	| 'permission-pending'
 	| 'background-work'
 	| 'thread-working'
+	| 'scheduled-run-working'
 	| 'dialog-open'
 	| 'typing-unsaved'
 	| 'computer-session'
@@ -74,6 +75,7 @@ export const updateBlockerText: Record<UpdateBlocker, string> = {
 	'permission-pending': 'A permission request is waiting for an answer',
 	'background-work': 'Background work is still running',
 	'thread-working': 'A project’s thread is still working',
+	'scheduled-run-working': 'A scheduled task is still running',
 	'dialog-open': 'A dialog is open',
 	'typing-unsaved': 'You are typing',
 	'computer-session': 'A Pal’s computer is open',

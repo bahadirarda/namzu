@@ -1558,7 +1558,7 @@ export function App({
 							messages: history.messages,
 							partial: history.partial,
 							...(waiting && before?.retryNotice ? { retryNotice: before.retryNotice } : {}),
-							revision: (before?.revision ?? 0) + 1,
+							revision: Math.max(history.thread?.revision ?? 0, before?.revision ?? 0),
 						},
 					}
 				})

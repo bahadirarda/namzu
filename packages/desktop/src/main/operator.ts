@@ -1137,6 +1137,8 @@ export class Operator {
 			terminalsOpen?: (projectId: string) => boolean
 			/** The number of threads at work in some project changed. */
 			threadWorkChanged?: () => void
+			/** Scheduled runs at work now; they run in their own processes, so no conversation has them. */
+			scheduledRunsWorking?: () => number
 			/** Where the lines about threads are kept; absent, they last as long as the app. */
 			threadNews?: ThreadNewsStore
 			/** Where the person's marks on threads are kept; absent, they last as long as the app. */
@@ -1295,6 +1297,7 @@ export class Operator {
 		for (const status of Object.values(this.backgroundWork.snapshot()))
 			if (status.state === 'known' && status.runningCount > 0) found.add('background-work')
 		if (this.threadsAtWorkTotal() > 0) found.add('thread-working')
+		if ((this.options.scheduledRunsWorking?.() ?? 0) > 0) found.add('scheduled-run-working')
 		return [...found]
 	}
 	/** Whether a conversation on this engine has a reply running, queued, or a permission waiting. */
@@ -8374,6 +8377,8 @@ export class Operator {
 			),
 			partial: history.partial,
 			...(waiting === true && retryNotice ? { retryNotice } : {}),
+			// The window drops an event counted no higher than what it holds.
+			revision: session.projection.revision + 1,
 		}
 		// A run that went on leaves the engine's own copy of the conversation behind.
 		if (waiting !== true) session.needsLoad = true

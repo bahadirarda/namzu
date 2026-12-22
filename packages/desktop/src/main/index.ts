@@ -1587,6 +1587,7 @@ const operator = new Operator(
 		autoReconnect: true,
 		terminalsOpen: (projectId: string): boolean => terminalTabsOpen(projectId),
 		threadWorkChanged: () => sleepGuard.update(),
+		scheduledRunsWorking: () => scheduledRunsWorking,
 		threadNews: new ThreadNewsStore(join(app.getPath('userData'), 'thread-news.json'), (error) =>
 			diagnostics.record('ipc_failed', { operation: 'threadNews', error }),
 		),
@@ -2121,6 +2122,8 @@ const staysRunningWithoutWindows = () => process.platform === 'darwin' || trayCo
  * those processes cannot hold the computer awake themselves (Windows), this does while Namzu is open.
  */
 let scheduledRunsWorking = 0
+/** The app's own scheduler runs them: no background service would outlive the app. */
+let scheduledRunsOwn = false
 async function countScheduledRuns(jobs: readonly ScheduleJobSummaryAnswer[] | null) {
 	let working = jobs?.filter((job) => job.activeRun?.status === 'running').length ?? 0
 	// A run recorded as working with no scheduler alive is a record nobody has closed yet.
@@ -2128,6 +2131,7 @@ async function countScheduledRuns(jobs: readonly ScheduleJobSummaryAnswer[] | nu
 		// The app's own scheduler counts as much as the background service does.
 		const service = await operator.scheduleService().catch(() => null)
 		if (service?.status !== 'running' && !service?.scheduling) working = 0
+		scheduledRunsOwn = service?.status !== 'running'
 	}
 	if (working === scheduledRunsWorking) return
 	scheduledRunsWorking = working
@@ -5809,7 +5813,15 @@ let stopped = false
 const replyGuard = new RunningReplyGuard(dialog)
 function confirmStoppingWork() {
 	const { replies, backgroundJobs, threads } = operator.shutdownActivity()
-	return replyGuard.confirm({ replies, jobs: backgroundJobs, ...(threads ? { threads } : {}) })
+	// A scheduled run is a process of its own and goes on after a quit, except on Windows when the
+	// app's own scheduler started it: it ends with the engine that did.
+	const scheduled = process.platform === 'win32' && scheduledRunsOwn ? scheduledRunsWorking : 0
+	return replyGuard.confirm({
+		replies,
+		jobs: backgroundJobs,
+		...(threads ? { threads } : {}),
+		...(scheduled ? { scheduled } : {}),
+	})
 }
 const recordingGuard = new RecordingQuitGuard(dialog, () => recording.holdsRecording)
 const flushForSessionEnd = createSessionEndFlush({
