@@ -1499,6 +1499,10 @@ export class Operator {
 		if ((this.options.scheduledRunsWorking?.() ?? 0) > 0) found.add('scheduled-run-working')
 		return [...found]
 	}
+	/** A waiting message is not whole on disk, so a restart would lose part of it. */
+	get waitingOnlyInMemory(): boolean {
+		return this.waitingMessages?.holdsOnlyInMemory ?? false
+	}
 	/** Whether a conversation on this engine has a reply running, queued, or a permission waiting. */
 	engineBusy(engine: 'codex-cli' | 'claude-code'): boolean {
 		for (const item of this.conversations.values())

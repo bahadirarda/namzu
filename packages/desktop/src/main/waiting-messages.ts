@@ -149,6 +149,13 @@ export class WaitingMessageStore {
 	private readonly signatures = new Map<string, string>()
 	private drafts: (SavedFile & { ownerId: string })[] = []
 	private draftSignature = ''
+	/** Conversations with a waiting message that is not whole on disk. */
+	private readonly incomplete = new Set<string>()
+
+	/** A quit now would lose a waiting message, or a file of one. */
+	get holdsOnlyInMemory(): boolean {
+		return this.incomplete.size > 0
+	}
 
 	constructor(
 		private readonly directory: string,
@@ -289,6 +296,7 @@ export class WaitingMessageStore {
 		const moving = new Set(messages.flatMap((item) => item.files.map((file) => file.view.id)))
 		const moved = new Set<string>()
 		let room = this.room(sessionId)
+		let whole = true
 		for (const file of this.drafts)
 			if (!moving.has(String(file.view.id))) room -= Number(file.view.size) || 0
 		this.saved.set(
@@ -305,6 +313,7 @@ export class WaitingMessageStore {
 						(!file.image || file.image.data.length <= MAX_IMAGE_DATA) &&
 						file.view.size <= room
 					if (!keepable) {
+						whole = false
 						lost.push(file.view.name)
 						continue
 					}
@@ -339,12 +348,15 @@ export class WaitingMessageStore {
 		const written = this.write()
 		if (written) this.signatures.set(sessionId, signature)
 		else this.signatures.delete(sessionId)
+		if (written && whole) this.incomplete.delete(sessionId)
+		else this.incomplete.add(sessionId)
 		return written
 	}
 
 	/** The conversation has nothing waiting any more, or is gone for good. */
 	forget(sessionId: string): boolean {
 		this.signatures.delete(sessionId)
+		this.incomplete.delete(sessionId)
 		return !this.saved.delete(sessionId) || this.write()
 	}
 

@@ -5851,6 +5851,7 @@ const updates: UpdateController = new UpdateController({
 			voiceUnderWay: controlBarRunning || windows.entries().some(([id]) => voiceInput.has(id)),
 			controlBarUnsent: working.bar?.unsent === true,
 			recordingHeld: recording.holdsRecording,
+			waitingInMemory: operator.waitingOnlyInMemory,
 			quickEntryOpen: boxOnScreen,
 			// A hidden box that is still there has words: an empty one was closed by the look above.
 			quickEntryUnsent: (box !== undefined && !boxOnScreen) || pendingEntries.holdsQuickEntry,
@@ -6316,7 +6317,11 @@ const flushForSessionEnd = createSessionEndFlush({
 		providerSnapshot.flush()
 		sidebarSnapshot.flush(true)
 	},
-	flushViewState: () => viewState.flush(true),
+	flushViewState: () => {
+		viewState.flush(true)
+		// Typed words still waiting for a pause are written before Windows ends the session.
+		operator.flushDrafts()
+	},
 	saveWindowBounds: () => {
 		const pending = workspace.pendingNativeWindows()
 		for (const [id, window] of windows.entries()) {

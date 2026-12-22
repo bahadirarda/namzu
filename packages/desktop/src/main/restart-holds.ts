@@ -17,6 +17,8 @@ export interface RestartFacts {
 	voiceUnderWay: boolean
 	controlBarUnsent: boolean
 	recordingHeld: boolean
+	/** A waiting message, or a file of one, that the waiting list could not put on disk. */
+	waitingInMemory: boolean
 	/** The Quick Entry box is on screen. */
 	quickEntryOpen: boolean
 	/** Words of Quick Entry that no conversation has: in the hidden box, waiting or kept. */
@@ -31,6 +33,7 @@ const holdsAs: Record<Exclude<keyof RestartFacts, 'engine'>, UpdateBlocker> = {
 	voiceUnderWay: 'voice-active',
 	controlBarUnsent: 'control-bar-unsent',
 	recordingHeld: 'recording-open',
+	waitingInMemory: 'unsaved-edits',
 	quickEntryOpen: 'typing-unsaved',
 	quickEntryUnsent: 'unsaved-edits',
 }
