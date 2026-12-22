@@ -91,6 +91,7 @@ export const SCREEN_INPUT_KINDS = [
 	'resultInterrupted',
 	'resultUnsupported',
 	'inspectSkipped',
+	'toolResult',
 	'typedAsk',
 	'inputNotice',
 ] as const

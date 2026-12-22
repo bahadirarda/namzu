@@ -62,8 +62,8 @@ export class PictureRecord {
 	}
 }
 
-/** How an inspect request ended: a sharper picture went out, none did in time, its picture no
- * longer counts, or this sender cannot make one now. */
+/** How an inspect request ended: the service reported having a sharper picture (`sent`), it did not
+ * in time, its picture no longer counts, or this sender cannot make one now. */
 export type DetailOutcome = 'sent' | 'timeout' | 'stale' | 'unavailable'
 
 /** The measured frame can be smaller than either the source or the requested encoding. */
@@ -100,10 +100,18 @@ export class ScreenVideoDetail {
 	private profile?: { normal: number; detail: number }
 	private deadline?: ReturnType<typeof setTimeout>
 	private changing = false
-	/** The inspect request waiting for its first sharp picture. */
+	/** Pictures at the detail size are going out in the current boost. */
+	private sharp = false
+	/** The inspect request waiting for the service to report a sharper picture. */
 	private waiting?: {
 		done: (outcome: DetailOutcome) => void
 		timer?: ReturnType<typeof setTimeout>
+		/** A picture captured from this time on is encoded at the sharper size. */
+		from?: number
+		/** A picture at that size has left the sender. */
+		sent?: true
+		/** The service reported one captured from `from` on. */
+		reported?: true
 	}
 
 	constructor(
@@ -122,7 +130,8 @@ export class ScreenVideoDetail {
 	/** The host alone confirms the session id and capability (null), then
 	 * forwards the capture time of each accepted detail request. The only
 	 * synchronous results are known reasons to skip, never delivery receipts.
-	 * Every other request ends in `done`, once. */
+	 * Every other request ends in `done`, once: with `sent` only when `receipt`
+	 * names a picture that was captured at the sharper size and one has gone out. */
 	inspect(
 		ntp: number | null,
 		done?: (outcome: DetailOutcome) => void,
@@ -141,7 +150,15 @@ export class ScreenVideoDetail {
 		if (captured === undefined) return unable('stale')
 		this.floor = captured
 		// A duplicate or overlapping request must never extend a boost.
-		if (this.deadline !== undefined) return 'inspection_pending'
+		if (this.deadline !== undefined) {
+			if (this.waiting || !done || !this.sharp) return 'inspection_pending'
+			// The last one is answered and its sharper pictures still go out: this one waits for one of
+			// them captured from now on.
+			clearTimeout(this.deadline)
+			this.deadline = setTimeout(() => this.restore(), DETAIL_MS)
+			this.waiting = { done, from: Date.now(), sent: true }
+			return
+		}
 		if (this.changing) return unable('unavailable')
 		// Negotiating inspect does not guarantee a later request. Keep the original
 		// quality for the first answer and read the current scale only on demand.
@@ -154,7 +171,17 @@ export class ScreenVideoDetail {
 		void this.apply()
 	}
 
-	/** Watches the sender until a picture at the detail size has gone out. */
+	/** The service says it has the picture captured at `ntp`. */
+	receipt(ntp: unknown) {
+		const waiting = this.waiting
+		if (this.closed || waiting?.from === undefined) return
+		if (sentScreenCapture(ntp, waiting.from - 1) === undefined) return
+		waiting.reported = true
+		if (waiting.sent) this.finish('sent')
+	}
+
+	/** Watches the sender until a picture at the detail size has gone out. From then the service has
+	 * the same time again to report it. */
 	private watchSent(scale: number) {
 		const waiting = this.waiting
 		if (!waiting) return
@@ -163,7 +190,14 @@ export class ScreenVideoDetail {
 				const { width = 0 } = this.track.getSettings()
 				const edge = sentVideoWidth(await this.sender.getStats())
 				if (this.waiting !== waiting) return
-				if (edge !== undefined && edge >= width / scale - 2) return this.finish('sent')
+				if (edge !== undefined && edge >= width / scale - 2) {
+					waiting.sent = true
+					this.sharp = true
+					if (waiting.reported) return this.finish('sent')
+					clearTimeout(this.deadline)
+					this.deadline = setTimeout(() => this.restore(), DETAIL_MS)
+					return
+				}
 			} catch {
 				// A failed report says nothing either way; the deadline ends the wait.
 			}
@@ -242,7 +276,10 @@ export class ScreenVideoDetail {
 					if (bitrate !== undefined) encoding.maxBitrate = bitrate
 					await this.sender.setParameters(parameters)
 					applied = true
-					if (boost) this.watchSent(scale)
+					if (boost && this.waiting) {
+						this.waiting.from = Date.now()
+						this.watchSent(scale)
+					}
 					return
 				} catch {
 					// The existing stream remains usable if the codec refuses the request.
@@ -264,6 +301,7 @@ export class ScreenVideoDetail {
 
 	private restore() {
 		if (this.deadline === undefined) return
+		this.sharp = false
 		clearTimeout(this.deadline)
 		this.deadline = undefined
 		this.finish('timeout')

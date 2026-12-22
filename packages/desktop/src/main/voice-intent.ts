@@ -2,6 +2,7 @@ import type { ControlMark } from './control-ink.js'
 import { parseLiveMark } from './live-mark.js'
 import type { DisplayPoint } from './live-screen-point.js'
 import { namedRoute } from './live-screen-session.js'
+import { typedText } from './live-typing.js'
 import { parseNativeCommand } from './screen-native-commands.js'
 
 /** A voice intent is data. The host decides what the current session permits. */
@@ -141,7 +142,8 @@ function liveTask(text: unknown) {
 export function nativeInText(
 	raw: string,
 ): (Record<string, unknown> & { type: string }) | undefined {
-	if (raw.length > 4096) return
+	// Words to type may be longer than any other command; the event reader bounds them by their bytes.
+	if (raw.length > 4096 && typedText(raw) === undefined) return
 	let value: unknown
 	try {
 		value = JSON.parse(raw)

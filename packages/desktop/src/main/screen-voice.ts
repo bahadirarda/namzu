@@ -37,6 +37,7 @@ import {
 	monotonicSeconds,
 } from './live-screen-session.js'
 import { DONE, DROPPED, LiveTyping, typedKey } from './live-typing.js'
+import type { PersonUse } from './person-stretch.js'
 import {
 	MAX_DRAG_LEG_MS,
 	MAX_DRAG_MS,
@@ -416,7 +417,11 @@ export class ScreenVoice {
 	 * its late answer, which is dropped: it never acts and is not shown after the question ended. */
 	private lateQuestion = false
 	private timer?: ReturnType<typeof setTimeout>
-	private notice?: { view: ControlBarState; timer: ReturnType<typeof setTimeout> }
+	private notice?: {
+		view: ControlBarState
+		timer: ReturnType<typeof setTimeout>
+		kept?: true
+	}
 	private proposal?: {
 		id: string
 		/** The text command it came from, answered when it runs or goes away. */
@@ -522,6 +527,10 @@ export class ScreenVoice {
 	get signaled() {
 		return !!this.events && !this.closed
 	}
+	/** Whether the service is checking an action of this session, for the bar to say so. */
+	get checking() {
+		return !this.closed && !!this.events?.checking
+	}
 	/** The text command whose action starts now, so the host can answer it with that action's result. */
 	get answeringCommand(): TextCommand | undefined {
 		return this.answering && this.sessionId && !this.closed
@@ -583,12 +592,19 @@ export class ScreenVoice {
 					}
 				: {}),
 			failed: (reason) => this.fail(reason),
-			reviewEnded: (outcome) => {
+			checking: () => this.host.refresh(),
+			cancelled: (id) => {
+				// A held answer of a command that never ran is all there is to withdraw.
+				const held = this.heldSkips.findIndex((skip) => skip.id === id)
+				if (held >= 0) this.heldSkips.splice(held, 1)
+				return held < 0 && !this.answeredCommands.has(id)
+			},
+			reviewEnded: (outcome, explanation) => {
 				const issue = `voiceSafety${outcome[0]?.toUpperCase()}${outcome.slice(1)}` as VoiceTurnIssue
 				this.host.turnIssue?.(issue)
 				// Only a block is news to the person; the other endings stop nothing they asked for twice.
 				if (outcome !== 'blocked' || this.question || !this.host.available()) return
-				this.showRejection(issue)
+				this.showRejection(issue, explanation)
 				this.host.refresh()
 			},
 			interrupted: () => {
@@ -632,7 +648,9 @@ export class ScreenVoice {
 				this.host.refresh()
 			},
 			invalidate: () => {
-				if (this.notice && this.view === this.notice.view) {
+				// What a blocked check says of itself stays for its time: the model's next command
+				// often follows at once.
+				if (this.notice && !this.notice.kept && this.view === this.notice.view) {
 					this.clearNotice()
 					this.view = undefined
 					this.host.refresh()
@@ -710,7 +728,7 @@ export class ScreenVoice {
 		this.showRejection(cause)
 		this.host.refresh()
 	}
-	private showRejection(cause: VoiceTurnIssue) {
+	private showRejection(cause: VoiceTurnIssue, explanation?: string) {
 		const message: Partial<Record<VoiceTurnIssue, string>> = {
 			voiceTurnEarly: 'Please repeat the request.',
 			voiceTurnChanged: 'Please repeat the last request.',
@@ -731,21 +749,27 @@ export class ScreenVoice {
 			voiceIntentPointerTimeout: 'The click was incomplete. Still listening.',
 			voiceSafetyBlocked: 'A safety check stopped that action. Nothing ran. Still listening.',
 		}
+		const said = message[cause] ?? 'I couldn’t use that response. Still listening.'
 		const view = {
 			running: false,
-			error: message[cause] ?? 'I couldn’t use that response. Still listening.',
+			// The service's own words stay apart from the app's, as plain text.
+			error: explanation ? `${said}\nThe check said:\n${explanation}` : said,
 		}
 		this.clearNotice()
 		this.view = view
 		this.notice = {
 			view,
-			timer: setTimeout(() => {
-				if (this.notice?.view !== view) return
-				this.notice = undefined
-				if (this.closed || this.view !== view) return
-				this.view = undefined
-				this.host.refresh()
-			}, 3200),
+			...(explanation ? { kept: true as const } : {}),
+			timer: setTimeout(
+				() => {
+					if (this.notice?.view !== view) return
+					this.notice = undefined
+					if (this.closed || this.view !== view) return
+					this.view = undefined
+					this.host.refresh()
+				},
+				explanation ? 12_000 : 3200,
+			),
 		}
 	}
 	private questionTimeout() {
@@ -888,7 +912,7 @@ export class ScreenVoice {
 	}
 	/** They are done. `use` names when the stretch began and last saw input, on the host's clock; it is
 	 * absent for Escape alone, which the model hears of as the interruption it is. */
-	personEnded(use?: { readonly since: number; readonly latest: number }) {
+	personEnded(use?: PersonUse) {
 		if (this.closed || !this.events || !this.personUsing) return
 		this.personUsing = false
 		this.events.personActed()
@@ -898,7 +922,13 @@ export class ScreenVoice {
 		if (!use || this.question || !sessionId) return
 		this.host.inputNotice?.({
 			sessionId,
-			nack: `NACK user-input scope=all since=${use.since.toFixed(6)} latest=${use.latest.toFixed(6)}`,
+			// One line for each kind of input writes them.
+			nack: (use.scopes ?? [{ scope: 'all', since: use.since, latest: use.latest }])
+				.map(
+					({ scope, since, latest }) =>
+						`NACK user-input scope=${scope} since=${since.toFixed(6)} latest=${latest.toFixed(6)}`,
+				)
+				.join('\n'),
 			heldModifiers: this.keyboard.names(),
 		})
 	}

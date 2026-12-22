@@ -39,6 +39,8 @@ type ScreenHealth =
 	| 'resultHasOutput'
 	| 'resultHasTimestamp'
 	| 'inputNoticeSent'
+	| 'toolCallRefused'
+	| 'inspectUnconfirmed'
 
 /** the live service's codes for a result that did not succeed. */
 const RESULT_CODES: ReadonlySet<string> = new Set([
@@ -117,7 +119,6 @@ const SCREEN_DISCONNECT_GRACE_MS = 2_000
 const MICROPHONE_MUTE_GRACE_MS = 3_000
 const LATE_VAD_GRACE_MS = 1000
 const MAX_EVENT_BYTES = 1024 * 1024
-const MAX_COMMANDS = 1024
 const MAX_TEXT_RECEIPTS = 64
 const MAX_UPDATES = 64
 /** Inputs remembered for reading an error. One that has gone from here counts as accepted. */
@@ -360,6 +361,8 @@ export class PlanVoicePeer {
 	private readonly early = new Map<string, ScreenClickResult>()
 	/** Command IDs this peer already answered. A command is answered at most once, whoever asks. */
 	private answered?: Set<string>
+	/** Commands that began with a type this client does not know, until they are complete. */
+	private readonly refusing = new Set<string>()
 	/** The inputs this peer sent that the service answers by their id, newest last. */
 	private sentInputs?: Map<string, SentInput>
 	private closed = false
@@ -1176,6 +1179,8 @@ export class PlanVoicePeer {
 		if (typeof id === 'string') {
 			if (this.clickReceipts?.has(id)) this.clickReceipts.set(id, 'retired')
 			this.textReceipts?.delete(id)
+			this.inspecting.delete(id)
+			this.refusing.delete(id)
 		}
 		if (!verified) return this.detail?.interrupt()
 		void verified.then(
@@ -1206,6 +1211,7 @@ export class PlanVoicePeer {
 				if (receipts.has(id)) receipts.set(id, 'retired')
 				this.textReceipts?.delete(id)
 				this.early.delete(id)
+				this.inspecting.delete(id)
 				continue
 			}
 			if (op !== 'ready' || typeof command?.type !== 'string') continue
@@ -1219,16 +1225,9 @@ export class PlanVoicePeer {
 				}
 				continue
 			}
-			// A repeated id retires its receipt: a replay can never create a second one.
-			if (receipts.has(id)) {
-				receipts.set(id, 'retired')
-				continue
-			}
-			const oldest = receipts.size >= MAX_COMMANDS ? receipts.keys().next().value : undefined
-			if (oldest !== undefined) {
-				receipts.delete(oldest)
-				this.nativeReceipts?.delete(oldest)
-			}
+			// A repeated id changes nothing: the command keeps its one receipt, and one already answered
+			// gets no second. Ids are kept for the whole session.
+			if (receipts.has(id)) continue
 			const known = command.type.startsWith('computer.') && !unsupportedScreenCommand(command.type)
 			// Where native commands run, a move is answered too answers one.
 			const native =
@@ -1263,12 +1262,15 @@ export class PlanVoicePeer {
 		)
 			return
 		for (const update of updates) {
-			if (!update || typeof update !== 'object' || update.op !== 'ready') continue
-			const { command_id: id, command } = update
+			if (!update || typeof update !== 'object') continue
+			const { op, command_id: id, command, command_type: type } = update
 			if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(id) || answered.has(id))
 				continue
-			if (!command || typeof command !== 'object' || !unsupportedScreenCommand(command.type))
-				continue
+			if (op === 'cancelled') this.refusing.delete(id)
+			if (op === 'begin' && unsupportedScreenCommand(type)) this.refusing.add(id)
+			if (op !== 'ready') continue
+			// One that began as unknown is answered so, whatever it ends with.
+			if (!this.refusing.delete(id) && !unsupportedScreenCommand(command?.type)) continue
 			if (!this.ready || this.closed || !this.channel) return
 			if (
 				!this.sendResults(
@@ -1307,8 +1309,6 @@ export class PlanVoicePeer {
 			this.lost()
 			return false
 		}
-		// The oldest goes first: by then every path that could answer it has long since done so.
-		if (answered.size >= MAX_COMMANDS) answered.delete(answered.values().next().value as string)
 		answered.add(result.command_id)
 		const kind: ScreenInputKind =
 			label === 'unsupported'
@@ -1454,8 +1454,8 @@ export class PlanVoicePeer {
 		)
 	}
 
-	/** Only the original peer can answer this inspect request, once: when a sharper picture has left
-	 * the sender, or with the reason none did. A sent picture still does not prove it was received. */
+	/** Only the original peer can answer this inspect request, once: when the service reports having
+	 * a sharper picture that left the sender, or with the reason it did not. */
 	inspect(request: ScreenInspection): void {
 		const { commandId } = request
 		if (
@@ -1481,9 +1481,35 @@ export class PlanVoicePeer {
 		this.sendResults({ command_id: commandId, status: 'skipped', code }, 'inspect')
 	}
 
+	/** Every `tool.call` is answered, as in the live session: this client offers the service no tools, and a
+	 * call left open would leave it waiting. */
+	private refuseToolCall(callId: unknown) {
+		const channel = this.channel
+		if (!this.screenSession || channel?.readyState !== 'open') return
+		if (typeof callId !== 'string' || !callId || callId.length > 256) return
+		const eventId = crypto.randomUUID()
+		try {
+			channel.send(
+				JSON.stringify({
+					type: 'tool.result.submit',
+					event_id: eventId,
+					call_id: callId,
+					status: 'failed',
+					output: 'No tool is available in this app, so nothing ran.',
+				}),
+			)
+		} catch {
+			this.lost()
+			return
+		}
+		this.remember(eventId, 'toolResult', false)
+		this.screenHealth('toolCallRefused')
+	}
+
 	private answerInspect(commandId: string, outcome: DetailOutcome) {
 		if (!this.inspecting.delete(commandId) || this.closed || this.channel?.readyState !== 'open')
 			return
+		if (outcome === 'timeout') this.screenHealth('inspectUnconfirmed')
 		this.sendResults(
 			outcome === 'sent'
 				? { command_id: commandId, status: 'succeeded' }
@@ -1605,6 +1631,18 @@ export class PlanVoicePeer {
 				) {
 					const input = this.sentInputs?.get(event.client_event_id)
 					if (input) input.pending = false
+				}
+				if (event.type === 'tool.call') {
+					this.refuseToolCall('call_id' in event ? event.call_id : undefined)
+					return
+				}
+				// The service says which picture it has: what a closer look waits for.
+				if (event.type === 'computer.inspect.started' || event.type === 'telemetry.frame') {
+					this.detail?.receipt(
+						'input_video_capture_ntp_ms' in event ? event.input_video_capture_ntp_ms : undefined,
+					)
+					// One comes with every few pictures and says nothing to the host.
+					if (event.type === 'telemetry.frame') return
 				}
 				// Read before anything else changes, while the receipts and the inputs it may name are all
 				// still here. The host decides whether the session goes on.

@@ -427,17 +427,45 @@ func inputRevision(actionsOnly: Bool) -> UInt64 {
 
 func actionsOnly(_ req: Json) -> Bool { intOf(req["actionsOnly"]) == 1 }
 
+/// The kinds of the person's input the live session tells apart: the pointer moved, keys and modifiers, and what has a
+/// button or the wheel, which it calls `all`.
+private let personScopeKinds: [String: [CGEventType]] = [
+    "pointer": [.mouseMoved],
+    "keyboard": [.keyDown, .flagsChanged],
+    "all": personActionKinds.filter { $0 != .keyDown && $0 != .flagsChanged },
+]
+
+private func milliseconds(_ age: Double) -> Int {
+    age >= Double(Int32.max) / 1000 ? Int(Int32.max) : Int((age * 1000).rounded())
+}
+
+/// For each kind, a count that only grows and how long ago the last one was. No key is named.
+private func personScopes() -> Json {
+    var out: Json = [:]
+    for (scope, kinds) in personScopeKinds {
+        var count = UInt64(0)
+        var age = Double.greatestFiniteMagnitude
+        for kind in kinds {
+            count += UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: kind))
+            let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: kind)
+            if seconds >= 0 && seconds < age { age = seconds }
+        }
+        out[scope] = ["count": count, "ageMs": milliseconds(age)] as Json
+    }
+    return out
+}
+
 /// How many times the person pressed Escape on the keyboard since the first call, for a live session that
 /// stops on two quick presses, and its use of the computer: a count of keys, buttons and wheel steps, how long
 /// ago the last one was and whether one is still under way. No key is named, nothing is read of any window, and
 /// nothing is sent.
 func liveEscapesReply() -> Json {
     escapeWatcher.start()
-    let age = secondsSincePersonAction()
     return [
         "escapes": escapeWatcher.keyboardCount, "actions": personActionRevision(),
-        "actionAgeMs": age >= Double(Int32.max) / 1000 ? Int(Int32.max) : Int((age * 1000).rounded()),
+        "actionAgeMs": milliseconds(secondsSincePersonAction()),
         "acting": personActedWithin(personSettle) || personHoldsInput(),
+        "scopes": personScopes(),
     ]
 }
 

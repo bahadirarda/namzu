@@ -379,23 +379,27 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const preparing = step === 'Preparing…' || step === 'Starting the computer helper'
 	const listening = voice.phase === 'listening' && !busy && !sending
 	const liveAudio = voice.sharingScreen && listening
-	const status = asking
-		? 'Working…'
-		: state?.approval
-			? 'Waiting for permission'
-			: busy
-				? !step || preparing
-					? 'Working…'
-					: step
-				: sending
-					? 'Sending…'
-					: continuous && voice.phase === 'listening'
-						? voice.sharingScreen && activity
-							? activityStatus[activity]
-							: 'Listening'
-						: voice.phase === 'starting' && voice.sharingScreen
-							? 'Starting voice…'
-							: voiceStatus[voice.phase]
+	// A question of the app's own stays in front of the service's check.
+	const checking = !!state?.checking && !state.approval
+	const status = checking
+		? 'Checking safety…'
+		: asking
+			? 'Working…'
+			: state?.approval
+				? 'Waiting for permission'
+				: busy
+					? !step || preparing
+						? 'Working…'
+						: step
+					: sending
+						? 'Sending…'
+						: continuous && voice.phase === 'listening'
+							? voice.sharingScreen && activity
+								? activityStatus[activity]
+								: 'Listening'
+							: voice.phase === 'starting' && voice.sharingScreen
+								? 'Starting voice…'
+								: voiceStatus[voice.phase]
 	// Keep the same native editor focused while the label occupies its space.
 	// Typing a correction replaces the label without intercepting keys or IME.
 	const notch = state?.notch
@@ -467,15 +471,17 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			!state.error &&
 			!state.result &&
 			!issue)
-	const compactStatus = working
-		? 'Working…'
-		: status === 'Starting voice…' || status === voiceStatus.starting
-			? 'Starting…'
-			: status === activityStatus.screenStalled
-				? 'Screen paused'
-				: status === activityStatus.stalled
-					? 'Restart voice'
-					: status
+	const compactStatus = checking
+		? 'Checking…'
+		: working
+			? 'Working…'
+			: status === 'Starting voice…' || status === voiceStatus.starting
+				? 'Starting…'
+				: status === activityStatus.screenStalled
+					? 'Screen paused'
+					: status === activityStatus.stalled
+						? 'Restart voice'
+						: status
 	const notchStyle = notch
 		? ({
 				'--notch-width': `${notch.width}px`,

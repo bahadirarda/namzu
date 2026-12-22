@@ -27,6 +27,8 @@ export interface ControlBarState {
 	/** Physical gap in the camera strip, in logical screen points. */
 	notch?: { width: number; height: number }
 	paused?: boolean
+	/** The voice service is checking an action of the live session before it may run. */
+	checking?: true
 	step?: string
 	app?: string
 	result?: string

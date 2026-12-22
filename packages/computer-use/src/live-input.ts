@@ -217,13 +217,22 @@ export const LIVE_DRAG_STOPS: readonly string[] = [
 
 /**
  * The person's own keys, buttons and wheel, as a live session reads them: a count that only grows, how
- * long ago the last one was and whether one is still under way. Pointer movement is not counted, and no
- * key is named.
+ * long ago the last one was and whether one is still under way. Pointer movement is not in that count,
+ * and no key is named.
  */
 export interface LivePersonActivity {
 	readonly actions: number
 	readonly ageMs: number
 	readonly acting: boolean
+	/** The same input by kind, pointer movement included, when the helper tells them apart: `pointer`
+	 * is movement alone, `keyboard` keys and modifiers, `all` what has a button or the wheel. */
+	readonly scopes?: Readonly<Record<'pointer' | 'keyboard' | 'all', LivePersonCount>>
+}
+
+/** A count of one kind of the person's input that only grows, and how long ago the last one was. */
+export interface LivePersonCount {
+	readonly count: number
+	readonly ageMs: number
 }
 
 /**

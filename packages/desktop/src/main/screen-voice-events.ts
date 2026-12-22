@@ -39,6 +39,10 @@ import {
 const MAX_EVENT_LENGTH = 65_536
 const MAX_UPDATES = 64
 const MAX_TEXT_LENGTH = 4096
+/** The most UTF-8 bytes of words one typing command carries limits streamed typing. */
+const MAX_TYPED_BYTES = 8187
+/** The longest a text command's body is kept: those words with every unit escaped, in their wrapper. */
+const MAX_BODY_LENGTH = MAX_TYPED_BYTES * 6 + 64
 const PARTIAL_TIMEOUT_MS = 15_000
 /** How long a move and click wait for a name to begin before they run. */
 const COMMAND_TYPE = SCREEN_TEXT_COMMAND
@@ -93,6 +97,8 @@ export type ScreenProtocolIssue =
 	| 'screenOperation'
 	| 'screenDelta'
 	| 'screenMismatch'
+	/** A text command was longer than this host takes. Only that command failed. */
+	| 'screenTextTooLong'
 	/** What a command refused for its picture asked for. */
 	| `intent${'Draft' | 'Task' | 'Point' | 'Mark' | 'Route'}`
 	/** What the service sent that can end a session, before anything is decided about it. */
@@ -223,6 +229,36 @@ export function unknownCommandName(type: unknown): UnknownCommandName {
 export type SafetyEnd = 'blocked' | 'cancelled' | 'unavailable' | 'expired'
 const SAFETY_ENDS: ReadonlySet<unknown> = new Set(['blocked', 'cancelled', 'unavailable'])
 
+function checkName(value: unknown): string | undefined {
+	return typeof value === 'string' && value && value.length <= 256 ? value : undefined
+}
+
+/** What a blocked check says of itself, as plain untrusted text: at most 512 characters, one line for
+ * each of its lines, without control or formatting characters. Nothing where it says more. */
+function checkExplanation(value: unknown): string | undefined {
+	if (typeof value !== 'string' || value.length > 1024 || [...value].length > 512) return
+	const lines = value
+		.split(/[\n\r\u2028\u2029]+/u)
+		.map((line) =>
+			line
+				.replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+				.replace(/\s+/gu, ' ')
+				.trim(),
+		)
+		.filter(Boolean)
+	return lines.length ? lines.join('\n') : undefined
+}
+
+/** Whether a text command's body is more than this host takes: a typing command by the bytes of its
+ * words, anything else by its length. */
+function overLimit(body: string): boolean {
+	if (body.length > MAX_BODY_LENGTH) return true
+	const typed = streamedTyping(body) ?? typedText(body)
+	return typed === undefined
+		? body.length > MAX_TEXT_LENGTH
+		: Buffer.byteLength(typed) > MAX_TYPED_BYTES
+}
+
 interface ScreenVoiceEventsOptions {
 	readonly id: string
 	/** Present only where native commands run. Each one must get a result. */
@@ -248,8 +284,14 @@ interface ScreenVoiceEventsOptions {
 	 * closed list is counted, to learn which of the live service's other commands the service sends. */
 	readonly unknownCommand?: (name: UnknownCommandName) => void
 	readonly invalidate?: () => void
-	/** A safety check ended without allowing the action: nothing of it ran, and the session goes on. */
-	readonly reviewEnded?: (outcome: SafetyEnd) => void
+	/** A safety check ended without allowing the action: nothing of it ran, and the session goes on.
+	 * `explanation` is what a block says of itself, as untrusted plain text. */
+	readonly reviewEnded?: (outcome: SafetyEnd, explanation?: string) => void
+	/** A safety check began, or the last open one ended: see `checking`. */
+	readonly checking?: () => void
+	/** The service cancelled a command this host already took in full. False when it had already been
+	 * answered or never ran, so nothing else has to stop. */
+	readonly cancelled?: (commandId: string) => boolean
 	readonly connected?: () => void
 	readonly accepted?: (id: string) => void
 	readonly inspect?: (request: ScreenInspection) => void
@@ -267,8 +309,8 @@ interface ActiveCommand {
 	readonly type: string
 	readonly beganAfterResult: boolean
 	readonly native?: boolean
-	/** A command this host does not know. It is consumed; the renderer answers it as invalid. */
-	readonly unknown?: boolean
+	/** Its body grew past what this host takes: the rest is not kept, and it is answered as failed. */
+	oversized?: boolean
 	/** The words of a typing command that are already on their way to the keyboard. */
 	typing?: LiveTyping
 	text: string
@@ -428,18 +470,19 @@ interface ExpiredCommand {
 	readonly type: string
 	readonly fragments: Hash
 	length: number
-	/** Whoever answers it is not the parser: its typer, or for an unknown command the renderer. */
+	/** Whoever answers it is not the parser: its typer. */
 	readonly answeredElsewhere?: boolean
-	readonly unknown?: boolean
 }
 
 /** Admit only complete, sequential intent commands from the negotiated screen-and-mic session. */
 export class ScreenVoiceEvents {
 	private phase: 'opening' | 'ready' | 'closed' = 'opening'
 	private nextBatch = 1
+	/** Every command id of the session, for as long as it lasts: none is ever run twice. `unknown` is a
+	 * command this host does not know, still streaming; `inspect` one the renderer answers. */
 	private readonly seen = new Map<
 		string,
-		'reserved' | 'publishedAnswer' | 'droppedTask' | ExpiredCommand
+		'reserved' | 'publishedAnswer' | 'droppedTask' | 'unknown' | 'inspect' | ExpiredCommand
 	>()
 	private active?: ActiveCommand
 	private pointer?: PointerHint
@@ -474,26 +517,44 @@ export class ScreenVoiceEvents {
 	private readonly expiredCaptures = new Set<number>()
 	private requireLocalPicture = false
 	private inspectAvailable = false
-	private review?: { deadline: number; timer: ReturnType<typeof setTimeout> }
+	private review?: {
+		deadline: number
+		timer: ReturnType<typeof setTimeout>
+		/** The checks still open, by their ids. */
+		readonly checks: Set<string>
+	}
 
 	private get reviewing() {
 		return !!this.review
 	}
 
-	private clearReview() {
-		clearTimeout(this.review?.timer)
+	/** Whether a safety check of the service is open. */
+	get checking() {
+		return this.reviewing
+	}
+
+	/** Settles the check named, or all of them when none is. The review ends with the last one. */
+	private settleCheck(check: string | undefined) {
+		const review = this.review
+		if (!review) return
+		if (check) review.checks.delete(check)
+		else review.checks.clear()
+		if (review.checks.size) return
+		clearTimeout(review.timer)
 		this.review = undefined
+		this.options.checking?.()
 	}
 
 	/** As in the live session, a check that does not allow the action drops it and the session goes on. Nothing
 	 * streamed during the check runs, and nothing is approved by the check ending this way. */
-	private endReview(outcome: SafetyEnd) {
+	private endReview(outcome: SafetyEnd, check?: string, explanation?: string) {
 		if (!this.review) return
-		this.clearReview()
 		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 		this.nativeFloor = this.pictureFloor
 		this.discardActive()
-		this.options.reviewEnded?.(outcome)
+		this.settleCheck(check)
+		if (explanation) this.options.reviewEnded?.(outcome, explanation)
+		else this.options.reviewEnded?.(outcome)
 	}
 
 	constructor(private readonly options: ScreenVoiceEventsOptions) {}
@@ -752,6 +813,43 @@ export class ScreenVoiceEvents {
 		}
 	}
 
+	/** The updates of a packet that can still say something. One for a command that already ended
+	 * changes nothing and gets no second answer, as in the live session; a cancellation is read on its own. */
+	private freshUpdates(updates: unknown[]): unknown[] {
+		const ended = new Set<string>()
+		const fresh = updates.filter((update) => {
+			if (!record(update) || typeof update.command_id !== 'string') return true
+			const id = update.command_id
+			if (update.op !== 'cancelled') {
+				const state = this.seen.get(id)
+				if (
+					ended.has(id) ||
+					(typeof state === 'string' && state !== 'unknown' && id !== this.active?.id)
+				)
+					return false
+			}
+			if (update.op === 'ready' || update.op === 'cancelled') ended.add(id)
+			return true
+		})
+		if (fresh.length < updates.length) this.diagnose('screenReplay')
+		return fresh
+	}
+
+	/**
+	 * A cancellation that names a command which is neither streaming nor a pending pointer. True when
+	 * there is nothing left to stop: it never came, it was an inspect, or it was already answered.
+	 */
+	private cancelledOther(id: unknown): boolean {
+		if (typeof id !== 'string' || id === this.active?.id || this.pendingPointerId(id)) return false
+		const state = this.seen.get(id)
+		if (state === undefined || state === 'unknown') {
+			this.seen.set(id, 'reserved')
+			return true
+		}
+		if (state === 'inspect' || state === 'publishedAnswer' || state === 'droppedTask') return true
+		return state === 'reserved' && this.options.cancelled?.(id) === false
+	}
+
 	/** Consume a terminal notice only once. A task that could have run
 	 * or been offered for approval is never eligible for this exception. */
 	private retireNotice(id: unknown) {
@@ -844,17 +942,22 @@ export class ScreenVoiceEvents {
 		// A notification about a picture is neither a request nor an action receipt.
 		if (event.type === 'computer.inspect.started') return
 		if (event.type === 'computer.input.nack' || event.type === 'computer.command.cancelled') {
-			if (this.reviewing || !this.options.interrupted) return this.fail('interrupted')
+			if (!this.options.interrupted) return this.fail('interrupted')
 			// A late notice for a published answer or a proven dropped task cannot
 			// revoke a new utterance. Consume it once; ordinary tasks stay reserved.
 			if (event.type === 'computer.command.cancelled' && this.retireNotice(event.command_id))
 				return 'late-answer' as const
+			// One that names another command than the one streaming stops only what still has to run.
+			if (event.type === 'computer.command.cancelled' && this.cancelledOther(event.command_id))
+				return 'late-answer' as const
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.nativeFloor = this.pictureFloor
 			// NACK invalidates any partial. Still consume the remainder, but never publish it.
-			if (event.type === 'computer.command.cancelled' && !this.pendingPointerId(event.command_id)) {
-				if (event.command_id !== undefined && event.command_id !== this.active?.id)
-					return this.protocol('screenCommandId')
+			if (
+				event.type === 'computer.command.cancelled' &&
+				!this.pendingPointerId(event.command_id) &&
+				(event.command_id === undefined || event.command_id === this.active?.id)
+			) {
 				this.clearPointer()
 				this.clearActive()
 			} else {
@@ -868,8 +971,13 @@ export class ScreenVoiceEvents {
 		if (event.type === 'computer.safety.started') {
 			// A check that starts during another one continues the same review, as in the live session. A lost
 			// finish must not discard every later answer: the review then ends, and never approves.
+			const reviewing = this.reviewing
+			const checks = this.review?.checks ?? new Set<string>()
+			const check = checkName(event.check_id)
+			if (check) checks.add(check)
 			clearTimeout(this.review?.timer)
 			this.review = {
+				checks,
 				deadline: performance.now() + PARTIAL_TIMEOUT_MS,
 				timer: setTimeout(() => this.endReview('expired'), PARTIAL_TIMEOUT_MS),
 			}
@@ -878,11 +986,18 @@ export class ScreenVoiceEvents {
 			this.discardActive()
 			this.endDragging()
 			this.options.invalidate?.()
+			if (!reviewing) this.options.checking?.()
 			return
 		}
 		if (event.type === 'computer.safety.finished') {
-			if (event.outcome === 'allowed') this.clearReview()
-			else if (SAFETY_ENDS.has(event.outcome)) this.endReview(event.outcome as SafetyEnd)
+			const check = checkName(event.check_id)
+			if (event.outcome === 'allowed') this.settleCheck(check)
+			else if (SAFETY_ENDS.has(event.outcome))
+				this.endReview(
+					event.outcome as SafetyEnd,
+					check,
+					event.outcome === 'blocked' ? checkExplanation(event.explanation) : undefined,
+				)
 			else this.fail('safety')
 			return
 		}
@@ -909,7 +1024,9 @@ export class ScreenVoiceEvents {
 			natives: [],
 			texts: [],
 		}
-		const updates = this.pointerPrefix(event.updates, batch, picture, missingTurn)
+		const fresh = this.freshUpdates(event.updates)
+		if (!fresh.length) return
+		const updates = this.pointerPrefix(fresh, batch, picture, missingTurn)
 		if (!updates?.length) return
 		// The move already bound the whole selection to its utterance. Its
 		// streamed name may arrive after the speaker has started another one.
@@ -933,7 +1050,7 @@ export class ScreenVoiceEvents {
 		// have already been retired. Mixed packets still invalidate below.
 		if (
 			batch.recovered === 'screenDroppedUnknownReady' &&
-			event.updates.length === 1 &&
+			fresh.length === 1 &&
 			this.options.questionPending?.()
 		)
 			return this.dragOver(batch)
@@ -982,6 +1099,7 @@ export class ScreenVoiceEvents {
 				return
 			}
 			this.pictureFloor = captured
+			this.seen.set(batch.inspect.id, 'inspect')
 			this.options.inspect?.({
 				sessionId: this.options.id,
 				commandId: batch.inspect.id,
@@ -1001,9 +1119,8 @@ export class ScreenVoiceEvents {
 		}
 		// A task must stand alone, including when a neighboring command crosses
 		// the batch boundary. Never dispatch it before checking the whole batch.
-		// A command this host does not know takes nothing from its neighbours while it streams.
 		const mixedTask =
-			(batch.completed > 1 || (this.active !== undefined && !this.active.unknown)) &&
+			(batch.completed > 1 || this.active !== undefined) &&
 			batch.results.some(({ value }) => value.kind !== 'reply' && value.kind !== 'clarify')
 		// A completed task and a later text command can straddle a video gap.
 		// Never publish that task; preserve only the subsequent read-only answer.
@@ -1077,7 +1194,8 @@ export class ScreenVoiceEvents {
 	): unknown[] | undefined {
 		// With Full access a move and a click are commands of their own, run at once and in order
 		// wherever they come in a packet, as in the live session. No name completes them.
-		if (this.runsNative('computer.click')) {
+		// During a safety check none of them runs, and each is read on its own all the same.
+		if (this.runsNative('computer.click') || (this.reviewing && this.options.clicks)) {
 			this.clearPointer()
 			return updates
 		}
@@ -1190,7 +1308,6 @@ export class ScreenVoiceEvents {
 		const [head] = updates
 		if (
 			!this.options.interrupted ||
-			this.reviewing ||
 			!record(head) ||
 			!(
 				head.op === 'begin' ||
@@ -1254,15 +1371,14 @@ export class ScreenVoiceEvents {
 	private expirePartial() {
 		const { pointer, active } = this
 		if (!pointer && !active) return
-		if (!this.options.interrupted || this.reviewing || this.options.questionPending?.())
+		if (!this.options.interrupted || this.options.questionPending?.())
 			return this.fail('interrupted')
 		if (pointer) {
 			this.seen.set(pointer.moveId, 'droppedTask')
 			if (pointer.clickId) this.seen.set(pointer.clickId, 'droppedTask')
 		}
 		if (pointer?.clickId) this.skipTexts([pointer.clickId])
-		if (active)
-			this.retirePartial(active.id, active.type, active.text, !!active.typing, active.unknown)
+		if (active) this.retirePartial(active.id, active.type, active.text, !!active.typing)
 		// A delayed click or name may not have an ID yet. Keep it attached to
 		// the expired picture instead of interpreting it as a new utterance.
 		const capture =
@@ -1278,21 +1394,14 @@ export class ScreenVoiceEvents {
 		this.options.unrecognized?.(pointer ? 'voiceIntentPointerTimeout' : 'voiceIntentPartial')
 	}
 
-	private retirePartial(
-		id: string,
-		type: string,
-		text: string,
-		answeredElsewhere = false,
-		unknown = false,
-	) {
+	private retirePartial(id: string, type: string, text: string, answeredElsewhere = false) {
 		// Compare exactly the JS string's code units, even if a surrogate pair
 		// straddles a packet boundary. Do not keep the old draft in the ID map.
 		this.seen.set(id, {
 			type,
 			length: text.length,
 			fragments: createHash('sha256').update(text, 'utf16le'),
-			...(answeredElsewhere || unknown ? { answeredElsewhere: true } : {}),
-			...(unknown ? { unknown: true } : {}),
+			...(answeredElsewhere ? { answeredElsewhere: true } : {}),
 		})
 	}
 
@@ -1314,13 +1423,17 @@ export class ScreenVoiceEvents {
 		update: Record<string, unknown>,
 		batch: CommandBatch,
 	): ScreenProtocolIssue | 'limit' | undefined {
-		if (this.reviewing || this.options.questionPending?.()) return 'screenReplay'
+		// Cancelled before it was complete: nothing of it ran, and nothing more of it can.
+		if (update.op === 'cancelled') {
+			this.seen.set(id, 'reserved')
+			return
+		}
+		if (this.options.questionPending?.()) return 'screenReplay'
 		// Never detach a late fragment from its ID or let a neighboring command
 		// appear to be a standalone request. No expired payload enters the parser.
 		batch.expired++
 		batch.inert = true
 		if (update.op === 'delta') {
-			if (expired.unknown) return
 			if (
 				expired.type !== COMMAND_TYPE ||
 				update.field !== 'text' ||
@@ -1329,8 +1442,8 @@ export class ScreenVoiceEvents {
 			)
 				return 'screenDelta'
 			expired.length += update.append.length
-			if (expired.length > MAX_TEXT_LENGTH) return 'limit'
-			expired.fragments.update(update.append, 'utf16le')
+			// Past what this host takes it is not compared any more; it does not run either way.
+			if (expired.length <= MAX_BODY_LENGTH) expired.fragments.update(update.append, 'utf16le')
 			return
 		}
 		if (update.op !== 'ready') return 'screenReplay'
@@ -1339,15 +1452,15 @@ export class ScreenVoiceEvents {
 		if (command.type !== expired.type) return 'screenCommandType'
 		if (expired.type === COMMAND_TYPE) {
 			if (typeof command.text !== 'string' || !command.text) return 'screenEnvelope'
-			if (command.text.length > MAX_TEXT_LENGTH) return 'limit'
 			if (
 				expired.length &&
+				expired.length <= MAX_BODY_LENGTH &&
 				(command.text.length !== expired.length ||
 					!expired.fragments
 						.digest()
 						.equals(createHash('sha256').update(command.text, 'utf16le').digest()))
 			)
-				return 'screenMismatch'
+				this.diagnose('screenMismatch')
 		}
 		if (expired.type === INSPECT_TYPE && Object.keys(command).length !== 1) return 'screenEnvelope'
 		this.seen.set(id, 'reserved')
@@ -1371,7 +1484,7 @@ export class ScreenVoiceEvents {
 			return 'screenCommandId'
 		const id = update.command_id
 		if (update.op === 'cancelled' && this.pendingPointerId(id)) {
-			if (this.reviewing || !this.options.interrupted) return 'interrupted'
+			if (!this.options.interrupted) return 'interrupted'
 			this.discardActive()
 			if (this.active) this.active.interrupted = true
 			batch.cancelled = true
@@ -1387,6 +1500,18 @@ export class ScreenVoiceEvents {
 		}
 		const previous = this.seen.get(id)
 		if (typeof previous === 'object') return this.drainExpired(id, previous, update, batch)
+		// Swallowed whole, whatever its updates hold. The renderer answers it as invalid once complete.
+		if (previous === 'unknown') {
+			if (update.op === 'ready' || update.op === 'cancelled') this.seen.set(id, 'reserved')
+			return
+		}
+		// A cancellation of a command other than the one streaming: only what still has to run stops.
+		if (update.op === 'cancelled' && id !== this.active?.id) {
+			if (this.cancelledOther(id)) return
+			if (!this.options.interrupted) return 'interrupted'
+			batch.cancelled = true
+			return
+		}
 		// A drag records only moves, pauses and its release. Anything else ends it, unsent.
 		if (this.dragging && !this.nativeUpdate(update)) this.endDragging(batch)
 		const expiredPicture =
@@ -1425,7 +1550,7 @@ export class ScreenVoiceEvents {
 		// It is untrusted *display text* only. Ignore remote positioning and style.
 		// In particular, a label containing an intent must never submit a task.
 		else if (label && record(update.command)) {
-			if (this.active && (!this.options.interrupted || this.reviewing)) return 'screenLabelOverlap'
+			if (this.active && !this.options.interrupted) return 'screenLabelOverlap'
 			if (this.seen.has(id)) return 'screenReplay'
 			batch.label = true
 			const { text, at } = update.command
@@ -1468,7 +1593,7 @@ export class ScreenVoiceEvents {
 				// After an interruption the service can begin the next command
 				// instead of finishing the abandoned one. Only a read-only
 				// answer may survive this overlap, even across batch boundaries.
-				if (!this.active.interrupted || this.reviewing) return 'screenBeginOverlap'
+				if (!this.active.interrupted) return 'screenBeginOverlap'
 				this.seen.set(this.active.id, 'droppedTask')
 				this.clearActive()
 				batch.completed++
@@ -1486,17 +1611,7 @@ export class ScreenVoiceEvents {
 				if (typeof type !== 'string' || !droppableScreenCommand(type)) return 'screenCommandType'
 				// A command this host does not know is consumed to its end and answered as invalid. It
 				// changes no turn, picture or neighbouring command.
-				this.seen.set(id, 'reserved')
-				this.active = {
-					id,
-					type,
-					unknown: true,
-					captureNtp: update.input_video_capture_ntp_ms,
-					beganLive: false,
-					beganAfterResult: batch.completed > 0,
-					text: '',
-					discard: true,
-				}
+				this.seen.set(id, 'unknown')
 				return
 			}
 			const native = this.runsNative(type)
@@ -1542,7 +1657,6 @@ export class ScreenVoiceEvents {
 			const command = update.command
 			if (
 				!this.options.interrupted ||
-				this.reviewing ||
 				update.op !== 'ready' ||
 				!record(command) ||
 				typeof command.type !== 'string'
@@ -1573,19 +1687,20 @@ export class ScreenVoiceEvents {
 			// A late click can follow a discarded move. Atomic text also has
 			// no trusted begin. Neither can authorize anything, even if its
 			// payload looks exactly like a supported action.
-			if (command.type === COMMAND_TYPE) {
-				if (Object.keys(command).length !== 2 || typeof command.text !== 'string' || !command.text)
-					return 'screenEnvelope'
-				if (command.text.length > MAX_TEXT_LENGTH) return 'limit'
-			}
+			if (
+				command.type === COMMAND_TYPE &&
+				(Object.keys(command).length !== 2 || typeof command.text !== 'string' || !command.text)
+			)
+				return 'screenEnvelope'
 			if (unfamiliar) this.options.unknownCommand?.(unknownCommandName(command.type))
 			this.seen.set(id, 'droppedTask')
 			const captured = sentScreenCapture(update.input_video_capture_ntp_ms, this.pictureFloor)
 			if (captured !== undefined) this.pictureFloor = captured
 			batch.completed++
 			batch.inert = true
-			// An unfamiliar one is answered by the renderer, as invalid.
-			if (!unfamiliar)
+			// One the host never runs is answered by the renderer, as invalid. A known one that cannot
+			// run now, as during a safety check, is answered here.
+			if (!unfamiliar || NATIVE_SCREEN_COMMANDS.has(command.type))
 				this.skipTexts(
 					[id],
 					expired
@@ -1600,7 +1715,8 @@ export class ScreenVoiceEvents {
 			}
 			batch.began = true
 			batch.recovered ??= unfamiliar ? 'screenDroppedUnknownReady' : 'screenDroppedReady'
-			batch.unrecognized ??= 'voiceIntentCommand'
+			// While a check is open the bar says so, and nothing is asked of the person.
+			if (!this.reviewing) batch.unrecognized ??= 'voiceIntentCommand'
 			return
 		}
 		if (active.id !== id) return 'screenCommandId'
@@ -1608,31 +1724,45 @@ export class ScreenVoiceEvents {
 		// words are already being typed.
 		if (update.op !== 'cancelled') this.notePlanned(id, update.input_video_capture_ntp_ms)
 		if (update.op === 'cancelled') {
-			if (this.reviewing || !this.options.interrupted) return 'interrupted'
+			if (!this.options.interrupted) return 'interrupted'
 			this.clearActive()
 			this.clearPointer()
 			batch.cancelled = true
 			return
 		}
 		if (update.op === 'delta') {
-			if (active.unknown) return
-			// A label streams its words too. They are drawn whole, from the complete command.
-			if (
-				(active.type !== COMMAND_TYPE && active.type !== 'computer.label') ||
-				update.field !== 'text' ||
-				typeof update.append !== 'string' ||
-				!update.append
-			)
+			// Only a text command and a label stream words here. What another command streams is not
+			// read: it runs, or not, whole from its ready update.
+			if (active.type !== COMMAND_TYPE && active.type !== 'computer.label') return
+			if (update.field !== 'text' || typeof update.append !== 'string' || !update.append)
 				return 'screenDelta'
-			if (active.text.length + update.append.length > MAX_TEXT_LENGTH) return 'limit'
-			active.text += update.append
+			if (active.oversized) return
+			const text = active.text + update.append
+			if (overLimit(text)) {
+				this.diagnose('screenTextTooLong')
+				active.oversized = true
+				active.text = ''
+				active.typing?.drop()
+				return
+			}
+			active.text = text
 			this.streamTyping(active, batch)
 			return
 		}
 		if (!record(update.command)) return 'screenEnvelope'
 		if (update.command.type !== active.type) return 'screenCommandType'
-		if (active.unknown) {
+		const body = active.type === COMMAND_TYPE ? update.command.text : undefined
+		const tooLong = typeof body === 'string' && overLimit(body)
+		if (tooLong || active.oversized) {
+			if (tooLong && !active.oversized) this.diagnose('screenTextTooLong')
 			this.clearActive()
+			batch.completed++
+			// Only this command fails. Words already on their way to the keyboard are answered by
+			// whoever types them.
+			if (!active.typing) {
+				this.clearPointer()
+				this.skipTexts([id], active.interrupted ? 'user_input' : 'invalid_command')
+			}
 			return
 		}
 		if (active.typing && !active.discard && active.text === update.command.text) {
@@ -1672,10 +1802,15 @@ export class ScreenVoiceEvents {
 			return
 		}
 		if (typeof update.command.text !== 'string' || !update.command.text) return 'screenEnvelope'
-		if (update.command.text.length > MAX_TEXT_LENGTH) return 'limit'
-		if (active.text && active.text !== update.command.text) return 'screenMismatch'
 		const hint = this.pointer
 		this.clearPointer()
+		// The command ended with other words than it streamed: it fails, as in the live session, and the
+		// session goes on.
+		if (active.text && active.text !== update.command.text) {
+			this.diagnose('screenMismatch')
+			if (!active.typing) this.skipTexts([id], 'invalid_command')
+			return
+		}
 		if (active.discard) {
 			// Words already on their way to the keyboard are answered by whoever types them.
 			if (!active.typing)
@@ -1927,7 +2062,8 @@ export class ScreenVoiceEvents {
 	close(): void {
 		this.phase = 'closed'
 		this.dragging = 0
-		this.clearReview()
+		clearTimeout(this.review?.timer)
+		this.review = undefined
 		this.clearPointer()
 		this.clearActive()
 		this.seen.clear()

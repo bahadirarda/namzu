@@ -125,6 +125,8 @@ export async function signalScreenSession(
 	if (!drawing.every((name) => name === 'annotations.clear')) invalid()
 	const session = {
 		type: 'skydive',
+		// A closer look is answered when the service reports having the sharper picture.
+		...(options?.inspect ? { frame_telemetry: true } : {}),
 		computer: {
 			...(options?.inspect ? { inspect: true } : {}),
 			platform:

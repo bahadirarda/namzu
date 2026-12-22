@@ -233,6 +233,7 @@ const OPERATIONS = new Set([
 	'screenOperation',
 	'screenDelta',
 	'screenMismatch',
+	'screenTextTooLong',
 	'screenNoTurn',
 	'screenTaskBlocked',
 	'screenIntent',

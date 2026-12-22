@@ -332,6 +332,23 @@ export interface MacPresence {
 	readonly cursor?: { readonly x: number; readonly y: number }
 }
 
+/** The helper's count of the person's input by kind, or nothing where any kind cannot be read. */
+function personScopes(value: unknown): LivePersonActivity['scopes'] {
+	if (!value || typeof value !== 'object') return
+	const count = (n: unknown): n is number =>
+		typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+	const one = (scope: unknown) => {
+		if (!scope || typeof scope !== 'object') return
+		const { count: seen, ageMs } = scope as Record<string, unknown>
+		return count(seen) && count(ageMs) ? { count: seen, ageMs } : undefined
+	}
+	const { pointer, keyboard, all } = value as Record<string, unknown>
+	const read = { pointer: one(pointer), keyboard: one(keyboard), all: one(all) }
+	return read.pointer && read.keyboard && read.all
+		? { pointer: read.pointer, keyboard: read.keyboard, all: read.all }
+		: undefined
+}
+
 const captureModifiers = ['shift', 'command', 'option', 'control', 'fn'] as const
 type CaptureModifier = (typeof captureModifiers)[number]
 
@@ -593,8 +610,10 @@ export class MacA11yHost extends WindowsA11yHost {
 		const { escapes, actions, actionAgeMs, acting } = reply
 		const count = (value: unknown): value is number =>
 			typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-		if (count(actions) && count(actionAgeMs) && typeof acting === 'boolean')
-			onPerson?.({ actions, ageMs: actionAgeMs, acting })
+		if (count(actions) && count(actionAgeMs) && typeof acting === 'boolean') {
+			const scopes = personScopes(reply.scopes)
+			onPerson?.({ actions, ageMs: actionAgeMs, acting, ...(scopes ? { scopes } : {}) })
+		}
 		return count(escapes) ? escapes : undefined
 	}
 

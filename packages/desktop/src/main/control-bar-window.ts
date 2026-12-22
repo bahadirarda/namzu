@@ -1347,7 +1347,14 @@ export class ControlBar {
 			},
 			inspect: (detailRequest) => {
 				if (visible() && p.shared === shared && p.sharedTaskTarget?.current())
-					p.window.webContents.send('control-bar:screen-inspect', detailRequest)
+					return p.window.webContents.send('control-bar:screen-inspect', detailRequest)
+				// Every command gets an answer, also one that cannot be looked at any more.
+				clickResult({
+					sessionId: detailRequest.sessionId,
+					commandId: detailRequest.commandId,
+					status: 'skipped',
+					code: 'stale_context',
+				})
 			},
 			issue: this.options.screenIssue,
 			turnIssue: (cause) => this.voiceOperation(p, cause),
@@ -1580,6 +1587,7 @@ export class ControlBar {
 		const status = state.running ? p.status : undefined
 		return {
 			...state,
+			...(p.shared?.checking ? { checking: true as const } : {}),
 			...(state === session &&
 			!state.approval &&
 			!state.error &&

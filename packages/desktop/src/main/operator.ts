@@ -381,7 +381,7 @@ import type { OpenIn, OpenTarget } from './open-in.js'
 import { PalCommunicationManager } from './pal-communication.js'
 import { palFolderToReveal } from './pal-folder.js'
 import type { PalStreamProxy } from './pal-stream-proxy.js'
-import type { PersonActivity } from './person-stretch.js'
+import { PERSON_SCOPES, type PersonActivity } from './person-stretch.js'
 import { withPlainProgress } from './plain-progress.js'
 import type { ProjectEnvironmentHooks } from './project-access.js'
 import { archiveProjectChats } from './project-archive-chats.js'
@@ -841,12 +841,24 @@ class FolderKept extends Error {
 /** The person's input as the engine reports it, or nothing where any part of it cannot be read. */
 function personActivity(value: unknown): PersonActivity | undefined {
 	if (!value || typeof value !== 'object') return
-	const { actions, ageMs, acting } = value as Record<string, unknown>
+	const { actions, ageMs, acting, scopes } = value as Record<string, unknown>
 	const count = (n: unknown): n is number =>
 		typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
-	return count(actions) && count(ageMs) && typeof acting === 'boolean'
-		? { actions, ageMs, acting }
-		: undefined
+	if (!count(actions) || !count(ageMs) || typeof acting !== 'boolean') return
+	const kinds = PERSON_SCOPES.flatMap((scope) => {
+		const kind = (scopes as Record<string, unknown> | undefined)?.[scope]
+		const { count: seen, ageMs: age } = (kind ?? {}) as Record<string, unknown>
+		return count(seen) && count(age) ? [[scope, { count: seen, ageMs: age }] as const] : []
+	})
+	return {
+		actions,
+		ageMs,
+		acting,
+		// An engine that does not tell them apart, or only partly, says nothing of the kinds.
+		...(kinds.length === PERSON_SCOPES.length
+			? { scopes: Object.fromEntries(kinds) as PersonActivity['scopes'] }
+			: {}),
+	}
 }
 
 export class Operator {

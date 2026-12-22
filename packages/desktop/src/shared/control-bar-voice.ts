@@ -251,6 +251,10 @@ export const SCREEN_VOICE_HEALTH_STAGES = [
 	'resultHasTimestamp',
 	/** The peer told the model that the person used the computer. */
 	'inputNoticeSent',
+	/** The service asked for a tool, and was told that there is none. */
+	'toolCallRefused',
+	/** A sharper picture was not reported by the service in time. */
+	'inspectUnconfirmed',
 ] as const
 export type ScreenVoiceHealthStage = (typeof SCREEN_VOICE_HEALTH_STAGES)[number]
 
