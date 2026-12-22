@@ -9,7 +9,12 @@ import {
 	writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import { SCREEN_VOICE_HEALTH_STAGES } from '../shared/control-bar-voice.js'
+import {
+	KEY_KINDS,
+	KEY_LISTENERS,
+	KEY_SOURCES,
+	SCREEN_VOICE_HEALTH_STAGES,
+} from '../shared/control-bar-voice.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { namedFailure } from '../shared/named-failures.js'
 import type { DesktopDiagnosticsView } from '../shared/protocol.js'
@@ -240,6 +245,11 @@ const OPERATIONS = new Set([
 	'screenTaskBlocked',
 	'screenIntent',
 	'workingPill',
+	...KEY_SOURCES.map((source) => `voicePerson.${source}`),
+	'voicePerson.unwatched',
+	'voicePerson.button',
+	...KEY_LISTENERS.map((listener) => `voiceListener.${listener}`),
+	...KEY_KINDS.map((kind) => `voiceKey.${kind}`),
 	'computerGlow',
 	'screenReply',
 	...SCREEN_VOICE_HEALTH_STAGES.map((stage) => `voiceHealth.${stage}`),

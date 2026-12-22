@@ -433,6 +433,29 @@ function personScopes(value: unknown): LivePersonActivity['scopes'] {
 		: undefined
 }
 
+/** What the helper saw the person's keys as, or nothing where it does not say all of it. */
+function personKeys(value: unknown): LivePersonActivity['keys'] {
+	if (!value || typeof value !== 'object') return
+	const { listener, foreign, unmarked, unseen, sinceOwnMs } = value as Record<string, unknown>
+	const count = (n: unknown): n is number =>
+		typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+	if (listener !== 'tap' && listener !== 'monitor' && listener !== 'none') return
+	if (!count(foreign) || !count(unmarked) || !count(unseen)) return
+	return { listener, foreign, unmarked, unseen, ...(count(sinceOwnMs) ? { sinceOwnMs } : {}) }
+}
+
+const keyKinds = ['deletion', 'selection', 'movement', 'shortcut', 'other'] as const
+/** The keys live input sent, as the helper tells of them. */
+function keysSent(value: unknown): LivePersonActivity['sent'] {
+	if (!Array.isArray(value)) return
+	const sent = value.flatMap((one: unknown) => {
+		const { kind } = (one ?? {}) as Record<string, unknown>
+		const known = keyKinds.find((word) => word === kind)
+		return known ? [{ kind: known }] : []
+	})
+	return sent.length ? sent : undefined
+}
+
 const captureModifiers = ['shift', 'command', 'option', 'control', 'fn'] as const
 type CaptureModifier = (typeof captureModifiers)[number]
 
@@ -704,12 +727,16 @@ export class MacA11yHost extends WindowsA11yHost {
 		if (count(actions) && count(actionAgeMs) && typeof acting === 'boolean') {
 			const scopes = personScopes(reply.scopes)
 			const kept = liveHeld(held)
+			const keys = personKeys(reply.keys)
+			const sent = keysSent(reply.sent)
 			onPerson?.({
 				actions,
 				ageMs: actionAgeMs,
 				acting,
 				...(kept ? { held: kept } : {}),
 				...(scopes ? { scopes } : {}),
+				...(keys ? { keys } : {}),
+				...(sent ? { sent } : {}),
 			})
 		}
 		return count(escapes) ? escapes : undefined
@@ -1475,6 +1502,12 @@ export class MacA11yHost extends WindowsA11yHost {
 		if (reply.done !== true)
 			throw new A11yError('bad_reply', 'The helper could not confirm the release.')
 		return typeof reply.lost === 'string' ? reply.lost : undefined
+	}
+
+	/** No live session is left, so the helper stops listening for the person's keys. A helper that is
+	 * not up is not started for it. */
+	async liveEnd(): Promise<void> {
+		if (this.isReady) await this.request('live_end', {}, 3_000)
 	}
 
 	/** `actionsOnly`: moving the mouse before the press does not put it off. */

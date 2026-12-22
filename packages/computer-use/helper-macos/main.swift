@@ -423,6 +423,320 @@ func physicalInputRevision() -> UInt64 {
 /// The person's keys, buttons and wheel: their input without pointer movement.
 private let personActionKinds = personInputKinds.filter { $0 != .mouseMoved }
 
+// MARK: - Whose keys those were
+
+/// The totals that say when the person used the computer have no source, so a key or modifier this helper posts for
+/// the whole system reads there as theirs. In a live session buttons and the wheel go to one app only.
+private let liveKeyKinds: [CGEventType] = [.keyDown, .flagsChanged]
+/// How long a post of the helper's own to the whole system may take to be counted and seen.
+private let liveHoldOwnPostSeconds = 0.12
+
+// Key count: begin
+/// The person's keys and modifier changes while a live voice session listens, so that what this helper posts for the
+/// whole system is not taken for theirs. Each one is seen with the process that posted it: one of the helper's own is
+/// left out, any other is the person's at once. What a total gained and nothing saw is theirs too, as with secure
+/// input, beyond one for each post of the helper's own of that kind that may still be on its way: so a later post
+/// puts off no earlier key. One counted from the total and seen only afterwards is not counted again. A post that
+/// macOS did not count is written off once it is seen, or is no longer on its way, so that it hides no later key.
+/// Its lock is its own: nothing is called under it but the clock and the system's counters.
+final class KeyCount {
+    /// What the person's keys were seen as, for diagnostics, and how long after a post of the helper's the last of
+    /// them came. The counts only grow.
+    struct Seen {
+        var foreign: UInt64 = 0, unmarked: UInt64 = 0, unseen: UInt64 = 0
+        var sinceOwn: Double?
+    }
+
+    private struct Kind {
+        /// The total when listening began.
+        let start: UInt64
+        /// How much of the total is accounted for.
+        var known: UInt64
+        var person: UInt64 = 0
+        /// When the last of the person's came.
+        var personAt: Double
+        /// When each post of the helper's own that nothing has seen yet was made.
+        var onTheWay: [Double] = []
+        /// Counted as the person's from the total: the listener may still show each one.
+        var early: UInt64 = 0
+    }
+
+    private let lock = NSLock()
+    private var kinds: [CGEventType: Kind] = [:]
+    private var seen = Seen()
+    private var postedAt: Double?
+    private let own: Int64
+    private let quiet: Double
+    private let now: () -> Double
+    private let total: (CGEventType) -> UInt64
+    /// Seconds since the system's last event of a kind, negative when there was none.
+    private let age: (CGEventType) -> Double
+
+    init(own: Int64, quiet: Double, now: @escaping () -> Double, total: @escaping (CGEventType) -> UInt64,
+         age: @escaping (CGEventType) -> Double) {
+        (self.own, self.quiet, self.now, self.total, self.age) = (own, quiet, now, total, age)
+    }
+
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock(); defer { lock.unlock() }
+        return body()
+    }
+
+    private func lastAt(_ type: CGEventType) -> Double {
+        let since = age(type)
+        return since < 0 ? -Double.greatestFiniteMagnitude : now() - since
+    }
+
+    func start(_ listened: [CGEventType]) {
+        locked {
+            for type in listened {
+                let count = total(type)
+                kinds[type] = Kind(start: count, known: count, personAt: lastAt(type))
+            }
+        }
+    }
+
+    func stop() {
+        locked {
+            kinds = [:]
+            postedAt = nil
+        }
+    }
+
+    /// Said before the helper posts one for the whole system.
+    func posting(_ type: CGEventType) {
+        locked {
+            guard kinds[type] != nil else { return }
+            let time = now()
+            kinds[type]?.onTheWay.append(time)
+            postedAt = time
+        }
+    }
+
+    /// An event the listener saw, from the process `pid`, 0 for the hardware.
+    func saw(_ type: CGEventType, from pid: Int64) {
+        locked {
+            guard var kind = kinds[type] else { return }
+            defer { kinds[type] = kind }
+            if pid != own, kind.early > 0 {
+                // Already the person's, from the total. Were this a new one, the total would still show it.
+                kind.early -= 1
+                return
+            }
+            // Never more than the total: an event that macOS did not count stands for no later one.
+            kind.known = min(kind.known &+ 1, total(type))
+            if pid == own {
+                if !kind.onTheWay.isEmpty { kind.onTheWay.removeFirst() }
+                return
+            }
+            let time = now()
+            kind.person &+= 1
+            kind.personAt = time
+            if pid == 0 { seen.unmarked &+= 1 } else { seen.foreign &+= 1 }
+            seen.sinceOwn = postedAt.map { max(0, time - $0) }
+        }
+    }
+
+    private func settleLocked(_ type: CGEventType) -> Kind? {
+        guard var kind = kinds[type] else { return nil }
+        let count = total(type), time = now()
+        kind.onTheWay.removeAll { time - $0 >= quiet }
+        let posts = UInt64(kind.onTheWay.count)
+        if count < kind.known {
+            kind.known = count
+        } else if count - kind.known > posts {
+            let gained = count - kind.known - posts, at = lastAt(type)
+            kind.known &+= gained
+            kind.person &+= gained
+            kind.personAt = max(kind.personAt, at)
+            kind.early &+= gained
+            seen.unseen &+= gained
+            seen.sinceOwn = postedAt.map { max(0, at - $0) }
+        }
+        kinds[type] = kind
+        return kind
+    }
+
+    /// The person's total of this kind, which only grows. Nil while nothing listens.
+    func count(_ type: CGEventType) -> UInt64? {
+        locked { settleLocked(type).map { $0.start &+ $0.person } }
+    }
+
+    /// Seconds since the person's last of this kind. Nil while nothing listens.
+    func secondsSince(_ type: CGEventType) -> Double? {
+        locked { settleLocked(type).map { max(0, now() - $0.personAt) } }
+    }
+
+    /// The person's total of each listened kind and the seconds since the last, with what they were seen as, all of
+    /// one moment: a key counted in the one is named in the other.
+    func reading() -> (kinds: [CGEventType: (count: UInt64, age: Double)], seen: Seen) {
+        locked {
+            var out: [CGEventType: (count: UInt64, age: Double)] = [:]
+            for type in Array(kinds.keys) {
+                guard let kind = settleLocked(type) else { continue }
+                out[type] = (kind.start &+ kind.person, max(0, now() - kind.personAt))
+            }
+            return (out, seen)
+        }
+    }
+}
+// Key count: end
+
+private let keyCount = KeyCount(
+    own: Int64(getpid()), quiet: liveHoldOwnPostSeconds, now: { ProcessInfo.processInfo.systemUptime },
+    total: { UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $0)) },
+    age: { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) })
+
+/// How long after the last live voice request the listener is taken away, for a client that never said the end.
+private let liveListenSeconds = 10.0
+private let liveVoiceCommands: Set<String> = [
+    "live_escapes", "live_key", "live_hotkey", "live_text", "live_click", "live_drag", "live_scroll", "live_hold",
+    "live_move",
+]
+
+private func liveKeyTapped(_: CGEventTapProxy, type: CGEventType, event: CGEvent,
+                           _: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        keyListener.resume()
+    } else {
+        keyCount.saw(type, from: event.getIntegerValueField(.eventSourceUnixProcessID))
+    }
+    return Unmanaged.passUnretained(event)
+}
+
+/// Sees each key-down and modifier change while a live voice session runs, and reads of it only its kind and the
+/// process that posted it, never the key or a character. A listen-only event tap where macOS lets the helper have one
+/// without asking for anything, as it also sees the keys that macOS takes for itself; otherwise AppKit's global
+/// monitor. Never both, and neither delays, changes or swallows an event.
+private final class KeyListener {
+    private let lock = NSLock()
+    private var kind = "none"
+    private var lastLive = 0.0
+    // Set up and taken down on the main thread only.
+    private var port: CFMachPort?
+    private var loop: CFRunLoop?
+    private var monitor: Any?
+    private var timer: DispatchSourceTimer?
+
+    /// "tap", "monitor", or "none" while nothing listens.
+    var name: String {
+        lock.lock(); defer { lock.unlock() }
+        return kind
+    }
+
+    /// A request of a live voice session came in.
+    func live() {
+        lock.lock()
+        lastLive = ProcessInfo.processInfo.systemUptime
+        let listening = kind != "none"
+        lock.unlock()
+        if !listening { onMain { start() } }
+    }
+
+    /// The live voice session is over: nothing listens from now on, or from when what it holds has come up.
+    func end() {
+        lock.lock()
+        lastLive = -Double.greatestFiniteMagnitude
+        lock.unlock()
+        onMain { stopIfIdle() }
+    }
+
+    /// macOS turned the tap off, as after a slow callback.
+    func resume() { if let port { CGEvent.tapEnable(tap: port, enable: true) } }
+
+    private func start() {
+        guard name == "none", AXIsProcessTrusted() else { return }
+        let started: String
+        // Only asked, never requested: no question and no new entry appears for the person.
+        if CGPreflightListenEventAccess(), startTap() {
+            started = "tap"
+        } else if startMonitor() {
+            started = "monitor"
+        } else {
+            return
+        }
+        keyCount.start(liveKeyKinds)
+        lock.lock()
+        kind = started
+        lock.unlock()
+        let idle = DispatchSource.makeTimerSource(queue: .main)
+        idle.schedule(deadline: .now() + 1, repeating: 1)
+        idle.setEventHandler { [weak self] in self?.stopIfIdle() }
+        idle.resume()
+        timer = idle
+    }
+
+    private func startTap() -> Bool {
+        let mask = liveKeyKinds.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+                                          eventsOfInterest: mask, callback: liveKeyTapped, userInfo: nil),
+              let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else { return false }
+        port = tap
+        // A thread of its own, so that a busy main thread does not keep its events waiting.
+        let ready = DispatchSemaphore(value: 0)
+        var running: CFRunLoop?
+        let thread = Thread {
+            running = CFRunLoopGetCurrent()
+            CFRunLoopAddSource(running, source, .commonModes)
+            ready.signal()
+            CFRunLoopRun()
+        }
+        thread.name = "namzu-key-listener"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        ready.wait()
+        loop = running
+        return true
+    }
+
+    private func startMonitor() -> Bool {
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            guard let event = event.cgEvent else { return }
+            keyCount.saw(event.type, from: event.getIntegerValueField(.eventSourceUnixProcessID))
+        }
+        return monitor != nil
+    }
+
+    private func stopIfIdle() {
+        guard !inputOwner.holding, !inputOwner.buttonDown else { return }
+        lock.lock()
+        let idle = ProcessInfo.processInfo.systemUptime - lastLive > liveListenSeconds
+        if idle { kind = "none" }
+        lock.unlock()
+        guard idle else { return }
+        if let port {
+            CGEvent.tapEnable(tap: port, enable: false)
+            CFMachPortInvalidate(port)
+        }
+        if let loop { CFRunLoopStop(loop) }
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        timer?.cancel()
+        (port, loop, monitor, timer) = (nil, nil, nil, nil)
+        keyCount.stop()
+    }
+}
+
+private let keyListener = KeyListener()
+
+/// The system's total of one kind of the person's input, and the seconds since the last. While a live voice session
+/// listens, the keys and modifiers this helper posted are in neither.
+private func personCount(_ kind: CGEventType) -> UInt64 {
+    keyCount.count(kind) ?? UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: kind))
+}
+
+private func secondsSincePerson(_ kind: CGEventType) -> Double {
+    keyCount.secondsSince(kind) ?? CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: kind)
+}
+
+/// `personActionRevision` and `physicalInputRevision` as a live input compares them with its own earlier reading.
+private func liveActionRevision() -> UInt64 {
+    personActionKinds.reduce(UInt64(0)) { $0 + personCount($1) }
+}
+
+private func livePhysicalRevision() -> UInt64 {
+    personInputKinds.reduce(UInt64(0)) { $0 + personCount($1) }
+}
+
 /// Keys, buttons and scrolling, without pointer movement. A window event never uses the
 /// person's pointer, so moving it does not change the target.
 func personActionRevision() -> UInt64 {
@@ -431,15 +745,6 @@ func personActionRevision() -> UInt64 {
     }
 }
 
-/// Seconds since the person last pressed, typed or scrolled.
-func secondsSincePersonAction() -> Double {
-    var least = Double.greatestFiniteMagnitude
-    for kind in personActionKinds {
-        let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: kind)
-        if seconds >= 0 && seconds < least { least = seconds }
-    }
-    return least
-}
 
 /// What an input compares between its picture and its delivery. `actionsOnly` is set for input that never
 /// uses the person's pointer, which moving the mouse therefore does not put off.
@@ -465,37 +770,47 @@ private func milliseconds(_ age: Double) -> Int {
     age >= Double(Int32.max) / 1000 ? Int(Int32.max) : Int((age * 1000).rounded())
 }
 
-/// For each kind, a count that only grows and how long ago the last one was. No key is named.
-private func personScopes() -> Json {
-    var out: Json = [:]
-    for (scope, kinds) in personScopeKinds {
-        var count = UInt64(0)
-        var age = Double.greatestFiniteMagnitude
-        for kind in kinds {
-            count += UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: kind))
-            let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: kind)
-            if seconds >= 0 && seconds < age { age = seconds }
-        }
-        out[scope] = ["count": count, "ageMs": milliseconds(age)] as Json
+/// The count of some kinds of the person's input, which only grows, and how long ago the last one was.
+private func personTotal(_ kinds: [CGEventType],
+                         _ read: [CGEventType: (count: UInt64, age: Double)]) -> (count: UInt64, ageMs: Int) {
+    var count = UInt64(0)
+    var age = Double.greatestFiniteMagnitude
+    for kind in kinds {
+        count += read[kind]?.count ?? personCount(kind)
+        let seconds = read[kind]?.age ?? secondsSincePerson(kind)
+        if seconds >= 0 && seconds < age { age = seconds }
     }
-    return out
+    return (count, milliseconds(age))
 }
 
 /// How many times the person pressed Escape on the keyboard since the first call, for a live session that
 /// stops on two quick presses, and its use of the computer: a count of keys, buttons and wheel steps, how long
-/// ago the last one was and whether one is still under way. No key is named, nothing is read of any window, and
-/// nothing is sent.
+/// ago the last one was and whether one is still under way. No key is named, and nothing is sent.
+/// `keys` says what the person's keys were seen as, and `sent` what kind of keys this helper sent, both for
+/// diagnostics alone. No app is asked for anything, so that none can put this reply off.
 /// With `renew`, the session also renews the lease of what it holds, and is told whether that is still held.
 func liveEscapesReply(_ req: Json = [:]) -> Json {
     escapeWatcher.start()
     var reply: Json = [:]
     if let lease = liveDragToken(req["renew"]) { reply["held"] = inputOwner.renew(lease) }
-    return reply.merging([
-        "escapes": escapeWatcher.keyboardCount, "actions": personActionRevision(),
-        "actionAgeMs": milliseconds(secondsSincePersonAction()),
+    // The keys of one moment, for the counts and for what they were seen as.
+    let (read, seen) = keyCount.reading()
+    let actions = personTotal(personActionKinds, read)
+    reply.merge([
+        "escapes": escapeWatcher.keyboardCount, "actions": actions.count, "actionAgeMs": actions.ageMs,
         "acting": personActedWithin(personSettle) || personHoldsInput() || personHoldsKey(),
-        "scopes": personScopes(),
+        "scopes": personScopeKinds.mapValues { kinds -> Json in
+            let total = personTotal(kinds, read)
+            return ["count": total.count, "ageMs": total.ageMs]
+        },
     ]) { $1 }
+    var keys: Json = ["listener": keyListener.name, "foreign": seen.foreign, "unmarked": seen.unmarked,
+                      "unseen": seen.unseen]
+    if let since = seen.sinceOwn { keys["sinceOwnMs"] = milliseconds(since) }
+    reply["keys"] = keys
+    let sent = keysSent.take()
+    if !sent.isEmpty { reply["sent"] = sent }
+    return reply
 }
 
 /// How long the person's own key, button or wheel input has to be over before a live input goes out. the live session adds
@@ -2246,7 +2561,7 @@ private func pressPointReply(_ req: Json) throws -> Json {
 /// A key, button or wheel input from the person in the last `seconds`. Pointer movement alone does not count.
 func personActedWithin(_ seconds: Double) -> Bool {
     personInputKinds.filter { $0 != .mouseMoved }.contains { kind in
-        let since = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: kind)
+        let since = secondsSincePerson(kind)
         return since >= 0 && since < seconds
     }
 }
@@ -2394,7 +2709,7 @@ let liveClickNeutralCommands: Set<String> = [
     "permissions", "windows", "displays", "presence", "snapshot", "seq", "wait_change", "identity", "resolve",
     "capture_window", "sample_focused_window", "selfcheck", "locate_app_icon", "draft_boundary", "live_click",
     "live_escapes", "live_drag_stop", "live_target", "live_person", "shortcuts_taken",
-    "live_hold", "live_move", "live_release",
+    "live_hold", "live_move", "live_release", "live_end",
 ]
 
 /// The key for one character on a keyboard layout, with the shift and option it needs.
@@ -2835,26 +3150,15 @@ func secureInputBlocks(_ pid: pid_t, enabled: Bool, holder: () -> pid_t?, isApp:
     return !isApp(other)
 }
 
-/// What the person had done when a live input was accepted. `presses` leaves out the modifier keys, which the input's
-/// own modifiers must not be read as.
+/// What the person had done when a live input was accepted.
 private struct PersonMark {
     let actions: UInt64
-    let presses: UInt64
     let escapes: Int
-    /// False once the person changed a modifier, whatever this helper pressed of its own meanwhile.
-    let modifiers: () -> Bool
-}
-
-private func pressRevision() -> UInt64 {
-    personActionKinds.filter { $0 != .flagsChanged }.reduce(UInt64(0)) { total, kind in
-        total + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: kind))
-    }
 }
 
 private func personMarkNow() -> PersonMark {
     escapeWatcher.start()
-    return PersonMark(actions: personActionRevision(), presses: pressRevision(), escapes: escapeWatcher.count,
-                      modifiers: inputOwner.modifiersUntouched())
+    return PersonMark(actions: liveActionRevision(), escapes: escapeWatcher.count)
 }
 
 /// A password field of `keyboard`, or of the process that has the keyboard for it, keeps keys and text out.
@@ -2876,9 +3180,8 @@ private func liveInputStill(_ request: LiveInputRequest, keyboard: pid_t, since 
     return { holding in
         try inputOwner.requireGoing()
         try requireNoSecureInput(keyboard, exclude: request.exclude)
-        guard mark.escapes == escapeWatcher.count,
-              holding ? pressRevision() == mark.presses && mark.modifiers()
-                  : personActionRevision() == mark.actions && inputClearForPress() && !personHoldsKey()
+        guard mark.escapes == escapeWatcher.count, liveActionRevision() == mark.actions,
+              holding || (inputClearForPress() && !personHoldsKey())
         else { throw visualFailure("visual_input") }
         guard Date().timeIntervalSince1970 * 1000 < request.expires else { throw visualFailure("visual_frame") }
     }
@@ -2898,13 +3201,13 @@ private func liveInputGuard(_ request: LiveInputRequest, keyboard: pid_t? = nil,
     let deadline = ProcessInfo.processInfo.systemUptime + min(remaining, 1)
     // The same baseline is asked again under the owner's lock, after whatever a check waited for.
     inputOwner.accepted {
-        mark.escapes == escapeWatcher.count && pressRevision() == mark.presses && mark.modifiers()
+        mark.escapes == escapeWatcher.count && liveActionRevision() == mark.actions
             && Date().timeIntervalSince1970 * 1000 < request.expires
     }
     return {
         try inputOwner.requireGoing()
         if let keyboard { try requireNoSecureInput(keyboard, exclude: request.exclude) }
-        guard personActionRevision() == actions, escapes == escapeWatcher.count, !personActedWithin(personSettle),
+        guard liveActionRevision() == actions, escapes == escapeWatcher.count, !personActedWithin(personSettle),
               inputClearForPress(), !personHoldsKey() else { throw visualFailure("visual_input") }
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
     }
@@ -3055,6 +3358,42 @@ private func liveHotKeyReply(_ req: Json) throws -> Json {
 /// adds to. A key held with `command` is a shortcut, whoever asked for the command.
 private func inputModifiers(_ asked: [String]) -> CGEventFlags { flagsOf(asked).union(inputOwner.sessionFlags) }
 
+/// The kind of a key by what it does. Which key it was is not kept.
+func liveKeyKind(code: Int, asked: CGEventFlags, character: String?) -> String {
+    if code == 51 || code == 117 { return "deletion" }
+    // The arrows, home, end and the page keys.
+    if [115, 116, 119, 121, 123, 124, 125, 126].contains(code) {
+        return asked.contains(.maskShift) ? "selection" : "movement"
+    }
+    if asked.contains(.maskCommand), character?.lowercased() == "a" { return "selection" }
+    return asked.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]) ? "other" : "shortcut"
+}
+
+/// The kind of each key a live input sent that no `live_escapes` has told of yet, for diagnostics. Nothing is read of
+/// the app it went to.
+private final class KeysSent {
+    private let lock = NSLock()
+    private var waiting: [(kind: String, at: Double)] = []
+
+    /// The key went out.
+    func sent(_ kind: String) {
+        lock.lock(); defer { lock.unlock() }
+        waiting.append((kind, ProcessInfo.processInfo.systemUptime))
+        if waiting.count > 16 { waiting.removeFirst() }
+    }
+
+    func take() -> [Json] {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock(); defer { lock.unlock() }
+        // One left from an earlier session says nothing now.
+        let out = waiting.filter { now - $0.at < 5 }.map { ["kind": $0.kind] as Json }
+        waiting = []
+        return out
+    }
+}
+
+private let keysSent = KeysSent()
+
 /// One key, with modifiers, for the window that has the keyboard. The host names the app and window it
 /// saw there, or only the app when it has no window. Nothing goes out unless the keyboard is still there right before
 /// the key goes down. A plain key goes to that app only, also one that needs option on the person's layout: that is
@@ -3073,8 +3412,8 @@ private func liveKeyReply(_ req: Json) throws -> Json {
     // A key such as tab or return moves the keyboard on purpose: a text after it takes a new note of where it is.
     liveTypingMemory.keep(nil)
     let mark = personMarkNow()
-    // Every later check compares with these same actions.
-    if let chosen = request.chosen, chosen != mark.actions { throw visualFailure("visual_input") }
+    // The host read these from `presence`, which has the plain totals.
+    if let chosen = request.chosen, chosen != personActionRevision() { throw visualFailure("visual_input") }
     var inputs = try liveInputGuard(request, keyboard: pid, since: mark)
     let still = liveInputStill(request, keyboard: pid, since: mark)
     if take, let id, pid != getpid(), !request.exclude.contains(pid) {
@@ -3114,6 +3453,7 @@ private func liveKeyReply(_ req: Json) throws -> Json {
     reply["hwnd"] = id
     try inputs()
     let aim = try target()
+    let word = liveKeyKind(code: code, asked: asked, character: request.character)
     // While the session's own bar has the keyboard, only what macOS itself takes can go out for the whole system.
     // All of the system's shortcuts are read only there.
     if aim.route == .system ||
@@ -3132,6 +3472,7 @@ private func liveKeyReply(_ req: Json) throws -> Json {
         } else {
             try postChord(code: code, flags: mask, ready: ready, holding: holding)
         }
+        keysSent.sent(word)
         return reply
     }
     let events = [true, false].compactMap { CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: $0) }
@@ -3154,6 +3495,7 @@ private func liveKeyReply(_ req: Json) throws -> Json {
     usleep(8_000)
     // Never leave the key down, whatever changed in the meantime.
     inputOwner.up(events[1])
+    keysSent.sent(word)
     return reply
 }
 
@@ -3217,7 +3559,7 @@ private func liveTextReply(_ req: Json) throws -> Json {
     request.chosen = (req["actionRevision"] as? NSNumber)?.uint64Value
     let legacy = version != liveKeyboardVersion
     let mark = personMarkNow()
-    if let chosen = request.chosen, chosen != mark.actions { throw visualFailure("visual_input") }
+    if let chosen = request.chosen, chosen != personActionRevision() { throw visualFailure("visual_input") }
     var inputs = try liveInputGuard(request, keyboard: pid, since: mark)
     let still = liveInputStill(request, keyboard: pid, since: mark)
     if take, pid != getpid(), !exclude.contains(pid) {
@@ -3322,7 +3664,7 @@ private func liveTextReply(_ req: Json) throws -> Json {
 private func liveClickReply(_ req: Json) throws -> Json {
     let arrival = ProcessInfo.processInfo.systemUptime, turn = liveClicks.begin()
     escapeWatcher.start()
-    let actions = personActionRevision(), escapes = escapeWatcher.count
+    let actions = liveActionRevision(), escapes = escapeWatcher.count
     do {
         guard let request = liveInputRequest(req, wheel: true, click: true), let point = request.point,
               let scale = request.scale, let id = request.hwnd else {
@@ -3500,7 +3842,7 @@ private func liveDragReply(_ req: Json) throws -> Json {
         down = try windowEvent(button.down, at: first, in: entry, button: button, flags: flags, clickCount: 1, pressure: 1)
         lift = try windowEvent(button.up, at: first, in: entry, button: button, flags: flags, clickCount: 1, pressure: 0)
     } catch { throw visualFailure("visual_event") }
-    let moves = physicalInputRevision(), escapes = escapeWatcher.count, pointer = inputOwner.pointer
+    let moves = livePhysicalRevision(), escapes = escapeWatcher.count, pointer = inputOwner.pointer
     try check()
     let pasteboard = dragPasteboardCount()
     snapshots.invalidate(entry.id)
@@ -3510,7 +3852,7 @@ private func liveDragReply(_ req: Json) throws -> Json {
                         down: down, lease: nil, pointer: pointer)
     // What each step and the drop ask under the owner's lock from here on. The path can outlast the request's own
     // deadline, which was for putting the button down.
-    inputOwner.accepted { physicalInputRevision() == moves && escapeWatcher.count == escapes }
+    inputOwner.accepted { livePhysicalRevision() == moves && escapeWatcher.count == escapes }
     func during(_ point: CGPoint) throws {
         guard dragPasteboardCount() == pasteboard else { throw dragError("drag_system") }
         try inputOwner.requireGoing()
@@ -3571,7 +3913,7 @@ private func holdKey(_ req: Json, lease: Int, opens: Bool) throws -> Json {
     }
     let id = request.hwnd
     let mark = personMarkNow()
-    if let chosen = request.chosen, chosen != mark.actions { throw visualFailure("visual_input") }
+    if let chosen = request.chosen, chosen != personActionRevision() { throw visualFailure("visual_input") }
     var inputs = try liveInputGuard(request, keyboard: pid, since: mark)
     let still = liveInputStill(request, keyboard: pid, since: mark)
     if take, let id, pid != getpid(), !request.exclude.contains(pid) {
@@ -3638,6 +3980,8 @@ private func holdKey(_ req: Json, lease: Int, opens: Bool) throws -> Json {
     try aim.require()
     try inputOwner.press(code: code, flag: flag, down: down, up: up, to: toApp ? pid : nil, lease: lease,
                          opens: opens, stands: stands)
+    // A held modifier is no key of its own.
+    if flag.isEmpty { keysSent.sent(liveKeyKind(code: code, asked: mask, character: request.character)) }
     // Answered once the system has read it, so that it is older than what the next input asks of the person.
     if !toApp { usleep(120_000) }
     return reply
@@ -3761,9 +4105,9 @@ private func moveHeldButton(_ request: LiveInputRequest, to point: CGPoint, leas
     guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else { throw visualFailure("visual_surface") }
     try inputs()
     guard pointerStill(for: 0.25) else { throw visualFailure("visual_input") }
-    let moves = physicalInputRevision(), escapes = escapeWatcher.count
+    let moves = livePhysicalRevision(), escapes = escapeWatcher.count
     // What each step asks under the owner's lock from here on. A leg can outlast the request's own deadline.
-    inputOwner.accepted { physicalInputRevision() == moves && escapeWatcher.count == escapes }
+    inputOwner.accepted { livePhysicalRevision() == moves && escapeWatcher.count == escapes }
     func during(_ at: CGPoint) throws {
         guard dragPasteboardCount() == held.pasteboard else { throw dragError("drag_system") }
         try inputOwner.requireGoing()
@@ -4799,9 +5143,6 @@ let liveHoldProbeSeconds = 0.3
 let liveDropApprovalSeconds = 1.0
 /// How old what was last read of the drag pasteboard and of the windows may be when a drop goes out.
 let liveDropFreshSeconds = 0.1
-/// How long a post of the helper's own to the whole system is looked for in the person's counters.
-private let liveHoldOwnPostSeconds = 0.12
-
 /// One request, known from the moment it was read. A stop, its time limit or the end of its connection that comes
 /// after that keeps it from putting anything more down.
 final class InputTicket {
@@ -4873,7 +5214,7 @@ private let inputProbes = InputProbes(
     sleep: { Thread.sleep(forTimeInterval: $0) },
     post: { event, pid in if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) } },
     escapes: { escapeWatcher.start(); return escapeWatcher.keyboardCount },
-    count: { UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $0)) },
+    count: { personCount($0) },
     keyDown: { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) },
     buttonDown: { [CGMouseButton.left, .right, .center].contains { CGEventSource.buttonState(.hidSystemState, button: $0) } },
     buttonHeld: { number in
@@ -4884,14 +5225,6 @@ private let inputProbes = InputProbes(
     flags: { CGEventSource.flagsState(.hidSystemState).intersection(modifierStateFlags) },
     onConsole: { sessionOnConsole() },
     pasteboard: { dragPasteboardCount() })
-
-/// The modifier changes this helper posted for the whole system, which the person's counters show too.
-private final class OwnModifiers {
-    private let lock = NSLock()
-    private var posted: UInt64 = 0
-    var value: UInt64 { lock.lock(); defer { lock.unlock() }; return posted }
-    func count() { lock.lock(); posted += 1; lock.unlock() }
-}
 
 /// The one owner of everything this helper has put down: each key, modifier and mouse button, of a live session's
 /// holds, of a drag and of a single key or click. A press is posted and written down in one step under one lock,
@@ -4979,11 +5312,8 @@ final class InputOwner {
     private var probed: TimeInterval = 0
     private var escapes = 0
     private var seen: [CGEventType: UInt64] = [:]
-    /// Posts to the whole system that the person's counters may still show.
-    private var owed: [(kind: CGEventType, until: TimeInterval)] = []
     private let probes: InputProbes
     private let watches: Bool
-    private let modifiersPosted = OwnModifiers()
 
     init(probes: InputProbes, watches: Bool = true) {
         (self.probes, self.watches) = (probes, watches)
@@ -5068,13 +5398,6 @@ final class InputOwner {
         let count = { kinds.reduce(UInt64(0)) { $0 &+ probes.count($1) } }
         let before = count(), escapes = probes.escapes()
         return { probes.escapes() == escapes && count() == before }
-    }
-
-    /// Answers false once a modifier changed that no post of this helper accounts for. Reads the counters only.
-    func modifiersUntouched() -> () -> Bool {
-        let probes = self.probes, posted = modifiersPosted
-        let own = posted.value, before = probes.count(.flagsChanged)
-        return { probes.count(.flagsChanged) &- before <= posted.value &- own }
     }
 
     /// The gate for a press or a change made through Accessibility and for a change of focus. A call into an app
@@ -5521,13 +5844,8 @@ final class InputOwner {
     // MARK: Letting go
 
     private func postLocked(_ event: CGEvent, _ pid: pid_t?) {
-        if pid == nil, personInputKinds.contains(event.type) {
-            let now = probes.now()
-            // While something is looked after, each look takes what the counters show before it forgets the rest.
-            if holds == nil, button == nil { owed.removeAll { $0.until < now } }
-            owed.append((event.type, now + liveHoldOwnPostSeconds))
-            if event.type == .flagsChanged { modifiersPosted.count() }
-        }
+        // Said before it goes out, so that whatever counts it knows of it.
+        if pid == nil { keyCount.posting(event.type) }
         probes.post(event, pid)
     }
 
@@ -5615,21 +5933,14 @@ final class InputOwner {
 
     // MARK: Looking after it
 
-    /// What the person did since the last look: what their counters gained beyond the helper's own posts, or Escape.
+    /// What the person did since the last look: what their totals gained, or Escape.
     private func personLocked() -> (acted: Bool, moved: Bool) {
         var acted = probes.escapes() != escapes, moved = false
         for kind in personInputKinds {
             let count = probes.count(kind), before = seen[kind] ?? count
             seen[kind] = count
-            var gained = count > before ? count - before : 0
-            while gained > 0, let at = owed.firstIndex(where: { $0.kind == kind }) {
-                owed.remove(at: at)
-                gained -= 1
-            }
-            if gained > 0 { if kind == .mouseMoved { moved = true } else { acted = true } }
+            if count > before { if kind == .mouseMoved { moved = true } else { acted = true } }
         }
-        let now = probes.now()
-        owed.removeAll { $0.until < now }
         return (acted, moved)
     }
 
@@ -7788,6 +8099,7 @@ private func requireHoldsAllow(_ cmd: String, _ req: Json) throws {
 func dispatch(_ cmd: String, _ req: Json) throws -> Json {
     // A key, text, wheel input or any other command that can act ends a run of live clicks.
     if !liveClickNeutralCommands.contains(cmd) { liveClicks.reset() }
+    if liveVoiceCommands.contains(cmd) { keyListener.live() }
     // The wait lets the system read the release before the command reads the person's input.
     if holdEndingCommands.contains(cmd), try inputOwner.endHolds() { usleep(120_000) }
     try requireHoldsAllow(cmd, req)
@@ -7814,6 +8126,9 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "displays": return displaysReply()
     case "presence": return presenceReply()
     case "live_escapes": return liveEscapesReply(req)
+    case "live_end":
+        keyListener.end()
+        return ["done": true]
     case "snapshot": return try snapshotReply(req)
     case "seq": return try seqReply(req)
     case "wait_change": return try waitReply(req)

@@ -52,7 +52,13 @@ import type { LocalListeningService } from './local-listening.js'
 import type { MacHelperSetup } from './mac-helper-setup.js'
 import { decideMediaCheck, decideMediaRequest } from './media-permissions.js'
 import type { Operator } from './operator.js'
-import { PersonStretch } from './person-stretch.js'
+import {
+	type KeySent,
+	type PersonCause,
+	type PersonKeys,
+	PersonStretch,
+	personCauses,
+} from './person-stretch.js'
 import { PlanVoiceInput } from './plan-voice-input.js'
 import { PlanVoiceReplies, ambiguousSpokenLaunch, quickQuestion } from './plan-voice-replies.js'
 import { PlanVoiceServer } from './plan-voice-server.js'
@@ -204,7 +210,10 @@ interface ControlOptions {
 	rememberVoiceSource?(source: 'plan' | 'local'): void
 	fullAccess?(): boolean
 	screenIssue?(code: string): void
-	voiceHealth?(operation: VoiceDiagnosticOperation): void
+	voiceHealth?(
+		operation: VoiceDiagnosticOperation,
+		detail?: { readonly count?: number; readonly elapsedMs?: number },
+	): void
 	notch(): boolean
 	/** Read before a live session that controls the screen starts. Nothing is asked for. */
 	helperPermissions?(): Promise<MacHelperStatus>
@@ -219,6 +228,9 @@ interface ControlOptions {
 }
 
 type VoiceDiagnosticOperation =
+	| `voiceKey.${KeySent['kind']}`
+	| `voiceListener.${PersonKeys['listener']}`
+	| PersonCause['operation']
 	| `voiceHealth.${ScreenVoiceHealthStage}`
 	| VoiceDraftRoute
 	| `voiceHealth.endHostFailure.${Exclude<ScreenVoiceFailure, 'ended'>}`
@@ -918,9 +930,17 @@ export class ControlBar {
 		const counted = p.escapes?.handOver()
 		p.escapes?.stop()
 		const current = () => this.panel === p && p.shared === shared && shared.signaled
+		// How the helper saw the person's keys, at this reading and at the one before it.
+		let seenKeys: PersonKeys | undefined
+		let readKeys: PersonKeys | undefined
 		// Read with the same helper request: the person using the computer makes the model look again.
 		const person = new PersonStretch({
-			began: () => shared.personBegan(),
+			began: () => {
+				// What took the person to have acted, so that a log tells their keys from the session's own.
+				for (const { operation, ...detail } of personCauses(seenKeys, readKeys))
+					this.voiceCheck(operation, detail)
+				shared.personBegan()
+			},
 			continued: () => shared.personContinues(),
 			ended: (use) => shared.personEnded(use),
 		})
@@ -965,6 +985,12 @@ export class ControlBar {
 				)
 				const activity = this.options.operator.takeLivePerson?.(screenId)
 				if (lease !== undefined && activity?.held && current()) shared.heldNow(lease, activity.held)
+				// Each key that went out, by kind, one line for each.
+				for (const { kind } of activity?.sent ?? []) this.voiceCheck(`voiceKey.${kind}`)
+				seenKeys = readKeys
+				readKeys = activity?.keys ?? readKeys
+				if (readKeys && readKeys.listener !== seenKeys?.listener)
+					this.voiceCheck(`voiceListener.${readKeys.listener}`)
 				// Only a session that acts on its own has anything planned that their input overtakes.
 				const acts = this.options.fullAccess?.() === true
 				if (acts && activity && count !== undefined && current()) {
@@ -1063,6 +1089,18 @@ export class ControlBar {
 	private endLiveScreen(p: Panel, screen = p.liveScreen) {
 		if (screen === p.liveScreen) p.liveScreen = undefined
 		if (screen) void this.options.operator.computerLiveEnd?.(screen.sessionId, screen.screenId)
+	}
+
+	/** A diagnostic recorded every time, not once for each utterance. */
+	private voiceCheck(
+		operation: VoiceDiagnosticOperation,
+		detail?: { readonly count?: number; readonly elapsedMs?: number },
+	) {
+		try {
+			this.options.voiceHealth?.(operation, detail)
+		} catch {
+			// Diagnostics must not change what the session does.
+		}
 	}
 
 	private voiceOperation(p: Panel, operation: VoiceDiagnosticOperation) {

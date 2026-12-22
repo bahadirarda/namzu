@@ -372,6 +372,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	private liveDragging = false
 	/** The leases something may be held under through the helper, until a release of each is confirmed. */
 	private readonly liveLeases = new Set<number>()
+	/** A live session has read or sent through the helper, which therefore listens for the person's keys. */
+	private liveListening = false
 	/** What live input has clicked, typed into and opened. Another object takes its place when that stops
 	 * being this session's to use: an input still out keeps the one it began with, and goes out no more. */
 	private live: LiveMemory = { over: new AbortController() }
@@ -752,6 +754,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	): Promise<number | undefined> {
 		const helper = this.macHelper?.host
 		if (!helper || this._capabilities.displayServer !== 'darwin') return
+		this.liveListening = true
 		try {
 			return await helper.liveEscapes(signal, onPerson, renew)
 		} catch {
@@ -784,6 +787,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		cancel?: AbortSignal,
 	): Promise<LiveInputOutcome> {
 		if (input.kind === 'release') return this.releaseLiveHolds(input.lease, input.drop)
+		this.liveListening = true
 		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
 		// An input the person's own keys or buttons held up is refused, never sent after them: it was
 		// aimed before they used the computer.
@@ -799,11 +803,21 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	/**
-	 * Forgets what earlier live input clicked, typed into or opened, as when the session that shares the
-	 * screen is another one now, and lets go of what it holds. An input still on its way is stopped: one not
-	 * yet written does not go out, and a drag that is out drops nothing.
+	 * The session that shared the screen is over, or another one now: what it clicked, typed into or
+	 * opened is forgotten, what it holds is let go, and the helper stops listening for the person's keys.
+	 * An input still on its way is stopped: one not yet written does not go out, and a drag that is out
+	 * drops nothing.
 	 */
 	forgetLiveTargets(): void {
+		this.forgetLiveInput()
+		if (!this.liveListening) return
+		this.liveListening = false
+		// Best effort: a helper that never hears it stops listening on its own a little later.
+		void this.macHelper?.host.liveEnd().catch(() => undefined)
+	}
+
+	/** The same for a turn that begins while the screen is still shared, which keeps the helper listening. */
+	private forgetLiveInput(): void {
 		this.releaseLiveLeases()
 		this.live.over.abort()
 		this.live = { over: new AbortController() }
@@ -1892,7 +1906,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		if (turnId === this.activeTurn) return
 		this.clearTurn()
 		this.activeTurn = turnId
-		this.forgetLiveTargets()
+		this.forgetLiveInput()
 		if (this._capabilities.displayServer === 'darwin' && this.options.onIntervention) {
 			if (this.ladder) this.interventionAbort = new AbortController()
 			this.unwatchIntervention = this.ladder?.watchIntervention(

@@ -428,3 +428,10 @@ export const SCREEN_TYPED_BYTES = 8192
 /** What marks the Ask button's message as a question. Any other typed message is a request. */
 export const SCREEN_ASK_MARK =
 	'Question only: answer it with a reply or a clarify, and do nothing else.\n'
+
+/** What listens for whose a key is while a live session runs, for diagnostics. */
+export const KEY_LISTENERS = ['tap', 'monitor', 'none'] as const
+/** How the helper saw a key of the person's: posted by another process, by none, or counted by macOS
+ * and seen by nothing. */
+export const KEY_SOURCES = ['foreign', 'unmarked', 'unseen'] as const
+export const KEY_KINDS = ['deletion', 'selection', 'movement', 'shortcut', 'other'] as const
