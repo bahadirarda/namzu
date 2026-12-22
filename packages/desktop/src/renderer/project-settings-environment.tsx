@@ -14,7 +14,7 @@ import './project-settings-environment.css'
 export const COMPUTER_OFF_COPY = {
 	title: 'Turn off access to your computer?',
 	description:
-		'Conversations in this project will not be able to use your apps, screen or browser windows, and the folders you gave access to will need your approval again. Work started in them stops. A reply that is working may be refused partway.',
+		'Conversations in this project will not be able to use your apps, screen or browser windows, and the folders you gave access to will need your approval again. If you gave access to a folder, replies running in this project stop.',
 	confirm: 'Turn off',
 	cancel: 'Cancel',
 } as const
@@ -23,7 +23,7 @@ export const COMPUTER_OFF_COPY = {
 export function removeFolderCopy(folder: string) {
 	return {
 		title: 'Remove this folder?',
-		description: `Anything Namzu started in ${folder} from this project stops now. Working threads are paused, and the commands they left running end; you can resume them. Namzu will ask before using the folder again, unless it is inside another folder you gave access to.`,
+		description: `Replies running in this project stop now, and so do the commands left running, since any of them may be using ${folder}. Working threads are paused; you can resume them. Namzu will ask before using the folder again, unless it is inside another folder you gave access to.`,
 		confirm: 'Remove',
 		cancel: 'Cancel',
 	}
@@ -31,7 +31,7 @@ export function removeFolderCopy(folder: string) {
 
 /** The line under the folder list: what a grant covers and what it does not change. */
 export const FOLDERS_NOTE =
-	'A folder covers the folders inside it. Your permission mode still decides what asks first. Removing a folder stops work started in it.'
+	'A folder covers the folders inside it. Your permission mode still decides what asks first. Removing a folder stops what is running in this project.'
 
 /** Project settings, Environment: the computer switch and the folders Namzu may use without asking. */
 export function ProjectSettingsEnvironment({ projectId }: { projectId: string }) {
@@ -234,15 +234,14 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 				{view.stopped !== undefined && view.stopped > 0 && (
 					<p className="settings-note" data-project-stopped>
 						{view.stopped === 1
-							? 'One conversation that was working in it stopped.'
-							: `${view.stopped} conversations that were working in it stopped.`}
+							? 'One reply that was running stopped.'
+							: `${view.stopped} replies that were running stopped.`}
 					</p>
 				)}
 				{view.restartNeeded && (
 					<p className="settings-note" data-project-restart-needed>
-						New conversations use this list now. A folder you removed leaves open conversations at
-						their next message; a folder you added reaches them after this project’s engine restarts
-						(Advanced).
+						This project’s engine has not confirmed this list. It uses it once it restarts
+						(Advanced); until then it may still use a folder you removed.
 					</p>
 				)}
 			</ProjectGroup>

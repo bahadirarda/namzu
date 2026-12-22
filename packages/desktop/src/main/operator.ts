@@ -4615,8 +4615,12 @@ export class Operator {
 			}
 		})
 		try {
-			await client.request('namzu/project/folders', { cwd: path, folders })
-			return true
+			const reply = (await client.request('namzu/project/folders', { cwd: path, folders })) as
+				| { whole?: unknown }
+				| null
+				| undefined
+			// An older engine takes the list and still adds the folders it was launched with.
+			return reply?.whole === true
 		} catch (error) {
 			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/folders', error })
 			throw new ExpectedHostAnswer(
@@ -4720,6 +4724,34 @@ export class Operator {
 					.catch(() => undefined)
 		}
 		return running
+	}
+	/**
+	 * Every reply of a project stops, and the commands its conversations left running end. Returns
+	 * how many were replying.
+	 */
+	async endProjectWork(projectId: string): Promise<number> {
+		let stopped = 0
+		for (const session of [...this.conversations.values()]) {
+			if (session.view.projectId !== projectId || session.view.palId) continue
+			if (session.running) {
+				stopped++
+				await this.cancel(session.view.id).catch((error) =>
+					this.diagnostics?.record('ipc_failed', { operation: 'session/cancel', error }),
+				)
+			}
+			if (!session.needsLoad && session.hasPrompted) await this.stopJobsOf(session)
+		}
+		return stopped
+	}
+	/**
+	 * Starts a project's engine again with the folders the project has now: for one that did not
+	 * say it let a folder go. What it was still running ends with it.
+	 */
+	async restartForFolders(projectId: string): Promise<void> {
+		const project = this.projects.get(projectId)
+		if (!project || project.view.palId || !project.view.trusted || project.view.status !== 'ready')
+			return
+		await this.restartConnection(project)
 	}
 	/** The background commands of one conversation end; one that cannot be stopped is recorded. */
 	private async stopJobsOf(session: Conversation): Promise<void> {
@@ -8631,6 +8663,8 @@ export class Operator {
 	private async openThreads(session: Conversation): Promise<void> {
 		if (!session.view.overview || !session.client.supportsProjectThreadsOpen?.()) return
 		if (session.needsLoad) await this.reattach(session)
+		// The mode is read once the engine has answered for the one the person just chose.
+		await this.modeSettled(session)
 		await session.client.request('namzu/project/threads/open', {
 			sessionId: session.runtimeSessionId,
 			permissionMode: session.draftSettings?.options?.permissionMode ?? 'prompt',
@@ -11146,26 +11180,48 @@ export class Operator {
 		const wanted = next.options?.permissionMode
 		const conversation = this.conversations.get(ownerId)
 		const before = owner.draftSettings?.options?.permissionMode
+		// While a mode is still unanswered the saved one says nothing about the engine, so every save
+		// goes to it again, after the ones before.
+		const pending = conversation && this.modeChanges.get(conversation)
 		if (
 			conversation &&
 			wanted !== undefined &&
-			wanted !== (before ?? 'prompt') &&
+			(pending !== undefined || wanted !== (before ?? 'prompt')) &&
 			this.canApplyLiveMode(conversation)
 		) {
 			// Saved once the engine has answered: a mode it refuses must not be saved or shown.
-			return this.applyLiveMode(conversation, wanted).then((refusal) => {
-				if (refusal) {
-					const { permissionMode: _refused, ...kept } = next.options ?? {}
-					next.options = { ...kept, ...(before !== undefined ? { permissionMode: before } : {}) }
-				}
-				owner.draftSettings = next
-				this.persistDesktop()
-				return refusal ? { permissionModeRefused: refusal } : undefined
-			})
+			const applied: Promise<string | undefined> = this.applyLiveMode(conversation, wanted).then(
+				(refusal) => {
+					if (this.modeChanges.get(conversation) === applied) this.modeChanges.delete(conversation)
+					if (refusal) {
+						const { permissionMode: _refused, ...kept } = next.options ?? {}
+						const taken = pending ? owner.draftSettings?.options?.permissionMode : before
+						next.options = { ...kept, ...(taken !== undefined ? { permissionMode: taken } : {}) }
+					}
+					owner.draftSettings = next
+					this.persistDesktop()
+					return refusal
+				},
+			)
+			this.modeChanges.set(conversation, applied)
+			return applied.then((refusal) => (refusal ? { permissionModeRefused: refusal } : undefined))
 		}
 		owner.draftSettings = next
 		this.persistDesktop()
 		return undefined
+	}
+	/** Mode changes the engine has not answered yet, each with why it refused. */
+	private readonly modeChanges = new Map<Conversation, Promise<string | undefined>>()
+	/**
+	 * Waits for a mode the person chose and the engine has not answered for. Throws when it is
+	 * refused: work must not start under the mode they tried to leave.
+	 */
+	private async modeSettled(session: Conversation): Promise<void> {
+		for (let pending = this.modeChanges.get(session); pending; ) {
+			const refusal = await pending
+			if (refusal) throw new ExpectedHostAnswer(refusal)
+			pending = this.modeChanges.get(session)
+		}
 	}
 	/**
 	 * Whether the conversation has a reply running or a card waiting, or is a project chat the engine
@@ -11287,6 +11343,18 @@ export class Operator {
 	private readonly workflowEndedWhileBusy = new Map<string, Set<string>>()
 	/** Starts the turn that reports an ended run: no message of the person's, the engine writes its notice. */
 	private startWorkflowWake(session: Conversation, runId: string): void {
+		const pending = this.modeChanges.get(session)
+		if (pending) {
+			void pending.then(() => {
+				if (!session.running && !session.admitting && session.queue.length === 0)
+					this.startWorkflowWake(session, runId)
+				else {
+					const held = this.workflowEndedWhileBusy.get(session.view.id) ?? new Set<string>()
+					this.workflowEndedWhileBusy.set(session.view.id, held.add(runId))
+				}
+			})
+			return
+		}
 		// The mode is the one the person has chosen now, not the one the last message was sent
 		// with: a person who went from Full access back to asking must not be skipped past.
 		const mode = session.draftSettings?.options?.permissionMode
@@ -11369,6 +11437,11 @@ export class Operator {
 			if (!this.idleForWake(session)) return
 			if ((this.threadsWorking.get(project.view.id) ?? 0) > 0) return
 		}
+		// A mode being changed decides the reply this starts: it is read once the engine has answered.
+		if (this.modeChanges.has(session)) {
+			await this.modeChanges.get(session)
+			return this.deliverThreadNews(session)
+		}
 		const held = waiting()
 		if (!held) return
 		this.heldThreadNews.delete(id)
@@ -11388,6 +11461,15 @@ export class Operator {
 	}
 	/** Starts the turn that says which background commands finished: no message of the person's. */
 	private startWorkWake(session: Conversation): void {
+		// A mode being changed decides this reply too: it starts once the engine has answered.
+		const pending = this.modeChanges.get(session)
+		if (pending) {
+			void pending.then(() => {
+				if (!session.running && !session.admitting && session.queue.length === 0)
+					this.startWorkWake(session)
+			})
+			return
+		}
 		const mode = session.draftSettings?.options?.permissionMode
 		const options = session.lastSendOptions
 		this.startRun(session, {
@@ -12959,11 +13041,19 @@ export class Operator {
 		if (!session.view.overview) return run()
 		const id = session.view.projectId
 		this.threadAdmissions.set(id, (this.threadAdmissions.get(id) ?? 0) + 1)
+		let accepted = false
 		try {
-			return await run()
+			const result = await run()
+			accepted = true
+			return result
 		} finally {
 			const project = this.projects.get(id)
-			if (project) await this.threadsNow(project)
+			// Work the engine took stays counted until it has answered for it: the watch keeps asking
+			// a project that has a count.
+			if (project)
+				await this.readThreadWork(project).catch(() => {
+					if (accepted) this.noteThreadWork(id, Math.max(1, this.threadWork.get(id) ?? 0))
+				})
 			const left = (this.threadAdmissions.get(id) ?? 1) - 1
 			if (left > 0) this.threadAdmissions.set(id, left)
 			else this.threadAdmissions.delete(id)

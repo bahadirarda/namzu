@@ -5,6 +5,15 @@ export function cutToLimit(text: string, limit: number): string {
 	return text.length <= limit ? text : text.slice(0, limit)
 }
 
+/**
+ * Why a text too long to save is not saved; nothing while it fits. An editor of a file the person
+ * may have written elsewhere keeps all of it and says this, rather than cutting it.
+ */
+export function tooLongText(length: number, limit: number): string | undefined {
+	if (length <= limit) return undefined
+	return `Too long to save here. Shorten it by ${(length - limit).toLocaleString('en-US')} characters, or edit the file by hand.`
+}
+
 /** "4 / 8,000". */
 export function counterText(length: number, limit: number): string {
 	return `${length.toLocaleString('en-US')} / ${limit.toLocaleString('en-US')}`

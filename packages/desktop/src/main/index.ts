@@ -1368,15 +1368,36 @@ async function sendFolders(projectId: string): Promise<void> {
 	if (taken) projectAccess.engineStarted(projectId)
 }
 /**
- * What a folder being taken away, or the computer going off, does to work started in it: the
- * conversations set to work there stop, and forget the folder. Returns how many were running.
+ * What a folder being taken away, or the computer going off, does to work in the project. `before`
+ * is the folders it had, `assigned` the conversations set to work in one that went. Any reply or
+ * command may be writing into such a folder, whichever folder it started in, so when one did go all
+ * of the project's replies and commands stop, and an engine that cannot let a folder go while it
+ * runs is started again. Returns how many replies were running.
  */
-async function endWorkIn(projectId: string, conversationIds: readonly string[]): Promise<number> {
-	let stopped = 0
-	for (const sessionId of conversationIds) {
+async function takeFoldersBack(
+	projectId: string,
+	before: readonly string[],
+	assigned: readonly string[],
+): Promise<number> {
+	for (const sessionId of assigned)
 		projectRecords.setConversationFolder(projectId, sessionId, undefined)
-		if (await operator.endConversationFolder(sessionId).catch(() => false)) stopped++
+	const now = projectAccess.directoriesFor(projectId)
+	if (before.every((path) => now.includes(path))) {
+		await sendFolders(projectId)
+		return 0
 	}
+	const stopped = await operator.endProjectWork(projectId)
+	for (const sessionId of assigned)
+		await operator.endConversationFolder(sessionId).catch(() => false)
+	const taken = await operator.applyProjectFolders(projectId).catch(() => false)
+	if (taken) projectAccess.engineStarted(projectId)
+	// A restart that fails leaves the note in Project settings that asks for one.
+	else
+		await operator
+			.restartForFolders(projectId)
+			.catch((error) =>
+				diagnostics.record('ipc_failed', { operation: 'removeProjectFolder', error }),
+			)
 	return stopped
 }
 /**
@@ -3303,9 +3324,9 @@ function register(): void {
 		const projectId = readProjectId(id)
 		// Off revokes every granted folder, and what was started in one of them stops.
 		const ending = on === false ? projectAccess.conversationsUsing(projectId, undefined) : []
+		const before = projectAccess.directoriesFor(projectId)
 		projectAccess.setComputer(projectId, on)
-		const stopped = await endWorkIn(projectId, ending)
-		await sendFolders(projectId)
+		const stopped = await takeFoldersBack(projectId, before, ending)
 		const view = projectAccess.view(projectId)
 		return stopped > 0 ? { ...view, stopped } : view
 	})
@@ -3369,9 +3390,9 @@ function register(): void {
 		const projectId = readProjectId(id)
 		// Work started in the folder stops now.
 		const ending = typeof path === 'string' ? projectAccess.conversationsUsing(projectId, path) : []
+		const before = projectAccess.directoriesFor(projectId)
 		projectAccess.remove(id, path)
-		const stopped = await endWorkIn(projectId, ending)
-		await sendFolders(projectId)
+		const stopped = await takeFoldersBack(projectId, before, ending)
 		const view = projectAccess.view(projectId)
 		return stopped > 0 ? { ...view, stopped } : view
 	})
