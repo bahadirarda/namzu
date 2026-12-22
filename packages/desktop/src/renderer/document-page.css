@@ -134,8 +134,8 @@
 	padding-inline-end: 0.5rem;
 	border-radius: var(--radius-control);
 	color: var(--popover-foreground, var(--foreground));
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	text-align: start;
 	cursor: pointer;
 	overflow-wrap: anywhere;

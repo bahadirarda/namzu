@@ -175,7 +175,7 @@ h3.context-card-title {
 	background: transparent;
 	color: var(--foreground);
 	font: inherit;
-	font-size: var(--text-small);
+	font-size: var(--text-interface);
 	text-align: left;
 	cursor: pointer;
 }

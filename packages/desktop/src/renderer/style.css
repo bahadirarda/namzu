@@ -383,8 +383,8 @@ pre {
 	   left edge of the rows' icon slot. */
 	margin: 0;
 	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
 	letter-spacing: 0.01em;
 	font-weight: var(--weight-control);
 }
@@ -403,8 +403,8 @@ pre {
 	padding: 0 var(--frame-row-padding);
 	border-radius: var(--frame-row-radius);
 	text-align: left;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	color: var(--sidebar-foreground);
 	cursor: pointer;
 }
@@ -463,8 +463,8 @@ pre {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	font-weight: var(--weight-text);
 }
 .conversation-row-state {

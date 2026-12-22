@@ -438,8 +438,8 @@
 	min-width: 0;
 }
 .settings-project-name {
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	font-weight: var(--weight-control);
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -866,8 +866,8 @@
 	border-radius: var(--settings-nav-row-radius);
 	background: transparent;
 	color: var(--foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	text-align: start;
 	cursor: pointer;
 	transition: background-color 150ms var(--motion-ease);
@@ -1808,7 +1808,7 @@ select.settings-config-input {
 	background: var(--accent);
 }
 .memory-item-title {
-	font-size: var(--text-small);
+	font-size: var(--text-interface);
 	font-weight: var(--weight-strong);
 }
 .memory-item-meta,

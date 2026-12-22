@@ -684,7 +684,7 @@
 	background: transparent;
 	color: var(--foreground);
 	font: inherit;
-	font-size: var(--text-small);
+	font-size: var(--text-interface);
 	text-align: start;
 	cursor: pointer;
 }

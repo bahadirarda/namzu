@@ -13,8 +13,8 @@
 	background: transparent;
 	text-align: left;
 	font: inherit;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	color: var(--sidebar-foreground);
 	cursor: pointer;
 }
@@ -155,8 +155,8 @@
 	margin: 0;
 	padding: 0 var(--frame-row-padding) 0 0;
 	gap: var(--frame-row-gap);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	font-weight: var(--weight-text);
 	background: transparent;
 	transition: color var(--dur-quick) var(--ease-out);
@@ -322,8 +322,8 @@
 
 .sidebar-project-list .conversation-row-title,
 .sidebar-recent-list .conversation-row-title {
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 /*
  * The title's line box is centred on the row, but its letters are not: Segoe UI puts the x-height
@@ -430,8 +430,8 @@
 		calc(var(--frame-row-padding) + var(--frame-icon-slot) + var(--frame-row-gap));
 	border-radius: var(--frame-row-radius);
 	color: var(--sidebar-muted-foreground);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	text-align: left;
 	cursor: pointer;
 	transition: background-color var(--dur-quick) var(--ease-out), color var(--dur-quick)
@@ -480,7 +480,7 @@
 
 /*
  * Same grid as an ordinary project row: the folder glyph in the toggle's 28px column, then the name
- * at 13px. The warning and the buttons sit under the name, in the muted style, aligned to its start.
+ * at the rows' size. The warning and the buttons sit under the name, in the muted style, aligned to its start.
  */
 .sidebar-project-missing {
 	--missing-name-start: calc(var(--frame-label-start) - var(--frame-row-inset));
@@ -500,8 +500,8 @@
 	height: var(--frame-row-height);
 	/* The glyph sits in the same 16px slot as an ordinary row's, so the name starts where theirs does. */
 	padding: 0 var(--frame-row-padding);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 	color: var(--sidebar-muted-foreground);
 }
 .sidebar-project-missing-name svg {
@@ -577,8 +577,8 @@
 	padding: 0 var(--frame-row-padding);
 	border-radius: var(--frame-row-radius);
 	color: var(--sidebar-muted-foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
 }
 .sidebar-add-project-row svg {
 	width: var(--frame-icon-slot);
@@ -614,9 +614,9 @@
 }
 .sidebar-day-heading > h3 {
 	margin: 0;
-	font-size: var(--text-caption);
+	font-size: var(--text-small);
 	font-weight: var(--weight-control);
-	line-height: var(--leading-caption);
+	line-height: var(--leading-small);
 	color: var(--sidebar-muted-foreground);
 }
 
