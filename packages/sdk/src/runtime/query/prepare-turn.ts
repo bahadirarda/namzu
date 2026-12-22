@@ -24,7 +24,11 @@ import { withProviderRetry } from '../../provider/retry.js'
 import { withTokenBudget } from '../../provider/token-budget.js'
 import { resolveAttachments } from '../../store/attachment/index.js'
 import type { SessionTokenBudget } from '../../store/budget/index.js'
-import { indexOfReplacedMessage, replacingPrefix } from '../../store/session-log/edit.js'
+import {
+	blockerOfReplacement,
+	indexOfReplacedMessage,
+	replacingPrefix,
+} from '../../store/session-log/edit.js'
 import { foldSessionLog } from '../../store/session-log/incremental.js'
 import type { SessionLog } from '../../store/session-log/index.js'
 import { NAMZU } from '../../telemetry/attributes.js'
@@ -38,6 +42,7 @@ import type { Message, UserMessage } from '../../types/message/index.js'
 import type { LLMProvider } from '../../types/provider/index.js'
 import { cancelCauseOf } from '../../types/session/cancel-cause.js'
 import type { TurnConfig } from '../../types/session/index.js'
+import type { SessionRecord } from '../../types/session/records.js'
 import type { TurnState } from '../../types/session/turn-state.js'
 import { TurnInProgressError } from '../../types/session/turn.js'
 import type { ModelPricing } from '../../utils/cost.js'
@@ -623,27 +628,27 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 		if (params.replaceFrom && !params.resumeFromCheckpoint) {
 			// Another window or terminal may have written since the host chose the message. This turn
 			// holds the writer lease, so what is read now is what gets replaced.
-			const { readThrough } = params.replaceFrom
-			if (readThrough !== undefined)
-				for await (const { record } of storage.log.read({ mode: 'tolerant' }))
-					if (
-						record.seq > readThrough &&
-						(record.type === 'turn_started' || record.type === 'compaction')
-					)
-						throw new NamzuError({
-							code: 'invalid_config',
-							message:
-								'The conversation went on while you were editing, so the message can’t be replaced. Open the conversation again.',
-							details: { sessionId: params.sessionId },
-						})
-			const from = indexOfReplacedMessage(
-				history.map((entry) => entry.message),
-				params.replaceFrom,
-			)
+			const messages = history.map((entry) => entry.message)
+			const from = indexOfReplacedMessage(messages, params.replaceFrom)
 			if (from < 0)
 				throw new NamzuError({
 					code: 'invalid_config',
 					message: 'The message to replace is no longer in this conversation.',
+					details: { sessionId: params.sessionId },
+				})
+			const records: SessionRecord[] = []
+			for await (const { record } of storage.log.read({ mode: 'tolerant' }))
+				if (
+					record.type === 'turn_started' ||
+					record.type === 'message' ||
+					record.type === 'compaction'
+				)
+					records.push(record as SessionRecord)
+			if (blockerOfReplacement(messages, records, from))
+				throw new NamzuError({
+					code: 'invalid_config',
+					message:
+						'The conversation went on while you were editing, so the message can’t be replaced. Open the conversation again.',
 					details: { sessionId: params.sessionId },
 				})
 			history = history.slice(0, from)

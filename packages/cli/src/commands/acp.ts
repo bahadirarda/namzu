@@ -3062,7 +3062,7 @@ export function createCliAcpRuntime(
 					if (!record.conversations) throw new Error('This conversation can’t be changed here.')
 					const saved = await loadConversationSnapshot(record.conversations, asSessionId(sessionId))
 					history = historyBeforeReplaced(saved.messages, saved.records, replaced)
-					replaceFrom = { ...replaced, readThrough: saved.records.at(-1)?.seq }
+					replaceFrom = replaced
 				}
 				// When the person sent it, and how long after their last message.
 				const timeNote = messageTimeNote({

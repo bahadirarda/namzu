@@ -22,11 +22,6 @@ export interface ReplacedUserMessage {
 	readonly messageId?: MessageId
 	/** Its text, compared when there is no id. */
 	readonly content: string
-	/**
-	 * The `seq` of the newest log record the host had read when it chose this message. A turn or a
-	 * shortening written after it refuses the replacement, which would otherwise take that with it.
-	 */
-	readonly readThrough?: number
 }
 
 /** Where the named user message stands in `messages`, or -1 when it is not there. */
@@ -44,6 +39,52 @@ export function indexOfReplacedMessage(
 	if (!found) return -1
 	if (replaced.messageId !== undefined) return found.id === replaced.messageId ? index : -1
 	return found.content === replaced.content ? index : -1
+}
+
+/**
+ * Why the message at `at` no longer heads the last exchange, so that replacing it would take newer
+ * work with it; undefined when it still does. `messages` is the folded conversation and `records`
+ * its log.
+ *
+ * - `sent`: the person wrote another message after it.
+ * - `went-on`: a turn that no message of the person's opened, such as a report, ran after it.
+ * - `shortened`: the conversation was shortened since, and the summary holds parts of the reply.
+ */
+export function blockerOfReplacement(
+	messages: readonly Message[],
+	records: Iterable<SessionRecord>,
+	at: number,
+): 'sent' | 'went-on' | 'shortened' | undefined {
+	const later = messages.slice(at + 1)
+	if (
+		later.some(
+			(message) =>
+				message.role === 'user' &&
+				(!message.source ||
+					(message.source.type === 'runtime-context' && message.source.kind === 'steering')),
+		)
+	)
+		return 'sent'
+	const id = messages[at]?.id
+	const starters = new Set<string>()
+	// A message with no id of its own was copied here, so any shortening may hold it.
+	let since = id === undefined ? 0 : undefined
+	let shortenedAt: number | undefined
+	for (const record of records) {
+		if (record.type === 'turn_started') {
+			if (record.userMessageId) starters.add(record.userMessageId)
+		} else if (record.type === 'message') {
+			if (record.messageId === id) since ??= record.seq
+		} else if (
+			record.type === 'compaction' &&
+			record.strategy !== 'fork' &&
+			record.strategy !== EDIT_COMPACTION_STRATEGY
+		)
+			shortenedAt = record.seq
+	}
+	if (later.some((message) => message.id && starters.has(message.id))) return 'went-on'
+	if (shortenedAt !== undefined && shortenedAt > (since ?? 0)) return 'shortened'
+	return undefined
 }
 
 /**

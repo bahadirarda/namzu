@@ -63,6 +63,7 @@ export {
 export {
 	EDIT_COMPACTION_STRATEGY,
 	type ReplacedUserMessage,
+	blockerOfReplacement,
 	indexOfReplacedMessage,
 	turnsReplacedByEdits,
 } from './edit.js'
