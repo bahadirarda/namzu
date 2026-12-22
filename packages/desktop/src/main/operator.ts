@@ -13202,9 +13202,10 @@ export class Operator {
 					: // Never `approve_all`: the engine's blanket yes is not this application's to give.
 						{
 							outcome: 'approve',
-							// Where the card was about something else in an application already allowed,
-							// its yes is not a yes to the whole screen.
-							...(this.grantsFor(sessionId).withinSeen(pending.request.calls)
+							// Only a card that said the screen is looked at gives a yes to looking from now
+							// on. Read from the card as it was shown: what is allowed may have changed since.
+							...(!pending.request.sharesScreen &&
+							pending.request.calls.some((call) => call.name === 'computer_use')
 								? { screenOnce: true }
 								: {}),
 						},
@@ -13588,7 +13589,8 @@ export class Operator {
 				project.client.answer(
 					frame.id,
 					covered
-						? { outcome: 'approve' }
+						? // Full access answered, not the person: nothing of it is kept.
+							{ outcome: 'approve', screenOnce: true }
 						: {
 								outcome: 'reject',
 								feedback: 'Full access does not cover this request. No action ran.',
