@@ -340,7 +340,7 @@
 }
 
 /* Narration being written: its trailing line carries the same soft sweep, so the newest words fade in. */
-.normal-transcript .message.commentary[data-streaming] .message-text > :last-child:is(p, ul, ol) {
+.normal-transcript .message-part[data-streaming] .message-text > :last-child:is(p, ul, ol) {
 	background-image: linear-gradient(
 		105deg,
 		var(--foreground) 35%,
@@ -356,7 +356,7 @@
 @media (prefers-reduced-motion: reduce) {
 	:root:not([data-motion="full"])
 		.normal-transcript
-		.message.commentary[data-streaming]
+		.message-part[data-streaming]
 		.message-text
 		> :last-child:is(p, ul, ol) {
 		background: none;
@@ -386,28 +386,4 @@
 }
 .normal-transcript .working-elapsed::before {
 	content: "· ";
-}
-/* The last two actions of a live turn stay in view under its line; the rest wait behind a button. */
-.normal-transcript .live-steps {
-	display: flex;
-	flex-direction: column;
-	align-items: flex-start;
-	gap: 2px;
-	margin: 2px 0 6px;
-	min-width: 0;
-}
-.normal-transcript .live-steps-more {
-	appearance: none;
-	background: none;
-	border: 0;
-	padding: 2px 0;
-	cursor: pointer;
-	font: inherit;
-	font-size: var(--text-reading);
-	line-height: var(--leading-reading);
-	color: var(--muted-foreground);
-}
-.normal-transcript .live-steps-more:hover,
-.normal-transcript .live-steps-more:focus-visible {
-	color: var(--foreground);
 }

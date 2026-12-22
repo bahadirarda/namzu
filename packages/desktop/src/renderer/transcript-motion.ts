@@ -8,6 +8,7 @@ import {
 	actionRunLabel,
 	elapsedLabel,
 	runActionOf,
+	thoughtLabel,
 	transcriptOutcome,
 	turnDurationMs,
 } from './transcript-layout.js'
@@ -304,25 +305,64 @@ export function turnStepCount(thread: ThreadState, turn: number): number {
 	return steps
 }
 
+/** The actions among `entries` in the words of a group of steps; a refused one only when asked for. */
+function sentenceOf(
+	thread: ThreadState,
+	entries: readonly TimelineEntry[],
+	declined = false,
+): string {
+	const actions = entries.flatMap((entry) => {
+		if (entry.kind !== 'tool' || isTaskEntry(thread, entry) || isToolLoadEntry(thread, entry))
+			return []
+		const presentation = toolTranscriptPresentation(thread, entry.id)
+		if (!presentation || (!declined && presentation.state === 'declined')) return []
+		return [runActionOf(presentation)]
+	})
+	return actions.length ? actionRunLabel(actions, false) : ''
+}
+
 /**
  * What a turn's work was, in the words of a group of steps ("Ran 2 subagents, ran 3 commands").
  * A refused action did not happen: the flag on the line says so, the sentence does not count it.
  * Empty when the turn took no action.
  */
 export function turnSentence(thread: ThreadState, turn: number): string {
-	const actions = thread.timeline.flatMap((entry) => {
-		if (
-			entry.turn !== turn ||
-			entry.kind !== 'tool' ||
-			isTaskEntry(thread, entry) ||
-			isToolLoadEntry(thread, entry)
-		)
-			return []
-		const presentation = toolTranscriptPresentation(thread, entry.id)
-		if (!presentation || presentation.state === 'declined') return []
-		return [runActionOf(presentation)]
-	})
-	return actions.length ? actionRunLabel(actions, false) : ''
+	return sentenceOf(
+		thread,
+		thread.timeline.filter((entry) => entry.turn === turn),
+	)
+}
+
+/**
+ * The closed line of one run of steps among several: what that run did. The last run of a finished
+ * turn also carries what the turn came to, when it did not simply end well (`outcome`), and how long
+ * it took (`took`, for the tooltip).
+ */
+export function runParts(
+	thread: ThreadState,
+	turn: number,
+	entries: readonly TimelineEntry[],
+	last: boolean,
+): { text: string; added?: number; outcome?: string; took?: string } {
+	const thought = entries.find((entry) => entry.kind === 'reasoning')
+	const text =
+		sentenceOf(thread, entries) ||
+		sentenceOf(thread, entries, true) ||
+		(thought?.kind === 'reasoning'
+			? ((thread.reasoning[thought.id] && thoughtLabel(thread.reasoning[thought.id])) ?? 'Thought')
+			: 'Worked')
+	const added = turnChanges({ timeline: [...entries], tools: thread.tools }).get(turn)?.added
+	const parts = { text, ...(added ? { added } : {}) }
+	if (!last) return parts
+	const milliseconds = turnDurationMs(thread, turn)
+	const took =
+		milliseconds === undefined || milliseconds < 1000 ? undefined : elapsedLabel(milliseconds)
+	const label = turnActivityLabel(thread, turn)
+	return {
+		...parts,
+		...(took ? { took } : {}),
+		...(/^(Worked|Work details)/.test(label) ? {} : { outcome: label }),
+	}
 }
 
 /**
@@ -728,9 +768,8 @@ export function liveStepMs(thread: ThreadState, now: number): number | undefined
 export const LIVE_STEPS_SHOWN = 2
 
 /**
- * The last actions of a live turn kept in view under the status line, and how many came before them.
- * The action the header names is left out, so a running step is drawn once; with nothing finished
- * there is no tail.
+ * The last actions of a live turn besides the one its line names, and how many came before them.
+ * The screen no longer draws this tail: what the model writes between steps is in view instead.
  */
 export function liveRecentSteps(
 	thread: ThreadState,

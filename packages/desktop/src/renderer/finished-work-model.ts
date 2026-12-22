@@ -1,7 +1,7 @@
 import type { ThreadState } from '../shared/projection.js'
 import type { JobView, LiveAgentActivity } from '../shared/protocol.js'
 import { isDelegateTool } from './tool-transcript-presentation.js'
-import { type RunAction, type TranscriptTurn, actionRunLabel } from './transcript-layout.js'
+import { type RunAction, type TranscriptSegment, actionRunLabel } from './transcript-layout.js'
 
 /** Background work that ended, as the reply that follows it reports it. */
 export interface FinishedWork {
@@ -39,7 +39,10 @@ export function jobTitle(description: string | undefined, command: string | unde
  */
 export function finishedWorkBefore(
 	thread: ThreadState,
-	group: Pick<TranscriptTurn, 'segments'>,
+	group: {
+		segments: readonly (Pick<TranscriptSegment, 'user' | 'activity' | 'answer'> &
+			Partial<Pick<TranscriptSegment, 'closing'>>)[]
+	},
 	live: ReadonlyMap<string, LiveAgentActivity> | undefined,
 	jobs: readonly JobView[] | undefined,
 ): Map<number, FinishedWork[]> {
@@ -48,7 +51,11 @@ export function finishedWorkBefore(
 	const ordered = group.segments.flatMap((segment) => [
 		...segment.user.map((entry) => ({ entry, answer: false })),
 		...segment.activity.map((entry) => ({ entry, answer: false })),
-		...segment.answer.map((entry) => ({ entry, answer: true })),
+		// A note written on the way is not the reply that reports the work.
+		...segment.answer.map((entry) => ({
+			entry,
+			answer: (segment.closing ?? segment.answer).includes(entry),
+		})),
 	])
 	let firstReply: number | undefined
 	for (const { entry, answer } of ordered) {
