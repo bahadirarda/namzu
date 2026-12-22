@@ -312,6 +312,8 @@ export interface AcpSessionPromptResult {
 	readonly stopReason: AcpStopReason
 	/** Exact runtime reason, when available; a cancelled preparation also names cancellation. */
 	readonly reason?: string
+	/** The prompt was stopped before its turn started: the conversation never recorded it. */
+	readonly notSent?: true
 }
 
 export interface AcpSessionCancelParams {

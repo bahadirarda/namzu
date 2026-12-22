@@ -115,6 +115,8 @@ export interface AcpAgentGateway {
 		readonly history: readonly unknown[]
 	}): Promise<{
 		readonly stopReason?: string
+		/** Stopped before the turn started, so nothing of the prompt was recorded. */
+		readonly notSent?: true
 		/**
 		 * The exact conversation to use for the next prompt, after the turn has
 		 * settled. Omit it when the gateway does not own durable history.
@@ -879,6 +881,7 @@ export class ACPServer {
 			return {
 				stopReason: toAcpStopReason(reason),
 				...(reason === undefined ? {} : { reason }),
+				...(outcome.notSent ? { notSent: true as const } : {}),
 			}
 		} catch (error) {
 			await updates

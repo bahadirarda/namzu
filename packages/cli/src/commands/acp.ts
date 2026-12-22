@@ -2720,9 +2720,14 @@ export function createCliAcpRuntime(
 		) => {
 			const began = { turn: false }
 			try {
-				return await prompts.runTurn(request, repeatFailed, began, livePoint)
+				const outcome = await prompts.runTurn(request, repeatFailed, began, livePoint)
+				// Stopped while the session was still being made ready: no turn holds the message.
+				const notSent: true | undefined =
+					!began.turn && !repeatFailed && outcome.stopReason === 'cancelled' ? true : undefined
+				return { ...outcome, notSent }
 			} catch (error) {
-				if (began.turn || repeatFailed || request.signal.aborted) throw error
+				if (began.turn || repeatFailed) throw error
+				if (request.signal.aborted) return { stopReason: 'cancelled', notSent: true as const }
 				throw markNotSent(error)
 			}
 		},

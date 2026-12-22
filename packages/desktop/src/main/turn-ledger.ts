@@ -33,6 +33,8 @@ export interface PendingMessage {
 	waited?: boolean
 	/** The conversation's first message, while the engine does not have it yet. */
 	first?: boolean
+	/** Asked of the engine, which has not yet shown that it holds it. */
+	sent?: boolean
 }
 
 /** The model a waiting message starts on: Auto, or one picked by hand. */

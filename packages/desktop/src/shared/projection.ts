@@ -604,9 +604,13 @@ function appendMessage(base: ThreadState, turn: number, message: ChatMessage): T
 	}
 }
 /** Drops the unsent copies of this text; what the engine never received is not history. */
-function withoutUnsent(thread: ThreadState, text: string): ThreadState {
+function withoutUnsent(thread: ThreadState, text: string, messageId?: string): ThreadState {
 	const removed = thread.messages.flatMap((message, index) =>
-		message.unsent && message.role === 'user' && message.text === text ? [index] : [],
+		message.unsent &&
+		message.role === 'user' &&
+		(message.text === text || (messageId !== undefined && message.messageId === messageId))
+			? [index]
+			: [],
 	)
 	return removeMessages(thread, removed)
 }
@@ -970,7 +974,9 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const turn = thread.turn + 1
 		const at = timestamp(event.at)
 		// A message sent again replaces its unsent copy: the copy was never part of the conversation.
-		const resent = event.repeatFailed ? thread : withoutUnsent(thread, event.prompt)
+		const resent = event.repeatFailed
+			? thread
+			: withoutUnsent(thread, event.prompt, event.messageId)
 		return {
 			...(event.repeatFailed || event.wake
 				? thread

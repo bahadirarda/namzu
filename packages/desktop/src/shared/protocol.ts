@@ -282,6 +282,8 @@ export interface DesktopSendOptions {
 	 * place. A fresh one is made when absent or already in use. Never sent to the engine.
 	 */
 	submissionId?: string
+	/** Keep it in the waiting list, paused, without sending it. Never sent to the engine. */
+	held?: true
 	/**
 	 * The person's last message, by its id in the transcript, when this one takes its place: the
 	 * engine leaves that message and its reply out of the conversation before the new turn starts.

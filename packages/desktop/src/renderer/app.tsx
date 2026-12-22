@@ -3777,9 +3777,8 @@ export function App({
 					const editRevision = draftEditRevisions.current.get(id) ?? 0
 					const currentDraft = draftsRef.current[id] ?? ''
 					if (
-						(admission
-							? admission.prompt === restoredDraft && admission.editRevision === editRevision
-							: editRevision === 0) &&
+						(!admission ||
+							(admission.prompt === restoredDraft && admission.editRevision === editRevision)) &&
 						(!currentDraft || currentDraft === restoredDraft)
 					) {
 						draftsRef.current[id] = restoredDraft
@@ -7760,35 +7759,37 @@ export function App({
 		} else notify('What is in the box stays. Sending it adds a new message.')
 		requestAnimationFrame(() => input.current?.focus())
 	}
-	const renderUnsentAction = (message: ChatMessage) => (
-		<MessageActionButton
-			label="Send again"
-			description="Sends this message again."
-			reason={
-				message.attachments?.length
-					? 'Attach the files again from the message box, then send.'
-					: thread.running || loading || restoringTabs || frozen || project?.status !== 'ready'
-						? 'Wait for this conversation’s active work to finish.'
-						: undefined
-			}
-			onClick={() =>
-				void act(async () => {
-					// The text came back into the box when the message failed. It is being sent now, so the
-					// box is cleared first: if this attempt fails too, the host puts the text back again.
-					let replaces: string | undefined
-					if (sessionId && draftsRef.current[sessionId] === message.text) {
-						replaces = editActive?.messageId
-						draftsRef.current[sessionId] = ''
-						setDrafts((all) => ({ ...all, [sessionId]: '' }))
-						await api.saveDraft(sessionId, '')
-					}
-					await retryReply(message.text, replaces)
-				})
-			}
-		>
-			<RefreshIcon aria-hidden="true" />
-		</MessageActionButton>
-	)
+	// One that waits in the list is sent from its row, not as a second copy from here.
+	const renderUnsentAction = (message: ChatMessage) =>
+		thread.queuedItems.some((item) => `live:${item.id}` === message.messageId) ? null : (
+			<MessageActionButton
+				label="Send again"
+				description="Sends this message again."
+				reason={
+					message.attachments?.length
+						? 'Attach the files again from the message box, then send.'
+						: thread.running || loading || restoringTabs || frozen || project?.status !== 'ready'
+							? 'Wait for this conversation’s active work to finish.'
+							: undefined
+				}
+				onClick={() =>
+					void act(async () => {
+						// The text came back into the box when the message failed. It is being sent now, so the
+						// box is cleared first: if this attempt fails too, the host puts the text back again.
+						let replaces: string | undefined
+						if (sessionId && draftsRef.current[sessionId] === message.text) {
+							replaces = editActive?.messageId
+							draftsRef.current[sessionId] = ''
+							setDrafts((all) => ({ ...all, [sessionId]: '' }))
+							await api.saveDraft(sessionId, '')
+						}
+						await retryReply(message.text, replaces)
+					})
+				}
+			>
+				<RefreshIcon aria-hidden="true" />
+			</MessageActionButton>
+		)
 	const renderPromptAction = canForkHere
 		? (message: ChatMessage, userOrdinal: number) => {
 				const { messageId } = message
@@ -8165,10 +8166,26 @@ export function App({
 				.catch((failure) => showError(failure, 'save your draft'))
 			if (message.pasted) pasteRanges.current.set(box, message.pasted)
 			dropOutgoing(id)
-		} else
+		} else {
 			changeOutgoing((all) =>
 				all.map((item) => (item.id === id ? { ...item, state: 'not-sent' } : item)),
 			)
+			// Kept by the app, not only by this window: a reload or a quit must not lose it. The
+			// waiting row takes this one's place; should the app refuse, it stays drawn here.
+			const pasted = confirmedRanges(message.pasted, message.text)
+			void api
+				.send(box, message.text, {
+					...savedSettings.get(box).options,
+					attachmentIds: message.attachments.map((file) => file.id),
+					submissionId: id,
+					held: true,
+					...(pasted.length ? { pasted } : {}),
+					...(message.replaces && message.replaces === lastPrompt?.messageId
+						? { replaces: message.replaces }
+						: {}),
+				})
+				.catch(() => undefined)
+		}
 	}
 	/** Moves a message that was not sent back into the box, after whatever is there. */
 	const putBack = (id: string) => {

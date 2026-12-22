@@ -1562,7 +1562,7 @@ export class Operator {
 					!!item.needsHistory ||
 					(item.hasPrompted &&
 						// Saved while the first message is still on its way: there is no journal yet.
-						!item.starting?.first &&
+						!(item.starting?.first && !item.starting.sent) &&
 						(!item.view.palId ||
 							item.projection.messages.some(
 								(message) => message.role === 'user' && !message.unsent,
@@ -3942,7 +3942,11 @@ export class Operator {
 		if (!this.waitingMessages || session.computerSession) return
 		const { starting, turn } = session
 		this.waitingMessages.keep(session.view.id, [
-			...(starting && !turn.queue.some((row) => row.id === starting.id) ? [starting] : []),
+			// Once asked of the engine it may already be there, so after a quit it is never sent again
+			// by itself.
+			...(starting && !turn.queue.some((row) => row.id === starting.id)
+				? [starting.sent ? { ...starting, uncertainLiveInput: true } : starting]
+				: []),
 			...turn.queue,
 			// Sent into the reply and not read yet: after a quit nobody can say whether it arrived.
 			...[...turn.liveInputs.values()]
@@ -3960,7 +3964,7 @@ export class Operator {
 				})),
 		])
 	}
-	/** The message a reply is being started for has reached the engine, or has gone back to the box. */
+	/** The message a reply is being started for is in the engine's hands, or back with the person. */
 	private started(session: Conversation, item: PendingMessage): void {
 		if (session.starting !== item) return
 		session.starting = undefined
@@ -10653,6 +10657,17 @@ export class Operator {
 					}
 				: {}),
 		}
+		if (options?.held) {
+			// The window could not send it and its box holds other words: kept in the list, not sent.
+			for (const file of files) {
+				file.draft = false
+				file.ownerId = sessionId
+			}
+			const route = this.chosenRoute(session)
+			session.turn.holdBack({ ...captured, ...(route ? { route } : {}) })
+			this.state(session)
+			return
+		}
 		if (session.running) {
 			if (session.queue.length >= 20)
 				throw new ExpectedHostAnswer(
@@ -12548,8 +12563,17 @@ export class Operator {
 			firstPromptUnsent = false
 			session.preparing = undefined
 			preparing.sent()
-			this.started(session, item)
+			// Kept, now as not to be repeated, until the engine shows that it has the message.
+			if (session.starting === item) {
+				item.sent = true
+				this.keepWaiting(session)
+			}
 			const result = (await request) as AcpSessionPromptResult
+			// Stopped while the engine was still making ready: the conversation never saw it.
+			if (wasNotSent(result) && !repeatFailed) {
+				firstPromptUnsent = item.first === true
+				throw new StoppedBeforeSend()
+			}
 			// Preparation can stop before the runtime emits a terminal update.
 			// Admit the response once so a cancelled/paused turn has a stable end.
 			const unasked = this.stoppedWithoutAsking(session, result.stopReason, result.reason)
@@ -12638,21 +12662,16 @@ export class Operator {
 		} finally {
 			if (session.preparing === preparing) session.preparing = undefined
 			preparing.close()
-			// While the app closes it stays kept; otherwise it is in the transcript or back in the box.
-			if (!this.closing) this.started(session, item)
-			if (
-				notSent &&
+			const holdable = !point && !session.computerSession && !wake && !repeatFailed
+			// The engine went away without a word of this reply: nobody can say whether it has it.
+			const unconfirmed =
+				holdable &&
 				!this.closing &&
-				!session.draft &&
-				(session.draftRevision ?? 0) === item.draftRevision
-			) {
-				session.draft = prompt
-				restoredDraft = prompt
-			}
-			// One that waited, never arrived and did not go back into the box waits again.
-			const heldAgain =
-				notSent && item.waited === true && !this.closing && restoredDraft === undefined
-			if (heldAgain) session.turn.holdBack(item)
+				item.sent === true &&
+				session.starting === item &&
+				session.turn.phase === 'lost'
+			if (unconfirmed) session.turn.holdBack({ ...item, sent: undefined, uncertainLiveInput: true })
+			let unsent = notSent
 			if (
 				!repeatFailed &&
 				!session.computerSession &&
@@ -12689,15 +12708,29 @@ export class Operator {
 					session.runtimeSessionId === promptedRuntime.id
 				) {
 					// Provider/engine preflight can refuse the first prompt before the
-					// CLI creates a journal. Save its authored text without replaying it
-					// or replacing a newer draft the user wrote while it was running.
+					// CLI creates a journal. Its authored text is kept without replaying it.
 					session.hasPrompted = false
-					if (!session.draft && (session.draftRevision ?? 0) === item.draftRevision) {
-						session.draft = prompt
-						restoredDraft = prompt
-					}
+					unsent = true
 				}
 			}
+			// What the conversation never got goes back to an empty box. One that waited, or finds
+			// other words there, waits in the list instead, with its files.
+			if (
+				unsent &&
+				!this.closing &&
+				!(holdable && item.waited) &&
+				((!session.draft && (session.draftRevision ?? 0) === item.draftRevision) ||
+					session.draft === prompt)
+			) {
+				session.draft = prompt
+				restoredDraft = prompt
+				this.persistDesktop(true)
+			}
+			const heldAgain =
+				unconfirmed || (unsent && holdable && !this.closing && restoredDraft === undefined)
+			if (heldAgain && !unconfirmed) session.turn.holdBack({ ...item, sent: undefined })
+			// While the app closes it stays kept; otherwise it is in the transcript or back with the person.
+			if (!this.closing) this.started(session, item)
 			const replacing = session.replacing
 			if (replacing?.by === messageId) {
 				session.replacing = undefined
@@ -13882,6 +13915,8 @@ export class Operator {
 			const params = frame.params as AcpSessionUpdateNotification
 			const session = this.runtimeSession(project, params?.sessionId)
 			if (session?.view.projectId === project.view.id && session.running) {
+				// Anything it says of this reply shows that it holds the message.
+				if (session.starting?.sent) this.started(session, session.starting)
 				let streamed = params.update
 				const unasked =
 					streamed?.kind === 'turn_ended' &&
