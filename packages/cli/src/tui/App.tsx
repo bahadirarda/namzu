@@ -326,6 +326,7 @@ import {
 	writePreferences,
 } from '../integrations/providers/index.js'
 import { createTitleAttempts, generateTitle } from '../integrations/sessions/ai-title.js'
+import { conversationFactsOf } from '../integrations/sessions/conversation-facts.js'
 import {
 	displayConversationTitle,
 	displayTitleFor,
@@ -7706,10 +7707,17 @@ function AppBody({
 			sessionId = asSessionId(requestedConversationId)
 			modelHistoryRef.current = restored
 			restoreSavedModeRef.current(restored, requestedConversationId)
+			// The read that brought the history also says what account and name the
+			// conversation has. Reading the log again for each made a long one slow to open.
+			const journal = journalOf(restored)
+			const read = journal ? conversationFactsOf(sessionId, journal) : null
 			// The account this conversation last ran under. One that has since been
 			// removed falls back to the usual sign-in, and the person is told.
 			try {
-				const facts = await readConversationRecords(sessions, sessionId, 'tolerant')
+				const facts =
+					journal && read
+						? { records: journal }
+						: await readConversationRecords(sessions, sessionId, 'tolerant')
 				const lastBinding = facts?.records
 					.filter((record) => record.type === 'account_bound')
 					.at(-1)
