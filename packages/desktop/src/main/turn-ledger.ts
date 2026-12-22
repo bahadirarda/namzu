@@ -29,6 +29,8 @@ export interface PendingMessage {
 	lost?: string[]
 	/** It waited in the queue: if it then does not reach the engine, it goes back there. */
 	waited?: boolean
+	/** The conversation's first message, while the engine does not have it yet. */
+	first?: boolean
 }
 
 /** The model a waiting message starts on: Auto, or one picked by hand. */

@@ -1517,6 +1517,8 @@ export class Operator {
 				hasPrompted:
 					!!item.needsHistory ||
 					(item.hasPrompted &&
+						// Saved while the first message is still on its way: there is no journal yet.
+						!item.starting?.first &&
 						(!item.view.palId ||
 							item.projection.messages.some(
 								(message) => message.role === 'user' && !message.unsent,
@@ -12258,6 +12260,7 @@ export class Operator {
 			const firstPrompt = !session.hasPrompted
 			session.hasPrompted = true
 			firstPromptUnsent = firstPrompt
+			item.first = firstPrompt
 			if (!session.computerSession)
 				await preparing.step(this.sendConversationFolder(session, firstPrompt))
 			if (session.view.closedWhileRunning || session.view.promptSuggestion) {
