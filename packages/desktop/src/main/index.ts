@@ -80,6 +80,7 @@ import type {
 	DesktopSendOptions,
 	DesktopUndoOptions,
 	DraftSettings,
+	MenuCommand,
 	PalChanges,
 	PalComputerInput,
 	PalCreateInput,
@@ -341,7 +342,14 @@ import { type StorageLayout, clearStorage, measureStorage } from './storage-usag
 import { installStreamRendererPolicy, withStreamRendererPort } from './stream-renderer-policy.js'
 import { SupersededConversationSettingsError } from './superseded-settings.js'
 import { SystemNotices } from './system-notices.js'
-import { SHOW_TABS_MENU_ID, commandMenuKeys, showTabsMenuItem, tabMenuItems } from './tab-menu.js'
+import {
+	HISTORY_BACK_MENU_ID,
+	HISTORY_FORWARD_MENU_ID,
+	SHOW_TABS_MENU_ID,
+	commandMenuKeys,
+	showTabsMenuItem,
+	tabMenuItems,
+} from './tab-menu.js'
 import { TerminalHostClient } from './terminal-client.js'
 import { engineHost, findProgram, shellEnvironment } from './terminal-env.js'
 import { TerminalHub } from './terminal-hub.js'
@@ -414,6 +422,7 @@ import {
 } from './window-chrome.js'
 import { clickWindowMenuItem, windowMenuItem, windowMenuModel } from './window-menu.js'
 import { WindowRecovery } from './window-recovery.js'
+import { pickWindowTarget } from './window-target.js'
 import { createPillSurface } from './working-pill-window.js'
 import { WorkingPill } from './working-pill.js'
 import {
@@ -2127,6 +2136,8 @@ const trayController = new TrayController({
 	makeTray: (icon) => new Tray(icon as Electron.NativeImage),
 	menu: (template) => Menu.buildFromTemplate(template),
 	open: () => showMainWindow(),
+	newConversation: () => runMenuCommand('new-conversation'),
+	quickEntry: () => openQuickEntry(),
 	quit: () => app.quit(),
 	record: (error) => diagnostics.record('ipc_failed', { operation: 'tray', error }),
 	title: appTitle,
@@ -2354,6 +2365,25 @@ function openQuickEntry(): void {
 			diagnostics.record('renderer_load_failed', { error })
 			if (quickEntryWindow === window) closeQuickEntry()
 		})
+}
+/** A menu or tray row: done in a main window, opening one when there is none. Never in Quick Entry. */
+function runMenuCommand(command: MenuCommand): void {
+	pendingEntries.addCommand(command)
+	deliverPending()
+}
+/** Whether each window can go back or forward, as it last said. */
+const historyStates = new Map<string, { back: boolean; forward: boolean }>()
+/** The Back and Forward rows answer for the window a command would go to. */
+function applyHistoryMenu(): void {
+	const menu = Menu.getApplicationMenu()
+	const back = menu?.getMenuItemById(HISTORY_BACK_MENU_ID)
+	const forward = menu?.getMenuItemById(HISTORY_FORWARD_MENU_ID)
+	if (!back || !forward) return
+	const open = windows.entries()
+	const target = pickWindowTarget(open, windowFocusOrder, workspace.pendingNativeWindows())
+	const state = historyStates.get(open.find(([, window]) => window === target)?.[0] ?? '')
+	back.enabled = state?.back === true
+	forward.enabled = state?.forward === true
 }
 /** Bring an app window forward and tell it something is waiting; a window not open yet asks on its own. */
 function deliverPending(): void {
@@ -3198,6 +3228,10 @@ function register(): void {
 	})
 	handle('startNewTrustedFolders', () => engineTrustList.startNewList())
 	handle('takePendingEntries', () => pendingEntries.take())
+	handleWindow('setHistoryState', ({ id }, back: unknown, forward: unknown) => {
+		historyStates.set(id, { back: back === true, forward: forward === true })
+		applyHistoryMenu()
+	})
 	handle('takeScheduledRunNotices', () => pendingRunNotices.take(Date.now()))
 	ipcMain.on(QUICK_ENTRY_SUBMIT, (event, text: unknown) => {
 		if (!quickEntryWindow || event.sender !== quickEntryWindow.webContents) return
@@ -5229,6 +5263,7 @@ async function createWindow(
 		attention.refresh()
 		notices.focused()
 		bringBack.focused()
+		applyHistoryMenu()
 	})
 	// A page loaded anew says again what it shows; one that is gone shows nothing.
 	const showsNothing = () => conversationsShown.forget(windowId)
@@ -5317,6 +5352,8 @@ async function createWindow(
 		releaseAwake((_sessionId, hold) => hold.windowId === windowId)
 		conversationsShown.forget(windowId)
 		windows.remove(windowId)
+		historyStates.delete(windowId)
+		applyHistoryMenu()
 		const timer = closeTimers.get(windowId)
 		if (timer) clearTimeout(timer)
 		closeTimers.delete(windowId)
@@ -6144,13 +6181,13 @@ void app
 			productionPage: pathToFileURL(join(here, '../renderer/index.html')).href,
 			port: streamPort,
 		})
+		/** To a window of the app's own, never the Quick Entry box or a recording window. */
 		const sendToFocusedWindow = (event: DesktopEvent) => {
-			const target =
-				BrowserWindow.getFocusedWindow() ??
-				windows
-					.entries()
-					.map(([, window]) => window)
-					.find((window) => !window.isDestroyed())
+			const target = pickWindowTarget(
+				windows.entries(),
+				windowFocusOrder,
+				workspace.pendingNativeWindows(),
+			)
 			if (!target || target.isDestroyed()) return
 			if (target.isMinimized()) target.restore()
 			target.show()
@@ -6161,7 +6198,7 @@ void app
 				diagnostics.record('renderer_failed', { error })
 			}
 		}
-		const openSettingsFromMenu = () => sendToFocusedWindow({ kind: 'open-settings' })
+		const openSettingsFromMenu = () => runMenuCommand('open-settings')
 		refreshCommandMenu = () => {
 			const shortcuts = settingsStore.get().commandShortcuts
 			const tabItems = tabMenuItems(
@@ -6173,6 +6210,18 @@ void app
 				...commandMenuKeys(process.platform, 'open-settings', 'Settings…', shortcuts),
 				click: openSettingsFromMenu,
 			}
+			const createItems = [
+				{
+					...commandMenuKeys(process.platform, 'new-conversation', 'New conversation', shortcuts),
+					click: () => runMenuCommand('new-conversation'),
+				},
+				{ label: 'New project', click: () => runMenuCommand('new-project') },
+				{
+					...commandMenuKeys(process.platform, 'open-project', 'Add folder', shortcuts),
+					click: () => runMenuCommand('add-folder'),
+				},
+				{ type: 'separator' as const },
+			]
 			Menu.setApplicationMenu(
 				Menu.buildFromTemplate([
 					...(process.platform === 'darwin'
@@ -6181,6 +6230,19 @@ void app
 									label: app.name,
 									submenu: [
 										{ role: 'about' as const },
+										// A copy that cannot update itself offers no check.
+										...(updates.state.status === 'disabled'
+											? []
+											: [
+													{
+														label: 'Check for Updates…',
+														click: () => {
+															// What the check finds, and any failure, shows where the version is.
+															void updates.check().catch(() => undefined)
+															runMenuCommand('open-updates')
+														},
+													},
+												]),
 										{ type: 'separator' as const },
 										settingsItem,
 										{ type: 'separator' as const },
@@ -6199,8 +6261,8 @@ void app
 						label: 'File',
 						submenu:
 							process.platform === 'darwin'
-								? tabItems
-								: [...tabItems, { type: 'separator' as const }, settingsItem],
+								? [...createItems, ...tabItems]
+								: [...createItems, ...tabItems, { type: 'separator' as const }, settingsItem],
 					},
 					{ id: 'edit', role: 'editMenu' },
 					{
@@ -6209,6 +6271,31 @@ void app
 						// Namzu is an app, not a browser: no Reload / Force Reload, and the
 						// developer tools only in a development build.
 						submenu: [
+							// Elsewhere these are buttons at the top of the window.
+							...(process.platform === 'darwin'
+								? [
+										{
+											id: HISTORY_BACK_MENU_ID,
+											label: 'Back',
+											click: () => runMenuCommand('back'),
+										},
+										{
+											id: HISTORY_FORWARD_MENU_ID,
+											label: 'Forward',
+											click: () => runMenuCommand('forward'),
+										},
+										{
+											...commandMenuKeys(
+												process.platform,
+												'toggle-sidebar',
+												'Toggle sidebar',
+												shortcuts,
+											),
+											click: () => runMenuCommand('toggle-sidebar'),
+										},
+										{ type: 'separator' as const },
+									]
+								: []),
 							{ role: 'resetZoom' as const },
 							{ role: 'zoomIn' as const },
 							{ role: 'zoomOut' as const },
@@ -6249,7 +6336,7 @@ void app
 									'Keyboard shortcuts',
 									shortcuts,
 								),
-								click: () => sendToFocusedWindow({ kind: 'open-shortcuts' }),
+								click: () => runMenuCommand('open-shortcuts'),
 							},
 							{
 								...commandMenuKeys(
@@ -6281,6 +6368,7 @@ void app
 			)
 		}
 		refreshCommandMenu()
+		applyHistoryMenu()
 		register()
 		updates.start()
 		settleUpdateAttempt()

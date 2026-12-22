@@ -1352,7 +1352,7 @@ export type DesktopEvent = (
 			/** The folder the run's conversation is kept with. */
 			folder?: string
 	  }
-	/** A global shortcut left something for the window to pick up (`takePendingEntries`). */
+	/** A global shortcut, a menu or the tray left something for the window to pick up (`takePendingEntries`). */
 	| { kind: 'pending-entry' }
 	/** The folder chooser returned a folder: what follows is the app's own work, so the screen shows it is busy. */
 	| { kind: 'folder-chosen' }
@@ -1542,6 +1542,18 @@ export type MacHelperAction = 'drag' | 'reveal' | 'accessibility' | 'screenCaptu
 export type MacHelperStatus =
 	| { status: 'ready'; accessibility: boolean; screenCapture: boolean }
 	| { status: 'unavailable'; reason: 'compiler' | 'disabled' | 'failed' }
+
+/** What a menu or tray row asks of the app window; the window does it the way its own buttons do. */
+export type MenuCommand =
+	| 'new-conversation'
+	| 'new-project'
+	| 'add-folder'
+	| 'back'
+	| 'forward'
+	| 'toggle-sidebar'
+	| 'open-settings'
+	| 'open-updates'
+	| 'open-shortcuts'
 
 export interface DesktopApi {
 	/** Opens the screen control panel without sending a chat message. */
@@ -2620,7 +2632,11 @@ export interface DesktopApi {
 		quickEntries: string[]
 		voice: boolean
 		computerUse?: true
+		/** Menu and tray rows the person chose, oldest first. */
+		commands?: MenuCommand[]
 	}>
+	/** Whether Back and Forward have somewhere to go, for their menu rows. */
+	setHistoryState?(back: boolean, forward: boolean): Promise<void>
 	/** Scheduled-run notices sent while the window was still opening; each is handed out once, and only for a minute. */
 	takeScheduledRunNotices?(): Promise<Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>[]>
 	terminalShells?(): Promise<TerminalShellChoice[]>

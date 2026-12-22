@@ -55,6 +55,7 @@ import type {
 	HarnessView,
 	HumanComputerView,
 	JobView,
+	MenuCommand,
 	PalComputerInput,
 	PalComputerStreamView,
 	PalCreateInput,
@@ -1414,6 +1415,8 @@ export function App({
 	const input = useRef<HTMLTextAreaElement>(null)
 	// Reads what a global shortcut left for this window (Quick Entry lines, a voice request).
 	const pullPendingRef = useRef<() => void>(() => undefined)
+	// What a chosen menu or tray row does here; filled in once the actions exist.
+	const runMenuCommandRef = useRef<(command: MenuCommand) => void>(() => undefined)
 	const toldRunNotices = useRef(new Set<string>())
 	// The runs a notice was shown for, by conversation: their task and folder.
 	const runNoticeSessions = useRef(new Map<string, { name: string; folder?: string }>())
@@ -7273,6 +7276,27 @@ export function App({
 	}, [railDrawn])
 	const openSettingsRef = useRef(openSettings)
 	openSettingsRef.current = openSettings
+	// Each menu row does what the window's own control does.
+	runMenuCommandRef.current = (command) => {
+		setCommandOpen(false)
+		setShortcutsOpen(false)
+		if (command === 'open-settings') return openSettings()
+		if (command === 'open-updates') return openSettings('desktop', 'version')
+		if (command === 'open-shortcuts') return setShortcutsOpen(true)
+		if (command === 'toggle-sidebar') return toggleSidebar()
+		closeSettings()
+		closeNewProject()
+		if (command === 'new-conversation') void act(newConversation)
+		else if (command === 'new-project') openNewProject()
+		else if (command === 'add-folder') void act(openProject)
+		else void act(() => navigateHistory(command === 'back' ? -1 : 1))
+	}
+	const canGoBack = !historyLoading && navigationHistory.index > 0
+	const canGoForward =
+		!historyLoading && navigationHistory.index < navigationHistory.entries.length - 1
+	useEffect(() => {
+		if (focused) void api?.setHistoryState?.(canGoBack, canGoForward).catch(() => undefined)
+	}, [api, focused, canGoBack, canGoForward])
 	// Settings > Skills > New skill: a new conversation that opens with the skill request in its box.
 	const sessionIdRef = useRef(sessionId)
 	sessionIdRef.current = sessionId
@@ -7927,10 +7951,26 @@ export function App({
 			controls.toggle()
 		}
 	}, [])
+	// Menu and tray rows chosen for this window, run one at a time once it can take them.
+	const menuQueue = useRef<MenuCommand[]>([])
+	const [menuRequests, setMenuRequests] = useState(0)
+	useEffect(() => {
+		if (!menuRequests || loading || frozen) return
+		const command = menuQueue.current.shift()
+		if (!command) return
+		runMenuCommandRef.current(command)
+		if (menuQueue.current.length) setMenuRequests((count) => count + 1)
+	}, [menuRequests, loading, frozen])
 	pullPendingRef.current = () => {
+		// One pane answers for the window: the one the person is in.
+		if (!context.current.focused) return
 		void api?.takePendingEntries?.().then(
 			(pending) => {
 				if (!pending || !mounted.current) return
+				if (pending.commands) {
+					menuQueue.current.push(...pending.commands)
+					setMenuRequests((count) => count + 1)
+				}
 				quickQueue.current.push(...pending.quickEntries)
 				if (pending.computerUse) {
 					computerUseRequested.current = true
@@ -10234,10 +10274,8 @@ export function App({
 							appearance={appearance}
 							onBack={() => void act(() => navigateHistory(-1))}
 							onForward={() => void act(() => navigateHistory(1))}
-							canGoBack={!historyLoading && navigationHistory.index > 0}
-							canGoForward={
-								!historyLoading && navigationHistory.index < navigationHistory.entries.length - 1
-							}
+							canGoBack={canGoBack}
+							canGoForward={canGoForward}
 							onToggleSidebar={toggleSidebar}
 							sidebarExpanded={sidebarShown}
 							waitingUnseen={waitingUnseen}

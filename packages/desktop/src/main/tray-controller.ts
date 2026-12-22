@@ -19,6 +19,10 @@ export interface TrayHost {
 	menu(template: StopMenuItem[]): unknown
 	/** Brings a window forward, making one when none is open. */
 	open(): void
+	/** Starts a new conversation in a window, making one when none is open; its row shows only then. */
+	newConversation?(): void
+	/** Shows the Quick Entry box; its row shows only when there is one. */
+	quickEntry?(): void
 	/** Quits the way the application menu does. */
 	quit(): void
 	record(error: unknown): void
@@ -27,7 +31,7 @@ export interface TrayHost {
 }
 
 /**
- * The tray icon and its menu (Open, Quit). While the icon is up the app keeps running when its last
+ * The tray icon and its menu (Open, New conversation, Quick Entry, Quit). While the icon is up the app keeps running when its last
  * window closes; when it could not be drawn, closing still quits, so the app never runs with nothing
  * on screen to bring it back.
  */
@@ -75,7 +79,7 @@ export class TrayController {
 	}
 
 	/**
-	 * The "Stop computer use" entries to show above Open and Quit; none hides them. The menu is made
+	 * The "Stop computer use" entries to show above the others; none hides them. The menu is made
 	 * again when they change, and the tray keeps them for an icon drawn later.
 	 */
 	setStops(items: StopMenuItem[]): void {
@@ -97,6 +101,12 @@ export class TrayController {
 		this.menu = this.host.menu([
 			...(this.stops.length > 0 ? [...this.stops, { type: 'separator' as const }] : []),
 			{ label: `Open ${brandName()}`, click: () => this.host.open() },
+			...(this.host.newConversation
+				? [{ label: 'New conversation', click: () => this.host.newConversation?.() }]
+				: []),
+			...(this.host.quickEntry
+				? [{ label: 'Quick Entry', click: () => this.host.quickEntry?.() }]
+				: []),
 			{ type: 'separator' },
 			{ label: `Quit ${brandName()}`, click: () => this.host.quit() },
 		])

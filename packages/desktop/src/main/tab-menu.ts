@@ -44,6 +44,10 @@ export function tabMenuItems(
 	}))
 }
 
+/** The View menu's history rows, greyed out while there is nowhere to go. */
+export const HISTORY_BACK_MENU_ID = 'history-back'
+export const HISTORY_FORWARD_MENU_ID = 'history-forward'
+
 /** The id of the View menu's tab-strip switch, so a change made in Settings can find it. */
 export const SHOW_TABS_MENU_ID = 'show-conversation-tabs'
 
