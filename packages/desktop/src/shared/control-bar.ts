@@ -27,6 +27,8 @@ export interface ControlBarState {
 	continuous?: boolean
 	/** False when the person switched the voice sounds off. */
 	voiceSounds?: false
+	/** The voice source used last, which the next press of the microphone starts again. */
+	voiceSource?: 'plan' | 'local'
 	shareScreenAvailable?: boolean
 	docked?: boolean
 	/** Physical gap in the camera strip, in logical screen points. */

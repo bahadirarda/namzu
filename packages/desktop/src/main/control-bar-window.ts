@@ -198,6 +198,9 @@ interface ControlOptions {
 	continuous(): boolean
 	/** Whether the bar makes a sound when it starts and stops listening. On when absent. */
 	voiceSounds?(): boolean
+	/** The voice source the person started last, and where a start keeps it. */
+	voiceSource?(): 'plan' | 'local' | undefined
+	rememberVoiceSource?(source: 'plan' | 'local'): void
 	fullAccess?(): boolean
 	screenIssue?(code: string): void
 	voiceHealth?(operation: VoiceDiagnosticOperation): void
@@ -648,7 +651,10 @@ export class ControlBar {
 				prepare()
 			})
 		})
-		call('screen-voice-start', (p, sdp) => this.connectScreen(p, sdp))
+		call('screen-voice-start', (p, sdp) => {
+			options.rememberVoiceSource?.('plan')
+			return this.connectScreen(p, sdp)
+		})
 		call('screen-voice-ready', async (p) => {
 			const shared = p.shared
 			const ready = !!(
@@ -803,16 +809,17 @@ export class ControlBar {
 				// A diagnostic cannot change what was sent.
 			}
 		})
-		call('plan-voice-start', (p, sdp, confirmed, language) =>
-			this.connectPlan(
+		call('plan-voice-start', (p, sdp, confirmed, language) => {
+			options.rememberVoiceSource?.('plan')
+			return this.connectPlan(
 				p,
 				sdp,
 				confirmed,
 				planLanguage(language) === 'auto'
 					? preferredLanguage(app.getPreferredSystemLanguages(), app.getLocaleCountryCode())
 					: planLanguage(language),
-			),
-		)
+			)
+		})
 		call('voice-start', (p, continuous) => {
 			if (p.plan || p.shared || p.reconnect || p.question)
 				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
@@ -824,6 +831,8 @@ export class ControlBar {
 				throw new ExpectedHostAnswer('Focus the control bar before speaking.')
 			if (continuous === true && !options.continuous())
 				throw new ExpectedHostAnswer('Voice input stopped.')
+			// Only where the person had the two to pick from.
+			if (continuous === true) options.rememberVoiceSource?.('local')
 			p.dictation.clear()
 			p.voice.noteTask(p.session.state.running || !!p.session.state.approval)
 			return p.voice.start(continuous === true).then(() => {
@@ -2071,6 +2080,7 @@ export class ControlBar {
 				: {}),
 			continuous: this.options.continuous(),
 			...(this.options.voiceSounds?.() === false ? { voiceSounds: false as const } : {}),
+			...(this.options.voiceSource?.() ? { voiceSource: this.options.voiceSource() } : {}),
 			shareScreenAvailable: this.canShare(p),
 			fullAccess: this.options.fullAccess?.() === true,
 			docked,

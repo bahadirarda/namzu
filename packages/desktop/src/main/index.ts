@@ -1836,7 +1836,11 @@ const settingsStore = new DesktopSettingsStore({
 			settings.screenTaskContinuousVoice !== previous.screenTaskContinuousVoice
 		)
 			working.bar?.preferencesChanged()
-		if (settings.screenTaskVoiceSounds !== previous.screenTaskVoiceSounds) working.bar?.refresh()
+		if (
+			settings.screenTaskVoiceSounds !== previous.screenTaskVoiceSounds ||
+			settings.screenTaskVoiceSource !== previous.screenTaskVoiceSource
+		)
+			working.bar?.refresh()
 		if (previous.voiceInputAccepted && !settings.voiceInputAccepted) working.bar?.interruptVoice()
 		if (settings.restoreTerminals !== previous.restoreTerminals) terminals.settingsChanged()
 		if (settings.autoDownloadUpdates !== previous.autoDownloadUpdates) updates.autoDownloadChanged()
@@ -3014,6 +3018,19 @@ function register(): void {
 		listening: localListening,
 		continuous: () => settingsStore.get().screenTaskContinuousVoice,
 		voiceSounds: () => settingsStore.get().screenTaskVoiceSounds !== false,
+		voiceSource: () => {
+			const source = settingsStore.get().screenTaskVoiceSource
+			return source === 'ask' ? undefined : source
+		},
+		rememberVoiceSource: (source) => {
+			if (settingsStore.get().screenTaskVoiceSource === source) return
+			try {
+				settingsStore.set({ screenTaskVoiceSource: source })
+			} catch (error) {
+				// A choice that cannot be saved is asked for again; voice starts all the same.
+				diagnostics.record('ipc_failed', { operation: 'voiceSource', error })
+			}
+		},
 		fullAccess: () => settingsStore.get().screenTaskFullAccess,
 		screenIssue: (operation) => diagnostics.record('screen_voice_rejected', { operation }),
 		voiceHealth: (operation) => {

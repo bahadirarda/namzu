@@ -211,7 +211,6 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		}
 	}, [])
 	const [chooseVoice, setChooseVoice] = useState(false)
-	const [source, setSource] = useState<'plan' | 'local'>()
 	const [sending, setSending] = useState(false)
 	const [activity, setActivity] = useState<ScreenVoiceActivity>()
 	/** The shared picture has been gone long enough to say so. */
@@ -359,7 +358,6 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			void send(text, { dictation })
 		},
 		onError: (message, setup) => {
-			setSource(undefined)
 			setIssue({ message, setup, voice: true })
 		},
 	})
@@ -394,20 +392,19 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		!chooseVoice &&
 		(busy || queue.open || !!queue.tasks.length || !!queue.draft)
 	const queueVisible = queueAvailable && queue.open
-	// Screen consent is per start. A remembered microphone-only preference cannot grant it.
-	const chooseSource = liveChoice && (!source || (source === 'plan' && shareScreenAvailable))
+	// The source used last is remembered, and only that: each start of the microphone and the screen
+	// is still the person's press, with the line that says what it shares in front of them.
+	const source = state?.voiceSource
+	const chooseSource = liveChoice && !source
+	const sharesScreen = source === 'plan' && shareScreenAvailable
 	const startVoice = (mode: 'plan' | 'local', withScreen = false) => {
 		setIssue(undefined)
 		lastVoice.current = { mode, withScreen }
-		setSource(withScreen ? undefined : mode)
 		setChooseVoice(false)
 		void voice.toggle(mode === 'plan', 'auto', withScreen)
 	}
 	useEffect(() => {
-		if (!continuous) {
-			setChooseVoice(false)
-			setSource(undefined)
-		}
+		if (!continuous) setChooseVoice(false)
 	}, [continuous])
 	const canSend =
 		canType &&
@@ -590,9 +587,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				? 'Mute microphone'
 				: shareScreenAvailable && chooseSource
 					? 'Choose voice input'
-					: busy
-						? 'Unmute microphone'
-						: 'Start listening. Send after a pause.'
+					: sharesScreen
+						? 'Start listening and screen sharing'
+						: busy
+							? 'Unmute microphone'
+							: 'Start listening. Send after a pause.'
 			: voiceLabels[voice.phase]
 	const microphone = (
 		<button
@@ -619,7 +618,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					setChooseVoice(!chooseVoice)
 					return
 				}
-				startVoice(liveChoice && source === 'plan' ? 'plan' : 'local')
+				startVoice(liveChoice && source === 'plan' ? 'plan' : 'local', sharesScreen)
 			}}
 		>
 			{!continuous && dictating ? (
@@ -893,11 +892,25 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						</div>
 					</section>
 				)}
-				{!dictating && !chooseVoice && liveChoice && source && !busy && !draft && (
+				{!dictating && !chooseVoice && liveChoice && source && !asking && !reconnecting && (
 					<div className="control-source">
-						<button type="button" onClick={() => setChooseVoice(true)}>
-							Change voice input
-						</button>
+						<p>
+							<span>
+								{source === 'local'
+									? 'On this device: microphone only, no live screen.'
+									: sharesScreen
+										? 'Subscription shares your entire display and microphone with ChatGPT.'
+										: 'Subscription sends your microphone to ChatGPT, not your screen.'}{' '}
+								Full access is {state?.fullAccess ? 'on' : 'off'}.
+							</span>
+							<button
+								type="button"
+								aria-label="Change voice input"
+								onClick={() => setChooseVoice(true)}
+							>
+								Change
+							</button>
+						</p>
 					</div>
 				)}
 				{state?.approval && (

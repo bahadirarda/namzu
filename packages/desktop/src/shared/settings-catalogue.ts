@@ -787,6 +787,26 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		keywords: ['computer use', 'voice', 'microphone', 'sound', 'listening', 'cue'],
 	},
 	{
+		id: 'screen-task-voice-source',
+		key: 'screenTaskVoiceSource',
+		owner: 'desktop',
+		label: 'Voice source',
+		description:
+			'The voice source the Computer Use bar used last. The next one starts the same way.',
+		control: {
+			kind: 'select',
+			options: [
+				{ value: 'ask', label: 'Ask' },
+				{ value: 'plan', label: 'Subscription' },
+				{ value: 'local', label: 'On this device' },
+			],
+		},
+		default: 'ask',
+		appliesWhen: 'now',
+		hidden: true,
+		keywords: ['computer use', 'voice', 'microphone'],
+	},
+	{
 		id: 'screen-recording-voice',
 		key: 'screenRecordingVoice',
 		owner: 'desktop',
