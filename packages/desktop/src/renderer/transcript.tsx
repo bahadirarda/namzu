@@ -11,6 +11,7 @@ import {
 import { unfinishedReply } from '../shared/history-work.js'
 import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
+import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
 import {
 	type ActivityActions,
 	ActivityActionsContext,
@@ -41,6 +42,7 @@ import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { renderedEqual } from './rendered-equal.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
+import { ScheduledResultRow } from './scheduled-results.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import { ToolTranscriptRow, actionIcon } from './tool-transcript-row.js'
 import {
@@ -1317,6 +1319,9 @@ export function Transcript({
 	pendingActions,
 	pendingEditing = null,
 	onPendingEditingChange,
+	scheduledResults,
+	scheduledResultsProblem,
+	onOpenScheduledRun,
 }: {
 	thread: ThreadState
 	delegation?: DelegationActions
@@ -1367,6 +1372,14 @@ export function Transcript({
 	/** The waiting message being edited in place, if any. */
 	pendingEditing?: string | null
 	onPendingEditingChange?: (id: string | null) => void
+	/**
+	 * Results scheduled tasks posted here, oldest first. Each is drawn before the first turn that
+	 * began after it; none is a message of the conversation.
+	 */
+	scheduledResults?: readonly ScheduleResultAnswer[]
+	/** Why posted results cannot be shown. */
+	scheduledResultsProblem?: string
+	onOpenScheduledRun?: (result: ScheduleResultAnswer) => void
 }) {
 	const readSavedOutput = useSavedToolOutput(sessionId)
 	const ref = useRef<HTMLDivElement>(null)
@@ -1456,6 +1469,33 @@ export function Transcript({
 		for (const message of thread.messages)
 			if (message.role === 'user' && !message.unsent)
 				promptOrdinals.set(message, promptOrdinals.size)
+	// How many posted results come before each turn; what is left follows the last one.
+	const posted = scheduledResults ?? []
+	let taken = 0
+	const resultsBefore = groups.map((group) => {
+		const times = group.segments
+			.flatMap((segment) => [...segment.user, ...segment.answer])
+			.flatMap((entry) => {
+				const at = entry.kind === 'message' ? thread.messages[entry.index]?.time?.at : undefined
+				return at === undefined ? [] : [at]
+			})
+		const began = times.length > 0 ? Math.min(...times) : thread.turns[group.turn]?.startedAt
+		const from = taken
+		while (
+			began !== undefined &&
+			taken < posted.length &&
+			Date.parse(posted[taken]?.at ?? '') < began
+		)
+			taken++
+		return posted.slice(from, taken)
+	})
+	const resultRow = (result: ScheduleResultAnswer) => (
+		<ScheduledResultRow
+			key={`${result.runId}:${result.status}:${result.at}`}
+			result={result}
+			onOpen={onOpenScheduledRun}
+		/>
+	)
 	return (
 		<div className="normal-transcript" ref={ref}>
 			{thread.historyWorkPartial && (
@@ -1494,42 +1534,46 @@ export function Transcript({
 							actions[entryKey(entry)] = renderMessageAction(message, entryKey(entry))
 					}
 				return (
-					<TurnGroupView
-						key={group.turn}
-						readSavedOutput={readSavedOutput}
-						sessionId={sessionId}
-						thread={thread}
-						delegation={delegation}
-						group={group}
-						separators={groupSeparators}
-						actions={actions}
-						changes={changes.get(group.turn)}
-						live={live}
-						abandoned={
-							group.turn !== thread.turn && thread.turns[group.turn]?.reason === 'abandoned'
-						}
-						deferred={position < groups.length - 2}
-						animate={animate}
-						// Only the turn being written shows an elapsed clock.
-						now={live ? now : 0}
-						workDisclosures={workDisclosures}
-						undoKept={undoKept}
-						projectRoot={projectRoot}
-						onWorkDisclosureChange={
-							onWorkDisclosureChange ? stable.onWorkDisclosureChange : undefined
-						}
-						onOpenTurnChanges={onOpenTurnChanges ? stable.onOpenTurnChanges : undefined}
-						onOpenChangedFile={onOpenChangedFile ? stable.onOpenChangedFile : undefined}
-						onOpenPalInbox={onOpenPalInbox ? stable.onOpenPalInbox : undefined}
-						onUndoTurn={onUndoTurn ? stable.onUndoTurn : undefined}
-						onRedoTurn={onRedoTurn ? stable.onRedoTurn : undefined}
-						onCopySummary={onCopySummary ? stable.onCopySummary : undefined}
-						planTurn={planTurn}
-						onOpenTasks={onOpenTasks ? stable.onOpenTasks : undefined}
-						clockShownBelow={stopShownBelow && !live && group.turn === thread.turn}
-					/>
+					<Fragment key={group.turn}>
+						{resultsBefore[position]?.map(resultRow)}
+						<TurnGroupView
+							readSavedOutput={readSavedOutput}
+							sessionId={sessionId}
+							thread={thread}
+							delegation={delegation}
+							group={group}
+							separators={groupSeparators}
+							actions={actions}
+							changes={changes.get(group.turn)}
+							live={live}
+							abandoned={
+								group.turn !== thread.turn && thread.turns[group.turn]?.reason === 'abandoned'
+							}
+							deferred={position < groups.length - 2}
+							animate={animate}
+							// Only the turn being written shows an elapsed clock.
+							now={live ? now : 0}
+							workDisclosures={workDisclosures}
+							undoKept={undoKept}
+							projectRoot={projectRoot}
+							onWorkDisclosureChange={
+								onWorkDisclosureChange ? stable.onWorkDisclosureChange : undefined
+							}
+							onOpenTurnChanges={onOpenTurnChanges ? stable.onOpenTurnChanges : undefined}
+							onOpenChangedFile={onOpenChangedFile ? stable.onOpenChangedFile : undefined}
+							onOpenPalInbox={onOpenPalInbox ? stable.onOpenPalInbox : undefined}
+							onUndoTurn={onUndoTurn ? stable.onUndoTurn : undefined}
+							onRedoTurn={onRedoTurn ? stable.onRedoTurn : undefined}
+							onCopySummary={onCopySummary ? stable.onCopySummary : undefined}
+							planTurn={planTurn}
+							onOpenTasks={onOpenTasks ? stable.onOpenTasks : undefined}
+							clockShownBelow={stopShownBelow && !live && group.turn === thread.turn}
+						/>
+					</Fragment>
 				)
 			})}
+			{posted.slice(taken).map(resultRow)}
+			{scheduledResultsProblem && <p className="notice">{scheduledResultsProblem}</p>}
 			{pending && pendingActions && (
 				<PendingTail
 					pending={pending}

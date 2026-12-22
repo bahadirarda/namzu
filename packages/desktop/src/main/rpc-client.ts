@@ -314,6 +314,10 @@ export class RuntimeClient extends EventEmitter {
 	supportsScheduleAsk(): boolean {
 		return this.scheduleAsking
 	}
+	private scheduleResultReading = false
+	supportsScheduleResults(): boolean {
+		return this.scheduleResultReading
+	}
 	private scheduleCreation = false
 	supportsScheduleCreate(): boolean {
 		return this.scheduleCreation
@@ -679,6 +683,7 @@ export class RuntimeClient extends EventEmitter {
 		this.scheduleCreation = offers('scheduleCreate')
 		this.scheduleConfirmation = offers('scheduleConfirm')
 		this.scheduleAsking = offers('scheduleAsk')
+		this.scheduleResultReading = offers('scheduleResults')
 		this.standingInstructions = offers('standingInstructions')
 		this.savedMemory = offers('savedMemory')
 		this.contextPanel = offers('contextPanel')

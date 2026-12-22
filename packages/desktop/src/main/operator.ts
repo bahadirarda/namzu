@@ -292,6 +292,7 @@ import {
 	SCHEDULE_CREATE_METHOD,
 	SCHEDULE_FEEDBACK_MAX,
 	SCHEDULE_METHODS,
+	SCHEDULE_RESULTS_METHOD,
 	SCHEDULE_SERVICE_SET_METHOD,
 	type ScheduleActionAnswer,
 	type ScheduleAskAnswer,
@@ -300,6 +301,7 @@ import {
 	type ScheduleHistoryAnswer,
 	type ScheduleJobAnswer,
 	type ScheduleJobsView,
+	type ScheduleResultsAnswer,
 	type ScheduleServiceAnswer,
 	isScheduleActionName,
 	isScheduleAnswer,
@@ -313,6 +315,7 @@ import {
 	readScheduleHistory,
 	readScheduleJob,
 	readScheduleJobs,
+	readScheduleResults,
 	readScheduleService,
 } from '../shared/schedule-protocol.js'
 import type { DesktopSettings } from '../shared/settings-protocol.js'
@@ -6543,6 +6546,27 @@ export class Operator {
 		const answer = readScheduleAsk(await client.request(SCHEDULE_ASK_METHOD, { id }))
 		if (!answer)
 			throw new Error('Namzu answered the waiting run question in a way this app cannot read.')
+		return answer
+	}
+	/**
+	 * The results scheduled tasks posted to a conversation. Null where the engine cannot say, and for
+	 * a conversation that is not Namzu's own, which no task reports to.
+	 */
+	async scheduleResults(sessionId: unknown): Promise<ScheduleResultsAnswer | null> {
+		if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 400)
+			throw new Error('Invalid conversation.')
+		const session = this.conversations.get(sessionId)
+		if (session?.view.palId || (session?.view.harness && session.view.harness !== 'namzu'))
+			return null
+		const client = await this.registry(false)
+		if (!client.supportsScheduleResults()) return null
+		const answer = readScheduleResults(
+			await client.request(SCHEDULE_RESULTS_METHOD, {
+				sessionId: session?.runtimeSessionId ?? sessionId,
+			}),
+		)
+		if (!answer)
+			throw new Error('Namzu answered the scheduled results in a way this app cannot read.')
 		return answer
 	}
 	/** The person's answer to a waiting run. Reached only from a click on its card. */

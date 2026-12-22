@@ -409,6 +409,7 @@ const api: DesktopApi = {
 	scheduleConfirmReview: (id) => invoke('scheduleConfirmReview', id),
 	scheduleConfirm: (id, token) => invoke('scheduleConfirm', id, token),
 	scheduleAsk: (id) => invoke('scheduleAsk', id),
+	scheduleResults: (sessionId) => invoke('scheduleResults', sessionId),
 	scheduleAnswer: (id, token, answer, feedback) =>
 		invoke('scheduleAnswer', id, token, answer, feedback),
 	extensionsCall: (method, params) => invoke('extensionsCall', method, params),

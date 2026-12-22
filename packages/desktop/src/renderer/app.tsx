@@ -74,6 +74,7 @@ import type {
 import { usableProviders } from '../shared/provider-connections.js'
 import { ReconnectRetry } from '../shared/reconnect-retry.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
+import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
 import type { DataFolderKind, SettingsSection } from '../shared/settings-protocol.js'
 import { dictationPressed } from '../shared/shortcuts.js'
 import type { SidebarSnapshot } from '../shared/sidebar-snapshot.js'
@@ -399,6 +400,8 @@ import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
 import { runOpeningNotice } from './schedule-project.js'
+import { resultRows } from './scheduled-results-model.js'
+import { useScheduledResults } from './scheduled-results.js'
 import { ScheduledRunDock } from './scheduled-run-ask.js'
 import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
 import { readSessionPanelOpen, writeSessionPanelOpen } from './session-panel-state.js'
@@ -1561,6 +1564,25 @@ export function App({
 			// What is on screen stays; opening the conversation again reads it.
 			() => undefined,
 		)
+	}
+	// What scheduled tasks made in this conversation reported back: rows in the transcript only.
+	const postedResults = useScheduledResults(api, sessionId, thread.running)
+	const scheduledRows = useMemo(() => resultRows(postedResults?.results ?? []), [postedResults])
+	const openResultRun = async (result: ScheduleResultAnswer) => {
+		if (!api.openScheduledRun || !result.sessionId) return
+		const unopened = (opening?: ScheduledRunOpening) =>
+			notify((opening && runOpeningNotice(opening)) || 'That run’s conversation did not open.', {
+				tone: 'warning',
+			})
+		try {
+			const opening = await api.openScheduledRun(result.sessionId, result.folder)
+			if (opening.kind !== 'opened') return void unopened(opening)
+			updateProject(opening.project)
+			setRailSection(null)
+			await openConversation(opening.conversation)
+		} catch {
+			unopened()
+		}
 	}
 	const scheduledDock =
 		api.scheduleAsk && sessionId ? (
@@ -11103,6 +11125,13 @@ export function App({
 																			<Transcript
 																				key={sessionId || 'blank'}
 																				thread={thread}
+																				scheduledResults={scheduledRows}
+																				scheduledResultsProblem={postedResults?.problem}
+																				onOpenScheduledRun={
+																					api.openScheduledRun
+																						? (result) => void openResultRun(result)
+																						: undefined
+																				}
 																				delegation={delegationActions}
 																				sessionId={sessionId || undefined}
 																				pending={pendingMessages(thread)}

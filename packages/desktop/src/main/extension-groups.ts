@@ -125,6 +125,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	scheduleConfirm: ['namzu/schedule/confirm/review', 'namzu/schedule/confirm'],
 	/** What a waiting scheduled run asks, and the person's answer; the scheduler carries it out. */
 	scheduleAsk: ['namzu/schedule/ask', 'namzu/schedule/answer'],
+	/** The results a scheduled task posted to the conversation it was made in. Read only. */
+	scheduleResults: ['namzu/schedule/results'],
 	standingInstructions: ['namzu/instructions/get', 'namzu/instructions/set'],
 	savedMemory: [
 		'namzu/memory/list',

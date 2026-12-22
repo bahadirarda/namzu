@@ -3909,6 +3909,7 @@ function register(): void {
 	handle('scheduleConfirmReview', (id: unknown) => operator.scheduleConfirmReview(id))
 	handle('scheduleConfirm', (id: unknown, token: unknown) => operator.scheduleConfirm(id, token))
 	handle('scheduleAsk', (id: unknown) => operator.scheduleAsk(id))
+	handle('scheduleResults', (sessionId: unknown) => operator.scheduleResults(sessionId))
 	handle('scheduleAnswer', (id: unknown, token: unknown, answer: unknown, feedback?: unknown) =>
 		operator.scheduleAnswer(id, token, answer, feedback),
 	)

@@ -175,6 +175,63 @@ export const SCHEDULE_METHODS = {
 	service: 'namzu/schedule/service',
 } as const
 
+/** The results posted to one conversation. Asked only of an engine that offers it. */
+export const SCHEDULE_RESULTS_METHOD = 'namzu/schedule/results'
+export const SCHEDULE_RESULTS_MAX = 100
+
+/** One run's result as it was posted to the conversation its task was made in. */
+export interface ScheduleResultAnswer {
+	jobId: string
+	jobName: string
+	runId: string
+	status: string
+	at: string
+	sessionId?: string
+	folder?: string
+	summary?: string
+	reason?: string
+}
+
+export interface ScheduleResultsAnswer {
+	v: 1
+	results: ScheduleResultAnswer[]
+	problem?: string
+}
+
+/** The posted results; undefined when the answer is not one. */
+export function readScheduleResults(value: unknown): ScheduleResultsAnswer | undefined {
+	const r = record(value)
+	if (!r || r.v !== 1 || !Array.isArray(r.results)) return undefined
+	const results = r.results.slice(-SCHEDULE_RESULTS_MAX).flatMap((item): ScheduleResultAnswer[] => {
+		const entry = record(item)
+		if (!entry) return []
+		const jobName = text(entry.jobName, 80)
+		const runId = text(entry.runId, 100)
+		const status = text(entry.status, 40)
+		const at = isoTime(entry.at)
+		if (!isScheduleJobId(entry.jobId) || !jobName || !runId || !status || !at) return []
+		const sessionId = sessionIdText(entry.sessionId)
+		const folder = text(entry.folder, 1_024)
+		const summary = text(entry.summary, 600)
+		const reason = text(entry.reason, 500)
+		return [
+			{
+				jobId: entry.jobId,
+				jobName,
+				runId,
+				status,
+				at,
+				...(sessionId ? { sessionId } : {}),
+				...(folder ? { folder } : {}),
+				...(summary ? { summary } : {}),
+				...(reason ? { reason } : {}),
+			},
+		]
+	})
+	const problem = text(r.problem, 200)
+	return { v: 1, results, ...(problem ? { problem } : {}) }
+}
+
 export function isScheduleJobId(value: unknown): value is string {
 	return typeof value === 'string' && SCHEDULE_JOB_ID.test(value)
 }

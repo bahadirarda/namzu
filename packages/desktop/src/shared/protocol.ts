@@ -150,6 +150,7 @@ import type {
 	ScheduleHistoryAnswer,
 	ScheduleJobAnswer,
 	ScheduleJobsView,
+	ScheduleResultsAnswer,
 	ScheduleServiceAnswer,
 } from './schedule-protocol.js'
 import type {
@@ -2223,6 +2224,8 @@ export interface DesktopApi {
 	scheduleConfirm?(id: string, token: string): Promise<ScheduleActionAnswer | null>
 	/** What a waiting scheduled run asks; null where the engine cannot take answers. */
 	scheduleAsk?(id: string): Promise<ScheduleAskAnswer | null>
+	/** The results scheduled tasks posted to a conversation; null where the engine cannot say. */
+	scheduleResults?(sessionId: string): Promise<ScheduleResultsAnswer | null>
 	/** The person's answer to it; `token` names what they were shown. */
 	scheduleAnswer?(
 		id: string,
