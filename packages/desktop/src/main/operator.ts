@@ -1375,6 +1375,8 @@ export class Operator {
 				for (const id of this.savedDesktop?.collapsedSections ?? []) this.collapsedSections.add(id)
 				for (const item of this.savedDesktop?.attachments ?? [])
 					this.attachmentFiles.set(item.view.id, structuredClone(item))
+				for (const item of this.waitingMessages.draftPastes())
+					this.attachmentFiles.set(item.view.id, item)
 			} catch (error) {
 				diagnostics?.record('project_restore_failed', { error })
 			}
@@ -1607,6 +1609,9 @@ export class Operator {
 				)
 				.map((item) => ({ ...item, draft: true as const })),
 		}
+		this.waitingMessages?.keepDraftPastes(
+			[...this.attachmentFiles.values()].filter((item) => !this.isComputerSession(item.ownerId)),
+		)
 		try {
 			this.desktopStore.write(snapshot)
 			this.savedDesktop = snapshot
