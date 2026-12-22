@@ -85,6 +85,8 @@ export interface JobListing {
 	/** True when an agent job carries a gate. */
 	readonly gated?: true
 	readonly nextFireAt?: string
+	/** When a run that failed before it did anything is tried again. */
+	readonly retryAt?: string
 	/** A watch job: how its subscription stands. */
 	readonly watch?: string
 	/** The job's time box, ISO-8601 UTC. */
@@ -113,6 +115,7 @@ export function listing(job: ScheduleJob, state: ScheduleJobState): JobListing {
 		...(job.runKind && job.runKind !== 'agent' ? { kind: job.runKind } : {}),
 		...(job.gate ? { gated: true as const } : {}),
 		...(nextFireOf(job, state) ? { nextFireAt: nextFireOf(job, state) } : {}),
+		...(job.state === 'active' && state.retry ? { retryAt: state.retry.notBefore } : {}),
 		...(watchStatusWords(job, state) ? { watch: watchStatusWords(job, state) } : {}),
 		...(job.expiresAt ? { expiresAt: job.expiresAt } : {}),
 		...(state.lastRun ? { lastRun: state.lastRun } : {}),
@@ -137,13 +140,14 @@ export function listing(job: ScheduleJob, state: ScheduleJobState): JobListing {
 function rowLines(rows: readonly JobListing[]): string {
 	const host = hostTimeZone()
 	const lines = rows.map((r) => {
-		const next = r.nextFireAt
+		const upcoming = r.nextFireAt
 			? `next ${when(r.nextFireAt, r.tz)}`
 			: r.watch?.startsWith('ON HOLD')
 				? 'watch ON HOLD'
 				: r.watch
 					? 'on update'
 					: ''
+		const next = r.retryAt ? `trying again ${when(r.retryAt, r.tz)}` : upcoming
 		const expires = r.expiresAt
 			? `${r.state === 'expired' ? 'expired' : 'expires'} ${when(r.expiresAt, r.tz)}`
 			: ''
@@ -293,7 +297,8 @@ function describeRecord(r: ScheduleHistoryRecord, tz: string): string {
 			// both fields should already have.
 			const reason = r.reason ? sanitizeLine(r.reason, 1_000) : undefined
 			const summary = r.summary ? sanitizeLine(r.summary, 1_000) : undefined
-			return `${when(r.startedAt, tz)}  run ${r.status}${r.trigger !== 'scheduled' ? ` (${r.trigger})` : ''}${r.delayedMs ? `, waited ${Math.round(r.delayedMs / 1000)} s for ${r.delayReason === 'folder-busy' ? 'the folder' : 'a slot'}` : ''}${reason ? `: ${reason}` : ''}${summary ? ` — ${summary}` : ''}${callsLine(r) ? `\n      ${callsLine(r)}` : ''}${r.sessionId ? `\n      session ${r.sessionId}` : ''}`
+			const again = r.retryAt ? `; trying again ${when(r.retryAt, tz)}` : ''
+			return `${when(r.startedAt, tz)}  run ${r.status}${r.retry ? ` (retry ${r.retry})` : ''}${again}${r.trigger !== 'scheduled' ? ` (${r.trigger})` : ''}${r.delayedMs ? `, waited ${Math.round(r.delayedMs / 1000)} s for ${r.delayReason === 'folder-busy' ? 'the folder' : 'a slot'}` : ''}${reason ? `: ${reason}` : ''}${summary ? ` — ${summary}` : ''}${callsLine(r) ? `\n      ${callsLine(r)}` : ''}${r.sessionId ? `\n      session ${r.sessionId}` : ''}`
 		}
 		case 'skip':
 			return `${when(r.at, tz)}  skipped ${r.count > 1 ? `${r.count} occurrences` : when(r.scheduledFor, tz)}: ${r.reason}`
@@ -361,6 +366,9 @@ export async function showCommand(ctx: CommandContext, argv: readonly string[]):
 								`Resource    ${job.schedule.uri}`,
 							]
 						: [`Next        ${when(state.nextFireAt, tz)}`]),
+					...(job.state === 'active' && state.retry
+						? [`Retry       ${when(state.retry.notBefore, tz)} (the last run did nothing)`]
+						: []),
 					...(job.expiresAt
 						? [
 								`${job.state === 'expired' ? 'Expired     ' : 'Expires     '}${when(job.expiresAt, tz)} (${job.expiresAt})`,

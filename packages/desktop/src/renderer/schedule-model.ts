@@ -362,6 +362,11 @@ export function metaLines(job: ScheduleJobSummaryAnswer, now: Date): MetaLine[] 
 	else if (job.activeRun?.status === 'running') lines.push({ icon: 'clock', text: 'Running now' })
 	const next = nextRunAt(job)
 	if (next) lines.unshift({ icon: 'clock', text: `Next run ${futureTime(next, now)}` })
+	if (job.retryAt && !job.activeRun)
+		lines.unshift({
+			icon: 'clock',
+			text: `Trying again ${futureTime(job.retryAt, now)}: the last run stopped before doing anything`,
+		})
 	if (job.lastRun) {
 		const why =
 			(job.lastRun.status === 'skipped' || isLostRun(job.lastRun)) && job.lastRun.reason
@@ -847,17 +852,26 @@ export function historyRow(entry: ScheduleHistoryEntryAnswer, now: Date): Histor
 	switch (entry.kind) {
 		case 'run': {
 			const chip = runStatus(entry.status)
+			const said =
+				// A finished run has a reason only when something was left undone: say both.
+				entry.status === 'completed' && entry.reason
+					? [entry.reason, entry.summary].filter(Boolean).join(' ')
+					: (entry.summary ??
+						entry.reason ??
+						entry.handedBack ??
+						(entry.trigger === 'manual' ? 'Run now' : ''))
 			return {
 				key: `run:${entry.runId}`,
 				chip,
-				text:
-					// A finished run has a reason only when something was left undone: say both.
-					entry.status === 'completed' && entry.reason
-						? [entry.reason, entry.summary].filter(Boolean).join(' ')
-						: (entry.summary ??
-							entry.reason ??
-							entry.handedBack ??
-							(entry.trigger === 'manual' ? 'Run now' : '')),
+				text: [
+					entry.retry ? `Retry ${entry.retry}.` : '',
+					said,
+					entry.retryAt
+						? `Another try was set for ${stamp(entry.retryAt, now).replace(/^(Today|Yesterday)/, (day) => day.toLowerCase())}.`
+						: '',
+				]
+					.filter(Boolean)
+					.join(' '),
 				at: stamp(entry.startedAt, now),
 			}
 		}

@@ -219,12 +219,17 @@ export class ScheduledRunNotices {
 					said &&
 					fresh &&
 					!told &&
+					// Another try failing as the first one did is not news.
+					!last.repeat &&
 					!(parked && said.kind === 'needs-you') &&
 					wanted(job, last.status)
 				)
 					found.push({
 						key,
 						...said,
+						...(job.retryAt && said.kind === 'failed'
+							? { text: `${said.text} It will be tried again.` }
+							: {}),
 						jobName: job.name,
 						...(last.sessionId ? { sessionId: last.sessionId } : {}),
 						...(job.folder ? { folder: job.folder } : {}),

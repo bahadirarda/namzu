@@ -152,7 +152,7 @@ async function listHome(ctx: ScheduleCommandContext, paths: SchedulePaths): Prom
 						? '  [gate]'
 						: ''
 		lines.push(
-			`${job.name}  [${displayState(job)}]${kind}${mark}\n    ${describeSchedule(job.schedule, { tz })} · next ${when(nextFireOf(job, state), tz)}${state.lastRun ? ` · last ${state.lastRun.status}${callsCount(state.lastRun) ? ` (${callsCount(state.lastRun)})` : ''} ${when(state.lastRun.endedAt, tz)}` : ''}\n    ${job.workspace === 'none' ? 'Private scheduler workspace (no project)' : job.folder.canonical}`,
+			`${job.name}  [${displayState(job)}]${kind}${mark}\n    ${describeSchedule(job.schedule, { tz })} · ${job.state === 'active' && state.retry ? `trying again ${when(state.retry.notBefore, tz)}` : `next ${when(nextFireOf(job, state), tz)}`}${state.lastRun ? ` · last ${state.lastRun.status}${callsCount(state.lastRun) ? ` (${callsCount(state.lastRun)})` : ''} ${when(state.lastRun.endedAt, tz)}` : ''}\n    ${job.workspace === 'none' ? 'Private scheduler workspace (no project)' : job.folder.canonical}`,
 		)
 		for (const waiting of pendingLines(paths, job.id, job.name)) lines.push(`    ${waiting}`)
 		if (job.delivery?.kind === 'source-conversation')

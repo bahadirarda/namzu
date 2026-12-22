@@ -98,6 +98,7 @@ import {
 	type ActiveRun,
 	type ScheduleJob,
 	type ScheduleJobState,
+	type ScheduleRetry,
 	type ScheduleRunAnswer,
 	type ScheduleRunResult,
 	type ScheduleRunStatus,
@@ -130,6 +131,8 @@ export { EXIT_STOP_REQUESTED }
 export const LEASE_TTL_MS = 90_000
 export const LEASE_RENEW_MS = 30_000
 export const TICK_MS = 30_000
+/** How long after each failure that did nothing the run is tried again; three tries at most. */
+const RETRY_DELAYS_MS = [5 * 60_000, 15 * 60_000, 30 * 60_000] as const
 /** A run with no result and no session this long after it started is gone. */
 const START_GRACE_MS = 120_000
 
@@ -579,6 +582,10 @@ export class ScheduleDaemon {
 			try {
 				const state = readState(this.#o.paths, job.id)
 				if (state.nextFireAt) soonest = Math.min(soonest, Date.parse(state.nextFireAt) + 50)
+				const retryAt = state.retry ? Date.parse(state.retry.notBefore) : undefined
+				// One already due waits for something else (a lane, a reply); the tick looks again.
+				if (retryAt !== undefined && retryAt > this.#now())
+					soonest = Math.min(soonest, retryAt + 50)
 				const due = watchPromotionDue(job, state)
 				if (due !== undefined) soonest = Math.min(soonest, due + 50)
 			} catch {}
@@ -961,6 +968,9 @@ export class ScheduleDaemon {
 		// scheduled or catch-up run under the job's own policy).
 		if (this.#draining) return
 
+		state = this.#keepRetry(job, state, now)
+		job = readJob(paths, job.id) ?? job
+
 		// A waiting run does not silence the job: its next time declines the older ask and runs.
 		// Not while somebody has the run open, who may be answering it.
 		const waiting = state.activeRun
@@ -980,7 +990,10 @@ export class ScheduleDaemon {
 			...(state.jobRevision !== undefined ? { jobRevision: state.jobRevision } : {}),
 			...(state.activeRun && !yields && !declined
 				? { activeRun: { status: state.activeRun.status } }
-				: state.queued || this.#manual.some((m) => m.jobId === job.id)
+				: state.queued ||
+						this.#manual.some((m) => m.jobId === job.id) ||
+						// A one-time job owed another try has not missed its time.
+						(state.retry && job.schedule.kind === 'at')
 					? { activeRun: { status: 'queued' as const } }
 					: {}),
 			...(state.quotaHoldUntil ? { quotaHoldUntil: state.quotaHoldUntil } : {}),
@@ -1067,6 +1080,26 @@ export class ScheduleDaemon {
 				now,
 				this.#manual.some((m) => m.jobId === job.id),
 			)
+		}
+		const owed = next.retry
+		if (owed) {
+			// The job's next time, or what a watch saw, takes the place of the other try.
+			if (next.queued) next = withoutUndefined({ ...next, retry: undefined })
+			else if (!next.activeRun && Date.parse(owed.notBefore) <= now) {
+				next = withoutUndefined({
+					...next,
+					retry: undefined,
+					queued: {
+						// An instant, the only kind of key besides a manual run an older Namzu accepts.
+						key: String(Date.parse(owed.notBefore)),
+						scheduledFor: owed.scheduledFor ?? owed.notBefore,
+						trigger: owed.trigger,
+						queuedAt: at,
+						retry: owed.attempt,
+						retryOf: owed.key,
+					},
+				})
+			}
 		}
 		const ends = yields && decision.fire !== undefined
 		if (ends && next.activeRun) {
@@ -1634,6 +1667,72 @@ export class ScheduleDaemon {
 		}
 	}
 
+	/**
+	 * The other try a failed run earns: only one that failed before any tool call, for a reason
+	 * that may pass, and only while it would come before the job's next time.
+	 */
+	#retryAfter(
+		job: ScheduleJob,
+		run: ActiveRun,
+		result: ScheduleRunResult,
+		state: ScheduleJobState,
+		now: number,
+	): ScheduleRetry | undefined {
+		// A person who started the run is there to start it again.
+		if (!result.transient || run.trigger === 'manual') return undefined
+		const attempt = (run.retry ?? 0) + 1
+		const delay = RETRY_DELAYS_MS[attempt - 1]
+		const latest = readJob(this.#o.paths, job.id)
+		if (delay === undefined || !latest || latest.state !== 'active') return undefined
+		if (!confirmationHolds(latest) || state.queued) return undefined
+		const notBefore = now + Math.max(delay, result.retryAfterMs ?? 0)
+		if (pastEndDate(latest, new Date(notBefore))) return undefined
+		if (state.nextFireAt && Date.parse(state.nextFireAt) <= notBefore) return undefined
+		return withoutUndefined({
+			attempt,
+			notBefore: new Date(notBefore).toISOString(),
+			key: run.retryOf ?? run.key,
+			scheduledFor: run.scheduledFor,
+			trigger: run.trigger,
+			since: run.startedAt,
+			after: run.runId,
+			revision: latest.revision,
+		})
+	}
+
+	/**
+	 * Drop another try that is no longer owed: the job was switched off, edited or ended, or has
+	 * run since. A one-time job whose time the first try used is then complete.
+	 */
+	#keepRetry(job: ScheduleJob, state: ScheduleJobState, now: number): ScheduleJobState {
+		const retry = state.retry
+		if (!retry) return state
+		if (
+			job.state === 'active' &&
+			job.revision === retry.revision &&
+			!pastEndDate(job, new Date(now)) &&
+			state.lastRun?.runId === retry.after &&
+			!state.activeRun &&
+			!state.queued
+		)
+			return state
+		const paths = this.#o.paths
+		const next: ScheduleJobState = withoutUndefined({ ...state, retry: undefined })
+		writeState(paths, next)
+		if (
+			job.schedule.kind === 'at' &&
+			Date.parse(job.schedule.at) <= Date.parse(retry.since) &&
+			job.state !== 'completed' &&
+			job.state !== 'pending-confirmation' &&
+			!state.activeRun
+		) {
+			updateJob(paths, job.id, job.revision, (j) => ({ ...j, state: 'completed' }))
+			const at = new Date(now).toISOString()
+			appendHistory(paths, job.id, { v: 1, kind: 'job', at, action: 'completed', by: 'daemon' })
+		}
+		return next
+	}
+
 	/** Record how a run ended, update counters, notify. Returns the new state (already written). */
 	#finalize(
 		job: ScheduleJob,
@@ -1645,7 +1744,6 @@ export class ScheduleDaemon {
 		const at = new Date(now).toISOString()
 		const status: ScheduleRunStatus = result.status === 'running' ? 'interrupted' : result.status
 		this.#running.delete(run.runId)
-		appendRunRecord(paths, job.id, run, result, at)
 		const current = readState(paths, job.id)
 		const failed =
 			status === 'failed' ||
@@ -1655,6 +1753,10 @@ export class ScheduleDaemon {
 			status === 'approval-expired' ||
 			status === 'check-failed' ||
 			status === 'needs-a-person'
+		const retry = failed ? this.#retryAfter(job, run, result, current, now) : undefined
+		appendRunRecord(paths, job.id, run, result, at, retry?.notBefore)
+		// Failing again for the same kind of reason is one failure, already counted and told.
+		const repeated = failed && run.retry !== undefined && result.transient !== undefined
 		// A gate that said not to run is neither a failure nor a success: the
 		// streak is left as it was, and only a gate that cannot start is counted.
 		const skipped = status === 'skipped'
@@ -1669,7 +1771,8 @@ export class ScheduleDaemon {
 			runs: current.counters.runs + (status === 'awaiting-approval' ? 0 : 1),
 			failures: current.counters.failures + (failed ? 1 : 0),
 			failureStreak: failed
-				? current.counters.failureStreak + 1
+				? // A run and its other tries count once toward the automatic pause.
+					current.counters.failureStreak + (run.retry === undefined ? 1 : 0)
 				: status === 'completed'
 					? 0
 					: current.counters.failureStreak,
@@ -1687,6 +1790,7 @@ export class ScheduleDaemon {
 			next = withoutUndefined({
 				...current,
 				counters,
+				retry: undefined,
 				activeRun: withoutUndefined({
 					...run,
 					status: 'awaiting-approval' as const,
@@ -1707,6 +1811,7 @@ export class ScheduleDaemon {
 				...current,
 				counters,
 				activeRun: undefined,
+				retry,
 				quotaHoldUntil: quotaHold,
 				lastRun: withoutUndefined({
 					runId: run.runId,
@@ -1717,11 +1822,13 @@ export class ScheduleDaemon {
 					refusedCalls: result.refusedCalls?.count,
 					failedCalls: result.failedCalls?.count,
 					reason: skipped ? result.reason : undefined,
+					retry: run.retry,
+					repeat: repeated ? (true as const) : undefined,
 				}),
 			})
 		}
 		// A skipped run has nothing to deliver to a source conversation.
-		if ((run.delivery && !skipped) || result.scriptReport?.nextState !== undefined) {
+		if ((run.delivery && !skipped && !repeated) || result.scriptReport?.nextState !== undefined) {
 			const snapshot: ScheduleRunResult = {
 				...result,
 				status,
@@ -1757,7 +1864,7 @@ export class ScheduleDaemon {
 			} else if (incident?.signature.startsWith('skipped:')) {
 				incident = undefined
 			}
-		} else if (failed && status !== 'approval-expired') {
+		} else if (failed && status !== 'approval-expired' && !repeated) {
 			const signature = failureSignature(status, result.reason)
 			if (incident?.signature !== signature) {
 				tell =
@@ -1781,7 +1888,13 @@ export class ScheduleDaemon {
 		// A one-time job that ran for its time is complete, switched off meanwhile or not: its one
 		// time is used, so there is nothing a resume could bring back. One given a new, later time
 		// while the run went keeps that time.
-		if (job.schedule.kind === 'at' && status !== 'awaiting-approval' && run.trigger !== 'manual') {
+		// One owed another try is complete only when the tries are over.
+		if (
+			job.schedule.kind === 'at' &&
+			status !== 'awaiting-approval' &&
+			run.trigger !== 'manual' &&
+			!retry
+		) {
 			const latest = readJob(paths, job.id)
 			if (
 				latest &&
@@ -1797,7 +1910,7 @@ export class ScheduleDaemon {
 		// A failing job pauses itself rather than failing every tick forever.
 		const pauseAfter = job.failurePolicy.pauseAfterFailures
 		let autoPaused = false
-		if (failed && pauseAfter > 0 && counters.failureStreak >= pauseAfter) {
+		if (failed && !retry && pauseAfter > 0 && counters.failureStreak >= pauseAfter) {
 			const latest = readJob(paths, job.id)
 			if (latest && latest.state === 'active') {
 				updateJob(paths, job.id, latest.revision, (j) => ({
@@ -1825,6 +1938,7 @@ export class ScheduleDaemon {
 					at: new Date(now),
 					...(summary ? { summary } : {}),
 					...(result.refusedCalls ? { refused: result.refusedCalls } : {}),
+					...(retry ? { retryAt: new Date(retry.notBefore) } : {}),
 					...((tell === 'check-failed' || tell === 'needs-a-person') && result.reason
 						? { reason: result.reason }
 						: {}),
@@ -1960,12 +2074,20 @@ export class ScheduleDaemon {
 				status: 'running' as const,
 				noSessionGraceMs: noSessionStartGraceMs(latest),
 				delivery: latest.delivery,
+				retry: entry.manual ? undefined : queued?.retry,
+				retryOf: entry.manual ? undefined : queued?.retryOf,
 				delayedMs: delayedMs >= 1_000 ? delayedMs : undefined,
 				delayReason: delayedMs >= 1_000 ? (delayReason ?? 'concurrency-cap') : undefined,
 			})
 			writeState(
 				paths,
-				withoutUndefined({ ...readState(paths, job.id), queued: undefined, activeRun: run }),
+				withoutUndefined({
+					...readState(paths, job.id),
+					queued: undefined,
+					// A run of any kind takes the place of a try still waiting.
+					retry: undefined,
+					activeRun: run,
+				}),
 			)
 			appendHistory(paths, job.id, {
 				v: 1,
@@ -1976,6 +2098,7 @@ export class ScheduleDaemon {
 				trigger,
 				...(run.scheduledFor ? { scheduledFor: run.scheduledFor } : {}),
 				startedAt: run.startedAt,
+				...(run.retry ? { retry: run.retry } : {}),
 				...(run.delayedMs
 					? { delayedMs: run.delayedMs, delayReason: run.delayReason ?? 'concurrency-cap' }
 					: {}),
@@ -2141,6 +2264,7 @@ export function appendRunRecord(
 	run: ActiveRun,
 	result: ScheduleRunResult,
 	at: string,
+	retryAt?: string,
 ): void {
 	const status: ScheduleRunStatus = result.status === 'running' ? 'interrupted' : result.status
 	appendHistory(paths, jobId, {
@@ -2157,6 +2281,8 @@ export function appendRunRecord(
 		...(run.scheduledFor ? { scheduledFor: run.scheduledFor } : {}),
 		startedAt: run.startedAt,
 		...(status === 'awaiting-approval' ? {} : { endedAt: result.endedAt ?? at }),
+		...(run.retry ? { retry: run.retry } : {}),
+		...(retryAt ? { retryAt } : {}),
 		...(run.delayedMs
 			? { delayedMs: run.delayedMs, delayReason: run.delayReason ?? 'concurrency-cap' }
 			: {}),

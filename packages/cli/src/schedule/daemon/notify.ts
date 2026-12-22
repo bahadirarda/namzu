@@ -74,6 +74,8 @@ export function noticeText(
 		 * where the job asked for its summary; otherwise `show` says why.
 		 */
 		readonly reason?: string
+		/** For a run that did nothing: when it is tried again. */
+		readonly retryAt?: Date
 	},
 ): { title: string; body: string } {
 	const title = `namzu: ${job.name}`
@@ -103,7 +105,12 @@ export function noticeText(
 			return { title, body: fit(`${head}${said}${summary}`, `${head}${said}`) }
 		}
 		case 'failed':
-			return { title, body: `failed at ${when}${summary}` }
+			return {
+				title,
+				body: extra.retryAt
+					? `failed at ${when}; trying again at ${clock(extra.retryAt)}${summary}`
+					: `failed at ${when}${summary}`,
+			}
 		case 'check-failed': {
 			if (!job.notify.includeSummary || !extra.reason) {
 				return {
@@ -149,7 +156,9 @@ export function noticeText(
 		case 'blocked-config':
 			return {
 				title,
-				body: `could not start at ${when}: check it with namzu schedule show ${job.name}`,
+				body: extra.retryAt
+					? `could not start at ${when}; trying again at ${clock(extra.retryAt)}`
+					: `could not start at ${when}: check it with namzu schedule show ${job.name}`,
 			}
 		case 'awaiting-approval': {
 			if (extra.handoff) {

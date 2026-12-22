@@ -35,6 +35,10 @@ export interface ScheduleLastRunAnswer {
 	refusedCalls?: number
 	failedCalls?: number
 	reason?: string
+	/** Which another try it was; absent for a first try. */
+	retry?: number
+	/** A retry that failed the same way as before: nothing new to tell. */
+	repeat?: true
 }
 
 /** What keeps a task that is switched on from doing its work. */
@@ -69,6 +73,8 @@ export interface ScheduleJobSummaryAnswer {
 	activeRun?: { status: 'running' | 'awaiting-approval'; sessionId?: string; handoff?: string }
 	/** This task is switched off or finished and Run now still starts it. */
 	runsByHand?: true
+	/** When a run that failed before it did anything is tried again. */
+	retryAt?: string
 }
 
 export interface ScheduleProblemAnswer {
@@ -138,6 +144,9 @@ export type ScheduleHistoryEntryAnswer =
 			failedCalls?: number
 			skipKind?: string
 			handedBack?: string
+			/** Which another try a run is, and when the next one was set after it failed. */
+			retry?: number
+			retryAt?: string
 	  }
 	| { kind: 'skip'; at: string; count: number; reason: string }
 	| { kind: 'missed'; at: string; count: number; reason: string }
@@ -322,6 +331,7 @@ function readLastRun(value: unknown): ScheduleLastRunAnswer | undefined {
 	const refused = count(r.refusedCalls)
 	const failed = count(r.failedCalls)
 	const reason = text(r.reason, 500)
+	const retry = count(r.retry, 10)
 	return {
 		runId,
 		status,
@@ -330,6 +340,8 @@ function readLastRun(value: unknown): ScheduleLastRunAnswer | undefined {
 		...(refused ? { refusedCalls: refused } : {}),
 		...(failed ? { failedCalls: failed } : {}),
 		...(reason ? { reason } : {}),
+		...(retry ? { retry } : {}),
+		...(r.repeat === true ? { repeat: true as const } : {}),
 	}
 }
 
@@ -343,6 +355,7 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 		return undefined
 	const folder = text(r.folder, 1_024)
 	const next = isoTime(r.nextFireAt)
+	const retryAt = isoTime(r.retryAt)
 	const last = readLastRun(r.lastRun)
 	const active = record(r.activeRun)
 	const activeStatus =
@@ -389,6 +402,7 @@ function readSummary(value: unknown): ScheduleJobSummaryAnswer | undefined {
 				}
 			: {}),
 		...(next ? { nextFireAt: next } : {}),
+		...(retryAt ? { retryAt } : {}),
 		...(last ? { lastRun: last } : {}),
 		...(activeStatus
 			? {
@@ -568,6 +582,8 @@ function readEntry(value: unknown): ScheduleHistoryEntryAnswer | undefined {
 		const failed = count(e.failedCalls)
 		const skipKind = text(e.skipKind, 40)
 		const handedBack = text(e.handedBack, 300)
+		const retry = count(e.retry, 10)
+		const retryAt = isoTime(e.retryAt)
 		return {
 			kind: 'run',
 			at,
@@ -584,6 +600,8 @@ function readEntry(value: unknown): ScheduleHistoryEntryAnswer | undefined {
 			...(failed ? { failedCalls: failed } : {}),
 			...(skipKind ? { skipKind } : {}),
 			...(handedBack ? { handedBack } : {}),
+			...(retry ? { retry } : {}),
+			...(retryAt ? { retryAt } : {}),
 		}
 	}
 	if (e.kind === 'skip' || e.kind === 'missed') {

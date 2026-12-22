@@ -72,6 +72,10 @@ export interface ScheduleLastRunAnswer {
 	refusedCalls?: number
 	failedCalls?: number
 	reason?: string
+	/** Which another try it was; absent for a first try. */
+	retry?: number
+	/** A retry that failed the same way as before: nothing new to tell. */
+	repeat?: true
 }
 
 export interface ScheduleJobSummaryAnswer {
@@ -96,6 +100,8 @@ export interface ScheduleJobSummaryAnswer {
 	activeRun?: { status: 'running' | 'awaiting-approval'; sessionId?: string; handoff?: string }
 	/** This task is switched off or finished and Run now still starts it. */
 	runsByHand?: true
+	/** When a run that failed before it did anything is tried again. */
+	retryAt?: string
 }
 
 /** What keeps a task that is switched on from doing its work. */
@@ -220,6 +226,9 @@ export type ScheduleHistoryEntryAnswer =
 			failedCalls?: number
 			skipKind?: string
 			handedBack?: string
+			/** Which another try a run is, and when the next one was set after it failed. */
+			retry?: number
+			retryAt?: string
 	  }
 	| { kind: 'skip'; at: string; count: number; reason: string }
 	| { kind: 'missed'; at: string; count: number; reason: string }
@@ -314,6 +323,8 @@ function lastRunOf(state: ScheduleJobState): ScheduleLastRunAnswer | undefined {
 		...(run.refusedCalls ? { refusedCalls: run.refusedCalls } : {}),
 		...(run.failedCalls ? { failedCalls: run.failedCalls } : {}),
 		...(run.reason ? { reason: line(withoutCommands(run.reason), 500) } : {}),
+		...(run.retry ? { retry: run.retry } : {}),
+		...(run.repeat ? { repeat: true as const } : {}),
 	}
 }
 
@@ -398,6 +409,7 @@ function summaryOf(
 			awaitingApproval: job.notify.awaitingApproval,
 		},
 		...(next ? { nextFireAt: next } : {}),
+		...(job.state === 'active' && state.retry ? { retryAt: state.retry.notBefore } : {}),
 		...(last ? { lastRun: last } : {}),
 		...(active
 			? {
@@ -581,6 +593,8 @@ function entryOf(record: ScheduleHistoryRecord): ScheduleHistoryEntryAnswer {
 				...(record.failedCalls ? { failedCalls: record.failedCalls.count } : {}),
 				...(record.skipKind ? { skipKind: record.skipKind } : {}),
 				...(record.handedBack ? { handedBack: line(record.handedBack.blocker, 300) } : {}),
+				...(record.retry ? { retry: record.retry } : {}),
+				...(record.retryAt ? { retryAt: record.retryAt } : {}),
 			}
 		case 'skip':
 			return { kind: 'skip', at: record.at, count: record.count, reason: line(record.reason, 300) }

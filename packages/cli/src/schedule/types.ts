@@ -362,6 +362,10 @@ export interface ActiveRun {
 	/** Pinned at dispatch: a script has no session lease during its script phase. */
 	readonly noSessionGraceMs?: number
 	readonly status: 'running' | 'awaiting-approval'
+	/** Which another try this run is (1, 2 or 3); absent for a first try. */
+	readonly retry?: number
+	/** For another try: the occurrence key of the run first tried. */
+	readonly retryOf?: string
 	/** Source binding captured at dispatch, so later edits do not redirect this run. */
 	readonly delivery?: NonNullable<ScheduleJob['delivery']>
 	readonly sessionId?: string
@@ -400,6 +404,27 @@ export interface ScheduleRunAnswer {
 	readonly parkedAt?: string
 }
 
+/** Why a run that did nothing failed, when trying again may succeed. */
+export type ScheduleTransientFailure = 'sign-in' | 'network' | 'tool-server' | 'provider'
+
+/**
+ * Another try owed after a run that failed before it did anything. An older
+ * Namzu keeps it without acting on it, so it is checked against `after`.
+ */
+export interface ScheduleRetry {
+	readonly attempt: number
+	readonly notBefore: string
+	/** The occurrence key and time of the run first tried. */
+	readonly key: string
+	readonly scheduledFor?: string
+	readonly trigger: ScheduleRunTrigger
+	/** When the run first tried began: a one-time job's time was used by it. */
+	readonly since: string
+	/** The run that failed last; another run since means the try is no longer owed. */
+	readonly after: string
+	readonly revision: number
+}
+
 export interface ScheduleJobState {
 	readonly v: 1
 	readonly kind: 'schedule-state'
@@ -413,6 +438,9 @@ export interface ScheduleJobState {
 		readonly scheduledFor: string
 		readonly trigger: ScheduleRunTrigger
 		readonly queuedAt: string
+		/** Another try of a run that failed before it did anything (see `ActiveRun`). */
+		readonly retry?: number
+		readonly retryOf?: string
 	}
 	readonly activeRun?: ActiveRun
 	/** Finalized runs awaiting source delivery and/or a durable script-state commit. */
@@ -432,7 +460,13 @@ export interface ScheduleJobState {
 		readonly failedCalls?: number
 		/** For a `skipped` run: why, in plain words. */
 		readonly reason?: string
+		/** Which another try it was; absent for a first try. */
+		readonly retry?: number
+		/** A retry that failed the same passing way: the failure was already told. */
+		readonly repeat?: true
 	}
+	/** Another try waiting for its time. */
+	readonly retry?: ScheduleRetry
 	readonly counters: {
 		readonly runs: number
 		readonly failures: number
@@ -509,6 +543,9 @@ export type ScheduleHistoryRecord =
 			readonly delayReason?: 'concurrency-cap' | 'folder-busy'
 			readonly sessionId?: string
 			readonly status: ScheduleRunStatus
+			/** Which another try this run is, and when the next one is due after it failed. */
+			readonly retry?: number
+			readonly retryAt?: string
 			readonly reason?: string
 			readonly exitCode?: number
 			readonly summary?: string
@@ -616,6 +653,8 @@ export interface ScheduleRunResult {
 	readonly handoff?: { readonly reason: string }
 	/** An answered park that could not be carried on; the run still waits, and this says why. */
 	readonly resumeBlocked?: string
+	/** Set on a failure that came before any tool call and may not come again. */
+	readonly transient?: ScheduleTransientFailure
 	readonly credentialSource?: string
 	readonly warnings?: readonly string[]
 	/**

@@ -42,9 +42,13 @@ export function timingLine(options: {
 	readonly scheduledFor?: string
 	readonly startedAt?: string
 	readonly tz?: string
+	/** This is another try of a run that failed before it did anything. */
+	readonly retry?: boolean
 }): string | undefined {
 	if (options.trigger === 'manual')
 		return 'A person started this run by hand, outside its schedule. Do the task as of now.'
+	if (options.retry)
+		return 'An earlier attempt at this run failed before it did anything; this is another try. Do the task as of now.'
 	if (options.trigger === 'event' || !options.scheduledFor || !options.startedAt || !options.tz)
 		return undefined
 	const due = new Date(options.scheduledFor)
@@ -66,6 +70,7 @@ export function unattendedNote(
 		readonly trigger?: ScheduleRunTrigger
 		readonly scheduledFor?: string
 		readonly startedAt?: string
+		readonly retry?: boolean
 		/**
 		 * `script+agent` only: the wake-gate's `context`, already revealed and
 		 * capped. Appended as its own clearly labelled, untrusted block —

@@ -108,6 +108,7 @@ import {
 	type ScheduleRunResult,
 	type ScheduleRunStatus,
 	type ScheduleRunTrigger,
+	type ScheduleTransientFailure,
 	runResultVersion,
 } from '../types.js'
 import { readWatchEvent, watchEventNote } from '../watch/event.js'
@@ -281,6 +282,25 @@ export interface FireDependencies {
  * codes follow `exec`: 0 completed or parked, 1 failed, 64 usage, 75 the
  * provider stayed unavailable, 77 the folder is not trusted for this job.
  */
+/** The kind of passing trouble a failed or paused turn met; undefined when trying again is no use. */
+function passingCause(
+	event: Extract<AgentEvent, { kind: 'paused' | 'error' }>,
+): ScheduleTransientFailure | undefined {
+	switch (event.providerError?.kind) {
+		case 'network':
+			return 'network'
+		case 'auth':
+			return 'sign-in'
+		case 'server':
+		case 'throttle':
+			return 'provider'
+		case undefined:
+			return event.failure?.retryable === true ? 'provider' : undefined
+		default:
+			return undefined
+	}
+}
+
 export async function runFire(
 	ctx: CommandContext,
 	paths: SchedulePaths,
@@ -371,6 +391,14 @@ async function fireRun(
 	}
 	const refused = (reason: string, exitCode = 1): number =>
 		finish('blocked-config', exitCode, { reason })
+	// Nothing of the run has happened yet and the cause may pass: the scheduler tries again.
+	const unreachable = (
+		reason: string,
+		transient: ScheduleTransientFailure,
+	): number | Promise<number> =>
+		resuming
+			? stillWaits(reason)
+			: finish('blocked-config', 1, { reason, ...(scriptOutput ? {} : { transient }) })
 	// A run that waited and cannot go on now keeps waiting and says why, unless
 	// nobody answered it: then it is stopped, as nothing else would end the wait.
 	const stillWaits = async (reason: string): Promise<number> => {
@@ -565,6 +593,11 @@ async function fireRun(
 	}
 	if (!model) return blocked('an agent job has no model; edit the job and confirm it again')
 
+	// Another try is marked in the scheduler's record of this run, which names the run first tried.
+	const recorded = readState(paths, job.id).activeRun
+	const retrying = recorded?.runId === args.runId && recorded.retry ? recorded : undefined
+	const occurrence = retrying?.retryOf ?? args.key
+
 	// ── a watch's run: the update it was started for, read from the file the
 	// daemon wrote, never from anything the run is handed on its command line. ──
 	let watchEvent: string | undefined
@@ -572,7 +605,7 @@ async function fireRun(
 		if (runKind !== 'agent' || !job.watch) return blocked('a watch only applies to an agent job')
 		if (args.trigger === 'event') {
 			const spec = job.schedule
-			const record = readWatchEvent(paths, job.id, args.key)
+			const record = readWatchEvent(paths, job.id, occurrence)
 			if (!record || record.server !== spec.server || record.uri !== spec.uri) {
 				return blocked('the update this run was started for is missing or is for another resource')
 			}
@@ -586,7 +619,7 @@ async function fireRun(
 
 	// A run carried on is shown the same update again; a missing one does not stop it.
 	if (resuming && args.trigger === 'event') {
-		const record = readWatchEvent(paths, job.id, args.key)
+		const record = readWatchEvent(paths, job.id, occurrence)
 		if (record) watchEvent = watchEventNote(record)
 	}
 
@@ -694,8 +727,9 @@ async function fireRun(
 	const probe = await agent.probeAgentSession({ env: discoveryEnv })
 	const detected = probe.detected.find((d) => d.entry.id === model.provider)
 	if (!detected) {
-		return blocked(
+		return unreachable(
 			`no credential for ${model.provider} in the scheduler’s environment; run namzu auth login, or put the key in ${paths.daemonEnv}`,
+			'sign-in',
 		)
 	}
 	const source = credentialSource(detected.source as { kind: string })
@@ -917,12 +951,13 @@ async function fireRun(
 	}
 	if (!session.hasProvider) {
 		await closeAll()
-		return blocked(session.errorHint ?? 'the provider could not be started')
+		return unreachable(session.errorHint ?? 'the provider could not be started', 'provider')
 	}
 	if (session.mcpFailed.length > 0) {
 		await closeAll()
-		return blocked(
+		return unreachable(
 			`tool servers unavailable: ${session.mcpFailed.map((f) => `${f.name} (${f.reason})`).join(', ')}`,
+			'tool-server',
 		)
 	}
 
@@ -962,6 +997,12 @@ async function fireRun(
 	let costUsd: number | undefined
 	let paused: Extract<AgentEvent, { kind: 'paused' }> | null = null
 	let failed: string | null = null
+	// Why the turn failed or paused, and whether any tool was called: a turn that did nothing
+	// and failed for a passing reason is tried again.
+	let cause: ScheduleTransientFailure | undefined
+	let toolCalled = false
+	const transient = (): { readonly transient?: ScheduleTransientFailure } =>
+		cause && !toolCalled && !resuming && !scriptOutput ? { transient: cause } : {}
 	let stopReason: string | undefined
 	let handedBack: HandBack | undefined
 	// The notes a person left for this run, read now and consumed unless sticky. They are
@@ -992,6 +1033,7 @@ async function fireRun(
 	const consume = async (stream: AsyncIterable<AgentEvent>): Promise<void> => {
 		paused = null
 		failed = null
+		cause = undefined
 		for await (const event of stream) {
 			switch (event.kind) {
 				case 'delta':
@@ -1005,9 +1047,11 @@ async function fireRun(
 					paused = event
 					turnId = event.turnId
 					failed = describeTurnInterruption(event)
+					cause = passingCause(event)
 					break
 				case 'error':
 					failed = describeTurnInterruption(event)
+					cause = passingCause(event)
 					break
 				case 'done':
 					if (event.text !== undefined) text = event.text
@@ -1016,12 +1060,14 @@ async function fireRun(
 					if (event.turnId) turnId = event.turnId
 					break
 				case 'tool-start':
+					toolCalled = true
 					log.info('scheduled run tool call', {
 						'namzu.schedule.run_id': args.runId,
 						'namzu.tool.name': event.toolName,
 					})
 					break
 				case 'tool-end':
+					toolCalled = true
 					calls.observe(event)
 					break
 			}
@@ -1043,6 +1089,7 @@ async function fireRun(
 		trigger: args.trigger,
 		...(args.scheduledFor ? { scheduledFor: args.scheduledFor } : {}),
 		startedAt,
+		...(retrying ? { retry: true } : {}),
 		...(wakeGateContext !== undefined ? { wakeGateContext } : {}),
 		...(gateOutput !== undefined ? { gateOutput } : {}),
 		...(watchEvent !== undefined ? { watchEvent } : {}),
@@ -1113,6 +1160,7 @@ async function fireRun(
 				return finish('failed', 75, {
 					reason: `${failed ?? 'the provider paused the turn'}; not resumed: ${decision.reason}`,
 					...(asked !== undefined ? { retryAfterMs: asked } : {}),
+					...transient(),
 				})
 			}
 			waits++
@@ -1162,6 +1210,7 @@ async function fireRun(
 	if (failed)
 		return finish('failed', 1, {
 			reason: failed,
+			...transient(),
 			...(summary ? { summary } : {}),
 			...withUsage,
 		})
