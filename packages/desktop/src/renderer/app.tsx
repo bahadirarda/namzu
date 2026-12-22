@@ -4095,98 +4095,105 @@ export function App({
 	draftHoldsRef.current = (id) =>
 		Boolean(draftsRef.current[id]?.trim()) || attached.get(id).length > 0
 	const bringDraftToFrontRef = useRef<(draftId: string) => Promise<void>>(async () => {})
-	const newConversation = useCallback(async () => {
-		abandonTabRestore()
-		const generation = ++navigation.current
-		setLoading(true)
-		try {
-			let destination = normalConversationProject(
-				projects,
-				projectId,
-				previousNormalProject.current,
-			)
-			if (!destination) {
-				if (!api.openChat) throw new Error('Restart the desktop app to open a normal conversation.')
-				destination = await api.openChat()
-				updateProject(destination)
-			}
-			if (generation !== navigation.current) return
-			if (destination.palId) throw new Error('A normal conversation cannot use a Pal workspace.')
-			previousNormalProject.current = destination.id
-			setProjectId(destination.id)
-			if (destination.trusted && destination.status === 'ready') {
-				// New goes back to the project's draft while it has not been sent, so text typed there waits
-				// through a visit to a past conversation; only a used draft is followed by another one.
-				await catalogueWait.current.whenReady()
+	// `ownBox`: the conversation is made for one line of text, so no draft is returned to, and New
+	// goes on returning to the draft it had.
+	const newConversation = useCallback(
+		async (ownBox?: boolean) => {
+			abandonTabRestore()
+			const generation = ++navigation.current
+			setLoading(true)
+			try {
+				let destination = normalConversationProject(
+					projects,
+					projectId,
+					previousNormalProject.current,
+				)
+				if (!destination) {
+					if (!api.openChat)
+						throw new Error('Restart the desktop app to open a normal conversation.')
+					destination = await api.openChat()
+					updateProject(destination)
+				}
 				if (generation !== navigation.current) return
-				const candidate =
-					projectDrafts.current.get(destination.id) ??
-					emptyProjectConversation(catalogueRows.current.conversations, destination.id)
-				// An empty draft already in front is not left for another empty one; a draft the person
-				// went away from, or one that holds words or files, is the one New returns to.
-				const left = candidate !== sessionIdRef.current || draftHoldsRef.current(candidate ?? '')
-				const reusable = left
-					? reusableProjectDraft({
-							candidate,
-							projectId: destination.id,
-							conversations: catalogueRows.current.conversations,
-							thread: threadsRef.current[candidate ?? ''],
-						})
-					: undefined
-				const kept = reusable
-					? catalogueRows.current.conversations.find((item) => item.id === reusable)
-					: undefined
-				const view = kept ?? (await api.newConversation(destination.id))
-				projectDrafts.current.set(destination.id, view.id)
-				if (!kept) {
-					setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
-					setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
+				if (destination.palId) throw new Error('A normal conversation cannot use a Pal workspace.')
+				previousNormalProject.current = destination.id
+				setProjectId(destination.id)
+				if (destination.trusted && destination.status === 'ready') {
+					// New goes back to the project's draft while it has not been sent, so text typed there waits
+					// through a visit to a past conversation; only a used draft is followed by another one.
+					await catalogueWait.current.whenReady()
+					if (generation !== navigation.current) return
+					const candidate =
+						projectDrafts.current.get(destination.id) ??
+						emptyProjectConversation(catalogueRows.current.conversations, destination.id)
+					// An empty draft already in front is not left for another empty one; a draft the person
+					// went away from, or one that holds words or files, is the one New returns to.
+					const left = candidate !== sessionIdRef.current || draftHoldsRef.current(candidate ?? '')
+					const reusable =
+						left && !ownBox
+							? reusableProjectDraft({
+									candidate,
+									projectId: destination.id,
+									conversations: catalogueRows.current.conversations,
+									thread: threadsRef.current[candidate ?? ''],
+								})
+							: undefined
+					const kept = reusable
+						? catalogueRows.current.conversations.find((item) => item.id === reusable)
+						: undefined
+					const view = kept ?? (await api.newConversation(destination.id))
+					if (!ownBox) projectDrafts.current.set(destination.id, view.id)
+					if (!kept) {
+						setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
+						setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
+					}
+					// A kept draft may be no tab of this pane (another conversation took its place, or the app
+					// restarted): it comes to the front as a tab, which also reads its saved text.
+					if (kept) await bringDraftToFrontRef.current(kept.id)
+					else setOpenTabIds((all) => [...all, view.id])
+					if (generation !== navigation.current) return
+					// With the strip hidden a new conversation takes the place of the one before, as a
+					// sidebar row does; otherwise the old tabs would stay open where nobody can see them.
+					if (!kept && !showTabsRef.current && !destination.palId) {
+						const groupId = context.current.group.id
+						const stale = tabsReplacedOnOpen(
+							view,
+							context.current.group.tabs,
+							catalogueRows.current.conversations,
+						)
+						// A close waits for the operation that asked for it before it holds the pane still, so it
+						// cannot be waited for here. The composer stays off until it has landed instead: it would
+						// otherwise take the first words typed and lose them to the pane being held.
+						retireTabsHeld(stale, groupId)
+					}
+					createdSession.current = view.id
+					setSessionId(view.id)
+					// "New skill" starts here with its request in the box, ready to send.
+					const seed = pendingSeed.current
+					pendingSeed.current = null
+					if (seed) {
+						draftsRef.current[view.id] = seed
+						setDrafts((all) => ({ ...all, [view.id]: seed }))
+						void api.saveDraft(view.id, seed).catch(() => undefined)
+					}
+				} else {
+					pendingSeed.current = null
+					setSessionId('')
 				}
-				// A kept draft may be no tab of this pane (another conversation took its place, or the app
-				// restarted): it comes to the front as a tab, which also reads its saved text.
-				if (kept) await bringDraftToFrontRef.current(kept.id)
-				else setOpenTabIds((all) => [...all, view.id])
-				if (generation !== navigation.current) return
-				// With the strip hidden a new conversation takes the place of the one before, as a
-				// sidebar row does; otherwise the old tabs would stay open where nobody can see them.
-				if (!kept && !showTabsRef.current && !destination.palId) {
-					const groupId = context.current.group.id
-					const stale = tabsReplacedOnOpen(
-						view,
-						context.current.group.tabs,
-						catalogueRows.current.conversations,
-					)
-					// A close waits for the operation that asked for it before it holds the pane still, so it
-					// cannot be waited for here. The composer stays off until it has landed instead: it would
-					// otherwise take the first words typed and lose them to the pane being held.
-					retireTabsHeld(stale, groupId)
-				}
-				createdSession.current = view.id
-				setSessionId(view.id)
-				// "New skill" starts here with its request in the box, ready to send.
-				const seed = pendingSeed.current
-				pendingSeed.current = null
-				if (seed) {
-					draftsRef.current[view.id] = seed
-					setDrafts((all) => ({ ...all, [view.id]: seed }))
-					void api.saveDraft(view.id, seed).catch(() => undefined)
-				}
-			} else {
-				pendingSeed.current = null
-				setSessionId('')
+				setConversationSelection(null)
+				setError('')
+				setPalScreen(undefined)
+				setRailSection(null)
+				setPalsPage(false)
+				setSideOpen(false)
+				setJobsOpen(false)
+				requestAnimationFrame(() => input.current?.focus())
+			} finally {
+				if (generation === navigation.current) setLoading(false)
 			}
-			setConversationSelection(null)
-			setError('')
-			setPalScreen(undefined)
-			setRailSection(null)
-			setPalsPage(false)
-			setSideOpen(false)
-			setJobsOpen(false)
-			requestAnimationFrame(() => input.current?.focus())
-		} finally {
-			if (generation === navigation.current) setLoading(false)
-		}
-	}, [projects, projectId, updateProject, abandonTabRestore, api, retireTabsHeld])
+		},
+		[projects, projectId, updateProject, abandonTabRestore, api, retireTabsHeld],
+	)
 
 	const selectHarness = async (engine: HarnessView['selected']) => {
 		if (
@@ -7906,6 +7913,8 @@ export function App({
 	const [quickEntry, setQuickEntry] = useState<{
 		text: string
 		stage: 'new' | 'creating' | 'fill' | 'send'
+		/** The conversation made for this line; absent when none could be made. */
+		target?: string
 	} | null>(null)
 	const quickQueue = useRef<string[]>([])
 	useUnsavedWork(quickEntry !== null)
@@ -7968,18 +7977,24 @@ export function App({
 		if (quickEntry.stage !== 'creating' && (loading || context.current.frozen)) return
 		if (quickEntry.stage === 'new') {
 			setQuickEntry({ ...quickEntry, stage: 'creating' })
-			void act(newConversation).then(() =>
-				setQuickEntry((current) => (current ? { ...current, stage: 'fill' } : current)),
-			)
+			createdSession.current = undefined
+			void act(() => newConversation(true)).then(() => {
+				const target = createdSession.current
+				setQuickEntry((current) => (current ? { ...current, stage: 'fill', target } : current))
+			})
 		} else if (quickEntry.stage === 'creating') {
 			return
 		} else if (quickEntry.stage === 'fill') {
-			draftsRef.current[draftOwner] = quickEntry.text
-			setDrafts((all) => ({ ...all, [draftOwner]: quickEntry.text }))
+			// Without a conversation of its own the line goes under what the box in front holds, unsent.
+			const target = quickEntry.target ?? draftOwner
+			const before = quickEntry.target ? '' : (draftsRef.current[target] ?? '')
+			const text = before.trim() ? `${before}\n${quickEntry.text}` : quickEntry.text
+			draftsRef.current[target] = text
+			setDrafts((all) => ({ ...all, [target]: text }))
 			// Saved like anything typed here: it stays if it cannot be sent.
-			void api?.saveDraft(draftOwner, quickEntry.text).catch(() => undefined)
-			setQuickEntry({ ...quickEntry, stage: 'send' })
-		} else if (draft === quickEntry.text) {
+			void api?.saveDraft(target, text).catch(() => undefined)
+			setQuickEntry(quickEntry.target ? { ...quickEntry, stage: 'send' } : null)
+		} else if (draftOwner === quickEntry.target && draft === quickEntry.text) {
 			// A new conversation reads its saved choices and attachments for a moment; sending before
 			// that ends would do nothing. Wait for them. When they never come (no model connected, say),
 			// the timer below lets go and the line stays in the box.

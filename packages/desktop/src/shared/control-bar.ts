@@ -78,6 +78,8 @@ export interface ControlBarApi
 	draftPresence(present: boolean, typing?: boolean): void
 	/** The unsent words, to be there when the bar is opened again. */
 	keepDraft?(text: string): void
+	/** Whether the task queue holds a request or one being written; both live only in the bar. */
+	queuePresence?(present: boolean): void
 	close(): void
 	stop(): void
 	resize(height: number): void

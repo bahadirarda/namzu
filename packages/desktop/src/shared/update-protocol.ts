@@ -16,6 +16,8 @@ export type UpdateBlocker =
 	| 'program-update'
 	/** The microphone is on, or the control bar has work or voice under way. */
 	| 'voice-active'
+	/** The control bar holds words that are not sent, or queued requests. */
+	| 'control-bar-unsent'
 	/** A screen recording is running, or waits to be sent or discarded. */
 	| 'recording-open'
 
@@ -111,6 +113,7 @@ export const updateBlockerText: Record<UpdateBlocker, string> = {
 	'terminal-open': 'A terminal you used is still open',
 	'program-update': 'A program is still updating',
 	'voice-active': 'Voice input is on',
+	'control-bar-unsent': 'The control bar holds something not sent',
 	'recording-open': 'A recording is not sent yet',
 }
 

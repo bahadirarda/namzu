@@ -2187,6 +2187,8 @@ async function countScheduledRuns(jobs: readonly ScheduleJobSummaryAnswer[] | nu
 	// A run recorded as working with no scheduler alive is a record nobody has closed yet. Only an
 	// answer can say that: without one the run stays counted, and whose it is stays as last known.
 	if (working > 0) {
+		// Counted before the lookup: a slow answer must not hide a run that was just reported.
+		countRuns(working)
 		// The app's own scheduler counts as much as the background service does.
 		const service = await operator.scheduleService().catch(() => null)
 		if (service) {
@@ -2194,6 +2196,9 @@ async function countScheduledRuns(jobs: readonly ScheduleJobSummaryAnswer[] | nu
 			scheduledRunsOwn = service.status !== 'running'
 		}
 	}
+	countRuns(working)
+}
+function countRuns(working: number): void {
 	if (working === scheduledRunsWorking) return
 	scheduledRunsWorking = working
 	sleepGuard.update()
@@ -5617,6 +5622,7 @@ const updates: UpdateController = new UpdateController({
 			...(controlBarRunning || windows.entries().some(([id]) => voiceInput.has(id))
 				? (['voice-active'] as const)
 				: []),
+			...(working.bar?.unsent ? (['control-bar-unsent'] as const) : []),
 			...(recording.holdsRecording ? (['recording-open'] as const) : []),
 			// Quick Entry saves nothing: it holds while it is open and until a window has its line.
 			...(quickEntryWindow || pendingEntries.hasLines ? (['typing-unsaved'] as const) : []),

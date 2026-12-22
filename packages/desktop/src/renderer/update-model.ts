@@ -83,6 +83,7 @@ const waitingFor: Record<UpdateBlocker, string> = {
 	'terminal-open': 'Restarts when you close the terminals you used',
 	'program-update': 'Restarts when the program update finishes',
 	'voice-active': 'Restarts when voice input ends',
+	'control-bar-unsent': 'Restarts when you send or clear what is in the control bar',
 	'recording-open': 'Restarts when you send or discard the recording',
 }
 const blockerOrder: UpdateBlocker[] = [
@@ -98,6 +99,7 @@ const blockerOrder: UpdateBlocker[] = [
 	'terminal-open',
 	'program-update',
 	'voice-active',
+	'control-bar-unsent',
 	'recording-open',
 ]
 
