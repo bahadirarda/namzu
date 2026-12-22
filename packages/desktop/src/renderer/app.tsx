@@ -10999,14 +10999,14 @@ export function App({
 					<ModelReplacedNotice
 						text={`This task ran on ${activeProviders.runSignedOut.label}, which needs signing in. Sign in again, or choose another model, to continue it.`}
 						onSignIn={() => openSettings('models', 'models')}
-						onSwitch={() => openSettings('models', 'models')}
+						onSwitch={() => setModelMenuRequest((count) => count + 1)}
 					/>
 				)}
 				{replacedNotice && !error && replacedShown && (
 					<ModelReplacedNotice
 						text={replacedNotice.text}
 						onSignIn={() => openSettings('models', 'models')}
-						onSwitch={() => openSettings('models', 'models')}
+						onSwitch={() => setModelMenuRequest((count) => count + 1)}
 						onDismiss={() => {
 							const next = [...replacedDismissed, replacedNotice.key]
 							setReplacedDismissed(next)
