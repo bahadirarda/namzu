@@ -621,6 +621,21 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			: await readFoldedHistory(storage.log)
 		let replacing: TurnBeginDraft['replacing']
 		if (params.replaceFrom && !params.resumeFromCheckpoint) {
+			// Another window or terminal may have written since the host chose the message. This turn
+			// holds the writer lease, so what is read now is what gets replaced.
+			const { readThrough } = params.replaceFrom
+			if (readThrough !== undefined)
+				for await (const { record } of storage.log.read({ mode: 'tolerant' }))
+					if (
+						record.seq > readThrough &&
+						(record.type === 'turn_started' || record.type === 'compaction')
+					)
+						throw new NamzuError({
+							code: 'invalid_config',
+							message:
+								'The conversation went on while you were editing, so the message can’t be replaced. Open the conversation again.',
+							details: { sessionId: params.sessionId },
+						})
 			const from = indexOfReplacedMessage(
 				history.map((entry) => entry.message),
 				params.replaceFrom,

@@ -789,6 +789,9 @@ function isEmptyProviderList(value: unknown): boolean {
 	return Array.isArray(available) && available.length === 0
 }
 
+/** Where the engine's history cuts a message. */
+const HISTORY_TEXT_LIMIT = 32_000
+
 /**
  * The id the engine's log holds for a saved message. A message copied from another conversation has
  * none; the history names it by its place and words instead.
@@ -800,6 +803,8 @@ function loggedId(row: ChatMessage): string | undefined {
 /** The history shows a sent message's files as lines after its words. */
 function matchesSavedPrompt(prompt: ChatMessage, row: ChatMessage): boolean {
 	if (prompt.text === row.text) return true
+	// A reloaded transcript holds only the start of a very long message.
+	if (prompt.text.length >= HISTORY_TEXT_LIMIT && row.text.startsWith(prompt.text)) return true
 	if (!prompt.attachments?.length) return false
 	const typed = splitAttachmentWrapper(row.text, 'fork').text
 	return (
@@ -11106,8 +11111,18 @@ export class Operator {
 			)
 				.join('')
 				.slice(0, 120)
-			const path = resolve(folder, `${file.view.id.slice(0, 8)}-${safe}`)
-			await writeFile(path, file.document as Buffer)
+			const bytes = file.document as Buffer
+			let path = resolve(folder, `${file.view.id.slice(0, 8)}-${safe}`)
+			try {
+				await writeFile(path, bytes, { flag: 'wx' })
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+				// Sent before. A copy changed since is someone's work: it stays, and this goes beside it.
+				if (!bytes.equals(await readFile(path))) {
+					path = resolve(folder, `${randomUUID().slice(0, 8)}-${safe}`)
+					await writeFile(path, bytes, { flag: 'wx' })
+				}
+			}
 			return `${label} (${file.view.mediaType}), saved at ${path}. Read it with the read tool.`
 		} catch (error) {
 			this.diagnostics?.record('ipc_failed', { operation: 'saveDocument', error })
@@ -11307,7 +11322,14 @@ export class Operator {
 		messageId: string,
 		excluding?: string,
 	): Promise<
-		{ row: ChatMessage & { userOrdinal: number }; shortened: boolean; steered: boolean } | undefined
+		| {
+				row: ChatMessage & { userOrdinal: number; whole?: true }
+				shortened: boolean
+				steered: boolean
+				/** A turn Namzu started by itself came after it. */
+				followed: boolean
+		  }
+		| undefined
 	> {
 		const { projection, client, runtimeSessionId } = session
 		const last = projection.messages
@@ -11330,8 +11352,9 @@ export class Operator {
 		const history = (await client.request('namzu/conversations/history', {
 			sessionId: runtimeSessionId,
 			includeForkPositions: true,
+			fullLastPrompt: true,
 		})) as {
-			messages: (ChatMessage & { userOrdinal?: number })[]
+			messages: (ChatMessage & { userOrdinal?: number; whole?: true })[]
 			work?: { shortenings?: { index?: number }[] }
 		}
 		const row = history.messages
@@ -11340,11 +11363,19 @@ export class Operator {
 		if (!row || row.userOrdinal === undefined || !matchesSavedPrompt(last, row)) return undefined
 		if (!messageId.startsWith('live:') && row.messageId && row.messageId !== messageId)
 			return undefined
+		// A message drawn here has no saved id to compare, and a terminal can send the same words
+		// again. One saved after this message's reply had ended is that other one.
+		const ended = entry ? projection.turns[entry.turn]?.endedAt : undefined
+		if (messageId.startsWith('live:') && ended !== undefined && (row.time?.at ?? 0) > ended)
+			return undefined
 		const at = history.messages.indexOf(row)
 		return {
-			row: row as ChatMessage & { userOrdinal: number },
+			row: row as ChatMessage & { userOrdinal: number; whole?: true },
 			shortened: Boolean(history.work?.shortenings?.some((item) => (item.index ?? 0) > at)),
 			steered: opening?.kind === 'message' && opening.index !== index,
+			followed: history.messages
+				.slice(at + 1)
+				.some((message) => message.role === 'user' && message.hidden === true),
 		}
 	}
 	/** The engine took the edited message: the exchange it replaced leaves the transcript. */
@@ -12493,10 +12524,12 @@ export class Operator {
 			let replaced: { ordinal: number; content: string; messageId?: string } | undefined
 			if (item.replaces) {
 				const exchange = await preparing.step(this.lastExchange(session, item.replaces, messageId))
-				if (!exchange)
+				if (!exchange || exchange.followed)
 					throw Object.assign(
 						new ExpectedHostAnswer(
-							'The message you were editing has changed. Cancel the edit to send this as a new one.',
+							exchange
+								? 'Namzu went on by itself after that reply. Cancel the edit to send this as a new message.'
+								: 'The message you were editing has changed. Cancel the edit to send this as a new one.',
 						),
 						{ notSent: true },
 					)
@@ -13257,9 +13290,14 @@ export class Operator {
 		const exchange = await this.lastExchange(session, messageId).catch(() => undefined)
 		const kept = this.lastSent.get(sessionId)
 		const sent = kept?.messageId === messageId ? kept : undefined
+		const whole = exchange?.row.whole === true
+		if (!sent && !whole && (exchange?.row.text ?? last.text).length >= HISTORY_TEXT_LIMIT)
+			throw new ExpectedHostAnswer(
+				'Only the start of this message can be read back, so it can’t be edited. Write it as a new message.',
+			)
 		const restored = sent
 			? { text: last.text, files: sent.files, missing: [] as string[] }
-			: await this.savedFiles(session, last, exchange?.row.text)
+			: await this.savedFiles(session, last, exchange?.row.text, whole)
 		busy()
 		if (this.lastUserMessage(session).messageId !== messageId)
 			throw new ExpectedHostAnswer('Only your last message can be edited.')
@@ -13285,7 +13323,11 @@ export class Operator {
 			attachments: this.attachments(sessionId),
 			...(sent?.pasted?.length ? { pasted: sent.pasted } : {}),
 			replaces: Boolean(
-				this.canReplace(session) && exchange && !exchange.shortened && !exchange.steered,
+				this.canReplace(session) &&
+					exchange &&
+					!exchange.shortened &&
+					!exchange.steered &&
+					!exchange.followed,
 			),
 			...(restored.missing.length ? { missing: restored.missing } : {}),
 		}
@@ -13298,14 +13340,22 @@ export class Operator {
 		session: Conversation,
 		message: ChatMessage,
 		content: string | undefined,
+		/** `content` is the whole prompt, however long. */
+		whole: boolean,
 	): Promise<{ text: string; files: OwnedAttachment[]; missing: string[] }> {
 		const sessionId = session.view.id
 		const files: OwnedAttachment[] = []
 		const missing: string[] = []
 		const views = [...(message.attachments ?? [])]
 		const named = attachedDocuments(content ?? '').documents
-		// A reloaded message shows a document as its line of the prompt, not as a chip.
-		const text = attachedDocuments(message.text).text.trim()
+		// A reloaded message shows a document as its line of the prompt, not as a chip, and holds only
+		// the start of a very long one.
+		const typed =
+			whole && content ? splitAttachmentWrapper(content, 'edit') : { text: message.text }
+		const text = attachedDocuments(typed.text).text.trim()
+		if ('attachments' in typed)
+			for (const view of typed.attachments)
+				if (view.kind === 'text' && !views.some((item) => item.name === view.name)) views.push(view)
 		for (const document of named)
 			if (!views.some((view) => view.name === document.name))
 				views.push({
@@ -13317,7 +13367,9 @@ export class Operator {
 				})
 		// The history cuts a very long prompt, and a cut file is not the file.
 		const bodies =
-			content && content.length < 32_000 ? attachedTexts(attachedDocuments(content).text) : []
+			content && (whole || content.length < HISTORY_TEXT_LIMIT)
+				? attachedTexts(attachedDocuments(content).text)
+				: []
 		const saved = resolve(this.project(session.view.projectId).view.path, '.namzu', 'attachments')
 		for (const view of views) {
 			const held = this.attachmentFiles.get(view.id)

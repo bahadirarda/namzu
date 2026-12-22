@@ -3055,12 +3055,14 @@ export function createCliAcpRuntime(
 				// A message that replaces the last one starts from the conversation before it.
 				let history = cached as Message[]
 				const replaced = replaces as ReplacedUserMessage | undefined
+				let replaceFrom: ReplacedUserMessage | undefined
 				if (replaced) {
 					if (record.ownedPal || standalone || repeatFailed || woken !== undefined || overviewFirst)
 						throw new Error('This message can’t be replaced here.')
 					if (!record.conversations) throw new Error('This conversation can’t be changed here.')
 					const saved = await loadConversationSnapshot(record.conversations, asSessionId(sessionId))
 					history = historyBeforeReplaced(saved.messages, saved.records, replaced)
+					replaceFrom = { ...replaced, readThrough: saved.records.at(-1)?.seq }
 				}
 				// When the person sent it, and how long after their last message.
 				const timeNote = messageTimeNote({
@@ -3194,7 +3196,7 @@ export function createCliAcpRuntime(
 					...record.turnOptions,
 					...(panelScope ? { onlyTools: panelScope, permissionMode: 'prompt' as const } : {}),
 					...(livePoint ? { livePoint, refusalFallback: 'off' as const } : {}),
-					...(replaced ? { replaceFrom: replaced } : {}),
+					...(replaceFrom ? { replaceFrom } : {}),
 					// The composer's own choice for this conversation wins over the saved one, and is
 					// never sent while dynamic workflows are off.
 					...(record.workflowsOff || livePoint

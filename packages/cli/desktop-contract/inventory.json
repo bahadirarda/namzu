@@ -884,7 +884,7 @@
       "decisions",
       "tools[].asked"
     ],
-    "namzu/conversations/history.messages[]": ["textParts"],
+    "namzu/conversations/history.messages[]": ["textParts", "whole"],
     "session/update.tool_call": ["skipped"],
     "session/prompt": ["notSent"]
   },

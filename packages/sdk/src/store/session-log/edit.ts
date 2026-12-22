@@ -22,6 +22,11 @@ export interface ReplacedUserMessage {
 	readonly messageId?: MessageId
 	/** Its text, compared when there is no id. */
 	readonly content: string
+	/**
+	 * The `seq` of the newest log record the host had read when it chose this message. A turn or a
+	 * shortening written after it refuses the replacement, which would otherwise take that with it.
+	 */
+	readonly readThrough?: number
 }
 
 /** Where the named user message stands in `messages`, or -1 when it is not there. */
@@ -51,12 +56,14 @@ export function turnsReplacedByEdits(records: Iterable<SessionRecord>): Readonly
 	const started: { turnId: TurnId; seq: number }[] = []
 	const startSeq = new Map<TurnId, number>()
 	const turnOfMessage = new Map<string, TurnId>()
+	const promptOf = new Map<TurnId, string>()
 	// A shortening before the edit holds earlier turns in its summary: they were not replaced.
 	let shortenedAt = 0
 	for (const record of records) {
 		if (record.type === 'turn_started') {
 			started.push({ turnId: record.turnId, seq: record.seq })
 			startSeq.set(record.turnId, record.seq)
+			if (record.userMessageId) promptOf.set(record.turnId, record.userMessageId)
 		} else if (record.type === 'message') {
 			if (record.turnId && !turnOfMessage.has(record.messageId))
 				turnOfMessage.set(record.messageId, record.turnId)
@@ -66,8 +73,13 @@ export function turnsReplacedByEdits(records: Iterable<SessionRecord>): Readonly
 				continue
 			}
 			let kept = shortenedAt
-			for (const id of record.keptMessageIds) {
+			const keptIds = new Set<string>(record.keptMessageIds)
+			for (const id of keptIds) {
 				const turnId = turnOfMessage.get(id)
+				// A turn is kept by its own prompt. What it recorded beside it, such as the project's
+				// instructions, stays on in the conversation after the prompt was replaced.
+				const prompt = turnId === undefined ? undefined : promptOf.get(turnId)
+				if (prompt !== undefined && !keptIds.has(prompt)) continue
 				const seq = turnId === undefined ? undefined : startSeq.get(turnId)
 				if (seq !== undefined && seq > kept) kept = seq
 			}

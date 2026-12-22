@@ -29,6 +29,16 @@ export function historyBeforeReplaced(
 	if (at < 0) throw new Error('The message to replace has changed. Open the conversation again.')
 	if (messages.slice(at + 1).some(fromPerson))
 		throw new Error('Only the last message you sent can be replaced.')
+	// A report or another turn Namzu started by itself is work of its own, not part of the reply.
+	const starters = new Set(
+		records.flatMap((record) =>
+			record.type === 'turn_started' && record.userMessageId ? [record.userMessageId] : [],
+		),
+	)
+	if (messages.slice(at + 1).some((message) => message.id && starters.has(message.id)))
+		throw new Error(
+			'Namzu went on by itself after that reply, so it can’t be replaced. Cancel the edit to send this as a new message.',
+		)
 	const id = messages[at]?.id
 	if (
 		id !== undefined &&

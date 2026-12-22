@@ -2658,11 +2658,20 @@ export function createDesktopHostExtensions(
 					stopReason?: 'cancelled'
 					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
 					citations?: Citation[]
+					whole?: true
 				}[] = []
+				let lastPromptSeen = false
 				for (const message of shown.slice(-200).reverse()) {
 					if (remaining <= 0) break
 					const content = typeof message.content === 'string' ? message.content : '[Media message]'
-					const value = content.slice(0, Math.min(32_000, remaining))
+					// Asked for by an edit: cut, the person's last message would be saved without its end.
+					const whole =
+						params.fullLastPrompt === true &&
+						!lastPromptSeen &&
+						message.role === 'user' &&
+						!message.hidden
+					if (whole) lastPromptSeen = true
+					const value = whole ? content : content.slice(0, Math.min(32_000, remaining))
 					partial ||= value.length < content.length
 					// The parts hold more than the selected answer and are sent only whole.
 					let textParts = message.textParts
@@ -2682,6 +2691,7 @@ export function createDesktopHostExtensions(
 							: {}),
 						role: message.role as 'user' | 'assistant',
 						text: value,
+						...(whole ? { whole: true as const } : {}),
 						...(message.hidden ? { hidden: true as const } : {}),
 						...(message.userOrdinal !== undefined ? { userOrdinal: message.userOrdinal } : {}),
 						...(message.phase ? { phase: message.phase } : {}),
