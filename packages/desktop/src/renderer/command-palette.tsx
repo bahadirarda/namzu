@@ -19,6 +19,8 @@ export interface CommandPaletteItem {
 	keywords?: readonly string[]
 	icon?: ReactNode
 	meta?: string
+	/** Shown instead of `meta` when only what was said matched: it adds when. */
+	foundMeta?: string
 	/** Chords work while open; the application registers global shortcuts. */
 	shortcut?: readonly string[]
 	disabled?: boolean
@@ -161,11 +163,11 @@ function CommandResults({
 	const groups = new Map<string, CommandPaletteItem[]>()
 	for (const item of [
 		...offered.filter((item) => !saidOnly(item)),
-		...offered
-			.filter(saidOnly)
-			.map((item) =>
-				item.group === 'Archived' ? item : { ...item, group: 'Found in conversations' },
-			),
+		...offered.filter(saidOnly).map((item) => ({
+			...item,
+			meta: item.foundMeta ?? item.meta,
+			group: item.group === 'Archived' ? item.group : 'Found in conversations',
+		})),
 	]) {
 		const members = groups.get(item.group)
 		if (members) members.push(item)

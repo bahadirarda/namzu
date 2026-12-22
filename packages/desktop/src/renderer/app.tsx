@@ -8662,6 +8662,17 @@ export function App({
 			atRest: index < RECENT_PALETTE_CONVERSATIONS,
 		})),
 	]
+	/** "Project · Sep 3", with the year once it is not this one. */
+	const placeAndDay = (place: string | undefined, updatedAt: string) => {
+		const changed = Date.parse(updatedAt)
+		if (!Number.isFinite(changed)) return place
+		const day = new Date(changed).toLocaleDateString(undefined, {
+			month: 'short',
+			day: 'numeric',
+			year: new Date(changed).getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+		})
+		return place ? `${place} · ${day}` : day
+	}
 	const indexedSearchItems = (conversationSearch.matches?.hits ?? []).flatMap(
 		(hit): CommandPaletteItem[] => {
 			const owner = projects.find((item) => item.id === hit.projectId)
@@ -8678,22 +8689,12 @@ export function App({
 				title: hit.title ?? 'Conversation',
 				updatedAt: hit.updatedAt ?? '',
 			}
-			const changed = Date.parse(target.updatedAt)
 			return [
 				{
 					id: `${hit.archived ? 'archived' : 'conversation'}:${target.id}`,
 					// An older engine sends no name; what matched is then all there is to show.
 					label: view?.title ?? hit.title ?? hit.excerpt,
-					meta: Number.isFinite(changed)
-						? `${owner.name} · ${new Date(changed).toLocaleDateString(undefined, {
-								month: 'short',
-								day: 'numeric',
-								year:
-									new Date(changed).getFullYear() === new Date().getFullYear()
-										? undefined
-										: 'numeric',
-							})}`
-						: owner.name,
+					meta: placeAndDay(owner.name, target.updatedAt),
 					keywords: [owner.name],
 					group: hit.archived ? 'Archived' : 'Found in conversations',
 					onAction: () =>
@@ -8760,6 +8761,7 @@ export function App({
 				group,
 				atRest,
 				meta: owner?.name,
+				foundMeta: placeAndDay(owner?.name, view.updatedAt),
 				keywords: [owner?.name ?? '', view.id],
 				disabled: !owner?.trusted || owner.status !== 'ready',
 				onAction: () => void act(() => openConversation(view)),
