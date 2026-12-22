@@ -9,15 +9,20 @@
  * pass the authorization gate, and it does not enter the sandbox. That is
  * the point: the operator is not a tool call.
  *
- * Bounded all the same. A command that does not end within the cap is
- * killed with its process group, and output is cut at a size the
- * transcript can hold.
+ * It has no time limit, as in a terminal: it ends by itself or when the person
+ * stops it, and then its whole process group goes. The transcript and the
+ * conversation keep the END of long output; the whole of it is in a file, up to
+ * the shell runner's file limit, past which the command is stopped.
  */
 
 import { execHostShell, hostCommandShell } from '@namzu/sdk'
 
-export const SHELL_ESCAPE_TIMEOUT_MS = 60_000
 export const SHELL_ESCAPE_MAX_OUTPUT_CHARS = 20_000
+/**
+ * Past this many bytes the whole output is written to a file too. Below what the
+ * conversation's record keeps, so whatever is cut anywhere is in that file.
+ */
+const SHELL_ESCAPE_FILE_BYTES = 6_000
 
 export interface ShellEscapeResult {
 	readonly output: string
@@ -27,6 +32,10 @@ export interface ShellEscapeResult {
 	readonly durationMs: number
 	/** The operator stopped it (the signal fired); nothing about it is worth a turn. */
 	readonly interrupted?: boolean
+	/** It was stopped because it printed more than can be kept. */
+	readonly overflow?: boolean
+	/** The file that holds what it printed, when that was too long to keep here. */
+	readonly fullOutputPath?: string
 }
 
 /** The command behind a `!` line, or null when the line is not one. */
@@ -36,34 +45,53 @@ export function shellEscapeCommand(line: string): string | null {
 	return command.length > 0 ? command : null
 }
 
+/** Said when a second `!` command is entered while one still runs; it stays in the box. */
+export const SHELL_BUSY_NOTICE = 'A command is still running. Wait for it, or stop it with Esc.'
+
+/**
+ * A message that starts with `!` and is not a command keeps one space before it
+ * in the prompt history, so recalling it never enters shell mode.
+ */
+export function proseHistoryLine(text: string): string {
+	return text.startsWith('!') ? ` ${text}` : text
+}
+
 export async function runShellEscape(
 	command: string,
 	options: {
 		readonly cwd: string
+		/** A deadline for a caller that wants one; a person's own command has none. */
 		readonly timeoutMs?: number
 		readonly signal?: AbortSignal
+		/** Called as output arrives, with what is kept of it and the line breaks seen so far. */
+		readonly onOutput?: (output: string, lineBreaks: number) => void
 	},
 ): Promise<ShellEscapeResult> {
 	const startedAt = Date.now()
 	let output = ''
 	let truncated = false
+	let lineBreaks = 0
 	const append = (data: string) => {
-		if (truncated) return
+		for (let at = data.indexOf('\n'); at >= 0; at = data.indexOf('\n', at + 1)) lineBreaks++
 		output += data
 		if (output.length > SHELL_ESCAPE_MAX_OUTPUT_CHARS) {
-			output = output.slice(0, SHELL_ESCAPE_MAX_OUTPUT_CHARS)
+			output = output.slice(-SHELL_ESCAPE_MAX_OUTPUT_CHARS).replace(/^[\uDC00-\uDFFF]/u, '')
 			truncated = true
 		}
+		options.onOutput?.(output, lineBreaks)
 	}
 	let exitCode: number | null = 0
 	let timedOut = false
+	let overflow = false
+	let fullOutputPath: string | undefined
 	try {
-		await execHostShell(command, {
+		const done = await execHostShell(command, {
 			cwd: options.cwd,
 			env: process.env,
-			timeout: options.timeoutMs ?? SHELL_ESCAPE_TIMEOUT_MS,
-			maxBuffer: SHELL_ESCAPE_MAX_OUTPUT_CHARS * 4,
-			spill: false,
+			...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+			maxBuffer: SHELL_ESCAPE_FILE_BYTES,
+			// One stream, so the file holds both in the order they were printed.
+			mergeStderr: true,
 			// The shell the model's own `bash` tool runs in, so a line behaves the same
 			// typed after `!` as it does when the model runs it: bash where the machine
 			// has it (arrays, `[[ ]]`, process substitution work), the POSIX shell where
@@ -72,12 +100,14 @@ export async function runShellEscape(
 			signal: options.signal,
 			onOutput: ({ data }) => append(data),
 		})
+		fullOutputPath = done.spilled?.[0]?.path
 	} catch (error) {
 		const failure = error as Error & {
 			code?: number | string
 			timedOut?: boolean
 			stdoutTruncated?: boolean
 			stderrTruncated?: boolean
+			spilled?: readonly { readonly path: string; readonly stopped?: boolean }[]
 		}
 		exitCode = options.signal?.aborted
 			? null
@@ -85,9 +115,17 @@ export async function runShellEscape(
 				? failure.code
 				: null
 		timedOut = failure.timedOut === true
-		truncated ||= failure.stdoutTruncated === true || failure.stderrTruncated === true
+		fullOutputPath = failure.spilled?.[0]?.path
+		overflow =
+			failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ||
+			failure.spilled?.some((spill) => spill.stopped) === true
+		// Output that went on into a file is whole; only without one is the rest lost.
+		truncated ||=
+			overflow ||
+			(fullOutputPath === undefined &&
+				(failure.stdoutTruncated === true || failure.stderrTruncated === true))
 		// A spawn failure otherwise looks like an empty command result.
-		if (!output && !timedOut && !options.signal?.aborted) append(failure.message)
+		if (!output && !timedOut && !overflow && !options.signal?.aborted) append(failure.message)
 	}
 	return {
 		output,
@@ -96,14 +134,28 @@ export async function runShellEscape(
 		truncated,
 		durationMs: Date.now() - startedAt,
 		...(options.signal?.aborted ? { interrupted: true } : {}),
+		...(overflow ? { overflow: true } : {}),
+		...(fullOutputPath !== undefined ? { fullOutputPath } : {}),
 	}
 }
 
+/** The line that stands for what is not shown, naming the file that holds it. */
+function shellCutNote(result: ShellEscapeResult): string {
+	const file = result.fullOutputPath ? ` Full output: ${result.fullOutputPath}` : ''
+	return `… (output cut)${file}`
+}
+
+/** The output as the command's row shows it, its cut start said in the first line. */
+export function shellEscapeRowLines(result: ShellEscapeResult): readonly string[] | undefined {
+	const body = result.output.replace(/\n$/u, '')
+	if (body.length === 0) return undefined
+	const lines = body.split('\n')
+	return result.truncated ? [shellCutNote(result), ...lines] : lines
+}
+
 /**
- * What the model is told on its next turn. The operator ran this with their
- * own hands; the model did not see it happen, and a `!` line that left no
- * trace for the model would be a command the operator has to repeat in
- * prose. Cut to a size a system block can carry.
+ * A command as one plain block of text. The terminal sends the model
+ * {@link shellEscapeRecord} instead.
  */
 export function describeShellEscapeForModel(command: string, result: ShellEscapeResult): string {
 	const body = result.output.replace(/\n$/u, '')
@@ -116,15 +168,17 @@ export function describeShellEscapeForModel(command: string, result: ShellEscape
 
 export const SHELL_ESCAPE_MODEL_CHARS = 8_000
 
-/** How a `!` command ended, in words: `exit 0`, `exit 2`, `killed after 30s`, with `output cut` when shortened. */
+/** How a `!` command ended, in words: `exit 0`, `exit 2`, `stopped`, with `output cut` when shortened. */
 function shellEscapeState(result: ShellEscapeResult): string {
 	const state = result.interrupted
 		? 'stopped'
-		: result.timedOut
-			? `killed after ${Math.round((result.durationMs ?? 0) / 1000)}s`
-			: result.exitCode === 0
-				? 'exit 0'
-				: `exit ${result.exitCode ?? '?'}`
+		: result.overflow
+			? 'stopped, too much output'
+			: result.timedOut
+				? `killed after ${Math.round((result.durationMs ?? 0) / 1000)}s`
+				: result.exitCode === 0
+					? 'exit 0'
+					: `exit ${result.exitCode ?? '?'}`
 	return `${state}${result.truncated ? ' · output cut' : ''}`
 }
 
@@ -132,7 +186,7 @@ const SHELL_ROW_COMMAND_CHARS = 60
 
 /**
  * The transcript row for a finished `!` command: `ls finished (exit 0, output
- * shortened)`, `make failed (exit 2)`, `sleep 99 was stopped after 30s`.
+ * shortened)`, `make failed (exit 2)`, `sleep 99 was stopped`.
  */
 export function describeShellEscape(command: string, result: ShellEscapeResult): string {
 	const flat = command.trim().split('\n')[0]?.replace(/\s+/gu, ' ') ?? ''
@@ -141,6 +195,7 @@ export function describeShellEscape(command: string, result: ShellEscapeResult):
 	const shortened = result.truncated ? ', output shortened' : ''
 	if (result.interrupted)
 		return `${label} was stopped${shortened ? ` (${shortened.slice(2)})` : ''}`
+	if (result.overflow) return `${label} was stopped: it printed too much`
 	if (result.timedOut) {
 		return `${label} was stopped after ${Math.round((result.durationMs ?? 0) / 1000)}s${shortened ? ` (${shortened.slice(2)})` : ''}`
 	}
@@ -164,7 +219,6 @@ function restoreShellTags(text: string): string {
 
 /** The longest command a record carries; the rest of the 8,000 characters is for the output. */
 const SHELL_RECORD_COMMAND_CHARS = 1_000
-const SHELL_RECORD_CUT_NOTE = '\n… (output cut)'
 
 /**
  * The `!` command as part of the conversation: what was run, what it printed
@@ -172,7 +226,7 @@ const SHELL_RECORD_CUT_NOTE = '\n… (output cut)'
  * a message, so it is in the history of every later request and comes back on
  * a resume. The whole record, tags included, stays within
  * {@link SHELL_ESCAPE_MODEL_CHARS}: the command is shortened first, then the
- * output takes what is left.
+ * output takes what is left, its END kept.
  */
 export function shellEscapeRecord(command: string, result: ShellEscapeResult): string {
 	const shortCommand =
@@ -186,9 +240,11 @@ export function shellEscapeRecord(command: string, result: ShellEscapeResult): s
 	const frame = `${input}\n<shell-output></shell-output>\n${exitLine({ ...result, truncated: true })}`
 	const room = Math.max(0, SHELL_ESCAPE_MODEL_CHARS - frame.length)
 	const body = defuseShellTags(result.output.replace(/\n$/u, ''))
-	const cut = body.length > room
+	const cut = body.length > room || result.truncated
+	const note = `${shellCutNote(result)}\n`
+	const keep = Math.max(0, room - note.length)
 	const shown = cut
-		? `${body.slice(0, Math.max(0, room - SHELL_RECORD_CUT_NOTE.length))}${SHELL_RECORD_CUT_NOTE}`
+		? `${note}${keep === 0 ? '' : body.slice(-keep).replace(/^[\uDC00-\uDFFF]/u, '')}`
 		: body
 	return [
 		input,
@@ -226,15 +282,16 @@ export function parseShellRecord(content: string): ShellRecordParts | undefined 
 			truncated: state.includes('output cut'),
 			durationMs: killed ? Number(killed[1]) * 1000 : 0,
 			...(head === 'stopped' ? { interrupted: true as const } : {}),
+			...(head === 'stopped, too much output' ? { overflow: true as const } : {}),
 		},
 	}
 }
 
 /**
- * Whether a finished `!` command starts a model turn by itself. On by
- * default (`tui.respondToShellCommands`); never for a command the operator
- * stopped. A turn that is already running is not a reason to skip: the record
- * waits in the queue and goes out when the reply ends.
+ * Whether a finished `!` command starts a model turn by itself. Only where the
+ * person asked for that (`tui.respondToShellCommands`, off by default), and never
+ * for a command they stopped. A turn that is already running is not a reason to
+ * skip: the record waits in the queue and goes out when the reply ends.
  */
 export function shellEscapeStartsTurn(result: ShellEscapeResult, enabled: boolean): boolean {
 	return enabled && result.interrupted !== true

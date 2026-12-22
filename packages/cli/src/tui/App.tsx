@@ -1014,6 +1014,12 @@ import { ApprovalNotifier } from '../integrations/notifications/approval.js'
 import { IdleNotifier } from '../integrations/notifications/idle.js'
 import { startupMark, startupNow, startupReady, startupSpan } from '../startup-record.js'
 import { type AgentsFocus, hostSlot } from '../workspaces/signal.js'
+import {
+	ShellRunning,
+	type ShellRunningView,
+	shellRunningRows,
+	shellRunningView,
+} from './ShellRunning.js'
 import { SideChatPanel } from './SideChatPanel.js'
 import { UpdateNoticeRow, noticeHoldsFooter } from './UpdateNoticeRow.js'
 import { wroteBy, wroteLineText, wroteOf } from './agent-tokens.js'
@@ -1085,12 +1091,14 @@ import {
 import { moveSelection } from './selection-window.js'
 import { colourLine, plainOf } from './sgr-colour.js'
 import {
+	SHELL_BUSY_NOTICE,
 	describeShellEscape,
-	describeShellEscapeForModel,
 	parseShellRecord,
+	proseHistoryLine,
 	runShellEscape,
 	shellEscapeCommand,
 	shellEscapeRecord,
+	shellEscapeRowLines,
 	shellEscapeStartsTurn,
 } from './shell-escape.js'
 import { SIGNIN_AUTO_RESUME_CAP, SIGNIN_WATCH_MS, startSignInWatch } from './sign-in-watch.js'
@@ -1787,6 +1795,13 @@ function firstTypedPrompt(messages: readonly Message[]): string | undefined {
 	return undefined
 }
 
+/** A line handed back to the box: a `!` command returns in shell mode, its `!` left off. */
+function boxLine(value: string, meta: SubmitMeta): { text: string; shell?: true } {
+	return shellEscapeCommand(value) !== null && !(meta.source === 'composer' && meta.literal)
+		? { text: value.slice(1), shell: true }
+		: { text: value }
+}
+
 /** Exact operator-authored prompts that belong in terminal input history. */
 export function promptHistoryFromConversation(messages: readonly Message[]): readonly string[] {
 	return messages.flatMap((message) => {
@@ -1796,7 +1811,9 @@ export function promptHistoryFromConversation(messages: readonly Message[]): rea
 			const record = parseShellRecord(message.content)
 			return record ? [`!${record.command}`] : []
 		}
-		return !message.source && message.content.trim().length > 0 ? [message.content] : []
+		return !message.source && message.content.trim().length > 0
+			? [proseHistoryLine(message.content)]
+			: []
 	})
 }
 
@@ -2627,18 +2644,24 @@ function AppBody({
 		readonly ids: readonly string[]
 		readonly text?: string
 	} => session?.monitors?.peek() ?? { ids: [] }
-	// Commands the operator ran with `!` since the last turn. The model did
-	// not see them happen; it reads them here on its next turn.
+	// What the operator did outside the model since the last turn (files they
+	// put back); it reads this on its next turn.
 	const operatorShellRef = useRef<string[]>([])
-	// The `!` command that is running, if any. Esc and Ctrl+C stop it, the footer
-	// says so, and nothing queued starts a turn until it has ended.
+	// Records of finished `!` commands the model has not been sent: they become
+	// messages ahead of the next one, in the conversation they ran in.
+	const shellRecordsRef = useRef<{ generation: number; text: string }[]>([])
+	// The `!` command that is running, if any. It runs beside a reply, one at a
+	// time; Esc and Ctrl+C stop it once no reply is left to stop.
 	const shellRunRef = useRef<AbortController | null>(null)
 	const [shellRunning, setShellRunning] = useState(false)
+	const [shellLive, setShellLive] = useState<ShellRunningView | null>(null)
+	// Leaving the app ends the command with it.
+	useEffect(() => () => shellRunRef.current?.abort(), [])
 	const drainOperatorShell = (): string | undefined => {
 		if (operatorShellRef.current.length === 0) return undefined
 		const blocks = operatorShellRef.current
 		operatorShellRef.current = []
-		return `What the operator did outside you since your last turn — commands they ran in their own shell, files they put back — with the output:\n\n${blocks.join('\n\n')}`
+		return `What the operator did outside you since your last turn:\n\n${blocks.join('\n\n')}`
 	}
 	useEffect(() => {
 		const notices = wakeLedgerRef.current.startJobs(session)
@@ -9220,7 +9243,11 @@ function AppBody({
 		width: Math.max(10, terminal.columns - SCREEN_MARGIN - 2),
 		rows: flowRows(
 			terminal.rows,
-			taskFurniture + toolFurniture + pendingInputFurniture + callBlockFurniture,
+			taskFurniture +
+				toolFurniture +
+				pendingInputFurniture +
+				callBlockFurniture +
+				shellRunningRows(shellLive),
 		),
 		hyperlinks,
 		code: codeFlowHooks,
@@ -9268,7 +9295,8 @@ function AppBody({
 			taskFurniture +
 			toolFurniture +
 			pendingInputFurniture +
-			callBlockFurniture,
+			callBlockFurniture +
+			shellRunningRows(shellLive),
 		settled: settledRef.current,
 		raw: rawOutput,
 	})
@@ -13953,8 +13981,17 @@ function AppBody({
 						})
 					: undefined
 			const userMessage: Message = timeNote ? { ...pastedMessage, timeNote } : pastedMessage
+			// What `!` commands printed since the last message goes in ahead of this one.
+			const carriedShellRecords = shellRecordsRef.current.filter(
+				(record) => record.generation === conversationGenRef.current,
+			)
+			shellRecordsRef.current = []
+			const shellMessages = carriedShellRecords.map((record) =>
+				createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE),
+			)
 			const priorForSdk: Message[] = [
 				...historyBeforeTurn,
+				...shellMessages,
 				userMessage,
 				...(fileMessage ? [fileMessage] : []),
 			]
@@ -14712,8 +14749,11 @@ function AppBody({
 				// log, which the kernel appended to as the turn ran; this is only the
 				// in-memory context the next send starts from.
 				const fallbackTurn: Message[] = admitted
-					? [userMessage, ...(fileMessage ? [fileMessage] : [])]
+					? [...shellMessages, userMessage, ...(fileMessage ? [fileMessage] : [])]
 					: []
+				// Records that went nowhere wait for the message after this one.
+				if (!admitted || takenBackTurnRef.current === turnToken)
+					shellRecordsRef.current = [...carriedShellRecords, ...shellRecordsRef.current]
 				if (st.text.trim().length > 0) fallbackTurn.push(createAssistantMessage(st.text))
 				const conversationMessages = admitted ? st.conversationMessages : undefined
 				const nextModelHistory =
@@ -16097,7 +16137,7 @@ function AppBody({
 		composerDraftTokenRef.current += 1
 		setComposerDraft({
 			token: composerDraftTokenRef.current,
-			text: waiting.value,
+			...boxLine(waiting.value, waiting.meta),
 			...(waiting.attachments && waiting.attachments.length > 0
 				? { attachments: [...waiting.attachments] }
 				: {}),
@@ -16186,7 +16226,7 @@ function AppBody({
 					composerDraftTokenRef.current += 1
 					setComposerDraft({
 						token: composerDraftTokenRef.current,
-						text: value,
+						...boxLine(value, meta),
 						...(attachments && attachments.length > 0 ? { attachments: [...attachments] } : {}),
 					})
 					notices.add({
@@ -16313,6 +16353,8 @@ function AppBody({
 					return
 				}
 			}
+			// A `!` that was pasted or recalled is part of a message, not a command.
+			const literal = meta.source === 'composer' && meta.literal === true
 			// A turn a tool paused for a person goes on with what they typed: it
 			// is their answer. A slash command that does not take the turn keeps
 			// the pause, so a typo or `/help` does not end it.
@@ -16324,7 +16366,7 @@ function AppBody({
 				!attachments?.length &&
 				parseSlash(value) === null &&
 				// A `!` line is the operator acting directly, not an answer.
-				shellEscapeCommand(value) === null &&
+				(literal || shellEscapeCommand(value) === null) &&
 				phase === 'ready' &&
 				state === 'idle' &&
 				!abortRef.current
@@ -16360,10 +16402,17 @@ function AppBody({
 			// here until the chooser opens, and returns when it closes.
 			keybindingDraftRef.current = meta.source === 'keybinding' ? (meta.draft ?? null) : null
 			if (!fromLoop && meta.source !== 'keybinding' && meta.source !== 'queued-command') {
-				setHistory((prev) => [...prev, value])
+				const line = literal ? proseHistoryLine(value) : value
+				const shift = line.length - value.length
+				setHistory((prev) => [...prev, line])
 				// Only what the person sent from the box is kept across conversations.
 				if (meta.source === 'composer')
-					recordSentPrompt(sessionsRef.current, scopeRef.current?.sessionId, value, meta.pasted)
+					recordSentPrompt(
+						sessionsRef.current,
+						scopeRef.current?.sessionId,
+						line,
+						meta.pasted?.map(({ start, end }) => ({ start: start + shift, end: end + shift })),
+					)
 			}
 			// What the model wrote is never the operator acting. A loop the model
 			// made (`session_loop`) fires this path on a timer, for up to a week,
@@ -16377,8 +16426,8 @@ function AppBody({
 				void selectModelIntent(selectionIntent.query)
 				return
 			}
-			// Whether a reply, or a `!` command, is in progress, so a command typed now
-			// waits for it instead of running beside it.
+			// Whether a reply is in progress, so a command typed now waits for it
+			// instead of running beside it.
 			const busyForCommand = (): boolean =>
 				state !== 'idle' ||
 				abortRef.current !== null ||
@@ -16386,12 +16435,11 @@ function AppBody({
 				permissionResolveRef.current !== null ||
 				compactingRef.current ||
 				Boolean(pendingModelSwitchRef.current) ||
-				shellRunRef.current !== null ||
 				// Messages held by a pause are not ahead of it in any useful sense:
 				// the pause only lifts through a command (`/resume`, `/clear`), so
 				// waiting behind them would wait for itself.
 				(roundQueueRef.current.items().length > 0 && roundQueueRef.current.pause() === null)
-			const escaped = operatorText ? shellEscapeCommand(value) : null
+			const escaped = operatorText && !literal ? shellEscapeCommand(value) : null
 			if (escaped !== null) {
 				if (palDefinitionRef.current) {
 					pushMessage(
@@ -16400,15 +16448,21 @@ function AppBody({
 					)
 					return
 				}
-				// Typed while a reply is being written (or another `!` command runs), the
-				// command itself waits, as typed, and runs after it, in order, with its
-				// own turn behind it. The queue panel shows it as waiting.
-				if (meta.source !== 'queued-command' && busyForCommand()) {
-					enqueueQueued({
-						kind: 'human',
-						text: value,
-						command: true,
-						...(meta.source === 'composer' ? { recallable: true as const } : {}),
+				// One at a time: a second one is refused, never queued.
+				if (shellRunRef.current) {
+					if (meta.source === 'composer') {
+						composerDraftTokenRef.current += 1
+						setComposerDraft({
+							token: composerDraftTokenRef.current,
+							text: value.slice(1),
+							shell: true,
+						})
+					}
+					notices.add({
+						key: 'shell-busy',
+						text: SHELL_BUSY_NOTICE,
+						priority: 'immediate',
+						timeoutMs: 4000,
 					})
 					return
 				}
@@ -16416,19 +16470,55 @@ function AppBody({
 				setMessages((previous) =>
 					previous.map((row) => (row.id === echoId ? { ...row, kind: 'shell' as const } : row)),
 				)
-				const rowId = pushMessage('tool', `Running ${escaped}`, true, SYSTEM_ROW_GLYPH)
 				const stopper = new AbortController()
+				const generation = conversationGenRef.current
 				shellRunRef.current = stopper
 				setShellRunning(true)
-				void runShellEscape(escaped, { cwd: ctx.cwd, signal: stopper.signal }).then((result) => {
+				setShellLive(shellRunningView(escaped, '', 0))
+				// Painted a few times a second, however fast it prints.
+				let latest = { output: '', lineBreaks: 0 }
+				let paint: ReturnType<typeof setTimeout> | undefined
+				void runShellEscape(escaped, {
+					cwd: ctx.cwd,
+					signal: stopper.signal,
+					onOutput: (output, lineBreaks) => {
+						latest = { output, lineBreaks }
+						paint ??= setTimeout(() => {
+							paint = undefined
+							setShellLive(shellRunningView(escaped, latest.output, latest.lineBreaks))
+						}, 100)
+					},
+				}).then((result) => {
+					clearTimeout(paint)
 					if (shellRunRef.current === stopper) shellRunRef.current = null
 					setShellRunning(false)
-					// By default the command and its output become a message of their own and
-					// the model answers it, ahead of whatever was typed while it ran. With the
-					// setting off, or for a command the operator stopped, it is context for
-					// the next message instead.
+					setShellLive(null)
+					const ok = result.exitCode === 0 && !result.timedOut
+					const detail = shellEscapeRowLines(result)
+					// The finished command is one row, wherever the conversation has got to.
+					readSearchGroup.close()
+					setMessages((prev) => [
+						...prev,
+						{
+							id: nextId(),
+							role: 'tool' as const,
+							content: describeShellEscape(escaped, result),
+							glyph: SYSTEM_ROW_GLYPH,
+							glyphColor: ok ? tokenColor('status.ok') : tokenColor('status.error'),
+							...(detail ? { detail } : {}),
+							// Numbered for Ctrl+O, as `pushMessage` numbers a folded body.
+							...(messageCollapses({ detail, shell: undefined, diff: undefined })
+								? { detailRef: prev.filter((m) => m.detailRef !== undefined).length + 1 }
+								: {}),
+						},
+					])
+					// A command from a conversation left behind tells the new one nothing.
+					if (conversationGenRef.current !== generation) return
+					// The command and its output become a message of their own. It waits
+					// for the next one the person sends; with
+					// `tui.respondToShellCommands` on, the model answers it right away.
 					if (
-						shellEscapeStartsTurn(result, ctxRef.current.tui?.respondToShellCommands !== false) &&
+						shellEscapeStartsTurn(result, ctxRef.current.tui?.respondToShellCommands === true) &&
 						previousSessionRef.current !== null
 					) {
 						replaceQueued([
@@ -16441,25 +16531,11 @@ function AppBody({
 							...roundQueueRef.current.items(),
 						])
 					} else {
-						operatorShellRef.current.push(describeShellEscapeForModel(escaped, result))
+						shellRecordsRef.current.push({
+							generation,
+							text: shellEscapeRecord(escaped, result),
+						})
 					}
-					const ok = result.exitCode === 0 && !result.timedOut
-					const detail =
-						result.output.length > 0 ? result.output.replace(/\n$/u, '').split('\n') : undefined
-					setMessages((prev) =>
-						prev.map((m) =>
-							m.id === rowId
-								? {
-										...m,
-										content: describeShellEscape(escaped, result),
-										pending: false,
-										glyph: SYSTEM_ROW_GLYPH,
-										glyphColor: ok ? tokenColor('status.ok') : tokenColor('status.error'),
-										...(detail ? { detail } : {}),
-									}
-								: m,
-						),
-					)
 				})
 				return
 			}
@@ -19366,7 +19442,7 @@ function AppBody({
 		idle: state === 'idle',
 		ready: phase === 'ready',
 		hasProvider: session?.hasProvider === true,
-		turnRunning: Boolean(abortRef.current) || shellRunRef.current !== null,
+		turnRunning: Boolean(abortRef.current),
 		unsettledTurn: hasUnsettledTurn(),
 		pendingModelSwitch: Boolean(pendingModelSwitchRef.current),
 		conversationMutation: Boolean(conversationMutationRef.current) || resumeOpeningRef.current,
@@ -21623,14 +21699,20 @@ function AppBody({
 				void resumeActiveTurn({ explain: true })
 				return
 			}
-			// One Esc stops what is running, a `!` command or the reply, and puts the
-			// messages still waiting back in the box. Nothing starts by itself.
+			// One Esc stops what is running, the reply first and then a `!` command
+			// beside it. Stopping the reply puts the messages still waiting back in
+			// the box; nothing starts by itself.
 			const shellRun = shellRunRef.current
 			if (
 				key.escape &&
 				!vimOwnsEscapeRef.current &&
 				(shellRun || abortRef.current || pendingModelSwitchRef.current)
 			) {
+				if (!abortRef.current && !pendingModelSwitchRef.current) {
+					// Its row says it was stopped and no turn follows.
+					shellRun?.abort()
+					return
+				}
 				// Messages are not joined onto a `/` or `!` line being typed: then they
 				// stay in the waiting list, held.
 				const box = boxContentRef.current.text
@@ -21639,12 +21721,7 @@ function AppBody({
 					!box.startsWith('!') &&
 					parseSlash(box) === null &&
 					takeAllPendingIntoBox(true)
-				if (shellRun) {
-					// Its row says it was stopped and no turn follows.
-					if (roundQueueRef.current.items().length > 0)
-						setQueuePause({ outcome: 'stopped', source: 'operator-interrupt' })
-					shellRun.abort()
-				} else interruptWithRow(true, { always: true, recalled })
+				interruptWithRow(true, { always: true, recalled })
 				return
 			}
 			// With nothing running, Esc on an empty box takes waiting messages back.
@@ -21677,17 +21754,17 @@ function AppBody({
 				return
 			}
 			if (isAction('app:interrupt', input, key) && composerSearchingRef.current) return
-			if (isAction('app:interrupt', input, key) && shellRunRef.current) {
-				// A `!` command is running: Ctrl+C stops it, as Esc does.
-				shellRunRef.current.abort()
-				return
-			}
 			if (isAction('app:interrupt', input, key)) {
 				// A turn is running → first Ctrl+C interrupts it, not exits.
 				// Drops the ref, so a second Ctrl+C arms exit instead of re-aborting
 				// (which spammed "Interrupted." lines).
 				// Messages still waiting are held, never dropped by this key.
 				if (interruptWithRow(true)) return
+				// No reply left: Ctrl+C stops a running `!` command, as Esc does.
+				if (shellRunRef.current) {
+					shellRunRef.current.abort()
+					return
+				}
 				// Something in the box: it is cleared, Up brings it back, and the press
 				// does not count towards leaving. Background agents are left alone.
 				if (clearComposerRef.current?.()) {
@@ -22295,6 +22372,14 @@ function AppBody({
 						    scrollback, while activity and input follow the visible tail directly.
 						    A viewport-height blank box here creates dead space and makes resize
 						    depend on an estimate of rows Ink has already rendered. */}
+							{shellLive &&
+							agentSurface === null &&
+							!transcriptScreen &&
+							!scrollOpen &&
+							jobSurface === null &&
+							scheduleReviewPrompt === null ? (
+								<ShellRunning view={shellLive} replyRunning={abortRef.current !== null} />
+							) : null}
 							{/* Messages typed while a reply runs sit directly above the working row,
 						    as in other terminal agents: pending rows, the send-now hint, then `Working`. */}
 							{pendingInputVisible ? (
@@ -22709,6 +22794,7 @@ function AppBody({
 										}
 										// A turn is running, so Esc is the interrupt and not
 										// the composer's clear.
+										commandRunning={shellRunning}
 										escapeInterrupts={
 											(!compacting &&
 												(state === 'thinking' ||

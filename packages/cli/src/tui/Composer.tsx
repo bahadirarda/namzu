@@ -74,6 +74,7 @@ import {
 	widenOverChips,
 } from './paste-chips.js'
 import { explainFailure } from './plain-failure.js'
+import { SHELL_BUSY_NOTICE, proseHistoryLine, shellEscapeCommand } from './shell-escape.js'
 import { type ArgumentMatches, matchSlashArguments } from './slash-argument-completion.js'
 import {
 	CLI_LOCAL_COMMANDS,
@@ -227,6 +228,8 @@ export interface ComposerProps {
 	 * what it is for when nothing more urgent is happening.
 	 */
 	readonly escapeInterrupts?: boolean
+	/** A `!` command is running: another one stays in the box until it has ended. */
+	readonly commandRunning?: boolean
 	/**
 	 * Say something to the operator that is not a message to the agent.
 	 *
@@ -435,6 +438,11 @@ export type SubmitMeta =
 			readonly onlyTriggers: boolean
 			/** Which stretches of the message are pasted text: `[start, end)` in the message. */
 			readonly pasted?: readonly PasteRange[]
+			/**
+			 * The message starts with a `!` that was pasted, recalled or restored, not
+			 * typed here: it is text, not a command.
+			 */
+			readonly literal?: true
 	  }
 	| {
 			readonly source: 'keybinding'
@@ -455,6 +463,8 @@ export interface ComposerDraft {
 	readonly triggers?: readonly TriggerId[]
 	/** Put this ahead of what is in the box, on its own line, instead of replacing it. */
 	readonly ahead?: true
+	/** The text is a `!` command (its `!` left off): the box goes into shell mode. */
+	readonly shell?: boolean
 }
 
 const MIN_SUGGESTIONS = 6
@@ -797,6 +807,7 @@ export function Composer({
 	mentionExtras = [],
 	hidden = false,
 	escapeInterrupts = false,
+	commandRunning = false,
 	onNotice,
 	onFooterNotice,
 	onFooterNoticeRemove,
@@ -1348,7 +1359,7 @@ export function Composer({
 	const clearToHistory = (): void => {
 		const typed = expandChips(valueRef.current, pasteStoreRef.current)
 		if (typed.trim().length > 0) {
-			const entry = shellRef.current ? `!${typed}` : typed
+			const entry = shellRef.current ? `!${typed}` : proseHistoryLine(typed)
 			const held = attachmentsRef.current
 			if (held.length > 0) clearedAttachmentsRef.current.set(entry, held)
 			onClearedDraft?.(entry)
@@ -1379,7 +1390,15 @@ export function Composer({
 			// A stored image has no chip in text that never showed it: add one.
 			let restoredText = draft.text
 			const restoredAttachments = draft.attachments ? [...draft.attachments] : []
-			const typedText = draft.ahead ? valueRef.current : ''
+			// What was typed as a command stays visibly one; what is restored around it
+			// is never joined into a command.
+			const typedText =
+				draft.ahead && valueRef.current
+					? `${shellRef.current ? '!' : ''}${valueRef.current}`
+					: draft.ahead
+						? valueRef.current
+						: ''
+			setShellMode(!plainText && draft.shell === true)
 			const typedAttachments = draft.ahead ? attachmentsRef.current : []
 			// The text names its attachments by number; they keep those numbers.
 			// What is typed keeps its numbers and its held pastes.
@@ -1440,6 +1459,8 @@ export function Composer({
 			setHistoryIndex,
 			setHistorySearch,
 			setSelectedIndex,
+			setShellMode,
+			plainText,
 			triggers,
 		],
 	)
@@ -1461,19 +1482,8 @@ export function Composer({
 
 	/** Put pasted text in the draft at the cursor, holding a large paste as a chip. */
 	const insertPastedText = (pasted: string): void => {
-		let normalized = pasted
-		// A leading `!` pasted into an empty draft enters shell mode, as typing it does.
-		if (
-			!plainText &&
-			!shellRef.current &&
-			valueRef.current.length === 0 &&
-			attachmentsRef.current.length === 0 &&
-			normalized.startsWith('!')
-		) {
-			setShellMode(true)
-			normalized = normalized.slice(1)
-			if (normalized.length === 0) return
-		}
+		// A pasted `!` is a character like any other: only typing it makes a command.
+		const normalized = pasted
 		const position = cursorRef.current
 		setSelectedIndex(0)
 		const inserted = isChipPaste(normalized, terminal.rows ?? 24)
@@ -2040,6 +2050,17 @@ export function Composer({
 					valueRef.current.includes(chipFor(attachment, idFor(attachment))),
 				)
 				if (typedMessage.length === 0 && currentAttachments.length === 0) return false
+				// A `!` line is a command only when the person made it one: in shell mode,
+				// or with the `!` itself typed here.
+				const first = valueRef.current.search(/\S/u)
+				const literal =
+					!shell &&
+					message.startsWith('!') &&
+					spansRef.current.some(([from, to]) => from <= first && first < to)
+				if (commandRunning && !literal && !plainText && shellEscapeCommand(message) !== null) {
+					onNotice?.(SHELL_BUSY_NOTICE)
+					return false
+				}
 				const submittedAttachments = currentAttachments.length > 0 ? currentAttachments : undefined
 				for (const attachment of currentAttachments)
 					noteAttachmentNumber(attachment, idFor(attachment))
@@ -2064,6 +2085,7 @@ export function Composer({
 					onlyTriggers:
 						armed.length > 0 && detection.onlyTriggers && currentAttachments.length === 0,
 					...(pastedRanges.length > 0 ? { pasted: pastedRanges } : {}),
+					...(literal ? { literal: true } : {}),
 				})
 				reset()
 				// The box is empty because of Enter: a `←` typed ahead of the reply must not leave it.
@@ -2113,6 +2135,7 @@ export function Composer({
 				return {
 					text,
 					...(attachmentsRef.current.length ? { attachments: attachmentsRef.current } : {}),
+					...(shellRef.current ? { shell: true } : {}),
 				}
 			}
 			if (isAction('chat:modelPicker', input, key) && !plainText) {
@@ -2144,6 +2167,7 @@ export function Composer({
 				stashRef.current = {
 					text: draft,
 					...(attachmentsRef.current.length ? { attachments: attachmentsRef.current } : {}),
+					...(shellRef.current ? { shell: true } : {}),
 				}
 				reset()
 				if (earlier) restoreDraft(earlier)

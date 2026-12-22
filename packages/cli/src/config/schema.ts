@@ -181,9 +181,8 @@ export interface TuiConfig {
 	readonly showTurnDuration?: boolean
 	/**
 	 * Start a reply by itself when a `!` command ends, so the model answers the
-	 * output the way it answers a message. Default `true`; only an explicit
-	 * `false` records the command and its output without a reply (the model
-	 * still reads it with your next message).
+	 * output the way it answers a message. Default `false`: the command and its
+	 * output wait, and the model reads them with your next message.
 	 */
 	readonly respondToShellCommands?: boolean
 	/**

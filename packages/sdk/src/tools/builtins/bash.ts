@@ -447,7 +447,11 @@ export function execHostShell(
 	options: {
 		cwd: string
 		env: NodeJS.ProcessEnv
-		timeout: number
+		/**
+		 * The deadline in milliseconds. Absent, the command has none: it runs until it
+		 * ends, the caller's signal stops it or its output passes the file limit.
+		 */
+		timeout?: number
 		maxBuffer: number
 		/**
 		 * Where a stream that passes `maxBuffer` goes on being written, instead of
@@ -876,11 +880,14 @@ export function execHostShell(
 			})
 			return true
 		}
-		const deadline = setTimeout(() => {
-			if (takeOver('timeout')) return
-			cancel('timeout')
-		}, options.timeout)
-		deadline.unref?.()
+		const deadline =
+			options.timeout === undefined
+				? undefined
+				: setTimeout(() => {
+						if (takeOver('timeout')) return
+						cancel('timeout')
+					}, options.timeout)
+		deadline?.unref?.()
 		if (options.signal) {
 			const signal = options.signal
 			const onAbort = () => {

@@ -381,10 +381,18 @@ export async function loggedPromptsOf(
 		const at = Date.parse(record.ts)
 		// A record time that cannot be read would be dropped by the next sweep at once.
 		if (!Number.isFinite(at)) continue
+		// A logged message is never a `!` command (those carry a source): one space
+		// keeps a recalled line that starts with `!` from running as one.
+		const lead = message.content.startsWith('!') ? 1 : 0
 		out.push({
-			content: message.content,
+			content: `${lead ? ' ' : ''}${message.content}`,
 			...(message.pasted?.length
-				? { pasted: message.pasted.map(({ start, end }) => ({ start, end })) }
+				? {
+						pasted: message.pasted.map(({ start, end }) => ({
+							start: start + lead,
+							end: end + lead,
+						})),
+					}
 				: {}),
 			timestamp: at,
 		})
