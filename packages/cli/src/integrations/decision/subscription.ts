@@ -25,7 +25,6 @@ import {
 } from '../providers/discover.js'
 import { codexPlanType } from '../providers/harness-credentials.js'
 import { PROVIDER_REGISTRY } from '../providers/registry.js'
-import { ScreenTaskDeclined, classifyScreenTask } from './realtime-screen.js'
 
 /** The subscriptions a decision model can run through. The Claude subscription and Microsoft 365 are not offered. */
 export const SUBSCRIPTION_ROUTE_IDS = ['codex'] as const
@@ -529,6 +528,9 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 					now() >= unsupported.until)
 			) {
 				checkAllowance()
+				// The live voice wire is no part of a start: it is loaded by the first screen task.
+				const { ScreenTaskDeclined, classifyScreenTask } = await import('./realtime-screen.js')
+				request.signal.throwIfAborted()
 				try {
 					const result = await classifyScreenTask(credential, request, spend)
 					request.signal.throwIfAborted()

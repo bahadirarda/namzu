@@ -8,7 +8,16 @@
 //
 // What stays external (optional, native, or found by name or path at run time) is listed in
 // scripts/externals.mjs, which the Desktop installer's staging also reads.
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+	copyFileSync,
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
@@ -141,6 +150,42 @@ const thirdParty = {
 	},
 }
 
+/**
+ * The JavaScript parser the SDK reads a plugin's hook module with: 150 KB that only a plugin with
+ * such a module has a use for, in a call that cannot wait for an `import()`. It is shipped as its own
+ * file, with its licence, and required when the first module is read.
+ */
+const parserOnFirstUse = {
+	name: 'parser-on-first-use',
+	setup(b) {
+		let replaced = false
+		b.onResolve({ filter: /^acorn$/ }, (args) => {
+			if (!/sdk[\\/]dist[\\/]plugin[\\/]hook-module[\\/]scan\.js$/.test(args.importer))
+				return undefined
+			const from = createRequire(args.importer).resolve('acorn')
+			mkdirSync(join(outDir, 'vendor'), { recursive: true })
+			copyFileSync(from, join(outDir, 'vendor', 'acorn.cjs'))
+			copyFileSync(join(dirname(from), '..', 'LICENSE'), join(outDir, 'vendor', 'acorn.LICENSE'))
+			replaced = true
+			return { path: 'acorn', namespace: 'on-first-use' }
+		})
+		b.onLoad({ filter: /^acorn$/, namespace: 'on-first-use' }, () => ({
+			contents: [
+				"import { createRequire } from 'node:module'",
+				'let parser',
+				'export function parse(text, options) {',
+				`	parser ??= createRequire(${ROOT_TOKEN})('./vendor/acorn.cjs')`,
+				'	return parser.parse(text, options)',
+				'}',
+			].join('\n'),
+			loader: 'js',
+		}))
+		b.onEnd(() => ({
+			errors: replaced ? [] : [{ text: 'The SDK no longer imports acorn where it was.' }],
+		}))
+	},
+}
+
 function* walk(dir) {
 	for (const name of readdirSync(dir)) {
 		const path = join(dir, name)
@@ -173,7 +218,7 @@ const result = await build({
 	banner: {
 		js: "import { createRequire as __namzuCreateRequire } from 'node:module';\nconst require = __namzuCreateRequire(import.meta.url);",
 	},
-	plugins: [importMetaUrl, thirdParty],
+	plugins: [importMetaUrl, thirdParty, parserOnFirstUse],
 	jsx: 'automatic',
 	define: productionDefine,
 	tsconfig: join(pkgDir, 'tsconfig.json'),
@@ -226,6 +271,7 @@ const START_MAX_FILES = 80
 // Bundled code the first screen has no use for: the library each is in, and who loads it.
 const NOT_BUNDLED_IN_START = [
 	[/node_modules\/undici\//, 'undici is loaded by the first socket or proxy that needs it'],
+	[/node_modules\/acorn\//, 'the hook module parser is required by the first module it reads'],
 	[/node_modules\/@modelcontextprotocol\/client\//, 'the MCP OAuth library is loaded by a saved sign-in'],
 	// Zen's model list and catalogue are read at start; its client is a driver like the others.
 	[
