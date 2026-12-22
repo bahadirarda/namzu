@@ -14,7 +14,8 @@ export type LiveButton = 'left' | 'right' | 'middle'
  * `key` uses the key names of the `key` action (`return`, `page_down`, `f13`, `help`). One character
  * (`t`, `?`, `ö`) is found on the keyboard layout selected when the key goes out, with the shift or
  * option it needs there, so it types that character whatever the layout. A modifier name alone
- * (`shift`, `command`, `option`, `control`, `fn`) presses that modifier on its own.
+ * (`shift`, `command`, `option`, `control`, `fn`) presses that modifier on its own, the left-hand one;
+ * `right_shift`, `right_command`, `right_option` and `right_control` name the right-hand ones.
  * `x`/`y` are physical pixels of the global window list, like a live click.
  * `exclude` names processes that must never receive it, such as the app that shows the session.
  */
@@ -148,9 +149,15 @@ export type LiveInput =
 			readonly key: string
 			/**
 			 * Names the session's holds, a whole number from 1. The session keeps them by renewing it, with
-			 * `liveEscapes`, more often than every three seconds.
+			 * `liveEscapes`, more often than every three seconds. A lease that ended is never opened again.
 			 */
 			readonly lease: number
+			/**
+			 * True for the first thing held under `lease`, refused (`visual_held`) while anything is held.
+			 * Without it the input adds to what `lease` holds, and is refused (`visual_released`) once
+			 * anything of that was let go.
+			 */
+			readonly opens?: boolean
 			readonly modifiers: readonly LiveModifier[]
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
@@ -167,6 +174,8 @@ export type LiveInput =
 			readonly x: number
 			readonly y: number
 			readonly lease: number
+			/** As for a held key. */
+			readonly opens?: boolean
 			readonly modifiers: readonly LiveModifier[]
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
@@ -192,19 +201,23 @@ export type LiveInput =
 	  }
 	| {
 			/**
-			 * Lets go of everything held, a button first and then the keys, the last one first. Nothing is
-			 * checked first. The helper does the same on its own when the lease runs out, when nothing used
-			 * the holds for half a minute, at Escape, at the person's own key, click or wheel (a button also
-			 * when they move their pointer), when the window or keyboard they went to is gone, when a password
-			 * field or a macOS prompt takes the keyboard, when the screen locks or sleeps, when the desktop or
-			 * the displays change, when its client's connection ends and when it stops.
+			 * Lets go of everything `lease` holds, a button first and then the keys, the last one first.
+			 * Nothing is checked first, and only what that lease holds comes up, so a release that arrives
+			 * late lifts nothing held since. A dragged button comes up where it went down, so that nothing
+			 * is dropped; see `drop`. The helper lets go on its own when the lease runs out, when nothing
+			 * used the holds for half a minute, at Escape, at the person's own key, click or wheel (the
+			 * button alone when they move their pointer), when the window or keyboard they went to is gone,
+			 * when a password field or a macOS prompt takes the keyboard, when the screen locks or sleeps,
+			 * when the desktop or the displays change, when its client's connection ends and when it stops.
 			 */
 			readonly kind: 'release'
+			readonly lease: number
 			/**
-			 * The lease of what to let go: only what that lease holds comes up, so a release that arrives late
-			 * lifts nothing another session holds since. Without one, everything this host holds.
+			 * Only for a release the person or the model asked for as the end of a drag: the dragged button
+			 * comes up where it is, once its app has answered for the last step. Otherwise, and where that
+			 * cannot be seen, it comes up where it went down and the outcome says so in `lost`.
 			 */
-			readonly lease?: number
+			readonly drop?: boolean
 			readonly modifiers: readonly []
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
@@ -267,6 +280,9 @@ export type LiveInputOutcome =
 			/** A key or shortcut showed another desktop, or a key may have: older pictures no longer show
 			 * what is there. */
 			readonly desktop?: true
+			/** For a release: everything is up, and something of it was let go before, or not where asked.
+			 * A fixed code word for why, such as `expired`, `pointer`, `input`, `target` or `drag_system`. */
+			readonly lost?: string
 	  }
 	| { readonly status: 'refused'; readonly cause: string }
 	| {
@@ -293,6 +309,17 @@ export const LIVE_DRAG_STOPS: readonly string[] = [
 	'drag_system',
 ]
 
+/** What the helper holds under one lease. */
+export interface LiveHeld {
+	/** How many keys and modifiers are still down. */
+	readonly keys: number
+	/** Whether the mouse button is still down. */
+	readonly button: boolean
+	/** Set once anything of the lease was let go without being asked: a fixed code word for why. Nothing
+	 * more is held or sent under it. */
+	readonly lost?: string
+}
+
 /**
  * The person's own keys, buttons and wheel, as a live session reads them: a count that only grows, how
  * long ago the last one was and whether one is still under way. Pointer movement is not in that count,
@@ -302,8 +329,8 @@ export interface LivePersonActivity {
 	readonly actions: number
 	readonly ageMs: number
 	readonly acting: boolean
-	/** Whether what the reading renewed is still held. Absent where nothing was renewed. */
-	readonly held?: boolean
+	/** What the lease that the reading renewed still holds. Absent where nothing was renewed. */
+	readonly held?: LiveHeld
 	/** The same input by kind, pointer movement included, when the helper tells them apart: `pointer`
 	 * is movement alone, `keyboard` keys and modifiers, `all` what has a button or the wheel. */
 	readonly scopes?: Readonly<Record<'pointer' | 'keyboard' | 'all', LivePersonCount>>

@@ -70,6 +70,7 @@ import {
 } from '../shared/context-protocol.js'
 import {
 	BAR_VOICE_MESSAGES,
+	type LiveHeld,
 	type LiveInputReply,
 	type LiveInputRequest,
 	type ScreenResume,
@@ -478,8 +479,10 @@ export function readLiveInputReply(reply: unknown, kind: LiveInputRequest['kind'
 			if (kind === 'click' && liveWindowIds(row.hwnd, row.pid))
 				return { status: 'sent', hwnd: row.hwnd as number, pid: row.pid as number }
 			const keyed = kind === 'key' || kind === 'hotkey'
+			const lost = kind === 'release' && typeof row.lost === 'string' ? row.lost : ''
 			return {
 				status: 'sent',
+				...(/^[a-z_]{1,32}$/u.test(lost) ? { lost } : {}),
 				...(keyed && row.search === true ? { search: true as const } : {}),
 				...(keyed && row.desktop === true ? { desktop: true as const } : {}),
 			}
@@ -840,6 +843,15 @@ class FolderKept extends Error {
 	}
 }
 
+/** What the engine says the renewed lease holds, or nothing where any part of it cannot be read. */
+function liveHeld(value: unknown): { held: LiveHeld } | undefined {
+	if (!value || typeof value !== 'object') return
+	const { keys, button, lost } = value as Record<string, unknown>
+	if (typeof keys !== 'number' || !Number.isSafeInteger(keys) || keys < 0) return
+	if (typeof button !== 'boolean') return
+	return { held: { keys, button, ...(typeof lost === 'string' ? { lost } : {}) } }
+}
+
 /** The person's input as the engine reports it, or nothing where any part of it cannot be read. */
 function personActivity(value: unknown): PersonActivity | undefined {
 	if (!value || typeof value !== 'object') return
@@ -856,7 +868,7 @@ function personActivity(value: unknown): PersonActivity | undefined {
 		actions,
 		ageMs,
 		acting,
-		...(typeof held === 'boolean' ? { held } : {}),
+		...(liveHeld(held) ?? {}),
 		// An engine that does not tell them apart, or only partly, says nothing of the kinds.
 		...(kinds.length === PERSON_SCOPES.length
 			? { scopes: Object.fromEntries(kinds) as PersonActivity['scopes'] }

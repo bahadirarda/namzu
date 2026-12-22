@@ -1,3 +1,4 @@
+import type { LiveHeld } from '../shared/control-bar-voice.js'
 import { monotonicSeconds } from './live-screen-session.js'
 
 /** The person's keys, buttons and wheel, as the helper counts them. Pointer movement is not counted. */
@@ -8,8 +9,8 @@ export interface PersonActivity {
 	readonly ageMs: number
 	/** One is under way, or was a moment ago. */
 	readonly acting: boolean
-	/** Whether what the reading renewed is still held. Absent where nothing was renewed. */
-	readonly held?: boolean
+	/** What the lease the reading renewed still holds. Absent where nothing was renewed. */
+	readonly held?: LiveHeld
 	/** The same by kind of input, with pointer movement, when the helper says. */
 	readonly scopes?: Readonly<Record<PersonScope, PersonCount>>
 }

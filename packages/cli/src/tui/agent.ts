@@ -9132,7 +9132,8 @@ export async function createAgentSession(
 						// A release asks no rule first: what is held comes up whatever changed since.
 						if (input.kind === 'release') {
 							const host = computerUseHost
-							return host ? host.liveInput(input, signal) : ({ status: 'sent' } as const)
+							// Without the host nothing can say what became of it.
+							return host ? host.liveInput(input, signal) : ({ status: 'uncertain' } as const)
 						}
 						const allowed = () =>
 							live?.wanted() === true &&

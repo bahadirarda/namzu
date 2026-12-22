@@ -350,8 +350,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	private activeTurn: string | undefined
 	/** True while a live drag is out: its button is down, so no other live input may go in between. */
 	private liveDragging = false
-	/** A live session may hold a key or a button through the helper. */
-	private liveHolding = false
+	/** The leases something may be held under through the helper, until a release of each is confirmed. */
+	private readonly liveLeases = new Set<number>()
+	/** Counts the times what live input had clicked and typed into was forgotten. */
+	private liveForgotten = 0
 	/** The ordinary window the last live click went to, and what had the keyboard then. The click reaches the
 	 * window's app only, so another app can stay in front, where a person's click would have moved it. */
 	private liveClicked:
@@ -777,11 +779,19 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		signal: AbortSignal,
 		cancel?: AbortSignal,
 	): Promise<LiveInputOutcome> {
-		if (input.kind === 'release') return this.releaseLiveHolds(input.lease)
+		if (input.kind === 'release') return this.releaseLiveHolds(input.lease, input.drop)
 		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
 		// An input the person's own keys or buttons held up is refused, never sent after them: it was
 		// aimed before they used the computer.
-		const send = () => this.sendLiveInput(input, signal, undefined, cancel)
+		const send = async () => {
+			const forgotten = this.liveForgotten
+			try {
+				return await this.sendLiveInput(input, signal, undefined, cancel)
+			} finally {
+				// What was forgotten while this input was out stays forgotten.
+				if (forgotten !== this.liveForgotten) this.dropLiveTargets()
+			}
+		}
 		if (input.kind !== 'drag') return send()
 		// Taken before the first await, so an input asked for while this drag is checked waits for nothing.
 		this.liveDragging = true
@@ -794,30 +804,37 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 
 	/**
 	 * Forgets what earlier live input clicked, typed into or opened, as when the session that shares the
-	 * screen is another one now.
+	 * screen is another one now, and lets go of what it holds.
 	 */
 	forgetLiveTargets(): void {
-		if (this.liveHolding) void this.releaseLiveHolds()
+		this.releaseLiveLeases()
+		this.liveForgotten += 1
+		this.dropLiveTargets()
+	}
+
+	private dropLiveTargets(): void {
 		this.liveClicked = undefined
 		this.liveTyped = undefined
 		this.liveSearch = undefined
 	}
 
-	/** Has the helper let go of what a live session holds: all of it, or with `lease` only what is held
-	 * under it. Nothing is checked first. */
-	private async releaseLiveHolds(lease?: number): Promise<LiveInputOutcome> {
-		// Another lease may be what is held now, so only a release of everything says nothing is.
-		if (lease === undefined) this.liveHolding = false
+	/** Releases each lease by its own name, so that nothing held after this is let go with them. */
+	private releaseLiveLeases(): void {
+		for (const lease of this.liveLeases) void this.releaseLiveHolds(lease)
+	}
+
+	/** Has the helper let go of what is held under `lease`. Nothing is checked first. */
+	private async releaseLiveHolds(lease: number, drop?: boolean): Promise<LiveInputOutcome> {
 		const helper = this.macHelper?.host
-		// Without a connection to it, the helper has let go already.
-		if (!helper || this._capabilities.displayServer !== 'darwin') return { status: 'sent' }
+		// Without the helper nothing can say that what may be down came up.
+		if (!helper || this._capabilities.displayServer !== 'darwin')
+			return this.liveLeases.has(lease) ? { status: 'uncertain' } : { status: 'sent' }
 		try {
-			await helper.liveRelease(lease)
-			return { status: 'sent' }
-		} catch (error) {
-			return error instanceof A11yError && error.code === 'drag_system'
-				? { status: 'uncertain', cause: error.code }
-				: { status: 'uncertain' }
+			const lost = await helper.liveRelease(lease, drop)
+			this.liveLeases.delete(lease)
+			return { status: 'sent', ...(lost === undefined ? {} : { lost }) }
+		} catch {
+			return { status: 'uncertain' }
 		}
 	}
 
@@ -1056,12 +1073,13 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				// Marked before it is written: from then on something may be down.
 				const held = () => {
 					const going = write()
-					if (going) this.liveHolding = true
+					if (going) this.liveLeases.add(input.lease)
 					return going
 				}
 				await helper.liveHold(
 					{
 						lease: input.lease,
+						...(input.opens ? { opens: true } : {}),
 						...(target.windowId ? { windowId: target.windowId } : {}),
 						pid: target.pid,
 						...(target.take ? { take: true } : {}),
@@ -1112,10 +1130,15 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				}
 				this.liveClicked = undefined
 				const down = await helper.liveHold(
-					{ ...at, button: input.button, lease: input.lease },
+					{
+						...at,
+						button: input.button,
+						lease: input.lease,
+						...(input.opens ? { opens: true } : {}),
+					},
 					() => {
 						const going = write()
-						if (going) this.liveHolding = true
+						if (going) this.liveLeases.add(input.lease)
 						return going
 					},
 					stop,
@@ -1880,7 +1903,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		if (turnId === this.activeTurn) return
 		this.clearTurn()
 		this.activeTurn = turnId
-		if (this.liveHolding) void this.releaseLiveHolds()
+		this.releaseLiveLeases()
 		this.liveClicked = undefined
 		if (this._capabilities.displayServer === 'darwin' && this.options.onIntervention) {
 			if (this.ladder) this.interventionAbort = new AbortController()

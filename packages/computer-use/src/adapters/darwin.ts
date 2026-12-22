@@ -93,6 +93,17 @@ const MODIFIER_KEY_CODES: Readonly<Record<LiveModifier, number>> = {
 	fn: 63,
 }
 
+/** The right-hand modifier keys of a live key, for one that has to be told from its left-hand twin. */
+const RIGHT_MODIFIERS: Readonly<Record<string, { code: number; modifier: LiveModifier }>> = {
+	right_command: { code: 54, modifier: 'command' },
+	right_cmd: { code: 54, modifier: 'command' },
+	right_shift: { code: 60, modifier: 'shift' },
+	right_option: { code: 61, modifier: 'option' },
+	right_alt: { code: 61, modifier: 'option' },
+	right_control: { code: 62, modifier: 'control' },
+	right_ctrl: { code: 62, modifier: 'control' },
+}
+
 let graphemes: Intl.Segmenter | undefined
 
 /** One user-perceived character, without control characters or line and paragraph separators. */
@@ -127,6 +138,8 @@ export function liveKeyOf(
 		const modifier = name as LiveModifier
 		return { code: MODIFIER_KEY_CODES[modifier], modifier }
 	}
+	const right = Object.hasOwn(RIGHT_MODIFIERS, name) ? RIGHT_MODIFIERS[name] : undefined
+	if (right) return { ...right }
 	const character = key.normalize('NFC')
 	if (oneCharacter(character)) return { character }
 	if (!key.includes('+')) return undefined

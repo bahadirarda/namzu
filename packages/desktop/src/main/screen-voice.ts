@@ -2,6 +2,7 @@ import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { panelActionWarning } from '@namzu/sdk'
 import {
 	COMMAND_SETTLE_MS,
+	type LiveHeld,
 	type LiveInputReply,
 	type LiveInputRequest,
 	type LiveTextWindow,
@@ -364,6 +365,8 @@ interface Output {
 	warned?(text: string): void
 	/** One key or wheel input on the shared screen, outside any task. Present with Full access only. */
 	liveInput?(input: LiveInputRequest, signal: AbortSignal): Promise<LiveInputReply>
+	/** The held mouse button was let go without being asked for. */
+	buttonUp?(): void
 	/** Settles once no task or click of this session is running. */
 	idle?(): Promise<void>
 	answered?(eventId: string, answered: boolean): void
@@ -571,7 +574,11 @@ export class ScreenVoice {
 	/** The drag whose press or move did not succeed, until its release. */
 	private refusedDrag?: number
 	/** A release under way, which the next input waits for. */
-	private releasing?: Promise<boolean>
+	private releasing?: Promise<LetGo>
+	/** A lease whose release is not known to have happened. Nothing else goes out while there is one. */
+	private unreleased?: number
+	/** Something held was let go without being asked for, which the next release asked for says. */
+	private lost = false
 	voiceNote?: ControlBarState['voiceNote']
 	view?: ControlBarState
 	constructor(private readonly host: Output) {}
@@ -2278,6 +2285,11 @@ export class ScreenVoice {
 		const input = this.host.liveInput
 		const signal = this.draft?.controller.signal
 		if (!input || !signal || this.draft?.id !== id) return refuse(undefined, unsent)
+		// A draft is typed with nothing held, and not while a release is unconfirmed.
+		if (this.lease !== undefined || this.releasing) await this.letGo()
+		if (this.unreleased !== undefined && (await this.sendRelease(this.unreleased)) === 'unknown')
+			return refuse(undefined, unsent)
+		if (this.draft?.id !== id) return refuse(undefined, unsent)
 		let window: LiveTextWindow | undefined
 		if (!focused) {
 			// The text is held to the clicked window by the app's name, so the click runs only for a name the
@@ -2723,38 +2735,62 @@ export class ScreenVoice {
 		return this.keyboard.empty && !this.button ? undefined : this.lease
 	}
 
-	/** The helper says it let go of what this lease held, on its own. What waits was planned with it
-	 * held, and without it a key is another key: none of that runs. */
-	holdsLost(lease: number) {
-		if (this.lease !== lease) return
-		this.endCommands('interrupted')
+	/** What the helper says this lease still holds. Once it let something go on its own, nothing planned
+	 * with that held runs: without it a key is another key, and a move is no drag. */
+	heldNow(lease: number, held: LiveHeld) {
+		const button = !!this.button && !held.button
+		const keys = !this.keyboard.empty && !held.keys
+		if (this.lease !== lease || held.lost === undefined || !(button || keys)) return
+		this.lost = true
+		if (button) {
+			this.button = undefined
+			this.host.buttonUp?.()
+		}
+		this.stopPlanned('interrupted')
+		// The command still arriving was planned with it held, and so was every older picture.
+		this.events?.interrupt()
+		this.events?.personActed()
+		// Keys the helper still holds stay, and the next answer names them.
+		if (!held.keys && !this.button) void this.letGo()
 	}
 
 	/** Lets go of everything held, here and in the helper. Nothing is checked: letting go is always
-	 * right. False where it is not known to be let go of as asked. */
-	private letGo(): Promise<boolean> {
+	 * right. `drop`: the model asked for this release, so a dragged button comes up where it is. */
+	private letGo(drop = false): Promise<LetGo> {
 		this.keyboard.release()
 		this.button = undefined
 		const lease = this.lease
-		if (lease === undefined) return this.releasing ?? Promise.resolve(true)
+		if (lease === undefined)
+			return this.releasing ?? Promise.resolve(this.unreleased === undefined ? 'done' : 'unknown')
 		this.lease = undefined
-		return this.sendRelease(lease)
+		return this.sendRelease(lease, drop)
 	}
 
 	/** Names the lease, so that one that arrives late lifts nothing held since, by this session or
 	 * another. */
-	private sendRelease(lease: number): Promise<boolean> {
+	private sendRelease(lease: number, drop = false): Promise<LetGo> {
 		const input = this.host.liveInput
-		if (!input) return Promise.resolve(true)
-		const release: Promise<boolean> = input(
-			{ kind: 'release', lease, modifiers: [], expiresAt: Date.now() + 4000 },
+		if (!input) return Promise.resolve('done')
+		const settled = (went: LetGo) => {
+			if (went === 'unknown') this.unreleased = lease
+			else if (this.unreleased === lease) this.unreleased = undefined
+			return went
+		}
+		const release: Promise<LetGo> = input(
+			{
+				kind: 'release',
+				lease,
+				...(drop ? { drop } : {}),
+				modifiers: [],
+				expiresAt: Date.now() + 4000,
+			},
 			// Nothing stops a release, the end of the session least of all.
 			new AbortController().signal,
 		)
-			// A release that did not arrive leaves the helper's lease to run out.
 			.then(
-				(reply) => reply.status === 'sent',
-				() => false,
+				(reply) =>
+					settled(reply.status !== 'sent' ? 'unknown' : reply.lost === undefined ? 'done' : 'lost'),
+				() => settled('unknown'),
 			)
 			.finally(() => {
 				if (this.releasing === release) this.releasing = undefined
@@ -2763,13 +2799,18 @@ export class ScreenVoice {
 		return release
 	}
 
-	/** Nothing queued from before runs, and what is held is let go. */
-	private endCommands(why: 'interrupted' | 'stale') {
+	/** Nothing queued from before runs. */
+	private stopPlanned(why: 'interrupted' | 'stale') {
 		this.events?.endDrag()
 		this.refusedDrag = undefined
 		this.nativeEpoch++
 		this.nativeEpochStop.abort(why)
 		this.nativeEpochStop = new AbortController()
+	}
+
+	/** Nothing queued from before runs, and what is held is let go. */
+	private endCommands(why: 'interrupted' | 'stale') {
+		this.stopPlanned(why)
 		void this.letGo()
 	}
 
@@ -2967,11 +3008,20 @@ export class ScreenVoice {
 		// Letting go always succeeds, even after an interruption or with nothing held.
 		if (parsed.type === 'release') {
 			const dragged = !!this.button
-			const released = await this.letGo()
+			const lost = this.lost
+			this.lost = false
+			const went = await this.letGo(dragged)
 			// What the button did shows in the next picture.
 			if (dragged) this.ownEffect(true)
-			// What is still down, or where a drag ended, is not known: nothing that follows it runs.
-			return released ? answer('succeeded') : answer('interrupted', 'user_input')
+			if (went === 'done' && !lost) return answer('succeeded')
+			// What is still down, or where a drag ended, is not as asked: nothing that follows it runs.
+			return answer(
+				'interrupted',
+				'user_input',
+				dragged && went === 'lost'
+					? 'Nothing was dropped: the button came up where the drag started.'
+					: undefined,
+			)
 		}
 		const interrupted = () => epoch !== this.nativeEpoch || stop.aborted
 		const stopped = () => {
@@ -3165,6 +3215,8 @@ export class ScreenVoice {
 		const placed = scene === this.sceneRevision ? this.host.locate?.(pointer, expiresAt) : undefined
 		if (!placed?.current()) return
 		await this.releasing
+		if (this.unreleased !== undefined && (await this.sendRelease(this.unreleased)) === 'unknown')
+			return
 		await input(
 			{ kind: 'move', x: placed.x, y: placed.y, modifiers: this.keyboard.modifiers(), expiresAt },
 			AbortSignal.any([signal, stop]),
@@ -3221,6 +3273,11 @@ export class ScreenVoice {
 		// A field takes the keyboard a moment after a click, as after a person's click.
 		const settle = this.clickedAt + CLICK_FOCUS_MS - performance.now()
 		if (settle > 0) await pause(settle, waiting)
+		await this.releasing
+		if (this.unreleased !== undefined && (await this.sendRelease(this.unreleased)) === 'unknown') {
+			note('Unsent')
+			return answer('failed', 'execution_failed')
+		}
 		let sent = 0
 		for (;;) {
 			if (this.closed) return false
@@ -3389,6 +3446,15 @@ export class ScreenVoice {
 		}
 		if (this.host.working?.()) return unavailable
 		await this.releasing
+		if (this.unreleased !== undefined && (await this.sendRelease(this.unreleased)) === 'unknown') {
+			this.noteNative(noted, 'Unsent')
+			return unavailable
+		}
+		// What was waited for can have ended the reply this belongs to.
+		if (epoch !== this.nativeEpoch) {
+			const [status, code] = nativeStopped(stop)
+			return { status, code }
+		}
 		// Room for the engine to build the conversation the first time; the helper's own deadline stays short.
 		const expiresAt = Date.now() + 4000
 		let request: LiveInputRequest
@@ -3396,6 +3462,9 @@ export class ScreenVoice {
 		const holding = this.holdLease
 		const relies = holding === undefined ? {} : { holding }
 		const lease = holding ?? randomInt(1, 2 ** 47)
+		const opens = holding === undefined ? { opens: true as const } : {}
+		// An input with nothing held starts over: what was let go before is nothing of its own.
+		if (holding === undefined) this.lost = false
 		if (
 			command.type === 'scroll' ||
 			command.type === 'click' ||
@@ -3421,15 +3490,22 @@ export class ScreenVoice {
 					: command.type === 'scroll'
 						? { kind: 'scroll', ...at, dy: command.dy, dx: command.dx, ...relies }
 						: command.type === 'drag'
-							? { kind: 'hold', button: command.button, ...at, lease }
+							? { kind: 'hold', button: command.button, ...at, lease, ...opens }
 							: { kind: 'move', ...at, ...(command.ms ? { ms: command.ms } : {}), lease }
 		} else if (command.type === 'hotkey') {
 			request = { kind: 'hotkey', name: command.name, modifiers: [], expiresAt }
 		} else if (command.type === 'hold') {
 			request = {
 				kind: 'hold',
-				key: 'modifier' in command ? command.modifier : command.key,
+				// A right-hand modifier is its own key, which the name the model used says.
+				key:
+					'modifier' in command
+						? /^right_/iu.test(command.label)
+							? command.label.toLowerCase()
+							: command.modifier
+						: command.key,
 				lease,
+				...opens,
 				modifiers: this.keyboard.modifiers(),
 				expiresAt,
 			}
@@ -3460,6 +3536,11 @@ export class ScreenVoice {
 				: undefined
 		// Named before it goes down, so that whatever lets go from here on reaches it.
 		if (request.kind === 'hold') this.lease = request.lease
+		// What was refused never went down: a lease it was the first of holds nothing to let go.
+		const unopened = () => {
+			if (request.kind === 'hold' && request.opens && this.lease === request.lease)
+				this.lease = undefined
+		}
 		let reply: LiveInputReply
 		try {
 			// An interruption or Escape keeps an input that still waits from going out.
@@ -3468,6 +3549,7 @@ export class ScreenVoice {
 			if (this.closed) return
 			// Refused before the engine was asked: nothing went out.
 			if (error instanceof LiveInputNotSent) {
+				unopened()
 				this.noteNative(noted, 'Unsent')
 				return unavailable
 			}
@@ -3480,6 +3562,7 @@ export class ScreenVoice {
 		// It was let go of before it arrived, so it is asked for once more.
 		if (request.kind === 'hold' && reply.status !== 'refused' && this.lease !== request.lease)
 			void this.sendRelease(request.lease)
+		if (reply.status === 'refused') unopened()
 		// An engine from before this says only that a shortcut went out, not what it did: not known.
 		const silent =
 			command.type === 'hotkey' &&
@@ -3543,6 +3626,10 @@ export class ScreenVoice {
 		this.reset()
 	}
 }
+
+/** How a release ended: all up as asked; all up, with something let go before or not where asked; or not
+ * known. */
+type LetGo = 'done' | 'lost' | 'unknown'
 
 /** A drawing's name the model cannot use, for the preview of one command. */
 function previewKey(commandId: string): string {

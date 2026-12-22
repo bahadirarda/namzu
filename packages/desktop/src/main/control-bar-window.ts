@@ -923,7 +923,7 @@ export class ControlBar {
 					...(lease === undefined ? [] : [lease]),
 				)
 				const activity = this.options.operator.takeLivePerson?.(screenId)
-				if (lease !== undefined && activity?.held === false && current()) shared.holdsLost(lease)
+				if (lease !== undefined && activity?.held && current()) shared.heldNow(lease, activity.held)
 				// Only a session that acts on its own has anything planned that their input overtakes.
 				const acts = this.options.fullAccess?.() === true
 				if (acts && activity && count !== undefined && current()) {
@@ -1421,7 +1421,18 @@ export class ControlBar {
 									buttonAt = undefined
 									this.pointer.pressed = false
 								}
-								return this.options.operator.computerLiveInput(held.sessionId, liveScreen, input)
+								const released = this.options.operator.computerLiveInput(
+									held.sessionId,
+									liveScreen,
+									input,
+								)
+								// A drop that did not happen is something a successor has to know of.
+								if (input.drop)
+									void released.then(
+										(reply) => recap.dropped(reply.status === 'sent' && !reply.lost),
+										() => recap.dropped(false),
+									)
+								return released
 							}
 							if (!liveScreen || !target || !open())
 								// Before the engine is asked for anything: nothing went out.
@@ -1550,6 +1561,11 @@ export class ControlBar {
 							}
 							this.pointer.pressed = buttonAt !== undefined
 							return reply
+						},
+						buttonUp: () => {
+							if (p.shared !== shared) return
+							buttonAt = undefined
+							this.pointer.pressed = false
 						},
 						idle: () => live.whenIdle(),
 					}

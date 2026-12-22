@@ -7,6 +7,7 @@ export type {
 export type { Win32Backend } from './adapters/win32.js'
 export type {
 	LiveButton,
+	LiveHeld,
 	LiveHotkey,
 	LiveInput,
 	LiveInputOutcome,

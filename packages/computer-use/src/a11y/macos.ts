@@ -4,7 +4,13 @@ import { readFile, unlink } from 'node:fs/promises'
 import { posix, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { keyEventOf } from '../adapters/darwin.js'
-import type { LiveButton, LiveHotkey, LiveModifier, LivePersonActivity } from '../live-input.js'
+import type {
+	LiveButton,
+	LiveHeld,
+	LiveHotkey,
+	LiveModifier,
+	LivePersonActivity,
+} from '../live-input.js'
 import { runCommand } from '../util/spawn.js'
 import { WindowsA11yHost, toNode } from './a11y.js'
 import type { A11yProcess, WindowsA11yOptions } from './a11y.js'
@@ -334,6 +340,15 @@ export interface MacPresence {
 	readonly cursor?: { readonly x: number; readonly y: number }
 }
 
+/** What the helper says a lease holds, or nothing where it says something else. */
+function liveHeld(value: unknown): LiveHeld | undefined {
+	if (!value || typeof value !== 'object') return
+	const { keys, button, lost } = value as Record<string, unknown>
+	if (typeof keys !== 'number' || !Number.isSafeInteger(keys) || keys < 0) return
+	if (typeof button !== 'boolean') return
+	return { keys, button, ...(typeof lost === 'string' ? { lost } : {}) }
+}
+
 /** The helper's count of the person's input by kind, or nothing where any kind cannot be read. */
 function personScopes(value: unknown): LivePersonActivity['scopes'] {
 	if (!value || typeof value !== 'object') return
@@ -621,11 +636,12 @@ export class MacA11yHost extends WindowsA11yHost {
 			typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 		if (count(actions) && count(actionAgeMs) && typeof acting === 'boolean') {
 			const scopes = personScopes(reply.scopes)
+			const kept = liveHeld(held)
 			onPerson?.({
 				actions,
 				ageMs: actionAgeMs,
 				acting,
-				...(typeof held === 'boolean' ? { held } : {}),
+				...(kept ? { held: kept } : {}),
 				...(scopes ? { scopes } : {}),
 			})
 		}
@@ -1250,6 +1266,7 @@ export class MacA11yHost extends WindowsA11yHost {
 	async liveHold(
 		request: {
 			readonly lease: number
+			readonly opens?: boolean
 			readonly windowId?: string
 			readonly flags: readonly LiveModifier[]
 			readonly expiresAt: number
@@ -1332,16 +1349,20 @@ export class MacA11yHost extends WindowsA11yHost {
 			throw new A11yError('bad_reply', 'The helper could not confirm the pointer move.')
 	}
 
-	/** Lets go of what this connection holds, the button first, and with `lease` only of what that lease
-	 * holds. `drag_system` says a drag-and-drop session began. */
-	async liveRelease(lease?: number): Promise<void> {
+	/**
+	 * Lets go of what `lease` holds on this connection, the button first. With `drop` a dragged button
+	 * comes up where it is, otherwise where it went down. Resolves once nothing of the lease is down, with
+	 * the reason where something was let go before or not as asked.
+	 */
+	async liveRelease(lease: number, drop = false): Promise<string | undefined> {
 		const reply = await this.request(
 			'live_release',
-			{ version: 1, ...(lease === undefined ? {} : { lease }) },
+			{ version: 1, lease, ...(drop ? { drop } : {}) },
 			3_000,
 		)
 		if (reply.done !== true)
 			throw new A11yError('bad_reply', 'The helper could not confirm the release.')
+		return typeof reply.lost === 'string' ? reply.lost : undefined
 	}
 
 	/** `actionsOnly`: moving the mouse before the press does not put it off. */

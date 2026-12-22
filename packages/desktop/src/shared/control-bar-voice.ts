@@ -125,6 +125,8 @@ export type LiveInputRequest =
 			readonly key: string
 			/** Names what the session holds. */
 			readonly lease: number
+			/** The first thing held under its lease. Without it the input adds to what the lease holds. */
+			readonly opens?: true
 			readonly modifiers: readonly LiveModifierName[]
 			readonly expiresAt: number
 	  }
@@ -135,6 +137,8 @@ export type LiveInputRequest =
 			readonly x: number
 			readonly y: number
 			readonly lease: number
+			/** As for a held key. */
+			readonly opens?: true
 			readonly modifiers: readonly LiveModifierName[]
 			readonly expiresAt: number
 	  }
@@ -150,13 +154,22 @@ export type LiveInputRequest =
 			readonly expiresAt: number
 	  }
 	| {
-			/** Lets go of what is held under `lease`, of everything without one. Never refused for a screen or
-			 * a grant that changed. */
+			/** Lets go of what is held under `lease`. Never refused for a screen or a grant that changed. */
 			readonly kind: 'release'
-			readonly lease?: number
+			readonly lease: number
+			/** Only for the release the model asked for: a dragged button comes up where it is. Otherwise it
+			 * comes up where it went down, so that nothing is dropped. */
+			readonly drop?: true
 			readonly modifiers: readonly []
 			readonly expiresAt: number
 	  }
+
+/** What the helper says it holds under the session's lease, and why it let something go, once it did. */
+export interface LiveHeld {
+	readonly keys: number
+	readonly button: boolean
+	readonly lost?: string
+}
 
 /** `refused` means nothing was sent. `uncertain` means the input may have gone out; for a drag move the
  * engine stopped partway, its `cause` says what stopped it (`drag_input` for the person's own input
@@ -172,6 +185,8 @@ export type LiveInputReply =
 			readonly search?: true
 			/** A key or shortcut showed another desktop. */
 			readonly desktop?: true
+			/** For a release: all is up, and something was let go before, or not where asked. Why. */
+			readonly lost?: string
 	  }
 	| { readonly status: 'refused'; readonly cause: string }
 	| { readonly status: 'uncertain'; readonly cause?: string }

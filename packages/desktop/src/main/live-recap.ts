@@ -129,6 +129,13 @@ export class LiveRecap {
 		}
 	}
 
+	/** The release that was to drop what had been dragged ended, and whether it did. */
+	dropped(done: boolean): void {
+		if (done) return
+		this.keep(this.unsure, { what: 'drop at the end of a drag' })
+		this.touch()
+	}
+
 	/** A successor is listening. */
 	resumed(): void {
 		this.resumedAt = this.now()

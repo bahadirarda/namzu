@@ -822,7 +822,7 @@ export interface CliAcpRuntime {
 		cwd: string,
 	): Promise<
 		/** A click that went out names the window it went to and that window's process, when known. */
-		| { status: 'sent'; hwnd?: number; pid?: number }
+		| { status: 'sent'; hwnd?: number; pid?: number; lost?: string }
 		| { status: 'refused'; cause: string }
 		| { status: 'uncertain'; cause?: string }
 	>
@@ -3601,7 +3601,8 @@ export function createCliAcpRuntime(
 			// held under may be gone.
 			if (parsed?.kind === 'release') {
 				const send = records.get(sessionId)?.session.liveInput
-				if (!send) return { status: 'sent' }
+				// Nothing here can say what became of it.
+				if (!send) return { status: 'uncertain' }
 				try {
 					return await send(parsed as LiveSessionInput, AbortSignal.timeout(CLAIMED_INPUT_MS))
 				} catch {
@@ -5198,6 +5199,8 @@ function liveInputOf(value: unknown):
 					kind: 'hold'
 					key: string
 					lease: number
+					/** The first thing held under its lease. */
+					opens?: true
 					modifiers: LiveModifierName[]
 					expiresAt: number
 					exclude: number[]
@@ -5208,6 +5211,7 @@ function liveInputOf(value: unknown):
 					x: number
 					y: number
 					lease: number
+					opens?: true
 					modifiers: LiveModifierName[]
 					expiresAt: number
 					exclude: number[]
@@ -5224,7 +5228,9 @@ function liveInputOf(value: unknown):
 			  }
 			| {
 					kind: 'release'
-					lease?: number
+					lease: number
+					/** Asked for as such: a dragged button comes up where it is. */
+					drop?: true
 					modifiers: []
 					expiresAt: number
 					exclude: number[]
@@ -5274,10 +5280,10 @@ function liveInputOf(value: unknown):
 	| undefined {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return
 	const input = value as Record<string, unknown>
-	const { kind, modifiers, expiresAt, exclude, continues, search, holding } = input
-	/** A mark only a key or a text carries, and only as `true`. */
-	const marked = (name: 'continues' | 'search') =>
-		!(name in input) || (input[name] === true && (kind === 'key' || kind === 'text'))
+	const { kind, modifiers, expiresAt, exclude, continues, search, holding, opens, drop } = input
+	/** A mark that only some kinds carry, and only as `true`. */
+	const marked = (name: 'continues' | 'search' | 'opens' | 'drop', ...kinds: string[]) =>
+		!(name in input) || (input[name] === true && kinds.includes(kind as string))
 	/** The name of what is held, a whole number from 1. */
 	const lease = (value: unknown): value is number =>
 		Number.isSafeInteger(value) && Number(value) > 0
@@ -5292,8 +5298,10 @@ function liveInputOf(value: unknown):
 		!Array.isArray(exclude) ||
 		exclude.length > 4 ||
 		!exclude.every((pid) => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) ||
-		!marked('continues') ||
-		!marked('search') ||
+		!marked('continues', 'key', 'text') ||
+		!marked('search', 'key', 'text') ||
+		!marked('opens', 'hold') ||
+		!marked('drop', 'release') ||
 		// Only a key, a click or a wheel input says what it relies on being held.
 		('holding' in input &&
 			!(lease(holding) && (kind === 'key' || kind === 'click' || kind === 'scroll')))
@@ -5310,7 +5318,7 @@ function liveInputOf(value: unknown):
 		...(search ? { search: true as const } : {}),
 	}
 	const keys = Object.keys(input)
-		.filter((name) => name !== 'continues' && name !== 'search' && name !== 'holding')
+		.filter((name) => !['continues', 'search', 'holding', 'opens', 'drop'].includes(name))
 		.sort()
 		.join(',')
 	const point = (x: unknown, y: unknown): boolean =>
@@ -5322,29 +5330,31 @@ function liveInputOf(value: unknown):
 	const liveKeyName = (key: unknown): key is string =>
 		typeof key === 'string' && (/^[a-z0-9_]{1,16}$/u.test(key) || oneLiveCharacter(key))
 	if (kind === 'release') {
-		if (modifiers.length) return
-		const release = {
-			kind: 'release' as const,
-			modifiers: [] as [],
-			expiresAt,
-			exclude: exclude as number[],
-		}
-		if (keys === 'exclude,expiresAt,kind,modifiers') return release
-		return keys === 'exclude,expiresAt,kind,lease,modifiers' && lease(input.lease)
-			? { ...release, lease: input.lease }
+		return !modifiers.length &&
+			keys === 'exclude,expiresAt,kind,lease,modifiers' &&
+			lease(input.lease)
+			? {
+					kind,
+					lease: input.lease,
+					...(drop ? { drop: true as const } : {}),
+					modifiers: [],
+					expiresAt,
+					exclude: exclude as number[],
+				}
 			: undefined
 	}
 	if (kind === 'hold') {
 		if (!lease(input.lease)) return
+		const first = opens ? { opens: true as const } : {}
 		if (keys === 'exclude,expiresAt,key,kind,lease,modifiers')
 			return liveKeyName(input.key)
-				? { kind, key: input.key, lease: input.lease, ...common }
+				? { kind, key: input.key, lease: input.lease, ...first, ...common }
 				: undefined
 		const { button, x, y } = input
 		return keys === 'button,exclude,expiresAt,kind,lease,modifiers,x,y' &&
 			(button === 'left' || button === 'right' || button === 'middle') &&
 			point(x, y)
-			? { kind, button, x: x as number, y: y as number, lease: input.lease, ...common }
+			? { kind, button, x: x as number, y: y as number, lease: input.lease, ...first, ...common }
 			: undefined
 	}
 	if (kind === 'move') {
