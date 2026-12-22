@@ -277,16 +277,6 @@ export function ProjectContextFiles({
 					<div className="pf-drop" data-files-empty>
 						<p className="pf-drop-title">{FILES_EMPTY_TITLE}</p>
 						<p className="pf-drop-text">{FILES_EMPTY_TEXT}</p>
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							disabled={busy}
-							onClick={() => void add({ from: 'files', into: '' })}
-						>
-							<UploadIcon aria-hidden="true" />
-							Upload files
-						</Button>
 					</div>
 				)}
 				{(naming || rows.length > 0) && (

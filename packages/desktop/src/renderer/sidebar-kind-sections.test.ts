@@ -28,7 +28,6 @@ const markup = (projects: ProjectView[], extra: Record<string, unknown> = {}) =>
 			onClose: () => {},
 			onSearch: () => {},
 			collapsed: false,
-			onOpenProject: () => {},
 			onCreateProject: () => {},
 			onNewConversation: () => {},
 			onProject: () => {},

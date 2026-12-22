@@ -4088,7 +4088,7 @@ function register(): void {
 		const path = readdTokens.take(token, windowId)
 		if (!path)
 			throw new ExpectedHostAnswer(
-				'Adding it back expired. Use Add new project to choose the folder again.',
+				'Adding it back expired. Use + beside Projects to choose the folder again.',
 			)
 		const project = await folderAccess.picked(windowId, path)
 		saveProjects()

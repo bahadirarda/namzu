@@ -19,7 +19,7 @@ import {
 	type SidebarView,
 } from '../shared/sidebar-sections.js'
 import type { TerminalTabView } from '../shared/terminal-tabs.js'
-import { ADD_PROJECT_LABEL, AddProjectMenu, NEW_PROJECT_LABEL } from './add-project-menu.js'
+import { NEW_PROJECT_LABEL } from './add-project-menu.js'
 import { ArchivedThreadRow } from './archived-thread-row.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import type { ConversationBatchAction } from './conversation-actions.js'
@@ -145,7 +145,6 @@ export function Sidebar({
 	onClose,
 	onSearch,
 	collapsed,
-	onOpenProject,
 	onCreateProject,
 	onNewConversation,
 	newActive,
@@ -209,7 +208,6 @@ export function Sidebar({
 	onClose: () => void
 	onSearch: () => void
 	collapsed: boolean
-	onOpenProject: () => void
 	onCreateProject?: () => void
 	onNewConversation: () => void
 	/** The new conversation screen is the one in the main area. */
@@ -746,24 +744,6 @@ export function Sidebar({
 										<span className="sr-only">Loading projects</span>
 									</output>
 								))}
-							{groups.length === 0 && projects.length > 0 && (
-								<AddProjectMenu
-									disabled={opening}
-									onCreate={onCreateProject}
-									onOpen={onOpenProject}
-									align="start"
-									trigger={
-										<Button
-											variant="ghost-muted"
-											className="sidebar-add-project-row"
-											data-sidebar-add-project-row
-										>
-											<PlusIcon aria-hidden="true" />
-											<span>{ADD_PROJECT_LABEL}</span>
-										</Button>
-									}
-								/>
-							)}
 						</nav>
 					</SidebarSection>
 					{(filter !== 'all' ||

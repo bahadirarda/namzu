@@ -486,7 +486,7 @@ export function SchedulePage({
 						) : !schedule.loaded ? (
 							<p className="schedule-quiet">Reading your scheduled tasks…</p>
 						) : jobs.length === 0 ? (
-							<Empty onCreate={() => setCreating(true)} onUse={useTemplate} />
+							<Empty onUse={useTemplate} />
 						) : scopedJobs.length === 0 ? (
 							<div className="schedule-empty" data-schedule-scope-empty>
 								<TimerIcon className="schedule-stopwatch" aria-hidden="true" />
@@ -495,15 +495,6 @@ export function SchedulePage({
 										? 'No scheduled tasks in this project'
 										: 'No scheduled tasks without a project'}
 								</p>
-								{scopedProject && (
-									<button
-										type="button"
-										className="schedule-secondary"
-										onClick={() => setCreating(true)}
-									>
-										New scheduled task
-									</button>
-								)}
 							</div>
 						) : view.rows.length === 0 && view.hidden === 0 ? (
 							<p className="schedule-quiet">No task matches.</p>
@@ -834,18 +825,13 @@ function TemplateList({ onUse }: { onUse: (t: ScheduleTemplate) => void }) {
 	)
 }
 
-function Empty({
-	onCreate,
-	onUse,
-}: { onCreate: () => void; onUse: (t: ScheduleTemplate) => void }) {
+/** Nothing scheduled yet. "New task" in the page's header makes one; a template starts one here. */
+function Empty({ onUse }: { onUse: (t: ScheduleTemplate) => void }) {
 	return (
 		<div>
 			<div className="schedule-empty">
 				<TimerIcon className="schedule-stopwatch" aria-hidden="true" />
 				<p>No scheduled tasks yet.</p>
-				<button type="button" className="schedule-secondary" onClick={onCreate}>
-					Set up manually
-				</button>
 			</div>
 			<div className="schedule-divider" aria-hidden="true" />
 			<TemplateList onUse={onUse} />

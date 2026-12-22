@@ -138,7 +138,7 @@ h3.context-card-title {
 	font-weight: var(--weight-control);
 }
 .pf-drop-text {
-	margin: 0 0 6px;
+	margin: 0;
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
 }

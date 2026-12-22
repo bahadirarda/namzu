@@ -2976,7 +2976,7 @@ export function App({
 	togglePaneRef.current = togglePaneKind
 	// The pane never sits empty: shown with no terminal of this project, it starts a shell at once, in
 	// whatever way it was opened (a button, a shortcut, a restored layout, a project that became ready
-	// after the press). One try per project; a failed start shows the pane's own "New terminal" button.
+	// after the press). One try per project; after a failed start, "+" in the pane's tab strip tries again.
 	const terminalPaneShown = detailsOpen && hasPane(paneLayout, 'terminal')
 	const paneHasTerminal = stripTerminals.some((tab) => tab.projectId === project?.id)
 	const autoStartedFor = useRef<string | undefined>(undefined)
@@ -9238,16 +9238,6 @@ export function App({
 									: (terminalUnavailableReason({ bridge: Boolean(terminalBridge), project }) ??
 										'Terminals are not available here.')}
 							</p>
-							{terminalReady && (
-								<Button
-									type="button"
-									size="xs"
-									variant="ghost-muted"
-									onClick={() => void act(() => openTerminalInPane())}
-								>
-									New terminal
-								</Button>
-							)}
 						</div>
 					),
 			}
@@ -10377,7 +10367,6 @@ export function App({
 							collapsed={sideCollapsed}
 							opening={loading}
 							onClose={() => setSideOpen(false)}
-							onOpenProject={() => void act(openProject)}
 							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
 							onSearch={openCommands}

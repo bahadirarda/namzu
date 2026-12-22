@@ -18,7 +18,6 @@ const sidebar = (projectsLoaded: boolean) =>
 			onClose: () => {},
 			onSearch: () => {},
 			collapsed: false,
-			onOpenProject: () => {},
 			onNewConversation: () => {},
 			onProject: () => {},
 			onConversation: () => {},

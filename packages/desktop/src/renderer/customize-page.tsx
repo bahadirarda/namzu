@@ -680,18 +680,12 @@ export function CustomizePage({
 						Choose a space
 					</Button>
 				) : (
-					<div className="customize-empty-actions">
-						{canManagePlugins && (
-							<Button variant="outline" size="sm" onClick={() => openDialog('marketplace')}>
-								Add marketplace
-							</Button>
-						)}
-						{canManagePlugins && (
-							<Button variant="outline" size="sm" onClick={() => setUploadPlugin(true)}>
-								Upload plugin
-							</Button>
-						)}
-					</div>
+					// "Add marketplace" is not repeated here: the Marketplaces section right below offers it.
+					canManagePlugins && (
+						<Button variant="outline" size="sm" onClick={() => setUploadPlugin(true)}>
+							Upload plugin
+						</Button>
+					)
 				)
 			}
 		>

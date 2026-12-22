@@ -27,7 +27,6 @@ const sidebar = (removable: boolean) =>
 			onClose: () => {},
 			onSearch: () => {},
 			collapsed: false,
-			onOpenProject: () => {},
 			onNewConversation: () => {},
 			onProject: () => {},
 			onConversation: () => {},

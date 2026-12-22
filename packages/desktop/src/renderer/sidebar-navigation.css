@@ -565,25 +565,6 @@
 	flex: none;
 	min-width: 0;
 }
-/* With no project yet the section offers the same Add new project choice as the + beside its title, as a row. */
-.sidebar-navigation .sidebar-add-project-row,
-.sidebar-project-navigation .sidebar-add-project-row {
-	display: flex;
-	align-items: center;
-	justify-content: flex-start;
-	gap: var(--frame-row-gap);
-	width: 100%;
-	height: var(--frame-row-height);
-	padding: 0 var(--frame-row-padding);
-	border-radius: var(--frame-row-radius);
-	color: var(--sidebar-muted-foreground);
-	font-size: var(--text-interface);
-	line-height: var(--leading-interface);
-}
-.sidebar-add-project-row svg {
-	width: var(--frame-icon-slot);
-	height: var(--frame-icon-slot);
-}
 
 /*
  * Section titles: the Projects heading and the Recents heading are one band, 28 high, the text on the

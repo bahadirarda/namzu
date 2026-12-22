@@ -27,7 +27,6 @@ function render(backgroundWork = {}) {
 			onClose: vi.fn(),
 			onSearch: vi.fn(),
 			collapsed: false,
-			onOpenProject: vi.fn(),
 			onNewConversation: vi.fn(),
 			onProject: vi.fn(),
 			onConversation: vi.fn(),
