@@ -600,7 +600,7 @@ import {
 	startApiKeyWizard,
 	wizardProvider,
 } from './account-flow.js'
-import { stopAllStep, stoppableBackgroundAgents } from './agent-stop-all.js'
+import { stopAllRow, stopAllStep, stoppableBackgroundAgents } from './agent-stop-all.js'
 import {
 	type BackgroundRunningCounts,
 	childMessageNotice,
@@ -669,7 +669,7 @@ import {
 	computerUseOfferChoices,
 	runIsForeground,
 } from './computer-use-decision-offer.js'
-import { approvalIsDeliberate } from './consent-timing.js'
+import { approvalIsDeliberate, consentPress } from './consent-timing.js'
 import { windowGuessLine } from './context-grid.js'
 import { CONTEXT_NOTICE_KEY, contextMeter, contextNotice } from './context-meter.js'
 import { buildContextRow, effectiveContextWindow } from './context-usage.js'
@@ -4596,6 +4596,15 @@ function AppBody({
 		if (meter) addNotice(contextNotice(meter))
 		else removeNotice(CONTEXT_NOTICE_KEY)
 	}, [contextHidden, contextTokens, contextWindow, addNotice, removeNotice])
+	/** Take down a pending "press again to exit". */
+	const disarmExit = useCallback(() => {
+		if (exitTimerRef.current) clearTimeout(exitTimerRef.current)
+		exitTimerRef.current = null
+		exitArmedRef.current = null
+		setExitHint(null)
+	}, [])
+	/** Clears what is typed in the message box, keeping it in history; false with nothing to clear. */
+	const clearComposerRef = useRef<(() => boolean) | null>(null)
 	const armExit = useCallback(
 		(keyName: 'Ctrl-C' | 'Ctrl-D') => {
 			if (exitArmedRef.current === keyName) {
@@ -5166,19 +5175,25 @@ function AppBody({
 	 * once, the conversation gets the one row that says so, and nothing else is
 	 * written for the stop. The agents' own end rows and the turn's closing line
 	 * would only repeat it (or split it), so they are marked as already said.
+	 * Only a stop that was confirmed is claimed; any other agent keeps its own
+	 * rows.
 	 */
 	const stopBackgroundAgentsByOperator = useCallback(
-		(stopped: readonly SubagentActivity[], notice: string) => {
-			tellModelAgentsStopped(stopped)
-			for (const agent of stopped) {
+		(requested: readonly SubagentActivity[]) => {
+			const stopped = requested.filter((agent) => {
+				// Marked first: its end may be reported before the call returns.
 				reportedAgentsRef.current.add(agent.viewId)
-				session?.stopSubagent?.(agent.viewId)
-			}
+				const confirmed = session?.stopSubagent?.(agent.viewId) === true
+				if (!confirmed) reportedAgentsRef.current.delete(agent.viewId)
+				return confirmed
+			})
+			tellModelAgentsStopped(stopped)
 			const wait = closingWaitRef.current
-			if (wait !== null) closingWaitRef.current = { ...wait, silent: true }
+			if (wait !== null && stopped.length === requested.length)
+				closingWaitRef.current = { ...wait, silent: true }
 			pushMessage(
 				'system',
-				notice,
+				stopAllRow(requested.length, stopped.length),
 				false,
 				systemRowStyle('error').glyph,
 				undefined,
@@ -5202,7 +5217,7 @@ function AppBody({
 		}
 		notices.remove(STOP_ALL_CONFIRM_KEY)
 		if (step.kind === 'stop') {
-			stopBackgroundAgentsByOperator(running, step.notice)
+			stopBackgroundAgentsByOperator(running)
 			return
 		}
 		// "Nothing running" and "press again" are footer feedback that times out
@@ -10081,8 +10096,8 @@ function AppBody({
 			// model, is part of what is being stopped.
 			if (!keepCommands) stopMovedAsideCommands()
 			// The kernel has not drained these inputs yet, so reclaim them before
-			// closing the inbox. Esc holds them: nothing starts by itself (send-now
-			// releases them). Ctrl+C keeps its deliberate cancel-all path.
+			// closing the inbox. Esc and Ctrl+C hold them: nothing starts by itself
+			// (send-now releases them). Leaving a conversation drops them.
 			const undeliveredSteers = recoverInput ? (activeTurnInboxRef.current?.close() ?? []) : []
 			const activeSessionId = scopeRef.current?.sessionId
 			if (activeSessionId) goalActivation.disarm(activeSessionId)
@@ -20292,7 +20307,7 @@ function AppBody({
 				// writes the folder into `~/.namzu/trust.json`, which covers every
 				// subfolder, so a stray keystroke grants standing permission to a
 				// whole tree rather than to one call.
-				if (!approvalIsDeliberate(trustShownAtRef.current, Date.now())) return
+				if (!consentPress(trustShownAtRef, Date.now())) return
 				if (ch === 'y') acceptTrust()
 				// Offered only while the list cannot be read: a new list with this folder in it.
 				else if (ch === 's' && trustListNotice !== undefined) acceptTrust(true)
@@ -20310,7 +20325,7 @@ function AppBody({
 				const typing = permissionReasonRef.current
 				if (typing !== null) {
 					if (isAction('app:interrupt', input, key)) {
-						interruptTurn()
+						interruptTurn(true)
 						return
 					}
 					if (key.escape) {
@@ -20331,6 +20346,13 @@ function AppBody({
 					}
 					return
 				}
+				// Every press that is not a refusal counts against the settle window: keys that keep
+				// coming start it again, so typing into the message box cannot reach an approval.
+				const mayGrant =
+					isAction('app:interrupt', input, key) ||
+					ch === 'n' ||
+					key.escape ||
+					consentPress(permissionOpenedAtRef, Date.now())
 				if (permission && ch === 'd') {
 					setPermissionReviewOffset(0)
 					setPermissionDetailsOpen(!permissionDetailsOpenRef.current)
@@ -20387,7 +20409,7 @@ function AppBody({
 						resolvePermission(plainNo(true))
 						return
 					}
-					interruptWithRow(false)
+					interruptWithRow(true)
 					return
 				}
 				const noDecision = permission ? plainNo(endsTurnOnNo(permission)) : plainNo(false)
@@ -20410,7 +20432,7 @@ function AppBody({
 				// opens on "Yes" — the prompt an operator knows from elsewhere — so
 				// the window is what stands between an in-flight Enter and a call
 				// the operator never looked at. Refusals above never wait.
-				if (!approvalIsDeliberate(permissionOpenedAtRef.current, Date.now())) return
+				if (!mayGrant) return
 				// The answers on screen, so a digit or Enter means what it is next
 				// to: a batch-only prompt (a scheduled run) has no "allow all", and
 				// neither its `a` nor a `3` answers it.
@@ -21007,9 +21029,9 @@ function AppBody({
 					//
 					// Esc on a running agent stops it and stays in the view; on one that
 					// has ended it goes back to the conversation (its row lingers, the
-					// draft stays in the composer). Ctrl+C stops a running agent and goes
-					// back either way, and interrupts the conversation's own turn too if
-					// one is running.
+					// draft stays in the composer). Ctrl+C never ends the agent: it
+					// clears what is typed, else goes back, and interrupts the
+					// conversation's own turn too if one is running.
 					if (key.escape) {
 						// Esc leaves a teammate's transcript for the lead's; it never stops a member of the team.
 						const teammate = teamSnapRef.current.members.find((m) => m.viewId === selected.viewId)
@@ -21027,10 +21049,10 @@ function AppBody({
 						return
 					}
 					if (isAction('app:interrupt', input, key)) {
-						if (railActionFor(selected) === 'stop') session?.stopSubagent?.(selected.viewId)
+						if (!abortRef.current && clearComposerRef.current?.()) return
 						setAgentSurface(null)
 						setViewNotice(undefined)
-						if (abortRef.current) interruptWithRow(false)
+						if (abortRef.current) interruptWithRow(true)
 						return
 					}
 					if (key.pageUp || key.pageDown || key.home || key.end) {
@@ -21555,12 +21577,12 @@ function AppBody({
 				// A turn is running → first Ctrl+C interrupts it, not exits.
 				// Drops the ref, so a second Ctrl+C arms exit instead of re-aborting
 				// (which spammed "Interrupted." lines).
-				if (interruptWithRow(false)) return
-				// Nothing is running in the conversation: Ctrl+C ends the background
-				// agents first, once, and says so. Exit arms only when none is left.
-				const stoppable = stoppableBackgroundAgents(railRowsRef.current)
-				if (stoppable.length > 0) {
-					stopBackgroundAgentsByOperator(stoppable, stopAllStep(stoppable.length, true).notice)
+				// Messages still waiting are held, never dropped by this key.
+				if (interruptWithRow(true)) return
+				// Something in the box: it is cleared, Up brings it back, and the press
+				// does not count towards leaving. Background agents are left alone.
+				if (clearComposerRef.current?.()) {
+					disarmExit()
 					return
 				}
 				armExit('Ctrl-C')
@@ -21775,8 +21797,14 @@ function AppBody({
 	const noticeIsImmediate = currentNotice?.priority === 'immediate'
 	// A notice that is urgent or an error holds the footer; the update line waits.
 	const noticeIsCritical = noticeHoldsFooter(currentNotice, boxOwnsKeys)
+	// Leaving ends the background agents still going: the reminder says how many.
+	const endingAgents = exitHint ? stoppableBackgroundAgents(subagents).length : 0
 	const statusHint = exitHint
-		? `Press ${exitHint} again to exit`
+		? `Press ${exitHint} again to exit${
+				endingAgents > 0
+					? ` · ends ${endingAgents} background agent${endingAgents === 1 ? '' : 's'}`
+					: ''
+			}`
 		: noticeIsImmediate
 			? undefined
 			: conversationMutation === 'fork'
@@ -22293,7 +22321,7 @@ function AppBody({
 									columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
 									rows={terminal.rows}
 									onAnswer={planPrompt.resolve}
-									onInterrupt={interruptTurn}
+									onInterrupt={() => interruptTurn(true)}
 								/>
 							) : null}
 							{questionDialog &&
@@ -22576,6 +22604,7 @@ function AppBody({
 										onFooterNotice={notices.add}
 										onFooterNoticeRemove={notices.remove}
 										onClearedDraft={(text) => setHistory((prev) => [...prev, text])}
+										clearDraftRef={clearComposerRef}
 										onStepReasoningEffort={stepReasoningEffort}
 										onExternalEdit={requestExternalEditor}
 										onToggleThinking={toggleThinking}

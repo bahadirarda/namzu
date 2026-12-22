@@ -62,7 +62,7 @@ export const ACTIONS = [
 		context: 'Global',
 		group: 'Conversation',
 		keys: ['ctrl+c'],
-		help: 'Stop the reply; press twice to exit',
+		help: 'Stop the reply or clear the message; press twice to exit',
 	}),
 	action({
 		id: 'app:exit',

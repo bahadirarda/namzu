@@ -248,6 +248,11 @@ export interface ComposerProps {
 	readonly onFooterNoticeRemove?: (key: string) => void
 	/** The second Esc threw a typed draft away: hand its text over so Up can bring it back. */
 	readonly onClearedDraft?: (text: string) => void
+	/**
+	 * Filled with the way to clear the box as double Esc does, for Ctrl+C. It answers false when
+	 * there is nothing in the box, or the box is not on screen.
+	 */
+	readonly clearDraftRef?: { current: (() => boolean) | null }
 	/** Step through the active model's published reasoning menu. */
 	readonly onStepReasoningEffort?: (direction: 'lower' | 'raise') => void
 	/** Open the complete text draft in an operator-owned external editor. */
@@ -796,6 +801,7 @@ export function Composer({
 	onFooterNotice,
 	onFooterNoticeRemove,
 	onClearedDraft,
+	clearDraftRef,
 	onStepReasoningEffort,
 	onExternalEdit,
 	onToggleThinking,
@@ -1332,7 +1338,39 @@ export function Composer({
 		const shellLine = !plainText && entry.length > 1 && entry.startsWith('!')
 		setShellMode(shellLine)
 		setBuffer(shellLine ? entry.slice(1) : entry, undefined, 'recalled')
+		const held = clearedAttachmentsRef.current.get(entry)
+		if (held) replaceAttachments([...held])
 	}
+
+	/** Images and documents of cleared drafts, so recalling the line brings them back. */
+	const clearedAttachmentsRef = useRef<Map<string, readonly MessageAttachment[]>>(new Map())
+	/** Empty the box and keep what was there one Up away. */
+	const clearToHistory = (): void => {
+		const typed = expandChips(valueRef.current, pasteStoreRef.current)
+		if (typed.trim().length > 0) {
+			const entry = shellRef.current ? `!${typed}` : typed
+			const held = attachmentsRef.current
+			if (held.length > 0) clearedAttachmentsRef.current.set(entry, held)
+			onClearedDraft?.(entry)
+		}
+		reset()
+	}
+	if (clearDraftRef) {
+		clearDraftRef.current = () => {
+			if (hidden) return false
+			if (valueRef.current.length === 0 && attachmentsRef.current.length === 0 && !shellRef.current)
+				return false
+			disarmClear()
+			clearToHistory()
+			return true
+		}
+	}
+	useEffect(
+		() => () => {
+			if (clearDraftRef) clearDraftRef.current = null
+		},
+		[clearDraftRef],
+	)
 
 	const sendNowChordRef = useRef(false)
 	/** Restore synchronously when Alt+Up is pressed, before the next typed key. */
@@ -2298,9 +2336,7 @@ export function Composer({
 					clearArmRef.current = null
 					onFooterNoticeRemove?.(ESC_CLEAR_KEY)
 					// A cleared draft stays recallable, like a submitted line.
-					const cleared = expandChips(valueRef.current, pasteStoreRef.current)
-					if (cleared.trim().length > 0) onClearedDraft?.(cleared)
-					reset()
+					clearToHistory()
 					return
 				}
 				const timer = setTimeout(() => {
