@@ -2648,7 +2648,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 			[
 				'ask',
 				'Ask me',
-				'Namzu waits until you stop typing, then asks you once if you keep going. Afterwards it puts your window and pointer back on Windows, and brings your app back on a Mac unless you have moved on. On Linux nothing is put back.',
+				'Namzu waits until you stop typing. If you keep going, it asks you once on Windows; on a Mac it waits a little and then leaves the step undone. Afterwards it puts your window and pointer back on Windows, and brings your app back on a Mac unless you have moved on. On Linux nothing is put back.',
 			],
 			[
 				'never',

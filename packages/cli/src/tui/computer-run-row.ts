@@ -38,10 +38,10 @@ export function plainRunLines(
 } {
 	let running = false
 	let paused = false
-	// With no screen of ours, Escape works only where the computer itself is watched for it, which
-	// Linux is not.
+	// With no screen of ours, Escape works only where the computer itself is watched for it for the
+	// whole run. That is Windows alone: on a Mac it is read only while a step is using the screen.
 	const started =
-		process.platform === 'linux' ? 'Using your computer · Ctrl+C to stop' : COMPUTER_RUN_LABEL
+		process.platform === 'win32' ? COMPUTER_RUN_LABEL : 'Using your computer · Ctrl+C to stop'
 	return {
 		onComputerRunState: (_sessionId, state) => {
 			if (state === 'idle') {

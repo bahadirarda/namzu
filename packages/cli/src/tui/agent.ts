@@ -9346,6 +9346,8 @@ export async function createAgentSession(
 					}
 					// The time between turns is nobody's work; the clock starts here.
 					quietStretch?.turnStarted()
+					// The faster-model suggestion follows only a turn that used the screen itself.
+					screenUsed = false
 					// Per-send membership: neither another send nor delegated sessions
 					// inherit an addition made below (an extra toolset). No
 					// fork — an extra toolset for this send only, alongside the
