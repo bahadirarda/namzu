@@ -16,6 +16,7 @@ import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
 import type {
 	AcpRequestPermissionParams,
 	AcpSessionPromptResult,
+	AcpSessionUpdate,
 	AcpSessionUpdateNotification,
 } from '@namzu/sdk'
 import { ProjectRehomeError, rehomeProject } from '@namzu/sdk'
@@ -443,6 +444,7 @@ import { outputDocumentPath, readProjectOrOutput } from './project-output-read.j
 import { parseUntrust, projectBusyReason, withoutProject } from './project-removal.js'
 import { RuntimeClient, type RuntimeCommand } from './rpc-client.js'
 import { createScratchWorkspace, isScratchPath, isScratchWorkspace } from './scratch-workspace.js'
+import { SendPreparation, StoppedBeforeSend } from './send-preparation.js'
 import {
 	type OutputAccess,
 	type OutputDetail,
@@ -623,6 +625,8 @@ interface ConversationRecord {
 	client: RuntimeClient
 	executionRevision?: number
 	runSettled?: Promise<void>
+	/** Set while a taken message is being made ready and the engine has not been asked yet. */
+	preparing?: SendPreparation
 	/** The settings of the last message the person sent: a turn started for a finished workflow keeps them. */
 	lastSendOptions?: NonNullable<PendingMessage['options']>
 	/** Waits for an in-flight Send now handoff before reconciling receipts. */
@@ -10429,10 +10433,13 @@ export class Operator {
 			const admission = Symbol('prompt admission')
 			const selectionRevision = session.selectionRevision ?? 0
 			session.turn.holdAdmission(admission)
+			const preparing = new SendPreparation()
+			session.preparing = preparing
 			return (async () => {
-				await this.reattach(session)
+				await preparing.step(this.reattach(session))
 				const assertCurrent = this.metadataRead(this.project(session.view.projectId), session)
-				const status = await this.refreshRetry(session)
+				const status = await preparing.step(this.refreshRetry(session))
+				preparing.check()
 				assertCurrent()
 				if (
 					session.admitting !== admission ||
@@ -10467,9 +10474,13 @@ export class Operator {
 						status.notice ??
 							'This conversation has a paused reply. Try it again before you send a new message. Your draft is kept.',
 					)
+				preparing.check()
 				this.assertPalAdmission(session.view.palId)
 				this.admitMessage(session, captured)
 			})().finally(() => {
+				// The run made its own by now; this one is only cleared when it never started.
+				if (session.preparing === preparing) session.preparing = undefined
+				preparing.close()
 				session.turn.releaseAdmission(admission)
 			})
 		}
@@ -10663,8 +10674,11 @@ export class Operator {
 		this.assertPalAdmission(session.view.palId)
 		const admission = Symbol('failed reply retry admission')
 		session.turn.holdAdmission(admission)
+		const preparing = new SendPreparation()
+		session.preparing = preparing
 		try {
-			await this.reattach(session)
+			await preparing.step(this.reattach(session))
+			preparing.check()
 			if (!session.client.supportsRetryLastTurn())
 				throw new ExpectedHostAnswer('Update Namzu to try this saved message again.')
 			if (this.conversations.get(sessionId) !== session || session.admitting !== admission)
@@ -10679,6 +10693,8 @@ export class Operator {
 				options: this.draftSettings(sessionId).options,
 			})
 		} finally {
+			if (session.preparing === preparing) session.preparing = undefined
+			preparing.close()
 			session.turn.releaseAdmission(admission)
 		}
 	}
@@ -10710,10 +10726,13 @@ export class Operator {
 		const admission = Symbol('retry admission')
 		const selectionRevision = session.selectionRevision ?? 0
 		session.turn.holdAdmission(admission)
+		const preparing = new SendPreparation()
+		session.preparing = preparing
 		try {
-			await this.reattach(session)
+			await preparing.step(this.reattach(session))
 			const assertCurrent = this.metadataRead(this.project(session.view.projectId), session)
-			const status = await this.refreshRetry(session)
+			const status = await preparing.step(this.refreshRetry(session))
+			preparing.check()
 			assertCurrent()
 			if (
 				session.admitting !== admission ||
@@ -10731,6 +10750,9 @@ export class Operator {
 			this.assertPalAdmission(session.view.palId, true)
 			session.turn.submit()
 			session.executionRevision = (session.executionRevision ?? 0) + 1
+			// The retry is asked for at once from here, so a Stop is the engine's to do.
+			session.preparing = undefined
+			preparing.sent()
 			const running = this.runRetry(session, turnId, checkpointId, options)
 			session.runSettled = running
 			const clear = () => {
@@ -10738,6 +10760,8 @@ export class Operator {
 			}
 			void running.then(clear, clear)
 		} finally {
+			if (session.preparing === preparing) session.preparing = undefined
+			preparing.close()
 			session.turn.releaseAdmission(admission)
 		}
 	}
@@ -11892,7 +11916,19 @@ export class Operator {
 			)
 			session.promptTitle = session.view.title
 		}
-		const messageId = `live:${randomUUID()}`
+		const messageId = `live:${item.id}`
+		const preparing = new SendPreparation()
+		session.preparing = preparing
+		// The failure a "Try again" answers, as it stood: a Stop before the engine is asked puts it back.
+		const failure = repeatFailed
+			? {
+					stopReason: session.projection.stopReason,
+					reason: session.projection.reason,
+					error: session.projection.error,
+				}
+			: undefined
+		let stoppedUnsent = false
+		let firstPromptUnsent = false
 		// A message of the person's: a thread that ends from here on may start a reply again, and this
 		// reply takes what the lines told of.
 		let taken: readonly ThreadNews[] = []
@@ -11930,8 +11966,9 @@ export class Operator {
 		let notSent = false
 		let promptedRuntime: { client: RuntimeClient; id: string } | undefined
 		try {
-			await this.reattach(session)
-			if (!session.computerSession) await this.readTasksSnapshot(session)
+			await preparing.step(this.reattach(session))
+			if (!session.computerSession) await preparing.step(this.readTasksSnapshot(session))
+			preparing.check()
 			this.assertPalAdmission(session.view.palId)
 			promptedRuntime = {
 				client: session.client,
@@ -11939,7 +11976,9 @@ export class Operator {
 			}
 			const firstPrompt = !session.hasPrompted
 			session.hasPrompted = true
-			if (!session.computerSession) await this.sendConversationFolder(session, firstPrompt)
+			firstPromptUnsent = firstPrompt
+			if (!session.computerSession)
+				await preparing.step(this.sendConversationFolder(session, firstPrompt))
 			if (session.view.closedWhileRunning || session.view.promptSuggestion) {
 				// A new question settles the old one: the earlier reply is no longer the latest word,
 				// and the next message it suggested is spent.
@@ -11953,13 +11992,15 @@ export class Operator {
 			}
 			const content = [
 				prompt,
-				...(await Promise.all(
-					files.map(async (file) =>
-						file.document
-							? await this.saveDocument(session, file)
-							: file.text !== undefined
-								? `Attached text file: ${JSON.stringify(file.view.name)}\n${file.text}`
-								: `Attached image: ${JSON.stringify(file.view.name)}`,
+				...(await preparing.step(
+					Promise.all(
+						files.map(async (file) =>
+							file.document
+								? await this.saveDocument(session, file)
+								: file.text !== undefined
+									? `Attached text file: ${JSON.stringify(file.view.name)}\n${file.text}`
+									: `Attached image: ${JSON.stringify(file.view.name)}`,
+						),
 					),
 				)),
 			]
@@ -11978,7 +12019,10 @@ export class Operator {
 				throw new ExpectedHostAnswer(
 					'The shared screen changed before the click. Please repeat the request.',
 				)
-			const result = (await session.client.request(
+			// The last look before the engine is asked: after this line a Stop is the engine's to do.
+			preparing.check()
+			if (session.turn.stopRequested) throw new StoppedBeforeSend()
+			const request = session.client.request(
 				point
 					? 'namzu/computer/live-select'
 					: repeatFailed
@@ -12017,7 +12061,11 @@ export class Operator {
 							...(pasted?.length && session.client.supportsPromptPasted() ? { pasted } : {}),
 						},
 				0,
-			)) as AcpSessionPromptResult
+			)
+			firstPromptUnsent = false
+			session.preparing = undefined
+			preparing.sent()
+			const result = (await request) as AcpSessionPromptResult
 			// Preparation can stop before the runtime emits a terminal update.
 			// Admit the response once so a cancelled/paused turn has a stable end.
 			const unasked = this.stoppedWithoutAsking(session, result.stopReason, result.reason)
@@ -12053,9 +12101,36 @@ export class Operator {
 					'Namzu couldn’t finish this reply. Your conversation is saved. Try again.',
 				)
 		} catch (error) {
-			failed = true
-			const refusal = point ? liveSelectionFeedback(error, !!point.draft) : undefined
-			if (!session.projection.stopReason)
+			stoppedUnsent = error instanceof StoppedBeforeSend
+			failed = !stoppedUnsent
+			const refusal =
+				point && !stoppedUnsent ? liveSelectionFeedback(error, !!point.draft) : undefined
+			if (stoppedUnsent) {
+				// Nothing reached the engine, so the first message of a conversation is still to come.
+				if (firstPromptUnsent) session.hasPrompted = false
+				if (!session.projection.stopReason)
+					this.emit({
+						kind: 'update',
+						projectId: session.view.projectId,
+						sessionId: session.view.id,
+						update: failure?.stopReason
+							? {
+									kind: 'turn_ended',
+									stopReason: failure.stopReason as Extract<
+										AcpSessionUpdate,
+										{ kind: 'turn_ended' }
+									>['stopReason'],
+									...(failure.reason ? { reason: failure.reason } : {}),
+									...(failure.error ? { error: failure.error } : {}),
+								}
+							: { kind: 'turn_ended', stopReason: 'cancelled' },
+					})
+				if (!wake && !repeatFailed) {
+					notSent = true
+					this.emit({ kind: 'prompt-unsent', sessionId: session.view.id, messageId })
+				}
+				this.state(session)
+			} else if (!session.projection.stopReason)
 				this.emit({
 					kind: 'update',
 					projectId: session.view.projectId,
@@ -12068,14 +12143,17 @@ export class Operator {
 				})
 			// The engine says the prompt failed before its turn started: no message or turn was
 			// recorded. The bubble stays, marked unsent, and the text goes back to an empty box.
-			if (wake) {
+			if (wake || stoppedUnsent) {
 				// A turn nobody asked for says nothing when it did not start: the news was told already.
+				// A Stop the person asked for needs no explanation.
 			} else if (!repeatFailed && wasNotSent(error)) {
 				notSent = true
 				this.emit({ kind: 'prompt-unsent', sessionId: session.view.id, messageId })
 				this.state(session, refusal ?? notSentText(error))
 			} else this.state(session, refusal ?? engineFailureText(error))
 		} finally {
+			if (session.preparing === preparing) session.preparing = undefined
+			preparing.close()
 			if (
 				notSent &&
 				!this.closing &&
@@ -12224,7 +12302,8 @@ export class Operator {
 			this.showAfterTurn(session)
 			// The reads are independent of each other, so the conversation waits for the slowest of
 			// them rather than their sum, and one that fails cannot keep it from being released.
-			if (!session.computerSession)
+			// A message the engine never saw changed nothing there to read back.
+			if (!session.computerSession && !stoppedUnsent)
 				await Promise.allSettled([
 					session.client.supportsTurnRetry() ? this.refreshRetry(session) : undefined,
 					this.refreshUndoQuietly(session),
@@ -12368,18 +12447,29 @@ export class Operator {
 		session.turn.noteStopRequest()
 		// Fence admission and close approval cards before awaiting the engine.
 		this.withdrawPermissions(session)
-		await session.client.request('session/cancel', {
+		const preparing = session.preparing
+		preparing?.stop()
+		const stopped = session.client.request('session/cancel', {
 			sessionId: session.runtimeSessionId,
 			// An engine that does not know the field stops the command with the reply.
 			...(options?.keepCommands ? { keepCommands: true } : {}),
 		})
+		// The engine was never asked for this reply, so the stop is complete without its answer (it may
+		// not even hold the conversation yet).
+		if (preparing) {
+			void Promise.resolve(stopped).catch(() => undefined)
+			return
+		}
+		await stopped
 		// The engine stops waiting for an answer the moment it is told to stop. A card left on
 		// screen would offer an answer to nothing, so it goes now, not when the reply settles.
 	}
 	/** A stop of all computer use also keeps back what waits behind a reply, a "Send now" among it, also
 	 * when the reply has ended and is still being closed: it all stays queued. */
 	haltQueue(sessionId: string): void {
-		this.conversations.get(sessionId)?.turn.halt()
+		const session = this.conversations.get(sessionId)
+		session?.turn.halt()
+		session?.preparing?.stop()
 		// It is a Stop for this conversation's threads too: what one ends with afterwards is written down
 		// as a line, and no reply is started for it until the person writes again.
 		this.personWrote.delete(sessionId)
@@ -12413,6 +12503,14 @@ export class Operator {
 				throw new ExpectedHostAnswer('This message has already started or was removed.')
 		}
 		const halts = session.turn.halts
+		// "Send now" is not a Stop of the message being made ready: that one goes to the engine first.
+		const preparing = session.running ? session.preparing : undefined
+		if (preparing) {
+			const handedOver = await preparing.handedOver
+			// A Stop pressed meanwhile wins: the message stays waiting.
+			if (preparing.stopAsked || session.turn.stopRequested) return
+			if (!handedOver && session.running) return
+		}
 		if (session.running) {
 			const taking = this.takeIntoReply(session, itemId)
 			session.takingInCall = taking

@@ -149,6 +149,15 @@ export class TurnLedger {
 	/** Written before the stop is sent, so an answer that overtakes the request still counts as asked. */
 	noteStopRequest(): void {
 		if (this.running) this.stopAsked = true
+		// The reply has ended and is still being closed, and the window still shows Stop: what waits
+		// behind the reply stays waiting instead of starting.
+		else if (this.lifecycle === 'settling') {
+			this.stopAsked = true
+			this.haltCount++
+			this.releaseQueue = false
+			this.markRows('parked')
+			this.changed()
+		}
 	}
 
 	submit(): boolean {
