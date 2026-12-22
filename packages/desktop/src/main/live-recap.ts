@@ -65,6 +65,8 @@ export class LiveRecap {
 	/** The last task the session was given, in the live model's words. */
 	private lastTask?: string
 	private question?: string
+	/** Typed words the bar has still to send, by their event. */
+	private readonly staged = new Map<string, { readonly text: string; readonly question?: true }>()
 	/** A task of the live session that runs now. */
 	private task?: string
 	/** Inputs handed on that have no answer yet. */
@@ -93,7 +95,23 @@ export class LiveRecap {
 		this.touch()
 	}
 
-	answeredQuestion(): void {
+	/** Typed words the bar is to send. Until it has, they are nothing a successor goes on with. */
+	typing(eventId: string, text: string, question?: true): void {
+		this.staged.set(eventId, { text, ...(question ? { question } : {}) })
+	}
+
+	/** The service took them. Words the person has stopped meanwhile stay stopped. */
+	taken(eventId: string): void {
+		const input = this.staged.get(eventId)
+		if (!input) return
+		this.staged.delete(eventId)
+		if (input.question) this.asked(input.text)
+		else this.requested(input.text)
+	}
+
+	/** A typed question was answered, refused or ran out of time. */
+	answeredQuestion(eventId: string): void {
+		this.staged.delete(eventId)
 		this.question = undefined
 	}
 
@@ -149,6 +167,7 @@ export class LiveRecap {
 		if (this.task) this.keep(this.unsure, { what: `task the person stopped: ${this.task}` })
 		this.task = undefined
 		this.question = undefined
+		this.staged.clear()
 		// Whole instructions are not handed on to be done after all.
 		this.request = undefined
 		this.lastTask = undefined
@@ -169,6 +188,8 @@ export class LiveRecap {
 
 	/** The session was lost: what was under way may or may not have happened. */
 	lose(): void {
+		// Words the bar has not sent are not part of the work a successor takes over.
+		this.staged.clear()
 		const now = this.now()
 		this.unfinished =
 			this.pending.size > 0 ||

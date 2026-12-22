@@ -197,6 +197,11 @@ function exactly(value: Record<string, unknown>, ...keys: string[]): boolean {
 	return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key))
 }
 
+/** The physical key of a modifier: a right-hand one, as its name says, is not its left-hand twin. */
+export function modifierKey(modifier: NativeModifier, label: string): string {
+	return label.startsWith('right_') ? `right_${modifier}` : modifier
+}
+
 /** A key the command names, as `{"key": "enter"}` or `{"character": "a"}`. */
 function keyOf(
 	command: Record<string, unknown>,
@@ -253,7 +258,12 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 			if ('invalid' in key) return key
 			// A modifier on its own is tapped taps one.
 			if ('modifier' in key)
-				return { type: 'press', key: key.modifier, label: key.label, modifiers: [] }
+				return {
+					type: 'press',
+					key: modifierKey(key.modifier, key.label),
+					label: key.label,
+					modifiers: [],
+				}
 			return { type: 'press', ...key }
 		}
 		case 'computer.hold': {

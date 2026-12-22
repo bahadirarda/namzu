@@ -45,6 +45,7 @@ import {
 	MAX_NATIVE_WAIT_MS,
 	type NativeCommand,
 	NativeKeyboard,
+	modifierKey,
 	parseNativeCommand,
 } from './screen-native-commands.js'
 import { screenReply } from './screen-replies.js'
@@ -261,6 +262,7 @@ function draftRefusal(reason: VoiceTurnIssue) {
 		case 'voiceDraftInvalid':
 			return 'Use a single line of plain message text. Nothing was typed.'
 		case 'voiceDraftPressUncertain':
+		case 'voiceDraftClickUncertain':
 			return 'The click on the field could not be confirmed, so nothing more was sent. Nothing was typed.'
 		case 'voiceDraftOwner':
 			return 'That spot belongs to a different app than the one named. Nothing was typed.'
@@ -577,6 +579,8 @@ export class ScreenVoice {
 	private releasing?: Promise<LetGo>
 	/** A lease whose release is not known to have happened. Nothing else goes out while there is one. */
 	private unreleased?: number
+	/** The lease of a drop that is asked for and not yet answered. */
+	private dropping?: number
 	/** Something held was let go without being asked for, which the next release asked for says. */
 	private lost = false
 	voiceNote?: ControlBarState['voiceNote']
@@ -658,7 +662,14 @@ export class ScreenVoice {
 					}
 				: {}),
 			failed: (reason) => this.fail(reason),
-			checking: () => this.host.refresh(),
+			checking: () => {
+				// While the service checks an action, nothing runs and nothing stays down.
+				if (this.events?.checking) {
+					if (!this.keyboard.empty || this.button) this.lost = true
+					this.endCommands('interrupted')
+				}
+				this.host.refresh()
+			},
 			cancelled: (id) => {
 				// One that still waits for its turn is left out of it, and nothing else stops.
 				if (this.queuedNative.has(id)) {
@@ -2286,7 +2297,9 @@ export class ScreenVoice {
 		const signal = this.draft?.controller.signal
 		if (!input || !signal || this.draft?.id !== id) return refuse(undefined, unsent)
 		// A draft is typed with nothing held, and not while a release is unconfirmed.
-		if (this.lease !== undefined || this.releasing) await this.letGo()
+		if (this.lease !== undefined) await this.letGo()
+		// A release on its way, a drop among them, lands first.
+		await this.releasing
 		if (this.unreleased !== undefined && (await this.sendRelease(this.unreleased)) === 'unknown')
 			return refuse(undefined, unsent)
 		if (this.draft?.id !== id) return refuse(undefined, unsent)
@@ -2360,6 +2373,12 @@ export class ScreenVoice {
 		this.presentKey = key
 		this.acted()
 		this.reset()
+		// Words that may be in the field, in part or whole, are the person's to check.
+		if (typed.status !== 'sent' && this.host.available() && !this.host.working?.())
+			this.view = {
+				running: false,
+				error: 'I couldn’t verify the draft. Check the message before trying again.',
+			}
 		this.host.refresh()
 	}
 
@@ -2383,7 +2402,8 @@ export class ScreenVoice {
 			reason !== 'voiceDraftPermissions' &&
 			reason !== 'voiceDraftHelper' &&
 			reason !== 'voiceDraftBoundary' &&
-			reason !== 'voiceDraftPressUncertain'
+			reason !== 'voiceDraftPressUncertain' &&
+			reason !== 'voiceDraftClickUncertain'
 		)
 			return
 		return draftRefusal(reason)
@@ -2747,11 +2767,16 @@ export class ScreenVoice {
 			this.host.buttonUp?.()
 		}
 		this.stopPlanned('interrupted')
-		// The command still arriving was planned with it held, and so was every older picture.
-		this.events?.interrupt()
-		this.events?.personActed()
+		this.holdLost()
 		// Keys the helper still holds stay, and the next answer names them.
 		if (!held.keys && !this.button) void this.letGo()
+	}
+
+	/** Something that was to be held is not. What was planned with it held, the command still arriving
+	 * and every older picture among them, would be other input without it. */
+	private holdLost() {
+		this.events?.interrupt()
+		this.events?.personActed()
 	}
 
 	/** Lets go of everything held, here and in the helper. Nothing is checked: letting go is always
@@ -2759,7 +2784,9 @@ export class ScreenVoice {
 	private letGo(drop = false): Promise<LetGo> {
 		this.keyboard.release()
 		this.button = undefined
-		const lease = this.lease
+		// A drop is checked for a while after it was asked for: anything that lets go meanwhile takes it
+		// back.
+		const lease = this.lease ?? (drop ? undefined : this.dropping)
 		if (lease === undefined)
 			return this.releasing ?? Promise.resolve(this.unreleased === undefined ? 'done' : 'unknown')
 		this.lease = undefined
@@ -2771,7 +2798,10 @@ export class ScreenVoice {
 	private sendRelease(lease: number, drop = false): Promise<LetGo> {
 		const input = this.host.liveInput
 		if (!input) return Promise.resolve('done')
+		if (drop) this.dropping = lease
+		else if (this.dropping === lease) this.dropping = undefined
 		const settled = (went: LetGo) => {
+			if (drop && this.dropping === lease) this.dropping = undefined
 			if (went === 'unknown') this.unreleased = lease
 			else if (this.unreleased === lease) this.unreleased = undefined
 			return went
@@ -2833,11 +2863,14 @@ export class ScreenVoice {
 	): boolean {
 		// Whatever does not succeed lets go of the held keys, so that no later input carries them by
 		// surprise. The result says so, as it lists what is still held.
-		if (status !== 'succeeded') void this.letGo()
+		if (status !== 'succeeded') {
+			if (!this.keyboard.empty || this.button) this.holdLost()
+			void this.letGo()
+		}
 		const sessionId = this.sessionId
 		if (!sessionId || this.closed) return status === 'succeeded'
-		// A skipped or interrupted command is no reply to anything the person said.
-		if (status === 'succeeded' || status === 'failed') {
+		// Only a command that ran is a reply to what the person said.
+		if (status === 'succeeded') {
 			const plannedAt = this.events?.plannedAt(id)
 			this.replied(plannedAt)
 			this.host.acted?.(plannedAt)
@@ -2900,6 +2933,8 @@ export class ScreenVoice {
 					if (!done) {
 						packet.broken = true
 						this.noteFailedDrag(command)
+						// A later reply may have been planned with it held.
+						if (type === 'computer.hold') this.holdLost()
 					}
 					// Its release succeeds all the same, and nothing after it runs either.
 					if (failedDrag && type === 'computer.release') {
@@ -3087,14 +3122,14 @@ export class ScreenVoice {
 		}
 		switch (parsed.type) {
 			case 'hold': {
-				const modifier = 'modifier' in parsed ? parsed.modifier : undefined
+				const key = 'key' in parsed ? parsed.key : modifierKey(parsed.modifier, parsed.label)
 				// Where nothing is sent for it, only a modifier can be applied to later input.
 				if (!this.host.direct || !this.host.liveInput) {
-					if (!modifier) return answer('failed', 'invalid_command')
-					this.keyboard.hold(parsed.label, modifier)
+					if (!('modifier' in parsed)) return answer('failed', 'invalid_command')
+					this.keyboard.hold(parsed.label, parsed.modifier, key)
 					return answer('succeeded')
 				}
-				if (this.keyboard.holding(modifier ?? parsed.label)) return answer('succeeded')
+				if (this.keyboard.holding(key)) return answer('succeeded')
 				break
 			}
 			case 'hangup': {
@@ -3196,8 +3231,11 @@ export class ScreenVoice {
 			// Let go of while it was on its way down.
 			if (epoch !== this.nativeEpoch || stop.aborted) return stopped()
 			if (parsed.type === 'drag') this.button = { drag: during ?? 0 }
-			else if ('modifier' in parsed) this.keyboard.hold(parsed.label, parsed.modifier)
-			else this.keyboard.hold(parsed.label, undefined, parsed.key)
+			else if ('key' in parsed) this.keyboard.hold(parsed.label, undefined, parsed.key)
+			else {
+				const key = modifierKey(parsed.modifier, parsed.label)
+				this.keyboard.hold(parsed.label, parsed.modifier, key)
+			}
 		}
 		return answer('succeeded')
 	}
@@ -3497,13 +3535,7 @@ export class ScreenVoice {
 		} else if (command.type === 'hold') {
 			request = {
 				kind: 'hold',
-				// A right-hand modifier is its own key, which the name the model used says.
-				key:
-					'modifier' in command
-						? /^right_/iu.test(command.label)
-							? command.label.toLowerCase()
-							: command.modifier
-						: command.key,
+				key: 'key' in command ? command.key : modifierKey(command.modifier, command.label),
 				lease,
 				...opens,
 				modifiers: this.keyboard.modifiers(),

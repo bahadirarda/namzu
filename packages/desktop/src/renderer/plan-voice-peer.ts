@@ -699,10 +699,11 @@ export class PlanVoicePeer {
 		if (old) release(old)
 		this.options.retain?.captured(stream)
 		this.watchMicrophone(track, withScreen)
+		// Said before it is attached: nothing is heard while the bar still says voice is paused.
+		this.options.microphoneAway?.(track.muted)
 		this.holding = this.sendMicrophone()
 		await this.holding
 		if (this.closed || this.capture !== stream) return
-		this.options.microphoneAway?.(track.muted)
 		this.options.microphone?.(track)
 	}
 
@@ -1283,7 +1284,8 @@ export class PlanVoicePeer {
 			this.connection?.signalingState !== 'stable' ||
 			this.channel?.readyState !== 'open' ||
 			this.capture?.getAudioTracks()[0] !== mic ||
-			!mic.enabled ||
+			// One this session silenced for a moment, to pause it, says nothing about the screen.
+			(!mic.enabled && this.silenced !== mic) ||
 			!track.enabled ||
 			track.readyState !== 'live' ||
 			!this.samePictureSource(binding)

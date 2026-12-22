@@ -13,6 +13,8 @@ export interface PersonActivity {
 	readonly held?: LiveHeld
 	/** The same by kind of input, with pointer movement, when the helper says. */
 	readonly scopes?: Readonly<Record<PersonScope, PersonCount>>
+	/** The wheel alone, which `all` counts too, when the helper says. */
+	readonly wheel?: PersonCount
 }
 
 /** The kinds the live session tells apart: the pointer moved, keys and modifiers, and everything with a button
@@ -58,6 +60,7 @@ export class PersonStretch {
 				readonly actions: number
 				readonly escapes: number
 				readonly scopes: PersonActivity['scopes']
+				readonly wheel: PersonActivity['wheel']
 		  }
 		| undefined
 	private open:
@@ -98,7 +101,7 @@ export class PersonStretch {
 	/** `escapes`: the Escape presses counted so far, read with `person`. */
 	read(person: PersonActivity, escapes: number): void {
 		const last = this.last
-		this.last = { actions: person.actions, escapes, scopes: person.scopes }
+		this.last = { actions: person.actions, escapes, scopes: person.scopes, wheel: person.wheel }
 		// The first reading only sets where counting starts; a lower one is a restarted helper.
 		if (!last || person.actions < last.actions) return
 		let more = person.actions - last.actions
@@ -107,11 +110,22 @@ export class PersonStretch {
 		let before = last.scopes
 		if (!this.open) {
 			if (this.own && at >= this.own.from && at <= this.own.until) {
-				// The press is this app's: only the keys, which the helper counts apart, are left.
+				// The press is this app's: only the keys and the wheel, which the helper counts apart, are left.
 				if (!before || !person.scopes) return
-				more = person.scopes.keyboard.count - before.keyboard.count
-				at = now - person.scopes.keyboard.ageMs / 1000
-				before = { ...before, all: person.scopes.all }
+				const keys = person.scopes.keyboard.count - before.keyboard.count
+				const turns =
+					person.wheel && last.wheel ? Math.max(0, person.wheel.count - last.wheel.count) : 0
+				more = keys + turns
+				const ages = [
+					...(keys > 0 ? [person.scopes.keyboard.ageMs] : []),
+					...(turns > 0 && person.wheel ? [person.wheel.ageMs] : []),
+				]
+				at = now - Math.min(...ages) / 1000
+				// What `all` gained beyond the wheel was the press itself.
+				before = {
+					...before,
+					all: { ...person.scopes.all, count: person.scopes.all.count - turns },
+				}
 			}
 			if (more <= 0 || at <= this.floor) return
 			this.open = { since: at, latest: at, actions: 0, escapes: 0, scopes: {} }

@@ -859,11 +859,16 @@ function personActivity(value: unknown): PersonActivity | undefined {
 	const count = (n: unknown): n is number =>
 		typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 	if (!count(actions) || !count(ageMs) || typeof acting !== 'boolean') return
-	const kinds = PERSON_SCOPES.flatMap((scope) => {
+	const read = (scope: string) => {
 		const kind = (scopes as Record<string, unknown> | undefined)?.[scope]
 		const { count: seen, ageMs: age } = (kind ?? {}) as Record<string, unknown>
-		return count(seen) && count(age) ? [[scope, { count: seen, ageMs: age }] as const] : []
+		return count(seen) && count(age) ? { count: seen, ageMs: age } : undefined
+	}
+	const kinds = PERSON_SCOPES.flatMap((scope) => {
+		const kind = read(scope)
+		return kind ? [[scope, kind] as const] : []
 	})
+	const wheel = read('wheel')
 	return {
 		actions,
 		ageMs,
@@ -873,6 +878,7 @@ function personActivity(value: unknown): PersonActivity | undefined {
 		...(kinds.length === PERSON_SCOPES.length
 			? { scopes: Object.fromEntries(kinds) as PersonActivity['scopes'] }
 			: {}),
+		...(wheel ? { wheel } : {}),
 	}
 }
 

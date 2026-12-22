@@ -390,7 +390,6 @@ interface Panel {
 	drafting?: boolean
 	/** Typed words the live session was asked to take, until the bar says they went out. */
 	/** Typed words the bar was given to send, until the service takes them. */
-	typed?: Map<string, { readonly text: string; readonly question?: true }>
 	/** What the person has to check, kept until they have read it or start voice anew. */
 	warning?: NonNullable<ControlBarState['voiceWarning']>
 	/** Reads the person's use of the computer for the live session. */
@@ -689,8 +688,7 @@ export class ControlBar {
 			const request = p.shared.ask(text.trim())
 			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			// Not yet something a successor may go on with: the bar has still to send it.
-			p.typed ??= new Map()
-			p.typed.set(request.eventId, { text: request.text, question: true })
+			p.recap?.typing(request.eventId, request.text, true)
 			this.forgetWorkTitle(p)
 			this.clearPresentation(p, this.heldPointer())
 			this.ink.clear()
@@ -711,8 +709,7 @@ export class ControlBar {
 				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.typedLimit)
 			const request = p.shared.type(text.trim())
 			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
-			p.typed ??= new Map()
-			p.typed.set(request.eventId, { text: request.text })
+			p.recap?.typing(request.eventId, request.text)
 			// The keys that typed this are not a use of the computer the model has to hear of. What the
 			// person does after them is.
 			p.person?.restart()
@@ -982,7 +979,6 @@ export class ControlBar {
 		p.sharedReady = undefined
 		p.reconnect = undefined
 		p.recap = undefined
-		p.typed = undefined
 		p.person = undefined
 		plan?.replies.close()
 		plan?.server.close()
@@ -998,8 +994,6 @@ export class ControlBar {
 		const shared = p.shared
 		if (!shared) return
 		p.reconnect ??= { sessionId: p.sharedTaskTarget?.sessionId }
-		// Words the bar has not sent are not part of the work a successor takes over.
-		p.typed = undefined
 		// First, so that what this stops is counted as unsure.
 		p.recap?.lose()
 		if (shared.signaled) this.voiceOperation(p, 'voiceSessionClosed')
@@ -1374,11 +1368,7 @@ export class ControlBar {
 					p.window.webContents.send('control-bar:screen-voice-acted', plannedAt)
 			},
 			taken: (eventId) => {
-				const input = p.shared === shared ? p.typed?.get(eventId) : undefined
-				if (!input) return
-				p.typed?.delete(eventId)
-				if (input.question) recap.asked(input.text)
-				else recap.requested(input.text)
+				if (p.shared === shared) recap.taken(eventId)
 			},
 			warned: (text) => {
 				if (p.shared === shared) p.warning = { id: randomUUID(), text }
@@ -1699,7 +1689,7 @@ export class ControlBar {
 			},
 			rejected: (eventId) => {
 				if (p.shared !== shared) return
-				recap.answeredQuestion()
+				recap.answeredQuestion(eventId)
 				if (!p.window.isDestroyed())
 					p.window.webContents.send('control-bar:screen-voice-answer', {
 						eventId,
@@ -1707,7 +1697,7 @@ export class ControlBar {
 					})
 			},
 			answered: (eventId, answered) => {
-				if (p.shared === shared) recap.answeredQuestion()
+				if (p.shared === shared) recap.answeredQuestion(eventId)
 				if (p.shared === shared && !p.window.isDestroyed())
 					p.window.webContents.send('control-bar:screen-voice-answer', { eventId, answered })
 			},

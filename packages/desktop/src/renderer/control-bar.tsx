@@ -184,6 +184,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		setEditor((value) => (value.text.trim() === text ? emptyDraft : value))
 	const hasDraft = !!draft.trim()
 	const keys = useTyping()
+	/** The person's edits when the screen question under way was asked. */
+	const askedEdit = useRef(0)
 	useEffect(() => api.draftPresence(hasDraft, keys.typing), [api, hasDraft, keys.typing])
 	// What was typed and not sent is there again when the bar is opened again.
 	const ready = !!state
@@ -254,7 +256,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		!!api.onScreenQuestionEnded
 	const question = useScreenQuestion(api, {
 		enabled: questionAvailable,
-		onAnswer: clearDraft,
+		onAnswer: (asked) => {
+			if (keys.edit() === askedEdit.current) clearDraft(asked)
+		},
 		onError: (message) => setIssue({ message }),
 	})
 	const [liveQuestion, setLiveQuestion] = useState(false)
@@ -290,7 +294,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			}
 			const outcome: unknown = live ? undefined : await api.send(text, voiceRequest?.dictation)
 			// A correction that only stopped the work stays in the field, to be sent once it has stopped.
-			if (!voiceRequest && !(outcome === 'stopped' && isControlCorrection(text))) clearDraft(text)
+			// An edit made while it was on its way is the next request, also where it reads the same.
+			const stays = outcome === 'stopped' && isControlCorrection(text)
+			if (!voiceRequest && !stays && keys.edit() === sent) clearDraft(text)
 			return true
 		} catch (error) {
 			const message = live ? failureMessage(error, unsent) : unsent
@@ -420,6 +426,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		if (!canAsk || inFlight.current || document.hidden) return
 		setIssue(undefined)
 		keys.stop()
+		askedEdit.current = keys.edit()
 		if (!liveAsk) return question.ask(draft)
 		inFlight.current = true
 		setLiveQuestion(true)
