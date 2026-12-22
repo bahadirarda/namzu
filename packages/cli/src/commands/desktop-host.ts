@@ -63,6 +63,7 @@ import {
 import {
 	type CliSessionScope,
 	FORK_PROMPT_CHANGED,
+	LISTING_DEPTH_MAX,
 	archiveConversation,
 	closeSessions,
 	conversationLogPath,
@@ -75,6 +76,7 @@ import {
 	hasReply,
 	listArchived,
 	listRecent,
+	listRecentUpTo,
 	loadConversation,
 	loadConversationSnapshot,
 	openSessionScope,
@@ -2169,18 +2171,30 @@ export function createDesktopHostExtensions(
 				const currentPal = pal()
 				if (currentPal) return listPalConversations(cwd, currentPal.id)
 				const afterMs = archiveAfterMs(readArchiveInactive())
+				// An app that asks whether there is more says how many rows it shows; one more is read
+				// to answer. Without the question the answer is the 100 it always was.
+				const asked = params?.moreRow === true
+				const wanted =
+					asked && Number.isSafeInteger(params.limit)
+						? Math.min(Math.max(params.limit as number, 100), LISTING_DEPTH_MAX)
+						: 100
 				// The sweep looks past the 100 shown rows: the longest idle are the oldest.
-				const pool = await listRecent(state, afterMs === undefined ? 100 : IDLE_SWEEP_POOL)
+				const pool = asked
+					? await listRecentUpTo(state, wanted + 1)
+					: await listRecent(state, afterMs === undefined ? 100 : IDLE_SWEEP_POOL)
 				const archived = await archiveIdleConversations({
-					candidates: pool,
+					candidates: asked ? pool.slice(0, 100) : pool,
 					afterMs,
 					now: Date.now(),
 					archive: archiveConversationById,
 					refused: refusedIdleArchives,
 					protect: new Set(Array.isArray(params?.protect) ? params.protect : []),
 				})
-				const kept = archived.length === 0 ? pool : pool.filter((row) => !archived.includes(row.id))
-				const rows = await conversationRows(state, kept.slice(0, 100))
+				let kept = archived.length === 0 ? pool : pool.filter((row) => !archived.includes(row.id))
+				// Rows the sweep took are made up from the older ones, or "no more" would be wrong.
+				if (asked && archived.length > 0 && pool.length > wanted)
+					kept = await listRecentUpTo(state, wanted + 1)
+				const rows = await conversationRows(state, kept.slice(0, wanted))
 				// The app may still hold a row it drew earlier for a conversation just archived: naming it
 				// lets the app drop that row the way it drops one the person archived. Only an app that asks
 				// for these names gets them; an older one would draw each as an empty row.
@@ -2204,6 +2218,8 @@ export function createDesktopHostExtensions(
 						? archived.map((id) => ({ id, idleArchived: true as const }))
 						: []),
 					...missingDrafts,
+					// Not a conversation: older ones exist beyond those listed.
+					...(asked && kept.length > wanted ? [{ id: '', more: true as const }] : []),
 				]
 			}),
 		/** Search names, the person's own words and indexed evidence. Queries and excerpts never enter logs. */

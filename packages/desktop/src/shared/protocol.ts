@@ -2189,6 +2189,11 @@ export interface DesktopApi {
 	setProjectPinned?(projectId: string, pinned: boolean): Promise<string[]>
 	trustProject(projectId: string, token?: string): Promise<ProjectView>
 	conversations(projectId: string): Promise<ConversationView[]>
+	/**
+	 * Whether the project has conversations older than the ones listed. With `load`, the next
+	 * listing includes the next hundred of them.
+	 */
+	olderConversations?(projectId: string, load?: boolean): Promise<boolean>
 	newConversation(projectId: string): Promise<ConversationView>
 	/** The project's Overview conversation, made on first use; one per project. */
 	openOverview?(projectId: string): Promise<ConversationView>

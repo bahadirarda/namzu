@@ -4733,6 +4733,9 @@ function register(): void {
 		recordOnce('conversations_listed')
 		return listed
 	})
+	handle('olderConversations', (id: string, load?: boolean) =>
+		operator.olderConversations(id, load === true),
+	)
 	handleWindow('newConversation', async ({ id: windowId }, id: string) => {
 		const before = workspace.view(windowId)
 		const groupId =

@@ -593,7 +593,16 @@ interface Project {
 	providers?: ProviderView
 	/** Display metadata from this connection's authoritative catalogue; never history admission. */
 	conversationCatalogue?: Map<string, ConversationView>
+	/** How many conversations a listing asks for; grows when the person asks for older ones. */
+	listDepth?: number
+	/** The depth the catalogue above was read at. */
+	listedDepth?: number
+	/** The engine's last listing said older conversations exist. */
+	listHasMore?: boolean
 }
+/** One step of the conversation list, and the most "everything" means for a whole-project action. */
+const CONVERSATION_PAGE = 100
+const CONVERSATION_DEPTH_MAX = 10_000
 interface ConversationRecord {
 	view: ConversationView
 	/** A floating Computer Use session owns a live turn, never a chat or a saved draft. */
@@ -5081,7 +5090,20 @@ export class Operator {
 			if (draft.projectId === projectId) this.dropArchivedDraft(draft.sessionId)
 	}
 
-	async listConversations(id: string): Promise<ConversationView[]> {
+	/** See `DesktopApi.olderConversations`. */
+	async olderConversations(id: string, load: boolean): Promise<boolean> {
+		const project = this.projects.get(id)
+		if (!project || project.view.palId) return false
+		if (load && project.listHasMore)
+			project.listDepth = Math.min(
+				(project.listDepth ?? CONVERSATION_PAGE) + CONVERSATION_PAGE,
+				CONVERSATION_DEPTH_MAX,
+			)
+		return project.listHasMore === true
+	}
+
+	/** `everything` lists past what the person has asked to see, for an action on the whole project. */
+	async listConversations(id: string, everything = false): Promise<ConversationView[]> {
 		const known = this.projects.get(id)
 		if (known?.view.status === 'error')
 			return [...this.conversations.values()]
@@ -5089,8 +5111,14 @@ export class Operator {
 				.map((session) => this.displayConversation(session.view))
 		const project = this.project(id)
 		if (!project.view.trusted) return []
-		// A sleeping engine is not woken to draw the sidebar: the list it gave last is shown.
-		if (project.client.isSleeping?.() && project.conversationCatalogue) {
+		const depth = everything ? CONVERSATION_DEPTH_MAX : (project.listDepth ?? CONVERSATION_PAGE)
+		// A sleeping engine is not woken to draw the sidebar: the list it gave last is shown. Asking
+		// for older conversations does wake it.
+		if (
+			project.client.isSleeping?.() &&
+			project.conversationCatalogue &&
+			depth <= (project.listedDepth ?? CONVERSATION_PAGE)
+		) {
 			const views = new Map(project.conversationCatalogue)
 			for (const session of this.conversations.values())
 				if (
@@ -5105,11 +5133,13 @@ export class Operator {
 		const archivedDrafts = new Map(
 			[...this.archivedDrafts].filter(([, draft]) => draft.projectId === id),
 		)
-		const rows = (await project.client.request(
+		const answered = (await project.client.request(
 			project.view.palId ? 'namzu/pals/conversations/list' : 'namzu/conversations/list',
 			project.view.palId
 				? { palId: project.view.palId }
 				: {
+						limit: depth,
+						moreRow: true,
 						idleArchivedRows: true,
 						protect: this.idleArchiveProtection(project),
 						archivedDraftIds: [...archivedDrafts.keys()],
@@ -5123,9 +5153,13 @@ export class Operator {
 			replied?: unknown
 			scheduled?: unknown
 			archivedDraftMissing?: true
+			more?: unknown
 		}[]
 		assertCurrent()
-		if (!Array.isArray(rows)) throw new Error('Namzu returned an invalid conversation list.')
+		if (!Array.isArray(answered)) throw new Error('Namzu returned an invalid conversation list.')
+		const rows = answered.filter((row) => row.more !== true)
+		project.listHasMore = rows.length < answered.length
+		project.listedDepth = depth
 		for (const row of rows)
 			if (row.scheduled === true)
 				this.scheduledSessions.add(this.runtimeSession(project, row.id)?.view.id ?? row.id)
@@ -5250,7 +5284,8 @@ export class Operator {
 		return archiveProjectChats(
 			{
 				chats: async () => {
-					const rows = (await this.listConversations(projectId)).filter((row) => !row.palId)
+					// Every chat of the project, the older ones the list does not show included.
+					const rows = (await this.listConversations(projectId, true)).filter((row) => !row.palId)
 					// The project chat is working while its threads are, with or without a reply.
 					const threads = await this.threadsNow(project)
 					return rows.map((row) => ({

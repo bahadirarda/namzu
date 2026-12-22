@@ -389,6 +389,10 @@
   },
   "requestFields": {
     "about": "Optional fields the application adds to a request's parameters. A host that does not know one ignores it.",
+    "namzu/conversations/list": {
+      "optional": ["limit", "moreRow"],
+      "reason": "Older conversations are listed when asked for. A newer host answers up to limit rows and, with moreRow, adds a marker row when older ones exist; an older host ignores both and lists 100."
+    },
     "session/cancel": {
       "optional": ["keepCommands"],
       "reason": "Send now ends the reply so a waiting message can go first. A newer host moves the running command to the background; an older one stops it."
@@ -873,6 +877,7 @@
   "replyFields": {
     "about": "Fields the application takes from an engine reply when they are there. Every one is optional: an older engine sends none, and an older application ignores them.",
     "namzu/conversations/search.hits[]": ["title", "updatedAt"],
+    "namzu/conversations/list[]": ["more"],
     "namzu/agents/list.live[]": ["threadName", "takesMessages", "branch"],
     "namzu/project/threads/list.threads[]": ["waitingOn"],
     "namzu/project/folders": ["whole"],

@@ -1001,6 +1001,17 @@ export async function listRecent(s: CliSessions, limit = 20): Promise<RecentConv
 	return listConversations(s, false, limit)
 }
 
+/**
+ * {@link listRecent} without its hundred-row limit, for a host that shows older rows when asked.
+ * Every row it returns has its log read, so the count is the caller's to keep small.
+ */
+export async function listRecentUpTo(s: CliSessions, count: number): Promise<RecentConversation[]> {
+	return listConversations(s, false, count, 0, false, LISTING_DEPTH_MAX)
+}
+
+/** The most rows one listing reads, however many are asked for. */
+export const LISTING_DEPTH_MAX = 10_000
+
 /** Active root conversations in this project, including empty ones. */
 export async function listActiveConversations(
 	s: CliSessions,
@@ -1061,8 +1072,11 @@ async function listConversations(
 	limit: number,
 	offset = 0,
 	includeEmpty = archived,
+	ceiling = 100,
 ): Promise<RecentConversation[]> {
-	const boundedLimit = Number.isFinite(limit) ? Math.max(0, Math.min(Math.floor(limit), 100)) : 100
+	const boundedLimit = Number.isFinite(limit)
+		? Math.max(0, Math.min(Math.floor(limit), ceiling))
+		: 100
 	const boundedOffset = Number.isSafeInteger(offset) && offset > 0 ? offset : 0
 	if (boundedLimit === 0) return []
 	// The index is rebuilt from logs on open and refreshed on every transition.

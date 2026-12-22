@@ -370,6 +370,7 @@ const api: DesktopApi = {
 	restartProject: (id) => invoke('restartProject', id),
 	trustProject: (id, token) => invoke('trustProject', id, token),
 	conversations: (id) => invoke('conversations', id),
+	olderConversations: (id, load) => invoke('olderConversations', id, load),
 	newConversation: (id) => invoke('newConversation', id),
 	openOverview: (id) => invoke('openOverview', id),
 	harnesses: (id, sessionId) => invoke('harnesses', id, sessionId),

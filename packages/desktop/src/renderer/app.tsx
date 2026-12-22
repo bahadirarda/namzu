@@ -652,6 +652,10 @@ export function App({
 	// it shows in place while the start settles; nothing else reads either.
 	const [lists, setLists] = useState<ReadonlyMap<string, ListOutcome>>(() => new Map())
 	const deliveredKeys = useRef(new Map<string, { pinned: boolean; updatedAt: string }>())
+	// Projects with conversations older than the ones listed; asked after every listing.
+	const [olderProjects, setOlderProjects] = useState<ReadonlySet<string>>(() => new Set())
+	const [loadingOlder, setLoadingOlder] = useState(false)
+	const olderLoad = useRef(false)
 	// True for the render that a background list caused, so nothing in the sidebar slides.
 	const quietSidebarMotion = useRef(false)
 	const noteListing = useCallback(
@@ -678,8 +682,23 @@ export function App({
 				// An outcome already recorded is not a change; a new map would render again.
 				return next ?? previous
 			})
+			if (!api?.olderConversations) return
+			for (const [index, target] of targets.entries()) {
+				if (target.palId || results[index]?.status !== 'fulfilled') continue
+				void api.olderConversations(target.id).then(
+					(older) =>
+						setOlderProjects((previous) => {
+							if (previous.has(target.id) === older) return previous
+							const next = new Set(previous)
+							if (older) next.add(target.id)
+							else next.delete(target.id)
+							return next
+						}),
+					() => undefined,
+				)
+			}
 		},
-		[],
+		[api],
 	)
 	const catalogueTabsKey = JSON.stringify(group.tabs)
 	const catalogueOwner = useRef<{ projects: unknown; tabsKey: string } | null>(null)
@@ -5501,6 +5520,35 @@ export function App({
 			onRemove: () => requestProjectRemoval(item, null),
 		}
 	}
+	const showOlderConversations = async (projectIds: readonly string[]) => {
+		const older = api.olderConversations
+		if (!older || olderLoad.current) return
+		const targets = projects.filter((item) => projectIds.includes(item.id))
+		olderLoad.current = true
+		setLoadingOlder(true)
+		try {
+			await act(async () => {
+				await Promise.all(targets.map((item) => older(item.id, true)))
+				const results = await Promise.allSettled(targets.map((item) => api.conversations(item.id)))
+				const listed = targets.filter((_item, index) => results[index]?.status === 'fulfilled')
+				noteListing(
+					listed,
+					results.filter((result) => result.status === 'fulfilled'),
+				)
+				setConversations((previous) =>
+					mergeConversationCatalogues(
+						previous,
+						results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [])),
+						listed.map((item) => item.id),
+					),
+				)
+				for (const result of results) if (result.status === 'rejected') throw result.reason
+			})
+		} finally {
+			olderLoad.current = false
+			setLoadingOlder(false)
+		}
+	}
 	const requestArchiveChats = (
 		value: ProjectView,
 		trigger: HTMLElement | null,
@@ -10055,6 +10103,7 @@ export function App({
 									archivingChats.total,
 									archivingChats.running,
 									workingThreadsIn(archivingChats.project.id),
+									olderProjects.has(archivingChats.project.id),
 								)}
 								failureAction="archive these chats"
 								tone={
@@ -10368,6 +10417,9 @@ export function App({
 							pinnedFolders={pinnedFolders}
 							projectIcons={projectIcons}
 							onArchiveProjectChats={api.archiveProjectChats ? requestArchiveChats : undefined}
+							olderProjects={olderProjects}
+							onShowOlder={api.olderConversations ? showOlderConversations : undefined}
+							loadingOlder={loadingOlder}
 							onRestartProject={restartProject}
 							onLocateProject={
 								api.locateProject ? (value) => void act(() => locateProject(value)) : undefined

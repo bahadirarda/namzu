@@ -131,6 +131,9 @@ function visibleProjectRows(
 	)
 }
 const NO_PINS: ReadonlySet<string> = new Set()
+/** How many rows Recents starts with, and how many more each "Show more" reveals. */
+const RECENTS_SHOWN = 10
+const RECENTS_STEP = 20
 
 export function Sidebar({
 	projects,
@@ -185,7 +188,15 @@ export function Sidebar({
 	projectsRow,
 	scheduled,
 	projectIcons,
+	olderProjects = NO_PINS,
+	onShowOlder,
+	loadingOlder,
 }: {
+	/** Projects with conversations older than the ones in `conversations`. */
+	olderProjects?: ReadonlySet<string>
+	/** Lists the next older conversations of these projects. */
+	onShowOlder?: (projectIds: readonly string[]) => Promise<void>
+	loadingOlder?: boolean
 	/** The icon each project chose, by project id; a project without one shows the default. */
 	projectIcons?: ReadonlyMap<string, ProjectIcon>
 	/** The controls the rail holds while the sidebar is collapsed: Settings and the update button. */
@@ -291,6 +302,7 @@ export function Sidebar({
 		onExpandedProjectsChange?.(expandedKey ? expandedKey.split('\n') : [])
 	}, [expandedKey, onExpandedProjectsChange])
 	const [expandedLists, setExpandedLists] = useState<Record<string, boolean>>({})
+	const [recentShown, setRecentShown] = useState(RECENTS_SHOWN)
 	const newConversationDisabled = opening
 	const sectionProps = (id: SidebarSectionId) => ({
 		collapsed: collapsedSections?.has(id),
@@ -341,13 +353,6 @@ export function Sidebar({
 	const candidates = [...new Map(conversations.map((item) => [item.id, item])).values()]
 		.filter((item) => projectById.has(item.projectId) && !projectById.get(item.projectId)?.missing)
 		.sort(compareConversationOrder)
-	const recentCandidates = candidates.filter(
-		(item, index) =>
-			index < 10 ||
-			item.id === sessionId ||
-			threads[item.id]?.running ||
-			hasVisibleBackgroundWork(item, backgroundWork?.[item.id]),
-	)
 	// A conversation is listed once: Recents holds only the ones their project's list is not
 	// showing (a collapsed project, or the part behind "Show more"), each with its project's name.
 	// A missing folder's row has no list, and an open group of a folded section draws none either.
@@ -369,11 +374,28 @@ export function Sidebar({
 				: [],
 		),
 	)
+	// Counted among the rows Recents itself shows, so a project's own list takes none of them.
+	const unlisted = candidates.filter((item) => !listedUnderProject.has(item.id))
 	const recent =
 		filter === 'all'
-			? recentCandidates.filter((item) => !listedUnderProject.has(item.id))
+			? unlisted.filter(
+					(item, index) =>
+						index < recentShown ||
+						item.id === sessionId ||
+						threads[item.id]?.running ||
+						hasVisibleBackgroundWork(item, backgroundWork?.[item.id]),
+				)
 			: filterSidebarRows(candidates, filter, threads, unread)
-	// Which ten rows Recents holds follows recency; the sort the person chose orders those rows.
+	const olderRecents = onShowOlder
+		? projects.filter((project) => olderProjects.has(project.id)).map((project) => project.id)
+		: []
+	const hiddenRecents = filter === 'all' && recent.length < unlisted.length
+	const moreRecents = hiddenRecents || (filter === 'all' && olderRecents.length > 0)
+	const showMoreRecents = async () => {
+		if (!hiddenRecents) await onShowOlder?.(olderRecents)
+		setRecentShown((shown) => shown + RECENTS_STEP)
+	}
+	// Which rows Recents holds follows recency; the sort the person chose orders those rows.
 	const recentRows = filter === 'all' ? [...recent].sort(order) : recent
 	const archiveView = archive?.view ?? 'recents'
 	const previousView = useRef(archiveView)
@@ -506,6 +528,7 @@ export function Sidebar({
 					attention={projectAttention(rows, threads, unread, marksOn)}
 					chats={{
 						total: archivableChats(rows, project.id).length,
+						more: olderProjects.has(project.id),
 						running: archivableChats(rows, project.id).filter((row) => threads[row.id]?.running)
 							.length,
 					}}
@@ -607,6 +630,9 @@ export function Sidebar({
 						checkbox={checkbox}
 						rowActions={rowActions}
 						quietMotion={quietMotion}
+						older={Boolean(onShowOlder) && olderProjects.has(project.id)}
+						loadingOlder={loadingOlder}
+						onShowOlder={() => void onShowOlder?.([project.id])}
 					/>
 				</CollapsiblePanel>
 			</Collapsible>
@@ -873,6 +899,29 @@ export function Sidebar({
 												quietMotion={quietMotion}
 											/>
 										)}
+										{(moreRecents || (filter === 'all' && recentShown > RECENTS_SHOWN)) && (
+											<div className="sidebar-list-disclosure">
+												{moreRecents && (
+													<button
+														type="button"
+														aria-label="Show more recent conversations"
+														disabled={loadingOlder}
+														onClick={() => void showMoreRecents()}
+													>
+														{loadingOlder ? 'Loading…' : 'Show more'}
+													</button>
+												)}
+												{recentShown > RECENTS_SHOWN && (
+													<button
+														type="button"
+														aria-label="Show less recent conversations"
+														onClick={() => setRecentShown(RECENTS_SHOWN)}
+													>
+														Show less
+													</button>
+												)}
+											</div>
+										)}
 										{emptyText && <p className="sidebar-empty-note">{emptyText}</p>}
 									</>
 								)}
@@ -1034,8 +1083,8 @@ function ProjectHeading({
 	pinned: boolean
 	/** What the project's conversations need from the person, raised from their own marks. */
 	attention?: ProjectAttention
-	/** How many chats the project has, and how many of them are working now. */
-	chats: { total: number; running: number }
+	/** How many chats are listed, whether older ones exist, and how many are working now. */
+	chats: { total: number; running: number; more?: boolean }
 	onRemoveProject?: (project: ProjectView, trigger: HTMLElement | null) => void
 	onEditProject?: (project: ProjectView, trigger: HTMLElement | null) => void
 	onPinProject?: (project: ProjectView, pinned: boolean) => void
@@ -1064,7 +1113,13 @@ function ProjectHeading({
 		'data-menu-open': menuOpen || undefined,
 	}
 	const trigger = () => row.current?.querySelector<HTMLElement>('.project-row') ?? null
-	const card = projectCardModel({ project, chatCount: chats.total, pinned, attention })
+	const card = projectCardModel({
+		project,
+		chatCount: chats.total,
+		moreChats: chats.more,
+		pinned,
+		attention,
+	})
 	const actions =
 		onRemoveProject && removable
 			? {
@@ -1232,7 +1287,14 @@ function ThreadList({
 	rowActions,
 	checkbox,
 	quietMotion,
+	older,
+	loadingOlder,
+	onShowOlder,
 }: {
+	/** The project has conversations older than these rows. */
+	older?: boolean
+	loadingOlder?: boolean
+	onShowOlder?: () => void
 	rows: ConversationView[]
 	project: ProjectView
 	threads: Record<string, ThreadState>
@@ -1276,16 +1338,41 @@ function ThreadList({
 					checkbox={checkbox(item)}
 				/>
 			))}
-			{hasExtra && (
+			{(hasExtra || older) && (
 				<li className="sidebar-list-disclosure">
-					<button
-						type="button"
-						aria-label={`Show ${expanded ? 'less' : 'more'} ${project.name} conversations`}
-						aria-expanded={expanded}
-						onClick={() => onExpandedChange(!expanded)}
-					>
-						Show {expanded ? 'less' : 'more'}
-					</button>
+					{hasExtra && !expanded ? (
+						<button
+							type="button"
+							aria-label={`Show more ${project.name} conversations`}
+							aria-expanded={false}
+							onClick={() => onExpandedChange(true)}
+						>
+							Show more
+						</button>
+					) : older ? (
+						// Everything listed is showing: the next rows are older ones still to be listed.
+						<button
+							type="button"
+							aria-label={`Show older ${project.name} conversations`}
+							disabled={loadingOlder}
+							onClick={() => {
+								onExpandedChange(true)
+								onShowOlder?.()
+							}}
+						>
+							{loadingOlder ? 'Loading…' : 'Show more'}
+						</button>
+					) : null}
+					{hasExtra && expanded && (
+						<button
+							type="button"
+							aria-label={`Show less ${project.name} conversations`}
+							aria-expanded={true}
+							onClick={() => onExpandedChange(false)}
+						>
+							Show less
+						</button>
+					)}
 				</li>
 			)}
 		</ul>
