@@ -228,7 +228,7 @@ interface ControlOptions {
 }
 
 type VoiceDiagnosticOperation =
-	| `voiceKey.${KeySent['kind']}.${KeySent['field']}`
+	| `voiceKey.${KeySent['kind']}`
 	| `voiceListener.${PersonKeys['listener']}`
 	| PersonCause['operation']
 	| `voiceHealth.${ScreenVoiceHealthStage}`
@@ -981,8 +981,7 @@ export class ControlBar {
 				const activity = this.options.operator.takeLivePerson?.(screenId)
 				if (lease !== undefined && activity?.held && current()) shared.heldNow(lease, activity.held)
 				// Each key that went out, by kind, one line for each.
-				for (const { kind, field } of activity?.sent ?? [])
-					this.voiceCheck(`voiceKey.${kind}.${field}`)
+				for (const { kind } of activity?.sent ?? []) this.voiceCheck(`voiceKey.${kind}`)
 				seenKeys = readKeys
 				readKeys = activity?.keys ?? readKeys
 				if (readKeys && readKeys.listener !== seenKeys?.listener)

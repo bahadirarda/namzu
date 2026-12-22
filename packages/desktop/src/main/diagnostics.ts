@@ -10,7 +10,6 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import {
-	KEY_FIELDS,
 	KEY_KINDS,
 	KEY_LISTENERS,
 	KEY_SOURCES,
@@ -248,7 +247,7 @@ const OPERATIONS = new Set([
 	'voicePerson.unwatched',
 	'voicePerson.button',
 	...KEY_LISTENERS.map((listener) => `voiceListener.${listener}`),
-	...KEY_KINDS.flatMap((kind) => KEY_FIELDS.map((field) => `voiceKey.${kind}.${field}`)),
+	...KEY_KINDS.map((kind) => `voiceKey.${kind}`),
 	'computerGlow',
 	'screenReply',
 	...SCREEN_VOICE_HEALTH_STAGES.map((stage) => `voiceHealth.${stage}`),

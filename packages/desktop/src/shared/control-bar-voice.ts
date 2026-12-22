@@ -435,4 +435,3 @@ export const KEY_LISTENERS = ['tap', 'monitor', 'none'] as const
  * and seen by nothing. */
 export const KEY_SOURCES = ['foreign', 'unmarked', 'unseen'] as const
 export const KEY_KINDS = ['deletion', 'selection', 'movement', 'shortcut', 'other'] as const
-export const KEY_FIELDS = ['changed', 'unchanged', 'unknown'] as const

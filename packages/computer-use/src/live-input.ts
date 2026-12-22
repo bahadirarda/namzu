@@ -370,11 +370,9 @@ export interface LivePersonKeys {
 	readonly sinceOwnMs?: number
 }
 
-/** One key that live input sent: what kind of key, never which, and whether the field with the keyboard
- * then differed in its number of characters or its selection. */
+/** One key that live input sent: what kind of key, never which. */
 export interface LiveKeySent {
 	readonly kind: 'deletion' | 'selection' | 'movement' | 'shortcut' | 'other'
-	readonly field: 'changed' | 'unchanged' | 'unknown'
 }
 
 /** A count of one kind of the person's input that only grows, and how long ago the last one was. */

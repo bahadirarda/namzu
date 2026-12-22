@@ -71,7 +71,6 @@ import {
 } from '../shared/context-protocol.js'
 import {
 	BAR_VOICE_MESSAGES,
-	KEY_FIELDS,
 	KEY_KINDS,
 	KEY_LISTENERS,
 	type LiveHeld,
@@ -1021,8 +1020,7 @@ function keysSent(value: unknown): { sent: readonly KeySent[] } | undefined {
 	const sent = value.flatMap((one: unknown) => {
 		const read = (one ?? {}) as Record<string, unknown>
 		const kind = KEY_KINDS.find((word) => word === read.kind)
-		const field = KEY_FIELDS.find((word) => word === read.field)
-		return kind && field ? [{ kind, field }] : []
+		return kind ? [{ kind }] : []
 	})
 	return sent.length ? { sent } : undefined
 }

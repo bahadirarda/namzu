@@ -445,16 +445,13 @@ function personKeys(value: unknown): LivePersonActivity['keys'] {
 }
 
 const keyKinds = ['deletion', 'selection', 'movement', 'shortcut', 'other'] as const
-const keyFields = ['changed', 'unchanged', 'unknown'] as const
-
 /** The keys live input sent, as the helper tells of them. */
 function keysSent(value: unknown): LivePersonActivity['sent'] {
 	if (!Array.isArray(value)) return
 	const sent = value.flatMap((one: unknown) => {
-		const { kind, field } = (one ?? {}) as Record<string, unknown>
+		const { kind } = (one ?? {}) as Record<string, unknown>
 		const known = keyKinds.find((word) => word === kind)
-		const after = keyFields.find((word) => word === field)
-		return known && after ? [{ kind: known, field: after }] : []
+		return known ? [{ kind: known }] : []
 	})
 	return sent.length ? sent : undefined
 }
@@ -1505,6 +1502,12 @@ export class MacA11yHost extends WindowsA11yHost {
 		if (reply.done !== true)
 			throw new A11yError('bad_reply', 'The helper could not confirm the release.')
 		return typeof reply.lost === 'string' ? reply.lost : undefined
+	}
+
+	/** No live session is left, so the helper stops listening for the person's keys. A helper that is
+	 * not up is not started for it. */
+	async liveEnd(): Promise<void> {
+		if (this.isReady) await this.request('live_end', {}, 3_000)
 	}
 
 	/** `actionsOnly`: moving the mouse before the press does not put it off. */

@@ -1,5 +1,4 @@
 import {
-	type KEY_FIELDS,
 	type KEY_KINDS,
 	type KEY_LISTENERS,
 	KEY_SOURCES,
@@ -36,10 +35,9 @@ export type PersonKeys = Readonly<Record<(typeof KEY_SOURCES)[number], number>> 
 	readonly sinceOwnMs?: number
 }
 
-/** What kind of key went out, never which, and whether the field with the keyboard then changed. */
+/** What kind of key went out, never which. */
 export interface KeySent {
 	readonly kind: (typeof KEY_KINDS)[number]
-	readonly field: (typeof KEY_FIELDS)[number]
 }
 
 /** Why the person is taken to have acted, for diagnostics: no content, only how they were seen. */
