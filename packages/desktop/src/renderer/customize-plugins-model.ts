@@ -138,6 +138,13 @@ export function recordScope(plugin: ComposerPlugin): PluginScope | undefined {
 	return places.includes(plugin.scope) ? plugin.scope : places[0]
 }
 
+/**
+ * Where a switch saves its yes or no for a plugin installed at `scope`: the person's own file, or
+ * this computer's file for the folder, so the file a project shares is never edited by a switch.
+ */
+export const switchLayer = (scope: PluginScope): PluginScope =>
+	scope === 'user' ? 'user' : 'local'
+
 /** Whether Namzu installed it, so it can be turned off in its record, updated and removed. */
 export const isManaged = (plugin: ComposerPlugin): boolean =>
 	Boolean(plugin.id && recordScope(plugin))
@@ -190,9 +197,6 @@ export function removeMarketplaceBody(name: string, installed: readonly string[]
 		return `"${name}" will be removed. No plugin you installed came from it.`
 	return `This also removes ${installed.length} ${installed.length === 1 ? 'plugin' : 'plugins'} you installed from it. Their saved data is kept.`
 }
-export const turnOffTitle = (name: string): string => `Turn off "${name}"?`
-export const TURN_OFF_BODY =
-	'Its skills, commands and servers stop being offered in new conversations.'
 
 /** The plugins installed from one marketplace, by name. */
 export const installedFrom = (plugins: readonly ComposerPlugin[], marketplace: string): string[] =>

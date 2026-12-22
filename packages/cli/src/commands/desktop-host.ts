@@ -1350,6 +1350,9 @@ export function createDesktopHostExtensions(
 					state: view.state,
 				})),
 	})
+	/** A plugin list as the app draws it, after a read and after a switch alike. */
+	const shownPlugins = async (view: Awaited<ReturnType<typeof runtime.plugins>>) =>
+		pluginActions.enrichList(await pluginActions.withInstalled(view))
 	const skillActions = createDesktopSkillActions({
 		cwd,
 		pal: () => Boolean(pal()),
@@ -3297,18 +3300,18 @@ export function createDesktopHostExtensions(
 					canChange: false,
 					notice: 'Host plugins are not inherited by Pals.',
 				}
-			return pluginActions.enrichList(
-				await pluginActions.withInstalled(await runtime.plugins(cwd, id)),
-			)
+			return shownPlugins(await runtime.plugins(cwd, id))
 		},
 		'namzu/plugins/set_enabled': async (params: Record<string, unknown>) => {
 			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
 			if (typeof params.enabled !== 'boolean') throw new Error('Invalid plugin choice.')
-			return runtime.setPluginEnabled(
-				await ownedSession(params),
-				text(params, 'name'),
-				params.enabled,
-				cwd,
+			return shownPlugins(
+				await runtime.setPluginEnabled(
+					await ownedSession(params),
+					text(params, 'name'),
+					params.enabled,
+					cwd,
+				),
 			)
 		},
 		'namzu/providers/select': async (params: Record<string, unknown>) => {

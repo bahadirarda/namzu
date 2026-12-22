@@ -174,6 +174,7 @@ import {
 import { useConversationUnread } from './conversation-unread-store.js'
 import { CopyButton, copyPlainText } from './copy-button.js'
 import { CustomizePage } from './customize-page.js'
+import { recordScope, switchLayer } from './customize-plugins-model.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
 import { EditProjectDialog } from './edit-project-dialog.js'
 import { onOpenEditProject, openEditProject } from './edit-project-open.js'
@@ -3083,8 +3084,19 @@ export function App({
 		plugin: ComposerPluginInventory['plugins'][number],
 		enabled: boolean,
 	) => {
-		if (!sessionId) throw new Error('Send a message before changing conversation plugins.')
+		if (!sessionId) throw new Error('Send a message before changing plugins.')
 		const key = pluginsKey
+		// One this conversation did not load has only its saved value to change.
+		const scope = recordScope(plugin)
+		if (plugin.loaded === false && plugin.id && scope && api.enablePlugin) {
+			const saved = await api.enablePlugin(
+				{ id: plugin.id, scope: switchLayer(scope), enabled },
+				projectId,
+			)
+			if (!saved) throw new Error('Update Namzu to change plugins from here.')
+			await loadPlugins()
+			return
+		}
 		const value = await api.setPluginEnabled(sessionId, plugin.name, enabled)
 		setPluginStates((all) => ({ ...all, [key]: { loading: false, value } }))
 	}

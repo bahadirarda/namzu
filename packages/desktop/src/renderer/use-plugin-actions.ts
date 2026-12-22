@@ -2,7 +2,12 @@ import { useCallback, useState } from 'react'
 import type { PluginUpdateView } from '../shared/customize-protocol.js'
 import type { DesktopApi } from '../shared/protocol.js'
 import type { ComposerPlugin, ComposerPluginInventory } from './composer-plugins.js'
-import { type UpdateState, recordScope, updateState } from './customize-plugins-model.js'
+import {
+	type UpdateState,
+	recordScope,
+	switchLayer,
+	updateState,
+} from './customize-plugins-model.js'
 import { notify } from './notify.js'
 import { plainErrorText } from './plain-error.js'
 import { PLUGINS_CHANGED_EVENT } from './plugin-create.js'
@@ -70,10 +75,18 @@ export function usePluginActions(
 	const setSaved = async (plugin: ComposerPlugin, on: boolean) => {
 		const scope = recordScope(plugin)
 		if (!plugin.id || !scope || !api.enablePlugin) return
-		const answer = await api.enablePlugin({ id: plugin.id, scope, enabled: on }, projectId)
+		const answer = await api.enablePlugin(
+			{ id: plugin.id, scope: switchLayer(scope), enabled: on },
+			projectId,
+		)
 		if (!answer) throw new Error('Update Namzu to change plugins from here.')
 		// A conversation that is open follows when it can; one that is working keeps what it loaded.
-		if (live.view?.live && live.canChange(plugin) && (plugin.status === 'enabled') !== on)
+		if (
+			live.view?.live &&
+			live.canChange(plugin) &&
+			plugin.loaded !== false &&
+			(plugin.status === 'enabled') !== on
+		)
 			await live.change(plugin)
 		notify(`Turned ${on ? 'on' : 'off'} ${plugin.name}`, { tone: 'success' })
 		changed()
