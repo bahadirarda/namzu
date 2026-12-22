@@ -304,7 +304,8 @@ export class LiveInk {
 		// Hand text has one point, and its words are read again as they grow.
 		const words = given.tool === 'text1'
 		const read = stream && !words ? stream.points.length : 0
-		if (read && points.length <= read) return []
+		// The finished command is refused over the most points, so nothing over it is drawn either.
+		if (points.length > MAX_INK_POINTS || (read && points.length <= read)) return []
 		const command = parseInk(read ? { ...given, points: points.slice(read) } : given)
 		if ('invalid' in command) return []
 		const from = stream?.from ?? this.pens
