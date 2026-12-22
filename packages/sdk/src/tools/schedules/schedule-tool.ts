@@ -709,6 +709,11 @@ async function lifecycle(
 	if (!input.job) return refuse(`${action} needs job (the job's name).`)
 	const job = await host.find(input.job)
 	if (!job) return refuse(`No scheduled job is named "${input.job}".`)
+	// A finished job has no run left to resume, so nobody is asked about one.
+	if (action === 'resume' && (job.state === 'completed' || job.state === 'expired'))
+		return refuse(
+			`"${job.name}" is ${job.state} and cannot be resumed; update it with a new time to run it again.`,
+		)
 	if (action !== 'pause') {
 		let confirmed = false
 		try {
@@ -723,14 +728,12 @@ async function lifecycle(
 				data: { cancelled: true },
 			}
 	}
-	if (action === 'pause') await host.pause(job.name)
-	else if (action === 'resume') await host.resume(job.name)
-	else {
-		try {
-			await host.delete(job.name)
-		} catch (error) {
-			return refuse(error instanceof Error ? error.message : String(error))
-		}
+	try {
+		if (action === 'pause') await host.pause(job.name)
+		else if (action === 'resume') await host.resume(job.name)
+		else await host.delete(job.name)
+	} catch (error) {
+		return refuse(error instanceof Error ? error.message : String(error))
 	}
 	const verb = action === 'pause' ? 'paused' : action === 'resume' ? 'resumed' : 'deleted'
 	return { success: true, output: `Job "${job.name}" ${verb}.`, data: { name: job.name, action } }

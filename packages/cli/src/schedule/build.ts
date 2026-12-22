@@ -63,6 +63,7 @@ import {
 } from './script-shell.js'
 import { computeProjectDigest } from './store/digest.js'
 import { JOB_NAME, jobSecurityDigest, steeringDigest } from './store/jobs.js'
+import { timeOver } from './store/state.js'
 import { storedScheduleTimeZone } from './time-zone.js'
 import type { ConfirmationSurface, ScheduleBudget, ScheduleJob, ScheduleRunKind } from './types.js'
 import { jobFormatVersion } from './types.js'
@@ -667,6 +668,9 @@ export function confirmJob(
 			throw new JobRequestError('scratch folder resolves outside its planned path')
 	}
 	const at = now.toISOString()
+	// A confirmation that arrives after the job's time does not switch on something that would
+	// then sit with no next run, or fire long after the person thought it would.
+	const over = timeOver(job, now) !== undefined
 	const trusted: ScheduleJob = {
 		...job,
 		trust: {
@@ -678,8 +682,8 @@ export function confirmJob(
 	}
 	return {
 		...trusted,
-		state: options.paused ? 'paused' : 'active',
-		...(options.paused ? { pausedAt: at, pausedBy: 'operator' as const } : {}),
+		state: over ? 'expired' : options.paused ? 'paused' : 'active',
+		...(options.paused && !over ? { pausedAt: at, pausedBy: 'operator' as const } : {}),
 		confirmation: {
 			at,
 			surface,

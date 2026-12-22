@@ -41,6 +41,26 @@ export function restartFailureStreak(paths: SchedulePaths, jobId: string): void 
 	writeState(paths, { ...kept, counters: { ...kept.counters, failureStreak: 0 } })
 }
 
+type Timed = Pick<ScheduleJob, 'schedule' | 'expiresAt'>
+
+/** Whether the job's end date has been reached: from then on nothing of it may start. */
+export function pastEndDate(job: Pick<ScheduleJob, 'expiresAt'>, now = new Date()): boolean {
+	return job.expiresAt !== undefined && Date.parse(job.expiresAt) <= now.getTime()
+}
+
+/**
+ * Why the job's schedule can bring no further run: its end date has passed, or it is a one-time
+ * job whose time has passed. Undefined while it can still run on its schedule.
+ */
+export function timeOver(job: Timed, now = new Date()): 'end-date' | 'one-time' | undefined {
+	if (pastEndDate(job, now)) return 'end-date'
+	if (job.schedule.kind === 'at' && Date.parse(job.schedule.at) <= now.getTime()) return 'one-time'
+	return undefined
+}
+
+/** What a person is told when a task they confirmed or saved can no longer run on schedule. */
+export const TIME_OVER_NOTE = 'Its time has passed, so it will not run. Give it a new time.'
+
 /**
  * When an active job fires next: what the scheduler last computed, or — before
  * it has looked at the job — the spec's own next time. Undefined for a job

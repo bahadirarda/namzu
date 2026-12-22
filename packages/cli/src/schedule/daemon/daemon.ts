@@ -87,7 +87,7 @@ import {
 	updateJob,
 } from '../store/jobs.js'
 import { writeScriptState } from '../store/script-state.js'
-import { readState, withoutUndefined, writeState } from '../store/state.js'
+import { pastEndDate, readState, withoutUndefined, writeState } from '../store/state.js'
 import {
 	type ActiveRun,
 	type ScheduleJob,
@@ -612,6 +612,8 @@ export class ScheduleDaemon {
 				message: `${job.name} is ${job.state === 'active' ? 'awaiting confirmation' : job.state}`,
 			}
 		}
+		if (pastEndDate(job, new Date(this.#now())))
+			return { ok: false, message: `${job.name} is past its end date` }
 		const state = readState(this.#o.paths, job.id)
 		if (state.activeRun || state.queued || this.#manual.some((m) => m.jobId === job.id)) {
 			return { ok: false, message: `${job.name} already has a run` }
@@ -967,7 +969,11 @@ export class ScheduleDaemon {
 				state: job.state,
 				catchUp: job.catchUp,
 				...(job.expiresAt ? { expiresAt: job.expiresAt } : {}),
-				createdAt: job.createdAt,
+				// A job no scheduler has looked at yet counts from its last change, its
+				// confirmation included: what came due before the person said yes is not run.
+				createdAt: state.lastEvaluatedAt
+					? job.createdAt
+					: latestOf(job.createdAt, job.confirmation?.at, job.updatedAt),
 				updatedAt: job.updatedAt,
 				revision: job.revision,
 			},
@@ -1063,7 +1069,9 @@ export class ScheduleDaemon {
 					by: 'daemon',
 					...(transition === 'expired' && job.expiresAt && Date.parse(job.expiresAt) <= now
 						? { detail: `reached its expiry, ${job.expiresAt}; it does not run again` }
-						: {}),
+						: transition === 'expired' && job.schedule.kind === 'at'
+							? { detail: `its time, ${job.schedule.at}, passed; it does not run again` }
+							: {}),
 				})
 			}
 		}
@@ -1748,6 +1756,22 @@ export class ScheduleDaemon {
 		next = withoutUndefined({ ...next, lastIncident: incident })
 		writeState(paths, next)
 
+		// A one-time job that ran for its time is complete, switched off meanwhile or not: its one
+		// time is used, so there is nothing a resume could bring back. One given a new, later time
+		// while the run went keeps that time.
+		if (job.schedule.kind === 'at' && status !== 'awaiting-approval' && run.trigger !== 'manual') {
+			const latest = readJob(paths, job.id)
+			if (
+				latest &&
+				latest.state !== 'completed' &&
+				latest.state !== 'pending-confirmation' &&
+				latest.schedule.kind === 'at' &&
+				Date.parse(latest.schedule.at) <= Date.parse(run.startedAt)
+			) {
+				updateJob(paths, job.id, latest.revision, (j) => ({ ...j, state: 'completed' }))
+				appendHistory(paths, job.id, { v: 1, kind: 'job', at, action: 'completed', by: 'daemon' })
+			}
+		}
 		// A failing job pauses itself rather than failing every tick forever.
 		const pauseAfter = job.failurePolicy.pauseAfterFailures
 		let autoPaused = false
@@ -1769,14 +1793,6 @@ export class ScheduleDaemon {
 					detail: `${counters.failureStreak} failed runs in a row`,
 				})
 				autoPaused = true
-			}
-		}
-		// A one-shot that ran is complete.
-		if (job.schedule.kind === 'at' && status !== 'awaiting-approval' && run.trigger !== 'manual') {
-			const latest = readJob(paths, job.id)
-			if (latest && latest.state === 'active') {
-				updateJob(paths, job.id, latest.revision, (j) => ({ ...j, state: 'completed' }))
-				appendHistory(paths, job.id, { v: 1, kind: 'job', at, action: 'completed', by: 'daemon' })
 			}
 		}
 		const notices: Promise<void>[] = []
@@ -2248,4 +2264,11 @@ export function installedFingerprint(bin: string): () => string {
 		}
 		return parts.join('|')
 	}
+}
+
+/** The latest of the instants given; the absent and the unreadable are ignored. */
+function latestOf(first: string, ...rest: (string | undefined)[]): string {
+	let latest = first
+	for (const at of rest) if (at && Date.parse(at) > Date.parse(latest)) latest = at
+	return latest
 }

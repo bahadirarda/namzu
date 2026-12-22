@@ -101,7 +101,7 @@ import { confirmationHolds, readJob } from '../store/jobs.js'
 import { takeNotes } from '../store/notes.js'
 import { writeRunModel } from '../store/run-model.js'
 import { readScriptState } from '../store/script-state.js'
-import { readState } from '../store/state.js'
+import { pastEndDate, readState } from '../store/state.js'
 import {
 	type GateSkipKind,
 	type ScheduleJob,
@@ -408,6 +408,13 @@ export async function runFire(
 				? `job changed: revision ${job.revision}, the run was claimed for ${args.revision}, and it is not confirmed; run namzu schedule confirm ${job.name}`
 				: `job changed outside namzu since it was confirmed; run namzu schedule confirm ${job.name}`,
 		)
+	}
+	// Nothing new starts for a time at or after the end date. An occurrence that came due before
+	// it still runs, however late the process is; a run already started is carried on.
+	if (!resuming) {
+		const due = args.scheduledFor ? new Date(args.scheduledFor) : now()
+		if (pastEndDate(job, due))
+			return finish('cancelled', 1, { reason: 'the task is past its end date' })
 	}
 	if (revisionMoved) warnings.push(`ran revision ${job.revision}, claimed at ${args.revision}`)
 	const runKind = job.runKind ?? 'agent'

@@ -27,6 +27,7 @@ import {
 	runsPerDay,
 } from '../../schedule/build.js'
 import { changesBlock, changesSinceConfirmed } from '../../schedule/changes.js'
+import { pauseJob } from '../../schedule/commands/lifecycle.js'
 import { displayState } from '../../schedule/commands/list.js'
 import { callEndpoint, readEndpoint } from '../../schedule/daemon/endpoint.js'
 import { callsCount } from '../../schedule/fire/calls.js'
@@ -61,7 +62,12 @@ import {
 	listJobs,
 	updateJob,
 } from '../../schedule/store/jobs.js'
-import { nextFireOf, readState, restartFailureStreak } from '../../schedule/store/state.js'
+import {
+	TIME_OVER_NOTE,
+	nextFireOf,
+	readState,
+	restartFailureStreak,
+} from '../../schedule/store/state.js'
 import { storedScheduleTimeZone } from '../../schedule/time-zone.js'
 import type { ScheduleJob, SourceConversationDelivery } from '../../schedule/types.js'
 import { visibleScheduleMessage } from '../../schedule/visible-source.js'
@@ -468,7 +474,9 @@ export async function runScheduleCommand(
 					action: 'confirmed',
 					by: 'tui',
 				})
-				say(`Confirmed ${next.name} (${next.state}).`)
+				say(
+					`Confirmed ${next.name} (${next.state}).${next.state === 'expired' ? ` ${TIME_OVER_NOTE}` : ''}`,
+				)
 				return
 			}
 			case 'pause':
@@ -477,25 +485,12 @@ export async function runScheduleCommand(
 				if (!where) return
 				const { job } = where
 				const paths = where.at.paths
-				if (verb === 'resume' && !confirmationHolds(job)) {
+				if (verb === 'resume' && job.state === 'paused' && !confirmationHolds(job)) {
 					say(`${job.name} changed since it was confirmed: /schedule confirm ${job.name}`)
 					return
 				}
-				const now = new Date()
-				updateJob(paths, job.id, job.revision, (j) =>
-					verb === 'pause'
-						? { ...j, state: 'paused', pausedAt: now.toISOString(), pausedBy: 'operator' }
-						: { ...j, state: 'active', pausedAt: undefined, pausedBy: undefined },
-				)
-				if (verb === 'resume') restartFailureStreak(paths, job.id)
-				appendHistory(paths, job.id, {
-					v: 1,
-					kind: 'job',
-					at: now.toISOString(),
-					action: verb === 'pause' ? 'paused' : 'resumed',
-					by: 'operator',
-				})
-				say(`${job.name} ${verb === 'pause' ? 'paused' : 'resumed'}.`)
+				const answer = pauseJob(paths, job, verb === 'resume')
+				say(answer.message)
 				return
 			}
 			case 'run': {
@@ -599,7 +594,9 @@ export async function runScheduleCommand(
 					action: 'created',
 					by: 'tui',
 				})
-				say(`Created ${created.name} (${created.state}).`)
+				say(
+					`Created ${created.name} (${created.state}).${created.state === 'expired' ? ` ${TIME_OVER_NOTE}` : ''}`,
+				)
 				return
 			}
 			default:

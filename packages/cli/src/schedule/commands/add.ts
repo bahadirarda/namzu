@@ -52,7 +52,7 @@ import {
 import { resolveSessionTarget } from '../session-target.js'
 import { appendHistory, readHistory } from '../store/history.js'
 import { createJob, findJob, updateJob } from '../store/jobs.js'
-import { readState, restartFailureStreak } from '../store/state.js'
+import { TIME_OVER_NOTE, readState, restartFailureStreak } from '../store/state.js'
 import { storedScheduleTimeZone } from '../time-zone.js'
 import type { ScheduleJob, ScheduleRunKind, SessionDelivery } from '../types.js'
 import { visibleScheduleMessage } from '../visible-source.js'
@@ -928,7 +928,14 @@ export async function addCommand(ctx: CommandContext, argv: readonly string[]): 
 			action: 'created',
 			by: surface,
 		})
-		if (job.state === 'pending-confirmation') {
+		if (job.state === 'expired') {
+			ctx.formatter.print({
+				text: `Created ${job.name} (expired). ${TIME_OVER_NOTE}`,
+				id: job.id,
+				name: job.name,
+				state: job.state,
+			})
+		} else if (job.state === 'pending-confirmation') {
 			ctx.formatter.print({
 				text: `Created ${job.name}, held until confirmed: run \`namzu schedule confirm ${job.name}\` on a terminal, or confirm it in the TUI with /schedule.`,
 				id: job.id,
@@ -1140,7 +1147,7 @@ export async function editCommand(ctx: CommandContext, argv: readonly string[]):
 			...(changes.length > 0 ? { changes } : {}),
 		})
 		ctx.formatter.print({
-			text: `Saved ${next.name} (${next.state}).`,
+			text: `Saved ${next.name} (${next.state}).${next.state === 'expired' ? ` ${TIME_OVER_NOTE}` : ''}`,
 			id: next.id,
 			state: next.state,
 		})
@@ -1205,7 +1212,7 @@ export async function confirmCommand(
 			by: 'cli-tty',
 		})
 		ctx.formatter.print({
-			text: `Confirmed ${next.name} (${next.state}).`,
+			text: `Confirmed ${next.name} (${next.state}).${next.state === 'expired' ? ` ${TIME_OVER_NOTE}` : ''}`,
 			state: next.state,
 		})
 		return EXIT_OK

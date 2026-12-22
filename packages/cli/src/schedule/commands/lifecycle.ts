@@ -44,7 +44,14 @@ import {
 	readJob,
 	updateJob,
 } from '../store/jobs.js'
-import { readState, restartFailureStreak, withoutUndefined, writeState } from '../store/state.js'
+import {
+	pastEndDate,
+	readState,
+	restartFailureStreak,
+	timeOver,
+	withoutUndefined,
+	writeState,
+} from '../store/state.js'
 import type {
 	ActiveRun,
 	ScheduleHistoryRecord,
@@ -71,13 +78,16 @@ export type JobStepResult =
 /**
  * Pause or resume one job, named or already loaded (a loaded job is never looked up again, so a name that looks like another job's id cannot redirect the step). The rules live here, once: a job is paused only while it is active (or
  * waiting for its first confirmation), and resumed only while it is paused and its confirmation still
- * holds. The terminal command and the Desktop app both call it.
+ * holds and its time is not over. The terminal command, `/schedule`, the model's tool and the Desktop
+ * app all call it.
  */
 export function pauseJob(
 	paths: SchedulePaths,
 	ref: string | ScheduleJob,
 	resume = false,
+	options: { readonly by?: 'operator' | 'tool' } = {},
 ): JobStepResult {
+	const by = options.by ?? 'operator'
 	try {
 		const job = typeof ref === 'string' ? findJob(paths, ref) : ref
 		if (resume) {
@@ -89,6 +99,15 @@ export function pauseJob(
 					message: `${job.name} ${job.confirmation ? 'changed since it was confirmed' : 'has never been confirmed'}; confirm it with \`namzu schedule confirm ${job.name}\``,
 				}
 			}
+			const over = timeOver(job)
+			const state = readState(paths, job.id)
+			// A one-time run still waiting or going is not over yet.
+			if (over === 'end-date' || (over === 'one-time' && !state.activeRun && !state.queued)) {
+				return {
+					ok: false,
+					message: `${job.name} cannot be resumed: its ${over === 'end-date' ? 'end date' : 'time'} has passed. Give it a new time to run it again.`,
+				}
+			}
 		} else if (job.state !== 'active' && job.state !== 'pending-confirmation') {
 			return { ok: false, message: `${job.name} is ${job.state}` }
 		}
@@ -96,7 +115,12 @@ export function pauseJob(
 		const next = updateJob(paths, job.id, job.revision, (j) =>
 			resume
 				? { ...j, state: 'active', pausedAt: undefined, pausedBy: undefined }
-				: { ...j, state: 'paused', pausedAt: now.toISOString(), pausedBy: 'operator' },
+				: {
+						...j,
+						state: 'paused',
+						pausedAt: now.toISOString(),
+						pausedBy: by === 'tool' ? 'tool' : 'operator',
+					},
 		)
 		if (resume) {
 			restartFailureStreak(paths, job.id)
@@ -114,7 +138,7 @@ export function pauseJob(
 			kind: 'job',
 			at: now.toISOString(),
 			action: resume ? 'resumed' : 'paused',
-			by: 'operator',
+			by,
 		})
 		return {
 			ok: true,
@@ -306,6 +330,7 @@ export async function queueRunNow(
 						: `${job.name} is not active and confirmed; confirm it with \`namzu schedule confirm ${job.name}\``,
 			}
 		}
+		if (pastEndDate(job)) return { ok: false, message: pastEndMessage(job) }
 		const state = readState(paths, job.id)
 		if (state.activeRun) {
 			return {
@@ -326,6 +351,11 @@ export async function queueRunNow(
 	} catch (error) {
 		return { ok: false, message: error instanceof Error ? error.message : String(error) }
 	}
+}
+
+/** Why Run now refuses a job whose end date has passed. */
+export function pastEndMessage(job: Pick<ScheduleJob, 'name'>): string {
+	return `${job.name} is past its end date, so it cannot be run. Give it a later end date first.`
 }
 
 /** The epoch a foreground `run-now` records its run under. */
@@ -423,6 +453,10 @@ export async function runNowCommand(
 			}
 			if (current.state !== 'active' || !confirmationHolds(current)) {
 				ctx.formatter.error({ message: `${job.name} is not active and confirmed` })
+				return 1
+			}
+			if (pastEndDate(current)) {
+				ctx.formatter.error({ message: pastEndMessage(current) })
 				return 1
 			}
 			let state = readState(paths, job.id)

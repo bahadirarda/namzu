@@ -50,6 +50,7 @@ import {
 	describeChanges,
 	permissionsChanged,
 } from '../../schedule/changes.js'
+import { pauseJob } from '../../schedule/commands/lifecycle.js'
 import { callsCount } from '../../schedule/fire/calls.js'
 import { gateRefusal } from '../../schedule/gate.js'
 import { type SchedulePaths, schedulePaths } from '../../schedule/paths.js'
@@ -83,7 +84,12 @@ import {
 	readNotes,
 	removeNote,
 } from '../../schedule/store/notes.js'
-import { nextFireOf, readState, restartFailureStreak } from '../../schedule/store/state.js'
+import {
+	TIME_OVER_NOTE,
+	nextFireOf,
+	readState,
+	restartFailureStreak,
+} from '../../schedule/store/state.js'
 import { storedScheduleTimeZone } from '../../schedule/time-zone.js'
 import type { ScheduleJob, SourceConversationDelivery } from '../../schedule/types.js'
 import { visibleScheduleMessage } from '../../schedule/visible-source.js'
@@ -607,7 +613,7 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 	const NOT_INSTALLED_NOTE =
 		'No scheduler is installed on this machine, so the job does not run until the operator runs `namzu schedule service install`. Tell them; do not say it will run.'
 	const paths = () => schedulePaths(ui.home())
-	const history = (job: ScheduleJob, action: 'created' | 'paused' | 'resumed' | 'removed') =>
+	const history = (job: ScheduleJob, action: 'created' | 'removed') =>
 		appendHistory(paths(), job.id, {
 			v: 1,
 			kind: 'job',
@@ -769,15 +775,17 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 			// "done" said nothing about that.
 			const schedulerAvailable = ui.surface === 'desktop' || readManifest(paths()) !== undefined
 			ui.say(
-				`Scheduled job ${job.name} created${options.paused ? ' (paused)' : ''}. /schedule lists it.${schedulerAvailable ? '' : ' The scheduler is not installed, so it does not run until you install it: namzu schedule service install.'}`,
+				`Scheduled job ${job.name} created${options.paused ? ' (paused)' : ''}. /schedule lists it.${job.state === 'expired' ? ` ${TIME_OVER_NOTE}` : schedulerAvailable ? '' : ' The scheduler is not installed, so it does not run until you install it: namzu schedule service install.'}`,
 			)
 			return {
 				name: job.name,
-				...(ui.surface === 'desktop'
-					? { note: DESKTOP_NOTE }
-					: schedulerAvailable
-						? {}
-						: { note: NOT_INSTALLED_NOTE }),
+				...(job.state === 'expired'
+					? { note: TIME_OVER_NOTE }
+					: ui.surface === 'desktop'
+						? { note: DESKTOP_NOTE }
+						: schedulerAvailable
+							? {}
+							: { note: NOT_INSTALLED_NOTE }),
 			}
 		},
 
@@ -900,15 +908,17 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 			})
 			const schedulerAvailable = ui.surface === 'desktop' || readManifest(paths()) !== undefined
 			ui.say(
-				`Scheduled job ${next.name} changed (${next.state}); it keeps its history. /schedule shows it.${schedulerAvailable ? '' : ' The scheduler is not installed, so it does not run until you install it: namzu schedule service install.'}`,
+				`Scheduled job ${next.name} changed (${next.state}); it keeps its history. /schedule shows it.${next.state === 'expired' ? ` ${TIME_OVER_NOTE}` : schedulerAvailable ? '' : ' The scheduler is not installed, so it does not run until you install it: namzu schedule service install.'}`,
 			)
 			return {
 				name: next.name,
-				...(ui.surface === 'desktop'
-					? { note: DESKTOP_NOTE }
-					: schedulerAvailable
-						? {}
-						: { note: NOT_INSTALLED_NOTE }),
+				...(next.state === 'expired'
+					? { note: TIME_OVER_NOTE }
+					: ui.surface === 'desktop'
+						? { note: DESKTOP_NOTE }
+						: schedulerAvailable
+							? {}
+							: { note: NOT_INSTALLED_NOTE }),
 			}
 		},
 
@@ -961,28 +971,18 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 
 		async pause(ref) {
 			const job = findJob(paths(), ref)
-			updateJob(paths(), job.id, job.revision, (j) => ({
-				...j,
-				state: 'paused',
-				pausedAt: new Date().toISOString(),
-				pausedBy: 'tool',
-			}))
-			history(job, 'paused')
+			// Already off: whoever switched it off, and why, stays on record.
+			if (job.state === 'paused') return
+			const answer = pauseJob(paths(), job, false, { by: 'tool' })
+			if (!answer.ok) throw new Error(answer.message)
 			ui.say(
 				`The model paused the scheduled job ${job.name}. /schedule resume ${job.name} starts it again.`,
 			)
 		},
 
 		async resume(ref) {
-			const job = findJob(paths(), ref)
-			updateJob(paths(), job.id, job.revision, (j) => ({
-				...j,
-				state: 'active',
-				pausedAt: undefined,
-				pausedBy: undefined,
-			}))
-			restartFailureStreak(paths(), job.id)
-			history(job, 'resumed')
+			const answer = pauseJob(paths(), ref, true, { by: 'tool' })
+			if (!answer.ok) throw new Error(answer.message)
 		},
 
 		async addNote(ref, text, options) {
