@@ -12158,7 +12158,8 @@ export class Operator {
 		if (
 			!session ||
 			session.view.projectId !== project.view.id ||
-			(!session.running && !host) ||
+			// A thread asks whenever it needs to, whether or not the chat is replying.
+			(!session.running && !host && !(notice.asker?.detached && !this.closing)) ||
 			session.view.palId ||
 			(session.view.harness && session.view.harness !== 'namzu') ||
 			!project.client.supportsQuestionAnswer()
@@ -12187,6 +12188,7 @@ export class Operator {
 				},
 			],
 			question: { questions: notice.questions, ...(notice.title ? { title: notice.title } : {}) },
+			...(notice.asker ? { asker: notice.asker } : {}),
 			...(notice.skillSave ? { skillSave: notice.skillSave } : {}),
 			...(notice.scheduleReview ? { scheduleReview: notice.scheduleReview } : {}),
 			...(notice.planApproval ? { planApproval: notice.planApproval } : {}),
@@ -12203,7 +12205,10 @@ export class Operator {
 		this.assertPalAdmission(session.view.palId, true)
 		const answer = readQuestionResponse(response)
 		const question = session.permissions.get(requestId)
-		if (question?.kind !== 'question' || (!session.running && !question.host))
+		if (
+			question?.kind !== 'question' ||
+			(!session.running && !question.host && !outlivesTurn(question.request))
+		)
 			throw new ExpectedHostAnswer('This question is no longer open.')
 		const plan = session.projection.permissions.find(({ id }) => id === requestId)?.planApproval
 		const finishAnswer = session.turn.beginAnswer(requestId)

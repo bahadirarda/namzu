@@ -1188,6 +1188,7 @@ export function Composer({
 									key={permissions[0].id}
 									permission={permissions[0]}
 									count={permissions.length}
+									onOpenThread={onOpenThread}
 									onAnswer={(permission, response) =>
 										approvalDisabled ? false : onAnswerQuestion(permission, response)
 									}

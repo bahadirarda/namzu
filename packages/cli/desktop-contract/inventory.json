@@ -797,7 +797,8 @@
   "replyFields": {
     "about": "Fields the application takes from an engine reply when they are there. Every one is optional: an older engine sends none, and an older application ignores them.",
     "namzu/agents/list.live[]": ["threadName", "takesMessages", "branch"],
-    "namzu/agents/read": ["copies"]
+    "namzu/agents/read": ["copies"],
+    "namzu/session/question": ["teammate"]
   },
   "enums": {
     "about": "Closed sets of string values that an engine reply or notification carries and a Desktop reader compares against a fixed list. `engine` names the source the members are read from (see src/__fixtures__/enum-members.ts for the notation); `members` is what that source holds now. Guarded by src/desktop-contract.test.ts (the engine list must equal `members`) and by packages/desktop/src/main/desktop-contract-enums.test.ts (the reader must handle every member, or it is listed under `tolerated` with the reason).",

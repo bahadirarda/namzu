@@ -661,6 +661,7 @@ import type { TeamViewSource } from '../integrations/teams/view.js'
 import type { ThreadOnlyRow, ThreadRowFields } from '../integrations/threads/controller.js'
 import { type OverviewSource, overviewGate } from '../integrations/threads/overview.js'
 import { overviewPrompt } from '../integrations/threads/prompt.js'
+import { type ThreadQuestioner, questionDecision } from '../integrations/threads/question.js'
 import { START_THREAD_TOOL } from '../integrations/threads/tools.js'
 import { isTrusted } from '../integrations/trust/store.js'
 import { WORKFLOW_AUTHORING_SKILL } from '../integrations/workflows/guidance.js'
@@ -3261,6 +3262,11 @@ export interface AgentSessionOptions {
 		 * team turn of its own, apart from the chat's reply, its budget and its time limit.
 		 */
 		readonly attended?: boolean
+		/**
+		 * Asks the person one thread's question, under the thread's name. With it a thread is given
+		 * the question tool; absent, a thread decides for itself and says what it assumed.
+		 */
+		readonly askThreadQuestion?: ThreadQuestioner
 		/** What the host knows of the provider's limits and of the project's auto-continue switch, for threads. */
 		readonly threads?: {
 			readonly limitResetAt?: () => number | undefined
@@ -6096,6 +6102,9 @@ export async function createAgentSession(
 			...(teamsHost && !options.askUser && teamsUnattended ? { unattendedTeams: true } : {}),
 			...(teamsHost && overviewSource?.attended ? { offlineWorktrees: true } : {}),
 			...(overviewSource?.attended ? { suggestThreads: true } : {}),
+			...(overviewSource?.attended && overviewSource.askThreadQuestion
+				? { askThreadQuestion: overviewSource.askThreadQuestion }
+				: {}),
 			// An operator is watching: agents run in the background by default and
 			// the turn ends without waiting for them.
 			...(options.askUser ? { backgroundByDefault: true } : {}),
@@ -6807,35 +6816,7 @@ export async function createAgentSession(
 			// The turn's signal goes to the screen, so a question nobody is waiting
 			// on any more (the turn was stopped) comes off it.
 			const answer = await ask({ ...request.question, discussable: true }, context?.signal)
-			switch (answer.kind) {
-				case 'answer':
-					return {
-						action: 'answer_question',
-						selectedOptionIds: [...answer.selectedOptionIds],
-						...(answer.freeText !== undefined ? { freeText: answer.freeText } : {}),
-						...(answer.answers
-							? {
-									answers: answer.answers.map((entry) => ({
-										questionId: entry.questionId,
-										selectedOptionIds: [...entry.selectedOptionIds],
-										...(entry.freeText !== undefined ? { freeText: entry.freeText } : {}),
-									})),
-								}
-							: {}),
-						questionId: request.question.questionId,
-					}
-				case 'abort':
-					return { action: 'abort', reason: 'The user declined to answer.' }
-				case 'discuss':
-					return {
-						action: 'answer_question',
-						selectedOptionIds: [],
-						discuss: true,
-						questionId: request.question.questionId,
-					}
-				default:
-					return { action: 'continue' }
-			}
+			return questionDecision(request.question.questionId, answer)
 		}
 		// The park request carries the turn of the call that asked; the
 		// handler above routes by the question, not by the turn, and no durable

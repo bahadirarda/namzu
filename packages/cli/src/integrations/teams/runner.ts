@@ -192,7 +192,12 @@ export function teamNameFor(leadSessionId: string): string {
 export function teammateAppendix(
 	name: string,
 	team: string,
-	where: { readonly unattended?: boolean; readonly worktree?: boolean } = {},
+	where: {
+		readonly unattended?: boolean
+		readonly worktree?: boolean
+		/** A thread that holds the question tool. */
+		readonly asks?: boolean
+	} = {},
 ): string {
 	return [
 		`You are "${name}", a teammate in the team ${team}. The main conversation (the "lead") and the other teammates work beside you, each in their own context.`,
@@ -200,7 +205,7 @@ export function teammateAppendix(
 		'The team shares one task list. Use task_list to see it and task_get to read a task before you change it. Take a task that is pending, has no owner and is not blocked, preferring the lowest id, by moving it to in_progress with task_update; mark it completed when it is done, then look for the next one. Do not edit another member’s task.',
 		where.unattended
 			? 'Nobody is at this run to answer you. When a call needs a yes, the job\u2019s permission set decides it at once: allowed, refused, or held for later. A refusal is final: do not try the same call again by another route, do something that is allowed or say what you could not do. There is no plan to send for approval.'
-			: "You never ask the person yourself: when a call needs a yes, the person is asked in the lead's conversation with your name on it, and you wait for the answer. To have a plan approved before you change anything, call exit_plan_mode with the plan; the person reads it and answers, and you wait.",
+			: `${where.asks ? "When a call needs a yes, or you ask with ask_user_question, the person is asked in the lead's conversation with your name on it, and you wait for the answer." : "You never ask the person yourself: when a call needs a yes, the person is asked in the lead's conversation with your name on it, and you wait for the answer."} To have a plan approved before you change anything, call exit_plan_mode with the plan; the person reads it and answers, and you wait.`,
 		where.worktree
 			? 'You work in a checkout of your own, on a branch of your own, and nobody else writes there. Commit what you finish (a work-in-progress commit is fine) before you stop: the checkout is removed when you end if you changed nothing, and kept for the lead if you did. This is one piece of work: when you stop you leave the team and are not woken again.'
 			: 'When your work is done, answer in a few lines and stop; you will be woken when there is mail or a task for you.',

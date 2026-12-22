@@ -436,7 +436,7 @@ const drafts = new Map<string, string>()
 const settings = new Map<string, DraftSettings>()
 const selections = new Map<string, ProviderView['selected']>()
 const listeners = new Set<(event: DesktopEvent) => void>()
-// window.namzuPreviewApproval.raise('edit' | 'create' | 'command' | 'none' | 'other' | 'long') shows
+// window.namzuPreviewApproval.raise('edit' | 'create' | 'command' | 'none' | 'other' | 'long' | 'asks') shows
 // a scripted permission card; `answers` lists what the card sent back.
 const approvalPreview = createApprovalPreview((event) => {
 	for (const listener of listeners) listener(event)

@@ -89,6 +89,7 @@ import {
 import { readLeadNews, writeLeadNews } from '../integrations/threads/lead-news.js'
 import { isLimitFailure } from '../integrations/threads/limits.js'
 import { coordinatorOn } from '../integrations/threads/overview.js'
+import type { ThreadQuestioner } from '../integrations/threads/question.js'
 import { CUT_OFF_RESULT } from '../integrations/threads/scheduler.js'
 import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
@@ -2178,6 +2179,16 @@ export function createCliAcpRuntime(
 								// them (and the running threads) at the next one.
 								overview: {
 									...(threadsApart ? { attended: true } : {}),
+									// A thread's own question reaches the person as a card under its name.
+									...(threadsApart && questionRelay
+										? {
+												askThreadQuestion: ((asker, question, signal) =>
+													questionRelay.forThread(sessionId, asker)(
+														question,
+														signal,
+													)) satisfies ThreadQuestioner,
+											}
+										: {}),
 									// Threads wait out the provider's limit by themselves unless the project says not to.
 									threads: {
 										autoContinue: () => runtimeOptions.projectContext?.().autoContinue !== false,

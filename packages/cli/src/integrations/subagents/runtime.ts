@@ -103,6 +103,7 @@ import {
 	WorkspaceBackendRegistry,
 	asTaskId,
 	asTurnId,
+	buildAskUserQuestionTool,
 	chatStreamForSideRequest,
 	collectChatCompletion,
 	createSystemMessage,
@@ -137,6 +138,7 @@ import {
 } from '../../context/doctrine.js'
 import { composeMemoryGuidance } from '../../memory/typed.js'
 import { EXIT_PLAN_MODE_TOOL_NAME } from '../../plan/approval.js'
+import { questionClosedByMessage } from '../../tui/message-closes-ask.js'
 import { changeDetectorFor } from '../outcome/change-detector.js'
 import { teammateIdle, teammateStart, teammateStop } from '../plugins/lifecycle-events.js'
 import type { SideLedger } from '../small-model/side-model.js'
@@ -169,6 +171,7 @@ import type { OverviewSource, ProjectRef } from '../threads/overview.js'
 import { normalizeThreadPaths } from '../threads/paths.js'
 import { PERSON_TYPED } from '../threads/person.js'
 import { threadBrief } from '../threads/prompt.js'
+import { type ThreadQuestioner, questionDecision } from '../threads/question.js'
 import {
 	NEEDS_OVERVIEW,
 	type ThreadEntry,
@@ -305,6 +308,12 @@ function fileAgentTools(
 	}
 }
 
+/** The SDK's question tool, by the name the model calls it. */
+const QUESTION_TOOL_NAME = 'ask_user_question'
+
+const NOBODY_TO_ASK_LINE =
+	'You have no one to ask, and your parent cannot answer while you work. Finish whatever is safe, leave a risky step undone, and name the blocker or the assumption in your final summary, so your parent can decide.'
+
 export const SUBAGENT_PROMPT = [
 	'You are a focused sub-agent dispatched by namzu, an agent engine, to complete one self-contained task and report back to the session that started you.',
 	'You cannot see the parent conversation — work only from the prompt you were given.',
@@ -319,8 +328,14 @@ export const SUBAGENT_PROMPT = [
 	'',
 	// Last: this agent has no one to ask, and the parent reads its summary, which
 	// is where a blocker goes. The working rules above already say it per rule.
-	'You have no one to ask, and your parent cannot answer while you work. Finish whatever is safe, leave a risky step undone, and name the blocker or the assumption in your final summary, so your parent can decide.',
+	NOBODY_TO_ASK_LINE,
 ].join('\n')
+
+/** The same for a thread that holds the question tool: its parent cannot answer, the person can. */
+const THREAD_ASKS_PROMPT = SUBAGENT_PROMPT.replace(
+	NOBODY_TO_ASK_LINE,
+	'Your parent cannot answer while you work. When a choice is the person’s to make, or you need something only they know, ask with `ask_user_question`: it reaches them under this thread’s name and you wait for the answer. Ask only when you are blocked on it; otherwise take the sensible default, leave a risky step undone, and name the assumption in your final summary. Never ask for a password or a secret.',
+)
 
 export interface SubagentParent {
 	readonly project: Project
@@ -473,6 +488,11 @@ export interface SubagentRuntimeOptions {
 	 * since is read. Absent: a thread is told none.
 	 */
 	readonly threadContextSteps?: () => Promise<readonly PrepareStep[]>
+	/**
+	 * Asks the person a thread's own question. Absent where nobody can be asked: a thread is then
+	 * not given the question tool.
+	 */
+	readonly askThreadQuestion?: ThreadQuestioner
 	/** Set by the runtime itself on a thread's definition, never by a host: `threadContextSteps`. */
 	readonly childContextSteps?: () => Promise<readonly PrepareStep[]>
 	/** Resolve the actual invoking turn; reject calls whose parent no longer exists. */
@@ -2154,7 +2174,7 @@ export async function createSubagentRuntime(
 				selection,
 				model: selection?.model ?? fileAgent?.model ?? parentModel,
 				...(forked ? { inheritedPrompt: forked.systemPrompt } : {}),
-				...(hooks.teammate ? { teammate: true } : {}),
+				...(hooks.teammate ? { teammate: true, asker: hooks.teammate } : {}),
 				...(hooks.thread ? { thread: true } : {}),
 			})
 		}
@@ -2509,9 +2529,25 @@ export async function createSubagentRuntime(
 		readonly teammate?: boolean
 		/** A thread of a project, which is a team member told the project's memory. */
 		readonly thread?: boolean
+		/** The thread's team and name, under which it asks the person. */
+		readonly asker?: { readonly team: string; readonly name: string }
 	}): string => {
 		const { fileAgent, readOnlyType, persona, selection } = input
 		const id = `dyn-${++dynCounter}`
+		// A thread of a project on a screen that can show it may ask the person.
+		const asker = input.thread === true && opts.askThreadQuestion ? input.asker : undefined
+		const threadOpts: SubagentRuntimeOptions = {
+			...teammateOpts,
+			...(opts.threadContextSteps ? { childContextSteps: opts.threadContextSteps } : {}),
+			...(asker
+				? {
+						childExtraTools: () => [
+							...(teammateOpts.childExtraTools?.() ?? []),
+							toolset('thread:question', [threadQuestionTool(asker.team, asker.name)]),
+						],
+					}
+				: {}),
+		}
 		registry.register(
 			buildDefinition(
 				id,
@@ -2523,12 +2559,10 @@ export async function createSubagentRuntime(
 						: persona ||
 							(readOnlyType !== undefined
 								? (READ_ONLY_PROMPTS.get(readOnlyType) ?? SUBAGENT_PROMPT)
-								: SUBAGENT_PROMPT),
-				input.teammate !== true
-					? opts
-					: input.thread === true && opts.threadContextSteps
-						? { ...teammateOpts, childContextSteps: opts.threadContextSteps }
-						: teammateOpts,
+								: asker
+									? THREAD_ASKS_PROMPT
+									: SUBAGENT_PROMPT),
+				input.teammate !== true ? opts : input.thread === true ? threadOpts : teammateOpts,
 				fileAgent
 					? fileAgentTools(fileAgent, opts)
 					: readOnlyType !== undefined
@@ -4371,6 +4405,8 @@ export async function createSubagentRuntime(
 				kind = 'started'
 			}
 			admitted = true
+			// The person's words answer an open question of the thread in their own way.
+			if (source === 'operator' && owned.teammate) wakeThreadQuestions(owned.teammate.name)
 			activity.recordMessage(
 				String(task.taskId),
 				message,
@@ -4588,6 +4624,7 @@ export async function createSubagentRuntime(
 					prompt: `${spec.prompt}\n\n${teammateAppendix(spec.member.name, spec.team, {
 						...(opts.unattendedTeams ? { unattended: true } : {}),
 						...(pending.call.workspace === 'worktree' ? { worktree: true } : {}),
+						...(pending.thread && opts.askThreadQuestion ? { asks: true } : {}),
 					})}`,
 					run_in_background: true,
 				},
@@ -4892,6 +4929,64 @@ export async function createSubagentRuntime(
 		}
 	}
 
+	/** Settled when the person writes to the thread whose question is open, by thread name. */
+	const threadQuestionWakes = new Map<string, Set<() => void>>()
+	const wakeThreadQuestions = (name: string): void => {
+		const waiting = threadQuestionWakes.get(name)
+		threadQuestionWakes.delete(name)
+		for (const wake of waiting ?? []) wake()
+	}
+
+	/**
+	 * `ask_user_question` for one thread. The question goes to the person under the thread's name and
+	 * the thread reads as waiting for them; a message they write to it instead closes the question,
+	 * as one does in the chat.
+	 */
+	const threadQuestionTool = (team: string, name: string): ToolDefinition =>
+		buildAskUserQuestionTool({
+			...(opts.unattendedTeams ? {} : { planApprovalTool: EXIT_PLAN_MODE_TOOL_NAME }),
+			resumeHandler: async (request, context) => {
+				const ask = opts.askThreadQuestion
+				if (request.type !== 'user_question' || !ask) return { action: 'continue' }
+				const title = threadScheduler?.get(name)?.title
+				const asker = {
+					team,
+					name,
+					...(title ? { title } : {}),
+					sessionId: String(request.sessionId),
+				}
+				const waiting: TeamAsk = {
+					team,
+					name,
+					sessionId: asker.sessionId,
+					callIds: [],
+					tool: QUESTION_TOOL_NAME,
+					action: request.question.question.replace(/\s+/gu, ' ').slice(0, 200),
+				}
+				const closable = questionClosedByMessage(
+					(question, signal) => ask(asker, question, signal),
+					(signal) =>
+						new Promise<void>((resolve) => {
+							const wakes = threadQuestionWakes.get(name) ?? new Set<() => void>()
+							wakes.add(resolve)
+							threadQuestionWakes.set(name, wakes)
+							signal.addEventListener('abort', () => wakes.delete(resolve), { once: true })
+						}),
+				)
+				teamAsks.add(waiting)
+				notifyTeam()
+				try {
+					return questionDecision(
+						request.question.questionId,
+						await closable({ ...request.question, discussable: true }, context?.signal),
+					)
+				} finally {
+					teamAsks.delete(waiting)
+					notifyTeam()
+				}
+			},
+		})
+
 	/**
 	 * The teammate that is asking, for a review request a screen is about to show: the name and team,
 	 * or `undefined` for anyone else's. Found by the ids of the calls and the session that raised them.
@@ -5011,7 +5106,16 @@ export async function createSubagentRuntime(
 			const woken = memberState(entry.name)?.state
 			state = woken === 'working' ? 'working' : woken === 'waiting' ? 'needs-you' : 'done'
 		} else state = entry.status
-		return viewOf(entry, state, threadScheduler?.describe(entry))
+		const asked =
+			state === 'needs-you'
+				? [...teamAsks].find((ask) => ask.name === entry.name && ask.tool === QUESTION_TOOL_NAME)
+						?.action
+				: undefined
+		return viewOf(
+			entry,
+			state,
+			asked === undefined ? threadScheduler?.describe(entry) : `Asks: ${asked}`,
+		)
 	}
 	const threadRows = (): readonly ThreadRow[] => {
 		const project = opts.overview?.of()?.id ?? leadProject?.id
@@ -6123,6 +6227,7 @@ function buildDefinition(
 	const base =
 		inheritedPrompt !== undefined ||
 		systemPrompt === SUBAGENT_PROMPT ||
+		systemPrompt === THREAD_ASKS_PROMPT ||
 		// A read-only type already carries the working rules once; the general
 		// blurb would add them a second time and say to change files.
 		[...READ_ONLY_PROMPTS.values()].includes(systemPrompt)

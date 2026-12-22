@@ -16,6 +16,8 @@ export type ApprovalScenario =
 	| 'thread'
 	/** A call that reaches a folder outside the project, which the card can give it. */
 	| 'folder'
+	/** A thread's own question, while no reply is running. */
+	| 'asks'
 
 const routes = `import { Router } from 'express'
 import { listUsers, createUser } from './users.js'
@@ -171,6 +173,24 @@ export function createApprovalPreview(emit: (event: DesktopEvent) => void) {
 				...(scenario === 'folder'
 					? { folderOffer: { path: '/home/arda/projects/design-tokens' } }
 					: {}),
+			}
+			if (scenario === 'asks') {
+				request.asker = { name: 'Release check', sessionId: 'sample-thread-2', detached: true }
+				request.question = {
+					questions: [
+						{
+							id: 'q1',
+							header: 'Release',
+							question: 'Which version should the release notes cover?',
+							options: [
+								{ id: 'next', label: 'The next one' },
+								{ id: 'both', label: 'The next one and the last' },
+							],
+							multiSelect: false,
+							allowFreeText: true,
+						},
+					],
+				}
 			}
 			emit({ kind: 'permission', request })
 			return request.id
