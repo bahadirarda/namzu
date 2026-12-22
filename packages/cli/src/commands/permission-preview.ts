@@ -183,6 +183,7 @@ export async function withPreviews(
 					consequence?: string
 					browserAsk?: string[]
 					named?: true
+					wide?: true
 			  }
 			| undefined
 		>
@@ -222,7 +223,9 @@ export async function withPreviews(
 			return {
 				...(workflow ? { workflow } : {}),
 				...(settingChange ? { settingChange } : {}),
-				...(computer && (computer.app || computer.consequence) ? { computer } : {}),
+				...(computer && (computer.app || computer.consequence || computer.wide)
+					? { computer }
+					: {}),
 				id: call.id,
 				name: call.name,
 				input: call.input,

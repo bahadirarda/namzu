@@ -55,7 +55,11 @@ import { scheduleBoundSessions } from '../integrations/sessions/cleanup.js'
 import { titleFromMessages } from '../integrations/sessions/display-title.js'
 import { readPersonWords } from '../integrations/sessions/person-words.js'
 import type { RecapTurn } from '../integrations/sessions/recap.js'
-import { searchExcerpt, searchHitExcerpt } from '../integrations/sessions/search-excerpt.js'
+import {
+	foldSearchText,
+	searchExcerpt,
+	searchHitExcerpt,
+} from '../integrations/sessions/search-excerpt.js'
 import {
 	SIDE_QUESTION_MAX_CHARS,
 	SIDE_QUESTION_TURNS,
@@ -212,6 +216,13 @@ function shownEntries(value: unknown): { key: string; fingerprint: string }[] {
 }
 
 export { searchExcerpt, searchHitExcerpt }
+
+/** The evidence sources a conversation shows as message text. */
+const DRAWN_EVIDENCE: ReadonlySet<string> = new Set([
+	'message_completed',
+	'compaction_shed:assistant',
+	'compaction_shed:user',
+])
 
 /** The user file's tool servers as the Settings form reads them: the file and the entries, no secrets. */
 function userServersAnswer(name?: string) {
@@ -2473,15 +2484,17 @@ export function createDesktopHostExtensions(
 				if (pal()) return { hits: [] }
 				const rows = await state.index.listSessions({ slug: state.slug, rootsOnly: true })
 				rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
-				const lower = query.toLowerCase()
+				const folded = foldSearchText(query)
 				const includes = (value: string | undefined) =>
-					value?.replace(/\s+/g, ' ').toLowerCase().includes(lower) === true
+					value !== undefined && foldSearchText(value.replace(/\s+/g, ' ')).includes(folded)
 				const hits: {
 					sessionId: string
 					excerpt: string
 					archived: boolean
 					title: string
 					updatedAt: string
+					/** Whether the words are in a message the conversation draws, so find can reach them. */
+					findable: boolean
 				}[] = []
 				let skipped = 0
 				for (const row of rows) {
@@ -2494,14 +2507,17 @@ export function createDesktopHostExtensions(
 					// recognise in the list. Then what the engine indexed, then the name.
 					const said = await readPersonWords(row.logPath, row.headSha256)
 					const own = said.words.find(includes)
-					const [evidence] = own
+					// A match in a message is preferred to one in a tool's output, which find cannot show.
+					const indexed = own
 						? []
 						: await state.index.searchEvidence({
 								sessionId: row.id,
 								query,
 								caseSensitive: false,
-								limit: 1,
+								limit: 8,
 							})
+					const drawn = indexed.find((hit) => DRAWN_EVIDENCE.has(hit.source))
+					const evidence = drawn ?? indexed[0]
 					const titleOf = (stored: string | undefined, named: boolean) =>
 						stored && (named || stored !== 'Conversation')
 							? stored
@@ -2533,6 +2549,7 @@ export function createDesktopHostExtensions(
 						archived: facts.archived,
 						title: title.slice(0, 240),
 						updatedAt: facts.updatedAt,
+						findable: own ? !said.undrawn?.has(own) : drawn !== undefined,
 					})
 					if (hits.length >= limit) break
 				}

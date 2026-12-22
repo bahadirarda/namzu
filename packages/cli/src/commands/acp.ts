@@ -209,6 +209,7 @@ import {
 } from '../permissions/rules.js'
 import type { SessionAllow } from '../permissions/session-allow.js'
 import type { PermissionSettings } from '../permissions/settings.js'
+import { heldForTheTurn } from '../permissions/turn-policy.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
 import { waitingRunOf } from '../schedule/park.js'
 import { schedulePaths } from '../schedule/paths.js'
@@ -648,6 +649,8 @@ interface AcpRuntimeRecord {
 	readonly provider: string
 	/** The saved settings this conversation was built from; see `conversationStamp`. */
 	readonly settingsStamp: string
+	/** Holds the computer's live settings for the reply that is running, so it only sees them tighten. */
+	readonly turnPolicy?: { begin(): void; end(): void }
 	/** What the configuration decides about every turn of this conversation (hypermode, refusal fallback). */
 	readonly turnOptions: ReturnType<typeof turnOptionsFromConfig>
 	/**
@@ -748,6 +751,10 @@ function workflowReviewerOf(
 /** What a thread hears when its question could not be put to the person. */
 const NOBODY_ASKED_FEEDBACK =
 	'Nobody could be asked for this approval. Do what needs no approval, then stop and say what needs the person’s yes.'
+
+/** A yes that was for one request only is handed on as that, not as consent to later captures. */
+const screenScope = (outcome: { readonly screenOnce?: true }) =>
+	outcome.screenOnce === true ? { screenOnce: true as const } : {}
 
 /** The run a wake prompt names, or undefined for any other prompt. */
 function wakeRunOf(prompt: string): string | undefined {
@@ -1626,7 +1633,11 @@ export function createCliAcpRuntime(
 	) => {
 		const onQuestion = routeQuestions(
 			runtimeOptions.computerUse === true
-				? questionsOverPermission(sessionId, ask, signal)
+				? questionsOverPermission(sessionId, ask, signal, () => {
+						const record = records.get(sessionId)
+						const mode = record?.liveMode?.mode ?? record?.lastMode
+						return mode === 'bypass' || mode === 'auto'
+					})
 				: undefined,
 			questionRelay?.forTurn(sessionId, signal),
 		)
@@ -1696,7 +1707,7 @@ export function createCliAcpRuntime(
 			}
 			const answeredBy = personOf(record)
 			const by = answeredBy ? { answeredBy } : {}
-			if (outcome.kind === 'approve') return { kind: 'approve', ...by }
+			if (outcome.kind === 'approve') return { kind: 'approve', ...screenScope(outcome), ...by }
 			if (outcome.kind === 'approve_all') {
 				record.threadAllows ??= new Set()
 				record.threadAllows.add(teammate.instance)
@@ -2164,6 +2175,13 @@ export function createCliAcpRuntime(
 						: HOSTS.acpBare
 				const liveConfig = () =>
 					(deps.refreshProjectContext ?? deps.resolveProjectContext)(bootstrapCtx, cwd).config
+				const capabilityOptions = capabilityOptionsFromConfig(projectCtx.config, host, liveConfig)
+				const heldForeground =
+					capabilityOptions.readForegroundPolicy &&
+					heldForTheTurn(capabilityOptions.readForegroundPolicy, ['never', 'ask', 'allow'])
+				const heldBrowserWindows =
+					capabilityOptions.readBrowserWindows &&
+					heldForTheTurn(capabilityOptions.readBrowserWindows, ['look', 'ask', 'act'])
 				// The project this conversation is the Overview of, as the app last said, or nothing.
 				const overviewProjectOf = () => {
 					const context = runtimeOptions.projectContext?.()
@@ -2323,6 +2341,24 @@ export function createCliAcpRuntime(
 					rules: browserSites
 						? withBrowserSiteRules(permissions.rules, browserSites.rules)
 						: permissions.rules,
+					// A name added to the denied applications is refused at once; one taken off, when the
+					// conversation is next built.
+					readDeniedComputerApps: () => {
+						const built = projectCtx.config.computerUse?.deniedApps ?? []
+						try {
+							return [...new Set([...built, ...(liveConfig().computerUse?.deniedApps ?? [])])]
+						} catch {
+							// A config file that cannot be read just now takes no name off the list.
+							return built
+						}
+					},
+					readOutsideRootRefused: () => {
+						try {
+							return liveConfig().permissionSettings?.outsideRoot === 'refuse'
+						} catch {
+							return false
+						}
+					},
 					readCurrentRules: () => {
 						try {
 							const config = liveConfig()
@@ -2386,7 +2422,9 @@ export function createCliAcpRuntime(
 					handBack: undefined,
 					// Computer use, browser windows and image generation, from the host's descriptor and
 					// read live, so a change in Settings applies on the next turn.
-					...capabilityOptionsFromConfig(projectCtx.config, host, liveConfig),
+					...capabilityOptions,
+					...(heldForeground ? { readForegroundPolicy: heldForeground.read } : {}),
+					...(heldBrowserWindows ? { readBrowserWindows: heldBrowserWindows.read } : {}),
 					...(computer
 						? {
 								ephemeral: true,
@@ -2549,6 +2587,16 @@ export function createCliAcpRuntime(
 						? { permissionSettings: projectCtx.config.permissionSettings }
 						: {}),
 					settingsStamp: conversationStamp(projectCtx.config),
+					turnPolicy: {
+						begin: () => {
+							heldForeground?.begin()
+							heldBrowserWindows?.begin()
+						},
+						end: () => {
+							heldForeground?.end()
+							heldBrowserWindows?.end()
+						},
+					},
 					turnOptions: turnOptionsFromConfig(projectCtx.config),
 					...(runtimeOptions.projectContext && !palEnvironment && !chatScope
 						? {
@@ -2738,9 +2786,10 @@ export function createCliAcpRuntime(
 	/**
 	 * A saved setting reaches an open conversation at its next message: when what it was built from
 	 * has changed, it is closed before the message and built again for it. A reply that is running
-	 * keeps what it has, and so does a conversation with work still going, until that work ends.
+	 * keeps what it has, and so does a conversation with work still going, until that work ends:
+	 * `waiting` says a change is held back for that reason, so the person can be told.
 	 */
-	const takeChangedSettings = async (sessionId: string): Promise<void> => {
+	const takeChangedSettings = async (sessionId: string): Promise<'waiting' | undefined> => {
 		const record = records.get(sessionId)
 		if (
 			!record ||
@@ -2749,8 +2798,7 @@ export function createCliAcpRuntime(
 			computerSessions.has(sessionId) ||
 			constructing.has(sessionId) ||
 			selecting.has(sessionId) ||
-			undoing.has(sessionId) ||
-			hasUnfinishedWork(record)
+			undoing.has(sessionId)
 		)
 			return
 		try {
@@ -2763,6 +2811,7 @@ export function createCliAcpRuntime(
 			// A config file that cannot be read just now leaves the conversation as it is.
 			return
 		}
+		if (hasUnfinishedWork(record)) return 'waiting'
 		selecting.add(sessionId)
 		try {
 			// The conversation keeps the model it runs on: rebuilding it is not a model change.
@@ -2871,7 +2920,13 @@ export function createCliAcpRuntime(
 					explicitPanelLaunch(prompt) &&
 					panelTools(prompt).includes('computer_task')
 				// A turn that only reports background work is left with the session that ran it.
-				if (prompt !== WORK_WAKE_PREFIX) await takeChangedSettings(sessionId)
+				// A change held back by background work is said, as one more thing the engine waits on. An
+				// older app ignores a phase it does not know.
+				if (prompt !== WORK_WAKE_PREFIX && (await takeChangedSettings(sessionId)) === 'waiting')
+					runtimeOptions.announce?.(ACTIVITY_NOTIFICATION, {
+						sessionId,
+						phase: 'settings-waiting',
+					})
 				record = await ensureSession(
 					sessionId,
 					cwd,
@@ -3021,6 +3076,7 @@ export function createCliAcpRuntime(
 				}
 			}
 			record.route = routedEvent
+			record.turnPolicy?.begin()
 			try {
 				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
 					await retryPluginMcpServers(record)
@@ -3102,7 +3158,7 @@ export function createCliAcpRuntime(
 					const by = answeredBy ? { answeredBy } : {}
 					switch (outcome.kind) {
 						case 'approve':
-							return { kind: 'approve' as const, ...by }
+							return { kind: 'approve' as const, ...screenScope(outcome), ...by }
 						case 'approve_all':
 							return { kind: 'approve-all' as const, ...by }
 						case 'reject':
@@ -3411,7 +3467,10 @@ export function createCliAcpRuntime(
 			} finally {
 				liveInbox?.close()
 				if (liveTurn && record.liveMode === liveTurn) record.liveMode = undefined
-				if (record.route === routedEvent) record.route = undefined
+				if (record.route === routedEvent) {
+					record.route = undefined
+					record.turnPolicy?.end()
+				}
 				// A run that ended during this turn and was not told yet is said again now that the
 				// conversation is idle, so the app can start the turn that reports it.
 				if (!closed && records.get(sessionId) === record) {
@@ -3499,6 +3558,7 @@ export function createCliAcpRuntime(
 				}
 			}
 			record.route = routedEvent
+			record.turnPolicy?.begin()
 			const turn = { mode: settings.permissionMode }
 			record.liveMode = turn
 			record.lastMode = turn.mode
@@ -3565,7 +3625,8 @@ export function createCliAcpRuntime(
 						const answeredBy = personOf(record)
 						const by = answeredBy ? { answeredBy } : {}
 						if (outcome.kind === 'approve_all') return { kind: 'approve-all', ...by }
-						if (outcome.kind === 'approve') return { kind: 'approve', ...by }
+						if (outcome.kind === 'approve')
+							return { kind: 'approve', ...screenScope(outcome), ...by }
 						return {
 							kind: 'reject',
 							...(outcome.feedback ? { feedback: outcome.feedback } : {}),
@@ -3595,7 +3656,10 @@ export function createCliAcpRuntime(
 					history: await loadConversation(record.conversations, target.sessionId),
 				}
 			} finally {
-				if (record.route === routedEvent) record.route = undefined
+				if (record.route === routedEvent) {
+					record.route = undefined
+					record.turnPolicy?.end()
+				}
 				if (record.liveMode === turn) record.liveMode = undefined
 			}
 		},

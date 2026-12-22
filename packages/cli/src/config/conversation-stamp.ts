@@ -43,7 +43,9 @@ export function conversationStamp(config: NamzuCliConfig): string {
 		} else if (whole) built.push([key, value])
 	}
 	built.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-	return JSON.stringify([built, permissionLayersOf(config)], (_key, value: unknown) =>
+	// The folder boundary is kept apart from the permission rules, and builds a conversation too.
+	const outsideRoot = config.permissionSettings?.outsideRoot ?? null
+	return JSON.stringify([built, permissionLayersOf(config), outsideRoot], (_key, value: unknown) =>
 		value !== null && typeof value === 'object' && !Array.isArray(value)
 			? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
 			: value,

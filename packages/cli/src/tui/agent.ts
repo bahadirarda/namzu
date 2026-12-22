@@ -2503,6 +2503,8 @@ export interface AgentSession {
 				browserAsk?: string[]
 				/** Every step names the window it works on. */
 				named?: true
+				/** A step looks further than those applications: the window list, or the display. */
+				wide?: true
 		  }
 		| undefined
 	>
@@ -3464,6 +3466,8 @@ export interface AgentSessionOptions {
 	readonly rules?: readonly AuthorizationRule[]
 	/** The same rules as saved now, for a host whose person changes them while this session runs. */
 	readonly readCurrentRules?: () => readonly AuthorizationRule[] | undefined
+	/** Whether Settings now refuses files outside the project; only ever tightens `permissionSettings`. */
+	readonly readOutsideRootRefused?: () => boolean
 	/** Host-owned local editor refresh; the rule predicates retain their identity. */
 	readonly reloadPermissionRules?: () => void
 	/** How undecided calls resolve. Owned Pal guests default to auto; ordinary sessions use prompt/auto by TTY. */
@@ -3717,6 +3721,8 @@ export interface AgentSessionOptions {
 	 * tool before any call reaches the host. Only read when `enableComputerUse` is true.
 	 */
 	readonly deniedComputerApps?: readonly string[]
+	/** The denied applications as they are now, read at every action. Wins over `deniedComputerApps`. */
+	readonly readDeniedComputerApps?: () => readonly string[]
 	/**
 	 * What computer use does in a browser window (`computerUse.browserWindows`). Absent means `ask`:
 	 * look until the person allows clicking and typing for this conversation. A run with nobody to
@@ -4677,26 +4683,30 @@ export async function createAgentSession(
 		options.sandbox?.allowEscape === false ? 'refuse' : 'review'
 	// `permissions.outsideRoot: refuse` turns the first question into a refusal
 	// that names the setting; no permission mode lifts it.
-	const outsideRootRefused = options.permissionSettings?.outsideRoot === 'refuse'
+	const outsideRootRefused = (): boolean =>
+		options.permissionSettings?.outsideRoot === 'refuse' ||
+		options.readOutsideRootRefused?.() === true
 	// Command starts the operator named as always running on the host. They
 	// only choose where an approved call runs; each is still asked about.
 	const excludedCommands =
 		sandboxEscape === 'review' && (options.sandbox?.excludedCommands?.length ?? 0) > 0
 			? { sandboxExcludedCommands: options.sandbox?.excludedCommands }
 			: {}
+	// Read where it is spread into a turn, so a refusal chosen since this session began holds.
 	const escalation: {
 		readonly outsideRootAccess: 'refuse' | 'review'
 		readonly outsideRootRefusal?: string
 		readonly sandboxEscape: 'refuse' | 'review'
 		readonly sandboxExcludedCommands?: readonly string[]
-	} = outsideRootRefused
-		? {
-				outsideRootAccess: 'refuse',
-				outsideRootRefusal: OUTSIDE_ROOT_REFUSAL,
-				sandboxEscape,
-				...excludedCommands,
-			}
-		: { outsideRootAccess: 'review', sandboxEscape, ...excludedCommands }
+	} = {
+		get outsideRootAccess(): 'refuse' | 'review' {
+			return outsideRootRefused() ? 'refuse' : 'review'
+		},
+		// Said only where the access above refuses.
+		outsideRootRefusal: OUTSIDE_ROOT_REFUSAL,
+		sandboxEscape,
+		...excludedCommands,
+	}
 	const unattendedSandboxEscape: 'refuse' | 'allow' =
 		options.sandbox?.allowUnattendedEscape === true ? 'allow' : 'refuse'
 	// Read once: whether this is WSL does not change inside a session.
@@ -4723,7 +4733,7 @@ export async function createAgentSession(
 						: 'refused',
 		interactive,
 		...(mode ? { mode } : {}),
-		...(outsideRootRefused ? { outsideRoot: 'refuse' as const } : {}),
+		...(outsideRootRefused() ? { outsideRoot: 'refuse' as const } : {}),
 	})
 	// Always built: the executor hands it to the tools only where it is
 	// safe — on the host, or inside a sandbox that can start a detached
@@ -5052,6 +5062,9 @@ export async function createAgentSession(
 	// Who answers a question this turn; filled per turn. Read when computer use
 	// needs to ask whether it may use the screen, and when an MCP server asks.
 	const elicitationHost: { ask: QuestionFn | undefined } = { ask: undefined }
+	// Every path to the computer asks this, so an application denied mid-reply is refused at once.
+	const deniedApps = (): readonly string[] =>
+		options.readDeniedComputerApps?.() ?? options.deniedComputerApps ?? []
 	let computerUseHost: SubprocessComputerUseHost | undefined
 	let computerUseTool: ReturnType<typeof createComputerUseTool> | undefined
 	let computerUseError: Error | undefined
@@ -5467,7 +5480,7 @@ export async function createAgentSession(
 						)
 					},
 					...(advisor ? { advisor } : {}),
-					...(options.deniedComputerApps?.length ? { deniedApps: options.deniedComputerApps } : {}),
+					deniedApps,
 					// Asked of the person only: no permission mode and no remembered yes answers it,
 					// and a run with nobody to ask (`elicitationHost.ask` unset) stays look-only.
 					// Without anyone to ask at the start (no question channel) there is nothing to
@@ -9395,7 +9408,7 @@ export async function createAgentSession(
 						if (!host || !live.ready() || !allowed() || signal.aborted) return unavailable
 						if (cancel?.aborted) return { status: 'refused', cause: 'aborted' } as const
 						const rules = {
-							deniedApps: options.deniedComputerApps ?? [],
+							deniedApps: deniedApps(),
 							browserWindows: options.readBrowserWindows?.() ?? options.browserWindows ?? 'ask',
 						}
 						return host.liveInput(
@@ -9556,28 +9569,8 @@ export async function createAgentSession(
 				return app ? { app } : undefined
 			}
 			if (!computerUseTool) return undefined
-			const apps = await computerUseTool.appsOf(input)
-			const app = apps[0]
-			const consequence = computerUseTool.consequence(input)
-			// Every step says which window it works on, so the application is not a guess from
-			// whatever is in front: not a list of windows, not a picture of the whole display.
-			const shape = input as { type?: unknown; actions?: unknown } | null
-			const steps: readonly unknown[] =
-				shape?.type === 'batch' && Array.isArray(shape.actions) ? shape.actions : [input]
-			const named =
-				app !== undefined &&
-				steps.every((step) => {
-					const one = step as { type?: unknown; window_id?: unknown } | null
-					return typeof one?.window_id === 'string' || one?.type === 'focus_window_by_title'
-				})
-			return app || consequence
-				? {
-						...(app ? { app } : {}),
-						...(apps.length > 1 ? { apps } : {}),
-						...(consequence ? { consequence } : {}),
-						...(named ? { named: true as const } : {}),
-					}
-				: undefined
+			// Only a host with a review card asks, so no start reads this.
+			return (await import('./computer-call.js')).describeComputerCall(computerUseTool, input)
 		},
 		send: (input, opts) =>
 			operations.stream(opts?.signal, (incomingSignal) =>
@@ -9649,7 +9642,7 @@ export async function createAgentSession(
 										}
 										launch = await barLaunch?.panelLaunch(
 											text,
-											options.deniedComputerApps ?? [],
+											deniedApps(),
 											signal,
 											verifyFrontmost,
 											async (path, activationSignal) => {
@@ -9942,7 +9935,7 @@ export async function createAgentSession(
 												pressSurface: async ({ x, y, expiresAt }, label, stop) => {
 													const host = computerUseHost
 													if (!host || !allowsActivation()) return { status: 'window' }
-													const denied = options.deniedComputerApps ?? []
+													const denied = deniedApps()
 													return host.pressLiveSurface(
 														{
 															x,

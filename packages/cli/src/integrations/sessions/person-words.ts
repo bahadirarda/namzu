@@ -7,7 +7,7 @@
 import { createReadStream } from 'node:fs'
 import { createInterface } from 'node:readline'
 
-import { type Message, readSteeringNote } from '@namzu/sdk'
+import { MESSAGES_WITHDRAWN_DETAIL, type Message, readSteeringNote } from '@namzu/sdk'
 
 import { personMessageWords } from '../../context/runtime-message.js'
 import { typedTextOf } from './display-title.js'
@@ -17,10 +17,10 @@ export interface PersonWords {
 	readonly words: readonly string[]
 	/** The first message they typed: what a conversation without a name goes by. */
 	readonly first?: Message
+	/** Those of `words` the conversation does not draw as a message: a goal round's objective. */
+	readonly undrawn?: ReadonlySet<string>
 }
 
-/** The longest part of one message a search looks in. */
-const MESSAGE_CHARS = 20_000
 /** Conversations remembered between searches; one is read again only when its log has moved on. */
 const REMEMBERED = 5_000
 const remembered = new Map<string, { head: string; said: PersonWords }>()
@@ -43,26 +43,45 @@ function wordsOf(message: Message | undefined): string | undefined {
 	return undefined
 }
 
-/** The messages one log line holds, without parsing the lines that cannot hold the person's words. */
-function messagesIn(line: string): readonly Message[] {
+interface LogLine {
+	readonly messages: readonly Message[]
+	readonly turnId?: string
+	/** The turn whose messages this line takes back out of the conversation. */
+	readonly withdraws?: string
+}
+
+/** What one log line holds, without parsing the lines that cannot hold the person's words. */
+function readLine(line: string): LogLine | undefined {
 	const message = line.includes('"type":"message"') && line.includes('"role":"user"')
 	const fork = line.includes('"type":"compaction"') && line.includes('"strategy":"fork"')
-	if (!message && !fork) return []
+	const failed =
+		line.includes('"type":"turn_failed"') && line.includes(`"${MESSAGES_WITHDRAWN_DETAIL}":true`)
+	if (!message && !fork && !failed) return undefined
 	try {
 		const record = JSON.parse(line) as {
 			type?: string
 			strategy?: string
+			turnId?: string
 			content?: Message
 			summary?: unknown
+			failure?: { code?: string; details?: Record<string, unknown> }
 		}
-		if (record.type === 'message' && record.content) return [record.content]
+		if (record.type === 'message' && record.content)
+			return { messages: [record.content], turnId: record.turnId }
+		// The same rule the conversation itself is folded by.
+		if (
+			record.type === 'turn_failed' &&
+			record.failure?.code === 'abandoned' &&
+			record.failure.details?.[MESSAGES_WITHDRAWN_DETAIL] === true
+		)
+			return { messages: [], withdraws: record.turnId }
 		// A fork holds what was said before it as its opening summary.
 		if (record.type === 'compaction' && record.strategy === 'fork')
-			return Array.isArray(record.summary) ? (record.summary as Message[]) : []
-		return []
+			return { messages: Array.isArray(record.summary) ? (record.summary as Message[]) : [] }
+		return undefined
 	} catch {
 		// A line still being written.
-		return []
+		return undefined
 	}
 }
 
@@ -70,16 +89,17 @@ function messagesIn(line: string): readonly Message[] {
 export async function readPersonWords(logPath: string, head: string): Promise<PersonWords> {
 	const known = remembered.get(logPath)
 	if (known?.head === head) return known.said
-	const words: string[] = []
-	let first: Message | undefined
+	const heard: { turnId?: string; words: string; message: Message }[] = []
+	const withdrawn = new Set<string>()
 	const input = createReadStream(logPath, { encoding: 'utf8' })
 	try {
 		for await (const line of createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY })) {
-			for (const message of messagesIn(line)) {
-				const said = wordsOf(message)?.slice(0, MESSAGE_CHARS)
-				if (!said?.trim()) continue
-				words.push(said)
-				if (message.role === 'user' && message.source === undefined) first ??= message
+			const read = readLine(line)
+			if (read?.withdraws) withdrawn.add(read.withdraws)
+			for (const message of read?.messages ?? []) {
+				const words = wordsOf(message)
+				if (!words?.trim()) continue
+				heard.push({ ...(read?.turnId ? { turnId: read.turnId } : {}), words, message })
 			}
 		}
 	} catch {
@@ -88,7 +108,22 @@ export async function readPersonWords(logPath: string, head: string): Promise<Pe
 	} finally {
 		input.destroy()
 	}
-	const said = { words, ...(first ? { first } : {}) }
+	const kept = heard.filter((entry) => !entry.turnId || !withdrawn.has(entry.turnId))
+	const first = kept.find(
+		(entry) => entry.message.role === 'user' && entry.message.source === undefined,
+	)?.message
+	const undrawn = new Set(
+		kept
+			.filter(
+				(entry) => entry.message.role === 'user' && entry.message.source?.type === 'goal-round',
+			)
+			.map((entry) => entry.words),
+	)
+	const said = {
+		words: kept.map((entry) => entry.words),
+		...(first ? { first } : {}),
+		...(undrawn.size > 0 ? { undrawn } : {}),
+	}
 	remembered.delete(logPath)
 	remembered.set(logPath, { head, said })
 	if (remembered.size > REMEMBERED) remembered.delete(remembered.keys().next().value as string)

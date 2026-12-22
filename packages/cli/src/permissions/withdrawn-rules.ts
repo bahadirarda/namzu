@@ -13,9 +13,6 @@ import {
 	NOOP_LOGGER,
 } from '@namzu/sdk'
 
-/** How long one read of the saved rules answers for. */
-const READ_HOLDS_MS = 1000
-
 function verdictOf(rules: readonly AuthorizationRule[], call: AuthorizationPredicateCall) {
 	const result = new AuthorizationGate(
 		{
@@ -38,16 +35,12 @@ export function withdrawnPermissionRule(options: {
 	/** What the person allowed at a prompt, which a removed rule does not take away. */
 	readonly answered: AuthorizationRule
 }): AuthorizationRule {
-	let held: { readonly at: number; readonly rules: readonly AuthorizationRule[] } | undefined
-	const current = () => {
-		const at = Date.now()
-		if (held && at - held.at < READ_HOLDS_MS) return held.rules
-		const rules = options.now()
-		if (rules) held = { at, rules }
-		return rules
-	}
-	const judge = (call: AuthorizationPredicateCall): 'deny' | 'ask' | 'unallowed' | undefined => {
-		const rules = current()
+	// The last rules that could be read, for a moment when the files cannot.
+	let read: readonly AuthorizationRule[] | undefined
+	type Verdict = 'deny' | 'ask' | 'unallowed' | undefined
+	const judge = (call: AuthorizationPredicateCall): Verdict => {
+		read = options.now() ?? read
+		const rules = read
 		if (!rules || options.began.length + rules.length === 0) return undefined
 		const now = verdictOf(rules, call)
 		if (now === 'deny') return 'deny'
@@ -56,18 +49,23 @@ export function withdrawnPermissionRule(options: {
 		if (before !== 'allow' || now === 'allow') return undefined
 		return verdictOf([options.answered], call) === 'allow' ? undefined : 'unallowed'
 	}
+	// The rules are read again for every decision; one decision's three questions share a reading.
+	let decided: { readonly call: AuthorizationPredicateCall; readonly found: Verdict } | undefined
+	const judged = (call: AuthorizationPredicateCall): Verdict =>
+		decided?.call === call ? decided.found : judge(call)
 	return {
 		type: 'predicate',
 		description: 'a permission changed in Settings',
 		decide: (call) => {
 			const found = judge(call)
+			decided = { call, found }
 			return found === undefined ? null : found === 'deny' ? 'deny' : 'review'
 		},
 		// A removed allow is an ordinary question, which Full access answers itself; an `ask` rule
 		// the person has just written is theirs, and asks as it would in a new conversation.
-		defaultAsk: (call) => judge(call) === 'unallowed',
+		defaultAsk: (call) => judged(call) === 'unallowed',
 		describe: (call) => {
-			const found = judge(call)
+			const found = judged(call)
 			return found === 'deny'
 				? 'Settings now denies this.'
 				: found === 'ask'
