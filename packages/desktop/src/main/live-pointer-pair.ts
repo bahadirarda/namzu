@@ -18,9 +18,12 @@ function fields(value: unknown, ...keys: string[]): value is Record<string, unkn
 	)
 }
 
-function ready(value: unknown) {
+function ready(value: unknown, untimed = false) {
 	if (
-		!fields(value, 'op', 'command_id', 'input_video_capture_ntp_ms', 'command') ||
+		!(
+			fields(value, 'op', 'command_id', 'input_video_capture_ntp_ms', 'command') ||
+			(untimed && fields(value, 'op', 'command_id', 'command'))
+		) ||
 		value.op !== 'ready' ||
 		typeof value.command_id !== 'string' ||
 		!/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(value.command_id)
@@ -116,15 +119,18 @@ function placeMove(
 	size: LivePictureSize | undefined,
 	floor: number,
 	from?: DisplayPoint,
-): { at: DisplayPoint; capturedAt: number; captureNtp: number; ms: number } | undefined {
-	const update = ready(move)
+	/** Also places a move that says no picture time, on the picture there is now. */
+	untimed = false,
+): { at: DisplayPoint; capturedAt: number; captureNtp?: number; ms: number } | undefined {
+	const update = ready(move, untimed)
 	if (!update || !fields(size, 'width', 'height') || !Number.isSafeInteger(floor) || floor < 0)
 		return
 	const command = moveCommand(update)
 	if (!command) return
 	const captureNtp = update.input_video_capture_ntp_ms
-	if (typeof captureNtp !== 'number') return
-	const capturedAt = sentScreenCapture(captureNtp, floor)
+	if (captureNtp === undefined ? !untimed : typeof captureNtp !== 'number') return
+	// Whether one without a time is of what was ended is decided by its caller.
+	const capturedAt = captureNtp === undefined ? Date.now() : sentScreenCapture(captureNtp, floor)
 	if (capturedAt === undefined) return
 	// An offset counts only from a point measured on a picture of the same size.
 	const base =
@@ -140,7 +146,7 @@ function placeMove(
 	return {
 		at: { x, y, pixel: { x: px, y: py, width: size.width, height: size.height } },
 		capturedAt,
-		captureNtp,
+		...(typeof captureNtp === 'number' ? { captureNtp } : {}),
 		ms: command.ms,
 	}
 }
@@ -154,19 +160,20 @@ export function liveMovePoint(
 	floor: number,
 ): { at: DisplayPoint; capturedAt: number; captureNtp: number } | undefined {
 	const placed = placeMove(move, size, floor)
-	if (!placed) return
+	if (placed?.captureNtp === undefined) return
 	return { at: placed.at, capturedAt: placed.capturedAt, captureNtp: placed.captureNtp }
 }
 
 /** Where one move of a drag puts the pointer, in the exact recorded picture, and how long its leg
  * takes. As in the live session, a move while a button is held may also be an offset from the point before
  * it, `from`, when that was measured on a picture of the same size; it must stay inside the picture.
- * Nothing is pressed here. */
+ * The picture time of a command is optional: without one the move is placed on the picture there is
+ * now. Nothing is pressed here. */
 export function liveDragPoint(
 	move: unknown,
 	size: LivePictureSize | undefined,
 	floor: number,
 	from: DisplayPoint | undefined,
-): { at: DisplayPoint; capturedAt: number; captureNtp: number; ms: number } | undefined {
-	return placeMove(move, size, floor, from)
+): { at: DisplayPoint; capturedAt: number; captureNtp?: number; ms: number } | undefined {
+	return placeMove(move, size, floor, from, true)
 }

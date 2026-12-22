@@ -286,6 +286,12 @@ function freshPicturePacket(event: unknown, floor: number): boolean {
 			if (!update || typeof update !== 'object') return false
 			if (update.op === 'delta' && !('input_video_capture_ntp_ms' in update))
 				return update.field === 'text' && typeof update.append === 'string' && !!update.append
+			// The time is optional. Whether one without it is of before the gap is decided where it runs.
+			if (
+				(update.op === 'ready' || update.op === 'begin') &&
+				!('input_video_capture_ntp_ms' in update)
+			)
+				return true
 			return (
 				(update.op === 'ready' || update.op === 'begin' || update.op === 'delta') &&
 				sentScreenCapture(update.input_video_capture_ntp_ms, floor) !== undefined

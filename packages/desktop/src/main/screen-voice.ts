@@ -568,7 +568,7 @@ export class ScreenVoice {
 	/** Set from the moment a shortcut of the model's opened the system search, while what it types is meant
 	 * for that search. `lostAt`: when input for it was first refused, the search no longer having the
 	 * keyboard. */
-	private search: { lostAt?: number } | undefined
+	private search: { lostAt?: number; stopped?: boolean } | undefined
 	/** Aborted when the reply its native commands belong to is interrupted. */
 	private nativeEpochStop = new AbortController()
 	private readonly nativeStop = new AbortController()
@@ -577,6 +577,8 @@ export class ScreenVoice {
 	private lease?: number
 	/** The epoch in which what is held under `lease` first went down. */
 	private leaseEpoch = 0
+	/** When what was planned had last been ended as it went down. */
+	private leaseFloor = 0
 	/** The mouse button held, by the events layer's number of the drag it began. */
 	private button?: { readonly drag: number }
 	/** The drag whose press or move did not succeed, until its release. */
@@ -886,6 +888,7 @@ export class ScreenVoice {
 		const eventId = randomUUID()
 		this.actedTurn = 0
 		this.question = { id: eventId, accepted: false, deadline: performance.now() + 15000 }
+		this.events?.requestUnderWay()
 		this.view = { running: true, step: 'Reading the screen…' }
 		this.timer = setTimeout(() => this.questionTimeout(), 15000)
 		this.host.refresh()
@@ -932,18 +935,22 @@ export class ScreenVoice {
 		this.unanswered = true
 	}
 
-	/** The person asks again. Where their last request got no reply, what was planned before this one
-	 * is not run against it: it is answered as stale, so the model looks again, and nothing is asked
-	 * of the person. */
+	/** The person's next request is under way: they began to speak, or their typed words were taken.
+	 * Where their last request got no reply, what was planned before this one is not run against it: it
+	 * is answered as stale, so the model looks again, and nothing is asked of the person. */
 	requestBegan() {
 		const waited = this.typedAt !== undefined && Date.now() - this.typedAt >= UNANSWERED_MS
-		if (!this.unanswered && !waited) return
-		this.unanswered = false
-		this.typedAt = undefined
-		if (!this.automaticActions) return
-		this.events?.askedAgain(Date.now())
-		// What waits for its turn, for a task or for a release is of the unanswered request too.
-		this.endNativeEpoch('stale')
+		if (this.unanswered || waited) {
+			this.unanswered = false
+			this.typedAt = undefined
+			if (this.automaticActions) {
+				this.events?.askedAgain(Date.now())
+				// What waits for its turn, for a task or for a release is of the unanswered request too.
+				this.endNativeEpoch('stale')
+			}
+		}
+		// From here on a command that says no picture time is for this request.
+		this.events?.requestUnderWay()
 	}
 
 	/** Something planned since the typed request went out came back: that is its reply. */
@@ -1112,7 +1119,9 @@ export class ScreenVoice {
 	/** The person may have closed the system search, or left it: only what was planned on a picture from
 	 * after this moment is for what that picture shows. Anything else still goes to the search or nowhere. */
 	private loseSearch() {
-		if (this.search) this.search.lostAt = Date.now()
+		if (!this.search) return
+		this.search.lostAt = Date.now()
+		this.search.stopped = true
 	}
 	/** The person's input was read. `acting`: a key or button is down, or one was a moment ago. */
 	personRead(acting: boolean) {
@@ -2955,13 +2964,15 @@ export class ScreenVoice {
 		return status === 'succeeded'
 	}
 
-	/** Whether this command is of what was ended since, while what is held went down after that. */
-	private ofBefore(id: string, epoch: number): boolean {
-		return (
-			this.lease !== undefined &&
-			this.leaseEpoch === this.nativeEpoch &&
-			(epoch !== this.nativeEpoch || this.events?.plannedBeforeEnd(id) === true)
-		)
+	/** Whether what is held is not this command's to let go of: it went down after what the command is
+	 * of was ended. A release is left out only where that is sure, by when it was taken in or by its own
+	 * picture time: one that cannot be matched with what is held lets it go, and drops nothing. */
+	private sparesHold(id: string, epoch: number, type: unknown): boolean {
+		if (this.lease === undefined || this.leaseEpoch !== this.nativeEpoch) return false
+		if (epoch !== this.nativeEpoch) return true
+		return type === 'computer.release'
+			? this.events?.datedNoLaterThan(id, this.leaseFloor) === true
+			: this.events?.plannedBeforeEnd(id) === true
 	}
 
 	/** Native commands run one after another, after any click or task they follow. Once one of a packet
@@ -2970,7 +2981,12 @@ export class ScreenVoice {
 	private runNative(commands: readonly NativeReady[]) {
 		// A typed question only reads the screen: nothing of its reply runs.
 		if (this.lateQuestion) {
-			for (const { id } of commands) this.answerNative(id, 'failed', 'invalid_command')
+			for (const command of commands) {
+				const { id } = command
+				this.settleMove(command, false)
+				const keep = this.sparesHold(id, this.nativeEpoch, command.command.type)
+				this.answerNative(id, 'failed', 'invalid_command', undefined, keep)
+			}
 			return
 		}
 		const epoch = this.nativeEpoch
@@ -2983,6 +2999,9 @@ export class ScreenVoice {
 			this.nativeChain = this.nativeChain
 				.then(async () => {
 					this.queuedNative.delete(command.id)
+					// Asked before it is answered: what was ended before it came left nothing that rests on it.
+					const before =
+						epoch !== this.nativeEpoch || this.events?.plannedBeforeEnd(command.id) === true
 					if (this.cancelledNative.delete(command.id)) {
 						// The service took it back. What came with it was planned on it having run: a
 						// shortcut without its held key is another key, and text after a click that was not
@@ -2990,8 +3009,10 @@ export class ScreenVoice {
 						packet.broken = true
 						this.noteFailedDrag(command)
 						// A later reply may have been planned with it held, as after a hold that failed.
-						if (command.command.type === 'computer.hold') this.holdLost()
-						this.answerNative(command.id, 'interrupted', 'user_input')
+						if (command.command.type === 'computer.hold' && !before) this.holdLost()
+						this.settleMove(command, false)
+						const keep = this.sparesHold(command.id, epoch, command.command.type)
+						this.answerNative(command.id, 'interrupted', 'user_input', undefined, keep)
 						return
 					}
 					const { type, name } = command.command
@@ -3006,11 +3027,12 @@ export class ScreenVoice {
 						() => this.nativeRunning--,
 					)
 					if (this.waitedOut) packet.outdated = true
+					this.settleMove(command, done && epoch === this.nativeEpoch)
 					if (!done) {
 						packet.broken = true
 						this.noteFailedDrag(command)
 						// A later reply may have been planned with it held.
-						if (type === 'computer.hold') this.holdLost()
+						if (type === 'computer.hold' && !before && epoch === this.nativeEpoch) this.holdLost()
 					}
 					// Its release succeeds all the same, and nothing after it runs either.
 					if (failedDrag && type === 'computer.release') {
@@ -3027,10 +3049,16 @@ export class ScreenVoice {
 				})
 				.catch(() => {
 					packet.broken = true
+					this.settleMove(command, false)
 					// What went wrong may have come after its input: never said to be unrun.
-					this.answerNative(command.id, 'interrupted', 'user_input')
+					const keep = this.sparesHold(command.id, epoch, command.command.type)
+					this.answerNative(command.id, 'interrupted', 'user_input', undefined, keep)
 				})
 		}
+	}
+
+	private settleMove({ command, pointer }: NativeReady, ran: boolean) {
+		if (pointer && command.type === 'computer.move') this.events?.moveAnswered(pointer, ran)
 	}
 
 	private noteFailedDrag({ command, drag }: NativeReady) {
@@ -3041,18 +3069,19 @@ export class ScreenVoice {
 
 	/** True when the command succeeded. */
 	private async executeNative(
-		{ id, command, pointer, picture, drag: during, typing, blind }: NativeReady,
+		{ id, command, pointer: planned, picture, drag: during, typing, blind }: NativeReady,
 		epoch: number,
 		stop: AbortSignal,
 		packet: NativePacket,
 		passing: boolean,
 	): Promise<boolean> {
 		const signal = this.nativeStop.signal
+		const pointer = this.events?.reached(planned)
 		const answer = (
 			status: ScreenClickResult['status'],
 			code?: ScreenClickResult['code'],
 			output?: string,
-		) => this.answerNative(id, status, code, output, this.ofBefore(id, epoch))
+		) => this.answerNative(id, status, code, output, this.sparesHold(id, epoch, command.type))
 		const parsed = parseNativeCommand(command)
 		if (!parsed || 'invalid' in parsed) this.host.turnIssue?.('voiceNativeInvalid')
 		const unsent = (...result: Parameters<typeof answer>) => {
@@ -3129,8 +3158,8 @@ export class ScreenVoice {
 		if (parsed.type === 'release') {
 			const late =
 				epoch !== this.nativeEpoch || stop.aborted || this.events?.plannedBeforeEnd(id) === true
-			// What was held since this was planned is not its to let go of.
-			if (this.ofBefore(id, epoch)) {
+			// What was surely held only after this was planned is not its to let go of.
+			if (this.sparesHold(id, epoch, command.type)) {
 				packet.outdated = true
 				return stop.aborted ? stopped() : unsent('skipped', 'stale_context')
 			}
@@ -3392,7 +3421,8 @@ export class ScreenVoice {
 			output?: string,
 		) => {
 			await typing.ended(waiting)
-			return this.answerNative(id, status, code, output, this.ofBefore(id, epoch))
+			const keep = this.sparesHold(id, epoch, 'computer.type')
+			return this.answerNative(id, status, code, output, keep)
 		}
 		const note = (word: 'Unsent' | 'Refused' | 'Uncertain' | 'Typed') =>
 			this.host.turnIssue?.(word === 'Typed' ? 'voiceTextTyped' : `voiceNativeText${word}`)
@@ -3496,8 +3526,11 @@ export class ScreenVoice {
 	 * after the search was seen to be gone is meant for what that picture shows. */
 	private meantForSearch(id: string): { readonly search?: true } {
 		const lost = this.search?.lostAt
-		// Only the command's own picture time says that. When it came does not.
-		if (lost !== undefined && (this.events?.capturedAt(id) ?? 0) > lost) this.search = undefined
+		// The command's own picture time says that. One that says none is of when it came only after a
+		// stop or the person: one of before would not have got this far.
+		const taken =
+			this.events?.capturedAt(id) ?? (this.search?.stopped ? this.events?.plannedAt(id) : undefined)
+		if (lost !== undefined && (taken ?? 0) > lost) this.search = undefined
 		return this.search ? { search: true } : {}
 	}
 
@@ -3672,7 +3705,10 @@ export class ScreenVoice {
 				: undefined
 		// Named before it goes down, so that whatever lets go from here on reaches it.
 		if (request.kind === 'hold') {
-			if (this.lease !== request.lease) this.leaseEpoch = epoch
+			if (this.lease !== request.lease) {
+				this.leaseEpoch = epoch
+				this.leaseFloor = this.events?.endedAt ?? 0
+			}
 			this.lease = request.lease
 		}
 		// What was refused never went down: a lease it was the first of holds nothing to let go.

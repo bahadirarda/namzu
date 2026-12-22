@@ -10,7 +10,7 @@ Live voice and screen control on macOS: everything that reaches an app now passe
 - A move that was cut short never counts as finished, and nothing is dropped where it was on its way.
 - A modifier that is being held applies to the keys, clicks, scrolls and drags sent with it.
 - A click or drag no longer starts while another mouse button is down for Namzu, and letting go does not release a key you are holding yourself, or a button you hold over the same window.
-- A command that arrives after a stop, Escape, your own input, a failed drop or an unanswered request is skipped as outdated, unless it says it was planned on a picture from after. Asking again after an unanswered request also ends what was still waiting.
+- A command that says it was planned on a picture from before a stop, Escape, your own input, a failed drop or an unanswered request is skipped as outdated. Asking again after an unanswered request also ends what was still waiting.
 - A release from before a stop leaves a newer drag alone, and a move that was skipped no longer decides where the next click goes.
 - A drag of the ordinary computer tool ends where it started if you press a key, a button or the wheel, press Escape or stop the task, and stopping a task also stops text that is still being typed.
 - A warning about a draft shows as soon as it is given.

@@ -48,6 +48,8 @@ const MAX_TYPED_BYTES = 8187
 /** The longest a text command's body is kept: those words with every unit escaped, in their wrapper. */
 const MAX_BODY_LENGTH = MAX_TYPED_BYTES * 6 + 64
 const PARTIAL_TIMEOUT_MS = 15_000
+/** How long, at most, a command that says no picture time is doubted after what was planned was ended. */
+const DOUBT_MS = 2000
 /** How long a move and click wait for a name to begin before they run. */
 const COMMAND_TYPE = SCREEN_TEXT_COMMAND
 const INSPECT_TYPE = SCREEN_INSPECT_COMMAND
@@ -542,6 +544,10 @@ export class ScreenVoiceEvents {
 	private active?: ActiveCommand
 	private pointer?: PointerHint
 	private nativePointer?: DisplayPoint
+	/** Where the last move that ran put the pointer. */
+	private movedTo?: DisplayPoint
+	/** Where moves that did not run were to put it. */
+	private readonly unmade = new WeakSet<DisplayPoint>()
 	/** The picture the last native click was sent from. */
 	private clickCapture: unknown
 	/** The size of the picture on screen with the packet at hand, as the renderer measured it. */
@@ -570,6 +576,10 @@ export class ScreenVoiceEvents {
 	private readonly captured = new Map<string, number>()
 	/** Whether any command of this session has said a picture time. */
 	private dated = false
+	/** Until when a command that says no picture time may be of what was ended. */
+	private doubtUntil = 0
+	/** The commands that said none and came in that time. */
+	private readonly doubted = new Set<string>()
 	/** Where the last move aimed, until a click is made there. */
 	private aimed?: { readonly capturedAt: number; readonly size: LivePictureSize }
 	private expiredTurn = 0
@@ -649,6 +659,8 @@ export class ScreenVoiceEvents {
 	 * now, in whatever packet they come. */
 	shortcutChanged(): void {
 		this.shortcutFloor = Date.now()
+		// Where commands say their picture, one that says none may still be of the screen before.
+		if (this.dated) this.doubtUntil = Math.max(this.doubtUntil, this.shortcutFloor + DOUBT_MS)
 	}
 
 	/** Whether this native command was planned before the last such shortcut. One of the same millisecond
@@ -658,14 +670,20 @@ export class ScreenVoiceEvents {
 	}
 
 	/**
-	 * A command that says no picture time counts by when it came, and that says nothing about what it was
-	 * planned on. So in a session whose commands do say one, it counts as before: neither another command's
-	 * picture nor the packet it came in says what it was planned on.
+	 * The one decision: its own picture time, or else when it came, is not after `floor`; or it says no
+	 * picture time and came while that was still in doubt. After that a command without one runs, as in
+	 * the live session.
 	 */
 	private plannedBefore(id: string, floor: number): boolean {
 		const at = this.planned.get(id)
 		if (floor <= 0 || at === undefined) return false
-		return at <= floor || (this.dated && !this.captured.has(id))
+		return at <= floor || (this.doubted.has(id) && !this.captured.has(id))
+	}
+
+	/** The person's next request is under way, by their speech or their typed words: what comes from
+	 * here on is for it. */
+	requestUnderWay(): void {
+		this.doubtUntil = 0
 	}
 
 	/** Whether anything since the session began has outdated what was planned before it. */
@@ -679,20 +697,25 @@ export class ScreenVoiceEvents {
 	endPlanned(at = Date.now()): void {
 		if (!(at > this.ended)) return
 		this.ended = at
+		this.doubtUntil = Math.max(this.doubtUntil, at + DOUBT_MS)
 		// Where the last move put the pointer is no place for what is planned from here on.
-		this.nativePointer = undefined
-		this.aimed = undefined
+		this.sceneChanged()
 	}
 
-	/**
-	 * The one decision for a command and `endPlanned`: whether it may have been planned before. Only its own
-	 * picture time, from after, says that it was not: not the picture of another command, and not that the
-	 * packet it came in may answer a command told to be too late.
-	 */
+	/** When what was planned was last ended. */
+	get endedAt(): number {
+		return this.ended
+	}
+
+	/** Whether this command may have been planned before `endPlanned`. */
 	plannedBeforeEnd(id: string): boolean {
-		const at = this.planned.get(id)
-		if (this.ended <= 0 || at === undefined) return false
-		return at <= this.ended || !this.captured.has(id)
+		return this.plannedBefore(id, this.ended)
+	}
+
+	/** Whether its own picture time says that it was planned no later than `floor`. */
+	datedNoLaterThan(id: string, floor: number): boolean {
+		const taken = this.captured.get(id)
+		return taken !== undefined && taken <= floor
 	}
 
 	/** Native commands that arrive before the next measured picture are marked `blind`. */
@@ -718,13 +741,33 @@ export class ScreenVoiceEvents {
 	 * pointer is no place on what is there now. */
 	sceneChanged(): void {
 		this.nativePointer = undefined
+		this.movedTo = undefined
 		this.aimed = undefined
+	}
+
+	/** A move was answered. Only one that ran put the pointer where it said: otherwise it stays where the
+	 * last one that did left it. */
+	moveAnswered(to: DisplayPoint, ran: boolean): void {
+		if (ran) {
+			this.movedTo = to
+			return
+		}
+		this.unmade.add(to)
+		if (this.nativePointer !== to) return
+		this.nativePointer = this.movedTo
+		this.aimed = undefined
+	}
+
+	/** Undefined for the point of a move that did not run: nothing planned to follow it goes there. */
+	reached(point: DisplayPoint | undefined): DisplayPoint | undefined {
+		return point && this.unmade.has(point) ? undefined : point
 	}
 
 	/** An answered command is never planned again, and nothing is left of it to stop. */
 	forget(id: string): void {
 		this.planned.delete(id)
 		this.captured.delete(id)
+		this.doubted.delete(id)
 		this.blindBegun.delete(id)
 		if (this.seen.get(id) === 'reserved') this.seen.set(id, 'answered')
 	}
@@ -766,11 +809,14 @@ export class ScreenVoiceEvents {
 	/** Every update of a command says when it was planned at the latest; the earliest of them counts. */
 	private notePlanned(id: string, capture: unknown) {
 		const taken = screenCaptureTime(capture)
-		const at = Math.min(taken ?? Date.now(), Date.now())
+		const now = Date.now()
+		const at = Math.min(taken ?? now, now)
 		if (taken !== undefined) {
 			this.captured.set(id, Math.min(this.captured.get(id) ?? at, at))
 			this.dated = true
-		}
+			// A picture from after ends the doubt.
+			if (at > Math.max(this.ended, this.shortcutFloor)) this.doubtUntil = 0
+		} else if (!this.planned.has(id) && now < this.doubtUntil) this.doubted.add(id)
 		this.planned.set(id, Math.min(this.planned.get(id) ?? at, at))
 	}
 
@@ -2376,6 +2422,7 @@ export class ScreenVoiceEvents {
 		this.clearActive()
 		this.seen.clear()
 		this.blindBegun.clear()
+		this.doubted.clear()
 		this.expiredCaptures.clear()
 		this.expiredPartials.length = 0
 	}
