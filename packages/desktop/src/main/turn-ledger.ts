@@ -40,6 +40,22 @@ export type MessageRoute =
 	| { auto: true }
 	| { auto?: false; provider: string; model?: string; label?: string }
 
+/** Where the pasted stretches of a text stand after an edit; one no longer there as it was is dropped. */
+function movedPastes(
+	ranges: NonNullable<PendingMessage['pasted']>,
+	from: string,
+	to: string,
+): NonNullable<PendingMessage['pasted']> {
+	let floor = 0
+	return ranges.flatMap(({ start, end }) => {
+		const part = from.slice(start, end)
+		const at = part ? to.indexOf(part, floor) : -1
+		if (at < 0) return []
+		floor = at + part.length
+		return [{ start: at, end: floor }]
+	})
+}
+
 /** It cannot be sent as it is; the person takes its words back instead. */
 export function blocked(row: Pick<PendingMessage, 'uncertainLiveInput' | 'lost'>): boolean {
 	return row.uncertainLiveInput === true || Boolean(row.lost?.length)
@@ -55,6 +71,10 @@ export interface LiveInputReceipt {
 	predecessors: string[]
 	options?: Omit<DesktopSendOptions, 'attachmentIds'>
 	draftRevision: number
+	/** The model chosen when it was written, for when it has to wait after all. */
+	route?: MessageRoute
+	/** The waiting row it was taken from, which comes back if the reply never received it. */
+	row?: QueueRow
 }
 
 export interface OwnedAttachment extends AdmittedAttachment {
@@ -140,7 +160,7 @@ export class TurnLedger {
 		return this.release?.id
 	}
 
-	/** How often everything here was halted. A step that waited compares it before it starts anything. */
+	/** How often a stop was asked for. A step that waited compares it before it hands a message over. */
 	get halts(): number {
 		return this.haltCount
 	}
@@ -182,7 +202,11 @@ export class TurnLedger {
 
 	/** Written before the stop is sent, so an answer that overtakes the request still counts as asked. */
 	noteStopRequest(): void {
-		if (this.running) this.stopAsked = true
+		if (this.running) {
+			this.stopAsked = true
+			// A step still waiting to hand a message over sees that a Stop came in between.
+			this.haltCount++
+		}
 		// The reply has ended and is still being closed, and the window still shows Stop: what waits
 		// behind the reply stays waiting instead of starting.
 		else if (this.lifecycle === 'settling') {
@@ -264,10 +288,10 @@ export class TurnLedger {
 		if (this.markRows('parked')) this.changed()
 	}
 
-	/** A message that started from the queue and never reached the engine waits for the person. */
+	/** A message that did not reach the engine, and has no place in the box, waits for the person. */
 	holdBack(item: PendingMessage): void {
 		if (this.waiting.some((row) => row.id === item.id)) return
-		this.waiting.unshift({ ...item, state: 'parked' })
+		this.waiting.unshift({ ...item, state: item.uncertainLiveInput ? 'unverified' : 'parked' })
 		this.changed()
 	}
 
@@ -322,6 +346,7 @@ export class TurnLedger {
 	editQueued(id: string, text: string): boolean {
 		const row = this.waiting.find((item) => item.id === id)
 		if (!row || blocked(row)) return false
+		if (row.pasted) row.pasted = movedPastes(row.pasted, row.prompt, text)
 		row.prompt = text
 		this.changed()
 		return true
@@ -381,7 +406,12 @@ export class TurnLedger {
 		if (existing && existing !== receipt) return false
 		const index = queuedId === undefined ? -1 : this.waiting.findIndex((row) => row.id === queuedId)
 		const queued = index < 0 ? undefined : this.waiting.splice(index, 1)[0]
-		if (queued) receipt.createdAt = queued.createdAt
+		if (queued) {
+			receipt.createdAt = queued.createdAt
+			receipt.route = queued.route ?? receipt.route
+			receipt.predecessors = this.waiting.slice(0, index).map((row) => row.id)
+			receipt.row = queued
+		}
 		if (existing && !queued) return true
 		this.receipts.set(receipt.id, receipt)
 		this.changed()
@@ -418,21 +448,26 @@ export class TurnLedger {
 		for (const [index, queued] of this.waiting.entries())
 			if (predecessors.has(queued.id)) insertAt = index + 1
 		this.receipts.delete(receipt.id)
+		const written = receipt.route ?? route
 		this.waiting.splice(insertAt, 0, {
-			id: receipt.id,
-			createdAt: receipt.createdAt,
-			prompt: receipt.prompt,
-			files: [],
-			draftRevision: receipt.draftRevision,
-			options: receipt.options,
-			...(route ? { route } : {}),
+			...(receipt.row ?? {
+				id: receipt.id,
+				createdAt: receipt.createdAt,
+				prompt: receipt.prompt,
+				files: [],
+				draftRevision: receipt.draftRevision,
+				options: receipt.options,
+			}),
+			...(written ? { route: written } : {}),
 			...(uncertain ? { uncertainLiveInput: true } : {}),
 			state:
 				uncertain || this.lifecycle === 'lost'
 					? 'unverified'
 					: this.lifecycle === 'stopping' && !this.release
 						? 'parked'
-						: 'waiting',
+						: receipt.row?.state === 'parked'
+							? 'parked'
+							: 'waiting',
 		})
 		this.changed()
 		return true

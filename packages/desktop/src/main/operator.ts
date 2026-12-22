@@ -491,7 +491,7 @@ const ENGINE_ALREADY_OPEN = 'is already open or being loaded on this connection'
 /** A project chat is woken for its threads no oftener than this; past it a line is written. */
 /** How long typing pauses before the draft is written, and the longest unbroken typing waits. */
 const DRAFT_WRITE_PAUSE_MS = 300
-const DRAFT_WRITE_MAX_MS = 2_000
+const DRAFT_WRITE_MAX_MS = 450
 const THREAD_WAKES_PER_HOUR = 60
 const THREAD_WAKES_PER_DAY = 120
 
@@ -3954,6 +3954,8 @@ export class Operator {
 					files: [],
 					draftRevision: receipt.draftRevision,
 					options: receipt.options,
+					...(receipt.route ? { route: receipt.route } : {}),
+					...(receipt.row?.pasted ? { pasted: receipt.row.pasted } : {}),
 					uncertainLiveInput: true,
 				})),
 		])
@@ -10299,11 +10301,12 @@ export class Operator {
 	}
 	async sendCurrent(
 		sessionId: string,
-		prompt: string,
+		text: string,
 		options?: DesktopSendOptions,
 		/** The id the message already has as a waiting row, so it keeps its place on screen once taken in. */
 		fixedInputId?: string,
 	): Promise<'accepted' | 'queued'> {
+		let prompt = text
 		const session = this.session(sessionId)
 		this.assertNotPaused(session.view.projectId)
 		this.assertFolderPresent(session.view.projectId)
@@ -10356,6 +10359,8 @@ export class Operator {
 		const runtimeId = session.runtimeSessionId
 		const revision = session.executionRevision ?? 0
 		const draftRevision = session.draftRevision ?? 0
+		const halts = session.turn.halts
+		const route = this.chosenRoute(session)
 		const assertCurrent = () => {
 			const project = this.project(session.view.projectId)
 			if (
@@ -10385,9 +10390,16 @@ export class Operator {
 			]
 			const status = await this.liveInputStatus(session, client, runtimeId)
 			assertCurrent()
-			if (!status.available || !status.scopeId) {
+			// A Stop pressed while the engine was asked wins: the message is not handed to this reply.
+			if (!status.available || !status.scopeId || session.turn.halts !== halts) {
 				if (fixedInputId === undefined) await this.send(sessionId, prompt, options)
 				return 'queued'
+			}
+			if (fixedInputId !== undefined) {
+				// Removed or rewritten while the engine was asked: what the row says now is what goes.
+				const row = session.queue.find((item) => item.id === fixedInputId)
+				if (!row) return 'accepted'
+				prompt = row.prompt
 			}
 			const scopeId = status.scopeId
 			const inputId = session.turn.steerId(
@@ -10404,6 +10416,7 @@ export class Operator {
 				predecessors,
 				draftRevision,
 				...(options ? { options: resolveComposerSendOptions(options) } : {}),
+				...(route ? { route } : {}),
 			}
 			session.turn.admitSteer(receipt, fixedInputId)
 			if (fixedInputId !== undefined) this.state(session)
@@ -10445,7 +10458,11 @@ export class Operator {
 					throw error
 				}
 				if (!acceptedStatus) {
-					session.turn.removeReceipt(inputId)
+					// The reply does not have it: a message taken from the waiting list goes back there.
+					if (receipt.row) {
+						session.turn.requeueSteer(receipt, false)
+						this.state(session)
+					} else session.turn.removeReceipt(inputId)
 					session.turn.clearSteerAttempt()
 					this.emit({
 						kind: 'live-input',
@@ -10649,8 +10666,15 @@ export class Operator {
 			// preflight failure must not put its prompt back over that ownership.
 			session.draftRevision = (session.draftRevision ?? 0) + 1
 			captured.draftRevision = session.draftRevision
+			// It starts on the model chosen now, whatever the reply it waits behind runs on.
+			const route = this.chosenRoute(session)
+			if (route) captured.route = route
 			session.turn.enqueue(captured)
-			if (session.draft === prompt) session.draft = ''
+			if (session.draft === prompt) {
+				session.draft = ''
+				// At once: the waiting list has the words already, and a crash must not bring back both.
+				this.persistDesktop(true)
+			}
 			this.state(session)
 			return
 		}
@@ -12725,6 +12749,7 @@ export class Operator {
 				const observed = finalLiveStatus?.inputs.find((item) => item.id === receipt.id)?.status
 				if (receipt.unknown && !observed && finalLiveStatus) {
 					// Exact retained scope confirms this attempted ID was never admitted.
+					if (receipt.row) session.turn.requeueSteer(receipt, false)
 					this.emit({
 						kind: 'live-input',
 						sessionId: session.view.id,
@@ -12736,6 +12761,7 @@ export class Operator {
 				}
 				if (receipt.unknown || !finalLiveStatus || !observed) liveStatusUnknown = true
 				if (
+					!receipt.row &&
 					!session.turn.sendNowRelease &&
 					(!session.draft || session.draft === receipt.prompt) &&
 					session.draftRevision === receipt.draftRevision
@@ -13021,16 +13047,23 @@ export class Operator {
 			if (preparing.stopAsked || session.turn.stopRequested) return
 			if (!handedOver && session.running) return
 		}
+		// Removed while the reply was being made ready: no other message goes in its place.
+		if (
+			itemId !== undefined &&
+			!session.queue.some((item) => item.id === itemId) &&
+			!session.turn.liveInputs.has(itemId)
+		)
+			return
 		const chosen = () => this.sendNowChoice(session, itemId)
 		if (session.running) {
-			const taking = this.takeIntoReply(session, chosen()?.id)
+			const taking = this.takeIntoReply(session, halts, chosen()?.id)
 			session.takingInCall = taking
 			try {
 				if (await taking) return
 			} finally {
 				if (session.takingInCall === taking) session.takingInCall = undefined
 			}
-			// All computer use was stopped while this waited: the message stays queued.
+			// A Stop, or a stop of all computer use, while this waited: the message stays queued.
 			if (session.turn.halts !== halts) return
 		}
 		if (!session.running) {
@@ -13100,7 +13133,11 @@ export class Operator {
 	 * the engine cannot take messages into a running reply, or the message carries files: the caller
 	 * then stops the reply and runs the message instead.
 	 */
-	private async takeIntoReply(session: Conversation, itemId?: string): Promise<boolean> {
+	private async takeIntoReply(
+		session: Conversation,
+		halts: number,
+		itemId?: string,
+	): Promise<boolean> {
 		if (
 			!session.running ||
 			session.projection.stopReason ||
@@ -13112,9 +13149,10 @@ export class Operator {
 		const item = session.queue.find((row) => row.id === itemId)
 		if (!item || item.files.length > 0 || blocked(item)) return false
 		const status = await this.liveInputStatus(session, session.client, session.runtimeSessionId)
-		if (!status.available || !status.scopeId || !session.running) return false
-		// Removed or taken while the engine was asked.
+		// Removed or taken while the engine was asked: nothing is left to do.
 		if (!session.queue.some((queued) => queued.id === item.id)) return true
+		if (!status.available || !status.scopeId || !session.running || session.turn.halts !== halts)
+			return false
 		session.turn.markTakingIn([item], true)
 		try {
 			let result: 'accepted' | 'queued'
