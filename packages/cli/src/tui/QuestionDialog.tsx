@@ -17,6 +17,7 @@
 import { Box, Text, useInput, useWindowSize } from 'ink'
 import { useRef, useState } from 'react'
 
+import { FAST_MODEL_QUESTION_ID } from '../integrations/computer-use/operator.js'
 import { PROJECT_MCP_QUESTION_ID } from '../integrations/mcp/live-project-approval.js'
 import { SELECTED_DESCRIPTION_LINES } from './ChoicePicker.js'
 import type { QuestionAnswer, UserQuestion } from './agent.js'
@@ -99,9 +100,24 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 	const lone = count === 1
 	const terminalColumns = terminal.columns || columns || 80
 	const width = Math.max(1, Math.min(columns ?? terminalColumns, terminalColumns) - 4)
+	/**
+	 * These cards arrive by themselves, over whatever the person was typing: a project's approval,
+	 * and the faster model for screen steps, asked after the turn that used the screen.
+	 */
+	const consent =
+		question.questionId === PROJECT_MCP_QUESTION_ID ||
+		question.questionId === FAST_MODEL_QUESTION_ID
 	const state = useRef<State>({
 		tab: 0,
-		cursors: items.map(() => 0),
+		// Such a card starts on "Not now", wherever that row stands.
+		cursors: items.map((item) =>
+			consent
+				? Math.max(
+						0,
+						item.options.findIndex((option) => option.id === 'later'),
+					)
+				: 0,
+		),
 		picked: items.map(() => []),
 		text: items.map(() => ''),
 		typing: null,
@@ -110,10 +126,9 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 	const [, redraw] = useState(0)
 	const done = useRef(false)
 	/**
-	 * A project's approval card arrives by itself, over whatever the person was typing: an answer
-	 * that is saved waits out the settle window every consent screen waits out. Leaving does not.
+	 * On such a card an answer that is saved waits out the settle window every consent screen waits
+	 * out. Leaving does not.
 	 */
-	const consent = question.questionId === PROJECT_MCP_QUESTION_ID
 	const shownAt = useRef<number | null>(consent ? Date.now() : null)
 	const s = state.current
 
