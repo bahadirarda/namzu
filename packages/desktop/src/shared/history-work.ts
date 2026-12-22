@@ -7,7 +7,8 @@ import {
 	type ThreadUsage,
 	type TimelineEntry,
 	type TurnState,
-	restoreMessages,
+	restoreRows,
+	withTextParts,
 } from './projection.js'
 import type { ChatMessage } from './protocol.js'
 import { type AskedQuestion, publicAsked, publicFacts } from './tool-facts.js'
@@ -65,6 +66,8 @@ export interface HistoryShortening {
 	order: number
 	tokensBefore: number
 	tokensAfter: number
+	/** Questions and plans it took out of view with their turns; only what the person decided. */
+	decisions?: HistoryTool[]
 }
 export interface HistoryWorkSnapshot {
 	v: 1
@@ -270,7 +273,8 @@ export function restoreHistoryWork(
 	})
 	// A hidden starter holds a place for its turn's work; it is neither shown nor kept as a message.
 	const visible = messages.filter((message) => message.hidden !== true)
-	const restored = restoreMessages(thread, visible)
+	// Placed by the rows as they were sent; a reply's text parts are spread out last.
+	const restored = restoreRows(thread, visible)
 	if (
 		!work ||
 		work.v !== 1 ||
@@ -282,7 +286,7 @@ export function restoreHistoryWork(
 		work.turns.length > 200 ||
 		work.tools.length > 100
 	)
-		return restored
+		return withTextParts(restored)
 	const turns = new Map<string, HistoryTurn>()
 	for (const turn of work.turns) {
 		if (
@@ -295,7 +299,7 @@ export function restoreHistoryWork(
 			!['completed', 'failed', 'cancelled', 'paused', 'interrupted'].includes(turn.status) ||
 			turns.has(turn.turnId)
 		)
-			return restored
+			return withTextParts(restored)
 		turns.set(turn.turnId, turn)
 	}
 	const anchors = new Map<number, HistoryMessageAnchor>()
@@ -312,7 +316,7 @@ export function restoreHistoryWork(
 			anchors.has(anchor.index) ||
 			messageIds.has(anchor.messageId)
 		)
-			return restored
+			return withTextParts(restored)
 		anchors.set(anchor.index, anchor)
 		messageIds.add(anchor.messageId)
 	}
@@ -336,7 +340,7 @@ export function restoreHistoryWork(
 					(index > 0 && anchor.order <= (own[index - 1]?.order ?? Number.POSITIVE_INFINITY)),
 			)
 		)
-			return restored
+			return withTextParts(restored)
 		if (
 			own.some(
 				(anchor, index) =>
@@ -349,7 +353,7 @@ export function restoreHistoryWork(
 					),
 			)
 		)
-			return restored
+			return withTextParts(restored)
 		if (
 			own.some((anchor, index) => {
 				const previous = own[index - 1]
@@ -365,7 +369,7 @@ export function restoreHistoryWork(
 				)
 			})
 		)
-			return restored
+			return withTextParts(restored)
 	}
 	let nextTurn = 0
 	let currentTurn = 0
@@ -393,28 +397,19 @@ export function restoreHistoryWork(
 	const tools: ThreadState['tools'] = {}
 	let viewBytes = 0
 	const asked: NonNullable<ThreadState['asked']> = {}
-	const decisions =
-		Array.isArray(work.decisions) && work.decisions.length <= 50 ? work.decisions : []
-	for (const tool of [...decisions, ...work.tools]
-		.filter((tool) => record(tool) && count(tool.order))
-		.sort((a, b) => a.order - b.order)) {
-		if (
-			!record(tool) ||
-			!id(tool.turnId) ||
-			!id(tool.toolUseId) ||
-			!id(tool.name) ||
-			!tool.name.trim() ||
-			bytes(tool.name) > 512 ||
-			!count(tool.order) ||
-			!['completed', 'failed', 'cancelled', 'interrupted', 'skipped'].includes(tool.status) ||
-			(tool.hosted !== undefined && tool.hosted !== true)
-		)
-			continue
-		const turn = numbered.get(tool.turnId)
-		const savedTurn = turns.get(tool.turnId)
-		if (turn === undefined || !savedTurn || tool.order <= savedTurn.order) continue
-		const key = `${turn}:${tool.toolUseId}`
-		if (tools[key]) return restored
+	/** Whether a saved call has the shape of one. */
+	const readable = (tool: HistoryTool) =>
+		record(tool) &&
+		id(tool.turnId) &&
+		id(tool.toolUseId) &&
+		id(tool.name) &&
+		Boolean(tool.name.trim()) &&
+		bytes(tool.name) <= 512 &&
+		count(tool.order) &&
+		['completed', 'failed', 'cancelled', 'interrupted', 'skipped'].includes(tool.status) &&
+		(tool.hosted === undefined || tool.hosted === true)
+	/** One saved call as the row a live one would have been, kept under `key`. */
+	const keep = (tool: HistoryTool, key: string) => {
 		let view =
 			tool.status === 'skipped' || tool.status === 'interrupted'
 				? undefined
@@ -468,6 +463,19 @@ export function restoreHistoryWork(
 			...(journalTime(tool.startedAt) ? { startedTime: journalTime(tool.startedAt) } : {}),
 			...(journalTime(tool.endedAt) ? { endedTime: journalTime(tool.endedAt) } : {}),
 		}
+	}
+	const decisions =
+		Array.isArray(work.decisions) && work.decisions.length <= 50 ? work.decisions : []
+	for (const tool of [...decisions, ...work.tools]
+		.filter((tool) => record(tool) && count(tool.order))
+		.sort((a, b) => a.order - b.order)) {
+		if (!readable(tool)) continue
+		const turn = numbered.get(tool.turnId)
+		const savedTurn = turns.get(tool.turnId)
+		if (turn === undefined || !savedTurn || tool.order <= savedTurn.order) continue
+		const key = `${turn}:${tool.toolUseId}`
+		if (tools[key]) return withTextParts(restored)
+		keep(tool, key)
 		const own = [...anchors.values()]
 			.filter((anchor) => anchor.turnId === tool.turnId)
 			.sort((a, b) => a.index - b.index)
@@ -500,7 +508,20 @@ export function restoreHistoryWork(
 		const after = entries.findIndex(
 			(entry) => entry.kind === 'tool' && (orders.get(entry.id) ?? 0) > saved.order,
 		)
-		entries.splice(after < 0 ? entries.length : after, 0, {
+		// What the person decided before this, where the turn it was asked in is no longer shown. It
+		// stands above the line as a turn of its own, numbered below every turn a message can open.
+		const turn = -(saved.order + 1)
+		const kept: TimelineEntry[] = (
+			Array.isArray(saved.decisions) ? saved.decisions.slice(0, 50) : []
+		).flatMap((tool): TimelineEntry[] => {
+			if (!readable(tool) || (tool.name !== QUESTION_TOOL && tool.name !== 'exit_plan_mode'))
+				return []
+			const key = `${turn}:${tool.toolUseId}`
+			if (tools[key]) return []
+			keep(tool, key)
+			return [{ kind: 'tool', id: key, turn }]
+		})
+		entries.splice(after < 0 ? entries.length : after, 0, ...kept, {
 			kind: 'shortened',
 			id: `saved:${saved.order}`,
 			turn: 0,
@@ -557,7 +578,7 @@ export function restoreHistoryWork(
 		}
 	}
 	const last = turnStates[currentTurn]
-	return {
+	return withTextParts({
 		...restored,
 		timeline: ordered,
 		turn: currentTurn,
@@ -571,7 +592,7 @@ export function restoreHistoryWork(
 		error: last?.reason === 'abandoned' ? undefined : last?.error,
 		partial: restored.partial,
 		historyWorkPartial: work.partial,
-	}
+	})
 }
 
 /**

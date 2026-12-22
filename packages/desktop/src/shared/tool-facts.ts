@@ -220,6 +220,7 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 					compact<Question>({
 						question,
 						header: answer(entry.header),
+						unit: answer(entry.unit),
 						options: labels(entry.options),
 						picked: labels(entry.picked),
 						freeText: answer(entry.freeText),

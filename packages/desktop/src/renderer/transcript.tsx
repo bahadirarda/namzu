@@ -362,6 +362,7 @@ function ToolRun({
 	const states = presentations.map((item) => item.state)
 	const actions = presentations.map(runActionOf)
 	const attention = turnAttention(thread, entries)
+	const failures = attention.failedCommands + (attention.failedActions ?? 0)
 	const lookups = presentations.length > 0 && presentations.every((item) => item.kind === 'lookup')
 	const label = lookups
 		? toolGroupLabel(
@@ -371,9 +372,9 @@ function ToolRun({
 				active,
 				states,
 			)
-		: actionRunLabel(actions, live, false, attention.failedCommands)
+		: actionRunLabel(actions, live, false, failures)
 	// The short line hides some kinds; the tooltip lists them all.
-	const fullLabel = lookups ? label : actionRunLabel(actions, live, true, attention.failedCommands)
+	const fullLabel = lookups ? label : actionRunLabel(actions, live, true, failures)
 	const Icon = actionIcon(actionRunKind(actions))
 	// A run the person watched work stays open when it ends, however long it grew.
 	const watched = useRef(false)
@@ -769,6 +770,28 @@ export function redirectNotes(
 	})
 }
 
+/**
+ * Says a new failure or refusal of the running turn to a screen reader, wherever focus is: the
+ * flag on the work line is silent until someone goes there. Apart from the step's words and the
+ * clock, so it speaks only when the flags change.
+ */
+function FailureAnnouncement({ thread }: { thread: ThreadState }) {
+	const flags =
+		thread.running && thread.stopReason === undefined
+			? attentionFlags(
+					turnAttention(
+						thread,
+						thread.timeline.filter((entry) => entry.turn === thread.turn),
+					),
+				)
+			: []
+	return (
+		<output className="transcript-visually-hidden" aria-live="polite">
+			{flags.map((flag) => flag.text).join('. ')}
+		</output>
+	)
+}
+
 function LiveStatus({
 	thread,
 	animate,
@@ -956,13 +979,12 @@ const TurnGroupView = memo(function TurnGroupView({
 	const failure = described && unsentTurn ? withoutSavedClaim(described) : described
 	const retry = turn?.stopReason === 'error' && failure?.actions.includes('try-again')
 	const clock = replyClock(thread, group, live)
-	const answerMessages = group.segments
-		.flatMap((segment) => segment.answer)
-		.flatMap((entry) =>
-			entry.kind === 'message'
-				? [{ index: entry.index, text: thread.messages[entry.index]?.text ?? '' }]
-				: [],
-		)
+	// A file's card hangs under the reply that came to it, never under a note written on the way.
+	const answerMessages = group.closing.flatMap((entry) =>
+		entry.kind === 'message'
+			? [{ index: entry.index, text: thread.messages[entry.index]?.text ?? '' }]
+			: [],
+	)
 	const outputs = useTurnOutputCards(thread, group.turn, changes, answerMessages)
 	// Owner decision (2026-12-06): with cards under the reply, its action row comes after them. Chips sit inside the reply, so they do not move it.
 	const footerBelow =
@@ -1618,6 +1640,7 @@ export function Transcript({
 				/>
 			)}
 			<LiveStatus thread={thread} animate={animate} now={now} visuallyHidden={visuallyHidden} />
+			<FailureAnnouncement thread={thread} />
 			{thread.mediaNotice && (
 				<output className="notice" data-media-notice>
 					{thread.mediaNotice}

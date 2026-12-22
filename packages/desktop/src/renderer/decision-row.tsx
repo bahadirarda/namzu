@@ -43,11 +43,14 @@ export function DecisionRow({
 						{decision.items.map((item, index) => (
 							// biome-ignore lint/suspicious/noArrayIndexKey: a finished call's list never reorders
 							<div key={index}>
-								<dt>{item.question}</dt>
+								<dt>
+									{item.header && `${item.header}: `}
+									{item.question}
+								</dt>
 								{item.picked && <dd>{item.picked}</dd>}
 								{item.own && (
 									<dd>
-										<PersonText text={item.own} />
+										<PersonText text={item.unit ? `${item.own} ${item.unit}` : item.own} />
 									</dd>
 								)}
 								{item.unanswered && <dd className="decision-note">Not answered</dd>}
@@ -86,6 +89,7 @@ export function DecisionRow({
 			{said}
 			<CollapsiblePanel>
 				<section className="decision-body decision-plan" aria-label="Plan text" data-prose>
+					<p className="decision-note">The plan:</p>
 					<MarkdownContent text={decision.plan} settled />
 					{decision.clipped && (
 						<p className="decision-note">The end of this plan was too long to keep.</p>

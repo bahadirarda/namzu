@@ -16,6 +16,10 @@ export function isDecisionTool(tool: Pick<ProjectedToolCall, 'title'>): boolean 
 
 export interface DecisionQuestion {
 	question: string
+	/** The short name of what is asked, when the call asked several and the words alone may not tell. */
+	header?: string
+	/** What a number answer is counted in. */
+	unit?: string
 	/** The choices they picked. */
 	picked?: string
 	/** What they typed themselves. */
@@ -61,6 +65,11 @@ function questionReading(
 	// While the card is open it shows the questions; the row only says it is waiting.
 	if (state === 'running' || state === 'waiting') return undefined
 	const facts = tool.facts?.kind === 'questions' ? tool.facts : undefined
+	// One question needs no name beside it; several may read alike without theirs.
+	const named = (item: { question: string; header?: string }, total: number) => ({
+		question: item.question,
+		...(total > 1 && item.header ? { header: item.header } : {}),
+	})
 	if (facts) {
 		const total = facts.questions.length
 		const answered = facts.questions.filter((item) => item.answered).length
@@ -78,7 +87,8 @@ function questionReading(
 					items: facts.questions.map((item) => {
 						const picked = item.answered ? item.picked?.join(', ') : undefined
 						return {
-							question: item.question,
+							...named(item, total),
+							...(item.unit ? { unit: item.unit } : {}),
 							...(picked ? { picked } : {}),
 							...(item.answered && item.freeText ? { own: item.freeText } : {}),
 							...(item.answered ? {} : { unanswered: true as const }),
@@ -98,11 +108,12 @@ function questionReading(
 			state: discussed ? 'completed' : stopped(state) ? state : 'skipped',
 			decision: {
 				kind: 'questions',
-				items: facts.questions.map(({ question }) => ({ question })),
+				items: facts.questions.map((item) => named(item, total)),
 			},
 		}
 	}
-	const items = thread.asked?.[id]?.map(({ question }) => ({ question })) ?? []
+	const asked = thread.asked?.[id] ?? []
+	const items = asked.map((item) => named(item, asked.length))
 	if (state === 'completed')
 		return {
 			label: 'Asked you a question',

@@ -229,11 +229,12 @@ export function actionRunLabel(
 	actions: RunAction[],
 	live: boolean,
 	full = false,
-	failedCommands = 0,
+	failures = 0,
 ): string {
 	const subjects = new Map<RunCategory, Set<string>>()
 	const counts = new Map<RunCategory, number>()
 	let declined = 0
+	let skipped = 0
 	const skillNames = new Set<string>()
 	const withSkill = actions.some((action) => action.kind === 'skill' && action.state !== 'declined')
 	for (const action of actions) {
@@ -242,6 +243,19 @@ export function actionRunLabel(
 			declined += 1
 			continue
 		}
+		if (action.state === 'skipped') {
+			skipped += 1
+			continue
+		}
+		// A command or a subagent that failed did run. Anything else that failed changed and read
+		// nothing, so it is not counted as done.
+		if (
+			action.state === 'failed' &&
+			!action.finished &&
+			action.kind !== 'command' &&
+			action.kind !== 'delegate'
+		)
+			continue
 		// Beside a skill, files it made and changed are one count: "wrote 1 file".
 		const category: RunCategory = action.finished
 			? action.finished === 'command'
@@ -290,8 +304,16 @@ export function actionRunLabel(
 	}
 	// A folded run must not read as all done when some of it failed.
 	if (declined) phrases.push(declined === 1 ? 'declined an action' : `declined ${declined} actions`)
+	if (skipped) phrases.push(skipped === 1 ? 'skipped an action' : `skipped ${skipped} actions`)
 	// The count is the header's own (`turnAttention`), so a label and a header never disagree.
-	if (failedCommands) phrases.push(`${failedCommands} failed`)
+	if (failures)
+		phrases.push(
+			phrases.length
+				? `${failures} failed`
+				: failures === 1
+					? '1 action failed'
+					: `${failures} actions failed`,
+		)
 	const text = phrases.join(', ')
 	return text.charAt(0).toUpperCase() + text.slice(1)
 }

@@ -630,6 +630,11 @@ export interface ChatMessage {
 	messageId?: string
 	textPartId?: string
 	phase?: 'commentary' | 'final_answer'
+	/**
+	 * Only on a saved history row: the reply's public text items in order, when it had several.
+	 * `text` holds the answer selected from them. An older engine sends none.
+	 */
+	textParts?: readonly import('@namzu/sdk').AssistantTextPart[]
 	status?: 'pending' | 'completed'
 	stopReason?: import('@namzu/sdk').MessageStopReason
 	attachments?: AttachmentView[]

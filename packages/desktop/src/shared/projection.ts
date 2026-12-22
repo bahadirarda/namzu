@@ -100,7 +100,7 @@ export type ProjectedToolCall = Extract<AcpSessionUpdate, { kind: 'tool_call' }>
 	outputClipped?: true
 	/** First admitted call presentation, distinct from the current result view. */
 	readonly callView?: ToolCallView
-	/** Display-only historical outcome absent from ACP's live three-state union. */
+	/** A call a hook skipped: said by the live update's `skipped`, or by the saved history. */
 	readonly historicalStatus?: 'skipped'
 	/** A saved action whose view was never journaled: named from its tool, nothing to open. */
 	readonly detailUnavailable?: true
@@ -253,8 +253,51 @@ export const emptyThread = (): ThreadState => ({
 	reasoning: {},
 	responding: false,
 })
+/**
+ * A saved reply of several public parts reads as it did live: each part a row of its own, where the
+ * reply stands. Applied last, since the history's work is placed by the rows as they were sent.
+ */
+export function withTextParts(thread: ThreadState): ThreadState {
+	if (!thread.messages.some((message) => message.textParts)) return thread
+	const messages: ChatMessage[] = []
+	const rows = thread.messages.map((message) => {
+		const { textParts, ...whole } = message
+		const from = messages.length
+		const parts =
+			message.role === 'assistant' &&
+			Array.isArray(textParts) &&
+			textParts.every((part) => typeof part?.id === 'string' && typeof part.text === 'string')
+				? textParts
+				: []
+		if (!parts.length) messages.push(whole)
+		for (const [index, part] of parts.entries()) {
+			const { phase: _phase, citations, ...shared } = whole
+			messages.push({
+				...shared,
+				text: part.text,
+				textPartId: part.id,
+				...(part.phase === 'commentary' || part.phase === 'final_answer'
+					? { phase: part.phase }
+					: {}),
+				// The sources belong to the last part, as they do live.
+				...(citations && index === parts.length - 1 ? { citations } : {}),
+			})
+		}
+		return Array.from({ length: messages.length - from }, (_, offset) => from + offset)
+	})
+	const timeline = thread.timeline.flatMap((entry): TimelineEntry[] =>
+		entry.kind === 'message'
+			? (rows[entry.index] ?? []).map((index) => ({ ...entry, index }))
+			: [entry],
+	)
+	return { ...thread, messages, timeline }
+}
 /** Durable text history provides no reasoning, tool receipts or host duration. */
 export function restoreMessages(thread: ThreadState, input: ChatMessage[]): ThreadState {
+	return withTextParts(restoreRows(thread, input))
+}
+/** `restoreMessages` with one message for each row sent, for a caller that places work by row. */
+export function restoreRows(thread: ThreadState, input: ChatMessage[]): ThreadState {
 	// A user message carries the model-facing attachment wrapper; show chips, not file text.
 	const messages = input.map((message, index): ChatMessage => {
 		if (message.role !== 'user' || message.attachments?.length) return message
@@ -613,8 +656,12 @@ function settledAnswer(
 		})
 		.at(-1)
 	const selected = explicit.length ? explicit : fallback === undefined ? [] : [fallback]
+	// A reply that is all commentary has no final part: its result is those same words, shown already.
+	const shown =
+		messageId !== undefined &&
+		indices.map((index) => thread.messages[index]?.text).join('\n\n') === result
 	if (!selected.length)
-		return result
+		return result && !shown
 			? appendMessage(thread, turn, {
 					role: 'assistant',
 					text: result,
@@ -1237,6 +1284,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				: undefined)
 		const tool: ProjectedToolCall = {
 			...withEditDiff(liveTool, callView),
+			...(liveTool.skipped ? { historicalStatus: 'skipped' as const } : {}),
 			...(stoppedWhileRunning ? { stoppedWhileRunning } : {}),
 			...(prior?.childSessionId && !liveTool.childSessionId
 				? { childSessionId: prior.childSessionId }
