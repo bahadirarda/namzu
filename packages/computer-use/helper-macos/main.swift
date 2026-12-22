@@ -4118,6 +4118,8 @@ func focusReply(_ req: Json) throws -> Json {
     // A key intended for an already focused field must not pull focus back
     // if the person moved to another window while the request was in flight.
     if req["verifyOnly"] as? Bool == true { return ["focusedId": NSNull()] }
+    // Who had the front, so that it can be given back once the input that needed it is out.
+    let was = frontmostPid(), actions = personActionRevision()
     try bringForward(entry.pid, [.activateAllWindows])
     if AXIsProcessTrusted(), let win = axWindowElement(entry) {
         _ = try perform(win, "AXRaise")
@@ -4127,7 +4129,23 @@ func focusReply(_ req: Json) throws -> Json {
     let front = frontmostPid()
     var focused: Int?
     if let f = front { focused = focusedWindowId(pid: f) ?? listWindowEntries().first(where: { $0.pid == f })?.id }
-    return ["focusedId": focused as Any? ?? NSNull()]
+    var reply: Json = ["focusedId": focused as Any? ?? NSNull()]
+    if let was, was != entry.pid { reply["took"] = ["from": Int(was), "to": Int(entry.pid), "actions": actions] as Json }
+    return reply
+}
+
+/// Gives the front back to the app it was taken from for an input, unless the person has chosen since: another app
+/// is in front, or they pressed, typed or scrolled.
+func restoreFrontReply(_ req: Json) throws -> Json {
+    guard let from = intOf(req["from"]), let to = intOf(req["to"]),
+          let actions = (req["actions"] as? NSNumber)?.uint64Value else {
+        throw HelperError(code: "bad_request", message: "from, to and actions are required")
+    }
+    // The app reads what was sent to it before it goes to the back.
+    Thread.sleep(forTimeInterval: 0.2)
+    guard personActionRevision() == actions, frontmostPid() == pid_t(to) else { return ["done": true, "restored": false] }
+    try bringForward(pid_t(from))
+    return ["done": true, "restored": true]
 }
 
 func scrollReply(_ req: Json) throws -> Json {
@@ -7683,8 +7701,8 @@ let controlCommands: Set<String> = ["snapshot", "act", "invoke_visible", "press_
 /// Commands from outside a live session's inputs that act: what a session holds comes up before one runs.
 private let holdEndingCommands: Set<String> = [
     "commit_draft_focus", "clear_draft", "insert_terminal_draft", "press_app_icon", "act", "invoke_visible",
-    "press_at_point", "press_visual_point", "press_point", "focus", "scroll", "click", "click_foreground_window",
-    "type", "key",
+    "press_at_point", "press_visual_point", "press_point", "focus", "restore_front", "scroll", "click",
+    "click_foreground_window", "type", "key",
 ]
 
 /// What a live input may do beside what is held. `holding` names the lease it relies on: once any of that was let
@@ -7762,6 +7780,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "live_release": return try liveReleaseReply(req)
     case "live_scroll": return try liveScrollReply(req)
     case "focus": return try focusReply(req)
+    case "restore_front": return try restoreFrontReply(req)
     case "scroll": return try scrollReply(req)
     case "click": return try clickReply(req)
     case "click_foreground_window": return try clickReply(req, verifyPointOwner: true)

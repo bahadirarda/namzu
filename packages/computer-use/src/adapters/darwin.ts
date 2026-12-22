@@ -466,13 +466,18 @@ export class DarwinAdapter implements Adapter {
 					keyEvent: keyEventOf,
 					...(options.foreground
 						? {
-								quiet: (windowId: string, app: string, requested?: true) =>
+								quiet: (windowId: string, app: string, requested?: true, takesFront?: true) =>
 									holdForPerson(options.foreground, {
 										hwnd: windowId,
 										app,
-										// The ladder's wait also counts pointer movement. Where the host
-										// holds for the person itself, only its stop is asked of the ladder.
-										...(requested || options.personHolds ? { requested: true } : {}),
+										// Taking the front waits for stillness in every case. Otherwise, the
+										// ladder's wait also counts pointer movement: where the host holds for
+										// the person itself, only its stop is asked of the ladder.
+										...(takesFront
+											? { takesFront: true }
+											: requested || options.personHolds
+												? { requested: true }
+												: {}),
 									}),
 							}
 						: {}),

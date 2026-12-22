@@ -754,8 +754,9 @@ export class ForegroundLadder {
 	/**
 	 * Whether a background action (a press by ref, a click or text posted to a
 	 * window) may go now. It may unless the person is working in that very
-	 * window: it then waits, bounded, for them to stop, and otherwise is held
-	 * back and Namzu pauses. It sends nothing, takes no lease and no screen.
+	 * window, or, for one that takes the front, is working anywhere: it then
+	 * waits, bounded, for them to stop, and otherwise is held back and Namzu
+	 * pauses. It sends nothing, takes no lease and no screen.
 	 * Where the person's input cannot be seen it goes (`unseen`).
 	 */
 	async quietFor(target: QuietTarget, signal?: AbortSignal): Promise<QuietOutcome> {
@@ -775,20 +776,22 @@ export class ForegroundLadder {
 		if (!state) return { kind: 'go', unseen: true }
 		const deferred = (): QuietOutcome => ({
 			kind: 'deferred',
-			text: notSentText(target.app, this.canResumeByWords),
+			text: notSentText(target.takesFront ? 'the computer' : target.app, this.canResumeByWords),
 		})
 		const held = this.pause
 		if (held) {
 			// A pause on this window holds the call at once. A pause on the screen as
 			// such (a burst the person interrupted) holds screen bursts, not a window they are not using.
 			const here = held.hwnd !== undefined && sameWindow(held.hwnd, target.hwnd)
-			if (here && state.userIdleMs < this.timing.idleMs) return deferred()
+			if ((here || target.takesFront) && state.userIdleMs < this.timing.idleMs) return deferred()
 			if (state.userIdleMs >= this.timing.idleMs) this.setPause(undefined)
 		}
 		const working = (now: MonitorState): boolean =>
-			now.foreground !== null &&
-			sameWindow(now.foreground.hwnd, target.hwnd) &&
-			now.userIdleMs < this.timing.focusQuietMs
+			target.takesFront
+				? now.userIdleMs < this.timing.idleMs
+				: now.foreground !== null &&
+					sameWindow(now.foreground.hwnd, target.hwnd) &&
+					now.userIdleMs < this.timing.focusQuietMs
 		if (!working(state)) return { kind: 'go' }
 		const baseEscapes = state.escapes
 		const started = this.clock.now()
@@ -800,7 +803,8 @@ export class ForegroundLadder {
 			}
 			if (!working(state)) return { kind: 'go' }
 			if (this.clock.now() - started >= this.timing.userActiveWaitMs || signal?.aborted) {
-				this.pauseOn('using_window', target.app, target.hwnd)
+				if (target.takesFront) this.pauseOn('screen_busy', 'your computer')
+				else this.pauseOn('using_window', target.app, target.hwnd)
 				return deferred()
 			}
 			await this.clock.sleep(this.timing.pollMs, signal)

@@ -174,6 +174,21 @@ const LOST_ANSWERS: ReadonlySet<string> = new Set([
 	'error',
 ])
 
+/** The front, as a focus took it from another app: both process ids and the person's actions then. */
+export interface MacFrontTaken {
+	readonly from: number
+	readonly to: number
+	readonly actions: number
+}
+
+function frontTaken(took: unknown): { took?: MacFrontTaken } {
+	if (typeof took !== 'object' || took === null) return {}
+	const { from, to, actions } = took as Record<string, unknown>
+	return typeof from === 'number' && typeof to === 'number' && typeof actions === 'number'
+		? { took: { from, to, actions } }
+		: {}
+}
+
 /** Typed text that did not all go out: why, and how many of its characters did. */
 export interface MacTypingStop {
 	readonly stopped: 'before' | 'partway'
@@ -791,7 +806,7 @@ export class MacA11yHost extends WindowsA11yHost {
 		signal?: AbortSignal,
 		verifyOnly = false,
 		beforeSend?: () => boolean,
-	): Promise<{ ok: boolean; focusedId: string | null }> {
+	): Promise<{ ok: boolean; focusedId: string | null; took?: MacFrontTaken }> {
 		const hwnd = cgWindowId(windowId)
 		const reply = await this.request(
 			'focus',
@@ -804,7 +819,13 @@ export class MacA11yHost extends WindowsA11yHost {
 			// The socket's ok bit confirms the RPC completed, even if another window won focus.
 			ok: reply.ok === true && reply.focusedId === hwnd,
 			focusedId: typeof reply.focusedId === 'number' ? String(reply.focusedId) : null,
+			...frontTaken(reply.took),
 		}
+	}
+
+	/** Gives the front back after {@link focus} took it, unless the person has chosen an app since. */
+	async restoreFront(taken: MacFrontTaken): Promise<void> {
+		await this.request('restore_front', { ...taken }, 5_000)
 	}
 
 	/** Wheel scroll in lines, posted to the window's process; `at` is a global point in physical pixels. */

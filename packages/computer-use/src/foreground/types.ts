@@ -388,6 +388,11 @@ export interface QuietTarget {
 	 * mouse first. The caller refuses it itself after any other input of theirs.
 	 */
 	readonly requested?: true
+	/**
+	 * The input will bring its window to the front, so it waits for the person to be still wherever
+	 * they are, not only in that window.
+	 */
+	readonly takesFront?: true
 }
 
 /** Namzu stopped acting for the moment because the person is working. */

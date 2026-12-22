@@ -24,6 +24,7 @@ import { cgWindowId } from '../a11y/macos.js'
 import type {
 	MacA11yHost,
 	MacControlAction,
+	MacFrontTaken,
 	MacNode,
 	MacTree,
 	MacTypingStop,
@@ -206,7 +207,12 @@ export interface MacAxSurfaceOptions {
 	 * action must wait (nothing was sent), undefined when it may go. Absent,
 	 * actions go at once. `requested` marks a click the person asked for at this point.
 	 */
-	readonly quiet?: (windowId: string, app: string, requested?: true) => Promise<string | undefined>
+	readonly quiet?: (
+		windowId: string,
+		app: string,
+		requested?: true,
+		takesFront?: true,
+	) => Promise<string | undefined>
 	/** True where the person's own input holds input up: moving the mouse then puts none of it off. */
 	readonly personHolds?: boolean
 	/** The person's actions as of the last look, where text must stop once they act again. */
@@ -1260,6 +1266,20 @@ export class MacAxSurface {
 		captureId: string,
 		action: WindowInputAction,
 	): Promise<WindowInputResult | undefined> {
+		// Input that had to take the front gives it back once it is out, however it ended.
+		const front: { taken?: MacFrontTaken } = {}
+		try {
+			return await this.deliverToWindow(captureId, action, front)
+		} finally {
+			if (front.taken) await this.host.restoreFront(front.taken).catch(() => undefined)
+		}
+	}
+
+	private async deliverToWindow(
+		captureId: string,
+		action: WindowInputAction,
+		front: { taken?: MacFrontTaken },
+	): Promise<WindowInputResult | undefined> {
 		const hint = this.fieldHint
 		this.fieldHint = undefined
 		const frame = [...this.frames.values()].find((f) => f.captureId === captureId)
@@ -1325,9 +1345,17 @@ export class MacAxSurface {
 			throw new Error('the window moved or changed size since the capture; capture it again')
 		}
 		const windowId = frame.window.id
-		const held = await (requested
-			? this.options.quiet?.(windowId, frame.window.app, true)
-			: this.options.quiet?.(windowId, frame.window.app))
+		// Input that will take the front waits until the person is still anywhere, not only in this app.
+		const takesFront =
+			(action.type === 'type_text' || action.type === 'key') &&
+			action.delivery_mode === 'foreground' &&
+			!frame.window.focused &&
+			!current.focused
+		const held = await (takesFront
+			? this.options.quiet?.(windowId, frame.window.app, undefined, true)
+			: requested
+				? this.options.quiet?.(windowId, frame.window.app, true)
+				: this.options.quiet?.(windowId, frame.window.app))
 		if (held) reportRefusal('input')
 		if (held)
 			return { delivery: 'not_delivered' as ActionDelivery, retrySafety: 'safe', detail: held }
@@ -1345,6 +1373,7 @@ export class MacAxSurface {
 			const signal = currentCallSignal()
 			signal?.throwIfAborted()
 			const focus = await this.host.focus(windowId, signal, current.focused === true)
+			front.taken = focus.took
 			signal?.throwIfAborted()
 			if (!focus.ok || focus.focusedId !== windowId)
 				return {
