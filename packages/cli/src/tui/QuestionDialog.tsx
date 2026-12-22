@@ -292,7 +292,9 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 			const row = rows[Number(input) - 1]
 			if (row && mayChoose(item, row)) {
 				s.cursors[at] = Number(input) - 1
-				activate(item, row)
+				// On a card that arrived by itself a number only moves there: what the row
+				// would do is shown and Enter confirms it, so no remembered number answers it.
+				if (!consent) activate(item, row)
 			}
 		}
 		settle()

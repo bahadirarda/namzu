@@ -2695,27 +2695,28 @@ export function Composer({
 			}
 			// `!` as the first thing in an empty draft turns the box into a shell line;
 			// the character itself is not kept. Anywhere else it is just a character.
-			// Keys queued behind a busy screen arrive together, so `!ls` can be one
-			// chunk; a bracketed paste never comes this way.
-			const startsShell =
-				input.startsWith('!') &&
+			// Only a `!` that arrives alone: a longer chunk may be a paste from a
+			// terminal without bracketed-paste markers, so it stays text.
+			if (
+				input === '!' &&
 				!plainText &&
 				!shellRef.current &&
 				valueRef.current.length === 0 &&
 				attachmentsRef.current.length === 0
-			if (startsShell) setShellMode(true)
-			const text = startsShell ? input.slice(1) : input
-			if (text.length === 0) return
+			) {
+				setShellMode(true)
+				return
+			}
 			setSelectedIndex(0)
 			const position = cursorRef.current
 			// One grapheme is a key. More in one chunk is queued keys or a paste
 			// without bracketed-paste markers; nothing here can tell which, so it
 			// does not count as typed.
 			let graphemes = 0
-			for (const _ of graphemeSegmenter.segment(text)) if (++graphemes > 1) break
+			for (const _ of graphemeSegmenter.segment(input)) if (++graphemes > 1) break
 			editBuffer(
-				valueRef.current.slice(0, position) + text + valueRef.current.slice(position),
-				position + text.length,
+				valueRef.current.slice(0, position) + input + valueRef.current.slice(position),
+				position + input.length,
 				graphemes > 1 ? 'burst' : 'typed',
 			)
 		}),

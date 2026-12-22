@@ -106,7 +106,7 @@ export function projectMcpReview(options: ProjectMcpReviewOptions) {
 					: server
 						? `Start the new or changed tool server ${scriptText(entry.name ?? '', { maxCells: 64 })} from ${from}?`
 						: `Run the new or changed hook from ${from}?`,
-				// The card arrives by itself: Enter and `1` leave the entry waiting.
+				// The card arrives by itself: Enter leaves the entry waiting, a number only moves.
 				options: [
 					{ id: 'later', label: 'Not now', description: 'Leave it waiting. It does not run.' },
 					{ id: 'never', label: 'Never', description: 'Turn it off and stop asking.' },
