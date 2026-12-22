@@ -977,7 +977,7 @@ export class ScreenVoice {
 	taskEffect() {
 		this.events?.sceneChanged()
 		this.effectObserved()
-		void this.letGo()
+		void this.takeHolds()
 	}
 	/** An effect of the model's own input: what it planned on the picture before it still runs. */
 	private ownEffect(ownClick = false) {
@@ -2297,7 +2297,7 @@ export class ScreenVoice {
 		const signal = this.draft?.controller.signal
 		if (!input || !signal || this.draft?.id !== id) return refuse(undefined, unsent)
 		// A draft is typed with nothing held, and not while a release is unconfirmed.
-		if (this.lease !== undefined) await this.letGo()
+		if (this.lease !== undefined) await this.takeHolds()
 		// A release on its way, a drop among them, lands first.
 		await this.releasing
 		if (this.unreleased !== undefined && (await this.sendRelease(this.unreleased)) === 'unknown')
@@ -2339,12 +2339,16 @@ export class ScreenVoice {
 			// Without the window it went to, the text could reach another one: it is not sent.
 			if (!liveWindowIds(click.hwnd, click.pid)) return refuse('voiceDraftClickUnbound')
 			window = { hwnd: click.hwnd as number, pid: click.pid as number, app: value.app }
-			// The text no longer depends on the picture, only on the field the click focused.
-			clearTimeout(this.timer)
-			// A field takes the keyboard a moment after a click, as after a person's click.
-			await pause(80, signal).catch(() => {})
 		}
 		if (this.draft?.id !== id || signal.aborted) return this.settleDraft(command)
+		// The text depends on the field that has the keyboard, not on the picture any more. Once it goes
+		// out, only its result says what is in that field, so an expiry does not take the draft away.
+		clearTimeout(this.timer)
+		if (window) {
+			// A field takes the keyboard a moment after a click, as after a person's click.
+			await pause(80, signal).catch(() => {})
+			if (this.draft?.id !== id || signal.aborted) return this.settleDraft(command)
+		}
 		let typed: LiveInputReply
 		try {
 			typed = await input(
@@ -2829,6 +2833,17 @@ export class ScreenVoice {
 		return release
 	}
 
+	/** Something other than the model's own commands takes the keyboard or the screen over: as when the
+	 * helper lets go on its own, nothing planned with a hold, one still on its way down too, runs
+	 * without it. */
+	private takeHolds(): Promise<LetGo> {
+		if (this.lease !== undefined) {
+			this.stopPlanned('interrupted')
+			this.holdLost()
+		}
+		return this.letGo()
+	}
+
 	/** Nothing queued from before runs. */
 	private stopPlanned(why: 'interrupted' | 'stale') {
 		this.events?.endDrag()
@@ -2915,6 +2930,8 @@ export class ScreenVoice {
 						// made goes to another field.
 						packet.broken = true
 						this.noteFailedDrag(command)
+						// A later reply may have been planned with it held, as after a hold that failed.
+						if (command.command.type === 'computer.hold') this.holdLost()
 						this.answerNative(command.id, 'interrupted', 'user_input')
 						return
 					}

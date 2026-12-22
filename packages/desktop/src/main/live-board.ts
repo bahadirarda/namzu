@@ -370,7 +370,15 @@ export class LiveBoard {
 		const { window } = board
 		const fades =
 			!!options?.animate && !window.isDestroyed() && window.isVisible() && !reducedMotion()
-		this.unwatch(fades)
+		let faded = () => {}
+		// The controls of its panels stay until the board that still shows them is gone.
+		this.unwatch(
+			fades
+				? new Promise<void>((resolve) => {
+						faded = resolve
+					})
+				: undefined,
+		)
 		board.stop()
 		screen.removeListener('display-removed', this.onDisplayChange)
 		screen.removeListener('display-metrics-changed', this.onDisplayChange)
@@ -383,6 +391,7 @@ export class LiveBoard {
 		const gone = () => {
 			this.leaving.delete(window)
 			if (!window.isDestroyed()) window.destroy()
+			faded()
 		}
 		void window.webContents
 			.executeJavaScript(`window.__stopInk?.();document.body.classList.add('leaving')`)
@@ -407,7 +416,8 @@ export class LiveBoard {
 		const key = this.hovered?.key
 		const shown = this.hovered?.at
 		if (key === undefined || !shown) return
-		const close = { ...CLOSE, x: shown.x + CLOSE.x, y: shown.y + CLOSE.y }
+		const button = closeIn(shown)
+		const close = { ...button, x: shown.x + button.x, y: shown.y + button.y }
 		if (!inside(at, close)) return
 		const item = this.board?.items.get(key)
 		if (!item || item.revision > this.pointed) return 'changed'
@@ -457,26 +467,28 @@ export class LiveBoard {
 			board.drawings.delete(other)
 		}
 		this.revision++
-		this.watch(!reducedMotion())
-		// Its name is let go of at once, so that a new drawing does not land in the one that leaves.
-		const script = `(()=>{const still=matchMedia('(prefers-reduced-motion:reduce)').matches;for(const n of ${JSON.stringify(names)}){const e=document.getElementById(n);if(!e)continue;e.removeAttribute('id');e.classList.add('leaving');setTimeout(()=>e.remove(),still?0:${LEAVE_MS})}})()`
-		void board.window.webContents.executeJavaScript(script).catch(() => {
+		// Its name is let go of at once, so that a new drawing does not land in the one that leaves. The
+		// page answers once what left is no longer on it.
+		const script = `new Promise(done=>{const still=matchMedia('(prefers-reduced-motion:reduce)').matches;const all=${JSON.stringify(names)}.map(n=>document.getElementById(n)).filter(e=>e);for(const e of all){e.removeAttribute('id');e.classList.add('leaving')}setTimeout(()=>{for(const e of all)e.remove();done(true)},still?0:${LEAVE_MS})})`
+		const faded = board.window.webContents.executeJavaScript(script)
+		this.watch(faded)
+		void faded.catch(() => {
 			if (this.board === board) this.clear()
 		})
 		return keys
 	}
 
 	/** Puts a window over every panel there is, and reads the person's pointer while there is one.
-	 * `fading`: the panels that just went are still seen while they fade out. */
-	private watch(fading = false) {
+	 * `faded`: the panels that just went are still seen until it settles. */
+	private watch(faded?: Promise<unknown>) {
 		const board = this.board
 		const panels = [...(board?.items ?? [])].filter(([, item]) => item.place.kind === 'platter')
 		if (!board || !panels.length) {
-			this.unwatch(fading)
+			this.unwatch(faded)
 			return
 		}
 		for (const key of [...this.controls.keys()])
-			if (!panels.some(([name]) => name === key)) this.dropControls(key, fading)
+			if (!panels.some(([name]) => name === key)) this.dropControls(key, faded)
 		// In the order they are drawn in, so that the one on top also takes the press.
 		for (const [key, item] of panels) this.placeControls(board, key, item)
 		if (this.hover) return
@@ -484,11 +496,11 @@ export class LiveBoard {
 		this.hover.unref?.()
 	}
 
-	private unwatch(fading = false) {
+	private unwatch(faded?: Promise<unknown>) {
 		clearInterval(this.hover)
 		this.hover = undefined
 		this.endDrag(false)
-		for (const key of [...this.controls.keys()]) this.dropControls(key, fading)
+		for (const key of [...this.controls.keys()]) this.dropControls(key, faded)
 		this.used = undefined
 	}
 
@@ -541,18 +553,19 @@ export class LiveBoard {
 
 	/** False where the panel is on the screen and no window can take its presses. */
 	private placeControls(board: Board, key: string, item: Item): boolean {
-		// Over the part of the panel that is on the screen and nothing beside it. A panel too small for
-		// the close button is given the room for it.
+		// Over the part of the panel that is on the screen and nothing beside it: a press next to what is
+		// seen is the app's.
 		const frame = this.rect(item)
 		const across = (from: number, size: number, limit: number) => {
 			const start = Math.max(Math.round(from), 0)
-			const end = Math.min(Math.round(from + Math.max(size, CONTROL_LEAST)), limit)
+			const end = Math.min(Math.round(from + size), limit)
 			return [start, end - start] as const
 		}
 		const [left, width] = across(frame.x, frame.width, board.size.width)
 		const [top, height] = across(frame.y, frame.height, board.size.height)
 		if (width <= 0 || height <= 0) {
-			this.dropControls(key)
+			// The window a panel is dragged by gets the release too, wherever it is made: it stays until then.
+			if (this.drag?.key !== key) this.dropControls(key)
 			return true
 		}
 		const controls = this.controls.get(key) ?? this.openControls(key)
@@ -567,8 +580,8 @@ export class LiveBoard {
 		return true
 	}
 
-	/** `fading`: its panel is still seen for a moment, and the window goes on taking the press. */
-	private dropControls(key: string, fading = false) {
+	/** `faded`: its panel is still seen until this settles, and the window goes on taking the press. */
+	private dropControls(key: string, faded?: Promise<unknown>) {
 		const controls = this.controls.get(key)
 		if (!controls) return
 		this.controls.delete(key)
@@ -578,10 +591,13 @@ export class LiveBoard {
 		const { window } = controls
 		if (window.isDestroyed()) return
 		const gone = () => {
+			this.leaving.delete(window)
 			if (!window.isDestroyed()) window.destroy()
 		}
-		if (fading) {
-			setTimeout(gone, LEAVE_MS).unref?.()
+		if (faded) {
+			// Also gone when the drawings are all taken away at once.
+			this.leaving.add(window)
+			void faded.then(gone, gone)
 			return
 		}
 		window.hide()
@@ -594,8 +610,8 @@ export class LiveBoard {
 		try {
 			window = new BrowserWindow({
 				...WINDOW,
-				width: CONTROL_LEAST,
-				height: CONTROL_LEAST,
+				width: CONTROL_SIZE,
+				height: CONTROL_SIZE,
 				// A panel of its own takes a click without bringing this app forward.
 				...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
 				acceptFirstMouse: true,
@@ -621,7 +637,8 @@ export class LiveBoard {
 				controls.pressed = 'other'
 				if (button !== 'left' || !controls.at) return
 				// A button that is not drawn yet cannot have been aimed at.
-				controls.pressed = this.hovered === controls && inside({ x, y }, CLOSE) ? 'close' : 'handle'
+				controls.pressed =
+					this.hovered === controls && inside({ x, y }, closeIn(controls.at)) ? 'close' : 'handle'
 				if (controls.pressed === 'handle') this.startDrag(key)
 			} else if (input.type === 'mouseUp') {
 				this.pressed?.(false)
@@ -630,12 +647,13 @@ export class LiveBoard {
 				if (pressed === 'handle') return this.endDrag(true)
 				const { x, y } = input as Electron.MouseInputEvent
 				// Let go off the button, nothing happens, as with any button.
-				if (pressed === 'close' && inside({ x, y }, CLOSE))
+				if (pressed === 'close' && controls.at && inside({ x, y }, closeIn(controls.at)))
 					this.changed?.({ kind: 'closed', keys: this.close(key) })
 			}
 		})
 		void window.loadURL(page(CONTROLS_PAGE)).catch(() => {
-			if (this.controls.get(key) === controls) this.dropControls(key)
+			// A panel that cannot take its presses is taken away, not left for them to pass through.
+			if (this.controls.get(key) === controls) this.close(key)
 		})
 		return controls
 	}
@@ -702,6 +720,8 @@ export class LiveBoard {
 		if (controls?.pressed) this.pressed?.(false)
 		if (controls) controls.pressed = undefined
 		const item = this.board?.items.get(drag.key)
+		// Let go off the screen, the panel has no part left to take a press with.
+		if (tell && this.board && item) this.placeControls(this.board, drag.key, item)
 		if (!tell || !drag.moved || !item) return
 		const frame = this.rect(item)
 		const at = (x: number, y: number): [number, number] => [
@@ -780,13 +800,10 @@ export class LiveBoard {
 	}
 }
 
-/** The close button inside the controls' own window. */
-const CLOSE: Rect = {
-	x: CONTROL_INSET,
-	y: CONTROL_INSET,
-	width: CONTROL_SIZE,
-	height: CONTROL_SIZE,
+/** The close button inside a controls' window of this size, as its page draws it: with its margin
+ * where there is room, and smaller in a window smaller than itself. */
+function closeIn(size: { readonly width: number; readonly height: number }): Rect {
+	const side = Math.min(CONTROL_SIZE, size.width, size.height)
+	const from = (room: number) => Math.max(0, Math.min(CONTROL_INSET, room - CONTROL_SIZE))
+	return { x: from(size.width), y: from(size.height), width: side, height: side }
 }
-
-/** The smallest side of the controls' window: the close button with its margin. */
-const CONTROL_LEAST = CONTROL_SIZE + CONTROL_INSET * 2

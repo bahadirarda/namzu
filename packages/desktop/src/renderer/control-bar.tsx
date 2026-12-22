@@ -366,6 +366,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const dictating = voice.phase !== 'off'
 	// Nothing of the microphone is sent while the person types, or while it delivers nothing.
 	const paused = (keys.typing || microphoneAway) && continuous && voice.phase === 'listening'
+	// A microphone that is away can be heard again before this says so, so only a pause for typing,
+	// which silences it at once, is called one.
+	const pausedLabel = keys.typing ? 'Voice paused' : 'Waiting for the microphone'
 	// While the live session listens, typed words go to it as speech does, also while it works.
 	const liveTyping =
 		voice.phase === 'listening' &&
@@ -551,7 +554,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						: sending && !liveTyping
 							? 'Sending…'
 							: paused
-								? 'Voice paused'
+								? pausedLabel
 								: continuous && voice.phase === 'listening'
 									? voice.sharingScreen
 										? liveStatus
@@ -577,7 +580,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				: voice.phase === 'starting'
 					? 'Starting display and microphone sharing with ChatGPT…'
 					: paused
-						? 'Sharing your entire display with ChatGPT. Voice paused.'
+						? `Sharing your entire display with ChatGPT. ${pausedLabel}.`
 						: 'Sharing your entire display and microphone with ChatGPT'
 			: undefined
 	const mic = voice.sharingScreen
@@ -598,7 +601,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			aria-pressed={dictating}
 			title={
 				paused
-					? `Voice paused · ${mic}`
+					? `${pausedLabel} · ${mic}`
 					: liveAudio && activity === 'audio'
 						? `Audio detected · ${mic}`
 						: mic
@@ -655,13 +658,15 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				? 'Working…'
 				: status === 'Voice paused'
 					? 'Paused'
-					: status === 'Starting voice…' || status === voiceStatus.starting
-						? 'Starting…'
-						: status === activityStatus.screenStalled
-							? 'Screen paused'
-							: status === activityStatus.stalled
-								? 'Restart voice'
-								: status
+					: status === 'Waiting for the microphone'
+						? 'No mic'
+						: status === 'Starting voice…' || status === voiceStatus.starting
+							? 'Starting…'
+							: status === activityStatus.screenStalled
+								? 'Screen paused'
+								: status === activityStatus.stalled
+									? 'Restart voice'
+									: status
 	const notchStyle = notch
 		? ({
 				'--notch-width': `${notch.width}px`,

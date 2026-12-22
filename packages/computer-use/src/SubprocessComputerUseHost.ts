@@ -317,6 +317,9 @@ type LiveSend = Exclude<LiveInput, { readonly kind: 'release' }>
 
 /** See `SubprocessComputerUseHost.live`. */
 interface LiveMemory {
+	/** Ends what is still out when this stops being the session's: a drag under way has its button lifted
+	 * and drops nothing, and the helper posts nothing more of any other input. */
+	readonly over: AbortController
 	/** The ordinary window the last live click went to, and what had the keyboard then. The click reaches the
 	 * window's app only, so another app can stay in front, where a person's click would have moved it. */
 	clicked?:
@@ -374,7 +377,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	private readonly liveLeases = new Set<number>()
 	/** What live input has clicked, typed into and opened. Another object takes its place when that stops
 	 * being this session's to use: an input still out keeps the one it began with, and goes out no more. */
-	private live: LiveMemory = {}
+	private live: LiveMemory = { over: new AbortController() }
 	private windowSampling: WindowSampling | undefined
 	private authorizedSampleWindow: WindowInfo | undefined
 	private samplingInFlight = false
@@ -799,11 +802,13 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 
 	/**
 	 * Forgets what earlier live input clicked, typed into or opened, as when the session that shares the
-	 * screen is another one now, and lets go of what it holds. An input still on its way does not go out.
+	 * screen is another one now, and lets go of what it holds. An input still on its way is stopped: one not
+	 * yet written does not go out, and a drag that is out drops nothing.
 	 */
 	forgetLiveTargets(): void {
 		this.releaseLiveLeases()
-		this.live = {}
+		this.live.over.abort()
+		this.live = { over: new AbortController() }
 	}
 
 	/** Releases each lease by its own name, so that nothing held after this is let go with them. */
@@ -891,13 +896,14 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		// Until the request for the input itself is written to the helper, nothing can have gone out: every
 		// failure before that, of a read-only question included, is a refusal. Only one after it is uncertain.
 		let written = false
-		// Ends what the helper already has of a key, shortcut, text, click or wheel input. A drag's own
-		// stop is the one given for it.
+		// What ends this input once the helper has it: the end of what it is for, and its caller's stop. A
+		// drag stops with the signal it is given.
+		const wanted = AbortSignal.any([signal, live.over.signal])
 		const stop = cancel
-			? AbortSignal.any([signal, cancel])
+			? AbortSignal.any([wanted, cancel])
 			: input.kind === 'drag'
 				? undefined
-				: signal
+				: wanted
 		const write = () => {
 			// Forgotten, or a turn began, since it was asked for: it is no longer this session's to send.
 			if (live !== this.live || (!surface && this.activeTurn !== undefined)) return false
@@ -1142,8 +1148,15 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				const { liveKeyOf } = await import('./adapters/darwin.js')
 				// A character goes to the helper, which finds it on the layout selected when it presses.
 				const key = liveKeyOf(input.key)
-				// A modifier pressed on its own cannot be one that is already held.
-				if (!key || ('modifier' in key && key.modifier && flags.includes(key.modifier)))
+				// A modifier pressed on its own cannot be one that is already held. Beside a session's holds
+				// the helper says that: it alone knows which side's key is down.
+				if (
+					!key ||
+					('modifier' in key &&
+						key.modifier &&
+						input.holding === undefined &&
+						flags.includes(key.modifier))
+				)
 					return refused('key')
 				const target = await keyboardTarget()
 				if (!target) return refused('owner')
@@ -1208,7 +1221,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						expiresAt: input.expiresAt,
 						exclude: input.exclude,
 					},
-					signal,
+					wanted,
 					write,
 				)
 			} else {

@@ -15,6 +15,8 @@ export interface PersonActivity {
 	readonly scopes?: Readonly<Record<PersonScope, PersonCount>>
 	/** The wheel alone, which `all` counts too, when the helper says. */
 	readonly wheel?: PersonCount
+	/** Button presses alone, which `all` counts too, when the helper says. */
+	readonly press?: PersonCount
 }
 
 /** The kinds the live session tells apart: the pointer moved, keys and modifiers, and everything with a button
@@ -61,6 +63,7 @@ export class PersonStretch {
 				readonly escapes: number
 				readonly scopes: PersonActivity['scopes']
 				readonly wheel: PersonActivity['wheel']
+				readonly press: PersonActivity['press']
 		  }
 		| undefined
 	private open:
@@ -69,8 +72,9 @@ export class PersonStretch {
 
 	/** Input no newer than this begins no stretch. */
 	private floor = Number.NEGATIVE_INFINITY
-	/** While the person presses a control of this app's own, and a moment either side. */
-	private own?: { readonly from: number; until: number }
+	/** While the person presses a control of this app's own, and a moment either side. `presses`: those
+	 * of its presses that no reading has counted yet. */
+	private own?: { readonly from: number; until: number; presses: number }
 
 	constructor(
 		private readonly on: {
@@ -94,14 +98,26 @@ export class PersonStretch {
 	ownPress(down: boolean): void {
 		const now = this.seconds()
 		// A release that is never seen does not excuse what comes long after.
-		if (down) this.own = { from: now - OWN_PRESS_SECONDS, until: now + OWN_PRESS_LONGEST_SECONDS }
-		else if (this.own) this.own.until = Math.min(this.own.until, now + OWN_PRESS_SECONDS)
+		if (down) {
+			const uncounted = this.own && now <= this.own.until ? this.own.presses : 0
+			this.own = {
+				from: now - OWN_PRESS_SECONDS,
+				until: now + OWN_PRESS_LONGEST_SECONDS,
+				presses: uncounted + 1,
+			}
+		} else if (this.own) this.own.until = Math.min(this.own.until, now + OWN_PRESS_SECONDS)
 	}
 
 	/** `escapes`: the Escape presses counted so far, read with `person`. */
 	read(person: PersonActivity, escapes: number): void {
 		const last = this.last
-		this.last = { actions: person.actions, escapes, scopes: person.scopes, wheel: person.wheel }
+		this.last = {
+			actions: person.actions,
+			escapes,
+			scopes: person.scopes,
+			wheel: person.wheel,
+			press: person.press,
+		}
 		// The first reading only sets where counting starts; a lower one is a restarted helper.
 		if (!last || person.actions < last.actions) return
 		let more = person.actions - last.actions
@@ -109,7 +125,10 @@ export class PersonStretch {
 		let at = now - person.ageMs / 1000
 		let before = last.scopes
 		if (!this.open) {
-			if (this.own && at >= this.own.from && at <= this.own.until) {
+			// More presses than this app's controls saw: one of them went elsewhere.
+			const pressed = person.press && last.press ? person.press.count - last.press.count : 0
+			if (this.own && at >= this.own.from && at <= this.own.until && pressed <= this.own.presses) {
+				this.own.presses -= Math.max(0, pressed)
 				// The press is this app's: only the keys and the wheel, which the helper counts apart, are left.
 				if (!before || !person.scopes) return
 				const keys = person.scopes.keyboard.count - before.keyboard.count

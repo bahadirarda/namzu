@@ -147,11 +147,15 @@ export class LiveRecap {
 		}
 	}
 
-	/** The release that was to drop what had been dragged ended, and whether it did. */
-	dropped(done: boolean): void {
-		if (done) return
-		this.keep(this.unsure, { what: 'drop at the end of a drag' })
+	/** A release that is to drop what was dragged is about to be handed on. Returns where to say whether
+	 * it did. One that was stopped or lost meanwhile is already told as unsure, and says nothing more. */
+	dropping(): (done: boolean) => void {
+		const step: Step = { what: 'drop at the end of a drag' }
+		this.pending.add(step)
 		this.touch()
+		return (done) => {
+			if (this.pending.delete(step) && !done) this.keep(this.unsure, step)
+		}
 	}
 
 	/** A successor is listening. */

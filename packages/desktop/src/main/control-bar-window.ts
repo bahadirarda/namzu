@@ -1358,6 +1358,9 @@ export class ControlBar {
 		}
 		// Where the drawn pointer holds its button down, while it does.
 		let buttonAt: { readonly x: number; readonly y: number } | undefined
+		/** Counts each time something was let go or stopped: an answer to what went out before that says
+		 * nothing about what is down now. */
+		let letGos = 0
 		/** The conversation what is held went to. */
 		let holdTarget: Panel['sharedTaskTarget']
 		const shared: ScreenVoice = new ScreenVoice({
@@ -1408,6 +1411,7 @@ export class ControlBar {
 								if (!liveScreen || !held) throw new LiveInputNotSent('The shared screen changed.')
 								// A late one of a replaced session says nothing of what is drawn now.
 								if (p.shared === shared) {
+									letGos++
 									buttonAt = undefined
 									this.pointer.pressed = false
 								}
@@ -1417,11 +1421,13 @@ export class ControlBar {
 									input,
 								)
 								// A drop that did not happen is something a successor has to know of.
-								if (input.drop)
+								if (input.drop) {
+									const dropped = recap.dropping()
 									void released.then(
-										(reply) => recap.dropped(reply.status === 'sent' && !reply.lost),
-										() => recap.dropped(false),
+										(reply) => dropped(reply.status === 'sent' && !reply.lost),
+										() => dropped(false),
 									)
+								}
 								return released
 							}
 							if (!liveScreen || !target || !open())
@@ -1489,6 +1495,7 @@ export class ControlBar {
 							// it is. The input still answers its own request.
 							const stop = () => {
 								for (const step of steps) clearTimeout(step)
+								letGos++
 								buttonAt = undefined
 								this.pointer.pressed = false
 								void this.options.operator
@@ -1501,6 +1508,7 @@ export class ControlBar {
 							const went = recap.sending(input)
 							if (input.kind === 'click' && at) this.pointer.pressed = true
 							const held = buttonAt
+							const before = letGos
 							if (leg && to && held) {
 								moved = true
 								this.pointer.pressed = true
@@ -1525,6 +1533,11 @@ export class ControlBar {
 							} finally {
 								signal?.removeEventListener('abort', stop)
 								for (const step of steps) clearTimeout(step)
+							}
+							// Let go, stopped or replaced while it was out: it draws nothing.
+							if (letGos !== before || signal?.aborted || p.shared !== shared) {
+								if (p.shared === shared) this.pointer.pressed = buttonAt !== undefined
+								return reply
 							}
 							if (reply.status === 'sent') {
 								// A drag that went out ends where its button came up.
@@ -1554,6 +1567,7 @@ export class ControlBar {
 						},
 						buttonUp: () => {
 							if (p.shared !== shared) return
+							letGos++
 							buttonAt = undefined
 							this.pointer.pressed = false
 						},

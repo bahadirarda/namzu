@@ -869,6 +869,7 @@ function personActivity(value: unknown): PersonActivity | undefined {
 		return kind ? [[scope, kind] as const] : []
 	})
 	const wheel = read('wheel')
+	const press = read('press')
 	return {
 		actions,
 		ageMs,
@@ -879,6 +880,7 @@ function personActivity(value: unknown): PersonActivity | undefined {
 			? { scopes: Object.fromEntries(kinds) as PersonActivity['scopes'] }
 			: {}),
 		...(wheel ? { wheel } : {}),
+		...(press ? { press } : {}),
 	}
 }
 

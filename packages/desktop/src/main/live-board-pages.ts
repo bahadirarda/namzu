@@ -114,5 +114,5 @@ export const CONTROLS_PAGE = `<!doctype html><meta charset="utf-8"><meta http-eq
 html,body{margin:0;width:100%;height:100%;overflow:hidden;user-select:none;cursor:grab}
 html{background:transparent}
 body{background:rgba(127,127,127,.004);color-scheme:light dark}
-i{position:fixed;left:${CONTROL_INSET}px;top:${CONTROL_INSET}px;cursor:default;width:${CONTROL_SIZE}px;height:${CONTROL_SIZE}px;border-radius:50%;box-sizing:border-box;border:1px solid light-dark(#0000001f,#ffffff2e);background:light-dark(#f6f6f8,#2a2c33);color:light-dark(#000000d9,#ffffffd9);font:normal 13px/17px system-ui,sans-serif;text-align:center;visibility:hidden}
+i{position:fixed;left:max(0px,min(${CONTROL_INSET}px,calc(100vw - ${CONTROL_SIZE}px)));top:max(0px,min(${CONTROL_INSET}px,calc(100vh - ${CONTROL_SIZE}px)));cursor:default;width:min(${CONTROL_SIZE}px,100vmin);height:min(${CONTROL_SIZE}px,100vmin);border-radius:50%;box-sizing:border-box;border:1px solid light-dark(#0000001f,#ffffff2e);background:light-dark(#f6f6f8,#2a2c33);color:light-dark(#000000d9,#ffffffd9);font:normal 13px/17px system-ui,sans-serif;text-align:center;visibility:hidden}
 </style><i title="Close panel">&#215;</i>`

@@ -437,6 +437,8 @@ private let personScopeKinds: [String: [CGEventType]] = [
     "keyboard": [.keyDown, .flagsChanged],
     // The wheel alone, which `all` counts too: it is no part of a press on one of the engine's own controls.
     "wheel": [.scrollWheel],
+    // The button presses alone, which `all` counts too: one of them is a press on such a control.
+    "press": [.leftMouseDown, .rightMouseDown, .otherMouseDown],
     "all": personActionKinds.filter { $0 != .keyDown && $0 != .flagsChanged },
 ]
 
@@ -2269,10 +2271,15 @@ let modifierKeyFlags: [Int: CGEventFlags] = [
 let deviceIndependentModifiers: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]
 
 /// The down and up of a modifier key pressed on its own, with whatever else is held, or nil for a key
-/// that is no modifier. A modifier that is already held cannot be pressed again: that is a malformed request.
+/// that is no modifier. A modifier that is already held cannot be pressed again: that is a malformed request. Where
+/// what is held says that only the other side's key of it is down, this side's is free.
 func modifierTapFlags(code: Int, held: CGEventFlags) throws -> (down: CGEventFlags, up: CGEventFlags)? {
     guard let own = modifierKeyFlags[code] else { return nil }
-    guard held.intersection(own).intersection(deviceIndependentModifiers).isEmpty else {
+    let name = own.intersection(deviceIndependentModifiers)
+    let other = modifierKeyFlags.values.filter { $0 != own && $0.contains(name) }
+        .reduce(into: CGEventFlags()) { $0.formUnion($1.subtracting(deviceIndependentModifiers)) }
+    guard held.isDisjoint(with: name) ||
+        (held.isDisjoint(with: own.subtracting(name)) && !held.isDisjoint(with: other)) else {
         throw HelperError(code: "bad_request", message: "That modifier is already held.")
     }
     return (held.union(own), held)
@@ -3038,7 +3045,7 @@ private func liveKeyReply(_ req: Json) throws -> Json {
         code = request.code ?? 0
     }
     // A shortcut by what was asked for: a shift or option that the layout needs for a character makes none.
-    let tap = try modifierTapFlags(code: code, held: mask)
+    let tap = try modifierTapFlags(code: code, held: mask.union(inputOwner.sessionFlags))
     let shared = !legacy && (tap != nil || functionKeyCodes.contains(code) ||
         !flagsOf(request.flags).isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]))
     // Without a window there is nothing to type in, but a shortcut still works, as one that opens a window.
@@ -3424,14 +3431,14 @@ private func liveDragReply(_ req: Json) throws -> Json {
         down = try windowEvent(button.down, at: first, in: entry, button: button, flags: flags, clickCount: 1, pressure: 1)
         lift = try windowEvent(button.up, at: first, in: entry, button: button, flags: flags, clickCount: 1, pressure: 0)
     } catch { throw visualFailure("visual_event") }
-    let moves = physicalInputRevision(), escapes = escapeWatcher.count
+    let moves = physicalInputRevision(), escapes = escapeWatcher.count, pointer = inputOwner.pointer
     try check()
     let pasteboard = dragPasteboardCount()
     snapshots.invalidate(entry.id)
     try inputOwner.grab(InputOwner.Button(kind: button, entry: entry, at: first, up: lift, startUp: lift,
                                           pasteboard: pasteboard,
                                           stands: { stillTakes($0, entry, scale: scale) }),
-                        down: down, lease: nil)
+                        down: down, lease: nil, pointer: pointer)
     func during(_ point: CGPoint) throws {
         guard dragPasteboardCount() == pasteboard else { throw dragError("drag_system") }
         guard !inputOwner.over else { throw dragError("stopped") }
@@ -3605,13 +3612,15 @@ private func holdButton(_ req: Json, lease: Int, opens: Bool) throws -> Json {
         down = try windowEvent(button.down, at: point, in: entry, button: button, flags: flags, clickCount: 1, pressure: 1)
         up = try windowEvent(button.up, at: point, in: entry, button: button, flags: flags, clickCount: 1, pressure: 0)
     } catch { throw visualFailure("visual_event") }
+    // Their pointer is found still from here on, also while the clipboard of the drag is waited for.
+    let pointer = inputOwner.pointer
     try check()
     let pasteboard = dragPasteboardCount()
     snapshots.invalidate(entry.id)
     try inputOwner.grab(InputOwner.Button(kind: button, entry: entry, at: point, up: up, startUp: up,
                                           pasteboard: pasteboard,
                                           stands: { stillTakes($0, entry, scale: scale) }),
-                        down: down, lease: lease, opens: opens)
+                        down: down, lease: lease, opens: opens, pointer: pointer)
     return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
 }
 
@@ -4474,6 +4483,8 @@ let liveHoldWatchSeconds = 0.02
 let liveHoldProbeSeconds = 0.3
 /// The longest the checks before a drop may take, the settling included.
 let liveDropApprovalSeconds = 1.0
+/// How old what was last read of the drag pasteboard and of the windows may be when a drop goes out.
+let liveDropFreshSeconds = 0.1
 /// How long a post of the helper's own to the whole system is looked for in the person's counters.
 private let liveHoldOwnPostSeconds = 0.12
 
@@ -4498,6 +4509,10 @@ final class InputTicket {
         (self.connection, self.command, self.token, self.lease) = (connection, command, token, lease)
     }
     fileprivate var live: Bool { command.hasPrefix("live_") }
+    /// An input that goes out beside a session's holds only when it names them.
+    fileprivate var input: Bool {
+        ["live_key", "live_hotkey", "live_text", "live_click", "live_drag", "live_scroll"].contains(command)
+    }
     fileprivate var gesture: Bool { ["live_hold", "live_move", "live_drag"].contains(command) }
 }
 
@@ -4570,8 +4585,6 @@ final class InputOwner {
         /// Whether the window still shows at the point. Asked outside the lock.
         let stands: (CGPoint) -> Bool
         var moved = false
-        /// A release asked for it to drop, so that anything else that lifts it is a loss.
-        fileprivate var dropping = false
         fileprivate var number = 0
         fileprivate var session = false
         /// The drag it is the button of, and the request that moves a held one now.
@@ -4586,6 +4599,10 @@ final class InputOwner {
         var lost: String? = nil
         /// A release of them was read: nothing more goes down with them.
         var releasing = false
+        /// One that drops nothing was read: a drop still being checked does not happen.
+        var cancelled = false
+        /// A button that had moved came up where it went down.
+        var lifted = false
     }
 
     /// A lease is its connection's own number: another connection's lease of the same number is another lease.
@@ -4642,7 +4659,14 @@ final class InputOwner {
         guard let lease = ticket?.relies else { return true }
         expireLocked()
         guard let held = holds else { return false }
-        return held.lease == lease && held.lost == nil && !held.releasing
+        return held.lease == lease && held.connection == ticket?.connection && held.lost == nil && !held.releasing
+    }
+
+    /// An input planned with nothing held does not go out beside holds that were put down while it was prepared.
+    private func requireAloneLocked() throws {
+        guard let ticket = current, ticket.input, ticket.relies == nil else { return }
+        expireLocked()
+        guard holds == nil else { throw visualFailure("visual_held") }
     }
 
     /// Why this request puts nothing more down. A press is checked in the same step as it is posted.
@@ -4650,6 +4674,7 @@ final class InputOwner {
         guard goingLocked(current) else {
             throw visualFailure(closed || current?.over != nil ? "visual_stopped" : "visual_released")
         }
+        try requireAloneLocked()
         guard current?.unchanged?() ?? true else { throw visualFailure("visual_input") }
     }
 
@@ -4705,14 +4730,15 @@ final class InputOwner {
     }
 
     /// Read on the connection's own thread, in the order it came: a press of `lease` still on its way never goes down,
-    /// and nothing that relies on it is posted.
-    func releasing(_ connection: Int, _ lease: Int) {
+    /// nothing that relies on it is posted, and without `drop` neither is a drop of it that is still being checked.
+    func releasing(_ connection: Int, _ lease: Int, drop: Bool) {
         locked {
             for ticket in tickets where ticket.connection == connection && ticket.lease == lease && ticket.command == "live_hold" {
                 ticket.over = ticket.over ?? "stopped"
             }
             if holds?.lease == lease, holds?.connection == connection {
                 holds?.releasing = true
+                if !drop { holds?.cancelled = true }
             } else {
                 // A lease nothing is known of holds nothing here, and nothing here let go of it.
                 let name = Name(connection: connection, lease: lease)
@@ -4755,6 +4781,7 @@ final class InputOwner {
     func requireGoing() throws {
         try locked {
             guard current?.over == nil else { throw visualFailure("visual_stopped") }
+            try requireAloneLocked()
             guard current?.unchanged?() ?? true else { throw visualFailure("visual_input") }
         }
     }
@@ -4795,9 +4822,14 @@ final class InputOwner {
     var codes: Set<Int> { locked { Set(keys.compactMap(\.code)) } }
     var flags: CGEventFlags { locked { keys.reduce(into: CGEventFlags()) { $0.formUnion($1.flag) } } }
 
-    /// The modifiers the session holds. Only an input that relies on its holds goes out beside them.
+    /// The modifiers of the holds this request adds to or relies on. Any other request gets none.
     var sessionFlags: CGEventFlags {
-        locked { keys.filter(\.session).reduce(into: CGEventFlags()) { $0.formUnion($1.flag) } }
+        let ticket = current
+        return locked {
+            guard let lease = ticket?.relies ?? ticket?.lease, holds?.lease == lease,
+                  holds?.connection == ticket?.connection else { return [] }
+            return keys.filter(\.session).reduce(into: CGEventFlags()) { $0.formUnion($1.flag) }
+        }
     }
 
     private func useLocked(_ lease: Int) -> Bool {
@@ -4869,13 +4901,16 @@ final class InputOwner {
         }
     }
 
+    /// The system's count of the person's pointer movements.
+    var pointer: UInt64 { probes.count(.mouseMoved) }
+
     /// The mouse button goes down: one the session holds under `lease`, or without it the button of this request's
-    /// drag.
-    func grab(_ new: Button, down: CGEvent, lease: Int?, opens: Bool = false) throws {
+    /// drag. `pointer`: the count of their pointer's movements when it was last found still.
+    func grab(_ new: Button, down: CGEvent, lease: Int?, opens: Bool = false, pointer: UInt64) throws {
         try locked {
             if let lease { try admitLocked(lease, opens: opens) } else { try requirePressLocked() }
             guard button == nil else { throw visualFailure("visual_held") }
-            guard !probes.buttonDown() else { throw visualFailure("visual_input") }
+            guard !probes.buttonDown(), probes.count(.mouseMoved) == pointer else { throw visualFailure("visual_input") }
             startLocked(lease)
             var grabbed = new
             buttons += 1
@@ -4883,8 +4918,8 @@ final class InputOwner {
             grabbed.session = lease != nil
             grabbed.ticket = lease == nil ? current : nil
             button = grabbed
-            // Their pointer counts from here: it may move while only keys are held.
-            seen[.mouseMoved] = probes.count(.mouseMoved)
+            // Their pointer counts from there: it may move while only keys are held.
+            seen[.mouseMoved] = pointer
             postLocked(down, grabbed.entry.pid)
         }
     }
@@ -4931,8 +4966,9 @@ final class InputOwner {
     }
 
     /// The end of a drag that was asked for. The button drops where it is only when the app has answered a question
-    /// after the last step, no drag-and-drop session of the system began and nothing ended the drag meanwhile.
-    /// Otherwise it comes up where it went down, and the reason is returned.
+    /// after the last step, no drag-and-drop session of the system began, the window still takes it there, both seen
+    /// a moment ago, and nothing ended or took back the drag meanwhile. Otherwise it comes up where it went down, and
+    /// the reason is returned.
     func drop(processed: (pid_t) -> Bool) -> String? {
         let ticket = current
         guard let down = locked({ button }), down.ticket === ticket || down.mover === ticket else {
@@ -4941,15 +4977,18 @@ final class InputOwner {
         // An app can begin a drag of the system only a moment after it handled the last step.
         let asked = probes.now()
         probes.sleep(liveDragSettleSeconds)
-        var why: String?
+        var why: String?, read = asked
         if !processed(down.entry.pid) || !down.stands(down.at) {
             why = "drag_cut"
-        } else if probes.pasteboard() != down.pasteboard {
-            // Read last, so that nothing slow lies between it and the release.
-            why = "drag_system"
-        } else if probes.now() - asked > liveDropApprovalSeconds {
-            // An approval that took this long says little about how things are now.
-            why = "drag_cut"
+        } else {
+            // What can change on its own is read last: the clipboard of the drag, which the main thread can be slow
+            // to answer, and the windows once more, as one can have come over the point meanwhile.
+            read = probes.now()
+            if probes.pasteboard() != down.pasteboard {
+                why = "drag_system"
+            } else if !down.stands(down.at) {
+                why = "drag_cut"
+            }
         }
         return locked {
             expireLocked()
@@ -4960,6 +4999,10 @@ final class InputOwner {
                 return "input"
             }
             if person.moved { why = "pointer" }
+            // An approval that took long, or reads that are no longer fresh, say little about how things are now.
+            let commit = probes.now()
+            if commit - asked > liveDropApprovalSeconds || commit - read > liveDropFreshSeconds { why = why ?? "drag_cut" }
+            if now.session, holds?.cancelled == true { why = why ?? "stopped" }
             why = ticket?.over ?? why
             if let why {
                 liftLocked(why)
@@ -4988,29 +5031,34 @@ final class InputOwner {
 
     /// The session lets go of `lease`: only what its own connection holds under it. `drop`: a dragged button drops
     /// where it is, after the checks of `drop(processed:)`. Without it, the button comes up where it went down, and
-    /// that takes back a drop still being checked. A drop that was asked for and did not happen is reported as lost,
-    /// by this release and every later one.
+    /// that takes back a drop still being checked. A release that asked for a drop that did not happen says it lost
+    /// something.
     func release(_ lease: Int, drop wanted: Bool, processed: (pid_t) -> Bool) -> Json {
         let ticket = current
+        var pending: Int?
         let commits = locked { () -> Bool in
             expireLocked()
             guard wanted, let held = holds, isMine(held, lease), held.lost == nil, let down = button, down.session,
                   down.moved || down.mover != nil else { return false }
-            button?.dropping = true
             // A move still under way is not finished by a drop: it is cut, and the button comes up where it went down.
-            guard down.mover == nil else { return false }
+            if let mover = down.mover {
+                if mover.command == "live_release" { pending = down.number }
+                return false
+            }
             button?.mover = ticket
             return true
         }
         if commits { _ = drop(processed: processed) }
+        // One drop, however often it is asked for: the check under way ends it.
+        while let pending, locked({ button?.number == pending }) { probes.sleep(liveHoldWatchSeconds) }
         return locked {
             if let held = holds, isMine(held, lease) { endLocked(nil) }
-            // What another connection still holds, or a lease nothing is known of, is not reported as let go of.
-            guard holds?.lease != lease, let old = ended[Name(connection: mine, lease: lease)] else {
-                return ["done": false]
-            }
+            // While another connection holds a lease of the same number, one this connection never held anything
+            // under is not reported as let go of. Nor is a lease nothing is known of.
+            guard let old = ended[Name(connection: mine, lease: lease)], old.renewed > 0 || holds?.lease != lease
+            else { return ["done": false] }
             var reply: Json = ["done": true]
-            reply["lost"] = old.lost
+            reply["lost"] = old.lost ?? (wanted && old.lifted ? "stopped" : nil)
             return reply
         }
     }
@@ -5065,8 +5113,10 @@ final class InputOwner {
         button = nil
         changes += 1
         postLocked(down.startUp, down.entry.pid)
-        // A drop that was asked for and did not happen is a loss, whoever ended it.
-        guard let why = why ?? (down.dropping ? "stopped" : nil) else { return }
+        // What a release that asked for the drop is told of, whoever lifted it.
+        if down.session, down.moved { holds?.lifted = true }
+        // A drop under check that does not happen is a loss to everyone who asks.
+        guard let why = why ?? (down.mover?.command == "live_release" ? "stopped" : nil) else { return }
         for ticket in [down.ticket, down.mover] { ticket?.over = ticket?.over ?? why }
         if down.session, holds?.lost == nil { holds?.lost = why }
     }
@@ -7397,7 +7447,10 @@ final class Connection {
                 // Known to what is held from here, in the order the connection sent it: a stop, a release, a time
                 // limit or the end of the connection that comes after keeps it from putting anything more down.
                 let lease = liveDragToken(obj["lease"])
-                if cmd == "live_release", let lease { inputOwner.releasing(number, lease) }
+                if cmd == "live_release", let lease {
+                    inputOwner.releasing(number, lease,
+                                         drop: intOf(obj["version"]) != 1 || plainFlag(obj, "drop") != false)
+                }
                 let ticket = inputOwner.reserve(connection: number, command: cmd, token: liveDragToken(obj["token"]),
                                                 lease: cmd == "live_hold" || cmd == "live_move" ? lease : nil)
                 // No request may leave its client without an answer: whatever one is stuck on, the client

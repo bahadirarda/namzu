@@ -359,14 +359,21 @@ function personScopes(value: unknown): LivePersonActivity['scopes'] {
 		const { count: seen, ageMs } = scope as Record<string, unknown>
 		return count(seen) && count(ageMs) ? { count: seen, ageMs } : undefined
 	}
-	const { pointer, keyboard, all, wheel } = value as Record<string, unknown>
-	const read = { pointer: one(pointer), keyboard: one(keyboard), all: one(all), wheel: one(wheel) }
+	const { pointer, keyboard, all, wheel, press } = value as Record<string, unknown>
+	const read = {
+		pointer: one(pointer),
+		keyboard: one(keyboard),
+		all: one(all),
+		wheel: one(wheel),
+		press: one(press),
+	}
 	return read.pointer && read.keyboard && read.all
 		? {
 				pointer: read.pointer,
 				keyboard: read.keyboard,
 				all: read.all,
 				...(read.wheel ? { wheel: read.wheel } : {}),
+				...(read.press ? { press: read.press } : {}),
 			}
 		: undefined
 }
