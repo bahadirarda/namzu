@@ -955,6 +955,10 @@ export interface QueuedMessageView {
 	attachments?: AttachmentView[]
 	effort?: ReasoningEffort
 	permissionMode?: DesktopSendOptions['permissionMode']
+	/** Held back: it runs only when the person runs it. */
+	paused?: true
+	/** It may already have reached the engine: it is never sent again by itself. */
+	uncertain?: true
 }
 /** The file change a pending edit or write would make, worked out by the CLI. `before: null` is a new file. */
 export interface PermissionPreview {
@@ -2439,6 +2443,8 @@ export interface DesktopApi {
 	removeQueued(sessionId: string, itemId: string): Promise<void>
 	/** Run a waiting message now: stop the reply and start it in its place. Absent in an older shell. */
 	sendNow?(sessionId: string, itemId?: string): Promise<void>
+	/** Release the parked messages: they run in order. Absent in an older shell. */
+	resumeQueued?(sessionId: string): Promise<void>
 	/** Change the text of a waiting message in place. It cannot change one that has gone out. */
 	updateQueued?(sessionId: string, itemId: string, prompt: string): Promise<void>
 	respondPermission(

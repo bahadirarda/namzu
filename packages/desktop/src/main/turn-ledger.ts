@@ -70,13 +70,23 @@ type PendingPrompt = {
 }
 type QueueRow = PendingMessage & { state: 'waiting' | 'parked' | 'unverified' }
 
+/**
+ * Whether a queued row starts by itself. A parked or unverified one runs only when the person runs
+ * it, so it is not work in progress. A row with no state (a test's stand-in) counts.
+ */
+export function willRun(row: unknown): boolean {
+	const state = (row as { state?: unknown } | undefined)?.state
+	return state !== 'parked' && state !== 'unverified'
+}
+
 /** In-memory turn state. The operator supplies engine outcomes and retains the existing delivery policy. */
 export class TurnLedger {
 	private lifecycle: Lifecycle = 'idle'
 	private lostRunUnsettled = false
 	private stopAsked = false
 	private admission?: symbol
-	private releaseQueue = false
+	/** Set while "Send now" stops a reply: the message it starts next. That stop parks nothing. */
+	private release?: { id?: string }
 	private haltCount = 0
 	private steerAttempt?: SteerAttempt & { id: string }
 	private readonly handingOff = new Set<string>()
@@ -103,7 +113,11 @@ export class TurnLedger {
 	}
 
 	get sendNowRelease(): boolean {
-		return this.releaseQueue
+		return this.release !== undefined
+	}
+
+	get releaseTarget(): string | undefined {
+		return this.release?.id
 	}
 
 	/** How often everything here was halted. A step that waited compares it before it starts anything. */
@@ -154,7 +168,7 @@ export class TurnLedger {
 		else if (this.lifecycle === 'settling') {
 			this.stopAsked = true
 			this.haltCount++
-			this.releaseQueue = false
+			this.release = undefined
 			this.markRows('parked')
 			this.changed()
 		}
@@ -175,7 +189,7 @@ export class TurnLedger {
 		this.lostRunUnsettled = false
 		this.holdAdmission(owner)
 		const stopped = this.lifecycle === 'stopping' || reason === 'cancelled'
-		if (stopped) this.markRows('parked')
+		if (stopped && !this.release) this.markRows('parked')
 		if (this.lifecycle !== 'lost') this.lifecycle = 'settling'
 		this.closePrompts(stopped ? 'stop' : 'engine')
 		this.changed()
@@ -187,7 +201,7 @@ export class TurnLedger {
 		if (!this.running || (this.lifecycle === 'stopping' && !this.prompts.size)) return []
 		this.stopAsked = true
 		this.lifecycle = 'stopping'
-		this.markRows('parked')
+		if (!this.release) this.markRows('parked')
 		const settled = this.closePrompts('stop')
 		this.changed()
 		return settled
@@ -211,22 +225,44 @@ export class TurnLedger {
 		return true
 	}
 
-	private markRows(state: 'parked' | 'unverified'): void {
+	private markRows(state: 'parked' | 'unverified'): boolean {
+		let changed = false
 		for (const row of this.waiting) {
-			if (row.state !== 'unverified') row.state = state
+			if (row.state === 'unverified' || row.state === state) continue
+			row.state = state
+			changed = true
 		}
+		return changed
 	}
 
-	setSendNowRelease(release: boolean): void {
-		this.releaseQueue = release
+	setSendNowRelease(release: boolean, id?: string): void {
+		this.release = release ? { ...(id === undefined ? {} : { id }) } : undefined
+	}
+
+	/** What waits stays until the person runs it: a reply ended without releasing it. */
+	park(): void {
+		if (this.markRows('parked')) this.changed()
+	}
+
+	/** The person releases the parked messages, under the permission mode chosen now. */
+	resume(permissionMode: NonNullable<DesktopSendOptions['permissionMode']>): void {
+		let changed = false
+		for (const row of this.waiting) {
+			if (row.state === 'waiting' || row.uncertainLiveInput) continue
+			row.state = 'waiting'
+			row.options = { ...resolveComposerSendOptions(row.options), permissionMode }
+			changed = true
+		}
+		if (changed) this.changed()
 	}
 
 	/** A stop of all computer use: nothing that waits starts from this turn, also once its reply has ended.
 	 * The reply itself is stopped separately. */
 	halt(): void {
 		this.haltCount++
-		this.releaseQueue = false
+		this.release = undefined
 		if (this.lifecycle !== 'idle') this.stopAsked = true
+		this.park()
 	}
 
 	markTakingIn(rows: readonly Readonly<PendingMessage>[], taking: boolean): void {
@@ -238,7 +274,8 @@ export class TurnLedger {
 
 	enqueue(item: PendingMessage): boolean {
 		if (this.waiting.some((row) => row.id === item.id) || this.receipts.has(item.id)) return false
-		this.waiting.push({ ...item, state: this.lifecycle === 'stopping' ? 'parked' : 'waiting' })
+		const stopped = this.lifecycle === 'stopping' && !this.release
+		this.waiting.push({ ...item, state: stopped ? 'parked' : 'waiting' })
 		this.changed()
 		return true
 	}
@@ -258,17 +295,17 @@ export class TurnLedger {
 		return row
 	}
 
-	takeNextQueued(): PendingMessage | undefined {
-		if (this.running || this.admission || this.waiting[0]?.uncertainLiveInput) return undefined
-		return this.removeQueued(0)
-	}
-
-	prioritizeQueued(index: number): void {
-		if (index <= 0) return
-		const [row] = this.waiting.splice(index, 1)
-		if (!row) return
-		this.waiting.unshift(row)
-		this.changed()
+	/**
+	 * The message that starts next: the one named, or else the oldest that is not parked. One whose
+	 * delivery is not confirmed never starts.
+	 */
+	takeNextQueued(id?: string): QueueRow | undefined {
+		if (this.running || this.admission) return undefined
+		const index = this.waiting.findIndex((row) =>
+			id === undefined ? row.state === 'waiting' && !row.uncertainLiveInput : row.id === id,
+		)
+		if (index < 0 || this.waiting[index]?.uncertainLiveInput) return undefined
+		return this.removeQueued(index) as QueueRow | undefined
 	}
 
 	setQueuedPermissionMode(mode: NonNullable<DesktopSendOptions['permissionMode']>): void {
@@ -348,7 +385,7 @@ export class TurnLedger {
 			state:
 				uncertain || this.lifecycle === 'lost'
 					? 'unverified'
-					: this.lifecycle === 'stopping'
+					: this.lifecycle === 'stopping' && !this.release
 						? 'parked'
 						: 'waiting',
 		})

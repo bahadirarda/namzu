@@ -16,12 +16,18 @@ export interface PendingRow {
 	note: string
 	/** A message already handed to the reply cannot be taken back or changed. */
 	editable: boolean
+	/** Held back until the person runs it. */
+	paused?: true
+	/** It cannot be sent as it is: its words can go back into the box. */
+	recover?: true
 }
 
 export interface PendingMessages {
 	rows: PendingRow[]
-	/** Why waiting messages are not starting, once the reply that held them has stopped. */
+	/** Why parked messages are not starting. */
 	hold?: string
+	/** Some of them can be released together. */
+	resumable?: true
 }
 
 export const SENDING_NOTE = 'Sending to this reply'
@@ -29,7 +35,7 @@ export const SENDING_MESSAGE_NOTE = 'Sending'
 export const NOT_SENT_NOTE = 'Not sent'
 export const UNCONFIRMED_NOTE = 'Delivery not confirmed'
 export const AFTER_REPLY_NOTE = 'After this reply'
-export const WAITING_NOTE = 'Waiting'
+export const WAITING_NOTE = 'Paused'
 /**
  * A message that cannot reach the running reply (an engine that takes no new message, an attachment)
  * waits behind it, and a request open on the person stays open until they answer it.
@@ -37,18 +43,17 @@ export const WAITING_NOTE = 'Waiting'
 export const BEHIND_OPEN_REQUEST_NOTE =
 	'After this reply. The request above stays open until you answer it'
 
-function holdText(thread: Pick<ThreadState, 'stopReason'>): string {
-	return thread.stopReason === 'error'
-		? 'Paused after the failed reply · send a message to run them'
-		: 'Paused after the stopped reply · send a message to run them'
+function holdText(thread: Pick<ThreadState, 'running' | 'stopReason'>): string {
+	if (thread.running) return 'Paused messages run only when you resume them'
+	if (thread.stopReason === 'error') return 'Paused after the failed reply'
+	if (thread.stopReason === 'cancelled') return 'Paused because the reply was stopped'
+	return 'Paused. Nothing is sent until you resume'
 }
 
 export function pendingMessages(
 	thread: Pick<ThreadState, 'running' | 'stopReason' | 'liveInputs' | 'queuedItems'> &
 		Partial<Pick<ThreadState, 'permissions'>>,
 ): PendingMessages {
-	const parked =
-		!thread.running && thread.queuedItems.length > 0 && thread.stopReason !== 'end_turn'
 	const steers: PendingRow[] = thread.running
 		? thread.liveInputs
 				.filter((item) => item.status !== 'delivered')
@@ -66,11 +71,18 @@ export function pendingMessages(
 		kind: 'queued' as const,
 		text: item.prompt,
 		...(item.attachments?.length ? { attachments: item.attachments } : {}),
-		note: parked ? WAITING_NOTE : behindOpenRequest ? BEHIND_OPEN_REQUEST_NOTE : AFTER_REPLY_NOTE,
-		editable: true,
+		...(item.uncertain
+			? { note: UNCONFIRMED_NOTE, editable: false, recover: true as const }
+			: item.paused
+				? { note: WAITING_NOTE, editable: true, paused: true as const }
+				: {
+						note: behindOpenRequest ? BEHIND_OPEN_REQUEST_NOTE : AFTER_REPLY_NOTE,
+						editable: true,
+					}),
 	}))
+	const paused = queued.some((row) => row.paused)
 	return {
 		rows: [...steers, ...queued],
-		...(parked ? { hold: holdText(thread) } : {}),
+		...(paused ? { hold: holdText(thread), resumable: true as const } : {}),
 	}
 }

@@ -589,6 +589,7 @@ const OPERATIONS = new Set([
 	'takeQueued',
 	'removeQueued',
 	'sendNow',
+	'resumeQueued',
 	'updateQueued',
 	'approve',
 	'jobs',

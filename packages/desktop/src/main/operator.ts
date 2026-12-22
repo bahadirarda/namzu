@@ -469,6 +469,7 @@ import {
 	type OwnedAttachment,
 	type PendingMessage,
 	TurnLedger,
+	willRun,
 } from './turn-ledger.js'
 import { readUnreadFile, writeUnreadFile } from './unread-file.js'
 import { mcpServerActionName } from './user-mcp-servers.js'
@@ -1313,7 +1314,7 @@ export class Operator {
 	updateBlockers(): UpdateBlocker[] {
 		const found = new Set<UpdateBlocker>()
 		for (const item of this.conversations.values()) {
-			if (item.running || item.admitting || item.queue.length) found.add('turn-running')
+			if (item.running || item.admitting || item.queue.some(willRun)) found.add('turn-running')
 			if (item.permissions.size) found.add('permission-pending')
 		}
 		for (const status of Object.values(this.backgroundWork.snapshot()))
@@ -1327,7 +1328,7 @@ export class Operator {
 		for (const item of this.conversations.values())
 			if (
 				item.view.harness === engine &&
-				(item.running || item.admitting || item.queue.length || item.permissions.size)
+				(item.running || item.admitting || item.queue.some(willRun) || item.permissions.size)
 			)
 				return true
 		return false
@@ -3130,7 +3131,7 @@ export class Operator {
 		this.changingPals.add(id)
 		try {
 			const owned = [...this.conversations.values()].filter((item) => item.view.palId === id)
-			if (owned.some((item) => item.running || item.queue.length || item.permissions.size))
+			if (owned.some((item) => item.running || item.queue.some(willRun) || item.permissions.size))
 				throw new ExpectedHostAnswer('Stop this Pal’s active work before changing it.')
 			for (const item of owned) {
 				const jobs = (await this.jobs(item.view.id)) as JobView[]
@@ -3661,7 +3662,7 @@ export class Operator {
 			[...this.conversations.values()].some(
 				(item) =>
 					item.view.palId === id &&
-					(item.running || item.admitting || item.queue.length || item.permissions.size),
+					(item.running || item.admitting || item.queue.some(willRun) || item.permissions.size),
 			)
 		)
 			throw new ExpectedHostAnswer('Stop this Pal’s active work before stopping its computer.')
@@ -8178,10 +8179,14 @@ export class Operator {
 		if (
 			session.running ||
 			session.admitting ||
-			session.queue.length ||
+			session.queue.some(willRun) ||
 			this.changingPlugins.has(sessionId)
 		)
 			throw new ExpectedHostAnswer('Stop this reply before switching the assistant.')
+		if (session.queue.length)
+			throw new ExpectedHostAnswer(
+				'Send or remove the waiting messages before you switch the assistant.',
+			)
 		this.changingPlugins.add(sessionId)
 		session.selectionRevision = (session.selectionRevision ?? 0) + 1
 		session.selectionPending = true
@@ -9311,7 +9316,7 @@ export class Operator {
 			admitting?: unknown
 			queue: readonly unknown[]
 			permissions: ReadonlyMap<unknown, unknown>
-		}) => s.running || !!s.admitting || s.queue.length > 0 || s.permissions.size > 0
+		}) => s.running || !!s.admitting || s.queue.some(willRun) || s.permissions.size > 0
 		const sessions = [...this.conversations.values()]
 		if (sessions.some((s) => !s.view.palId && live(s))) found.push('a reply or a question')
 		if (sessions.some((s) => s.view.palId && live(s))) found.push('a Pal’s turn')
@@ -9363,7 +9368,7 @@ export class Operator {
 				options.force !== true &&
 				((await this.threadsNow(project)) > 0 ||
 					sessions.some(
-						(s) => s.running || !!s.admitting || s.permissions.size > 0 || s.queue.length,
+						(s) => s.running || !!s.admitting || s.permissions.size > 0 || s.queue.some(willRun),
 					))
 			) {
 				skipped++
@@ -10479,7 +10484,10 @@ export class Operator {
 				: {}),
 		}
 		if (session.running) {
-			if (session.queue.length >= 20) throw new ExpectedHostAnswer('The message queue is full.')
+			if (session.queue.length >= 20)
+				throw new ExpectedHostAnswer(
+					'The message queue is full. Send or remove a waiting message first.',
+				)
 			for (const file of files) {
 				file.draft = false
 				file.ownerId = sessionId
@@ -11799,6 +11807,11 @@ export class Operator {
 				prompt: item.prompt,
 				...(item.files.length ? { attachments: item.files.map((file) => ({ ...file.view })) } : {}),
 				...item.options,
+				...(item.uncertainLiveInput
+					? { uncertain: true as const }
+					: willRun(item)
+						? {}
+						: { paused: true as const }),
 			})),
 			...(error ? { error } : {}),
 			...(clearError ? { clearError } : {}),
@@ -11812,7 +11825,7 @@ export class Operator {
 		const pending = this.modeChanges.get(session)
 		if (pending) {
 			void pending.then(() => {
-				if (!session.running && !session.admitting && session.queue.length === 0)
+				if (!session.running && !session.admitting && !session.queue.some(willRun))
 					this.startWorkflowWake(session, runId)
 				else {
 					const held = this.workflowEndedWhileBusy.get(session.view.id) ?? new Set<string>()
@@ -11852,7 +11865,7 @@ export class Operator {
 		return this.options.threadNews ?? this.ownThreadNews
 	}
 	private idleForWake(session: Conversation): boolean {
-		return !this.closing && !session.running && !session.admitting && session.queue.length === 0
+		return !this.closing && !session.running && !session.admitting && !session.queue.some(willRun)
 	}
 	/** Says in the chat what its threads did, where no reply will. */
 	private writeThreadLines(session: Conversation, news: readonly ThreadNews[]): void {
@@ -11931,7 +11944,7 @@ export class Operator {
 		const pending = this.modeChanges.get(session)
 		if (pending) {
 			void pending.then(() => {
-				if (!session.running && !session.admitting && session.queue.length === 0)
+				if (!session.running && !session.admitting && !session.queue.some(willRun))
 					this.startWorkWake(session)
 			})
 			return
@@ -11975,6 +11988,22 @@ export class Operator {
 		}
 		session.providerSelection = missing
 		session.missingModel = undefined
+	}
+	/** The mode the composer shows for this conversation: what a message released by hand runs under. */
+	private chosenMode(session: Conversation): NonNullable<DesktopSendOptions['permissionMode']> {
+		return (
+			session.draftSettings?.options?.permissionMode ?? (session.view.palId ? 'auto' : 'prompt')
+		)
+	}
+	/** Starts a message taken from the queue. A parked one follows the mode chosen now. */
+	private startQueued(session: Conversation, row: TurnLedger['queue'][number]): void {
+		const { state, ...item } = row
+		if (state !== 'waiting' && !session.computerSession)
+			item.options = {
+				...resolveComposerSendOptions(item.options, session.view.palId),
+				permissionMode: this.chosenMode(session),
+			}
+		this.startRun(session, item)
 	}
 	private startRun(session: Conversation, item: PendingMessage, point?: LiveScreenPoint): void {
 		session.executionRevision = (session.executionRevision ?? 0) + 1
@@ -12373,6 +12402,7 @@ export class Operator {
 			if (liveStatusUnknown) completed = false
 			// "Send now" stopped the reply to run what was waiting: keep its steers as queued rows, not as a draft.
 			const released = session.turn.sendNowRelease === true && !liveStatusUnknown && !this.closing
+			const releaseTarget = session.turn.releaseTarget
 			// A stop of all computer use during the reads below takes this back.
 			const halts = session.turn.halts
 			// What arrived before the reply ended may have gone with it; what arrives later did not.
@@ -12386,10 +12416,11 @@ export class Operator {
 			// A turn nobody typed carries the news too: once it ends, its lines have been read.
 			if (wake && !untold && this.threadLines().take(session.view.id).length > 0)
 				this.emitThreadLines(session)
-			session.turn.setSendNowRelease(false)
 			session.turn.clearReceipts()
 			const settlement = Symbol('prompt settlement')
 			session.turn.endTurn(settlement, session.projection.stopReason)
+			// After the end of the turn: the stop of a "Send now" parks nothing.
+			session.turn.setSendNowRelease(false)
 			this.emit({ kind: 'permission-cleared', sessionId: session.view.id })
 			this.showAfterTurn(session)
 			// The reads are independent of each other, so the conversation waits for the slowest of
@@ -12401,6 +12432,11 @@ export class Operator {
 					this.refreshUndoQuietly(session),
 					this.readTasksSnapshot(session, true),
 				])
+			// Only a reply that ended well, or a "Send now", goes on by itself. Otherwise what waits
+			// stays until the person runs it.
+			const goesOn = () =>
+				(completed && !session.turn.stopRequested) || (released && session.turn.halts === halts)
+			if (!goesOn()) session.turn.park()
 			this.state(
 				session,
 				liveStatusUnknown
@@ -12419,16 +12455,21 @@ export class Operator {
 			if (session.turn.releaseAdmission(settlement)) {
 				// Release and hand off in one synchronous span; new admission cannot
 				// race the previous run's status read or consume its authored queue.
+				const go = goesOn()
 				if (
-					((completed && !session.turn.stopRequested) ||
-						(released && session.turn.halts === halts)) &&
+					go &&
 					!session.computerClosing &&
 					!this.restartingProjects.has(session.view.projectId) &&
 					!this.closing &&
 					(!session.view.palId || !this.changingPals.has(session.view.palId))
 				) {
-					const next = session.turn.takeNextQueued()
-					if (next) this.startRun(session, next)
+					const next = session.turn.takeNextQueued(released ? releaseTarget : undefined)
+					// "Send now" named a message that is gone: nothing else was asked to start.
+					if (!next && released && releaseTarget !== undefined) {
+						session.turn.park()
+						this.state(session)
+					}
+					if (next) this.startQueued(session, next)
 					else {
 						const held = this.workflowEndedWhileBusy.get(session.view.id)
 						const runId = held?.values().next().value
@@ -12449,6 +12490,9 @@ export class Operator {
 							}
 						}
 					}
+				} else if (go) {
+					session.turn.park()
+					this.state(session)
 				} else if (!(completed && !session.turn.stopRequested)) {
 					// Stopped or failed: nothing is woken for what waits, so it is written down.
 					const held = this.heldThreadNews.get(session.view.id)
@@ -12536,6 +12580,8 @@ export class Operator {
 		const session = this.session(sessionId)
 		// Written before the request goes, so a stop the engine answers before this call returns is
 		// still known to have been asked for.
+		// A Stop pressed after "Send now" wins: the message it was to start stays waiting.
+		if (!options?.keepCommands) session.turn.setSendNowRelease(false)
 		session.turn.noteStopRequest()
 		// Fence admission and close approval cards before awaiting the engine.
 		this.withdrawPermissions(session)
@@ -12562,6 +12608,7 @@ export class Operator {
 		const session = this.conversations.get(sessionId)
 		session?.turn.halt()
 		session?.preparing?.stop()
+		if (session?.queue.length) this.state(session)
 		// It is a Stop for this conversation's threads too: what one ends with afterwards is written down
 		// as a line, and no reply is started for it until the person writes again.
 		this.personWrote.delete(sessionId)
@@ -12574,9 +12621,10 @@ export class Operator {
 		this.emit({ kind: 'permission-cleared', sessionId: session.view.id })
 	}
 	/**
-	 * Runs a waiting message now. While a reply runs it is stopped and the message starts in its place;
-	 * a message sent into the reply that had not arrived yet starts the same way. After a stopped or
-	 * failed reply it simply starts. Without an id the oldest waiting message goes first.
+	 * Runs one waiting message now. While a reply runs it is handed to that reply, or the reply is
+	 * stopped and the message starts in its place; a message sent into the reply that had not arrived
+	 * yet starts the same way. After a stopped or failed reply it simply starts. Without an id the
+	 * oldest one goes. No other parked message goes with it.
 	 * This is not a Stop: a command the reply was running moves to the background and carries on.
 	 */
 	async sendNow(sessionId: string, itemId?: string): Promise<void> {
@@ -12590,9 +12638,13 @@ export class Operator {
 				session.running
 			)
 				return
-			const index = session.queue.findIndex((item) => item.id === itemId)
-			if (index < 0 && !session.turn.liveInputs.has(itemId))
+			const row = session.queue.find((item) => item.id === itemId)
+			if (!row && !session.turn.liveInputs.has(itemId))
 				throw new ExpectedHostAnswer('This message has already started or was removed.')
+			if (row?.uncertainLiveInput)
+				throw new ExpectedHostAnswer(
+					'Delivery of this message is not confirmed. Put it back in the box to send it again.',
+				)
 		}
 		const halts = session.turn.halts
 		// "Send now" is not a Stop of the message being made ready: that one goes to the engine first.
@@ -12603,8 +12655,9 @@ export class Operator {
 			if (preparing.stopAsked || session.turn.stopRequested) return
 			if (!handedOver && session.running) return
 		}
+		const chosen = () => this.sendNowChoice(session, itemId)
 		if (session.running) {
-			const taking = this.takeIntoReply(session, itemId)
+			const taking = this.takeIntoReply(session, chosen()?.id)
 			session.takingInCall = taking
 			try {
 				if (await taking) return
@@ -12614,23 +12667,16 @@ export class Operator {
 			// All computer use was stopped while this waited: the message stays queued.
 			if (session.turn.halts !== halts) return
 		}
-		if (itemId !== undefined) {
-			const index = session.queue.findIndex((item) => item.id === itemId)
-			if (index > 0) {
-				session.turn.prioritizeQueued(index)
-			}
-		}
 		if (!session.running) {
-			const next = session.queue[0]
-			if (!next || next.uncertainLiveInput)
-				throw new ExpectedHostAnswer('This message has already started or was removed.')
+			const next = chosen()
+			if (!next) throw new ExpectedHostAnswer('This message has already started or was removed.')
 			this.assertPalAdmission(session.view.palId)
-			session.turn.removeQueued(0)
-			this.startRun(session, next)
+			const row = session.turn.takeNextQueued(next.id)
+			if (row) this.startQueued(session, row)
 			return
 		}
 		if (!session.queue.length && !session.turn.liveInputs.size) return
-		session.turn.setSendNowRelease(true)
+		session.turn.setSendNowRelease(true, chosen()?.id)
 		this.state(session)
 		try {
 			await this.cancel(sessionId, { keepCommands: true })
@@ -12639,10 +12685,36 @@ export class Operator {
 			throw error
 		}
 	}
+	/** The queued message "Send now" means: the one named, or the oldest, a waiting one before a parked one. */
+	private sendNowChoice(session: Conversation, itemId?: string) {
+		if (itemId !== undefined) return session.queue.find((item) => item.id === itemId)
+		const sendable = session.queue.filter((item) => !item.uncertainLiveInput)
+		return sendable.find(willRun) ?? sendable[0]
+	}
+	/** Releases the parked messages: they run in order, after the reply that runs now if there is one. */
+	async resumeQueued(sessionId: string): Promise<void> {
+		const session = this.session(sessionId)
+		// A reply that is still stopping or being closed would park them again as it ends.
+		if (session.runSettled && (session.turn.stopRequested || !session.running))
+			await session.runSettled
+		if (this.conversations.get(sessionId) !== session) return
+		if (session.admitting && !session.running)
+			throw new ExpectedHostAnswer('Wait for this conversation’s admission to finish.')
+		if (!session.running) {
+			this.assertFolderPresent(session.view.projectId)
+			this.assertPalAdmission(session.view.palId)
+		}
+		session.turn.resume(this.chosenMode(session))
+		if (!session.running) {
+			const next = session.turn.takeNextQueued()
+			if (next) this.startQueued(session, next)
+		}
+		this.state(session)
+	}
 	/**
-	 * Hands a waiting message, and every one queued ahead of it, to the running reply at its next step
-	 * without stopping it. False when the engine cannot take messages into a running reply, or a message
-	 * carries files: the caller then stops the reply and runs the message instead.
+	 * Hands one waiting message to the running reply at its next step without stopping it. False when
+	 * the engine cannot take messages into a running reply, or the message carries files: the caller
+	 * then stops the reply and runs the message instead.
 	 */
 	private async takeIntoReply(session: Conversation, itemId?: string): Promise<boolean> {
 		if (
@@ -12653,42 +12725,32 @@ export class Operator {
 			!session.client.supportsLiveInput()
 		)
 			return false
-		const last =
-			itemId === undefined
-				? session.queue.length - 1
-				: session.queue.findIndex((item) => item.id === itemId)
-		if (last < 0) return false
-		const carried = session.queue.slice(0, last + 1)
-		if (carried.some((item) => item.files.length > 0 || item.uncertainLiveInput)) return false
+		const item = session.queue.find((row) => row.id === itemId)
+		if (!item || item.files.length > 0 || item.uncertainLiveInput) return false
 		const status = await this.liveInputStatus(session, session.client, session.runtimeSessionId)
 		if (!status.available || !status.scopeId || !session.running) return false
-		session.turn.markTakingIn(carried, true)
+		// Removed or taken while the engine was asked.
+		if (!session.queue.some((queued) => queued.id === item.id)) return true
+		session.turn.markTakingIn([item], true)
 		try {
-			for (const item of carried) {
-				if (!session.queue.some((queued) => queued.id === item.id)) continue
-				let result: 'accepted' | 'queued'
-				try {
-					result = await this.sendCurrent(session.view.id, item.prompt, item.options, item.id)
-				} catch (error) {
-					// A message the reply never received is still waiting in its place, so the failure
-					// is only reported; the reply ending meanwhile is not a failure of the message.
-					if (!session.running && session.queue.some((queued) => queued.id === item.id))
-						return false
-					throw error
-				}
-				if (result === 'queued') return false
+			let result: 'accepted' | 'queued'
+			try {
+				result = await this.sendCurrent(session.view.id, item.prompt, item.options, item.id)
+			} catch (error) {
+				// A message the reply never received is still waiting in its place, so the failure
+				// is only reported; the reply ending meanwhile is not a failure of the message.
+				if (!session.running && session.queue.some((queued) => queued.id === item.id)) return false
+				throw error
 			}
-			return true
+			return result !== 'queued'
 		} finally {
-			session.turn.markTakingIn(carried, false)
+			session.turn.markTakingIn([item], false)
 		}
 	}
 	takeQueued(sessionId: string, itemId?: string): string | null {
 		const session = this.session(sessionId)
 		if (session.draft.length > 0 || this.attachments(sessionId).length > 0)
-			throw new ExpectedHostAnswer(
-				'Send or clear your current draft before editing a queued message.',
-			)
+			throw new ExpectedHostAnswer('Send or clear the message box first, then try again.')
 		const index =
 			itemId === undefined
 				? session.queue.length - 1
@@ -12700,9 +12762,12 @@ export class Operator {
 		}
 		const prompt = session.queue[index]?.prompt ?? null
 		if (prompt !== null) this.saveDraft(sessionId, prompt)
+		const row = session.queue[index]
+		const options = resolveComposerSendOptions(row?.options, session.view.palId)
 		this.saveDraftSettings(sessionId, {
 			...this.draftSettings(sessionId),
-			options: resolveComposerSendOptions(session.queue[index]?.options, session.view.palId),
+			// A parked message does not bring back the mode it was written under: the box keeps its own.
+			options: willRun(row) ? options : { ...options, permissionMode: this.chosenMode(session) },
 		})
 		for (const file of session.queue[index]?.files ?? []) {
 			file.draft = true
@@ -13185,7 +13250,7 @@ export class Operator {
 				(!session.view.harness || session.view.harness === 'namzu') &&
 				!this.closing
 			) {
-				if (!session.running && !session.admitting && session.queue.length === 0)
+				if (!session.running && !session.admitting && !session.queue.some(willRun))
 					this.startWorkflowWake(session, notice.runId)
 				else {
 					// A run that ends in the tail of a turn is announced before that turn's reply
@@ -13210,7 +13275,7 @@ export class Operator {
 				!this.closing
 			) {
 				if (notice.news) this.threadNewsArrived(session, notice.news)
-				else if (!session.running && !session.admitting && session.queue.length === 0)
+				else if (!session.running && !session.admitting && !session.queue.some(willRun))
 					this.startWorkWake(session)
 				else this.workEndedWhileBusy.add(session.view.id)
 			}

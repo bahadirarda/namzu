@@ -7439,6 +7439,10 @@ export function App({
 		onSendNow: (id) => void act(() => api.sendNow?.(sessionId, id) ?? Promise.resolve()),
 		onSave: (id, text) => act(() => api.updateQueued?.(sessionId, id, text) ?? Promise.resolve()),
 		onRemove: (id) => void act(() => api.removeQueued(sessionId, id)),
+		...(sessionId && api.resumeQueued
+			? { onResume: () => void act(() => api.resumeQueued?.(sessionId) ?? Promise.resolve()) }
+			: {}),
+		onRecover: (id) => void act(() => editQueued(id)),
 		...(sessionId ? { onSendAgain: (id: string) => void act(() => sendAgain(id)) } : {}),
 		onPutBack: (id) => putBack(id),
 	}
@@ -7465,7 +7469,10 @@ export function App({
 							...savedSettings.get(target),
 							options: {
 								effort: item.effort,
-								permissionMode: item.permissionMode ?? (pal ? 'auto' : 'prompt'),
+								// A parked message does not bring back the mode it was written under.
+								permissionMode: item.paused
+									? savedSettings.get(target).options?.permissionMode
+									: (item.permissionMode ?? (pal ? 'auto' : 'prompt')),
 							},
 						})
 				}

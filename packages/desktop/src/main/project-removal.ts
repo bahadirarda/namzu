@@ -1,5 +1,6 @@
 import type { ProjectUntrust } from '../shared/protocol.js'
 import type { DesktopConversationSnapshot } from './desktop-conversation-store.js'
+import { willRun } from './turn-ledger.js'
 
 /** The slice of a live conversation that decides whether its project may be taken away. */
 export interface RemovalProbe {
@@ -18,7 +19,7 @@ export function projectBusyReason(
 	changingPlugins: { has(id: string): boolean },
 ): string | undefined {
 	for (const item of conversations) {
-		if (item.running || item.admitting || item.queue.length || item.permissions.size)
+		if (item.running || item.admitting || item.queue.some(willRun) || item.permissions.size)
 			return `A reply is still running in ${projectName}. Stop it or wait for it to finish, then remove the project.`
 		if (item.reattaching || item.selectionPending || changingPlugins.has(item.view.id))
 			return `${projectName} is still changing. Wait a moment, then remove the project.`

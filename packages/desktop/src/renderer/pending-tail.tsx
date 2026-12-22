@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { AttachmentList } from './attachment-list.js'
 import { Message, MessageContent } from './message.js'
 import type { PendingMessages, PendingRow } from './pending-messages.js'
-import { NOT_SENT_NOTE, UNCONFIRMED_NOTE, WAITING_NOTE } from './pending-messages.js'
+import { NOT_SENT_NOTE, UNCONFIRMED_NOTE } from './pending-messages.js'
 import { PersonText } from './person-text.js'
 import { Button } from './ui/button.js'
 import { WorkMark } from './work-mark.js'
@@ -16,6 +16,10 @@ export interface PendingActions {
 	/** For a message that was not sent: send it, or move it back into the box. */
 	onSendAgain?: (id: string) => void
 	onPutBack?: (id: string) => void
+	/** Release every parked message. Absent in an older shell. */
+	onResume?: () => void
+	/** For a message that cannot be sent as it is: take its words back into the box. */
+	onRecover?: (id: string) => void
 	/** The shell cannot take a waiting message in now from here. */
 	canSendNow: boolean
 	disabled?: boolean
@@ -66,7 +70,12 @@ function Editor({
 
 /** The note says something the person has to know only when delivery is unsure or the message is parked. */
 function showsNote(row: PendingRow): boolean {
-	return row.note === UNCONFIRMED_NOTE || row.note === WAITING_NOTE || row.note === NOT_SENT_NOTE
+	return (
+		row.paused === true ||
+		row.recover === true ||
+		row.note === UNCONFIRMED_NOTE ||
+		row.note === NOT_SENT_NOTE
+	)
 }
 
 /**
@@ -85,7 +94,7 @@ export function PendingTail({
 	editing: string | null
 	onEditingChange: (id: string | null) => void
 }) {
-	const { rows, hold } = pending
+	const { rows, hold, resumable } = pending
 	// A message that left while it was being edited leaves its editor with it.
 	useEffect(() => {
 		if (editing !== null && !rows.some((row) => row.id === editing && row.editable))
@@ -96,16 +105,20 @@ export function PendingTail({
 		<section className="pending-tail" aria-label="Messages waiting to be read" data-pending-tail>
 			{rows.map((row) => {
 				const editingRow = editing === row.id && row.editable
-				const sendNow = actions.canSendNow && row.kind === 'queued'
+				const sendNow = actions.canSendNow && row.kind === 'queued' && !row.recover
 				const notSent = row.kind === 'not-sent'
 				// A message already going into the reply has nothing to press: no empty row under it.
 				const actionRow = showsNote(row) || sendNow || row.editable
+				const title =
+					row.recover && row.note === UNCONFIRMED_NOTE
+						? 'It may already have reached Namzu. Check the answer before you send it again.'
+						: row.note
 				return (
 					<Message
 						key={row.id}
 						from="user"
 						className="message user pending-message"
-						title={row.note}
+						title={title}
 						data-pending-message-id={row.id}
 						data-pending-kind={row.kind}
 						data-editing={editingRow || undefined}
@@ -167,34 +180,59 @@ export function PendingTail({
 										Put back in the box
 									</Button>
 								)}
+								{row.recover && actions.onRecover && (
+									<Button
+										variant="ghost-muted"
+										size="xs"
+										aria-label={`Put back in the box: ${row.text.slice(0, 40)}`}
+										disabled={actions.disabled}
+										onClick={() => actions.onRecover?.(row.id)}
+									>
+										Put back in the box
+									</Button>
+								)}
 								{row.editable && (
-									<>
-										<Button
-											variant="ghost-muted"
-											size="xs"
-											aria-label={`Edit: ${row.text.slice(0, 40)}`}
-											disabled={actions.disabled}
-											onClick={() => onEditingChange(row.id)}
-										>
-											Edit
-										</Button>
-										<Button
-											variant="ghost-muted"
-											size="xs"
-											aria-label={`Remove: ${row.text.slice(0, 40)}`}
-											disabled={actions.disabled}
-											onClick={() => actions.onRemove(row.id)}
-										>
-											Remove
-										</Button>
-									</>
+									<Button
+										variant="ghost-muted"
+										size="xs"
+										aria-label={`Edit: ${row.text.slice(0, 40)}`}
+										disabled={actions.disabled}
+										onClick={() => onEditingChange(row.id)}
+									>
+										Edit
+									</Button>
+								)}
+								{(row.editable || row.recover) && (
+									<Button
+										variant="ghost-muted"
+										size="xs"
+										aria-label={`Remove: ${row.text.slice(0, 40)}`}
+										disabled={actions.disabled}
+										onClick={() => actions.onRemove(row.id)}
+									>
+										Remove
+									</Button>
 								)}
 							</div>
 						)}
 					</Message>
 				)
 			})}
-			{hold && <p className="pending-hold">{hold}</p>}
+			{hold && (
+				<p className="pending-hold">
+					<span>{hold}</span>
+					{resumable && actions.onResume && (
+						<Button
+							variant="ghost-muted"
+							size="xs"
+							disabled={actions.disabled}
+							onClick={actions.onResume}
+						>
+							Resume
+						</Button>
+					)}
+				</p>
+			)}
 			{rows.some((row) => row.kind === 'sending') && (
 				<output className="working" aria-live="polite">
 					<WorkMark />

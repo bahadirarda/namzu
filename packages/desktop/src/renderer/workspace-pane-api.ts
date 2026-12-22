@@ -409,6 +409,12 @@ export function createWorkspacePaneApi(
 						invoke(() => base.sendNow?.(owner, itemId) ?? Promise.resolve(), [owner]),
 				}
 			: {}),
+		...(base.resumeQueued
+			? {
+					resumeQueued: (owner: string) =>
+						invoke(() => base.resumeQueued?.(owner) ?? Promise.resolve(), [owner]),
+				}
+			: {}),
 		respondPermission: (owner, request, response) =>
 			invoke(() => base.respondPermission(owner, request, response), [owner]),
 		...(base.allowPermissionFolder
