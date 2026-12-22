@@ -12458,7 +12458,7 @@ function AppBody({
 		(turnId: TurnId, request: PlanApprovalRequest, signal?: AbortSignal) =>
 			new Promise<PlanApprovalAnswer>((resolve) => {
 				if (signal?.aborted) {
-					resolve({ kind: 'keep-planning' })
+					resolve({ kind: 'keep-planning', undecided: true })
 					return
 				}
 				closeLiveReply()
@@ -12475,7 +12475,7 @@ function AppBody({
 					})
 					if (answer.kind === 'new-session') {
 						void startFreshConversation(true, { request, mode: answer.mode, turnId, signal }).then(
-							(started) => resolve(started ? answer : { kind: 'keep-planning' }),
+							(started) => resolve(started ? answer : { kind: 'keep-planning', undecided: true }),
 						)
 						return
 					}
@@ -12508,7 +12508,7 @@ function AppBody({
 					autoAvailable: session?.hasProvider === true && permissionAvailability().auto,
 				}
 				const entry = { request: shown, resolve: finish }
-				const onAbort = () => finish({ kind: 'keep-planning' })
+				const onAbort = () => finish({ kind: 'keep-planning', undecided: true })
 				signal?.addEventListener('abort', onAbort, { once: true })
 				setPlanPrompt(entry)
 				announceApproval()

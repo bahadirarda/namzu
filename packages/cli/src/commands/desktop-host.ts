@@ -520,6 +520,8 @@ interface HistoryToolView {
 	status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'skipped'
 	presentation?: ToolCallView
 	facts?: ToolFacts
+	/** What a question call asked, when it left no record of the answers. */
+	asked?: { question: string; header?: string }[]
 	attachments?: Extract<SessionRecord, { type: 'tool_completed' }>['attachments']
 	durationMs?: number
 	detailUnavailable?: true
@@ -556,6 +558,30 @@ const historyId = (value: unknown): value is string =>
 	value.length > 0 &&
 	Buffer.byteLength(value) <= 512 &&
 	[...value].every((char) => char.charCodeAt(0) >= 32)
+
+/**
+ * The calls that hold what the person answered or approved. They stay in the history however much
+ * work came after them, so the record can be read again.
+ */
+const DECISION_TOOLS: ReadonlySet<string> = new Set(['ask_user_question', 'exit_plan_mode'])
+const MAX_OLDER_DECISIONS = 50
+
+/** What a question call asked, from its input in either of the shapes the tool accepts. */
+function askedQuestions(input: unknown): { question: string; header?: string }[] | undefined {
+	if (!input || typeof input !== 'object') return undefined
+	const list = (input as { questions?: unknown }).questions
+	const asked = (Array.isArray(list) ? list : [input]).slice(0, 8).flatMap((entry) => {
+		const item = entry as { question?: unknown; header?: unknown } | null
+		if (typeof item?.question !== 'string' || !item.question.trim()) return []
+		return [
+			{
+				question: item.question.slice(0, 2000),
+				...(typeof item.header === 'string' ? { header: item.header.slice(0, 120) } : {}),
+			},
+		]
+	})
+	return asked.length ? asked : undefined
+}
 
 interface HostedHistoryActivity {
 	id: string
@@ -896,6 +922,8 @@ function historyWork(
 	// Select only a bounded set of latest identities before collecting their boundaries.
 	const wanted = new Set<string>()
 	const hostedWanted = new Set<string>()
+	const olderDecisions = new Set<string>()
+	let full = false
 	for (let index = records.length - 1; index >= 0; index--) {
 		const record = records[index]
 		if (!record) continue
@@ -918,12 +946,16 @@ function historyWork(
 			key = JSON.stringify([record.turnId, record.iteration, hosted.id])
 			selected = hostedWanted
 		} else continue
-		if (selected.has(key)) continue
-		if (wanted.size + hostedWanted.size >= 100) {
+		if (selected.has(key) || olderDecisions.has(key)) continue
+		if (!full && wanted.size + hostedWanted.size >= 100) {
 			partial = true
-			break
+			full = true
 		}
-		selected.add(key)
+		if (!full) selected.add(key)
+		else if (record.type !== 'hosted_tool' && DECISION_TOOLS.has(record.toolName)) {
+			olderDecisions.add(key)
+			if (olderDecisions.size >= MAX_OLDER_DECISIONS) break
+		}
 	}
 	const calls = new Map<
 		string,
@@ -932,13 +964,14 @@ function historyWork(
 			startedAt?: number
 			name: string
 			ambiguous: boolean
+			input?: unknown
 			latest: Extract<SessionRecord, { type: 'tool_executing' | 'tool_completed' }>
 		}
 	>()
 	for (const record of records) {
 		if (record.type !== 'tool_executing' && record.type !== 'tool_completed') continue
 		const key = JSON.stringify([record.turnId, record.toolUseId])
-		if (!wanted.has(key)) continue
+		if (!wanted.has(key) && !olderDecisions.has(key)) continue
 		const previous = calls.get(key)
 		calls.set(key, {
 			firstOrder: previous?.firstOrder ?? record.seq,
@@ -946,6 +979,7 @@ function historyWork(
 				previous?.startedAt ?? (record.type === 'tool_executing' ? recordedAt(record) : undefined),
 			name: record.toolName,
 			ambiguous: Boolean(previous && (previous.ambiguous || previous.name !== record.toolName)),
+			input: record.type === 'tool_executing' ? record.input : previous?.input,
 			latest: record,
 		})
 	}
@@ -959,7 +993,8 @@ function historyWork(
 	const compacted = records.filter((record) => record.type === 'compaction')
 	let presentationBytes = 0
 	const tools: HistoryToolView[] = []
-	for (const call of [...calls.values()].sort((a, b) => a.firstOrder - b.firstOrder)) {
+	const decisions: HistoryToolView[] = []
+	for (const [key, call] of [...calls].sort(([, a], [, b]) => a.firstOrder - b.firstOrder)) {
 		const latest = call.latest
 		const turn = turns.get(latest.turnId)
 		if (
@@ -967,7 +1002,9 @@ function historyWork(
 			!historyId(call.name) ||
 			!turn ||
 			call.firstOrder <= turn.order ||
-			compacted.some((record) => call.firstOrder <= record.replacesSeqRange[1])
+			// A decision whose turn is still shown is kept through a shortening.
+			(!DECISION_TOOLS.has(call.name) &&
+				compacted.some((record) => call.firstOrder <= record.replacesSeqRange[1]))
 		) {
 			partial = true
 			continue
@@ -1031,7 +1068,11 @@ function historyWork(
 			}
 		}
 		if (!presentation && !neverLabelled) partial = true
-		tools.push({
+		const asked =
+			call.name === 'ask_user_question' && facts?.kind !== 'questions'
+				? askedQuestions(call.input)
+				: undefined
+		;(olderDecisions.has(key) ? decisions : tools).push({
 			turnId: latest.turnId,
 			toolUseId: latest.toolUseId,
 			name: call.name,
@@ -1039,6 +1080,7 @@ function historyWork(
 			status,
 			...(presentation ? { presentation } : { detailUnavailable: true as const }),
 			...(facts ? { facts } : {}),
+			...(asked ? { asked } : {}),
 			...(latest.type === 'tool_completed' && !latest.skipped && latest.toolName !== 'computer_use'
 				? { attachments: admitToolImageReferences(latest.attachments) }
 				: {}),
@@ -1131,6 +1173,8 @@ function historyWork(
 		messages: anchors.filter((anchor) => accepted.has(anchor.turnId)),
 		turns: selectedTurns,
 		tools,
+		// A field of its own: an application that predates it refuses a longer `tools` list.
+		...(decisions.length ? { decisions } : {}),
 		...(shortenings.length ? { shortenings } : {}),
 	}
 }

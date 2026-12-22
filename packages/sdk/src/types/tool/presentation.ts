@@ -257,8 +257,12 @@ export type ToolFacts =
 			 * reads the person's words back out of the model's receipt.
 			 */
 			readonly kind: 'questions'
-			/** `discussed`: the person set the questions aside to talk them over; nothing was answered. */
-			readonly outcome: 'answered' | 'discussed'
+			/**
+			 * `discussed`: the person set the questions aside to talk them over.
+			 * `unanswered`: they were put to the person and closed without an answer (skipped,
+			 * declined, or withdrawn). Only `answered` carries answers.
+			 */
+			readonly outcome: 'answered' | 'discussed' | 'unanswered'
 			readonly questions: readonly {
 				readonly question: string
 				/** The short label a batch answer is keyed by. */
@@ -271,6 +275,25 @@ export type ToolFacts =
 				readonly freeText?: string
 				readonly answered: boolean
 			}[]
+	  }
+	| {
+			/**
+			 * What the person decided about a plan they were shown, kept so a host can show it again
+			 * later. A record only: nothing may read a permission mode back from it.
+			 */
+			readonly kind: 'plan'
+			/** `handed-over`: approved, to be carried out in a separate conversation. */
+			readonly decision: 'approved' | 'kept-planning' | 'handed-over'
+			/** The text they decided on, as it stood then, never the plan file as it is now. */
+			readonly plan: string
+			/** `plan` was too long to keep whole. */
+			readonly clipped?: true
+			/** SHA-256, in hex, of the whole text they decided on. */
+			readonly revision: string
+			/** The permission mode they picked with an approval. */
+			readonly mode?: string
+			/** Words they typed with the decision. */
+			readonly feedback?: string
 	  }
 	| {
 			readonly kind: 'failure'

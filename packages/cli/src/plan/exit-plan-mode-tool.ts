@@ -1,4 +1,12 @@
-import { type ToolDefinition, defineTool, mcpJsonSchemaToZod } from '@namzu/sdk'
+import { createHash } from 'node:crypto'
+
+import {
+	type ToolDefinition,
+	type ToolFacts,
+	admitToolFacts,
+	defineTool,
+	mcpJsonSchemaToZod,
+} from '@namzu/sdk'
 
 import { permissionModeLabel } from '../permissions/mode.js'
 import type { PermissionMode } from '../permissions/mode.js'
@@ -38,6 +46,31 @@ export function approvedPlanText(
 }
 
 /**
+ * The read-only receipt of what the person decided, with the text they decided on. It is kept with
+ * the call so the plan can be read again after the plan file has moved on.
+ */
+function planReceipt(
+	plan: string,
+	answer: PlanApprovalAnswer,
+): { facts: ToolFacts } | Record<string, never> {
+	if (answer.kind === 'keep-planning' && answer.undecided) return {}
+	const facts = admitToolFacts({
+		kind: 'plan',
+		decision:
+			answer.kind === 'approve'
+				? 'approved'
+				: answer.kind === 'new-session'
+					? 'handed-over'
+					: 'kept-planning',
+		plan,
+		revision: createHash('sha256').update(plan).digest('hex'),
+		...(answer.kind === 'keep-planning' ? {} : { mode: answer.mode }),
+		...(answer.kind === 'new-session' || !answer.feedback ? {} : { feedback: answer.feedback }),
+	})
+	return facts ? { facts } : {}
+}
+
+/**
  * `exit_plan_mode`: the model's way to put a finished plan in front of the
  * person. The plan is read from the plan file, not from the call, so what is
  * approved is exactly what is on disk. Mount it only where a person is present.
@@ -67,8 +100,8 @@ export function buildExitPlanModeTool(host: ExitPlanModeHost): ToolDefinition {
 			label: 'Present plan for approval',
 			presentation: 'activity',
 		}),
-		// The transcript already shows the approved plan (the host writes it when the
-		// person approves); the tool's own result is for the model.
+		// The person reads the plan and their decision from the call's facts; the
+		// tool's own result text is for the model.
 		presentResult: (_input, result) => {
 			if (result.success)
 				return {
@@ -116,7 +149,7 @@ export function buildExitPlanModeTool(host: ExitPlanModeHost): ToolDefinition {
 					context.abortSignal,
 				)
 			} catch {
-				answer = { kind: 'keep-planning' }
+				answer = { kind: 'keep-planning', undecided: true }
 			}
 			context.abortSignal?.throwIfAborted()
 			if (answer.kind === 'approve') {
@@ -124,6 +157,7 @@ export function buildExitPlanModeTool(host: ExitPlanModeHost): ToolDefinition {
 					success: true,
 					output: approvedPlanText(answer.plan ?? plan, planPath, answer),
 					data: { outcome: 'approved', mode: answer.mode },
+					...planReceipt(answer.plan ?? plan, answer),
 				}
 			}
 			if (answer.kind === 'new-session') {
@@ -132,6 +166,7 @@ export function buildExitPlanModeTool(host: ExitPlanModeHost): ToolDefinition {
 					output:
 						'The user approved the plan for a separate conversation. End this reply without starting implementation here.',
 					data: { outcome: 'handed-over' },
+					...planReceipt(plan, answer),
 				}
 			}
 			return {
@@ -141,6 +176,7 @@ export function buildExitPlanModeTool(host: ExitPlanModeHost): ToolDefinition {
 					? `The user did not approve the plan and wants you to keep planning. What they said: ${answer.feedback}`
 					: 'The user did not approve the plan yet and has not said what to change. Stay in plan mode and ask what they want different, or refine the plan.',
 				data: { outcome: 'keep-planning' },
+				...planReceipt(answer.plan ?? plan, answer),
 			}
 		},
 	})

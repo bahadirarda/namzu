@@ -473,7 +473,7 @@ function pickedMeanings(answers: readonly ReadAnswer[], batch: boolean): string 
 
 /** What the person answered, as typed fields: the host draws its block from these, not from the receipt text. */
 function questionFacts(
-	outcome: 'answered' | 'discussed',
+	outcome: 'answered' | 'discussed' | 'unanswered',
 	answers: readonly ReadAnswer[],
 ): ToolFacts {
 	return {
@@ -716,6 +716,13 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 				await questionParks.resolve(parkedAt, decision)
 			}
 
+			// Put to the person and closed with no answer: a host still shows what was asked.
+			const unanswered = (outcome: 'discussed' | 'unanswered') =>
+				questionFacts(
+					outcome,
+					items.map((item) => ({ item, selected: [], freeText: '' })),
+				)
+
 			// The no-answer sentinel (explicitly NOT consent — fixes the
 			// "empty answer reads as approval" ambiguity): used for empty
 			// answers, misdirected legacy decisions (e.g. a stale replica
@@ -724,6 +731,7 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 			const noAnswer = {
 				success: true,
 				output: batch ? NO_ANSWER_BATCH_TEXT : NO_ANSWER_TEXT,
+				facts: unanswered('unanswered'),
 				data: batch
 					? {
 							question: first.question,
@@ -735,7 +743,7 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 
 			// Answers that arrive after the call was abandoned have no one to
 			// receive them: the turn that asked has stopped.
-			if (context.abortSignal?.aborted) return gone()
+			if (context.abortSignal?.aborted) return { ...gone(), facts: unanswered('unanswered') }
 
 			if (decision.action === 'abort') {
 				// One decline ends the whole batch: there is no partial refusal.
@@ -743,6 +751,7 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 					success: false,
 					output:
 						'The user declined to answer and asked to stop. Acknowledge briefly and end your turn.',
+					facts: unanswered('unanswered'),
 					data: { question: first.question, answered: false, declined: true },
 				}
 			}
@@ -755,10 +764,7 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 				return {
 					success: false,
 					output: `${batch ? DISCUSS_BATCH_TEXT : DISCUSS_TEXT}\n\nQuestions asked:\n${discussQuestions(items)}`,
-					facts: questionFacts(
-						'discussed',
-						items.map((item) => ({ item, selected: [], freeText: '' })),
-					),
+					facts: unanswered('discussed'),
 					data: {
 						question: first.question,
 						...(batch ? { questions: items.map((i) => i.question) } : {}),

@@ -317,7 +317,8 @@ export function createQuestionRelay(notify: Notify): QuestionRelay {
 		},
 		planApproval(sessionId, turnSignal, applyPermissionMode) {
 			return async (request, signal) => {
-				const keepPlanning = { kind: 'keep-planning' } as const
+				// Closed with nobody deciding: the reply stopped, or the plan went away.
+				const keepPlanning = { kind: 'keep-planning', undecided: true } as const
 				const modes = planApprovalRows(request.bypassAvailable, request.autoAvailable).flatMap(
 					(row) => (row.mode ? [{ mode: row.mode, label: row.label }] : []),
 				)
@@ -345,7 +346,7 @@ export function createQuestionRelay(notify: Notify): QuestionRelay {
 								answer: async (answer) => {
 									if (answering) throw new Error('This plan is already being answered.')
 									if (answer.kind !== 'answer') {
-										finish(keepPlanning)
+										finish({ kind: 'keep-planning', plan: shown })
 										return {}
 									}
 									const entry = answer.answers?.[0]
@@ -354,7 +355,7 @@ export function createQuestionRelay(notify: Notify): QuestionRelay {
 									const [choice] = entry.selectedOptionIds
 									const selected = modes.find(({ mode }) => mode === choice)
 									if (entry.selectedOptionIds.length === 0 && entry.freeText) {
-										finish({ kind: 'keep-planning', feedback: entry.freeText })
+										finish({ kind: 'keep-planning', feedback: entry.freeText, plan: shown })
 										return {}
 									}
 									if (entry.selectedOptionIds.length !== 1 || !selected || entry.freeText)

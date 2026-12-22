@@ -1,4 +1,4 @@
-import type { PlanApprovalFn } from '../plan/approval.js'
+import type { PlanApprovalAnswer, PlanApprovalFn } from '../plan/approval.js'
 import type { QuestionFn } from './agent.js'
 
 /**
@@ -72,6 +72,11 @@ export function planApprovalClosedByMessage(ask: PlanApprovalFn, wake: Wake): Pl
 			wake,
 			signal,
 			(joined) => ask(request, joined),
-			() => ({ kind: 'keep-planning' as const, feedback: PLAN_CLOSED_BY_MESSAGE }),
+			// Not their decision on the plan, so nothing is kept as one.
+			(): PlanApprovalAnswer => ({
+				kind: 'keep-planning',
+				feedback: PLAN_CLOSED_BY_MESSAGE,
+				undecided: true,
+			}),
 		)
 }
