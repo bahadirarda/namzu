@@ -191,7 +191,12 @@ export type LiveInputReply =
 			readonly lost?: string
 	  }
 	| { readonly status: 'refused'; readonly cause: string }
-	| { readonly status: 'uncertain'; readonly cause?: string }
+	| {
+			readonly status: 'uncertain'
+			readonly cause?: string
+			/** For a text that stopped partway: how many of its UTF-16 units went out. */
+			readonly typed?: number
+	  }
 
 /**
  * The window a live text is bound to: the one a live click just went to, and the app the model named

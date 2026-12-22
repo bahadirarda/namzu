@@ -754,6 +754,12 @@ export class ScreenVoiceEvents {
 		return taken !== undefined && taken <= floor
 	}
 
+	/** Whether this command is surely of before the last stop: its own picture is, and since that stop
+	 * the service has planned on a newer one. A command that says no picture time is never taken for it. */
+	datedBeforeStop(id: string): boolean {
+		return this.newestCapture > this.stoppedAt && this.datedNoLaterThan(id, this.stoppedAt)
+	}
+
 	/** Native commands that arrive before the next measured picture are marked `blind`. */
 	awaitPicture(): void {
 		this.blind = true

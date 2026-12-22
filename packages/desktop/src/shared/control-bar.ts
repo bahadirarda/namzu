@@ -42,6 +42,9 @@ export interface ControlBarState {
 	helperNeeded?: number
 	/** The keys that stop from anywhere, while they are registered. */
 	stopKeys?: string
+	/** The live session's watch reads Escape from anywhere, the bar included: one press interrupts and
+	 * two end the session, so the bar leaves the key to it. */
+	escapeWatched?: true
 	/** The voice service is checking an action of the live session before it may run. */
 	checking?: true
 	step?: string

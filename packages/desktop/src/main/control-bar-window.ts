@@ -382,6 +382,8 @@ interface Panel {
 	shared?: ScreenVoice
 	/** Reads the keyboard's Escape count while a live voice session on the screen runs. */
 	escapes?: EscapeStop
+	/** That watch has read the keyboard's count. */
+	escapeWatched?: true
 	question?: { events?: ScreenVoiceEvents; finish(text?: string): void; current(): boolean }
 	live?: LiveScreenSession
 	sharedTaskTarget?: { sessionId: string; current: () => boolean }
@@ -926,6 +928,10 @@ export class ControlBar {
 			if (count !== undefined) {
 				lostBefore = lostNow
 				lostNow = lost
+				if (!p.escapeWatched && this.panel === p && p.shared === shared) {
+					p.escapeWatched = true
+					this.showState(p, p.session.state)
+				}
 			}
 			return count
 		}
@@ -972,6 +978,8 @@ export class ControlBar {
 					p.live?.escape()
 					// What is drawn stays to be read: one Escape may only have closed a menu of theirs.
 					shared.escapePressed(false)
+					// So does a task typed into the bar, which the live session did not start.
+					if (p.session.state.running) p.session.stop()
 					this.forgetWorkTitle(p)
 				},
 				double: () => {
@@ -990,6 +998,7 @@ export class ControlBar {
 		this.voiceEnds++
 		p.escapes?.stop()
 		p.escapes = undefined
+		p.escapeWatched = undefined
 		if (this.panel === p || !this.panel) this.board.clear()
 		if (p.shared?.signaled) this.voiceOperation(p, 'voiceSessionClosed')
 		if (p.shared && this.panel === p) this.clearPresentation(p)
@@ -2111,6 +2120,7 @@ export class ControlBar {
 			...(this.drafts.has(p.projectId) ? { draft: this.drafts.get(p.projectId) } : {}),
 			...(p.helperNeeded ? { helperNeeded: p.helperNeeded } : {}),
 			...(this.options.stopKeys?.() ? { stopKeys: this.options.stopKeys() } : {}),
+			...(p.shared && p.escapeWatched ? { escapeWatched: true as const } : {}),
 			...(status
 				? {
 						step: activityTitle(status),
@@ -2161,20 +2171,15 @@ export class ControlBar {
 		this.dismissReply(p)
 		const reply: NonNullable<Panel['reply']> = { result }
 		p.reply = reply
+		// When it could not load, or its time ran out, the answer is shown in the bar again. One that
+		// was taken back on purpose has already been replaced here.
+		const inline = () => {
+			if (this.panel !== p || p.reply !== reply) return
+			p.reply = undefined
+			this.showState(p, p.session.state)
+		}
 		try {
-			reply.dismiss = showActionReply(
-				text,
-				anchor.point,
-				p.window.getBounds(),
-				() => {
-					if (this.panel !== p || p.reply !== reply) return
-					p.reply = undefined
-					this.showState(p, p.session.state)
-				},
-				() => {
-					if (p.reply === reply) p.reply = { result }
-				},
-			)
+			reply.dismiss = showActionReply(text, anchor.point, p.window.getBounds(), inline, inline)
 			if (!reply.dismiss) p.reply = undefined
 		} catch {
 			// A display or window may have gone away. Leave the answer attached to the bar.
@@ -2183,8 +2188,8 @@ export class ControlBar {
 	}
 
 	private showState(p: Panel, state: ControlBarState) {
-		if (p.shared && (state.error || state.approval || !p.sharedTaskTarget?.current()))
-			p.shared.voiceNote = undefined
+		// A card hides a voice reply without dropping it: it shows once the card is answered.
+		if (p.shared && (state.error || !p.sharedTaskTarget?.current())) p.shared.voiceNote = undefined
 		if (p.reply && p.session.state.result !== p.reply.result) {
 			this.dismissReply(p)
 			p.reply = undefined

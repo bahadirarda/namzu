@@ -263,6 +263,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const [liveQuestion, setLiveQuestion] = useState(false)
 	const asking = !!question.phase || liveQuestion
 	const busy = !!(asking || state?.running || state?.approval)
+	const escapeWatched = state?.escapeWatched === true
 	const continuous = state?.continuous === true
 	const available = !!state && !busy && !sending && !reconnecting
 	const inFlight = useRef(false)
@@ -489,6 +490,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				dispatch({ type: 'toggle' })
 				return
 			}
+			// While a screen is shared the host counts Escape itself, here as anywhere: acting on it here
+			// too would end voice and take the drawings away on one press.
+			if (escapeWatched && voice.sharingScreen) return
 			if (busy) {
 				voice.cancel()
 				api.stop()
@@ -517,6 +521,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		queueVisible,
 		dispatch,
 		reconnecting,
+		escapeWatched,
+		voice.sharingScreen,
 	])
 
 	// The sharing indicator carries the stream state. Keep one stable label

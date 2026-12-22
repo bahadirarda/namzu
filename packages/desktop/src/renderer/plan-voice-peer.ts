@@ -1810,7 +1810,8 @@ export class PlanVoicePeer {
 			// A text command is answered once answers each command: done, certainly not
 			// run, skipped for a stale context, or interrupted.
 			if (status === 'skipped')
-				this.sendResult({ sessionId, commandId, status, code: 'stale_context' }, true)
+				// What the host says of why goes with it, and the keys still held.
+				this.sendResult({ ...result, code: 'stale_context' }, true)
 			else if (status === 'succeeded' || status === 'failed' || byPerson)
 				this.sendResult(result, true)
 			return

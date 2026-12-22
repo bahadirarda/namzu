@@ -1633,6 +1633,13 @@ export class ScreenVoice {
 	}
 	private present(intent: LiveIntent, clickId?: string) {
 		let value = intent
+		// A stop of an earlier reply that arrives late stops and clears nothing that was asked since.
+		const answering = this.answering
+		if (value.kind === 'stop' && answering && this.events?.datedBeforeStop(answering)) {
+			this.claimed = true
+			this.skipCommand(answering)
+			return
+		}
 		this.drawingRevision++
 		const pendingEdit = this.pendingEdit
 		this.pendingEdit = undefined
@@ -3342,6 +3349,7 @@ export class ScreenVoice {
 					epoch,
 					stop,
 					signal,
+					packet.scene,
 				)
 			case 'scroll':
 			case 'click':
@@ -3443,6 +3451,7 @@ export class ScreenVoice {
 		epoch: number,
 		stop: AbortSignal,
 		signal: AbortSignal,
+		scene: number,
 	): Promise<boolean> {
 		const waiting = AbortSignal.any([signal, stop])
 		// An answer before the command has ended would name a command the service has not sent yet.
@@ -3482,6 +3491,11 @@ export class ScreenVoice {
 			return answer('failed', 'execution_failed')
 		}
 		let sent = 0
+		// How much of a text that stopped partway is there, for what the model is told.
+		const partial = (units: number) =>
+			units
+				? `${units} characters of the text went out. Look at the field, and do not send all of it again.`
+				: undefined
 		for (;;) {
 			if (this.closed) return false
 			const stopped = epoch !== this.nativeEpoch || waiting.aborted
@@ -3494,7 +3508,7 @@ export class ScreenVoice {
 			if (piece === DROPPED || this.host.working?.()) {
 				note(sent ? 'Uncertain' : 'Unsent')
 				// Part of the words may be there: said as an interruption, which is not sent again.
-				if (sent) return answer('interrupted', 'user_input')
+				if (sent) return answer('interrupted', 'user_input', partial(sent))
 				if (piece !== DROPPED) {
 					const refusal = nativeRefusal('busy')
 					return answer(refusal.status, refusal.code, refusal.output)
@@ -3504,10 +3518,14 @@ export class ScreenVoice {
 				const [status, code] = nativeStopped(stop)
 				return answer(status, code)
 			}
-			// A later update can show that the words are older than they seemed.
-			if ((this.events?.plannedAt(id) ?? dated) < dated && outdatedNow()) {
+			// A task that ran meanwhile changed the screen, or a later update shows that the words are older
+			// than they seemed.
+			if (
+				scene !== this.sceneRevision ||
+				((this.events?.plannedAt(id) ?? dated) < dated && outdatedNow())
+			) {
 				note(sent ? 'Uncertain' : 'Unsent')
-				if (sent) return answer('interrupted', 'user_input')
+				if (sent) return answer('interrupted', 'user_input', partial(sent))
 				this.waitedOut = true
 				return answer('skipped', 'stale_context')
 			}
@@ -3542,7 +3560,8 @@ export class ScreenVoice {
 				// Some of it is there. The next picture shows what, so nothing invites it a second time.
 				note('Uncertain')
 				if (reply.status === 'refused') this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
-				await answer('interrupted', 'user_input')
+				const went = sent + (reply.status === 'uncertain' ? (reply.typed ?? 0) : 0)
+				await answer('interrupted', 'user_input', partial(went))
 				return false
 			}
 			note('Refused')
@@ -3664,6 +3683,12 @@ export class ScreenVoice {
 			const [status, code] = nativeStopped(stop)
 			return { status, code }
 		}
+		// A task that ran meanwhile changed what this was planned on: a key would reach another window,
+		// and a point other content.
+		if (scene !== this.sceneRevision) {
+			this.noteNative(noted, 'Unsent')
+			return { status: 'skipped', code: 'stale_context' }
+		}
 		// Room for the engine to build the conversation the first time; the helper's own deadline stays short.
 		const expiresAt = Date.now() + 4000
 		let request: LiveInputRequest
@@ -3680,9 +3705,7 @@ export class ScreenVoice {
 			command.type === 'drag' ||
 			command.type === 'move'
 		) {
-			// A task that ran meanwhile may have put something else at that point.
-			const placed =
-				scene === this.sceneRevision ? pointer && this.host.locate?.(pointer, expiresAt) : undefined
+			const placed = pointer && this.host.locate?.(pointer, expiresAt)
 			if (!placed || !placed.current()) {
 				this.noteNative(noted, 'Unsent')
 				return { status: 'skipped', code: 'stale_context' }
