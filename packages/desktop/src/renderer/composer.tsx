@@ -160,6 +160,14 @@ const NO_COMMANDS: readonly DesktopCommand[] = []
 /** Whether this run has already told the person how to take a suggestion. */
 let suggestionHintGiven = false
 
+/** Names what the "/" list left out; sending one of them says why. */
+function commandProblems(commands: readonly DesktopCommand[]): string {
+	const names = commands.filter((command) => command.problem).map((command) => `/${command.name}`)
+	const named = names.slice(0, 3).join(', ')
+	const more = names.length > 3 ? ` and ${names.length - 3} more` : ''
+	return `Could not load ${named}${more}. Send one to see why.`
+}
+
 export function Composer({
 	draftDisabled = false,
 	blockedNotice,
@@ -167,6 +175,7 @@ export function Composer({
 	variant = 'default',
 	draft: storedDraft,
 	onDraftChange: saveDraft,
+	commandTyped = false,
 	suggestion,
 	onOpenReference,
 	onMaterialPaste,
@@ -286,7 +295,10 @@ export function Composer({
 	inputRef: RefObject<HTMLTextAreaElement | null>
 	variant?: 'default' | 'pal'
 	draft: string
-	onDraftChange: (draft: string) => void
+	/** `deliberate` says the person typed the change or picked it from the "/" list. */
+	onDraftChange: (draft: string, deliberate?: boolean) => void
+	/** The draft's "/name" is one the person wrote, so sending may run it. */
+	commandTyped?: boolean
 	/** A next message Namzu suggested after its last reply; shown dimmed in the empty box. */
 	suggestion?: string
 	onOpenReference?: (reference: LineReference) => void
@@ -475,7 +487,8 @@ export function Composer({
 	const removeDisabled = sending || attachmentsBusy || draftDisabled || !connected
 	const attachmentsStranded = attachments.length > 0 && !attachmentsSupported
 	const { text: draft, references } = useMemo(() => readReferenceDraft(storedDraft), [storedDraft])
-	const onDraftChange = (text: string) => saveDraft(formatReferenceDraft(text, references))
+	const onDraftChange = (text: string, deliberate?: boolean) =>
+		saveDraft(formatReferenceDraft(text, references), deliberate)
 	const cliMode = !compact && surface?.value === 'cli'
 	const hasPrompt = storedDraft.trim().length > 0
 	const hasDraft = storedDraft.length > 0 || attachments.length > 0
@@ -505,12 +518,6 @@ export function Composer({
 	const [dismissed, setDismissed] = useState<string | null>(null)
 	const [highlight, setHighlight] = useState({ key: '', index: 0 })
 	const [modelRequest, setModelRequest] = useState(0)
-	const seenMenuRequest = useRef(modelMenuRequest)
-	useEffect(() => {
-		if (seenMenuRequest.current === modelMenuRequest) return
-		seenMenuRequest.current = modelMenuRequest
-		setModelRequest((count) => count + 1)
-	}, [modelMenuRequest])
 	const [permissionRequest, setPermissionRequest] = useState(0)
 	const [, setViewport] = useState(0)
 	const hostRef = useRef<HTMLElement | null>(null)
@@ -735,8 +742,13 @@ export function Composer({
 		suggestionHintGiven = true
 		setHintFor(suggestionShown)
 	}, [suggestionShown])
+	// "/compact" and the person's own commands run only from a "/name" they wrote; one that would be
+	// sent as text is not marked as a command.
+	const onlyText = (name: string | undefined) =>
+		!commandTyped && (name === 'compact' || listed.some((row) => 'own' in row && row.name === name))
+	const marked = commandsEnabled ? mirrorParts(listed, draft, slashOpen) : null
 	const mirror =
-		(commandsEnabled ? mirrorParts(listed, draft, slashOpen) : null) ??
+		(marked && !onlyText(marked.command.slice(1)) ? marked : null) ??
 		(livePicked.length > 0 ? { command: '', rest: draft } : null) ??
 		(suggestionShown ? { command: '', rest: '', ghost: suggestionShown } : null)
 	// A window that changes size moves where a list belongs.
@@ -811,7 +823,8 @@ export function Composer({
 		const back = row.run(argument)
 		if (typeof back === 'string') {
 			caretAfterRecall.current = back.length
-			onDraftChange(back)
+			// The line the person just ran goes back, still theirs.
+			onDraftChange(back, true)
 			setCaret(back.length)
 		}
 	}
@@ -827,7 +840,7 @@ export function Composer({
 			return
 		}
 		caretAfterRecall.current = pick.text.length
-		onDraftChange(pick.text)
+		onDraftChange(pick.text, true)
 		setCaret(pick.text.length)
 	}
 	const pickFile = (path: string) => {
@@ -850,7 +863,7 @@ export function Composer({
 			}
 			const line = slashLine(rows, draft)
 			const row = line && rows.find((item) => item.name === line.entry.name)
-			if (row && line) {
+			if (row && line && !onlyText(row.name)) {
 				setWalk(null)
 				onDraftChange('')
 				setCaret(0)
@@ -955,6 +968,14 @@ export function Composer({
 	// While a question waits for the person the composer is a one-line bar: the question is above it.
 	const waiting = waitingOnPerson && !compact
 	const [plusOpen, setPlusOpen] = useState(false)
+	const seenMenuRequest = useRef(modelMenuRequest)
+	useEffect(() => {
+		if (seenMenuRequest.current === modelMenuRequest) return
+		seenMenuRequest.current = modelMenuRequest
+		// A Pal's model list is a section of the plus menu, which is what opens.
+		if (compact) setPlusOpen(true)
+		else setModelRequest((count) => count + 1)
+	}, [modelMenuRequest, compact])
 	// Send and Stop share one slot, so Stop can appear under a pointer that is already resting there. No
 	// pointer-enter reaches a button that was not there, so Stop's tooltip also opens on the first move.
 	const [stopTipOpen, setStopTipOpen] = useState(false)
@@ -1458,7 +1479,9 @@ export function Composer({
 												else setPasteNotice(undefined)
 												setWalk(null)
 												setCaret(event.target.selectionStart)
-												onDraftChange(event.target.value)
+												// Pasted, dropped and undone text was not written here.
+												const kind = (event.nativeEvent as InputEvent).inputType ?? ''
+												onDraftChange(event.target.value, !/^(insertFrom|history)/.test(kind))
 											}}
 											onPaste={(event) => {
 												const files = Array.from(event.clipboardData.files)
@@ -1876,7 +1899,7 @@ export function Composer({
 								query !== ''
 									? undefined
 									: userCommands.some((command) => command.problem)
-										? 'Some of your commands could not be loaded'
+										? commandProblems(userCommands)
 										: moreLater
 											? 'More commands appear once the conversation starts'
 											: undefined

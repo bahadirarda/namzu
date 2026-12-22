@@ -76,7 +76,7 @@ export function ToolServersNotice({
 							{busy ? 'Trying…' : 'Retry'}
 						</Button>
 					)}
-					{still.length > 0 && (needsSignIn || !onTest) && (
+					{still.length > 0 && (
 						<Button variant="outline" size="sm" onClick={onManage}>
 							{needsSignIn ? 'Sign in' : 'Tool servers'}
 						</Button>

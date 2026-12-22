@@ -102,6 +102,8 @@ export class RuntimeClient extends EventEmitter {
 	private promptOptions = false
 	private promptPasted = false
 	private promptCommands = false
+	/** The engine cannot read this computer's files, so a file goes to it as a copy. */
+	noHostFiles = false
 	commandList = false
 	conversationCompaction = false
 	private retryLastTurn = false
@@ -676,6 +678,7 @@ export class RuntimeClient extends EventEmitter {
 			: undefined
 		this.promptPasted = result.promptPasted === true
 		this.promptCommands = result.promptCommands === true
+		this.noHostFiles = result.noHostFiles === true
 		const offers = (group: OptionalExtensionGroup): boolean =>
 			OPTIONAL_EXTENSION_GROUPS[group].every((method) => result.extensions?.includes(method))
 		this.tasks = offers('tasks')

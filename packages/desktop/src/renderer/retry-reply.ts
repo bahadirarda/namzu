@@ -6,6 +6,8 @@ export interface RetryableReply {
 	reply: ChatMessage
 	/** What the person asked, sent again as it was typed. */
 	prompt: string
+	/** Set when that message ran a command of the person's. */
+	command?: true
 }
 
 function lastIndexOf(messages: ChatMessage[], role: ChatMessage['role'], before: number): number {
@@ -30,8 +32,11 @@ export function retryableReply(thread: ThreadState): RetryableReply | undefined 
 	const replyAt = lastIndexOf(messages, 'assistant', messages.length)
 	const reply = messages[replyAt]
 	if (!reply || reply.phase === 'commentary' || !reply.text.trim()) return undefined
-	const prompt = askedText(messages[lastIndexOf(messages, 'user', replyAt)])
-	return prompt === undefined ? undefined : { reply, prompt }
+	const asked = messages[lastIndexOf(messages, 'user', replyAt)]
+	const prompt = askedText(asked)
+	return prompt === undefined
+		? undefined
+		: { reply, prompt, ...(asked?.command ? { command: true as const } : {}) }
 }
 
 /** What the person last asked, when no reply arrived because the turn failed. */

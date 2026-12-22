@@ -1,3 +1,4 @@
+import { commandHead } from '../shared/composed-message.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import { outlivesTurn } from '../shared/projection.js'
 import type {
@@ -239,6 +240,12 @@ export class TurnLedger {
 	editQueued(id: string, text: string): boolean {
 		const row = this.waiting.find((item) => item.id === id)
 		if (!row || row.uncertainLiveInput) return false
+		// A command was asked for by its name: text under another name never inherits it.
+		if (commandHead(text) !== commandHead(row.prompt)) row.command = undefined
+		// A paste stays marked only where its words did not move.
+		row.pasted = row.pasted?.filter(
+			(range) => text.slice(range.start, range.end) === row.prompt.slice(range.start, range.end),
+		)
 		row.prompt = text
 		this.changed()
 		return true

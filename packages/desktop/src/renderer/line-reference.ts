@@ -1,4 +1,5 @@
 import type { SelectedLineRange } from '@pierre/diffs'
+import { QUOTE_HEADING, REFERENCE_BLOCK } from '../shared/composed-message.js'
 import { LIVE_HEADINGS, type LiveKind, formatLiveFile } from '../shared/live-file-reference.js'
 
 export type LineReference = {
@@ -18,7 +19,6 @@ export type LineReference = {
 /** The most of a selection one quote carries. */
 export const QUOTE_LIMIT = 2_000
 export const QUOTE_SHORTENED = '\n… (shortened)'
-const QUOTE_HEADING = 'Quoted from earlier in this conversation, as context:'
 
 export function quoteReference(selected: string): LineReference {
 	const text = selected.replace(/\r\n?/g, '\n').trim()
@@ -115,17 +115,11 @@ export function formatReferenceDraft(text: string, references: readonly LineRefe
 	return [...(text ? [text] : []), ...references.map(formatReference)].join('\n\n')
 }
 
-const EXCERPT = String.raw`(?:File excerpt|Diff excerpt \((old|new), ([^\n]+?)(?:, edit ([1-9]\d*))?\))\n([^\n]+):([1-9]\d*)-([1-9]\d*)\n(\u0060{3,})\n([\s\S]*?)\n\7`
-const BLOCK = new RegExp(
-	String.raw`(?:^|\n\n)(?:${EXCERPT}|(${LIVE_HEADINGS.file}|${LIVE_HEADINGS.folder})\n([^\n]+)|${QUOTE_HEADING}\n((?:>[^\n]*\n)*>[^\n]*))(?=\n\n|$)`,
-	'g',
-)
-
 export function readReferenceDraft(draft: string): { text: string; references: LineReference[] } {
 	const references: LineReference[] = []
 	let text = draft
 	let previousEnd = -1
-	for (const match of draft.matchAll(BLOCK)) {
+	for (const match of draft.matchAll(REFERENCE_BLOCK)) {
 		if (match.index !== previousEnd) {
 			text = draft.slice(0, match.index)
 			references.length = 0

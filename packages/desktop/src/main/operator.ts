@@ -36,6 +36,7 @@ import {
 	readCommitOutcome,
 	readCommitPreview,
 } from '../shared/commit-protocol.js'
+import { authoredText } from '../shared/composed-message.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import {
 	ACTIVITY_NOTIFICATION,
@@ -9995,8 +9996,8 @@ export class Operator {
 	}
 	/** The folders a draft's conversation reaches: the project's own, then those added to it. */
 	private reachableRoots(projectId: string): string[] {
-		const { view } = this.project(projectId)
-		if (view.palId) return []
+		const { view, client } = this.project(projectId)
+		if (view.palId || client?.noHostFiles) return []
 		return [
 			view.path,
 			...(this.options.extraFolders?.(view.path) ?? []),
@@ -10029,7 +10030,8 @@ export class Operator {
 				new ExpectedHostAnswer(
 					`“${basename(gone.path)}” isn’t in this conversation’s folders any more. Remove it from the message, then send again.`,
 				),
-				{ data: { notSent: true } },
+				// Where `wasNotSent` reads it, as on an engine's answer.
+				{ notSent: true },
 			)
 	}
 	async readChosenFiles(ownerId: string, paths: string[]): Promise<AttachmentInput[]> {
@@ -10493,6 +10495,8 @@ export class Operator {
 		if (typeof prompt !== 'string' || (!prompt.trim() && !files.length) || prompt.length > 50_000)
 			throw new ExpectedHostAnswer('Enter a message under 50,000 characters.')
 		const pasted = readPastedRanges(options?.pasted, prompt)
+		// Before anything is taken from the box: the message stays there to be changed.
+		this.assertLiveFiles(session.view.projectId, prompt)
 		const captured: PendingMessage = {
 			id: randomUUID(),
 			createdAt: Date.now(),
@@ -10758,6 +10762,11 @@ export class Operator {
 		)
 			throw new ExpectedHostAnswer('This reply is no longer available to try again.')
 		this.assertPalAdmission(session.view.palId)
+		// The saved message is sent again from history, so what it names is checked here.
+		const asked = [...session.projection.messages]
+			.reverse()
+			.find((message) => message.role === 'user' && !message.unsent)
+		if (asked) this.assertLiveFiles(session.view.projectId, asked.text)
 		const admission = Symbol('failed reply retry admission')
 		session.turn.holdAdmission(admission)
 		try {
@@ -12095,6 +12104,7 @@ export class Operator {
 				? { wakeRun: prompt.slice(WORKFLOW_WAKE_PREFIX.length) }
 				: {}),
 			...(repeatFailed ? { repeatFailed } : {}),
+			...(command && prompt.startsWith('/') ? { command: true as const } : {}),
 			messageId,
 			...(files.length ? { attachments: files.map((file) => this.sentView(file.view)) } : {}),
 		})
@@ -12147,6 +12157,16 @@ export class Operator {
 				file.images ? file.images : file.image ? [file.image] : [],
 			)
 			if (session.computerClosing) return
+			// Only the words before the app's blocks are the person's own: a command's arguments and
+			// a workflow's budget are never read from a quote, an excerpt or a file's name.
+			const authored = authoredText(prompt)
+			const material =
+				authored.length === prompt.length
+					? (pasted ?? [])
+					: [
+							...(pasted ?? []).filter((range) => range.end <= authored.length),
+							{ start: authored.length ? authored.length + 2 : 0, end: prompt.length },
+						].slice(-64)
 			if (!repeatFailed && !point) this.assertLiveFiles(session.view.projectId, prompt)
 			if (
 				point &&
@@ -12193,10 +12213,12 @@ export class Operator {
 							...(images.length ? { attachments: images } : {}),
 							...(options && session.client.supportsPromptOptions() ? { options } : {}),
 							// `prompt` leads `content`, so its offsets still hold.
-							...(pasted?.length && session.client.supportsPromptPasted() ? { pasted } : {}),
+							...(material.length && session.client.supportsPromptPasted()
+								? { pasted: material }
+								: {}),
 							// An edit of a waiting row may have made it ordinary text.
 							...(command && prompt.startsWith('/') && session.client.supportsPromptCommands()
-								? { command: prompt }
+								? { command: authored }
 								: {}),
 						},
 				0,

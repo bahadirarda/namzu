@@ -14,6 +14,7 @@ import {
 	commandKeyAllowed,
 	commandPressed,
 } from '../shared/commands.js'
+import { commandHead } from '../shared/composed-message.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import {
 	CONVERSATION_FILES_HEADING,
@@ -428,7 +429,7 @@ import {
 import { useSidebarSections } from './sidebar-section.js'
 import { type ConversationCollection, Sidebar } from './sidebar.js'
 import { NEW_SKILL_EVENT, OPEN_SKILLS_EVENT, newSkillPrompt } from './skill-create.js'
-import type { SlashHandlers } from './slash-actions.js'
+import { SLASH_DEFINITIONS, type SlashHandlers } from './slash-actions.js'
 import {
 	launchSeed,
 	rememberSidebar,
@@ -903,6 +904,8 @@ export function App({
 	const [conversationRecords, setConversations] = useState<ConversationView[]>([])
 	// When each conversation was last worked in here. The sidebar orders by it, so the one in use leads.
 	const [localActivity, setLocalActivity] = useState<LocalActivity>({})
+	// The missing-server line the person dismissed: one conversation's one outage.
+	const [dismissedServers, setDismissedServers] = useState('')
 	const activityRunning = useRef(new Map<string, boolean>())
 	// Saved views of the launch tabs. They are never listed: a row is actionable only once its
 	// folder is connected. They tell the restore which folder a tab belongs to before the
@@ -3738,6 +3741,13 @@ export function App({
 			}
 			const id = event.kind === 'permission' ? event.request.sessionId : event.sessionId
 			if (removedConversations.current.has(id)) return
+			// A server that came back, or another one missing, ends the outage that was dismissed.
+			if (event.kind === 'tool-servers')
+				setDismissedServers((dismissed) =>
+					dismissed.startsWith(`${id}\n`) && dismissed !== `${id}\n${event.missing.join('\n')}`
+						? ''
+						: dismissed,
+				)
 			// Order moves when a message is sent or a turn starts or ends, never per streamed token.
 			if (event.kind === 'prompt')
 				setLocalActivity((all) => recordLocalActivity(all, id, new Date()))
@@ -4196,6 +4206,8 @@ export function App({
 				const seed = pendingSeed.current
 				pendingSeed.current = null
 				if (seed) {
+					if (seed === stagedCommand.current) commandDrafts.current.set(view.id, seed)
+					stagedCommand.current = undefined
 					draftsRef.current[view.id] = seed
 					setDrafts((all) => ({ ...all, [view.id]: seed }))
 					void api.saveDraft(view.id, seed).catch(() => undefined)
@@ -4254,6 +4266,7 @@ export function App({
 				if (!sessionId) {
 					const current = generation === navigation.current
 					const text = current ? (draftsRef.current[sourceOwner] ?? capturedDraft) : capturedDraft
+					moveCommandDraft(sourceOwner, target, text)
 					draftsRef.current[target] = text
 					setDrafts((all) => ({ ...all, [target]: text }))
 					if (current) {
@@ -4417,6 +4430,7 @@ export function App({
 		const files = attached.get(owner).length > 0
 		if (!target || owner === target || (!text && !files)) return
 		if (text && !(draftsRef.current[target] ?? '')) {
+			moveCommandDraft(owner, target, text)
 			draftsRef.current[target] = text
 			setDrafts((all) => ({ ...all, [target]: text }))
 			void api.saveDraft(target, text).catch((failure) => showError(failure, 'save your draft'))
@@ -7285,6 +7299,29 @@ export function App({
 	sessionIdRef.current = sessionId
 	const newConversationRef = useRef(newConversation)
 	newConversationRef.current = newConversation
+	/**
+	 * "Try in chat" stages the skill's line only when sending it would run that skill: a window row
+	 * or a command file of the same name would run instead.
+	 */
+	const tryInChat = async (name: string) => {
+		const line = `/${name} `
+		const taken = SLASH_DEFINITIONS.some(
+			(row) => row.name === name || row.aliases?.includes(name) === true,
+		)
+		const listed =
+			!taken && project && api.listCommands ? await api.listCommands(project.id) : undefined
+		const other = listed && commandNamed(listed.commands, line)
+		if (taken || (other && other.source !== 'skill')) {
+			notify(
+				`“/${name}” runs ${taken ? 'something built into Namzu' : 'a command of the same name'} here, not this skill. Ask for the skill by name in a message instead.`,
+				{ timeoutMs: 0 },
+			)
+			return
+		}
+		stagedCommand.current = line
+		pendingSeed.current = line
+		await newConversation()
+	}
 	useEffect(() => {
 		const start = () => {
 			pendingSeed.current = newSkillPrompt('')
@@ -7383,8 +7420,30 @@ export function App({
 	// Where a paste into the box landed, until the change it causes arrives.
 	const pendingPaste = useRef<{ owner: string; start: number; text: string } | undefined>(undefined)
 	const pasteRanges = useRef(new Map<string, readonly PasteRange[]>())
-	const changeDraft = (target: string, value: string) => {
+	// A line runs a command only when the person wrote its "/name" themselves: typed, picked from the
+	// "/" list, or staged by "Try in chat". Held as the whole draft that was true of, so a draft put
+	// there any other way (pasted, recalled, restored) is only text.
+	const commandDrafts = useRef(new Map<string, string>())
+	const stagedCommand = useRef<string | undefined>(undefined)
+	/** A draft that moves to its new conversation keeps whose command it is. */
+	const moveCommandDraft = (from: string, to: string, text: string) => {
+		if (commandDrafts.current.get(from) === text) commandDrafts.current.set(to, text)
+	}
+	const changeDraft = (target: string, value: string, deliberate = false) => {
 		if (editingQueue.current.has(target)) return
+		const before = draftsRef.current[target] ?? ''
+		const head = commandHead(value)
+		if (
+			head &&
+			(head === commandHead(before) ? commandDrafts.current.get(target) === before : deliberate)
+		)
+			commandDrafts.current.set(target, value)
+		else commandDrafts.current.delete(target)
+		// A held message is the one the person sent; a changed one waits for Send again.
+		if (heldSend?.owner === target && heldSend.prompt !== value) {
+			setHeldSend(undefined)
+			notify('You changed the message, so it won’t send by itself. Press Send again.')
+		}
 		// What was pasted stays known while the person edits around it.
 		const pending = pendingPaste.current
 		pendingPaste.current = undefined
@@ -7425,7 +7484,9 @@ export function App({
 				? `“${first}” is a folder outside this ${owned ? 'project' : 'chat'}, so it wasn’t attached.`
 				: `${outsideFolders.length} folders outside this ${owned ? 'project' : 'chat'} weren’t attached.`
 		notify(
-			owned ? `${said} Add it to the project to let Namzu read it.` : said,
+			owned
+				? `${said} Add it to the project to let Namzu read it.`
+				: `${said} Drop the files you need instead.`,
 			owned
 				? {
 						action: {
@@ -7554,7 +7615,9 @@ export function App({
 					failure: turnFailure,
 					at: failedAt,
 					...(spentWindows?.length ? { resetsAt: Math.max(...spentWindows) } : {}),
-					via: failedProvider?.via,
+					// How the request signed in is not recorded: only a failure seen as it happened is
+					// read with the way Namzu signs in now.
+					via: failedTurn?.endedAt !== undefined ? failedProvider?.via : undefined,
 					switched:
 						(failedRoute !== undefined && failedRoute !== chosenRoute) ||
 						(turnFailure?.providerId !== undefined && turnFailure.providerId !== choice.provider),
@@ -7727,7 +7790,7 @@ export function App({
 						setDrafts((all) => ({ ...all, [sessionId]: '' }))
 						await api.saveDraft(sessionId, '')
 					}
-					await retryReply(message.text)
+					await retryReply(message.text, message.command)
 				})
 			}
 		>
@@ -7808,17 +7871,9 @@ export function App({
 		if (activeSession.current === from) putMessageBack(restored.text)
 		await attached.reload(from)
 	}
-	/**
-	 * Whether a line the person submits runs one of their commands, asked at the moment it is sent.
-	 * A long paste at its start is only text.
-	 */
-	const runsCommand = async (
-		line: string,
-		pasted: readonly { start: number }[],
-		target: string,
-	): Promise<boolean> => {
+	/** Whether a line names one of the person's commands, asked at the moment it is sent. */
+	const namesCommand = async (line: string, target: string): Promise<boolean> => {
 		if (!line.startsWith('/') || !commandsWanted || !project || !api.listCommands) return false
-		if (pasted.some((range) => range.start === 0)) return false
 		const { commands } = await api.listCommands(project.id, target)
 		return commandNamed(commands, line) !== undefined
 	}
@@ -7841,7 +7896,7 @@ export function App({
 		}
 	}
 	const online = useOnline()
-	const [heldSend, setHeldSend] = useState<string | undefined>()
+	const [heldSend, setHeldSend] = useState<{ owner: string; prompt: string } | undefined>()
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
 		async () => undefined,
 	)
@@ -7882,12 +7937,13 @@ export function App({
 				providerVia: activeProviders.available.find((item) => item.id === choice.provider)?.via,
 			})
 		) {
-			setHeldSend(draftOwner)
+			setHeldSend({ owner: draftOwner, prompt: draft })
 			return
 		}
 		const owner = draftOwner
 		const prompt = draft
 		const attachmentIds = attached.get(owner).map((file) => file.id)
+		const typedCommand = commandDrafts.current.get(owner) === prompt
 		const pastedRanges = confirmedRanges(pasteRanges.current.get(owner), prompt)
 		const speedTiers = capabilities?.speedTiers
 		if (
@@ -7926,6 +7982,7 @@ export function App({
 				// Move typing that arrived during creation rather than replacing it.
 				const latest =
 					generation === navigation.current ? (draftsRef.current[owner] ?? prompt) : prompt
+				moveCommandDraft(owner, target, latest)
 				draftsRef.current[target] = latest
 				setDrafts((all) => ({ ...all, [target]: latest }))
 				const promotedSettings = savedSettings.save(
@@ -7965,7 +8022,8 @@ export function App({
 					options: settings,
 				}),
 			)
-			const command = await runsCommand(prompt, pastedRanges, target)
+			const named = await namesCommand(prompt, target)
+			const command = named && typedCommand
 			const sent = command ? { ...options, command: true } : options
 			const admission = {
 				prompt,
@@ -7994,6 +8052,13 @@ export function App({
 			} else await api.send(target, prompt, sent)
 			submitted = true
 			pasteRanges.current.delete(owner)
+			const head = commandHead(prompt)
+			if (
+				head &&
+				!typedCommand &&
+				(named || (head === '/compact' && listedCommands?.compact === true))
+			)
+				notify(`Sent “${head}” as text. To run it, type it or pick it from the “/” list.`)
 			attached.consume(target, attachmentIds)
 			// A fast failure may settle before this admission reply arrives. Read main's
 			// draft after consumption as well as on settlement, so retry files stay visible.
@@ -8028,10 +8093,11 @@ export function App({
 	latestSend.current = send
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
-		const step = releaseHeld({ online, held: heldSend, draftOwner })
+		const step = releaseHeld({ online, held: heldSend?.owner, draftOwner })
 		if (step === 'send') {
 			setHeldSend(undefined)
-			void act(() => latestSend.current())
+			// Only the message as it was sent: a draft replaced by any other way waits for Send.
+			if (draftsRef.current[draftOwner] === heldSend?.prompt) void act(() => latestSend.current())
 		}
 	}, [online, heldSend, draftOwner])
 
@@ -8175,7 +8241,8 @@ export function App({
 
 	/** Asks the newest reply's question again, exactly as it was typed. */
 	const retryable = retryableReply(thread)
-	const retryReply = async (prompt: string) => {
+	/** `command` says the message ran one; transcript text is never read as a new command. */
+	const retryReply = async (prompt: string, command?: boolean) => {
 		if (
 			context.current.frozen ||
 			thread.running ||
@@ -8194,7 +8261,7 @@ export function App({
 			...settings,
 			effort: effortToSend(capabilities, settings.effort),
 			attachmentIds: [],
-			...((await runsCommand(prompt, [], sessionId)) ? { command: true } : {}),
+			...(command ? { command: true } : {}),
 		})
 		follow.current = true
 		transcriptScroll.pinNow()
@@ -9293,7 +9360,6 @@ export function App({
 	// The tool servers the latest reply ran without. Their rows are read only while the line shows.
 	const missingServers = thread.missingToolServers
 	const missingKey = missingServers ? `${sessionId}\n${missingServers.join('\n')}` : ''
-	const [dismissedServers, setDismissedServers] = useState('')
 	const serversMissingShown = missingKey !== '' && dismissedServers !== missingKey
 	const missingRead = useMcpServers(api, serversMissingShown ? gitProjectId : undefined)
 	// The plus menu lists a project's tool servers; they are read the first time that menu opens.
@@ -10904,10 +10970,7 @@ export function App({
 						onSetEnabled={setPluginEnabled}
 						onChooseSpace={showSpaces}
 						onCreateSkill={() => window.dispatchEvent(new Event(NEW_SKILL_EVENT))}
-						onTryInChat={(name) => {
-							pendingSeed.current = `/${name} `
-							void act(newConversation)
-						}}
+						onTryInChat={(name) => void act(() => tryInChat(name))}
 						onOpenConnector={() => openSettings('plugins', 'mcpServers')}
 						onAddConnector={() => {
 							requestAddConnector()
@@ -11475,7 +11538,12 @@ export function App({
 																							onRetry={
 																								retryable && retryable.reply === message
 																									? () =>
-																											void act(() => retryReply(retryable.prompt))
+																											void act(() =>
+																												retryReply(
+																													retryable.prompt,
+																													retryable.command,
+																												),
+																											)
 																									: undefined
 																							}
 																						>
@@ -11573,7 +11641,8 @@ export function App({
 								!replacingTabs &&
 								!frozen && (
 									<QuoteSelection
-										within=".chat-stage .message-body, .chat-stage .message-bubble"
+										scope=".chat-stage"
+										within=".message-body, .message-bubble"
 										onQuote={quotePassage}
 									/>
 								)}
@@ -11702,7 +11771,8 @@ export function App({
 								empty={!pal && !historyPending && thread.messages.length === 0 && !welcomeCard}
 								draft={draft}
 								onOpenReference={openReference}
-								onDraftChange={(value) => changeDraft(draftOwner, value)}
+								onDraftChange={(value, deliberate) => changeDraft(draftOwner, value, deliberate)}
+								commandTyped={commandDrafts.current.get(draftOwner) === draft}
 								onMaterialPaste={(paste) => {
 									pendingPaste.current = { owner: draftOwner, ...paste }
 								}}

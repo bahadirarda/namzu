@@ -945,6 +945,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 						role: 'user',
 						text: event.prompt,
 						...(event.messageId ? { messageId: event.messageId } : {}),
+						...(event.command ? { command: true as const } : {}),
 						...(at === undefined ? {} : { time: { at, source: 'host' as const } }),
 						...(event.attachments?.length ? { attachments: event.attachments } : {}),
 					})),

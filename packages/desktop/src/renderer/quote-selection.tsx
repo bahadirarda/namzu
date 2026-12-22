@@ -10,7 +10,7 @@ interface Offer {
 }
 
 /** What the button offers for the selection as it stands: words selected inside one `within`. */
-function offerFor(within: string): Offer | null {
+function offerFor(within: string, scope: Element | null): Offer | null {
 	const selection = window.getSelection()
 	if (!selection || selection.isCollapsed || !selection.rangeCount) return null
 	const range = selection.getRangeAt(0)
@@ -19,8 +19,10 @@ function offerFor(within: string): Offer | null {
 			? range.startContainer
 			: range.startContainer.parentElement
 	const box = start?.closest(within)
+	// Another pane's words are not this box's to quote.
+	if (!box || !scope?.contains(box)) return null
 	// A third click selects to the start of what follows: that end holds no words of it.
-	if (!box || !(box.contains(range.endContainer) || range.endOffset === 0)) return null
+	if (!(box.contains(range.endContainer) || range.endOffset === 0)) return null
 	const text = selection.toString().trim()
 	const rect = range.getBoundingClientRect()
 	if (!text || rect.bottom < 0 || rect.top > window.innerHeight) return null
@@ -36,20 +38,24 @@ function offerFor(within: string): Offer | null {
  * added to what they are writing; it never sends. Tab reaches it from a selection made with keys.
  */
 export function QuoteSelection({
+	scope,
 	within,
 	onQuote,
 }: {
+	/** The selector of this button's own surface, around where it is drawn. */
+	scope: string
 	/** The selector of the places whose words can be quoted. */
 	within: string
 	onQuote: (text: string) => void
 }) {
 	const [offer, setOffer] = useState<Offer | null>(null)
 	const button = useRef<HTMLButtonElement>(null)
+	const anchor = useRef<HTMLSpanElement>(null)
 	useEffect(() => {
 		// While the pointer is down the selection is still being made.
 		let pressed = false
 		const read = () => {
-			if (!pressed) setOffer(offerFor(within))
+			if (!pressed) setOffer(offerFor(within, anchor.current?.closest(scope) ?? null))
 		}
 		const down = (event: PointerEvent) => {
 			if (event.target === button.current) return
@@ -86,9 +92,10 @@ export function QuoteSelection({
 			window.removeEventListener('scroll', read, true)
 			window.removeEventListener('resize', read)
 		}
-	}, [within])
-	if (!offer) return null
-	return createPortal(
+	}, [within, scope])
+	const mark = <span ref={anchor} hidden />
+	if (!offer) return mark
+	const floating = createPortal(
 		<div className="quote-selection" style={{ top: offer.top, left: offer.left }}>
 			<Button
 				ref={button}
@@ -107,5 +114,11 @@ export function QuoteSelection({
 			</Button>
 		</div>,
 		document.body,
+	)
+	return (
+		<>
+			{mark}
+			{floating}
+		</>
 	)
 }

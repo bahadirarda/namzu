@@ -435,9 +435,10 @@ function describeCause(message: string, cause: FailureCause, providerLabel: stri
 				),
 				message,
 			)
+		// Not knowing how the request signed in, neither a key nor a sign-in is named.
 		return card(
 			'rejected-key',
-			`${name} didn’t accept your key. Check it in Settings, then send again.`,
+			`${name} didn’t accept your ${cause.via === undefined ? 'sign-in or key' : 'key'}. Check it in Settings, then send again.`,
 			['settings', 'try-again'],
 		)
 	}

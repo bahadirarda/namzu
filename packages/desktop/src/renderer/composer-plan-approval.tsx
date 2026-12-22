@@ -6,7 +6,9 @@ import {
 } from '../shared/question-protocol.js'
 import { createClickGuard } from './approval-gate.js'
 import { useCardDraft } from './card-drafts.js'
+import { QUOTE_SHORTENED } from './line-reference.js'
 import { MarkdownContent } from './message.js'
+import { notify } from './notify.js'
 import { planApprovalResponse } from './plan-approval-card-model.js'
 import { QuoteSelection } from './quote-selection.js'
 import './composer-approval.css'
@@ -46,17 +48,26 @@ export function ComposerPlanApproval({
 	}
 
 	/** A selected passage of the plan goes into what the person says should change. */
-	const quote = (passage: string) =>
-		setFeedback((written) =>
-			`${written.trim() ? `${written.trimEnd()}\n` : ''}${passage.replace(/^/gm, '> ')}\n`.slice(
-				0,
-				QUESTION_TEXT_MAX,
-			),
+	const quote = (passage: string) => {
+		const before = feedback.trim() ? `${feedback.trimEnd()}\n` : ''
+		const quoted = passage.replace(/^/gm, '> ')
+		const room = QUESTION_TEXT_MAX - before.length - 1
+		if (quoted.length <= room) return setFeedback(`${before}${quoted}\n`)
+		const kept = room - QUOTE_SHORTENED.length
+		// A passage is shortened where the person can see it, or not added at all.
+		if (kept < 40)
+			return notify('There is no room left for that quote. Shorten your feedback first.')
+		setFeedback(
+			`${before}${quoted
+				.slice(0, kept)
+				.replace(/[\uD800-\uDBFF]$/, '')
+				.trimEnd()}${QUOTE_SHORTENED}\n`,
 		)
+	}
 
 	return (
 		<section className="approval-surface question-surface" aria-label="Plan approval">
-			<QuoteSelection within=".plan-approval-preview" onQuote={quote} />
+			<QuoteSelection scope=".approval-surface" within=".plan-approval-preview" onQuote={quote} />
 			<div className="approval-card">
 				<header className="approval-head">
 					<h3 className="approval-title">Review {card.name}</h3>

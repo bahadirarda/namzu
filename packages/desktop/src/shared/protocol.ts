@@ -693,6 +693,8 @@ export interface ChatMessage {
 	 * muted, with Send again; the model has not seen it and no saved record of it exists.
 	 */
 	unsent?: true
+	/** A message of the person's that ran one of their commands, so asking it again runs it too. */
+	command?: true
 	/** A saved user message's pictures as the engine lists them (type and size, never the bytes). */
 	attachmentRefs?: { index: number; mediaType: string; bytes: number }[]
 }
@@ -1253,6 +1255,8 @@ export type DesktopEvent = (
 			/** The run whose end the wake turn reports, so the turn opens with the end line. */
 			wakeRun?: string
 			messageId?: string
+			/** The message runs one of the person's commands. */
+			command?: true
 			attachments?: AttachmentView[]
 	  }
 	| {
