@@ -493,7 +493,7 @@ export class ControlSession {
 				this.host.settled?.()
 				this.paint({
 					running: false,
-					...(this.live ? {} : { error: this.unverifiedInput() }),
+					...(this.live && !this.fieldDraft ? {} : { error: this.unverifiedInput() }),
 				})
 				this.noteUnverified('voiceReceiptInterrupted')
 				this.host.finished?.('unverified')
@@ -524,7 +524,13 @@ export class ControlSession {
 						issue === TASK_STOPPED ||
 						issue === unfinishedTask ||
 						liveRepeatRefusals.has(issue))
-				this.paint({ running: false, ...(quiet ? {} : { error: issue }) })
+				// A draft may be in the field all the same: the person has to hear that, or the next try can
+				// put it there twice.
+				const draftUnknown = quiet && this.fieldDraft && !liveRepeatRefusals.has(issue)
+				this.paint({
+					running: false,
+					...(draftUnknown ? { error: this.unverifiedInput() } : quiet ? {} : { error: issue }),
+				})
 				this.host.finished?.('failed')
 				return
 			}
@@ -533,7 +539,7 @@ export class ControlSession {
 				this.host.settled?.()
 				this.paint({
 					running: false,
-					...(this.live
+					...(this.live && !this.fieldDraft
 						? {}
 						: {
 								error: this.selection ? this.unverifiedInput() : 'The task ended without a result.',

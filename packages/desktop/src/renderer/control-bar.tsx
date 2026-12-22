@@ -136,6 +136,8 @@ function useTyping() {
 	const [typing, setTyping] = useState(false)
 	const pause = useRef<ReturnType<typeof setTimeout>>(undefined)
 	const composing = useRef(false)
+	/** Grows with every change the person makes, to tell a newer edit from the one that was sent. */
+	const edits = useRef(0)
 	const [events] = useState(() => {
 		const stop = () => {
 			clearTimeout(pause.current)
@@ -143,6 +145,7 @@ function useTyping() {
 			setTyping(false)
 		}
 		const typed = (text: string) => {
+			edits.current++
 			if (!text && !composing.current) return stop()
 			clearTimeout(pause.current)
 			setTyping(true)
@@ -152,7 +155,7 @@ function useTyping() {
 			composing.current = active
 			typed(text)
 		}
-		return { stop, typed, compose }
+		return { stop, typed, compose, edit: () => edits.current }
 	})
 	useEffect(() => {
 		// Typing in another window is not typing here.
@@ -241,6 +244,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				: { message: 'Could you repeat that?', repeat: ++repeats.current },
 		)
 	const [dismissedError, setDismissedError] = useState<string>()
+	const [dismissedWarning, setDismissedWarning] = useState<string>()
 	const lastVoice = useRef<{ mode: 'plan' | 'local'; withScreen: boolean }>(undefined)
 	const questionAvailable =
 		state?.shareScreenAvailable === true &&
@@ -276,23 +280,26 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		inFlight.current = true
 		setSending(true)
 		const unsent = 'Couldn’t send the request. Try again.'
+		const sent = keys.edit()
 		try {
 			if (live) {
 				if (!(await live(text))) {
 					setIssue({ message: unsent, sendFailed: true })
 					return false
 				}
-			} else await api.send(text, voiceRequest?.dictation)
-			// A correction stays in the field, to be sent once the work it corrects has stopped.
-			if (!voiceRequest && (live || !isControlCorrection(text))) clearDraft(text)
+			}
+			const outcome: unknown = live ? undefined : await api.send(text, voiceRequest?.dictation)
+			// A correction that only stopped the work stays in the field, to be sent once it has stopped.
+			if (!voiceRequest && !(outcome === 'stopped' && isControlCorrection(text))) clearDraft(text)
 			return true
 		} catch (error) {
 			const message = live ? failureMessage(error, unsent) : unsent
 			setIssue({ message, sendFailed: true })
 			return false
 		} finally {
-			// The words are on their way: the microphone is heard again after them.
-			if (!voiceRequest) keys.stop()
+			// The words are on their way: the microphone is heard again after them, unless the person
+			// is already typing the next ones.
+			if (!voiceRequest && keys.edit() === sent) keys.stop()
 			inFlight.current = false
 			setSending(false)
 		}
@@ -310,7 +317,12 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		screenShareAvailable: shareScreenAvailable,
 		fullAccess: state?.fullAccess,
 		feedbackBlocked: busy || sending || hasDraft,
-		feedbackResult: state?.voiceNote?.id ?? state?.replyId ?? state?.result ?? state?.error,
+		feedbackResult:
+			state?.voiceNote?.id ??
+			state?.replyId ??
+			state?.result ??
+			state?.error ??
+			state?.voiceWarning?.id,
 		sounds: state?.voiceSounds !== false,
 		// Dictation that sends once goes on hearing while the queue is edited.
 		typing: keys.typing && continuous,
@@ -552,7 +564,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			? 'Starting display sharing with ChatGPT…'
 			: 'Sharing your entire display with ChatGPT'
 		: voice.sharingScreen
-			? reconnecting
+			? // Only while the next attempt is waited for: an attempt sends again before it is over.
+				reconnect
 				? 'Display and microphone stay on. Nothing is sent until voice reconnects.'
 				: voice.phase === 'starting'
 					? 'Starting display and microphone sharing with ChatGPT…'
@@ -948,6 +961,17 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							</div>
 						</section>
 					)
+				)}
+				{state?.voiceWarning && state.voiceWarning.id !== dismissedWarning && (
+					// About something that may already have happened: it stays, also beside a card.
+					<section className="control-note" aria-label="Voice warning">
+						<p role="alert">{state.voiceWarning.text}</p>
+						<div className="control-choices">
+							<button type="button" onClick={() => setDismissedWarning(state.voiceWarning?.id)}>
+								Dismiss
+							</button>
+						</div>
+					</section>
 				)}
 				{state?.voiceNote && !state.approval && !state.error && !sending && (
 					<TemporaryControlNote key={state.voiceNote.id} label="Voice reply" durationMs={10000}>

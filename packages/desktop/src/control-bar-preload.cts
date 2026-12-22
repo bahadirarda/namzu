@@ -74,7 +74,8 @@ const panel: ControlBarApi = {
 					listen<ScreenInspection>('control-bar:screen-inspect', listener),
 				onScreenClickResult: (listener) =>
 					listen<ScreenClickResult>('control-bar:screen-click-result', listener),
-				onScreenVoiceActed: (listener) => listen<void>('control-bar:screen-voice-acted', listener),
+				onScreenVoiceActed: (listener) =>
+					listen<number | undefined>('control-bar:screen-voice-acted', listener),
 				onScreenInputNotice: (listener) =>
 					listen<ScreenInputNotice>('control-bar:screen-input-notice', listener),
 				screenPictureGap: (sessionId) =>
@@ -87,8 +88,6 @@ const panel: ControlBarApi = {
 				onScreenVoiceLost: (listener) => listen('control-bar:screen-voice-lost', listener),
 				screenVoiceAsk: (text: string) => call<ScreenInput>('screen-voice-ask', text),
 				screenVoiceType: (text: string) => call<ScreenInput>('screen-voice-type', text),
-				screenVoiceTyped: (eventId: string) =>
-					ipcRenderer.send('control-bar:screen-voice-typed', eventId),
 				onScreenVoiceAnswer: (listener) =>
 					listen<{ eventId: string; answered: boolean }>(
 						'control-bar:screen-voice-answer',

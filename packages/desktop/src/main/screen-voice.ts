@@ -24,7 +24,7 @@ import {
 import type { ControlMark } from './control-ink.js'
 import type { PanelChange } from './live-board.js'
 import type { LiveDrawing } from './live-drawing.js'
-import { type InkOp, LiveInk, parseInk } from './live-ink.js'
+import { type InkOp, LiveInk } from './live-ink.js'
 import type { LivePictureSize } from './live-pointer-pair.js'
 import {
 	type DisplayPoint,
@@ -63,6 +63,8 @@ import type { LiveIntent } from './voice-intent.js'
 const reviewMs = 20_000
 /** How long the answer to a skipped text command waits for the speaker to finish. */
 const SKIP_HOLD_MS = 2500
+/** As the bar waits for a reply to speech: a typed request with none for this long got none. */
+const UNANSWERED_MS = 6_000
 const MAX_HELD_SKIPS = 8
 const MAX_SKIP_WAITS = 4
 const MAX_OPENED_COMMANDS = 256
@@ -352,8 +354,14 @@ interface Output {
 	clickResult?(result: ScreenClickResult): void
 	/** Tells the live model that the person used the computer, once for each stretch of use. */
 	inputNotice?(notice: ScreenInputNotice): void
-	/** A native command got its result: the service was answered, whether or not anything is shown. */
-	acted?(): void
+	/** A native command that ran, or failed to, got its result: the service was answered, whether or
+	 * not anything is shown. `plannedAt` is when the picture it was planned on was taken. */
+	acted?(plannedAt?: number): void
+	/** The service took an input the person typed, named by its event. */
+	taken?(eventId: string): void
+	/** The model claimed something nothing confirmed, while other work runs: what to check, which
+	 * stays until the person has read it. */
+	warned?(text: string): void
 	/** One key or wheel input on the shared screen, outside any task. Present with Full access only. */
 	liveInput?(input: LiveInputRequest, signal: AbortSignal): Promise<LiveInputReply>
 	/** Settles once no task or click of this session is running. */
@@ -458,6 +466,10 @@ export class ScreenVoice {
 	private drawingRevision = 0
 	private closed = false
 	private reviewAfterTimeout = false
+	/** A spoken request got no reply. */
+	private unanswered = false
+	/** When the last typed request went out, until something planned after it came back. */
+	private typedAt?: number
 	private lastTurn = 0
 	/** The utterance whose action ran, while nothing has retired it since. */
 	private actedTurn = 0
@@ -607,6 +619,7 @@ export class ScreenVoice {
 				this.settleConnection(true)
 			},
 			accepted: (eventId) => {
+				this.host.taken?.(eventId)
 				if (this.question?.id !== eventId || this.question.accepted) return
 				// An older partial can race admission. Drain it without letting it
 				// answer this question or execute when the ready packet arrives.
@@ -885,7 +898,30 @@ export class ScreenVoice {
 		this.lateQuestion = false
 		// The keys that typed this are not a use of the computer the model has to hear of.
 		this.personUsing = false
+		this.requestBegan()
+		this.typedAt = Date.now()
 		return { sessionId: this.sessionId, eventId: randomUUID(), text }
+	}
+
+	/** The bar heard a request and no reply to it. */
+	requestUnanswered() {
+		this.unanswered = true
+	}
+
+	/** The person asks again. Where their last request got no reply, what was planned before this one
+	 * is not run against it: it is answered as stale, so the model looks again, and nothing is asked
+	 * of the person. */
+	requestBegan() {
+		const waited = this.typedAt !== undefined && Date.now() - this.typedAt >= UNANSWERED_MS
+		if (!this.unanswered && !waited) return
+		this.unanswered = false
+		this.typedAt = undefined
+		if (this.automaticActions) this.events?.askedAgain(Date.now())
+	}
+
+	/** Something planned since the typed request went out came back: that is its reply. */
+	private replied(plannedAt = Date.now()) {
+		if (this.typedAt !== undefined && plannedAt >= this.typedAt) this.typedAt = undefined
 	}
 
 	/** True when the answer was taken and is shown. */
@@ -1508,10 +1544,8 @@ export class ScreenVoice {
 			this.nativeRunning
 		)
 			return
-		// Not enough of it has come yet to say what it draws.
-		const parsed = parseInk(ink.command)
-		if ('invalid' in parsed) return
-		this.putInk(this.ink.preview(id, parsed, ink.picture))
+		// Nothing is drawn while too little of it has come to say what it draws.
+		this.putInk(this.ink.preview(id, ink.command, ink.picture))
 	}
 
 	private putInk(ops: readonly InkOp[]) {
@@ -1570,6 +1604,21 @@ export class ScreenVoice {
 			this.host.turnIssue?.('voiceQuestionLate')
 			return
 		}
+		const commandId = this.answering
+		// Work planned before the person asked again, after no reply, is not run against what they say now.
+		if (
+			commandId &&
+			value.kind !== 'reply' &&
+			value.kind !== 'clarify' &&
+			value.kind !== 'stop' &&
+			this.events?.plannedBeforeAsking(commandId)
+		) {
+			this.claimed = true
+			this.skipCommand(commandId)
+			this.skipCommand(clickId)
+			return
+		}
+		this.replied(commandId ? this.events?.plannedAt(commandId) : undefined)
 		// A late completion retires only the utterance it began on. It cannot
 		// authorize a task with, or consume, the next microphone turn.
 		const selection = this.selectionStart
@@ -1746,8 +1795,11 @@ export class ScreenVoice {
 				const text = screenReply(value.kind === 'reply' ? value.text : value.question)
 				this.answerCommand(this.answeringCommand, 'succeeded')
 				if (!text) return
-				// In place of a reply that claims what nothing confirmed, what to check is said.
-				this.voiceNote = { id: randomUUID(), text: panelActionWarning(text) ?? text }
+				// In place of a reply that claims what nothing confirmed, what to check is said. A card
+				// of the running work may be in front of it, so it is kept until the person has read it.
+				const warning = panelActionWarning(text)
+				if (warning && this.host.warned) this.host.warned(warning)
+				else this.voiceNote = { id: randomUUID(), text: warning ?? text }
 				this.host.refresh()
 				return
 			}
@@ -2311,12 +2363,15 @@ export class ScreenVoice {
 	}
 
 	/** What the bar says of a draft that did not go in. With actions of its own, only what the person has
-	 * to set right on the Mac: the model has the result of the rest, and the cause is recorded. */
+	 * to act on: a permission or the helper, a caret to place, and a press that may have gone out. The
+	 * model has the result of the rest, and the cause is recorded. */
 	private draftLine(reason: VoiceTurnIssue): string | undefined {
 		if (
 			this.automaticActions &&
 			reason !== 'voiceDraftPermissions' &&
-			reason !== 'voiceDraftHelper'
+			reason !== 'voiceDraftHelper' &&
+			reason !== 'voiceDraftBoundary' &&
+			reason !== 'voiceDraftPressUncertain'
 		)
 			return
 		return draftRefusal(reason)
@@ -2740,7 +2795,12 @@ export class ScreenVoice {
 		if (status !== 'succeeded') void this.letGo()
 		const sessionId = this.sessionId
 		if (!sessionId || this.closed) return status === 'succeeded'
-		this.host.acted?.()
+		// A skipped or interrupted command is no reply to anything the person said.
+		if (status === 'succeeded' || status === 'failed') {
+			const plannedAt = this.events?.plannedAt(id)
+			this.replied(plannedAt)
+			this.host.acted?.(plannedAt)
+		}
 		const told = [...this.drawingNotes, ...(output ? [output] : [])].join(' ')
 		this.drawingNotes = []
 		this.sendAnswer({

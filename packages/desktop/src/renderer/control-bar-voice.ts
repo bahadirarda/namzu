@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
 	COMMAND_SETTLE_MS,
 	type ControlBarVoiceApi,
@@ -496,7 +496,6 @@ export class ControlBarVoiceController {
 		const request = await this.api.screenVoiceType(text)
 		if (!active() || signal.aborted || run.peer !== peer) return false
 		if (request.text !== text || !peer.type(request)) return false
-		this.api.screenVoiceTyped?.(request.eventId)
 		run.feedback?.reset()
 		run.typedTurn?.()
 		return true
@@ -736,10 +735,6 @@ export class ControlBarVoiceController {
 		let boundary:
 			| { turn: number; until: number; peer: string; capture?: number; reportedTail?: true }
 			| undefined
-		// A late response can begin *after* another utterance. The local
-		// serial then describes the new audio, even for the old action.
-		// Only a new peer can rule out more responses from that backlog.
-		let reviewOnly = false
 		const retireTurn = (reason: 'question' | 'gap' | 'picture') => {
 			boundary = undefined
 			const recent = microphoneTurn?.('retire')
@@ -769,7 +764,6 @@ export class ControlBarVoiceController {
 					!this.held(run) &&
 					!this.callbacks.feedbackBlocked,
 				(activity) => {
-					if (activity === 'unanswered' && run.turnAccess === true) reviewOnly = true
 					if (!run.screenStalled) this.callbacks.onActivity?.(activity)
 					if (activity && this.current === run)
 						this.api.screenVoiceHealth?.(
@@ -816,7 +810,6 @@ export class ControlBarVoiceController {
 				!this.callbacks.continuous ||
 				this.callbacks.screenShareAvailable !== true ||
 				run.asking ||
-				reviewOnly ||
 				run.screenStalled ||
 				(typeof document !== 'undefined' && document.hidden)
 			) {
@@ -981,7 +974,7 @@ export class ControlBarVoiceController {
 				if (
 					typeof turn === 'object' &&
 					(turn.live || turn.tail) &&
-					(run.turnAccess !== true || !textBatch || reviewOnly || turn.speaking <= retiredLive)
+					(run.turnAccess !== true || !textBatch || turn.speaking <= retiredLive)
 				)
 					turn = { speaking: turn.speaking }
 				// As in the live session, a command means the session heard the request end. With Full access the
@@ -992,7 +985,6 @@ export class ControlBarVoiceController {
 					typeof turn === 'object' &&
 					!labelOnly &&
 					!run.asking &&
-					!reviewOnly &&
 					run.screenReady &&
 					this.callbacks.screenShareAvailable === true &&
 					this.callbacks.continuous === true &&
@@ -1041,7 +1033,6 @@ export class ControlBarVoiceController {
 					screenWarning()
 					this.api.screenVoiceHealth?.(run.screenStalled ? 'commandDuringGap' : 'commandAfterGap')
 				}
-				if (reviewOnly && commands) return screenEvent?.(event, turn, size, true)
 				if (size) return screenEvent?.(event, turn, size)
 				if (turn) return screenEvent?.(event, turn)
 				return screenEvent?.(event)
@@ -1095,8 +1086,8 @@ export class ControlBarVoiceController {
 					once: true,
 				})
 			// A command that ran is the reply to what was said, also with no words and nothing shown.
-			const unsubscribeActed = this.api.onScreenVoiceActed?.(() => {
-				if (this.current === run) run.feedback?.answered()
+			const unsubscribeActed = this.api.onScreenVoiceActed?.((plannedAt) => {
+				if (this.current === run) run.feedback?.answered(plannedAt)
 			})
 			if (unsubscribeActed)
 				run.screenEvents.signal.addEventListener('abort', () => unsubscribeActed(), {
@@ -1275,7 +1266,8 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 		[api],
 	)
 	useEffect(() => voice.connect(), [voice])
-	useEffect(() => voice.hold(callbacks.typing === true), [voice, callbacks.typing])
+	// Before the bar is drawn again: it never says paused while the microphone still sends.
+	useLayoutEffect(() => voice.hold(callbacks.typing === true), [voice, callbacks.typing])
 	useEffect(() => {
 		// The host publishes accepted replies and task progress after validating the command.
 		if (callbacks.feedbackBlocked || callbacks.feedbackResult) voice.resetFeedback()

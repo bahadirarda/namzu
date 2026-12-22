@@ -111,7 +111,10 @@ export const screenVoicePlans = new Set([
 
 /** What a session that replaces a lost one is told about it, as the Desktop app sends it. */
 export interface ScreenResume {
+	/** What the person typed for the live work. */
 	readonly request?: string
+	/** The last task the lost session was given. */
+	readonly task?: string
 	readonly title?: string
 	readonly typed?: string
 	readonly done: readonly string[]
@@ -135,10 +138,12 @@ export function readScreenResume(value: unknown): ScreenResume | undefined {
 	const steps = (list: unknown) =>
 		Array.isArray(list) ? list.slice(-RESUME_STEPS).flatMap((step) => words(step) ?? []) : []
 	const request = words(record.request, RESUME_TYPED)
+	const task = words(record.task)
 	const title = words(record.title)
 	const typed = words(record.typed, RESUME_TYPED)
 	return {
 		...(request ? { request } : {}),
+		...(task ? { task } : {}),
 		...(title ? { title } : {}),
 		...(typed ? { typed } : {}),
 		done: steps(record.done),
@@ -155,7 +160,10 @@ export const screenResumeBrief =
 export function screenResumeInstructions(resume: ScreenResume): string {
 	const record = [
 		...(resume.title ? [`Title of the work: ${JSON.stringify(resume.title)}`] : []),
-		...(resume.request ? [`Last task asked for: ${JSON.stringify(resume.request)}`] : []),
+		...(resume.request
+			? [`What the speaker typed, in full: ${JSON.stringify(resume.request)}`]
+			: []),
+		...(resume.task ? [`Last task asked for: ${JSON.stringify(resume.task)}`] : []),
 		...(resume.typed ? [`Typed question without an answer: ${JSON.stringify(resume.typed)}`] : []),
 		...(resume.done.length ? [`Known to be done: ${JSON.stringify(resume.done)}`] : []),
 		...(resume.unsure.length

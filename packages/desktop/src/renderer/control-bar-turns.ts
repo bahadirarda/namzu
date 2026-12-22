@@ -55,6 +55,8 @@ export class ScreenVoiceFeedback {
 	private clearFrames = 0
 	private height = 0
 	private suppressReply = false
+	/** When the person was last heard to begin, on the machine's clock. */
+	private heardAt = 0
 	private baseline?: Promise<AudioCounters | undefined>
 	private check?: ReturnType<typeof setTimeout>
 
@@ -105,6 +107,7 @@ export class ScreenVoiceFeedback {
 		clearTimeout(this.timer)
 		clearTimeout(this.check)
 		this.baseline = this.suppressReply ? undefined : this.counters?.()
+		this.heardAt = Date.now()
 		this.meter(level)
 		this.set('audio')
 		this.timer = setTimeout(() => this.checkQuiet(), QUIET_MS)
@@ -158,8 +161,10 @@ export class ScreenVoiceFeedback {
 			this.set('stalled')
 	}
 
-	/** A command came back: what was heard has its reply, though no words came. */
-	answered() {
+	/** A command came back: what was heard has its reply, though no words came. One planned before it
+	 * was heard is the reply to something else. */
+	answered(plannedAt?: number) {
+		if (plannedAt !== undefined && plannedAt < this.heardAt) return
 		// Still being said: no wait starts once it falls quiet. What is said after a pause waits anew.
 		if (this.state === 'audio') this.suppressReply = true
 		else if (this.state) this.reset()

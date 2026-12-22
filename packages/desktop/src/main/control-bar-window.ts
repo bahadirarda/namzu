@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { panelActionWarning } from '@namzu/sdk'
@@ -19,7 +20,6 @@ import {
 	SCREEN_TYPED_BYTES,
 	SCREEN_VOICE_HEALTH_STAGES,
 	type ScreenClickResult,
-	type ScreenInput,
 	type ScreenInputNotice,
 	type ScreenVoiceHealthStage,
 	liveTextWindow,
@@ -389,7 +389,10 @@ interface Panel {
 	/** The person is typing in the bar. A draft that only stands there is not. */
 	drafting?: boolean
 	/** Typed words the live session was asked to take, until the bar says they went out. */
-	typed?: ScreenInput
+	/** Typed words the bar was given to send, until the service takes them. */
+	typed?: Map<string, { readonly text: string; readonly question?: true }>
+	/** What the person has to check, kept until they have read it or start voice anew. */
+	warning?: NonNullable<ControlBarState['voiceWarning']>
 	/** Reads the person's use of the computer for the live session. */
 	person?: PersonStretch
 	/** Ends the name of a direct live run once no command has come for a while. */
@@ -488,7 +491,7 @@ export class ControlBar {
 			) {
 				p.dictation.clear()
 				this.stop()
-				return
+				return 'stopped'
 			}
 			if (p.shared?.view?.running) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			if (dictation === undefined) p.shared?.skip()
@@ -685,7 +688,9 @@ export class ControlBar {
 				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.typedLimit)
 			const request = p.shared.ask(text.trim())
 			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
-			p.recap?.asked(request.text)
+			// Not yet something a successor may go on with: the bar has still to send it.
+			p.typed ??= new Map()
+			p.typed.set(request.eventId, { text: request.text, question: true })
 			this.forgetWorkTitle(p)
 			this.clearPresentation(p, this.heldPointer())
 			this.ink.clear()
@@ -706,19 +711,13 @@ export class ControlBar {
 				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.typedLimit)
 			const request = p.shared.type(text.trim())
 			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
-			// Not yet something a successor may go on with: the bar has still to send it.
-			p.typed = request
+			p.typed ??= new Map()
+			p.typed.set(request.eventId, { text: request.text })
 			// The keys that typed this are not a use of the computer the model has to hear of. What the
 			// person does after them is.
 			p.person?.restart()
 			this.forgetWorkTitle(p)
 			return request
-		})
-		on('screen-voice-typed', (p, eventId) => {
-			const typed = p.typed
-			if (!typed || typed.eventId !== eventId || !p.shared?.signaled) return
-			p.typed = undefined
-			p.recap?.requested(typed.text)
 		})
 		call('screen-question-start', (p, sdp, text) => this.askScreen(p, sdp, text))
 		on('screen-question-event', (p, event) => {
@@ -786,6 +785,9 @@ export class ControlBar {
 				return
 			const operation = `voiceHealth.${stage as ScreenVoiceHealthStage}` as const
 			this.voiceOperation(p, operation)
+			// The bar waited for a reply in vain, and hears the person again.
+			if (stage === 'unanswered') p.shared.requestUnanswered()
+			else if (stage === 'input') p.shared.requestBegan()
 			// An answer that says a command did not succeed, or that has words, is always recorded: it is
 			// what an error of the service can name, and what a log of the session has to show.
 			const notice =
@@ -1242,6 +1244,8 @@ export class ControlBar {
 		const display = p.display
 		const context = display.taskContext()
 		const taskSession = p.session
+		// A session the person starts anew leaves what an earlier one warned of behind.
+		if (!p.reconnect) p.warning = undefined
 		const recap = (p.reconnect && p.recap) || new LiveRecap()
 		p.recap = recap
 		const resume = p.reconnect ? recap.brief() : undefined
@@ -1365,9 +1369,19 @@ export class ControlBar {
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
 			clickResult,
-			acted: () => {
+			acted: (plannedAt) => {
 				if (visible() && p.shared === shared && shared.signaled)
-					p.window.webContents.send('control-bar:screen-voice-acted')
+					p.window.webContents.send('control-bar:screen-voice-acted', plannedAt)
+			},
+			taken: (eventId) => {
+				const input = p.shared === shared ? p.typed?.get(eventId) : undefined
+				if (!input) return
+				p.typed?.delete(eventId)
+				if (input.question) recap.asked(input.text)
+				else recap.requested(input.text)
+			},
+			warned: (text) => {
+				if (p.shared === shared) p.warning = { id: randomUUID(), text }
 			},
 			inputNotice: (notice: ScreenInputNotice) => {
 				if (
@@ -2002,6 +2016,8 @@ export class ControlBar {
 			p.sharedTaskTarget?.current()
 				? { voiceNote: p.shared.voiceNote }
 				: {}),
+			// Beside a card or an error too: it is about something that may already have happened.
+			...(p.warning ? { voiceWarning: p.warning } : {}),
 			...(state === session && p.reply && p.reply.result === session.result
 				? { result: undefined }
 				: {}),

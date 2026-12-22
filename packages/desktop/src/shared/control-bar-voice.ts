@@ -321,8 +321,6 @@ export interface ControlBarVoiceApi {
 	screenVoiceAsk?(text: string): Promise<ScreenInput>
 	/** Words typed for the running live work. They act as speech does. */
 	screenVoiceType?(text: string): Promise<ScreenInput>
-	/** The typed words went out: only now may a successor session go on with them. */
-	screenVoiceTyped?(eventId: string): void
 	/** Local loss of picture continuity can only invalidate a pending selection. */
 	screenPictureGap?(sessionId: string): void
 	/** Local microphone evidence only. Never carry a remote event or any audio. */
@@ -345,8 +343,9 @@ export interface ControlBarVoiceApi {
 	screenVoiceHealth?(stage: ScreenVoiceHealthStage): void
 	onScreenInspect?(listener: (request: ScreenInspection) => void): () => void
 	onScreenClickResult?(listener: (result: ScreenClickResult) => void): () => void
-	/** The host answered a command of the live session. */
-	onScreenVoiceActed?(listener: () => void): () => void
+	/** The host answered a command of the live session. `plannedAt` is when the picture it was planned
+	 * on was taken, where that is known. */
+	onScreenVoiceActed?(listener: (plannedAt?: number) => void): () => void
 	onScreenInputNotice?(listener: (notice: ScreenInputNotice) => void): () => void
 	screenQuestionStart?(offer: string, question: string): Promise<string>
 	screenQuestionEvent?(data: unknown): void
@@ -387,8 +386,10 @@ export const BAR_VOICE_MESSAGES = {
 
 /** What a live screen session that takes over is told about the one that was lost. */
 export interface ScreenResume {
-	/** The last task the lost session was given, in the live model's words. */
+	/** What the person typed for the live work, once the service had taken it. */
 	readonly request?: string
+	/** The last task the lost session was given, in the live model's words. */
+	readonly task?: string
 	/** The title the live model gave its work. */
 	readonly title?: string
 	/** A typed question that got no answer. */

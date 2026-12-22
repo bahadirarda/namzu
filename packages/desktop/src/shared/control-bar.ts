@@ -49,6 +49,8 @@ export interface ControlBarState {
 	replyId?: string
 	/** A read-only interjection, independent of the current task and its result. */
 	voiceNote?: { id: string; text: string }
+	/** Something claimed in live voice that nothing confirmed. It stays until the person dismisses it. */
+	voiceWarning?: { id: string; text: string }
 	error?: string
 	approval?: {
 		id: string
@@ -64,6 +66,8 @@ export interface ControlBarApi
 		Pick<DesktopApi, 'macHelperPermissions' | 'macHelperAction'> {
 	state(): Promise<ControlBarState>
 	onState(listener: (state: ControlBarState) => void): () => void
+	/** Resolves with `'stopped'` when the words only stopped the work under way and went no further,
+	 * and with nothing otherwise. */
 	send(text: string, dictation?: number): Promise<void>
 	/** Whether a draft stands in the field, and whether the person is typing now. */
 	draftPresence(present: boolean, typing?: boolean): void

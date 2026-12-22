@@ -60,7 +60,10 @@ function describe(input: Exclude<LiveInputRequest, { kind: 'text' | 'release' }>
  */
 export class LiveRecap {
 	private title?: string
+	/** The person's own typed words, whole. */
 	private request?: string
+	/** The last task the session was given, in the live model's words. */
+	private lastTask?: string
 	private question?: string
 	/** A task of the live session that runs now. */
 	private task?: string
@@ -96,7 +99,7 @@ export class LiveRecap {
 
 	taskStarted(task: string): void {
 		this.task = line(task)
-		this.request = this.task ?? this.request
+		this.lastTask = this.task ?? this.lastTask
 		this.touch()
 	}
 
@@ -139,6 +142,9 @@ export class LiveRecap {
 		if (this.task) this.keep(this.unsure, { what: `task the person stopped: ${this.task}` })
 		this.task = undefined
 		this.question = undefined
+		// Whole instructions are not handed on to be done after all.
+		this.request = undefined
+		this.lastTask = undefined
 		this.unfinished = false
 		this.activeAt = Number.NEGATIVE_INFINITY
 		this.resumedAt = undefined
@@ -174,6 +180,7 @@ export class LiveRecap {
 	brief(): ScreenResume {
 		return {
 			...(this.request ? { request: this.request } : {}),
+			...(this.lastTask ? { task: this.lastTask } : {}),
 			...(this.title ? { title: this.title } : {}),
 			...(this.question ? { typed: this.question } : {}),
 			done: this.done.map(told),

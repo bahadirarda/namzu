@@ -562,6 +562,7 @@ export class ScreenVoiceEvents {
 	/** When the person last used the computer. */
 	private personFloor = 0
 	private gapFloor = 0
+	private askedFloor = 0
 	private blind = false
 	/** Commands that began while there was no picture to plan them on. */
 	private readonly blindBegun = new Set<string>()
@@ -690,6 +691,18 @@ export class ScreenVoiceEvents {
 		this.gapFloor = boundary
 		this.pictureFloor = Math.max(this.pictureFloor, boundary)
 		this.nativeFloor = Math.max(this.nativeFloor, boundary)
+	}
+
+	/** The person asked again after a request that got no reply: as after a gap, nothing planned
+	 * before counts, and neither does work of that time which no picture was needed for. */
+	askedAgain(at: number): void {
+		this.askedFloor = at
+		this.pictureSince(at)
+	}
+
+	/** Whether this command was planned before the person last asked again. */
+	plannedBeforeAsking(id: string): boolean {
+		return this.plannedBefore(id, this.askedFloor)
 	}
 
 	/** Something else than the model's own input changed the screen: where its last move put the

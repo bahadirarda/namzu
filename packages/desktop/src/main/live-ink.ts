@@ -252,7 +252,12 @@ function run(
 interface Stream {
 	/** The tools as they were when the words began to arrive. */
 	readonly from: Pens
+	/** As far as it has been read. */
 	readonly command: InkCommand
+	/** The points of `command`, which grows as more are read. */
+	readonly points: (readonly [Offset, Offset])[]
+	/** Where the next points go on from. */
+	readonly pens: Pens
 	/** How much of the line is on the board. */
 	drawn: number
 }
@@ -289,26 +294,51 @@ export class LiveInk {
 	private pens = NO_PENS
 	private stream?: { readonly id: string } & Stream
 
-	/** What to add to the board for a command as far as it has arrived. */
-	preview(id: string, command: InkCommand, picture: PictureSize): readonly InkOp[] {
+	/** What to add to the board for a command as far as it has arrived. Only the points not yet read
+	 * are read, so that a long stroke costs no more with each of them: the finished command is checked
+	 * as a whole. */
+	preview(id: string, given: Record<string, unknown>, picture: PictureSize): readonly InkOp[] {
 		if (this.stream && this.stream.id !== id) return []
 		const stream = this.stream
-		if (stream && !same(stream.command, command)) return []
+		const points = Array.isArray(given.points) ? given.points : []
+		// Hand text has one point, and its words are read again as they grow.
+		const words = given.tool === 'text1'
+		const read = stream && !words ? stream.points.length : 0
+		if (read && points.length <= read) return []
+		const command = parseInk(read ? { ...given, points: points.slice(read) } : given)
+		if ('invalid' in command) return []
 		const from = stream?.from ?? this.pens
-		const result = run(from, command, picture)
+		const before = stream && !words ? stream.pens : from
+		const result = run(before, command, picture)
 		if ('invalid' in result) return []
-		const drawn = stream?.drawn ?? 0
+		let drawn = stream?.drawn ?? 0
+		let pens = before
 		const ops: InkOp[] = []
-		let length = drawn
 		for (const op of result.ops) {
 			if (op.kind === 'text') ops.push({ ...op, key: id, live: true })
-			else {
-				const more = rest(op, drawn)
-				if (more) ops.push(more)
-				if (op.kind === 'stroke') length = op.points.length
+			else if (op.kind === 'stroke') {
+				ops.push(op)
+				// A line that goes on begins with the point the last piece ended on.
+				drawn += drawn ? op.points.length - 1 : op.points.length
 			}
 		}
-		this.stream = { id, from, command, drawn: length }
+		if (!words && command.points.length) {
+			const pen = before.tools.get(command.tool)
+			const at = result.pens.tools.get(command.tool)?.at
+			const stroke = result.ops.find((op) => op.kind === 'stroke')
+			pens = {
+				...before,
+				tools: new Map(before.tools).set(command.tool, {
+					...pen,
+					...(at ? { at } : {}),
+					// Down until the finished command says otherwise.
+					...(stroke ? { down: true, color: stroke.color, width: stroke.width } : {}),
+				}),
+			}
+		}
+		const all = stream && !words ? stream.points : []
+		all.push(...command.points)
+		this.stream = { id, from, command: { ...command, points: all }, points: all, pens, drawn }
 		return ops
 	}
 

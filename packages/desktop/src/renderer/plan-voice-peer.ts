@@ -452,8 +452,13 @@ export class PlanVoicePeer {
 	private held = false
 	/** Settles once the sender carries what `held` asks for. */
 	private holding: Promise<void> = Promise.resolve()
+	private holdRequests = 0
+	/** The track a pause turned off until the sender has let go of it. */
+	private silenced?: MediaStreamTrack
 	/** A wait for the microphone to come back, or for another to take its place. */
 	private replacement?: {
+		/** The devices changed while it waited, which it has not looked at. */
+		changed?: true
 		next?: ReturnType<typeof setTimeout>
 		deadline: ReturnType<typeof setTimeout>
 		/** Why it began: what voice says if no microphone can be used. */
@@ -541,7 +546,8 @@ export class PlanVoicePeer {
 			clear()
 			if (!this.closed && mic.readyState !== 'ended') this.options.microphoneAway?.(false)
 			// Back by itself: nothing is left to wait for.
-			if (this.replacement?.reason === 'microphone-muted') this.endReplacement()
+			if (this.replacement?.reason === 'microphone-muted' && this.endReplacement())
+				this.followDefault?.()
 		}
 		mic.onended = () => {
 			if (this.closed) return
@@ -566,7 +572,12 @@ export class PlanVoicePeer {
 		if (!stream || !devices?.addEventListener) return
 		const changed = () => {
 			void defaultMicrophone().then((current) => {
-				if (this.closed || this.replacement || !current) return
+				if (this.closed || !current) return
+				// Looked at again once the replacement under way is over.
+				if (this.replacement) {
+					this.replacement.changed = true
+					return
+				}
 				const before = this.capture && openedOn.get(this.capture)
 				if (before !== undefined && before !== current.key)
 					this.replaceMicrophone(withScreen, 'microphone-lost')
@@ -591,9 +602,15 @@ export class PlanVoicePeer {
 			deadline: setTimeout(() => {
 				const track = this.capture?.getAudioTracks()[0]
 				const failed = this.replacement?.reason
-				this.endReplacement()
-				// The microphone in use still works: only following the new default failed.
-				if (track && track.readyState !== 'ended' && !track.muted) return
+				const changed = this.endReplacement()
+				// The microphone in use still works: only following the new default failed. A default
+				// chosen meanwhile is followed now.
+				if (track && track.readyState !== 'ended' && !track.muted) {
+					if (changed) this.followDefault?.()
+					return
+				}
+				// One connected meanwhile is tried before voice ends.
+				if (changed) return this.replaceMicrophone(withScreen, failed ?? reason)
 				this.stop(
 					new Error('The microphone could not be used.'),
 					track?.readyState === 'ended' ? 'microphone-lost' : failed,
@@ -603,10 +620,13 @@ export class PlanVoicePeer {
 		void this.checkMicrophone(withScreen)
 	}
 
+	/** Whether the devices changed while it waited. */
 	private endReplacement() {
+		const changed = this.replacement?.changed
 		clearTimeout(this.replacement?.next)
 		clearTimeout(this.replacement?.deadline)
 		this.replacement = undefined
+		return changed
 	}
 
 	private async checkMicrophone(withScreen: boolean) {
@@ -628,7 +648,8 @@ export class PlanVoicePeer {
 		if (!ended && !moved) {
 			if (!track.muted) {
 				this.options.microphoneAway?.(false)
-				return this.endReplacement()
+				if (this.endReplacement()) this.followDefault?.()
+				return
 			}
 			// The same microphone is not opened again and again: wait for it.
 			return again(MICROPHONE_CHECK_MS)
@@ -656,6 +677,11 @@ export class PlanVoicePeer {
 		if (current && latest && latest.key !== current.key) {
 			release(stream)
 			return again(0)
+		}
+		// It can have ended or gone quiet meanwhile, before anything watches it.
+		if (next.readyState !== 'live' || next.muted) {
+			release(stream)
+			return again(MICROPHONE_RETRY_MS)
 		}
 		this.endReplacement()
 		if (current) openedOn.set(stream, current.key)
@@ -709,11 +735,24 @@ export class PlanVoicePeer {
 		const sender = this.audioSender
 		const track = this.capture?.getAudioTracks()[0]
 		if (!sender || !track) return
+		const request = ++this.holdRequests
+		// Detaching takes a moment, and the bar already says voice is paused: silent from now.
+		if (this.held && track.enabled) {
+			track.enabled = false
+			this.silenced = track
+		}
 		try {
 			await sender.replaceTrack(this.held ? null : track)
 		} catch {
 			// What is sent is no longer known.
 			if (!this.closed) this.broken()
+			return
+		}
+		// Only the latest request: an earlier one must not undo the silence under a later pause.
+		// Detached or attached as asked, the track is enabled again, so that the meter reads on.
+		if (request === this.holdRequests && this.silenced === track) {
+			track.enabled = true
+			this.silenced = undefined
 		}
 	}
 

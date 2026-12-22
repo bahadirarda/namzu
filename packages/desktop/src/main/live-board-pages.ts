@@ -107,12 +107,12 @@ for(const shown of document.querySelectorAll('div[id^="words-"]'))shown.remove()
 })()`
 
 /**
- * What lies over a panel while the person's pointer is on it: its close button, and the rest of it to
- * drag it by. The all but clear background is what takes the press.
+ * What lies over a panel: its close button, drawn while the person's pointer is on it, and the rest
+ * of it to drag it by. The all but clear background is what takes the press.
  */
 export const CONTROLS_PAGE = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>
 html,body{margin:0;width:100%;height:100%;overflow:hidden;user-select:none;cursor:grab}
 html{background:transparent}
 body{background:rgba(127,127,127,.004);color-scheme:light dark}
-i{position:fixed;left:${CONTROL_INSET}px;top:${CONTROL_INSET}px;cursor:default;width:${CONTROL_SIZE}px;height:${CONTROL_SIZE}px;border-radius:50%;box-sizing:border-box;border:1px solid light-dark(#0000001f,#ffffff2e);background:light-dark(#f6f6f8,#2a2c33);color:light-dark(#000000d9,#ffffffd9);font:normal 13px/17px system-ui,sans-serif;text-align:center}
+i{position:fixed;left:${CONTROL_INSET}px;top:${CONTROL_INSET}px;cursor:default;width:${CONTROL_SIZE}px;height:${CONTROL_SIZE}px;border-radius:50%;box-sizing:border-box;border:1px solid light-dark(#0000001f,#ffffff2e);background:light-dark(#f6f6f8,#2a2c33);color:light-dark(#000000d9,#ffffffd9);font:normal 13px/17px system-ui,sans-serif;text-align:center;visibility:hidden}
 </style><i title="Close panel">&#215;</i>`

@@ -86,7 +86,7 @@ export class PersonStretch {
 	}
 
 	/** The person's button went down on a control of this app's own, or came up: that press is no use
-	 * of what the session acts on. */
+	 * of what the session acts on. A key meanwhile still is. */
 	ownPress(down: boolean): void {
 		const now = this.seconds()
 		// A release that is never seen does not excuse what comes long after.
@@ -100,12 +100,19 @@ export class PersonStretch {
 		this.last = { actions: person.actions, escapes, scopes: person.scopes }
 		// The first reading only sets where counting starts; a lower one is a restarted helper.
 		if (!last || person.actions < last.actions) return
-		const more = person.actions - last.actions
+		let more = person.actions - last.actions
 		const now = this.seconds()
-		const at = now - person.ageMs / 1000
+		let at = now - person.ageMs / 1000
+		let before = last.scopes
 		if (!this.open) {
-			if (!more || at <= this.floor) return
-			if (this.own && at >= this.own.from && at <= this.own.until) return
+			if (this.own && at >= this.own.from && at <= this.own.until) {
+				// The press is this app's: only the keys, which the helper counts apart, are left.
+				if (!before || !person.scopes) return
+				more = person.scopes.keyboard.count - before.keyboard.count
+				at = now - person.scopes.keyboard.ageMs / 1000
+				before = { ...before, all: person.scopes.all }
+			}
+			if (more <= 0 || at <= this.floor) return
 			this.open = { since: at, latest: at, actions: 0, escapes: 0, scopes: {} }
 			this.on.began()
 		} else if (more || person.acting) this.on.continued()
@@ -113,7 +120,7 @@ export class PersonStretch {
 		this.open.escapes += Math.max(0, escapes - last.escapes)
 		if (more) this.open.latest = at
 		if (person.acting) this.open.latest = now
-		this.count(this.open.scopes, last.scopes, person.scopes, now)
+		this.count(this.open.scopes, before, person.scopes, now)
 		if (more || person.acting) return
 		const { since, latest, actions, escapes: pressed, scopes } = this.open
 		this.open = undefined
