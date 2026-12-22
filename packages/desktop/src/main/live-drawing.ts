@@ -395,16 +395,15 @@ export function liveDrawingSvg(
 			// The point is the top left corner and stays it while the words arrive: as in the live session a line
 			// does not wrap and nothing moves the label. Its letters have no outline or shadow.
 			const paint = look.color ?? LABEL
-			// Read from right to left, the text ends where it begins on the screen: at the same corner.
-			const turned = rightToLeft(drawing.text) ? ' direction="rtl" text-anchor="end"' : ''
-			const rows = drawing.text
+			// Each line is a paragraph of its own. One read from right to left ends where it begins on the
+			// screen: at the same corner.
+			return drawing.text
 				.split('\n')
-				.map(
-					(line, i) =>
-						`<tspan x="${left}" y="${n(top + i * font.line + font.line * 0.78)}">${escapeText(line)}</tspan>`,
-				)
+				.map((line, i) => {
+					const turned = rightToLeft(line) ? ' direction="rtl" text-anchor="end"' : ''
+					return `<text font-family="${TEXT_FONT}" font-size="${font.size}" font-weight="${font.weight}" ${css({ fill: paint })}${turned} xml:space="preserve"><tspan x="${left}" y="${n(top + i * font.line + font.line * 0.78)}">${escapeText(line)}</tspan></text>`
+				})
 				.join('')
-			return `<text font-family="${TEXT_FONT}" font-size="${font.size}" font-weight="${font.weight}" ${css({ fill: paint })}${turned} xml:space="preserve">${rows}</text>`
 		}
 	}
 }

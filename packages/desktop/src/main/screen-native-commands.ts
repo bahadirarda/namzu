@@ -197,6 +197,25 @@ function exactly(value: Record<string, unknown>, ...keys: string[]): boolean {
 	return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key))
 }
 
+/** Commands that send input where the pointer or the caret already is. */
+const SENDS_WHERE_IT_IS = new Set(
+	['type', 'press', 'hold', 'click', 'drag', 'scroll', 'hotkey'].map((type) => `computer.${type}`),
+)
+/** Fields that would change which input goes out, or where. */
+const AIMING = ['modifiers', 'app', 'at', 'x', 'y']
+
+/** Whether input asks for something it would not get: leaving the field out would send another key, as
+ * Return without its Shift sends a message, or send it to another place. */
+function misaimed(command: Record<string, unknown>): boolean {
+	return (
+		SENDS_WHERE_IT_IS.has(command.type as string) &&
+		AIMING.some((key) => {
+			const value = command[key]
+			return value !== undefined && !(Array.isArray(value) && !value.length)
+		})
+	)
+}
+
 /** The physical key of a modifier: a right-hand one, as its name says, is not its left-hand twin. */
 export function modifierKey(modifier: NativeModifier, label: string): string {
 	return label.startsWith('right_') ? `right_${modifier}` : modifier
@@ -237,9 +256,12 @@ function keyOf(
 export function parseNativeCommand(given: unknown): NativeParse | undefined {
 	if (!plain(given) || typeof given.type !== 'string') return
 	// As the live session decodes a command: a field it does not know is ignored, and one that is null is left out.
+	// Ours goes further for input: a field that says which key or where is not dropped unsaid.
 	const command: Record<string, unknown> = Object.fromEntries(
 		Object.entries(given).filter(([, value]) => value !== null),
 	)
+	if (misaimed(command))
+		return { invalid: 'Input takes no modifiers, app or place: hold a key or move there first.' }
 	const drawing = parseLiveDrawing(command)
 	if (drawing) return 'invalid' in drawing ? drawing : { type: 'draw', drawing }
 	if (command.type === 'computer.ink') {

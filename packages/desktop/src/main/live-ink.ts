@@ -380,7 +380,7 @@ export class LiveInk {
 		this.pens = result.pens
 		const drawn = stream?.drawn ?? 0
 		return result.ops.flatMap((op) => {
-			if (op.kind === 'text') return stream ? [{ ...op, key: id }] : [op]
+			if (op.kind === 'text') return [{ ...op, key: id }]
 			return rest(op, drawn) ?? []
 		})
 	}

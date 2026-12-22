@@ -82,7 +82,9 @@ if(row&&!fits(row+segment)){rows.push(row.trimEnd());row=''}
 row+=segment}}
 if(row.trim())rows.push(row.trimEnd())
 return rows}
-const write=(s,op,text)=>{
+const write=(s,op)=>{
+// Half of a character's two units is not drawn, whether or not the other half is still to come.
+const text=op.text.replace(/\p{Cs}/gu,'')
 const [x,y]=at(op.at),size=op.size
 s.save()
 s.font=size+'px '+FONT
@@ -93,8 +95,13 @@ const ground=op.background===undefined?undefined:paint(system?'${SYSTEM_GROUND}'
 const color=paint(op.color??(system?'${SYSTEM_TEXT}':ground?lettersOn(ground):'${liveColor('primary')}'))
 const pad=ground?size*${GROUND_PAD}:0
 const rows=wrap(s,text,innerWidth-x-pad)
-// Words with nothing to see in them put nothing on the screen, not even their background.
-const seen=channels(color)[3]!==0&&rows.some((row)=>{const m=s.measureText(row);return m.actualBoundingBoxLeft+m.actualBoundingBoxRight>0&&m.actualBoundingBoxAscent+m.actualBoundingBoxDescent>0})
+const ascent=s.measureText('x').fontBoundingBoxAscent
+// Words with nothing to see on the screen put nothing there, not even their background: no letter has
+// ink, or all of it lies past an edge.
+const seen=channels(color)[3]!==0&&rows.some((row,i)=>{const m=s.measureText(row),base=y+ascent+i*size*${LINE_PITCH}
+const left=Math.max(0,x-m.actualBoundingBoxLeft),right=Math.min(innerWidth,x+m.actualBoundingBoxRight)
+const top=Math.max(0,base-m.actualBoundingBoxAscent),bottom=Math.min(innerHeight,base+m.actualBoundingBoxDescent)
+return right-left>=1&&bottom-top>=1})
 if(seen){
 if(ground){
 const wide=Math.max(...rows.map((row)=>s.measureText(row).width))+2*pad,tall=rows.length*size*${LINE_PITCH}+2*pad
@@ -105,7 +112,6 @@ s.shadowColor='${SHADOW}';s.shadowOffsetY=size*${SHADOW_OFFSET}*dots;s.shadowBlu
 s.beginPath();s.roundRect(x-pad,y-pad,wide,tall,rows.length>1?Math.min(wide/2,tall/2,size):Math.min(wide,tall)/2);s.fill()
 s.restore()}
 s.fillStyle=color
-const ascent=s.measureText('x').fontBoundingBoxAscent
 rows.forEach((row,i)=>s.fillText(row,x,y+ascent+i*size*${LINE_PITCH}))}
 s.restore()}
 // The words still arriving have a canvas to themselves: one command's at a time.
@@ -113,11 +119,10 @@ let arriving
 const wipe=()=>sheet('live').clearRect(0,0,innerWidth,innerHeight)
 const drop=(key)=>{if(key===undefined||key!==arriving)return;arriving=undefined;wipe()}
 const words=(op)=>{
-if(!op.live){drop(op.key);write(sheet('ink'),op,op.text);return}
+if(!op.live){drop(op.key);write(sheet('ink'),op);return}
 arriving=op.key
 wipe()
-// Half of a character's two units is not drawn until the other half is here.
-write(sheet('live'),op,op.text.replace(/[\uD800-\uDBFF]$/,''))}
+write(sheet('live'),op)}
 const start=(job)=>{
 const op=job.op
 job.points=op.points.map(at)
@@ -130,7 +135,6 @@ job.next=1
 pen(job,(s)=>{s.arc(job.from[0],job.from[1],op.width/2,0,7);s.fill()})}
 const step=(job,seconds)=>{
 if(job.op.kind==='text'){words(job.op);return seconds}
-if(job.op.kind==='drop'){drop(job.op.key);return seconds}
 if(!job.points)start(job)
 let room=job.speed*seconds
 while(job.next<job.points.length){
@@ -151,7 +155,14 @@ jobs.shift()
 job.done?.(true)
 if(left!==Infinity)seconds=left}
 if(jobs.length)timer=setTimeout(tick,16)}
-window.__ink=(ops)=>new Promise((done)=>{
+// Words taken back are taken at once, also those still waiting their turn: behind a long stroke they
+// would otherwise be written after they were refused.
+const unwrite=(key)=>{
+for(let i=jobs.length-1;i>=0;i--)if(jobs[i].op.kind==='text'&&jobs[i].op.key===key)jobs.splice(i,1)[0].done?.(false)
+drop(key)}
+window.__ink=(all)=>new Promise((done)=>{
+for(const op of all)if(op.kind==='drop')unwrite(op.key)
+const ops=all.filter((op)=>op.kind!=='drop')
 if(!ops.length)return done(true)
 ops.forEach((op,i)=>jobs.push({op,done:i===ops.length-1?done:undefined}))
 if(!timer){last=performance.now();timer=setTimeout(tick,16)}})

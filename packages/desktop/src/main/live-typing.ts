@@ -117,21 +117,6 @@ export function repairJson(raw: string): string {
 	)
 }
 
-/**
- * The words of a text command that are not an envelope of any kind, to be typed as they are, as
- * the live session types the whole body of its text command. Undefined for what opens as an object, a list or
- * a code block, and for what the keyboard cannot type.
- */
-export function bareText(raw: string): string | undefined {
-	return raw && typeable(raw) && !/^\s*(?:[{[]|```)/u.test(raw) ? raw : undefined
-}
-
-/** `bareText` of words still arriving: nothing until enough has come to tell them from an envelope. */
-export function streamedBare(raw: string): string | undefined {
-	// A line break can arrive as its two halves.
-	return raw.trimStart().length < 3 ? undefined : bareText(raw.replace(/\r$/u, ''))
-}
-
 /** The text of a whole typing command, or undefined when it cannot be typed. A field that this host does
  * not know is ignored once the words are on their way: they are what the command asked for. */
 export function typedText(raw: string): string | undefined {

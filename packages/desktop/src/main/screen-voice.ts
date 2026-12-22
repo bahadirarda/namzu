@@ -3819,6 +3819,8 @@ export class ScreenVoice {
 		// What was planned ends with the session, whatever is held comes up, and words still arriving
 		// leave the screen.
 		this.endNativeEpoch()
+		// Also a label already waiting to be drawn: nothing answers it from here on.
+		for (const id of this.previews) this.dropPreview(id)
 		this.pendingEdit = undefined
 		this.closed = true
 		this.settleConnection(false)
