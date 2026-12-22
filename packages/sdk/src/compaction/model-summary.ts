@@ -190,6 +190,9 @@ export function renderTranscript(
 					? quoteLabelLikeLines(framePastedContent(message))
 					: blockText(message, options.toolResultChars)
 			entry = `[${label}]: ${body}`
+			if (message.commandText) {
+				entry += `\n${quoteLabelLikeLines(clip(message.commandText, options.toolResultChars))}`
+			}
 			for (const attachment of message.attachments ?? []) {
 				entry += `\n${quoteLabelLikeLines([...attachmentExcerpt(attachment)].join(''))}`
 			}

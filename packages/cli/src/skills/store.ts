@@ -390,7 +390,7 @@ export function isOffProblem(problem: string | undefined): boolean {
  * What the config says about one skill: its `skills.overrides` entry wins over
  * the `skills.disabled` list, so an `on` lifts a name a weaker layer turned off.
  */
-function skillStateFields(
+export function skillStateFields(
 	override: SkillOverride | undefined,
 	listed: boolean,
 	winner: SkillInfo,

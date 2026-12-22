@@ -22,8 +22,19 @@ export function neighbourAfterRemoval(
 	return (attachments[index + 1] ?? attachments[index - 1])?.id
 }
 
+/** What a chip says besides its name, and the one other thing it can do. */
+export interface AttachmentDetail {
+	note: string
+	title?: string
+	/** The name is words, not a file name: it is cut at its end, not in its middle. */
+	words?: boolean
+	action?: { label: string; onClick: () => void }
+}
+
 function AttachmentItem({
 	attachment,
+	detail,
+	copy,
 	onOpen,
 	onRemove,
 	disabled,
@@ -33,6 +44,9 @@ function AttachmentItem({
 	onOpenPicture,
 }: {
 	attachment: AttachmentView
+	detail?: AttachmentDetail
+	/** The chip stands for a copy of a file, not the file itself. */
+	copy?: boolean
 	onOpen?: () => void
 	onRemove?: (id: string) => void
 	disabled: boolean
@@ -126,20 +140,41 @@ function AttachmentItem({
 					type="button"
 					className="attachment-name text-left"
 					onClick={onOpen}
-					title={attachment.name}
+					title={detail?.title ?? attachment.name}
 				>
 					<span>{attachment.name}</span>
-					<small>Selected lines</small>
+					<small>{detail?.note ?? 'Selected lines'}</small>
 				</button>
+			) : detail ? (
+				<span className="attachment-name" title={detail.title ?? attachment.name}>
+					{detail.words ? (
+						<span>{attachment.name}</span>
+					) : (
+						<AttachmentFileName name={attachment.name} />
+					)}
+					<small>{detail.note}</small>
+				</span>
 			) : (
 				<span className="attachment-name" title={attachment.name}>
 					<AttachmentFileName name={attachment.name} />
 					<small>
 						{attachmentTypeLine(attachment)} · {formatSize(attachment.size)}
+						{copy && attachment.kind !== 'image' && ' · Copy'}
 						{unavailable && ' · Preview unavailable'}
 						{withoutPreview && ' · No preview for this file'}
 					</small>
 				</span>
+			)}
+			{detail?.action && (
+				<Button
+					variant="ghost-muted"
+					size="xs"
+					disabled={disabled}
+					aria-label={`${detail.action.label}: ${attachment.name}`}
+					onClick={detail.action.onClick}
+				>
+					{detail.action.label}
+				</Button>
 			)}
 			{onRemove && (
 				<Button
@@ -184,6 +219,8 @@ function AttachmentFileName({ name }: { name: string }) {
 
 export function AttachmentList({
 	attachments,
+	describe,
+	label: name,
 	onOpen,
 	onRemove,
 	disabled = false,
@@ -192,6 +229,10 @@ export function AttachmentList({
 	delivering = false,
 }: {
 	attachments: AttachmentView[]
+	/** Chips that are not copies of a file: what each says under its name. */
+	describe?: (id: string) => (AttachmentDetail & { openable: boolean }) | undefined
+	/** The list's name for a screen reader, where the usual one would not fit. */
+	label?: string
 	onOpen?: (id: string) => void
 	onRemove?: (id: string) => void
 	disabled?: boolean
@@ -260,7 +301,14 @@ export function AttachmentList({
 		<AttachmentItem
 			key={attachment.id}
 			attachment={attachment}
-			onOpen={onOpen && (() => onOpen(attachment.id))}
+			detail={describe?.(attachment.id)}
+			// The box's own chips are the ones the person can still take off.
+			copy={Boolean(onRemove) && !onOpen}
+			onOpen={
+				onOpen && describe?.(attachment.id)?.openable !== false
+					? () => onOpen(attachment.id)
+					: undefined
+			}
 			onRemove={
 				onRemove &&
 				((id) => {
@@ -292,7 +340,8 @@ export function AttachmentList({
 			onClose={() => setLightbox(null)}
 		/>
 	) : null
-	const label = onOpen ? 'Line references' : onRemove ? 'Attached files' : 'Message attachments'
+	const label =
+		name ?? (onOpen ? 'Line references' : onRemove ? 'Attached files' : 'Message attachments')
 	if (layout === 'tray')
 		return (
 			<div

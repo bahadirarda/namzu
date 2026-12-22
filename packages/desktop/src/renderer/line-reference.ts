@@ -1,4 +1,6 @@
 import type { SelectedLineRange } from '@pierre/diffs'
+import { QUOTE_HEADING, REFERENCE_BLOCK } from '../shared/composed-message.js'
+import { LIVE_HEADINGS, type LiveKind, formatLiveFile } from '../shared/live-file-reference.js'
 
 export type LineReference = {
 	path: string
@@ -8,6 +10,38 @@ export type LineReference = {
 	side?: 'old' | 'new'
 	comparison?: string
 	edit?: number
+	/** The whole file or folder, named by its path (`path`); it has no lines and no excerpt. */
+	live?: LiveKind
+	/** A passage of an earlier message (`excerpt`), quoted; it has no path and no lines. */
+	quote?: true
+}
+
+/** The most of a selection one quote carries. */
+export const QUOTE_LIMIT = 2_000
+export const QUOTE_SHORTENED = '\n… (shortened)'
+
+export function quoteReference(selected: string): LineReference {
+	const text = selected.replace(/\r\n?/g, '\n').trim()
+	const excerpt =
+		text.length > QUOTE_LIMIT
+			? // Never half of a character that takes two units.
+				`${text
+					.slice(0, QUOTE_LIMIT)
+					.replace(/[\uD800-\uDBFF]$/, '')
+					.trimEnd()}${QUOTE_SHORTENED}`
+			: text
+	return { path: '', start: 0, end: 0, excerpt, quote: true }
+}
+
+export function liveReference(path: string, live: LiveKind): LineReference {
+	return { path, start: 0, end: 0, excerpt: '', live }
+}
+
+/** `path` as the files pane takes it, when it is inside the project's folder. */
+export function relativeToProject(path: string, project: string | undefined): string | undefined {
+	if (!project || !path.startsWith(project)) return undefined
+	const rest = path.slice(project.length)
+	return /^[\\/]./.test(rest) ? rest.slice(1).replaceAll('\\', '/') : undefined
 }
 
 export function lineReference(
@@ -40,15 +74,33 @@ export function referenceRange(reference: LineReference): SelectedLineRange {
 	}
 }
 
-export function referenceLabel({ path, start, end, side }: LineReference): string {
+export function referenceLabel(reference: LineReference): string {
+	const { path, start, end, side, live, quote, excerpt } = reference
+	if (quote) {
+		const words = excerpt.replace(/\s+/g, ' ')
+		return `“${words.length > 40 ? `${words.slice(0, 39)}…` : words}”`
+	}
+	if (live) {
+		const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path
+		return live === 'folder' ? `${name}/` : name
+	}
 	return `${path}:${start}-${end}${side ? ` (${side})` : ''}`
 }
 
-export function referenceKey({ path, start, end, side, comparison, edit }: LineReference): string {
-	return JSON.stringify([path, start, end, side, comparison, edit])
+export function referenceKey(reference: LineReference): string {
+	const { path, start, end, side, comparison, edit, live, quote, excerpt } = reference
+	if (quote) return JSON.stringify(['quote', excerpt])
+	return JSON.stringify(live ? [path, live] : [path, start, end, side, comparison, edit])
 }
 
-function formatReference({ path, start, end, excerpt, side, comparison, edit }: LineReference) {
+function formatReference(reference: LineReference) {
+	const { path, start, end, excerpt, side, comparison, edit, live, quote } = reference
+	if (live) return formatLiveFile(live, path)
+	// Every line marked, so nothing in the passage reads as the person's own words or ends it.
+	if (quote)
+		return [QUOTE_HEADING, ...excerpt.split('\n').map((line) => (line ? `> ${line}` : '>'))].join(
+			'\n',
+		)
 	let longest = 2
 	for (const [run] of excerpt.matchAll(/`+/g)) longest = Math.max(longest, run.length)
 	const fence = '`'.repeat(longest + 1)
@@ -63,19 +115,34 @@ export function formatReferenceDraft(text: string, references: readonly LineRefe
 	return [...(text ? [text] : []), ...references.map(formatReference)].join('\n\n')
 }
 
-const BLOCK =
-	/(?:^|\n\n)(?:File excerpt|Diff excerpt \((old|new), ([^\n]+?)(?:, edit ([1-9]\d*))?\))\n([^\n]+):([1-9]\d*)-([1-9]\d*)\n(`{3,})\n([\s\S]*?)\n\7(?=\n\n|$)/g
-
 export function readReferenceDraft(draft: string): { text: string; references: LineReference[] } {
 	const references: LineReference[] = []
 	let text = draft
 	let previousEnd = -1
-	for (const match of draft.matchAll(BLOCK)) {
+	for (const match of draft.matchAll(REFERENCE_BLOCK)) {
 		if (match.index !== previousEnd) {
 			text = draft.slice(0, match.index)
 			references.length = 0
 		}
-		const [, side, comparison, edit, path, start, end, , excerpt] = match
+		const [, side, comparison, edit, path, start, end, , excerpt, heading, livePath, quoted] = match
+		if (quoted !== undefined) {
+			references.push({
+				path: '',
+				start: 0,
+				end: 0,
+				excerpt: quoted.replace(/^> ?/gm, ''),
+				quote: true,
+			})
+			previousEnd = match.index + match[0].length
+			continue
+		}
+		if (heading !== undefined) {
+			references.push(
+				liveReference(livePath ?? '', heading === LIVE_HEADINGS.folder ? 'folder' : 'file'),
+			)
+			previousEnd = match.index + match[0].length
+			continue
+		}
 		references.push({
 			path,
 			start: Number(start),

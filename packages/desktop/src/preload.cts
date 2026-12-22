@@ -476,6 +476,16 @@ const api: DesktopApi = {
 	pickAttachments: (owner) => invoke('pickAttachments', owner),
 	addAttachments: (owner, files) => invoke('addAttachments', owner, files),
 	attachments: (owner) => invoke('attachments', owner),
+	// A dropped file's path is read here, where Electron allows it.
+	locateFiles: (owner, files) =>
+		invoke(
+			'locateFiles',
+			owner,
+			Array.from(files)
+				.slice(0, 100)
+				.map((file) => webUtils.getPathForFile(file)),
+		),
+	attachFileCopy: (owner, path) => invoke('attachFileCopy', owner, path),
 	unsentOfTab: (tabId) => invoke('unsentOfTab', tabId),
 	removeAttachment: (owner, id) => invoke('removeAttachment', owner, id),
 	moveAttachments: (owner, target) => invoke('moveAttachments', owner, target),
@@ -495,6 +505,8 @@ const api: DesktopApi = {
 	toolOutput: (id, turn, call, offset) => invoke('toolOutput', id, turn, call, offset),
 	turnRestoreSupport: (id) => invoke('turnRestoreSupport', id),
 	rewindCode: (id, before) => invoke('rewindCode', id, before),
+	listCommands: (projectId, id) => invoke('listCommands', projectId, id),
+	compactConversation: (id, instructions) => invoke('compactConversation', id, instructions),
 	undoPreview: (id, turnId, options) => invoke('undoPreview', id, turnId, options),
 	undoTurn: (id, turnId, planToken, options) => invoke('undoTurn', id, turnId, planToken, options),
 	draft: (id) => invoke('draft', id),
@@ -505,7 +517,8 @@ const api: DesktopApi = {
 	takeQueued: (id, itemId) => invoke('takeQueued', id, itemId),
 	removeQueued: (id, itemId) => invoke('removeQueued', id, itemId),
 	sendNow: (id, itemId) => invoke('sendNow', id, itemId),
-	updateQueued: (id, itemId, prompt) => invoke('updateQueued', id, itemId, prompt),
+	updateQueued: (id, itemId, prompt, command) =>
+		invoke('updateQueued', id, itemId, prompt, command),
 	respondPermission: (id, request, response) => invoke('respondPermission', id, request, response),
 	allowPermissionFolder: (id, request) => invoke('allowPermissionFolder', id, request),
 	answerQuestion: (id, request, response) => invoke('answerQuestion', id, request, response),

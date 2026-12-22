@@ -1,3 +1,4 @@
+import { commandHead } from '../shared/composed-message.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import { outlivesTurn } from '../shared/projection.js'
 import type {
@@ -23,6 +24,8 @@ export interface PendingMessage {
 	options?: Omit<DesktopSendOptions, 'attachmentIds'>
 	/** Pasted stretches of `prompt`, checked; sent only to an engine that sets them apart. */
 	pasted?: { start: number; end: number }[]
+	/** `prompt` was submitted to run one of the person's commands; it is never read into a running reply. */
+	command?: true
 }
 
 export interface LiveInputReceipt {
@@ -234,9 +237,17 @@ export class TurnLedger {
 		return true
 	}
 
-	editQueued(id: string, text: string): boolean {
+	editQueued(id: string, text: string, keepCommand = false): boolean {
 		const row = this.waiting.find((item) => item.id === id)
 		if (!row || row.uncertainLiveInput) return false
+		// A command was asked for by its name: rewritten text keeps it only when the editor saw that
+		// name stay the person's own, and another name never inherits it.
+		if (text !== row.prompt && (!keepCommand || commandHead(text) !== commandHead(row.prompt)))
+			row.command = undefined
+		// A paste stays marked only where its words did not move.
+		row.pasted = row.pasted?.filter(
+			(range) => text.slice(range.start, range.end) === row.prompt.slice(range.start, range.end),
+		)
 		row.prompt = text
 		this.changed()
 		return true

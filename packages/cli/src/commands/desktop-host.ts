@@ -7,6 +7,7 @@ import {
 	type ACPServer,
 	type AcpSessionPromptParams,
 	type AcpSessionPromptResult,
+	type AcpTurnFailure,
 	type AssistantTextPart,
 	type Citation,
 	DiskTaskStore,
@@ -23,6 +24,7 @@ import {
 	createSessionTextEvidenceSource,
 	isEntityId,
 	selectAssistantText,
+	toAcpTurnFailure,
 	toolImageAt,
 } from '@namzu/sdk'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
@@ -139,6 +141,7 @@ import { ANSWER_QUESTION_METHOD } from './acp-desktop-question.js'
 import type { CliHarnessRuntime } from './acp-harness.js'
 import type { CliAcpRuntime } from './acp.js'
 import { historyAttachmentRefs, readHistoryAttachment } from './desktop-attachment-read.js'
+import type { CompactOutcome } from './desktop-commands.js'
 /** Scoped operator methods; ACP owns prompts, cancellation and review. */
 import {
 	COMMIT_METHOD,
@@ -542,6 +545,8 @@ interface HistoryTurnView {
 	status: 'completed' | 'failed' | 'cancelled' | 'paused' | 'interrupted'
 	reason?: string
 	error?: string
+	/** Why the provider stopped the turn, as the live event carried it. */
+	failure?: AcpTurnFailure
 	durationMs?: number
 	startedAt?: number
 	endedAt?: number
@@ -862,12 +867,14 @@ function historyWork(
 			} else if (record.type === 'turn_paused') {
 				turn.status = 'paused'
 				turn.reason = 'paused'
+				turn.failure = toAcpTurnFailure(record)
 				turn.error = (record.failure?.message || (record.providerError ? record.reason : undefined))
 					?.trim()
 					.slice(0, 4000)
 			} else if (record.type === 'turn_resuming') {
 				turn.status = 'interrupted'
 				turn.reason = 'interrupted'
+				turn.failure = undefined
 			} else if (record.type === 'turn_failed') {
 				turn.status = 'failed'
 				if (record.failure?.code === 'abandoned') {
@@ -875,11 +882,13 @@ function historyWork(
 				} else {
 					turn.reason = 'error'
 					turn.error = (record.error?.trim() || record.failure?.message?.trim())?.slice(0, 4000)
+					turn.failure = toAcpTurnFailure(record)
 				}
 				turn.durationMs = record.settlement.durationMs
 				turn.endedAt = recordedAt(record)
 			} else if (record.type === 'turn_completed') {
 				turn.error = undefined
+				turn.failure = undefined
 				turn.status = record.settlement.status === 'cancelled' ? 'cancelled' : 'completed'
 				turn.reason =
 					record.settlement.status === 'cancelled'
@@ -2529,6 +2538,7 @@ export function createDesktopHostExtensions(
 					seq?: number
 					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
 					citations?: Citation[]
+					command?: true
 				}>((message) => {
 					if (message.role === 'assistant') {
 						if (!ownedPal) {
@@ -2595,6 +2605,7 @@ export function createDesktopHostExtensions(
 										: {}),
 									...(includeForkPositions ? { userOrdinal } : {}),
 									...(attachmentRefs.length ? { attachmentRefs } : {}),
+									...(message.commandText ? { command: true as const } : {}),
 									role: message.role,
 									content: message.content,
 									...(messageTime(message.id, message.role)
@@ -2650,6 +2661,7 @@ export function createDesktopHostExtensions(
 					stopReason?: 'cancelled'
 					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
 					citations?: Citation[]
+					command?: true
 				}[] = []
 				for (const message of shown.slice(-200).reverse()) {
 					if (remaining <= 0) break
@@ -2682,6 +2694,7 @@ export function createDesktopHostExtensions(
 						...(message.stopReason ? { stopReason: message.stopReason } : {}),
 						...(message.attachmentRefs ? { attachmentRefs: message.attachmentRefs } : {}),
 						...(message.citations ? { citations: message.citations } : {}),
+						...(message.command ? { command: true as const } : {}),
 					})
 				}
 				const stored = ownedPal ? null : storedContext(snapshot.records, messages)
@@ -3028,6 +3041,38 @@ export function createDesktopHostExtensions(
 		...scheduleEdit.methods,
 		/** Marketplaces and plugins for the Customize page: read, show, install, update, remove. */
 		...pluginActions.methods,
+		/** The person's own commands and skills, as `/` lists them; reads files, runs nothing. */
+		'namzu/commands/list': async (params: Record<string, unknown>) => {
+			if (Object.keys(params).some((key) => key !== 'sessionId'))
+				throw new Error('Invalid commands request.')
+			const id = params.sessionId === undefined ? undefined : await ownedReadSession(params)
+			if (pal() || !runtime.listCommands) return { commands: [] }
+			return { commands: await runtime.listCommands(cwd, id) }
+		},
+		/** `/compact`: summarise the conversation now, holding it as a turn does. */
+		...(runHostPrompt && runtime.compactConversation
+			? {
+					'namzu/conversations/compact': async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => key !== 'sessionId' && key !== 'instructions'))
+							throw new Error('Invalid summary request.')
+						const instructions =
+							params.instructions === undefined ? undefined : text(params, 'instructions', 4_000)
+						if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+						const id = await ownedSession(params)
+						let outcome: CompactOutcome = { outcome: 'nothing' }
+						const settled = await runHostPrompt(id, undefined, async (request) => {
+							const result = await runtime.compactConversation?.(request, instructions)
+							if (result) outcome = result.outcome
+							return {
+								stopReason: 'end_turn',
+								...(result?.history ? { history: result.history } : {}),
+							}
+						})
+						if (settled.stopReason === 'cancelled') throw new Error('The summary was stopped.')
+						return outcome
+					},
+				}
+			: {}),
 		/** The skills this folder's engine finds, names and tiers only; reads files, runs nothing. */
 		'namzu/skills/list': async (params: Record<string, unknown> = {}) => {
 			if (

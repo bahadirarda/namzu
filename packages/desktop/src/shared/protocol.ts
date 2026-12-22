@@ -262,7 +262,14 @@ export interface AttachmentInput {
 	bytes: Uint8Array
 	/** A file that could not be read: the plain reason. It carries no bytes and is never attached. */
 	skipped?: string
+	/** The file is in the conversation's folders: it is named by its path, not copied. No bytes. */
+	live?: { path: string; folder: boolean }
 }
+/** What a dropped file turned out to be. `other` is attached as a copy. */
+export type LocatedFile =
+	| { kind: 'inside'; path: string; folder: boolean }
+	| { kind: 'outsideFolder'; name: string }
+	| { kind: 'other' }
 export interface DesktopSendOptions {
 	attachmentIds?: string[]
 	/**
@@ -270,6 +277,11 @@ export interface DesktopSendOptions {
 	 * them apart from what the person typed; what the person sees does not change.
 	 */
 	pasted?: { start: number; end: number }[]
+	/**
+	 * The message is a line the person submitted to run one of their own commands. Without it a
+	 * message that starts with `/` is ordinary text.
+	 */
+	command?: boolean
 	effort?: ReasoningEffort
 	speed?: 'fast' | 'ultrafast'
 	permissionMode?: ReviewMode
@@ -278,6 +290,26 @@ export interface DesktopSendOptions {
 	 * absent follows the engine's saved setting. Never saved to the settings file.
 	 */
 	hypermode?: boolean
+}
+/** One of the person's own commands or skills, as `/` lists it. */
+export interface DesktopCommand {
+	name: string
+	description: string
+	source: 'user' | 'project' | 'skill' | 'plugin'
+	argumentHint?: string
+	/** `plugin:command`, a second spelling of a plugin's command. */
+	alias?: string
+	/** Why it cannot run; it is counted and not offered. */
+	problem?: string
+}
+export interface DesktopCommands {
+	commands: DesktopCommand[]
+	/** The engine summarises a conversation on request (`/compact`). */
+	compact: boolean
+}
+export interface DesktopCompaction {
+	outcome: 'done' | 'nothing' | 'refused'
+	reason?: string
 }
 /** What saving message settings answers: set only when the engine refused a mode change. */
 export interface DraftSaveResult {
@@ -672,6 +704,8 @@ export interface ChatMessage {
 	 * muted, with Send again; the model has not seen it and no saved record of it exists.
 	 */
 	unsent?: true
+	/** A message of the person's that ran one of their commands, so asking it again runs it too. */
+	command?: true
 	/** A saved user message's pictures as the engine lists them (type and size, never the bytes). */
 	attachmentRefs?: { index: number; mediaType: string; bytes: number }[]
 }
@@ -961,6 +995,8 @@ export interface QueuedMessageView {
 	attachments?: AttachmentView[]
 	effort?: ReasoningEffort
 	permissionMode?: DesktopSendOptions['permissionMode']
+	/** Set when the message runs a command of the person's. */
+	command?: true
 }
 /** The file change a pending edit or write would make, worked out by the CLI. `before: null` is a new file. */
 export interface PermissionPreview {
@@ -1232,6 +1268,8 @@ export type DesktopEvent = (
 			/** The run whose end the wake turn reports, so the turn opens with the end line. */
 			wakeRun?: string
 			messageId?: string
+			/** The message runs one of the person's commands. */
+			command?: true
 			attachments?: AttachmentView[]
 	  }
 	| {
@@ -1266,6 +1304,8 @@ export type DesktopEvent = (
 			/** With `computer-paused`: the plain words that say why Namzu waits (one source, the engine's). */
 			line?: string
 	  }
+	/** The tool servers the conversation is working without, sent before each reply. */
+	| { kind: 'tool-servers'; sessionId: string; missing: string[] }
 	/** What the model saw after a computer action, small, with where a click landed. */
 	| { kind: 'computer-backend'; sessionId: string; backend: ComputerBackendView }
 	| { kind: 'computer-frame'; sessionId: string; frame: ComputerFrameView }
@@ -2457,6 +2497,16 @@ export interface DesktopApi {
 		byteOffset?: number,
 	): Promise<SavedToolOutput>
 	turnRestoreSupport?(sessionId: string): Promise<{ redo: boolean; rewind: boolean }>
+	/**
+	 * Which of these dropped files the draft's conversation can already reach, in their order.
+	 * A file another app handed over without a path answers `other`.
+	 */
+	locateFiles?(owner: string, files: File[]): Promise<LocatedFile[]>
+	/** Attaches a copy of a file the draft names by its path. */
+	attachFileCopy?(owner: string, path: string): Promise<AttachmentView[]>
+	/** The person's own commands and skills for a project's conversation; empty where they cannot run. */
+	listCommands?(projectId: string, sessionId?: string): Promise<DesktopCommands>
+	compactConversation?(sessionId: string, instructions?: string): Promise<DesktopCompaction>
 	rewindCode?(
 		sessionId: string,
 		before: ForkPrompt,
@@ -2486,7 +2536,8 @@ export interface DesktopApi {
 	/** Run a waiting message now: stop the reply and start it in its place. Absent in an older shell. */
 	sendNow?(sessionId: string, itemId?: string): Promise<void>
 	/** Change the text of a waiting message in place. It cannot change one that has gone out. */
-	updateQueued?(sessionId: string, itemId: string, prompt: string): Promise<void>
+	/** `command` is set when the name a waiting command starts with is still the person's own. */
+	updateQueued?(sessionId: string, itemId: string, prompt: string, command?: boolean): Promise<void>
 	respondPermission(
 		sessionId: string,
 		requestId: string,

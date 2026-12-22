@@ -6,7 +6,7 @@
  * failed, and the original (cleaned) text stays behind Details. The mapping reads only text.
  */
 
-import { NAMED_FAILURE_SENTENCES, namedFailureSentence } from './named-failures.js'
+import { NAMED_FAILURE_SENTENCES, namedFailureSentence, signInFailure } from './named-failures.js'
 
 export interface PlainError {
 	/** One sentence a person can act on. */
@@ -148,10 +148,6 @@ function validationSentence(message: string): string {
 const KNOWN: { match: RegExp; text: string }[] = [
 	{ match: /invalid undo status/i, text: NAMED_FAILURE_SENTENCES['undo-status-invalid'] },
 	{
-		match: /sign-in on this computer has expired/i,
-		text: NAMED_FAILURE_SENTENCES['provider-sign-in-expired'],
-	},
-	{
 		match: /provider.*not configured/i,
 		text: NAMED_FAILURE_SENTENCES['provider-not-configured'],
 	},
@@ -231,6 +227,9 @@ export function plainError(error: unknown, context?: string, operation?: string)
 	if (coded) return { text: coded, ...(cleaned && cleaned !== coded ? { details: cleaned } : {}) }
 	if (VALIDATION_DETAIL.test(cleaned))
 		return { text: validationSentence(cleaned), details: cleaned.slice(0, 2000) }
+	// The engine's own sentence about a sign-in names the account; it is kept, never reworded.
+	const signIn = signInFailure(cleaned)
+	if (signIn) return { text: signIn.text, ...(cleaned !== signIn.text ? { details: cleaned } : {}) }
 	const known = KNOWN.find((item) => item.match.test(cleaned))
 	if (known) return { text: known.text, ...(cleaned ? { details: cleaned } : {}) }
 	if (isPlainMessage(cleaned)) return { text: cleaned }
@@ -254,6 +253,7 @@ const STOP_WORDS =
 export function ensurePlain(text: string, context?: string): PlainError {
 	const known =
 		KNOWN.some((item) => item.match.test(text)) ||
+		(signInFailure(text) !== undefined && /\/(?:login|auth)\b|`/.test(text)) ||
 		VALIDATION_DETAIL.test(text) ||
 		engineCodeFromText(text) !== undefined
 	return RAW_MARKERS.test(text) || CODES.test(text) || STOP_WORDS.test(text) || known

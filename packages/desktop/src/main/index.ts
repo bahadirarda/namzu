@@ -294,6 +294,7 @@ import {
 	DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 	DESKTOP_PROJECT_THREADS_CAPABILITY,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
+	DESKTOP_TOOL_SERVERS_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
 } from './required-extensions.js'
 import { restoreProjects } from './restore-projects.js'
@@ -1052,6 +1053,8 @@ const command: RuntimeCommand = {
 		DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 		// This app draws a JPEG computer frame.
 		DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
+		// This app names the tool servers a conversation is working without.
+		DESKTOP_TOOL_SERVERS_CAPABILITY,
 		...(process.platform === 'darwin' ? [COMPUTER_ICON_PREVIEW] : []),
 		PLAN_APPROVAL_CAPABILITY,
 	],
@@ -2822,6 +2825,8 @@ function register(): void {
 		['undoStatus', 0],
 		['undoPreview', 0],
 		['turnRestoreSupport', 0],
+		['listCommands', 1],
+		['locateFiles', 0],
 		['toolOutput', 0],
 		['readToolImage', 0],
 		['readAttachmentImage', 0],
@@ -2852,6 +2857,8 @@ function register(): void {
 		['reopenLastMessage', 0],
 		['undoTurn', 0],
 		['rewindCode', 0],
+		['compactConversation', 0],
+		['attachFileCopy', 0],
 		['saveDraft', 0],
 		['saveDraftSettings', 0],
 		['voiceInputStart', 0],
@@ -5029,6 +5036,8 @@ function register(): void {
 		operator.addAttachments(owner, files),
 	)
 	handle('attachments', (owner: string) => operator.attachments(owner))
+	handle('locateFiles', (owner: string, paths: string[]) => operator.locateFiles(owner, paths))
+	handle('attachFileCopy', (owner: string, path: string) => operator.attachFileCopy(owner, path))
 	handle('removeAttachment', (owner: string, id: string) => operator.removeAttachment(owner, id))
 	handle('moveAttachments', (owner: string, target: string) =>
 		operator.moveAttachments(owner, target),
@@ -5069,6 +5078,10 @@ function register(): void {
 	handle('rewindCode', (id: string, before: Parameters<typeof operator.rewindCode>[1]) =>
 		operator.rewindCode(id, before),
 	)
+	handle('listCommands', (projectId: string, id?: string) => operator.listCommands(projectId, id))
+	handle('compactConversation', (id: string, instructions?: string) =>
+		operator.compactConversation(id, instructions),
+	)
 	handle(
 		'undoPreview',
 		(id: string, turnId: string, options?: { alsoUndoLater?: boolean; redo?: boolean }) =>
@@ -5104,8 +5117,8 @@ function register(): void {
 	)
 	handle('cancel', (id: string) => operator.cancel(id))
 	handle('takeQueued', (id: string, itemId?: string) => operator.takeQueued(id, itemId))
-	handle('updateQueued', (id: string, itemId: string, prompt: string) =>
-		operator.updateQueued(id, itemId, prompt),
+	handle('updateQueued', (id: string, itemId: string, prompt: string, command?: boolean) =>
+		operator.updateQueued(id, itemId, prompt, command),
 	)
 	handle('sendNow', (id: string, itemId?: string) => operator.sendNow(id, itemId))
 	handle('removeQueued', (id: string, itemId: string) => operator.removeQueued(id, itemId))

@@ -1,0 +1,8 @@
+.quote-selection {
+	position: fixed;
+	z-index: var(--z-overlay);
+	transform: translateX(-50%);
+	border-radius: var(--radius-card);
+	background: var(--popover);
+	box-shadow: 0 4px 12px color-mix(in srgb, #000 16%, transparent);
+}

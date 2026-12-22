@@ -22,6 +22,7 @@ import type {
 	TurnLedgerView,
 } from './protocol.js'
 import type { AskedQuestion } from './tool-facts.js'
+import { type TurnFailure, readTurnFailure } from './turn-failure.js'
 
 type TranscriptTime = NonNullable<ChatMessage['time']>
 
@@ -68,6 +69,8 @@ export interface TurnState {
 	wake?: true
 	stopReason?: string
 	error?: string
+	/** Why the model provider stopped the turn, when the engine said; words the failure card. */
+	failure?: TurnFailure
 	reason?: string
 	result?: string
 	/** What the turn changed and what checked it, as the kernel recorded it; absent until it says. */
@@ -145,6 +148,8 @@ export interface ThreadState {
 	}[]
 	error?: string
 	retryLastTurnUnavailable?: string
+	/** Tool servers the latest reply ran without. */
+	missingToolServers?: string[]
 	retry?: DesktopTurnRetry
 	retryNotice?: string
 	/** A new message may close this provider-stopped turn and go on; see `DesktopRetryStatus.closable`. */
@@ -940,6 +945,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 						role: 'user',
 						text: event.prompt,
 						...(event.messageId ? { messageId: event.messageId } : {}),
+						...(event.command ? { command: true as const } : {}),
 						...(at === undefined ? {} : { time: { at, source: 'host' as const } }),
 						...(event.attachments?.length ? { attachments: event.attachments } : {}),
 					})),
@@ -1010,6 +1016,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		}
 		return { ...thread, undo }
 	}
+	if (event.kind === 'tool-servers')
+		return { ...thread, missingToolServers: event.missing.length ? event.missing : undefined }
 	if (event.kind === 'retry-status')
 		return {
 			...thread,
@@ -1050,6 +1058,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 					turnId: event.turnId,
 					endedAt: undefined,
 					error: undefined,
+					failure: undefined,
 					stopReason: undefined,
 					reason: undefined,
 					result: undefined,
@@ -1366,6 +1375,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 	if (update.result !== undefined)
 		thread = settledAnswer(thread, turn, update.result, update.messageId, observedTime(event.at))
 	const at = timestamp(event.at)
+	const failure = readTurnFailure(update.failure)
 	return {
 		...thread,
 		turns: {
@@ -1375,6 +1385,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				...(at === undefined || thread.turns[turn]?.endedAt !== undefined ? {} : { endedAt: at }),
 				stopReason: update.stopReason,
 				...(update.error ? { error: update.error } : {}),
+				...(failure ? { failure } : {}),
 				...(update.reason === undefined ? {} : { reason: update.reason }),
 				...(update.result === undefined ? {} : { result: update.result }),
 			},

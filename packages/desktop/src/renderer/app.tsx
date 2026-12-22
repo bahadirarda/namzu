@@ -14,6 +14,7 @@ import {
 	commandKeyAllowed,
 	commandPressed,
 } from '../shared/commands.js'
+import { commandHead } from '../shared/composed-message.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import {
 	CONVERSATION_FILES_HEADING,
@@ -26,7 +27,7 @@ import { applyOrdered, hasGap, rebase } from '../shared/event-order.js'
 import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
 import { type MoveConversationsResult, moveResultText } from '../shared/move-conversation.js'
-import { namedFailure } from '../shared/named-failures.js'
+import { type FailedAccount, namedFailure, signInFailure } from '../shared/named-failures.js'
 import type { NewProjectInput } from '../shared/new-project-form.js'
 import { OFFLINE_LINE, holdsSend, releaseHeld } from '../shared/offline-hold.js'
 import { isAbsoluteOutputPath, outputToProjectPath, tidyOutputPath } from '../shared/output-path.js'
@@ -50,6 +51,7 @@ import type {
 	ComposerModelSettings,
 	PalComputerView as ComputerState,
 	ConversationView,
+	DesktopCommands,
 	DesktopEvent,
 	DraftSettings,
 	ForkPrompt,
@@ -119,6 +121,7 @@ import { ChangesHeaderSlot } from './changes-review/header-store.js'
 import { type ChangeTotals, changeTotals, receiptOf } from './changes-totals.js'
 import { ChatErrorBanner } from './chat-error-banner.js'
 import { applyClosedTabEvent } from './closed-tab.js'
+import { type DraftEdit, keepsCommand } from './command-intent.js'
 import { CommandPalette, type CommandPaletteItem } from './command-palette.js'
 import { CommandShortcutsContext } from './command-shortcuts-context.js'
 import { CommitDialog } from './commit-dialog.js'
@@ -126,6 +129,7 @@ import { changedPaths, commitButtonState } from './commit-model.js'
 import { unlessSlow } from './compare-reply.js'
 import type { AddMenuToolServers } from './composer-add-menu.js'
 import { historyEntries } from './composer-history.js'
+import { commandNamed } from './composer-menu-model.js'
 import { closedModeFallback, offeredPermissionModes } from './composer-permissions.js'
 import type { ComposerPluginInventory } from './composer-plugins.js'
 import { Composer } from './composer.js'
@@ -241,8 +245,11 @@ import { LineFeedback, type ReferenceJump } from './line-feedback.js'
 import {
 	type LineReference,
 	formatReferenceDraft,
+	liveReference,
+	quoteReference,
 	readReferenceDraft,
 	referenceKey,
+	relativeToProject,
 } from './line-reference.js'
 import { LinkRoutedToasts } from './link-route.js'
 import { LocalSpeechReadAloud } from './local-speech-settings.js'
@@ -399,6 +406,7 @@ import {
 	setUnsentMissing,
 	useUnsentQuickEntries,
 } from './quick-entry-unsent.js'
+import { QuoteSelection } from './quote-selection.js'
 import { reconnectFailure } from './reconnect-outcome.js'
 import { RecordingReview } from './record-review.js'
 import { RenameConversationDialog } from './rename-conversation-dialog.js'
@@ -437,7 +445,7 @@ import {
 import { useSidebarSections } from './sidebar-section.js'
 import { type ConversationCollection, Sidebar } from './sidebar.js'
 import { NEW_SKILL_EVENT, OPEN_SKILLS_EVENT, newSkillPrompt } from './skill-create.js'
-import type { SlashHandlers } from './slash-actions.js'
+import { SLASH_DEFINITIONS, type SlashHandlers } from './slash-actions.js'
 import {
 	launchSeed,
 	rememberSidebar,
@@ -463,6 +471,7 @@ import {
 } from './terminal-request.js'
 import type { ThreadRowActions } from './thread-card.js'
 import { ThreadPane } from './thread-pane.js'
+import { ToolServersNotice } from './tool-servers-notice.js'
 import { isWorkflowTool } from './tool-transcript-presentation.js'
 import { CONTINUE_STOPPED_PROMPT, turnEndTime } from './transcript-layout.js'
 import { Transcript } from './transcript.js'
@@ -483,7 +492,7 @@ import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { useAppearancePrefs } from './use-appearance-prefs.js'
 import { useArchivedConversations } from './use-archived-conversations.js'
 import { useArchivedProjects } from './use-archived-projects.js'
-import { useAttachments } from './use-attachments.js'
+import { type FoundFiles, useAttachments } from './use-attachments.js'
 import { useClock } from './use-clock.js'
 import { useComputerUseDecisionOffer } from './use-computer-use-decision-offer.js'
 import { useConversationSearch } from './use-conversation-search.js'
@@ -912,6 +921,8 @@ export function App({
 	const [conversationRecords, setConversations] = useState<ConversationView[]>([])
 	// When each conversation was last worked in here. The sidebar orders by it, so the one in use leads.
 	const [localActivity, setLocalActivity] = useState<LocalActivity>({})
+	// The missing-server line the person dismissed: one conversation's one outage.
+	const [dismissedServers, setDismissedServers] = useState('')
 	const activityRunning = useRef(new Map<string, boolean>())
 	// Saved views of the launch tabs. They are never listed: a row is actionable only once its
 	// folder is connected. They tell the restore which folder a tab belongs to before the
@@ -2276,6 +2287,27 @@ export function App({
 		? 'namzu'
 		: (harnessView?.selected ?? conversation?.harness ?? 'namzu')
 	const externalHarness = permissionEngine !== 'namzu'
+	// The person's own commands and skills, for the "/" list; read again each time that list opens.
+	const [ownCommands, setOwnCommands] = useState<{ key: string; value: DesktopCommands }>()
+	const commandsWanted = Boolean(project?.trusted) && !palConversation && !externalHarness
+	const commandsKey = `${project?.id ?? ''}:${sessionId}`
+	const commandsKeyRef = useRef(commandsKey)
+	commandsKeyRef.current = commandsKey
+	const projectIdForCommands = project?.id
+	const loadCommands = useCallback(() => {
+		if (!commandsWanted || !projectIdForCommands || !api.listCommands) return
+		const key = `${projectIdForCommands}:${sessionId}`
+		api.listCommands(projectIdForCommands, sessionId || undefined).then(
+			(value) => {
+				if (commandsKeyRef.current === key) setOwnCommands({ key, value })
+			},
+			// The window's own rows stay; the next opening of the list reads again.
+			() => undefined,
+		)
+	}, [api, commandsWanted, projectIdForCommands, sessionId])
+	useEffect(() => loadCommands(), [loadCommands])
+	const listedCommands =
+		commandsWanted && ownCommands?.key === commandsKey ? ownCommands.value : undefined
 	const sessionWork = externalHarness
 		? ({ state: 'unavailable' } as const)
 		: freshBackgroundWorkStatus(backgroundWork[sessionId])
@@ -2671,7 +2703,10 @@ export function App({
 		)
 	}, [])
 	const openReference = (reference: LineReference) => {
-		if (reference.side) {
+		if (reference.live) {
+			const inProject = relativeToProject(reference.path, project?.path)
+			if (inProject && reference.live === 'file') openProjectFile(inProject)
+		} else if (reference.side) {
 			setReferenceJump({ reference, owner: sessionId, sequence: ++referenceJumpSequence.current })
 			openPane('changes')
 		} else openProjectFile(reference.path, reference.start, reference)
@@ -3742,6 +3777,13 @@ export function App({
 			}
 			const id = event.kind === 'permission' ? event.request.sessionId : event.sessionId
 			if (removedConversations.current.has(id)) return
+			// A server that came back, or another one missing, ends the outage that was dismissed.
+			if (event.kind === 'tool-servers')
+				setDismissedServers((dismissed) =>
+					dismissed.startsWith(`${id}\n`) && dismissed !== `${id}\n${event.missing.join('\n')}`
+						? ''
+						: dismissed,
+				)
 			// Order moves when a message is sent or a turn starts or ends, never per streamed token.
 			if (event.kind === 'prompt')
 				setLocalActivity((all) => recordLocalActivity(all, id, new Date()))
@@ -4202,15 +4244,36 @@ export function App({
 						// otherwise take the first words typed and lose them to the pane being held.
 						retireTabsHeld(stale, groupId)
 					}
+					// "New skill" and "Try in chat" start here with their words in the box, ready to send.
+					let seed = pendingSeed.current
+					pendingSeed.current = null
+					const staged = stagedCommand.current
+					stagedCommand.current = undefined
+					if (seed && staged?.line === seed) {
+						// The destination's own commands decide: a skill is not the same in every folder.
+						// Asked before the box is shown, so nothing typed there is written over.
+						const listed = await api.listCommands?.(destination.id, view.id).catch(() => undefined)
+						if (generation !== navigation.current) return
+						const row = listed && commandNamed(listed.commands, seed)
+						// The list cuts a description shorter than the Skills page does.
+						const wanted = staged.description?.slice(0, 500)
+						if (row?.source === 'skill' && (wanted === undefined || row.description === wanted))
+							commandDrafts.current.set(view.id, { draft: seed, skill: row.description })
+						else {
+							notify(
+								`“${seed.trim()}” doesn’t run this skill in this conversation. Ask for the skill by name in a message instead.`,
+								{ timeoutMs: 0 },
+							)
+							seed = null
+						}
+					}
 					createdSession.current = view.id
 					setSessionId(view.id)
-					// "New skill" starts here with its request in the box, ready to send.
-					const seed = pendingSeed.current
-					pendingSeed.current = null
 					if (seed) {
-						draftsRef.current[view.id] = seed
-						setDrafts((all) => ({ ...all, [view.id]: seed }))
-						void api.saveDraft(view.id, seed).catch(() => undefined)
+						const words = seed
+						draftsRef.current[view.id] = words
+						setDrafts((all) => ({ ...all, [view.id]: words }))
+						void api.saveDraft(view.id, words).catch(() => undefined)
 					}
 				} else {
 					pendingSeed.current = null
@@ -4268,6 +4331,7 @@ export function App({
 				if (!sessionId) {
 					const current = generation === navigation.current
 					const text = current ? (draftsRef.current[sourceOwner] ?? capturedDraft) : capturedDraft
+					moveCommandDraft(sourceOwner, target, text)
 					draftsRef.current[target] = text
 					setDrafts((all) => ({ ...all, [target]: text }))
 					if (current) {
@@ -4431,6 +4495,7 @@ export function App({
 		const files = attached.get(owner).length > 0
 		if (!target || owner === target || (!text && !files)) return
 		if (text && !(draftsRef.current[target] ?? '')) {
+			moveCommandDraft(owner, target, text)
 			draftsRef.current[target] = text
 			setDrafts((all) => ({ ...all, [target]: text }))
 			void api.saveDraft(target, text).catch((failure) => showError(failure, 'save your draft'))
@@ -7345,6 +7410,25 @@ export function App({
 	sessionIdRef.current = sessionId
 	const newConversationRef = useRef(newConversation)
 	newConversationRef.current = newConversation
+	/**
+	 * "Try in chat" stages the skill's line only when sending it would run that skill. A window row
+	 * of the same name is known here; the commands of the conversation it lands in are asked there.
+	 */
+	const tryInChat = async (name: string, description?: string) => {
+		if (
+			SLASH_DEFINITIONS.some((row) => row.name === name || row.aliases?.includes(name) === true)
+		) {
+			notify(
+				`“/${name}” runs something built into Namzu, not this skill. Ask for the skill by name in a message instead.`,
+				{ timeoutMs: 0 },
+			)
+			return
+		}
+		const line = `/${name} `
+		stagedCommand.current = { line, ...(description !== undefined ? { description } : {}) }
+		pendingSeed.current = line
+		await newConversation()
+	}
 	useEffect(() => {
 		const start = () => {
 			pendingSeed.current = newSkillPrompt('')
@@ -7443,8 +7527,28 @@ export function App({
 	// Where a paste into the box landed, until the change it causes arrives.
 	const pendingPaste = useRef<{ owner: string; start: number; text: string } | undefined>(undefined)
 	const pasteRanges = useRef(new Map<string, readonly PasteRange[]>())
-	const changeDraft = (target: string, value: string) => {
+	// A line runs a command only when the person wrote its "/name" themselves: typed, picked from the
+	// "/" list, or staged by "Try in chat". Held with the whole draft that was true of, so a draft put
+	// there past this page's own changes is only text. `skill` is what "Try in chat" staged.
+	const commandDrafts = useRef(new Map<string, { draft: string; skill?: string }>())
+	const stagedCommand = useRef<{ line: string; description?: string } | undefined>(undefined)
+	/** A draft that moves to its new conversation keeps whose command it is. */
+	const moveCommandDraft = (from: string, to: string, text: string) => {
+		const intent = commandDrafts.current.get(from)
+		if (intent?.draft === text) commandDrafts.current.set(to, intent)
+	}
+	const changeDraft = (target: string, value: string, edit?: DraftEdit) => {
 		if (editingQueue.current.has(target)) return
+		const before = draftsRef.current[target] ?? ''
+		const intent = commandDrafts.current.get(target)
+		const armed = intent?.draft === before
+		if (keepsCommand(armed, before, value, edit)) {
+			const same = armed && edit !== 'picked' && commandHead(value) === commandHead(before)
+			commandDrafts.current.set(target, {
+				draft: value,
+				...(same && intent.skill !== undefined ? { skill: intent.skill } : {}),
+			})
+		} else commandDrafts.current.delete(target)
 		// What was pasted stays known while the person edits around it.
 		const pending = pendingPaste.current
 		pendingPaste.current = undefined
@@ -7461,6 +7565,55 @@ export function App({
 		setDrafts((all) => ({ ...all, [target]: value }))
 		void api.saveDraft(target, value).catch((failure) => showError(failure, 'save your draft'))
 	}
+	/** What an add found that is not a copy: files are named in the draft, outside folders said. */
+	const takeFound = async (owner: string, adding: Promise<FoundFiles>) => {
+		const { live, outsideFolders } = await adding
+		if (live.length) {
+			const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
+			const named = new Set(references.filter((item) => item.live).map((item) => item.path))
+			changeDraft(
+				owner,
+				formatReferenceDraft(text, [
+					...references,
+					...live
+						.filter((item) => !named.has(item.path))
+						.map((item) => liveReference(item.path, item.folder ? 'folder' : 'file')),
+				]),
+			)
+		}
+		const [first] = outsideFolders
+		if (first === undefined) return
+		const owned = project && !project.isChat && !project.palId ? project.id : undefined
+		const said =
+			outsideFolders.length === 1
+				? `“${first}” is a folder outside this ${owned ? 'project' : 'chat'}, so it wasn’t attached.`
+				: `${outsideFolders.length} folders outside this ${owned ? 'project' : 'chat'} weren’t attached.`
+		notify(
+			owned
+				? `${said} Add it to the project to let Namzu read it.`
+				: `${said} Drop the files you need instead.`,
+			owned
+				? {
+						action: {
+							label: 'Project settings',
+							onClick: () => openProjectSettings(owned, 'environment'),
+						},
+					}
+				: {},
+		)
+	}
+	/** The person wants a copy after all: the copy takes the place of the name in the draft. */
+	const attachCopy = async (owner: string, path: string) => {
+		await attached.copy(path)
+		const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
+		changeDraft(
+			owner,
+			formatReferenceDraft(
+				text,
+				references.filter((item) => !(item.live && item.path === path)),
+			),
+		)
+	}
 	// Which waiting message is open for editing in the conversation. It is only what the person is doing
 	// right now, like an open dialog: it is not kept, and it is not part of the conversation.
 	const [pendingEditing, setPendingEditing] = useState<{ sessionId: string; id: string } | null>(
@@ -7470,7 +7623,14 @@ export function App({
 		canSendNow: Boolean(api.sendNow),
 		disabled: loading || restoringTabs || frozen,
 		onSendNow: (id) => void act(() => api.sendNow?.(sessionId, id) ?? Promise.resolve()),
-		onSave: (id, text) => act(() => api.updateQueued?.(sessionId, id, text) ?? Promise.resolve()),
+		onSave: (id, text, command) =>
+			act(async () => {
+				const row = threadsRef.current[sessionId]?.queuedItems.find((item) => item.id === id)
+				await api.updateQueued?.(sessionId, id, text, command)
+				const head = commandHead(text)
+				if (row?.command && head && (!command || head !== commandHead(row.prompt)))
+					notify(`“${head}” will be sent as text. To run it, send it from the message box.`)
+			}),
 		onRemove: (id) => void act(() => api.removeQueued(sessionId, id)),
 	}
 	const onPendingEditingChange = (id: string | null) =>
@@ -7518,29 +7678,65 @@ export function App({
 			pal,
 		],
 	)
-	// What a stopped reply says: plain words with a next step; the runtime's own text sits behind Details.
-	const failedProviderLabel = activeProviders.available.find(
+	const chosenProviderLabel = activeProviders.available.find(
 		(item) => item.id === choice.provider,
 	)?.label
+	// What a stopped reply says: plain words with a next step; the runtime's own text sits behind Details.
 	const replyError =
 		thread.error ??
 		(thread.stopReason === 'error'
 			? (thread.turns[thread.turn]?.error ?? unfinishedReply)
 			: undefined)
+	// Retry runs on the model selected now. When that is not the one that stopped, say which.
+	const selectedModelId =
+		choice.model ||
+		activeProviders.available.find((item) => item.id === choice.provider)?.defaultModel ||
+		''
+	const failedTurn = thread.turns[thread.turn]
+	// The engine's typed cause belongs to the turn's own sentence, not to another one shown here.
+	const turnFailure =
+		replyError !== undefined && failedTurn?.error === replyError ? failedTurn.failure : undefined
+	const failedProvider = activeProviders.available.find(
+		(item) => item.id === (turnFailure?.providerId ?? choice.provider),
+	)
+	const failedAt = failedTurn?.endedAt ?? failedTurn?.endedTime?.at
+	// The model that was chosen when this stop was first seen, so a later switch is known.
+	const failedRoutes = useRef(new Map<string, string>())
+	const chosenRoute = `${choice.provider ?? ''}\n${selectedModelId}`
+	const failureSeen = `${sessionId}\n${thread.turn}\n${failedAt ?? ''}`
+	if (replyError !== undefined && choice.provider && !failedRoutes.current.has(failureSeen)) {
+		const original = thread.retry?.original
+		failedRoutes.current.set(
+			failureSeen,
+			original ? `${original.provider}\n${original.model}` : chosenRoute,
+		)
+	}
+	const failedRoute = failedRoutes.current.get(failureSeen)
+	const spentWindows = limitsView?.providers
+		.find((item) => item.provider === turnFailure?.providerId)
+		?.windows?.filter((window) => window.rejected || window.usedFraction >= 1)
+		.flatMap((window) => (window.resetsAt ? [window.resetsAt] : []))
 	// The last message never reached the engine: there is no saved turn to repeat, so the card says
 	// so and offers nothing but the message's own Send again.
 	const lastUnsent =
 		thread.stopReason === 'error' &&
 		[...thread.messages].reverse().find((item) => item.role === 'user')?.unsent === true
 	const replyFailures = combineStopped(
-		replyError ? describeFailure(replyError, failedProviderLabel) : undefined,
+		replyError
+			? describeFailure(replyError, failedProvider?.label, {
+					failure: turnFailure,
+					at: failedAt,
+					...(spentWindows?.length ? { resetsAt: Math.max(...spentWindows) } : {}),
+					// How the request signed in is not recorded: only a failure seen as it happened is
+					// read with the way Namzu signs in now.
+					via: failedTurn?.endedAt !== undefined ? failedProvider?.via : undefined,
+					switched:
+						(failedRoute !== undefined && failedRoute !== chosenRoute) ||
+						(turnFailure?.providerId !== undefined && turnFailure.providerId !== choice.provider),
+				})
+			: undefined,
 		thread.retryNotice ? describeBlockedRetry(thread.retryNotice) : undefined,
 	).map((failure) => (lastUnsent ? withoutSavedClaim(failure) : failure))
-	// Retry runs on the model selected now. When that is not the one that stopped, say which.
-	const selectedModelId =
-		choice.model ||
-		activeProviders.available.find((item) => item.id === choice.provider)?.defaultModel ||
-		''
 	const retryModel =
 		thread.retry?.original &&
 		selectedModelId &&
@@ -7568,20 +7764,29 @@ export function App({
 	// The provider sign-in Namzu keeps expired or is missing: the error card signs in on the spot and tries
 	// the failed reply again. An external engine keeps its own sign-in advice instead.
 	const failureText = savedSettings.error || rawError || project?.error || error
-	const failureReason = namedFailure(failureText)
+	// Which account the card is about: the one the engine's sentence names, or, when a model is
+	// chosen and nothing is set up for it, the account that model needs.
+	const signInAccount: FailedAccount | undefined =
+		signInFailure(failureText)?.account ??
+		(namedFailure(failureText) === 'provider-not-configured' && choice.provider === 'anthropic'
+			? { provider: 'anthropic', label: 'Claude' }
+			: undefined)
 	const accountSignInFailed =
 		!externalHarness &&
 		!project?.lost &&
 		!restoringTabs &&
 		project?.status !== 'error' &&
-		(failureReason === 'provider-sign-in-expired' ||
-			(failureReason === 'provider-not-configured' && choice.provider === 'anthropic'))
+		signInAccount !== undefined
 	const [stillSignedOut, setStillSignedOut] = useState<string>()
 	const [modelMenuRequest, setModelMenuRequest] = useState(0)
 	const [wslHint, setWslHint] = useState<string>()
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the card showing is the whole input.
 	useEffect(() => {
-		if (!accountSignInFailed || !api.providerConnections) return
+		if (!accountSignInFailed || signInAccount?.provider !== 'anthropic') {
+			setWslHint(undefined)
+			return
+		}
+		if (!api.providerConnections) return
 		let live = true
 		void api
 			.providerConnections()
@@ -7608,10 +7813,10 @@ export function App({
 	const signedInNow = async (view: ProviderView | undefined) => {
 		if (api.providerConnections) {
 			const rows = await api.providerConnections().catch(() => undefined)
-			const row = rows?.find((item) => item.id === 'anthropic')
+			const row = rows?.find((item) => item.id === signInAccount?.provider)
 			if (row) return row.state === 'connected'
 		}
-		return Boolean(view?.available.some((item) => item.id === 'anthropic'))
+		return Boolean(view?.available.some((item) => item.id === signInAccount?.provider))
 	}
 	const accountRetry = () => {
 		// `act` clears the shown error before it runs; a re-read that changed nothing puts it back.
@@ -7633,6 +7838,7 @@ export function App({
 	}
 	const accountCard =
 		accountSignInFailed &&
+		signInAccount &&
 		api.startProviderSignIn &&
 		api.providerSignInStatus &&
 		api.cancelProviderSignIn &&
@@ -7644,6 +7850,7 @@ export function App({
 						cancelProviderSignIn: api.cancelProviderSignIn,
 						completeProviderSignIn: api.completeProviderSignIn,
 					},
+					account: signInAccount,
 					openUrl: (url: string) => void api.openExternal?.(url).catch(() => {}),
 					onSignedIn: () =>
 						act(async () => {
@@ -7686,18 +7893,7 @@ export function App({
 						? 'Wait for this conversation’s active work to finish.'
 						: undefined
 			}
-			onClick={() =>
-				void act(async () => {
-					// The text came back into the box when the message failed. It is being sent now, so the
-					// box is cleared first: if this attempt fails too, the host puts the text back again.
-					if (sessionId && draftsRef.current[sessionId] === message.text) {
-						draftsRef.current[sessionId] = ''
-						setDrafts((all) => ({ ...all, [sessionId]: '' }))
-						await api.saveDraft(sessionId, '')
-					}
-					await retryReply(message.text)
-				})
-			}
+			onClick={() => void act(() => retryReply(message.text, message.command))}
 		>
 			<RefreshIcon aria-hidden="true" />
 		</MessageActionButton>
@@ -7776,6 +7972,30 @@ export function App({
 		if (activeSession.current === from) putMessageBack(restored.text)
 		await attached.reload(from)
 	}
+	/** The command of the person's a line names, asked at the moment it is sent. */
+	const namedCommand = async (line: string, target: string) => {
+		if (!line.startsWith('/') || !commandsWanted || !project || !api.listCommands) return undefined
+		const { commands } = await api.listCommands(project.id, target)
+		return commandNamed(commands, line)
+	}
+	/** `/compact`: the engine summarises the conversation now, and says what came of it. */
+	const summarise = async (target: string, keep: string) => {
+		const working = notify('Summarising the conversation…', { timeoutMs: 0 })
+		try {
+			const result = await api.compactConversation?.(target, keep || undefined)
+			if (result?.outcome === 'nothing') announce('There is nothing to summarise yet.')
+			else if (result?.outcome === 'refused')
+				announce(
+					result.reason
+						? `A hook refused the summary: ${result.reason}`
+						: 'A hook refused the summary.',
+				)
+			else if (result)
+				announce('Conversation summarised. Your next message goes on from the summary.')
+		} finally {
+			dismissNotice(working)
+		}
+	}
 	const online = useOnline()
 	// A send kept for the connection is the one the person pressed: these words, these files, this way.
 	const [heldSend, setHeldSend] = useState<{
@@ -7783,11 +8003,16 @@ export function App({
 		delivery: 'current' | 'queue'
 		request: string
 	}>()
-	const sendRequest = JSON.stringify([
-		draft,
-		attached.get(draftOwner).map((file) => file.id),
-		cliSurface,
-	])
+	/** Everything a press of Send would take from the box: words, files, command and destination. */
+	const boxMessage = (owner: string) => {
+		const text = draftsRef.current[owner] ?? ''
+		return JSON.stringify([
+			text,
+			attached.get(owner).map((file) => file.id),
+			commandDrafts.current.get(owner)?.draft === text,
+			cliSurface,
+		])
+	}
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
 		async () => undefined,
 	)
@@ -7837,12 +8062,14 @@ export function App({
 				providerVia: activeProviders.available.find((item) => item.id === choice.provider)?.via,
 			})
 		) {
-			setHeldSend({ owner: draftOwner, delivery, request: sendRequest })
+			setHeldSend({ owner: draftOwner, delivery, request: boxMessage(draftOwner) })
 			return
 		}
 		const owner = draftOwner
 		const prompt = draft
 		const attachmentIds = attached.get(owner).map((file) => file.id)
+		const intent = commandDrafts.current.get(owner)
+		const typedCommand = intent?.draft === prompt
 		const pastedRanges = confirmedRanges(pasteRanges.current.get(owner), prompt)
 		const speedTiers = capabilities?.speedTiers
 		if (
@@ -7881,6 +8108,7 @@ export function App({
 				// Move typing that arrived during creation rather than replacing it.
 				const latest =
 					generation === navigation.current ? (draftsRef.current[owner] ?? prompt) : prompt
+				moveCommandDraft(owner, target, latest)
 				draftsRef.current[target] = latest
 				setDrafts((all) => ({ ...all, [target]: latest }))
 				const promotedSettings = savedSettings.save(
@@ -7920,6 +8148,15 @@ export function App({
 					options: settings,
 				}),
 			)
+			const row = await namedCommand(prompt, target)
+			const named = row !== undefined
+			// A staged skill runs that skill; another command that took its name since does not.
+			const command =
+				named &&
+				typedCommand &&
+				(intent?.skill === undefined ||
+					(row.source === 'skill' && row.description === intent.skill))
+			const sent = command ? { ...options, command: true } : options
 			const admission = {
 				prompt,
 				editRevision: targetEditRevision,
@@ -7928,6 +8165,8 @@ export function App({
 			}
 			const currentSender = api.sendCurrent
 			const usingCurrent =
+				// A command starts a message of its own, after the reply that is running.
+				!command &&
 				delivery === 'current' &&
 				thread.running &&
 				thread.liveInputSupported &&
@@ -7940,11 +8179,19 @@ export function App({
 				await savedSettings.applyModel(destination, () => applyRoute(destination, route, autoNow))
 			}
 			if (usingCurrent && currentSender) {
-				const result = await currentSender(target, prompt, options)
+				const result = await currentSender(target, prompt, sent)
 				if (result === 'queued') draftAdmissions.current.delete(target)
-			} else await api.send(target, prompt, options)
+			} else await api.send(target, prompt, sent)
 			submitted = true
 			pasteRanges.current.delete(owner)
+			const head = commandHead(prompt)
+			if (
+				head &&
+				(named
+					? !command
+					: !typedCommand && head === '/compact' && listedCommands?.compact === true)
+			)
+				notify(`Sent “${head}” as text. To run it, type it or pick it from the “/” list.`)
 			attached.consume(target, attachmentIds)
 			// A fast failure may settle before this admission reply arrives. Read main's
 			// draft after consumption as well as on settlement, so retry files stay visible.
@@ -7977,21 +8224,29 @@ export function App({
 	}
 
 	latestSend.current = send
+	// A held message is the one the person sent. A change to any of it, however it came, waits for
+	// Send again.
+	const heldNow =
+		heldSend && heldSend.owner === draftOwner && attached.loaded
+			? boxMessage(draftOwner)
+			: undefined
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
 		if (!heldSend) return
-		const step = releaseHeld({ online, held: heldSend.owner, draftOwner })
-		// Files still being read say nothing yet about whether they are the same.
-		if (heldSend.owner !== draftOwner || !attached.loaded) return
-		if (heldSend.request !== sendRequest) {
+		// Files still being read say nothing yet, so `heldNow` waits for them.
+		if (heldNow !== undefined && heldNow !== heldSend.request) {
 			setHeldSend(undefined)
+			// An emptied box was discarded, so there is nothing to send later.
 			if (draft.trim() || attached.get(draftOwner).length)
-				notify('You changed this message, so it won’t send by itself. Send it when it’s ready.')
-		} else if (step === 'send') {
+				notify('You changed the message, so it won’t send by itself. Press Send again.')
+			return
+		}
+		const step = releaseHeld({ online, held: heldSend.owner, draftOwner })
+		if (step === 'send' && heldNow !== undefined) {
 			setHeldSend(undefined)
 			void act(() => latestSend.current(heldSend.delivery))
 		}
-	}, [online, heldSend, draftOwner, sendRequest, attached.loaded])
+	}, [online, heldSend, draftOwner, heldNow])
 
 	// Quick Entry: what the global box sent starts a conversation of its own, where the box said it
 	// would. The steps wait for each render in between, and only that conversation is filled or sent.
@@ -8238,7 +8493,8 @@ export function App({
 
 	/** Asks the newest reply's question again, exactly as it was typed. */
 	const retryable = retryableReply(thread)
-	const retryReply = async (prompt: string) => {
+	/** `command` says the message ran one; transcript text is never read as a new command. */
+	const retryReply = async (prompt: string, command?: boolean) => {
 		if (
 			context.current.frozen ||
 			thread.running ||
@@ -8248,16 +8504,46 @@ export function App({
 			!project?.trusted ||
 			project.status !== 'ready' ||
 			!choice.provider ||
-			!providerReady
+			!providerReady ||
+			sendingRef.current.has(sessionId)
 		)
 			return
+		const target = sessionId
 		const route = { ...choice }
-		await applyRoute(sessionId, route, autoRouting.active)
-		await api.send(sessionId, prompt, {
-			...settings,
-			effort: effortToSend(capabilities, settings.effort),
-			attachmentIds: [],
-		})
+		// The text of a message that failed is back in the box. It stays there until this one is
+		// admitted: a refusal before that has nothing to put back.
+		const admission = {
+			prompt,
+			editRevision: draftEditRevisions.current.get(target) ?? 0,
+			restored: false,
+			started: false,
+		}
+		let submitted = false
+		sendingRef.current.add(target)
+		setSending((all) => ({ ...all, [target]: true }))
+		try {
+			await applyRoute(target, route, autoRouting.active)
+			draftAdmissions.current.set(target, admission)
+			await api.send(target, prompt, {
+				...settings,
+				effort: effortToSend(capabilities, settings.effort),
+				attachmentIds: [],
+				...(command ? { command: true } : {}),
+			})
+			submitted = true
+			if (
+				draftsRef.current[target] === prompt &&
+				!admission.restored &&
+				admission.editRevision === (draftEditRevisions.current.get(target) ?? 0)
+			) {
+				draftsRef.current[target] = ''
+				setDrafts((all) => ({ ...all, [target]: '' }))
+			}
+		} finally {
+			if (!submitted) draftAdmissions.current.delete(target)
+			sendingRef.current.delete(target)
+			setSending((all) => ({ ...all, [target]: false }))
+		}
 		follow.current = true
 		transcriptScroll.pinNow()
 	}
@@ -8825,6 +9111,23 @@ export function App({
 		changeDraft(draftOwner, value)
 		selectLine(lineSelection.id)
 	}
+	/** A selected passage of the conversation, added to the draft as a marked quote. */
+	const quotePassage = (passage: string) => {
+		if (editingQueue.current.has(draftOwner)) return
+		const { text, references } = readReferenceDraft(draftsRef.current[draftOwner] ?? '')
+		const quote = quoteReference(passage)
+		const key = referenceKey(quote)
+		const value = formatReferenceDraft(text, [
+			...references.filter((reference) => referenceKey(reference) !== key),
+			quote,
+		])
+		if (value.length > 50_000) {
+			announce('Keep this draft under 50,000 characters.')
+			return
+		}
+		changeDraft(draftOwner, value)
+		input.current?.focus()
+	}
 	const lineFeedback =
 		draftReadable && !cliSurface && !loading && !restoringTabs && !replacingTabs && !frozen
 			? {
@@ -9286,6 +9589,17 @@ export function App({
 					key: crypto.randomUUID(),
 				})
 		if (offered.has('fork')) slashHandlers.fork = runAction('fork')
+		if (listedCommands?.compact && conversation && api.compactConversation) {
+			const target = conversation.id
+			slashHandlers.compact = (argument) => {
+				const keep = argument.trim()
+				if (thread.running) {
+					announce('Wait for the reply to finish, then summarise.')
+					return `/compact ${keep}`.trim()
+				}
+				void act(() => summarise(target, keep))
+			}
+		}
 		if (offered.has('rename'))
 			slashHandlers.rename = (argument) => {
 				const title = argument.trim()
@@ -9324,6 +9638,11 @@ export function App({
 			if (!loading) void act(newConversation)
 		}
 	}
+	// The tool servers the latest reply ran without. Their rows are read only while the line shows.
+	const missingServers = thread.missingToolServers
+	const missingKey = missingServers ? `${sessionId}\n${missingServers.join('\n')}` : ''
+	const serversMissingShown = missingKey !== '' && dismissedServers !== missingKey
+	const missingRead = useMcpServers(api, serversMissingShown ? gitProjectId : undefined)
 	// The plus menu lists a project's tool servers; they are read the first time that menu opens.
 	const [toolServersWanted, setToolServersWanted] = useState(false)
 	const composerServers = useMcpServers(
@@ -10920,10 +11239,7 @@ export function App({
 						onSetEnabled={setPluginEnabled}
 						onChooseSpace={showSpaces}
 						onCreateSkill={() => window.dispatchEvent(new Event(NEW_SKILL_EVENT))}
-						onTryInChat={(name) => {
-							pendingSeed.current = `/${name} `
-							void act(newConversation)
-						}}
+						onTryInChat={(name, description) => void act(() => tryInChat(name, description))}
 						onOpenConnector={() => openSettings('plugins', 'mcpServers')}
 						onAddConnector={() => {
 							requestAddConnector()
@@ -11022,14 +11338,30 @@ export function App({
 					<ModelReplacedNotice
 						text={`This task ran on ${activeProviders.runSignedOut.label}, which needs signing in. Sign in again, or choose another model, to continue it.`}
 						onSignIn={() => openSettings('models', 'models')}
-						onSwitch={() => openSettings('models', 'models')}
+						onSwitch={() => setModelMenuRequest((count) => count + 1)}
+					/>
+				)}
+				{serversMissingShown && missingServers && !pal && (
+					<ToolServersNotice
+						// What Retry found holds until the next message, which reports the servers again.
+						key={`${missingKey}\n${thread.turn}`}
+						missing={missingServers}
+						view={missingRead.view}
+						{...(missingRead.rowActions
+							? {
+									onTest: (name: string) =>
+										missingRead.rowActions?.run(name, 'test') ?? Promise.resolve(null),
+								}
+							: {})}
+						onManage={() => openCustomize('connectors')}
+						onDismiss={() => setDismissedServers(missingKey)}
 					/>
 				)}
 				{replacedNotice && !error && replacedShown && (
 					<ModelReplacedNotice
 						text={replacedNotice.text}
 						onSignIn={() => openSettings('models', 'models')}
-						onSwitch={() => openSettings('models', 'models')}
+						onSwitch={() => setModelMenuRequest((count) => count + 1)}
 						onDismiss={() => {
 							const next = [...replacedDismissed, replacedNotice.key]
 							setReplacedDismissed(next)
@@ -11380,7 +11712,7 @@ export function App({
 											key={sessionId}
 											thread={thread}
 											name={pal.name}
-											providerName={providerName(choice.provider, failedProviderLabel)}
+											providerName={providerName(choice.provider, chosenProviderLabel)}
 											intro={conversation?.palGreeting}
 											received={palOperatorMessages}
 											pending={pendingMessages(thread)}
@@ -11403,7 +11735,7 @@ export function App({
 										<>
 											{welcomeCard && project && <ProjectWelcomeCard project={project} />}
 											<ProviderNameContext.Provider
-												value={providerName(choice.provider, failedProviderLabel)}
+												value={providerName(choice.provider, chosenProviderLabel)}
 											>
 												<ProjectFilesContext.Provider value={projectFiles}>
 													<ThreadCardsContext.Provider value={threadCards}>
@@ -11511,7 +11843,12 @@ export function App({
 																							onRetry={
 																								retryable && retryable.reply === message
 																									? () =>
-																											void act(() => retryReply(retryable.prompt))
+																											void act(() =>
+																												retryReply(
+																													retryable.prompt,
+																													retryable.command,
+																												),
+																											)
 																									: undefined
 																							}
 																						>
@@ -11543,9 +11880,16 @@ export function App({
 										model={retryModel}
 										failures={replyFailures}
 										time={stopTime}
+										repeatsWork={
+											retrySavedMessage &&
+											thread.timeline.some(
+												(entry) => entry.kind === 'tool' && entry.turn === thread.turn,
+											)
+										}
 										onAction={(action) => {
-											if (action === 'settings') openSettings('models', 'models')
-											else if (action === 'continue') void act(continueWithoutReply)
+											if (action === 'continue') void act(continueWithoutReply)
+											else if (action === 'model') setModelMenuRequest((count) => count + 1)
+											else openSettings('models', 'models')
 										}}
 										disabled={
 											thread.running ||
@@ -11594,9 +11938,24 @@ export function App({
 								</Button>
 							)}
 							{!online && <output className="composer-offline">{OFFLINE_LINE}</output>}
+							{sessionId &&
+								draftReadable &&
+								!cliSurface &&
+								!loading &&
+								!restoringTabs &&
+								!replacingTabs &&
+								!frozen && (
+									<QuoteSelection
+										scope=".chat-stage"
+										within=".message-body, .message-bubble"
+										onQuote={quotePassage}
+									/>
+								)}
 							<Composer
 								modelMenuRequest={modelMenuRequest}
 								slashHandlers={slashHandlers}
+								userCommands={listedCommands?.commands}
+								onCommandsWanted={loadCommands}
 								loadProjectFiles={
 									filesEnabled && api.projectFileIndex
 										? (id) =>
@@ -11717,7 +12076,8 @@ export function App({
 								empty={!pal && !historyPending && thread.messages.length === 0 && !welcomeCard}
 								draft={draft}
 								onOpenReference={openReference}
-								onDraftChange={(value) => changeDraft(draftOwner, value)}
+								onDraftChange={(value, edit) => changeDraft(draftOwner, value, edit)}
+								commandTyped={commandDrafts.current.get(draftOwner)?.draft === draft}
 								onMaterialPaste={(paste) => {
 									pendingPaste.current = { owner: draftOwner, ...paste }
 								}}
@@ -11835,8 +12195,9 @@ export function App({
 								}
 								attachments={attached.files}
 								attachmentsBusy={attached.busy}
-								onAttach={() => void act(attached.pick)}
-								onAddFiles={(files) => void act(() => attached.add(files))}
+								onAttach={() => void act(() => takeFound(draftOwner, attached.pick()))}
+								onAddFiles={(files) => void act(() => takeFound(draftOwner, attached.add(files)))}
+								onAttachCopy={(path) => void act(() => attachCopy(draftOwner, path))}
 								onRemoveAttachment={(id) => void act(() => attached.remove(id))}
 								settings={settings}
 								capabilities={capabilities}
@@ -12032,7 +12393,7 @@ export function App({
 												? 'Wait for the conversation to finish loading.'
 												: undefined
 									}
-									onAttach={() => void act(attached.pick)}
+									onAttach={() => void act(() => takeFound(draftOwner, attached.pick()))}
 									sessionId={sessionId}
 									onShowSource={(key) => {
 										const chips = [...document.querySelectorAll('[data-attachment-id]')].filter(

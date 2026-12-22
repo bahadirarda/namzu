@@ -14,6 +14,7 @@ import { starterDraft } from '../shared/project-threads.js'
 import type {
 	AttachmentView,
 	ComposerModelSettings,
+	DesktopCommand,
 	DesktopSendOptions,
 	HarnessView,
 	PermissionResponse,
@@ -26,6 +27,7 @@ import type { DesktopTurnHandoff } from '../shared/protocol.js'
 import { usableProviders } from '../shared/provider-connections.js'
 import type { QuestionResponse } from '../shared/question-protocol.js'
 import { AttachmentList } from './attachment-list.js'
+import { type DraftEdit, REPLACED, useDraftEdits } from './command-intent.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { type AddMenuToolServers, ComposerAddMenu } from './composer-add-menu.js'
 import { ComposerApproval } from './composer-approval.js'
@@ -101,10 +103,13 @@ import {
 } from './icons.js'
 import {
 	type LineReference,
+	QUOTE_LIMIT,
+	QUOTE_SHORTENED,
 	formatReferenceDraft,
 	readReferenceDraft,
 	referenceKey,
 	referenceLabel,
+	relativeToProject,
 } from './line-reference.js'
 import { effortLabel } from './model-choice.js'
 import { HYPERMODE_BLOCKED, type ModelChoice, ModelPicker } from './model-picker.js'
@@ -112,7 +117,14 @@ import { isMaterialPaste } from './paste-ranges.js'
 import type { PendingMessages } from './pending-messages.js'
 import { usePresence } from './presence.js'
 import { DEFAULT_HOME_HEADING } from './project-home.js'
-import { type SlashHandlers, type SlashRow, slashRows, slashRowsHeldBack } from './slash-actions.js'
+import {
+	type OwnSlashRow,
+	type SlashHandlers,
+	type SlashRow,
+	ownRows,
+	slashRows,
+	slashRowsHeldBack,
+} from './slash-actions.js'
 import { Button } from './ui/button.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 import { Textarea } from './ui/textarea.js'
@@ -137,9 +149,18 @@ const PROVIDER_EMPTY_HELP =
 
 /** The review state in plain words, for the pull request chip's tooltip and name. */
 const DEFAULT_STARTERS = ['Explore this project', 'Review a change', 'Plan a task'] as const
+const NO_COMMANDS: readonly DesktopCommand[] = []
 
 /** Whether this run has already told the person how to take a suggestion. */
 let suggestionHintGiven = false
+
+/** Names what the "/" list left out; sending one of them says why. */
+function commandProblems(commands: readonly DesktopCommand[]): string {
+	const names = commands.filter((command) => command.problem).map((command) => `/${command.name}`)
+	const named = names.slice(0, 3).join(', ')
+	const more = names.length > 3 ? ` and ${names.length - 3} more` : ''
+	return `Could not load ${named}${more}. Send one to see why.`
+}
 
 export function Composer({
 	draftDisabled = false,
@@ -148,6 +169,7 @@ export function Composer({
 	variant = 'default',
 	draft: storedDraft,
 	onDraftChange: saveDraft,
+	commandTyped = false,
 	suggestion,
 	onOpenReference,
 	onMaterialPaste,
@@ -236,6 +258,9 @@ export function Composer({
 	speechStatus,
 	surface,
 	slashHandlers,
+	userCommands = NO_COMMANDS,
+	onAttachCopy,
+	onCommandsWanted,
 	loadProjectFiles,
 	toolServers,
 	modelMenuRequest = 0,
@@ -244,6 +269,12 @@ export function Composer({
 	modelMenuRequest?: number
 	/** What the "/" list can run here; a command without a handler is not listed. */
 	slashHandlers?: SlashHandlers
+	/** The person's own commands and skills, listed after the window's rows; picking one writes it. */
+	userCommands?: readonly DesktopCommand[]
+	/** The "/" menu opened: the list of the person's commands is read again. */
+	onCommandsWanted?: () => void
+	/** Attaches a copy of a file the draft names by path, in place of the name. */
+	onAttachCopy?: (path: string) => void
 	/** Reads the project's file list for the "@" list; absent where files cannot be named. */
 	loadProjectFiles?: (projectId: string) => Promise<{ paths: string[]; truncated: boolean }>
 	/** The plus menu's tool server list; absent where the project has none to show. */
@@ -258,7 +289,10 @@ export function Composer({
 	inputRef: RefObject<HTMLTextAreaElement | null>
 	variant?: 'default' | 'pal'
 	draft: string
-	onDraftChange: (draft: string) => void
+	/** `deliberate` says the person typed the change or picked it from the "/" list. */
+	onDraftChange: (draft: string, edit?: DraftEdit) => void
+	/** The draft's "/name" is one the person wrote, so sending may run it. */
+	commandTyped?: boolean
 	/** A next message Namzu suggested after its last reply; shown dimmed in the empty box. */
 	suggestion?: string
 	onOpenReference?: (reference: LineReference) => void
@@ -447,7 +481,9 @@ export function Composer({
 	const removeDisabled = sending || attachmentsBusy || draftDisabled || !connected
 	const attachmentsStranded = attachments.length > 0 && !attachmentsSupported
 	const { text: draft, references } = useMemo(() => readReferenceDraft(storedDraft), [storedDraft])
-	const onDraftChange = (text: string) => saveDraft(formatReferenceDraft(text, references))
+	const onDraftChange = (text: string, edit?: DraftEdit) =>
+		saveDraft(formatReferenceDraft(text, references), edit)
+	const draftEdits = useDraftEdits()
 	const cliMode = !compact && surface?.value === 'cli'
 	const hasPrompt = storedDraft.trim().length > 0
 	const hasDraft = storedDraft.length > 0 || attachments.length > 0
@@ -477,12 +513,6 @@ export function Composer({
 	const [dismissed, setDismissed] = useState<string | null>(null)
 	const [highlight, setHighlight] = useState({ key: '', index: 0 })
 	const [modelRequest, setModelRequest] = useState(0)
-	const seenMenuRequest = useRef(modelMenuRequest)
-	useEffect(() => {
-		if (seenMenuRequest.current === modelMenuRequest) return
-		seenMenuRequest.current = modelMenuRequest
-		setModelRequest((count) => count + 1)
-	}, [modelMenuRequest])
 	const [permissionRequest, setPermissionRequest] = useState(0)
 	const [, setViewport] = useState(0)
 	const hostRef = useRef<HTMLElement | null>(null)
@@ -615,8 +645,17 @@ export function Composer({
 		[handlers, centered],
 	)
 	const moreLater = slashRowsHeldBack(handlers, centered)
+	const listed = useMemo<readonly (SlashRow | OwnSlashRow)[]>(
+		() => [...rows, ...ownRows(userCommands, rows)],
+		[rows, userCommands],
+	)
 	const query = commandsEnabled && focused ? slashQuery(draft, caret) : null
-	const matches = useMemo(() => (query === null ? [] : filterSlash(rows, query)), [rows, query])
+	const matches = useMemo(() => (query === null ? [] : filterSlash(listed, query)), [listed, query])
+	const slashAsked = query !== null
+	// biome-ignore lint/correctness/useExhaustiveDependencies: read once each time the menu is asked for, not on every render.
+	useEffect(() => {
+		if (slashAsked) onCommandsWanted?.()
+	}, [slashAsked])
 	const slashKey = `s:${query}`
 	const slashOpen = query !== null && matches.length > 0 && dismissed !== slashKey
 	const slashIndex = Math.min(highlight.key === slashKey ? highlight.index : 0, matches.length - 1)
@@ -698,8 +737,13 @@ export function Composer({
 		suggestionHintGiven = true
 		setHintFor(suggestionShown)
 	}, [suggestionShown])
+	// "/compact" and the person's own commands run only from a "/name" they wrote; one that would be
+	// sent as text is not marked as a command.
+	const onlyText = (name: string | undefined) =>
+		!commandTyped && (name === 'compact' || listed.some((row) => 'own' in row && row.name === name))
+	const marked = commandsEnabled ? mirrorParts(listed, draft, slashOpen) : null
 	const mirror =
-		(commandsEnabled ? mirrorParts(rows, draft, slashOpen) : null) ??
+		(marked && !onlyText(marked.command.slice(1)) ? marked : null) ??
 		(livePicked.length > 0 ? { command: '', rest: draft } : null) ??
 		(suggestionShown ? { command: '', rest: '', ghost: suggestionShown } : null)
 	// A window that changes size moves where a list belongs.
@@ -774,22 +818,24 @@ export function Composer({
 		const back = row.run(argument)
 		if (typeof back === 'string') {
 			caretAfterRecall.current = back.length
-			onDraftChange(back)
+			// The line the person just ran goes back, still theirs.
+			onDraftChange(back, 'picked')
 			setCaret(back.length)
 		}
 	}
-	const pickRow = (row: SlashRow) => {
-		const pick = pickSlash(row)
+	const pickRow = (row: SlashRow | OwnSlashRow) => {
+		// The person's own command never runs from the list: sending the written line does.
+		const pick = 'own' in row ? { text: `/${row.name} `, run: false } : pickSlash(row)
 		setWalk(null)
 		setDismissed(null)
-		if (pick.run) {
+		if (pick.run && !('own' in row)) {
 			onDraftChange('')
 			setCaret(0)
 			runRow(row, '')
 			return
 		}
 		caretAfterRecall.current = pick.text.length
-		onDraftChange(pick.text)
+		onDraftChange(pick.text, 'picked')
 		setCaret(pick.text.length)
 	}
 	const pickFile = (path: string) => {
@@ -812,7 +858,7 @@ export function Composer({
 			}
 			const line = slashLine(rows, draft)
 			const row = line && rows.find((item) => item.name === line.entry.name)
-			if (row && line) {
+			if (row && line && !onlyText(row.name)) {
 				setWalk(null)
 				onDraftChange('')
 				setCaret(0)
@@ -917,6 +963,14 @@ export function Composer({
 	// While a question waits for the person the composer is a one-line bar: the question is above it.
 	const waiting = waitingOnPerson && !compact
 	const [plusOpen, setPlusOpen] = useState(false)
+	const seenMenuRequest = useRef(modelMenuRequest)
+	useEffect(() => {
+		if (seenMenuRequest.current === modelMenuRequest) return
+		seenMenuRequest.current = modelMenuRequest
+		// A Pal's model list is a section of the plus menu, which is what opens.
+		if (compact) setPlusOpen(true)
+		else setModelRequest((count) => count + 1)
+	}, [modelMenuRequest, compact])
 	// Send and Stop share one slot, so Stop can appear under a pointer that is already resting there. No
 	// pointer-enter reaches a button that was not there, so Stop's tooltip also opens on the first move.
 	const [stopTipOpen, setStopTipOpen] = useState(false)
@@ -1079,7 +1133,7 @@ export function Composer({
 				type="button"
 				key={label}
 				onClick={() => {
-					onDraftChange(starterDraft(label))
+					onDraftChange(starterDraft(label), REPLACED)
 					inputRef.current?.focus()
 				}}
 			>
@@ -1259,6 +1313,42 @@ export function Composer({
 												}))}
 												disabled={sending || draftDisabled}
 												fallbackFocus={inputRef}
+												label={
+													references.some((reference) => reference.live || reference.quote)
+														? 'Referenced files and quotes'
+														: undefined
+												}
+												describe={(id) => {
+													const reference = references.find((item) => referenceKey(item) === id)
+													if (reference?.quote)
+														return {
+															note: reference.excerpt.endsWith(QUOTE_SHORTENED)
+																? `Quote, shortened to ${QUOTE_LIMIT.toLocaleString('en-US')} characters`
+																: 'Quote',
+															title: reference.excerpt,
+															words: true,
+															openable: false,
+														}
+													if (!reference?.live) return undefined
+													const { live, path } = reference
+													return {
+														note:
+															live === 'folder'
+																? 'This folder, not a copy'
+																: 'This file, not a copy',
+														title: path,
+														openable:
+															live === 'file' && relativeToProject(path, projectPath) !== undefined,
+														...(live === 'file' && onAttachCopy
+															? {
+																	action: {
+																		label: 'Attach a copy',
+																		onClick: () => onAttachCopy(path),
+																	},
+																}
+															: {}),
+													}
+												}}
 												onOpen={(id) => {
 													const reference = references.find((item) => referenceKey(item) === id)
 													if (reference) onOpenReference(reference)
@@ -1343,7 +1433,11 @@ export function Composer({
 											aria-autocomplete={menuOpen ? 'list' : undefined}
 											onFocus={() => setFocused(true)}
 											onBlur={() => setFocused(false)}
-											onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+											onSelect={(event) => {
+												draftEdits.mark(event.currentTarget)
+												setCaret(event.currentTarget.selectionStart)
+											}}
+											onCut={(event) => draftEdits.mark(event.currentTarget)}
 											onScroll={(event) => {
 												if (mirrorRef.current)
 													mirrorRef.current.scrollTop = event.currentTarget.scrollTop
@@ -1384,9 +1478,13 @@ export function Composer({
 												else setPasteNotice(undefined)
 												setWalk(null)
 												setCaret(event.target.selectionStart)
-												onDraftChange(event.target.value)
+												onDraftChange(
+													event.target.value,
+													draftEdits.read(event.target, event.nativeEvent),
+												)
 											}}
 											onPaste={(event) => {
+												draftEdits.mark(event.currentTarget)
 												const files = Array.from(event.clipboardData.files)
 												const text = event.clipboardData.getData('text/plain')
 												const decision = decidePaste({
@@ -1418,6 +1516,7 @@ export function Composer({
 											onKeyDown={(event) => {
 												keepPasteNotice.current = false
 												const target = event.currentTarget
+												draftEdits.mark(target)
 												const key = decideComposerKey({
 													overrides: commandShortcuts,
 													code: event.code,
@@ -1470,7 +1569,7 @@ export function Composer({
 														event.preventDefault()
 														if (suggestionShown) {
 															setSpentSuggestion(suggestionShown)
-															onDraftChange(suggestionShown)
+															onDraftChange(suggestionShown, REPLACED)
 															caretAfterRecall.current = suggestionShown.length
 														}
 														return
@@ -1518,7 +1617,7 @@ export function Composer({
 														event.preventDefault()
 														caretAfterRecall.current = caretAfterStep(step.text, key.direction)
 														setWalk(step.walk)
-														onDraftChange(step.text)
+														onDraftChange(step.text, REPLACED)
 														return
 													}
 													case 'queue':
@@ -1799,9 +1898,13 @@ export function Composer({
 							onHighlight={(index) => setHighlight({ key: slashKey, index })}
 							onPick={pickRow}
 							note={
-								moreLater && query === ''
-									? 'More commands appear once the conversation starts'
-									: undefined
+								query !== ''
+									? undefined
+									: userCommands.some((command) => command.problem)
+										? commandProblems(userCommands)
+										: moreLater
+											? 'More commands appear once the conversation starts'
+											: undefined
 							}
 						/>
 					)}

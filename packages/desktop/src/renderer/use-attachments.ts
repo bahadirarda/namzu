@@ -2,6 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { AttachmentInput, AttachmentView, DesktopApi } from '../shared/protocol.js'
 import { type PreparedAttachments, prepareAttachments } from './prepare-attachments.js'
 
+/** What an add found besides the files it copied, for the draft's owner. */
+export interface FoundFiles {
+	/** Already in the conversation's folders: the message names them by path. */
+	live: { path: string; folder: boolean }[]
+	/** Folders outside them, which a message cannot carry. */
+	outsideFolders: string[]
+}
+
 /** Draft ownership is captured before a chooser or file read yields. */
 export function useAttachments(
 	owner: string,
@@ -185,12 +193,41 @@ export function useAttachments(
 		isBusy: (target: string) => scope.pending.has(target),
 		get: (target: string) => scope.values[target] ?? [],
 		reload,
-		pick: () =>
-			change(owner, async () => {
+		pick: async (): Promise<FoundFiles> => {
+			const found: FoundFiles = { live: [], outsideFolders: [] }
+			await change(owner, async () => {
 				const files = await api.pickAttachments(owner)
-				return files.length ? admit(await prepareAttachments(files)) : api.attachments(owner)
+				if (!files.length) return api.attachments(owner)
+				const prepared = await prepareAttachments(files)
+				found.live = prepared.live ?? []
+				return admit(prepared)
+			})
+			return found
+		},
+		add: async (files: File[]): Promise<FoundFiles> => {
+			const found: FoundFiles = { live: [], outsideFolders: [] }
+			await change(owner, async () => {
+				const located = (await api.locateFiles?.(owner, files)) ?? []
+				const copies = files.filter((_, index) => {
+					const at = located[index]
+					if (at?.kind === 'inside') found.live.push({ path: at.path, folder: at.folder })
+					else if (at?.kind === 'outsideFolder') found.outsideFolders.push(at.name)
+					else return true
+					return false
+				})
+				return admit(await prepareAttachments(copies))
+			})
+			return found
+		},
+		/** A copy of a file the draft names by path; it throws when nothing was added. */
+		copy: (path: string) =>
+			change(owner, async () => {
+				const known = new Set((scope.values[owner] ?? []).map((file) => file.id))
+				const files = (await api.attachFileCopy?.(owner, path)) ?? []
+				if (!files.some((file) => !known.has(file.id)))
+					throw new Error('The copy wasn’t added because this message is full.')
+				return files
 			}),
-		add: (files: File[]) => change(owner, async () => admit(await prepareAttachments(files))),
 		/** For files brought from outside the window, into the conversation made for them. */
 		addTo: (target: string, files: AttachmentInput[]) =>
 			change(target, async () => admit(await prepareAttachments(files), target)),

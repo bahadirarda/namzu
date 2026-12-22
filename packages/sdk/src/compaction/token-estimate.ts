@@ -118,6 +118,7 @@ export function estimateMessageTokensForModel(message: Message, model?: string):
 		}
 	}
 	if (message.role === 'user') {
+		chars += message.commandText?.length ?? 0
 		for (const attachment of message.attachments ?? []) {
 			rich += estimateRichContentTokens(attachment, model)
 			if (attachment.type === 'document' || attachment.type === 'stored') {

@@ -324,7 +324,7 @@ export function findUserCommand(
 const BASE_DIRECTORY_TOKEN = '${NAMZU_BASE_DIRECTORY}'
 
 /** A skill as a command: its body is the template, its folder is named so relative files resolve. */
-function skillAsCommand(skill: SkillInfo): UserCommand {
+export function skillAsCommand(skill: SkillInfo): UserCommand {
 	const base = {
 		name: skill.name,
 		description: skill.description,

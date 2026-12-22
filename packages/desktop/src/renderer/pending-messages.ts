@@ -15,6 +15,8 @@ export interface PendingRow {
 	note: string
 	/** A message already handed to the reply cannot be taken back or changed. */
 	editable: boolean
+	/** The waiting message runs a command of the person's. */
+	command?: true
 }
 
 export interface PendingMessages {
@@ -62,6 +64,7 @@ export function pendingMessages(
 		id: item.id,
 		kind: 'queued' as const,
 		text: item.prompt,
+		...(item.command ? { command: true as const } : {}),
 		...(item.attachments?.length ? { attachments: item.attachments } : {}),
 		note: parked ? WAITING_NOTE : behindOpenRequest ? BEHIND_OPEN_REQUEST_NOTE : AFTER_REPLY_NOTE,
 		editable: true,

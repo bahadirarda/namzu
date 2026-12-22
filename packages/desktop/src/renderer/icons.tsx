@@ -1,6 +1,7 @@
 import {
 	AppWindow,
 	Archive,
+	ArrowLeftRight,
 	ArrowUpDown,
 	ArrowUpRight,
 	Blocks,
@@ -35,6 +36,7 @@ import {
 	ListChecks,
 	ListFilter,
 	ListTree,
+	LogIn,
 	type LucideIcon,
 	Mail,
 	Maximize2,
@@ -177,6 +179,8 @@ export const SquareSlashIcon = createOutlineIcon(SquareSlash)
 export const BlocksIcon = createOutlineIcon(Blocks)
 export const MessagesSquareIcon = createOutlineIcon(MessagesSquare)
 export const SettingsIcon = createOutlineIcon(Settings)
+export const SwapIcon = createOutlineIcon(ArrowLeftRight)
+export const SignInIcon = createOutlineIcon(LogIn)
 export const PencilIcon = createOutlineIcon(Pencil)
 export const UploadIcon = createOutlineIcon(Upload)
 export const TrashIcon = createOutlineIcon(Trash2)

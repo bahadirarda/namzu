@@ -12,6 +12,7 @@ import {
 	type AcpAgentGateway,
 	type AcpHostKernelFacts,
 	type AcpPermissionAsker,
+	CompactionRefusedError,
 	type ComputerUseObservation,
 	DiskSessionLog,
 	type ExternalRefTarget,
@@ -26,6 +27,7 @@ import {
 	type SessionId,
 	type ToolPresenter,
 	type TurnId,
+	type UserMessage,
 	abandonTurn,
 	asSessionId,
 	asTurnId,
@@ -34,11 +36,14 @@ import {
 	generateTurnId,
 	genericLabel,
 	isEntityId,
+	isTurnInProgressError,
 	mustAskPerson,
 	newPasteNonce,
 	openSessionIndex,
 	resolveWorkflowLimits,
+	typedTextOf,
 } from '@namzu/sdk'
+import { redactSecrets } from '../agents-screen/redact.js'
 import { liveSelectionPrompt } from '../integrations/computer-use/panel-actions.js'
 import { draftPrompt, fieldDraft } from '../integrations/computer-use/panel-draft.js'
 import {
@@ -140,6 +145,7 @@ import {
 	inspectStoredSubscriptionCredential,
 } from '../integrations/credentials/index.js'
 import { watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
+import { readPluginFileSources } from '../integrations/plugins/files.js'
 import { type PluginInventoryView, readPluginInventory } from '../integrations/plugins/inventory.js'
 import { canSelectModel } from '../integrations/providers/access.js'
 import {
@@ -227,6 +233,7 @@ import {
 	probeAgentSession,
 	verifyCredential,
 } from '../tui/agent.js'
+import { estimateHistoryTokens } from '../tui/compaction-rows.js'
 import { displayPath } from '../tui/display-path.js'
 import { describeSpeedTiers, fastModeOptionsFor, fastModeVerdict } from '../tui/fast-mode.js'
 import { durableUsers, placeTurns, restoreStart } from '../tui/rewind.js'
@@ -251,6 +258,13 @@ import {
 	settleTurnOfGoneHost,
 } from './acp-provider-retry.js'
 import { questionsOverPermission } from './acp-screen-question.js'
+import {
+	type CompactOutcome,
+	type DesktopCommandRow,
+	commandRows,
+	conversationCommands,
+	runTypedCommand,
+} from './desktop-commands.js'
 import {
 	COMMIT_MESSAGE_INSTRUCTION,
 	type CommitMessageRequest,
@@ -292,6 +306,12 @@ import {
 	sentProjectFolders,
 } from './desktop-project-folders.js'
 import { createTitleFeed } from './desktop-title-feed.js'
+import {
+	TOOL_SERVERS_CAPABILITY,
+	TOOL_SERVERS_NOTIFICATION,
+	missingToolServers,
+	missingToolServersNote,
+} from './desktop-tool-servers.js'
 import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
 import {
 	type DesktopWorkflowRun,
@@ -492,6 +512,12 @@ type AcpLiveSession = Pick<
 	| 'send'
 	| 'close'
 	| 'presenter'
+	| 'lifecycleHooks'
+	| 'pluginCommandDirs'
+	| 'pluginSkillDirs'
+	| 'pluginsSettled'
+	| 'skillHooks'
+	| 'skillShell'
 	| 'jobs'
 	| 'readJob'
 	| 'stopJob'
@@ -520,26 +546,28 @@ type AcpLiveSession = Pick<
 	| 'autoMode'
 	| 'sideModel'
 	| 'clearStaleResultsAfterIdle'
-> & {
-	readonly speedTiersFor?: AgentSession['speedTiersFor']
-	readonly reasoningSettled?: AgentSession['reasoningSettled']
-	/** Records a mode change on the turn running now (the log and the model's one-time notice). */
-	readonly setPermissionMode?: AgentSession['setPermissionMode']
-	readonly resumePaused?: AgentSession['resumePaused']
-	readonly abandonTurn?: AgentSession['abandonTurn']
-	/** The agent's browser, when this conversation has one; a fake session leaves it out. */
-	readonly browser?: AgentSession['browser']
-	/** A live voice session's key or wheel input; absent without computer use. */
-	readonly liveInput?: AgentSession['liveInput']
-	readonly forgetLiveTargets?: AgentSession['forgetLiveTargets']
-	readonly liveEscapes?: AgentSession['liveEscapes']
-	readonly describeComputerUseCall?: AgentSession['describeComputerUseCall']
-	readonly revokeComputerBrowser?: AgentSession['revokeComputerBrowser']
-	readonly teammateAsking?: AgentSession['teammateAsking']
-	/** What the context panel sizes; a fake session may leave them out. */
-	readonly contextInventory?: AgentSession['contextInventory']
-	readonly instructionFiles?: AgentSession['instructionFiles']
-}
+> &
+	// Absent on a session that keeps no history of its own to summarise.
+	Partial<Pick<AgentSession, 'compact'>> & {
+		readonly speedTiersFor?: AgentSession['speedTiersFor']
+		readonly reasoningSettled?: AgentSession['reasoningSettled']
+		/** Records a mode change on the turn running now (the log and the model's one-time notice). */
+		readonly setPermissionMode?: AgentSession['setPermissionMode']
+		readonly resumePaused?: AgentSession['resumePaused']
+		readonly abandonTurn?: AgentSession['abandonTurn']
+		/** The agent's browser, when this conversation has one; a fake session leaves it out. */
+		readonly browser?: AgentSession['browser']
+		/** A live voice session's key or wheel input; absent without computer use. */
+		readonly liveInput?: AgentSession['liveInput']
+		readonly forgetLiveTargets?: AgentSession['forgetLiveTargets']
+		readonly liveEscapes?: AgentSession['liveEscapes']
+		readonly describeComputerUseCall?: AgentSession['describeComputerUseCall']
+		readonly revokeComputerBrowser?: AgentSession['revokeComputerBrowser']
+		readonly teammateAsking?: AgentSession['teammateAsking']
+		/** What the context panel sizes; a fake session may leave them out. */
+		readonly contextInventory?: AgentSession['contextInventory']
+		readonly instructionFiles?: AgentSession['instructionFiles']
+	}
 
 export interface AcpRuntimeDependencies {
 	readonly palBinding?: typeof palConversationBinding
@@ -1006,6 +1034,13 @@ export interface CliAcpRuntime {
 		options?: { readonly withdrawMessages?: boolean },
 	): Promise<{ closed: true }>
 	modelSettings(provider: string, model: string, sessionId?: string): Promise<ComposerModelSettings>
+	/** The person's own commands and skills in `cwd`, as `/` lists them. */
+	listCommands?(cwd: string, sessionId?: string): Promise<DesktopCommandRow[]>
+	/** `/compact` for one conversation; `history` is what the next message goes after. */
+	compactConversation?(
+		request: Parameters<AcpAgentGateway['prompt']>[0],
+		instructions?: string,
+	): Promise<{ outcome: CompactOutcome; history?: readonly Message[] }>
 	plugins(cwd: string, sessionId?: string): Promise<PluginInventoryView>
 	/**
 	 * Which tool servers the conversations open in this project have connected, and which one
@@ -2470,7 +2505,10 @@ export function createCliAcpRuntime(
 					await closeCandidate()
 					throw new Error(hint)
 				}
-				if (candidate.mcpFailed.length > 0) {
+				// An app that shows which server is missing goes on without it. Every other client, and a
+				// Pal, which works with nobody reading, is refused rather than run short unseen.
+				const goesOnWithout = !palBinding && showsMissingToolServers()
+				if (candidate.mcpFailed.length > 0 && !goesOnWithout) {
 					mcpFailures.set(
 						mcpKey(cwd),
 						candidate.mcpFailed.map(({ name, reason }) => ({
@@ -2666,6 +2704,41 @@ export function createCliAcpRuntime(
 	// A name an earlier host kept for a conversation that is not open here is written now.
 	if (runtimeOptions.announce) void heldNames.applyStored().catch(() => {})
 
+	/** The plugins' command and skill folders a conversation still has on. */
+	function pluginSourcesOn(
+		sessionId: string | undefined,
+		session: Partial<Pick<AgentSession, 'plugins' | 'pluginCommandDirs' | 'pluginSkillDirs'>>,
+	) {
+		const off = new Set<string>()
+		for (const plugin of session.plugins?.list() ?? [])
+			if (plugin.status !== 'enabled') off.add(plugin.name)
+		for (const [name, enabled] of (sessionId ? pluginOverrides.get(sessionId) : undefined) ?? [])
+			if (!enabled) off.add(name)
+		const on = (source: { readonly plugin: string }) => !off.has(source.plugin)
+		return {
+			pluginCommandDirs: session.pluginCommandDirs?.filter(on) ?? [],
+			pluginSkillDirs: session.pluginSkillDirs?.filter(on) ?? [],
+		}
+	}
+
+	function showsMissingToolServers(): boolean {
+		return (
+			runtimeOptions.announce !== undefined &&
+			runtimeOptions.clientOffers?.(TOOL_SERVERS_CAPABILITY) === true
+		)
+	}
+
+	/** Tells the app what this reply runs without and returns the words the model gets about it. */
+	function reportMissingToolServers(
+		sessionId: string,
+		record: AcpRuntimeRecord,
+	): string | undefined {
+		if (record.ownedPal || !showsMissingToolServers()) return undefined
+		const missing = missingToolServers(record.session)
+		runtimeOptions.announce?.(TOOL_SERVERS_NOTIFICATION, { sessionId, missing })
+		return missingToolServersNote(missing)
+	}
+
 	async function retryPluginMcpServers(record: AcpRuntimeRecord): Promise<void> {
 		const pending = record.pluginMcpRetries
 		const own = record.mcpRetries
@@ -2713,6 +2786,7 @@ export function createCliAcpRuntime(
 				attachments,
 				options,
 				pasted,
+				command,
 				cwd,
 				onEvent,
 				signal,
@@ -2781,6 +2855,7 @@ export function createCliAcpRuntime(
 				)
 			}
 			let repeatedMessageId: string | undefined
+			let repeatedPasted: UserMessage['pasted']
 			let requiredAttachments: readonly MessageAttachment[] | undefined = attachments
 			if (repeatFailed) {
 				const reading = await openReadScope(record.cwd, resolveNamzuHome())
@@ -2818,6 +2893,7 @@ export function createCliAcpRuntime(
 						throw new Error('There is no saved failed message to try again.')
 					repeatedMessageId = messageId
 					prompt = last.content ?? ''
+					repeatedPasted = last.pasted
 					requiredAttachments = last.attachments
 				} finally {
 					reading.close()
@@ -2845,6 +2921,8 @@ export function createCliAcpRuntime(
 			// `record.route` never holds `onEvent` itself anymore.
 			let liveInbox: LivePromptInbox | undefined
 			let liveTurn: { mode: PermissionMode } | undefined
+			// A skill the person ran keeps its hooks only when its line went on.
+			let commandHooks: { readonly remove: () => void } | undefined
 			// A wake turn that did not reach its end (Stop, an error) does not ask for another at once:
 			// that would start the same turn again the moment the person stopped it.
 			let jobWakeSettled = prompt !== WORK_WAKE_PREFIX
@@ -2893,6 +2971,10 @@ export function createCliAcpRuntime(
 			try {
 				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
 					await retryPluginMcpServers(record)
+				// A plugin's server may still be answering: the reply says what is missing only once it has.
+				if (!record.ownedPal && showsMissingToolServers())
+					await waitForOperation(record.session.pluginsSettled?.() ?? Promise.resolve(), signal)
+				const toolServerNote = reportMissingToolServers(sessionId, record)
 				let stopReason: string | undefined
 				let failureMessage: string | undefined
 				let settledHistory: readonly Message[] | undefined
@@ -3073,6 +3155,33 @@ export function createCliAcpRuntime(
 				record.liveMode = turn
 				record.lastMode = turn.mode
 				record.workflowReview = { ask: onPermission, turn }
+				// The line the person submitted names one of their commands: run it now, in the mode
+				// this message goes under. Nothing else that starts with `/` is read as a command.
+				if (
+					command !== undefined &&
+					userMessage.role === 'user' &&
+					!livePoint &&
+					!repeatFailed &&
+					woken === undefined &&
+					overviewFirstText === undefined &&
+					!record.ownedPal &&
+					!standalone
+				) {
+					const run = await runTypedCommand({
+						line: command,
+						commands: await conversationCommands({
+							cwd: record.cwd,
+							skills: record.skillsConfig,
+							...pluginSourcesOn(sessionId, record.session),
+						}),
+						session: record.session,
+						mode: () => turn.mode,
+						signal,
+					})
+					commandHooks = run.hooks
+					signal.throwIfAborted()
+					messages[messages.length - 1] = { ...userMessage, commandText: run.commandText }
+				}
 				if (!record.ownedPal && !standalone) {
 					liveInputs.get(sessionId)?.close()
 					liveInbox = new LivePromptInbox(
@@ -3103,6 +3212,7 @@ export function createCliAcpRuntime(
 				await record.workflowRecovery
 				const orphans = record.orphanNotices ?? []
 				const hostNotes = [
+					...(toolServerNote ? [toolServerNote] : []),
 					// The text a wake turn carries as its message is not said twice.
 					...(monitorSnapshot.text && !jobWake ? [monitorSnapshot.text] : []),
 					// What a thread or teammate said to this conversation, unless the wake carries it as its message.
@@ -3166,8 +3276,15 @@ export function createCliAcpRuntime(
 							? { hypermode: settings.hypermode }
 							: {}),
 					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
-					// The words the person sent: a target such as +500k is read from these only.
-					typedInput: woken !== undefined || overviewFirst ? '' : prompt,
+					// The words the person sent: a target such as +500k is read from these only, never
+					// from what they pasted or quoted.
+					typedInput:
+						woken !== undefined || overviewFirst
+							? ''
+							: typedTextOf({
+									...(userMessage as UserMessage),
+									...(repeatedPasted ? { pasted: repeatedPasted } : {}),
+								}),
 					// The first turn offers a short list of tools, so it cannot start a thread, edit a file
 					// or run a command, and runs on the small model when one is set aside.
 					...(overviewFirst
@@ -3279,6 +3396,7 @@ export function createCliAcpRuntime(
 				}
 			} finally {
 				liveInbox?.close()
+				if (!began.turn) commandHooks?.remove()
 				if (liveTurn && record.liveMode === liveTurn) record.liveMode = undefined
 				if (record.route === routedEvent) record.route = undefined
 				// A run that ended during this turn and was not told yet is said again now that the
@@ -3384,7 +3502,11 @@ export function createCliAcpRuntime(
 				const undoNote = undoNotes.get(sessionId)?.join('\n\n')
 				undoNotes.delete(sessionId)
 				// The turn's last result is the tool saying it needed someone; read alone it looks final.
-				const note = [undoNote, handoff ? handoffContinuationNote(handoff.reason) : undefined]
+				const note = [
+					undoNote,
+					handoff ? handoffContinuationNote(handoff.reason) : undefined,
+					reportMissingToolServers(sessionId, record),
+				]
 					.filter(Boolean)
 					.join('\n\n')
 				for await (const event of record.session.resumePaused({
@@ -4499,6 +4621,64 @@ export function createCliAcpRuntime(
 					: {}),
 			}
 		},
+		listCommands: async (requestedCwd, sessionId) => {
+			if (closed) throw new Error('The connection is closed.')
+			const trust = deps.decideTrust({ cwd: requestedCwd, trustFlag: false })
+			if (!trust.allowed) throw new Error(trust.message ?? 'Trust this folder first.')
+			if (sessionId && (await deps.palBinding?.(trust.cwd, sessionId))) return []
+			const record = sessionId ? records.get(sessionId) : undefined
+			if (record && record.cwd !== trust.cwd)
+				throw new Error('This conversation belongs to another project.')
+			const { config } = deps.resolveProjectContext(bootstrapCtx, trust.cwd)
+			const files = record
+				? undefined
+				: await readPluginFileSources({ config: config.plugins, cwd: trust.cwd })
+			return commandRows(
+				await conversationCommands({
+					cwd: trust.cwd,
+					skills: record?.skillsConfig ?? config.skills,
+					...pluginSourcesOn(
+						sessionId,
+						record?.session ?? {
+							pluginCommandDirs: files?.commands ?? [],
+							pluginSkillDirs: files?.skills ?? [],
+						},
+					),
+				}),
+			)
+		},
+		compactConversation: async ({ sessionId, cwd, signal, history }, instructions) => {
+			const record = await ensureSession(sessionId, cwd, signal)
+			// A name being saved holds the conversation's log for a moment; the summary goes after it.
+			await titleFeed?.saved(sessionId)
+			await heldNames.settled(sessionId)
+			try {
+				if (!record.session.compact) throw new Error('This conversation cannot be summarised.')
+				const result = await record.session.compact(history as Message[], instructions)
+				if (!result) return { outcome: { outcome: 'nothing' } }
+				return {
+					outcome: {
+						outcome: 'done',
+						tokensBefore: estimateHistoryTokens(history as Message[]),
+						tokensAfter: estimateHistoryTokens(result.messages),
+					},
+					history: result.messages,
+				}
+			} catch (error) {
+				if (isTurnInProgressError(error))
+					throw new Error(
+						'The last reply is paused. Choose Try again or Continue without this reply, then summarise.',
+					)
+				if (!(error instanceof CompactionRefusedError)) throw error
+				// Redacted before it is shortened: a hook's words can hold what it was checking.
+				return {
+					outcome: {
+						outcome: 'refused',
+						reason: redactSecrets(error.reason).split('\n')[0]?.trim() ?? '',
+					},
+				}
+			}
+		},
 		plugins: async (requestedCwd, sessionId) => {
 			if (closed) throw new Error('The connection is closed.')
 			const trust = deps.decideTrust({ cwd: requestedCwd, trustFlag: false })
@@ -4530,8 +4710,10 @@ export function createCliAcpRuntime(
 			const connected = new Set<string>()
 			const key = mcpKey(requestedCwd)
 			const pluginFailed = new Map<string, string>()
+			const ownFailed = new Map<string, string>()
 			for (const record of records.values()) {
 				if (mcpKey(record.cwd) !== key) continue
+				for (const item of record.session.mcpFailed) ownFailed.set(item.name, item.reason)
 				for (const server of record.session.mcpStatus?.().connected ?? [])
 					connected.add(server.name)
 				// A plugin's remote server that did not answer: shown as failed, and it never
@@ -4544,6 +4726,9 @@ export function createCliAcpRuntime(
 				connected: [...connected],
 				failed: [
 					...(mcpFailures.get(key) ?? []),
+					...[...ownFailed]
+						.filter(([name]) => !mcpFailures.get(key)?.some((item) => item.name === name))
+						.map(([name, reason]) => ({ name, reason })),
 					...[...pluginFailed].map(([name, reason]) => ({ name, reason })),
 				],
 			}
@@ -5417,6 +5602,9 @@ export async function runAcpCommand(
 		supportsPromptAttachments: true,
 		supportsPromptOptions: true,
 		supportsPromptPasted: true,
+		supportsPromptCommands: true,
+		// An ephemeral sandbox holds none of the person's files, so a client attaches copies.
+		...(hostConfig.sandbox?.workspace === 'ephemeral' ? { noHostFiles: true } : {}),
 		// Only the modes the configuration leaves open, so a client does not offer one
 		// the engine then refuses. `assertModeAllowed` below still holds the line.
 		// The list follows the folder this host was started in: Desktop starts one host per

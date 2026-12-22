@@ -360,6 +360,13 @@ export interface UserMessage extends BaseMessage {
 	 * with the message, so a resume sends the same bytes.
 	 */
 	timeNote?: string
+	/**
+	 * The instructions of the command `content` names, written by the host when the
+	 * person ran one of their own commands. `content` stays the line they sent; the
+	 * model request puts these after it, so every view of the conversation shows the
+	 * line and not the command file. Written once, with the message.
+	 */
+	commandText?: string
 	/** Optional image or document attachments. */
 	attachments?: readonly MessageAttachment[]
 	/** Host provenance for user-role input that was not authored by the operator. */
