@@ -2055,6 +2055,14 @@ interface AccountActions {
 const SCROLL_VIEW_RESERVED_ROWS = 9
 
 /**
+ * Opening a conversation on the default screen prints all of it into the scrollback, which takes a
+ * moment for a long one. Past this many rows its end is drawn first and the print follows.
+ */
+const HISTORY_AFTER_END_ROWS = 100
+/** Long enough for the frame with the end to be on the terminal (`paint/live-paint.ts`). */
+const HISTORY_AFTER_END_MS = 150
+
+/**
  * Rows the live region occupies apart from the transcript window: the activity
  * line, the composer frame and its padding, the status bar.
  *
@@ -2329,6 +2337,8 @@ function AppBody({
 	// component instance; unmounting it for /model or /resume prints the banner
 	// and settled history again when the picker closes.
 	const [transcriptOwned, setTranscriptOwned] = useState(false)
+	/** A conversation just opened shows its end before its history is printed above it. */
+	const [historyHeld, setHistoryHeld] = useState(false)
 	const [detected, setDetected] = useState<readonly DetectedProvider[]>([])
 	const detectedRef = useRef<readonly DetectedProvider[]>([])
 	detectedRef.current = detected
@@ -7740,7 +7750,11 @@ function AppBody({
 			// it, else the first thing they typed.
 			let named: string | undefined
 			try {
-				named = await titleOf(sessions, asSessionId(requestedConversationId))
+				named = read
+					? read.named
+						? read.title
+						: undefined
+					: await titleOf(sessions, asSessionId(requestedConversationId))
 			} catch {
 				// A title is a courtesy; the conversation opens without it.
 			}
@@ -10497,6 +10511,10 @@ function AppBody({
 			await printLiveRowsBeforeClear()
 			settleAllRef.current = false
 			resetTranscript()
+			if (!fullscreenOn && restored.length > HISTORY_AFTER_END_ROWS) {
+				setHistoryHeld(true)
+				setTimeout(() => setHistoryHeld(false), HISTORY_AFTER_END_MS)
+			}
 			setMessages(restored)
 			for (const note of handoverNotes) pushMessage('system', note)
 			modelHistoryRef.current = msgs
@@ -10584,6 +10602,7 @@ function AppBody({
 			resetSubagentActivity,
 			session,
 			resetTranscript,
+			fullscreenOn,
 			printLiveRowsBeforeClear,
 			wakeGoalDriver,
 			pushSystem,
@@ -22261,7 +22280,7 @@ function AppBody({
 								pending={messages.find((m) => m.pending) ?? null}
 								pendingAt={pendingAt}
 								state={state}
-								settled={transcriptOwned ? renderedSettled : 0}
+								settled={transcriptOwned && !historyHeld ? renderedSettled : 0}
 								resetKey={resetKey}
 								raw={rawOutput}
 								hyperlinks={hyperlinks}

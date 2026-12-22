@@ -119,6 +119,15 @@ export interface TranscriptProps {
 }
 
 const COLLAPSE_LINES = 6
+/**
+ * The fewest of the newest rows that are drawn live when rows wait to be
+ * printed, on any terminal. A row takes at least one line and the live region
+ * is cut to the screen from the top (`ViewportBound.tsx`), so nothing older
+ * than the last screenful can be seen there. Drawing it all anyway is what made
+ * a long conversation slow to open: every row of it was laid out again on each
+ * frame of the start, only to be printed later.
+ */
+const LIVE_ROWS_DRAWN = 100
 const PREVIEW_LINE_CHARS = 240
 
 type StaticRow =
@@ -223,12 +232,17 @@ export function Transcript({
 	// The rows still to be drawn are counted in their place (the streaming reply
 	// stands where `pendingAt` puts it), so the answer for a row never depends on
 	// whether it is printed or live.
-	const live = messages.slice(inScrollback)
-	const at = Math.min(Math.max((pendingAt ?? messages.length) - inScrollback, 0), live.length)
+	const { columns, rows: screenRows } = useWindowSize()
+	const liveFrom = Math.max(
+		inScrollback,
+		messages.length - Math.max(LIVE_ROWS_DRAWN, screenRows ?? 0),
+	)
+	const live = messages.slice(liveFrom)
+	const at = Math.min(Math.max((pendingAt ?? messages.length) - liveFrom, 0), live.length)
 	const drawn: readonly TranscriptMessage[] = pending
 		? [...live.slice(0, at), pending, ...live.slice(at)]
 		: live
-	const later = laterReplyBlocks([...messages.slice(0, inScrollback), ...drawn])
+	const later = laterReplyBlocks([...messages.slice(0, liveFrom), ...drawn])
 	const rows: StaticRow[] = [
 		...(header ? [{ kind: 'header' as const }] : []),
 		...messages
@@ -242,7 +256,11 @@ export function Transcript({
 	// behind the floor, because the caller holds the floor below it.
 	// A reply being written has printed its finished parts already: they are the
 	// last rows of the log, and only what is left of it is drawn below.
-	const flowing = !raw && drawn[0]?.printed?.length && isPlainReply(drawn[0]) ? drawn[0] : undefined
+	// Not while rows before it are still to be printed: its parts would land above them.
+	const flowing =
+		!raw && liveFrom === inScrollback && drawn[0]?.printed?.length && isPlainReply(drawn[0])
+			? drawn[0]
+			: undefined
 	if (flowing) {
 		const before = inScrollback > 0 ? messages[inScrollback - 1] : undefined
 		const pieces = printedPieces(flowing.printed ?? [])
@@ -259,7 +277,6 @@ export function Transcript({
 	}
 	// The text beside the two-column glyph gutter: the terminal less the
 	// caller's padding on both sides, which settled rows draw themselves.
-	const { columns } = useWindowSize()
 	return (
 		<ContentWidth.Provider value={Math.max(10, columns - staticIndent - staticIndentRight - 2)}>
 			<Box flexDirection="column">
@@ -299,7 +316,7 @@ export function Transcript({
 				</Static>
 				{showLive
 					? drawn.map((message, i) => {
-							const prev = i > 0 ? drawn[i - 1] : messages[inScrollback - 1]
+							const prev = i > 0 ? drawn[i - 1] : messages[liveFrom - 1]
 							const piece =
 								!raw && message.role === 'assistant' && isPlainReply(message)
 									? (tailPiece(message) ?? null)
@@ -311,10 +328,10 @@ export function Transcript({
 									<LiveReplyRow
 										key={message.id}
 										message={message}
-										prev={i > 0 ? drawn[i - 1] : messages[inScrollback - 1]}
+										prev={prev}
 										piece={piece}
 										hyperlinks={hyperlinks}
-										later={later[inScrollback + i] ?? false}
+										later={later[liveFrom + i] ?? false}
 									/>
 								)
 							}
@@ -326,7 +343,7 @@ export function Transcript({
 									message={message}
 									prev={prev}
 									hyperlinks={hyperlinks}
-									later={later[inScrollback + i] ?? false}
+									later={later[liveFrom + i] ?? false}
 								/>
 							)
 						})
