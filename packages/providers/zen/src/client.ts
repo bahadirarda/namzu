@@ -1021,31 +1021,47 @@ const DATA_FIELD = [0x64, 0x61, 0x74, 0x61, 0x3a] // `data:`
 
 /**
  * The same response, calling `onRead` for every read of its body and `onData`
- * for every `data:` line in it. The vendor parsers drop ping events, so this is
- * the only place they are seen; comment lines do not count.
+ * for every event with data in it, once its blank line has arrived. The vendor
+ * parsers drop ping events, so this is the only place they are seen; comment
+ * lines do not count.
  */
 function watchBody(response: Response, onRead: () => void, onData?: () => void): Response {
 	if (!response.body) return response
 	const reader = response.body.getReader()
 	// How much of `data:` the current line has matched; -1 once it cannot.
 	let matched = 0
+	let lineEmpty = true
+	// The event being read has a data line; the blank line that ends it delivers it.
+	let hasData = false
+	let afterReturn = false
+	const scan = (byte: number, onData: () => void): void => {
+		// The second half of a CRLF ends no line of its own.
+		const secondHalf = byte === 0x0a && afterReturn
+		afterReturn = byte === 0x0d
+		if (secondHalf) return
+		if (byte === 0x0a || byte === 0x0d) {
+			if (lineEmpty && hasData) {
+				hasData = false
+				onData()
+			}
+			lineEmpty = true
+			matched = 0
+			return
+		}
+		lineEmpty = false
+		if (matched < 0) return
+		matched = byte === DATA_FIELD[matched] ? matched + 1 : -1
+		if (matched === DATA_FIELD.length) {
+			matched = -1
+			hasData = true
+		}
+	}
 	const body = new ReadableStream<Uint8Array>({
 		async pull(controller) {
 			const { done, value } = await reader.read()
 			if (done) return controller.close()
 			onRead()
-			if (onData) {
-				for (const byte of value) {
-					if (byte === 0x0a || byte === 0x0d) matched = 0
-					else if (matched >= 0) {
-						matched = byte === DATA_FIELD[matched] ? matched + 1 : -1
-						if (matched === DATA_FIELD.length) {
-							matched = -1
-							onData()
-						}
-					}
-				}
-			}
+			if (onData) for (const byte of value) scan(byte, onData)
 			controller.enqueue(value)
 		},
 		cancel(reason) {

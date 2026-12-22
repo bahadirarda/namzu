@@ -1146,6 +1146,10 @@ export class CodexProvider implements LLMProvider {
 							apiKey ? 'the Responses stream failed' : 'the Codex Responses stream failed',
 						)
 				}
+				// The response is over once its closing event is read. Waiting for the
+				// connection to close as well lets a silent one turn a whole, billed
+				// answer into a cut one that is asked for again.
+				if (finished) break
 			}
 			params.signal?.throwIfAborted()
 			if (!finished) {

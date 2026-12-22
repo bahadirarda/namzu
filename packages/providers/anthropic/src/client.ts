@@ -1197,29 +1197,46 @@ function capabilitiesFor(config: AnthropicConfig): ProviderCapabilities {
 const DATA_FIELD = [0x64, 0x61, 0x74, 0x61, 0x3a] // `data:`
 
 /**
- * The same response, calling `onData` for every `data:` line as its bytes pass.
- * The vendor parser drops ping events, so this is the only place they are seen.
- * Comment lines do not count.
+ * The same response, calling `onData` for every event with data, once the blank
+ * line that ends it has passed. The vendor parser drops ping events, so this is
+ * the only place they are seen. Comment lines do not count.
  */
 function reportDataEvents(response: Response, onData: () => void): Response {
 	if (!response.body) return response
 	const reader = response.body.getReader()
 	// How much of `data:` the current line has matched; -1 once it cannot.
 	let matched = 0
+	let lineEmpty = true
+	// The event being read has a data line; the blank line that ends it delivers it.
+	let hasData = false
+	let afterReturn = false
+	const scan = (byte: number): void => {
+		// The second half of a CRLF ends no line of its own.
+		const secondHalf = byte === 0x0a && afterReturn
+		afterReturn = byte === 0x0d
+		if (secondHalf) return
+		if (byte === 0x0a || byte === 0x0d) {
+			if (lineEmpty && hasData) {
+				hasData = false
+				onData()
+			}
+			lineEmpty = true
+			matched = 0
+			return
+		}
+		lineEmpty = false
+		if (matched < 0) return
+		matched = byte === DATA_FIELD[matched] ? matched + 1 : -1
+		if (matched === DATA_FIELD.length) {
+			matched = -1
+			hasData = true
+		}
+	}
 	const body = new ReadableStream<Uint8Array>({
 		async pull(controller) {
 			const { done, value } = await reader.read()
 			if (done) return controller.close()
-			for (const byte of value) {
-				if (byte === 0x0a || byte === 0x0d) matched = 0
-				else if (matched >= 0) {
-					matched = byte === DATA_FIELD[matched] ? matched + 1 : -1
-					if (matched === DATA_FIELD.length) {
-						matched = -1
-						onData()
-					}
-				}
-			}
+			for (const byte of value) scan(byte)
 			controller.enqueue(value)
 		},
 		cancel(reason) {
