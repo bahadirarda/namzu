@@ -4401,11 +4401,12 @@ export function createCliAcpRuntime(
 			const read = records.get(sessionId)?.session.liveEscapes
 			if (!read) return
 			const deadline = AbortSignal.timeout(1_500)
-			return read(
-				screen ? AbortSignal.any([screen.stop.signal, deadline]) : deadline,
-				onPerson,
-				// Only the screen that is shared now keeps anything held.
-				screen ? renew : undefined,
+			// Only the screen that is shared now keeps anything held. For one that is gone only Escape is
+			// read, which starts no listening for the person's keys again.
+			return (
+				screen
+					? read(AbortSignal.any([screen.stop.signal, deadline]), onPerson, renew)
+					: read(deadline, undefined, undefined, true)
 			).catch(() => undefined)
 		},
 		async computerScreenVoice(sessionId, sdp, question, cwd, resume, draws) {

@@ -1895,6 +1895,8 @@ export interface AgentSession {
 		onPerson?: (activity: LivePersonActivity) => void,
 		/** The lease of what the session holds down: this read renews it. */
 		renew?: number,
+		/** No screen is shared: only Escape is read, and nothing listens for the person's keys. */
+		escapesOnly?: boolean,
 	) => Promise<number | undefined>
 	/**
 	 * What changed in the work still going since the previous call: a workflow
@@ -9467,10 +9469,11 @@ export async function createAgentSession(
 						signal: AbortSignal,
 						onPerson?: (activity: LivePersonActivity) => void,
 						renew?: number,
+						escapesOnly?: boolean,
 					) => {
 						const host = computerUseHost
 						if (!host || !computerUseLive.ready() || signal.aborted) return
-						return host.liveEscapes(signal, onPerson, renew)
+						return host.liveEscapes(signal, onPerson, renew, escapesOnly)
 					},
 				}
 			: {}),

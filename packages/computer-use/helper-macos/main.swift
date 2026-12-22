@@ -436,8 +436,10 @@ private let liveHoldOwnPostSeconds = 0.12
 /// whole system is not taken for theirs. Each one is seen with the process that posted it: one of the helper's own is
 /// left out, any other is the person's at once. What a total gained and nothing saw is theirs too, as with secure
 /// input, beyond one for each post of the helper's own of that kind that may still be on its way: so a later post
-/// puts off no earlier key. One counted from the total and seen only afterwards is not counted again. A post that
-/// macOS did not count is written off once it is seen, or is no longer on its way, so that it hides no later key.
+/// puts off no earlier key. One counted from the total and seen only shortly afterwards is not counted again. A post
+/// that macOS did not count is written off once it is seen, or is no longer on its way, so that it hides no later key.
+/// Each post carries a mark, so that seeing a later one writes off none before it. What was left out stays out when
+/// listening ends, so that a count never jumps under a session that goes on reading it.
 /// Its lock is its own: nothing is called under it but the clock and the system's counters.
 final class KeyCount {
     /// What the person's keys were seen as, for diagnostics, and how long after a post of the helper's the last of
@@ -455,16 +457,22 @@ final class KeyCount {
         var person: UInt64 = 0
         /// When the last of the person's came.
         var personAt: Double
-        /// When each post of the helper's own that nothing has seen yet was made.
-        var onTheWay: [Double] = []
-        /// Counted as the person's from the total: the listener may still show each one.
-        var early: UInt64 = 0
+        /// Each post of the helper's own that nothing has seen yet: its mark and when it was made.
+        var onTheWay: [(mark: Int64, at: Double)] = []
+        /// When each was counted as the person's from the total: the listener may still show it for a little.
+        var early: [Double] = []
     }
+
+    /// How long after a key was counted from the total the listener may still show that one.
+    private static let late = 1.0
 
     private let lock = NSLock()
     private var kinds: [CGEventType: Kind] = [:]
     private var seen = Seen()
     private var postedAt: Double?
+    private var posts: Int64 = 0
+    /// What each total held of the helper's own posts when listening ended.
+    private var excluded: [CGEventType: UInt64] = [:]
     private let own: Int64
     private let quiet: Double
     private let now: () -> Double
@@ -491,45 +499,59 @@ final class KeyCount {
         locked {
             for type in listened {
                 let count = total(type)
-                kinds[type] = Kind(start: count, known: count, personAt: lastAt(type))
+                kinds[type] = Kind(start: count - min(excluded[type] ?? 0, count), known: count, personAt: lastAt(type))
             }
         }
     }
 
     func stop() {
         locked {
+            for type in Array(kinds.keys) {
+                guard let kind = settleLocked(type) else { continue }
+                let count = total(type)
+                excluded[type] = count - min(kind.start &+ kind.person, count)
+            }
             kinds = [:]
             postedAt = nil
         }
     }
 
-    /// Said before the helper posts one for the whole system.
-    func posting(_ type: CGEventType) {
+    /// Said before the helper posts one for the whole system. Gives the mark the event is to carry, 0 while nothing
+    /// listens.
+    func posting(_ type: CGEventType) -> Int64 {
         locked {
-            guard kinds[type] != nil else { return }
+            guard kinds[type] != nil else { return 0 }
             let time = now()
-            kinds[type]?.onTheWay.append(time)
+            posts += 1
+            kinds[type]?.onTheWay.append((posts, time))
             postedAt = time
+            return posts
         }
     }
 
-    /// An event the listener saw, from the process `pid`, 0 for the hardware.
-    func saw(_ type: CGEventType, from pid: Int64) {
+    /// An event the listener saw, from the process `pid`, 0 for the hardware. `mark` is what one of the helper's own
+    /// carries, 0 where it did not come through.
+    func saw(_ type: CGEventType, from pid: Int64, mark: Int64 = 0) {
         locked {
             guard var kind = kinds[type] else { return }
             defer { kinds[type] = kind }
-            if pid != own, kind.early > 0 {
+            let time = now()
+            kind.early.removeAll { time - $0 >= Self.late }
+            if pid != own, !kind.early.isEmpty {
                 // Already the person's, from the total. Were this a new one, the total would still show it.
-                kind.early -= 1
+                kind.early.removeFirst()
                 return
             }
             // Never more than the total: an event that macOS did not count stands for no later one.
             kind.known = min(kind.known &+ 1, total(type))
             if pid == own {
-                if !kind.onTheWay.isEmpty { kind.onTheWay.removeFirst() }
+                if mark != 0 {
+                    kind.onTheWay.removeAll { $0.mark == mark }
+                } else if !kind.onTheWay.isEmpty {
+                    kind.onTheWay.removeFirst()
+                }
                 return
             }
-            let time = now()
             kind.person &+= 1
             kind.personAt = time
             if pid == 0 { seen.unmarked &+= 1 } else { seen.foreign &+= 1 }
@@ -540,7 +562,7 @@ final class KeyCount {
     private func settleLocked(_ type: CGEventType) -> Kind? {
         guard var kind = kinds[type] else { return nil }
         let count = total(type), time = now()
-        kind.onTheWay.removeAll { time - $0 >= quiet }
+        kind.onTheWay.removeAll { time - $0.at >= quiet }
         let posts = UInt64(kind.onTheWay.count)
         if count < kind.known {
             kind.known = count
@@ -549,7 +571,8 @@ final class KeyCount {
             kind.known &+= gained
             kind.person &+= gained
             kind.personAt = max(kind.personAt, at)
-            kind.early &+= gained
+            // A few are enough to know again: what a long gap gained is not shown late.
+            kind.early.append(contentsOf: repeatElement(time, count: Int(min(gained, 32))))
             seen.unseen &+= gained
             seen.sinceOwn = postedAt.map { max(0, at - $0) }
         }
@@ -557,9 +580,15 @@ final class KeyCount {
         return kind
     }
 
-    /// The person's total of this kind, which only grows. Nil while nothing listens.
+    /// The person's total of this kind, which only grows. Nil where nothing ever listened.
     func count(_ type: CGEventType) -> UInt64? {
-        locked { settleLocked(type).map { $0.start &+ $0.person } }
+        locked {
+            if let kind = settleLocked(type) { return kind.start &+ kind.person }
+            return excluded[type].map { gone in
+                let count = total(type)
+                return count - min(gone, count)
+            }
+        }
     }
 
     /// Seconds since the person's last of this kind. Nil while nothing listens.
@@ -594,18 +623,25 @@ private let liveVoiceCommands: Set<String> = [
     "live_move",
 ]
 
+/// Of one of the helper's own events its mark is read too; of any other only who posted it.
+private func keySeen(_ type: CGEventType, _ event: CGEvent) {
+    let pid = event.getIntegerValueField(.eventSourceUnixProcessID)
+    let mark = pid == Int64(getpid()) ? event.getIntegerValueField(.eventSourceUserData) : 0
+    keyCount.saw(type, from: pid, mark: mark)
+}
+
 private func liveKeyTapped(_: CGEventTapProxy, type: CGEventType, event: CGEvent,
                            _: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
         keyListener.resume()
     } else {
-        keyCount.saw(type, from: event.getIntegerValueField(.eventSourceUnixProcessID))
+        keySeen(type, event)
     }
     return Unmanaged.passUnretained(event)
 }
 
 /// Sees each key-down and modifier change while a live voice session runs, and reads of it only its kind and the
-/// process that posted it, never the key or a character. A listen-only event tap where macOS lets the helper have one
+/// process that posted it, and the mark of one the helper posted itself, never the key or a character. A listen-only event tap where macOS lets the helper have one
 /// without asking for anything, as it also sees the keys that macOS takes for itself; otherwise AppKit's global
 /// monitor. Never both, and neither delays, changes or swallows an event.
 private final class KeyListener {
@@ -692,7 +728,7 @@ private final class KeyListener {
     private func startMonitor() -> Bool {
         monitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
             guard let event = event.cgEvent else { return }
-            keyCount.saw(event.type, from: event.getIntegerValueField(.eventSourceUnixProcessID))
+            keySeen(event.type, event)
         }
         return monitor != nil
     }
@@ -789,15 +825,19 @@ private func personTotal(_ kinds: [CGEventType],
 /// `keys` says what the person's keys were seen as, and `sent` what kind of keys this helper sent, both for
 /// diagnostics alone. No app is asked for anything, so that none can put this reply off.
 /// With `renew`, the session also renews the lease of what it holds, and is told whether that is still held.
+/// With `escapesOnly`, for a session whose screen is gone, only the Escapes are counted and nothing listens.
 func liveEscapesReply(_ req: Json = [:]) -> Json {
     escapeWatcher.start()
+    if req["escapesOnly"] as? Bool == true { return ["escapes": escapeWatcher.keyboardCount] }
     var reply: Json = [:]
     if let lease = liveDragToken(req["renew"]) { reply["held"] = inputOwner.renew(lease) }
+    // Read before the keys: an Escape counted here then has its key press in the reading below, or in the next.
+    let escapes = escapeWatcher.keyboardCount
     // The keys of one moment, for the counts and for what they were seen as.
     let (read, seen) = keyCount.reading()
     let actions = personTotal(personActionKinds, read)
     reply.merge([
-        "escapes": escapeWatcher.keyboardCount, "actions": actions.count, "actionAgeMs": actions.ageMs,
+        "escapes": escapes, "actions": actions.count, "actionAgeMs": actions.ageMs,
         "acting": personActedWithin(personSettle) || personHoldsInput() || personHoldsKey(),
         "scopes": personScopeKinds.mapValues { kinds -> Json in
             let total = personTotal(kinds, read)
@@ -5845,7 +5885,10 @@ final class InputOwner {
 
     private func postLocked(_ event: CGEvent, _ pid: pid_t?) {
         // Said before it goes out, so that whatever counts it knows of it.
-        if pid == nil { keyCount.posting(event.type) }
+        if pid == nil {
+            let mark = keyCount.posting(event.type)
+            if mark != 0 { event.setIntegerValueField(.eventSourceUserData, value: mark) }
+        }
         probes.post(event, pid)
     }
 
@@ -8099,7 +8142,7 @@ private func requireHoldsAllow(_ cmd: String, _ req: Json) throws {
 func dispatch(_ cmd: String, _ req: Json) throws -> Json {
     // A key, text, wheel input or any other command that can act ends a run of live clicks.
     if !liveClickNeutralCommands.contains(cmd) { liveClicks.reset() }
-    if liveVoiceCommands.contains(cmd) { keyListener.live() }
+    if liveVoiceCommands.contains(cmd), req["escapesOnly"] as? Bool != true { keyListener.live() }
     // The wait lets the system read the release before the command reads the person's input.
     if holdEndingCommands.contains(cmd), try inputOwner.endHolds() { usleep(120_000) }
     try requireHoldsAllow(cmd, req)

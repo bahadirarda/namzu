@@ -101,6 +101,9 @@ export interface PersonUse {
 const OWN_PRESS_SECONDS = 0.15
 /** As long as a panel may be dragged. */
 const OWN_PRESS_LONGEST_SECONDS = 31
+/** How long the key press of a counted Escape may take to show: the helper waits a moment before it
+ * takes a key as the person's while one it posted itself is still on its way. */
+const EARLY_ESCAPE_SECONDS = 0.3
 
 type ScopeUse = Partial<Record<PersonScope, { since: number; latest: number; count: number }>>
 
@@ -128,6 +131,8 @@ export class PersonStretch {
 
 	/** Input no newer than this begins no stretch. */
 	private floor = Number.NEGATIVE_INFINITY
+	/** Escape presses read before the key press each of them was, and until when that may come. */
+	private early?: { readonly presses: number; readonly until: number }
 	/** While the person presses a control of this app's own, and a moment either side. `presses`: those
 	 * of its presses that no reading has counted yet. */
 	private own?: { readonly from: number; until: number; presses: number }
@@ -146,6 +151,7 @@ export class PersonStretch {
 	 * their next action begins a new one. */
 	restart(): void {
 		this.open = undefined
+		this.early = undefined
 		this.floor = this.seconds()
 	}
 
@@ -202,8 +208,13 @@ export class PersonStretch {
 					all: { ...person.scopes.all, count: person.scopes.all.count - turns },
 				}
 			}
+			const pressedEscape = escapes - last.escapes
+			if (more <= 0 && pressedEscape > 0)
+				this.early = { presses: pressedEscape, until: now + EARLY_ESCAPE_SECONDS }
 			if (more <= 0 || at <= this.floor) return
-			this.open = { since: at, latest: at, actions: 0, escapes: 0, scopes: {} }
+			const early = this.early && now <= this.early.until ? this.early.presses : 0
+			this.early = undefined
+			this.open = { since: at, latest: at, actions: 0, escapes: early, scopes: {} }
 			this.on.began()
 		} else if (more || person.acting) this.on.continued()
 		this.open.actions += more

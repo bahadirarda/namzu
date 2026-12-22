@@ -751,12 +751,14 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		onPerson?: (activity: LivePersonActivity) => void,
 		/** The lease of what the session holds: this read renews it, and says whether it is still held. */
 		renew?: number,
+		/** No screen is shared: only Escape is read, and the helper does not listen for the person's keys. */
+		escapesOnly?: boolean,
 	): Promise<number | undefined> {
 		const helper = this.macHelper?.host
 		if (!helper || this._capabilities.displayServer !== 'darwin') return
-		this.liveListening = true
+		if (!escapesOnly) this.liveListening = true
 		try {
-			return await helper.liveEscapes(signal, onPerson, renew)
+			return await helper.liveEscapes(signal, onPerson, renew, escapesOnly)
 		} catch {
 			return
 		}

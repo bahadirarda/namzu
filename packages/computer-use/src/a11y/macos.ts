@@ -714,10 +714,12 @@ export class MacA11yHost extends WindowsA11yHost {
 		onPerson?: (activity: LivePersonActivity) => void,
 		/** The lease of what is held, renewed by this read. */
 		renew?: number,
+		/** No screen is shared: the helper counts Escape and does not listen for the person's keys. */
+		escapesOnly?: boolean,
 	): Promise<number | undefined> {
 		const reply = await this.request(
 			'live_escapes',
-			renew === undefined ? {} : { renew },
+			{ ...(renew === undefined ? {} : { renew }), ...(escapesOnly ? { escapesOnly } : {}) },
 			1_000,
 			signal,
 		)
