@@ -9,3 +9,5 @@ On macOS you can use your Mac while Namzu works. Moving the mouse no longer ends
 A live click, key, text, scroll or drag that meets your own input is refused with cause `'visual_input'` and is not sent afterwards, because it was aimed before you used the computer.
 
 `SubprocessComputerUseHost` has a new option, `personInputIntervenes`. Return false while your keys, buttons and scrolling should hold a turn's input up instead of ending the turn: such an input answers `not_delivered` and the turn goes on. With `pointerMovementIntervenes` returning false, moving the mouse does not refuse the turn's input either. Without these options nothing changes.
+
+With `verifyForegroundPointer`, which the Computer Use bar uses, a `scroll` action for no window now answers `not_delivered`: it went out system-wide, past your own pointer. Scroll inside a captured window instead.

@@ -609,6 +609,15 @@ export class DarwinAdapter implements Adapter {
 				await this.mouseDrag(action.from, action.to)
 				return { type: 'ok' }
 			case 'scroll':
+				// A wheel step for no window goes out system-wide, at the person's pointer's expense.
+				// Where input must leave that pointer alone, only a captured window is scrolled.
+				if (this.ax && this.verifyPointerOwner)
+					return {
+						type: 'ok',
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: 'Capture the window first and scroll inside it. Nothing was scrolled.',
+					}
 				if (this.ax) {
 					await this.ax.scrollAt(action.at, action.direction, action.amount)
 					return { type: 'ok' }

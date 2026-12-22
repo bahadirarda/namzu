@@ -3749,32 +3749,6 @@ func clickReply(_ req: Json, verifyPointOwner: Bool = false) throws -> Json {
         return ["done": true]
     }
     try verifyPoint(at)
-    // A process-directed click can return successfully without reaching a web
-    // view. Use one real foreground gesture only for the verified, single
-    // left click. Never retry a click through a different delivery route.
-    if verifyPointOwner, let target, button == "left", count == 1 {
-        func mouse(_ type: CGEventType) throws -> CGEvent {
-            guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left) else {
-                throw HelperError(code: "event_failed", message: "could not create pointer events")
-            }
-            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(target.id))
-            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(target.id))
-            if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: 1) }
-            return event
-        }
-        let move = try mouse(.mouseMoved), down = try mouse(.leftMouseDown), up = try mouse(.leftMouseUp)
-        let revision = physicalInputRevision()
-        move.post(tap: .cghidEventTap)
-        Thread.sleep(forTimeInterval: 0.025)
-        try verifyPoint(at)
-        guard physicalInputRevision() == revision else {
-            throw HelperError(code: "pointer_target_unverified", message: "Input changed while aiming. No click was sent.")
-        }
-        down.post(tap: .cghidEventTap)
-        Thread.sleep(forTimeInterval: 0.025)
-        up.post(tap: .cghidEventTap)
-        return ["done": true]
-    }
     for n in 1...count {
         let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: at, mouseButton: cgButton)
         down?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
