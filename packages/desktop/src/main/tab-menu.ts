@@ -19,8 +19,10 @@ export function commandMenuKeys(
 	id: CommandId,
 	label: string,
 	overrides?: CommandShortcuts,
+	/** No window is open, so nothing else would hear the keys. */
+	windowless = false,
 ): Pick<TabMenuItem, 'label' | 'accelerator' | 'registerAccelerator'> {
-	if (platform === 'darwin') {
+	if (platform === 'darwin' && !windowless) {
 		// The native menu cannot show an accelerator without registering it on this platform.
 		const hint = commandHint(id, true, overrides)
 		return { label: hint ? `${label} (${hint})` : label, registerAccelerator: false }

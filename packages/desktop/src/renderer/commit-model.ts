@@ -70,6 +70,11 @@ export function commitDialogModel(
 				? 'Namzu’s settings file for this computer is left out: it holds your own answers, not the project’s.'
 				: `${localSettings} of Namzu’s settings files for this computer are left out: they hold your own answers, not the project’s.`,
 		)
+	const kept = preview.keptUntracked ?? 0
+	if (kept > 0)
+		lines.push(
+			`${kept} ${kept === 1 ? 'file is' : 'files are'} staged for removal but still in the folder. Commit that in a terminal.`,
+		)
 	if (preview.detached) lines.push('You are not on a branch.')
 	lines.push('Namzu will not push.')
 	const reason = preview.blocker

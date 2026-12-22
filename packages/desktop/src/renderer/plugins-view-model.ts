@@ -5,6 +5,7 @@ import type {
 import { type ExtensionRow, brandLine } from '../shared/extensions-view.js'
 import type { ComposerPlugin } from './composer-plugins.js'
 import type { ConnectorRowModel, SkillRowModel } from './customize-model.js'
+import { pluginIsOff } from './customize-plugins-model.js'
 import { foldedIncludes } from './text-fold.js'
 
 /**
@@ -198,7 +199,7 @@ export const pluginKey = (plugin: ComposerPlugin): string => `plugin:${plugin.sc
 export function toRows(source: RowSources): PluginRow[] {
 	const rows: PluginRow[] = []
 	for (const plugin of source.plugins) {
-		const off = source.live ? plugin.status === 'disabled' : plugin.startupEnabled === false
+		const off = pluginIsOff(plugin, source.live)
 		const skills = plugin.skills ?? []
 		const servers = plugin.servers ?? []
 		const carried = plugin.extensions ?? []

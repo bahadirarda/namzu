@@ -1362,6 +1362,8 @@ export type DesktopEvent = (
 			sessionId?: string
 			/** The folder the run's conversation is kept with. */
 			folder?: string
+			/** A system notification already told it in a focused app: the window adds none. */
+			bannered?: true
 	  }
 	/** A global shortcut, a menu or the tray left something for the window to pick up (`takePendingEntries`). */
 	| { kind: 'pending-entry' }

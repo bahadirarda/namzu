@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { DesktopApi, ProjectBranchView } from '../shared/protocol.js'
 import { POLL_FAILURE_LIMIT } from './failing-poll.js'
 
@@ -63,6 +63,30 @@ export function pullRequestState(found: ProjectBranchView, running: boolean): Pu
 	return {}
 }
 
+/** Commits made from this window, by project: each one moves what the checks were about. */
+const commitsMade = new Map<string, number>()
+const commitListeners = new Set<() => void>()
+
+/** A commit was made in this project: every pane showing it asks again. */
+export function noteProjectCommit(projectId: string): void {
+	commitsMade.set(projectId, (commitsMade.get(projectId) ?? 0) + 1)
+	for (const listener of commitListeners) listener()
+}
+
+const onCommit = (listener: () => void) => {
+	commitListeners.add(listener)
+	return () => {
+		commitListeners.delete(listener)
+	}
+}
+
+/** The same branch and pull request, with what was judged about its old commit taken away. */
+function withoutVerdict(view: ProjectBranchView | null): ProjectBranchView | null {
+	if (!view?.pr) return view
+	const { checks: _checks, conflicting: _conflicting, ...pr } = view.pr
+	return { ...view, pr }
+}
+
 /** An answer that could not reach GitHub keeps the pull request already known for the same branch. */
 export function carryPullRequest(
 	before: ProjectBranchView | null,
@@ -78,9 +102,10 @@ interface Listening {
 }
 
 /**
- * Looks now and then every `PULL_REQUEST_POLL_MS`; the slow poll leaves a failing look alone after
- * `POLL_FAILURE_LIMIT` in a row, and the window coming back (focus, or visible again) forgets the
- * failures and looks at once. Returns the function that ends it.
+ * Looks now and then every `PULL_REQUEST_POLL_MS`, one look at a time; the slow poll leaves a
+ * failing look (one that threw, or could not reach GitHub) alone after `POLL_FAILURE_LIMIT` in a row,
+ * and the window coming back (focus, or visible again) forgets the failures and looks at once.
+ * Returns the function that ends it.
  */
 export function startPullRequestLook(options: {
 	look: () => Promise<ProjectBranchView | null>
@@ -90,14 +115,18 @@ export function startPullRequestLook(options: {
 }): () => void {
 	let current = true
 	let failures = 0
+	let asking = false
 	const read = () => {
-		if (options.document.visibilityState === 'hidden') return
+		if (asking || options.document.visibilityState === 'hidden') return
+		asking = true
 		void options.look().then(
 			(found) => {
-				failures = 0
+				asking = false
+				failures = found?.unread ? failures + 1 : 0
 				if (current) options.onFound(found)
 			},
 			() => {
+				asking = false
 				failures += 1
 				if (current) options.onFound(null)
 			},
@@ -130,15 +159,21 @@ export function startPullRequestLook(options: {
 export function usePullRequest(
 	api: Pick<DesktopApi, 'projectPr'> | undefined,
 	projectId: string | undefined,
-	/** `commits` counts the commits made from here: each one moves what the checks were about. */
-	options: { enabled: boolean; running: boolean; commits?: number },
+	options: { enabled: boolean; running: boolean },
 ): ProjectBranchView | null {
 	const [found, setFound] = useState<{ projectId: string; view: ProjectBranchView | null }>()
 	const lookup = api?.projectPr
-	const { enabled, running, commits } = options
+	const { enabled, running } = options
+	const commits = useSyncExternalStore(
+		onCommit,
+		() => commitsMade.get(projectId ?? '') ?? 0,
+		() => 0,
+	)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new commit only asks for another look.
 	useEffect(() => {
 		if (!enabled || !lookup || !projectId || running) return
+		// A reply or a commit may have moved the branch: an earlier verdict is not shown meanwhile.
+		setFound((before) => before && { ...before, view: withoutVerdict(before.view) })
 		return startPullRequestLook({
 			look: () => Promise.resolve(lookup(projectId)),
 			onFound: (view) =>

@@ -104,8 +104,12 @@ const submit=async()=>{
 line.addEventListener('input',()=>{if(!files.some((file)=>file.problem))say('');grow()})
 line.addEventListener('paste',(event)=>{
  const brought=Array.from(event.clipboardData.files)
- if(brought.length){event.preventDefault();add(brought);return}
- takeText(event,event.clipboardData.getData('text/plain').replace(/\\r\\n?/g,'\\n'))
+ const text=event.clipboardData.getData('text/plain').replace(/\\r\\n?/g,'\\n')
+ // Text wins, as in the message box: office and web copies add a picture of it. A copied file
+ // carries only its own name as text, which is not words to keep.
+ const names=brought.map((file)=>file.name)
+ if(brought.length&&(!text||text.split('\\n').every((row)=>names.includes(row)))){event.preventDefault();add(brought);return}
+ takeText(event,text)
 })
 addEventListener('dragover',(event)=>{event.preventDefault()})
 addEventListener('drop',(event)=>{

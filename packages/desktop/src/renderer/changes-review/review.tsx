@@ -575,8 +575,9 @@ export function ChangesReview({
 	}
 
 	// Go to file opens from anywhere in this pane (a click on the diff's text leaves focus on the page
-	// itself, so the pane's own handler never hears the chord) and from the conversation beside it,
-	// unless the message box has a selection. A terminal keeps its own Ctrl+P.
+	// itself, so the pane's own handler never hears the chord) and from the conversation beside it.
+	// The message box is the one field there that gives the chord up, and only with nothing selected:
+	// an answer being typed keeps it. A terminal keeps its own Ctrl+P.
 	useEffect(() => {
 		const onChord = (event: KeyboardEvent) => {
 			if (event.defaultPrevented || event.shiftKey || event.altKey) return
@@ -587,6 +588,7 @@ export function ChangesReview({
 			const inPage = target === document.body || target === document.documentElement
 			if (!inPage && !target.closest('.chat-stage')) return
 			if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+				if (!target.closest('.composer-input')) return
 				if (target.selectionStart !== target.selectionEnd) return
 			}
 			event.preventDefault()

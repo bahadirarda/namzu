@@ -85,6 +85,18 @@ export class PendingQueue {
 	private voice = false
 	private computerUse = false
 	private commands: { command: MenuCommand; at: number }[] = []
+	/** The window what waits was meant for; none while that window is still opening. */
+	private owner: string | undefined
+
+	/** A window was brought forward for what waits: no other takes it. */
+	aim(windowId: string | undefined): void {
+		this.owner = windowId
+	}
+
+	/** That window closed before it asked: the next to ask takes what waits. */
+	release(windowId: string): void {
+		if (this.owner === windowId) this.owner = undefined
+	}
 
 	/** Keep a line from Quick Entry; returns whether anything was kept. */
 	addLine(text: string): boolean {
@@ -112,7 +124,10 @@ export class PendingQueue {
 		this.commands.push({ command, at: now })
 	}
 
-	take(now = Date.now()): PendingEntries {
+	take(now = Date.now(), windowId?: string): PendingEntries {
+		if (this.owner !== undefined && windowId !== this.owner)
+			return { quickEntries: [], voice: false }
+		this.owner = undefined
 		const commands = this.commands
 			.filter((item) => now - item.at < MENU_COMMAND_KEPT_MS)
 			.map((item) => item.command)

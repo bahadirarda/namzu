@@ -1234,6 +1234,7 @@ const notices = new SystemNotices({
 	windowFocused: () =>
 		windows.entries().some(([, window]) => !window.isDestroyed() && window.isFocused()),
 	inView: conversationInView,
+	locked: () => powerMonitor.getSystemIdleState(1) === 'locked',
 	show: (payload, onClick) => {
 		if (noticeHook) {
 			noticeLog.push({ ...payload })
@@ -1324,6 +1325,23 @@ function startScheduledRunNotices(): void {
 							: settings.notifyTaskComplete) !== 'off',
 			)
 			for (const notice of groupNotices(heard)) {
+				// A run that ended while the app was closed was already told by the background service.
+				// Only the first look can find those: what a later one finds is new, whatever the clock
+				// says, so putting the clock back silences nothing.
+				const banner =
+					!(opening && notice.at < launchedAt) &&
+					notices.scheduledRun({
+						key: notice.key,
+						kind: notice.kind,
+						title: notice.jobName || 'Scheduled tasks',
+						body: notice.text,
+						...(notice.sessionId ? { sessionId: notice.sessionId } : {}),
+						...(notice.jobName ? { task: notice.jobName } : {}),
+					})
+				// In an app the person is in, one notice is enough: the banner, or the window's own.
+				const bannered =
+					banner &&
+					windows.entries().some(([, window]) => !window.isDestroyed() && window.isFocused())
 				const event = {
 					kind: 'scheduled-run-notice' as const,
 					key: notice.key,
@@ -1332,22 +1350,11 @@ function startScheduledRunNotices(): void {
 					text: notice.text,
 					...(notice.sessionId ? { sessionId: notice.sessionId } : {}),
 					...(notice.folder ? { folder: notice.folder } : {}),
+					...(bannered ? { bannered: true as const } : {}),
 				}
 				// Also kept for a window that is still opening and so misses the event.
 				pendingRunNotices.add(event, Date.now())
 				windows.fanout(event, (error) => diagnostics.record('renderer_failed', { error }))
-				// A run that ended while the app was closed was already told by the background service.
-				// Only the first look can find those: what a later one finds is new, whatever the clock
-				// says, so putting the clock back silences nothing.
-				if (opening && notice.at < launchedAt) continue
-				notices.scheduledRun({
-					key: notice.key,
-					kind: notice.kind,
-					title: notice.jobName || 'Scheduled tasks',
-					body: notice.text,
-					...(notice.sessionId ? { sessionId: notice.sessionId } : {}),
-					...(notice.jobName ? { task: notice.jobName } : {}),
-				})
 			}
 		},
 	})
@@ -2010,9 +2017,11 @@ const settingsStore = new DesktopSettingsStore({
 		if (
 			settings.notifyPermission !== previous.notifyPermission ||
 			settings.notifyQuestion !== previous.notifyQuestion
-		)
+		) {
 			attention.update(countedForAttention())
-		else if (settings.attentionSignals !== previous.attentionSignals) attention.refresh()
+			// A banner of a kind just turned down is not shown, and one on screen goes.
+			notices.viewed()
+		} else if (settings.attentionSignals !== previous.attentionSignals) attention.refresh()
 		// Settings can change the tab strip's switch; the View menu's checkbox follows it.
 		if (settings.showConversationTabs !== previous.showConversationTabs) {
 			const item = Menu.getApplicationMenu()?.getMenuItemById(SHOW_TABS_MENU_ID)
@@ -2453,6 +2462,8 @@ function applyHistoryMenu(): void {
 /** Bring an app window forward and tell it something is waiting; a window not open yet asks on its own. */
 function deliverPending(): void {
 	const target = showMainWindow()
+	// What waits is for the window brought forward; with none open yet, for the first to ask.
+	pendingEntries.aim(windows.entries().find(([, window]) => window === target)?.[0])
 	if (!target) return
 	try {
 		target.webContents.send('namzu:event', { kind: 'pending-entry' })
@@ -3292,7 +3303,7 @@ function register(): void {
 		return view
 	})
 	handle('startNewTrustedFolders', () => engineTrustList.startNewList())
-	handle('takePendingEntries', () => pendingEntries.take())
+	handleWindow('takePendingEntries', ({ id }) => pendingEntries.take(Date.now(), id))
 	handleWindow('setQuickEntryDestination', ({ id }, projectId: unknown) => {
 		if (projectId !== null && (typeof projectId !== 'string' || projectId.length > 400)) return
 		quickDestinations.set(id, projectId)
@@ -5207,6 +5218,7 @@ async function createWindow(
 		},
 	})
 	windows.register(windowId, window)
+	if (process.platform === 'darwin' && windows.entries().length === 1) refreshCommandMenu?.()
 	attachContextMenu(window)
 	// The page names itself `Namzu`; a test profile keeps the title that says which profile it is.
 	if (testProfile !== undefined)
@@ -5446,9 +5458,12 @@ async function createWindow(
 		windows.remove(windowId)
 		historyStates.delete(windowId)
 		quickDestinations.delete(windowId)
+		pendingEntries.release(windowId)
 		// A box kept out of sight is not a reason to stay running.
 		if (!staysRunningWithoutWindows() && windows.entries().length === 0) closeQuickEntry()
-		applyHistoryMenu()
+		if (process.platform === 'darwin' && windows.entries().length === 0 && !quitting)
+			refreshCommandMenu?.()
+		else applyHistoryMenu()
 		const timer = closeTimers.get(windowId)
 		if (timer) clearTimeout(timer)
 		closeTimers.delete(windowId)
@@ -6262,6 +6277,7 @@ void app
 		// Listening never survives the computer going to sleep or being locked.
 		powerMonitor.on('suspend', () => working.bar?.interruptVoice())
 		powerMonitor.on('lock-screen', () => working.bar?.interruptVoice())
+		powerMonitor.on('lock-screen', () => notices.screenLocked())
 		powerMonitor.on('suspend', () => void voiceInput.stopAll('sleep'))
 		powerMonitor.on('lock-screen', () => void voiceInput.stopAll('sleep'))
 		// A recording stops on lock or sleep and can be taken up again within the hour.
@@ -6301,18 +6317,26 @@ void app
 				(command) => sendToFocusedWindow({ kind: 'tab-command', command }),
 				shortcuts,
 			)
+			// On a Mac with no window open no page hears the keys, so the menu itself takes them.
+			const windowless = windows.entries().length === 0
 			const settingsItem = {
-				...commandMenuKeys(process.platform, 'open-settings', 'Settings…', shortcuts),
+				...commandMenuKeys(process.platform, 'open-settings', 'Settings…', shortcuts, windowless),
 				click: openSettingsFromMenu,
 			}
 			const createItems = [
 				{
-					...commandMenuKeys(process.platform, 'new-conversation', 'New conversation', shortcuts),
+					...commandMenuKeys(
+						process.platform,
+						'new-conversation',
+						'New conversation',
+						shortcuts,
+						windowless,
+					),
 					click: () => runMenuCommand('new-conversation'),
 				},
 				{ label: 'New project', click: () => runMenuCommand('new-project') },
 				{
-					...commandMenuKeys(process.platform, 'open-project', 'Add folder', shortcuts),
+					...commandMenuKeys(process.platform, 'open-project', 'Add folder', shortcuts, windowless),
 					click: () => runMenuCommand('add-folder'),
 				},
 				{ type: 'separator' as const },
@@ -6461,9 +6485,10 @@ void app
 					},
 				]),
 			)
+			// A new menu starts with every row enabled.
+			applyHistoryMenu()
 		}
 		refreshCommandMenu()
-		applyHistoryMenu()
 		register()
 		updates.start()
 		settleUpdateAttempt()

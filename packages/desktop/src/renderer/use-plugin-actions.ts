@@ -54,7 +54,7 @@ export function usePluginActions(
 	projectId: string | undefined,
 	live: {
 		view?: ComposerPluginInventory
-		change: (plugin: ComposerPlugin) => Promise<void>
+		change: (plugin: ComposerPlugin, enabled?: boolean) => Promise<void>
 		canChange: (p: ComposerPlugin) => boolean
 	},
 ): PluginActions {
@@ -87,7 +87,7 @@ export function usePluginActions(
 			plugin.loaded !== false &&
 			(plugin.status === 'enabled') !== on
 		)
-			await live.change(plugin)
+			await live.change(plugin, on)
 		notify(`Turned ${on ? 'on' : 'off'} ${plugin.name}`, { tone: 'success' })
 		changed()
 	}

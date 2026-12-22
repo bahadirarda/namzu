@@ -33,6 +33,10 @@ export interface CommitPreviewView {
 	skippedSecrets: number
 	/** Namzu's settings for this computer the conversation changed: never committed from here. */
 	skippedLocalSettings?: number
+	/** Files staged for removal that are still in the folder, so not offered. */
+	keptUntracked?: number
+	/** The branch and commit previewed; sent back so a commit on another one is refused. */
+	head?: string
 	branch: string | null
 	detached: boolean
 	suggestedMessage: string
@@ -45,6 +49,7 @@ export interface CommitRequestView {
 	paths: string[]
 	message: string
 	fingerprints: Record<string, string>
+	head?: string
 }
 
 export interface CommitResultView {
@@ -94,6 +99,7 @@ export function readCommitPreview(value: unknown): CommitPreviewView | undefined
 	if (suggestedMessage === undefined) return undefined
 	const branch = value.branch === null ? null : (line(value.branch, 255) ?? null)
 	const blocker = line(value.blocker, 300)
+	const head = line(value.head, 128)
 	return {
 		files: commitFiles(value.files),
 		...(Array.isArray(value.others) ? { others: commitFiles(value.others) } : {}),
@@ -104,6 +110,8 @@ export function readCommitPreview(value: unknown): CommitPreviewView | undefined
 		...(count(value.skippedLocalSettings) > 0
 			? { skippedLocalSettings: count(value.skippedLocalSettings) }
 			: {}),
+		...(count(value.keptUntracked) > 0 ? { keptUntracked: count(value.keptUntracked) } : {}),
+		...(head ? { head } : {}),
 		branch,
 		detached: value.detached === true,
 		suggestedMessage,

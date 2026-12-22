@@ -16,6 +16,15 @@ import { foldSearchText } from './text-fold.js'
  * engine call, so each rule can be tested alone.
  */
 
+/**
+ * Whether a plugin's switch reads as off: the saved value. An open conversation may still run
+ * otherwise, which its status says; an engine that reports no saved value leaves only that.
+ */
+export const pluginIsOff = (plugin: ComposerPlugin, live: boolean): boolean =>
+	plugin.startupEnabled === undefined
+		? live && plugin.status === 'disabled'
+		: !plugin.startupEnabled
+
 export const MARKETPLACE_NOTICE =
 	'Only add marketplaces you trust. Namzu does not control their plugins, and their owners can change them later.'
 export const MARKETPLACE_URL_HELP =

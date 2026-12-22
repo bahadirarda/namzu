@@ -49,8 +49,10 @@ export function CommitDialog({
 	const loadRef = useRef(load)
 	loadRef.current = load
 	const inFlight = useRef(false)
-	useEffect(() => {
-		mounted.current = true
+	/** Reads what could be committed. Looking again keeps the message and what was ticked. */
+	const look = (again = false) => {
+		setError('')
+		setStage({ name: 'loading' })
 		void loadRef.current().then(
 			(preview) => {
 				if (!mounted.current) return
@@ -58,9 +60,17 @@ export function CommitDialog({
 					setStage({ name: 'failed', error: 'This engine cannot commit from here.' })
 					return
 				}
-				setTicked(new Set(preview.files.map((file) => file.path)))
+				const listed = [...preview.files, ...(preview.others ?? [])].map((file) => file.path)
+				setTicked(
+					(before) =>
+						new Set(
+							again
+								? listed.filter((path) => before.has(path))
+								: preview.files.map((file) => file.path),
+						),
+				)
 				// An engine that cannot write one later needs the message in the box now.
-				setMessage(preview.writesMessage ? '' : preview.suggestedMessage)
+				if (!again) setMessage(preview.writesMessage ? '' : preview.suggestedMessage)
 				setStage({ name: 'ready', preview })
 			},
 			(failure) => {
@@ -68,6 +78,12 @@ export function CommitDialog({
 					setStage({ name: 'failed', error: plainErrorText(failure, 'check the changes') })
 			},
 		)
+	}
+	const lookRef = useRef(look)
+	lookRef.current = look
+	useEffect(() => {
+		mounted.current = true
+		lookRef.current()
 		return () => {
 			mounted.current = false
 		}
@@ -115,6 +131,7 @@ export function CommitDialog({
 						.filter((f) => ticked.has(f.path))
 						.map((f) => [f.path, f.fingerprint]),
 				),
+				...(preview.head ? { head: preview.head } : {}),
 			})
 			if (!mounted.current) return
 			if (result.ok) setStage({ name: 'done', result })
@@ -247,6 +264,11 @@ export function CommitDialog({
 							<Button type="button" variant="ghost" onClick={onClose} disabled={pending}>
 								{stage.name === 'done' ? 'Close' : 'Cancel'}
 							</Button>
+							{(stage.name === 'failed' || error || preview?.blocker) && (
+								<Button type="button" variant="ghost" disabled={pending} onClick={() => look(true)}>
+									Check again
+								</Button>
+							)}
 							{preview && model && (
 								<Button
 									type="button"

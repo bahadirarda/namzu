@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ComposerControl, ComposerControlChevron } from './composer-control.js'
+import { pluginIsOff } from './customize-plugins-model.js'
 import { LoaderCircleIcon, PuzzleIcon } from './icons.js'
 import { MENU_OFFSET } from './menu-metrics.js'
 import { plainErrorText } from './plain-error.js'
@@ -31,6 +32,8 @@ export interface ComposerPlugin {
 	/** Set when an open conversation did not load it: installed since the conversation started. */
 	readonly loaded?: false
 }
+export { pluginIsOff }
+
 export interface ComposerPluginInventory {
 	readonly plugins: readonly ComposerPlugin[]
 	readonly live: boolean
@@ -50,10 +53,6 @@ export interface PluginInventoryProps {
 interface PluginMenuProps extends PluginInventoryProps {
 	onOpen: () => void
 }
-
-/** Whether a plugin reads as off: in an open conversation what it runs, else the saved value. */
-export const pluginIsOff = (plugin: ComposerPlugin, live: boolean): boolean =>
-	live ? plugin.status === 'disabled' : plugin.startupEnabled === false
 
 /** Shared admission and ownership guards for the inventory page and composer menu. */
 export function usePluginInventory({
@@ -104,7 +103,11 @@ export function usePluginInventory({
 				? { ...current, error: undefined }
 				: { scope, generation: owner.current.generation },
 		)
-	const change = async (plugin: ComposerPlugin) => {
+	/** Turns the switch over, or sets it to `enabled` when the caller has already saved a value. */
+	const change = async (
+		plugin: ComposerPlugin,
+		enabled = pluginIsOff(plugin, Boolean(view?.live)),
+	) => {
 		if (!canChange(plugin) || owner.current.admitted || !owner.current.mounted) return
 		const target = scope
 		const generation = owner.current.generation
@@ -119,7 +122,7 @@ export function usePluginInventory({
 			changing: `${plugin.scope}:${plugin.name}`,
 		})
 		try {
-			await onSetEnabled(plugin, pluginIsOff(plugin, Boolean(view?.live)))
+			await onSetEnabled(plugin, enabled)
 		} catch (error) {
 			if (current())
 				setState({

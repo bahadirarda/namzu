@@ -6578,6 +6578,7 @@ export class Operator {
 				paths: request.paths,
 				message: request.message,
 				fingerprints: request.fingerprints,
+				...(typeof request.head === 'string' ? { head: request.head } : {}),
 				sessionId: session.runtimeSessionId,
 			},
 			120_000,
@@ -7110,6 +7111,9 @@ export class Operator {
 		if (!project.view.trusted || project.view.palId || !project.client.supportsProjectPr())
 			return null
 		const client = project.client
+		// A look on a timer is no reason to start a sleeping engine again: the last answer stands.
+		const kept = this.branchAnswers.get(client)
+		if (kept && client.isSleeping?.()) return { ...kept, unread: true }
 		let result: unknown
 		try {
 			result = await client.request('namzu/project/pr', {})
@@ -7117,8 +7121,12 @@ export class Operator {
 			return null
 		}
 		if (this.projects.get(projectId) !== project || project.client !== client) return null
-		return readBranchPr(result)
+		const found = readBranchPr(result)
+		if (found) this.branchAnswers.set(client, found)
+		return found
 	}
+	/** What each engine last said of its project's branch and pull request. */
+	private readonly branchAnswers = new WeakMap<object, ProjectBranchView>()
 	/** Working-tree changes from the host's git reader; null when there is nothing to review. */
 	async projectChanges(projectId: string): Promise<ProjectChangesView | null> {
 		const project = this.project(projectId)

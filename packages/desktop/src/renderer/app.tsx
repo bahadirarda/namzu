@@ -45,6 +45,7 @@ import {
 import { overviewClick, overviewNotReadyText, overviewStarters } from '../shared/project-threads.js'
 import { type ThreadState, applyEvent, emptyThread, restoreMessages } from '../shared/projection.js'
 import type {
+	AttachmentInput,
 	ChatMessage,
 	ComposerModelSettings,
 	PalComputerView as ComputerState,
@@ -389,6 +390,13 @@ import { ProjectsPage } from './projects-page.js'
 import { wslStoppedHint } from './provider-connections-model.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { quickEntryReadyToSend } from './quick-entry-ready.js'
+import {
+	QuickEntryUnsent,
+	dropUnsent,
+	keepUnsent,
+	setUnsentMissing,
+	useUnsentQuickEntries,
+} from './quick-entry-unsent.js'
 import { reconnectFailure } from './reconnect-outcome.js'
 import { RecordingReview } from './record-review.js'
 import { RenameConversationDialog } from './rename-conversation-dialog.js'
@@ -488,7 +496,7 @@ import { usePalComputerSetup } from './use-pal-computer-setup.js'
 import { usePalOperatorMessages } from './use-pal-operator-messages.js'
 import { usePalStarts } from './use-pal-starts.js'
 import { useProjectIcons } from './use-project-icons.js'
-import { usePullRequest } from './use-pull-request.js'
+import { noteProjectCommit, usePullRequest } from './use-pull-request.js'
 import { useRecording } from './use-recording.js'
 import { useSetupChat } from './use-setup-chat.js'
 import { useTranscriptScroll } from './use-transcript-scroll.js'
@@ -741,6 +749,7 @@ export function App({
 	const [palsPage, setPalsPage] = useState(false)
 	// The new-project screen is a page over the main area; the view under it is left as it was.
 	const [newProjectOpen, setNewProjectOpen] = useState(false)
+	const [paneHidesChat, setPaneHidesChat] = useState(false)
 	const [creatingPal, setCreatingPal] = useState(false)
 	const [editingPal, setEditingPal] = useState<PalView>()
 	const [deletingPal, setDeletingPal] = useState<PalView>()
@@ -2271,9 +2280,7 @@ export function App({
 	const needsAttention = sessionWork.state === 'known' && sessionWork.needsAttention
 	// A chat without a project has no branch of its own to name.
 	const branchProject = !pal && !externalHarness && !project?.isChat ? project?.id : undefined
-	const [commitsMade, setCommitsMade] = useState(0)
 	const pullRequest = usePullRequest(api, branchProject, {
-		commits: commitsMade,
 		enabled: Boolean(project?.trusted) && project?.status === 'ready',
 		running: thread.running,
 	})
@@ -3391,6 +3398,7 @@ export function App({
 				})
 			if (toldRunNotices.current.has(event.key)) return
 			toldRunNotices.current.add(event.key)
+			if (event.bannered) return
 			const shown = scheduledRunNoticeFor(event, {
 				focused: context.current.focused,
 				activeSession: activeSession.current,
@@ -6531,6 +6539,7 @@ export function App({
 	}, [setupOutcome, shownSetupNote, shownSetupAction, pal?.name])
 	// What a person can see of a conversation here, for the notices about ones they cannot.
 	const chatCovered =
+		paneHidesChat ||
 		newProjectOpen ||
 		palsPage ||
 		Boolean(activeTerminal) ||
@@ -7312,10 +7321,11 @@ export function App({
 		if (command === 'open-shortcuts') return setShortcutsOpen(true)
 		if (command === 'toggle-sidebar') return toggleSidebar()
 		closeSettings()
+		// A half-filled New project form stays until a folder is chosen; a cancelled chooser loses nothing.
+		if (command === 'add-folder') return void act(openProject)
 		closeNewProject()
 		if (command === 'new-conversation') void act(newConversation)
 		else if (command === 'new-project') openNewProject()
-		else if (command === 'add-folder') void act(openProject)
 		else void act(() => navigateHistory(command === 'back' ? -1 : 1))
 	}
 	const canGoBack = !historyLoading && navigationHistory.index > 0
@@ -7767,7 +7777,9 @@ export function App({
 	)
 	const send = async (delivery: 'current' | 'queue' = 'current') => {
 		if (context.current.frozen) return
-		if (cliSurface) {
+		// A terminal takes only words: a message with files goes from here, so none is left behind.
+		const insteadOfTerminal = cliSurface && attached.get(draftOwner).length > 0
+		if (cliSurface && !insteadOfTerminal) {
 			await openEngineTerminal(draft)
 			return
 		}
@@ -7793,8 +7805,15 @@ export function App({
 			harnessBusy ||
 			sendingRef.current.has(draftOwner) ||
 			attached.isBusy(draftOwner)
-		)
+		) {
+			if (insteadOfTerminal)
+				notify(
+					'Not sent: a terminal can’t take files, and they can’t be sent from here yet. Your message is kept; remove the files to run it in a terminal.',
+					{ tone: 'warning' },
+				)
 			return
+		}
+		if (insteadOfTerminal) notify('A terminal can’t take files, so this message is sent here.')
 		// No connection: the message stays in the box and goes out by itself when it is back.
 		if (
 			holdsSend({
@@ -7961,31 +7980,22 @@ export function App({
 	const quickQueue = useRef<QuickEntryItem[]>([])
 	// A message asked to be tried again is picked up by the steps below.
 	const [quickRetries, setQuickRetries] = useState(0)
-	/** Says that a Quick Entry message did not go, and keeps a way to it. */
-	const quickEntryNotSent = (item: QuickEntryItem, target?: string) => {
-		notify(
-			target
-				? 'Your Quick Entry message wasn’t sent. It is in the message box of its own conversation.'
-				: 'Your Quick Entry message wasn’t sent: no conversation could be opened for it.',
-			{
-				tone: 'warning',
-				tooltip: item.text,
-				timeoutMs: 0,
-				action: target
-					? {
-							label: 'Open',
-							onClick: () => void act(() => bringDraftToFrontRef.current(target)),
-						}
-					: {
-							label: 'Try again',
-							onClick: () => {
-								// The place it named may be what failed: try where New conversation goes now.
-								quickQueue.current.push({ ...item, projectId: undefined })
-								setQuickRetries((count) => count + 1)
-							},
-						},
-			},
-		)
+	const unsentQuickEntries = useUnsentQuickEntries()
+	/**
+	 * Gives a conversation files one at a time, so that what it takes is told apart from what it
+	 * does not: returns those it did not take.
+	 */
+	const addQuickFiles = async (target: string, files: AttachmentInput[]) => {
+		const missing: AttachmentInput[] = []
+		if (!attached.get(target).length) await attached.reload(target).catch(() => undefined)
+		for (const file of files) {
+			const before = attached.get(target).length
+			await attached
+				.addTo(target, [file])
+				.catch((failure: unknown) => showError(failure, 'add the files'))
+			if (attached.get(target).length <= before) missing.push(file)
+		}
+		return missing
 	}
 	const voiceRequested = useRef(false)
 	const voiceRef = useRef({ voice, listening, hasConversation: Boolean(sessionId) })
@@ -8082,7 +8092,7 @@ export function App({
 				if (made) setQuickEntry({ item, stage: 'fill', target: made })
 				else {
 					setQuickEntry(null)
-					quickEntryNotSent(item)
+					keepUnsent({ item })
 				}
 			})
 			return
@@ -8096,26 +8106,17 @@ export function App({
 				return
 			}
 			setQuickEntry({ item, stage: 'attaching', target })
-			void attached
-				.addTo(target, files)
-				.then(
-					() => attached.get(target).length >= files.length,
-					(failure: unknown) => {
-						showError(failure, 'add the files')
-						return false
-					},
-				)
-				.then((all) => {
-					// A message never goes with less than the person brought.
-					if (all) setQuickEntry({ item, stage: 'send', target })
-					else {
-						setQuickEntry(null)
-						quickEntryNotSent(item, target)
-					}
-				})
+			void addQuickFiles(target, files).then((missing) => {
+				// A message never goes with less than the person brought.
+				if (!missing.length) setQuickEntry({ item, stage: 'send', target })
+				else {
+					setQuickEntry(null)
+					keepUnsent({ item, target, missing })
+				}
+			})
 		} else if (target !== draftOwner) {
 			setQuickEntry(null)
-			quickEntryNotSent(item, target)
+			keepUnsent({ item, target })
 		} else if (draft === item.text) {
 			// A new conversation reads its saved choices and attachments for a moment; sending before
 			// that ends would do nothing. Wait for them. When they never come (no model connected, say),
@@ -10996,6 +10997,42 @@ export function App({
 						}}
 					/>
 				)}
+				{focused && (
+					<QuickEntryUnsent
+						entries={unsentQuickEntries}
+						elsewhere={({ item }) => {
+							if (!item.projectId) return undefined
+							const named = projects.find((entry) => entry.id === item.projectId && !entry.palId)
+							if (named?.trusted && named.status === 'ready') return undefined
+							const place = normalConversationProject(
+								projects,
+								projectId,
+								previousNormalProject.current,
+							)
+							return place && place.id !== item.projectId && !place.isChat
+								? { id: place.id, label: `Send to ${place.name}` }
+								: { id: null, label: 'Send with no project' }
+						}}
+						onRetry={(entry, instead) => {
+							dropUnsent(entry.key)
+							quickQueue.current.push(
+								instead === undefined ? entry.item : { ...entry.item, projectId: instead },
+							)
+							setQuickRetries((count) => count + 1)
+						}}
+						onOpen={(entry) => {
+							const target = entry.target
+							if (!target) return
+							if (!entry.missing?.length) dropUnsent(entry.key)
+							void act(() => bringDraftToFrontRef.current(target))
+						}}
+						onAddFiles={async (entry) => {
+							if (!entry.target || !entry.missing) return
+							const missing = await addQuickFiles(entry.target, entry.missing)
+							setUnsentMissing(entry.key, missing)
+						}}
+					/>
+				)}
 				{/* A trust dialog for the folder is the explanation; the banner behind it would repeat it. */}
 				{!folderAccess &&
 					!project?.missing &&
@@ -11839,7 +11876,7 @@ export function App({
 								api.commit?.(owner, request) ??
 								Promise.reject(new Error('This engine cannot commit from here.'))
 							return made.then((outcome) => {
-								if (outcome.ok) setCommitsMade((count) => count + 1)
+								if (outcome.ok && project) noteProjectCommit(project.id)
 								return outcome
 							})
 						}}
@@ -11862,6 +11899,7 @@ export function App({
 						}
 						// In a narrow window a thread of the project chat takes the whole width.
 						sessionFills={Boolean(openedAgent) && overviewHere}
+						onHidesChat={setPaneHidesChat}
 						session={
 							openedAgent && overviewHere && project && sessionId ? (
 								<ThreadPane
