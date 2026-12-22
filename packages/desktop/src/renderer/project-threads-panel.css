@@ -130,7 +130,7 @@
 }
 .thread-row[data-thread-status="working"] .thread-row-dot,
 .thread-row[data-thread-status="queued"] .thread-row-dot {
-	background: var(--primary);
+	background: var(--running);
 }
 .thread-row[data-thread-status="needs-you"] .thread-row-dot,
 .thread-row[data-thread-status="waiting-limit"] .thread-row-dot,

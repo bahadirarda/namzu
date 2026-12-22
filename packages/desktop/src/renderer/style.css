@@ -1,6 +1,7 @@
 @import "./theme.css";
 @import "./subagent-pane.css";
 @import "./appearance-prefs.css";
+@import "./window-inactive.css";
 @import "./menu.css";
 @import "./dialog.css";
 
@@ -886,7 +887,7 @@ pre {
 	height: 6px;
 	flex: none;
 	border-radius: 50%;
-	background: var(--primary);
+	background: var(--running);
 	animation: status-pulse 1.5s ease-in-out infinite;
 }
 .working {
