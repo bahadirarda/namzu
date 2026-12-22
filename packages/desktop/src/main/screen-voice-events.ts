@@ -576,10 +576,18 @@ export class ScreenVoiceEvents {
 	private readonly captured = new Map<string, number>()
 	/** Whether any command of this session has said a picture time. */
 	private dated = false
-	/** Until when a command that says no picture time may be of what was ended. */
+	/** Until when a command that says no picture time may be of what was stopped. */
 	private doubtUntil = 0
 	/** The commands that said none and came in that time. */
 	private readonly doubted = new Set<string>()
+	/** When the last stop was. */
+	private stoppedAt = 0
+	/** The person's next request has been under way since that stop. */
+	private underWay = false
+	/** The commands that first came while it was. */
+	private readonly requested = new Set<string>()
+	/** The newest picture time any command of this session has said. */
+	private newestCapture = 0
 	/** Where the last move aimed, until a click is made there. */
 	private aimed?: { readonly capturedAt: number; readonly size: LivePictureSize }
 	private expiredTurn = 0
@@ -620,7 +628,7 @@ export class ScreenVoiceEvents {
 	 * streamed during the check runs, and nothing is approved by the check ending this way. */
 	private endReview(outcome: SafetyEnd, check?: string, explanation?: string) {
 		if (!this.review) return
-		this.endPlanned()
+		this.stopped()
 		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 		this.nativeFloor = this.pictureFloor
 		this.discardActive()
@@ -631,8 +639,9 @@ export class ScreenVoiceEvents {
 
 	constructor(private readonly options: ScreenVoiceEventsOptions) {}
 
-	/** Native commands run only in a continuous session that can answer them, outside a review,
-	 * and never while a typed question, which is read-only, waits for its answer. */
+	/** Native commands run only in a continuous session that can answer them and outside a review. While
+	 * a typed question, which is read-only, waits for its answer, only letting go runs: it is always
+	 * right. */
 	private runsNative(type: unknown): boolean {
 		return (
 			typeof type === 'string' &&
@@ -642,7 +651,7 @@ export class ScreenVoiceEvents {
 			!!this.options.native &&
 			!!this.options.interrupted &&
 			!this.reviewing &&
-			!this.options.questionPending?.()
+			(type === 'computer.release' || !this.options.questionPending?.())
 		)
 	}
 
@@ -683,23 +692,50 @@ export class ScreenVoiceEvents {
 	/** The person's next request is under way, by their speech or their typed words: what comes from
 	 * here on is for it. */
 	requestUnderWay(): void {
+		this.underWay = true
 		this.doubtUntil = 0
 	}
 
-	/** Whether anything since the session began has outdated what was planned before it. */
-	get boundaries(): boolean {
-		return this.shortcutFloor > 0 || this.ended > 0
+	/** Whether a later update could still date this command before what outdated the pictures: only in
+	 * a session that says picture times, and only until one from after that has come. */
+	mayBeDatedEarlier(id: string): boolean {
+		return (
+			!this.captured.has(id) &&
+			this.dated &&
+			this.newestCapture <= Math.max(this.ended, this.shortcutFloor)
+		)
 	}
 
-	/** The one boundary. A stop, Escape, a lost hold or drop, a safety check, the person, a gap in the
-	 * picture, a request asked again and the end of the session all set it: nothing planned before `at`
-	 * runs from here on. */
+	/** The one boundary: nothing planned before `at` runs from here on. A stop sets it, and so does
+	 * whatever else outdates what was planned: a command the service takes back, a safety check, a
+	 * picture that is back after a gap, a hold or drop that failed. Only a stop also puts commands that
+	 * say no picture time in doubt. */
 	endPlanned(at = Date.now()): void {
 		if (!(at > this.ended)) return
 		this.ended = at
-		this.doubtUntil = Math.max(this.doubtUntil, at + DOUBT_MS)
 		// Where the last move put the pointer is no place for what is planned from here on.
 		this.sceneChanged()
+	}
+
+	/**
+	 * A stop: Escape, Stop, a spoken stop, a NACK, the person's own input, a gap in the picture, a safety
+	 * check that does not allow, or a hold taken from the model. What was planned ends, and until the
+	 * person's next request is under way, or a command says a picture from after, and for DOUBT_MS at
+	 * most, a command that says no picture time may be of it. After that it runs, as in the live session.
+	 */
+	stopped(): void {
+		const at = Date.now()
+		this.stoppedAt = at
+		this.underWay = false
+		this.endPlanned(at)
+		this.doubtUntil = Math.max(this.doubtUntil, at + DOUBT_MS)
+	}
+
+	/** Whether this command is known to be of after what was last ended: its picture is from later, or,
+	 * where it says none, it came once the person's next request was under way. */
+	knownAfterEnd(id: string): boolean {
+		const taken = this.captured.get(id)
+		return taken === undefined ? this.requested.has(id) : taken > this.ended
 	}
 
 	/** When what was planned was last ended. */
@@ -768,6 +804,7 @@ export class ScreenVoiceEvents {
 		this.planned.delete(id)
 		this.captured.delete(id)
 		this.doubted.delete(id)
+		this.requested.delete(id)
 		this.blindBegun.delete(id)
 		if (this.seen.get(id) === 'reserved') this.seen.set(id, 'answered')
 	}
@@ -795,10 +832,13 @@ export class ScreenVoiceEvents {
 		return this.captured.get(id)
 	}
 
-	/** The person used the computer: no picture from before counts, and no input planned on one is sent. */
-	personActed(): void {
+	/** The person used the computer: no picture from before counts, and no input planned on one is sent.
+	 * `still`: the same stretch of use goes on or ends. It is one stop, so a request of theirs that got
+	 * under way during it is not doubted again. */
+	personActed(still = false): void {
 		this.retirePictures()
-		this.endPlanned()
+		if (still && this.underWay) this.endPlanned()
+		else this.stopped()
 	}
 
 	/** When the picture this native command was planned on was taken. */
@@ -814,9 +854,11 @@ export class ScreenVoiceEvents {
 		if (taken !== undefined) {
 			this.captured.set(id, Math.min(this.captured.get(id) ?? at, at))
 			this.dated = true
-			// A picture from after ends the doubt.
-			if (at > Math.max(this.ended, this.shortcutFloor)) this.doubtUntil = 0
+			this.newestCapture = Math.max(this.newestCapture, at)
+			// A picture from after the stop ends the doubt.
+			if (at > Math.max(this.stoppedAt, this.shortcutFloor)) this.doubtUntil = 0
 		} else if (!this.planned.has(id) && now < this.doubtUntil) this.doubted.add(id)
+		if (this.underWay && !this.planned.has(id)) this.requested.add(id)
 		this.planned.set(id, Math.min(this.planned.get(id) ?? at, at))
 	}
 
@@ -975,7 +1017,7 @@ export class ScreenVoiceEvents {
 
 	pictureGap() {
 		this.requireLocalPicture = true
-		this.endPlanned()
+		this.stopped()
 		this.blind = true
 		this.retirePictures()
 	}
@@ -1156,6 +1198,8 @@ export class ScreenVoiceEvents {
 				this.discardActive()
 				this.markInterrupted()
 			}
+			// A NACK is a stop. A command the service takes back is not: only what was planned ends.
+			if (event.type === 'computer.input.nack') this.stopped()
 			this.options.interrupted()
 			return
 		}
@@ -1247,6 +1291,23 @@ export class ScreenVoiceEvents {
 			this.options.questionPending?.()
 		)
 			return this.dragOver(batch)
+		// A stop stops whatever else its message holds and whatever becomes of that: it is taken out of it
+		// and heard whole, after the native commands that it ends were handed over.
+		const stops = this.options.interrupted
+			? batch.results.filter(({ value }) => value.kind === 'stop')
+			: []
+		if (stops.length) {
+			batch.results = batch.results.filter(({ value }) => value.kind !== 'stop')
+			batch.texts = batch.texts.filter((id) => !stops.some((stop) => stop.id === id))
+		}
+		const hearStops = () => {
+			for (const { id, value, clickId } of stops) {
+				if (!this.isReady()) return
+				this.options.publishing?.(id)
+				if (clickId) this.options.result(value, clickId)
+				else this.options.result(value)
+			}
+		}
 		if (batch.cancelled) {
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.nativeFloor = this.pictureFloor
@@ -1261,6 +1322,7 @@ export class ScreenVoiceEvents {
 				],
 				'user_input',
 			)
+			hearStops()
 			return
 		}
 		// Native commands run in order, each answered on its own. The text intents of the same
@@ -1274,6 +1336,7 @@ export class ScreenVoiceEvents {
 				),
 			)
 		this.dragOver(batch)
+		hearStops()
 		// Only a standalone ready request can affect the current sender. It
 		// cannot consume a local utterance or authorize a neighboring command.
 		if (

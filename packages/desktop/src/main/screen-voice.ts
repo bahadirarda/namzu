@@ -579,6 +579,8 @@ export class ScreenVoice {
 	private leaseEpoch = 0
 	/** When what was planned had last been ended as it went down. */
 	private leaseFloor = 0
+	/** Something held under `lease` is known to be of after that. */
+	private leaseNewer = false
 	/** The mouse button held, by the events layer's number of the drag it began. */
 	private button?: { readonly drag: number }
 	/** The drag whose press or move did not succeed, until its release. */
@@ -1008,6 +1010,7 @@ export class ScreenVoice {
 		this.loseSearch()
 		// The command still arriving is dropped, and answered as interrupted when it ends.
 		this.events?.interrupt()
+		this.events?.stopped()
 		this.interrupted()
 		// A label still arriving stops being shown as it does.
 		this.events?.endPreview()
@@ -1016,6 +1019,7 @@ export class ScreenVoice {
 	/** The person pressed Stop on the bar: as for Escape, nothing from before runs. */
 	stopPressed() {
 		if (this.closed) return
+		this.events?.stopped()
 		if (this.question) {
 			this.dropQueued()
 			return this.endQuestion('voiceQuestionSkipped')
@@ -1150,14 +1154,14 @@ export class ScreenVoice {
 	/** Still going: a picture taken meanwhile no longer counts either. */
 	personContinues() {
 		if (this.closed || !this.events) return
-		this.events.personActed()
+		this.events.personActed(true)
 	}
 	/** They are done. `use` names when the stretch began and last saw input, on the host's clock; it is
 	 * absent for Escape alone, which the model hears of as the interruption it is. */
 	personEnded(use?: PersonUse) {
 		if (this.closed || !this.events || !this.personUsing) return
 		this.personUsing = false
-		this.events.personActed()
+		this.events.personActed(true)
 		this.loseSearch()
 		// A typed question is read-only and waits for its answer: nothing of the model's can act.
 		const sessionId = this.sessionId
@@ -1630,6 +1634,8 @@ export class ScreenVoice {
 		this.drawingRevision++
 		const pendingEdit = this.pendingEdit
 		this.pendingEdit = undefined
+		// Ahead of everything else: a stop does not depend on what is open or which utterance it counts to.
+		if (value.kind === 'stop') return this.stopSpoken()
 		if (this.question) {
 			// A question only reads: anything but its shown answer did not run.
 			const command = this.answeringCommand
@@ -1648,7 +1654,6 @@ export class ScreenVoice {
 			commandId &&
 			value.kind !== 'reply' &&
 			value.kind !== 'clarify' &&
-			value.kind !== 'stop' &&
 			this.events?.plannedBeforeEnd(commandId)
 		) {
 			this.claimed = true
@@ -1684,18 +1689,8 @@ export class ScreenVoice {
 		if (this.closed) return
 		// An answered question cannot also authorize a later action on the
 		// same residual audio, even if it arrives on a newer picture.
-		if (selection && (value.kind === 'reply' || value.kind === 'clarify' || value.kind === 'stop'))
+		if (selection && (value.kind === 'reply' || value.kind === 'clarify'))
 			this.lastTurn = Math.max(this.lastTurn, selection.turn)
-		if (value.kind === 'stop') {
-			if (fresh || !this.host.direct) {
-				this.endNativeEpoch()
-				this.host.interrupt?.(true)
-				this.releaseHeld('user_input')
-				this.clearPresentation()
-			}
-			this.answerCommand(this.answeringCommand, 'succeeded')
-			return
-		}
 		// A screen decision belongs to the display and session that supplied
 		// the picture, regardless of language, task text or review policy.
 		if (
@@ -2050,6 +2045,25 @@ export class ScreenVoice {
 		this.showAnswer(value, previous)
 		this.answerCommand(this.answeringCommand, 'succeeded')
 		this.host.refresh()
+	}
+
+	/** The person said to stop: as for the Stop button, nothing from before runs, the work is given up
+	 * and an open question ends. */
+	private stopSpoken() {
+		const command = this.answeringCommand
+		this.replied(command && this.events?.plannedAt(command.commandId))
+		// The utterance that said it is spent.
+		this.lastTurn = Math.max(this.lastTurn, this.startedTurn, this.currentTurn)
+		this.actedTurn = 0
+		this.selectionStart = undefined
+		this.settledStart = undefined
+		this.launchTurn = 0
+		this.events?.stopped()
+		this.dropQueued()
+		this.answerCommand(command, 'succeeded')
+		this.host.interrupt?.(true)
+		if (this.question) return this.endQuestion('voiceQuestionSkipped')
+		this.clearPresentation()
 	}
 
 	private offerTask(
@@ -2826,16 +2840,19 @@ export class ScreenVoice {
 			this.host.buttonUp?.()
 		}
 		this.endPlanned('interrupted')
-		this.holdLost()
+		this.holdLost(true)
 		// Keys the helper still holds stay, and the next answer names them.
 		if (!held.keys && !this.button) void this.letGo()
 	}
 
 	/** Something that was to be held is not. What was planned with it held, the command still arriving
-	 * and every older picture among them, would be other input without it. */
-	private holdLost() {
+	 * and every older picture among them, would be other input without it. `stopped`: it was taken from
+	 * the model. A hold or a command that failed stops nothing: the answer says what is held. */
+	private holdLost(stopped = false) {
 		this.events?.interrupt()
-		this.events?.personActed()
+		this.events?.retirePictures()
+		if (stopped) this.events?.stopped()
+		else this.events?.endPlanned()
 	}
 
 	/** Lets go of everything held, here and in the helper. Nothing is checked: letting go is always
@@ -2894,7 +2911,7 @@ export class ScreenVoice {
 	private takeHolds(): Promise<LetGo> {
 		if (this.lease !== undefined) {
 			this.endPlanned('interrupted')
-			this.holdLost()
+			this.holdLost(true)
 		}
 		return this.letGo()
 	}
@@ -2965,13 +2982,14 @@ export class ScreenVoice {
 	}
 
 	/** Whether what is held is not this command's to let go of: it went down after what the command is
-	 * of was ended. A release is left out only where that is sure, by when it was taken in or by its own
-	 * picture time: one that cannot be matched with what is held lets it go, and drops nothing. */
+	 * of was ended. A release is left out only where that is sure: it was taken in before the end, or its
+	 * picture is from before it and what is held is known to be from after. One that cannot be matched
+	 * with what is held lets it go, and drops nothing. */
 	private sparesHold(id: string, epoch: number, type: unknown): boolean {
 		if (this.lease === undefined || this.leaseEpoch !== this.nativeEpoch) return false
 		if (epoch !== this.nativeEpoch) return true
 		return type === 'computer.release'
-			? this.events?.datedNoLaterThan(id, this.leaseFloor) === true
+			? this.leaseNewer && this.events?.datedNoLaterThan(id, this.leaseFloor) === true
 			: this.events?.plannedBeforeEnd(id) === true
 	}
 
@@ -3164,16 +3182,17 @@ export class ScreenVoice {
 				return stop.aborted ? stopped() : unsent('skipped', 'stale_context')
 			}
 			const dragged = !!this.button
-			// The model's release drops only as part of what runs now. Otherwise the button comes up where
-			// it went down, which is always right.
-			const drop = dragged && !late && !packet.broken && !blind
+			// The model's release drops only as part of what runs now, which a typed question is not: none of
+			// its moves ran. Otherwise the button comes up where it went down, which is always right.
+			const drop = dragged && !late && !packet.broken && !blind && !this.question
 			const lost = this.lost
 			this.lost = false
 			const went = await this.letGo(drop)
 			const done = went === 'done' && !lost && (drop || !dragged)
 			// A drop that did not happen as asked: the command the model already sends was planned on it, and
 			// so was everything queued. Both end, so that what it sends next can begin.
-			if (!done && (dragged || lost)) this.events?.interrupt()
+			// Not while a question is answered: what is arriving then is its answer.
+			if (!done && (dragged || lost) && !this.question) this.events?.interrupt()
 			if (dragged && !done) this.endPlanned('interrupted')
 			// What the button did shows in the next picture.
 			if (dragged) this.ownEffect(true)
@@ -3218,7 +3237,7 @@ export class ScreenVoice {
 		}
 		// Words that have not said which picture they were planned on wait for their end after anything that
 		// outdates pictures: only then can that be told.
-		if (typing && this.events?.boundaries && this.events.capturedAt(id) === undefined) {
+		if (typing && this.events?.mayBeDatedEarlier(id)) {
 			await typing.ended(AbortSignal.any([signal, stop]))
 			if (this.closed) return false
 			if (interrupted() || signal.aborted) return stopped()
@@ -3708,8 +3727,10 @@ export class ScreenVoice {
 			if (this.lease !== request.lease) {
 				this.leaseEpoch = epoch
 				this.leaseFloor = this.events?.endedAt ?? 0
+				this.leaseNewer = false
 			}
 			this.lease = request.lease
+			this.leaseNewer ||= this.events?.knownAfterEnd(id) === true
 		}
 		// What was refused never went down: a lease it was the first of holds nothing to let go.
 		const unopened = () => {
