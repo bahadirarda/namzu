@@ -664,7 +664,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Stop Computer Use shortcut',
 		description:
-			'On macOS, press it anywhere to stop what the Computer Use bar is doing and end its voice session. Held only while the bar runs something. Two presses of Escape still stop a live session.',
+			'On macOS, press it anywhere to stop what Namzu is doing on this computer and end a voice session of the Computer Use bar. Held only while Namzu uses the computer or the bar runs something. Two presses of Escape still stop a live session.',
 		control: { kind: 'shortcut', placeholder: 'Cmd+Shift+.' },
 		default: 'Super+Shift+.',
 		appliesWhen: 'now',

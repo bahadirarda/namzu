@@ -530,6 +530,14 @@ export class WorkingPill {
 		if (this.runs().some((run) => run.sessionId === sessionId)) this.stop(sessionId)
 	}
 
+	/** The stop key: every run of the list is stopped, and what waits behind its reply does not start. */
+	stopRuns(): void {
+		for (const { sessionId } of this.runs()) {
+			this.host.haltQueue?.(sessionId)
+			void this.stop(sessionId)
+		}
+	}
+
 	/**
 	 * Stops every unfinished reply that has used the computer, also one the run list leaves out, and lets
 	 * nothing waiting start in its place. Resolves once the engines have answered.

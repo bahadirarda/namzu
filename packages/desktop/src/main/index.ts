@@ -1645,7 +1645,13 @@ working.pill = new WorkingPill({
 	// The private panel and its local pointer already show the activity and target.
 	showDisplayGlow: (sessionId) => !operator.isComputerSession(sessionId),
 	runs: (runs) => {
+		const held = computerRuns.length > 0
 		computerRuns = runs
+		// The stop key is held while any run goes on, and let go as soon as none does.
+		if (held !== runs.length > 0) {
+			syncShortcuts()
+			working.bar?.refresh()
+		}
 		trayController.setStops(computerStopItems(runs, stopComputerRun))
 		refreshCommandMenu?.()
 	},
@@ -2132,7 +2138,10 @@ const shortcuts = new ShortcutController(
 			pendingEntries.addComputerUse()
 			deliverPending()
 		},
-		controlStop: () => working.bar?.stopAll(),
+		controlStop: () => {
+			working.bar?.stopAll()
+			working.pill?.stopRuns()
+		},
 	},
 )
 /** The Mac helper's place in the Dock: held from when the person opens computer use, until they quit
@@ -2177,9 +2186,11 @@ function holdHelperDock(): void {
 const macSystemShortcuts = new MacSystemShortcuts((asked) =>
 	readMacSystemShortcuts(asked, { env: { ...process.env, NAMZU_HOME: namzuHome() } }),
 )
-/** The bar has work or voice under way: only then is its stop key held. */
+/** The bar has work or voice under way. The stop key is held then, and while anything uses the computer. */
 let controlBarRunning = false
 function syncShortcuts(): void {
+	// A quit has let go of every key; what ends after it must not take one again.
+	if (quitting) return
 	const settings = settingsStore.get()
 	const mac = process.platform === 'darwin'
 	const controlBar = (mac && settings.controlBarShortcut) || ''
@@ -2189,7 +2200,7 @@ function syncShortcuts(): void {
 			quickEntry: settings.quickEntryShortcut,
 			voice: settings.voiceShortcut,
 			controlBar,
-			controlStop: controlBarRunning ? controlStop : '',
+			controlStop: controlBarRunning || computerRuns.length > 0 ? controlStop : '',
 		})
 	apply()
 	// What macOS uses itself is read once for each choice, and the keys are taken after that.
