@@ -21,6 +21,7 @@ import {
 	conversationFilesId,
 	splitScratchPath,
 } from '../shared/conversation-files.js'
+import { conversationThreadGlyph } from '../shared/conversation-status.js'
 import { applyOrdered, hasGap, rebase } from '../shared/event-order.js'
 import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
@@ -229,6 +230,7 @@ import {
 	TerminalIcon,
 	XIcon,
 } from './icons.js'
+import { useConversationsInView, useReportInView, useWindowCover } from './in-view.js'
 import { KeepAwakeItem } from './keep-awake.js'
 import { LineFeedback, type ReferenceJump } from './line-feedback.js'
 import {
@@ -6497,6 +6499,28 @@ export function App({
 		)
 		if (toast) notify(toast.message, { tone: toast.tone })
 	}, [setupOutcome, shownSetupNote, shownSetupAction, pal?.name])
+	// What a person can see of a conversation here, for the notices about ones they cannot.
+	const chatCovered =
+		newProjectOpen ||
+		palsPage ||
+		Boolean(activeTerminal) ||
+		railSection === 'customize' ||
+		railSection === 'scheduled' ||
+		railSection === 'projects' ||
+		(computerPage &&
+			(computerChat === 'hidden' || (computerChat === 'floating' && floatingChatMinimized)))
+	useReportInView(api, group.id, !chatCovered && sessionId ? sessionId : null)
+	useWindowCover(api, settingsOpen)
+	const conversationsInView = useConversationsInView()
+	const sidebarShown = mobile ? sideOpen : !sideCollapsed
+	// With the sidebar away no row can show its mark, so the button that brings it back does.
+	const waitingUnseen =
+		!sidebarShown &&
+		conversations.some((item) => {
+			if (item.palId || conversationsInView.has(item.id)) return false
+			const { kind } = conversationThreadGlyph(threads[item.id], false)
+			return kind === 'permission' || kind === 'question'
+		})
 	useEffect(() => {
 		if (focused)
 			onShellState({
@@ -10215,7 +10239,8 @@ export function App({
 								!historyLoading && navigationHistory.index < navigationHistory.entries.length - 1
 							}
 							onToggleSidebar={toggleSidebar}
-							sidebarExpanded={mobile ? sideOpen : !sideCollapsed}
+							sidebarExpanded={sidebarShown}
+							waitingUnseen={waitingUnseen}
 							onOpenProject={() => void act(openProject)}
 							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}

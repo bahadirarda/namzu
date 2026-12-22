@@ -186,6 +186,7 @@ import { FolderAccess } from './folder-access.js'
 import { createFolderHooksReader, inspectFolderWithHooks } from './folder-hooks.js'
 import { type FolderPickerKind, createFolderPicker } from './folder-picker.js'
 import { humanComputer } from './host-computer.js'
+import { ConversationsInView } from './in-view.js'
 import {
 	installerRolledBack,
 	readInstallerLogTail,
@@ -1128,7 +1129,18 @@ function countedForAttention(): string[] {
 	if (settings.notifyQuestion !== 'off') for (const id of waitingByKind.question) ids.add(id)
 	return [...ids]
 }
+/** What each window says it has on screen, and whether the person is looking at that window. */
+const conversationsShown = new ConversationsInView()
+function conversationInView(id: string): boolean {
+	return windows
+		.entries()
+		.some(
+			([windowId, window]) =>
+				!window.isDestroyed() && window.isFocused() && conversationsShown.shows(windowId, id),
+		)
+}
 const attention = new AttentionSignals({
+	inView: conversationInView,
 	platform: process.platform,
 	windows: () => windows.entries().map(([, window]) => window),
 	setBadgeCount: (count) => {
@@ -1211,6 +1223,7 @@ const notices = new SystemNotices({
 	supported: () => noticeHook || Notification.isSupported(),
 	windowFocused: () =>
 		windows.entries().some(([, window]) => !window.isDestroyed() && window.isFocused()),
+	inView: conversationInView,
 	show: (payload, onClick) => {
 		if (noticeHook) {
 			noticeLog.push({ ...payload })
@@ -3953,6 +3966,16 @@ function register(): void {
 		if (process.platform === 'win32' || process.platform === 'linux')
 			window.setTitleBarOverlay(windowCaptionColors(heardAppearance, scrim))
 	})
+	handleWindow('reportInView', ({ id }, paneId: unknown, conversationId: unknown) => {
+		if (typeof paneId !== 'string' || !paneId || paneId.length > 200) return
+		const shown =
+			typeof conversationId === 'string' && conversationId && conversationId.length <= 400
+				? conversationId
+				: null
+		if (!conversationsShown.report(id, paneId, shown)) return
+		attention.refresh()
+		notices.viewed()
+	})
 	handle('windowMenuModel', () => windowMenuModel(Menu.getApplicationMenu()))
 	handleWindow('runWindowMenuItem', ({ window }, id: unknown) => {
 		if (window.isDestroyed()) return
@@ -5207,6 +5230,10 @@ async function createWindow(
 		notices.focused()
 		bringBack.focused()
 	})
+	// A page loaded anew says again what it shows; one that is gone shows nothing.
+	const showsNothing = () => conversationsShown.forget(windowId)
+	window.webContents.on('did-navigate', showsNothing)
+	window.webContents.on('render-process-gone', showsNothing)
 	// Moving between two windows blurs one before the other focuses: look again once it has settled.
 	window.on('blur', () => attention.windowBlurred())
 	// A window behind another one recedes. The window's own events are used, so focus moving into the
@@ -5288,6 +5315,7 @@ async function createWindow(
 		browserPanes.delete(windowId)
 		paneWindows.delete(windowId)
 		releaseAwake((_sessionId, hold) => hold.windowId === windowId)
+		conversationsShown.forget(windowId)
 		windows.remove(windowId)
 		const timer = closeTimers.get(windowId)
 		if (timer) clearTimeout(timer)

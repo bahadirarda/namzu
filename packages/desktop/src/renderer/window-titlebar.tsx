@@ -49,6 +49,7 @@ export function WindowTitlebar({
 	canGoForward,
 	onToggleSidebar,
 	sidebarExpanded,
+	waitingUnseen = false,
 	onOpenProject,
 	onCreateProject,
 	onNewConversation,
@@ -62,6 +63,8 @@ export function WindowTitlebar({
 	canGoForward: boolean
 	onToggleSidebar: () => void
 	sidebarExpanded: boolean
+	/** A conversation in the hidden sidebar is waiting for the person. */
+	waitingUnseen?: boolean
 	onOpenProject: () => void
 	onCreateProject?: () => void
 	onNewConversation: () => void
@@ -74,6 +77,9 @@ export function WindowTitlebar({
 		typeof navigator !== 'undefined' && /Mac/.test(navigator.platform),
 		shortcuts,
 	)
+	const sidebarLabel = waitingUnseen
+		? 'Toggle sidebar, a conversation is waiting for you'
+		: 'Toggle sidebar'
 	const [chrome, setChrome] = useState<WindowChrome>(() => ({
 		platform: guessChromePlatform(typeof navigator === 'undefined' ? '' : navigator.platform),
 		height: 36,
@@ -134,13 +140,14 @@ export function WindowTitlebar({
 					variant="ghost-muted"
 					size="icon-sm"
 					className="window-titlebar-button"
-					aria-label="Toggle sidebar"
-					title={sidebarKeys ? `Toggle sidebar · ${sidebarKeys}` : 'Toggle sidebar'}
+					aria-label={sidebarLabel}
+					title={sidebarKeys ? `${sidebarLabel} · ${sidebarKeys}` : sidebarLabel}
 					aria-controls="namzu-sidebar"
 					aria-expanded={sidebarExpanded}
 					onClick={onToggleSidebar}
 				>
 					<PanelLeftIcon aria-hidden="true" />
+					{waitingUnseen && <span className="window-titlebar-waiting" aria-hidden="true" />}
 				</Button>
 				<Button
 					variant="ghost-muted"

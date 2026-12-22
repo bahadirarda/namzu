@@ -22,14 +22,20 @@ export interface AttentionHost {
 	defer?(run: () => void): () => void
 	/** Read on every change: the setting can change while the app runs. */
 	enabled(): boolean
+	/**
+	 * A focused window has this conversation on screen. A host that cannot tell is left with the
+	 * window's focus alone.
+	 */
+	inView?(conversationId: string): boolean
 }
 
 /**
  * Tells the person, from outside the window, that a conversation is waiting for them: a count on
- * the app icon and one flash of the taskbar or dock. It signals only while no window is focused,
- * flashes only on the change from nothing needing the person to something, and lets go as soon as a
- * window is focused, nothing needs the person, or the setting is turned off. A system notification
- * is a separate path (`system-notices.ts`), with its own settings.
+ * the app icon and one flash of the taskbar or dock. The count is of the waiting conversations they
+ * cannot see: all of them while no window is focused, and those not on screen while one is. It
+ * flashes only while no window is focused, on the change from nothing needing the person to
+ * something, and lets go when nothing unseen needs them or the setting is turned off. A system
+ * notification is a separate path (`system-notices.ts`), with its own settings.
  */
 export class AttentionSignals {
 	private ids: readonly string[] = []
@@ -65,18 +71,25 @@ export class AttentionSignals {
 			})()
 	}
 
-	/** A window gained or lost focus, appeared, or the setting changed: apply the held state again. */
+	/**
+	 * A window gained or lost focus, appeared, what it shows changed, or the setting changed: apply
+	 * the held state again.
+	 */
 	refresh(): void {
-		const count = this.ids.length
 		const focused = this.host
 			.windows()
 			.some((window) => !window.isDestroyed() && window.isFocused())
-		if (!this.host.enabled() || count === 0 || focused) {
+		const count = focused
+			? this.ids.filter((id) => !(this.host.inView?.(id) ?? true)).length
+			: this.ids.length
+		if (!this.host.enabled() || count === 0) {
 			this.clear()
 			return
 		}
 		if (count !== this.shownCount || this.hasUnstampedWindow()) this.show(count)
-		if (!this.signalled) {
+		// The person is here: the count is enough, and a flash still going stops.
+		if (focused) this.stopFlash()
+		else if (!this.signalled) {
 			this.signalled = true
 			this.flash()
 		}
@@ -85,6 +98,10 @@ export class AttentionSignals {
 	/** Lets go of everything shown. Safe to call when nothing is. */
 	clear(): void {
 		if (this.shownCount > 0) this.show(0)
+		this.stopFlash()
+	}
+
+	private stopFlash(): void {
 		if (!this.signalled) return
 		this.signalled = false
 		if (this.host.platform === 'win32') for (const window of this.live()) window.flashFrame(false)

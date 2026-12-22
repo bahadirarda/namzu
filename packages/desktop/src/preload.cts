@@ -280,6 +280,7 @@ const api: DesktopApi = {
 	diagnostics: () => invoke('diagnostics'),
 	windowChrome: () => invoke('windowChrome'),
 	setComputerKeyboardCapture: (enabled) => invoke('setComputerKeyboardCapture', enabled),
+	reportInView: (paneId, conversationId) => invoke('reportInView', paneId, conversationId),
 	setWindowAppearance: (appearance) => invoke('setWindowAppearance', appearance),
 	setWindowScrim: (strength) => invoke('setWindowScrim', strength),
 	windowMenuModel: () => invoke('windowMenuModel'),

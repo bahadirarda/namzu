@@ -26,6 +26,11 @@ export interface NoticeHost {
 	supported(): boolean
 	/** Some Namzu window has focus. */
 	windowFocused(): boolean
+	/**
+	 * A focused window has this conversation on screen. A host that cannot tell is left with the
+	 * window's focus alone.
+	 */
+	inView?(conversationId: string): boolean
 	/** Shows one notification; `onClick` runs when the person clicks it. */
 	show(payload: NoticePayload, onClick: () => void): { close(): void } | undefined
 	now(): number
@@ -87,12 +92,14 @@ const FALLBACK_TITLE = 'Namzu'
 
 /**
  * A system notification for the three moments that matter while the person is somewhere else: a
- * conversation needs an answer, a turn finished, a turn stopped with an error. It shows only while
- * no Namzu window is focused, says the project's name and one fixed sentence, except that one
+ * conversation needs an answer, a turn finished, a turn stopped with an error. A request for an
+ * answer is held back only while its own conversation is on screen in a focused window, so one that
+ * waits behind another conversation says so. News of a finished or failed turn shows only while no
+ * Namzu window is focused. It says the project's name and one fixed sentence, except that one
  * finished reply says its first {@link PREVIEW_CHARS} characters in the sentence's place (never a
  * file name, a command or a tool's output; a turn that ended with no reply text keeps the sentence),
  * shows a conversation at most once per
- * kind until the person comes back, and folds events that arrive close together into one. It uses
+ * kind (for a request: once until it is answered; otherwise until the person comes back), and folds events that arrive close together into one. It uses
  * the platform's own notification, so the system's do-not-disturb applies. Pure: no Electron, no
  * real clock; the host is injected.
  */
@@ -106,7 +113,8 @@ export class SystemNotices {
 	private batch = new Map<NoticeKind, string[]>()
 	private cancelFold: (() => void) | undefined
 	private shown = new Set<string>()
-	private open: { close(): void }[] = []
+	/** Notifications on screen; `stands` says whether one still tells the person something. */
+	private open: { notice: { close(): void }; stands: () => boolean }[] = []
 
 	constructor(private readonly host: NoticeHost) {}
 
@@ -130,6 +138,10 @@ export class SystemNotices {
 			if (!beforePermission.has(id) && settings.permission === 'banner') this.raise('needs-you', id)
 		for (const id of this.waitingQuestion)
 			if (!beforeQuestion.has(id) && settings.question === 'banner') this.raise('needs-you', id)
+		// An answered request is over: the next one from that conversation is news again.
+		for (const id of new Set([...beforePermission, ...beforeQuestion]))
+			if (!this.waits(id)) this.shown.delete(`needs-you:${id}`)
+		this.viewed()
 	}
 
 	/** A turn began; the clock starts for the "finished" threshold. */
@@ -186,7 +198,11 @@ export class SystemNotices {
 				: notice.kind === 'failed'
 					? settings.failed
 					: settings.finished
-		if (level !== 'banner' || !this.host.supported() || this.host.windowFocused()) return
+		// A run that asks is held back only while its conversation is on screen.
+		const sessionId = notice.sessionId
+		const present = (): boolean =>
+			notice.kind === 'needs-you' && sessionId ? this.inView(sessionId) : this.host.windowFocused()
+		if (level !== 'banner' || !this.host.supported() || present()) return
 		const key = `scheduled:${notice.key}`
 		if (this.shown.has(key)) return
 		this.shown.add(key)
@@ -197,7 +213,11 @@ export class SystemNotices {
 					? this.host.open(notice.sessionId)
 					: this.host.open('', ...(notice.task ? [notice.task] : [])),
 		)
-		if (shown) this.open.push(shown)
+		if (shown)
+			this.open.push({
+				notice: shown,
+				stands: () => (sessionId ? !this.inView(sessionId) : !this.host.windowFocused()),
+			})
 	}
 
 	/** A conversation is gone: it keeps nothing here. */
@@ -208,17 +228,51 @@ export class SystemNotices {
 		this.previews.delete(id)
 		for (const kind of Object.keys(NOTICE_SENTENCES) as NoticeKind[])
 			this.shown.delete(`${kind}:${id}`)
+		this.viewed()
 	}
 
-	/** A window gained focus: whatever was waiting to be shown or was shown is moot. */
+	/**
+	 * A window gained focus: the person is back, so news of finished and failed turns waiting to be
+	 * shown is moot and may be told again next time. A request for an answer stays until its own
+	 * conversation is on screen or it is answered.
+	 */
 	focused(): void {
-		this.cancelFold?.()
-		this.cancelFold = undefined
-		this.batch.clear()
+		this.batch.delete('finished')
+		this.batch.delete('failed')
 		this.previews.clear()
-		this.shown.clear()
-		const open = this.open.splice(0)
-		for (const notice of open) notice.close()
+		for (const key of this.shown)
+			if (!key.startsWith('needs-you:') || !this.waits(key.slice('needs-you:'.length)))
+				this.shown.delete(key)
+		this.viewed()
+	}
+
+	/** What the windows show changed: close only what is now on screen or no longer asks. */
+	viewed(): void {
+		// A request seen while its notice was still waiting to be shown needs none.
+		const queued = this.batch.get('needs-you')
+		if (queued)
+			this.batch.set(
+				'needs-you',
+				queued.filter((id) => this.news('needs-you', id)),
+			)
+		this.open = this.open.filter((entry) => {
+			if (entry.stands()) return true
+			entry.notice.close()
+			return false
+		})
+	}
+
+	private waits(id: string): boolean {
+		return this.waitingPermission.has(id) || this.waitingQuestion.has(id)
+	}
+
+	private inView(id: string): boolean {
+		return this.host.inView?.(id) ?? this.host.windowFocused()
+	}
+
+	/** Whether there is still a reason to tell the person this. */
+	private news(kind: NoticeKind, id: string): boolean {
+		return kind === 'needs-you' ? this.waits(id) && !this.inView(id) : !this.host.windowFocused()
 	}
 
 	private enabled(kind: NoticeKind): boolean {
@@ -230,7 +284,8 @@ export class SystemNotices {
 	}
 
 	private raise(kind: NoticeKind, id: string): void {
-		if (!this.host.supported() || !this.enabled(kind) || this.host.windowFocused()) return
+		if (!this.host.supported() || !this.enabled(kind)) return
+		if (kind === 'needs-you' ? this.inView(id) : this.host.windowFocused()) return
 		const key = `${kind}:${id}`
 		if (this.shown.has(key)) return
 		const ids = this.batch.get(kind) ?? []
@@ -245,10 +300,10 @@ export class SystemNotices {
 		this.cancelFold = undefined
 		const batch = [...this.batch.entries()]
 		this.batch.clear()
-		// The person may have come back while the events were folding.
-		if (this.host.windowFocused()) return
 		const silent = !this.host.settings().sound
-		for (const [kind, ids] of batch) {
+		for (const [kind, queued] of batch) {
+			// The person may have come back, looked or answered while the events were folding.
+			const ids = queued.filter((id) => this.news(kind, id))
 			for (const id of ids) this.shown.add(`${kind}:${id}`)
 			const first = ids[0]
 			if (first === undefined) continue
@@ -263,8 +318,16 @@ export class SystemNotices {
 					: GROUP_SENTENCES[kind](ids.length),
 				silent,
 			}
-			const notice = this.host.show(payload, () => this.host.open(first))
-			if (notice) this.open.push(notice)
+			// A click goes to one that still has something to say.
+			const notice = this.host.show(payload, () =>
+				this.host.open(ids.find((id) => this.news(kind, id)) ?? first),
+			)
+			if (notice)
+				this.open.push({
+					notice,
+					stands: () =>
+						ids.some((id) => (kind === 'needs-you' ? this.news(kind, id) : !this.inView(id))),
+				})
 		}
 		this.previews.clear()
 	}

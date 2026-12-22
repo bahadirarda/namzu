@@ -1728,6 +1728,8 @@ export interface DesktopApi {
 	/** Native diagnostic paths and storage status; never journal or raw error payloads. */
 	diagnostics?(): Promise<DesktopDiagnosticsView>
 	setComputerKeyboardCapture?(enabled: boolean): Promise<void>
+	/** What one pane has on screen, so a conversation that waits unseen says so. */
+	reportInView?(paneId: string, conversationId: string | null): Promise<void>
 	/** Saved preferences main acts on; changes arrive as `settings` events. */
 	settings?(): Promise<DesktopSettings>
 	setSettings?(patch: Partial<DesktopSettings>, token?: string): Promise<SettingsChangeResult>
