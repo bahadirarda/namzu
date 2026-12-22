@@ -260,6 +260,7 @@ import type {
 	PermissionResponse,
 	PermissionView,
 	PluginInventoryView,
+	ProjectBranchView,
 	ProjectChangeFile,
 	ProjectChangesView,
 	ProjectCompareReply,
@@ -733,6 +734,48 @@ export function checkedProjectChanges(value: unknown): ProjectChangesView | null
 
 /** One control-character filter for titles and git strings: C0, DEL and C1. */
 /** A provider status answer that lists no provider at all. */
+/** The host's branch and pull request, with nothing in it the window cannot vouch for. */
+function readBranchPr(value: unknown): ProjectBranchView | null {
+	const answer = (value ?? {}) as { pr?: unknown; branch?: unknown; unread?: unknown }
+	const branch =
+		typeof answer.branch === 'string' && answer.branch.length <= 255
+			? withoutControls(answer.branch)
+			: ''
+	const pr = readPr(answer.pr)
+	if (!branch && !pr) return null
+	return {
+		...(branch ? { branch } : {}),
+		...(pr ? { pr } : {}),
+		...(answer.unread === true ? { unread: true as const } : {}),
+	}
+}
+
+function readPr(value: unknown): ProjectPrView | undefined {
+	if (!value || typeof value !== 'object') return undefined
+	const { number, url, review, checks, conflicting } = value as Record<string, unknown>
+	if (
+		typeof number !== 'number' ||
+		!Number.isSafeInteger(number) ||
+		number <= 0 ||
+		typeof url !== 'string' ||
+		url.length > 2048 ||
+		!/^https:\/\/[^\s]+$/.test(url) ||
+		typeof review !== 'string' ||
+		!['approved', 'changes', 'pending', 'merged', 'draft'].includes(review)
+	)
+		return undefined
+	const known = ['none', 'pending', 'passing', 'failing', 'outdated'].find(
+		(word) => word === checks,
+	)
+	return {
+		number,
+		url,
+		review: review as ProjectPrView['review'],
+		...(known ? { checks: known as NonNullable<ProjectPrView['checks']> } : {}),
+		...(conflicting === true ? { conflicting: true as const } : {}),
+	}
+}
+
 function isEmptyProviderList(value: unknown): boolean {
 	const available = (value as { available?: unknown } | null)?.available
 	return Array.isArray(available) && available.length === 0
@@ -7062,7 +7105,7 @@ export class Operator {
 			this.recentSearchRows.delete(this.recentSearchRows.keys().next().value as string)
 		return hits
 	}
-	async projectPr(projectId: string): Promise<ProjectPrView | null> {
+	async projectPr(projectId: string): Promise<ProjectBranchView | null> {
 		const project = this.project(projectId)
 		if (!project.view.trusted || project.view.palId || !project.client.supportsProjectPr())
 			return null
@@ -7074,21 +7117,7 @@ export class Operator {
 			return null
 		}
 		if (this.projects.get(projectId) !== project || project.client !== client) return null
-		const pr = (result as { pr?: unknown } | null)?.pr
-		if (!pr || typeof pr !== 'object') return null
-		const { number, url, review } = pr as Record<string, unknown>
-		if (
-			typeof number !== 'number' ||
-			!Number.isSafeInteger(number) ||
-			number <= 0 ||
-			typeof url !== 'string' ||
-			url.length > 2048 ||
-			!/^https:\/\/[^\s]+$/.test(url) ||
-			typeof review !== 'string' ||
-			!['approved', 'changes', 'pending', 'merged', 'draft'].includes(review)
-		)
-			return null
-		return { number, url, review: review as ProjectPrView['review'] }
+		return readBranchPr(result)
 	}
 	/** Working-tree changes from the host's git reader; null when there is nothing to review. */
 	async projectChanges(projectId: string): Promise<ProjectChangesView | null> {

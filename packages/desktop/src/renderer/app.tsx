@@ -2268,7 +2268,9 @@ export function App({
 		? ({ state: 'unavailable' } as const)
 		: freshBackgroundWorkStatus(backgroundWork[sessionId])
 	const needsAttention = sessionWork.state === 'known' && sessionWork.needsAttention
-	const pullRequest = usePullRequest(api, !pal && !externalHarness ? project?.id : undefined, {
+	// A chat without a project has no branch of its own to name.
+	const branchProject = !pal && !externalHarness && !project?.isChat ? project?.id : undefined
+	const pullRequest = usePullRequest(api, branchProject, {
 		enabled: Boolean(project?.trusted) && project?.status === 'ready',
 		running: thread.running,
 	})
@@ -11777,9 +11779,11 @@ export function App({
 								pullRequest={
 									pullRequest
 										? {
-												pr: pullRequest,
-												onOpen: () =>
-													void act(() => api.openExternal?.(pullRequest.url) ?? Promise.resolve()),
+												...pullRequest,
+												onOpen: () => {
+													const url = pullRequest.pr?.url
+													if (url) void act(() => api.openExternal?.(url) ?? Promise.resolve())
+												},
 											}
 										: undefined
 								}

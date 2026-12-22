@@ -728,7 +728,63 @@
 	text-align: center;
 }
 
-/* Quiet footer indicators beside the mode: the branch's pull request. */
+/* Quiet footer indicators beside the mode: the branch and its pull request. */
+.composer-branch {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	min-width: 0;
+}
+.composer-branch-name {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	padding-inline: var(--row-control-padding);
+	color: var(--muted-foreground);
+}
+.composer-branch-name > svg {
+	flex: none;
+	width: 12px;
+	height: 12px;
+}
+.composer-branch-text {
+	max-width: 160px;
+	min-width: 6ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.composer-pr,
+.composer-pr-fix {
+	flex: none;
+}
+.composer-pr-checks {
+	color: var(--muted-foreground);
+}
+.composer-pr-checks::before {
+	content: "·";
+	margin-inline-end: 4px;
+	color: var(--muted-foreground);
+}
+.composer-pr-checks[data-tone="failed"] {
+	color: var(--ansi-red);
+}
+.composer-pr-checks[data-tone="waiting"] {
+	color: var(--ansi-yellow);
+}
+.composer-pr-checks[data-tone="passed"] {
+	color: var(--ansi-green);
+}
+/* A narrow box keeps the number and what is wrong; the branch name gives way to them. */
+@container composer-row (max-width: 520px) {
+	.composer-branch:has(.composer-pr) .composer-branch-name {
+		display: none;
+	}
+	.composer-branch-text {
+		max-width: 96px;
+	}
+}
 .composer-footer-chip {
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);

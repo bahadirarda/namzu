@@ -157,7 +157,7 @@ import { type ProjectGitState, capMarkdown, createProjectGit } from './desktop-h
 import { createDesktopMcpActions } from './desktop-host-mcp.js'
 import { createMemoryHost } from './desktop-host-memory.js'
 import { createDesktopPluginActions } from './desktop-host-plugins.js'
-import { projectPr } from './desktop-host-pr.js'
+import { projectBranchPr } from './desktop-host-pr.js'
 import { createDesktopScheduleActions } from './desktop-host-schedule-actions.js'
 import { createDesktopScheduleAsk } from './desktop-host-schedule-ask.js'
 import { createDesktopScheduleEdit } from './desktop-host-schedule-edit.js'
@@ -3207,7 +3207,7 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid project pull request request.')
 			// gh runs git, and repository config can execute code in a folder nobody trusted.
 			if (!isTrusted(cwd)) return { pr: null }
-			return { pr: await projectPr(cwd) }
+			return projectBranchPr(cwd)
 		},
 		'namzu/project/changes': async (params: Record<string, unknown> = {}) => {
 			if (

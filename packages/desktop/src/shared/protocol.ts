@@ -540,6 +540,17 @@ export interface ProjectPrView {
 	number: number
 	url: string
 	review: 'approved' | 'changes' | 'pending' | 'merged' | 'draft'
+	/** `outdated`: they ran on another commit than the one checked out. Absent when not known. */
+	checks?: 'none' | 'pending' | 'passing' | 'failing' | 'outdated'
+	/** It cannot be merged into its base branch as it stands. */
+	conflicting?: true
+}
+/** The branch a project folder has checked out, and that branch's pull request. */
+export interface ProjectBranchView {
+	branch?: string
+	pr?: ProjectPrView
+	/** The last look could not reach GitHub; a `pr` here is an earlier answer. */
+	unread?: true
 }
 /** Where a tool server is defined. */
 export type McpServerOrigin = 'your-config' | 'this-project' | 'project-file' | 'plugin'
@@ -2352,8 +2363,8 @@ export interface DesktopApi {
 	): Promise<McpServersView | null>
 	/** Conversations whose text matches, from every ready project, with a short excerpt each. */
 	searchConversations?(query: string): Promise<ConversationSearchHit[]>
-	/** The pull request of the project's branch through `gh`; null without one, or without `gh`. */
-	projectPr?(projectId: string): Promise<ProjectPrView | null>
+	/** The project's branch and its pull request through `gh`; null when there is neither to show. */
+	projectPr?(projectId: string): Promise<ProjectBranchView | null>
 	/** Remove a conversation from active lists; its durable journal remains readable. */
 	removeConversation?(
 		sessionId: string,
