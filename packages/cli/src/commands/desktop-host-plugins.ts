@@ -63,6 +63,10 @@ import {
 	planInstalledPlugins,
 	readLayers,
 } from '../integrations/plugins/installed-source.js'
+import {
+	INSTALLED_PLUGINS_NOTICE,
+	NO_PLUGINS_INSTALLED_NOTICE,
+} from '../integrations/plugins/inventory.js'
 import { readPluginManifestDetails } from '../integrations/plugins/manifest-details.js'
 import {
 	type Catalog,
@@ -1724,7 +1728,16 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 				})
 			}
 		}
-		return { ...view, plugins: [...view.plugins, ...(rows as unknown as T['plugins'])] }
+		// The listing's note was written from the rows it found itself. With these added beside them it
+		// must not say that there are none, and it says what a listed row with no conversation means.
+		const fits =
+			view.live !== true &&
+			(view.notice === undefined || view.notice === NO_PLUGINS_INSTALLED_NOTICE)
+		return {
+			...view,
+			...(fits ? { notice: INSTALLED_PLUGINS_NOTICE } : {}),
+			plugins: [...view.plugins, ...(rows as unknown as T['plugins'])],
+		}
 	}
 
 	return { methods, enrichList, withInstalled, stages, plans, ops, prune }
