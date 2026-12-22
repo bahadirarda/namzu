@@ -216,12 +216,15 @@ export function useAttachments(
 			})
 			return found
 		},
-		/** A copy of a file the draft names by path, which the chip for it then gives way to. */
+		/** A copy of a file the draft names by path; it throws when nothing was added. */
 		copy: (path: string) =>
-			change(
-				owner,
-				async () => (await api.attachFileCopy?.(owner, path)) ?? api.attachments(owner),
-			),
+			change(owner, async () => {
+				const known = new Set((scope.values[owner] ?? []).map((file) => file.id))
+				const files = (await api.attachFileCopy?.(owner, path)) ?? []
+				if (!files.some((file) => !known.has(file.id)))
+					throw new Error('The copy wasn’t added because this message is full.')
+				return files
+			}),
 		remove: (id: string) =>
 			change(owner, async () => {
 				await api.removeAttachment(owner, id)
