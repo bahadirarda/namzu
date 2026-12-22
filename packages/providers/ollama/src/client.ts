@@ -394,11 +394,29 @@ export class OllamaProvider implements LLMProvider {
 		// was cut by the connection.
 		let finished = false
 		let callCount = 0
+		// A thinking model's reasoning, one block per unbroken stretch of it.
+		let thinkingBlock = 0
+		let thinkingOpen = false
 
 		try {
 			for await (const chunk of stream) {
 				signal?.throwIfAborted()
 				const content = chunk.message?.content
+				const thought = chunk.message?.thinking
+				if (thought) {
+					thinkingOpen = true
+					yield {
+						id,
+						delta: { reasoning: { index: thinkingBlock, type: 'thinking', text: thought } },
+					}
+				}
+				if (thinkingOpen && (content || chunk.message?.tool_calls?.length || chunk.done)) {
+					thinkingOpen = false
+					yield {
+						id,
+						delta: { reasoning: { index: thinkingBlock++, type: 'thinking', done: true } },
+					}
+				}
 				if (content && content.length > 0) {
 					yield {
 						id,

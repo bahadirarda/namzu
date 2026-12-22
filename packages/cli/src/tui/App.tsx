@@ -3072,6 +3072,8 @@ function AppBody({
 	 * than as silence. Cleared by the first text or tool call that follows.
 	 */
 	const [thinking, setThinking] = useState<string | null>(null)
+	// Counted up when the reasoning on screen is thrown away, not merely over.
+	const [thinkingEpoch, setThinkingEpoch] = useState(0)
 	// Why the reply is quiet while the provider is being waited on or retried.
 	const [providerWaitNotice, setProviderWaitNotice] = useState<ProviderWaitNotice | null>(null)
 	const providerWaitNoticeRef = useRef<ProviderWaitNotice | null>(null)
@@ -5214,6 +5216,16 @@ function AppBody({
 	 * draw it above that row; no other view shows it.
 	 */
 	const thinkingForNextRowRef = useRef('')
+	/** Forgets reasoning: the live line, `thought for`, and what the next row would take. */
+	const discardThinking = useCallback(() => {
+		thinkingForNextRowRef.current = ''
+		setThinking(null)
+		setThinkingEpoch((epoch) => epoch + 1)
+	}, [])
+	// Reasoning belongs to a reply that is running: none of it outlives one.
+	useEffect(() => {
+		if (state === 'idle') setThinking(null)
+	}, [state])
 	// Who is answering, read when a reply begins: the detailed transcript names it on each reply.
 	const replyModelRef = useRef<string | null>(null)
 	replyModelRef.current = session?.modelSummary ?? null
@@ -10236,7 +10248,7 @@ function AppBody({
 			replyCutOffRef.current = false
 			movedAsideRef.current.clear()
 			setState('thinking')
-			thinkingForNextRowRef.current = ''
+			discardThinking()
 			const st: StreamState = {
 				assistantId: null,
 				text: '',
@@ -10356,6 +10368,7 @@ function AppBody({
 			activeSkills,
 			advanceQueueContinuation,
 			detected,
+			discardThinking,
 			finalizeMessage,
 			flushStream,
 			handleAutoModeLimit,
@@ -13673,6 +13686,7 @@ function AppBody({
 				st.text = st.text.slice(0, st.messageTextStart ?? st.text.length)
 				st.streamedChars = 0
 				setTurnTokens(st.reportedOutputTokens ?? 0)
+				discardThinking()
 				const abandoned = st.assistantId
 				st.assistantId = null
 				// Parts of it already printed cannot be taken back: that reply stays as
@@ -13760,6 +13774,10 @@ function AppBody({
 			}
 			if (event.kind === 'delta' || event.kind === 'reasoning') {
 				st.streamedChars = (st.streamedChars ?? 0) + event.text.length
+				noteTokens()
+			} else if (event.kind === 'stream-progress' && event.chars > 0) {
+				// A tool call being written counts like any other output.
+				st.streamedChars = (st.streamedChars ?? 0) + event.chars
 				noteTokens()
 			} else if (event.kind === 'usage' && event.outputTokens !== undefined) {
 				st.reportedOutputTokens = event.outputTokens
@@ -14091,8 +14109,15 @@ function AppBody({
 							: {}),
 					})
 					break
+				case 'stream-progress':
+					// Arguments being written, or the message finished: thinking is over.
+					setThinking(null)
+					break
 				case 'reasoning': {
-					if (event.done) break
+					if (event.done) {
+						setThinking(null)
+						break
+					}
 					thinkingForNextRowRef.current += event.text
 					setState('thinking')
 					// The last line only, bounded: a screen-wide row that changes as
@@ -14906,7 +14931,7 @@ function AppBody({
 			turnTokensTimer.current = undefined
 			setTurnTokens(0)
 			turnTokensShownAt.current = 0
-			thinkingForNextRowRef.current = ''
+			discardThinking()
 			const st: StreamState = {
 				assistantId: null,
 				startedAt: Date.now(),
@@ -23388,6 +23413,7 @@ function AppBody({
 										scheduleReviewPrompt === null
 									}
 									thinking={thinking}
+									thinkingEpoch={thinkingEpoch}
 									{...(spinnerTip ? { tip: spinnerTip } : {})}
 									{...(nextPlanned && !planInRegion ? { nextTask: nextTaskLine(nextPlanned) } : {})}
 									{...(planInRegion ? { plan: liveTasks, planOpen: checklistOpen } : {})}

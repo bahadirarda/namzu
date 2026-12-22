@@ -982,6 +982,18 @@ export type AgentEvent =
 			readonly text: string
 			readonly done?: boolean
 	  }
+	/**
+	 * The reply is moving without putting anything on the screen: `chars` of a
+	 * tool call's arguments arrived, or (`ended`) the model's message is
+	 * complete. For the terminal's token figure and reasoning row only;
+	 * `exec --json` leaves it out.
+	 */
+	| {
+			readonly kind: 'stream-progress'
+			readonly turnId?: string
+			readonly chars: number
+			readonly ended?: true
+	  }
 	| {
 			readonly kind: 'usage'
 			/** The session and turn this spend belongs to. */
@@ -11046,6 +11058,8 @@ function constructBareProvider(
 					baseURL,
 					model,
 					...(promptCacheTtl() ? { promptCacheTtl: promptCacheTtl() } : {}),
+					// A long file being written is seen arriving, not held back.
+					eagerToolInputStreaming: true,
 				}).provider
 			}
 			const token = det?.apiKey ?? ''
@@ -11097,6 +11111,8 @@ function constructBareProvider(
 				baseURL: det.baseUrl,
 				model,
 				maxRetries: 0,
+				// Reasoning is shown even where no effort was chosen.
+				reasoningSummary: 'auto',
 			})
 			return provider
 		}
@@ -12700,6 +12716,10 @@ export function toAgentEvent(
 			return { kind: 'reasoning', text: event.text }
 		case 'reasoning_completed':
 			return { kind: 'reasoning', text: '', done: true }
+		case 'tool_input_delta':
+			return { kind: 'stream-progress', turnId: event.turnId, chars: event.partialJson.length }
+		case 'message_completed':
+			return { kind: 'stream-progress', turnId: event.turnId, chars: 0, ended: true }
 		case 'tool_executing':
 			return {
 				kind: 'tool-start',

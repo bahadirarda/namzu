@@ -74,6 +74,8 @@ export interface LiveActivityProps {
 	 * provider gave no readable text" and still earns the row.
 	 */
 	readonly thinking?: string | null
+	/** Counted up when the reasoning was thrown away (a new attempt, a new turn). */
+	readonly thinkingEpoch?: number
 	/**
 	 * Output tokens this turn has produced so far, as `↓ 1.1k tokens`. The
 	 * provider's own count once it has reported one, plus an estimate of what
@@ -139,6 +141,7 @@ export function LiveActivity({
 	compacting = false,
 	animate = true,
 	thinking = null,
+	thinkingEpoch,
 	tokens,
 	waitingForYou = false,
 	waitNotice = null,
@@ -194,7 +197,11 @@ export function LiveActivity({
 	if (!active) tokenRef.current = { tokens: 0, at: 0 }
 	else if ((tokens ?? 0) !== tokenRef.current.tokens)
 		tokenRef.current = { tokens: tokens ?? 0, at: Date.now() }
-	const thinkingRow = useThinkingRow(thinking !== null && activeTools.length === 0, active)
+	const thinkingRow = useThinkingRow(
+		thinking !== null && activeTools.length === 0,
+		active,
+		thinkingEpoch,
+	)
 	const { frame: tick } = useAnimation({
 		isActive: active && motion && !waitingForYou,
 		interval: 120,

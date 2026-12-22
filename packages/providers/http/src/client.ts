@@ -850,6 +850,10 @@ export class HttpProvider implements LLMProvider {
 		// means the connection cut the response.
 		let finished = false
 		const toolEnds = new ToolCallEnds()
+		// Reasoning a compatible server streams beside the reply, one block per
+		// unbroken stretch of it.
+		let reasoningBlock = 0
+		let reasoningOpen = false
 
 		try {
 			while (true) {
@@ -909,6 +913,8 @@ export class HttpProvider implements LLMProvider {
 						choices: Array<{
 							delta: {
 								content?: string
+								reasoning_content?: unknown
+								reasoning?: unknown
 								tool_calls?: Array<{
 									index: number
 									id?: string
@@ -936,6 +942,27 @@ export class HttpProvider implements LLMProvider {
 						function: tc.function,
 					}))
 					const mapped = mapOpenAIFinish(choice.finish_reason)
+					// The two field names servers use; only text is reasoning.
+					const thought = choice.delta.reasoning_content ?? choice.delta.reasoning
+					if (typeof thought === 'string' && thought) {
+						reasoningOpen = true
+						yield {
+							id: obj.id ?? '',
+							delta: {
+								reasoning: { index: reasoningBlock, type: 'thinking', text: thought },
+							},
+						}
+					}
+					if (
+						reasoningOpen &&
+						(choice.delta.content || toolCalls?.length || choice.finish_reason)
+					) {
+						reasoningOpen = false
+						yield {
+							id: obj.id ?? '',
+							delta: { reasoning: { index: reasoningBlock++, type: 'thinking', done: true } },
+						}
+					}
 					yield {
 						id: obj.id ?? '',
 						delta: { content: choice.delta.content, toolCalls },
