@@ -207,7 +207,14 @@ import type {
 } from '../shared/project-archive-chats-protocol.js'
 import { projectChatNeedsName, projectChatTitle } from '../shared/project-chat.js'
 import { overviewOpensWithTurn } from '../shared/project-threads.js'
-import { type ThreadState, applyEvent, emptyThread, threadPhase } from '../shared/projection.js'
+import {
+	FAST_MODEL_CARD_ID,
+	type ThreadState,
+	applyEvent,
+	emptyThread,
+	isHostCard,
+	threadPhase,
+} from '../shared/projection.js'
 import {
 	PROMPT_SUGGESTION_EXCERPT_CHARS,
 	PROMPT_SUGGESTION_METHOD,
@@ -549,6 +556,8 @@ interface ConversationRecord {
 	/** Set only by the confirmed desktop preference and an acknowledged ephemeral session. */
 	computerFullAccess?: true
 	computerClosing?: Promise<void>
+	/** A suggestion that arrived during a turn, to be shown once that turn is over. */
+	afterTurn?: () => void
 	/** The words of the first message the title was made from; a title still equal to it is replaceable. */
 	promptTitle?: string
 	/** Stable UI ownership is separate from a replaceable, never-started runtime session. */
@@ -10619,6 +10628,7 @@ export class Operator {
 			const settlement = Symbol('retry settlement')
 			session.turn.endTurn(settlement, session.projection.stopReason)
 			this.emit({ kind: 'permission-cleared', sessionId: session.view.id })
+			this.showAfterTurn(session)
 			try {
 				await this.refreshRetry(session)
 			} catch {
@@ -11414,6 +11424,7 @@ export class Operator {
 			const settlement = Symbol('prompt settlement')
 			session.turn.endTurn(settlement, session.projection.stopReason)
 			this.emit({ kind: 'permission-cleared', sessionId: session.view.id })
+			this.showAfterTurn(session)
 			// The reads are independent of each other, so the conversation waits for the slowest of
 			// them rather than their sum, and one that fails cannot keep it from being released.
 			if (!session.computerSession)
@@ -11804,6 +11815,11 @@ export class Operator {
 	 * as a card. One this window cannot show (no such conversation, a Pal's, not running) is told
 	 * unanswered at once, so the turn is not held for a card nobody will see.
 	 */
+	private showAfterTurn(session: Conversation): void {
+		const show = session.afterTurn
+		session.afterTurn = undefined
+		show?.()
+	}
 	private openQuestion(project: Project, params: unknown): void {
 		const notice = readQuestionNotice(params)
 		if (!notice) {
@@ -11821,7 +11837,7 @@ export class Operator {
 			return
 		}
 		const session = this.runtimeSession(project, notice.sessionId)
-		const host = notice.questions[0]?.id === 'project-mcp-approval'
+		const host = isHostCard({ question: { questions: notice.questions } })
 		if (
 			!session ||
 			session.view.projectId !== project.view.id ||
@@ -11837,6 +11853,14 @@ export class Operator {
 					8_000,
 				)
 				.catch(() => {})
+			return
+		}
+		if (notice.questions[0]?.id === FAST_MODEL_CARD_ID && session.running) {
+			// Shown when the turn is over, which would otherwise take the card away with its own.
+			const { client } = project
+			session.afterTurn = () => {
+				if (project.client === client) this.openQuestion(project, params)
+			}
 			return
 		}
 		const id = randomUUID()

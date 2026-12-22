@@ -26,7 +26,7 @@ import {
 	createCrossProviderDisclosure,
 	createFastModelOffer,
 	fastModelUnusableNotice,
-	withFirstUseOffer,
+	notingUse,
 } from '../integrations/computer-use/operator.js'
 import {
 	type PanelEvidence,
@@ -1412,6 +1412,11 @@ export interface SendOptions {
 	readonly waitForInbound?: (signal: AbortSignal) => Promise<void>
 	/** Resolve when the operator wrote and for no other reason; a long tool call is answered for it only. */
 	readonly waitForOperator?: (signal: AbortSignal) => Promise<void>
+	/**
+	 * Asks a question of the host's own, put after a turn with nothing waiting for the answer. Absent,
+	 * `onQuestion` asks it.
+	 */
+	readonly onHostQuestion?: QuestionFn
 	/**
 	 * Whether the operator writing hands a still-running call back as "still running" (default
 	 * true with `waitForOperator`). A host that only wants questions closed by a message says false.
@@ -5049,8 +5054,14 @@ export async function createAgentSession(
 			return { provider: active.providerId, model: active.model }
 		return { provider: target.providerId, model: target.model }
 	}
+	// The faster-model suggestion comes after a turn that used the screen, and nothing waits for it.
+	let screenUsed = false
+	const noteScreenUse = () => {
+		screenUsed = true
+	}
+	let suggestionAsk: QuestionFn | undefined
 	const fastModelOffer = createFastModelOffer({
-		ask: () => elicitationHost.ask,
+		ask: () => suggestionAsk,
 		enabled: () => !options.standaloneComputer && options.readSuggestFastModel?.() !== false,
 		suggestion: () => suggestedFastModel(computerModelInput()),
 		claim: () => claimSetupPrompt(String(scope.sessionId), 'fast-model'),
@@ -5346,17 +5357,16 @@ export async function createAgentSession(
 			start: startHost,
 		})
 		const live = computerUseLive
-		// The first screen call of the session may offer the fast model (once); the tool is the same.
-		let offeredFor: ReturnType<typeof createComputerUseTool> | undefined
-		let offeredTool: ReturnType<typeof createComputerUseTool> | undefined
-		const offered = (
+		let notedFor: ReturnType<typeof createComputerUseTool> | undefined
+		let notedTool: ReturnType<typeof createComputerUseTool> | undefined
+		const noted = (
 			tool: ReturnType<typeof createComputerUseTool>,
 		): ReturnType<typeof createComputerUseTool> => {
-			if (offeredFor !== tool) {
-				offeredFor = tool
-				offeredTool = withFirstUseOffer(tool, fastModelOffer)
+			if (notedFor !== tool) {
+				notedFor = tool
+				notedTool = notingUse(tool, noteScreenUse)
 			}
-			return offeredTool ?? tool
+			return notedTool ?? tool
 		}
 		refreshPanelTool = () => {
 			for (const listener of changeListeners) listener()
@@ -5367,7 +5377,7 @@ export async function createAgentSession(
 				turnLaunch
 					? [turnLaunch.tool]
 					: current
-						? [inspectOnly ? observationTool(current) : offered(current)]
+						? [inspectOnly ? observationTool(current) : noted(current)]
 						: [],
 			onChange: (listener) => {
 				changeListeners.add(listener)
@@ -6460,9 +6470,7 @@ export async function createAgentSession(
 			computerTaskMounted = true
 			agentToolsets.push(
 				readyWhen(
-					// The first screen task may offer the fast model; the question is asked before the task
-					// starts, outside its deadline.
-					toolset('computer-task', [withFirstUseOffer(sub.computerTaskTool, fastModelOffer)]),
+					toolset('computer-task', [notingUse(sub.computerTaskTool, noteScreenUse)]),
 					() =>
 						computerUseLive?.ready() === true &&
 						turnReadsImages &&
@@ -9804,6 +9812,7 @@ export async function createAgentSession(
 								: opts?.onQuestion
 						currentOnQuestion = askOnMessage
 						elicitationHost.ask = askOnMessage
+						suggestionAsk = opts?.onHostQuestion ?? opts?.onQuestion
 						currentPlanHost = planPath
 							? {
 									mode: () => modeControl.current(),
@@ -10231,6 +10240,7 @@ export async function createAgentSession(
 										: generatedImagesDirectory(paths.home, sessionId)
 								roots.push(directory)
 							}
+							let finished = true
 							for await (const event of runTurn({
 								provider: textOnlyModels.informing(turnProvider),
 								...(computerCommandPrefix ? { computerCommandPrefix } : {}),
@@ -10440,6 +10450,8 @@ export async function createAgentSession(
 									: {}),
 								...(codeAnalysis ? { codeAnalysis } : {}),
 							})) {
+								if (event.kind === 'done') finished = event.stopReason === 'end_turn'
+								else if (event.kind === 'error' || event.kind === 'paused') finished = false
 								if (event.kind === 'done' || event.kind === 'error') {
 									if (panelTurn && ephemeralLogs.get(ephemeralScopeKey(turnScope)) === ephemeralLog)
 										ephemeralLogs.delete(ephemeralScopeKey(turnScope))
@@ -10465,6 +10477,7 @@ export async function createAgentSession(
 									)
 								}
 							}
+							if (screenUsed && finished && !signal?.aborted) void fastModelOffer.offer()
 						} finally {
 							for (const turnId of claimed) {
 								if (capturedAuthority && goalAuthorities.get(turnId) === capturedAuthority) {

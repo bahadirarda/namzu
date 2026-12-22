@@ -2949,6 +2949,10 @@ export function createCliAcpRuntime(
 					// The screen question is the person's yes on its own card, never a standing one;
 					// every other question goes to the app as a card of its own.
 					...onQuestionOf(sessionId, ask, signal),
+					// Asked after the turn: a card that holds no reply and no message back.
+					...(questionRelay && !record.ownedPal
+						? { onHostQuestion: questionRelay.hostQuestion(sessionId) }
+						: {}),
 					...planOptionsOf(sessionId, record, signal),
 					...(hostNotes.length > 0 ? { hostContext: () => hostNotes } : {}),
 					...(inputInbox

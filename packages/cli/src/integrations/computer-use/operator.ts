@@ -4,10 +4,10 @@
  * With `computerUse.model` on a model other than the conversation's, the conversation model plans
  * and hands a screen task over in words (`computer_task`); a sub-session on the fast model holds the
  * computer tools and does the looking and clicking. The words the operator is told are here, and so
- * is the offer made the first time the screen is used on a model the person could replace.
+ * is the offer made after the screen is first used on a model the person could replace.
  */
 
-import type { ToolContext, ToolDefinition, ToolResult, createComputerUseTool } from '@namzu/sdk'
+import type { ToolContext, ToolDefinition, createComputerUseTool } from '@namzu/sdk'
 import type { QuestionFn } from '../../tui/agent.js'
 import type { SideModelTarget } from '../small-model/route.js'
 
@@ -175,7 +175,7 @@ export interface FastModelOffer {
 }
 
 /**
- * The offer. It is made at most once per session: the first time the screen is used where it
+ * The offer. It is made at most once per session: after the screen is first used where it
  * applies, and never again after any answer (or no answer).
  */
 export function createFastModelOffer(deps: FastModelOfferDeps): FastModelOffer {
@@ -223,49 +223,16 @@ export function createFastModelOffer(deps: FastModelOfferDeps): FastModelOffer {
 	}
 }
 
-/** The kernel's deadline for a tool that names none. Mirrored here because the offer takes the question out of it. */
-const DEFAULT_TOOL_DEADLINE_MS = 120_000
-
 /**
- * The tool as it is, except that its first call in a session makes the offer before it runs.
- *
- * The question waits for a person, so it must not count against the tool's deadline: the wrapper
- * takes the kernel's deadline off (`timeoutMs: 0`), asks, and then holds the tool to the same
- * deadline it had, counted from when the question was answered.
+ * The tool as it is, with each call of it noted: the offer is made after a turn that used the screen,
+ * so no step waits on the question.
  */
-export function withFirstUseOffer<T extends ToolDefinition>(tool: T, offer: FastModelOffer): T {
-	const deadline = tool.timeoutMs ?? DEFAULT_TOOL_DEADLINE_MS
+export function notingUse<T extends ToolDefinition>(tool: T, used: () => void): T {
 	return {
 		...tool,
-		timeoutMs: 0,
-		execute: async (input: unknown, context: ToolContext) => {
-			await offer.offer(context.abortSignal)
-			if (!(deadline > 0)) return tool.execute(input as never, context)
-			const outer = context.abortSignal as AbortSignal | undefined
-			const controller = new AbortController()
-			const onAbort = () => controller.abort(outer?.reason)
-			if (outer?.aborted) onAbort()
-			else outer?.addEventListener('abort', onAbort, { once: true })
-			let timer: ReturnType<typeof setTimeout> | undefined
-			try {
-				const expired = new Promise<ToolResult>((resolve) => {
-					timer = setTimeout(() => {
-						controller.abort(new Error(`Tool "${tool.name}" exceeded ${deadline}ms`))
-						resolve({
-							success: false,
-							output: '',
-							error: `Tool "${tool.name}" timed out after ${deadline}ms.`,
-						})
-					}, deadline)
-				})
-				return await Promise.race([
-					tool.execute(input as never, { ...context, abortSignal: controller.signal }),
-					expired,
-				])
-			} finally {
-				if (timer) clearTimeout(timer)
-				outer?.removeEventListener('abort', onAbort)
-			}
+		execute: (input: unknown, context: ToolContext) => {
+			used()
+			return tool.execute(input as never, context)
 		},
 	}
 }

@@ -607,11 +607,16 @@ function settledAnswer(
 		selected.slice(1),
 	)
 }
-/** The card for a project's tool server waiting for approval, which belongs to no running turn. */
+/** The engine's suggestion of a faster model for screen steps, asked after the turn that used them. */
+export const FAST_MODEL_CARD_ID = 'computer-use-fast-model'
+
+/** A question of the engine's own, which belongs to no running turn: a project's tool server waiting
+ * for approval, or the faster-model suggestion. */
 export function isHostCard(request: {
 	question?: { questions: readonly { id: string }[] }
 }): boolean {
-	return request.question?.questions[0]?.id === 'project-mcp-approval'
+	const id = request.question?.questions[0]?.id
+	return id === 'project-mcp-approval' || id === FAST_MODEL_CARD_ID
 }
 
 export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadState {
