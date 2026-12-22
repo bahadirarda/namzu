@@ -30,6 +30,14 @@ export function pausedLine(app: string): string {
 /** What the person is told after the pause ended. */
 export const RESUMED_LINE = 'Going on.'
 
+/** An input held back because the person used the computer after the last look. It is never sent again. */
+export const PERSON_USED_TEXT =
+	'Not delivered: the person used the computer. Look at the screen again before the next step.'
+
+/** Text that stopped partway because the person used the computer while it went out. */
+export const PERSON_CUT_TEXT =
+	'The person used the computer, so only part of the text may have gone out. Look at the field before the next step.'
+
 /** Said where Namzu cannot see the person's keyboard and mouse, so it cannot yield to them. */
 export const CANNOT_SEE_INPUT_LINE =
 	'Cannot see your keyboard and mouse here, so Namzu cannot tell when you are working in a window.'

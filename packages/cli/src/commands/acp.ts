@@ -2,6 +2,7 @@ import {
 	LIVE_DRAG_MAX_TOTAL_MS,
 	LIVE_HOTKEYS,
 	type LiveHotkey,
+	type LivePersonActivity,
 	liveDragShape,
 	liveTextWindowShape,
 } from '@namzu/computer-use'
@@ -808,7 +809,12 @@ export interface CliAcpRuntime {
 	 * conversation, so the desktop can stop it on two quick presses. Only a count. Undefined until
 	 * the conversation's computer use is ready; it never builds the conversation.
 	 */
-	computerLiveEscapes?(sessionId: string, screenId: string): Promise<number | undefined>
+	computerLiveEscapes?(
+		sessionId: string,
+		screenId: string,
+		/** Also gets the person's own keys, buttons and wheel, from the same reading. */
+		onPerson?: (activity: LivePersonActivity) => void,
+	): Promise<number | undefined>
 	/**
 	 * The small model's commit message for a conversation's changed files, or undefined when it has
 	 * none or cannot answer. Counted like any side request; never asked without a person's click.
@@ -3610,7 +3616,7 @@ export function createCliAcpRuntime(
 				return
 			liveInputStop(sessionId, expiresAt).abort()
 		},
-		async computerLiveEscapes(sessionId, screenId) {
+		async computerLiveEscapes(sessionId, screenId, onPerson) {
 			const screen = liveScreens.get(sessionId)
 			if (
 				closed ||
@@ -3622,9 +3628,10 @@ export function createCliAcpRuntime(
 				throw new Error('Invalid live screen.')
 			const read = records.get(sessionId)?.session.liveEscapes
 			if (!read) return
-			return read(AbortSignal.any([screen.stop.signal, AbortSignal.timeout(1_500)])).catch(
-				() => undefined,
-			)
+			return read(
+				AbortSignal.any([screen.stop.signal, AbortSignal.timeout(1_500)]),
+				onPerson,
+			).catch(() => undefined)
 		},
 		async computerScreenVoice(sessionId, sdp, question, cwd) {
 			if (

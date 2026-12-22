@@ -381,6 +381,7 @@ import type { OpenIn, OpenTarget } from './open-in.js'
 import { PalCommunicationManager } from './pal-communication.js'
 import { palFolderToReveal } from './pal-folder.js'
 import type { PalStreamProxy } from './pal-stream-proxy.js'
+import type { PersonActivity } from './person-stretch.js'
 import { withPlainProgress } from './plain-progress.js'
 import type { ProjectEnvironmentHooks } from './project-access.js'
 import { archiveProjectChats } from './project-archive-chats.js'
@@ -837,6 +838,17 @@ class FolderKept extends Error {
 	}
 }
 
+/** The person's input as the engine reports it, or nothing where any part of it cannot be read. */
+function personActivity(value: unknown): PersonActivity | undefined {
+	if (!value || typeof value !== 'object') return
+	const { actions, ageMs, acting } = value as Record<string, unknown>
+	const count = (n: unknown): n is number =>
+		typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+	return count(actions) && count(ageMs) && typeof acting === 'boolean'
+		? { actions, ageMs, acting }
+		: undefined
+}
+
 export class Operator {
 	private readonly communication: PalCommunicationManager
 	private communicationScope(sessionId: string, palId: string) {
@@ -921,6 +933,8 @@ export class Operator {
 	private readonly stopPaneEvents?: () => void
 	private readonly palRecords = new Map<string, PalView>()
 	private readonly computerAuthorityEpochs = new Map<string, number>()
+	/** The person's use of the computer from the last Escape reading of each live screen, until taken. */
+	private readonly livePeople = new Map<string, PersonActivity>()
 	private readonly operatorComputers = new Map<string, string>()
 	private readonly computerViewers = new Map<
 		string,
@@ -7444,6 +7458,10 @@ export class Operator {
 				{ sessionId: session.runtimeSessionId, screenId },
 				2_000,
 			)) as unknown
+			if (reply && typeof reply === 'object' && 'person' in reply) {
+				const person = personActivity(reply.person)
+				if (person) this.livePeople.set(screenId, person)
+			}
 			if (reply && typeof reply === 'object' && 'escapes' in reply) {
 				const { escapes } = reply
 				if (typeof escapes === 'number' && Number.isSafeInteger(escapes) && escapes >= 0)
@@ -7453,6 +7471,12 @@ export class Operator {
 			// An older engine or a closing session: nothing to count.
 		}
 		return
+	}
+	/** What the last {@link computerLiveEscapes} of this live screen read of the person's own input. */
+	takeLivePerson(screenId: string): PersonActivity | undefined {
+		const person = this.livePeople.get(screenId)
+		this.livePeople.delete(screenId)
+		return person
 	}
 	async closeComputerSession(id: string): Promise<void> {
 		const session = this.conversations.get(id)

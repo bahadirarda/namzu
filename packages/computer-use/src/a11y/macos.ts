@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { readFile, unlink } from 'node:fs/promises'
 import { posix, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { LiveButton, LiveHotkey, LiveModifier } from '../live-input.js'
+import type { LiveButton, LiveHotkey, LiveModifier, LivePersonActivity } from '../live-input.js'
 import { runCommand } from '../util/spawn.js'
 import { WindowsA11yHost, toNode } from './a11y.js'
 import type { A11yProcess, WindowsA11yOptions } from './a11y.js'
@@ -532,6 +532,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly reportControlPoint?: boolean
 			/** Requires the exact live AX hit. Older helpers must refuse this command. */
 			readonly expectedPoint?: { readonly x: number; readonly y: number }
+			/** With `expectedPoint`: moving the mouse does not put the press off. */
+			readonly actionsOnly?: boolean
 		},
 		signal?: AbortSignal,
 	): Promise<MacActResult> {
@@ -543,6 +545,7 @@ export class MacA11yHost extends WindowsA11yHost {
 				fingerprint: request.fingerprint,
 				action: request.action,
 				...(request.expectedPoint ? { expectedPoint: request.expectedPoint } : {}),
+				...(request.actionsOnly ? { actionsOnly: 1 } : {}),
 				...(request.value !== undefined ? { value: request.value } : {}),
 				...(request.reportControlPoint ? { reportControlPoint: true } : {}),
 			},
@@ -578,13 +581,27 @@ export class MacA11yHost extends WindowsA11yHost {
 	 * since the helper started, the window in front and the pointer. Nothing
 	 * here is sent to any window; it is read from the system's own counters.
 	 */
-	/** Escape presses on the keyboard itself since the first call; an Escape a program posts never counts. */
-	async liveEscapes(signal?: AbortSignal): Promise<number | undefined> {
+	/**
+	 * Escape presses on the keyboard itself since the first call; an Escape a program posts never counts.
+	 * `onPerson` also gets what the person has pressed, typed and scrolled, when the helper says.
+	 */
+	async liveEscapes(
+		signal?: AbortSignal,
+		onPerson?: (activity: LivePersonActivity) => void,
+	): Promise<number | undefined> {
 		const reply = await this.request('live_escapes', {}, 1_000, signal)
-		const { escapes } = reply
-		return typeof escapes === 'number' && Number.isSafeInteger(escapes) && escapes >= 0
-			? escapes
-			: undefined
+		const { escapes, actions, actionAgeMs, acting } = reply
+		const count = (value: unknown): value is number =>
+			typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+		if (count(actions) && count(actionAgeMs) && typeof acting === 'boolean')
+			onPerson?.({ actions, ageMs: actionAgeMs, acting })
+		return count(escapes) ? escapes : undefined
+	}
+
+	/** Whether the person presses, types or scrolls right now. */
+	async personActing(signal?: AbortSignal): Promise<boolean> {
+		const { acting } = await this.request('live_person', {}, 3_000, signal)
+		return acting === true
 	}
 
 	async presence(signal?: AbortSignal): Promise<MacPresence> {
@@ -629,18 +646,23 @@ export class MacA11yHost extends WindowsA11yHost {
 	}
 
 	/**
-	 * Waits until the person's own key, button or wheel input is over, so that a live input it held up can
-	 * go out after it pauses its input and resumes it. False when Escape was pressed, `signal`
-	 * ended, `until` (epoch milliseconds) passed or the helper did not answer. Nothing is sent.
+	 * Waits until the person's own key, button or wheel input has been over for `quietMs`, so that a task
+	 * it held up can look again. False when Escape was pressed, `signal` ended, `until` (epoch
+	 * milliseconds) passed or the helper did not answer. Nothing is sent.
 	 */
-	async personDone(until: number, signal?: AbortSignal): Promise<boolean> {
+	async personDone(until: number, signal?: AbortSignal, quietMs = 0): Promise<boolean> {
 		try {
+			let quietSince: number | undefined
 			for (;;) {
 				if (Date.now() + PERSON_POLL_MS >= until) return false
 				await sleep(PERSON_POLL_MS, undefined, { signal })
 				const { acting, escaped } = await this.request('live_person', {}, 3_000, signal)
 				if (typeof acting !== 'boolean' || escaped !== false) return false
-				if (!acting) return Date.now() < until
+				if (acting) quietSince = undefined
+				else {
+					quietSince ??= Date.now()
+					if (Date.now() - quietSince >= quietMs) return Date.now() < until
+				}
 			}
 		} catch {
 			return false
@@ -733,6 +755,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly x: number
 			readonly y: number
 			readonly revision: number
+			/** `revision` counts the person's keys, buttons and wheel only. */
+			readonly actionsOnly?: 1
 		},
 		signal?: AbortSignal,
 	): Promise<void> {
@@ -759,6 +783,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly x: number
 			readonly y: number
 			readonly revision: number
+			/** `revision` counts the person's keys, buttons and wheel only. */
+			readonly actionsOnly?: 1
 			readonly token: string
 			readonly label: string
 			readonly expiresAt: number
@@ -1106,9 +1132,19 @@ export class MacA11yHost extends WindowsA11yHost {
 			throw new A11yError('bad_reply', 'The helper could not confirm wheel delivery.')
 	}
 
-	async locateApplicationIcon(path: string, signal?: AbortSignal): Promise<ApplicationIcon> {
+	/** `actionsOnly`: moving the mouse before the press does not put it off. */
+	async locateApplicationIcon(
+		path: string,
+		signal?: AbortSignal,
+		actionsOnly?: boolean,
+	): Promise<ApplicationIcon> {
 		if (!validApplicationPath(path)) throw new A11yError('bad_request', 'Invalid application path.')
-		const { x, y, revision } = await this.request('locate_app_icon', { path }, 5_000, signal)
+		const { x, y, revision } = await this.request(
+			'locate_app_icon',
+			{ path, ...(actionsOnly ? { actionsOnly: 1 } : {}) },
+			5_000,
+			signal,
+		)
 		if (!screenCoordinate(x) || !screenCoordinate(y) || !iconRevision(revision))
 			throw new A11yError('bad_reply', 'The helper could not verify a visible application icon.')
 		return { x, y, revision }
@@ -1632,16 +1668,25 @@ export class MacA11yHost extends WindowsA11yHost {
 		}
 	}
 
+	/**
+	 * Types `text`. With `actionRevision`, the person's actions as of the look it was planned on, it stops
+	 * once they act again and answers `before` (nothing went out) or `partway`.
+	 */
 	async typeText(
-		request: { readonly windowId?: string | number; readonly text: string },
+		request: {
+			readonly windowId?: string | number
+			readonly text: string
+			readonly actionRevision?: number
+		},
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
-	): Promise<void> {
+	): Promise<'before' | 'partway' | undefined> {
 		const result = await this.request(
 			'type',
 			{
 				...(request.windowId ? { hwnd: cgWindowId(request.windowId) } : {}),
 				text: request.text,
+				...(request.actionRevision !== undefined ? { actionRevision: request.actionRevision } : {}),
 			},
 			10_000 + request.text.length * 4,
 			signal,
@@ -1649,6 +1694,7 @@ export class MacA11yHost extends WindowsA11yHost {
 		)
 		if (beforeSend && result.done !== true)
 			throw new A11yError('bad_reply', 'The helper could not confirm text delivery.')
+		return result.stopped === 'before' || result.stopped === 'partway' ? result.stopped : undefined
 	}
 
 	async pressKey(
@@ -1675,7 +1721,8 @@ export class MacA11yHost extends WindowsA11yHost {
 	async captureWindow(
 		windowId: string | number,
 		signal?: AbortSignal,
-		pointPress = false,
+		/** `actions`: the point press revision counts no pointer movement. */
+		pointPress: boolean | 'actions' = false,
 	): Promise<MacCapture> {
 		if (!this.captureDir)
 			throw new A11yError('unavailable', 'the accessibility host has no capture folder')
@@ -1685,6 +1732,7 @@ export class MacA11yHost extends WindowsA11yHost {
 				hwnd: cgWindowId(windowId),
 				dir: this.captureDir,
 				...(pointPress ? { pointPress: 1 } : {}),
+				...(pointPress === 'actions' ? { actionsOnly: 1 } : {}),
 			},
 			15_000,
 			signal,
@@ -1710,11 +1758,17 @@ export class MacA11yHost extends WindowsA11yHost {
 		windowId: string,
 		pid: number,
 		title: string,
-		pointPress = false,
+		pointPress: boolean | 'actions' = false,
 	): Promise<MacCapture | undefined> {
 		const reply = await this.request(
 			'sample_focused_window',
-			{ hwnd: cgWindowId(windowId), pid, title, ...(pointPress ? { pointPress: 1 } : {}) },
+			{
+				hwnd: cgWindowId(windowId),
+				pid,
+				title,
+				...(pointPress ? { pointPress: 1 } : {}),
+				...(pointPress === 'actions' ? { actionsOnly: 1 } : {}),
+			},
 			15_000,
 		)
 		const png = str(reply.png)

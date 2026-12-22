@@ -19,6 +19,7 @@ import {
 	SCREEN_TYPED_BYTES,
 	SCREEN_VOICE_HEALTH_STAGES,
 	type ScreenClickResult,
+	type ScreenInputNotice,
 	type ScreenVoiceHealthStage,
 	liveTextWindow,
 } from '../shared/control-bar-voice.js'
@@ -48,6 +49,7 @@ import type { LocalListeningService } from './local-listening.js'
 import type { MacHelperSetup } from './mac-helper-setup.js'
 import { decideMediaCheck, decideMediaRequest } from './media-permissions.js'
 import type { Operator } from './operator.js'
+import { PersonStretch } from './person-stretch.js'
 import { PlanVoiceInput } from './plan-voice-input.js'
 import { PlanVoiceReplies, ambiguousSpokenLaunch, quickQuestion } from './plan-voice-replies.js'
 import { PlanVoiceServer } from './plan-voice-server.js'
@@ -162,6 +164,7 @@ interface ControlOptions {
 		| 'computerScreenVoice'
 		| 'computerLiveInput'
 		| 'computerLiveEscapes'
+		| 'takeLivePerson'
 		| 'computerLiveStop'
 	>
 	pill: WorkingPill
@@ -707,16 +710,27 @@ export class ControlBar {
 	private watchEscapes(p: Panel, shared: ScreenVoice, screenId: string) {
 		p.escapes?.stop()
 		const current = () => this.panel === p && p.shared === shared && shared.signaled
+		// Read with the same helper request: the person using the computer makes the model look again.
+		const person = new PersonStretch({
+			began: () => shared.personBegan(),
+			continued: () => shared.personContinues(),
+			ended: (use) => shared.personEnded(use),
+		})
 		const escapes = new EscapeStop(
 			async () => {
 				// The same conversation a live input goes to.
 				const target = p.sharedTaskTarget
 				if (!current() || !target?.current() || this.options.fullAccess?.() !== true) return
-				return this.options.operator.computerLiveEscapes(target.sessionId, screenId)
+				const count = await this.options.operator.computerLiveEscapes(target.sessionId, screenId)
+				const activity = this.options.operator.takeLivePerson?.(screenId)
+				if (activity && count !== undefined && current()) person.read(activity, count)
+				return count
 			},
 			{
 				single: () => {
 					if (!current()) return
+					// A task stops with everything else, and the model hears that it was interrupted.
+					p.live?.escape()
 					shared.escapePressed(false)
 					this.board.clear()
 				},
@@ -1094,6 +1108,16 @@ export class ControlBar {
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
 			clickResult,
+			inputNotice: (notice: ScreenInputNotice) => {
+				if (
+					visible() &&
+					p.shared === shared &&
+					shared.signaled &&
+					p.sharedTaskTarget?.current() &&
+					notice.sessionId === screenId
+				)
+					p.window.webContents.send('control-bar:screen-input-notice', notice)
+			},
 			...(direct
 				? {
 						liveInput: async (input: LiveInputRequest, signal?: AbortSignal) => {

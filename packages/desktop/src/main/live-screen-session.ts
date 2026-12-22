@@ -40,6 +40,9 @@ export function monotonicSeconds(): number {
 }
 
 const handoffMs = 4_000
+/** An Escape read this soon after a task ended without a result is what ended it: the engine reads the
+ * same key itself and can stop the task first. */
+const ESCAPE_LATE_MS = 1_500
 // A cold app can take longer to enter the foreground than an in-app step.
 const launchHandoffMs = 8_000
 const navigationMs = 12_000
@@ -164,6 +167,9 @@ export class LiveScreenSession {
 	}
 
 	private idleWaiters: (() => void)[] = []
+	/** The commands of the last task that ended with no result, for an Escape read a moment later. */
+	private ended?: { readonly at: number; readonly commandIds: ReadonlySet<string> }
+	private sessionId = ''
 
 	constructor(private readonly host: LiveHost) {}
 
@@ -272,6 +278,7 @@ export class LiveScreenSession {
 	}
 
 	private async begin(task: string, point?: LiveScreenPoint, command?: TextCommand) {
+		this.ended = undefined
 		this.running = true
 		this.located = !!point
 		this.command = command
@@ -300,6 +307,10 @@ export class LiveScreenSession {
 		this.click = undefined
 		const command = this.command
 		this.command = undefined
+		this.ended =
+			outcome === 'cancelled' || outcome === 'failed' || outcome === 'unverified'
+				? { at: performance.now(), commandIds: this.unanswered(click, command) }
+				: undefined
 		// The click's receipt goes out below, before anything waiting for idle runs.
 		queueMicrotask(() => this.wakeIdle())
 		const next = this.next
@@ -442,6 +453,43 @@ export class LiveScreenSession {
 			commandId: point.clickId,
 			status: 'skipped',
 		})
+	}
+
+	/** The commands waiting for a result of the task at hand: its own, its route's and the queued one. */
+	private unanswered(click = this.click, command = this.command): Set<string> {
+		const queued = this.next?.point
+		const waiting = [
+			click,
+			command,
+			this.path?.command,
+			this.next?.command,
+			queued?.clickId && !queued.following
+				? { sessionId: queued.screenId, commandId: queued.clickId }
+				: undefined,
+		]
+		const ids = new Set<string>()
+		for (const one of waiting) {
+			if (!one) continue
+			this.sessionId = one.sessionId
+			ids.add(one.commandId)
+		}
+		return ids
+	}
+
+	/** The person pressed Escape: what runs or waits here ends at once, and each of its commands is
+	 * answered, once, as interrupted by their input. */
+	escape() {
+		const commandIds = this.unanswered()
+		const ended = this.ended
+		this.ended = undefined
+		if (ended && performance.now() - ended.at <= ESCAPE_LATE_MS)
+			for (const commandId of ended.commandIds) commandIds.add(commandId)
+		const sessionId = this.sessionId
+		// Forgotten before the task is stopped, so that its end answers nothing more.
+		this.interrupt()
+		if (this.closed || !this.host.sameTarget()) return
+		for (const commandId of commandIds)
+			this.host.clickResult?.({ sessionId, commandId, status: 'interrupted', code: 'user_input' })
 	}
 
 	clearPending() {

@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type {
 	ScreenClickResult,
 	ScreenInput,
+	ScreenInputNotice,
 	ScreenInspection,
 	ScreenVoiceHealthStage,
 } from './shared/control-bar-voice.js'
@@ -66,6 +67,8 @@ const panel: ControlBarApi = {
 					listen<ScreenInspection>('control-bar:screen-inspect', listener),
 				onScreenClickResult: (listener) =>
 					listen<ScreenClickResult>('control-bar:screen-click-result', listener),
+				onScreenInputNotice: (listener) =>
+					listen<ScreenInputNotice>('control-bar:screen-input-notice', listener),
 				screenPictureGap: (sessionId) =>
 					ipcRenderer.send('control-bar:screen-picture-gap', sessionId),
 				screenSpeechSettled: (turn, size, sessionId) =>

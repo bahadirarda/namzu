@@ -341,6 +341,7 @@ import {
 	type ComputerUseBackendNotice,
 	type LiveInput,
 	type LiveInputOutcome,
+	type LivePersonActivity,
 	SubprocessComputerUseHost,
 	type SubprocessComputerUseHostOptions,
 	type TrailRow,
@@ -1849,7 +1850,11 @@ export interface AgentSession {
 	 * How many times the person pressed Escape on the keyboard, for a live voice session that stops on
 	 * two quick presses. Only a count; undefined until this session's computer use is ready.
 	 */
-	readonly liveEscapes?: (signal: AbortSignal) => Promise<number | undefined>
+	readonly liveEscapes?: (
+		signal: AbortSignal,
+		/** Also gets the person's own keys, buttons and wheel, from the same reading. */
+		onPerson?: (activity: LivePersonActivity) => void,
+	) => Promise<number | undefined>
 	/**
 	 * What changed in the work still going since the previous call: a workflow
 	 * run's next phase, a quiet background command to look at. The first call
@@ -5113,9 +5118,11 @@ export async function createAgentSession(
 									throw new Error('Draft target is no longer available.')
 								return panelEvidence?.draftTarget
 							},
-							pointerMovementIntervenes: () => panelEvidence?.exactPoint !== true,
-							// The click at a live point waits until the person is done, as in the live session.
-							personInputIntervenes: () => panelEvidence?.exactPoint !== true,
+							// A panel turn never uses the person's pointer, so moving it changes nothing. Their
+							// keys, buttons and scrolling hold its input up until they are done, as in the live session;
+							// only Escape or a stop ends it.
+							pointerMovementIntervenes: () => false,
+							personInputIntervenes: () => false,
 							onIntervention: () =>
 								panelInterrupt?.abort(
 									new DOMException('User took control of the computer', 'AbortError'),
@@ -9134,10 +9141,13 @@ export async function createAgentSession(
 						)
 					},
 					// Read often while a voice session is live, so it never builds or refreshes anything.
-					liveEscapes: async (signal: AbortSignal) => {
+					liveEscapes: async (
+						signal: AbortSignal,
+						onPerson?: (activity: LivePersonActivity) => void,
+					) => {
 						const host = computerUseHost
 						if (!host || !computerUseLive.ready() || signal.aborted) return
-						return host.liveEscapes(signal)
+						return host.liveEscapes(signal, onPerson)
 					},
 				}
 			: {}),

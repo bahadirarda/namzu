@@ -7,6 +7,7 @@ import {
 	type LiveTextWindow,
 	type ScreenClickResult,
 	type ScreenInput,
+	type ScreenInputNotice,
 	type ScreenInspection,
 	VOICE_RESPONSE_WINDOW_MS,
 	liveTextApp,
@@ -70,6 +71,15 @@ const MAX_OPENED_COMMANDS = 256
 /** Commands this session has answered, so that none is answered twice. */
 const MAX_ANSWERED_COMMANDS = 1024
 const MAX_ACTIONS_PER_UTTERANCE = 16
+/** The native commands that press, type or scroll, none of which goes out while the person does. */
+const SENDS_INPUT: ReadonlySet<string> = new Set([
+	'click',
+	'scroll',
+	'press',
+	'hotkey',
+	'type',
+	'drag',
+])
 /** How long a drag waits for its release before it is dropped, unsent. */
 const DRAG_RECORD_MS = 15_000
 const repeatWhenIdle = 'Please repeat that request when the current task is done.'
@@ -350,6 +360,8 @@ interface Output {
 	): void
 	blockedAction?(kind: BlockedVoiceAction): void
 	clickResult?(result: ScreenClickResult): void
+	/** Tells the live model that the person used the computer, once for each stretch of use. */
+	inputNotice?(notice: ScreenInputNotice): void
 	/** One key or wheel input on the shared screen, outside any task. Present with Full access only. */
 	liveInput?(input: LiveInputRequest, signal: AbortSignal): Promise<LiveInputReply>
 	/** Settles once no task or click of this session is running. */
@@ -472,6 +484,8 @@ export class ScreenVoice {
 	private nativeChain: Promise<void> = Promise.resolve()
 	/** Moves on at every interruption, so a queued native command never runs after one. */
 	private nativeEpoch = 0
+	/** From the person's first key, button or wheel input of a stretch until they leave the computer. */
+	private personUsing = false
 	/** When the last live click went out, in milliseconds of `performance.now`. */
 	private clickedAt = Number.NEGATIVE_INFINITY
 	/** Set from the moment a shortcut of the model's opened the system search, while what it types is meant
@@ -806,6 +820,34 @@ export class ScreenVoice {
 		if (this.closed) return
 		this.endNativeEpoch()
 		this.host.turnIssue?.(twice ? 'voiceEscapeStop' : 'voiceEscape')
+	}
+	/** The person presses, types or scrolls. As in the live session: what the model planned before does not run,
+	 * held keys are let go and older pictures no longer count. */
+	personBegan() {
+		if (this.closed || !this.events) return
+		this.personUsing = true
+		this.events.personActed()
+		this.endNativeEpoch()
+	}
+	/** Still going: a picture taken meanwhile no longer counts either. */
+	personContinues() {
+		if (this.closed || !this.events) return
+		this.events.personActed()
+	}
+	/** They are done. `use` names when the stretch began and last saw input, on the host's clock; it is
+	 * absent for Escape alone, which the model hears of as the interruption it is. */
+	personEnded(use?: { readonly since: number; readonly latest: number }) {
+		if (this.closed || !this.events || !this.personUsing) return
+		this.personUsing = false
+		this.events.personActed()
+		// A typed question is read-only and waits for its answer: nothing of the model's can act.
+		const sessionId = this.sessionId
+		if (!use || this.question || !sessionId) return
+		this.host.inputNotice?.({
+			sessionId,
+			nack: `NACK user-input scope=all since=${use.since.toFixed(6)} latest=${use.latest.toFixed(6)}`,
+			heldModifiers: this.keyboard.names(),
+		})
 	}
 	pictureGap(id: unknown) {
 		if (this.closed || !this.events || id !== this.sessionId) return false
@@ -2345,6 +2387,14 @@ export class ScreenVoice {
 		}
 		if (interrupted() || signal.aborted) return stopped()
 		if (broken) return unsent('failed', 'execution_failed')
+		// Nothing is sent while the person uses the computer, and nothing planned before they did.
+		if (this.personUsing && SENDS_INPUT.has(parsed.type)) return unsent('interrupted', 'user_input')
+		// A move only places the session's pointer, but on a place that may be gone.
+		if (
+			(parsed.type === 'move' || SENDS_INPUT.has(parsed.type)) &&
+			this.events?.plannedBeforePerson(id)
+		)
+			return unsent('skipped', 'stale_context')
 		// Planned before a system shortcut that left something else to act on: the model looks again first.
 		const outdated = this.events?.plannedBeforeShortcut(id) === true
 		if (

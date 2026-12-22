@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { LivePersonActivity } from '@namzu/computer-use'
 import {
 	type ACPServer,
 	type AcpSessionPromptParams,
@@ -1516,15 +1517,22 @@ export function createDesktopHostExtensions(
 		...(computerLiveEscapes
 			? {
 					// Asked several times a second while a voice session is live. The live screen's own id is
-					// the gate, so no conversation is read for it; the answer is only a count.
+					// the gate, so no conversation is read for it; the answer is only counts and an age.
 					'namzu/computer/live-escapes': async (params: Record<string, unknown>) => {
 						if (Object.keys(params).some((key) => !['sessionId', 'screenId'].includes(key)))
 							throw new Error('Invalid live screen.')
+						let person: LivePersonActivity | undefined
 						const escapes = await computerLiveEscapes(
 							text(params, 'sessionId', 256),
 							text(params, 'screenId', 256),
+							(activity) => {
+								person = activity
+							},
 						)
-						return escapes === undefined ? {} : { escapes }
+						return {
+							...(escapes === undefined ? {} : { escapes }),
+							...(person ? { person } : {}),
+						}
 					},
 				}
 			: {}),

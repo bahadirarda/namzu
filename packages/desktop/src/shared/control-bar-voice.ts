@@ -32,6 +32,14 @@ export type ScreenClickResult = {
 	readonly timestamp?: number
 }
 
+/** The person used the computer while a live session was on: what the live model is told, once for each
+ * stretch of use. It names no key and nothing on the screen, only times of the host's monotonic clock. */
+export type ScreenInputNotice = {
+	readonly sessionId: string
+	readonly nack: string
+	readonly heldModifiers: readonly string[]
+}
+
 /** A key, system shortcut, text, click, wheel or drag input a live session asked for. The host adds the
  * shared screen. */
 export type LiveModifierName = 'command' | 'control' | 'option' | 'shift' | 'fn'
@@ -241,6 +249,8 @@ export const SCREEN_VOICE_HEALTH_STAGES = [
 	'resultSent.inspect',
 	'resultHasOutput',
 	'resultHasTimestamp',
+	/** The peer told the model that the person used the computer. */
+	'inputNoticeSent',
 ] as const
 export type ScreenVoiceHealthStage = (typeof SCREEN_VOICE_HEALTH_STAGES)[number]
 
@@ -274,6 +284,7 @@ export interface ControlBarVoiceApi {
 	screenVoiceHealth?(stage: ScreenVoiceHealthStage): void
 	onScreenInspect?(listener: (request: ScreenInspection) => void): () => void
 	onScreenClickResult?(listener: (result: ScreenClickResult) => void): () => void
+	onScreenInputNotice?(listener: (notice: ScreenInputNotice) => void): () => void
 	screenQuestionStart?(offer: string, question: string): Promise<string>
 	screenQuestionEvent?(data: unknown): void
 	onScreenQuestionEnded?(listener: (success: boolean) => void): () => void

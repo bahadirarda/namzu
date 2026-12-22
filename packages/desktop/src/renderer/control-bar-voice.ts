@@ -880,6 +880,13 @@ export class ControlBarVoiceController {
 						run.screenEvents.signal.addEventListener('abort', () => unsubscribeClick(), {
 							once: true,
 						})
+					const unsubscribeNotice = this.api.onScreenInputNotice?.((notice) => {
+						if (this.current === run && run.listening) run.peer?.inputNotice(notice)
+					})
+					if (unsubscribeNotice)
+						run.screenEvents.signal.addEventListener('abort', () => unsubscribeNotice(), {
+							once: true,
+						})
 					this.callbacks.onScreenShare?.(true)
 				}
 				if (this.current !== run) return

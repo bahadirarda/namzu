@@ -96,6 +96,7 @@ export const SCREEN_INPUT_KINDS = [
 	'resultUnsupported',
 	'inspectSkipped',
 	'typedAsk',
+	'inputNotice',
 ] as const
 export type ScreenInputKind = (typeof SCREEN_INPUT_KINDS)[number]
 

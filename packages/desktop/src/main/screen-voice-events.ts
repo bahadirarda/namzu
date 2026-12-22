@@ -455,6 +455,8 @@ export class ScreenVoiceEvents {
 	private readonly planned = new Map<string, number>()
 	/** When a system shortcut last left something else to act on than the rest was planned for. */
 	private shortcutFloor = 0
+	/** When the person last used the computer. */
+	private personFloor = 0
 	/** Where the last move aimed, until a click is made there. */
 	private aimed?: { readonly capturedAt: number; readonly size: LivePictureSize }
 	private expiredTurn = 0
@@ -520,6 +522,18 @@ export class ScreenVoiceEvents {
 	plannedBeforeShortcut(id: string): boolean {
 		const at = this.planned.get(id)
 		return this.shortcutFloor > 0 && at !== undefined && at <= this.shortcutFloor
+	}
+
+	/** The person used the computer: no picture from before counts, and no input planned on one is sent. */
+	personActed(): void {
+		this.retirePictures()
+		this.personFloor = Date.now()
+	}
+
+	/** Whether this native command was planned before the person last used the computer. */
+	plannedBeforePerson(id: string): boolean {
+		const at = this.planned.get(id)
+		return this.personFloor > 0 && at !== undefined && at <= this.personFloor
 	}
 
 	/** When the picture this native command was planned on was taken. */

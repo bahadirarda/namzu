@@ -1,6 +1,7 @@
 import type {
 	ScreenClickResult,
 	ScreenInput,
+	ScreenInputNotice,
 	ScreenInspection,
 } from '../shared/control-bar-voice.js'
 import { recentScreenCapture } from '../shared/screen-capture-time.js'
@@ -29,6 +30,7 @@ type ScreenHealth =
 	| `resultSent.${ScreenClickResult['status'] | 'unsupported' | 'inspect'}`
 	| 'resultHasOutput'
 	| 'resultHasTimestamp'
+	| 'inputNoticeSent'
 
 /** the live service's codes for a result that did not succeed. */
 const RESULT_CODES: ReadonlySet<string> = new Set([
@@ -1297,19 +1299,22 @@ export class PlanVoicePeer {
 		if (!receipts || !result) return
 		const { sessionId, commandId, status } = result
 		if (sessionId !== this.screenSession) return
+		// The person's own input or Escape ended it: said once, also for a text or a click command.
+		const byPerson = status === 'interrupted' && result.code === 'user_input'
 		if (this.textReceipts?.delete(commandId)) {
 			// A text command is answered once answers each command: done, certainly not
 			// run, or skipped for a stale context. One whose effect is unknown is never answered.
 			if (status === 'skipped')
 				this.sendResult({ sessionId, commandId, status, code: 'stale_context' }, true)
-			else if (status === 'succeeded' || status === 'failed') this.sendResult(result, true)
+			else if (status === 'succeeded' || status === 'failed' || byPerson)
+				this.sendResult(result, true)
 			return
 		}
 		// A click the host ran as a native command, after a move, answers with its code and the held keys too.
 		const native = this.nativeReceipts?.has(commandId) === true || Array.isArray(result.held)
 		const receipt = receipts.get(commandId)
 		if (typeof receipt === 'object') {
-			receipt.result ??= native ? result : { sessionId, commandId, status }
+			receipt.result ??= native || byPerson ? result : { sessionId, commandId, status }
 			return
 		}
 		if (receipt !== 'pending') return
@@ -1323,10 +1328,43 @@ export class PlanVoicePeer {
 			(status !== 'succeeded' &&
 				status !== 'failed' &&
 				status !== 'skipped' &&
-				(status !== 'interrupted' || !native))
+				(status !== 'interrupted' || !(native || byPerson)))
 		)
 			return
 		this.sendResult(result, native)
+	}
+
+	/** Tells the live model that the person used the computer, in the live service's shape. The host sends it once
+	 * for each stretch of use. */
+	inputNotice(notice: ScreenInputNotice): void {
+		const channel = this.channel
+		if (
+			!notice ||
+			notice.sessionId !== this.screenSession ||
+			!this.ready ||
+			this.closed ||
+			this.screenOnly ||
+			channel?.readyState !== 'open' ||
+			!this.connectedScreen()
+		)
+			return
+		const eventId = crypto.randomUUID()
+		try {
+			channel.send(
+				JSON.stringify({
+					type: 'computer.input.nack',
+					event_id: eventId,
+					nack: notice.nack,
+					held_modifiers: [...notice.heldModifiers],
+				}),
+			)
+		} catch {
+			this.lost()
+			return
+		}
+		// Not waited for: a service that refuses the notice does not end the session.
+		this.remember(eventId, 'inputNotice', false)
+		this.screenHealth('inputNoticeSent')
 	}
 
 	/** Sends one result in the live service's shape, only while this peer's picture and microphone are live. */

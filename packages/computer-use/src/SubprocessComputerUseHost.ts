@@ -24,6 +24,7 @@ import {
 	A11yError,
 	type AccessibilityBackend,
 	type MacA11yHandle,
+	type MacA11yHost,
 	createMacA11yHost,
 	createWindowsA11yHost,
 } from './a11y/index.js'
@@ -63,10 +64,10 @@ import type { HelperOcr, OcrEngine } from './grounding/ocr.js'
 import {
 	LIVE_DRAG_STOPS,
 	LIVE_HOTKEYS,
-	LIVE_RESEND_MS,
 	type LiveButton,
 	type LiveInput,
 	type LiveInputOutcome,
+	type LivePersonActivity,
 	type LiveSurfacePress,
 	liveDragShape,
 	liveTextWindowShape,
@@ -81,6 +82,7 @@ import {
 	createWindowsPresence,
 	screenSignalDisabledByEnv,
 } from './presence/index.js'
+import { PERSON_USED_TEXT } from './presence/notice.js'
 import { TrailRecorder, type TrailRecorderOptions } from './trail/index.js'
 import {
 	CallAbortedError,
@@ -122,12 +124,18 @@ class ReadFailed extends Error {
 /** How long an unused host keeps its adapter's process (see `idleReleaseMs`). */
 const DEFAULT_IDLE_RELEASE_MS = 60_000
 const WINDOW_SAMPLE_INTERVAL_MS = 750
+/** How long the person has to have left the computer alone before an input held for them is answered. */
+const PERSON_LOOK_QUIET_MS = 1_000
+/** The longest one input waits for the person before it is answered as not sent. */
+const PERSON_LOOK_WAIT_MS = 15_000
 
 interface WindowSampling {
 	readonly window: WindowInfo
 	readonly controller: AbortController
 	timer?: NodeJS.Timeout
-	frame: { started: number; publish: () => WindowScreenshotResult } | undefined
+	frame:
+		| { started: number; publish: () => WindowScreenshotResult; actions: number | undefined }
+		| undefined
 }
 
 export interface ComputerUseBackendNotice {
@@ -156,8 +164,9 @@ export interface SubprocessComputerUseHostOptions {
 	/** Return false while the turn never uses the person's pointer, so that moving it does not stop the
 	 * turn. Keys, buttons, scrolling and Escape still do. */
 	readonly pointerMovementIntervenes?: () => boolean
-	/** Return false while the turn waits for the person's keys, buttons and scrolling to end instead of
-	 * stopping for them, as a click at a live point does. Escape still stops it. */
+	/** Return false while the person's keys, buttons and scrolling hold the turn's input up instead of
+	 * stopping the turn: an input due while they use the computer, or after they did since the last look,
+	 * waits until they are done and is answered as not delivered. Escape still stops the turn. */
 	readonly personInputIntervenes?: () => boolean
 	/**
 	 * Text marks for windows that have no accessibility tree: the text in a
@@ -363,6 +372,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	private watchedSignals = new Set<AbortSignal>()
 	private unwatchIntervention: (() => void) | undefined
 	private intervened = false
+	/** The person's keys, buttons and wheel as of the last look of this turn, where they hold input up. */
+	private seenActions: number | undefined
 	private interventionAbort: AbortController | undefined
 	private revision = 0
 
@@ -557,6 +568,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			this.macHelper,
 			atspi,
 			this.options.previewWindowTarget ? this.previewWindowTarget.bind(this) : undefined,
+			() => (this.waitsForPerson() ? this.seenActions : undefined),
 		)
 		// Loading an adapter proves its tools exist on PATH, not that a desktop
 		// answers. A WSL process finds PowerShell and still may have no
@@ -650,13 +662,24 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					}
 				}
 				if (!read && this.interventionAbort) await this.checkDispatch()
+				if (!read && this.waitsForPerson() && (await this.heldForPerson()))
+					return {
+						type: 'ok',
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: PERSON_USED_TEXT,
+					}
 				try {
 					const result =
 						action.type === 'cursor_position'
 							? await stoppable(adapter, action.type, false, () => adapter.execute(action))
 							: await timeStage(
 									action.type === 'screenshot' ? 'capture_encode' : 'input_delivery',
-									() => stoppable(adapter, action.type, !read, () => adapter.execute(action)),
+									() => {
+										const run = () =>
+											stoppable(adapter, action.type, !read, () => adapter.execute(action))
+										return action.type === 'screenshot' ? this.looked(run) : run()
+									},
 								)
 					if (action.type === 'screenshot') await this.notCapturedLocked()
 					return result
@@ -708,12 +731,16 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	 * How many times the person pressed Escape on the keyboard since the first call, so that a live
 	 * voice session can stop on two quick presses. Only a count: no window is read and nothing is
 	 * sent, and an Escape that Namzu itself sends does not count. Undefined where it cannot be read.
+	 * `onPerson` also gets the person's use of the computer, from the same reading.
 	 */
-	async liveEscapes(signal?: AbortSignal): Promise<number | undefined> {
+	async liveEscapes(
+		signal?: AbortSignal,
+		onPerson?: (activity: LivePersonActivity) => void,
+	): Promise<number | undefined> {
 		const helper = this.macHelper?.host
 		if (!helper || this._capabilities.displayServer !== 'darwin') return
 		try {
-			return await helper.liveEscapes(signal)
+			return await helper.liveEscapes(signal, onPerson)
 		} catch {
 			return
 		}
@@ -732,9 +759,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	 * `refused`; only a failure after that is `uncertain`. A click that went out names its window and
 	 * process in its `sent` outcome; a text that names a `window` goes to that window only.
 	 *
-	 * `cancel` ends an input that has not gone out, while it waits for the person's own input to end or
-	 * before it is written to the helper, as an interruption does. One the helper has is answered as it
-	 * comes.
+	 * `cancel` ends an input that has not gone out, before it is written to the helper, as an
+	 * interruption does. One the helper has is answered as it comes.
 	 */
 	async liveInput(
 		input: LiveInput,
@@ -742,12 +768,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		cancel?: AbortSignal,
 	): Promise<LiveInputOutcome> {
 		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
-		const send = () =>
-			this.afterPerson(
-				input.expiresAt,
-				cancel ? AbortSignal.any([signal, cancel]) : signal,
-				(aim) => this.sendLiveInput(input, signal, aim, undefined, cancel),
-			)
+		// An input the person's own keys or buttons held up is refused, never sent after them: it was
+		// aimed before they used the computer.
+		const send = () => this.sendLiveInput(input, signal, undefined, cancel)
 		if (input.kind !== 'drag') return send()
 		// Taken before the first await, so an input asked for while this drag is checked waits for nothing.
 		this.liveDragging = true
@@ -771,22 +794,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	): Promise<LiveInputOutcome | { readonly status: 'window' }> {
 		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
 		const { label, claim, ...click } = press
-		// Asked once: a click that waited for the person is still the one that was claimed.
-		let claimed = false
-		const surface = {
+		const outcome = await this.sendLiveInput({ kind: 'click', modifiers: [], ...click }, signal, {
 			label,
-			...(claim
-				? {
-						claim: () => {
-							claimed ||= claim()
-							return claimed
-						},
-					}
-				: {}),
-		}
-		const outcome = await this.afterPerson(click.expiresAt, signal, (aim) =>
-			this.sendLiveInput({ kind: 'click', modifiers: [], ...click }, signal, aim, surface),
-		)
+			...(claim ? { claim } : {}),
+		})
 		if (outcome.status === 'sent' && screenSignalEnabled(this.options)) {
 			const scale = (await this.getDisplayGeometry().catch(() => undefined))?.scaleFactor
 			if (scale) {
@@ -797,43 +808,20 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		return outcome
 	}
 
-	/**
-	 * Sends a live input again after the person's own input held it up. The helper refuses with
-	 * `visual_input` only before anything is posted, so nothing can go out twice. `aim` keeps the window of
-	 * the first try: what the person did meanwhile can put another one there, which was never meant.
-	 */
-	private async afterPerson<T extends LiveInputOutcome | { readonly status: 'window' }>(
-		expiresAt: number,
-		signal: AbortSignal,
-		send: (aim: { window?: string }) => Promise<T>,
-	): Promise<T> {
-		const aim = {}
-		for (;;) {
-			const outcome = await send(aim)
-			if (outcome.status !== 'refused' || outcome.cause !== 'visual_input') return outcome
-			if (!(await this.macHelper?.host?.personDone(expiresAt - LIVE_RESEND_MS, signal)))
-				return outcome
-		}
-	}
-
 	private async sendLiveInput(
 		input: LiveInput,
 		signal: AbortSignal,
-		aim: { window?: string },
 		surface: undefined,
 		cancel: AbortSignal | undefined,
 	): Promise<LiveInputOutcome>
 	private async sendLiveInput(
 		input: LiveInput,
 		signal: AbortSignal,
-		aim: { window?: string },
 		surface: { readonly label: string; readonly claim?: () => boolean },
 	): Promise<LiveInputOutcome | { readonly status: 'window' }>
 	private async sendLiveInput(
 		input: LiveInput,
 		signal: AbortSignal,
-		/** The window an earlier try of the same input was for. */
-		aim: { window?: string },
 		/** The turn's own click, for a surface only. */
 		surface?: { readonly label: string; readonly claim?: () => boolean },
 		cancel?: AbortSignal,
@@ -860,11 +848,6 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			if (cancel?.aborted || surface?.claim?.() === false) return false
 			written = true
 			return true
-		}
-		/** False when an earlier try was for another window. */
-		const sameAim = (window: string | number) => {
-			aim.window ??= String(window)
-			return aim.window === String(window)
 		}
 		/** What has the keyboard: a panel such as Spotlight, while another app stays in front, or that app.
 		 * The bar that shows the session takes no live input, so while it has the keyboard, that app counts. */
@@ -965,7 +948,6 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						!target.apps.some((app) => sameAppName(app, window.app)))
 				)
 					return refused('visual_owner')
-				if (!sameAim(`${target.pid}:${target.windowId}`)) return refused('visual_owner')
 				const typed = await helper.liveText(
 					{
 						windowId: target.windowId,
@@ -999,7 +981,6 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				)
 					return refused('owner')
 				const windowId = 'windowId' in has ? String(has.windowId) : undefined
-				if (!sameAim(`${has.pid}:${windowId ?? ''}`)) return refused('visual_owner')
 				if (name === 'spotlight') this.liveSearch = undefined
 				took(
 					await helper.liveHotkey(
@@ -1019,7 +1000,6 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					return refused('key')
 				const target = await keyboardTarget()
 				if (!target) return refused('owner')
-				if (!sameAim(`${target.pid}:${target.windowId ?? ''}`)) return refused('visual_owner')
 				const done = await helper.liveKey(
 					{
 						...(target.windowId ? { windowId: target.windowId } : {}),
@@ -1067,7 +1047,6 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				// The whole drag stays in that one window, which nothing else covers at any of its points.
 				if (path.some((point) => seenAt(point)?.windowId !== target.windowId))
 					return refused('path')
-				if (!sameAim(target.windowId)) return refused('visual_owner')
 				await helper.liveDrag(
 					{
 						windowId: target.windowId,
@@ -1099,7 +1078,6 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					target.apps.some((app) => input.refuseApp?.(app) !== false)
 				)
 					return refused('owner')
-				if (!sameAim(target.windowId)) return refused('visual_owner')
 				if (input.kind === 'click') {
 					// What had the keyboard before it, to tell later whether anything else came to the front.
 					const before = await helper.presence(signal).catch(() => undefined)
@@ -1218,7 +1196,24 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				if (!permitted() || (await this.locked())) return false
 				await this.checkDispatch()
 				if (!permitted()) return false
-				const target = await helper.locateApplicationIcon(path, callSignal).catch(() => undefined)
+				// The icon press is aimed when it goes out, not on an earlier picture: it only waits.
+				const waiting = this.waitsForPerson()
+				if (waiting && (await waiting.personActing(callSignal).catch(() => false))) {
+					await waiting.personDone(
+						Date.now() + PERSON_LOOK_WAIT_MS,
+						callSignal,
+						PERSON_LOOK_QUIET_MS,
+					)
+					if (!permitted()) return false
+					await this.checkDispatch()
+				}
+				const target = await helper
+					.locateApplicationIcon(
+						path,
+						callSignal,
+						this.options.pointerMovementIntervenes?.() === false,
+					)
+					.catch(() => undefined)
 				if (!target || !permitted()) return false
 				if (screenSignalEnabled(this.options)) {
 					const preview = this.options.previewApplicationIcon
@@ -1279,6 +1274,14 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						detail: LOCKED_TEXT,
 					}
 				if (this.interventionAbort) await this.checkDispatch()
+				if (this.waitsForPerson() && (await this.heldForPerson()))
+					return {
+						ok: false,
+						focusedId: null,
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: PERSON_USED_TEXT,
+					}
 				return timeStage('input_delivery', () =>
 					(adapter.focusWindow as NonNullable<Adapter['focusWindow']>)(id),
 				)
@@ -1311,7 +1314,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		this.stopWindowSampling()
 		const bound = await this.scoped(signal, async () => {
 			await this.refuseWhenLocked()
-			return (adapter.bindWindow as NonNullable<Adapter['bindWindow']>)(id)
+			return this.looked(() => (adapter.bindWindow as NonNullable<Adapter['bindWindow']>)(id))
 		})
 		this.trailRecorder?.noteCapture(bound.captureId, bound.window)
 		return bound
@@ -1328,8 +1331,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		const epoch = this.windowSamplingEpoch
 		const shot = await this.scoped(signal, async () => {
 			await this.refuseWhenLocked()
-			const taken = await timeStage('capture_encode', () =>
-				(adapter.captureWindow as NonNullable<Adapter['captureWindow']>)(id),
+			const taken = await this.looked(() =>
+				timeStage('capture_encode', () =>
+					(adapter.captureWindow as NonNullable<Adapter['captureWindow']>)(id),
+				),
 			)
 			await this.notCapturedLocked()
 			if (
@@ -1367,8 +1372,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					sampling === this.windowSampling &&
 					sampling.frame === frame &&
 					!currentCallSignal()?.aborted
-				)
+				) {
+					this.seenActions = frame.actions
 					return frame.publish()
+				}
 				return undefined
 			})
 			if (shot) {
@@ -1426,12 +1433,13 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					}
 					if (this.windowSampling !== sampling) return
 					const started = Date.now()
+					const actions = this.waitsForPerson() ? await this.personMark() : undefined
 					const publish = await adapter.sampleFocusedWindow?.(sampling.window)
 					if (this.windowSampling !== sampling) return
 					if (!publish || (await this.locked())) {
 						if (this.windowSampling === sampling) this.stopWindowSampling()
 					} else if (this.windowSampling === sampling) {
-						sampling.frame = { started, publish }
+						sampling.frame = { started, publish, actions }
 					}
 				})
 			} catch {
@@ -1464,6 +1472,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		for (const signal of this.watchedSignals) signal.removeEventListener('abort', this.turnAborted)
 		this.watchedSignals.clear()
 		this.intervened = false
+		this.seenActions = undefined
 		this.interventionAbort?.abort()
 		this.interventionAbort = undefined
 	}
@@ -1546,6 +1555,16 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						detail: LOCKED_TEXT,
 					}
 				if (this.interventionAbort) await this.checkDispatch()
+				if (this.waitsForPerson() && (await this.heldForPerson())) {
+					if (action.type === 'mouse_click') {
+						try {
+							this.options.liveVisualTarget?.()?.onRefused?.('input')
+						} catch {
+							/* Observation reporting cannot change delivery. */
+						}
+					}
+					return { delivery: 'not_delivered', retrySafety: 'safe', detail: PERSON_USED_TEXT }
+				}
 				try {
 					return await timeStage('input_delivery', () =>
 						stoppable(adapter, action.type, true, () =>
@@ -1583,8 +1602,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		if (!adapter.captureRegion) throw unsupported('captureRegion', this._capabilities.displayServer)
 		return this.scoped(signal, async () => {
 			await this.refuseWhenLocked()
-			const shot = await timeStage('capture_encode', () =>
-				(adapter.captureRegion as NonNullable<Adapter['captureRegion']>)(rect),
+			const shot = await this.looked(() =>
+				timeStage('capture_encode', () =>
+					(adapter.captureRegion as NonNullable<Adapter['captureRegion']>)(rect),
+				),
 			)
 			await this.notCapturedLocked()
 			return shot
@@ -1606,8 +1627,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		if (!adapter.uiSnapshot) throw unsupported('uiSnapshot', this._capabilities.displayServer)
 		const snapshot = await this.scoped(signal, async () => {
 			await this.refuseWhenLocked()
-			return timeStage('ui_snapshot', () =>
-				(adapter.uiSnapshot as NonNullable<Adapter['uiSnapshot']>)(windowId, options),
+			return this.looked(() =>
+				timeStage('ui_snapshot', () =>
+					(adapter.uiSnapshot as NonNullable<Adapter['uiSnapshot']>)(windowId, options),
+				),
 			)
 		})
 		this.trailRecorder?.noteSnapshot(snapshot)
@@ -1666,6 +1689,13 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						detail: LOCKED_TEXT,
 					}
 				if (this.interventionAbort) await this.checkDispatch()
+				if (this.waitsForPerson() && (await this.heldForPerson()))
+					return {
+						ok: false,
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: PERSON_USED_TEXT,
+					}
 				try {
 					return await timeStage('input_delivery', () =>
 						stoppable(adapter, 'ui_act', true, () =>
@@ -1752,6 +1782,52 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				'The user took control of the computer. Computer use is stopped for this turn.',
 			)
 		if (currentCallSignal()?.aborted) throw new CallAbortedError('computer use', false)
+	}
+
+	/** The helper, where the person's own input holds this turn's input up instead of ending the turn. */
+	private waitsForPerson(): MacA11yHost | undefined {
+		if (this._capabilities.displayServer !== 'darwin') return
+		return this.options.personInputIntervenes?.() === false ? this.macHelper?.host : undefined
+	}
+
+	/** What the person has done so far, or undefined where it cannot be read. */
+	private async personMark(): Promise<number | undefined> {
+		try {
+			return (await this.waitsForPerson()?.presence(currentCallSignal()))?.actionRevision
+		} catch {
+			return
+		}
+	}
+
+	/** A picture or a read the next input is planned on: what the person did before it no longer matters. */
+	private async looked<T>(take: () => Promise<T>): Promise<T> {
+		if (!this.waitsForPerson()) return take()
+		const actions = await this.personMark()
+		const seen = await take()
+		this.seenActions = actions
+		return seen
+	}
+
+	/**
+	 * Whether this input must not go: the person is using the computer, or did since the last look, so it
+	 * was planned on an older picture. Waits until they are done. Nothing is sent here, and the input is
+	 * not sent later.
+	 */
+	private async heldForPerson(): Promise<boolean> {
+		const helper = this.waitsForPerson()
+		if (!helper) return false
+		const actions = await this.personMark()
+		const acting = await helper.personActing(currentCallSignal()).catch(() => false)
+		this.seenActions ??= actions
+		if (!acting && (actions === undefined || actions === this.seenActions)) return false
+		await helper.personDone(
+			Date.now() + PERSON_LOOK_WAIT_MS,
+			currentCallSignal(),
+			PERSON_LOOK_QUIET_MS,
+		)
+		// Escape or a cancelled call ends the wait, and the turn with it.
+		await this.checkDispatch()
+		return true
 	}
 
 	private async previewWindowTarget(
@@ -1978,6 +2054,7 @@ async function loadAdapter(
 	macHelper: MacA11yHandle | undefined,
 	atspi: AtspiSurface | undefined,
 	previewPointer: MacPointerPreview | undefined,
+	personRevision: () => number | undefined,
 ): Promise<Adapter> {
 	switch (displayServer) {
 		case 'darwin': {
@@ -1993,6 +2070,15 @@ async function loadAdapter(
 						}
 					: {}),
 				...(ladder ? { foreground: ladder } : {}),
+				...(options.pointerMovementIntervenes
+					? { ignoresPointerMovement: () => options.pointerMovementIntervenes?.() === false }
+					: {}),
+				...(options.personInputIntervenes
+					? {
+							holdsForPerson: () => options.personInputIntervenes?.() === false,
+							personRevision,
+						}
+					: {}),
 				...(options.onPointer
 					? {
 							onPointer: (point: MacPointer) => {

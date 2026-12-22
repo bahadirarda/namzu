@@ -398,19 +398,47 @@ func physicalInputRevision() -> UInt64 {
     }
 }
 
+/// The person's keys, buttons and wheel: their input without pointer movement.
+private let personActionKinds = personInputKinds.filter { $0 != .mouseMoved }
+
 /// Keys, buttons and scrolling, without pointer movement. A window event never uses the
 /// person's pointer, so moving it does not change the target.
 func personActionRevision() -> UInt64 {
-    personInputKinds.filter { $0 != .mouseMoved }.reduce(UInt64(0)) { total, kind in
+    personActionKinds.reduce(UInt64(0)) { total, kind in
         total + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: kind))
     }
 }
 
+/// Seconds since the person last pressed, typed or scrolled.
+func secondsSincePersonAction() -> Double {
+    var least = Double.greatestFiniteMagnitude
+    for kind in personActionKinds {
+        let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: kind)
+        if seconds >= 0 && seconds < least { least = seconds }
+    }
+    return least
+}
+
+/// What an input compares between its picture and its delivery. `actionsOnly` is set for input that never
+/// uses the person's pointer, which moving the mouse therefore does not put off.
+func inputRevision(actionsOnly: Bool) -> UInt64 {
+    actionsOnly ? personActionRevision() : physicalInputRevision()
+}
+
+func actionsOnly(_ req: Json) -> Bool { intOf(req["actionsOnly"]) == 1 }
+
 /// How many times the person pressed Escape on the keyboard since the first call, for a live session that
-/// stops on two quick presses. Only a count: nothing is read of any window, and nothing is sent.
+/// stops on two quick presses, and its use of the computer: a count of keys, buttons and wheel steps, how long
+/// ago the last one was and whether one is still under way. No key is named, nothing is read of any window, and
+/// nothing is sent.
 func liveEscapesReply() -> Json {
     escapeWatcher.start()
-    return ["escapes": escapeWatcher.keyboardCount]
+    let age = secondsSincePersonAction()
+    return [
+        "escapes": escapeWatcher.keyboardCount, "actions": personActionRevision(),
+        "actionAgeMs": age >= Double(Int32.max) / 1000 ? Int(Int32.max) : Int((age * 1000).rounded()),
+        "acting": personActedWithin(personSettle) || personHoldsInput(),
+    ]
 }
 
 /// How long the person's own key, button or wheel input has to be over before a live input goes out. the live session adds
@@ -3300,7 +3328,8 @@ private func pressVisualPointReply(_ req: Json) throws -> Json {
               let first = listWindowEntries().first(where: { $0.bounds.contains(point) }) else { return false }
         return first.id == id && first.pid == entry.pid && first.owner == entry.owner &&
             first.bounds == bounds && first.title == entry.title && mainScale() == scale &&
-            physicalInputRevision() == revision && escapes == escapeWatcher.count && inputClearForPress() &&
+            inputRevision(actionsOnly: actionsOnly(req)) == revision && escapes == escapeWatcher.count &&
+            inputClearForPress() &&
             ProcessInfo.processInfo.systemUptime < deadline
     }
     guard valid() else { throw visualRefusal }
@@ -3346,7 +3375,8 @@ func pressAtPointReply(_ req: Json) throws -> Json {
     try requireAccessibility()
     escapeWatcher.start()
     let escapes = escapeWatcher.count
-    guard physicalInputRevision() == revision, mainScale() == scale,
+    let pointerless = actionsOnly(req)
+    guard inputRevision(actionsOnly: pointerless) == revision, mainScale() == scale,
           let entry = listWindowEntries().first(where: { $0.bounds.contains(point) }),
           entry.id == id, Double(entry.pid) == pid, entry.owner == app, entry.title == title,
           numeric(bounds["x"]) == (entry.bounds.origin.x * scale).rounded(),
@@ -3367,7 +3397,8 @@ func pressAtPointReply(_ req: Json) throws -> Json {
           !CGEventSource.buttonState(.hidSystemState, button: .left),
           !CGEventSource.buttonState(.hidSystemState, button: .right),
           !CGEventSource.buttonState(.hidSystemState, button: .center), heldModifiers().isEmpty,
-          physicalInputRevision() == revision, ProcessInfo.processInfo.systemUptime < deadline else { throw changed }
+          inputRevision(actionsOnly: pointerless) == revision,
+          ProcessInfo.processInfo.systemUptime < deadline else { throw changed }
     defer { snapshots.invalidate(id) }
     AXUIElementSetMessagingTimeout(current.element, 2.0)
     // No retry or alternate action if the app took the press and timed out.
@@ -3424,7 +3455,7 @@ func waitBeforeActionRead(_ action: String, visibleOnly: Bool,
 func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
     let action = (req["action"] as? String) ?? "invoke"
     var expectedPoint: CGPoint?
-    var inputRevision: UInt64?
+    var revisionAtStart: UInt64?
     var escapes: Int?
     if visibleOnly {
         guard req["action"] as? String == "invoke",
@@ -3436,7 +3467,7 @@ func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
         }
         expectedPoint = CGPoint(x: x.doubleValue, y: y.doubleValue)
         escapeWatcher.start()
-        inputRevision = physicalInputRevision()
+        revisionAtStart = inputRevision(actionsOnly: actionsOnly(req))
         escapes = escapeWatcher.count
     }
     let (fp, entry) = try fingerprintFromRequest(req)
@@ -3468,7 +3499,7 @@ func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
             throw HelperError(code: "pointer_target_unverified", message: "The window moved. Check the target before continuing.")
         }
         controlPoint = try visiblePressPoint(el, in: current, expected: expectedPoint)
-        guard inputRevision == physicalInputRevision(), escapes == escapeWatcher.count,
+        guard revisionAtStart == inputRevision(actionsOnly: actionsOnly(req)), escapes == escapeWatcher.count,
               !CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(53)),
               !CGEventSource.buttonState(.hidSystemState, button: .left),
               !CGEventSource.buttonState(.hidSystemState, button: .right),
@@ -3761,8 +3792,13 @@ func typeReply(_ req: Json) throws -> Json {
     guard let text = req["text"] as? String else { throw HelperError(code: "bad_request", message: "text is required") }
     let pid: pid_t? = try intOf(req["hwnd"]).map { try entryFor(windowId: $0).pid }
     let units = Array(text.utf16)
+    // The person's actions as of the look this text was planned on: once they act, no more of it goes out.
+    let planned = (req["actionRevision"] as? NSNumber)?.uint64Value
     var i = 0
     while i < units.count {
+        if let planned, personActionRevision() != planned {
+            return ["done": true, "stopped": i == 0 ? "before" : "partway"]
+        }
         let chunk = Array(units[i..<min(i + 16, units.count)])
         i += chunk.count
         let events = [true, false].compactMap { down -> CGEvent? in
@@ -4156,7 +4192,7 @@ func sampleFocusedWindowReply(_ req: Json) throws -> Json {
           req["title"] as? String == entry.title, isVerifiedKeyboardWindow(windowId, entry.pid) else {
         return [:]
     }
-    let revision = intOf(req["pointPress"]) == 1 ? physicalInputRevision() : nil
+    let revision = intOf(req["pointPress"]) == 1 ? inputRevision(actionsOnly: actionsOnly(req)) : nil
     let (image, _) = captureWithScreenCaptureKit(
         windowId: windowId, scale: mainScale(), rect: entry.bounds, verifiedPid: entry.pid)
     let metadata = captureMetadata(pointPressRevision: revision, entry: entry, image: image)
@@ -4183,7 +4219,7 @@ func captureReply(_ req: Json) throws -> Json {
     }
     let scale = mainScale()
     let path = (dir as NSString).appendingPathComponent("w\(windowId)-\(UUID().uuidString.prefix(8)).png")
-    let revision = intOf(req["pointPress"]) == 1 ? physicalInputRevision() : nil
+    let revision = intOf(req["pointPress"]) == 1 ? inputRevision(actionsOnly: actionsOnly(req)) : nil
     let (image, why) = captureWithScreenCaptureKit(windowId: windowId, scale: scale, rect: entry.bounds)
     let metadata = captureMetadata(pointPressRevision: revision, entry: entry, image: image)
     if let image = image, let data = pngData(image) {
@@ -4534,6 +4570,7 @@ private struct PendingAppIcon {
     let bounds: CGRect
     let point: CGPoint
     let inputRevision: UInt64
+    let actionsOnly: Bool
     let escapes: Int
     let expires: TimeInterval
 }
@@ -4631,12 +4668,14 @@ func locateAppIconReply(_ req: Json) throws -> Json {
     guard let raw = req["path"] as? String, inputClearForPress() else { throw appIconFailure }
     let (path, bundleFileID) = try appIconBundle(raw)
     escapeWatcher.start()
-    let revision = physicalInputRevision(), escapes = escapeWatcher.count
+    let pointerless = actionsOnly(req)
+    let revision = inputRevision(actionsOnly: pointerless), escapes = escapeWatcher.count
     let (pid, element, bounds, point) = try findAppIcon(path)
-    guard physicalInputRevision() == revision, escapeWatcher.count == escapes, inputClearForPress() else { throw appIconFailure }
+    guard inputRevision(actionsOnly: pointerless) == revision, escapeWatcher.count == escapes,
+          inputClearForPress() else { throw appIconFailure }
     let token = UUID().uuidString
     pendingAppIcon = PendingAppIcon(token: token, path: path, bundleFileID: bundleFileID, pid: pid, element: element,
-        bounds: bounds, point: point, inputRevision: revision, escapes: escapes,
+        bounds: bounds, point: point, inputRevision: revision, actionsOnly: pointerless, escapes: escapes,
         expires: ProcessInfo.processInfo.systemUptime + 2)
     return ["x": point.x, "y": point.y, "revision": token]
 }
@@ -4651,13 +4690,15 @@ func pressAppIconReply(_ req: Json) throws -> Json {
           CFGetTypeID(x) != CFBooleanGetTypeID(), CFGetTypeID(y) != CFBooleanGetTypeID(),
           token == pending.token, x.doubleValue == pending.point.x, y.doubleValue == pending.point.y,
           ProcessInfo.processInfo.systemUptime < pending.expires, raw == pending.path,
-          physicalInputRevision() == pending.inputRevision, escapeWatcher.count == pending.escapes,
+          inputRevision(actionsOnly: pending.actionsOnly) == pending.inputRevision,
+          escapeWatcher.count == pending.escapes,
           inputClearForPress() else { throw appIconFailure }
     let (pid, element, bounds, point) = try findAppIcon(pending.path)
     let (path, bundleFileID) = try appIconBundle(raw)
     guard path == pending.path, pending.bundleFileID.isEqual(bundleFileID),
           pid == pending.pid, CFEqual(element, pending.element), bounds == pending.bounds, point == pending.point,
-          ProcessInfo.processInfo.systemUptime < pending.expires, physicalInputRevision() == pending.inputRevision,
+          ProcessInfo.processInfo.systemUptime < pending.expires,
+          inputRevision(actionsOnly: pending.actionsOnly) == pending.inputRevision,
           escapeWatcher.count == pending.escapes, inputClearForPress() else { throw appIconFailure }
     AXUIElementSetMessagingTimeout(pending.element, 2.0)
     guard AXUIElementPerformAction(pending.element, kAXPressAction as CFString) == .success else {

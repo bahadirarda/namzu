@@ -11,6 +11,7 @@ export type {
 	LiveInput,
 	LiveInputOutcome,
 	LiveModifier,
+	LivePersonActivity,
 	LiveSurfacePress,
 	LiveTextWindow,
 } from './live-input.js'

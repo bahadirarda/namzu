@@ -214,10 +214,15 @@ export const LIVE_DRAG_STOPS: readonly string[] = [
 ]
 
 /**
- * What a live input that waited for the person's own input must have left of its time to be sent again:
- * enough for the helper to check its window and target once more.
+ * The person's own keys, buttons and wheel, as a live session reads them: a count that only grows, how
+ * long ago the last one was and whether one is still under way. Pointer movement is not counted, and no
+ * key is named.
  */
-export const LIVE_RESEND_MS = 300
+export interface LivePersonActivity {
+	readonly actions: number
+	readonly ageMs: number
+	readonly acting: boolean
+}
 
 /**
  * Whether two app names are the same app's name: equal once both are in Unicode composed form and lower

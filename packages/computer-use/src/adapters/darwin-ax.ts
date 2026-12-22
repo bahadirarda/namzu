@@ -22,7 +22,7 @@ import type { A11ySeq, A11yWindow } from '../a11y/interface.js'
 import { A11yError } from '../a11y/interface.js'
 import { cgWindowId } from '../a11y/macos.js'
 import type { MacA11yHost, MacControlAction, MacNode, MacTree } from '../a11y/macos.js'
-import { LIVE_RESEND_MS } from '../live-input.js'
+import { PERSON_CUT_TEXT, PERSON_USED_TEXT } from '../presence/notice.js'
 import { currentCallSignal } from '../util/call-scope.js'
 import { decodePngSize } from './png.js'
 
@@ -194,6 +194,10 @@ export interface MacAxSurfaceOptions {
 	 * actions go at once. `requested` marks a click the person asked for at this point.
 	 */
 	readonly quiet?: (windowId: string, app: string, requested?: true) => Promise<string | undefined>
+	/** True where moving the mouse does not put off input that never uses the person's pointer. */
+	readonly ignoresPointerMovement?: () => boolean
+	/** The person's actions as of the last look, where text must stop once they act again. */
+	readonly personRevision?: () => number | undefined
 	/** For tests. */
 	readonly now?: () => number
 	/** Waits between looks at a panel that is still listing a folder; for tests. */
@@ -268,6 +272,13 @@ function fieldCenter(frame: CaptureFrame, { bounds: b }: MacNode) {
 		x: (b.x + b.width / 2) / frame.desktopScale,
 		y: (b.y + b.height / 2) / frame.desktopScale,
 	}
+}
+
+/** Text the person's own input stopped, `before` any of it went out or `partway`. */
+function personCut(stopped: 'before' | 'partway'): WindowInputResult {
+	return stopped === 'before'
+		? { delivery: 'not_delivered', retrySafety: 'safe', detail: PERSON_USED_TEXT }
+		: { delivery: 'delivered_unverified', retrySafety: 'unsafe', detail: PERSON_CUT_TEXT }
 }
 
 function typingRefusal(): WindowInputResult {
@@ -531,7 +542,7 @@ export class MacAxSurface {
 	async captureWindow(id: string): Promise<WindowScreenshotResult> {
 		const window = await this.windowById(id)
 		const shot = this.options.verifyPointerOwner
-			? await this.host.captureWindow(window.id, currentCallSignal(), true)
+			? await this.host.captureWindow(window.id, currentCallSignal(), this.pointPressMode())
 			: await this.host.captureWindow(window.id)
 		return this.publishCapture(window, shot, await this.scaleOf())
 	}
@@ -576,7 +587,12 @@ export class MacAxSurface {
 	): Promise<(() => WindowScreenshotResult) | undefined> {
 		if (!(await this.isFocusedWindow(window)) || currentCallSignal()?.aborted) return undefined
 		const shot = this.options.verifyPointerOwner
-			? await this.host.sampleFocusedWindow(window.id, window.pid, window.title, true)
+			? await this.host.sampleFocusedWindow(
+					window.id,
+					window.pid,
+					window.title,
+					this.pointPressMode(),
+				)
 			: await this.host.sampleFocusedWindow(window.id, window.pid, window.title)
 		if (!shot) return
 		const scale = await this.scaleOf()
@@ -616,6 +632,20 @@ export class MacAxSurface {
 			captureCoverage:
 				shot.via === 'screencapturekit' ? 'window only' : 'window only (screencapture)',
 		}
+	}
+
+	/** How a capture counts the person's input until the press planned on it. */
+	private pointPressMode(): true | 'actions' {
+		return this.options.ignoresPointerMovement?.() === true ? 'actions' : true
+	}
+
+	private actionsOnly(): { actionsOnly?: 1 } {
+		return this.pointPressMode() === 'actions' ? { actionsOnly: 1 } : {}
+	}
+
+	private plannedActions(): { actionRevision?: number } {
+		const revision = this.options.personRevision?.()
+		return revision === undefined ? {} : { actionRevision: revision }
 	}
 
 	/** Global screen points for a pixel of the capture. */
@@ -753,18 +783,8 @@ export class MacAxSurface {
 				signal,
 			)
 		try {
-			for (;;) {
-				try {
-					await press()
-					break
-				} catch (error) {
-					// Refused before anything was posted because the person pressed, typed or scrolled. Like
-					// the live session, wait until they are done and go on, while the picture still counts.
-					if (!(error instanceof A11yError) || error.code !== 'visual_input') throw error
-					if (!(await this.host.personDone(proposal.expiresAt - LIVE_RESEND_MS, signal)))
-						throw error
-				}
-			}
+			// A refusal for the person's own input is not sent again: it was aimed on an older picture.
+			await press()
 		} catch (error) {
 			if (signal?.aborted) throw error
 			// The helper can only answer with these before it posts. A malformed reply or a lost
@@ -895,6 +915,7 @@ export class MacAxSurface {
 						bounds: b,
 						scale,
 						revision,
+						...this.actionsOnly(),
 						token: frame.pointPressToken,
 						...point,
 						label: proposal.label,
@@ -938,6 +959,7 @@ export class MacAxSurface {
 						bounds: b,
 						scale,
 						revision,
+						...this.actionsOnly(),
 						...point,
 					},
 					signal,
@@ -1101,7 +1123,9 @@ export class MacAxSurface {
 				return
 			const presence = await this.host.presence(scope.signal)
 			if (
-				presence.inputRevision !== revision ||
+				(this.options.ignoresPointerMovement?.() === true
+					? presence.actionRevision
+					: presence.inputRevision) !== revision ||
 				presence.front?.pid !== window.pid ||
 				String(presence.front?.windowId) !== window.id ||
 				!current(scope)
@@ -1110,6 +1134,7 @@ export class MacAxSurface {
 			return field
 		}
 		let posted = false
+		let cut: 'before' | 'partway' | undefined
 		let readback: typeof dispatch | undefined
 		let verified = false
 		try {
@@ -1129,7 +1154,8 @@ export class MacAxSurface {
 				const boundary = await this.host.draftBoundary(draft, signal)
 				if (!boundary.atEnd || boundary.stamp !== draft.stamp || !current()) return typingRefusal()
 			}
-			await this.host.typeText({ windowId: window.id, text }, signal, () => {
+			const typed = { windowId: window.id, text, ...this.plannedActions() }
+			cut = await this.host.typeText(typed, signal, () => {
 				if (posted || !current()) return false
 				if (draft) {
 					if (draft.claimDraftWrite !== undefined && draft.claimDraftWrite() !== true) return false
@@ -1170,6 +1196,7 @@ export class MacAxSurface {
 			// A lost socket reply can still mean the text was inserted.
 		}
 		signal?.throwIfAborted()
+		if (cut) return personCut(cut)
 		try {
 			draft?.onPosted?.(verified)
 		} catch {
@@ -1382,7 +1409,12 @@ export class MacAxSurface {
 				return unverified()
 			}
 			case 'type_text': {
-				await this.host.typeText({ windowId, text: action.text })
+				const stopped = await this.host.typeText({
+					windowId,
+					text: action.text,
+					...this.plannedActions(),
+				})
+				if (stopped) return personCut(stopped)
 				// The arrow marks the focused field, not the caret or a click. Delivery remains unverified.
 				if (
 					action.delivery_mode === 'foreground' &&
@@ -1820,6 +1852,9 @@ export class MacAxSurface {
 					fingerprint: entry.node.fingerprint,
 					action: mapped[action],
 					...(expectedPoint ? { expectedPoint } : {}),
+					...(expectedPoint && this.options.ignoresPointerMovement?.() === true
+						? { actionsOnly: true }
+						: {}),
 					...(value !== undefined ? { value } : {}),
 					...(onPointer ? { reportControlPoint: true } : {}),
 				},
