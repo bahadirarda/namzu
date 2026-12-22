@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AttachmentList } from './attachment-list.js'
+import { keepsCommand, useDraftEdits } from './command-intent.js'
 import { Message, MessageContent } from './message.js'
 import type { PendingMessages, PendingRow } from './pending-messages.js'
 import { UNCONFIRMED_NOTE, WAITING_NOTE } from './pending-messages.js'
@@ -10,7 +11,7 @@ import './pending-tail.css'
 export interface PendingActions {
 	onSendNow: (id: string) => void
 	/** Resolves once the new text is kept, or the attempt failed and said so. */
-	onSave: (id: string, text: string) => Promise<void>
+	onSave: (id: string, text: string, command: boolean) => Promise<void>
 	onRemove: (id: string) => void
 	/** The shell cannot take a waiting message in now from here. */
 	canSendNow: boolean
@@ -23,10 +24,13 @@ function Editor({
 	onCancel,
 }: {
 	row: PendingRow
-	onSave: (text: string) => void
+	onSave: (text: string, command: boolean) => void
 	onCancel: () => void
 }) {
 	const [text, setText] = useState(row.text)
+	// Whether the name it starts with is still the one the person wrote.
+	const command = useRef(row.command === true)
+	const edits = useDraftEdits()
 	const ref = useRef<HTMLTextAreaElement>(null)
 	useEffect(() => {
 		const node = ref.current
@@ -43,15 +47,24 @@ function Editor({
 				value={text}
 				maxLength={50000}
 				rows={Math.min(6, Math.max(1, text.split('\n').length))}
-				onChange={(event) => setText(event.target.value)}
+				onChange={(event) => {
+					const next = event.target.value
+					const edit = edits.read(event.target, event.nativeEvent)
+					command.current = keepsCommand(command.current, text, next, edit)
+					setText(next)
+				}}
+				onSelect={(event) => edits.mark(event.currentTarget)}
+				onCut={(event) => edits.mark(event.currentTarget)}
+				onPaste={(event) => edits.mark(event.currentTarget)}
 				onKeyDown={(event) => {
+					edits.mark(event.currentTarget)
 					if (event.key === 'Escape') {
 						event.preventDefault()
 						event.stopPropagation()
 						onCancel()
 					} else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
 						event.preventDefault()
-						if (text.trim()) onSave(text)
+						if (text.trim()) onSave(text, command.current)
 					}
 				}}
 			/>
@@ -112,10 +125,10 @@ export function PendingTail({
 							<Editor
 								row={row}
 								onCancel={() => onEditingChange(null)}
-								onSave={(text) => {
+								onSave={(text, command) => {
 									const unchanged = text === row.text
 									onEditingChange(null)
-									if (!unchanged) void actions.onSave(row.id, text)
+									if (!unchanged) void actions.onSave(row.id, text, command)
 								}}
 							/>
 						) : (

@@ -116,6 +116,7 @@ import { ChangesHeaderSlot } from './changes-review/header-store.js'
 import { type ChangeTotals, changeTotals, receiptOf } from './changes-totals.js'
 import { ChatErrorBanner } from './chat-error-banner.js'
 import { applyClosedTabEvent } from './closed-tab.js'
+import { type DraftEdit, keepsCommand } from './command-intent.js'
 import { CommandPalette, type CommandPaletteItem } from './command-palette.js'
 import { CommandShortcutsContext } from './command-shortcuts-context.js'
 import { CommitDialog } from './commit-dialog.js'
@@ -4200,17 +4201,36 @@ export function App({
 					// otherwise take the first words typed and lose them to the pane being held.
 					retireTabsHeld(stale, groupId)
 				}
+				// "New skill" and "Try in chat" start here with their words in the box, ready to send.
+				let seed = pendingSeed.current
+				pendingSeed.current = null
+				const staged = stagedCommand.current
+				stagedCommand.current = undefined
+				if (seed && staged?.line === seed) {
+					// The destination's own commands decide: a skill is not the same in every folder.
+					// Asked before the box is shown, so nothing typed there is written over.
+					const listed = await api.listCommands?.(destination.id, view.id).catch(() => undefined)
+					if (generation !== navigation.current) return
+					const row = listed && commandNamed(listed.commands, seed)
+					// The list cuts a description shorter than the Skills page does.
+					const wanted = staged.description?.slice(0, 500)
+					if (row?.source === 'skill' && (wanted === undefined || row.description === wanted))
+						commandDrafts.current.set(view.id, { draft: seed, skill: row.description })
+					else {
+						notify(
+							`“${seed.trim()}” doesn’t run this skill in this conversation. Ask for the skill by name in a message instead.`,
+							{ timeoutMs: 0 },
+						)
+						seed = null
+					}
+				}
 				createdSession.current = view.id
 				setSessionId(view.id)
-				// "New skill" starts here with its request in the box, ready to send.
-				const seed = pendingSeed.current
-				pendingSeed.current = null
 				if (seed) {
-					if (seed === stagedCommand.current) commandDrafts.current.set(view.id, seed)
-					stagedCommand.current = undefined
-					draftsRef.current[view.id] = seed
-					setDrafts((all) => ({ ...all, [view.id]: seed }))
-					void api.saveDraft(view.id, seed).catch(() => undefined)
+					const words = seed
+					draftsRef.current[view.id] = words
+					setDrafts((all) => ({ ...all, [view.id]: words }))
+					void api.saveDraft(view.id, words).catch(() => undefined)
 				}
 			} else {
 				pendingSeed.current = null
@@ -7300,25 +7320,21 @@ export function App({
 	const newConversationRef = useRef(newConversation)
 	newConversationRef.current = newConversation
 	/**
-	 * "Try in chat" stages the skill's line only when sending it would run that skill: a window row
-	 * or a command file of the same name would run instead.
+	 * "Try in chat" stages the skill's line only when sending it would run that skill. A window row
+	 * of the same name is known here; the commands of the conversation it lands in are asked there.
 	 */
-	const tryInChat = async (name: string) => {
-		const line = `/${name} `
-		const taken = SLASH_DEFINITIONS.some(
-			(row) => row.name === name || row.aliases?.includes(name) === true,
-		)
-		const listed =
-			!taken && project && api.listCommands ? await api.listCommands(project.id) : undefined
-		const other = listed && commandNamed(listed.commands, line)
-		if (taken || (other && other.source !== 'skill')) {
+	const tryInChat = async (name: string, description?: string) => {
+		if (
+			SLASH_DEFINITIONS.some((row) => row.name === name || row.aliases?.includes(name) === true)
+		) {
 			notify(
-				`“/${name}” runs ${taken ? 'something built into Namzu' : 'a command of the same name'} here, not this skill. Ask for the skill by name in a message instead.`,
+				`“/${name}” runs something built into Namzu, not this skill. Ask for the skill by name in a message instead.`,
 				{ timeoutMs: 0 },
 			)
 			return
 		}
-		stagedCommand.current = line
+		const line = `/${name} `
+		stagedCommand.current = { line, ...(description !== undefined ? { description } : {}) }
 		pendingSeed.current = line
 		await newConversation()
 	}
@@ -7421,29 +7437,27 @@ export function App({
 	const pendingPaste = useRef<{ owner: string; start: number; text: string } | undefined>(undefined)
 	const pasteRanges = useRef(new Map<string, readonly PasteRange[]>())
 	// A line runs a command only when the person wrote its "/name" themselves: typed, picked from the
-	// "/" list, or staged by "Try in chat". Held as the whole draft that was true of, so a draft put
-	// there any other way (pasted, recalled, restored) is only text.
-	const commandDrafts = useRef(new Map<string, string>())
-	const stagedCommand = useRef<string | undefined>(undefined)
+	// "/" list, or staged by "Try in chat". Held with the whole draft that was true of, so a draft put
+	// there past this page's own changes is only text. `skill` is what "Try in chat" staged.
+	const commandDrafts = useRef(new Map<string, { draft: string; skill?: string }>())
+	const stagedCommand = useRef<{ line: string; description?: string } | undefined>(undefined)
 	/** A draft that moves to its new conversation keeps whose command it is. */
 	const moveCommandDraft = (from: string, to: string, text: string) => {
-		if (commandDrafts.current.get(from) === text) commandDrafts.current.set(to, text)
+		const intent = commandDrafts.current.get(from)
+		if (intent?.draft === text) commandDrafts.current.set(to, intent)
 	}
-	const changeDraft = (target: string, value: string, deliberate = false) => {
+	const changeDraft = (target: string, value: string, edit?: DraftEdit) => {
 		if (editingQueue.current.has(target)) return
 		const before = draftsRef.current[target] ?? ''
-		const head = commandHead(value)
-		if (
-			head &&
-			(head === commandHead(before) ? commandDrafts.current.get(target) === before : deliberate)
-		)
-			commandDrafts.current.set(target, value)
-		else commandDrafts.current.delete(target)
-		// A held message is the one the person sent; a changed one waits for Send again.
-		if (heldSend?.owner === target && heldSend.prompt !== value) {
-			setHeldSend(undefined)
-			notify('You changed the message, so it won’t send by itself. Press Send again.')
-		}
+		const intent = commandDrafts.current.get(target)
+		const armed = intent?.draft === before
+		if (keepsCommand(armed, before, value, edit)) {
+			const same = armed && edit !== 'picked' && commandHead(value) === commandHead(before)
+			commandDrafts.current.set(target, {
+				draft: value,
+				...(same && intent.skill !== undefined ? { skill: intent.skill } : {}),
+			})
+		} else commandDrafts.current.delete(target)
 		// What was pasted stays known while the person edits around it.
 		const pending = pendingPaste.current
 		pendingPaste.current = undefined
@@ -7518,7 +7532,14 @@ export function App({
 		canSendNow: Boolean(api.sendNow),
 		disabled: loading || restoringTabs || frozen,
 		onSendNow: (id) => void act(() => api.sendNow?.(sessionId, id) ?? Promise.resolve()),
-		onSave: (id, text) => act(() => api.updateQueued?.(sessionId, id, text) ?? Promise.resolve()),
+		onSave: (id, text, command) =>
+			act(async () => {
+				const row = threadsRef.current[sessionId]?.queuedItems.find((item) => item.id === id)
+				await api.updateQueued?.(sessionId, id, text, command)
+				const head = commandHead(text)
+				if (row?.command && head && (!command || head !== commandHead(row.prompt)))
+					notify(`“${head}” will be sent as text. To run it, send it from the message box.`)
+			}),
 		onRemove: (id) => void act(() => api.removeQueued(sessionId, id)),
 	}
 	const onPendingEditingChange = (id: string | null) =>
@@ -7781,18 +7802,7 @@ export function App({
 						? 'Wait for this conversation’s active work to finish.'
 						: undefined
 			}
-			onClick={() =>
-				void act(async () => {
-					// The text came back into the box when the message failed. It is being sent now, so the
-					// box is cleared first: if this attempt fails too, the host puts the text back again.
-					if (sessionId && draftsRef.current[sessionId] === message.text) {
-						draftsRef.current[sessionId] = ''
-						setDrafts((all) => ({ ...all, [sessionId]: '' }))
-						await api.saveDraft(sessionId, '')
-					}
-					await retryReply(message.text, message.command)
-				})
-			}
+			onClick={() => void act(() => retryReply(message.text, message.command))}
 		>
 			<RefreshIcon aria-hidden="true" />
 		</MessageActionButton>
@@ -7871,11 +7881,11 @@ export function App({
 		if (activeSession.current === from) putMessageBack(restored.text)
 		await attached.reload(from)
 	}
-	/** Whether a line names one of the person's commands, asked at the moment it is sent. */
-	const namesCommand = async (line: string, target: string): Promise<boolean> => {
-		if (!line.startsWith('/') || !commandsWanted || !project || !api.listCommands) return false
+	/** The command of the person's a line names, asked at the moment it is sent. */
+	const namedCommand = async (line: string, target: string) => {
+		if (!line.startsWith('/') || !commandsWanted || !project || !api.listCommands) return undefined
 		const { commands } = await api.listCommands(project.id, target)
-		return commandNamed(commands, line) !== undefined
+		return commandNamed(commands, line)
 	}
 	/** `/compact`: the engine summarises the conversation now, and says what came of it. */
 	const summarise = async (target: string, keep: string) => {
@@ -7896,7 +7906,16 @@ export function App({
 		}
 	}
 	const online = useOnline()
-	const [heldSend, setHeldSend] = useState<{ owner: string; prompt: string } | undefined>()
+	const [heldSend, setHeldSend] = useState<{ owner: string; message: string } | undefined>()
+	/** Everything a press of Send would take from the box: the words, the files, the command. */
+	const boxMessage = (owner: string) => {
+		const text = draftsRef.current[owner] ?? ''
+		return JSON.stringify([
+			text,
+			attached.get(owner).map((file) => file.id),
+			commandDrafts.current.get(owner)?.draft === text,
+		])
+	}
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
 		async () => undefined,
 	)
@@ -7937,13 +7956,14 @@ export function App({
 				providerVia: activeProviders.available.find((item) => item.id === choice.provider)?.via,
 			})
 		) {
-			setHeldSend({ owner: draftOwner, prompt: draft })
+			setHeldSend({ owner: draftOwner, message: boxMessage(draftOwner) })
 			return
 		}
 		const owner = draftOwner
 		const prompt = draft
 		const attachmentIds = attached.get(owner).map((file) => file.id)
-		const typedCommand = commandDrafts.current.get(owner) === prompt
+		const intent = commandDrafts.current.get(owner)
+		const typedCommand = intent?.draft === prompt
 		const pastedRanges = confirmedRanges(pasteRanges.current.get(owner), prompt)
 		const speedTiers = capabilities?.speedTiers
 		if (
@@ -8022,8 +8042,14 @@ export function App({
 					options: settings,
 				}),
 			)
-			const named = await namesCommand(prompt, target)
-			const command = named && typedCommand
+			const row = await namedCommand(prompt, target)
+			const named = row !== undefined
+			// A staged skill runs that skill; another command that took its name since does not.
+			const command =
+				named &&
+				typedCommand &&
+				(intent?.skill === undefined ||
+					(row.source === 'skill' && row.description === intent.skill))
 			const sent = command ? { ...options, command: true } : options
 			const admission = {
 				prompt,
@@ -8055,8 +8081,9 @@ export function App({
 			const head = commandHead(prompt)
 			if (
 				head &&
-				!typedCommand &&
-				(named || (head === '/compact' && listedCommands?.compact === true))
+				(named
+					? !command
+					: !typedCommand && head === '/compact' && listedCommands?.compact === true)
 			)
 				notify(`Sent “${head}” as text. To run it, type it or pick it from the “/” list.`)
 			attached.consume(target, attachmentIds)
@@ -8091,15 +8118,25 @@ export function App({
 	}
 
 	latestSend.current = send
+	// A held message is the one the person sent. A change to any of it, however it came, waits for
+	// Send again.
+	const heldNow =
+		heldSend && heldSend.owner === draftOwner && attached.loaded
+			? boxMessage(draftOwner)
+			: undefined
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
 	useEffect(() => {
-		const step = releaseHeld({ online, held: heldSend?.owner, draftOwner })
-		if (step === 'send') {
+		if (heldNow !== undefined && heldNow !== heldSend?.message) {
 			setHeldSend(undefined)
-			// Only the message as it was sent: a draft replaced by any other way waits for Send.
-			if (draftsRef.current[draftOwner] === heldSend?.prompt) void act(() => latestSend.current())
+			notify('You changed the message, so it won’t send by itself. Press Send again.')
+			return
 		}
-	}, [online, heldSend, draftOwner])
+		const step = releaseHeld({ online, held: heldSend?.owner, draftOwner })
+		if (step === 'send' && heldNow !== undefined) {
+			setHeldSend(undefined)
+			void act(() => latestSend.current())
+		}
+	}, [online, heldSend, draftOwner, heldNow])
 
 	// Quick Entry: a line typed into the global box starts a new conversation with that text, in the
 	// project the last conversation used, or on Home. The steps wait for each render in between.
@@ -8252,17 +8289,46 @@ export function App({
 			!project?.trusted ||
 			project.status !== 'ready' ||
 			!choice.provider ||
-			!providerReady
+			!providerReady ||
+			sendingRef.current.has(sessionId)
 		)
 			return
+		const target = sessionId
 		const route = { ...choice }
-		await applyRoute(sessionId, route, autoRouting.active)
-		await api.send(sessionId, prompt, {
-			...settings,
-			effort: effortToSend(capabilities, settings.effort),
-			attachmentIds: [],
-			...(command ? { command: true } : {}),
-		})
+		// The text of a message that failed is back in the box. It stays there until this one is
+		// admitted: a refusal before that has nothing to put back.
+		const admission = {
+			prompt,
+			editRevision: draftEditRevisions.current.get(target) ?? 0,
+			restored: false,
+			started: false,
+		}
+		let submitted = false
+		sendingRef.current.add(target)
+		setSending((all) => ({ ...all, [target]: true }))
+		try {
+			await applyRoute(target, route, autoRouting.active)
+			draftAdmissions.current.set(target, admission)
+			await api.send(target, prompt, {
+				...settings,
+				effort: effortToSend(capabilities, settings.effort),
+				attachmentIds: [],
+				...(command ? { command: true } : {}),
+			})
+			submitted = true
+			if (
+				draftsRef.current[target] === prompt &&
+				!admission.restored &&
+				admission.editRevision === (draftEditRevisions.current.get(target) ?? 0)
+			) {
+				draftsRef.current[target] = ''
+				setDrafts((all) => ({ ...all, [target]: '' }))
+			}
+		} finally {
+			if (!submitted) draftAdmissions.current.delete(target)
+			sendingRef.current.delete(target)
+			setSending((all) => ({ ...all, [target]: false }))
+		}
 		follow.current = true
 		transcriptScroll.pinNow()
 	}
@@ -10970,7 +11036,7 @@ export function App({
 						onSetEnabled={setPluginEnabled}
 						onChooseSpace={showSpaces}
 						onCreateSkill={() => window.dispatchEvent(new Event(NEW_SKILL_EVENT))}
-						onTryInChat={(name) => void act(() => tryInChat(name))}
+						onTryInChat={(name, description) => void act(() => tryInChat(name, description))}
 						onOpenConnector={() => openSettings('plugins', 'mcpServers')}
 						onAddConnector={() => {
 							requestAddConnector()
@@ -11771,8 +11837,8 @@ export function App({
 								empty={!pal && !historyPending && thread.messages.length === 0 && !welcomeCard}
 								draft={draft}
 								onOpenReference={openReference}
-								onDraftChange={(value, deliberate) => changeDraft(draftOwner, value, deliberate)}
-								commandTyped={commandDrafts.current.get(draftOwner) === draft}
+								onDraftChange={(value, edit) => changeDraft(draftOwner, value, edit)}
+								commandTyped={commandDrafts.current.get(draftOwner)?.draft === draft}
 								onMaterialPaste={(paste) => {
 									pendingPaste.current = { owner: draftOwner, ...paste }
 								}}

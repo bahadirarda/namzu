@@ -27,6 +27,7 @@ import type { DesktopTurnHandoff } from '../shared/protocol.js'
 import { usableProviders } from '../shared/provider-connections.js'
 import type { QuestionResponse } from '../shared/question-protocol.js'
 import { AttachmentList } from './attachment-list.js'
+import { type DraftEdit, REPLACED, useDraftEdits } from './command-intent.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { type AddMenuToolServers, ComposerAddMenu } from './composer-add-menu.js'
 import { ComposerApproval } from './composer-approval.js'
@@ -296,7 +297,7 @@ export function Composer({
 	variant?: 'default' | 'pal'
 	draft: string
 	/** `deliberate` says the person typed the change or picked it from the "/" list. */
-	onDraftChange: (draft: string, deliberate?: boolean) => void
+	onDraftChange: (draft: string, edit?: DraftEdit) => void
 	/** The draft's "/name" is one the person wrote, so sending may run it. */
 	commandTyped?: boolean
 	/** A next message Namzu suggested after its last reply; shown dimmed in the empty box. */
@@ -487,8 +488,9 @@ export function Composer({
 	const removeDisabled = sending || attachmentsBusy || draftDisabled || !connected
 	const attachmentsStranded = attachments.length > 0 && !attachmentsSupported
 	const { text: draft, references } = useMemo(() => readReferenceDraft(storedDraft), [storedDraft])
-	const onDraftChange = (text: string, deliberate?: boolean) =>
-		saveDraft(formatReferenceDraft(text, references), deliberate)
+	const onDraftChange = (text: string, edit?: DraftEdit) =>
+		saveDraft(formatReferenceDraft(text, references), edit)
+	const draftEdits = useDraftEdits()
 	const cliMode = !compact && surface?.value === 'cli'
 	const hasPrompt = storedDraft.trim().length > 0
 	const hasDraft = storedDraft.length > 0 || attachments.length > 0
@@ -824,7 +826,7 @@ export function Composer({
 		if (typeof back === 'string') {
 			caretAfterRecall.current = back.length
 			// The line the person just ran goes back, still theirs.
-			onDraftChange(back, true)
+			onDraftChange(back, 'picked')
 			setCaret(back.length)
 		}
 	}
@@ -840,7 +842,7 @@ export function Composer({
 			return
 		}
 		caretAfterRecall.current = pick.text.length
-		onDraftChange(pick.text, true)
+		onDraftChange(pick.text, 'picked')
 		setCaret(pick.text.length)
 	}
 	const pickFile = (path: string) => {
@@ -1138,7 +1140,7 @@ export function Composer({
 				type="button"
 				key={label}
 				onClick={() => {
-					onDraftChange(starterDraft(label))
+					onDraftChange(starterDraft(label), REPLACED)
 					inputRef.current?.focus()
 				}}
 			>
@@ -1438,7 +1440,11 @@ export function Composer({
 											aria-autocomplete={menuOpen ? 'list' : undefined}
 											onFocus={() => setFocused(true)}
 											onBlur={() => setFocused(false)}
-											onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+											onSelect={(event) => {
+												draftEdits.mark(event.currentTarget)
+												setCaret(event.currentTarget.selectionStart)
+											}}
+											onCut={(event) => draftEdits.mark(event.currentTarget)}
 											onScroll={(event) => {
 												if (mirrorRef.current)
 													mirrorRef.current.scrollTop = event.currentTarget.scrollTop
@@ -1479,11 +1485,13 @@ export function Composer({
 												else setPasteNotice(undefined)
 												setWalk(null)
 												setCaret(event.target.selectionStart)
-												// Pasted, dropped and undone text was not written here.
-												const kind = (event.nativeEvent as InputEvent).inputType ?? ''
-												onDraftChange(event.target.value, !/^(insertFrom|history)/.test(kind))
+												onDraftChange(
+													event.target.value,
+													draftEdits.read(event.target, event.nativeEvent),
+												)
 											}}
 											onPaste={(event) => {
+												draftEdits.mark(event.currentTarget)
 												const files = Array.from(event.clipboardData.files)
 												const text = event.clipboardData.getData('text/plain')
 												const decision = decidePaste({
@@ -1515,6 +1523,7 @@ export function Composer({
 											onKeyDown={(event) => {
 												keepPasteNotice.current = false
 												const target = event.currentTarget
+												draftEdits.mark(target)
 												const key = decideComposerKey({
 													overrides: commandShortcuts,
 													code: event.code,
@@ -1567,7 +1576,7 @@ export function Composer({
 														event.preventDefault()
 														if (suggestionShown) {
 															setSpentSuggestion(suggestionShown)
-															onDraftChange(suggestionShown)
+															onDraftChange(suggestionShown, REPLACED)
 															caretAfterRecall.current = suggestionShown.length
 														}
 														return
@@ -1615,7 +1624,7 @@ export function Composer({
 														event.preventDefault()
 														caretAfterRecall.current = caretAfterStep(step.text, key.direction)
 														setWalk(step.walk)
-														onDraftChange(step.text)
+														onDraftChange(step.text, REPLACED)
 														return
 													}
 													case 'queue':

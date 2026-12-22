@@ -237,11 +237,13 @@ export class TurnLedger {
 		return true
 	}
 
-	editQueued(id: string, text: string): boolean {
+	editQueued(id: string, text: string, keepCommand = false): boolean {
 		const row = this.waiting.find((item) => item.id === id)
 		if (!row || row.uncertainLiveInput) return false
-		// A command was asked for by its name: text under another name never inherits it.
-		if (commandHead(text) !== commandHead(row.prompt)) row.command = undefined
+		// A command was asked for by its name: rewritten text keeps it only when the editor saw that
+		// name stay the person's own, and another name never inherits it.
+		if (text !== row.prompt && (!keepCommand || commandHead(text) !== commandHead(row.prompt)))
+			row.command = undefined
 		// A paste stays marked only where its words did not move.
 		row.pasted = row.pasted?.filter(
 			(range) => text.slice(range.start, range.end) === row.prompt.slice(range.start, range.end),

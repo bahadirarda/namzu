@@ -399,8 +399,11 @@ export function createWorkspacePaneApi(
 		removeQueued: (owner, itemId) => invoke(() => base.removeQueued(owner, itemId), [owner]),
 		...(base.updateQueued
 			? {
-					updateQueued: (owner: string, itemId: string, prompt: string) =>
-						invoke(() => base.updateQueued?.(owner, itemId, prompt) ?? Promise.resolve(), [owner]),
+					updateQueued: (owner: string, itemId: string, prompt: string, command?: boolean) =>
+						invoke(
+							() => base.updateQueued?.(owner, itemId, prompt, command) ?? Promise.resolve(),
+							[owner],
+						),
 				}
 			: {}),
 		...(base.sendNow

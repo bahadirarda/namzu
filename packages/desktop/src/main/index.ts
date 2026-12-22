@@ -4953,8 +4953,8 @@ function register(): void {
 	)
 	handle('cancel', (id: string) => operator.cancel(id))
 	handle('takeQueued', (id: string, itemId?: string) => operator.takeQueued(id, itemId))
-	handle('updateQueued', (id: string, itemId: string, prompt: string) =>
-		operator.updateQueued(id, itemId, prompt),
+	handle('updateQueued', (id: string, itemId: string, prompt: string, command?: boolean) =>
+		operator.updateQueued(id, itemId, prompt, command),
 	)
 	handle('sendNow', (id: string, itemId?: string) => operator.sendNow(id, itemId))
 	handle('removeQueued', (id: string, itemId: string) => operator.removeQueued(id, itemId))

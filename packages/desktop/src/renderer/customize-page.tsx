@@ -99,7 +99,8 @@ export interface CustomizePageProps extends PluginInventoryProps {
 	onLoadPlugins: () => void
 	onChooseSpace: () => void
 	onCreateSkill: () => void
-	onTryInChat: (name: string) => void
+	/** `description` tells a skill from another of the same name; a plugin's name already does. */
+	onTryInChat: (name: string, description?: string) => void
 	/** Opens the connector's settings, on the named one when there is one. */
 	onOpenConnector: (name?: string) => void
 	onAddConnector: () => void
@@ -447,7 +448,7 @@ export function CustomizePage({
 					onTab={setSkillTab}
 					onBack={() => setSkillName(undefined)}
 					onToggle={(on) => void toggleSkill(skill, on)}
-					onTry={() => onTryInChat(skill.name)}
+					onTry={() => onTryInChat(skill.name, skill.plugin ? undefined : skill.description)}
 					onRemove={canManage ? (row) => openDialog({ remove: row }) : undefined}
 					onChange={onChangeSkill}
 					switchDisabled={

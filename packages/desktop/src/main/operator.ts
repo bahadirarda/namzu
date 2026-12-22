@@ -11898,6 +11898,7 @@ export class Operator {
 				prompt: item.prompt,
 				...(item.files.length ? { attachments: item.files.map((file) => ({ ...file.view })) } : {}),
 				...item.options,
+				command: item.command,
 			})),
 			...(error ? { error } : {}),
 			...(clearError ? { clearError } : {}),
@@ -12835,11 +12836,11 @@ export class Operator {
 		}
 	}
 	/** Rewrites the text of a message that has not gone out yet; it keeps its place and its files. */
-	updateQueued(sessionId: string, itemId: string, prompt: string): void {
+	updateQueued(sessionId: string, itemId: string, prompt: string, command?: boolean): void {
 		const session = this.session(sessionId)
 		if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 50_000)
 			throw new ExpectedHostAnswer('Enter a message under 50,000 characters.')
-		if (!session.turn.editQueued(itemId, prompt))
+		if (!session.turn.editQueued(itemId, prompt, command === true))
 			throw new ExpectedHostAnswer('This message has already started or was removed.')
 		this.state(session)
 	}

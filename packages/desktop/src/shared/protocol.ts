@@ -984,6 +984,8 @@ export interface QueuedMessageView {
 	attachments?: AttachmentView[]
 	effort?: ReasoningEffort
 	permissionMode?: DesktopSendOptions['permissionMode']
+	/** Set when the message runs a command of the person's. */
+	command?: true
 }
 /** The file change a pending edit or write would make, worked out by the CLI. `before: null` is a new file. */
 export interface PermissionPreview {
@@ -2483,7 +2485,8 @@ export interface DesktopApi {
 	/** Run a waiting message now: stop the reply and start it in its place. Absent in an older shell. */
 	sendNow?(sessionId: string, itemId?: string): Promise<void>
 	/** Change the text of a waiting message in place. It cannot change one that has gone out. */
-	updateQueued?(sessionId: string, itemId: string, prompt: string): Promise<void>
+	/** `command` is set when the name a waiting command starts with is still the person's own. */
+	updateQueued?(sessionId: string, itemId: string, prompt: string, command?: boolean): Promise<void>
 	respondPermission(
 		sessionId: string,
 		requestId: string,
