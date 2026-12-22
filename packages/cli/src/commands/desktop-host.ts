@@ -79,7 +79,6 @@ import {
 	listRecentUpTo,
 	loadConversation,
 	loadConversationSnapshot,
-	loadWholeConversation,
 	openSessionScope,
 	openSessions,
 	readConversationFacts,
@@ -95,6 +94,7 @@ import {
 	storedContext,
 } from '../integrations/sessions/stored-context.js'
 import { conversationMarkdown } from '../integrations/sessions/transcript-export.js'
+import { loadWholeConversation } from '../integrations/sessions/whole-conversation.js'
 import { systemClock } from '../integrations/spend/day.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { namzuHomePath } from '../integrations/state/home.js'
@@ -2873,6 +2873,7 @@ export function createDesktopHostExtensions(
 				const size = parts?.reduce((sum, part) => sum + part.text.length, 0) ?? 0
 				return {
 					messageId,
+					role: found.role,
 					text: found.content.slice(0, HISTORY_MESSAGE_CHARS),
 					...(parts && size <= HISTORY_MESSAGE_CHARS ? { textParts: parts } : {}),
 					...(found.content.length > HISTORY_MESSAGE_CHARS || size > HISTORY_MESSAGE_CHARS
