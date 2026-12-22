@@ -53,7 +53,7 @@ export function timingLine(options: {
 		return undefined
 	const due = new Date(options.scheduledFor)
 	if (!(Date.parse(options.startedAt) - due.getTime() > LATE_AFTER_MS)) return undefined
-	return `This run started late: it was due ${localTimeText(due, options.tz)}. Read "today", "this morning" or "since last time" in the task from the current time, and if something only made sense at the due time, say so instead of acting as if it were on time.`
+	return `This run started late: it was due ${localTimeText(due, options.tz)}. Read "today", "this morning" or "since last time" in the task from the current time, and if something only made sense at the due time, say so instead of acting as if it were on time. Say in your answer that this run was late.`
 }
 
 /**
