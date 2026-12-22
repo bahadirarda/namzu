@@ -5,6 +5,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 export const MOST_PROJECT_FOLDERS = 16
 
 const folders = new Map<string, readonly string[]>()
+const listeners = new Map<string, Set<() => void>>()
 
 /**
  * Folders the desktop application added to a project besides its own, checked here once more:
@@ -50,7 +51,20 @@ export function setProjectFolders(cwd: string, raw: readonly unknown[]): string[
 	const kept = resolveProjectFolders(cwd, raw)
 	// An empty list is kept too: it says the person took the last folder away.
 	folders.set(cwd, kept)
+	// Told now, not at the next turn: a reply or thread already running loses a removed folder.
+	for (const listener of listeners.get(cwd) ?? []) listener()
 	return kept
+}
+
+/** Told each time the app sends the folders of `cwd`. Returns how to stop being told. */
+export function onProjectFoldersSent(cwd: string, listener: () => void): () => void {
+	const set = listeners.get(cwd) ?? new Set<() => void>()
+	set.add(listener)
+	listeners.set(cwd, set)
+	return () => {
+		set.delete(listener)
+		if (set.size === 0 && listeners.get(cwd) === set) listeners.delete(cwd)
+	}
 }
 
 /** What the app last sent for `cwd`; undefined while it has sent nothing to this host. */

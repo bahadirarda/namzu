@@ -4,7 +4,7 @@ import { useGiveFolderAccess } from './give-folder-access.js'
 import { FolderIcon, FolderPlusIcon } from './icons.js'
 import { middleEllipsis, tildePath } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
-import { publishProjectAccess } from './project-access-store.js'
+import { publishProjectAccess, subscribeProjectAccess } from './project-access-store.js'
 import { baseName, startLabel } from './project-folder-strip-model.js'
 import { ProjectGroup, ProjectSelect } from './project-settings-group.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
@@ -59,6 +59,11 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 			live = false
 		}
 	}, [projectId])
+	// A folder given or taken away elsewhere in the window (a card, Edit project) shows here too.
+	useEffect(
+		() => subscribeProjectAccess((id, next) => id === projectId && setView(next)),
+		[projectId],
+	)
 	const api = typeof window === 'undefined' ? undefined : window.namzu
 	const run = async (action: () => Promise<ProjectAccessView | null> | undefined, what: string) => {
 		if (busy) return

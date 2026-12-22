@@ -399,6 +399,7 @@ import { readStoredTurnGuards, resolveTurnGuards, turnConfigFields } from '../co
 import { type CapabilityProbe, probeCapabilities } from '../context/capabilities.js'
 import {
 	type SessionDirectories,
+	addGrantedProjectFolders,
 	createSessionDirectories,
 	dropRevokedProjectFolders,
 } from '../context/directories.js'
@@ -3276,7 +3277,11 @@ export interface AgentSessionOptions {
 	 * app gave when this conversation opened and has since taken away is dropped from the
 	 * conversation's directories, so removing a folder ends access in conversations already open.
 	 */
-	readonly projectFolders?: () => readonly string[]
+	readonly projectFolders?: () => readonly string[] | undefined
+	/** The folders the app had given when this conversation opened, launch arguments included. */
+	readonly appFolders?: readonly string[]
+	/** Told when the app sends the project's folders again, so a removed one leaves running work. */
+	readonly onProjectFoldersSent?: (listener: () => void) => () => void
 	/**
 	 * The model and effort the project gives to agents this conversation starts (the Agent tool,
 	 * teammates, a workflow's agents) when the call names none. Read once as the session opens;
@@ -4670,15 +4675,33 @@ export async function createAgentSession(
 	// Bound once the tool servers start, below; a folder added before then is
 	// already in the list the servers are first asked for.
 	const mcpRoots: { changed?: () => void } = {}
-	// The folders the app gave this conversation when it opened; the ones it later takes away leave at
-	// the next turn.
-	const givenByApp = new Set(options.projectFolders?.() ?? [])
+	// The folders the app gave this conversation. One it takes away leaves at once, also from the
+	// work already running; one it adds arrives at the next turn.
+	const givenByApp = new Set(options.appFolders ?? options.projectFolders?.() ?? [])
+	/** The folder lists of the replies running now, each a copy with the turn's own folders added. */
+	const turnRoots = new Set<string[]>()
+	const dropRevokedFolders = (): boolean => {
+		const live = options.projectFolders?.()
+		if (!live) return false
+		const removed = dropRevokedProjectFolders(directories, givenByApp, live)
+		for (const roots of turnRoots) {
+			for (const path of removed) {
+				const at = roots.indexOf(path)
+				if (at >= 0) roots.splice(at, 1)
+			}
+		}
+		return removed.length > 0
+	}
+	const stopFolderNews = options.onProjectFoldersSent?.(() => {
+		if (dropRevokedFolders()) mcpRoots.changed?.()
+	})
 	// Called as a turn starts, before anything copies the list: the query, the sandbox binds and the
-	// environment prompt of that turn must not carry a folder the app has taken away.
-	const dropRevokedFolders = (): void => {
-		if (!options.projectFolders) return
-		if (dropRevokedProjectFolders(directories, givenByApp, options.projectFolders()).length > 0)
-			mcpRoots.changed?.()
+	// environment prompt of that turn carry the folders the project has now.
+	const takeProjectFolders = (): void => {
+		const dropped = dropRevokedFolders()
+		const live = options.projectFolders?.()
+		const added = live ? addGrantedProjectFolders(directories, givenByApp, live) : []
+		if (dropped || added.length > 0) mcpRoots.changed?.()
 	}
 	const sessionDirectories: SessionDirectories = createSessionDirectories(
 		cwd,
@@ -6157,6 +6180,8 @@ export async function createAgentSession(
 			...(options.sandbox?.teardownTimeoutMs !== undefined
 				? { sandboxTeardownTimeoutMs: options.sandbox.teardownTimeoutMs }
 				: {}),
+			// The session's own list, not a copy: a folder taken away leaves the helpers with it.
+			additionalDirectories: () => directories,
 			// A child is reviewed through its parent's channel, so the same two
 			// questions reach the same person — or the same refusal.
 			...escalation,
@@ -6181,6 +6206,7 @@ export async function createAgentSession(
 				composeEnvironmentPrompt({
 					...(await readEnvironmentFacts(childCwd)),
 					tools,
+					additionalDirectories: [...directories],
 					// A sub-agent writes into the parent's scratch folder; an ephemeral
 					// session's children are not given one, and a sandbox does not
 					// have the host folder.
@@ -7657,6 +7683,7 @@ export async function createAgentSession(
 	const ephemeralScopeKey = (value: SessionScope): string =>
 		JSON.stringify([value.tenantId, value.projectId, value.topicId, value.sessionId])
 	const operations = new SessionOperationOwner(async () => {
+		stopFolderNews?.()
 		reasoningLookup.abort()
 		// What the last turns learned is curated before the runtime closes under it.
 		await curation?.dispose()
@@ -7952,7 +7979,7 @@ export async function createAgentSession(
 			// A turn parked on a question and resumed here belongs to a conversation
 			// whose skills had hooks: they are back before the parked call goes on.
 			await putSkillHooksBack(entry.sessionId, true)
-			dropRevokedFolders()
+			takeProjectFolders()
 			const curatedMemory = options.bare ? NO_CURATED_MEMORY : readMemory(undefined, cwd)
 			for (const notice of formatMemoryDiagnostics(curatedMemory)) cliLogger().warn(notice)
 			const storedMemory = await storedMemoryPrompt()
@@ -8195,7 +8222,7 @@ export async function createAgentSession(
 					}),
 					announceApprovalPolicyChange: false,
 					workingDirectory: cwd,
-					...(directories.length > 0 ? { additionalDirectories: [...directories] } : {}),
+					...(directories.length > 0 ? { additionalDirectories: directories } : {}),
 					...(resumePlanPath ? { allowedFiles: [resumePlanPath] } : {}),
 					...escalation,
 					// No `onPermission`: there is nobody at a drainer's terminal, so a
@@ -9410,7 +9437,7 @@ export async function createAgentSession(
 					}
 					// The time between turns is nobody's work; the clock starts here.
 					quietStretch?.turnStarted()
-					dropRevokedFolders()
+					takeProjectFolders()
 					// Per-send membership: neither another send nor delegated sessions
 					// inherit an addition made below (an extra toolset). No
 					// fork — an extra toolset for this send only, alongside the
@@ -10296,8 +10323,9 @@ export async function createAgentSession(
 								}
 							}
 						}
+						const roots = [...directories]
+						turnRoots.add(roots)
 						try {
-							const roots = [...directories]
 							if (generatedImagesAvailable()) {
 								const sessionId = String(turnScope.sessionId)
 								const directory =
@@ -10541,6 +10569,7 @@ export async function createAgentSession(
 								}
 							}
 						} finally {
+							turnRoots.delete(roots)
 							for (const turnId of claimed) {
 								if (capturedAuthority && goalAuthorities.get(turnId) === capturedAuthority) {
 									goalAuthorities.delete(turnId)

@@ -22,6 +22,8 @@ export interface DesktopScheduleToolDeps {
 	readonly sessionId: string
 	readonly home: () => string
 	readonly cwd: () => string
+	/** The project's folders besides `cwd`, so a job in one is not called outside it. */
+	readonly extraRoots?: () => readonly string[]
 	readonly model: ScheduleUi['model']
 	readonly config: () => Pick<NamzuCliConfig, 'limits'>
 	readonly sourceConversation: NonNullable<ScheduleUi['sourceConversation']>
@@ -32,7 +34,7 @@ export function desktopScheduleToolHost(deps: DesktopScheduleToolDeps): Schedule
 	return createScheduleToolHost({
 		home: deps.home,
 		cwd: deps.cwd,
-		extraRoots: () => [],
+		extraRoots: () => deps.extraRoots?.() ?? [],
 		model: deps.model,
 		config: deps.config,
 		sessionId: () => deps.sessionId,

@@ -12673,12 +12673,14 @@ export class Operator {
 				return
 			}
 			const id = randomUUID()
+			const folders = this.options.extraFolders?.(project.view.path) ?? []
 			const request: PermissionView = {
 				id,
 				sessionId: session.view.id,
 				projectId: project.view.id,
 				calls,
 				...(asker ? { asker } : {}),
+				...(folders.length > 0 ? { folders } : {}),
 				...(decision.kind === 'ask-app'
 					? {
 							appRequest: {

@@ -622,6 +622,11 @@ export interface SubagentRuntimeOptions {
 	readonly backgroundJobs?: BackgroundJobRegistry
 	/** Bound child teardown with the parent's operator-selected value. */
 	readonly sandboxTeardownTimeoutMs?: number
+	/**
+	 * The session's folders besides the working directory, so a child reaches what its parent does.
+	 * Answered with the session's own list: a folder taken out of it leaves a running child too.
+	 */
+	readonly additionalDirectories?: () => readonly string[]
 	/** The parent's `QueryParams.outsideRootAccess`, so a child asks the same question. */
 	readonly outsideRootAccess?: 'refuse' | 'review'
 	/** The parent's `QueryParams.outsideRootRefusal`. */
@@ -6087,6 +6092,7 @@ function buildDefinition(
 			const resolvedToolsets = webSearch
 				? toolsets.map((ts) => filtered(ts, (tool) => tool.name !== 'web_search'))
 				: toolsets
+			const folders = opts.additionalDirectories?.()
 			const environment = await opts.readEnvironment?.(
 				childCwd,
 				resolvedToolsets.flatMap((ts) => ts.tools().map((tool) => tool.name)),
@@ -6154,6 +6160,7 @@ function buildDefinition(
 				...(opts.sandboxTeardownTimeoutMs !== undefined
 					? { sandboxTeardownTimeoutMs: opts.sandboxTeardownTimeoutMs }
 					: {}),
+				...(folders && folders.length > 0 ? { additionalDirectories: folders } : {}),
 				...(opts.outsideRootAccess ? { outsideRootAccess: opts.outsideRootAccess } : {}),
 				...(opts.outsideRootRefusal ? { outsideRootRefusal: opts.outsideRootRefusal } : {}),
 				...(opts.sandboxEscape ? { sandboxEscape: opts.sandboxEscape } : {}),

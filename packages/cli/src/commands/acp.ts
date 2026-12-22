@@ -281,7 +281,11 @@ import {
 	THREADS_APART_CAPABILITY,
 	createProjectContextHolder,
 } from './desktop-project-context.js'
-import { projectFoldersFor, sentProjectFolders } from './desktop-project-folders.js'
+import {
+	onProjectFoldersSent,
+	projectFoldersFor,
+	sentProjectFolders,
+} from './desktop-project-folders.js'
 import { createTitleFeed } from './desktop-title-feed.js'
 import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
 import {
@@ -489,6 +493,7 @@ type AcpLiveSession = Pick<
 	| 'stopSubagent'
 	| 'threadFields'
 	| 'threadsWithoutConversation'
+	| 'directories'
 	| 'stopThreadNamed'
 	| 'setThreadPaused'
 	| 'messageSubagent'
@@ -591,6 +596,11 @@ function personOf(record: AcpRuntimeRecord) {
 	return conversations === undefined
 		? undefined
 		: localUserActor(conversations.root, conversations.tenantId)
+}
+
+/** Every folder the conversation's tools reach, its own first: what a preview is read from. */
+function rootsOf(record: AcpRuntimeRecord): string[] {
+	return [record.workspace, ...(record.session.directories?.list() ?? [])]
 }
 
 interface AcpRuntimeRecord {
@@ -1566,7 +1576,7 @@ export function createCliAcpRuntime(
 		const teammate = record.threadsApart ? record.session.teammateAsking?.(request) : undefined
 		if (!put || !teammate) return undefined
 		return async () => {
-			const toolCalls = await withPreviews(request.toolCalls, [record.workspace], {
+			const toolCalls = await withPreviews(request.toolCalls, rootsOf(record), {
 				askEveryCall: request.screenConsent === true,
 				...(request.reason ? { reason: request.reason } : {}),
 				computer: (call) =>
@@ -2096,6 +2106,18 @@ export function createCliAcpRuntime(
 							})
 						: undefined
 				const workspace = chatScope?.workspace ?? cwd
+				// The app launches the host with the project's folders and sends the list again
+				// whenever it changes. Once sent, that list is the whole of it, so a folder taken
+				// away does not come back from the launch arguments.
+				const launchFolders = [
+					...new Set(
+						sentProjectFolders(cwd) ??
+							(runtimeOptions.addDirs ?? []).flatMap((dir) => {
+								const found = resolveAddDirs([dir], cwd, '/')
+								return 'dirs' in found ? found.dirs : []
+							}),
+					),
+				]
 				const threadsApart = Boolean(
 					runtimeOptions.clientOffers?.(THREADS_APART_CAPABILITY) &&
 						runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY),
@@ -2109,7 +2131,9 @@ export function createCliAcpRuntime(
 								projectBrief: () => runtimeOptions.projectContext?.().brief,
 								helperModel: () => runtimeOptions.projectContext?.().helper,
 								projectFolder: () => runtimeOptions.sessionFolder?.(target.sessionId),
-								projectFolders: () => projectFoldersFor(cwd),
+								projectFolders: () => sentProjectFolders(cwd),
+								appFolders: launchFolders,
+								onProjectFoldersSent: (listener) => onProjectFoldersSent(cwd, listener),
 								// The project's Overview is the one conversation the app named, and the only one offered
 								// the thread tools; the setting is read at every call, so turning it off in Settings stops
 								// them (and the running threads) at the next one.
@@ -2162,6 +2186,7 @@ export function createCliAcpRuntime(
 												relay: questionRelay,
 												sessionId: target.sessionId,
 												cwd: () => cwd,
+												extraRoots: () => sentProjectFolders(cwd) ?? launchFolders,
 												config: liveConfig,
 												model: () => ({
 													provider: primary.id,
@@ -2240,18 +2265,7 @@ export function createCliAcpRuntime(
 					// `exec` reads them with: this host cannot miss one the terminal honours.
 					...sessionOptionsFromConfig(projectCtx.config, {
 						cwd,
-						// The app launches the host with the project's folders and sends the list again
-						// whenever it changes. Once sent, that list is the whole of it, so a folder taken
-						// away does not come back from the launch arguments.
-						additionalDirectories: [
-							...new Set(
-								sentProjectFolders(cwd) ??
-									(runtimeOptions.addDirs ?? []).flatMap((dir) => {
-										const found = resolveAddDirs([dir], cwd, '/')
-										return 'dirs' in found ? found.dirs : []
-									}),
-							),
-						],
+						additionalDirectories: [...launchFolders],
 					}),
 					// The code index (built on its first call) and opening a page for the person, by host.
 					...toolOptionsFromConfig(projectCtx.config, host),
@@ -2857,7 +2871,7 @@ export function createCliAcpRuntime(
 							: request.signal
 								? { signal: request.signal }
 								: {}),
-						toolCalls: await withPreviews(request.toolCalls, [record.workspace], {
+						toolCalls: await withPreviews(request.toolCalls, rootsOf(record), {
 							askEveryCall: request.screenConsent === true,
 							...(request.reason ? { reason: request.reason } : {}),
 							computer: (call) =>
@@ -3333,7 +3347,7 @@ export function createCliAcpRuntime(
 						const asked = ask({
 							sessionId,
 							...(teammate ? { teammate } : {}),
-							toolCalls: await withPreviews(request.toolCalls, [record.workspace], {
+							toolCalls: await withPreviews(request.toolCalls, rootsOf(record), {
 								askEveryCall: request.screenConsent === true,
 								...(request.reason ? { reason: request.reason } : {}),
 								computer: (call) =>
@@ -5074,6 +5088,7 @@ async function mountScheduleTool(input: {
 	relay: QuestionRelay
 	sessionId: string
 	cwd: () => string
+	extraRoots: () => readonly string[]
 	config: () => Pick<NamzuCliConfig, 'limits'>
 	model: () => { provider: string; model?: string | undefined }
 	sessions: () =>
@@ -5094,6 +5109,7 @@ async function mountScheduleTool(input: {
 		sessionId: input.sessionId,
 		home: () => input.sessions()?.root ?? resolveNamzuHome(),
 		cwd: input.cwd,
+		extraRoots: input.extraRoots,
 		model: () => {
 			const { provider, model } = input.model()
 			return model ? { provider, model } : { provider }

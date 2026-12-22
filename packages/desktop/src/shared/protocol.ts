@@ -1004,6 +1004,8 @@ export interface PermissionView {
 	 * thread" covers that thread only. `sessionId` opens it.
 	 */
 	asker?: { name: string; sessionId?: string; detached?: true }
+	/** The project's folders besides its own, so a path in one is not called outside the project. */
+	folders?: readonly string[]
 	/**
 	 * Set by this application on a request that is a question the agent put to the person: the
 	 * card offers the choices and answers with `answerQuestion`, never with `respondPermission`.

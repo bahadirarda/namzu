@@ -34,9 +34,9 @@ export interface SessionDirectories {
 
 /**
  * Takes out of a session's directories the folders the desktop app gave it and has since taken
- * away, so an open conversation stops reaching them at its next turn. A folder the person added
- * themselves (`/add dir`, `--add-dir`) is not in `given` and stays. Never adds one: a new folder
- * reaches the conversations opened after it. Returns what it removed.
+ * away, so an open conversation stops reaching them. A folder the person added themselves
+ * (`/add dir`) is not in `given` and stays. Never adds one; `addGrantedProjectFolders` does.
+ * Returns what it removed.
  */
 export function dropRevokedProjectFolders(
 	directories: string[],
@@ -52,6 +52,26 @@ export function dropRevokedProjectFolders(
 		removed.push(path)
 	}
 	return removed
+}
+
+/**
+ * Puts into a session's directories the folders the desktop app has given the project since the
+ * conversation last looked. One the person had already added themselves stays theirs: it is not
+ * recorded in `given`, so taking the grant away later does not take their folder with it.
+ */
+export function addGrantedProjectFolders(
+	directories: string[],
+	given: Set<string>,
+	live: readonly string[],
+): string[] {
+	const added: string[] = []
+	for (const path of live) {
+		if (given.has(path) || directories.includes(path)) continue
+		given.add(path)
+		directories.push(path)
+		added.push(path)
+	}
+	return added
 }
 
 /** True when `candidate` is `root` or below it. */
