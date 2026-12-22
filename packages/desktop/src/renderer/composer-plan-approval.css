@@ -1,6 +1,11 @@
-.approval-card > .plan-approval-preview {
+/* The plan is the card's own words, not a second box inside it. */
+.approval-card > .approval-box.plan-approval-preview {
 	max-height: min(280px, 32vh);
 	overflow: auto;
 	overflow-wrap: anywhere;
-	padding: 8px 12px;
+	padding: 8px 0;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	color: var(--foreground);
 }

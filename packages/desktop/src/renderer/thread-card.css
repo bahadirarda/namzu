@@ -128,8 +128,12 @@
 	.sidebar-thread-actions {
 		visibility: visible;
 	}
+	/* The buttons show at rest here, so the row keeps their width free of its title. */
 	.sidebar-thread-item[data-removable] .conversation-row-state {
-		visibility: hidden;
+		display: none;
+	}
+	.sidebar-thread-item[data-removable] .conversation-row {
+		padding-inline-end: var(--thread-actions-w);
 	}
 }
 .thread-running-indicator {

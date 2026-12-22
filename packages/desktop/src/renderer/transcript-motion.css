@@ -134,9 +134,7 @@
 	font-size: var(--text-reading);
 	line-height: var(--leading-reading);
 	gap: 0;
-	/* The header's words start 5 px in from the box edge below it, as the rows' words start 13 in. */
 	padding-block: 0;
-	padding-inline-start: 4px;
 	border-bottom: 0;
 	color: var(--muted-foreground);
 }
