@@ -697,6 +697,8 @@ function askedBy(thread: ThreadState, request: PermissionView): Partial<ThreadSt
 	if (!items?.length || request.planApproval || request.skillSave || request.scheduleReview)
 		return {}
 	if (request.calls[0]?.name !== QUESTION_TOOL || isHostCard(request)) return {}
+	// A thread's question is no call of this chat: kept here, it could answer for one that shares its id.
+	if (outlivesTurn(request)) return {}
 	// A question's id is its call's id, with its place after `#` when the call asked several.
 	const call = items[0]?.id.split('#')[0]
 	if (!call) return {}

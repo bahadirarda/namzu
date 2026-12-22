@@ -12047,6 +12047,9 @@ export class Operator {
 	 * when the reply has ended and is still being closed: it all stays queued. */
 	haltQueue(sessionId: string): void {
 		this.conversations.get(sessionId)?.turn.halt()
+		// It is a Stop for this conversation's threads too: what one ends with afterwards is written down
+		// as a line, and no reply is started for it until the person writes again.
+		this.personWrote.delete(sessionId)
 	}
 	/** Closes every open approval card of a conversation without sending an answer (a stopped reply). */
 	private withdrawPermissions(session: Conversation): void {
