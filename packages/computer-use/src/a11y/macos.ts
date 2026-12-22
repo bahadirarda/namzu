@@ -1573,6 +1573,9 @@ export class MacA11yHost extends WindowsA11yHost {
 				return {
 					...draftBoundaryReceipt(receipt),
 					pressed: press,
+					// The window the check verified, so that the text goes to no other.
+					hwnd,
+					pid,
 					// The app draws this editor itself. Its text needs a person's approval.
 					...(receipt.review === true ? { review: true as const } : {}),
 					...point,
