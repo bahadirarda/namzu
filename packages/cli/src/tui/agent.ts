@@ -4693,7 +4693,11 @@ export async function createAgentSession(
 		return removed.length > 0
 	}
 	const stopFolderNews = options.onProjectFoldersSent?.(() => {
-		if (dropRevokedFolders()) mcpRoots.changed?.()
+		// A folder given while work runs is for that work too: it is what a card's "for this
+		// project" waits for. A sandbox's binds are fixed when a turn starts, so there it waits.
+		if (sandbox.provider) {
+			if (dropRevokedFolders()) mcpRoots.changed?.()
+		} else takeProjectFolders()
 	})
 	// Called as a turn starts, before anything copies the list: the query, the sandbox binds and the
 	// environment prompt of that turn carry the folders the project has now.
@@ -4701,6 +4705,9 @@ export async function createAgentSession(
 		const dropped = dropRevokedFolders()
 		const live = options.projectFolders?.()
 		const added = live ? addGrantedProjectFolders(directories, givenByApp, live) : []
+		for (const roots of turnRoots) {
+			for (const path of added) if (!roots.includes(path)) roots.push(path)
+		}
 		if (dropped || added.length > 0) mcpRoots.changed?.()
 	}
 	const sessionDirectories: SessionDirectories = createSessionDirectories(
@@ -8222,7 +8229,9 @@ export async function createAgentSession(
 					}),
 					announceApprovalPolicyChange: false,
 					workingDirectory: cwd,
-					...(directories.length > 0 ? { additionalDirectories: directories } : {}),
+					...(directories.length > 0 || options.projectFolders
+						? { additionalDirectories: directories }
+						: {}),
 					...(resumePlanPath ? { allowedFiles: [resumePlanPath] } : {}),
 					...escalation,
 					// No `onPermission`: there is nobody at a drainer's terminal, so a
@@ -10398,7 +10407,9 @@ export async function createAgentSession(
 								...(goalConfirmation ? { goalConfirmation } : {}),
 								...(options.handBack === true ? { handBack: true } : {}),
 								workingDirectory: cwd,
-								...(roots.length > 0 ? { additionalDirectories: roots } : {}),
+								...(roots.length > 0 || options.projectFolders
+									? { additionalDirectories: roots }
+									: {}),
 								...(planPath ? { allowedFiles: [planPath] } : {}),
 								escalation,
 								limits: turnLimits,
@@ -11983,7 +11994,7 @@ async function* runTurn({
 			...(opts?.durableInbound ? { durableInbound: opts.durableInbound } : {}),
 			...(completionInbox ? { completionInbox } : {}),
 			workingDirectory,
-			...(additionalDirectories?.length ? { additionalDirectories } : {}),
+			...(additionalDirectories ? { additionalDirectories } : {}),
 			...(allowedFiles?.length ? { allowedFiles } : {}),
 			...(escalation ?? {}),
 			// The exemption reads `tools` at decision time, so it sees the task

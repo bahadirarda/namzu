@@ -6160,7 +6160,7 @@ function buildDefinition(
 				...(opts.sandboxTeardownTimeoutMs !== undefined
 					? { sandboxTeardownTimeoutMs: opts.sandboxTeardownTimeoutMs }
 					: {}),
-				...(folders && folders.length > 0 ? { additionalDirectories: folders } : {}),
+				...(folders ? { additionalDirectories: folders } : {}),
 				...(opts.outsideRootAccess ? { outsideRootAccess: opts.outsideRootAccess } : {}),
 				...(opts.outsideRootRefusal ? { outsideRootRefusal: opts.outsideRootRefusal } : {}),
 				...(opts.sandboxEscape ? { sandboxEscape: opts.sandboxEscape } : {}),

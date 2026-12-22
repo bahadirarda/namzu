@@ -41,6 +41,7 @@ import { useCodePrefs } from './code-prefs.js'
 import { ApprovalPermissionRuleEditor } from './config-settings-lists.js'
 import { copyPlainText } from './copy-button.js'
 import { DIFF_VIEW_UNSAFE_CSS } from './diff-theme.js'
+import { GrantFolderDialog } from './give-folder-access.js'
 import {
 	ChevronDownIcon,
 	CopyIcon,
@@ -50,7 +51,8 @@ import {
 	TextWrapIcon,
 	TriangleAlertIcon,
 } from './icons.js'
-import { displayPath } from './path-display.js'
+import { displayPath, middleEllipsis, tildePath } from './path-display.js'
+import { publishProjectAccess } from './project-access-store.js'
 import { WorkflowReviewBody } from './workflow-review-body.js'
 import './conversation-actions-menu.css'
 import './composer-approval.css'
@@ -367,6 +369,11 @@ export function ComposerApproval({
 	const saveRule = typeof window === 'undefined' ? undefined : window.namzu?.setConfigSetting
 	const rule = ruleSaving && saveRule ? approvalRuleDraft(permission, folder) : undefined
 	const [ruleEditorOpen, setRuleEditorOpen] = useState(false)
+	const [givingFolder, setGivingFolder] = useState(false)
+	const offer =
+		typeof window !== 'undefined' && window.namzu?.allowPermissionFolder
+			? permission.folderOffer
+			: undefined
 	const scopeId = useId()
 	// A click that lands just after the card replaced another was aimed at the old one. The guard
 	// restarts for every request, and Accept says it is unavailable (to a screen reader as well) until it ends.
@@ -758,6 +765,37 @@ export function ComposerApproval({
 						<span>{flag}</span>
 					</p>
 				))}
+				{offer && (
+					<p className="approval-note approval-script approval-folder">
+						<span title={offer.path}>
+							Accept allows this once. Or give the project the folder{' '}
+							{middleEllipsis(tildePath(offer.path), 48)}.
+						</span>
+						<button
+							type="button"
+							className="approval-script-open"
+							onClick={() => setGivingFolder(true)}
+						>
+							Allow for this project…
+						</button>
+					</p>
+				)}
+				{offer && givingFolder && (
+					<GrantFolderDialog
+						projectName={projectName?.trim() || 'this project'}
+						path={offer.path}
+						also="The request on this card is then allowed."
+						onCancel={() => setGivingFolder(false)}
+						onConfirm={async () => {
+							const api = window.namzu
+							if (!api?.allowPermissionFolder)
+								throw new Error('This window cannot give access to a folder.')
+							const view = await api.allowPermissionFolder(permission.sessionId, permission.id)
+							publishProjectAccess(permission.projectId, view)
+							setGivingFolder(false)
+						}}
+					/>
+				)}
 				{(model.kind === 'create' || model.previewMissing || model.unchanged) && (
 					<p className="approval-note">{previewNote(model)}</p>
 				)}

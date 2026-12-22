@@ -1114,6 +1114,8 @@ export class Operator {
 			projectFolders?: ProjectFolderMover
 			/** The folders a project carries besides its own; the engine is told them for new conversations. */
 			extraFolders?: (path: string) => string[]
+			/** The folder a card may offer the project for paths a request reaches outside it. */
+			folderOffer?: (projectId: string, paths: readonly string[]) => string | undefined
 			/** `NAMZU_HOME`: where a conversation with no project keeps its own folder. */
 			namzuHome?: () => string
 			/**
@@ -12222,6 +12224,11 @@ export class Operator {
 			finishAnswer()
 		}
 	}
+	/** A request still waiting that offers a folder, as main itself recorded it. */
+	folderRequest(sessionId: string, requestId: string): PermissionView | undefined {
+		const request = this.conversations.get(sessionId)?.permissions.get(requestId)?.request
+		return request?.folderOffer ? request : undefined
+	}
 	respondPermission(sessionId: string, requestId: string, response: PermissionResponse): void {
 		const session = this.session(sessionId)
 		this.assertPalAdmission(session.view.palId, true)
@@ -12674,6 +12681,15 @@ export class Operator {
 			}
 			const id = randomUUID()
 			const folders = this.options.extraFolders?.(project.view.path) ?? []
+			// Only an engine that takes a project's folders can be given one from the card.
+			const outside = calls.flatMap((call) => call.outsidePaths ?? [])
+			const offered =
+				outside.length > 0 &&
+				!session.view.palId &&
+				!project.view.isChat &&
+				project.client.supportsProjectFolders()
+					? this.options.folderOffer?.(project.view.id, outside)
+					: undefined
 			const request: PermissionView = {
 				id,
 				sessionId: session.view.id,
@@ -12681,6 +12697,7 @@ export class Operator {
 				calls,
 				...(asker ? { asker } : {}),
 				...(folders.length > 0 ? { folders } : {}),
+				...(offered ? { folderOffer: { path: offered } } : {}),
 				...(decision.kind === 'ask-app'
 					? {
 							appRequest: {

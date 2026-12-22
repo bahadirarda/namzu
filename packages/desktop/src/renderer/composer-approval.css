@@ -600,3 +600,8 @@
 .approval-showall:focus-visible {
 	background-color: var(--focus-tint);
 }
+/* A folder outside the project that the card can give it: the sentence wraps, the button stays whole. */
+.approval-folder > span {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}

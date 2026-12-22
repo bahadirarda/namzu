@@ -237,6 +237,12 @@ export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 			...(raw.personOnly === true ? { personOnly: true as const } : {}),
 			...(readAskReason(raw.askReason) ? { askReason: readAskReason(raw.askReason) } : {}),
 		}
+		const outside = Array.isArray(raw.outsidePaths)
+			? raw.outsidePaths
+					.filter((path): path is string => typeof path === 'string' && path.length <= 4096)
+					.slice(0, 32)
+			: []
+		if (outside.length > 0) call.outsidePaths = outside
 		const computer = readComputerCall(raw.computer)
 		if (computer) call.computer = computer
 		const settingChange = readSettingChange(raw.settingChange)

@@ -1571,6 +1571,7 @@ const operator = new Operator(
 			const record = projectRecords.byRoot(path)
 			return record ? activeDirectories(record) : projectFolderStore.extra(path)
 		},
+		folderOffer: (projectId, paths) => projectAccess.offer(projectId, paths),
 		conversationFolders: {
 			forPrompt: (projectId, sessionId, first) =>
 				conversationFolderForPrompt(projectId, sessionId, first),
@@ -2545,6 +2546,7 @@ function register(): void {
 		['updateQueued', 0],
 		['sendNow', 0],
 		['respondPermission', 0],
+		['allowPermissionFolder', 0],
 		['answerQuestion', 0],
 		['revokeComputerApp', 0],
 		['stopJob', 0],
@@ -2588,6 +2590,7 @@ function register(): void {
 		'renameProjectFile',
 		'deleteProjectFile',
 		'grantProjectFolder',
+		'allowPermissionFolder',
 		'allowProjectFolder',
 		'setProjectStart',
 		'chooseConversationFolder',
@@ -3407,6 +3410,27 @@ function register(): void {
 		const view = projectAccess.allow(id, path)
 		await operator.applyProjectFolders(readProjectId(id)).catch(() => undefined)
 		return view
+	})
+	// "For this project" on a card. The window names the request, never a folder: the folder is the
+	// one main worked out from that request, checked again now.
+	handle('allowPermissionFolder', async (sessionId: unknown, requestId: unknown) => {
+		if (typeof sessionId !== 'string' || typeof requestId !== 'string')
+			throw new Error('Invalid request.')
+		const request = operator.folderRequest(sessionId, requestId)
+		const offered = request?.folderOffer?.path
+		if (!request || !offered) throw new ExpectedHostAnswer('This approval is no longer pending.')
+		const { projectId } = request
+		if (!projectAccess.directoriesFor(projectId).includes(offered)) {
+			const paths = request.calls.flatMap((call) => call.outsidePaths ?? [])
+			if (projectAccess.offer(projectId, paths) !== offered)
+				throw new ExpectedHostAnswer(
+					'This folder can’t be given from here now. Accept this once, or add it in Project settings, Environment.',
+				)
+			projectAccess.add(projectId, offered, { exact: true })
+		}
+		await operator.applyProjectFolders(projectId)
+		operator.respondPermission(sessionId, requestId, { outcome: 'approve' })
+		return projectAccess.view(projectId)
 	})
 	handle('setProjectStart', (id: unknown, value: unknown) => projectAccess.setStart(id, value))
 	handle('removeProjectFolder', async (id: unknown, path: unknown) => {

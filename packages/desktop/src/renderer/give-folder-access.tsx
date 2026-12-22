@@ -16,11 +16,14 @@ import { Button } from './ui/button.js'
 export function GrantFolderDialog({
 	projectName,
 	path,
+	also,
 	onConfirm,
 	onCancel,
 }: {
 	projectName: string
 	path: string
+	/** What confirming does besides giving the folder, when it was asked for by a waiting request. */
+	also?: string | undefined
 	onConfirm: () => Promise<void>
 	onCancel: () => void
 }) {
@@ -86,6 +89,7 @@ export function GrantFolderDialog({
 								You can remove it any time in Project settings, Environment. Work started in it then
 								stops.
 							</li>
+							{also && <li>{also}</li>}
 						</ul>
 						{error && (
 							<p role="alert" className="grant-folder-error">

@@ -1646,6 +1646,10 @@ const api: DesktopApi = {
 	cancel: async () => nativeOnly('Stopping model work'),
 	takeQueued: async () => nativeOnly('Editing real queued work'),
 	removeQueued: async () => nativeOnly('Removing real queued work'),
+	allowPermissionFolder: async (sessionId, requestId) => {
+		approvalPreview.answer(sessionId, requestId, { outcome: 'approve' })
+		return { computer: true, folders: [], start: { kind: 'files' }, limit: 16 }
+	},
 	respondPermission: async (sessionId, requestId, response) => {
 		approvalPreview.answer(sessionId, requestId, response)
 	},

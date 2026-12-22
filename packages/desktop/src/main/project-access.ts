@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { orderedFolders } from '../shared/project-folders-protocol.js'
@@ -269,6 +269,50 @@ export class ProjectAccess {
 			throw new ExpectedHostAnswer('Turn on “Your computer” first, then give access to a folder.')
 		this.deps.records.checkFolder(id, path, this.insensitive)
 		return path
+	}
+
+	/**
+	 * The folder to offer for paths a request reaches outside the project: the repository holding
+	 * them, else the folder they are in, when one folder holds them all and can be given. Undefined
+	 * when none can. A folder that does not exist yet is never replaced by one above it, and a
+	 * hidden folder of the home folder (where keys and settings live) is never offered.
+	 */
+	offer(projectId: string, paths: readonly string[]): string | undefined {
+		const folders: string[] = []
+		for (const path of paths) {
+			if (!isAbsolute(path)) return undefined
+			const at = this.isFolder(path) ? path : dirname(path)
+			if (!this.isFolder(at)) return undefined
+			folders.push(this.canonical(at))
+		}
+		const [first] = folders
+		if (first === undefined) return undefined
+		let repository: string | undefined
+		for (let at = first; ; at = dirname(at)) {
+			if (existsSync(join(at, '.git'))) {
+				repository = at
+				break
+			}
+			if (dirname(at) === at) break
+		}
+		const home = this.deps.env?.home ?? process.env.HOME ?? process.env.USERPROFILE ?? ''
+		for (const candidate of repository ? [repository, first] : [first]) {
+			const fromHome = home ? relative(this.canonical(home), candidate) : ''
+			if (fromHome.startsWith('.') && !fromHome.startsWith('..')) continue
+			if (
+				!folders.every((folder) => {
+					const rest = relative(candidate, folder)
+					return rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest)
+				})
+			)
+				continue
+			try {
+				return this.check(projectId, candidate)
+			} catch {
+				// Too broad, already covered, or the list is full: try the smaller one.
+			}
+		}
+		return undefined
 	}
 
 	/**

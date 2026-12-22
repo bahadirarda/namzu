@@ -410,6 +410,17 @@ export function createWorkspacePaneApi(
 			: {}),
 		respondPermission: (owner, request, response) =>
 			invoke(() => base.respondPermission(owner, request, response), [owner]),
+		...(base.allowPermissionFolder
+			? {
+					allowPermissionFolder: (owner: string, request: string) =>
+						invoke(
+							() =>
+								base.allowPermissionFolder?.(owner, request) ??
+								Promise.reject(new Error('Unavailable.')),
+							[owner],
+						),
+				}
+			: {}),
 		...(base.answerQuestion
 			? {
 					answerQuestion: (owner: string, request: string, response: QuestionResponse) =>

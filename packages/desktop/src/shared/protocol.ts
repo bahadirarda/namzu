@@ -972,6 +972,8 @@ export interface PermissionView {
 		alwaysAsk?: true
 		/** The agent cannot see what this command will run, so only the person can answer; the card says so. */
 		personOnly?: true
+		/** Paths this call reaches outside the folders the conversation may use, as the agent marked them. */
+		outsidePaths?: readonly string[]
 		/**
 		 * One short sentence saying why the agent asks about this call ("It runs a command built from
 		 * another command's output, so it can't be checked ahead."). Absent when the agent knows no
@@ -1006,6 +1008,11 @@ export interface PermissionView {
 	asker?: { name: string; sessionId?: string; detached?: true }
 	/** The project's folders besides its own, so a path in one is not called outside the project. */
 	folders?: readonly string[]
+	/**
+	 * A folder outside the project that this request reaches into and the person can give the
+	 * project from the card. Worked out by main from the request itself.
+	 */
+	folderOffer?: { path: string }
 	/**
 	 * Set by this application on a request that is a question the agent put to the person: the
 	 * card offers the choices and answers with `answerQuestion`, never with `respondPermission`.
@@ -2365,6 +2372,14 @@ export interface DesktopApi {
 		requestId: string,
 		response: PermissionResponse,
 	): Promise<void>
+	/**
+	 * "For this project" on a card: gives the project the folder main offered for that request and
+	 * answers the request with one yes. Absent in an older shell.
+	 */
+	allowPermissionFolder?(
+		sessionId: string,
+		requestId: string,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
 	/** Answer a question the agent put to the person, or decline it. Absent in an older shell. */
 	answerQuestion?(sessionId: string, requestId: string, response: QuestionResponse): Promise<void>
 	/** Take an application back from the conversation: the next action in it asks again. Absent in an older shell. */

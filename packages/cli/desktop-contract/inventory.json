@@ -461,7 +461,14 @@
     "requestsFromHost": [
       {
         "name": "session/request_permission",
-        "from": "sdk ACP_CLIENT_REQUESTS.REQUEST_PERMISSION"
+        "from": "sdk ACP_CLIENT_REQUESTS.REQUEST_PERMISSION",
+        "optionalFields": [
+          "teammate.title",
+          "teammate.sessionId",
+          "teammate.detached",
+          "toolCalls[].outsidePaths"
+        ],
+        "reason": "A thread's question can arrive with no reply running and names the thread; a call that reaches outside the folders names the paths, so the card can offer the project one. An older application ignores them, and an older engine sends none."
       },
       {
         "name": "namzu/browser/pane/open",

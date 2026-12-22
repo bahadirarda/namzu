@@ -121,7 +121,9 @@ export class ToolingBootstrap {
 				sessionId: config.sessionId,
 				turnId: config.turnId,
 				workingDirectory: config.workingDirectory,
-				...(config.additionalDirectories?.length
+				// The caller's own list, empty or not: a folder it adds or takes out while the turn
+				// runs counts at the next call.
+				...(config.additionalDirectories
 					? { additionalDirectories: config.additionalDirectories }
 					: {}),
 				...(config.allowedFiles?.length ? { allowedFiles: config.allowedFiles } : {}),
