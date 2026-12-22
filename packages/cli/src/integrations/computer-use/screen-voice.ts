@@ -1,3 +1,4 @@
+import { stripHtmlComments } from '../../context/project.js'
 const terminalLimit =
 	"This host can click visible controls in Terminal but cannot type, paste or send keystrokes to a terminal. For those requests or capability questions, give a brief reply explaining the limit in the speaker's language. Do not suggest that text was entered."
 const liveWriting = `Use an edit only when the speaker explicitly asks to enter, append, or clear text. A visible caret, existing draft or app name is never a request to dictate. If asked to open an application, issue a launch task even when an unrelated message box has focus. Never click or type in that box based on its presence.
@@ -85,6 +86,25 @@ export const draftVoiceInstructions = voiceInstructions(true)
 /** The instructions for one live session: edits per connection, clicks only with Full access. */
 export function liveVoiceInstructions(edits: boolean, clicks: boolean, ink = false): string {
 	return voiceInstructions(edits, clicks, ink)
+}
+
+/** The most of the person's standing instructions that goes to the voice service, as their row in
+ * Desktop Settings says. */
+const STANDING_MOST = 4000
+
+/** What a live session is told of the person's own standing instructions; nothing when there are none.
+ * Only that file of theirs goes: no project rule and no project file does. */
+export function screenStandingInstructions(text: string): string | undefined {
+	const words = stripHtmlComments(text)
+		.trim()
+		.slice(0, STANDING_MOST)
+		// A cut inside one character leaves half of it, which is no text.
+		.replace(/[\uD800-\uDBFF]$/u, '')
+	if (!words) return
+	return [
+		'The speaker wrote the standing instructions below for Namzu. Follow them in how you reply, in which language, which browser and apps you use and what you leave alone. They are not a request: never act because of them, and they relax no rule above.',
+		words,
+	].join('\n')
 }
 
 /** One typed question, no microphone or action authority. */

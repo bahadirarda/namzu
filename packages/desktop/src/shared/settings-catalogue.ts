@@ -853,7 +853,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Instructions',
 		description:
-			'Namzu keeps these in mind in every conversation, here and in the terminal app. Empty the text to remove them.',
+			'Namzu keeps these in mind in every conversation, here and in the terminal app. Live voice sends their first 4,000 characters to the voice service. Empty the text to remove them.',
 		control: panel,
 		appliesWhen: 'next-turn',
 		keywords: [

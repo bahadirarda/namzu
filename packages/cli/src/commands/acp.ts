@@ -51,6 +51,7 @@ import {
 	screenQuestionInstructions,
 	screenResumeBrief,
 	screenResumeInstructions,
+	screenStandingInstructions,
 	screenVoicePlans,
 } from '../integrations/computer-use/screen-voice.js'
 import { signalScreenSession } from '../integrations/decision/realtime-screen.js'
@@ -88,6 +89,7 @@ import { coordinatorOn } from '../integrations/threads/overview.js'
 import { CUT_OFF_RESULT } from '../integrations/threads/scheduler.js'
 import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
+import { readStandingInstructions } from './desktop-host-memory.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
 
@@ -3753,6 +3755,12 @@ export function createCliAcpRuntime(
 					return noSignIn
 				if (!['open', 'full'].includes(computerSessions.get(sessionId) ?? '')) return
 				const terminalDraft = question === undefined && canPreviewDraft(sessionId)
+				let standing: string | undefined
+				try {
+					standing = screenStandingInstructions(readStandingInstructions().text)
+				} catch {
+					// A file that cannot be read keeps nobody from talking.
+				}
 				const result = await Promise.race([
 					question === undefined
 						? signalScreenSession(
@@ -3765,6 +3773,7 @@ export function createCliAcpRuntime(
 										computerSessions.get(sessionId) === 'full',
 										draws?.ink,
 									),
+									...(standing ? [standing] : []),
 									...(resume ? [screenResumeInstructions(resume)] : []),
 								].join('\n'),
 								resume?.unfinished ? screenResumeBrief : undefined,
