@@ -7,7 +7,7 @@
  * is the offer made after the screen is first used on a model the person could replace.
  */
 
-import type { ToolContext, ToolDefinition, createComputerUseTool } from '@namzu/sdk'
+import type { ToolContext, ToolDefinition, ToolResult, createComputerUseTool } from '@namzu/sdk'
 import type { QuestionFn } from '../../tui/agent.js'
 import type { SideModelTarget } from '../small-model/route.js'
 
@@ -233,6 +233,50 @@ export function notingUse<T extends ToolDefinition>(tool: T, used: () => void): 
 		execute: (input: unknown, context: ToolContext) => {
 			used()
 			return tool.execute(input as never, context)
+		},
+	}
+}
+
+/** The kernel's deadline for a tool that names none. Mirrored here because the offer takes the question out of it. */
+const DEFAULT_TOOL_DEADLINE_MS = 120_000
+
+/**
+ * @deprecated Holds a tool's first step until the offer is answered. Nothing uses it: the offer is
+ * made after the turn (see {@link notingUse}). It goes together with its tests.
+ */
+export function withFirstUseOffer<T extends ToolDefinition>(tool: T, offer: FastModelOffer): T {
+	const deadline = tool.timeoutMs ?? DEFAULT_TOOL_DEADLINE_MS
+	return {
+		...tool,
+		timeoutMs: 0,
+		execute: async (input: unknown, context: ToolContext) => {
+			await offer.offer(context.abortSignal)
+			if (!(deadline > 0)) return tool.execute(input as never, context)
+			const outer = context.abortSignal as AbortSignal | undefined
+			const controller = new AbortController()
+			const onAbort = () => controller.abort(outer?.reason)
+			if (outer?.aborted) onAbort()
+			else outer?.addEventListener('abort', onAbort, { once: true })
+			let timer: ReturnType<typeof setTimeout> | undefined
+			try {
+				const expired = new Promise<ToolResult>((resolve) => {
+					timer = setTimeout(() => {
+						controller.abort(new Error(`Tool "${tool.name}" exceeded ${deadline}ms`))
+						resolve({
+							success: false,
+							output: '',
+							error: `Tool "${tool.name}" timed out after ${deadline}ms.`,
+						})
+					}, deadline)
+				})
+				return await Promise.race([
+					tool.execute(input as never, { ...context, abortSignal: controller.signal }),
+					expired,
+				])
+			} finally {
+				if (timer) clearTimeout(timer)
+				outer?.removeEventListener('abort', onAbort)
+			}
 		},
 	}
 }
