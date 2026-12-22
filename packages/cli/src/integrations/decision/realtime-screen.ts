@@ -100,6 +100,8 @@ export interface ScreenSessionOptions {
 	/** What this client declares it can do with drawings beyond the standard shapes. It draws no
 	 * freehand ink and opens no canvas, so only clearing is listed. */
 	readonly drawing?: readonly 'annotations.clear'[]
+	/** What this client shows while a command still streams: a label's words as they arrive. */
+	readonly previews?: readonly 'label_text'[]
 }
 
 /** Signaling only. The local peer owns all media and the credential stays here. */
@@ -123,6 +125,8 @@ export async function signalScreenSession(
 	if (!extensions.every((name) => name === 'hangup')) invalid()
 	const drawing = [...new Set(options?.drawing ?? [])]
 	if (!drawing.every((name) => name === 'annotations.clear')) invalid()
+	const previews = [...new Set(options?.previews ?? [])]
+	if (!previews.every((name) => name === 'label_text')) invalid()
 	const session = {
 		type: 'skydive',
 		// A closer look is answered when the service reports having the sharper picture.
@@ -138,7 +142,7 @@ export async function signalScreenSession(
 			...(effort ? { reasoning_effort: effort } : {}),
 			keyboard: { keys: [...keys], symbolic_hotkeys: hotkeys },
 			drawing: { supported: drawing },
-			previews: [],
+			previews,
 			timing: { sleep_mode: 'relative', client_monotonic: true, client_action_freshness: true },
 			command_extensions: extensions,
 		},

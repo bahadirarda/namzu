@@ -31,11 +31,14 @@ interface Board {
 export class LiveBoard {
 	private board?: Board
 
+	/** `takes` names a label shown while its words arrived. This drawing is written into it, in place:
+	 * the same label with more words, or the finished one. */
 	async draw(
 		display: Display,
 		drawing: LiveDrawing,
 		picture: PictureSize,
 		current: () => boolean = () => true,
+		takes?: string,
 	): Promise<boolean> {
 		if (!current()) return false
 		const markup = liveDrawingSvg(drawing, picture, display.bounds)
@@ -47,13 +50,23 @@ export class LiveBoard {
 		const live = () => this.board === board && !board.window.isDestroyed()
 		if (!live()) return false
 		if (!current()) {
-			if (!board.drawings.size) this.clear()
+			// A label still being written can be withdrawn while other drawings wait for this board.
+			if (!board.drawings.size && takes === undefined) this.clear()
 			return false
 		}
-		const key = drawing.id === undefined ? `#${board.next}` : drawing.id
-		const known = board.drawings.get(key)
-		const name = known ?? `d${board.next++}`
+		const from = takes === undefined ? undefined : board.drawings.get(takes)
+		const key = drawing.id === undefined ? `#${from ?? board.next}` : drawing.id
+		let known = board.drawings.get(key)
 		const dropped: string[] = []
+		if (from !== undefined && takes !== undefined && takes !== key) {
+			board.drawings.delete(takes)
+			if (known) dropped.push(from)
+			else {
+				known = from
+				board.drawings.set(key, from)
+			}
+		}
+		const name = known ?? `d${board.next++}`
 		if (!known) {
 			for (const [old, element] of board.drawings) {
 				if (board.drawings.size < MAX_DRAWINGS) break
@@ -62,7 +75,7 @@ export class LiveBoard {
 			}
 			board.drawings.set(key, name)
 		}
-		const script = `(()=>{const b=document.getElementById('board');for(const d of ${JSON.stringify(dropped)})document.getElementById(d)?.remove();const m=${JSON.stringify(`<g id="${name}">${markup}</g>`)};const o=document.getElementById('${name}');if(o)o.outerHTML=m;else b.insertAdjacentHTML('beforeend',m);return !!document.getElementById('${name}')})()`
+		const script = `(()=>{const b=document.getElementById('board');for(const d of ${JSON.stringify(dropped)})document.getElementById(d)?.remove();const m=${JSON.stringify(`<g id="${name}">${markup}</g>`)};const o=document.getElementById('${name}');if(o)${from === undefined ? 'o.outerHTML=m' : `o.innerHTML=${JSON.stringify(markup)}`};else b.insertAdjacentHTML('beforeend',m);return !!document.getElementById('${name}')})()`
 		try {
 			if ((await board.window.webContents.executeJavaScript(script)) !== true) return false
 		} catch {
@@ -75,6 +88,20 @@ export class LiveBoard {
 			board.window.setAlwaysOnTop(true, 'screen-saver')
 		}
 		return board.window.isVisible()
+	}
+
+	/** Takes one drawing away, such as a label whose command was withdrawn. */
+	remove(key: string): void {
+		const board = this.board
+		const name = board?.drawings.get(key)
+		if (!board || name === undefined) return
+		board.drawings.delete(key)
+		if (board.window.isDestroyed()) return
+		void board.window.webContents
+			.executeJavaScript(`document.getElementById(${JSON.stringify(name)})?.remove()`)
+			.catch(() => {
+				if (this.board === board) this.clear()
+			})
 	}
 
 	clear(): void {

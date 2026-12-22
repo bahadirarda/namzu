@@ -19,9 +19,12 @@ import AppKit
 import ApplicationServices
 import func Carbon.IsSecureEventInputEnabled
 import func Carbon.LMGetKbdType
+import func Carbon.TISCopyCurrentKeyboardInputSource
 import func Carbon.TISCopyCurrentKeyboardLayoutInputSource
 import func Carbon.TISGetInputSourceProperty
+import var Carbon.kTISPropertyInputSourceType
 import var Carbon.kTISPropertyUnicodeKeyLayoutData
+import var Carbon.kTISTypeKeyboardLayout
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -2409,6 +2412,15 @@ final class LayoutKeys {
 
 let layoutKeys = LayoutKeys()
 
+/// Whether a plain keyboard layout is selected. An input method composes text of its own from the keys it gets.
+private func plainLayoutSelected() -> Bool {
+    onMain {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceType) else { return false }
+        return CFEqual(Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue(), kTISTypeKeyboardLayout)
+    }
+}
+
 /// One character for a live key: a single grapheme, at most 16 UTF-16 units, without control characters
 /// or line and paragraph separators. Nil otherwise.
 func liveCharacter(_ raw: Any?) -> String? {
@@ -3092,8 +3104,10 @@ private func liveScrollReply(_ req: Json) throws -> Json {
     return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
 }
 
-/// Text for the window that has the keyboard, as the live service's `computer.text`: one Unicode event pair per
-/// character, so every layout and language types the same, with no key codes. The checks of a live key run
+/// Text for the window that has the keyboard, as the live service's `computer.text`: one key for each character, which
+/// carries the character itself, so that every layout and language types the same. Where the selected layout has a
+/// key for it, the event names that key and the shift or option it needs, which go down before it and come up after
+/// it, so that an app that reads keys gets them too. Any other character goes with key code 0. The checks of a live key run
 /// before each character, and a secure field, such as a password, refuses it. The reply counts the UTF-16
 /// units that went out, so a stop partway is never reported as nothing sent. With `app`, the window must also
 /// belong to the app of that name, compared as a draft compares it, or nothing is typed.
@@ -3145,16 +3159,31 @@ private func liveTextReply(_ req: Json) throws -> Json {
     if let app = app as? String {
         guard let owner = windowOwnerName(id), sameAppName(owner, app) else { throw visualFailure("visual_owner") }
     }
+    // For a panel a key goes out to the whole system, where option or a system shortcut would make something else
+    // of it than its character.
+    func keyFor(_ character: String) -> LayoutKey? {
+        guard plainLayoutSelected(), let key = layoutKeys.key(for: character, command: false) else { return nil }
+        guard aim.route == .system else { return key }
+        let mask = flagsOf(key.flags)
+        return key.option || systemHotKeys.contains { isHotKey($0, key.code, mask) } ? nil : key
+    }
+    let send: (CGEvent) -> Void = { event in
+        if aim.route == .system { event.post(tap: .cghidEventTap) } else { event.postToPid(pid) }
+    }
     var sent = 0
     for character in text {
         let units = Array(String(character).utf16)
-        let events = [true, false].compactMap { CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: $0) }
-        guard events.count == 2 else {
+        let key = keyFor(String(character))
+        let code = key?.code ?? 0
+        let events = [true, false].compactMap { CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: $0) }
+        guard events.count == 2, let chord = modifierKeys(flagsOf(key?.flags ?? [])) else {
             if sent == 0 { throw visualFailure("visual_event") }
             break
         }
+        // A keypad key carries flags of its own.
+        let own = key == nil ? [] : events[0].flags.intersection([.maskSecondaryFn, .maskNumericPad])
         for event in events {
-            event.flags = []
+            event.flags = chord.held.union(own)
             event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
         }
         if sent == 0 { snapshots.invalidate(id) }
@@ -3166,18 +3195,28 @@ private func liveTextReply(_ req: Json) throws -> Json {
             if sent == 0 { throw error }
             break
         }
-        guard heldKeys.down(events[0], release: events[1], send: {
-            if aim.route == .system { $0.post(tap: .cghidEventTap) } else { $0.postToPid(pid) }
-        }) else {
+        var pressed: [CGEvent] = []
+        var whole = true
+        for stroke in chord.keys + [(down: events[0], up: events[1])] {
+            guard heldKeys.down(stroke.down, release: stroke.up, send: send) else {
+                whole = false
+                break
+            }
+            pressed.append(stroke.up)
+            // the live service's default gap after each event.
+            usleep(250)
+        }
+        // Never leave a key down, whatever changed in the meantime.
+        for release in pressed.reversed() {
+            heldKeys.up(release)
+            usleep(250)
+        }
+        if aim.route == .system, !chord.keys.isEmpty { awaitReleased(code) }
+        guard whole else {
             if sent == 0 { throw visualFailure("visual_event") }
             break
         }
-        // the live service's default gap between a text key-down and its key-up.
-        usleep(250)
-        // Never leave the key down, whatever changed in the meantime.
-        heldKeys.up(events[1])
         sent += units.count
-        usleep(250)
     }
     return ["done": sent == text.utf16.count, "typed": sent, "hwnd": id]
 }
@@ -4155,9 +4194,34 @@ func stopHelper() -> Never {
     exit(0)
 }
 
+/// The down and up of each modifier in `flags`, in the order they go down, and what is held once all of them are.
+/// Each modifier names its left key, as in the live session. Nil when an event could not be made.
+private func modifierKeys(_ flags: CGEventFlags) -> (held: CGEventFlags, keys: [(down: CGEvent, up: CGEvent)])? {
+    var held: CGEventFlags = [], keys: [(down: CGEvent, up: CGEvent)] = []
+    for key in chordKeys where flags.contains(key.flag) {
+        guard let press = CGEvent(keyboardEventSource: nil, virtualKey: key.code, keyDown: true),
+              let release = CGEvent(keyboardEventSource: nil, virtualKey: key.code, keyDown: false) else { return nil }
+        press.type = .flagsChanged
+        release.type = .flagsChanged
+        release.flags = held
+        held.formUnion(modifierKeyFlags[Int(key.code)] ?? key.flag)
+        press.flags = held
+        keys.append((press, release))
+    }
+    return (held, keys)
+}
+
+/// Waits for what went out for the whole system to be up again: still down when the next live input comes, it would
+/// count as the person's.
+private func awaitReleased(_ code: Int) {
+    let released = ProcessInfo.processInfo.systemUptime + 0.1
+    while !heldModifiers().isEmpty || CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(code)),
+          ProcessInfo.processInfo.systemUptime < released { usleep(1_000) }
+}
+
 /// One key with its modifiers as a keyboard sends them, for the whole system: each modifier goes down, then the key, and
 /// all come up again. So a shortcut of macOS or of another app works, and any other one reaches the app that has the keyboard.
-/// Each modifier names its left key, as in the live session. `ready` looks the target up once, before anything is down: an app
+/// `ready` looks the target up once, before anything is down: an app
 /// can be slow to answer it, and a modifier held that long would turn the person's own keys into shortcuts. `holding`
 /// runs before each key goes down and asks the system alone. When either refuses, what is down comes up again and the
 /// key itself has not gone out.
@@ -4166,17 +4230,9 @@ private func postChord(code: Int, flags: CGEventFlags, ready: () throws -> Void,
           let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: false) else { throw visualFailure("visual_event") }
     // Arrows and function keys carry fn themselves, without the fn key.
     let own = down.flags.intersection([.maskSecondaryFn, .maskNumericPad])
-    var held: CGEventFlags = [], keys: [(down: CGEvent, up: CGEvent)] = []
-    for key in chordKeys where flags.contains(key.flag) && !own.contains(key.flag) {
-        guard let press = CGEvent(keyboardEventSource: nil, virtualKey: key.code, keyDown: true),
-              let release = CGEvent(keyboardEventSource: nil, virtualKey: key.code, keyDown: false) else { throw visualFailure("visual_event") }
-        press.type = .flagsChanged
-        release.type = .flagsChanged
-        release.flags = held
-        held.formUnion(modifierKeyFlags[Int(key.code)] ?? key.flag)
-        press.flags = held
-        keys.append((press, release))
-    }
+    guard let chord = modifierKeys(flags.subtracting(own)) else { throw visualFailure("visual_event") }
+    let held = chord.held
+    var keys = chord.keys
     if let tap = try modifierTapFlags(code: code, held: held) {
         down.type = .flagsChanged
         up.type = .flagsChanged
@@ -4205,10 +4261,7 @@ private func postChord(code: Int, flags: CGEventFlags, ready: () throws -> Void,
     }
     usleep(8_000)
     release()
-    // What is still down when the next live input comes would count as the person's.
-    let released = ProcessInfo.processInfo.systemUptime + 0.1
-    while !heldModifiers().isEmpty || CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(code)),
-          ProcessInfo.processInfo.systemUptime < released { usleep(1_000) }
+    awaitReleased(code)
 }
 
 /// macOS's own search, while it has the keyboard itself. No other panel or app stands for it.

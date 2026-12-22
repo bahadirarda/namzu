@@ -15,7 +15,10 @@ html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden
 #mark{left:-3px;top:-3px;filter:drop-shadow(0 1px 1px #0006) drop-shadow(0 2px 3px #0002)}
 #arrow{left:0;top:0}
 #ripple{position:absolute;top:-10px;left:-10px;width:20px;height:20px;border-radius:50%;box-sizing:border-box;border:1px solid #ffffffba;box-shadow:0 0 0 .5px #0004;background:#ffffff0d;opacity:0}
-@media(prefers-reduced-motion:reduce){#pointer,#pointer.visible{transition:none}}
+#arrow{transition:scale 60ms ease-out}
+#pointer.pressed #arrow{scale:.82}
+#pointer.pressed #ripple{opacity:.6;scale:.7}
+@media(prefers-reduced-motion:reduce){#pointer,#pointer.visible,#arrow{transition:none}}
 </style>
 <div id="pointer" aria-hidden="true"><div id="ripple"></div><div id="mark">
 <svg id="arrow" viewBox="0 0 22 22">
@@ -25,10 +28,20 @@ html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden
 const VISIBLE_MS = 3000
 const LOAD_TIMEOUT_MS = 4000
 const PREVIEW_TIMEOUT_MS = 900
+/** How long the pointer takes to come in the first time. The renderer's own glide in is as long. */
+const ENTRY_MS = 180
+/** The longest an input waits for the pointer, so that a window that never loads holds up nothing. */
+const ARRIVE_LIMIT_MS = 400
 type Point = {
 	x: number
 	y: number
 	kind: 'move' | 'click' | 'drag' | 'scroll' | 'control'
+}
+
+/** The pace of the live session's pointer, as the live service's: the time grows with the logarithm of the
+ * distance, about 41 ms for 100 points and 115 ms for 600. */
+function liveTravel(distance: number): number {
+	return ((600 * Math.log1p(distance / 100)) / Math.log(7) / 5200) * 1000
 }
 
 /** A protected, click-through visual indication of an actual computer action. */
@@ -38,8 +51,15 @@ export class ControlPointer {
 	private ready = false
 	private loading?: Promise<boolean>
 	private timer?: ReturnType<typeof setTimeout>
-	private pending: Point[] = []
+	private pending: (Point & { ms?: number })[] = []
 	private keepLivePosition = false
+	/** Set while the live session controls the screen: the pointer stays in view, moves at the live
+	 * pace and can look pressed. A full clear resets it. */
+	stays = false
+	private down = false
+	/** Where the pointer was last sent, and when it is there. */
+	private at?: { x: number; y: number }
+	private arrival = 0
 	private previewResult?: {
 		nonce: string
 		done: (painted: boolean) => void
@@ -87,6 +107,7 @@ export class ControlPointer {
 		if (!display) return Promise.resolve(false)
 		this.keepLivePosition = false
 		this.pending = []
+		this.at = { x: point.x, y: point.y }
 		const windowPromise = this.ensureWindow(display)
 		const nonce = randomUUID()
 		return new Promise<boolean>((resolve) => {
@@ -105,7 +126,13 @@ export class ControlPointer {
 					const x = point.x - bounds.x
 					const y = point.y - bounds.y
 					if (x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) return this.clear()
-					this.window.webContents.send('control-pointer-preview', nonce, x, y)
+					this.window.webContents.send(
+						'control-pointer-preview',
+						nonce,
+						x,
+						y,
+						...(this.stays ? [true] : []),
+					)
 				} catch {
 					this.clear()
 				}
@@ -113,12 +140,16 @@ export class ControlPointer {
 		})
 	}
 
-	show(point: Point, live = false): void {
+	/** While the pointer stays, a promise for its arrival, so that an input can go out when it is
+	 * there. `travel` is how long this move takes, as a leg of a drag. */
+	show(point: Point, live = false, travel?: number): Promise<void> | undefined {
 		const display = this.beginPoint(point)
 		if (!display) return
 		this.keepLivePosition = live && (point.kind === 'click' || point.kind === 'control')
 		if (point.kind === 'move' && this.pending.at(-1)?.kind === 'move') this.pending.pop()
-		this.pending.push(point)
+		const ms = this.stays ? this.travelTo(point, travel) : undefined
+		this.at = { x: point.x, y: point.y }
+		this.pending.push(ms === undefined ? point : { ...point, ms })
 		const deliver = () => {
 			try {
 				this.paint()
@@ -127,14 +158,60 @@ export class ControlPointer {
 			}
 		}
 		// A new preview can follow the previous receipt in the same batch.
-		if (this.ready) {
-			deliver()
-			return
+		if (this.ready) deliver()
+		else {
+			void this.ensureWindow(display).then((ready) => {
+				if (ready) deliver()
+			})
+			this.expire(LOAD_TIMEOUT_MS)
 		}
-		void this.ensureWindow(display).then((ready) => {
-			if (ready) deliver()
+		return ms ? this.arrive() : undefined
+	}
+
+	/** Whether a button is down, for the pointer of a live session to look pressed. */
+	set pressed(down: boolean) {
+		if (this.down === down) return
+		this.down = down
+		this.sendPressed()
+	}
+
+	private sendPressed(): void {
+		if (!this.ready || !this.window || this.window.isDestroyed()) return
+		try {
+			this.window.webContents.send('control-pointer-pressed', this.down)
+		} catch {
+			this.clear()
+		}
+	}
+
+	private travelTo(point: Point, travel: number | undefined): number {
+		const now = performance.now()
+		const distance = this.at ? Math.hypot(point.x - this.at.x, point.y - this.at.y) : 0
+		const ms = Math.round(
+			!this.at
+				? ENTRY_MS
+				: distance > 0
+					? (travel ?? liveTravel(distance))
+					: Math.max(0, this.arrival - now),
+		)
+		this.arrival = now + ms
+		return ms
+	}
+
+	private arrive(): Promise<void> {
+		const loading = this.ready ? Promise.resolve(true) : (this.loading ?? Promise.resolve(false))
+		return new Promise((resolve) => {
+			const limit = setTimeout(resolve, ARRIVE_LIMIT_MS)
+			const done = () => {
+				clearTimeout(limit)
+				resolve()
+			}
+			void loading.then((ready) => {
+				const left = ready ? this.arrival - performance.now() : 0
+				if (left > 0) setTimeout(done, left)
+				else done()
+			})
 		})
-		this.expire(LOAD_TIMEOUT_MS)
 	}
 
 	private beginPoint(point: Point) {
@@ -156,7 +233,11 @@ export class ControlPointer {
 		}
 		this.cancelPreview()
 		clearTimeout(this.timer)
-		if (this.window && (this.window.isDestroyed() || this.displayId !== display.id)) this.clear()
+		if (this.window && (this.window.isDestroyed() || this.displayId !== display.id)) {
+			const { stays } = this
+			this.clear()
+			this.stays = stays
+		}
 		return display
 	}
 
@@ -227,6 +308,7 @@ export class ControlPointer {
 				.then(() => {
 					if (this.window !== window || window.isDestroyed()) return false
 					this.ready = true
+					if (this.down) this.sendPressed()
 					return true
 				})
 				.catch(() => {
@@ -261,6 +343,7 @@ export class ControlPointer {
 
 	private expire(ms: number): void {
 		clearTimeout(this.timer)
+		if (this.stays) return
 		this.timer = setTimeout(() => {
 			// Keep one hidden renderer at the last delivered live location.
 			// Stop, pause, display changes and ending the share still release it.
@@ -282,7 +365,13 @@ export class ControlPointer {
 			const x = point.x - bounds.x
 			const y = point.y - bounds.y
 			if (x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) continue
-			this.window.webContents.send('control-pointer', x, y, point.kind)
+			if (point.ms === undefined) {
+				this.window.webContents.send('control-pointer', x, y, point.kind)
+				continue
+			}
+			// A glide starts when it is painted, later than asked on a window that had to load.
+			this.arrival = performance.now() + point.ms
+			this.window.webContents.send('control-pointer', x, y, point.kind, point.ms, true)
 		}
 		this.pending = []
 		// Cold renderer startup must not use up the visible interval.
@@ -298,9 +387,20 @@ export class ControlPointer {
 			this.clear()
 	}
 	clear(next?: 'live'): void {
-		if (next === 'live' && this.keepLivePosition && this.ready && !this.window?.isDestroyed())
+		if (
+			next === 'live' &&
+			(this.stays || this.keepLivePosition) &&
+			this.ready &&
+			!this.window?.isDestroyed()
+		) {
+			this.pressed = false
 			return
+		}
 		this.keepLivePosition = false
+		this.stays = false
+		this.down = false
+		this.at = undefined
+		this.arrival = 0
 		clearTimeout(this.timer)
 		this.pending = []
 		const window = this.window

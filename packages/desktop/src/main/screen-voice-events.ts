@@ -14,6 +14,7 @@ import {
 	screenErrorInput,
 	serverCodeWord,
 } from '../shared/screen-command-types.js'
+import { type LiveDrawing, previewLiveLabel } from './live-drawing.js'
 import {
 	type LivePictureSize,
 	liveDragPoint,
@@ -301,6 +302,12 @@ interface ScreenVoiceEventsOptions {
 	readonly connected?: () => void
 	readonly accepted?: (id: string) => void
 	readonly inspect?: (request: ScreenInspection) => void
+	/** A label as far as its words have come. Without one, the preview under this id goes away; a
+	 * label that then runs takes it over instead. */
+	readonly preview?: (
+		id: string,
+		label?: { readonly drawing: LiveDrawing; readonly picture: LivePictureSize },
+	) => void
 	/** Something other than a move, a pause or the release came while this drag recorded, after the
 	 * native commands of the same packet were handed over. The drag is never sent. */
 	readonly dragEnded?: (drag: number) => void
@@ -319,6 +326,13 @@ interface ActiveCommand {
 	oversized?: boolean
 	/** The words of a typing command that are already on their way to the keyboard. */
 	typing?: LiveTyping
+	/** Where a label goes and how it looks, as its begin said, so that its words show as they come. */
+	preview?: {
+		readonly at: unknown
+		readonly style: unknown
+		readonly picture: LivePictureSize
+		shown: boolean
+	}
 	text: string
 	discard: boolean
 	interrupted?: boolean
@@ -1416,7 +1430,29 @@ export class ScreenVoiceEvents {
 		})
 	}
 
+	private showPreview(active: ActiveCommand) {
+		const preview = active.preview
+		if (!preview || active.discard) return
+		const drawing = previewLiveLabel(preview.at, active.text, preview.style)
+		if (!drawing) return
+		preview.shown = true
+		this.options.preview?.(active.id, { drawing, picture: preview.picture })
+	}
+
+	/** Stops showing the label that is arriving. The command itself goes on as before. */
+	endPreview() {
+		this.dropPreview(this.active)
+		if (this.active) this.active.preview = undefined
+	}
+
+	private dropPreview(active: ActiveCommand | undefined) {
+		if (!active?.preview?.shown) return
+		active.preview.shown = false
+		this.options.preview?.(active.id)
+	}
+
 	private clearActive() {
+		this.dropPreview(this.active)
 		clearTimeout(this.active?.timer)
 		// Whatever ends a command before its own last word stops its typing. One that ended is complete.
 		this.active?.typing?.drop()
@@ -1654,6 +1690,21 @@ export class ScreenVoiceEvents {
 				beganAfterResult: batch.completed > 0,
 				...(native ? { native } : {}),
 			}
+			// A label says where it goes when it begins. Its words show from there, on its own picture.
+			const capture = update.input_video_capture_ntp_ms
+			if (
+				native &&
+				type === 'computer.label' &&
+				record(update.preview) &&
+				this.measured &&
+				(capture === undefined || sentScreenCapture(capture, this.nativeFloor) !== undefined)
+			)
+				this.active.preview = {
+					at: update.preview.at,
+					style: update.preview.style,
+					picture: this.measured,
+					shown: false,
+				}
 			if (type !== INSPECT_TYPE && !native) {
 				batch.began = true
 				if (type !== COMMAND_TYPE) batch.inert = true
@@ -1754,9 +1805,11 @@ export class ScreenVoiceEvents {
 				active.oversized = true
 				active.text = ''
 				active.typing?.drop()
+				this.dropPreview(active)
 				return
 			}
 			active.text = text
+			this.showPreview(active)
 			this.streamTyping(active, batch)
 			return
 		}
@@ -1785,8 +1838,11 @@ export class ScreenVoiceEvents {
 			this.diagnose('screenNativeInText')
 			return
 		}
+		const runs = !!active.native && !active.discard && this.runsNative(active.type)
+		// A label that now runs takes over its preview instead of losing it first.
+		if (runs && active.preview) active.preview.shown = false
 		this.clearActive()
-		if (active.native && !active.discard && this.runsNative(active.type)) {
+		if (runs) {
 			this.queueNative(id, update.command, batch, update)
 			return
 		}
@@ -2072,6 +2128,7 @@ export class ScreenVoiceEvents {
 		if (this.active) {
 			this.active.discard = true
 			this.active.typing?.drop()
+			this.dropPreview(this.active)
 		}
 	}
 

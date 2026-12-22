@@ -395,7 +395,20 @@ interface Output {
 	/** Shows the session's own pointer at an answered move. The person's pointer stays put. */
 	hover?(at: DisplayPoint): void
 	/** Writes or draws on the shared screen. True once it shows. */
-	draw?(drawing: LiveDrawing, picture: LivePictureSize, current: () => boolean): Promise<boolean>
+	/** `takes` is the key of the preview this drawing was shown as while its words arrived. */
+	draw?(
+		drawing: LiveDrawing,
+		picture: LivePictureSize,
+		current: () => boolean,
+		takes?: string,
+	): Promise<boolean>
+	/** Shows a label as far as its words have come, under `key`. Without a label, takes away what is
+	 * still under it. */
+	preview?(
+		key: string,
+		label?: { readonly drawing: LiveDrawing; readonly picture: LivePictureSize },
+		current?: () => boolean,
+	): void
 	clearDrawings?(): void
 	interrupt?(): void
 	point?(x: number, y: number, current: () => boolean): boolean | Promise<boolean>
@@ -496,6 +509,8 @@ export class ScreenVoice {
 	/** Text commands whose answer waits for the person to finish speaking, and how each is answered. */
 	private heldSkips: { id: string; answer: TextSkip }[] = []
 	private readonly answeredCommands = new Set<string>()
+	/** The commands whose label is shown while its words arrive. */
+	private readonly previews = new Set<string>()
 	/** Commands that have already reopened the utterance they came with. */
 	private openedCommands = new Set<string>()
 	private skipTimer?: ReturnType<typeof setTimeout>
@@ -580,6 +595,7 @@ export class ScreenVoice {
 				? {
 						...(this.host.direct && this.host.liveInput ? { clicks: true } : {}),
 						native: (commands) => this.runNative(commands),
+						preview: (id, label) => this.showPreview(id, label),
 						// After the native commands before it, as the session sent them.
 						dragEnded: (drag) => {
 							this.nativeChain = this.nativeChain
@@ -870,6 +886,8 @@ export class ScreenVoice {
 		if (this.closed) return
 		this.loseSearch()
 		this.endNativeEpoch()
+		// A label still arriving stops being shown as it does.
+		this.events?.endPreview()
 		this.host.turnIssue?.(twice ? 'voiceEscapeStop' : 'voiceEscape')
 	}
 	/** The person presses, types or scrolls. As in the live session: what the model planned before does not run,
@@ -1296,12 +1314,33 @@ export class ScreenVoice {
 	 * path is never answered again. Only a command that succeeded has a clock, and no answer has words.
 	 */
 	private sendAnswer(result: ScreenClickResult) {
+		// However a command ends, its preview goes. A label that was drawn has taken its place by now.
+		this.dropPreview(result.commandId)
 		if (this.answeredCommands.has(result.commandId)) return
 		if (this.answeredCommands.size >= MAX_ANSWERED_COMMANDS)
 			this.answeredCommands.delete(this.answeredCommands.values().next().value as string)
 		this.answeredCommands.add(result.commandId)
 		this.host.clickResult?.(result)
 	}
+	private showPreview(
+		id: string,
+		label?: { readonly drawing: LiveDrawing; readonly picture: LivePictureSize },
+	) {
+		if (!label) return this.dropPreview(id)
+		if (this.closed || this.answeredCommands.has(id) || !this.host.preview) return
+		this.previews.add(id)
+		const key = previewKey(id)
+		this.host.preview(
+			key,
+			{ drawing: { ...label.drawing, id: key }, picture: label.picture },
+			() => !this.closed && this.previews.has(id),
+		)
+	}
+
+	private dropPreview(id: string) {
+		if (this.previews.delete(id)) this.host.preview?.(previewKey(id))
+	}
+
 	private consumeTurn() {
 		this.discardBoundary(true)
 		this.selectionStart = undefined
@@ -2568,7 +2607,12 @@ export class ScreenVoice {
 				this.host.clearDrawings?.()
 				return answer('succeeded')
 			}
-			const shown = !!picture && (await this.host.draw?.(parsed.drawing, picture, current)) === true
+			const takes = this.previews.has(id) ? previewKey(id) : undefined
+			const shown =
+				!!picture &&
+				(await (takes
+					? this.host.draw?.(parsed.drawing, picture, current, takes)
+					: this.host.draw?.(parsed.drawing, picture, current))) === true
 			this.host.turnIssue?.(shown ? 'voiceDrawn' : 'voiceDrawFailed')
 			return shown ? answer('succeeded') : answer('failed', 'execution_failed')
 		}
@@ -3236,6 +3280,11 @@ export class ScreenVoice {
 		this.last = undefined
 		this.reset()
 	}
+}
+
+/** A drawing's name the model cannot use, for the preview of one command. */
+function previewKey(commandId: string): string {
+	return `preview/${commandId}`
 }
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {

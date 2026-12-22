@@ -48,7 +48,6 @@ export type LiveDrawing = {
 
 export const MAX_LABEL = 500
 const MAX_POINTS = 256
-const EDGE = 8
 /** its own default stroke, in points of the display. */
 const STROKE = 2
 
@@ -145,6 +144,24 @@ const SHAPES: Readonly<Record<string, 'box' | 'fill' | 'line' | 'platter'>> = {
 	'computer.platter': 'platter',
 }
 
+/** The symbol a label's words may end in while it is still being written. */
+const PARTIAL_SYMBOL = /\[\[(?:s(?:f(?::[a-zA-Z0-9.-]*\]?)?)?)?$|\[$/u
+
+/** A label as far as its words have come, or undefined while there is nothing that can be drawn. */
+export function previewLiveLabel(
+	at: unknown,
+	text: string,
+	style: unknown,
+): LiveDrawing | undefined {
+	const drawing = parseLiveDrawing({
+		type: 'computer.label',
+		at,
+		text: text.replace(PARTIAL_SYMBOL, ''),
+		...(style === undefined ? {} : { style }),
+	})
+	return drawing && !('invalid' in drawing) ? drawing : undefined
+}
+
 /** Undefined when the command does not draw. */
 export function parseLiveDrawing(
 	command: Record<string, unknown>,
@@ -234,41 +251,6 @@ function escapeText(text: string): string {
 	return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }
 
-const WIDE =
-	/[MWmw\p{Extended_Pictographic}\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u
-
-/** About how wide a line is. The surface has no way to measure one before it is drawn. */
-function textWidth(text: string, size: number): number {
-	let width = 0
-	for (const char of text)
-		width += /\p{M}/u.test(char)
-			? 0
-			: /[ilıİj|!.,:;'\s]/u.test(char)
-				? 0.3
-				: WIDE.test(char)
-					? 1
-					: /\p{Lu}/u.test(char)
-						? 0.69
-						: 0.56
-	return width * size
-}
-
-function wrapped(text: string, size: number, room: number): string[] {
-	const lines: string[] = []
-	for (const paragraph of text.split('\n')) {
-		let line = ''
-		for (const word of paragraph.split(' ')) {
-			const next = line ? `${line} ${word}` : word
-			if (line && textWidth(next, size) > room) {
-				lines.push(line)
-				line = word
-			} else line = next
-		}
-		lines.push(line)
-	}
-	return lines
-}
-
 /**
  * The drawing as SVG in points of the display, or undefined when it lies outside the picture it was
  * placed on. Every value in it is a number made here, a color from a closed form, or escaped text.
@@ -342,18 +324,14 @@ export function liveDrawingSvg(
 		}
 		case 'label': {
 			if (!inside(drawing.at)) return
-			const [x, y] = at(drawing.at)
+			const [left, top] = at(drawing.at)
 			const font = look.font ?? BODY
-			// The point is the top left corner. A line that would leave the display wraps, and a label too
-			// close to an edge moves in, so that all of it can be read.
-			const room = Math.max(display.width - x - EDGE, Math.min(280, display.width - 2 * EDGE))
-			const text = wrapped(drawing.text, font.size, room)
-			const wide = Math.max(...text.map((line) => textWidth(line, font.size)))
-			const left = n(Math.max(0, Math.min(x, display.width - EDGE - wide)))
-			const top = Math.max(0, Math.min(y, display.height - EDGE - text.length * font.line))
+			// The point is the top left corner and stays it while the words arrive: as in the live session a line
+			// does not wrap and nothing moves the label.
 			const paint = look.color ?? COLORS.primary
 			const edge = paint === COLORS.black ? '#ffffff' : '#131720'
-			const rows = text
+			const rows = drawing.text
+				.split('\n')
 				.map(
 					(line, i) =>
 						`<tspan x="${left}" y="${n(top + i * font.line + font.line * 0.78)}">${escapeText(line)}</tspan>`,

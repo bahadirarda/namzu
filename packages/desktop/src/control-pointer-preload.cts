@@ -26,7 +26,9 @@ function entryPoint(x: number, y: number, width: number, height: number) {
 
 let latestPreview: string | undefined
 
-function showPointer(x: number, y: number, kind: string) {
+/** `ms` is how long a live move takes, and `stays` keeps the pointer in view while the live session
+ * controls the screen. Without them the pointer keeps its own pace and fades. */
+function showPointer(x: number, y: number, kind: string, ms?: number, stays = false) {
 	const pointer = document.getElementById('pointer')
 	const mark = document.getElementById('mark')
 	const arrow = document.getElementById('arrow')
@@ -41,7 +43,11 @@ function showPointer(x: number, y: number, kind: string) {
 	// verified target arrives. Its receipt must wait for the rest of that glide.
 	let travel = reduced ? 0 : Math.max(0, arrival - now)
 	if (first || delta > 0) {
-		travel = reduced ? 0 : first ? ENTRY_MS : delta < 3 ? 0 : Math.min(320, 125 + delta * 0.16)
+		travel = reduced
+			? 0
+			: first
+				? ENTRY_MS
+				: (ms ?? (delta < 3 ? 0 : Math.min(320, 125 + delta * 0.16)))
 		const flipX = x > innerWidth - 22 ? -1 : 1
 		const flipY = y > innerHeight - 22 ? -1 : 1
 		arrival = now + travel
@@ -55,7 +61,13 @@ function showPointer(x: number, y: number, kind: string) {
 		if (travel > 0)
 			glide = pointer.animate(
 				[{ transform: `translate3d(${from.x}px,${from.y}px,0)` }, { transform: end }],
-				{ duration: travel, easing: 'cubic-bezier(.35,.15,.25,1)' },
+				{
+					duration: travel,
+					// A drag moves as its input does, easing in and out alike.
+					easing: pointer.classList.contains('pressed')
+						? 'cubic-bezier(.333,0,.667,1)'
+						: 'cubic-bezier(.35,.15,.25,1)',
+				},
 			)
 		mark.style.transform = `scale(${flipX},${flipY})`
 		// Lean the rounded tip into a glide, keeping the action point stationary.
@@ -77,10 +89,13 @@ function showPointer(x: number, y: number, kind: string) {
 	if (kind === 'click' || kind === 'control') {
 		for (const animation of ring.getAnimations()) animation.cancel()
 		const delay = reduced ? 0 : Math.max(0, arrival - now)
+		// A pointer already seen pressed only comes back up.
+		const held = pointer.classList.contains('pressed')
+		if (held) pointer.classList.remove('pressed')
 		if (!reduced)
 			arrow.animate(
 				[
-					{ transform: 'scale(1)' },
+					{ transform: held ? 'scale(.84)' : 'scale(1)' },
 					{ transform: 'scale(.84)', offset: 0.26 },
 					{ transform: 'scale(1.05)', offset: 0.72 },
 					{ transform: 'scale(1)' },
@@ -100,6 +115,7 @@ function showPointer(x: number, y: number, kind: string) {
 		)
 	}
 	clearTimeout(hide)
+	if (stays) return travel
 	hide = setTimeout(() => {
 		latestPreview = undefined
 		pointer.classList.remove('visible')
@@ -136,18 +152,29 @@ function acknowledgePreview(nonce: string, x: number, y: number, arrived = false
 	else requestAnimationFrame(() => acknowledgePreview(nonce, x, y, painted))
 }
 
-ipcRenderer.on('control-pointer', (_event, x: number, y: number, kind: string) => {
-	if (!Number.isFinite(x) || !Number.isFinite(y)) return
-	if (!['move', 'click', 'drag', 'scroll', 'control'].includes(kind)) return
-	latestPreview = undefined
-	showPointer(x, y, kind)
+ipcRenderer.on(
+	'control-pointer',
+	(_event, x: number, y: number, kind: string, ms?: unknown, stays?: unknown) => {
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return
+		if (!['move', 'click', 'drag', 'scroll', 'control'].includes(kind)) return
+		latestPreview = undefined
+		const paced = typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? ms : undefined
+		showPointer(x, y, kind, paced, stays === true)
+	},
+)
+
+ipcRenderer.on('control-pointer-pressed', (_event, down: unknown) => {
+	document.getElementById('pointer')?.classList.toggle('pressed', down === true)
 })
 
-ipcRenderer.on('control-pointer-preview', (_event, nonce: unknown, x: number, y: number) => {
-	if (typeof nonce !== 'string' || !nonce || !Number.isFinite(x) || !Number.isFinite(y)) return
-	latestPreview = nonce
-	const travel = showPointer(x, y, 'move')
-	const check = () => requestAnimationFrame(() => acknowledgePreview(nonce, x, y))
-	if (travel > 0) setTimeout(check, travel)
-	else check()
-})
+ipcRenderer.on(
+	'control-pointer-preview',
+	(_event, nonce: unknown, x: number, y: number, stays?: unknown) => {
+		if (typeof nonce !== 'string' || !nonce || !Number.isFinite(x) || !Number.isFinite(y)) return
+		latestPreview = nonce
+		const travel = showPointer(x, y, 'move', undefined, stays === true)
+		const check = () => requestAnimationFrame(() => acknowledgePreview(nonce, x, y))
+		if (travel > 0) setTimeout(check, travel)
+		else check()
+	},
+)

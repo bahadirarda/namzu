@@ -86,6 +86,20 @@ function isSharedLabelClick(task: string) {
 		/['’‘]y?[ae] (?:bas|tıkla)$/u.test(line)
 	)
 }
+/** Waits for `done`, or no longer than until `signal` stops. */
+function untilAborted(done: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+	if (!signal) return done
+	if (signal.aborted) return Promise.resolve()
+	return new Promise((resolve) => {
+		const finish = () => {
+			signal.removeEventListener('abort', finish)
+			resolve()
+		}
+		signal.addEventListener('abort', finish, { once: true })
+		void done.then(finish)
+	})
+}
+
 /** A draft focus whose press may have reached the window. It keeps the helper's check word, if any. */
 function pressUnconfirmed(error: unknown): Error {
 	const known =
@@ -600,7 +614,7 @@ export class ControlBar {
 			const request = p.shared.ask(text.trim())
 			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			p.recap?.asked(request.text)
-			this.clearPresentation(p)
+			this.clearPresentation(p, this.heldPointer())
 			this.ink.clear()
 			return request
 		})
@@ -1119,12 +1133,13 @@ export class ControlBar {
 				} catch (error) {
 					recap.taskEnded('refused')
 					if (p.live === live) this.voiceOperation(p, 'voiceDispatchError')
-					if (this.panel === p && point && p.pendingAim === point.current) this.clearPresentation(p)
+					if (this.panel === p && point && p.pendingAim === point.current)
+						this.clearPresentation(p, this.heldPointer())
 					throw error
 				}
 			},
 			halt: () => {
-				if (this.panel === p) this.clearPresentation(p)
+				if (this.panel === p) this.clearPresentation(p, this.heldPointer())
 				taskSession.stop()
 			},
 			expired: () => {
@@ -1194,19 +1209,21 @@ export class ControlBar {
 				? {
 						liveInput: async (input: LiveInputRequest, signal?: AbortSignal) => {
 							const target = p.sharedTaskTarget
-							if (
-								!screenId ||
-								!target?.current() ||
-								!visible() ||
-								!shared.signaled ||
-								!shared.automaticActions ||
-								this.options.fullAccess?.() !== true ||
-								p.drafting ||
-								!display.selected ||
-								(input.kind === 'text' &&
-									input.window !== undefined &&
-									!liveTextWindow(input.window))
-							)
+							const liveScreen = screenId
+							const open = () =>
+								!!liveScreen &&
+								screenId === liveScreen &&
+								!!target?.current() &&
+								visible() &&
+								shared.signaled &&
+								shared.automaticActions &&
+								this.options.fullAccess?.() === true &&
+								!p.drafting &&
+								!!display.selected &&
+								(input.kind !== 'text' ||
+									input.window === undefined ||
+									liveTextWindow(input.window))
+							if (!liveScreen || !target || !open())
 								// Before the engine is asked for anything: nothing went out.
 								throw new LiveInputNotSent('The shared screen changed.')
 							// The virtual pointer shows where a click or scroll goes, or where a drag starts, as
@@ -1220,7 +1237,18 @@ export class ControlBar {
 							const at = from && display.pointerPoint({ x: from.x, y: from.y })
 							const last = input.kind === 'drag' ? input.path.at(-1) : undefined
 							const end = last && display.pointerPoint({ x: last.x, y: last.y })
-							if (at) this.pointer.show({ kind: 'move', x: at.x, y: at.y })
+							let arriving: Promise<void> | undefined
+							if (at) {
+								this.pointer.stays = true
+								arriving = this.pointer.show({ kind: 'move', x: at.x, y: at.y })
+							}
+							// The input goes out once the pointer is there. A stop or a change meanwhile
+							// sends nothing.
+							if (arriving) {
+								await untilAborted(arriving, signal)
+								if (signal?.aborted || !open())
+									throw new LiveInputNotSent('The shared screen changed.')
+							}
 							// While a drag runs, the session's pointer passes its points as the helper's pace
 							// reaches them. The helper's checks before the
 							// button goes down come first, so it leads by those.
@@ -1234,34 +1262,45 @@ export class ControlBar {
 							if (input.kind === 'drag' && at && along.length === shown.length) {
 								const arrivals = dragArrivals(along, input.durations)
 								along.slice(1).forEach((point, i) => {
+									// The pointer sets off for each point when the drag does, and takes as long.
+									const sets = i ? (arrivals[i - 1] ?? 0) : 0
 									steps.push(
 										setTimeout(() => {
 											moved = true
-											this.pointer.show({ kind: 'drag', x: point.x, y: point.y })
-										}, arrivals[i] ?? 0),
+											this.pointer.pressed = true
+											this.pointer.show(
+												{ kind: 'drag', x: point.x, y: point.y },
+												false,
+												(arrivals[i] ?? 0) - sets,
+											)
+										}, sets),
 									)
 								})
 							}
 							// An input the session stops is stopped in the engine too: one still waiting for the
 							// person's own input does not go out, and a running drag has its button lifted where
 							// it is. The input still answers its own request.
-							const liveScreen = screenId
-							const stop = () =>
+							const stop = () => {
+								for (const step of steps) clearTimeout(step)
+								this.pointer.pressed = false
 								void this.options.operator
 									.computerLiveStop(target.sessionId, liveScreen, input.expiresAt)
 									.catch(() => {})
+							}
 							if (signal?.aborted) stop()
 							else signal?.addEventListener('abort', stop, { once: true })
 							let reply: LiveInputReply
 							const went = recap.sending(input)
+							if (input.kind === 'click' && at) this.pointer.pressed = true
 							try {
 								reply = await this.options.operator.computerLiveInput(
 									target.sessionId,
-									screenId,
+									liveScreen,
 									input,
 								)
 								went(reply.status)
 							} catch (error) {
+								this.pointer.pressed = false
 								went(error instanceof LiveInputNotSent ? 'refused' : 'uncertain')
 								throw error
 							} finally {
@@ -1280,6 +1319,7 @@ export class ControlBar {
 							} else if (reply.status === 'refused' && moved && at)
 								// Nothing of a refused drag happened: back to where it would have started.
 								this.pointer.show({ kind: 'move', x: at.x, y: at.y })
+							this.pointer.pressed = false
 							return reply
 						},
 						idle: () => live.whenIdle(),
@@ -1458,7 +1498,9 @@ export class ControlBar {
 					return
 				const control = display.controlPoint(at)
 				const shown = control && display.pointerPoint(control)
-				if (shown) this.pointer.show({ kind: 'move', x: shown.x, y: shown.y })
+				if (!shown) return
+				this.pointer.stays = true
+				this.pointer.show({ kind: 'move', x: shown.x, y: shown.y })
 			},
 			locate: (at, expiresAt) => {
 				const peer = screenId
@@ -1496,16 +1538,26 @@ export class ControlBar {
 			},
 			interrupt: () => {
 				live.interrupt()
-				this.clearPresentation(p)
+				this.clearPresentation(p, this.heldPointer())
 				this.ink.clear()
 			},
 			point: (x, y, current) => mark({ kind: 'circle', x, y, radius: 24, color: 'cyan' }, current),
 			mark,
-			draw: async (drawing, picture, current) =>
-				onTarget(current) &&
-				this.board.draw(screen.getDisplayMatching(p.window.getBounds()), drawing, picture, () =>
-					onTarget(current),
-				),
+			draw: async (drawing, picture, current, takes) => {
+				if (!onTarget(current)) return false
+				const shownOn = screen.getDisplayMatching(p.window.getBounds())
+				const still = () => onTarget(current)
+				return takes
+					? this.board.draw(shownOn, drawing, picture, still, takes)
+					: this.board.draw(shownOn, drawing, picture, still)
+			},
+			preview: (key, label, current) => {
+				if (!label) return this.board.remove(key)
+				const still = () => p.shared === shared && onTarget(current ?? (() => true))
+				if (!still()) return
+				const shownOn = screen.getDisplayMatching(p.window.getBounds())
+				void this.board.draw(shownOn, label.drawing, label.picture, still, key)
+			},
 			clearDrawings: () => {
 				if (p.shared !== shared) return
 				this.ink.clear()
@@ -1711,10 +1763,17 @@ export class ControlBar {
 	private clearPresentation(p: Panel, next?: 'live') {
 		p.drawing = undefined
 		p.pendingAim = undefined
-		if (next && p.live?.working && p.sharedTaskTarget?.current()) this.pointer.clear(next)
+		if (next && (p.live?.working || this.pointer.stays) && p.sharedTaskTarget?.current())
+			this.pointer.clear(next)
 		else this.pointer.clear()
 		p.anchor = undefined
 		this.dismissReply(p)
+	}
+
+	/** A pointer that stays while the live session controls the screen is not taken away when only
+	 * one of its steps ends. */
+	private heldPointer(): 'live' | undefined {
+		return this.pointer.stays ? 'live' : undefined
 	}
 
 	private dismissReply(p: Panel) {
@@ -1802,6 +1861,8 @@ export class ControlBar {
 			(!this.options.continuous() && (p.voice.continuous || p.plan))
 		)
 			this.interruptVoice()
+		// Without Full access the session no longer controls the screen.
+		else if (this.pointer.stays && this.options.fullAccess?.() !== true) this.pointer.clear()
 		p.position.place(p.window.getBounds().height)
 		this.showState(p, p.session.state)
 	}
@@ -1900,6 +1961,7 @@ export class ControlBar {
 				// A host control report can also come from an AX action. Only
 				// clickResult can tell us whether the requested effect was verified.
 				if (event.point.kind === 'control') this.voiceOperation(p, 'voicePointerControlReported')
+				if (this.options.fullAccess?.() === true) this.pointer.stays = true
 				this.pointer.show(event.point, true)
 			} else this.pointer.show(event.point)
 			// A preview is not a delivery receipt. Do not attach a reply to it.
@@ -2013,7 +2075,7 @@ export class ControlBar {
 				// Retire the result anchor without dismissing the live pointer.
 				if (silent === 'verified-action') panel.anchor = undefined
 				else if (answer) this.placeReply(panel, answer)
-				else this.clearPresentation(panel)
+				else this.clearPresentation(panel, this.heldPointer())
 			},
 			paint: (state) => this.showState(panel, state),
 		})
@@ -2165,7 +2227,7 @@ export class ControlBar {
 		p.question?.finish()
 		// Stopping ends a wait for a new live session as well.
 		if (p.reconnect) this.interruptVoice()
-		this.clearPresentation(p)
+		this.clearPresentation(p, this.heldPointer())
 		this.ink.clear()
 		this.board.clear()
 		p.live?.interrupt()

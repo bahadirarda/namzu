@@ -3733,6 +3733,7 @@ export function createCliAcpRuntime(
 									keys: liveScreenKeys(),
 									extensions: ['hangup'],
 									drawing: ['annotations.clear'],
+									previews: ['label_text'],
 									...(computerSessions.get(sessionId) === 'full' && process.platform === 'darwin'
 										? { hotkeys: ['space_left', 'space_right'] as const }
 										: {}),
