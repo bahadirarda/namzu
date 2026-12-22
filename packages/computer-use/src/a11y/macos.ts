@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { readFile, unlink } from 'node:fs/promises'
 import { posix, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { keyEventOf } from '../adapters/darwin.js'
 import type { LiveButton, LiveHotkey, LiveModifier, LivePersonActivity } from '../live-input.js'
 import { runCommand } from '../util/spawn.js'
 import { WindowsA11yHost, toNode } from './a11y.js'
@@ -19,6 +20,7 @@ import {
 	type EnsureMacHelperOptions,
 	MAC_HELPER_BUNDLE_ID,
 	type MacHelperPaths,
+	builtMacHelper,
 	connectMacHelper,
 	ensureMacHelper,
 	socketProcess,
@@ -615,6 +617,20 @@ export class MacA11yHost extends WindowsA11yHost {
 			onPerson?.({ actions, ageMs: actionAgeMs, acting, ...(scopes ? { scopes } : {}) })
 		}
 		return count(escapes) ? escapes : undefined
+	}
+
+	/** For each shortcut, whether the person's settings give those keys to macOS itself. */
+	async shortcutsTaken(
+		shortcuts: readonly { code: number; character?: string; modifiers: readonly string[] }[],
+	): Promise<boolean[]> {
+		const { taken } = await this.request('shortcuts_taken', { shortcuts }, 3_000)
+		if (
+			!Array.isArray(taken) ||
+			taken.length !== shortcuts.length ||
+			!taken.every((value): value is boolean => typeof value === 'boolean')
+		)
+			throw new A11yError('bad_reply', 'The helper did not say which shortcuts macOS uses.')
+		return taken
 	}
 
 	/** Whether the person presses, types or scrolls right now. */
@@ -1987,13 +2003,19 @@ export function createMacA11yHost(options: MacA11yFactoryOptions = {}): MacA11yH
 async function openVerifiedMacHelper({
 	env,
 	signal,
-}: { env?: NodeJS.ProcessEnv; signal?: AbortSignal }) {
+	built,
+}: {
+	env?: NodeJS.ProcessEnv
+	signal?: AbortSignal
+	/** A helper found already built: it is used as it is, and nothing is built. */
+	built?: MacHelperPaths
+}) {
 	signal?.throwIfAborted()
 	let bundle: string | undefined
 	const handle = createMacA11yHost({
 		env,
 		async ensure(build) {
-			const paths = await ensureMacHelper(build)
+			const paths = built ?? (await ensureMacHelper(build))
 			signal?.throwIfAborted()
 			if (!lstatSync(paths.bundle).isDirectory() || !lstatSync(paths.executable).isFile())
 				throw new A11yError('helper_mismatch', 'The installed macOS helper is not a regular app.')
@@ -2036,6 +2058,37 @@ export async function readMacHelperPermissions(
 	const { host, ...permissions } = await openVerifiedMacHelper(options)
 	await host.close()
 	return permissions
+}
+
+/** A shortcut an app would register for itself: one key, named as `key` of a computer task names
+ * it, and its modifiers. */
+export interface MacShortcut {
+	readonly key: string
+	readonly modifiers: readonly ('command' | 'control' | 'option' | 'shift')[]
+}
+
+/**
+ * For each shortcut, whether the person's settings give those keys to macOS itself, read by the Mac
+ * helper. Nothing is built and no access is asked for: `undefined` where the helper is not built yet.
+ * macOS does not say which keys another app holds. Rejects for a key with no key code.
+ */
+export async function readMacSystemShortcuts(
+	shortcuts: readonly MacShortcut[],
+	options: { env?: NodeJS.ProcessEnv } = {},
+): Promise<boolean[] | undefined> {
+	const asked = shortcuts.map(({ key, modifiers }) => ({
+		code: keyEventOf(key).code,
+		...([...key].length === 1 ? { character: key } : {}),
+		modifiers,
+	}))
+	const built = builtMacHelper(options.env ?? process.env)
+	if (!built) return
+	const { host } = await openVerifiedMacHelper({ ...options, built })
+	try {
+		return await host.shortcutsTaken(asked)
+	} finally {
+		await host.close()
+	}
 }
 
 /**

@@ -2330,7 +2330,7 @@ let liveClicks = LiveClicks()
 let liveClickNeutralCommands: Set<String> = [
     "permissions", "windows", "displays", "presence", "snapshot", "seq", "wait_change", "identity", "resolve",
     "capture_window", "sample_focused_window", "selfcheck", "locate_app_icon", "draft_boundary", "live_click",
-    "live_escapes", "live_drag_stop", "live_target", "live_person",
+    "live_escapes", "live_drag_stop", "live_target", "live_person", "shortcuts_taken",
 ]
 
 /// The key for one character on a keyboard layout, with the shift and option it needs.
@@ -4177,6 +4177,33 @@ private func isHotKey(_ id: Int32, _ code: Int, _ mask: CGEventFlags) -> Bool {
     return key.flags.union(own) == mask.union(own)
 }
 
+/// For each global shortcut an app is about to register, whether the person's settings give those keys to macOS
+/// itself, so that the app does not take them. A shortcut is a key code of a US layout, the character on the key when it
+/// types one, which this Mac's layout may put elsewhere, and its modifiers. Settings are read and nothing is sent.
+func shortcutsTakenReply(_ req: Json) throws -> Json {
+    let needed = HelperError(code: "bad_request", message: "Shortcuts with their key codes and modifiers are required.")
+    guard let shortcuts = req["shortcuts"] as? [Json], shortcuts.count <= 16 else { throw needed }
+    // Where macOS cannot be asked, no answer is given: free is never guessed.
+    guard hotKeyValueCall != nil, hotKeyEnabledCall != nil else {
+        throw HelperError(code: "unavailable", message: "This macOS does not say which shortcuts it uses.")
+    }
+    let taken = try shortcuts.map { shortcut -> Bool in
+        guard let code = intOf(shortcut["code"]), let names = shortcut["modifiers"] as? [String] else { throw needed }
+        var codes = [code]
+        if let character = shortcut["character"] as? String, let key = layoutKeys.key(for: character, command: true) {
+            codes.append(key.code)
+        }
+        return isSystemShortcut(codes, flagsOf(names), in: systemHotKeys.compactMap(symbolicHotKey))
+    }
+    return ["taken": taken]
+}
+
+/// Whether one of these key codes with these modifiers is among the system's shortcuts. The settings name the fn that an
+/// arrow or function key carries itself, so it counts on neither side.
+private func isSystemShortcut(_ codes: [Int], _ flags: CGEventFlags, in system: [(code: Int, flags: CGEventFlags)]) -> Bool {
+    system.contains { codes.contains($0.code) && $0.flags.subtracting(.maskSecondaryFn) == flags.subtracting(.maskSecondaryFn) }
+}
+
 private let chordModifiers: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]
 private let chordKeys: [(flag: CGEventFlags, code: CGKeyCode)] =
     [(.maskShift, 56), (.maskControl, 59), (.maskAlternate, 58), (.maskCommand, 55), (.maskSecondaryFn, 63)]
@@ -4608,6 +4635,14 @@ func selfcheckReply() -> Json {
     var obs: AXObserver?
     let oerr = AXObserverCreate(ProcessInfo.processInfo.processIdentifier, observerCallback, &obs)
     add("ax_observer", oerr == .success, "")
+    let system: [(code: Int, flags: CGEventFlags)] = [(49, .maskCommand), (123, [.maskControl, .maskSecondaryFn])]
+    add("system_shortcuts",
+        isSystemShortcut([49], .maskCommand, in: system)
+            && isSystemShortcut([123], .maskControl, in: system)
+            && isSystemShortcut([11, 49], .maskCommand, in: system)
+            && !isSystemShortcut([49], [.maskCommand, .maskShift], in: system)
+            && !isSystemShortcut([11], [.maskControl, .maskAlternate], in: system),
+        "")
     add("main_display_scale", mainScale() >= 1, "\(mainScale())")
     return [
         "checks": checks, "pid": Int(ProcessInfo.processInfo.processIdentifier), "build": buildId,
@@ -6235,6 +6270,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "live_text": return try liveTextReply(req)
     case "live_target": return try liveTargetReply(req)
     case "live_person": return livePersonReply()
+    case "shortcuts_taken": return try shortcutsTakenReply(req)
     case "live_click": return try liveClickReply(req)
     case "live_drag": return try liveDragReply(req)
     case "live_drag_stop": return try liveDragStopReply(req)

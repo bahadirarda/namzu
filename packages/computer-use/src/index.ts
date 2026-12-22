@@ -86,6 +86,8 @@ export {
 	prepareMacTerminalDraft,
 	readMacDraftBoundary,
 	readMacHelperPermissions,
+	readMacSystemShortcuts,
+	type MacShortcut,
 } from './a11y/macos.js'
 export type {
 	A11yAction,

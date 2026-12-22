@@ -195,6 +195,15 @@ const NO_IDENTITY_NOTICE = (reason: string): string =>
  * not been built on this machine. Throws {@link A11yError} (`no_compiler`,
  * `build_failed`) with what the person can do.
  */
+/** The helper of this source where it is already built, without building anything. */
+export function builtMacHelper(env: NodeJS.ProcessEnv): MacHelperPaths | undefined {
+	const source = readFileSync(macHelperSourcePath(), 'utf8')
+	const paths = macHelperPaths(env, macHelperSourceHash(source))
+	return existsSync(paths.executable) && readState(paths.state)?.hash === paths.hash
+		? paths
+		: undefined
+}
+
 export async function ensureMacHelper(options: EnsureMacHelperOptions): Promise<MacHelperPaths> {
 	const source = readFileSync(options.sourcePath ?? macHelperSourcePath(), 'utf8')
 	const paths = macHelperPaths(options.env, macHelperSourceHash(source))
