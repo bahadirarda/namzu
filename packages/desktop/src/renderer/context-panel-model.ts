@@ -46,27 +46,27 @@ const SLOT: Record<string, number> = {
 const NAME: Record<string, string> = {
 	messages: 'Messages',
 	'system-tools': 'Built-in tools',
-	'mcp-tools': 'Tool server tools',
+	'mcp-tools': 'Connector tools',
 	'system-prompt': 'Namzu’s instructions',
 	skills: 'Skills',
 	memory: 'Project notes',
 	agents: 'Custom agents',
-	'mcp-instructions': 'Tool server notes',
+	'mcp-instructions': 'Connector notes',
 	// Under "Loaded only when needed", so they do not read like the rows above that are in use.
 	'deferred-tools': 'More built-in tools',
-	'deferred-mcp-tools': 'More tool server tools',
+	'deferred-mcp-tools': 'More connector tools',
 }
 
 /** What each row is, for hover text. The engine's own name follows, for a person who looks for it. */
 const HINT: Record<string, string> = {
 	messages: 'What you and Namzu have said, and what tools returned.',
 	'system-tools': 'The definitions of the tools built into Namzu.',
-	'mcp-tools': 'The definitions of the tools your connected tool servers offer.',
+	'mcp-tools': 'The definitions of the tools your connected connectors offer.',
 	'system-prompt': 'Namzu’s own standing instructions for this conversation.',
 	skills: 'The short descriptions of the skills Namzu can use.',
 	memory: 'Notes and instruction files from your project and your own folder.',
 	agents: 'The custom agents Namzu can hand work to.',
-	'mcp-instructions': 'What your tool servers say about how to use them.',
+	'mcp-instructions': 'What your connectors say about how to use them.',
 }
 
 export interface PanelRow {

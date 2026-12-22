@@ -58,7 +58,7 @@ export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
 	def('compact', 'Summarise the conversation so far to make room', true, {
 		argHint: '[what to keep]',
 	}),
-	def('mcp', "See this project's tool servers", false, { aliases: ['tools'] }),
+	def('mcp', "See this project's connectors", false, { aliases: ['tools'] }),
 	def('plugins', 'See and switch plugins', false),
 	def('model', 'Choose the model for the next message', false),
 	def('effort', 'Choose how long the model thinks', false, {

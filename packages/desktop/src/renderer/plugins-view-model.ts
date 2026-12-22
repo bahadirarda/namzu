@@ -273,14 +273,17 @@ export function toRows(source: RowSources): PluginRow[] {
 		})
 	}
 	for (const connector of source.connectors ?? []) {
-		if (connector.plugin) continue
+		// A plugin's connector is listed in that plugin's Included line. It gets a row of its own only
+		// while it wants something from the person, or they turned it off.
+		if (connector.plugin && ['connected', 'idle'].includes(connector.status.kind)) continue
+		const off = connector.status.kind === 'off'
 		rows.push({
 			key: `connector:${connector.name}`,
 			kind: 'connector',
 			name: connector.name,
 			description: `${connector.type} connector`,
 			badge: badgeOf({
-				off: false,
+				off,
 				update: false,
 				approval: connector.status.kind === 'approve',
 				failed: connector.status.kind === 'failed',
@@ -293,7 +296,7 @@ export function toRows(source: RowSources): PluginRow[] {
 				: {}),
 			ships: ['connectors'],
 			origin: connector.source,
-			enabled: true,
+			enabled: !off,
 			included: [],
 		})
 	}
@@ -426,7 +429,7 @@ export function emptyWords(filter: PluginFilter, searching: boolean): string {
 		case 'plugins':
 			return 'No plugins yet. A plugin is a package of skills, connectors and more.'
 		case 'connectors':
-			return 'No connectors yet. A connector gives Namzu a tool server to work with.'
+			return 'No connectors yet. A connector gives Namzu more tools.'
 		case 'skills':
 			return 'No skills yet. A skill is one thing Namzu knows how to do.'
 		case 'extensions':

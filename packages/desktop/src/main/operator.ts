@@ -1044,6 +1044,8 @@ function readMcpServers(value: unknown): McpServersView | null {
 			...(plugin ? { plugin } : {}),
 			...(fingerprint && row.state === 'waiting' ? { fingerprint } : {}),
 			...(variables.length > 0 ? { variables } : {}),
+			...(row.off === true ? { off: true } : {}),
+			...(row.fixed === true ? { fixed: true } : {}),
 		})
 	}
 	const failed =
@@ -3289,13 +3291,14 @@ export class Operator {
 	private async userServersHost(): Promise<RuntimeClient> {
 		const client = await this.registry(false)
 		if (!client.supportsUserMcpServers())
-			throw new ExpectedHostAnswer('Update Namzu to a version that can change tool servers here.')
+			throw new ExpectedHostAnswer('Update Namzu to a version that can change connectors here.')
 		return client
 	}
 	/** The tool servers in the person's own config file, as the form edits them. */
 	async userMcpServers(): Promise<UserMcpServersView> {
 		const client = await this.userServersHost()
-		return readUserMcpServersView(await client.request('namzu/mcp/user-servers', {}))
+		const view = readUserMcpServersView(await client.request('namzu/mcp/user-servers', {}))
+		return client.supportsMcpSwitch() ? { ...view, switchSupported: true } : view
 	}
 	/** One server of the user's file, whole, for its edit form. */
 	async userMcpServer(name: string): Promise<UserMcpServerView | undefined> {
@@ -7116,13 +7119,40 @@ export class Operator {
 		}
 		if (this.projects.get(projectId) !== project || project.client !== client) return null
 		const view = readMcpServers(result)
-		return view && client.supportsMcpActions() ? { ...view, actionsSupported: true } : view
+		if (!view) return view
+		return {
+			...view,
+			...(client.supportsMcpActions() ? { actionsSupported: true } : {}),
+			...(client.supportsMcpSwitch() ? { switchSupported: true } : {}),
+		}
+	}
+
+	/**
+	 * Saves one tool server's switch, through the project's engine or, without a trusted project,
+	 * the person's own. Nothing is started or contacted; an open conversation takes it up at its
+	 * next message.
+	 */
+	async setMcpServerEnabled(
+		projectId: unknown,
+		name: unknown,
+		origin: unknown,
+		enabled: unknown,
+	): Promise<void> {
+		if (typeof enabled !== 'boolean' || !MCP_ORIGINS.includes(origin as string))
+			throw new ExpectedHostAnswer('Choose the connector to turn on or off.')
+		const server = mcpServerActionName(name)
+		const project = typeof projectId === 'string' ? this.project(projectId) : undefined
+		const client =
+			project?.view.trusted && !project.view.palId ? project.client : await this.registry(false)
+		if (!client.supportsMcpSwitch())
+			throw new ExpectedHostAnswer('Update Namzu to a version that can turn connectors off.')
+		await client.request('namzu/mcp/set-enabled', { name: server, origin, enabled })
 	}
 
 	private mcpActionClient(projectId: string) {
 		const project = this.project(projectId)
 		if (!project.view.trusted || project.view.palId || !project.client.supportsMcpActions())
-			throw new ExpectedHostAnswer('This engine does not offer tool server actions here.')
+			throw new ExpectedHostAnswer('This engine does not offer connector actions here.')
 		return project.client
 	}
 
@@ -7145,7 +7175,7 @@ export class Operator {
 	async mcpServerAction(projectId: string, raw: unknown, action: unknown) {
 		const client = this.mcpActionClient(projectId)
 		if (action !== 'test' && action !== 'logout')
-			throw new ExpectedHostAnswer('Choose a tool server action.')
+			throw new ExpectedHostAnswer('Choose a connector action.')
 		await client.request(`namzu/mcp/${action}`, { name: mcpServerActionName(raw) }, 120_000)
 		return this.mcpServers(projectId)
 	}
@@ -7521,9 +7551,9 @@ export class Operator {
 	async approveMcpServers(projectId: string, servers: unknown): Promise<McpServersView | null> {
 		const project = this.project(projectId)
 		if (!project.view.trusted || project.view.palId || !project.client.supportsMcpServers())
-			throw new ExpectedHostAnswer('This project’s tool servers cannot be approved from here.')
+			throw new ExpectedHostAnswer('This project’s connectors cannot be approved from here.')
 		if (!Array.isArray(servers) || servers.length === 0 || servers.length > 64)
-			throw new Error('Choose the tool servers to approve.')
+			throw new Error('Choose the connectors to approve.')
 		const shown = servers.map((item) => {
 			const { name, fingerprint } = (item ?? {}) as Record<string, unknown>
 			if (
@@ -7534,7 +7564,7 @@ export class Operator {
 				!fingerprint ||
 				fingerprint.length > 128
 			)
-				throw new Error('Choose the tool servers to approve.')
+				throw new Error('Choose the connectors to approve.')
 			return { name, fingerprint }
 		})
 		const client = project.client

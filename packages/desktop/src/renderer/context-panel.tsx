@@ -106,7 +106,7 @@ function Servers({ servers }: { servers: NonNullable<PanelModel['servers']> }) {
 				onClick={() => setOpen(!open)}
 			>
 				{open ? <ChevronDownIcon aria-hidden="true" /> : <ChevronRightIcon aria-hidden="true" />}
-				<span className="context-panel-group-name">Tool servers</span>
+				<span className="context-panel-group-name">Connectors</span>
 				<span className="context-panel-group-count">{servers.total}</span>
 			</button>
 			{open

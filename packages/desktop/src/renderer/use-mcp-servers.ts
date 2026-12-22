@@ -30,7 +30,8 @@ export interface McpServersControls {
 	error?: string
 	approving: boolean
 	supported: boolean
-	approve: () => Promise<void>
+	/** Approves every waiting server as listed, or only the named one. */
+	approve: (only?: string) => Promise<void>
 	/** Reads the list again, for after the person's own servers change. */
 	reload?: () => void
 	/** Opens one server's log; rejects with a sentence for the person when there is none. */
@@ -86,7 +87,7 @@ export class McpServersReader {
 				this.set({
 					projectId,
 					loading: false,
-					error: plainErrorText(failure, 'read the tool servers'),
+					error: plainErrorText(failure, 'read the connectors'),
 					...keep,
 				})
 			},
@@ -140,21 +141,24 @@ export function useMcpServers(
 	}, [reader, projectId])
 	const shownRead = readFor(stored, projectId)
 	const view = shownRead?.view
-	const approve = useCallback(async () => {
-		const shown = waitingServers(view)
-		if (!api?.approveMcpServers || !projectId || !reader || shown.length === 0) return
-		setApproving(true)
-		setApproveError(undefined)
-		try {
-			const next = await api.approveMcpServers(projectId, shown)
-			if (!live.current) return
-			reader.replace(projectId, next ?? null)
-		} catch (failure) {
-			if (live.current) setApproveError(plainErrorText(failure, 'approve the tool servers'))
-		} finally {
-			if (live.current) setApproving(false)
-		}
-	}, [api, projectId, reader, view])
+	const approve = useCallback(
+		async (only?: string) => {
+			const shown = waitingServers(view).filter((server) => !only || server.name === only)
+			if (!api?.approveMcpServers || !projectId || !reader || shown.length === 0) return
+			setApproving(true)
+			setApproveError(undefined)
+			try {
+				const next = await api.approveMcpServers(projectId, shown)
+				if (!live.current) return
+				reader.replace(projectId, next ?? null)
+			} catch (failure) {
+				if (live.current) setApproveError(plainErrorText(failure, 'approve the connector'))
+			} finally {
+				if (live.current) setApproving(false)
+			}
+		},
+		[api, projectId, reader, view],
+	)
 	const { startMcpSignIn, mcpSignInStatus, cancelMcpSignIn, mcpServerAction } = api ?? {}
 	const rowActions =
 		view?.actionsSupported &&

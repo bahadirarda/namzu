@@ -12,7 +12,7 @@ import { FolderAccessTokens } from './folder-access.js'
 
 export function mcpServerActionName(value: unknown): string {
 	if (typeof value !== 'string' || !value.trim() || value.length > 64)
-		throw new ExpectedHostAnswer('Choose a tool server.')
+		throw new ExpectedHostAnswer('Choose a connector.')
 	return value
 }
 
@@ -44,7 +44,7 @@ export class UserMcpServers {
 
 	readOne(name: unknown): Promise<UserMcpServerView | undefined> {
 		if (typeof name !== 'string' || name.length === 0 || name.length > 64)
-			throw new Error('Choose a tool server.')
+			throw new Error('Choose a connector.')
 		return this.deps.readOne(name)
 	}
 
@@ -73,7 +73,7 @@ export class UserMcpServers {
 
 	async remove(name: unknown): Promise<UserMcpServersView> {
 		if (typeof name !== 'string' || name.length === 0 || name.length > 64)
-			throw new Error('Choose the tool server to remove.')
+			throw new Error('Choose the connector to remove.')
 		return this.deps.remove(name)
 	}
 }

@@ -1,5 +1,6 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import type { UserMcpServerChange } from '../shared/config-lists-protocol.js'
 import type {
 	SkillChange,
 	SkillPathChoiceView,
@@ -8,13 +9,7 @@ import type {
 } from '../shared/customize-protocol.js'
 import type { DesktopApi } from '../shared/protocol.js'
 import {
-	CONNECTOR_INTRO,
-	CONNECTOR_NAME_HELP,
-	CONNECTOR_NOTICE,
-	CONNECTOR_URL_HELP,
 	type CardState,
-	type ConnectorAuth,
-	type ConnectorProblems,
 	DESCRIPTION_MAX,
 	FRONTMATTER_NOTE,
 	PROJECT_UNTRUSTED,
@@ -26,11 +21,7 @@ import {
 	UPLOAD_SUBTITLE,
 	XML_DESCRIPTION_PROBLEM,
 	collisionLine,
-	connectorChange,
-	connectorProblem,
-	connectorProblems,
 	createProblem,
-	emptyConnector,
 	skillFolderName,
 	stageChips,
 	stageNeedsAccept,
@@ -41,8 +32,11 @@ import {
 } from './customize-actions-model.js'
 import { Chip, DetailFrame, Tile } from './customize-parts.js'
 import { FileIcon, XIcon } from './icons.js'
+import { changeFromDraft, emptyDraft, serverConfirmationCopy } from './mcp-servers-model.js'
+import { ServerDialog } from './mcp-servers-section.js'
 import { notify } from './notify.js'
 import { plainErrorText } from './plain-error.js'
+import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { SKILLS_CHANGED_EVENT } from './skill-create.js'
 import { Button } from './ui/button.js'
 
@@ -800,200 +794,72 @@ export function ChangeSkillDialog({
 	)
 }
 
-const AUTH: readonly { id: ConnectorAuth; label: string }[] = [
-	{ id: 'none', label: 'No sign-in' },
-	{ id: 'sign-in', label: 'Sign in when asked' },
-	{ id: 'header', label: 'Header' },
-]
-
-/** Add, Add custom connector: an address saved as a remote tool server that waits for approval. */
+/**
+ * The one dialog that adds a connector, a program to run or a web address, and asks before a
+ * program is saved.
+ */
 export function AddConnectorForm({
 	save,
+	confirmation,
+	confirm,
+	dismiss,
+	saveError,
+	file,
+	busy,
+	returnFocus,
+	onChanged,
 	onClose,
 	onSaved,
-	onPending,
 }: {
-	/** Saves through `namzu/mcp/save-user-server`; true once the engine took it. */
-	save: (change: ReturnType<typeof connectorChange>) => Promise<boolean>
+	/** Saves; true once the engine took it. A command answers false until it is confirmed. */
+	save: (change: UserMcpServerChange) => Promise<boolean>
+	confirmation?: { message: string }
+	confirm?: () => Promise<boolean>
+	dismiss?: () => void
+	saveError?: string
+	file?: string
+	busy?: boolean
+	returnFocus?: () => HTMLElement | null
+	onChanged?: () => void
 	onClose: () => void
 	onSaved: (name: string) => void
-	onPending?: (pending: boolean) => void
 }) {
-	const uid = useId()
-	const [draft, setDraft] = useState(emptyConnector)
-	const [error, setError] = useState<string>()
-	const [pending, setPendingState] = useState(false)
-	const setPending = (value: boolean) => {
-		setPendingState(value)
-		onPending?.(value)
-	}
-	// A field shows its own problem once the person has been in it; until then the hint says what is missing.
-	const [touched, setTouched] = useState<ReadonlySet<keyof ConnectorProblems>>(() => new Set())
-	const touch = (field: keyof ConnectorProblems) =>
-		setTouched((all) => (all.has(field) ? all : new Set(all).add(field)))
-	const problems = connectorProblems(draft)
-	const problem = connectorProblem(draft)
-	const shown = (field: keyof ConnectorProblems): string | undefined =>
-		touched.has(field) ? problems[field] : undefined
-	const anyShown = shown('name') ?? shown('url') ?? shown('header')
-	const submit = async () => {
-		if (problem || pending) return
-		setPending(true)
-		setError(undefined)
+	const [draft, setDraft] = useState(emptyDraft)
+	const name = draft.name.trim()
+	const sent = useRef(false)
+	const add = async () => {
+		if (sent.current) return
+		sent.current = true
 		try {
-			const change = connectorChange(draft)
-			if (await save(change)) onSaved(change.name)
-			else setError('The connector could not be saved.')
-		} catch (failure) {
-			setError(plainErrorText(failure, 'save the connector'))
+			if (await save(changeFromDraft(draft))) onSaved(name)
 		} finally {
-			setPending(false)
+			sent.current = false
 		}
 	}
 	return (
-		<form
-			className="customize-form"
-			onSubmit={(event) => {
-				event.preventDefault()
-				void submit()
-			}}
-		>
-			<p className="dialog-body">{CONNECTOR_INTRO}</p>
-			<div className="customize-field">
-				<label className="customize-field-label" htmlFor={`${uid}-cname`}>
-					Name
-				</label>
-				<input
-					id={`${uid}-cname`}
-					data-autofocus
-					className="customize-input"
-					value={draft.name}
-					placeholder="example-tools"
-					autoComplete="off"
-					spellCheck={false}
-					aria-invalid={Boolean(shown('name')) || undefined}
-					aria-describedby={`${uid}-cname-help${shown('name') ? ` ${uid}-cname-error` : ''}`}
-					onBlur={() => touch('name')}
-					onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+		<>
+			<ServerDialog
+				draft={draft}
+				file={file}
+				busy={busy}
+				error={saveError}
+				onChange={(next) => {
+					onChanged?.()
+					setDraft(next)
+				}}
+				onSave={() => void add()}
+				onCancel={onClose}
+				{...(returnFocus ? { returnFocus } : {})}
+			/>
+			{confirmation && confirm && dismiss && (
+				<SettingsConfirmDialog
+					onConfirm={async () => {
+						if (await confirm()) onSaved(name)
+					}}
+					onCancel={dismiss}
+					copy={serverConfirmationCopy(confirmation.message)}
 				/>
-				<span className="customize-hint" id={`${uid}-cname-help`}>
-					{CONNECTOR_NAME_HELP}
-				</span>
-				{shown('name') && (
-					<span className="customize-error" id={`${uid}-cname-error`}>
-						{shown('name')}
-					</span>
-				)}
-			</div>
-			<div className="customize-field">
-				<label className="customize-field-label" htmlFor={`${uid}-curl`}>
-					MCP server URL
-				</label>
-				<input
-					id={`${uid}-curl`}
-					className="customize-input"
-					value={draft.url}
-					placeholder="https://mcp.example.com/mcp"
-					autoComplete="off"
-					spellCheck={false}
-					inputMode="url"
-					aria-invalid={Boolean(shown('url')) || undefined}
-					aria-describedby={`${uid}-curl-help${shown('url') ? ` ${uid}-curl-error` : ''}`}
-					onBlur={() => touch('url')}
-					onChange={(event) => setDraft({ ...draft, url: event.target.value })}
-				/>
-				<span className="customize-hint" id={`${uid}-curl-help`}>
-					{CONNECTOR_URL_HELP}
-				</span>
-				{shown('url') && (
-					<span className="customize-error" id={`${uid}-curl-error`}>
-						{shown('url')}
-					</span>
-				)}
-			</div>
-			<fieldset className="customize-fieldset">
-				<legend className="customize-field-label">Authentication</legend>
-				<div className="customize-segments">
-					{AUTH.map((item) => (
-						<label key={item.id} className="customize-segment">
-							<input
-								type="radio"
-								name="connector-auth"
-								checked={draft.auth === item.id}
-								onChange={() => setDraft({ ...draft, auth: item.id })}
-							/>
-							<span>{item.label}</span>
-						</label>
-					))}
-				</div>
-				{draft.auth === 'header' && (
-					<div className="customize-header-pair">
-						<input
-							className="customize-input"
-							aria-label="Header name"
-							aria-invalid={Boolean(shown('header')) || undefined}
-							aria-describedby={shown('header') ? `${uid}-cheader-error` : undefined}
-							onBlur={() => touch('header')}
-							placeholder="Authorization"
-							value={draft.header.name}
-							autoComplete="off"
-							spellCheck={false}
-							onChange={(event) =>
-								setDraft({ ...draft, header: { ...draft.header, name: event.target.value } })
-							}
-						/>
-						<input
-							className="customize-input"
-							aria-label="Header value"
-							aria-invalid={Boolean(shown('header')) || undefined}
-							aria-describedby={shown('header') ? `${uid}-cheader-error` : undefined}
-							onBlur={() => touch('header')}
-							placeholder="Bearer ${EXAMPLE_TOKEN}"
-							value={draft.header.value}
-							autoComplete="off"
-							spellCheck={false}
-							onChange={(event) =>
-								setDraft({ ...draft, header: { ...draft.header, value: event.target.value } })
-							}
-						/>
-					</div>
-				)}
-				{shown('header') && (
-					<span className="customize-error" id={`${uid}-cheader-error`}>
-						{shown('header')}
-					</span>
-				)}
-			</fieldset>
-			<p className="dialog-body">{CONNECTOR_NOTICE}</p>
-			{error && (
-				<p className="customize-error" role="alert">
-					{error}
-				</p>
 			)}
-			<div className="dialog-actions customize-dialog-actions">
-				{problem && !anyShown && (
-					<span className="customize-hint customize-dialog-hint">{problem}</span>
-				)}
-				<Button type="button" variant="outline" disabled={pending} onClick={onClose}>
-					Cancel
-				</Button>
-				<Button type="submit" className="customize-primary" disabled={Boolean(problem) || pending}>
-					{pending ? 'Saving…' : 'Save'}
-				</Button>
-			</div>
-		</form>
-	)
-}
-
-export function AddConnectorDialog({
-	returnFocus,
-	onClose,
-	...form
-}: Parameters<typeof AddConnectorForm>[0] & { returnFocus: () => HTMLElement | null }) {
-	const [busy, setBusy] = useState(false)
-	return (
-		<Overlay title="Add custom connector" onClose={onClose} returnFocus={returnFocus} locked={busy}>
-			<AddConnectorForm onClose={onClose} {...form} onPending={setBusy} />
-		</Overlay>
+		</>
 	)
 }

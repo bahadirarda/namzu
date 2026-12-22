@@ -276,6 +276,7 @@ export type ConnectorStatus =
 	| { kind: 'failed'; reason?: string }
 	| { kind: 'setup'; reason?: string }
 	| { kind: 'idle' }
+	| { kind: 'off' }
 
 export interface ConnectorRowModel {
 	name: string
@@ -300,8 +301,10 @@ const isAddress = (detail: string | undefined): boolean =>
 
 /** A server of the project's list as a table row. */
 export function connectorRow(server: McpServerView): ConnectorRowModel {
-	const status: ConnectorStatus =
-		server.state === 'connected'
+	// The person's switch says more than where the server stood.
+	const status: ConnectorStatus = server.off
+		? { kind: 'off' }
+		: server.state === 'connected'
 			? { kind: 'connected' }
 			: server.state === 'waiting' && server.fingerprint
 				? { kind: 'approve' }
@@ -329,14 +332,14 @@ export function connectorRow(server: McpServerView): ConnectorRowModel {
 /** The table's rows: the open project's servers (which hold the person's own), else the person's own alone. */
 export function connectorRows(
 	view: McpServersView | undefined,
-	own: readonly { name: string; kind: string }[] | undefined,
+	own: readonly { name: string; kind: string; off?: boolean }[] | undefined,
 ): ConnectorRowModel[] {
 	if (view) return view.servers.map(connectorRow)
 	return (own ?? []).map((server) => ({
 		name: server.name,
 		type: server.kind === 'address' ? ('Remote' as const) : ('Local' as const),
 		source: SOURCE['your-config'],
-		status: { kind: 'idle' as const },
+		status: { kind: server.off ? ('off' as const) : ('idle' as const) },
 		title: server.name,
 	}))
 }

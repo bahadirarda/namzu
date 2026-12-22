@@ -65,7 +65,7 @@ function stopsOf(job: ScheduleJobSummaryAnswer): TaskStop[] {
 			)
 		if (job.blocked?.kind === 'watch') {
 			if (job.blocked.confirm)
-				stop('watch', 'needs-you', 'Cannot watch: its tool server changed. Review and confirm it.')
+				stop('watch', 'needs-you', 'Cannot watch: its connector changed. Review and confirm it.')
 			else stop('watch', 'failed', 'Its watch is on hold.', true)
 		}
 		if (job.blocked?.kind === 'gate')

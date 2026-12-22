@@ -38,8 +38,8 @@ const WHEN: readonly [event: string, when: string][] = [
 	['worktree_remove', 'When a worktree is removed'],
 	['pre_model_switch', 'Before the model changes'],
 	['post_model_switch', 'After the model changes'],
-	['elicitation', 'When a tool server asks you a question'],
-	['elicitation_result', 'After you answer a tool server'],
+	['elicitation', 'When a connector asks you a question'],
+	['elicitation_result', 'After you answer a connector'],
 	['directory_added', 'When a folder is added to the conversation'],
 	['instructions_loaded', 'When an instruction file is read'],
 	['user_prompt_expansion', 'When a command you typed expands'],
@@ -386,7 +386,7 @@ export function hooksNote(own: boolean, projectName: string | undefined, answers
 			? `What runs by itself in “${projectName}”.`
 			: 'What runs by itself in the open project.'
 	return answers
-		? `${whose} A hook or tool server this folder’s files add or change runs only once you approve it, and a yes covers the line shown, not the contents of a script it calls. A change here applies from your next message.`
+		? `${whose} A hook or connector this folder’s files add or change runs only once you approve it, and a yes covers the line shown, not the contents of a script it calls. A change here applies from your next message.`
 		: `${whose} This list is read-only: each entry says where to change it.`
 }
 

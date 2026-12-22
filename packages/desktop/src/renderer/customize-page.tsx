@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { skillsDisabledValue } from '../shared/config-lists-values.js'
-import type { DesktopApi } from '../shared/protocol.js'
+import type { DesktopApi, McpServerView } from '../shared/protocol.js'
 import {
 	type ComposerPlugin,
 	type PluginInventoryProps,
@@ -10,11 +10,12 @@ import { stateFor } from './config-settings-model.js'
 import { ConfirmRemovalDialog } from './confirm-removal-dialog.js'
 import { removeBody, removeTitle } from './customize-actions-model.js'
 import {
-	AddConnectorDialog,
+	AddConnectorForm,
 	ChangeSkillDialog,
 	CreateSkillDialog,
 	UploadSkillPage,
 } from './customize-actions.js'
+import { ConnectorDetail } from './customize-connector.js'
 import { type SkillRowModel, connectorRows, withSwitchLocks } from './customize-model.js'
 import { EmptyState, type MenuEntry } from './customize-parts.js'
 import {
@@ -96,9 +97,9 @@ export interface CustomizePageProps extends PluginInventoryProps {
 	onCreateSkill: () => void
 	/** `description` tells a skill from another of the same name; a plugin's name already does. */
 	onTryInChat: (name: string, description?: string) => void
-	/** Opens the connector's settings, on the named one when there is one. */
-	onOpenConnector: (name?: string) => void
-	onAddConnector: () => void
+	/** A connector to show on arrival: the composer's menu and the line over it lead here. */
+	connectorFocus?: string
+	onConnectorFocused?: () => void
 	/** Opens the screen of a program added from a file; where the list is the page, Settings shows it. */
 	onOpenExtension?: () => void
 	/** Given only where Record your screen is offered; the Add menu then lists it. */
@@ -121,8 +122,8 @@ export function CustomizePage({
 	onChooseSpace,
 	onCreateSkill,
 	onTryInChat,
-	onOpenConnector,
-	onAddConnector,
+	connectorFocus,
+	onConnectorFocused,
 	onOpenExtension,
 	onRecordScreen,
 	...plugins
@@ -132,6 +133,8 @@ export function CustomizePage({
 	const [expanded, setExpanded] = useState<PageSectionId>()
 	const [skillName, setSkillName] = useState<string>()
 	const [skillTab, setSkillTab] = useState<SkillDetailTab>('overview')
+	const [connectorName, setConnectorName] = useState<string>()
+	const [switching, setSwitching] = useState<{ name: string; on: boolean }>()
 	const [pluginKey, setPluginKey] = useState<string>()
 	const [pluginTab, setPluginTab] = useState<PluginDetailTab>('overview')
 	const [now, setNow] = useState(() => Date.now())
@@ -257,6 +260,78 @@ export function CustomizePage({
 		[servers.view, own?.view?.servers],
 	)
 	const extensions = useExtensionsSnapshot()
+	useEffect(() => {
+		if (!connectorFocus) return
+		setSkillName(undefined)
+		setPluginKey(undefined)
+		setUpload(false)
+		setUploadPlugin(false)
+		setConnectorName(connectorFocus)
+		onConnectorFocused?.()
+	}, [connectorFocus, onConnectorFocused])
+	const connector = connectorName
+		? connectors.find((item) => item.name === connectorName)
+		: undefined
+	// A connector that was removed has no page any more.
+	const listed = Boolean(servers.view ?? own?.view) && !servers.loading
+	useEffect(() => {
+		if (connectorName && listed && !connector) setConnectorName(undefined)
+	}, [connectorName, listed, connector])
+	const addable = Boolean(own)
+	const canSwitch = Boolean(
+		api.setMcpServerEnabled &&
+			(servers.view ? servers.view.switchSupported : own?.view?.switchSupported),
+	)
+	/** The server behind a row, as the switch needs it: where it is defined, and whether it has one. */
+	const switchOf = (name: string): { origin: McpServerView['origin']; on: boolean } | undefined => {
+		if (!canSwitch) return undefined
+		const server = servers.view?.servers.find((item) => item.name === name)
+		const mine = servers.view ? undefined : own?.view?.servers.find((item) => item.name === name)
+		if (server?.fixed || (!server && !mine)) return undefined
+		return {
+			origin: server?.origin ?? 'your-config',
+			on: switching?.name === name ? switching.on : !(server ?? mine)?.off,
+		}
+	}
+	const switchConnector = (name: string, on: boolean) => {
+		const target = switchOf(name)
+		if (!target || !api.setMcpServerEnabled) return
+		setSwitching({ name, on })
+		void api
+			.setMcpServerEnabled(projectId, name, target.origin, on)
+			.then(() => {
+				notify(
+					on
+						? `${name} is on. Conversations use it from their next message.`
+						: `${name} is off. Conversations stop using it at their next message.`,
+					{ tone: 'success' },
+				)
+			})
+			.catch((failure) =>
+				notify(plainErrorText(failure, 'change the connector'), { tone: 'error' }),
+			)
+			.finally(async () => {
+				servers.reload?.()
+				own?.reload?.()
+				setSwitching(undefined)
+			})
+	}
+	const testConnector = (name: string) => {
+		void servers.rowActions
+			?.run(name, 'test')
+			.then((result) => {
+				const checked = result?.servers.find((server) => server.name === name)
+				const passed = checked?.state === 'connected'
+				notify(
+					passed
+						? `${name}: the connection test passed.`
+						: `${name}: ${checked?.reason ?? 'the server did not connect.'}`,
+					{ tone: passed ? 'success' : 'error' },
+				)
+			})
+			.catch((failure) => notify(plainErrorText(failure, 'test the connector'), { tone: 'error' }))
+			.finally(() => servers.reload?.())
+	}
 
 	// An engine that cannot stage or make skills hides the entries it cannot serve.
 	const canManage = Boolean(rows) && !skills.basic && skills.canManage && Boolean(api.stageSkills)
@@ -316,7 +391,7 @@ export function CustomizePage({
 		} else if (row.kind === 'skill') {
 			setSkillTab('overview')
 			setSkillName(name)
-		} else if (row.kind === 'connector') onOpenConnector(name)
+		} else if (row.kind === 'connector') setConnectorName(name)
 		else {
 			selectExtension(name)
 			onOpenExtension?.()
@@ -345,9 +420,25 @@ export function CustomizePage({
 		}
 		if (row.kind === 'connector') {
 			const entry = connectors.find((item) => item.name === name)
+			const target = switchOf(name)
+			const server = servers.view?.servers.find((item) => item.name === name)
+			const testable = server && server.state !== 'waiting' && server.state !== 'needs-setup'
 			return [
-				...(entry?.status.kind === 'approve' && !servers.approving
-					? [{ label: 'Approve', onSelect: () => void servers.approve() }]
+				...(target
+					? [
+							{
+								label: target.on ? 'Turn off' : 'Turn on',
+								disabled: switching !== undefined,
+								onSelect: () => switchConnector(name, !target.on),
+							},
+						]
+					: []),
+				// The page shows what would run before anything is approved.
+				...(entry?.status.kind === 'approve'
+					? [{ label: 'Review and approve', onSelect: () => openRow(row) }]
+					: []),
+				...(servers.rowActions && testable
+					? [{ label: 'Test', onSelect: () => testConnector(name) }]
 					: []),
 				details,
 			]
@@ -401,11 +492,18 @@ export function CustomizePage({
 		...(onRecordScreen
 			? [{ label: 'Record your screen', icon: MonitorIcon, onSelect: onRecordScreen }]
 			: []),
-		{
-			label: 'Add custom connector',
-			icon: PlusIcon,
-			onSelect: () => (own ? openDialog('connector') : onAddConnector()),
-		},
+		...(addable
+			? [
+					{
+						label: 'Add connector',
+						icon: PlusIcon,
+						onSelect: () => {
+							own?.clearError()
+							openDialog('connector')
+						},
+					},
+				]
+			: []),
 	]
 	// The ⋯ at the end of the title line: reading the list again, and the marketplaces' own way in.
 	const headEntries: MenuEntry[] = [
@@ -431,6 +529,22 @@ export function CustomizePage({
 	}
 
 	const detail = (() => {
+		if (connector) {
+			const target = switchOf(connector.name)
+			const server = servers.view?.servers.find((item) => item.name === connector.name)
+			return (
+				<ConnectorDetail
+					connector={connector}
+					servers={servers}
+					own={own}
+					on={target?.on ?? connector.status.kind !== 'off'}
+					onSwitch={target ? (on) => switchConnector(connector.name, on) : undefined}
+					switchDisabled={switching !== undefined}
+					fixed={server?.fixed === true}
+					onBack={() => setConnectorName(undefined)}
+				/>
+			)
+		}
 		if (skill)
 			return (
 				<SkillDetail
@@ -472,6 +586,11 @@ export function CustomizePage({
 					onTab={setPluginTab}
 					onBack={() => setPluginKey(undefined)}
 					row={rowActions}
+					connectors={connectors.filter((item) => item.plugin === plugin.name)}
+					onOpenConnector={(name) => {
+						setPluginKey(undefined)
+						setConnectorName(name)
+					}}
 				/>
 			)
 		return undefined
@@ -509,13 +628,26 @@ export function CustomizePage({
 				/>
 			)}
 			{dialog === 'connector' && own && (
-				<AddConnectorDialog
+				<AddConnectorForm
 					returnFocus={returnFocus}
-					onClose={() => setDialog(undefined)}
-					save={(change) => own.save(change)}
+					onClose={() => {
+						own.dismiss()
+						own.clearError()
+						setDialog(undefined)
+					}}
+					save={own.save}
+					confirmation={own.confirmation}
+					confirm={own.confirm}
+					dismiss={own.dismiss}
+					saveError={own.error}
+					busy={own.busy}
+					file={own.view?.file}
+					onChanged={own.clearError}
 					onSaved={(name) => {
 						setDialog(undefined)
-						notify(`Added ${name}. It loads in new conversations.`, { tone: 'success' })
+						notify(`Added ${name}. Conversations use it from their next message.`, {
+							tone: 'success',
+						})
 					}}
 				/>
 			)}
@@ -648,6 +780,11 @@ export function CustomizePage({
 			)}
 			{skills.error && !rows && <p className="customize-error">{skills.error}</p>}
 			{servers.error && <p className="customize-error">{servers.error}</p>}
+			{servers.view?.error && (
+				<p className="customize-error" role="alert">
+					{servers.view.error}
+				</p>
+			)}
 		</>
 	)
 

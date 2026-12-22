@@ -101,11 +101,11 @@ export function blockedNotice(
 		case 'watch': {
 			if (blocked.confirm) {
 				const banner =
-					'The tool server this task watches changed since you confirmed it. It does not watch until you confirm it again.'
+					'The connector this task watches changed since you confirmed it. It does not watch until you confirm it again.'
 				return {
 					chip: { label: 'Watch on hold', tone: 'bad', title: banner },
 					banner,
-					line: 'Its watched tool server changed. Review and confirm it.',
+					line: 'Its watched connector changed. Review and confirm it.',
 					review: true,
 				}
 			}

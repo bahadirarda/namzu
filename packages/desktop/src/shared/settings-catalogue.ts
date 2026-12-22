@@ -982,13 +982,13 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 	{
 		id: 'mcpServers',
 		owner: 'view',
-		label: 'Tool servers',
+		label: 'Connectors',
 		description:
-			"The servers that give Namzu more tools: where each is set up and whether it is running. You can add, change and remove the ones in your own settings here; a project's own servers are changed in the project.",
+			'Connectors give Namzu more tools. They are added, switched off, tested and signed in on the Plugins page.',
 		control: panel,
 		appliesWhen: 'next-conversation',
 		keywords: [
-			'Add, change or remove the ones in your own settings here',
+			'tool servers',
 			'connected servers',
 			'connected',
 			'servers',
@@ -1144,7 +1144,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: "Use Namzu's own Node",
 		description:
-			"Tool servers, plugins and hooks run on the Node that comes with Namzu, even when this computer has one. Off, this computer's Node is used when it is new enough; with none, Namzu's own is used either way.",
+			"Connectors, plugins and hooks run on the Node that comes with Namzu, even when this computer has one. Off, this computer's Node is used when it is new enough; with none, Namzu's own is used either way.",
 		control: toggle,
 		default: false,
 		appliesWhen: 'next-conversation',

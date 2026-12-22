@@ -2,6 +2,8 @@ import { useState } from 'react'
 import type { McpServersView } from '../shared/protocol.js'
 import { InfoIcon, XIcon } from './icons.js'
 import { Button } from './ui/button.js'
+import type { McpRowActions } from './use-mcp-servers.js'
+import { useToolServerSignIn } from './use-tool-server-sign-in.js'
 
 const quoted = (names: readonly string[]): string => {
 	const all = names.map((name) => `“${name}”`)
@@ -22,13 +24,14 @@ export function toolServersText(
 }
 
 /**
- * One quiet line for a conversation that runs without some of its tool servers: it names them, tries
- * them again here, and leads to the page where a server is signed in.
+ * One quiet line for a conversation that runs without some of its connectors: it names them, tries
+ * them again and signs in right here, and leads to the page where the rest is done.
  */
 export function ToolServersNotice({
 	missing,
 	view,
 	onTest,
+	signIn,
 	onManage,
 	onDismiss,
 }: {
@@ -37,16 +40,24 @@ export function ToolServersNotice({
 	view: McpServersView | null | undefined
 	/** Tries one server; absent where the engine offers no such action. */
 	onTest?: (name: string) => Promise<McpServersView | null>
-	onManage: () => void
+	/** Signs in to one server; absent where the engine offers no such action. */
+	signIn?: McpRowActions
+	/** Opens the connectors page, on the named one when only one is meant. */
+	onManage: (name?: string) => void
 	onDismiss: () => void
 }) {
 	const [busy, setBusy] = useState(false)
 	const [connected, setConnected] = useState<readonly string[]>([])
 	const [tried, setTried] = useState(false)
+	const signingIn = useToolServerSignIn(signIn, (name) =>
+		setConnected((before) => [...before, name]),
+	)
 	const still = missing.filter((name) => !connected.includes(name))
-	const needsSignIn = view?.servers.some(
+	const signedOut = view?.servers.filter(
 		(server) => server.needsAuthorization && still.includes(server.name),
 	)
+	const wantsSignIn = signIn ? signedOut?.[0]?.name : undefined
+	const waiting = signingIn.waitingFor !== undefined
 	const retry = async () => {
 		if (!onTest) return
 		setBusy(true)
@@ -68,18 +79,48 @@ export function ToolServersNotice({
 					<div className="flex min-w-0 flex-1 items-start gap-2 text-base text-foreground">
 						<InfoIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
 						<p className="min-w-0 flex-1 break-words">
-							{toolServersText(missing, connected, tried)}
+							{waiting
+								? `Complete the sign-in to “${signingIn.waitingFor}” in your browser.`
+								: toolServersText(missing, connected, tried)}
+							{!waiting && signingIn.message && still.length > 0 ? ` ${signingIn.message}` : ''}
 						</p>
 					</div>
-					{still.length > 0 && onTest && (
-						<Button variant="outline" size="sm" disabled={busy} onClick={() => void retry()}>
-							{busy ? 'Trying…' : 'Retry'}
+					{waiting ? (
+						<Button
+							variant="outline"
+							size="sm"
+							disabled={signingIn.busy}
+							onClick={() => void signingIn.cancel()}
+						>
+							Cancel sign-in
 						</Button>
-					)}
-					{still.length > 0 && (
-						<Button variant="outline" size="sm" onClick={onManage}>
-							{needsSignIn ? 'Sign in' : 'Tool servers'}
-						</Button>
+					) : (
+						<>
+							{wantsSignIn && (
+								<Button
+									variant="outline"
+									size="sm"
+									disabled={busy || signingIn.busy}
+									onClick={() => void signingIn.start(wantsSignIn)}
+								>
+									{still.length === 1 ? 'Sign in' : `Sign in to “${wantsSignIn}”`}
+								</Button>
+							)}
+							{still.length > 0 && onTest && (
+								<Button variant="outline" size="sm" disabled={busy} onClick={() => void retry()}>
+									{busy ? 'Trying…' : 'Retry'}
+								</Button>
+							)}
+							{still.length > 0 && (
+								<Button
+									variant="outline"
+									size="sm"
+									onClick={() => onManage(still.length === 1 ? still[0] : undefined)}
+								>
+									Connectors
+								</Button>
+							)}
+						</>
 					)}
 					<Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={onDismiss}>
 						<XIcon />

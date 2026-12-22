@@ -24,7 +24,7 @@ export const EXPORT_COPY = {
 		'The names and folders of your projects',
 	],
 	notIncluded:
-		'Not included: sign-ins, tool server variables and secrets, settings, memory, and files inside project folders. The export keeps only the paths of those folders.',
+		'Not included: sign-ins, connector variables and secrets, settings, memory, and files inside project folders. The export keeps only the paths of those folders.',
 	warning: 'The file includes everything in your chats, including any text you typed or pasted.',
 	export: 'Export',
 	cancel: 'Cancel',

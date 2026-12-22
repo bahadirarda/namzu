@@ -44,12 +44,12 @@ export async function revealToolServerLog(
 	name: unknown,
 ): Promise<void> {
 	const fileName = toolServerLogFileName(name)
-	if (!fileName) throw new ExpectedHostAnswer('This tool server has no log.')
+	if (!fileName) throw new ExpectedHostAnswer('This connector has no log.')
 	const dir = resolve(toolServerLogDir(namzuHome))
 	const file = resolve(dir, fileName)
 	const inside = relative(dir, file)
 	if (inside === '' || inside.startsWith('..') || isAbsolute(inside) || inside !== fileName)
-		throw new ExpectedHostAnswer('This tool server has no log.')
+		throw new ExpectedHostAnswer('This connector has no log.')
 	let found: Awaited<ReturnType<typeof lstat>>
 	try {
 		found = await lstat(file)

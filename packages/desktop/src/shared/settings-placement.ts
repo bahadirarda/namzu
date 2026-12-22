@@ -281,7 +281,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			],
 		},
 		{
-			heading: 'Tool servers',
+			heading: 'Connectors',
 			ids: ['mcpServers'],
 			paths: ['mcpServers', 'env', 'disableMcpSkills'],
 		},

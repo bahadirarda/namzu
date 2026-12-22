@@ -81,7 +81,7 @@ export interface SessionSummary {
 	}
 }
 
-export const TOOL_SERVERS_LABEL = 'Tool servers'
+export const TOOL_SERVERS_LABEL = 'Connectors'
 /** What a chat's own folder is called, in plain words. */
 export const CHAT_FOLDER_LABEL = 'Chat folder'
 const CHANGES_NOTE = 'Counted from this conversation’s edits.'
@@ -105,9 +105,11 @@ function serverSummary(servers: SessionServers): SessionSummary['toolServers'] {
 			rows: [],
 		}
 	const rows = servers.view.servers.map(mcpServerRowView)
-	const connected = rows.filter((row) => row.state === 'connected').length
-	const waiting = rows.filter((row) => row.state === 'waiting').length
-	const failed = rows.filter((row) => row.state === 'failed').length
+	// A server that is switched off is listed as Off and counts as none of these.
+	const on = rows.filter((row) => !row.off)
+	const connected = on.filter((row) => row.state === 'connected').length
+	const waiting = on.filter((row) => row.state === 'waiting').length
+	const failed = on.filter((row) => row.state === 'failed').length
 	const parts: string[] = []
 	if (waiting > 0) parts.push(`${waiting} ${waiting === 1 ? 'needs' : 'need'} approval`)
 	if (failed > 0) parts.push(`${failed} failed`)

@@ -27,7 +27,7 @@ export const BUNDLED_PROGRAMS: readonly BundledProgram[] = [
 	{
 		id: 'node',
 		title: 'Node.js and npm',
-		purpose: 'Runs tool servers and plugins.',
+		purpose: 'Runs connectors and plugins.',
 		platforms: ['win32', 'darwin', 'linux'],
 		files: (platform) => [
 			...(platform === 'win32'

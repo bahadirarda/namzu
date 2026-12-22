@@ -32,6 +32,8 @@ export interface UserMcpServersControls {
 	/** One server whole (arguments and address), read only when its edit form opens. */
 	open: (name: string) => Promise<UserMcpServerView | undefined>
 	clearError: () => void
+	/** Reads the list again, for after a switch. */
+	reload?: () => void
 }
 
 /**
@@ -63,7 +65,7 @@ export function useUserMcpServers(
 		const load = () =>
 			read().then(
 				(next) => current && setView(next),
-				(failure) => current && setError(plainErrorText(failure, 'read your tool servers')),
+				(failure) => current && setError(plainErrorText(failure, 'read your connectors')),
 			)
 		void load()
 		window.addEventListener('focus', load)
@@ -97,7 +99,7 @@ export function useUserMcpServers(
 				setView(result.view)
 				changed?.()
 				return true
-			}, 'save the tool server'),
+			}, 'save the connector'),
 		[apply, write, changed],
 	)
 	const confirm = useCallback(async () => {
@@ -119,9 +121,15 @@ export function useUserMcpServers(
 				setView(next)
 				changed?.()
 				return true
-			}, 'remove the tool server'),
+			}, 'remove the connector'),
 		[apply, drop, changed],
 	)
+	const reload = useCallback(() => {
+		read?.().then(
+			(next) => live.current && setView(next),
+			(failure) => live.current && setError(plainErrorText(failure, 'read your connectors')),
+		)
+	}, [read])
 	const open = useCallback(
 		async (name: string) => {
 			if (!one) return undefined
@@ -129,7 +137,7 @@ export function useUserMcpServers(
 			try {
 				return await one(name)
 			} catch (failure) {
-				if (live.current) setError(plainErrorText(failure, 'read the tool server'))
+				if (live.current) setError(plainErrorText(failure, 'read the connector'))
 				return undefined
 			}
 		},
@@ -147,5 +155,6 @@ export function useUserMcpServers(
 		remove,
 		open,
 		clearError: () => setError(undefined),
+		reload,
 	}
 }

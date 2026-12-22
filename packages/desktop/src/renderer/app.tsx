@@ -279,7 +279,6 @@ import {
 import { LinkRoutedToasts } from './link-route.js'
 import { LocalSpeechReadAloud } from './local-speech-settings.js'
 import { MacHelperCard, macHelperNeedsCheck } from './mac-helper-card.js'
-import { requestAddConnector } from './mcp-servers-model.js'
 import {
 	EditMessageAction,
 	ForkMessageAction,
@@ -2654,7 +2653,11 @@ export function App({
 	)
 	const sessionPanelActive =
 		sessionPanelOpen && !palConversation && Boolean(sessionId) && !panesNeedSession
-	const mcp = useMcpServers(api, sessionPanelActive ? gitProjectId : undefined)
+	// Read again on the way back from the Plugins page, where a connector may have been switched.
+	const mcp = useMcpServers(
+		api,
+		sessionPanelActive && railSection !== 'customize' ? gitProjectId : undefined,
+	)
 	const sessionServers: SessionServers =
 		!project || project.isChat || externalHarness || !api.mcpServers
 			? { state: 'hidden' }
@@ -10712,20 +10715,47 @@ export function App({
 	const missingServers = thread.missingToolServers
 	const missingKey = missingServers ? `${sessionId}\n${missingServers.join('\n')}` : ''
 	const serversMissingShown = missingKey !== '' && dismissedServers !== missingKey
-	const missingRead = useMcpServers(api, serversMissingShown ? gitProjectId : undefined)
+	const missingRead = useMcpServers(
+		api,
+		serversMissingShown && railSection !== 'customize' ? gitProjectId : undefined,
+	)
+	// One that was switched off since is not missing: the next message runs without it on purpose.
+	const stillMissing = missingServers?.filter(
+		(name) => !missingRead.view?.servers.some((server) => server.name === name && server.off),
+	)
 	// The plus menu lists a project's tool servers; they are read the first time that menu opens.
 	const [toolServersWanted, setToolServersWanted] = useState(false)
 	const composerServers = useMcpServers(
 		api,
-		toolServersWanted && !sessionPanelActive ? gitProjectId : undefined,
+		toolServersWanted && !sessionPanelActive && railSection !== 'customize'
+			? gitProjectId
+			: undefined,
 	)
+	const [connectorFocus, setConnectorFocus] = useState<string>()
+	const openConnectors = (name?: string) => {
+		setConnectorFocus(name)
+		openCustomize('connectors')
+	}
 	const plusServers: AddMenuToolServers | undefined =
 		palConversation || !gitProjectId || externalHarness || !api.mcpServers
 			? undefined
 			: {
 					view: (sessionPanelActive ? mcp.view : composerServers.view) ?? undefined,
 					onOpen: () => setToolServersWanted(true),
-					onManage: () => openCustomize('connectors'),
+					onManage: openConnectors,
+					...(api.setMcpServerEnabled &&
+					(sessionPanelActive ? mcp.view : composerServers.view)?.switchSupported
+						? {
+								onSwitch: async (server, on) => {
+									try {
+										await api.setMcpServerEnabled?.(gitProjectId, server.name, server.origin, on)
+									} catch (failure) {
+										showError(failure, 'change the connector')
+									}
+									;(sessionPanelActive ? mcp : composerServers).reload?.()
+								},
+							}
+						: {}),
 				}
 
 	// A pane is open while the panes are showing and the layout holds it; the Session pane is its own flag.
@@ -12349,6 +12379,8 @@ export function App({
 				{railSection === 'customize' && (
 					<CustomizePage
 						api={api}
+						connectorFocus={connectorFocus}
+						onConnectorFocused={() => setConnectorFocus(undefined)}
 						projectId={project?.trusted && project.status === 'ready' ? projectId : undefined}
 						filter={pluginFilter}
 						onFilterChange={setPluginFilter}
@@ -12362,11 +12394,6 @@ export function App({
 						onChooseSpace={showSpaces}
 						onCreateSkill={() => window.dispatchEvent(new Event(NEW_SKILL_EVENT))}
 						onTryInChat={(name, description) => void act(() => tryInChat(name, description))}
-						onOpenConnector={() => openSettings('plugins', 'mcpServers')}
-						onAddConnector={() => {
-							requestAddConnector()
-							openSettings('plugins', 'mcpServers')
-						}}
 						onOpenExtension={() => {
 							// The extension's screen opens in Settings.
 							openSettings('plugins')
@@ -12462,19 +12489,20 @@ export function App({
 						onSwitch={() => setModelMenuRequest((count) => count + 1)}
 					/>
 				)}
-				{serversMissingShown && missingServers && !pal && (
+				{serversMissingShown && stillMissing && stillMissing.length > 0 && !pal && (
 					<ToolServersNotice
 						// What Retry found holds until the next message, which reports the servers again.
 						key={`${missingKey}\n${thread.turn}`}
-						missing={missingServers}
+						missing={stillMissing}
 						view={missingRead.view}
+						signIn={missingRead.rowActions}
 						{...(missingRead.rowActions
 							? {
 									onTest: (name: string) =>
 										missingRead.rowActions?.run(name, 'test') ?? Promise.resolve(null),
 								}
 							: {})}
-						onManage={() => openCustomize('connectors')}
+						onManage={openConnectors}
 						onDismiss={() => setDismissedServers(missingKey)}
 					/>
 				)}
