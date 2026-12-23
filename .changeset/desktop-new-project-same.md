@@ -2,7 +2,7 @@
 "@namzu/desktop": patch
 ---
 
-A new project looks and lands the same with and without a folder: its chat, its name and its goal.
+A new project looks and lands the same with and without a folder: its conversation, its name and its goal.
 
 - The goal typed on the form is kept as the project's goal in the app and shown on the welcome card. It is no longer written into an AGENTS.md file in your folder; a file an earlier version wrote stays and is still read.
 - The form takes several folders. The project works in the first one, and each further one is given only after you agree to it.
