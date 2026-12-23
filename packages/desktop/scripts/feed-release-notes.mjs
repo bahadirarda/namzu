@@ -9,6 +9,11 @@
 // --previous is the newest installer already on the feed, if any. The notes list every changelog
 // section after it up to --version, newest first. A version that has no changelog section is an
 // error: empty notes are never written. Without --out the notes go to stdout.
+//
+// GitHub refuses a release body over 125,000 characters, so the notes stay under MAX_NOTES_CHARS.
+// A longer list is shortened: whole entries only, the ones a person notices first, then one line
+// that links to CHANGELOG.md at the tag desktop-v<version> (--repository owner/name, else
+// GITHUB_REPOSITORY, else this repository).
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { readFile, stat, writeFile } from 'node:fs/promises'
@@ -22,6 +27,9 @@ const fail = (message) => {
 }
 
 const VERSION = /^\d+\.\d+\.\d+$/
+const REPOSITORY = 'bahadirarda/namzu'
+/** Well under GitHub's limit for a release body, and still a page a person can read. */
+export const MAX_NOTES_CHARS = 40_000
 
 function assertVersion(label, value) {
 	if (typeof value !== 'string' || !VERSION.test(value)) fail(`${label} "${value}" is not x.y.z`)
@@ -119,7 +127,60 @@ export async function fileFacts(path) {
 	}
 }
 
-export function buildNotes({ version, previous, file, facts, sections, unsigned }) {
+const DEPENDENCIES = /^Updated dependencies\b/
+
+/** Lower comes first when not everything fits: new things, then changed behaviour, then the rest. */
+function rankOfEntry(entry) {
+	if (/^New\b/.test(entry)) return 0
+	if (/^\*\*(What breaks|What changes|Changed default)/.test(entry)) return 1
+	if (/^(Small repairs|Repairs|Fixes)\b/.test(entry)) return 3
+	return 2
+}
+
+function listLines(previous, version, sections) {
+	const out = [previous ? `### What's new since ${previous}` : `### What's new in ${version}`, '']
+	for (const section of sections) {
+		if (sections.length > 1) out.push(`#### ${section.version}`, '')
+		for (const b of section.bullets) out.push(`- ${b}`)
+		out.push('')
+	}
+	return out
+}
+
+/**
+ * The list for notes that would be too long: as many whole entries as fit in `room`, most noticed
+ * first and newest first among equals, without the dependency lines, then the link to the rest.
+ */
+function shortenedListLines(previous, version, sections, room, fullList) {
+	const entries = sections
+		.flatMap((s) => s.bullets)
+		.filter((b) => b.trim() !== '' && !DEPENDENCIES.test(b))
+	// `sort` is stable, so entries of one rank keep the newest-first order of the sections.
+	const ranked = [...entries].sort((a, b) => rankOfEntry(a) - rankOfEntry(b))
+	const heading = previous ? `### What's new since ${previous}` : `### What's new in ${version}`
+	const closing = (left) =>
+		`This list is shortened. ${left} more ${left === 1 ? 'change is' : 'changes are'} in the [full list of changes](${fullList}).`
+	let used = [heading, '', '', closing(entries.length), ''].join('\n').length + 1
+	const picked = []
+	for (const entry of ranked) {
+		const cost = `- ${entry}\n`.length
+		if (used + cost > room) continue
+		used += cost
+		picked.push(`- ${entry}`)
+	}
+	if (picked.length === 0) fail(`no changelog entry of ${version} fits in the release notes`)
+	return [heading, '', ...picked, '', closing(entries.length - picked.length), '']
+}
+
+export function buildNotes({
+	version,
+	previous,
+	file,
+	facts,
+	sections,
+	unsigned,
+	repository = REPOSITORY,
+}) {
 	const out = []
 	out.push(`## Namzu Desktop ${version}`, '')
 	out.push(
@@ -136,14 +197,9 @@ export function buildNotes({ version, previous, file, facts, sections, unsigned 
 	)
 	out.push(`SHA-256: \`${facts.sha256}\``)
 	out.push(`To check it in PowerShell: \`Get-FileHash .\\${file}\``, '')
-	out.push(previous ? `### What's new since ${previous}` : `### What's new in ${version}`, '')
-	for (const section of sections) {
-		if (sections.length > 1) out.push(`#### ${section.version}`, '')
-		for (const b of section.bullets) out.push(`- ${b}`)
-		out.push('')
-	}
+	const footer = []
 	if (unsigned) {
-		out.push(
+		footer.push(
 			'### This preview is not code-signed',
 			'',
 			'Windows warns you before the first run. That is expected for this preview.',
@@ -152,7 +208,12 @@ export function buildNotes({ version, previous, file, facts, sections, unsigned 
 			'',
 		)
 	}
-	return `${out.join('\n').trimEnd()}\n`
+	const whole = (list) => `${[...out, ...list, ...footer].join('\n').trimEnd()}\n`
+	const notes = whole(listLines(previous, version, sections))
+	if (notes.length <= MAX_NOTES_CHARS) return notes
+	const fullList = `https://github.com/${repository}/blob/desktop-v${version}/packages/desktop/CHANGELOG.md`
+	const room = MAX_NOTES_CHARS - [...out, ...footer].join('\n').length - 1
+	return whole(shortenedListLines(previous, version, sections, room, fullList))
 }
 
 function parseArgs(argv) {
@@ -184,6 +245,7 @@ export async function run(argv) {
 		facts: await fileFacts(args.installer),
 		sections,
 		unsigned: isUnsigned(builder),
+		repository: args.repository || process.env.GITHUB_REPOSITORY || REPOSITORY,
 	})
 	if (args.out) await writeFile(resolve(args.out), notes)
 	else process.stdout.write(notes)
