@@ -1239,6 +1239,8 @@ export interface CliAcpRuntime {
 		tokens?: number
 		toolCalls?: number
 		stoppedBy?: 'user' | 'parent'
+		/** Why its turn paused: a failed row that kept its work. */
+		paused?: string
 		/** Set on a project thread: the fields the app's Threads tab reads. */
 		threadFields?: ThreadRowFields
 		/** A thread with no conversation to open (waiting, or from before a restart). */

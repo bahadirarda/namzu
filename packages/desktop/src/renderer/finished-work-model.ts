@@ -82,6 +82,8 @@ export function finishedWorkBefore(
 				: undefined
 			const child = agent?.sessionId ?? recorded
 			if (!agent || agent.running || agent.completedAt === undefined || !child) return
+			// A paused agent has neither finished nor failed.
+			if (agent.pausedCause !== undefined) return
 			work = {
 				kind: 'subagent',
 				title:

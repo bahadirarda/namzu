@@ -850,7 +850,11 @@ export function formatCompletionNotification(
 			`state: ${handle.state}`,
 			...(turn?.stopReason === 'paused'
 				? [
-						'outcome: paused — the task did not finish. What it did is kept and its result is partial; a message to this task continues it from there, so do not start the same work again.',
+						`outcome: paused — the task did not finish. What it did is kept and its result is partial; ${
+							handle.workspace
+								? 'it worked in a checkout of its own and cannot be continued.'
+								: 'a message to this task continues it from there, so do not start the same work again.'
+						}`,
 					]
 				: handle.state === 'completed' && turn?.stopReason && turn.stopReason !== 'end_turn'
 					? ['outcome: incomplete — execution stopped; this does not establish task completion.']

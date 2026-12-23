@@ -39,6 +39,14 @@ export function teammateNotice(
 		return {
 			notice: `Teammate ${JSON.stringify(name)} was interrupted before it answered. It is idle, not finished: send it a message with ${give} to carry on.${quoted}`,
 		}
+	if (outcome.paused)
+		return {
+			notice: `Teammate ${JSON.stringify(name)} paused before it finished and is idle. What it did is kept. ${
+				outcome.paused.continuable
+					? `Send it a message with ${give} to carry on from there; do not redo its work.`
+					: 'It worked in a checkout of its own and cannot be continued: look there before doing any of its work again.'
+			}${quoted}`,
+		}
 	return {
 		notice: `Teammate ${JSON.stringify(name)} failed and is idle; it has no answer for you. Send it a message with ${give} to try again, or do the work yourself.${quoted}`,
 	}

@@ -102,7 +102,7 @@ export async function findCutAgents(scope: SavedChildScope): Promise<readonly Or
 	const delivered = new Set(await readDelivered(sessionDirectory(scope)))
 	const agents: CutAgent[] = []
 	for (const child of await listSavedChildren(scope)) {
-		if (child.endedAt !== undefined) continue
+		// One the parent saw end may have been given more work since, so every log is asked.
 		const turnId = await unfinishedTurn(child)
 		if (turnId === undefined) continue
 		const agent = await cutAgent(child, turnId)

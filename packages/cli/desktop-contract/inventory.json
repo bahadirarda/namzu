@@ -972,7 +972,7 @@
     "about": "Fields the application takes from an engine reply when they are there. Every one is optional: an older engine sends none, and an older application ignores them.",
     "namzu/conversations/search.hits[]": ["title", "updatedAt", "findable"],
     "namzu/conversations/list[]": ["more"],
-    "namzu/agents/list.live[]": ["threadName", "takesMessages", "branch"],
+    "namzu/agents/list.live[]": ["threadName", "takesMessages", "branch", "pausedCause"],
     "namzu/project/threads/list.threads[]": ["waitingOn"],
     "namzu/project/folders": ["whole"],
     "namzu/sessions/retry-status": ["retry.awaitsNetwork"],

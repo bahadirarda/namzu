@@ -105,6 +105,8 @@ export interface TurnOutcome {
 	readonly text?: string
 	/** How many times the model answered in the turn: 1 is a reply with no tool call at all. */
 	readonly rounds?: number
+	/** The turn paused on a failure: a `failed` state that kept its work. */
+	readonly paused?: { readonly continuable: boolean }
 }
 
 /**

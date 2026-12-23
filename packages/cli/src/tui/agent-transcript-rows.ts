@@ -31,6 +31,7 @@ import {
 	DEFAULT_AGENT_PHASE,
 	DEFAULT_AGENT_WORKFLOW,
 	type SubagentActivity,
+	countFailures,
 } from '../integrations/subagents/activity.js'
 import type { RailWorkflow } from './AgentExplorer.js'
 import { formatElapsed } from './LiveActivity.js'
@@ -128,9 +129,11 @@ function endedWords(members: readonly SubagentActivity[]): string {
 	if (count('completed') === members.length) return `${members.length} agents finished`
 	// Cut by a session's end, not stopped by anyone.
 	const cut = members.filter((agent) => agent.interrupted && agent.replayed).length
+	const { failed, paused } = countFailures(members)
 	const parts = [
 		[count('completed'), 'finished'],
-		[count('failed'), 'failed'],
+		[failed, 'failed'],
+		[paused, 'paused'],
 		[count('cancelled') - cut, 'stopped'],
 		[cut, 'did not finish'],
 	]
@@ -497,12 +500,13 @@ export function settleLine(
 		return parts.length > 0 ? parts.join(' · ') : undefined
 	}
 	const spent = spentInAll ?? wroteBy(agents)
-	const failed = agents.filter((agent) => agent.status === 'failed').length
+	const { failed, paused } = countFailures(agents)
 	return [
 		...(showDuration ? [worked(elapsedMs)] : []),
 		`${agents.length} agent${agents.length === 1 ? '' : 's'}`,
 		...wroteLineParts(spent),
 		...(failed > 0 ? [`${failed} failed`] : []),
+		...(paused > 0 ? [`${paused} paused`] : []),
 		...(running ? [running] : []),
 	].join(' · ')
 }

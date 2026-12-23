@@ -3116,6 +3116,8 @@ export interface LiveAgentActivity {
 	ask?: string
 	/** The thread is paused by the person; it can be resumed. */
 	paused?: boolean
+	/** Its turn paused on a failure, and why. Its work is kept and it has not finished. */
+	pausedCause?: string
 	/** The thread stopped on the provider's limit and continues by itself at `resumesAt` (ms since the epoch), when that is known. */
 	waitingForLimit?: boolean
 	resumesAt?: number

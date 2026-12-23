@@ -9,6 +9,7 @@ import {
 	type SubagentActivityStatus,
 	type SubagentNarrationLine,
 	WAITING_FOR_NETWORK,
+	countFailures,
 } from '../integrations/subagents/activity.js'
 import type { TeamMemberView, TeamTaskView } from '../integrations/teams/view.js'
 import {
@@ -1566,10 +1567,15 @@ export function phaseCount(
 	return `${counted}/${phase.agents.length}`
 }
 
-/** The red tail after a phase's counter: ` · 2 failed`, empty when none failed. */
+/** ` · 2 failed · 1 paused`, or the part of it there is to say. */
+function failedTailOf(agents: readonly SubagentActivity[]): string {
+	const { failed, paused } = countFailures(agents)
+	return `${failed > 0 ? ` · ${failed} failed` : ''}${paused > 0 ? ` · ${paused} paused` : ''}`
+}
+
+/** The red tail after a phase's counter, empty when none failed or paused. */
 export function phaseFailedTail(phase: Pick<AgentPhase, 'agents'>): string {
-	const failed = phase.agents.filter((agent) => agent.status === 'failed').length
-	return failed > 0 ? ` · ${failed} failed` : ''
+	return failedTailOf(phase.agents)
 }
 
 /**
@@ -1634,9 +1640,10 @@ interface WorkflowDetailProps {
 /** The word a finished workflow's stats carry: `3/3 agents · 1m05s · finished`. */
 function endedWord(workflow: AgentWorkflow): string {
 	if (workflow.runStatus !== undefined) return endWord(workflow.runStatus)
-	if (workflow.agents.some((agent) => agent.status === 'failed')) return END_WORDS.failed
+	const { failed, paused } = countFailures(workflow.agents)
+	if (failed > 0) return END_WORDS.failed
 	if (workflow.agents.some((agent) => agent.status === 'cancelled')) return END_WORDS.stopped
-	return END_WORDS.finished
+	return paused > 0 ? 'paused' : END_WORDS.finished
 }
 
 function padEndCells(text: string, cells: number): string {
@@ -1844,8 +1851,7 @@ export function WorkflowDetail({
 		? `${oneLine(phaseTitle(phase))} · ${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}`
 		: ''
 	// The phase's failures follow its count, in the error colour.
-	const agentsFailed = agents.filter((agent) => agent.status === 'failed').length
-	const failedTail = agentsFailed > 0 ? ` · ${agentsFailed} failed` : ''
+	const failedTail = failedTailOf(agents)
 	const titleWithFailed = (text: string): ReactNode => {
 		if (failedTail === '' || !text.endsWith(failedTail)) return text
 		return (

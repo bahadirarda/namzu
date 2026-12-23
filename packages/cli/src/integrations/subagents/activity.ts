@@ -47,6 +47,19 @@ export const DEFAULT_AGENT_WORKFLOW = 'Delegated work'
 export const WAITING_FOR_NETWORK = 'Waiting for the network'
 export const DEFAULT_AGENT_PHASE = 'Work'
 
+/**
+ * How many of `agents` failed and how many only paused. A paused row carries the
+ * failed status, since it needs someone, and is not counted as a failure.
+ */
+export function countFailures(agents: readonly Pick<SubagentActivity, 'status' | 'paused'>[]): {
+	readonly failed: number
+	readonly paused: number
+} {
+	const stopped = agents.filter((agent) => agent.status === 'failed')
+	const paused = stopped.filter((agent) => agent.paused !== undefined).length
+	return { failed: stopped.length - paused, paused }
+}
+
 export type SubagentActivityStatus =
 	| 'starting'
 	| 'queued'
@@ -174,7 +187,7 @@ export interface SubagentActivity {
 	readonly waiting?: 'connection'
 	/**
 	 * Why its turn paused, in a few words. The row is failed, since it needs
-	 * someone, but the agent kept what it did and can be continued.
+	 * someone, but the agent kept what it did.
 	 */
 	readonly paused?: string
 	readonly prompt: string
@@ -411,6 +424,8 @@ interface MutableActivity {
 	/** Its turn was cut short, and it stays on its team: a later message resumes it. */
 	interrupted?: true
 	waiting?: 'connection'
+	/** Ends {@link waiting} when the next try begins. */
+	waitTimer?: ReturnType<typeof setTimeout>
 	paused?: string
 	/** The message the agent's latest request writes into: a restart drops what it had written. */
 	messageId?: string
@@ -591,6 +606,7 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 				if (event.type === 'agent_pending') this.relabel(owned, event)
 				owned.lastProgressAt = Date.now()
 				projectEvent(owned, event)
+				if (event.type === 'provider_retry' && event.waiting) this.endWaitAt(owned, event.delayMs)
 				this.scheduleNotify()
 			},
 			settle: (handle) => {
@@ -646,6 +662,22 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 	}
 
 	/**
+	 * Once the countdown is over the request is being tried, and nothing tells the
+	 * row whether it arrived until the service answers: it stops saying that there
+	 * is no connection.
+	 */
+	private endWaitAt(record: MutableActivity, delayMs: number): void {
+		clearTimeout(record.waitTimer)
+		record.waitTimer = setTimeout(() => {
+			if (this.closed || !record.waiting) return
+			delete record.waiting
+			record.latestActivity = 'Trying again'
+			this.scheduleNotify()
+		}, delayMs)
+		record.waitTimer.unref?.()
+	}
+
+	/**
 	 * Rebuilds one finished child from the evidence it left on disk, and
 	 * retains it here like any other row.
 	 *
@@ -696,7 +728,11 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 		// reason: the last streamed activity line describes a moment that is
 		// over, and leaving it up reads as a child still doing that thing.
 		if (isTerminal(record.status))
-			record.latestActivity = input.interrupted ? 'Interrupted' : terminalLabel(record.status)
+			record.latestActivity = input.interrupted
+				? 'Interrupted'
+				: record.paused !== undefined && record.status === 'failed'
+					? 'Paused'
+					: terminalLabel(record.status)
 		if (input.partial) {
 			pushRow(record, {
 				id: `${record.viewId}:partial`,
@@ -1296,6 +1332,11 @@ function projectEvent(record: MutableActivity, event: SessionEvent): void {
 			record.completedAt = Date.now()
 			record.latestActivity =
 				event.result.stopReason === 'paused' ? 'Paused' : terminalLabel(record.status)
+			return
+		case 'turn_resuming':
+			record.status = 'working'
+			record.latestActivity = 'Working'
+			delete record.paused
 			return
 		case 'turn_paused':
 			record.paused = pausedCause({ ...event, kind: 'paused' })

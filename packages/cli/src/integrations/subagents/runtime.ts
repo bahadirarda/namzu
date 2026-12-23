@@ -159,6 +159,7 @@ import {
 	TeamRunner,
 	type TeammateEngine,
 	type TeamsHost,
+	type TurnOutcome,
 	teammateAppendix,
 } from '../teams/runner.js'
 import type { TeamMemberView, TeamTaskView, TeamViewSource } from '../teams/view.js'
@@ -4687,9 +4688,7 @@ export async function createSubagentRuntime(
 		return found
 	}
 
-	const teammateOutcome = (
-		handle: TaskHandle,
-	): { state: 'completed' | 'failed' | 'cancelled'; text?: string; rounds?: number } => {
+	const teammateOutcome = (handle: TaskHandle): TurnOutcome => {
 		const state = turnEndState(handle.state, handle.result)
 		const value = handle.result?.structuredOutput ?? handle.result?.result
 		const text =
@@ -4701,7 +4700,14 @@ export async function createSubagentRuntime(
 						: undefined
 					: JSON.stringify(value)
 		const rounds = handle.result?.iterations
-		return { state, ...(text ? { text } : {}), ...(rounds !== undefined ? { rounds } : {}) }
+		return {
+			state,
+			...(text ? { text } : {}),
+			...(rounds !== undefined ? { rounds } : {}),
+			...(handle.result?.stopReason === 'paused'
+				? { paused: { continuable: !handle.workspace } }
+				: {}),
+		}
 	}
 
 	/** What the lead hears of a teammate's ended turn, decided from what the turn left behind. */

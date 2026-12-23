@@ -172,7 +172,9 @@ export async function replaySavedChildren(
 	const monitor = new SubagentActivityMonitor({ replay: true })
 	for (const child of children) {
 		const evidence = await readChildLog(child, log)
-		const ended = child.endedAt !== undefined
+		// The parent's log records how the first assignment ended. An agent given more
+		// work after that is where its own log's newest turn left it.
+		const ended = child.endedAt !== undefined && evidence.turns <= 1
 		const cut =
 			!ended && evidence.terminal === undefined && (await unfinishedTurn(child)) !== undefined
 		const status = ended ? child.status : cut ? 'cancelled' : evidence.terminal?.status
@@ -262,10 +264,16 @@ interface ChildLogEvidence {
 	readonly agentId?: string
 	readonly model?: string
 	readonly prompt?: string
-	/** The child's last settled turn, for a child whose parent never recorded an ending. */
+	/** How many turns the child began. */
+	readonly turns: number
+	/**
+	 * How the child's newest turn settled or paused; absent while it is open. Used
+	 * where the parent never recorded an ending, or the child began again after it.
+	 */
 	readonly terminal?: {
 		readonly status: TurnExecutionStatus
-		readonly tokens: number
+		/** Absent for a pause, which settles no usage. */
+		readonly tokens?: number
 		readonly at: number
 	}
 }
@@ -307,7 +315,7 @@ async function readChildLog(child: SavedChild, log?: Logger): Promise<ChildLogEv
 			'namzu.subagent.replay.child_log': child.logPath,
 			'namzu.subagent.replay.error': errorMessage(error),
 		})
-		return { events: [], partial: true }
+		return { events: [], partial: true, turns: 0 }
 	}
 	return { ...projectChildLog(entries.map((entry) => entry.record)), partial }
 }
@@ -335,6 +343,7 @@ export function projectChildLog(
 	let model: string | undefined
 	let prompt: string | undefined
 	let terminal: ChildLogEvidence['terminal']
+	let turns = 0
 	for (const record of records) {
 		switch (record.type) {
 			case 'session_started':
@@ -361,6 +370,14 @@ export function projectChildLog(
 			}
 			case 'turn_started':
 				model ??= record.config.model || undefined
+				turns++
+				terminal = undefined
+				break
+			case 'turn_resuming':
+				terminal = undefined
+				break
+			case 'turn_paused':
+				terminal = { status: 'failed', at: timeOf(record.ts) }
 				break
 			case 'turn_completed':
 				terminal = {
@@ -383,6 +400,7 @@ export function projectChildLog(
 	}
 	return {
 		events,
+		turns,
 		...(agentId ? { agentId } : {}),
 		...(model ? { model } : {}),
 		...(prompt !== undefined ? { prompt } : {}),
