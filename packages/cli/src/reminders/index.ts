@@ -141,7 +141,13 @@ export function createCliReminderSource(options: CliReminderOptions): ReminderSo
 		out.push(...planEnd)
 		if (options.interactive !== undefined) {
 			out.push(
-				...modeReminders({ messages, mode: options.mode(), interactive: options.interactive }),
+				...modeReminders({
+					messages,
+					mode: options.mode(),
+					interactive: options.interactive,
+					// With no plan file there are no plan reminders: the mode notice says it.
+					announcePlan: options.planPath === undefined,
+				}),
 			)
 		}
 		out.push(...plan.filter((text) => !planEnd.includes(text)))

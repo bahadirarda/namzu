@@ -8292,7 +8292,7 @@ export async function createAgentSession(
 						skillsOverflowNote: skillOffered ? turnSkills.overflowNote : undefined,
 					},
 					{
-						permissionMode: permissionMode ?? options.permissionMode ?? 'auto',
+						planInReminders: true,
 						extraSystem,
 						...(([systemNote, ...skillHooksNotAttached].filter(Boolean).join('\n') || undefined) !==
 						undefined
@@ -8485,6 +8485,9 @@ export async function createAgentSession(
 					reminders: createCliReminderSource({
 						mode: () => modeControl.current(),
 						interactive: onPermission !== undefined,
+						...(resumePlanPath
+							? { planPath: () => resumePlanPath, canAsk: questionToolMounted }
+							: {}),
 					}),
 					announceApprovalPolicyChange: false,
 					workingDirectory: cwd,
@@ -10400,7 +10403,7 @@ export async function createAgentSession(
 									skillsOverflowNote: null,
 								},
 								{
-									planInReminders: planPath !== undefined,
+									planInReminders: true,
 									permissionMode: opts?.permissionMode,
 									extraSystem: opts?.extraSystem,
 									systemNote: opts?.systemNote,
@@ -10490,7 +10493,6 @@ export async function createAgentSession(
 						// Plan mode's instructions are the plan-mode reminder, sent
 						// whenever this turn has a plan file, so the cached system prompt
 						// does not change when the mode is toggled.
-						const planInReminders = planPath !== undefined
 						// The servers that opted in to being heard, as connected right now.
 						const mcpInstructionServers = () =>
 							[...heldToolServers].flatMap(([name, spec]) => {
@@ -10553,14 +10555,10 @@ export async function createAgentSession(
 									},
 								],
 							},
-							...(options.reminders || planInReminders
+							...(planPath
 								? {
-										...(planPath
-											? {
-													planPath: () => planPath,
-													canAsk: questionToolMounted,
-												}
-											: {}),
+										planPath: () => planPath,
+										canAsk: questionToolMounted,
 									}
 								: {}),
 							...(!sandbox.provider || sandboxWorkspace === 'working-directory'

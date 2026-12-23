@@ -10,14 +10,20 @@ import { type ReminderKind, frameReminder, reminderKindOf } from './frame.js'
  * The cached system prompt states the permission rules without a mode, so a
  * Shift+Tab does not re-key it. Every mode but the usual one (`prompt`) is
  * announced the first time a request runs under it, and its end is announced
- * once; plan mode has its own reminders. The person's word `auto` is the
+ * once. Plan mode with a plan file has its own reminders (`plan-mode.ts`);
+ * without one it is announced here. The person's word `auto` is the
  * kernel's `classify`; the kernel's own `auto` is the unattended default and
  * is announced as such. None of the texts relaxes a safety rule: a mode
  * changes who is asked, never what is checked.
  */
 type ModeKind = Extract<
 	ReminderKind,
-	'mode-auto' | 'mode-unattended' | 'mode-accept-edits' | 'mode-bypass' | 'mode-strict'
+	| 'mode-auto'
+	| 'mode-unattended'
+	| 'mode-accept-edits'
+	| 'mode-bypass'
+	| 'mode-strict'
+	| 'mode-plan'
 >
 
 const KIND_OF: Readonly<Partial<Record<PermissionMode, ModeKind>>> = {
@@ -34,6 +40,7 @@ const NAME_OF: Readonly<Record<ModeKind, string>> = {
 	'mode-accept-edits': 'accept-edits',
 	'mode-bypass': 'bypass',
 	'mode-strict': 'strict',
+	'mode-plan': 'plan',
 }
 
 const SAFETY = 'The safety rules are the same in every mode.'
@@ -43,13 +50,32 @@ export interface ModeReminderInput {
 	readonly mode: PermissionMode
 	/** Whether a person answers the permission prompts in this session. */
 	readonly interactive: boolean
+	/**
+	 * Plan mode has no plan file and no reminders of its own in this session,
+	 * so it is announced here. Absent, its own reminders speak for it.
+	 */
+	readonly announcePlan?: boolean
 }
 
-function announced(mode: PermissionMode): ModeKind | undefined {
-	return KIND_OF[mode]
+function announced(mode: PermissionMode, announcePlan: boolean): ModeKind | undefined {
+	return mode === 'plan' && announcePlan ? 'mode-plan' : KIND_OF[mode]
 }
 
-const MODE_KINDS: ReadonlySet<ReminderKind> = new Set<ReminderKind>(Object.values(KIND_OF))
+/**
+ * Plan mode where there is no plan file: nothing may change, so the plan is the
+ * reply. What leaving it does is said as what it is, other permissions.
+ */
+function planSentence(interactive: boolean): string {
+	const after = interactive
+		? 'It is carried out only after the person changes the permission mode; the permissions of that mode apply from then on.'
+		: 'Nobody can answer during this run, so end with the plan; carrying it out takes a run in another permission mode.'
+	return `Read and search, and change nothing: a call that would change the person's work is refused, and there is no plan file. Give the plan as your reply (what you would change, in which files, in what order and how you would check it), then stop. ${after}`
+}
+
+const MODE_KINDS: ReadonlySet<ReminderKind> = new Set<ReminderKind>([
+	...Object.values(KIND_OF),
+	'mode-plan',
+])
 
 /** What the conversation last said about the mode: one of ours, plan mode, or nothing. */
 type Said = ModeKind | 'mode-exit' | 'plan' | undefined
@@ -94,23 +120,30 @@ function exitSentence(landing: PermissionMode): string {
  * follows it says only what is on now.
  */
 export function modeReminders(input: ModeReminderInput): string[] {
-	const wanted = announced(input.mode)
+	const wanted = announced(input.mode, input.announcePlan === true)
 	const last = lastSaid(input.messages)
 	if (wanted === undefined) {
-		if (last === undefined || last === 'mode-exit' || last === 'plan') return []
+		if (last === undefined || last === 'mode-exit') return []
+		// Plan mode's own reminders speak for its end, and for its start: only a
+		// stretch announced here is ended here.
+		if (last === 'plan' && !input.announcePlan) return []
+		if (last === 'mode-plan' && input.mode === 'plan') return []
 		return [
 			frameReminder(
 				'mode-exit',
-				`${endedName(last)} has ended. ${exitSentence(input.mode)} ${SAFETY}`,
+				`${endedName(last === 'plan' ? 'mode-plan' : last)} has ended. ${exitSentence(input.mode)} ${SAFETY}`,
 			),
 		]
 	}
 	if (last === wanted) return []
-	const sentence = permissionSentence({
-		escape: 'refused',
-		interactive: input.interactive,
-		mode: input.mode,
-	})
+	const sentence =
+		wanted === 'mode-plan'
+			? planSentence(input.interactive)
+			: permissionSentence({
+					escape: 'refused',
+					interactive: input.interactive,
+					mode: input.mode,
+				})
 	const began = `The ${NAME_OF[wanted]} permission mode is on.`
 	// Plan mode's own exit notice is sent in the same batch, so this one says only what is on now.
 	const opening =

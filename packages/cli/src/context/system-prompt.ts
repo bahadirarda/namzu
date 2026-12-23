@@ -20,7 +20,7 @@
  * | where-files-go guidance  | yes          | yes          | no        |
  * | memory guidance           | if the memory tool is mounted | same | taught in its own prompt, when it holds the tool |
  * | deferred-tool guidance    | if any tool is deferred | same | no |
- * | plan doctrine             | no: the plan-mode reminder carries it (no plan file: under `plan`) | under `plan` | no |
+ * | plan doctrine             | no: a reminder carries it | no: a reminder carries it | no |
  * | environment               | yes          | yes          | child reads its own |
  * | extra system / note       | yes          | yes, the same skills prompt and note a turn gets | no |
  * | skills overflow note      | no, the skill-list reminder carries it | yes | no |
@@ -213,8 +213,8 @@ export interface SessionPromptFacts {
 /** What differs between one turn and another that holds the same facts. */
 export interface SessionPromptTurn {
 	/**
-	 * The plan-mode reminder carries the plan file's instructions, so the
-	 * prefix does not hold them (and does not change when the mode does).
+	 * Reminders tell this turn about plan mode, so the prefix does not (and does
+	 * not change when the mode does).
 	 */
 	readonly planInReminders?: boolean
 	readonly permissionMode?: string | undefined
@@ -350,11 +350,10 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 		// Whenever anything is deferred: a deferred tool the model was never
 		// told how to load is a tool it does not have.
 		input.toolsDeferred ? DEFERRED_TOOL_GUIDANCE : undefined,
-		// Present only while the turn runs under `plan`, and only where no
-		// plan-mode reminder carries it: with a plan file the reminder is the
-		// single source, so a toggle leaves the cached prefix alone. A turn with
-		// no reminder channel (a resumed one) keeps it here.
-		input.permissionMode === 'plan' && !(input.planPath && input.planInReminders)
+		// Present only while the turn runs under `plan`, and only for a host with
+		// no reminders: where reminders say the mode they are its single source, so
+		// a toggle leaves the cached prefix alone.
+		input.permissionMode === 'plan' && !input.planInReminders
 			? input.planPath
 				? NAMZU_PLAN_FILE_DOCTRINE
 				: NAMZU_PLAN_MODE_DOCTRINE

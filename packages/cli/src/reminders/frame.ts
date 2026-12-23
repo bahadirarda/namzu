@@ -29,6 +29,7 @@ export type ReminderKind =
 	| 'mode-strict'
 	| 'mode-accept-edits'
 	| 'mode-bypass'
+	| 'mode-plan'
 	| 'mode-exit'
 
 const KINDS: ReadonlySet<string> = new Set<ReminderKind>([
@@ -51,6 +52,7 @@ const KINDS: ReadonlySet<string> = new Set<ReminderKind>([
 	'mode-strict',
 	'mode-accept-edits',
 	'mode-bypass',
+	'mode-plan',
 	'mode-exit',
 ])
 
