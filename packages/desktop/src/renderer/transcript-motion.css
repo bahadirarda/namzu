@@ -242,6 +242,17 @@
 	font-variant-numeric: tabular-nums;
 	color: var(--muted-foreground);
 }
+/* An open thought, said after the time: quiet, and never the shimmer of a step. */
+.normal-transcript .turn-activity-thought,
+.normal-transcript .working-thought {
+	font-size: var(--text-reading);
+	line-height: var(--leading-reading);
+	color: var(--muted-foreground);
+}
+/* After a time, the dot stands as close to it as on the work header. */
+.normal-transcript .working-elapsed + .working-thought {
+	margin-inline-start: calc(0.3em - var(--turn-mark-gap));
+}
 .normal-transcript .transcript-status-only {
 	position: absolute;
 	width: 1px;

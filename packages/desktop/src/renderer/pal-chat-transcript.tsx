@@ -100,10 +100,13 @@ export function PalChatTranscript({
 	pendingEditing = null,
 	onPendingEditingChange,
 	past = false,
+	stopping = false,
 }: {
 	thread: ThreadState
 	/** Earlier messages loaded above the conversation: nothing of what is happening now is drawn. */
 	past?: boolean
+	/** The person asked the running reply to stop; no thought is said while it ends. */
+	stopping?: boolean
 	name: string
 	/** The product name of the provider answering, for the wait line. */
 	providerName?: string
@@ -128,13 +131,15 @@ export function PalChatTranscript({
 		return () => window.clearInterval(timer)
 	}, [ticking])
 	const slow = useSlowReply(thread, !past)
-	const indicator = liveIndicator(thread, { slow, now, provider: providerName })
+	const indicator = liveIndicator(thread, { slow, now, provider: providerName, stopping })
 	const status = palChatStatus(thread, { now, provider: providerName })
 	// The dots say that the Pal is at work; only a wait, a pause or a named cause is written out.
 	const busy = sending || status === 'Typing…' || status === 'Working…'
 	// A retry's countdown changes every second: it is seen, and a screen reader hears the wait once.
 	const counting = !busy && thread.providerWait !== undefined
-	const words = !busy ? status : indicator.words === 'Thinking' ? undefined : indicator.words
+	const words = busy ? indicator.words : status
+	// The word for an open thought, after the time, beside the dots.
+	const thought = busy ? indicator.tail : undefined
 	const total = sending ? Math.max(0, now - sentAt) : turnActiveMs(thread, thread.turn, now)
 	const elapsed =
 		busy && indicator.clock && total !== undefined && total >= SHOWN_ELAPSED_MS
@@ -266,12 +271,19 @@ export function PalChatTranscript({
 							<span />
 						</span>
 					)}
-					{busy && <span className="sr-only">{words ?? (sending ? 'Sending' : status)}</span>}
+					{busy && (
+						<span className="sr-only">{words ?? thought ?? (sending ? 'Sending' : status)}</span>
+					)}
 					{counting && <span className="sr-only">{indicator.spoken}</span>}
 					{words && <span aria-hidden={busy || counting ? true : undefined}>{words}</span>}
 					{elapsed && (
 						<span className="pal-chat-elapsed" aria-hidden="true">
 							{words ? `· ${elapsed}` : elapsed}
+						</span>
+					)}
+					{thought && (
+						<span className="pal-chat-thought" aria-hidden="true">
+							{elapsed ? `· ${thought}` : thought}
 						</span>
 					)}
 				</output>

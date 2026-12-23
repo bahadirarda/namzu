@@ -13155,6 +13155,7 @@ export function App({
 											<PalChatTranscript
 												key={sessionId}
 												thread={sentThread}
+												stopping={isStopping(stopRequests, sessionId, thread)}
 												name={pal.name}
 												providerName={providerName(choice.provider, chosenProviderLabel)}
 												intro={
@@ -13242,6 +13243,7 @@ export function App({
 																					<Transcript
 																						key={sessionId || 'blank'}
 																						thread={sentThread}
+																						stopping={isStopping(stopRequests, sessionId, thread)}
 																						scheduledResults={scheduledRows}
 																						scheduledResultsProblem={postedResults?.problem}
 																						onOpenScheduledRun={
