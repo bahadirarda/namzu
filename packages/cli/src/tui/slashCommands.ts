@@ -1582,6 +1582,14 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		action: () => ({ kind: 'exit' }),
 	},
 	{
+		name: 'quit',
+		discoverable: false,
+		modelRun: 'never',
+		immediate: true,
+		description: 'Exit namzu.',
+		action: () => ({ kind: 'exit' }),
+	},
+	{
 		name: 'rename',
 		argumentSpec: { choices: ['clear'] },
 		modelRun: byForm('confirm', (args) => (args.length === 0 ? 'never' : 'confirm')),

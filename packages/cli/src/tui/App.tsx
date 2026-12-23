@@ -2923,6 +2923,8 @@ function AppBody({
 	// The `!` command that is running, if any. It runs beside a reply, one at a
 	// time; Esc and Ctrl+C stop it once no reply is left to stop.
 	const shellRunRef = useRef<AbortController | null>(null)
+	/** The `!` command `shellRunRef` stops, for what an exit says it would end. */
+	const shellCommandRef = useRef('')
 	const shellFromRef = useRef<{ owner: SessionId | undefined; generation: number } | null>(null)
 	const habitsSaidRef = useRef(new Set<string>())
 	/** Whether the message box has a use for Esc of its own: a menu, a history search, shell mode. */
@@ -4900,8 +4902,10 @@ function AppBody({
 		() =>
 			workStoppedByExit({
 				jobs: session?.jobs?.() ?? [],
-				agents: subagentsRef.current,
+				// Those of conversations left behind too: exit stops them all.
+				agents: session?.subagents?.running?.() ?? subagentsRef.current,
 				workflows: workflowRunsRef.current,
+				...(shellRunRef.current ? { shell: shellCommandRef.current } : {}),
 			}),
 		[session],
 	)
@@ -17699,6 +17703,7 @@ function AppBody({
 				const generation = conversationGenRef.current
 				const startedIn = scopeRef.current?.sessionId
 				shellRunRef.current = stopper
+				shellCommandRef.current = escaped
 				shellFromRef.current = { owner: startedIn, generation }
 				setShellRunning(true)
 				setShellLive(shellRunningView(escaped, '', 0))

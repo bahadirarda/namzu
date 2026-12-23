@@ -85,10 +85,19 @@ export function workStoppedByExit(work: {
 	readonly jobs: readonly BackgroundJob[]
 	readonly agents: readonly SubagentActivity[]
 	readonly workflows: readonly Pick<WorkflowRunView, 'name' | 'status'>[]
+	/** The `!` command running now, as the person typed it. */
+	readonly shell?: string
 }): WorkStoppedByExit {
 	const running = work.jobs.filter((job) => job.status === 'running')
 	const kinds: readonly (readonly [string, string, readonly string[]])[] = [
-		['command', 'Command', running.filter((job) => job.kind !== 'monitor').map(jobLabel)],
+		[
+			'command',
+			'Command',
+			[
+				...(work.shell !== undefined ? [work.shell] : []),
+				...running.filter((job) => job.kind !== 'monitor').map(jobLabel),
+			],
+		],
 		['monitor', 'Monitor', running.filter((job) => job.kind === 'monitor').map(jobLabel)],
 		[
 			'agent',

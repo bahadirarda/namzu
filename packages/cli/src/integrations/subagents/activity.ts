@@ -272,6 +272,11 @@ export interface SubagentActivitySource {
 	/** Start a new conversation scope; late events from the old one are ignored. */
 	reset(): void
 	/**
+	 * Every agent launched and not yet ended, those of conversations left behind included:
+	 * what ending the process would stop.
+	 */
+	running?(): readonly SubagentActivity[]
+	/**
 	 * Bounded parent-authored commentary, oldest first.
 	 *
 	 * Optional because this is an ADDITIONAL projection over the same monitor,
@@ -425,6 +430,8 @@ interface MutableActivity {
  */
 export class SubagentActivityMonitor implements SubagentActivitySource {
 	private readonly records = new Map<string, MutableActivity>()
+	/** Kept across `reset`: a new conversation hides its predecessor's agents and stops none. */
+	private readonly unended = new Set<MutableActivity>()
 	private readonly listeners = new Set<() => void>()
 	/** Bounded parent commentary, oldest first. See {@link SubagentNarrationLine}. */
 	private readonly narration: SubagentNarrationLine[] = []
@@ -553,6 +560,7 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 			closed: false,
 		}
 		this.records.set(viewId, record)
+		this.unended.add(record)
 		this.prune()
 		this.notifyNow()
 
@@ -571,6 +579,7 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 				this.scheduleNotify()
 			},
 			settle: (handle) => {
+				if (isTerminal(statusOf(handle))) this.unended.delete(record)
 				const owned = current()
 				if (!owned) return
 				owned.taskId = String(handle.taskId)
@@ -600,6 +609,7 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 				this.notifyNow()
 			},
 			fail: (error) => {
+				this.unended.delete(record)
 				const owned = current()
 				if (!owned) return
 				const cancelled = cancellationLike(error)
@@ -818,6 +828,10 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 			.map((record) => this.project(record))
 	}
 
+	running(): readonly SubagentActivity[] {
+		return [...this.unended].map((record) => this.project(record))
+	}
+
 	/** One record as the frozen, bounded shape every surface reads. */
 	private project(record: MutableActivity): SubagentActivity {
 		return Object.freeze({
@@ -886,6 +900,7 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 		if (this.closed) return
 		this.closed = true
 		this.records.clear()
+		this.unended.clear()
 		this.phases.clear()
 		this.narration.length = 0
 		this.clearNotifyTimer()
