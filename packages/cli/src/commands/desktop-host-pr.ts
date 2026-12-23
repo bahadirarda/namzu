@@ -75,6 +75,8 @@ const REVIEW_TIMEOUT_MS = 20_000
 const REVIEW_MAX_BYTES = 8 * 1024 * 1024
 const BODY_MAX = 4_000
 const THREADS_PAGE = 100
+/** The most pages of threads read, resolved ones included. */
+const THREADS_PAGES = 5
 const COMMENTS_PAGE = 20
 
 export interface FailingCheck {
@@ -117,7 +119,7 @@ export type ProjectPrReview =
 	  }
 	| { ok: false; reason: string }
 
-const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:${THREADS_PAGE}){pageInfo{hasNextPage} nodes{isResolved isOutdated path line originalLine comments(first:${COMMENTS_PAGE}){pageInfo{hasNextPage} nodes{author{login} body url}}}}}}}`
+const THREADS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:${THREADS_PAGE},after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated path line originalLine comments(first:${COMMENTS_PAGE}){pageInfo{hasNextPage} nodes{author{login} body url}}}}}}}`
 
 const text = (value: unknown, maximum: number): string =>
 	typeof value === 'string' ? value.slice(0, maximum) : ''
@@ -170,38 +172,52 @@ async function reviewThreads(
 	const address = /^https:\/\/([^/]+)\/([^/]+)\/([^/]+)\/pull\/(\d+)/u.exec(url)
 	if (!address) throw new Error('The pull request has no address to read comments from.')
 	const [, host, owner, name, number] = address as unknown as string[]
-	const { stdout } = await run(
-		'gh',
-		[
-			'api',
-			'graphql',
-			'--hostname',
-			host as string,
-			'-f',
-			`query=${THREADS_QUERY}`,
-			'-f',
-			`owner=${owner}`,
-			'-f',
-			`name=${name}`,
-			'-F',
-			`number=${number}`,
-		],
-		{ cwd, timeoutMs: REVIEW_TIMEOUT_MS, maxBytes: REVIEW_MAX_BYTES },
-	)
-	const found = (
-		JSON.parse(stdout) as {
-			data?: {
-				repository?: {
-					pullRequest?: {
-						reviewThreads?: { nodes?: unknown; pageInfo?: { hasNextPage?: unknown } }
+	const nodes: Record<string, unknown>[] = []
+	let after: string | undefined
+	let truncated = false
+	// Resolved threads fill pages too, so one page can hold none that still stands.
+	for (let page = 0; page < THREADS_PAGES; page += 1) {
+		const { stdout } = await run(
+			'gh',
+			[
+				'api',
+				'graphql',
+				'--hostname',
+				host as string,
+				'-f',
+				`query=${THREADS_QUERY}`,
+				'-f',
+				`owner=${owner}`,
+				'-f',
+				`name=${name}`,
+				'-F',
+				`number=${number}`,
+				...(after ? ['-f', `after=${after}`] : []),
+			],
+			{ cwd, timeoutMs: REVIEW_TIMEOUT_MS, maxBytes: REVIEW_MAX_BYTES },
+		)
+		const found = (
+			JSON.parse(stdout) as {
+				data?: {
+					repository?: {
+						pullRequest?: {
+							reviewThreads?: {
+								nodes?: unknown
+								pageInfo?: { hasNextPage?: unknown; endCursor?: unknown }
+							}
+						}
 					}
 				}
 			}
-		}
-	).data?.repository?.pullRequest?.reviewThreads
-	if (!found) throw new Error('GitHub sent no review comments.')
-	let truncated = found.pageInfo?.hasNextPage === true
-	const threads = list(found.nodes).flatMap((node) => {
+		).data?.repository?.pullRequest?.reviewThreads
+		if (!found) throw new Error('GitHub sent no review comments.')
+		nodes.push(...list(found.nodes))
+		const next = found.pageInfo?.endCursor
+		truncated = found.pageInfo?.hasNextPage === true
+		if (!truncated || typeof next !== 'string' || !next) break
+		after = next
+	}
+	const threads = nodes.flatMap((node) => {
 		if (node.isResolved === true) return []
 		const held = node.comments as { nodes?: unknown; pageInfo?: { hasNextPage?: unknown } } | null
 		if (held?.pageInfo?.hasNextPage === true) truncated = true

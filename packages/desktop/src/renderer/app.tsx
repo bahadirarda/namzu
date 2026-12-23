@@ -239,8 +239,12 @@ import {
 } from './file-panel/file-tabs.js'
 import { type FileMark, FileTree } from './file-panel/file-tree.js'
 import { terminalOpensHere, useEditors } from './file-panel/open-in.js'
-import { ProjectFilesContext, ReviewLinksContext } from './file-panel/project-files.js'
-import { createLinkCache, outputLinkPath, parentOf } from './file-panel/project-refs.js'
+import {
+	type ProjectFiles,
+	ProjectFilesContext,
+	ReviewLinksContext,
+} from './file-panel/project-files.js'
+import { citedPlace, createLinkCache, outputLinkPath, parentOf } from './file-panel/project-refs.js'
 import { FolderAccessDialog } from './folder-access-dialog.js'
 import { FolderTrustDialog } from './folder-trust-dialog.js'
 import {
@@ -3078,7 +3082,7 @@ export function App({
 		target?: ReviewTargetView
 		from: HTMLElement | null
 	}>()
-	const [storedReviews, storeReviews] = useStateKey(`namzu.review.${sessionId}`)
+	const [storedReviews, storeReviews] = useStateKey(`namzu.review.${project?.id ?? ''}`)
 	const reviews = useMemo(() => readReviews(storedReviews), [storedReviews])
 	const lineComments = useLineComments({
 		owner: draftOwner,
@@ -8730,11 +8734,17 @@ export function App({
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
 		async () => undefined,
 	)
-	const send = async (delivery: 'current' | 'queue' = 'current') => {
+	/** Sends what is in the box, or `given` words, which leave the box and its files as they are. */
+	const send = async (delivery: 'current' | 'queue' = 'current', given?: string) => {
 		if (context.current.frozen) return
+		const ownWords = given === undefined
+		// The latest words, also when they were put in the box by the press that sends them.
+		const words = given ?? draftsRef.current[draftOwner] ?? draft
 		// A terminal takes only words: a message with files goes from here, so none is left behind.
-		const insteadOfTerminal = cliSurface && attached.get(draftOwner).length > 0
-		if (cliSurface && !insteadOfTerminal) {
+		const othersWords = readReferenceDraft(words).references.some((reference) => reference.pr)
+		const insteadOfTerminal =
+			ownWords && cliSurface && (attached.get(draftOwner).length > 0 || othersWords)
+		if (ownWords && cliSurface && !insteadOfTerminal) {
 			// The same lock as a message sent from here: a second Enter starts no second terminal. A file
 			// still on its way is waited for, or the words would go without it.
 			const owner = draftOwner
@@ -8742,7 +8752,7 @@ export function App({
 				? 'Your last message is still being sent. Press Enter again in a moment.'
 				: attached.isBusy(owner)
 					? 'Files are still being added. Press Enter again in a moment.'
-					: draft.trim() && !attached.loaded
+					: words.trim() && !attached.loaded
 						? 'Still getting ready. Press Enter again in a moment.'
 						: undefined
 			if (wait) {
@@ -8752,7 +8762,7 @@ export function App({
 			sendingRef.current.add(owner)
 			setSending((all) => ({ ...all, [owner]: true }))
 			try {
-				await openEngineTerminal(draft, draftEditRevisions.current.get(owner) ?? 0)
+				await openEngineTerminal(words, draftEditRevisions.current.get(owner) ?? 0)
 			} finally {
 				sendingRef.current.delete(owner)
 				setSending((all) => ({ ...all, [owner]: false }))
@@ -8765,10 +8775,12 @@ export function App({
 					? describeBlockedRetry(thread.retryNotice).text
 					: 'The last reply stopped early. Choose Try again, or Continue without this reply. Your message is kept.',
 			)
-		const boxFiles = filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
+		const boxFiles = ownWords
+			? filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner)
+			: []
 		// An Enter that cannot send says why; an empty box has nothing to say.
 		const refusal =
-			!draft.trim() && boxFiles.length === 0
+			!words.trim() && boxFiles.length === 0
 				? undefined
 				: sendingRef.current.has(draftOwner)
 					? 'Your last message is still being sent. Press Enter again in a moment.'
@@ -8788,7 +8800,7 @@ export function App({
 		if (
 			loading ||
 			restoringTabs ||
-			(!draft.trim() && boxFiles.length === 0) ||
+			(!words.trim() && boxFiles.length === 0) ||
 			!project?.trusted ||
 			!palCanChat ||
 			project.status !== 'ready' ||
@@ -8804,12 +8816,19 @@ export function App({
 		) {
 			if (insteadOfTerminal)
 				notify(
-					'Not sent: a terminal can’t take files, and they can’t be sent from here yet. Your message is kept; remove the files to run it in a terminal.',
+					othersWords
+						? 'Not sent: a terminal can’t mark pull request text as another’s, and it can’t be sent from here yet. Your message is kept.'
+						: 'Not sent: a terminal can’t take files, and they can’t be sent from here yet. Your message is kept; remove the files to run it in a terminal.',
 					{ tone: 'warning' },
 				)
 			return
 		}
-		if (insteadOfTerminal) notify('A terminal can’t take files, so this message is sent here.')
+		if (insteadOfTerminal)
+			notify(
+				othersWords
+					? 'A terminal can’t mark pull request text as another’s, so this message is sent here.'
+					: 'A terminal can’t take files, so this message is sent here.',
+			)
 		// No connection: the message stays in the box and goes out by itself when it is back.
 		if (
 			holdsSend({
@@ -8833,12 +8852,12 @@ export function App({
 			return
 		}
 		const owner = draftOwner
-		const prompt = draft
-		const replaces = editActive?.messageId
+		const prompt = words
+		const replaces = ownWords ? editActive?.messageId : undefined
 		const attachmentIds = boxFiles.map((file) => file.id)
 		const intent = commandDrafts.current.get(owner)
 		const typed = intent?.draft === prompt ? intent : undefined
-		const pastedRanges = confirmedRanges(pasteRanges.current.get(owner), prompt)
+		const pastedRanges = ownWords ? confirmedRanges(pasteRanges.current.get(owner), prompt) : []
 		const speedTiers = capabilities?.speedTiers
 		if (
 			settings.speed &&
@@ -8874,7 +8893,9 @@ export function App({
 					text: prompt,
 					at: Date.now(),
 					attachments: boxFiles,
-					...(pasteRanges.current.has(owner) ? { pasted: pasteRanges.current.get(owner) } : {}),
+					...(ownWords && pasteRanges.current.has(owner)
+						? { pasted: pasteRanges.current.get(owner) }
+						: {}),
 					...(typed ? { typed } : {}),
 					...(replaces ? { replaces } : {}),
 					state: 'sending',
@@ -8891,6 +8912,8 @@ export function App({
 		if (echo) {
 			recordSent(echo.id, echo.at, { replaces: echo.replaces })
 			changeOutgoing((all) => [...all, echo])
+		}
+		if (echo && ownWords) {
 			pasteRanges.current.delete(owner)
 			// Only what is shown: the saved draft keeps the words until the engine has them.
 			draftsRef.current[owner] = ''
@@ -8913,8 +8936,8 @@ export function App({
 				// With the message drawn, the box holds only what was typed since Enter.
 				const latest =
 					generation === navigation.current
-						? (draftsRef.current[owner] ?? (echo ? '' : prompt))
-						: echo
+						? (draftsRef.current[owner] ?? (echo || !ownWords ? '' : prompt))
+						: echo || !ownWords
 							? ''
 							: prompt
 				if (echo)
@@ -8947,7 +8970,9 @@ export function App({
 				}
 				// Admit both saves before yielding to newer typing in the promoted editor.
 				// With nothing newer typed, the words stay saved until the message is taken.
-				draftWrites.push(api.saveDraft(target, latest || (echo ? prompt : '')))
+				draftWrites.push(api.saveDraft(target, latest || (echo && ownWords ? prompt : '')))
+				const pastedBefore = pasteRanges.current.get(owner)
+				if (!ownWords && pastedBefore) pasteRanges.current.set(created, pastedBefore)
 				await Promise.all(draftWrites)
 				await attached.promote(owner, target)
 				await promotedSettings
@@ -9026,7 +9051,7 @@ export function App({
 				})
 			submitted = true
 			if (!echo) {
-				if (!left) pasteRanges.current.delete(owner)
+				if (!left && ownWords) pasteRanges.current.delete(owner)
 			}
 			// The conversation's own copy takes the drawn one's place as it arrives; this covers an
 			// engine or a preview that answers without one.
@@ -9738,7 +9763,6 @@ export function App({
 	/** Reviews run where the project's repository is read. */
 	const canReview = Boolean(
 		api.projectReview &&
-			sessionId &&
 			!palConversation &&
 			!project?.isChat &&
 			project?.trusted &&
@@ -9748,9 +9772,21 @@ export function App({
 	const sendRefusal = () =>
 		!choice.provider || !providerReady
 			? 'No model is connected. Connect one first.'
-			: context.current.frozen || loading || restoringTabs || sendingRef.current.has(sessionId)
+			: context.current.frozen ||
+					loading ||
+					restoringTabs ||
+					!attached.loaded ||
+					savedSettings.loading ||
+					harnessBusy ||
+					sendingRef.current.has(draftOwner)
 				? 'This conversation is not ready yet. Try again in a moment.'
-				: undefined
+				: holdsSend({
+							online,
+							providerVia: activeProviders.available.find((item) => item.id === choice.provider)
+								?.via,
+						})
+					? 'There is no connection. Try again when it is back.'
+					: undefined
 	/** Sends words the box does not hold: at once, or as a waiting message while a reply runs. */
 	const sendWords = async (words: string) => {
 		if (!thread.running) return retryReply(words, { again: true })
@@ -9768,7 +9804,10 @@ export function App({
 		if (!reply) return 'This version of Namzu cannot review from the app.'
 		if ('reason' in reply) return reply.reason
 		if (reply.comparison) storeReviews(writeReviews(reviews, reply.prompt, reply.comparison))
-		await sendWords(reply.prompt)
+		if (sessionId) return void (await sendWords(reply.prompt))
+		// From the new conversation screen: the review is its first message.
+		setReviewAsk(undefined)
+		void act(() => send('current', reply.prompt))
 	}
 	const openReview = (target?: ReviewTargetView) =>
 		setReviewAsk({
@@ -9776,35 +9815,64 @@ export function App({
 			target,
 			from: document.activeElement as HTMLElement | null,
 		})
-	/** A finding's place, in Changes on what was reviewed; a file that did not change opens itself. */
-	const openFinding = async (comparison: ReviewComparisonView, path: string, line?: number) => {
+	/** The files the reviewed comparison lists, removed and renamed ones among them. */
+	const reviewedFiles = async (comparison: ReviewComparisonView) => {
 		const view =
 			comparison.kind === 'uncommitted'
 				? await workingTree?.changes()
 				: await workingTree?.compare?.({ op: 'changes', base: comparison })
-		const files = view && 'files' in view ? view.files : []
-		const file = files.find((item) => item.path === path || item.path.endsWith(`/${path}`))
+		return view && 'files' in view ? view.files : []
+	}
+	/** A finding's place, in Changes on what was reviewed; a file that did not change opens itself. */
+	const openFinding = async (comparison: ReviewComparisonView, path: string, line?: number) => {
+		const files = await reviewedFiles(comparison)
+		const renamed = files.find((item) => item.oldPath === path)
+		const file = files.find((item) => item.path === path) ?? renamed
 		if (!file) return openLinkedFile(path, line)
 		openReference({
 			path: file.path,
 			start: line ?? 1,
 			end: line ?? 1,
 			excerpt: '',
-			side: 'new',
+			// A removed line, and a line under the old name, are on the old side.
+			side: file.status === 'deleted' || file.path !== path ? 'old' : 'new',
 			comparison: comparisonOf(comparison),
 		})
 	}
-	const openFindingRef = useRef(openFinding)
-	openFindingRef.current = openFinding
+	const reviewRef = useRef({ openFinding, reviewedFiles })
+	reviewRef.current = { openFinding, reviewedFiles }
 	const reviewLinks = useCallback(
-		(asked: string) => {
+		(asked: string, files: ProjectFiles): ProjectFiles | undefined => {
 			const record = reviews.find((item) => item.message === messageKey(asked))
 			if (!record) return undefined
-			return (path: string, line?: number, system?: boolean, root?: string) => {
-				if (system) return openLinkedFile(path, line, system, root)
-				openFindingRef
-					.current(record.comparison, path, line)
-					.catch(() => openLinkedFile(path, line, system, root))
+			return {
+				...files,
+				// A finding may cite a file the change removed or renamed, which the folder no longer has.
+				resolve: async (refs) => {
+					const found = await files.resolve(refs)
+					const missing = refs.filter((ref) => !found.has(ref))
+					if (!missing.length) return found
+					const changed = await reviewRef.current.reviewedFiles(record.comparison).catch(() => [])
+					const all = new Map(found)
+					for (const ref of missing) {
+						const place = citedPlace(ref)
+						if (
+							changed.some(
+								(file) =>
+									(file.status === 'deleted' && file.path === place.path) ||
+									file.oldPath === place.path,
+							)
+						)
+							all.set(ref, { ref, ...place })
+					}
+					return all
+				},
+				open: (path, line, system, root) => {
+					if (system) return openLinkedFile(path, line, system, root)
+					reviewRef.current
+						.openFinding(record.comparison, path, line)
+						.catch(() => openLinkedFile(path, line, system, root))
+				},
 			}
 		},
 		[reviews, openLinkedFile],
@@ -11123,18 +11191,8 @@ export function App({
 					key: crypto.randomUUID(),
 				})
 		if (offered.has('fork')) slashHandlers.fork = runAction('fork')
-		if (canReview)
-			slashHandlers.review = (argument) => {
-				const instructions = argument.trim()
-				if (!instructions) return openReview()
-				// The person's own instructions are the review, as in the terminal.
-				const refused = sendRefusal()
-				if (refused) {
-					announce(refused)
-					return `/review ${instructions}`
-				}
-				void act(() => sendWords(instructions))
-			}
+		// Instructions after the name are sent by the box itself, as any message is.
+		if (canReview) slashHandlers.review = () => openReview()
 		if (listedCommands?.compact && conversation && api.compactConversation) {
 			const target = conversation.id
 			slashHandlers.compact = (argument) => {
@@ -11403,7 +11461,9 @@ export function App({
 											openReview(
 												base.kind === 'branch'
 													? { kind: 'branch', branch: base.ref }
-													: { kind: 'uncommitted' },
+													: base.kind === 'commit'
+														? { kind: 'commit', sha: base.sha }
+														: { kind: 'uncommitted' },
 											)
 									: undefined
 							}
@@ -14043,6 +14103,7 @@ export function App({
 																	Promise.reject(new Error('Namzu cannot read it here.')),
 																openLink: (url) =>
 																	void act(() => api.openExternal?.(url) ?? Promise.resolve()),
+																stale: () => noteProjectCommit(branchProject),
 															}
 														: undefined,
 												onOpen: () => {

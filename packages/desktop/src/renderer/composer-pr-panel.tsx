@@ -15,15 +15,18 @@ import { Button } from './ui/button.js'
 export interface PrPanelControl {
 	read: () => Promise<PrReviewView>
 	openLink: (url: string) => void
+	/** The pull request read is not the one the chip names: the chip is looked up again. */
+	stale?: () => void
 }
 
 export type PrRead =
 	| { state: 'loading' }
 	| { state: 'ready'; review: PrReview; chosen: Set<string> }
-	| { state: 'failed'; reason: string }
+	/** `moved`: the chip's pull request is no longer the branch's, so nothing of it is offered. */
+	| { state: 'failed'; reason: string; moved?: true }
 
 /** The panel's reading of the pull request, asked again each time it is opened. */
-export function usePrReview(control: PrPanelControl | undefined) {
+export function usePrReview(control: PrPanelControl | undefined, number: number | undefined) {
 	const [read, setRead] = useState<PrRead>({ state: 'loading' })
 	// An answer for a panel that was closed and opened again is dropped.
 	const asked = useRef(0)
@@ -34,6 +37,16 @@ export function usePrReview(control: PrPanelControl | undefined) {
 		control.read().then(
 			(review) => {
 				if (id !== asked.current) return
+				// The branch moved since the chip was drawn: another pull request's words are not this one's.
+				if (review.ok && review.number !== number) {
+					control.stale?.()
+					setRead({
+						state: 'failed',
+						moved: true,
+						reason: `The branch changed and its pull request is now #${review.number}. Close this and open it again.`,
+					})
+					return
+				}
 				setRead(
 					review.ok
 						? { state: 'ready', review, chosen: chosenAtFirst(review) }
@@ -168,7 +181,7 @@ export function ComposerPrPanel({
 				{review?.commentsUnread && (
 					<p>The comments on lines could not be read. {review.commentsUnread}</p>
 				)}
-				{nothing && !review.commentsUnread && (
+				{nothing && !review.commentsUnread && !review.truncated && (
 					<p>No failing checks and no unresolved review comments.</p>
 				)}
 				{review?.conflicting && chosen && (
@@ -233,7 +246,7 @@ export function ComposerPrPanel({
 			</div>
 			<div className="composer-pr-foot">
 				<span>Fix writes in the message box. Nothing is sent.</span>
-				{read.state === 'failed' && fallback ? (
+				{read.state === 'failed' && !read.moved && fallback ? (
 					<Button size="sm" disabled={fixDisabled} onClick={() => fix(fallback)}>
 						Fix
 					</Button>

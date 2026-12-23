@@ -228,6 +228,8 @@ export function SourceView({
 		lineFeedback?.comments,
 		(item) => item.side === undefined && item.path === path,
 	)
+	// Every comment waiting on this file, those made in Changes too.
+	const waiting = lineFeedback?.comments?.list.filter((item) => item.path === path).length ?? 0
 	const commentLines = comments.map((item) => item.end).join()
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the comments matter by their lines alone.
 	const annotations = useMemo<LineAnnotation<unknown>[]>(
@@ -274,6 +276,11 @@ export function SourceView({
 	return (
 		<div className="file-source" data-virtual={lines > CODE_VIEW_LINES || undefined}>
 			<div className="file-document-copy-row sticky top-0 z-10 gap-1">
+				{waiting > 0 && (
+					<span className="line-comment-count">
+						{waiting === 1 ? '1 comment' : `${waiting} comments`} on this file, not sent yet
+					</span>
+				)}
 				<CopyButton text={text} label="Copy file contents" />
 				{feedback.action}
 			</div>

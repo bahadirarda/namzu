@@ -1,6 +1,7 @@
 import type { SelectedLineRange } from '@pierre/diffs'
 import {
 	COMMENT_HEADING,
+	PR_HEADING,
 	QUOTE_HEADING,
 	REFERENCE_BLOCK,
 	markLines,
@@ -20,6 +21,8 @@ export type LineReference = {
 	live?: LiveKind
 	/** A passage of an earlier message (`excerpt`), quoted; it has no path and no lines. */
 	quote?: true
+	/** What was written on a pull request (`excerpt`); it has no path and no lines. */
+	pr?: true
 	/** What the person wrote about these lines; it goes with them. */
 	note?: string
 }
@@ -43,6 +46,11 @@ export function quoteReference(selected: string): LineReference {
 					.trimEnd()}${QUOTE_SHORTENED}`
 			: text
 	return { path: '', start: 0, end: 0, excerpt, quote: true }
+}
+
+/** Kept with the draft, so it is still marked as other people's words after a restart. */
+export function prReference(written: string): LineReference {
+	return { path: '', start: 0, end: 0, excerpt: written, pr: true }
 }
 
 export function liveReference(path: string, live: LiveKind): LineReference {
@@ -93,7 +101,8 @@ export function referenceRange(reference: LineReference): SelectedLineRange {
 }
 
 export function referenceLabel(reference: LineReference): string {
-	const { path, start, end, side, live, quote, excerpt } = reference
+	const { path, start, end, side, live, quote, pr, excerpt } = reference
+	if (pr) return 'Pull request text'
 	if (quote) {
 		const words = excerpt.replace(/\s+/g, ' ')
 		return `“${words.length > 40 ? `${words.slice(0, 39)}…` : words}”`
@@ -106,14 +115,15 @@ export function referenceLabel(reference: LineReference): string {
 }
 
 export function referenceKey(reference: LineReference): string {
-	const { path, start, end, side, comparison, edit, live, quote, excerpt } = reference
-	if (quote) return JSON.stringify(['quote', excerpt])
+	const { path, start, end, side, comparison, edit, live, quote, pr, excerpt } = reference
+	if (quote || pr) return JSON.stringify([pr ? 'pr' : 'quote', excerpt])
 	return JSON.stringify(live ? [path, live] : [path, start, end, side, comparison, edit])
 }
 
 function formatReference(reference: LineReference) {
-	const { path, start, end, excerpt, side, comparison, edit, live, quote, note } = reference
+	const { path, start, end, excerpt, side, comparison, edit, live, quote, pr, note } = reference
 	if (live) return formatLiveFile(live, path)
+	if (pr) return `${PR_HEADING}\n${markLines(excerpt)}`
 	// Every line marked, so nothing in the passage reads as the person's own words or ends it.
 	if (quote) return `${QUOTE_HEADING}\n${markLines(excerpt)}`
 	let longest = 2
@@ -140,16 +150,28 @@ export function readReferenceDraft(draft: string): { text: string; references: L
 			text = draft.slice(0, match.index)
 			references.length = 0
 		}
-		const [, side, comparison, edit, path, start, end, , excerpt, note, heading, livePath, quoted] =
-			match
+		const [
+			,
+			side,
+			comparison,
+			edit,
+			path,
+			start,
+			end,
+			,
+			excerpt,
+			note,
+			heading,
+			livePath,
+			quoteHeading,
+			quoted,
+		] = match
 		if (quoted !== undefined) {
-			references.push({
-				path: '',
-				start: 0,
-				end: 0,
-				excerpt: unmarkLines(quoted),
-				quote: true,
-			})
+			references.push(
+				quoteHeading === PR_HEADING
+					? prReference(unmarkLines(quoted))
+					: { path: '', start: 0, end: 0, excerpt: unmarkLines(quoted), quote: true },
+			)
 			previousEnd = match.index + match[0].length
 			continue
 		}

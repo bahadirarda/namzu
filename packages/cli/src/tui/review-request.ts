@@ -2,10 +2,11 @@
  * What `/review` sends for each of its targets, in the terminal and in Desktop. The git reads are in
  * `workspace-review.ts`.
  */
-import { reviewMergeBase, reviewParent } from './workspace-review.js'
+import { reviewMergeBase } from './workspace-review.js'
 
 /** So a place in a finding can be opened where it is shown. */
-const PLACES = 'Write each place as path:line, with the path from the working directory.'
+const PLACES =
+	'Write each place in backticks as `path:line`, with the path from the working directory.'
 
 /**
  * The turn `/review` sends.
@@ -119,10 +120,10 @@ export async function reviewRequest(cwd: string, target: ReviewTarget): Promise<
 	}
 	if (target.kind === 'commit') {
 		if (!/^[0-9a-f]{40,64}$/u.test(target.sha)) return { reason: 'That is not a commit.' }
-		const parent = await reviewParent(cwd, target.sha)
+		// A comparison on a commit is what that commit changed, a first commit's too.
 		return {
 			prompt: commitReviewPrompt(target.sha),
-			...(parent ? { comparison: { kind: 'commit' as const, sha: parent } } : {}),
+			comparison: { kind: 'commit', sha: target.sha },
 		}
 	}
 	// The names only: the reviewer reads what it needs itself.

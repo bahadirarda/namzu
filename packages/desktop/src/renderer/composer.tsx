@@ -114,6 +114,7 @@ import {
 	formatReferenceDraft,
 	inProjectPath,
 	liveReference,
+	prReference,
 	readReferenceDraft,
 	referenceKey,
 	referenceLabel,
@@ -511,8 +512,10 @@ export function Composer({
 		saveDraft(formatReferenceDraft(text, references), edit)
 	const draftEdits = useDraftEdits()
 	const cliMode = !compact && surface?.value === 'cli'
-	// A terminal takes only words: with a file in the box the button sends here, and says so.
-	const terminalSend = cliMode && attachments.length === 0
+	// A terminal takes only words of the person's own: with a file or another's words in the box the
+	// button sends here, and says so.
+	const terminalSend =
+		cliMode && attachments.length === 0 && !references.some((reference) => reference.pr)
 	const hasPrompt = storedDraft.trim().length > 0
 	const hasDraft = storedDraft.length > 0 || attachments.length > 0
 	// Something to send: text or an attachment. Only then does the box show its send control.
@@ -935,6 +938,14 @@ export function Composer({
 			const row = line && rows.find((item) => item.name === line.entry.name)
 			if (row && line && !onlyText(row.name)) {
 				setWalk(null)
+				if ('sends' in row && row.sends && line.argument) {
+					// Only the name leaves the box: what is named or pasted under the words goes with them.
+					const rest = draft.replace(/^\s*\/\S+\s*/, '')
+					onDraftChange(rest, { kind: 'other', start: 0 })
+					setCaret(rest.length)
+					onSend()
+					return
+				}
 				onDraftChange('')
 				setCaret(0)
 				runRow(row, line.argument)
@@ -1406,7 +1417,9 @@ export function Composer({
 												disabled={sending || draftDisabled}
 												fallbackFocus={inputRef}
 												label={
-													references.some((reference) => reference.live || reference.quote)
+													references.some(
+														(reference) => reference.live || reference.quote || reference.pr,
+													)
 														? 'Referenced files and quotes'
 														: undefined
 												}
@@ -1417,6 +1430,13 @@ export function Composer({
 															note: reference.excerpt.endsWith(QUOTE_SHORTENED)
 																? `Quote, shortened to ${QUOTE_LIMIT.toLocaleString('en-US')} characters`
 																: 'Quote',
+															title: reference.excerpt,
+															words: true,
+															openable: false,
+														}
+													if (reference?.pr)
+														return {
+															note: 'From the pull request, not your words',
 															title: reference.excerpt,
 															words: true,
 															openable: false,
@@ -1989,15 +2009,21 @@ export function Composer({
 											onOpen={pullRequest.onOpen}
 											onFix={(request, material) => {
 												// Added under what is written; nothing of the person's is replaced.
-												if (!draft.includes(material ?? request)) {
-													const head = draft.trim() ? `${draft.trimEnd()}\n\n${request}` : request
-													const next = material ? `${head}\n\n${material}` : head
-													if (next.length > DRAFT_LIMIT) return false
-													// Other people's words go in as pasted material, not as the person's own.
-													if (material)
-														onMaterialPaste?.({ start: head.length + 2, text: material })
-													onDraftChange(next)
-												}
+												const words =
+													draft.includes(request) || !request
+														? draft
+														: draft.trim()
+															? `${draft.trimEnd()}\n\n${request}`
+															: request
+												// Other people's words go in as their own block, never as the person's.
+												const written = material ? prReference(material) : undefined
+												const key = written && referenceKey(written)
+												const next = formatReferenceDraft(words, [
+													...references.filter((item) => referenceKey(item) !== key),
+													...(written ? [written] : []),
+												])
+												if (next.length > DRAFT_LIMIT) return false
+												if (next !== storedDraft) saveDraft(next)
 												requestAnimationFrame(() => inputRef.current?.focus())
 												return true
 											}}

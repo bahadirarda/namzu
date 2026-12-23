@@ -292,6 +292,15 @@ export function ChangesReview({
 		index: Boolean(source?.index),
 	}
 	const used = effectiveBase(base, context)
+	// "All changes" is this branch against the usual one; on that branch itself, what is uncommitted.
+	const reviewBase: ChangesBase =
+		used.kind !== 'all'
+			? used
+			: context.defaultBranch &&
+					probe.state === 'ready' &&
+					probe.branches?.current !== context.defaultBranch
+				? { kind: 'branch', ref: context.defaultBranch }
+				: { kind: 'uncommitted' }
 	const resolveNow =
 		resolved?.base === compareBase && resolved?.source === source ? resolved : undefined
 	const resolving = Boolean(compareBase && source?.compare && !resolveNow)
@@ -599,7 +608,8 @@ export function ChangesReview({
 			else {
 				const rest = undos.filter((item) => item !== request.undo)
 				if (request.action === 'undo') {
-					storeUndos(writeUndos(undos.filter((item) => item.expect !== request.undo?.expect)))
+					// That one record: another file reverted to the same contents keeps its own.
+					storeUndos(writeUndos(rest))
 					setNotice({ text: `Brought back the reverted change to ${path}.` })
 				} else if (outcome.undo) storeUndos(writeUndos([...rest, outcome.undo]))
 				else if (outcome.trash) setNotice({ text: `Moved ${path} to the trash.` })
@@ -619,11 +629,11 @@ export function ChangesReview({
 			setVersion((value) => value + 1)
 		}
 	}
-	const writesFor = (file: ReviewFile) => {
+	const writesFor = (file: ReviewFile, open: boolean) => {
 		if (!scope) return undefined
-		const body = bodyOf(file)
+		const body = open ? bodyOf(file) : undefined
 		// What is on screen is what is written; a closed file goes by the list's own reading.
-		const fingerprint = (body.state === 'ready' ? body.fingerprint : undefined) ?? file.fingerprint
+		const fingerprint = (body?.state === 'ready' ? body.fingerprint : undefined) ?? file.fingerprint
 		if (!fingerprint) return undefined
 		const act = (action: 'stage' | 'unstage' | 'revert', hunk?: number) => {
 			const request: ChangeRequestView = {
@@ -747,7 +757,11 @@ export function ChangesReview({
 			actions: (
 				<>
 					{onReview && context.repository && (
-						<button type="button" className="changes-gate-button" onClick={() => onReview(used)}>
+						<button
+							type="button"
+							className="changes-gate-button"
+							onClick={() => onReview(reviewBase)}
+						>
 							Review…
 						</button>
 					)}
@@ -926,9 +940,8 @@ export function ChangesReview({
 									{group.files.map((file) => {
 										const index = ordered.indexOf(file)
 										const open = isOpen(file, index)
-										const commented = comments?.list.filter(
-											(item) => item.side && item.path === file.path,
-										)
+										// Comments made in the file view are of this file too.
+										const commented = comments?.list.filter((item) => item.path === file.path)
 										// A comment made on another comparison is not on screen: go to it first.
 										const elsewhere = commented?.find(
 											(item) => item.comparison !== comparisonOf(used),
@@ -938,7 +951,7 @@ export function ChangesReview({
 												key={file.path}
 												file={file}
 												body={open ? bodyOf(file) : undefined}
-												writes={writesFor(file)}
+												writes={writesFor(file, open)}
 												comments={commented?.length}
 												onShowComments={() => {
 													const first = elsewhere ?? commented?.[0]

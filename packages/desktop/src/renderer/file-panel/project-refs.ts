@@ -76,6 +76,14 @@ export function outputLinkPath(ref: string): string | undefined {
 		: undefined
 }
 
+/** A reference taken apart into the path it names and the line, where it gives one. */
+export function citedPlace(ref: string): { path: string; line?: number } {
+	const match = /(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/.exec(ref)
+	const path = (match ? ref.slice(0, match.index) : ref).replace(/^\.\//, '')
+	const line = Number(match?.[1] ?? match?.[2] ?? 0)
+	return { path, ...(line >= 1 ? { line } : {}) }
+}
+
 /** An inline code span that reads as a file: a separator, or a name with an extension. */
 export function codeRef(text: string | undefined): string | undefined {
 	if (!text || text.length > MAX_REF || /\s/.test(text) || hasControl(text)) return undefined

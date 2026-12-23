@@ -48,7 +48,7 @@ export function ComposerPullRequest({
 		? [REVIEW_WORDS[pr.review], state.detail].filter((part) => part !== undefined).join(', ')
 		: ''
 	const [open, setOpen] = useState(false)
-	const panel = usePrReview(review)
+	const panel = usePrReview(review, pr?.number)
 	const change = (next: boolean) => {
 		setOpen(next)
 		if (next) panel.load()

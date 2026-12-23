@@ -15,6 +15,8 @@ import './line-comments.css'
 
 /** Comments on lines: the ones waiting in the draft, and the one being written. */
 export interface LineComments {
+	/** Whose draft the comments are in. */
+	owner: string
 	/** The references of the draft that carry a comment. They go with the next send. */
 	list: readonly LineReference[]
 	/** The lines a comment is being written for. */
@@ -48,25 +50,27 @@ export function useLineComments({
 		() => readReferenceDraft(draft).references.filter((reference) => reference.note !== undefined),
 		[draft],
 	)
-	const [writing, setWriting] = useState<{ owner: string; reference: LineReference }>()
-	const current = writing?.owner === owner ? writing.reference : undefined
-	const typed = useRef('')
+	// One field per draft: a comment half written in one conversation waits there for the person.
+	const [fields, setFields] = useState<ReadonlyMap<string, LineReference>>(new Map())
+	const writing = fields.get(owner)
+	const typed = useRef(new Map<string, string>())
 	const [dirty, setDirty] = useState(false)
 	useUnsavedWork(dirty, 'A comment on a line')
+	const unsaved = () => [...typed.current.values()].some((text) => Boolean(text.trim()))
 
 	const close = () => {
-		typed.current = ''
-		setDirty(false)
-		setWriting(undefined)
+		typed.current.delete(owner)
+		setDirty(unsaved())
+		setFields((all) => new Map([...all].filter(([key]) => key !== owner)))
 	}
 	/** True when nothing typed is left behind. */
 	const keep = (): boolean => {
-		const note = typed.current.replace(/\r\n?/g, '\n').trim()
+		const note = (typed.current.get(owner) ?? '').replace(/\r\n?/g, '\n').trim()
 		if (!writing || !note) return true
 		return write((before) => {
 			const { text, references } = readReferenceDraft(before)
-			const key = referenceKey(writing.reference)
-			const comment = { ...writing.reference, note }
+			const key = referenceKey(writing)
+			const comment = { ...writing, note }
 			const at = references.findIndex((reference) => referenceKey(reference) === key)
 			const commented = references.filter((reference) => reference.note !== undefined).length
 			if (references[at]?.note === undefined && commented >= COMMENT_LIMIT) {
@@ -87,21 +91,22 @@ export function useLineComments({
 		})
 	}
 	return {
+		owner,
 		list,
-		writing: current,
-		text: () => typed.current,
+		writing,
+		text: () => typed.current.get(owner) ?? '',
 		start: (reference) => {
 			// One field at a time: what is in the other one is kept as the comment it is.
-			if (writing?.owner === owner && !keep()) return
+			if (!keep()) return
 			const key = referenceKey(reference)
 			const before = list.find((item) => referenceKey(item) === key)
-			typed.current = before?.note ?? ''
-			setDirty(false)
-			setWriting({ owner, reference })
+			typed.current.set(owner, before?.note ?? '')
+			setFields((all) => new Map(all).set(owner, reference))
+			setDirty(unsaved())
 		},
 		type: (text) => {
-			typed.current = text
-			setDirty(Boolean(text.trim()))
+			typed.current.set(owner, text)
+			setDirty(unsaved())
 		},
 		save: () => {
 			if (keep()) close()
@@ -192,7 +197,7 @@ export function LineComment({ reference, stale }: { reference: LineReference; st
 	const comments = useContext(LineFeedback)?.comments
 	if (!comments) return null
 	if (comments.writing && referenceKey(comments.writing) === referenceKey(reference))
-		return <LineCommentField reference={reference} comments={comments} />
+		return <LineCommentField key={comments.owner} reference={reference} comments={comments} />
 	return (
 		<div className="line-comment">
 			<p className="line-comment-head">
