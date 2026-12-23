@@ -117,10 +117,14 @@ export interface DesktopDiagnosticContext {
 	passed?: boolean
 	/** A failure record: which provider the call was about (an id such as `zen`, never a key or token). */
 	provider?: string
-	/** unasked-stop: how the engine ended the reply, such as `cancelled`, and the reason code it gave. Only
-	 * lower-case code words are kept, never a message. */
+	/** unasked-stop and a failed reply: how the engine ended it, such as `cancelled`, `error` or
+	 * `paused`, and the reason code it gave, such as `rate_limit`. Only lower-case code words are
+	 * kept, never a message. */
 	stopKind?: string
 	stopCode?: string
+	/** A failed reply: the service's HTTP status, and how often the engine had retried. */
+	stopStatus?: number
+	stopRetries?: number
 	/** update_cache_cleared, install_leftover_removed: how many leftover installer files or folders were removed. */
 	count?: number
 	/** update_handover, update_sessions_checked: conversations counted before the hand-over and after the restart. */
@@ -1069,6 +1073,12 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				['code', context.stopCode],
 			] as const)
 				if (typeof value === 'string' && /^[a-z][a-z0-9_]{0,39}$/u.test(value))
+					attributes[`namzu.desktop.stop.${key}`] = value
+			for (const [key, value, min, max] of [
+				['status', context.stopStatus, 100, 599],
+				['retries', context.stopRetries, 0, 1000],
+			] as const)
+				if (typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max)
 					attributes[`namzu.desktop.stop.${key}`] = value
 			if (context.engineId && ['codex-cli', 'claude-code'].includes(context.engineId))
 				attributes['namzu.desktop.engine.id'] = context.engineId

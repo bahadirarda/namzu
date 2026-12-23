@@ -1327,6 +1327,7 @@ export type {
 	AcpSessionUpdate,
 	AcpSessionUpdateNotification,
 	AcpStopReason,
+	AcpStopDetail,
 	AcpTurnFailure,
 } from './types/acp/index.js'
 

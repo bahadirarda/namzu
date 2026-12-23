@@ -27,6 +27,7 @@ import type {
 	AcpSessionPromptParams,
 	AcpSessionPromptResult,
 	AcpSessionUpdate,
+	AcpStopDetail,
 	AcpTaskUpdate,
 } from '../../types/acp/index.js'
 import type { MCPJsonRpcMessage, MCPTransport } from '../../types/connector/mcp.js'
@@ -41,6 +42,7 @@ import type {
 	AcpPermissionOutcome,
 	AcpPermissionRequest,
 } from './permission.js'
+import { stopDetailOfError, stopDetailOfEvent } from './stop-detail.js'
 import { toAcpTaskUpdate } from './tasks.js'
 import { toAcpSessionUpdate, toAcpStopReason } from './update.js'
 
@@ -252,9 +254,10 @@ class AcpError extends Error {
  * A stable machine code a host may attach to a failure it throws (`data: { code }` on the error).
  * It goes out as the JSON-RPC error's `data`, so a client can pick its own wording by code and
  * keep the sentence as the fallback. `data.notSent` says the failed prompt never reached its
- * conversation. Anything else on the error is not sent.
+ * conversation. `data.stopDetail` is the bridge's own, the classification of a failed reply.
+ * Anything else on the error is not sent.
  */
-function stableErrorData(err: unknown): { code?: string; notSent?: true } | undefined {
+function stableErrorData(err: unknown): ErrorData | undefined {
 	if (!err || typeof err !== 'object') return undefined
 	const data = (err as { data?: unknown }).data
 	if (!data || typeof data !== 'object') return undefined
@@ -262,8 +265,19 @@ function stableErrorData(err: unknown): { code?: string; notSent?: true } | unde
 	const code = typeof raw === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(raw) ? raw : undefined
 	// `notSent`: the prompt failed before its turn started, so the session holds no record of it.
 	const notSent = (data as { notSent?: unknown }).notSent === true
-	if (code === undefined && !notSent) return undefined
-	return { ...(code === undefined ? {} : { code }), ...(notSent ? { notSent: true as const } : {}) }
+	const stopDetail = (data as ErrorData).stopDetail
+	if (code === undefined && !notSent && !stopDetail) return undefined
+	return {
+		...(code === undefined ? {} : { code }),
+		...(notSent ? { notSent: true as const } : {}),
+		...(stopDetail ? { stopDetail } : {}),
+	}
+}
+
+interface ErrorData {
+	code?: string
+	notSent?: true
+	stopDetail?: AcpStopDetail
 }
 
 export class ACPServer {
@@ -555,7 +569,7 @@ export class ACPServer {
 		id: MCPJsonRpcMessage['id'],
 		code: number,
 		message: string,
-		data?: { code?: string; notSent?: true },
+		data?: ErrorData,
 	): Promise<void> {
 		// A notification (no id) that failed has nowhere to send an error, so
 		// it is logged instead of dropped silently — on stderr, where it does
@@ -831,6 +845,8 @@ export class ACPServer {
 		session.controller = controller
 		let updates = Promise.resolve()
 		let terminalReason: string | undefined
+		let terminalDetail: ReturnType<typeof stopDetailOfEvent>
+		let retries = 0
 		let updateFailure: Error | undefined
 
 		try {
@@ -852,7 +868,11 @@ export class ACPServer {
 							: null
 					const update = toAcpSessionUpdate(event, this.options.presenter)
 					if (!update && !taskUpdate) return
-					if (update?.kind === 'turn_ended') terminalReason = update.reason
+					if (event.type === 'provider_retry') retries += 1
+					if (update?.kind === 'turn_ended') {
+						terminalReason = update.reason
+						terminalDetail = stopDetailOfEvent(event)
+					}
 					// A transport can complete writes asynchronously. Preserve admission
 					// order and finish every update before the prompt response settles.
 					updates = updates
@@ -891,9 +911,16 @@ export class ACPServer {
 			const reason = controller.signal.aborted
 				? 'cancelled'
 				: (terminalReason ?? outcome.stopReason)
+			const stopReason = toAcpStopReason(reason)
+			// A gateway that reported an error with no terminal event has no classification.
+			const detail =
+				stopReason === 'error' || reason === 'paused'
+					? (terminalDetail ?? (stopReason === 'error' ? { code: 'unknown' } : undefined))
+					: undefined
 			return {
-				stopReason: toAcpStopReason(reason),
+				stopReason,
 				...(reason === undefined ? {} : { reason }),
+				...(detail ? { stopDetail: { ...detail, retries } } : {}),
 				...(outcome.notSent ? { notSent: true as const } : {}),
 			}
 		} catch (error) {
@@ -908,6 +935,16 @@ export class ACPServer {
 					ACP_ERROR_CODES.INVALID_REQUEST,
 					`Session "${params.sessionId}" already has an active turn (${error.activeTurnId}, ${error.state}). Wait for it to settle, or resume or abandon it, before sending another prompt.`,
 				)
+			}
+			const detail = terminalDetail ?? stopDetailOfError(error)
+			if (detail && error instanceof Error) {
+				const data = (error as { data?: unknown }).data
+				Object.assign(error, {
+					data: {
+						...(data && typeof data === 'object' ? data : {}),
+						stopDetail: { ...detail, retries },
+					},
+				})
 			}
 			throw error
 		} finally {

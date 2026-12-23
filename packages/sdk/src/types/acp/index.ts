@@ -332,6 +332,26 @@ export interface AcpSessionPromptResult {
 	readonly reason?: string
 	/** The prompt was stopped before its turn started: the conversation never recorded it. */
 	readonly notSent?: true
+	/**
+	 * Why the reply ended with a failure, for a client's log. Present when the
+	 * turn failed, when a failure paused it, or when its stop reason counts as
+	 * an error; `reason` says which.
+	 */
+	readonly stopDetail?: AcpStopDetail
+}
+
+/** A failure's classification: code words and numbers only, never free text. */
+export interface AcpStopDetail {
+	/**
+	 * A lower-case code word: the provider failure (`network`, `timeout`,
+	 * `rate_limit`, `auth`, `server_error`, …), the runtime's own error code, or
+	 * the stop reason. `unknown` when the runtime had no classification.
+	 */
+	readonly code: string
+	/** The HTTP status the provider answered with. */
+	readonly status?: number
+	/** Retries announced while this request was answered, automatic resumes included. */
+	readonly retries: number
 }
 
 export interface AcpSessionCancelParams {

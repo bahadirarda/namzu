@@ -28,6 +28,24 @@ const NOT_ANSWERING_AFTER_MS = 90_000
 
 /** Set while the engine is being woken, so the wake's own requests do not wait for the wake. */
 const waking = new AsyncLocalStorage<true>()
+/** The requests whose result is how a reply ended. */
+const TURN_METHODS: ReadonlySet<string> = new Set(['session/prompt', 'namzu/sessions/retry'])
+/**
+ * The engine's classification of a failed reply, as diagnostic context. An engine that sends
+ * none gives `undefined`; the diagnostics sink drops a value that is not a code word or a number.
+ */
+function stopContext(
+	detail: unknown,
+): { stopCode: string; stopStatus?: number; stopRetries?: number } | undefined {
+	if (!detail || typeof detail !== 'object') return undefined
+	const { code, status, retries } = detail as Record<string, unknown>
+	if (typeof code !== 'string') return undefined
+	return {
+		stopCode: code,
+		...(typeof status === 'number' ? { stopStatus: status } : {}),
+		...(typeof retries === 'number' ? { stopRetries: retries } : {}),
+	}
+}
 /** Reads that only look at background work: they neither count as use nor wake a sleeping engine's owner. */
 const PASSIVE_METHODS: ReadonlySet<string> = new Set([
 	'namzu/jobs/list',
@@ -1002,6 +1020,9 @@ export class RuntimeClient extends EventEmitter {
 								// A stable code the engine attached; Desktop words the failure by it.
 								const engineCode = (frame.error as { data?: { code?: unknown } }).data?.code
 								if (typeof engineCode === 'string') Object.assign(error, { engineCode })
+								const stop = stopContext(
+									(frame.error as { data?: { stopDetail?: unknown } }).data?.stopDetail,
+								)
 								// The prompt never reached its conversation: nothing was recorded.
 								if ((frame.error as { data?: { notSent?: unknown } }).data?.notSent === true)
 									Object.assign(error, { notSent: true })
@@ -1009,6 +1030,7 @@ export class RuntimeClient extends EventEmitter {
 									operation: entry.method,
 									request: frame.id,
 									error,
+									...(stop ? { stopKind: 'error', ...stop } : {}),
 									rpcCode:
 										typeof (frame.error as { code?: unknown }).code === 'number'
 											? (frame.error as { code: number }).code
@@ -1017,17 +1039,33 @@ export class RuntimeClient extends EventEmitter {
 								entry.reject(error)
 							} else {
 								if (
-									entry.method === 'session/prompt' &&
+									TURN_METHODS.has(entry.method) &&
 									frame.result &&
-									typeof frame.result === 'object' &&
-									'stopReason' in frame.result &&
-									frame.result.stopReason === 'error'
-								)
-									this.report('cli_turn_failed', {
-										operation: entry.method,
-										request: frame.id,
-										reason: 'turn-failed',
-									})
+									typeof frame.result === 'object'
+								) {
+									const result = frame.result as {
+										stopReason?: unknown
+										reason?: unknown
+										stopDetail?: unknown
+									}
+									const stop = stopContext(result.stopDetail)
+									// A pause a failure caused answers as `cancelled`; only its detail tells.
+									const failedPause = result.reason === 'paused' && stop !== undefined
+									const failed =
+										result.stopReason === 'error' && (entry.method === 'session/prompt' || stop)
+									if (failed || failedPause)
+										this.report('cli_turn_failed', {
+											operation: entry.method,
+											request: frame.id,
+											reason: 'turn-failed',
+											...(stop
+												? {
+														stopKind: typeof result.reason === 'string' ? result.reason : 'error',
+														...stop,
+													}
+												: {}),
+										})
+								}
 								entry.resolve(frame.result)
 							}
 						}

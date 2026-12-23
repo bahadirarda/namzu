@@ -236,6 +236,7 @@ import { buildSaveSkillTool } from '../skills/save.js'
 import { type TerminalHost, createTerminalHost } from '../terminal/host.js'
 import { childMessageNotice } from '../tui/agent-transcript-rows.js'
 import {
+	type AgentEvent,
 	type AgentSession,
 	type LiveSessionInput,
 	type PermissionFn,
@@ -344,6 +345,14 @@ import type { CommandContext, CommandDef } from './types.js'
  */
 function engineFailure(code: string, message: string): Error {
 	return Object.assign(new Error(message), { data: { code } })
+}
+
+/** A failed reply's classification, for the bridge to put in a client's log. Never its words. */
+function classOf(event: Extract<AgentEvent, { kind: 'error' }>): object {
+	return {
+		...(event.failure ? { failure: event.failure } : {}),
+		...(event.providerError ? { providerError: event.providerError } : {}),
+	}
 }
 
 /**
@@ -3291,6 +3300,7 @@ export function createCliAcpRuntime(
 				const toolServerNote = reportMissingToolServers(sessionId, record)
 				let stopReason: string | undefined
 				let failureMessage: string | undefined
+				let failureClass: object | undefined
 				let settledHistory: readonly Message[] | undefined
 				const onPermission = async (request: {
 					sessionId?: unknown
@@ -3689,7 +3699,10 @@ export function createCliAcpRuntime(
 					if (event.kind === 'done') stopReason = event.stopReason
 					else if (event.kind === 'error' || event.kind === 'paused') {
 						stopReason = signal.aborted ? 'cancelled' : 'error'
-						if (event.kind === 'error' && !signal.aborted) failureMessage = event.message
+						if (event.kind === 'error' && !signal.aborted) {
+							failureMessage = event.message
+							failureClass = classOf(event)
+						}
 						if (event.kind === 'paused') {
 							record.retrySettings = {
 								...original,
@@ -3720,7 +3733,7 @@ export function createCliAcpRuntime(
 						.catch(() => {})
 				}
 				if (stopReason === 'error' && settledHistory === undefined && failureMessage)
-					throw new Error(failureMessage)
+					throw Object.assign(new Error(failureMessage), failureClass)
 				return {
 					...(stopReason === undefined ? {} : { stopReason }),
 					...(settledHistory === undefined ? {} : { history: settledHistory }),
@@ -3843,6 +3856,7 @@ export function createCliAcpRuntime(
 					await waitForOperation(record.session.pluginsSettled?.() ?? Promise.resolve(), signal)
 				let stopReason: string | undefined
 				let failureMessage: string | undefined
+				let failureClass: object | undefined
 				const undoNote = undoNotes.get(sessionId)?.join('\n\n')
 				undoNotes.delete(sessionId)
 				// The turn's last result is the tool saying it needed someone; read alone it looks final.
@@ -3924,10 +3938,12 @@ export function createCliAcpRuntime(
 					if (event.kind === 'error') {
 						stopReason = 'error'
 						failureMessage = event.message
+						failureClass = classOf(event)
 					}
 				}
 				if (signal.aborted) stopReason = 'cancelled'
-				if (failureMessage && !signal.aborted) throw new Error(failureMessage)
+				if (failureMessage && !signal.aborted)
+					throw Object.assign(new Error(failureMessage), failureClass)
 				return {
 					...(stopReason ? { stopReason } : {}),
 					history: await loadConversation(record.conversations, target.sessionId),
