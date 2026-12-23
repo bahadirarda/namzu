@@ -48,8 +48,10 @@ import {
 } from '@namzu/sdk'
 import { pauseWait } from '../../commands/provider-wait.js'
 import type { CommandContext } from '../../commands/types.js'
+import { commandConfigOptions } from '../../config/command-config-options.js'
 import { readFolderEntries, waitingEntriesMessage } from '../../config/folder-entries.js'
-import { readPermissionLayers } from '../../config/load.js'
+import { followRevocations } from '../../config/follow-revocations.js'
+import { loadConfig, readPermissionLayers } from '../../config/load.js'
 import {
 	HOSTS,
 	SCHEDULED_EXCLUSIONS,
@@ -913,7 +915,13 @@ async function fireRun(
 		...oneTurnSessionOptions(config, { cwd: folder.canonical }, SCHEDULED_EXCLUSIONS),
 		// Computer use when the person turned it on. Nobody is here: whatever needs a person is
 		// refused at once, and the job's own tool policy (`withheldTools`, rules, mode) still applies.
-		...capabilityOptionsFromConfig(config, HOSTS.scheduled),
+		...followRevocations(capabilityOptionsFromConfig(config, HOSTS.scheduled), () =>
+			loadConfig({
+				...commandConfigOptions(projectCtx),
+				...(job.workspace === 'none' ? {} : { cwd: folder.canonical }),
+				env: { ...(deps.env ?? process.env), NAMZU_HOME: paths.home },
+			}),
+		),
 		...(policy.network && config.web ? { web: config.web } : {}),
 		sandbox:
 			job.permissions.execution === 'sandbox'
