@@ -8,6 +8,6 @@ The switches are kept in a new file, `mcp-switches.json` in the Namzu home; your
 
 `namzu mcp servers`, `list`, `get` and `/mcp` say which servers are turned off and where to turn them on; `test` and `login` still work on one by name, and `test` now also works on an approved server of a plugin. The engine adds `namzu/mcp/set-enabled` for the app.
 
-Saving a server from the app refuses an address whose query names a key or a token (`?api_key=`, `?token=`), and the app never shows such a value again: give it as a header that reads an environment variable instead. `namzu mcp add` and a server already in your file are unchanged.
+Saving a server from the app refuses an address whose query names a key or a token (`?api_key=`, `?token=`, `?access_token=`, `?client_secret=`), and the app never shows such a value again: give it as a header that reads an environment variable instead. `namzu mcp add` and a server already in your file are unchanged.
 
 `LoadedConfig`, what `loadConfigWithProvenance` returns, is now exported. It has a new optional field, `toolServers`: every configured tool server, the switched-off ones included.

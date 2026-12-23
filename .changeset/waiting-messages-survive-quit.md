@@ -9,3 +9,5 @@ Waiting messages now survive quitting or a crash. They come back marked "Paused"
 - Archive and Delete now work on a conversation that is still working: one question, then Namzu stops the reply and does it. Waiting messages are kept by Archive and deleted by Delete.
 
 The messages are stored in a new file, `desktop-waiting-messages.json`, which an older Namzu ignores.
+
+A command you typed stays a command while its message waits, a restart for an update waits when a waiting message holds a file that could not be saved to disk, and ending the Windows session saves the words you typed last.

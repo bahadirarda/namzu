@@ -16,4 +16,4 @@ In the terminal, `exec --wait-for-provider`, scheduled runs and the desktop app,
 
 A turn cut this way is also no longer resent after compacting the conversation or lowering the reply limit when the request ran out of room. A tool call that was cut before any argument arrived is reported to the model as cut off instead of running with none. `@namzu/openai` ends a Responses reply at its closing event, so a connection that stays open no longer turns a whole answer into a cut one. `collectChatCompletion` adds up the usage of requests it started over. The `provider_retry` session update carries `resumed` when a paused turn is being resumed.
 
-Reopening a conversation in the desktop app shows the cut reply, marked. `exec --wait-for-provider` no longer prints two tries of one answer joined together.
+Reopening a conversation in the desktop app shows the cut reply, marked, and says why it was not sent again. `exec --wait-for-provider` no longer prints two tries of one answer joined together.

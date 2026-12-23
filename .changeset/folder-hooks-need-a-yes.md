@@ -13,3 +13,5 @@ A hook or a tool server that a folder's own files add or change no longer runs u
 - An approval covers the declaration as listed, not the contents of a script it calls.
 
 Hooks in your own config, the managed file and plugins are unchanged, and so is the approval of `.mcp.json` servers. An older Namzu sharing the same home keeps the new records and ignores them.
+
+One approval covers one command: a different command under the same server name is asked about. A card shown in a running conversation starts on "Not now" and ignores approving keys for a moment, and a number key only moves to its row. Project skills found during a conversation and changed skill or agent files are asked about too. Desktop's trust dialog lists the tool servers a folder can start.

@@ -5,7 +5,6 @@
 
 Scheduled tasks: fixes for waiting runs, Run now, retries and permissions saved for later runs. Nothing stored is rewritten; new fields are ones an older Namzu ignores.
 
-- "Also in later runs" now allows the approved tool only. A file rule saved for reading or editing no longer covers the sibling tools, and an older Namzu running beside this one asks again instead of reading it broadly.
 - A waiting run takes one answer. A terminal answer is used only if the run still waits on exactly what was shown and nobody answered it first (Desktop, the scheduler or another terminal); otherwise nothing is saved or continued and you are told why.
 - A decline is recorded as yours, not as a rule's block. A wait that ends unanswered is said where it happens: notifications, the task card and the terminal, which also says when a waiting run will be declined.
 - Run now is written down before it is confirmed to you, is refused for a task that changed or whose folder settings changed, and no longer runs beside a waiting retry. A task edited before the run starts is not run, and its history says so. A task changed to run only by hand starts nothing that was already due.
