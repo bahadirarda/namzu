@@ -10153,10 +10153,11 @@ function AppBody({
 				)
 				const held = new Set([...current.connected, ...current.failed].map((item) => item.name))
 				const profile = ctx.configDebug?.selectedProfile?.name
-				const off = (
-					loadConfigWithProvenance({ cwd: ctx.cwd, ...(profile ? { profile } : {}) }).toolServers
-						?.off ?? []
-				).filter((name) => !held.has(name))
+				const off = [
+					...(loadConfigWithProvenance({ cwd: ctx.cwd, ...(profile ? { profile } : {}) })
+						.toolServers?.off ?? []),
+					...(session.pluginServersOff?.() ?? []),
+				].filter((name) => !held.has(name))
 				return { ...current, waiting, off }
 			} catch {
 				// The configuration loader reports unreadable project files.

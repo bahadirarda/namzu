@@ -2254,6 +2254,8 @@ export interface AgentSession {
 		readonly off: readonly string[]
 		readonly servers: McpServersConfig
 	}) => { readonly closed: readonly string[]; readonly restarted: readonly string[] }
+	/** The names of plugins' tool servers that are switched off; absent without plugins. */
+	readonly pluginServersOff?: () => readonly string[]
 	readonly mcpStatus?: () => {
 		readonly connected: readonly ConnectedMcpServer[]
 		readonly failed: readonly FailedMcpServer[]
@@ -9363,6 +9365,22 @@ export async function createAgentSession(
 			return mcp.failed
 		},
 		mcpStatus: () => mcp.current(),
+		...(pluginRuntime
+			? {
+					// Read from the switches as they are: a server off since the start was never held.
+					pluginServersOff: () => {
+						const switches = readMcpSwitches(resolveNamzuHome())
+						return pluginRuntime
+							.remoteServers()
+							.filter(
+								(server) =>
+									pluginRuntime.isInstalledOn(server.pluginId) &&
+									switches.isOff(...pluginSwitchOf(server)),
+							)
+							.map((server) => server.runtimeName)
+					},
+				}
+			: {}),
 		startApprovedProjectServer: (name, spec) => {
 			const additions = mcp.addServer?.(name, spec)
 			if (!additions?.length) return

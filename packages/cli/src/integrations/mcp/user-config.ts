@@ -232,10 +232,10 @@ export const MCP_NAME_RULE =
 const isLocalHost = (hostname: string): boolean =>
 	['localhost', '127.0.0.1', '[::1]'].includes(hostname)
 
-/** A query parameter whose name says its value is a secret: `api_key`, `accessToken`, `sig`. */
+/** A query parameter whose name says its value is a secret: `api_key`, `accesstoken`, `sig`. */
 function isCredentialParameter(name: string): boolean {
 	const words = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
-	return /(^|[_.-])(api_?key|key|token|secret|pass(word|wd)?|pwd|auth|authorization|credentials?|signature|sig)($|[_.-])/.test(
+	return /(^|[_.-])((access|auth|refresh|client|api|app|private)?(key|token|secret)|api_key|pass(word|wd)?|pwd|auth|authorization|credentials?|signature|sig)($|[_.-])/.test(
 		words,
 	)
 }

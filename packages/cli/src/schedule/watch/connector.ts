@@ -106,6 +106,12 @@ export function mcpWatchConnector(deps: McpWatchConnectorDependencies = {}): Wat
 					reason: `the tool server "${spec.server}" is unavailable: ${failed.reason}`,
 				}
 			}
+			// Switched off, removed or changed while it was being reached: nothing is subscribed.
+			const still = allowed()
+			if ('reason' in still) {
+				await connection.close().catch(() => {})
+				return { ok: false, reason: still.reason }
+			}
 			const watching = await connection.watchResource(spec.server, spec.uri, hooks)
 			if (!watching.ok) {
 				await connection.close().catch(() => {})

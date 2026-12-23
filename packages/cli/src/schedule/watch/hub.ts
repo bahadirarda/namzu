@@ -19,7 +19,7 @@ export interface WatchHandle {
 	stop(): Promise<void>
 	/**
 	 * Why this server may no longer be listened to (switched off, removed, changed), asked at every
-	 * sync and before each read; undefined while it may.
+	 * sync, before each read and after it; undefined while it may.
 	 */
 	refused?(): string | undefined
 }
@@ -277,8 +277,8 @@ export class WatchHub {
 				} catch {
 					text = null
 				}
-				// Dropped while the read was out: what it brought is not acted on.
-				if (entry.closed || entry.handle !== handle) return
+				// Dropped or no longer allowed while the read was out: what it brought is not acted on.
+				if (entry.closed || entry.handle !== handle || this.#drop(entry)) return
 				await this.#o.onEvent({
 					jobId: entry.jobId,
 					revision: entry.revision,

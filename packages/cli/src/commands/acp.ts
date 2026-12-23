@@ -2912,8 +2912,12 @@ export function createCliAcpRuntime(
 				// A try queued before a server was turned off or removed is not made.
 				for (const name of record.mcpRetries?.keys() ?? [])
 					if (!Object.hasOwn(config.mcpServers ?? {}, name)) record.mcpRetries?.delete(name)
-				if (builtFrom(config) === record.settingsStamp && !holdsRemovedServer(record, config))
+				if (builtFrom(config) === record.settingsStamp && !holdsRemovedServer(record, config)) {
+					// A plugin's server can be left closed with everything saved as it was: its switch and
+					// then its plugin turned off and on again between two messages.
+					record.session.syncPluginServers?.()
 					return
+				}
 			} catch {
 				// A config file that cannot be read just now leaves the conversation as it is.
 				return

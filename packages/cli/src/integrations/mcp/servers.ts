@@ -1724,6 +1724,9 @@ export function startMcpServers(
 				skills.dispose()
 				for (const listener of [...skillListeners]) listener()
 			}
+			// Its toolsets are closed first: that stops the watch that reconnects a dropped server,
+			// which would otherwise take the disconnect below for a drop and start this one again.
+			for (const entry of mine) void Promise.resolve(entry.close?.()).catch(() => {})
 			const { client } = own
 			if (client) {
 				const at = clients.indexOf(client)
