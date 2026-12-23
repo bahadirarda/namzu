@@ -13,6 +13,7 @@
 import {
 	clearStoredApiKey,
 	clearStoredGeminiApiKey,
+	openCredentialVault,
 	readStoredApiKey,
 	readStoredGeminiApiKey,
 	readStoredM365Credential,
@@ -47,6 +48,11 @@ export interface ProviderConnection {
 	canSaveKey: boolean
 	/** Namzu holds a pasted key that Remove would delete. */
 	hasSavedKey: boolean
+	/**
+	 * Only on a provider with a sign-in of its own (Claude, ChatGPT): whether Namzu holds one that can
+	 * be removed here. It can be held while something else, such as a key from the environment, is used.
+	 */
+	ownSignIn?: boolean
 	/** Plain next step for a provider that is signed in rather than keyed. */
 	help?: string
 	/** The WSL distribution whose Claude Code or Codex sign-in is in use (Windows only). */
@@ -161,6 +167,9 @@ export function connectionsFrom(
 				? wslDistroOfPath(found.source.path)
 				: undefined
 		const storedIn = found ? storedInForSource(found.source) : undefined
+		const kind =
+			id === 'anthropic' ? 'claude-sign-in' : id === 'codex' ? 'chatgpt-sign-in' : undefined
+		const held = kind ? openCredentialVault(home).where(kind) : null
 		rows.push({
 			id,
 			label: entry.label,
@@ -168,6 +177,7 @@ export function connectionsFrom(
 			...(how ? how : {}),
 			canSaveKey: entry.acceptsTypedCredential,
 			hasSavedKey,
+			...(kind ? { ownSignIn: held !== null && held.shared === null } : {}),
 			...(help ? { help } : {}),
 			...(fromWsl ? { fromWsl } : {}),
 			...(account ? { account } : {}),

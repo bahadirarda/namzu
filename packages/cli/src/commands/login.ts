@@ -894,6 +894,14 @@ export const providerSignInDrivers = {
 
 /** Providers whose own sign-in can be removed from a surface that owns no terminal. */
 export const providerSignOutDrivers: Readonly<Record<string, () => void>> = {
+	// What `/logout claude` and `/logout codex` remove: Namzu's own sign-in. One another program
+	// keeps, or Desktop's that a terminal in WSL shares, is not touched.
+	[SUBSCRIPTION_ID]: () => {
+		clearStoredSubscriptionCredential()
+	},
+	[DEVICE_ID]: () => {
+		clearStoredCodexCredential()
+	},
 	[M365_ID]: () => {
 		clearStoredM365Credential()
 	},

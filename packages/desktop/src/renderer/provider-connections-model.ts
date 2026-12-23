@@ -225,3 +225,40 @@ export function wslStoppedHint(row: ProviderConnectionView): string | undefined 
 	const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`
 	return `${tool} in WSL (${list}) may be signed in; start it and press Retry.`
 }
+
+/** What a row on another program's sign-in says about it: whose it is, and how to stop using it. */
+export function signInSourceNote(row: ProviderConnectionView): string | undefined {
+	if (row.state !== 'connected') return undefined
+	const owner =
+		row.how === 'claude-sign-in'
+			? 'Claude Code'
+			: row.how === 'codex-sign-in'
+				? 'Codex'
+				: row.how === 'gemini-sign-in'
+					? 'the Gemini command line tool'
+					: undefined
+	if (owner)
+		return `This sign-in belongs to ${owner}. Namzu never removes it: sign out there to stop using it.`
+	// Only a newer engine says whose a Namzu sign-in is.
+	return row.how === 'namzu-sign-in' && row.ownSignIn === false
+		? 'This is the sign-in of Namzu on Windows. Sign out there to remove it.'
+		: undefined
+}
+
+/** Said after a sign-out, from the row as it was read again: something else may have taken over. */
+export function signedOutWords(label: string, now: ProviderConnectionView | undefined): string {
+	if (now?.state !== 'connected') return `Signed out of ${label}.`
+	const by: Partial<Record<NonNullable<ProviderConnectionView['how']>, string>> = {
+		environment: `the key from ${now.envName ?? 'your computer’s settings'}`,
+		'saved-key': 'the key you saved',
+		'claude-sign-in': 'Claude Code’s sign-in',
+		'codex-sign-in': 'Codex’s sign-in',
+		'gemini-sign-in': 'the Gemini command line tool’s sign-in',
+		'namzu-sign-in': 'the sign-in of Namzu on Windows',
+		'opencode-key': 'a key from OpenCode',
+	}
+	const other = now.how ? by[now.how] : undefined
+	return other
+		? `Signed out of Namzu’s own sign-in. ${label} now uses ${other}.`
+		: `Signed out. ${label} is still connected on this computer.`
+}

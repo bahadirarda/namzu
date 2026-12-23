@@ -14,6 +14,8 @@ import {
 	keyProblem,
 	proxyCheckOutcome,
 	savedKeyIgnoredNote,
+	signInSourceNote,
+	signedOutWords,
 	storedInLine,
 	testOutcome,
 	unconnectedHint,
@@ -85,7 +87,12 @@ function ProviderRow({
 	const [editing, setEditing] = useState(false)
 	const [draft, setDraft] = useState('')
 	const [problem, setProblem] = useState<string>()
-	const [outcome, setOutcome] = useState<{ text: string; tone: 'good' | 'bad' | 'quiet' }>()
+	const [outcome, setOutcome] = useState<{
+		text?: string
+		/** Words about a sign-out are read off the row as it now is. */
+		signedOut?: boolean
+		tone: 'good' | 'bad' | 'quiet'
+	}>()
 	// A check showed the provider turns this key down: the row stops saying "Connected".
 	const [rejected, setRejected] = useState(false)
 	// Counts replaced sign-ins: what a check said about the one before is dropped.
@@ -168,6 +175,7 @@ function ProviderRow({
 					{proxy && row.canSignIn && !microsoft && (
 						<p className="models-row-help">{MICROSOFT_SIGN_IN_NOTE}</p>
 					)}
+					{signInSourceNote(row) && <p className="models-row-help">{signInSourceNote(row)}</p>}
 					{storedInLine(row) && (
 						<p className="models-row-help" data-testid="models-row-stored-in">
 							{storedInLine(row)}
@@ -248,18 +256,21 @@ function ProviderRow({
 							Check
 						</Button>
 					)}
-					{microsoft && (
+					{(microsoft || row.ownSignIn) && (
 						<Button
 							size="sm"
 							variant="outline"
 							disabled={anyBusy}
 							aria-label={`Sign out of ${row.label}`}
-							onClick={() =>
+							onClick={() => {
+								setOutcome(undefined)
 								void connections.signOut(row.id).then((done) => {
-									if (done)
-										setOutcome({ text: 'Signed out of Microsoft 365 Copilot.', tone: 'quiet' })
+									if (!done) return
+									replaced.current++
+									setRejected(false)
+									setOutcome({ signedOut: true, tone: 'quiet' })
 								})
-							}
+							}}
 						>
 							Sign out
 						</Button>
@@ -340,7 +351,7 @@ function ProviderRow({
 				</SettingsDialog>
 			)}
 			<output className="models-row-result" data-tone={outcome?.tone} aria-live="polite">
-				{outcome?.text}
+				{outcome?.signedOut ? signedOutWords(row.label, row) : outcome?.text}
 			</output>
 		</li>
 	)
