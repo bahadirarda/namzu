@@ -80,7 +80,6 @@ import { createSidebarListMotion } from './sidebar-motion.js'
 import { ProjectRowWithCard } from './sidebar-project-hover-card.js'
 import { conversationsAttention, hasVisibleBackgroundWork } from './sidebar-section-attention.js'
 import { SidebarSection } from './sidebar-section.js'
-import { SidebarResizeHandle } from './sidebar-width.js'
 import { useStatusMarks } from './status-marks.js'
 import { TerminalBadge, TerminalMark, terminalStatusText } from './terminal-pane.js'
 import { ThreadCard, type ThreadRowActions } from './thread-card.js'
@@ -969,7 +968,6 @@ export function Sidebar({
 				)}
 				{foot}
 			</aside>
-			<SidebarResizeHandle />
 		</>
 	)
 }

@@ -120,10 +120,7 @@ pre {
 	position: relative;
 	display: grid;
 	/* Open, the sidebar is the left region and the rail is not drawn; collapsed, the rail is. */
-	/* The sidebar's width is the person's (see sidebar-width.tsx), held back only so that a narrow
-	   window keeps 480px for the conversation. */
-	--sidebar-shown: min(var(--sidebar-width, 288px), max(240px, 100vw - 480px));
-	grid-template-columns: 0 var(--sidebar-shown) minmax(0, 1fr);
+	grid-template-columns: 0 288px minmax(0, 1fr);
 	grid-template-rows: minmax(0, 1fr);
 	height: 100%;
 	transition: grid-template-columns var(--dur-base) var(--ease-out);
@@ -135,7 +132,7 @@ pre {
 	grid-column: 2;
 	grid-row: 1;
 	position: relative;
-	width: var(--sidebar-shown);
+	width: 288px;
 	display: flex;
 	flex-direction: column;
 	min-height: 0;
@@ -147,22 +144,6 @@ pre {
 .app[data-sidebar-collapsed="true"] .sidebar:not(.open) {
 	opacity: 0;
 	visibility: hidden;
-}
-/* The seam the sidebar is resized by, centred on its right edge. */
-.pane-divider.sidebar-resize-handle {
-	position: relative;
-	z-index: var(--z-panel-raised);
-	grid-column: 3;
-	grid-row: 1;
-	justify-self: start;
-	-webkit-app-region: no-drag;
-}
-.app[data-sidebar-collapsed="true"] .sidebar-resize-handle {
-	display: none;
-}
-/* The edge follows the pointer at once, not a transition behind it. */
-:root[data-pane-dragging] .app {
-	transition: none;
 }
 /* The toast viewport is a child of the pane too, and a notice from this page has to show. */
 .workspace[data-page="customize"] > :not(.customize-page, .toast-viewport) {
@@ -1383,7 +1364,7 @@ pre {
 		/* The overlay starts under the header band, so the band's menu, toggle, back, forward and title
 		   stay in sight and in reach while it is open. */
 		inset: var(--frame-header-height) auto 0 var(--frame-rail-width);
-		width: min(var(--sidebar-width, 288px), calc(100vw - 64px));
+		width: min(288px, calc(100vw - 64px));
 		z-index: var(--z-nav);
 		visibility: hidden;
 		transform: translateX(-100%);
@@ -1397,18 +1378,6 @@ pre {
 	/* The overlay opens beside the rail, which stays drawn here, so the foot would repeat it. */
 	.sidebar-foot {
 		display: none;
-	}
-	/* The seam follows the open drawer's edge; a closed drawer has none. */
-	.sidebar-resize-handle {
-		display: none;
-	}
-	.sidebar.open + .pane-divider.sidebar-resize-handle {
-		display: block;
-		position: absolute;
-		grid-column: 1 / -1;
-		inset: var(--frame-header-height) auto 0
-			calc(var(--frame-rail-width) + min(var(--sidebar-width, 288px), 100vw - 64px));
-		z-index: calc(var(--z-nav) + 1);
 	}
 	.sidebar-close,
 	.sidebar-open-control {
