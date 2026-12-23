@@ -13562,6 +13562,10 @@ export function App({
 												readListing(
 													id,
 													api.projectFileIndex?.(id) ?? Promise.reject(new Error('no file list')),
+												).then((found) =>
+													// A folder is named by its place on this computer, which a sandbox
+													// with no host files does not have.
+													project?.noHostFiles ? { ...found, folders: [] } : found,
 												)
 										: undefined
 								}

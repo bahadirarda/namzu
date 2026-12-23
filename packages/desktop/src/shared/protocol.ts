@@ -452,6 +452,11 @@ export interface ProjectView {
 	 * did not say, so the composer keeps offering both. An empty list: it closes both.
 	 */
 	permissionModes?: ('bypass' | 'classify')[]
+	/**
+	 * The project's sandbox holds no files of this computer, so nothing that names one by its
+	 * place here is offered: "@" lists no folders there.
+	 */
+	noHostFiles?: true
 	/** App-created ordinary chat context, not a user project or Pal workspace. */
 	isChat?: boolean
 	/** The chat's own temporary folder (one per chat), as opposed to the shared folder older chats use. */

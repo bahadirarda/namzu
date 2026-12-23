@@ -5572,6 +5572,8 @@ export class Operator {
 		// The review modes the engine lets this project use: the composer offers no others.
 		const permissionModes = client.promptPermissionModes?.()
 		if (permissionModes) view.permissionModes = [...permissionModes]
+		if (client.noHostFiles) view.noHostFiles = true
+		else delete view.noHostFiles
 	}
 	private project(id: unknown): Project {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
