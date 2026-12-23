@@ -1783,7 +1783,7 @@ export function createCliAcpRuntime(
 				askEveryCall: request.screenConsent === true,
 				...(request.reason ? { reason: request.reason } : {}),
 				computer: (call) =>
-					record.session.describeComputerUseCall?.(call.name, call.input) ??
+					record.session.describeComputerUseCall?.(call.name, call.input, request.signal) ??
 					Promise.resolve(undefined),
 				settingChange: (call) =>
 					call.name === SET_SETTING_TOOL
@@ -3369,7 +3369,7 @@ export function createCliAcpRuntime(
 							askEveryCall: request.screenConsent === true,
 							...(request.reason ? { reason: request.reason } : {}),
 							computer: (call) =>
-								record.session.describeComputerUseCall?.(call.name, call.input) ??
+								record.session.describeComputerUseCall?.(call.name, call.input, request.signal) ??
 								Promise.resolve(undefined),
 							settingChange: (call) =>
 								call.name === SET_SETTING_TOOL
@@ -3919,7 +3919,7 @@ export function createCliAcpRuntime(
 								askEveryCall: request.screenConsent === true,
 								...(request.reason ? { reason: request.reason } : {}),
 								computer: (call) =>
-									record.session.describeComputerUseCall?.(call.name, call.input) ??
+									record.session.describeComputerUseCall?.(call.name, call.input, request.signal) ??
 									Promise.resolve(undefined),
 								settingChange: (call) =>
 									call.name === SET_SETTING_TOOL

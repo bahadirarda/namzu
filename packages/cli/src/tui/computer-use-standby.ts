@@ -6,7 +6,8 @@
  * expected to have (`planComputerUseHost`) and stays the same for the whole conversation, so the
  * request's beginning does not change once the helper is up. The first call that needs the computer
  * starts it, once, and waits; what only the start can tell (a missing permission, an action this
- * computer lacks, why it could not start) is said in that call's result.
+ * computer lacks, why it could not start) is said in that call's result. A start that no call waits
+ * for any more is given up.
  */
 
 import type { ComputerUseHost, ComputerUseTool, ToolDefinition, ToolResult } from '@namzu/sdk'
@@ -20,6 +21,9 @@ export const SHOW_START_AFTER_MS = 1_000
  * helper, which takes longer than an ordinary call is given.
  */
 const STARTING_CALL_TIMEOUT_MS = 600_000
+
+/** What an ordinary call is given (the executor's default), once the helper is up. */
+const STARTED_CALL_TIMEOUT_MS = 120_000
 
 export interface StartedComputer {
 	readonly tool: ComputerUseTool
@@ -48,6 +52,8 @@ export interface ComputerUseStandby {
 	offered(): boolean
 	/** A turn begins; its signal also ends the wait of a review that needs the helper. */
 	turnStarted(signal: AbortSignal | undefined): void
+	/** The tool as one review reads it: its application lookup stops waiting when `signal` aborts. */
+	lookingUp(signal: AbortSignal | undefined): ComputerUseTool
 	/** Gives a listed copy of the tool the time a first start may take. */
 	listed<T extends ToolDefinition>(tool: T): T
 }
@@ -87,7 +93,33 @@ function withNote(result: ToolResult, note: string): ToolResult {
 	}
 }
 
-/** The wait for `work`, given up when `signal` aborts. The work itself goes on. */
+/**
+ * One action of a call that was given the time of a start: the action itself keeps the time an
+ * ordinary call has, and is told to stop when that is over.
+ */
+async function withActionDeadline(
+	tool: ComputerUseTool,
+	input: Parameters<ComputerUseTool['execute']>[0],
+	context: Parameters<ComputerUseTool['execute']>[1],
+): Promise<ToolResult> {
+	const deadline = new AbortController()
+	const message = `Tool "${tool.name}" timed out after ${STARTED_CALL_TIMEOUT_MS}ms and was abandoned. It may still be running.`
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const expired = new Promise<ToolResult>((resolve) => {
+		timer = setTimeout(() => {
+			deadline.abort(new Error(message))
+			resolve({ success: false, output: '', error: message })
+		}, STARTED_CALL_TIMEOUT_MS)
+	})
+	try {
+		const abortSignal = AbortSignal.any([context.abortSignal, deadline.signal])
+		return await Promise.race([tool.execute(input, { ...context, abortSignal }), expired])
+	} finally {
+		clearTimeout(timer)
+	}
+}
+
+/** The wait for `work`, given up when `signal` aborts. */
 async function untilAborted(work: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
 	if (!signal) return work
 	signal.throwIfAborted()
@@ -118,8 +150,8 @@ export function createComputerUseStandby(options: ComputerUseStandbyOptions): Co
 
 	/** Starts the helper if nothing has, and waits for it. Never starts it while the switch is off. */
 	const start = async (signal: AbortSignal | undefined): Promise<StartedComputer | undefined> => {
-		const running = started()
-		if (running) return running
+		// A host that is up is used only while the switch reads on.
+		if (live.state === 'ready') return live.ready() ? options.started() : undefined
 		signal?.throwIfAborted()
 		if (waiting++ === 0)
 			timer = setTimeout(() => {
@@ -137,9 +169,13 @@ export function createComputerUseStandby(options: ComputerUseStandbyOptions): Co
 					shown = false
 					options.onWaiting?.(false)
 				}
+				// The last call waiting stopped: nothing is left to start the helper for.
+				if (signal?.aborted) live.cancel()
 			}
 		}
-		const real = started()
+		// The switch may have changed while it started.
+		if (live.ready()) await live.refresh()
+		const real = live.ready() ? options.started() : undefined
 		if (live.wanted() && (!real || !options.hasControl(real.host.capabilities))) answering = true
 		return real
 	}
@@ -157,10 +193,18 @@ export function createComputerUseStandby(options: ComputerUseStandbyOptions): Co
 
 	const tool: ComputerUseTool = {
 		...planned,
+		// What the host will see is not known before it is up, so every call is taken to share the screen.
+		capturesScreen: (input) => {
+			const real = live.ready() ? options.started() : undefined
+			return real ? real.tool.capturesScreen?.(input) === true : true
+		},
 		execute: async (input, context) => {
+			const cold = live.state !== 'ready'
 			const real = await start(context.abortSignal)
 			if (!real) return refused()
-			const result = await real.tool.execute(input, context)
+			const result = cold
+				? await withActionDeadline(real.tool, input, context)
+				: await real.tool.execute(input, context)
 			if (told) return result
 			told = true
 			const note = startNote(planned, real)
@@ -195,6 +239,14 @@ export function createComputerUseStandby(options: ComputerUseStandbyOptions): Co
 		turnStarted(signal) {
 			answering = false
 			turnSignal = signal
+		},
+		lookingUp(signal) {
+			if (!signal) return tool
+			const either = () => (turnSignal ? AbortSignal.any([turnSignal, signal]) : signal)
+			return {
+				...tool,
+				appsOf: async (input) => (await start(either()))?.tool.appsOf(input) ?? [],
+			}
 		},
 		listed(copy) {
 			if (!listed.has(copy)) {

@@ -11,6 +11,7 @@
  *   needs it (`computer-use-standby.ts`). Either way it starts exactly once.
  * - `ready()` is read for every request. It is false the moment the setting is off, so the tool
  *   leaves the next request even in the middle of a turn that was already running.
+ * - `cancel()` gives up a start nobody waits for any more; the next `refresh()` may start again.
  * - A host that does not start stays suspended with its reason and is not retried while the
  *   setting stays on. Turning it off and on again tries once more. The model is told why.
  * - A setting that cannot be read counts as off.
@@ -28,6 +29,8 @@ export interface ComputerUseLive {
 	readonly failure: Error | undefined
 	/** Follow the setting; starts the host unless `needsHost` says not to. Never throws. */
 	refresh(needsHost?: () => Promise<boolean>): Promise<void>
+	/** Give up a start in progress: its signal aborts, and it counts neither as ready nor failed. */
+	cancel(): void
 	/**
 	 * The setting was just written with this value. It takes effect at once, and the next
 	 * `refresh()` skips reading the file. The file stays the source of truth after that.
@@ -38,8 +41,8 @@ export interface ComputerUseLive {
 export interface ComputerUseLiveOptions {
 	/** The setting as the files and the managed layer say it now. */
 	readonly read: () => boolean
-	/** Start the host. Throws when it cannot start. */
-	readonly start: () => Promise<void>
+	/** Start the host. Throws when it cannot start, or when `signal` aborted and it gave up. */
+	readonly start: (signal: AbortSignal) => Promise<void>
 }
 
 export function createComputerUseLive(options: ComputerUseLiveOptions): ComputerUseLive {
@@ -48,19 +51,27 @@ export function createComputerUseLive(options: ComputerUseLiveOptions): Computer
 	let wanted = false
 	let reported = false
 	let starting: Promise<void> | undefined
+	/** The start in progress; a cancelled one is no longer it and changes nothing. */
+	let active: AbortController | undefined
 
 	const begin = (): Promise<void> => {
 		state = 'starting'
 		failure = undefined
+		const controller = new AbortController()
+		active = controller
 		const run = (async () => {
 			try {
-				await options.start()
-				state = 'ready'
+				await options.start(controller.signal)
+				if (active === controller) state = 'ready'
 			} catch (error) {
+				if (active !== controller) return
 				failure = error instanceof Error ? error : new Error(String(error))
 				state = 'failed'
 			} finally {
-				starting = undefined
+				if (active === controller) {
+					active = undefined
+					starting = undefined
+				}
 			}
 		})()
 		starting = run
@@ -102,6 +113,14 @@ export function createComputerUseLive(options: ComputerUseLiveOptions): Computer
 			if (needsHost && (!(await needsHost()) || !wanted)) return
 			if (state === 'idle') await begin()
 			else if (starting) await starting
+		},
+		cancel() {
+			const controller = active
+			if (!controller) return
+			active = undefined
+			starting = undefined
+			state = 'idle'
+			controller.abort(new DOMException('The computer helper start was given up.', 'AbortError'))
 		},
 		notify(value) {
 			wanted = value
