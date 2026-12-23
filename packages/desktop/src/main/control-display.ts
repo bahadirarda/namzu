@@ -142,10 +142,10 @@ export class ControlDisplay {
 		if (next !== undefined && !all.shared.includes(all.view)) return all.numbers.get(next)
 	}
 
-	/** The person turned the other screens off: only the large one stays shared. */
-	onlyViewed() {
+	/** The person turned the other screens off: only the screen of this number stays shared. */
+	only(number: number) {
 		const all = this.selection?.all
-		if (!all) return
+		if (!all || !this.show(number)) return
 		all.shared = [all.view]
 		all.queue.length = 0
 	}

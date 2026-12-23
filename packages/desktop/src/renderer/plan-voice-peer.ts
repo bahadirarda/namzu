@@ -351,19 +351,14 @@ function packetCaptures(event: unknown): number[] {
 	})
 }
 
-/** The size the live picture is sent at, when this session makes it smaller. */
-function liveSize(full: PictureSize): PictureSize | undefined {
-	const scale = liveScale(full.width, full.height)
-	return scale > 1 ? { width: full.width / scale, height: full.height / scale } : undefined
-}
-
 /** Whether a sent frame has one of the two sizes this session sends: the captured one, or the live
- * one, which the encoder rounds. */
-function knownSize(sent: PictureSize, full: PictureSize): boolean {
+ * one, made smaller by `scale` and rounded by the encoder. */
+function knownSize(sent: PictureSize, full: PictureSize, scale: number): boolean {
 	if (sent.width === full.width && sent.height === full.height) return true
-	const live = liveSize(full)
 	return (
-		!!live && Math.abs(sent.width - live.width) <= 2 && Math.abs(sent.height - live.height) <= 2
+		scale > 1 &&
+		Math.abs(sent.width - full.width / scale) <= 2 &&
+		Math.abs(sent.height - full.height / scale) <= 2
 	)
 }
 
@@ -437,13 +432,14 @@ function idleStage(
 function initialPicture(
 	track: MediaStreamTrack,
 	sent: PictureBinding['sent'],
+	scaleOf: (picture: PictureSize) => number,
 ): Pick<PictureBinding, 'expected' | 'recovery' | 'capturedAfter'> | undefined {
 	try {
 		const { width = 0, height = 0 } = track.getSettings()
 		if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1)
 			return
 		const expected = { width, height }
-		if (knownSize(sent, expected)) return { expected }
+		if (knownSize(sent, expected, scaleOf(expected))) return { expected }
 		if (
 			sent.width < width &&
 			sent.height < height &&
@@ -542,6 +538,8 @@ export class PlanVoicePeer {
 	private sharpen?: (track: MediaStreamTrack) => ScreenVideoDetail
 	/** The picture changed its size while the connection was still opening. */
 	private reshapedEarly = false
+	/** Counts the pictures bound again, so that only the latest one is waited for. */
+	private pictureBindings = 0
 
 	constructor(private readonly options: PlanVoiceOptions) {
 		this.screen = options.screen
@@ -1179,12 +1177,15 @@ export class PlanVoicePeer {
 		transceiver: RTCRtpTransceiver,
 		video: MediaStreamTrack,
 		mic: MediaStreamTrack,
+		/** Given where a picture that changed is bound again: false once a later change took over. */
+		current?: () => boolean,
 	) {
 		const sender = transceiver.sender
 		const live = !this.screenOnly && !!this.options.screenFlow
 		let first: PictureBinding['sent'] | undefined
 		let latest: PictureBinding['sent'] | undefined
 		let sampledAt = 0
+		let watching = false
 		while (!this.closed) {
 			let report: RTCStatsReport
 			const checkedAt = performance.now()
@@ -1193,7 +1194,7 @@ export class PlanVoicePeer {
 			} catch {
 				throw pictureUnavailable()
 			}
-			if (this.closed) return
+			if (this.closed || current?.() === false) return
 			this.requireScreenReady(video, mic)
 			const sent = sentPicture(report)
 			if (live) {
@@ -1220,12 +1221,13 @@ export class PlanVoicePeer {
 			}
 			if (live ? sent && sent.framesSent >= 2 : sentVideoEdge(report)) {
 				// A smaller frame still permits speech, but not pixel-based actions.
-				if (live && sent) {
+				if (live && sent && !watching) {
+					watching = true
 					this.screenHealth('pictureFlow')
 					if (this.closed) return
 					this.watchFrames(transceiver, sent)
 				}
-				const initial = sent && initialPicture(video, sent)
+				const initial = sent && initialPicture(video, sent, (picture) => this.pictureScale(picture))
 				if (sent && initial) {
 					const binding = {
 						video: transceiver,
@@ -1239,16 +1241,19 @@ export class PlanVoicePeer {
 					}
 					binding.record.note(Date.now(), sent.width, sent.height, sent.framesSent)
 					if (this.samePictureSource(binding)) this.picture = binding
+					return
 				}
-				return
+				// After a change of shape the reports can still be of the picture before it: one of the
+				// new picture is waited for.
+				if (!current) return
 			}
 			await new Promise<void>((resolve) => {
 				const resume = () => {
 					clearTimeout(timer)
-					this.cancelPictureWait = undefined
+					if (this.cancelPictureWait === resume) this.cancelPictureWait = undefined
 					resolve()
 				}
-				const timer = setTimeout(resume, PICTURE_STATS_INTERVAL_MS)
+				const timer = setTimeout(resume, current ? PICTURE_CHECK_MS : PICTURE_STATS_INTERVAL_MS)
 				this.cancelPictureWait = resume
 			})
 		}
@@ -1532,20 +1537,21 @@ export class PlanVoicePeer {
 				if (this.picture !== binding) return
 				clearTimeout(this.pictureCheck)
 				const previous = binding.sent
+				const scale = this.pictureScale(binding.expected)
 				const reachingFull =
 					recovery &&
 					!recovery.primed &&
 					sent &&
-					!knownSize(previous, binding.expected) &&
-					knownSize(sent, binding.expected) &&
+					!knownSize(previous, binding.expected, scale) &&
+					knownSize(sent, binding.expected, scale) &&
 					sent.framesSent > previous.framesSent
 				// This session's own change between the live picture and the sharper one. The
 				// record keeps which size each picture had.
 				const rescaled =
 					!!sent &&
 					(sent.width !== previous.width || sent.height !== previous.height) &&
-					knownSize(previous, binding.expected) &&
-					knownSize(sent, binding.expected)
+					knownSize(previous, binding.expected, scale) &&
+					knownSize(sent, binding.expected, scale)
 				if (!sent) {
 					// One report without the video says nothing about the source. The same one can
 					// show a new baseline and a later frame; a changed one fails the checks below.
@@ -1579,7 +1585,7 @@ export class PlanVoicePeer {
 				if (timedOut) this.suspendPicture()
 				else if (recovery && recovery === binding.recovery) {
 					// Establish a baseline after recovery, then require a later sent frame.
-					if (!recovery.primed && knownSize(sent, binding.expected)) {
+					if (!recovery.primed && knownSize(sent, binding.expected, scale)) {
 						recovery.primed = true
 						binding.capturedAfter = Math.max(binding.capturedAfter ?? 0, Date.now())
 					} else if (recovery.primed && sent.framesSent > previous.framesSent)
@@ -1643,6 +1649,8 @@ export class PlanVoicePeer {
 		}
 		this.discardPicture(true)
 		clearInterval(this.frameCheck)
+		// A wait for the picture before this one is over.
+		this.pictureBindings++
 		this.detail?.close()
 		if (video.sender.getParameters && video.sender.setParameters) {
 			try {
@@ -1670,8 +1678,10 @@ export class PlanVoicePeer {
 		if (this.closed || !mic) return
 		this.detail = this.sharpen?.(track)
 		this.detail?.start()
-		void this.waitForPicture(video, track, mic).then(
-			() => this.picture && this.schedulePictureCheck(this.picture),
+		const binding = ++this.pictureBindings
+		const latest = () => binding === this.pictureBindings
+		void this.waitForPicture(video, track, mic, latest).then(
+			() => latest() && this.picture && this.schedulePictureCheck(this.picture),
 			() => undefined,
 		)
 	}

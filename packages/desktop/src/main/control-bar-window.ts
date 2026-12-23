@@ -51,7 +51,7 @@ import {
 	unverifiedVoiceCauses,
 } from './control-session.js'
 import { EscapeStop } from './escape-stop.js'
-import { LiveBoard } from './live-board.js'
+import { LiveBoards } from './live-board.js'
 import { LiveRecap } from './live-recap.js'
 import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { LiveScreenSession, isNamedNavigation } from './live-screen-session.js'
@@ -519,11 +519,11 @@ export class ControlBar {
 	private panel?: Panel
 	private readonly ink = new ControlInk()
 	/** What the live voice model writes on the screen. It stays until the model or the person clears it. */
-	private readonly board = new LiveBoard(
+	private readonly board = new LiveBoards([
 		(change) => this.panel?.shared?.drawingChanged(change),
 		// A panel the person tidies away is this app's own, not what the session works on.
 		(down) => this.panel?.person?.ownPress(down),
-	)
+	])
 	private readonly pointer = new ControlPointer()
 	private readonly url: string
 	/** Words not yet sent, by project, so that closing the bar loses none. Kept in memory only. */
@@ -2142,7 +2142,7 @@ export class ControlBar {
 				if (!visible() || p.shared !== shared) return
 				const control = display.controlPoint(at)
 				const shown = control && display.pointerPoint(control)
-				return shown && this.board.press(shown, plain)
+				return shown && this.board.press(drawnOn().id, shown, plain)
 			},
 			failed: (reason, resetsAt) => {
 				if (p.shared !== shared) return
@@ -2716,9 +2716,12 @@ export class ControlBar {
 		const shared = p.shared
 		// Also while a connection is being replaced: the picture and what it shows outlive it.
 		if (!display || p.window.isDestroyed() || !display.screens?.includes(number)) return false
-		if (display.viewed === number && !only) return true
+		if (display.viewed === number && !only && !p.view) return true
 		p.view?.done(false)
 		shared?.screenChanging()
+		// The others are out from now on, whatever the picture does next.
+		if (only) display.only(number)
+		const ends = this.voiceEnds
 		const request = ++this.viewRequests
 		const shown = await new Promise<boolean>((resolve) => {
 			const done = (value: boolean) => {
@@ -2738,9 +2741,12 @@ export class ControlBar {
 				...(only ? { only } : {}),
 			})
 		})
-		if (shown && p.display === display) {
-			display.show(number)
-			if (only) display.onlyViewed()
+		if (p.display === display) {
+			if (shown) display.show(number)
+			// A share that could not be narrowed stops. Where a later change replaced this one, the page
+			// had already stopped the other captures.
+			else if (only && request === this.viewRequests && ends === this.voiceEnds)
+				this.interruptVoice()
 		}
 		if (this.panel === p) {
 			// A later change that is still under way says when its own picture counts.

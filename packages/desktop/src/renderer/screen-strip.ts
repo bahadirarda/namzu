@@ -1,7 +1,7 @@
 /**
  * The picture of a share with several screens: one screen large, at the size it would be sent alone,
- * and a small picture of every screen with its number, below the large one, or to its right where
- * the large one is taller than it is wide.
+ * and a small picture of every screen with its number, to the right of the large one, or below it
+ * where the large one is taller than it is wide.
  *
  * The large screen is at the top left, so a place in it has the same coordinates as when it is sent
  * alone. A small picture goes out only from a frame that was taken while no application on the
@@ -42,7 +42,10 @@ export interface ScreenComposite {
 	area(): Size
 	/** What a sent picture of this size holds of the large screen. */
 	measure(sent: Size): Size & { readonly whole: Size }
-	/** Sends the screen of this number large; `only` stops the others. False where it cannot. */
+	/**
+	 * Sends the screen of this number large. False where it cannot, or a later call took over.
+	 * `only` stops the others at once, whether or not a picture of the screen follows.
+	 */
 	view(number: number, only?: boolean): Promise<boolean>
 	/** The screens in the picture. */
 	numbers(): number[]
@@ -80,7 +83,8 @@ const even = (value: number) => Math.max(2, value - (value % 2))
 export function stripCell(large: Size, count: number): number {
 	if (count < 2) return 0
 	const sent = Math.round(CELL * liveScale(large.width, large.height))
-	return even(Math.min(sent, Math.floor(Math.max(large.width, large.height) / count)))
+	// The strip runs along the short edge: every cell fits on it.
+	return even(Math.min(sent, Math.floor(Math.min(large.width, large.height) / count)))
 }
 
 /** Resolves once the first picture has been written, so that its size can be read. */
@@ -91,6 +95,10 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 	const strip = new OffscreenCanvas(2, 2)
 	let sources: Source[] = []
 	let active: Source
+	/** The screen the latest change that succeeded showed, which a failed one goes back to. */
+	let shown: Source
+	/** Counts the changes of the large screen: only the latest one says how it ended. */
+	let turn = 0
 	let over = false
 	let shape = { width: 2, height: 2, whole: { width: 2, height: 2 } }
 	let cell = 0
@@ -126,9 +134,9 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 
 	const drawStrip = () => {
 		stale = false
-		const portrait = shape.height > shape.width
-		strip.width = portrait ? Math.max(2, cell) : shape.whole.width
-		strip.height = portrait ? shape.whole.height : Math.max(2, cell)
+		const column = shape.height <= shape.width
+		strip.width = column ? Math.max(2, cell) : shape.whole.width
+		strip.height = column ? shape.whole.height : Math.max(2, cell)
 		const paint = strip.getContext('2d')
 		if (!paint || !cell) return
 		paint.fillStyle = '#111'
@@ -138,8 +146,8 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 		const text = Math.max(10, Math.round(box * 0.24))
 		const ordered = [...sources].sort((a, b) => a.number - b.number)
 		for (const [at, source] of ordered.entries()) {
-			const x = (portrait ? 0 : at * cell) + gap / 2
-			const y = (portrait ? at * cell : 0) + gap / 2
+			const x = (column ? 0 : at * cell) + gap / 2
+			const y = (column ? at * cell : 0) + gap / 2
 			paint.fillStyle = '#444'
 			let [left, top, width, height] = [x, y, box, box]
 			const thumb = source.thumb
@@ -168,10 +176,10 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 	const draw = (frame: VideoFrame) => {
 		const large = { width: even(frame.displayWidth), height: even(frame.displayHeight) }
 		const next = stripCell(large, sources.length)
-		const portrait = large.height > large.width
+		const column = large.height <= large.width
 		const whole = {
-			width: large.width + (portrait ? next : 0),
-			height: large.height + (portrait ? 0 : next),
+			width: large.width + (column ? next : 0),
+			height: large.height + (column ? 0 : next),
 		}
 		const reshaped =
 			large.width !== shape.width ||
@@ -190,7 +198,7 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 		// A reader that has not taken the last picture yet is not given another.
 		if (paint && (writer.desiredSize ?? 1) > 0) {
 			paint.drawImage(frame, 0, 0, large.width, large.height)
-			if (cell) paint.drawImage(strip, portrait ? large.width : 0, portrait ? 0 : large.height)
+			if (cell) paint.drawImage(strip, column ? large.width : 0, column ? 0 : large.height)
 			sent = Math.max(frame.timestamp, sent + 1)
 			const out = new VideoFrame(canvas, { timestamp: sent })
 			void writer.write(out).catch(() => out.close())
@@ -287,6 +295,7 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 		const first = sources[0]
 		if (!first) throw new Error('No screen to put into the picture.')
 		active = first
+		shown = first
 		// The captures take their sizes before the first picture is read.
 		await Promise.all(
 			sources.map((source) => options.rate(source.number, source.stream, source === active)),
@@ -325,25 +334,25 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 		view: async (number, only = false) => {
 			const chosen = sources.find((one) => one.number === number)
 			if (over || !chosen) return false
-			const before = active
-			if (chosen !== before) {
-				if (sources.includes(before)) options.rate(before.number, before.stream, false)
-				active = chosen
-				options.rate(chosen.number, chosen.stream, true)
+			const mine = ++turn
+			const show = (source: Source) => {
+				if (source === active) return
+				if (sources.includes(active)) options.rate(active.number, active.stream, false)
+				active = source
+				options.rate(source.number, source.stream, true)
 				stale = true
 			}
-			if (!(await next())) {
-				if (chosen !== before && sources.includes(before)) {
-					options.rate(chosen.number, chosen.stream, false)
-					active = before
-					options.rate(before.number, before.stream, true)
-					stale = true
-				}
+			show(chosen)
+			// The others stop before anything more is drawn, also where no new picture follows.
+			if (only) for (const source of sources.filter((one) => one !== chosen)) drop(source)
+			const drawn = await next()
+			// A later change has taken over: it says what is shown, and only it goes back.
+			if (over || mine !== turn) return false
+			if (!drawn && !only) {
+				if (sources.includes(shown)) show(shown)
 				return false
 			}
-			if (only) {
-				for (const source of sources.filter((one) => one !== active)) drop(source)
-			}
+			shown = chosen
 			return true
 		},
 	}

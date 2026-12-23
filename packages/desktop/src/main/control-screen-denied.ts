@@ -7,7 +7,8 @@
  *
  * The list is held and read again only when a file it comes from changes, so a share asks the
  * engine for nothing while nothing changed. While no application is known to be on it the screen is
- * never held back, whatever becomes of the reading.
+ * not held back, whatever becomes of a later reading; a list that was never read and cannot be holds
+ * it back until it is, since it may name what is showing.
  */
 
 import { type FSWatcher, readdirSync, statSync, watch } from 'node:fs'
@@ -123,6 +124,11 @@ export class ControlScreenDenied {
 			else await read
 		}
 		const names = this.names
+		// Never read, and reading it failed: there may be a list, and no screen is known to be free of it.
+		if (!names && this.failed) {
+			this.open = false
+			return { listed: true, unknown: true }
+		}
 		this.open = !names?.length
 		if (!names?.length) return { listed: false }
 		// A list that cannot be read again may lack what was added since.
@@ -216,10 +222,12 @@ export class ControlScreenDenied {
 		this.later()
 	}
 
-	/** Tried again after a while, for as long as the share lasts. */
+	/**
+	 * Tried again after a while, for as long as the share lasts. Also set where the read failed before
+	 * the display of a share was chosen: `changed` reads only during a share.
+	 */
 	private later(): void {
 		clearTimeout(this.retry)
-		if (!this.options.sharing()) return
 		const wait = RETRY_MS[Math.min(this.retries++, RETRY_MS.length - 1)]
 		this.retry = setTimeout(() => this.changed(), wait)
 	}

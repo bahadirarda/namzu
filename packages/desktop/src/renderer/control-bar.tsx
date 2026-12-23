@@ -480,10 +480,16 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		if (!askScreens) return
 		answeredScreens.current = choice
 		api.chooseScreens?.(choice)
+		// The microphone as it is now: it may have been muted while the question was up.
+		const keepMuted = askScreens.fromOffer ? muted : askScreens.keepMuted
 		// Voice without the screen may be on from the key: the share takes its place.
 		if (askScreens.fromOffer) voice.cancel()
-		startVoice('plan', true, askScreens.keepMuted, askScreens.fromOffer)
+		startVoice('plan', true, keepMuted, askScreens.fromOffer)
 	}
+	// Asked over a voice that has ended since: a choice there must not start another.
+	useEffect(() => {
+		if (askScreens?.fromOffer && !dictating) setAskScreens(undefined)
+	}, [askScreens, dictating])
 	useEffect(() => {
 		if (!continuous) setChooseVoice(false)
 	}, [continuous])

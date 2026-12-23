@@ -1157,3 +1157,69 @@ function closeIn(size: { readonly width: number; readonly height: number }): Rec
 	const from = (room: number) => Math.max(0, Math.min(CONTROL_INSET, room - CONTROL_SIZE))
 	return { x: from(size.width), y: from(size.height), width: side, height: side }
 }
+
+/**
+ * One board for each display, so that drawing on one leaves what is on the others. A drawing with the
+ * name of one on another display takes its place. What names no display is done on every board.
+ */
+export class LiveBoards {
+	private readonly boards = new Map<number, LiveBoard>()
+
+	constructor(private readonly events: ConstructorParameters<typeof LiveBoard> = []) {}
+
+	get drawn(): boolean {
+		return [...this.boards.values()].some((board) => board.drawn)
+	}
+
+	private on(display: Display): LiveBoard {
+		let board = this.boards.get(display.id)
+		if (!board) {
+			board = new LiveBoard(...this.events)
+			this.boards.set(display.id, board)
+		}
+		return board
+	}
+
+	draw(...args: Parameters<LiveBoard['draw']>): Promise<boolean> {
+		const [display, drawing, , current, takes] = args
+		if (current?.() === false) return Promise.resolve(false)
+		const board = this.on(display)
+		for (const other of this.boards.values()) {
+			if (other === board) continue
+			if (drawing.id !== undefined) other.remove(drawing.id)
+			if (takes !== undefined) other.remove(takes)
+		}
+		return board.draw(...args)
+	}
+
+	async ink(...args: Parameters<LiveBoard['ink']>): Promise<boolean> {
+		const [display, ops, current] = args
+		// What is taken back is taken from where it is, whichever display is shown now.
+		if (!ops.length || !ops.every((op) => op.kind === 'drop')) return this.on(display).ink(...args)
+		const done = await Promise.all(
+			[...this.boards.values()].map((board) => board.ink(display, ops, current)),
+		)
+		return done.every(Boolean)
+	}
+
+	/** A click of the model's on the display it looks at. */
+	press(display: number | undefined, ...args: Parameters<LiveBoard['press']>) {
+		return display === undefined ? undefined : this.boards.get(display)?.press(...args)
+	}
+
+	remove(key: string): void {
+		for (const board of this.boards.values()) board.remove(key)
+	}
+
+	stopInk(): void {
+		for (const board of this.boards.values()) board.stopInk()
+	}
+
+	clear(...args: Parameters<LiveBoard['clear']>): void {
+		for (const board of this.boards.values()) board.clear(...args)
+	}
+
+	point(): void {
+		for (const board of this.boards.values()) board.point()
+	}
+}
