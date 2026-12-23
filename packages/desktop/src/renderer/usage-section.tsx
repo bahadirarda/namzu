@@ -1,170 +1,406 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { LimitsUnavailableReason } from '../shared/limits-protocol.js'
+import {
+	ChevronDownIcon,
+	ChevronUpIcon,
+	ClockIcon,
+	CloudIcon,
+	ProviderIcons,
+	RefreshIcon,
+	ServerIcon,
+	TriangleAlertIcon,
+} from './icons.js'
 import { Row } from './settings-row.js'
-import { Button } from './ui/button.js'
-import { LimitRowView, type UsageLimitsControl } from './usage-limits-popover.js'
+import { Button, InlineButton } from './ui/button.js'
+import type { LimitRow } from './usage-limits-model.js'
+import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { UsageReportView } from './usage-report.js'
-import { parseBudgetDraft, usageSettingsModel } from './usage-settings-model.js'
+import {
+	type UsageSettingsSection,
+	parseBudgetDraft,
+	readingFor,
+	usageSettingsModel,
+} from './usage-settings-model.js'
 import './usage-section.css'
 
 function BudgetRow({
 	provider,
-	label,
 	current,
 	onBudget,
+	inputRef,
+	onSaved,
 }: {
 	provider: string
-	label: string
 	current: number | undefined
 	onBudget: UsageLimitsControl['onBudget']
+	inputRef: React.RefObject<HTMLInputElement | null>
+	onSaved: () => void
 }) {
 	const [draft, setDraft] = useState(current === undefined ? '' : String(current))
+	// Said once the value is offered or left, not while it is still being typed.
 	const [refused, setRefused] = useState(false)
-	// A change from outside (another window's save, a clear) is what the field shows.
+	const errorId = useId()
 	useEffect(() => setDraft(current === undefined ? '' : String(current)), [current])
 	const parsed = parseBudgetDraft(draft)
-	const changed = parsed.ok && parsed.usd !== current
 	return (
-		<Row
-			id={`usage-budget-${provider}`}
-			label="Spending budget"
-			description={`Optional. In US dollars for ${label}, measured against the estimate above. Empty means none.`}
-		>
-			<form
-				className="usage-budget"
-				onSubmit={(event) => {
-					event.preventDefault()
-					if (!parsed.ok) return setRefused(true)
-					setRefused(false)
-					onBudget(provider, parsed.usd)
-				}}
+		<div className="usage-budget-row">
+			<Row
+				id={`usage-budget-${provider}`}
+				label="Spending budget"
+				description="Compared with estimated spending in US dollars. Clear the field and save to remove the budget."
+				helpOnDemand
 			>
-				<label>
-					<span className="sr-only">Spending budget in US dollars</span>
-					<span aria-hidden="true">$</span>
-					<input
-						inputMode="decimal"
-						value={draft}
-						placeholder="No budget"
-						aria-invalid={refused || undefined}
-						onChange={(event) => {
-							setDraft(event.target.value)
-							setRefused(false)
-						}}
-					/>
-				</label>
-				<Button type="submit" variant="ghost-muted" size="sm" disabled={!changed}>
-					Save
-				</Button>
-			</form>
-		</Row>
+				<form
+					className="usage-budget"
+					onSubmit={(event) => {
+						event.preventDefault()
+						if (!parsed.ok) return setRefused(true)
+						if (parsed.usd === current) return
+						onBudget(provider, parsed.usd)
+						onSaved()
+					}}
+				>
+					<label className="settings-config-input" dir="ltr">
+						<span className="sr-only">Spending budget in US dollars</span>
+						<span aria-hidden="true">$</span>
+						<input
+							ref={inputRef}
+							inputMode="decimal"
+							value={draft}
+							placeholder="No budget"
+							aria-invalid={refused || undefined}
+							aria-describedby={refused ? errorId : undefined}
+							onChange={(event) => {
+								setDraft(event.target.value)
+								setRefused(false)
+							}}
+							onBlur={() => setRefused(!parsed.ok)}
+						/>
+					</label>
+					<Button
+						type="submit"
+						variant="outline"
+						size="sm"
+						disabled={parsed.ok && parsed.usd === current}
+					>
+						Save
+					</Button>
+				</form>
+			</Row>
+			{refused && (
+				<p className="settings-error" role="alert" id={errorId}>
+					<bdi>Enter a dollar amount above zero and below $1 billion, or leave it blank.</bdi>
+				</p>
+			)}
+		</div>
 	)
 }
 
-/** One plain line for an account whose usage could not be read, and whether a sign-in fixes it. */
 export function unavailableLine(
 	label: string,
 	reason: LimitsUnavailableReason,
 ): { text: string; signIn: boolean } {
 	switch (reason) {
 		case 'expired':
-			return {
-				text: `Your ${label} sign-in has expired, so its usage cannot be read.`,
-				signIn: true,
-			}
+			return { text: `Your ${label} sign-in has expired.`, signIn: true }
 		case 'offline':
-			return {
-				text: `Could not reach ${label}. Check your connection, then choose Refresh.`,
-				signIn: false,
-			}
+			return { text: `Could not reach ${label}. Check your connection and refresh.`, signIn: false }
 		case 'unsupported':
 			return { text: `${label} does not share usage for this sign-in.`, signIn: false }
 		default:
-			return {
-				text: `Could not read ${label} usage just now. Choose Refresh to try again.`,
-				signIn: false,
-			}
+			return { text: `Could not read ${label} usage. Refresh to try again.`, signIn: false }
 	}
 }
 
-/**
- * Settings, Usage: every provider's limit windows with the popover's rows, the plan when known, and
- * the optional spending budget. A provider that reports nothing has no heading and no sentence.
- */
-export function UsageSection({ control }: { control: UsageLimitsControl | undefined }) {
-	const onOpen = control?.onOpen
-	// Showing the section asks a vendor that has to be asked; the host answers at most once a minute.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: opening the section is the trigger.
-	useEffect(() => onOpen?.(), [])
-	const [refreshing, setRefreshing] = useState(false)
-	const model = control
-		? usageSettingsModel({
-				view: control.view,
-				currentProvider: control.currentProvider,
-				now: control.now(),
-				budgets: control.budgets,
-			})
-		: undefined
+function ProviderMark({ provider }: { provider: string }) {
+	const id =
+		provider === 'codex' || provider === 'codex-cli'
+			? 'openai'
+			: provider === 'claude-code'
+				? 'anthropic'
+				: provider
+	const local = id === 'ollama' || id === 'lmstudio' || id === 'm365copilot'
+	const Icon = ProviderIcons.get(id) ?? (local ? ServerIcon : CloudIcon)
+	return <Icon aria-hidden="true" className="usage-mark" />
+}
+
+function Reading({ row, section }: { row: LimitRow; section: UsageSettingsSection }) {
+	const { label, note, clock, value, warning, fraction, partial } = readingFor(row, section)
 	return (
-		<div id="setting-usage-limits" className="usage-section">
-			{control?.onRefresh && (
-				<div className="usage-toolbar">
-					<Button
-						type="button"
-						variant="ghost-muted"
-						size="sm"
-						disabled={refreshing}
-						onClick={() => {
-							setRefreshing(true)
-							void control.onRefresh?.().finally(() => setRefreshing(false))
-						}}
-					>
-						{refreshing ? 'Refreshing…' : 'Refresh'}
-					</Button>
+		<div
+			className="usage-reading"
+			data-row={row.shape}
+			data-tone={row.tone}
+			data-variant="settings"
+		>
+			<div className="usage-limits-label">
+				<bdi>{label}</bdi>
+				{warning && (
+					<span className="usage-warning">
+						<TriangleAlertIcon aria-hidden="true" />
+						{warning}
+					</span>
+				)}
+			</div>
+			{value && (
+				<span className="usage-limits-percent">
+					<bdi dir="ltr">
+						{partial && value.startsWith('≥') ? (
+							<>
+								<span className="sr-only">At least </span>
+								<span aria-hidden="true">≥</span>
+								{value.slice(1)}
+							</>
+						) : (
+							value
+						)}
+						{fraction !== undefined && <span className="usage-used"> used</span>}
+					</bdi>
+				</span>
+			)}
+			{(note || fraction !== undefined) && (
+				<div className="usage-detail">
+					{note && (
+						<span className="limits-note">
+							<bdi dir="ltr">
+								{note}
+								{clock && <span className="usage-clock"> · {clock}</span>}
+							</bdi>
+						</span>
+					)}
+					{fraction !== undefined && (
+						<span className="limits-bar" aria-hidden="true">
+							<span style={{ width: `${Math.min(1, fraction) * 100}%` }} />
+						</span>
+					)}
 				</div>
 			)}
-			{/* A page with nothing on it reads as broken: say plainly what would make something appear. */}
-			{model && model.sections.length === 0 && (
-				<p className="settings-note">
-					Nothing to show yet. Sign in to a subscription, or add an API key, and its usage appears
-					here.
-				</p>
-			)}
-			{model?.sections.map((section) => (
-				<section key={section.provider} className="usage-provider" aria-label={section.label}>
-					<h2 className="settings-section-title">
-						{section.label}
-						{section.plan ? <span className="usage-plan"> · {section.plan}</span> : null}
-					</h2>
-					{section.unavailable &&
-						(() => {
-							const line = unavailableLine(section.label, section.unavailable)
-							return (
-								<p className="usage-unavailable" data-reason={section.unavailable}>
-									<span>{line.text}</span>
-									{line.signIn && control?.onSignIn && (
-										<Button type="button" variant="outline" size="sm" onClick={control.onSignIn}>
-											Sign in
-										</Button>
-									)}
-								</p>
-							)
-						})()}
-					<div className="usage-rows">
-						{section.rows.map((row) => (
-							<LimitRowView key={row.key} row={row} variant="settings" />
-						))}
+		</div>
+	)
+}
+
+function Account({
+	section,
+	control,
+}: {
+	section: UsageSettingsSection
+	control: UsageLimitsControl
+}) {
+	const line = section.unavailable && unavailableLine(section.label, section.unavailable)
+	const balance = section.rows.find((row) => row.shape === 'credit' && row.fraction === undefined)
+	const budgetId = useId()
+	const budgetToggle = useRef<HTMLButtonElement>(null)
+	const [editing, setEditing] = useState(false)
+	const saving = useRef(false)
+	const budgetInput = useRef<HTMLInputElement>(null)
+	useEffect(() => {
+		if (editing) budgetInput.current?.focus()
+	}, [editing])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the stored budget changing is the trigger.
+	useEffect(() => {
+		if (!saving.current) return
+		saving.current = false
+		setEditing(false)
+		budgetToggle.current?.focus()
+	}, [section.budget?.usd])
+	return (
+		<section className="usage-provider" aria-label={section.label}>
+			<div className="usage-identity">
+				<h3>
+					<ProviderMark provider={section.provider} />
+					<span>
+						<bdi>{section.label}</bdi>
+						{section.plan && <span className="usage-plan"> · {section.plan}</span>}
+					</span>
+				</h3>
+				{balance && <Reading row={balance} section={section} />}
+				{section.asOf && (
+					<span className="usage-age">
+						<ClockIcon aria-hidden="true" />
+						{section.asOf}
+					</span>
+				)}
+				{section.budget && (
+					<InlineButton
+						ref={budgetToggle}
+						tone="muted"
+						className="usage-budget-toggle"
+						aria-expanded={editing}
+						aria-controls={budgetId}
+						onClick={() => setEditing(!editing)}
+					>
+						{section.budget.usd === undefined ? 'Set a budget' : 'Edit budget'}
+						{editing ? (
+							<ChevronUpIcon aria-hidden="true" />
+						) : (
+							<ChevronDownIcon aria-hidden="true" />
+						)}
+					</InlineButton>
+				)}
+			</div>
+			<div className="usage-rows">
+				{section.rows
+					.filter((row) => row !== balance)
+					.map((row) => (
+						<Reading key={row.key} row={row} section={section} />
+					))}
+				{line && (
+					<div className="usage-unavailable" data-reason={section.unavailable}>
+						<span>
+							<bdi>{line.text}</bdi>
+						</span>
+						{line.signIn && control.onSignIn && (
+							<Button variant="outline" size="sm" onClick={control.onSignIn}>
+								Sign in
+							</Button>
+						)}
 					</div>
-					{section.budget && control && (
+				)}
+				{section.budget && (
+					<div id={budgetId} hidden={!editing}>
 						<BudgetRow
+							key={String(editing)}
 							provider={section.budget.provider}
-							label={section.label}
 							current={section.budget.usd}
 							onBudget={control.onBudget}
+							inputRef={budgetInput}
+							onSaved={() => {
+								saving.current = true
+							}}
 						/>
-					)}
-				</section>
+					</div>
+				)}
+			</div>
+		</section>
+	)
+}
+
+function AccountPlaceholders() {
+	return (
+		<div className="usage-accounts-loading" aria-hidden="true">
+			{[0, 1, 2].map((slot) => (
+				<div key={slot} className="usage-provider">
+					<div className="usage-identity">
+						<span className="usage-mark usage-placeholder" />
+						<span className="usage-placeholder" />
+					</div>
+					<div className="usage-rows">
+						<div className="usage-reading">
+							<span className="usage-limits-label usage-placeholder" />
+							<span className="usage-limits-percent usage-placeholder" />
+							<div className="usage-detail">
+								<span className="limits-note usage-placeholder" />
+								<span className="limits-bar" />
+							</div>
+						</div>
+					</div>
+				</div>
 			))}
+		</div>
+	)
+}
+
+function Accounts({ control, opened }: { control: UsageLimitsControl; opened: boolean }) {
+	const [status, setStatus] = useState<'idle' | 'refreshing' | 'complete' | 'failed'>('idle')
+	const refreshing = status === 'refreshing'
+	const failed = status === 'failed' || (status === 'complete' && !control.view)
+	// Keep countdowns current without requesting another reading or redrawing the report.
+	const [, tick] = useState(0)
+	useEffect(() => {
+		const timer = setInterval(() => tick((n) => n + 1), 60_000)
+		return () => clearInterval(timer)
+	}, [])
+	const { sections } = usageSettingsModel({
+		view: control.view,
+		currentProvider: control.currentProvider,
+		now: control.now(),
+		budgets: control.budgets,
+	})
+	async function refresh() {
+		if (refreshing) return
+		setStatus('refreshing')
+		try {
+			await control.onRefresh?.()
+			setStatus('complete')
+		} catch {
+			setStatus('failed')
+		}
+	}
+
+	// The host answers with no reading for some projects; once it has answered, stop waiting.
+	const loading = !control.view && !failed && (!opened || refreshing)
+	return (
+		<div className="usage-accounts">
+			<div className="usage-toolbar">
+				<h2 className="settings-section-title">Accounts</h2>
+				<output className={refreshing ? 'usage-status' : 'sr-only'}>
+					{refreshing ? 'Refreshing…' : loading ? 'Reading accounts…' : ''}
+				</output>
+				{control.onRefresh && (
+					<Button
+						className="usage-refresh"
+						variant="ghost-muted"
+						size="sm"
+						aria-disabled={refreshing}
+						onClick={refresh}
+					>
+						<RefreshIcon aria-hidden="true" />
+						Refresh
+					</Button>
+				)}
+			</div>
+			{failed && (
+				<p role="alert" className="settings-error">
+					Could not refresh accounts. Try again.
+				</p>
+			)}
+			{loading && <AccountPlaceholders />}
+			{!loading && sections.length === 0 && (
+				<div className="usage-empty">
+					<p>
+						<bdi>
+							Nothing to show yet.{' '}
+							{control.view?.providers.length === 0
+								? 'Sign in or add an API key to see account usage.'
+								: 'Your accounts haven’t reported any limits yet.'}
+						</bdi>
+					</p>
+					{control.onSignIn && (
+						<Button variant="outline" size="sm" onClick={control.onSignIn}>
+							Manage models
+						</Button>
+					)}
+				</div>
+			)}
+			<div className="usage-providers" aria-busy={refreshing || loading}>
+				{sections.map((section) => (
+					<Account key={section.provider} section={section} control={control} />
+				))}
+			</div>
+		</div>
+	)
+}
+
+export function UsageSection({ control }: { control: UsageLimitsControl | undefined }) {
+	const onOpen = control?.onOpen
+	const [opened, setOpened] = useState(false)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: opening the section is the trigger.
+	useEffect(() => {
+		const settle = () => setOpened(true)
+		Promise.resolve(onOpen?.()).then(settle, settle)
+	}, [])
+	return (
+		<div id="setting-usage-limits" className="usage-section">
+			{control?.onReport && (
+				<p className="usage-intro">
+					<bdi>Account limits and estimated costs on this machine.</bdi>
+				</p>
+			)}
+			{control ? (
+				<Accounts control={control} opened={opened} />
+			) : (
+				<p className="settings-note">Account usage is unavailable.</p>
+			)}
 			{control?.onReport && <UsageReportView request={control.onReport} />}
 		</div>
 	)

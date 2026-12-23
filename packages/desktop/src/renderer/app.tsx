@@ -2879,13 +2879,16 @@ export function App({
 					writeBudgets(viewState, next)
 					return next
 				}),
-			onOpen: () =>
+			onOpen: () => {
 				void limitsRefresher?.refresh()?.then(
 					(view) => {
 						if (view) setLimitsView(view)
 					},
 					() => {},
-				),
+				)
+				// Also when this opening asked for nothing new: an earlier request may still be out.
+				return limitsRefresher?.latest()
+			},
 			// Refresh asks every account again at once (the host still answers a repeat within seconds from
 			// its last reading).
 			onRefresh: async () => {

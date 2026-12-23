@@ -1,21 +1,28 @@
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import {
 	USAGE_GROUPS,
 	USAGE_PERIODS,
 	type UsageGroupBy,
 	type UsageReport,
 } from '../shared/usage-report-protocol.js'
-import { Button } from './ui/button.js'
+import { ChevronDownIcon, ChevronUpIcon } from './icons.js'
+import { middleEllipsis } from './path-display.js'
+import { Button, InlineButton } from './ui/button.js'
+import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import {
 	GROUP_LABELS,
 	PERIOD_LABELS,
 	type UsageMetric,
+	axisLabels,
 	chartModel,
+	chartPeak,
 	costCell,
+	dayLabel,
 	formatAxis,
 	formatShare,
 	formatTokens,
 	formatUsd,
+	measure,
 	metricCell,
 	periodSentence,
 	providerLabel,
@@ -34,21 +41,27 @@ function Segmented<T extends string | number>({
 	value,
 	options,
 	onChange,
+	disabled,
 }: {
 	label: string
 	value: T
-	options: readonly { id: T; text: string }[]
+	options: readonly { id: T; text: string; disabled?: boolean }[]
 	onChange: (id: T) => void
+	disabled?: boolean
 }) {
 	return (
-		<fieldset className="usage-segmented" aria-label={label}>
+		<fieldset className="settings-segmented" aria-label={label} disabled={disabled}>
 			{options.map((option) => (
 				<button
-					key={String(option.id)}
+					className="settings-segment"
+					key={option.id}
 					type="button"
 					aria-pressed={option.id === value}
-					data-option={String(option.id)}
-					onClick={() => onChange(option.id)}
+					disabled={option.disabled}
+					data-option={option.id}
+					onClick={() => {
+						if (option.id !== value) onChange(option.id)
+					}}
 				>
 					{option.text}
 				</button>
@@ -57,207 +70,347 @@ function Segmented<T extends string | number>({
 	)
 }
 
-const W = 720
-const H = 200
-const LEFT = 44
-const BOTTOM = 22
-const TOP = 8
-
-function Chart({ report, metric }: { report: UsageReport; metric: UsageMetric }) {
-	const model = chartModel(report, metric)
-	const plotW = W - LEFT
-	const plotH = H - BOTTOM - TOP
-	const cents = model.ticks.some((tick) => tick % 1 !== 0)
-	const slot = plotW / model.bars.length
-	const barW = Math.max(2, Math.min(28, slot * 0.7))
-	const y = (value: number) => TOP + plotH - (value / model.max) * plotH
-	// About six labels along the axis, whatever the number of bars.
-	const every = Math.max(1, Math.ceil(model.bars.length / 6))
+/** Native radios make all dates inspectable with a single tab stop. */
+function History({ report, metric }: { report: UsageReport; metric: UsageMetric }) {
+	const name = useId()
+	const { bars, bucket, legend, max, ticks } = chartModel(report, metric)
+	const peak = chartPeak(bars)
+	if (!peak) return null
+	const marks = axisLabels(bars, bucket)
+	const cents = ticks.some((v) => !Number.isInteger(v)) && ticks.every((v) => v === 0 || v >= 0.01)
+	const label =
+		metric === 'tokens' ? 'Tokens' : report.totals.unpricedTokens ? 'Known cost' : 'Cost'
 	return (
 		<figure className="usage-chart">
-			<svg
-				viewBox={`0 0 ${W} ${H}`}
-				role="img"
-				aria-label={`${metric === 'cost' ? 'Estimated cost' : 'Tokens'} by ${model.bucket} over ${periodSentence(report.window.days)}`}
-			>
-				{model.ticks.map((tick) => (
-					<g key={tick}>
-						<line className="usage-grid" x1={LEFT} x2={W} y1={y(tick)} y2={y(tick)} />
-						<text className="usage-axis" x={LEFT - 6} y={y(tick) + 4} textAnchor="end">
-							{formatAxis(tick, metric, cents)}
-						</text>
-					</g>
-				))}
-				{model.bars.map((bar, index) => {
-					const x = LEFT + index * slot + (slot - barW) / 2
-					let floor = 0
-					return (
-						<g
-							key={bar.date}
-							className="usage-bar"
-							data-date={bar.date}
-							data-partial={bar.partial || undefined}
-						>
-							<title>
-								{`${bar.title}: ${metric === 'cost' ? costCell(bar.figures) : `${formatTokens(bar.figures.tokens)} tokens`}${bar.partial ? ' (some tokens have no known price)' : ''}`}
-							</title>
-							<rect
-								className="usage-hit"
-								x={LEFT + index * slot}
-								y={TOP}
-								width={slot}
-								height={plotH}
-							/>
-							{bar.segments.map((segment) => {
-								const top = floor + segment.value
-								const rect = (
-									<rect
-										key={segment.slot}
-										className="usage-segment"
-										data-slot={segment.slot}
-										x={x}
-										width={barW}
-										y={y(top)}
-										height={Math.max(1, y(floor) - y(top))}
-										rx={Math.min(3, barW / 2)}
-									/>
-								)
-								floor = top
-								return rect
-							})}
-							{bar.partial && (
-								<text
-									className="usage-floor"
-									x={x + barW / 2}
-									y={y(bar.total) - 3}
-									textAnchor="middle"
-								>
-									+
-								</text>
-							)}
-							{index % every === 0 && (
-								<text className="usage-axis" x={x + barW / 2} y={H - 6} textAnchor="middle">
-									{bar.label}
-								</text>
-							)}
-						</g>
-					)
-				})}
-			</svg>
-			{model.legend.length > 0 && (
-				<figcaption className="usage-legend">
-					{model.legend.map((entry) => (
-						<span key={entry.slot}>
-							<span className="usage-swatch" data-slot={entry.slot} />
-							{entry.name}
+			<figcaption>
+				<span>
+					{label} by {bucket}
+				</span>
+				<span dir="ltr">
+					Peak · {peak.title} · <bdi>{metricCell(peak.figures, metric)}</bdi>
+				</span>
+			</figcaption>
+			<div className="usage-graph">
+				<div
+					className="usage-axis"
+					aria-hidden="true"
+					style={{ gridTemplateRows: `repeat(${ticks.length - 1}, minmax(0, 1fr)) 0` }}
+				>
+					{ticks.map((tick) => (
+						<span key={tick}>
+							<bdi dir="ltr">{formatAxis(tick, metric, cents)}</bdi>
 						</span>
 					))}
-					{model.bars.some((bar) => bar.partial) && (
-						<span className="usage-floor-note">+ some tokens have no known price</span>
-					)}
-				</figcaption>
-			)}
+				</div>
+				<fieldset className="usage-plot">
+					<legend className="sr-only">
+						{label} by {bucket}
+					</legend>
+					{bars.map((bar) => {
+						const reading = !bar.figures.tokens
+							? 'No usage'
+							: metric === 'tokens'
+								? `${formatTokens(bar.total)} tokens`
+								: costCell(bar.figures)
+						const detail = bar.segments.map((segment) => {
+							const provider = legend.find((entry) => entry.slot === segment.slot)
+							const amount =
+								metric === 'cost' ? formatUsd(segment.value) : formatTokens(segment.value)
+							return `${provider?.name ?? providerLabel(segment.provider)} ${amount}${segment.partial ? '+' : ''}`
+						})
+						return (
+							<div
+								className="usage-bar"
+								key={bar.date}
+								data-date={bar.date}
+								data-partial={bar.partial || undefined}
+								data-peak={bar === peak || undefined}
+							>
+								<Tooltip>
+									<TooltipTrigger
+										delay={0}
+										closeOnClick={false}
+										render={
+											<input
+												type="radio"
+												name={name}
+												value={bar.date}
+												defaultChecked={bar === peak}
+												aria-label={[`${bar.title}, ${reading}`, ...detail].join(', ')}
+											/>
+										}
+									/>
+									<TooltipPopup>
+										<div>
+											{bar.title} · {reading}
+										</div>
+										{detail.map((line, index) => (
+											<div key={bar.segments[index]?.slot}>{line}</div>
+										))}
+										{bar.partial && <div>Some tokens have no known price.</div>}
+									</TooltipPopup>
+								</Tooltip>
+								{bar.partial && bar.figures.costUsd === null ? (
+									<span className="usage-missing-price" aria-hidden="true">
+										?
+									</span>
+								) : (
+									<>
+										<span
+											className="usage-column"
+											aria-hidden="true"
+											style={{ height: `${(bar.total / max) * 100}%` }}
+										/>
+										{bar.partial && (
+											<span
+												className="usage-floor"
+												aria-hidden="true"
+												style={{ bottom: `${(bar.total / max) * 100}%` }}
+											>
+												+
+											</span>
+										)}
+									</>
+								)}
+							</div>
+						)
+					})}
+				</fieldset>
+				<div
+					className="usage-dates"
+					aria-hidden="true"
+					data-bucket={bucket}
+					data-sparse={marks.includes(undefined) || undefined}
+				>
+					{marks.map((text, index) => (
+						<span className="usage-tick" key={bars[index]?.date}>
+							{text && <bdi>{text}</bdi>}
+						</span>
+					))}
+				</div>
+			</div>
 		</figure>
 	)
 }
 
 function Totals({ report, metric }: { report: UsageReport; metric: UsageMetric }) {
 	const { totals } = report
-	const partial = totals.costUsd !== null && totals.unpricedTokens > 0
+	const tokens = metric === 'tokens'
+	const partial = !tokens && totals.unpricedTokens > 0
+	const amount =
+		tokens || totals.costUsd === null ? formatTokens(totals.tokens) : formatUsd(totals.costUsd)
 	return (
-		<div className="usage-summary">
-			<div className="usage-hero">
-				<span className="usage-hero-figure" data-testid="usage-hero">
-					{metric === 'cost'
-						? totals.costUsd === null
-							? totals.tokens === 0
-								? '$0.00'
-								: 'Price not known'
-							: `${partial ? 'At least ' : ''}${formatUsd(totals.costUsd)}`
-						: formatTokens(totals.tokens)}
-				</span>
-				<span className="usage-hero-note">
-					{metric === 'cost' ? 'Estimated cost' : 'Tokens'} over{' '}
-					{periodSentence(report.window.days)} · {totals.conversations}{' '}
-					{totals.conversations === 1 ? 'conversation' : 'conversations'}
-				</span>
+		<>
+			<div className="usage-summary">
+				<div className="usage-hero">
+					<span className="usage-caption">
+						{tokens ? 'Tokens' : 'Estimated cost'} · Last{' '}
+						{report.window.days === 365 ? 'year' : `${report.window.days} days`}
+					</span>
+					<div className="usage-amount">
+						<span className="usage-hero-figure" data-testid="usage-hero" dir="ltr">
+							{partial && <span>At least </span>}
+							{amount}
+						</span>
+						<span dir="ltr">
+							{totals.conversations.toLocaleString('en-US')}{' '}
+							{totals.conversations === 1 ? 'conversation' : 'conversations'}
+						</span>
+					</div>
+				</div>
+				<dl className="usage-parts" aria-label="Tokens by type">
+					{(
+						[
+							['Input', totals.inputTokens],
+							['Cache read', totals.cacheReadTokens],
+							['Output', totals.outputTokens],
+							['Cache write', totals.cacheWriteTokens],
+						] as const
+					).map(([name, value]) => (
+						<div key={name}>
+							<dt>{name}</dt>
+							<dd>
+								<bdi dir="ltr">{formatTokens(value)}</bdi>
+							</dd>
+						</div>
+					))}
+				</dl>
+				<History key={`${report.window.days}-${metric}`} report={report} metric={metric} />
 			</div>
-			{metric === 'cost' && totals.unpricedTokens > 0 && (
+			{partial && (
 				<p className="usage-partial" data-testid="usage-partial">
-					{totals.costUsd === null
-						? 'None of these tokens has a known price, so no cost is shown.'
-						: `This total leaves out ${formatTokens(totals.unpricedTokens)} tokens that have no known price. The real figure is higher.`}
+					<bdi>
+						This total leaves out {formatTokens(totals.unpricedTokens)} tokens that have no known
+						price.
+					</bdi>
 				</p>
 			)}
-			<dl className="usage-parts">
-				{(
-					[
-						['Input', totals.inputTokens],
-						['Cache read', totals.cacheReadTokens],
-						['Cache write', totals.cacheWriteTokens],
-						['Output', totals.outputTokens],
-					] as const
-				).map(([name, value]) => (
-					<div key={name}>
-						<dt>{name}</dt>
-						<dd>{formatTokens(value)}</dd>
-					</div>
-				))}
-			</dl>
-		</div>
+		</>
 	)
 }
 
-function Breakdown({
-	report,
-	metric,
-	groupBy,
-	onGroup,
-}: {
+const INITIAL_ROWS = 10
+
+function GroupName({ label }: { label: string }) {
+	const [open, setOpen] = useState(false)
+	const short = middleEllipsis(label, 32)
+	if (short === label) return <bdi>{label}</bdi>
+	return (
+		<InlineButton
+			className="usage-long-name"
+			aria-expanded={open}
+			title={label}
+			aria-label={label}
+			onClick={() => setOpen(!open)}
+		>
+			<bdi>{open ? label : short}</bdi>
+		</InlineButton>
+	)
+}
+
+interface UsageResultsProps {
 	report: UsageReport
 	metric: UsageMetric
 	groupBy: UsageGroupBy
 	onGroup: (group: UsageGroupBy) => void
-}) {
-	const rows = groupBy === 'day' ? report.groups : sortedGroups(report.groups, metric)
+}
+
+function Breakdown({ report, metric, groupBy, onGroup }: UsageResultsProps) {
+	const [expanded, setExpanded] = useState(false)
+	const tableId = useId()
+	const noPrices = report.totals.costUsd === null
+	const primary = metric
+	const secondary = primary === 'cost' ? 'tokens' : 'cost'
+	const total = measure(report.totals, primary)
+	const rows = report.groupBy === 'day' ? report.groups : sortedGroups(report.groups, primary)
+	const visible = expanded ? rows : rows.slice(0, INITIAL_ROWS)
+	const shareLabel = primary === 'tokens' ? 'Token share' : 'Cost share'
+	const providers = rows.some((row) => row.provider !== undefined)
+	const primaryLabel = primary === 'cost' ? 'Cost' : 'Tokens'
+	const secondaryLabel = secondary === 'cost' ? 'Cost' : 'Tokens'
 	return (
 		<div className="usage-breakdown">
-			<Segmented
-				label="Break down by"
-				value={groupBy}
-				options={USAGE_GROUPS.map((id) => ({ id, text: GROUP_LABELS[id] }))}
-				onChange={onGroup}
-			/>
+			<div className="usage-breakdown-head">
+				<h3>Breakdown</h3>
+				<fieldset className="usage-groups" aria-label="Break down by">
+					{USAGE_GROUPS.map((id) => (
+						<InlineButton
+							key={id}
+							tone={groupBy === id ? 'default' : 'muted'}
+							aria-pressed={groupBy === id}
+							data-option={id}
+							onClick={() => {
+								if (id === groupBy) return
+								setExpanded(false)
+								onGroup(id)
+							}}
+						>
+							{GROUP_LABELS[id]}
+						</InlineButton>
+					))}
+				</fieldset>
+			</div>
 			{rows.length === 0 ? (
-				<p className="settings-note">Nothing was used in this period.</p>
+				<p className="settings-note">No breakdown available for this period.</p>
 			) : (
-				<table className="usage-table" data-group={groupBy}>
+				<table id={tableId} className="usage-table" data-group={report.groupBy}>
+					<caption className="sr-only">
+						Usage by {GROUP_LABELS[report.groupBy].toLowerCase()} over{' '}
+						{periodSentence(report.window.days)}
+					</caption>
 					<thead>
 						<tr>
-							<th scope="col">{GROUP_LABELS[groupBy]}</th>
-							<th scope="col">{metric === 'cost' ? 'Estimated cost' : 'Tokens'}</th>
-							<th scope="col">Share</th>
-							<th scope="col">{metric === 'cost' ? 'Tokens' : 'Estimated cost'}</th>
+							<th scope="col">{GROUP_LABELS[report.groupBy]}</th>
+							{providers && (
+								<th scope="col" className="usage-service">
+									Provider
+								</th>
+							)}
+							<th scope="col" className="usage-primary" data-cost={primary === 'cost' || undefined}>
+								{primaryLabel}
+								{!noPrices && <span className="usage-paired">{secondaryLabel}</span>}
+							</th>
+							{!noPrices && (
+								<th
+									className="usage-secondary"
+									scope="col"
+									data-cost={secondary === 'cost' || undefined}
+								>
+									{secondaryLabel}
+								</th>
+							)}
+							<th scope="col" className="usage-share-label" aria-label={shareLabel}>
+								<span className="usage-share-name">{shareLabel}</span>
+								<span className="usage-share-short" aria-hidden="true">
+									Share
+								</span>
+							</th>
 						</tr>
 					</thead>
 					<tbody>
-						{rows.map((row) => (
-							<tr key={row.key}>
-								<th scope="row" title={row.label}>
-									<span className="usage-name">{row.label}</span>
-									{row.provider !== undefined && (
-										<span className="usage-sub">{providerLabel(row.provider)}</span>
+						{visible.map((row) => {
+							const share = shareOf(row, total, primary)
+							const other = metricCell(row, secondary)
+							const provider = row.provider === undefined ? undefined : providerLabel(row.provider)
+							return (
+								<tr key={row.key}>
+									<th scope="row">
+										<GroupName
+											label={
+												report.groupBy === 'day' ? dayLabel(row.key, report.window.to) : row.label
+											}
+										/>
+										{provider && <bdi className="usage-sub">{provider}</bdi>}
+									</th>
+									{providers && (
+										<td className="usage-service">{provider && <bdi>{provider}</bdi>}</td>
 									)}
-								</th>
-								<td data-unknown={(metric === 'cost' && row.costUsd === null) || undefined}>
-									{metricCell(row, metric)}
-								</td>
-								<td>{formatShare(shareOf(row, rows, metric))}</td>
-								<td>{metric === 'cost' ? formatTokens(row.tokens) : costCell(row)}</td>
-							</tr>
-						))}
+									<td
+										className="usage-primary"
+										data-unknown={(primary === 'cost' && row.costUsd === null) || undefined}
+									>
+										<bdi dir="ltr">{metricCell(row, primary)}</bdi>
+										{!noPrices && (
+											<bdi className="usage-paired" dir="ltr">
+												{other}
+											</bdi>
+										)}
+									</td>
+									{!noPrices && (
+										<td
+											className="usage-secondary"
+											data-unknown={(secondary === 'cost' && row.costUsd === null) || undefined}
+										>
+											<bdi dir="ltr">{other}</bdi>
+										</td>
+									)}
+									<td>
+										<div className="usage-share">
+											{share !== null && (
+												<span className="usage-share-track" aria-hidden="true">
+													<span style={{ width: `${Math.min(100, share)}%` }} />
+												</span>
+											)}
+											<bdi dir="ltr">{formatShare(share)}</bdi>
+										</div>
+									</td>
+								</tr>
+							)
+						})}
 					</tbody>
 				</table>
+			)}
+			{rows.length > INITIAL_ROWS && (
+				<Button
+					variant="ghost-muted"
+					size="sm"
+					aria-expanded={expanded}
+					aria-controls={tableId}
+					onClick={() => setExpanded(!expanded)}
+				>
+					{expanded ? 'Show fewer' : `Show all ${rows.length} rows`}
+					{expanded ? <ChevronUpIcon aria-hidden="true" /> : <ChevronDownIcon aria-hidden="true" />}
+				</Button>
 			)}
 		</div>
 	)
@@ -266,92 +419,172 @@ function Breakdown({
 function About({ report }: { report: UsageReport }) {
 	const id = useId()
 	const [open, setOpen] = useState(false)
+	const noPrices = report.totals.costUsd === null
 	return (
 		<div className="usage-about">
-			<p className="usage-asof" data-testid="usage-asof">
-				{report.pricesAsOf ? `Prices as of ${report.pricesAsOf}. ` : ''}An estimate from list
-				prices, not a bill.
-			</p>
-			<button
-				type="button"
-				className="usage-disclosure"
+			{noPrices ? (
+				<p>
+					<bdi>No prices available for these models.</bdi>
+				</p>
+			) : (
+				<p data-testid="usage-asof">
+					<bdi>
+						{report.pricesAsOf ? `Prices as of ${report.pricesAsOf}. ` : ''}An estimate from list
+						prices, not a bill.
+					</bdi>
+				</p>
+			)}
+			<InlineButton
+				tone="muted"
 				aria-expanded={open}
 				aria-controls={id}
-				onClick={() => setOpen((was) => !was)}
+				onClick={() => setOpen(!open)}
 			>
-				About these estimates
-			</button>
-			{open && (
-				<div id={id} className="usage-about-body">
+				{noPrices ? 'About these tokens' : 'About these estimates'}
+				{open ? <ChevronUpIcon aria-hidden="true" /> : <ChevronDownIcon aria-hidden="true" />}
+			</InlineButton>
+			<div id={id} className="usage-about-body" hidden={!open}>
+				{!noPrices && (
 					<p>
-						Namzu multiplies the tokens each reply used by the provider’s published list price for
-						that model. A subscription, a free allowance or a discount you have is not known to it,
-						so what you are charged can be lower or higher.
+						Namzu uses each model’s list price. Subscriptions, free allowances and discounts can
+						change what you pay.
 					</p>
+				)}
+				<p>Reasoning tokens count as output. Cached tokens count toward the total.</p>
+				{!noPrices && (
 					<p>
-						Reasoning tokens are priced as output, the way providers list them. Cached input is
-						priced at the cache rate.
+						A plus sign means the cost leaves out tokens with no known price. Cost shares use only
+						the known cost.
 					</p>
-					<p>
-						A model with no published price is counted in tokens and never turned into money. A
-						total that leaves some out is marked and is a floor.
-					</p>
-					{report.unpricedModels.length > 0 ? (
-						<>
-							<p>These models have no known price:</p>
-							<ul data-testid="usage-unpriced">
-								{report.unpricedModels.map((m) => (
-									<li key={`${m.provider}/${m.model}`}>
-										{m.model}
-										{m.provider ? ` (${providerLabel(m.provider)})` : ''} · {formatTokens(m.tokens)}{' '}
-										tokens
-									</li>
-								))}
-							</ul>
-						</>
-					) : (
-						<p>Every model used in this period has a known price.</p>
-					)}
-				</div>
-			)}
+				)}
+				{report.unpricedModels.length > 0 ? (
+					<>
+						<p>Tokens with no known price</p>
+						<ul data-testid="usage-unpriced">
+							{report.unpricedModels.map((m) => (
+								<li key={`${m.provider}/${m.model}`}>
+									<bdi>{m.model}</bdi>
+									{m.provider ? ` (${providerLabel(m.provider)})` : ''} · {formatTokens(m.tokens)}{' '}
+									tokens
+								</li>
+							))}
+						</ul>
+					</>
+				) : !report.totals.unpricedTokens && !noPrices ? (
+					<p>Every model used in this period has a known price.</p>
+				) : null}
+			</div>
 		</div>
 	)
 }
 
-/** Settings, Usage: what the conversations on this machine cost, from the host's own record. */
+export function UsageResults(props: UsageResultsProps) {
+	const { report } = props
+	if (report.totals.tokens === 0)
+		return (
+			<p data-testid="usage-empty">
+				<bdi>No usage recorded in {periodSentence(report.window.days)}.</bdi>
+			</p>
+		)
+	const metric = report.totals.costUsd === null ? 'tokens' : props.metric
+	return (
+		<>
+			<Totals report={report} metric={metric} />
+			<Breakdown {...props} metric={metric} />
+			<About report={report} />
+		</>
+	)
+}
+
+function ReportPlaceholder() {
+	return (
+		<div className="usage-loading" aria-hidden="true">
+			<div className="usage-summary">
+				<div className="usage-hero">
+					<span className="usage-placeholder" />
+					<div className="usage-amount">
+						<span className="usage-placeholder" />
+						<span className="usage-placeholder" />
+					</div>
+				</div>
+				<div className="usage-parts">
+					{[0, 1, 2, 3].map((slot) => (
+						<span key={slot} className="usage-placeholder" />
+					))}
+				</div>
+				<div className="usage-chart">
+					<div className="usage-placeholder-line">
+						<span className="usage-placeholder" />
+						<span className="usage-placeholder" />
+					</div>
+					<div className="usage-graph">
+						<span className="usage-plot" />
+						<div className="usage-dates">
+							<span className="usage-placeholder" />
+							<span className="usage-placeholder" />
+						</div>
+					</div>
+				</div>
+			</div>
+			<div className="usage-breakdown">
+				<div className="usage-placeholder-line">
+					<span className="usage-placeholder" />
+					<span className="usage-placeholder" />
+				</div>
+				{[0, 1, 2, 3, 4].map((slot) => (
+					<div key={slot} className="usage-placeholder-row">
+						<span className="usage-placeholder" />
+						<span className="usage-placeholder" />
+						<span className="usage-placeholder" />
+						<span className="usage-placeholder" />
+					</div>
+				))}
+			</div>
+		</div>
+	)
+}
+
+/** Keep the last complete reading in place while a new period or grouping loads. */
 export function UsageReportView({ request }: { request: UsageReportRequest }) {
 	const [metric, setMetric] = useState<UsageMetric>('cost')
-	const [days, setDays] = useState(30)
-	const [groupBy, setGroupBy] = useState<UsageGroupBy>('model')
-	const [report, setReport] = useState<UsageReport | null | undefined>(undefined)
-	const [failed, setFailed] = useState(false)
-	const [token, setToken] = useState(0)
+	const [query, setQuery] = useState<{ days: number; groupBy: UsageGroupBy }>({
+		days: 30,
+		groupBy: 'model',
+	})
+	const [report, setReport] = useState<UsageReport>()
+	const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
 	useEffect(() => {
 		let current = true
-		void token
-		request(days, groupBy).then(
+		setStatus('loading')
+		request(query.days, query.groupBy).then(
 			(next) => {
 				if (!current) return
-				setFailed(next === null)
 				if (next) setReport(next)
+				setStatus(next ? 'ready' : 'failed')
 			},
-			() => current && setFailed(true),
+			() => current && setStatus('failed'),
 		)
 		return () => {
 			current = false
 		}
-	}, [request, days, groupBy, token])
-	const retry = useCallback(() => setToken((n) => n + 1), [])
+	}, [request, query])
+
+	// Keep the failed query for Retry, but label the last successful report with its own filters.
+	const { days, groupBy } =
+		status === 'failed' && report ? { days: report.window.days, groupBy: report.groupBy } : query
+	const empty = report?.totals.tokens === 0
+	const noPrices = report?.totals.costUsd === null && !empty
 	return (
-		<section className="usage-report" aria-label="Spend" data-testid="usage-report">
+		<section className="usage-report" aria-label="Usage on this machine" data-testid="usage-report">
 			<div className="usage-report-head">
-				<h2 className="settings-section-title">Spend on this machine</h2>
+				<h2 className="settings-section-title">On this machine</h2>
 				<div className="usage-controls">
 					<Segmented
 						label="Measure"
-						value={metric}
+						value={noPrices ? 'tokens' : metric}
+						disabled={!report || empty}
 						options={[
-							{ id: 'cost', text: 'Cost' },
+							{ id: 'cost', text: 'Cost', disabled: noPrices },
 							{ id: 'tokens', text: 'Tokens' },
 						]}
 						onChange={setMetric}
@@ -359,33 +592,36 @@ export function UsageReportView({ request }: { request: UsageReportRequest }) {
 					<Segmented
 						label="Period"
 						value={days}
+						disabled={!report && status === 'loading'}
 						options={USAGE_PERIODS.map((id) => ({ id, text: PERIOD_LABELS[id] ?? `${id}d` }))}
-						onChange={setDays}
+						onChange={(next) => {
+							setQuery({ days: next, groupBy })
+						}}
 					/>
 				</div>
 			</div>
-			{failed && (
-				<p className="usage-unavailable">
-					<span>Could not read the usage record just now.</span>
-					<Button type="button" variant="outline" size="sm" onClick={retry}>
+			{status === 'failed' && (
+				<div className="usage-report-error">
+					<p role="alert">Could not read usage.{report && ' Showing the previous report.'}</p>
+					<Button variant="outline" size="sm" onClick={() => setQuery({ ...query })}>
 						Try again
 					</Button>
-				</p>
+				</div>
 			)}
-			{report === undefined && !failed && <p className="settings-note">Reading your usage…</p>}
-			{report &&
-				(report.totals.tokens === 0 ? (
-					<p className="settings-note" data-testid="usage-empty">
-						Nothing has been used in {periodSentence(report.window.days)}.
-					</p>
-				) : (
-					<>
-						<Totals report={report} metric={metric} />
-						<Chart report={report} metric={metric} />
-						<Breakdown report={report} metric={metric} groupBy={groupBy} onGroup={setGroupBy} />
-					</>
-				))}
-			{report && <About report={report} />}
+			<output className="sr-only">
+				{status === 'loading' && (report ? 'Updating usage…' : 'Reading usage…')}
+			</output>
+			{status === 'loading' && !report && <ReportPlaceholder />}
+			{report && (
+				<div className="usage-results" aria-busy={status === 'loading'}>
+					<UsageResults
+						report={report}
+						metric={metric}
+						groupBy={groupBy}
+						onGroup={(next) => setQuery({ days, groupBy: next })}
+					/>
+				</div>
+			)}
 		</section>
 	)
 }
