@@ -10559,6 +10559,15 @@ function AppBody({
 	 */
 	// `applyEvent` is declared further down; the resume path reads it at call time.
 	const applyEventRef = useRef<((event: AgentEvent, st: StreamState) => void) | null>(null)
+	/** The plan approval box of a continued turn; it is defined further down, beside a new turn's. */
+	const askPlanApprovalRef = useRef<
+		| ((
+				turnId: TurnId,
+				request: PlanApprovalRequest,
+				signal?: AbortSignal,
+		  ) => Promise<PlanApprovalAnswer>)
+		| null
+	>(null)
 	const resumeActiveTurn = useCallback(
 		async (resume?: {
 			/** Continuing a turn a tool paused for a person: what the tool asked for. */
@@ -10687,6 +10696,11 @@ function AppBody({
 								permissionMode: permissionModeRef.current,
 								currentPermissionMode: () => permissionModeRef.current,
 								onAutoModeLimit: handleAutoModeLimit,
+								// A turn cut while planning presents its plan to the person, as a new one does.
+								onPlanExit: (request: PlanApprovalRequest, signal?: AbortSignal) =>
+									askPlanApprovalRef.current?.(active.turnId as TurnId, request, signal) ??
+									Promise.resolve({ kind: 'keep-planning' as const, undecided: true }),
+								bypassAvailable: () => bypassAvailableRef.current,
 								// The skills the operator has on, as a new turn carries them.
 								extraSystem: composeSkillsPrompt(activeSkills) || undefined,
 								...(resume?.handoffReason
@@ -14114,6 +14128,7 @@ function AppBody({
 			session,
 		],
 	)
+	askPlanApprovalRef.current = askPlanApproval
 	/**
 	 * The model proposed planning first and the person agreed (the question was
 	 * asked by the tool). The switch goes through the same path Shift+Tab uses,
