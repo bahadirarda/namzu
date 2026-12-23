@@ -10233,6 +10233,8 @@ export class Operator {
 	private continueAfterOutage(): void {
 		if (this.closing) return
 		for (const session of this.conversations.values()) {
+			// A reply still going has met no outage yet: a return before one says nothing about it.
+			if (session.running && !session.projection.stopReason) continue
 			session.networkReturned = true
 			this.continueWaiting(session)
 		}
