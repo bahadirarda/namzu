@@ -4192,6 +4192,8 @@ export function App({
 				setThreads((all) => applyCachedAttachmentPreviewEviction(all, event))
 				return
 			}
+			// A stop is over with its reply: an edit can give a later reply the same turn number.
+			if (event.kind === 'state' && !event.running) setStopRequests((all) => clearStop(all, id))
 			if (
 				!context.current.group.tabs.includes(id) &&
 				read?.sessionId !== id &&
@@ -8906,8 +8908,7 @@ export function App({
 			)
 				notify(`Sent “${head}” as text. To run it, type it or pick it from the “/” list.`)
 			attached.consume(target, attachmentIds)
-			// A fast failure may settle before this admission reply arrives. Read main's
-			// draft after consumption as well as on settlement, so retry files stay visible.
+			// The read the consumption began, so that a failure of it is said here.
 			void attached.reload(target).catch((failure) => {
 				// A message without files has none that could be missing from the box.
 				if (

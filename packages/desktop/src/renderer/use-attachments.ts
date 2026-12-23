@@ -280,6 +280,7 @@ export function useAttachments(
 			put(from, [])
 			put(to, files)
 		},
+		/** Files a message took leave the box at once; what main then holds has the last word. */
 		consume: (target: string, ids: string[]) => {
 			scope.revisions[target] = (scope.revisions[target] ?? 0) + 1
 			// A list not read yet stays unread: an empty one here would hide files main still holds.
@@ -289,6 +290,8 @@ export function useAttachments(
 					target,
 					files.filter((file) => !ids.includes(file.id)),
 				)
+			// A send that failed at once has its files back already, and may be consumed again here.
+			if (ids.length) void reload(target).catch(() => undefined)
 		},
 	}
 }

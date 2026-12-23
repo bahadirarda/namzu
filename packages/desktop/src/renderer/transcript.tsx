@@ -814,8 +814,7 @@ function LiveStatus({
 	// A wait for the provider is never hidden behind a step's name.
 	const hidden = headerEntries !== undefined && !waiting
 	// The running action is named here even under a work header: the header is silent to a screen
-	// reader, so this row says its words, out of sight. Under one it looks where the header looks,
-	// which also names a subagent still at work after its call is done.
+	// reader, so this row says its words, out of sight. Under one it looks where the header looks.
 	const step =
 		headerEntries || phase === 'tools'
 			? liveStep(

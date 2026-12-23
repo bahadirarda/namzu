@@ -156,11 +156,14 @@ export function liveIndicator(
 		})
 	}
 	if (thread.activity?.phase === 'computer-start') return say(engineActivityLabel(thread))
-	// An agent whose call has returned works on beside the reply: the reply's own thought is said.
-	if (step && !(step.detached && thinking))
+	// An agent whose call has returned works on beside the reply: its own row names it, not this
+	// line, whose words would otherwise change with every short thought of the reply.
+	if (step && !step.detached)
 		return say(step.label, step.state === 'waiting' ? still : { step: true })
 	if (slow && phase === 'working') return say(SLOW_REPLY)
-	if (thinking && !input.stopping) return say(undefined, { tail: THINKING, spoken: THINKING })
+	// Stop also comes from "Send now" and the working pill, which the turn's ledger alone tells of.
+	const stopping = input.stopping || thread.turnLedger?.phase === 'stopping'
+	if (thinking && !stopping) return say(undefined, { tail: THINKING, spoken: THINKING })
 	return say(undefined)
 }
 
@@ -190,7 +193,8 @@ function progressOf(thread: ThreadState, sending: boolean): string {
 
 /**
  * Whether the reply has been silent for `SLOW_REPLY_MS`. A wait that has a name of its own stops
- * the count. A transcript drawn again starts it over, so the line can come late and never early.
+ * the count, and so does a call being written: its arguments arrive, though nothing of them is
+ * drawn. A transcript drawn again starts it over, so the line can come late and never early.
  */
 export function useSlowReply(thread: ThreadState, on = true): boolean {
 	const phase = threadPhase(thread)
@@ -201,6 +205,7 @@ export function useSlowReply(thread: ThreadState, on = true): boolean {
 			phase === 'waiting' ||
 			thread.providerWait !== undefined ||
 			thread.compaction?.state === 'running' ||
+			thread.activity?.phase === 'tool-input' ||
 			engineActivityLabel(thread) !== undefined)
 	const progress = on && !named ? progressOf(thread, sending) : undefined
 	return useStillSame(progress)

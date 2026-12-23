@@ -272,7 +272,11 @@ export function PalChatTranscript({
 						</span>
 					)}
 					{busy && (
-						<span className="sr-only">{words ?? thought ?? (sending ? 'Sending' : status)}</span>
+						<span className="sr-only">
+							{words ??
+								thought ??
+								(threadPhase(thread) === 'responding' ? status : indicator.spoken)}
+						</span>
 					)}
 					{counting && <span className="sr-only">{indicator.spoken}</span>}
 					{words && <span aria-hidden={busy || counting ? true : undefined}>{words}</span>}
