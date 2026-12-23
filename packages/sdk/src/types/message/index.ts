@@ -745,6 +745,16 @@ export interface ToolMessage extends BaseMessage {
 	 * carries this too, with nothing extra to serialize.
 	 */
 	revealedTools?: readonly ToolRevealReceipt[]
+	/** The result's {@link ToolResult.revealNote}, stored with its receipts. */
+	revealNote?: string
+	/**
+	 * For one request only, set by the kernel and never stored: the tools this
+	 * result loaded that the request also declares in
+	 * `ChatCompletionParams.deferredTools`. A driver that declares those sends
+	 * a reference to each in place of `content`, then `revealNote`; any other
+	 * driver sends `content` as usual.
+	 */
+	toolReferences?: readonly string[]
 	/**
 	 * Why the call did not simply run, written by the kernel where it made the
 	 * result (see {@link ToolResultOutcome}). Never read from the result's text,

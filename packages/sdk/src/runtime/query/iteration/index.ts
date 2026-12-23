@@ -1036,7 +1036,6 @@ export class IterationOrchestrator {
 					// presentational — the model was shown fewer tools and could
 					// still call any of them by name.
 					this.ctx.toolExecutor.setStepAllowedTools(stepAllowedTools)
-					const enforceToolInputSchema = enforcedModelInputToolNames(this.ctx.tools, llmTools)
 					stepModel = this.refusalPinnedModel ?? step.model ?? model
 
 					// The closing directive is appended LAST, after every piece of
@@ -1355,6 +1354,13 @@ export class IterationOrchestrator {
 						(forcedAction && (forcedChoiceAnswer !== true || thinkingOn)) ||
 						(!forcedAction && stepChoiceForced && forcedChoiceAnswer === false)
 					const operatorInputAtDispatch = this.latestUserMessage
+					const onRequest = this.ctx.tools.declareOnRequest?.(messages, stepAllowedTools)
+					const sent = onRequest?.messages ?? messages
+					const enforceToolInputSchema = enforcedModelInputToolNames(
+						this.ctx.tools,
+						llmTools,
+						onRequest?.tools,
+					)
 					const latestReviewUserMessage =
 						(this.ctx.reviewAnswer || this.ctx.structuredOutput?.review) && operatorInputAtDispatch
 							? structuredClone(operatorInputAtDispatch)
@@ -1382,9 +1388,10 @@ export class IterationOrchestrator {
 								: {}),
 							providerRoute: requestedRoute,
 							messages: forcedChoiceRefused
-								? [...messages, createRuntimeContextMessage(FORCED_STEP_MESSAGE, 'progress-nudge')]
-								: messages,
+								? [...sent, createRuntimeContextMessage(FORCED_STEP_MESSAGE, 'progress-nudge')]
+								: sent,
 							tools: llmTools.length > 0 ? llmTools : undefined,
+							...(onRequest ? { deferredTools: onRequest.tools } : {}),
 							...(enforceToolInputSchema ? { enforceToolInputSchema } : {}),
 							// The forced-final turn wins: a step that asked to force a
 							// tool cannot override the loop's own decision to stop
@@ -4017,7 +4024,12 @@ export class IterationOrchestrator {
 			// tools param identical to prior iterations (cache prefix intact,
 			// no 400 on tool blocks in history) and forbid use via tool_choice.
 			const finalTools = this.ctx.tools.toLLMTools(this.ctx.allowedTools)
-			const finalEnforced = enforcedModelInputToolNames(this.ctx.tools, finalTools)
+			const finalOnRequest = this.ctx.tools.declareOnRequest?.(finalMessages, this.ctx.allowedTools)
+			const finalEnforced = enforcedModelInputToolNames(
+				this.ctx.tools,
+				finalTools,
+				finalOnRequest?.tools,
+			)
 			const requestedMember = this.ctx.servingMember?.() ?? {
 				index: 0,
 				providerId: this.ctx.provider.id,
@@ -4030,8 +4042,9 @@ export class IterationOrchestrator {
 			const finalParams = {
 				model,
 				providerRoute: requestedRoute,
-				messages: finalMessages,
+				messages: finalOnRequest?.messages ?? finalMessages,
 				tools: finalTools.length > 0 ? finalTools : undefined,
+				...(finalOnRequest ? { deferredTools: finalOnRequest.tools } : {}),
 				...(finalEnforced ? { enforceToolInputSchema: finalEnforced } : {}),
 				toolChoice: finalTools.length > 0 ? 'none' : undefined,
 				temperature: this.ctx.turnConfig.temperature,
@@ -4205,12 +4218,18 @@ function round6(n: number): number {
 function enforcedModelInputToolNames(
 	registry: ToolManager,
 	tools: readonly LLMToolSchema[],
+	deferred: readonly LLMToolSchema[] = [],
 ): readonly string[] | undefined {
+	// The tools that load on request are ranked by the list they are declared
+	// from, not by when they were loaded: the choice of strict tools is then
+	// the same before and after a load.
+	const onRequest = new Set(deferred.map((tool) => tool.function.name))
+	const ranked = [...tools.filter((tool) => !onRequest.has(tool.function.name)), ...deferred]
 	// The strict tools of one request share a size budget on the wire; the set
 	// that does not fit is trimmed here rather than rejected there ("Schema is
 	// too complex" fails the whole turn, not the one tool).
 	const names = fitStrictBudget(
-		tools
+		ranked
 			.filter((tool) => registry.get(tool.function.name)?.enforceModelInput === true)
 			.map((tool) => ({ name: tool.function.name, schema: tool.function.parameters })),
 	)

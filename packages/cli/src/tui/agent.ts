@@ -11449,6 +11449,8 @@ function constructBareProvider(
 					...(promptCacheTtl() ? { promptCacheTtl: promptCacheTtl() } : {}),
 					// A long file being written is seen arriving, not held back.
 					eagerToolInputStreaming: true,
+					// Loading a tool mid-conversation keeps the cached history.
+					deferredToolLoading: true,
 				}).provider
 			}
 			const token = det?.apiKey ?? ''

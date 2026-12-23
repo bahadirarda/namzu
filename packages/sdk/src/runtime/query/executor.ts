@@ -61,6 +61,7 @@ import {
 	type ToolResultOutcome,
 	type ToolRevealReceipt,
 	createToolMessage,
+	escapeNoticeFrame,
 } from '../../types/message/index.js'
 import {
 	PLAN_MODE_REFUSAL,
@@ -716,6 +717,8 @@ export interface ToolCallOutcome {
 	/** The model is given less than the tool returned; see `BaseMessage.contentShed`. */
 	contentShed?: true
 	revealedTools?: readonly ToolRevealReceipt[]
+	/** See {@link ToolResult.revealNote}; present only with `revealedTools`. */
+	revealNote?: string
 	/**
 	 * Why the call did not simply run, as the executor knows it where it made
 	 * this result; carried onto `ToolMessage.outcome`. Absent: it ran.
@@ -2917,7 +2920,11 @@ export class ToolExecutor {
 				r.revealedTools,
 				r.outcome,
 			)
-			return r.contentShed ? { ...message, contentShed: true } : message
+			const kept = r.contentShed ? { ...message, contentShed: true as const } : message
+			// The note reaches a model outside the result it came with.
+			return r.revealNote === undefined
+				? kept
+				: { ...kept, revealNote: escapeNoticeFrame(r.revealNote) }
 		})
 
 		return { messages, results, observations }
@@ -4186,6 +4193,11 @@ export class ToolExecutor {
 				: {}),
 			...(result.launched === true && !effectiveIsError ? { launched: true as const } : {}),
 			...(revealedTools !== undefined ? { revealedTools } : {}),
+			// A hook that replaced the output made it something other than a
+			// listing of what was loaded.
+			...(revealedTools !== undefined && result.revealNote !== undefined && !postOverride
+				? { revealNote: result.revealNote }
+				: {}),
 			...(contentShed ? { contentShed: true as const } : {}),
 			...(result.facts !== undefined && !postOverride ? { facts: result.facts } : {}),
 			// A call that failed while the turn was being stopped was cut short, not

@@ -135,6 +135,8 @@ export const SearchToolsTool = defineTool({
 				success: true,
 				output: sections.join('\n\n'),
 				reveals: found.map((tool) => tool.name),
+				// Everything after the listing of what was loaded.
+				revealNote: sections.slice(found.length > 0 ? 1 : 0).join('\n\n'),
 				data: {
 					activated: found.map((tool) => tool.name),
 					count: found.length,
@@ -198,6 +200,8 @@ export const SearchToolsTool = defineTool({
 		}
 
 		const sections = [describeLoaded(loaded, companionOf, companions)]
+		const notLoaded =
+			'Also matched but NOT loaded (select one by exact name, "select:<name>", or raise max_results)'
 
 		if (nearMisses.length > 0) {
 			const hints = nearMisses
@@ -206,9 +210,7 @@ export const SearchToolsTool = defineTool({
 					return hint.length > 0 ? `- ${t.name}: ${hint}` : `- ${t.name}`
 				})
 				.join('\n')
-			sections.push(
-				`Also matched but NOT loaded (select one by exact name, "select:<name>", or raise max_results):\n${hints}`,
-			)
+			sections.push(`${notLoaded}:\n${hints}`)
 		}
 
 		return {
@@ -219,6 +221,10 @@ export const SearchToolsTool = defineTool({
 			// `ToolMessage.revealedTools`), not from a mutation made here. See
 			// `toolsets/manager.ts`'s `availability()`.
 			reveals: loaded.map((t) => t.name),
+			// Names only: a hint can be a server's own text, which belongs in a
+			// tool result and the note does not travel in one.
+			revealNote:
+				nearMisses.length > 0 ? `${notLoaded}: ${nearMisses.map((t) => t.name).join(', ')}.` : '',
 			data: {
 				activated: loaded.map((t) => t.name),
 				count: loaded.length,

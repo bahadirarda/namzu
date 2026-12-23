@@ -1210,6 +1210,15 @@ export interface ToolResult {
 	 */
 	reveals?: readonly string[]
 	/**
+	 * Set only when the whole output is a listing of the tools in `reveals`:
+	 * what the output says besides them, or an empty string when nothing. A
+	 * request that declares load-on-request tools up front can then point at
+	 * the loaded definitions and send this note instead of the listing (see
+	 * `ChatCompletionParams.deferredTools`). Leave it unset for any result
+	 * whose output is worth reading on its own.
+	 */
+	revealNote?: string
+	/**
 	 * This result needs a person before the turn can go on — a sign-in page,
 	 * a CAPTCHA, a second factor, anything the model must not try to answer
 	 * itself.
