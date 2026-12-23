@@ -148,7 +148,7 @@ export interface ProjectAccessDeps {
 	canonical?: (path: string) => string
 	env?: BroadFolderEnv
 	isFolder?: (path: string) => boolean
-	/** Folder names compare without regard to case (Windows, macOS). */
+	/** Folder names compare without regard to case. */
 	caseInsensitive?: boolean
 	/** The older files, written in step with the record after every change. */
 	mirror?: (record: ProjectRecord) => void
@@ -171,8 +171,8 @@ export class ProjectAccess {
 	private readonly started = new Set<string>()
 	constructor(private readonly deps: ProjectAccessDeps) {
 		this.canonical = deps.canonical ?? canonicalFolder
-		this.insensitive =
-			deps.caseInsensitive ?? (process.platform === 'win32' || process.platform === 'darwin')
+		// Canonical paths carry the letter case the disk has: two that differ are two folders.
+		this.insensitive = deps.caseInsensitive ?? false
 		this.isFolder =
 			deps.isFolder ??
 			((path) => {

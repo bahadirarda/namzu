@@ -79,7 +79,7 @@ export interface ProjectRecord {
 	/**
 	 * The folder marked Default: the path of an active one. Absent: a folder project starts in its
 	 * own folder; a project with no folder of its own starts in the first folder given. `ask` is
-	 * what an earlier version wrote when it asked for each conversation; it reads as no default.
+	 * what an earlier version wrote when it asked for each conversation; it picks no folder.
 	 */
 	startIn?: 'ask' | string
 	/** The folder each conversation was set to work in, by conversation id. */
@@ -132,12 +132,14 @@ export type StartFolder = { kind: 'files' } | { kind: 'folder'; path: string }
 /**
  * The folder new work goes into: the one marked Default when it is still usable, else the
  * project's own folder, else the first folder given that is active. A project with none of these
- * works in its files area.
+ * works in its files area, and so does one with no folder of its own where the person had asked
+ * to be asked each time: no folder is picked for them until they mark one.
  */
 export function startFolderOf(record: ProjectRecord): StartFolder {
 	const own = ownFolderOf(record)
 	const usable = [...(own ? [own] : []), ...activeDirectories(record)]
 	const chosen = record.startIn
+	if (chosen === 'ask' && own === undefined) return { kind: 'files' }
 	const path = chosen !== undefined && usable.includes(chosen) ? chosen : usable[0]
 	return path === undefined ? { kind: 'files' } : { kind: 'folder', path }
 }

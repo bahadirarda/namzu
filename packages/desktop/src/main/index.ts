@@ -190,6 +190,7 @@ import {
 	canonicalFolder,
 	canonicalFolderAsync,
 	classifyBroadFolder,
+	sameExistingFolder,
 } from './folder-access.js'
 import { FolderAccess } from './folder-access.js'
 import { createFolderHooksReader, inspectFolderWithHooks } from './folder-hooks.js'
@@ -1513,11 +1514,10 @@ async function takeFoldersBack(
 }
 /**
  * The folder a conversation's next prompt is told to work in, when that is not the project's own
- * folder: the one it already has, else the one marked Default (in a project with no folder of its
- * own, the first folder given while none is marked). A project with no folder of its own is looked
- * at before every prompt, so a long conversation learns of a folder given after it began; in a
- * folder project a new Default reaches new conversations only. A folder that is no longer granted
- * is not used.
+ * folder: the one it already has, else, for its first prompt, the one marked Default (in a project
+ * with no folder of its own, the first folder given while none is marked). A conversation that began
+ * without one stays in the project's own files, which is also how the choice of those files was
+ * saved. A folder that is no longer granted is not used.
  */
 function conversationFolderForPrompt(
 	projectId: string,
@@ -1529,7 +1529,7 @@ function conversationFolderForPrompt(
 	const own = ownFolderOf(record)
 	const chosen = record.conversationFolders?.[sessionId]
 	if (chosen && activeDirectories(record).includes(chosen)) return chosen
-	if (own !== undefined && !first) return undefined
+	if (!first) return undefined
 	const start = startFolderOf(record)
 	if (start.kind !== 'folder' || start.path === own) return undefined
 	// A folder that is not on the disk now is not named; with no folder of its own to fall back to,
@@ -1941,18 +1941,15 @@ const markBroad = async (folder: ProjectFolderChoice): Promise<ProjectFolderChoi
 async function projectAtFolder(
 	path: string,
 ): Promise<{ id: string; row?: ProjectView } | undefined> {
-	const insensitive = process.platform === 'win32' || process.platform === 'darwin'
-	const key = (value: string) => (insensitive ? value.toLowerCase() : value)
-	const wanted = key(await canonicalFolderAsync(path))
-	const row = operator
-		.projectsForWindow()
-		.find((item) => !item.palId && !item.isChat && key(item.path) === wanted)
-	if (row) return { id: row.id, row }
-	const record = projectRecords.list().find((item) => {
-		const own = ownFolderOf(item)
-		return own !== undefined && key(own) === wanted
-	})
-	return record ? { id: record.id } : undefined
+	const wanted = await canonicalFolderAsync(path)
+	for (const row of operator.projectsForWindow())
+		if (!row.palId && !row.isChat && (await sameExistingFolder(row.path, wanted)))
+			return { id: row.id, row }
+	for (const record of projectRecords.list()) {
+		const own = ownFolderOf(record)
+		if (own !== undefined && (await sameExistingFolder(own, wanted))) return { id: record.id }
+	}
+	return undefined
 }
 
 /**
@@ -5031,7 +5028,8 @@ function register(): void {
 			folders: await furtherProjectFolders(chosen, {
 				canonical: canonicalFolderAsync,
 				broad: broadProjectFolder,
-				caseInsensitive: process.platform === 'win32' || process.platform === 'darwin',
+				// Canonical paths carry the letter case the disk has, so they are compared as they are.
+				caseInsensitive: false,
 			}),
 		}
 		// The chosen folders are kept until a project exists for them: after a refusal or a

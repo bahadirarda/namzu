@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { realpath, realpathSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
 import { basename } from 'node:path'
@@ -252,6 +253,21 @@ export async function canonicalFolderAsync(path: string): Promise<string> {
 	})
 }
 
+/**
+ * Whether two canonical paths are one folder. Spellings that differ only in letter case are one only
+ * if the file system says so: on a volume that tells case apart they are two folders.
+ */
+export async function sameExistingFolder(left: string, right: string): Promise<boolean> {
+	if (left === right) return true
+	if (left.toLowerCase() !== right.toLowerCase()) return false
+	try {
+		const [a, b] = await Promise.all([stat(left, { bigint: true }), stat(right, { bigint: true })])
+		return a.ino !== 0n && a.ino === b.ino && a.dev === b.dev
+	} catch {
+		return false
+	}
+}
+
 /** Every folder the broad-folder rules name for this machine, so they can be resolved side by side. */
 export function broadFolderCandidates(input: BroadFolderEnv): string[] {
 	const found = new Set<string>()
@@ -334,7 +350,6 @@ export class FolderAccess {
 	/** The person chose this folder in the native picker. */
 	async picked(windowId: string, path: string): Promise<ProjectView> {
 		// The folder and every trusted project are resolved side by side, off the main thread.
-		const windows = this.env.platform === 'win32'
 		const trusted = (this.deps.listProjects?.() ?? []).filter(
 			(item) => item.trusted && item.status === 'ready' && !item.palId && !item.isChat,
 		)
@@ -344,8 +359,12 @@ export class FolderAccess {
 			...trusted.map((item) => this.resolveWithin(item.path, KNOWN_PROJECT_RESOLVE_MS)),
 		])
 		// A folder that is already a trusted project opens as it is: nothing new to consent to.
-		const index = others.findIndex((other) => same(other, canonical as string, windows))
-		const known = index >= 0 ? trusted[index] : undefined
+		let known: ProjectView | undefined
+		for (const [index, other] of others.entries())
+			if (await sameExistingFolder(other, canonical as string)) {
+				known = trusted[index]
+				break
+			}
 		if (known) return { ...known, alreadyAdded: true }
 		const pending = {
 			id: PENDING_FOLDER_ID,
