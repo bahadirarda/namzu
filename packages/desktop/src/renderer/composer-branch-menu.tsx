@@ -6,6 +6,7 @@ import type {
 	BranchSwitchRequestView,
 	ProjectBranchesView,
 } from '../shared/branch-protocol.js'
+import { plainErrorText } from '../shared/plain-error.js'
 import { CheckIcon, GitBranchIcon, PlusIcon, SearchIcon } from './icons.js'
 import { commitsOnKey } from './picker-commit.js'
 import { foldedIncludes } from './text-fold.js'
@@ -30,13 +31,6 @@ type Step = { kind: 'list' } | { kind: 'confirm'; branch: string } | { kind: 'cr
 const files = (count: number) => `${count} uncommitted ${count === 1 ? 'file' : 'files'}`
 
 const REPLY_RUNNING = 'A reply is running here. Wait for it to finish, or stop it.'
-
-/** The host's own sentence, without the wrapping the bridge puts around a thrown error. */
-const plain = (error: unknown) =>
-	(error instanceof Error ? error.message : String(error)).replace(
-		/^Error invoking remote method '[^']+': (?:\w*Error: )?/u,
-		'',
-	)
 
 /**
  * The branch under the message box, as a menu: switch to another local branch, or create one from
@@ -77,7 +71,8 @@ export function ComposerBranchMenu({
 				)
 			},
 			(error) => {
-				if (id === asked.current) setListed({ state: 'failed', reason: plain(error) })
+				if (id === asked.current)
+					setListed({ state: 'failed', reason: plainErrorText(error, 'list the branches') })
 			},
 		)
 	}
@@ -116,7 +111,7 @@ export function ComposerBranchMenu({
 				load()
 			} else setOpen(false)
 		} catch (error) {
-			setRefusal(plain(error))
+			setRefusal(plainErrorText(error, 'switch branches'))
 		} finally {
 			setBusy(false)
 		}

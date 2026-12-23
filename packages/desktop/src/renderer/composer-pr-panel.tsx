@@ -1,4 +1,5 @@
 import { useId, useRef, useState } from 'react'
+import { plainErrorText } from '../shared/plain-error.js'
 import type { PrReviewView } from '../shared/pr-review-protocol.js'
 import {
 	CONFLICTS_ID,
@@ -21,12 +22,6 @@ export type PrRead =
 	| { state: 'ready'; review: PrReview; chosen: Set<string> }
 	| { state: 'failed'; reason: string }
 
-const plain = (error: unknown) =>
-	(error instanceof Error ? error.message : String(error)).replace(
-		/^Error invoking remote method '[^']+': (?:\w*Error: )?/u,
-		'',
-	)
-
 /** The panel's reading of the pull request, asked again each time it is opened. */
 export function usePrReview(control: PrPanelControl | undefined) {
 	const [read, setRead] = useState<PrRead>({ state: 'loading' })
@@ -46,7 +41,8 @@ export function usePrReview(control: PrPanelControl | undefined) {
 				)
 			},
 			(error) => {
-				if (id === asked.current) setRead({ state: 'failed', reason: plain(error) })
+				if (id === asked.current)
+					setRead({ state: 'failed', reason: plainErrorText(error, 'read the pull request') })
 			},
 		)
 	}
