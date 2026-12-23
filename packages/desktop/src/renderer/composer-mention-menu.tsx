@@ -1,10 +1,11 @@
+import { Folder } from 'lucide-react'
 import { ComposerListMenu, type ListMenuPlace } from './composer-list-menu.js'
 import { type MentionList, type MentionRow, nameSegments } from './composer-mention-list.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
 
 export const MENTION_MENU_ID = 'composer-mention-menu'
 
-/** The "@" menu: files of the project, the matched letters of each name drawn strong, its folder after it in grey. */
+/** The "@" menu: files and folders of the project, the matched letters of each name drawn strong, its folder after it in grey. */
 export function ComposerMentionMenu({
 	place,
 	list,
@@ -22,7 +23,7 @@ export function ComposerMentionMenu({
 	return (
 		<ComposerListMenu
 			id={MENTION_MENU_ID}
-			label="Files"
+			label="Files and folders"
 			place={place}
 			className="composer-mention-frame"
 			items={rows}
@@ -40,7 +41,11 @@ export function ComposerMentionMenu({
 			}
 			renderRow={(row) => (
 				<>
-					<FileTypeIcon path={row.path} className="composer-list-icon" />
+					{row.folder ? (
+						<Folder aria-hidden="true" className="composer-list-icon" />
+					) : (
+						<FileTypeIcon path={row.path} className="composer-list-icon" />
+					)}
 					<span className="composer-list-file" title={row.path}>
 						{nameSegments(row).map((segment, index) => (
 							<span

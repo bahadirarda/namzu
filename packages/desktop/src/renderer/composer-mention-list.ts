@@ -13,9 +13,11 @@ export type MentionIndex =
 	| { state: 'ready'; index: PreparedIndex; truncated: boolean }
 
 export interface MentionRow {
+	/** A folder's path ends in "/". */
 	path: string
 	name: string
 	directory: string
+	folder: boolean
 	/** The path's runs, with the matched letters marked, so the name can draw them strong. */
 	segments: FileHit['segments']
 }
@@ -30,6 +32,29 @@ export const MENTION_EMPTY_LIMIT = 8
 
 const TRUNCATED_NOTE = 'Showing part of a large project; type more to narrow'
 
+const depthOf = (path: string) => {
+	let depth = 0
+	for (let at = path.indexOf('/'); at >= 0; at = path.indexOf('/', at + 1)) depth += 1
+	return depth
+}
+
+/**
+ * The files and folders as the one list the "@" menu searches, a folder with "/" after its name.
+ * Both arrive nearer ones first, and stay so: at one depth the folders lead, as in the file tree.
+ */
+export function mentionPaths(files: readonly string[], folders: readonly string[] = []): string[] {
+	const out: string[] = []
+	let next = 0
+	for (const file of files) {
+		const depth = depthOf(file)
+		for (; next < folders.length && depthOf(folders[next] as string) <= depth; next++)
+			out.push(`${folders[next]}/`)
+		out.push(file)
+	}
+	for (; next < folders.length; next++) out.push(`${folders[next]}/`)
+	return out
+}
+
 /**
  * What the "@" menu shows. A failed read opens nothing, because a menu that only says it failed
  * offers no action, and a query that matches nothing closes it as well.
@@ -41,12 +66,17 @@ export function mentionList(index: MentionIndex, query: string): MentionList {
 	if (hits.length === 0) return { kind: 'closed' }
 	return {
 		kind: 'rows',
-		rows: hits.map((hit) => ({
-			path: hit.path,
-			name: baseNameOf(hit.path),
-			directory: directoryOf(hit.path),
-			segments: hit.segments,
-		})),
+		rows: hits.map((hit) => {
+			const folder = hit.path.endsWith('/')
+			const path = folder ? hit.path.slice(0, -1) : hit.path
+			return {
+				path: hit.path,
+				name: folder ? `${baseNameOf(path)}/` : baseNameOf(path),
+				directory: directoryOf(path),
+				folder,
+				segments: hit.segments,
+			}
+		}),
 		...(index.truncated ? { note: TRUNCATED_NOTE } : {}),
 	}
 }

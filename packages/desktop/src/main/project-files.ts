@@ -24,6 +24,8 @@ export const INDEX_MAX_PATHS = 50_000
 export const INDEX_MAX_DEPTH = 24
 export const INDEX_BUDGET_MS = 3_000
 export const INDEX_CACHE_MS = 30_000
+/** A listing is reused for this many times what it took to make, and never past the line above. */
+const INDEX_REUSE_FACTOR = 10
 export const TEXT_MAX_BYTES = 2 * 1024 * 1024
 export const IMAGE_MAX_BYTES = 4 * 1024 * 1024
 export const LINK_MAX_REFS = 200
@@ -242,9 +244,17 @@ export interface ProjectFilesOptions {
 	respectGitignore?: () => boolean | Promise<boolean>
 }
 
+/** Every file of a project and every folder, as paths from its root, nearer ones first. */
+interface FileIndex {
+	paths: string[]
+	folders: string[]
+	truncated: boolean
+}
+
 interface CachedIndex {
 	at: number
-	value: { paths: string[]; truncated: boolean }
+	lasts: number
+	value: FileIndex
 }
 
 const cacheKey = (root: string, respect: boolean) => `${respect ? 'ignore' : 'all'}:${root}`
@@ -265,7 +275,7 @@ export class ProjectFiles {
 		}
 	}
 
-	private readonly walking = new Map<string, Promise<CachedIndex['value']>>()
+	private readonly walking = new Map<string, Promise<FileIndex>>()
 
 	constructor(options: ProjectFilesOptions = {}) {
 		this.now = options.now ?? Date.now
@@ -296,17 +306,21 @@ export class ProjectFiles {
 		return [...folders, ...plain].slice(0, LIST_MAX_ENTRIES)
 	}
 
-	async index(root: string): Promise<{ paths: string[]; truncated: boolean }> {
+	async index(root: string): Promise<FileIndex> {
 		// The setting is part of the key: a listing made under the other choice is never reused.
 		const respect = await this.respectGitignore()
 		const key = cacheKey(root, respect)
 		const cached = this.cache.get(key)
-		if (cached && this.now() - cached.at < INDEX_CACHE_MS) return cached.value
+		if (cached && this.now() - cached.at < cached.lasts) return cached.value
 		const running = this.walking.get(key)
 		if (running) return running
+		const started = this.now()
 		const walk = this.walk(root, respect).then(
 			(value) => {
-				this.cache.set(key, { at: this.now(), value })
+				// A small folder is read again almost at once, so what was just made is found.
+				const at = this.now()
+				const lasts = Math.min(INDEX_CACHE_MS, (at - started) * INDEX_REUSE_FACTOR)
+				this.cache.set(key, { at, lasts, value })
 				// Projects are few; this only stops a long session from collecting stale roots.
 				if (this.cache.size > 16) this.cache.delete(this.cache.keys().next().value as string)
 				this.walking.delete(key)
@@ -321,12 +335,10 @@ export class ProjectFiles {
 		return walk
 	}
 
-	private async walk(
-		root: string,
-		respect: boolean,
-	): Promise<{ paths: string[]; truncated: boolean }> {
+	private async walk(root: string, respect: boolean): Promise<FileIndex> {
 		const started = this.now()
 		const paths: string[] = []
+		const folders: string[] = []
 		let truncated = false
 		const queue: { base: string; depth: number; rules: IgnoreRule[] }[] = [
 			{ base: '', depth: 0, rules: await rootRules(root, respect) },
@@ -353,6 +365,8 @@ export class ProjectFiles {
 			for (const entry of found) {
 				const path = base ? `${base}/${entry.name}` : entry.name
 				if (entry.directory) {
+					if (folders.length < this.maxPaths) folders.push(path)
+					else truncated = true
 					// A linked folder may loop back; the real tree is reached by its own path.
 					if (entry.symlink) continue
 					if (depth + 1 > this.maxDepth) {
@@ -370,7 +384,7 @@ export class ProjectFiles {
 				paths.push(path)
 			}
 		}
-		return { paths, truncated }
+		return { paths, folders, truncated }
 	}
 
 	// Serialize saves from all windows so two requests cannot both replace the same revision.

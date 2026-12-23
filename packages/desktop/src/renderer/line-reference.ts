@@ -37,6 +37,12 @@ export function liveReference(path: string, live: LiveKind): LineReference {
 	return { path, start: 0, end: 0, excerpt: '', live }
 }
 
+/** The full path of a folder named from the project's root, in the separators the root is written in. */
+export function inProjectPath(project: string, relative: string): string {
+	const separator = project.includes('\\') ? '\\' : '/'
+	return [project.replace(/[\\/]+$/, ''), ...relative.split('/').filter(Boolean)].join(separator)
+}
+
 /** `path` as the files pane takes it, when it is inside the project's folder. */
 export function relativeToProject(path: string, project: string | undefined): string | undefined {
 	if (!project || !path.startsWith(project)) return undefined

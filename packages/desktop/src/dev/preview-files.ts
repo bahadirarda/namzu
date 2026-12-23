@@ -165,8 +165,17 @@ export function listSampleDirectory(projectId: string, dir: string): ProjectFile
 	]
 }
 
-export function sampleFileIndex(projectId: string): { paths: string[]; truncated: boolean } {
-	return { paths: Object.keys(tree(projectId)).sort(), truncated: false }
+export function sampleFileIndex(projectId: string): {
+	paths: string[]
+	folders: string[]
+	truncated: boolean
+} {
+	const paths = Object.keys(tree(projectId)).sort()
+	const folders = new Set<string>()
+	for (const path of paths)
+		for (let at = path.indexOf('/'); at > 0; at = path.indexOf('/', at + 1))
+			folders.add(path.slice(0, at))
+	return { paths, folders: [...folders].sort(), truncated: false }
 }
 
 export function readSampleFile(projectId: string, path: string): ProjectFileContent {
