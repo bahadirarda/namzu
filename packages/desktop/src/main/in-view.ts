@@ -21,6 +21,11 @@ export class ConversationsInView {
 		this.windows.delete(windowId)
 	}
 
+	/** Every conversation any window says it has on screen. */
+	all(): string[] {
+		return [...this.windows.values()].flatMap((panes) => [...panes.values()])
+	}
+
 	shows(windowId: string, conversationId: string): boolean {
 		for (const shown of this.windows.get(windowId)?.values() ?? [])
 			if (shown === conversationId) return true

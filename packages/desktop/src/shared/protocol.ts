@@ -1433,6 +1433,8 @@ export type DesktopEvent = (
 	| { kind: 'permission-cleared'; sessionId: string; requestId?: string }
 	/** The prompt with this id failed before its turn started: the engine holds no record of it. */
 	| { kind: 'prompt-unsent'; sessionId: string; messageId: string }
+	/** An idle conversation's history was let go; a window drops its copy and reads it on open. */
+	| { kind: 'conversation-released'; sessionId: string }
 	/** Display-only retirement; admitted, queued and retry file bytes are unchanged. */
 	| {
 			kind: 'attachment-previews-evicted'

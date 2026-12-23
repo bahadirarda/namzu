@@ -573,7 +573,15 @@ try {
 	diagnostics.record('ipc_failed', { operation: 'crashCapture', error })
 }
 // A main process that could not run a timer for a quarter of a second froze the window: say so in the log.
-watchEventLoop(diagnostics)
+// Set when the system says it is going to sleep, read by the next look at the loop.
+let sleptSinceLook = false
+watchEventLoop(diagnostics, {
+	slept: () => {
+		const slept = sleptSinceLook
+		sleptSinceLook = false
+		return slept
+	},
+})
 // An instance on its own user-data folder is a test copy: its window title and tray tooltip say so.
 const testProfile = testProfileName({
 	argv: process.argv,
@@ -1761,6 +1769,8 @@ const operator = new Operator(
 				: {}),
 		},
 		viewedConversations,
+		conversationsOpen: () =>
+			new Set([...viewedTabs(workspace.snapshot(), () => true), ...conversationsShown.all()]),
 		openConversationTabs: () =>
 			new Set(
 				workspace
@@ -1790,6 +1800,8 @@ const operator = new Operator(
 		savedChatsChanged: () => rememberChatFolders(),
 	},
 )
+// An exit that skips the quit path still writes what was waiting to be saved.
+process.on('exit', () => operator.flushDrafts())
 // The drafts file was read as the operator was built; what did not come back is said with the rest.
 if (operator.savedStateProblem) {
 	diagnostics.record('project_restore_failed', { reason: 'file-damaged', severity: 'warn' })
@@ -6646,6 +6658,9 @@ void app
 		if (process.platform === 'linux' || process.platform === 'darwin')
 			powerMonitor.on('shutdown', flushForSessionEnd)
 		// Listening never survives the computer going to sleep or being locked.
+		powerMonitor.on('suspend', () => {
+			sleptSinceLook = true
+		})
 		powerMonitor.on('suspend', () => working.bar?.interruptVoice())
 		powerMonitor.on('lock-screen', () => working.bar?.interruptVoice())
 		powerMonitor.on('lock-screen', () => notices.screenLocked())

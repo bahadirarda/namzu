@@ -1,19 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import {
-	closeSync,
-	existsSync,
-	fstatSync,
-	fsyncSync,
-	mkdirSync,
-	openSync,
-	readSync,
-	renameSync,
-	unlinkSync,
-	writeFileSync,
-} from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ImageAttachment } from '@namzu/sdk'
-import { renameResilientSync } from '@namzu/sdk'
 import { MAX_ATTACHMENT_BYTES } from '../shared/attachment-limits.js'
 import type { AttachmentView, ConversationView, DraftSettings } from '../shared/protocol.js'
 import { isReviewModeId } from '../shared/review-modes.js'
@@ -29,6 +17,7 @@ import {
 import { type AdmittedAttachment, admitAttachment, validateAttachmentBatch } from './attachments.js'
 import { DamagedFileError } from './damaged-files.js'
 import { projectDraftOwner } from './project-draft-owner.js'
+import { type FileSave, type FileStep, WriteQueue, atomicWrite } from './write-queue.js'
 
 export interface SavedDesktopConversation {
 	view: ConversationView
@@ -903,28 +892,18 @@ const unopened = (error: unknown): boolean =>
 function asideName(path: string, bytes: Buffer): string {
 	return `${path}.${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}.bad`
 }
-function atomicWrite(path: string, data: string | Buffer): void {
+/** A content over the limit would be read back as damaged, so it is never written. */
+function bounded(data: string): string {
 	if (Buffer.byteLength(data) > MAX_FILE_BYTES) throw new Error('Saved desktop file is too large.')
-	const temporary = `${path}.${randomUUID()}.tmp`
-	let descriptor: number | undefined
-	try {
-		descriptor = openSync(temporary, 'wx', 0o600)
-		writeFileSync(descriptor, data, 'utf8')
-		fsyncSync(descriptor)
-		closeSync(descriptor)
-		descriptor = undefined
-		renameResilientSync(temporary, path, { cleanup: true })
-	} finally {
-		if (descriptor !== undefined) closeSync(descriptor)
-		try {
-			unlinkSync(temporary)
-		} catch {}
-	}
+	return data
 }
 
 /** Main-owned local persistence. Image bytes are encoded only when draft attachments change. */
 export class DesktopConversationStore {
+	/** The attached files as they are on disk. */
 	private cachedAttachments: SavedDesktopAttachment[] = []
+	/** The attached files last asked to be saved, which the disk may not hold yet. */
+	private latestAttachments: SavedDesktopAttachment[] = []
 	private cachedAttachmentFile?: string
 	private committedMetadata?: string
 	/** The second file as it is on disk, and the projects it holds. */
@@ -934,14 +913,19 @@ export class DesktopConversationStore {
 	problem?: SavedStateProblem
 	/** The file on disk must not be replaced: nothing this build could write would hold what it does. */
 	private frozen = false
-	constructor(private readonly directory: string) {}
+	constructor(
+		private readonly directory: string,
+		private readonly queue = new WriteQueue(),
+	) {}
 	read(): DesktopConversationSnapshot | undefined {
+		this.queue.flush()
 		// Any explicit read retires the last commit assumption, even if the
 		// current file is missing or invalid and needs to be repaired.
 		this.committedMetadata = undefined
 		this.committedMore = undefined
 		this.moreProjects = new Set()
 		this.cachedAttachments = []
+		this.latestAttachments = []
 		this.cachedAttachmentFile = undefined
 		this.problem = undefined
 		this.frozen = false
@@ -1012,6 +996,7 @@ export class DesktopConversationStore {
 		}
 		if (!lost.chats && !lost.drafts && !lost.files && !lost.other && !lost.uncounted) {
 			this.cachedAttachments = cloneAttachments(stored.map(attachment))
+			this.latestAttachments = this.cachedAttachments
 			this.cachedAttachmentFile = attachmentFile
 			return snapshot
 		}
@@ -1091,7 +1076,27 @@ export class DesktopConversationStore {
 		}
 		this.problem = { kind: 'damaged', lost: nothingLost() }
 	}
+	/** Writes before it returns, after whatever was asked for earlier. */
 	write(input: DesktopConversationSnapshot): void {
+		const save = this.saving(input)
+		if (!save) return
+		this.queue.add(this, 'saveDrafts', save)
+		let failure: { error: unknown } | undefined
+		this.queue.flush((error, owner) => {
+			if (owner === this) failure = { error }
+		})
+		if (failure) throw failure.error
+	}
+	/**
+	 * Writes off the main thread, in the order asked. An invalid state throws here; a write that
+	 * fails rejects the answer.
+	 */
+	writeSoon(input: DesktopConversationSnapshot): Promise<void> {
+		const save = this.saving(input)
+		return save ? this.queue.add(this, 'saveDrafts', save) : Promise.resolve()
+	}
+	/** The state as it is now, checked, ready to be written whenever its turn comes. */
+	private saving(input: DesktopConversationSnapshot): FileSave | undefined {
 		const value = record(input, [
 			'version',
 			'projects',
@@ -1107,15 +1112,20 @@ export class DesktopConversationStore {
 			'attachments',
 		])
 		const incoming = array(value.attachments, 131_072)
-		const attachmentsChanged = !sameAttachments(incoming, this.cachedAttachments)
-		const attachments = attachmentsChanged
-			? incoming.map(attachment)
-			: cloneAttachments(this.cachedAttachments)
+		const attachments = sameAttachments(incoming, this.latestAttachments)
+			? cloneAttachments(this.latestAttachments)
+			: incoming.map(attachment)
 		const snapshot = { ...metadata(input), attachments }
 		validateOwners(snapshot)
 		// Checked as any write is, so a caller learns of an invalid state either way.
 		if (this.frozen) return
-		mkdirSync(this.directory, { recursive: true, mode: 0o700 })
+		this.latestAttachments = attachments
+		return () => this.commit(snapshot)
+	}
+	/** The changes that bring the disk to `snapshot`, from what it holds when its turn comes. */
+	private *commit(snapshot: DesktopConversationSnapshot): Generator<FileStep, void, void> {
+		const { attachments } = snapshot
+		const attachmentsChanged = !sameAttachments(attachments, this.cachedAttachments)
 		let attachmentFile = this.cachedAttachmentFile
 		if (attachmentsChanged || attachments.length > 0 !== Boolean(attachmentFile)) {
 			if (attachments.length) {
@@ -1127,7 +1137,7 @@ export class DesktopConversationStore {
 					}),
 				})}\n`
 				attachmentFile = `desktop-draft-attachments.${createHash('sha256').update(data).digest('hex')}.json`
-				atomicWrite(join(this.directory, attachmentFile), data)
+				yield { path: join(this.directory, attachmentFile), data: bounded(data) }
 			} else attachmentFile = undefined
 		}
 		const { attachments: _attachments, ...all } = snapshot
@@ -1138,38 +1148,31 @@ export class DesktopConversationStore {
 		const rest = new Set(all.projects.flatMap((item) => (main.has(item.id) ? [] : [item.id])))
 		// A project moving between the files is in both until the move is done, so a stop between two
 		// writes loses nothing: what both hold is read from the metadata file.
-		this.writeMore(all, new Set([...rest, ...this.moreProjects]))
+		yield* this.writeMore(all, new Set([...rest, ...this.moreProjects]))
 		const saved = rest.size ? part(all, main) : all
 		const content = `${JSON.stringify({ ...saved, version: saved.conversationTitles ? 3 : saved.archivedDrafts ? 2 : 1, ...(attachmentFile ? { attachmentFile } : {}) })}\n`
 		if (content !== this.committedMetadata) {
-			atomicWrite(join(this.directory, METADATA_FILE), content)
+			yield { path: join(this.directory, METADATA_FILE), data: bounded(content) }
 			// Only a completed atomic commit can authorize skipping an identical write.
 			this.committedMetadata = content
 		}
-		this.writeMore(all, rest)
+		yield* this.writeMore(all, rest)
 		const previousFile = this.cachedAttachmentFile
 		this.cachedAttachments = cloneAttachments(attachments)
 		this.cachedAttachmentFile = attachmentFile
-		if (previousFile && previousFile !== attachmentFile) {
-			// Metadata already committed. A failed cleanup leaves an unreferenced private blob.
-			try {
-				unlinkSync(join(this.directory, previousFile))
-			} catch {}
-		}
+		// Metadata already committed. A failed cleanup leaves an unreferenced private blob.
+		if (previousFile && previousFile !== attachmentFile)
+			yield { path: join(this.directory, previousFile), remove: true, optional: true }
 	}
-	private writeMore(
+	private *writeMore(
 		all: Omit<DesktopConversationSnapshot, 'attachments'>,
 		projects: ReadonlySet<string>,
-	): void {
+	): Generator<FileStep, void, void> {
 		const held = part(all, projects)
 		const path = join(this.directory, MORE_FILE)
 		if (!held.projects.length) {
 			if (this.committedMore === undefined) return
-			try {
-				unlinkSync(path)
-			} catch (error) {
-				if (!missing(error)) throw error
-			}
+			yield { path, remove: true }
 			this.committedMore = undefined
 			this.moreProjects = new Set()
 			return
@@ -1182,7 +1185,7 @@ export class DesktopConversationStore {
 			...(held.archivedDrafts?.length ? { archivedDrafts: held.archivedDrafts } : {}),
 		})}\n`
 		if (content === this.committedMore) return
-		atomicWrite(path, content)
+		yield { path, data: bounded(content) }
 		this.committedMore = content
 		this.moreProjects = new Set(held.projects.map((item) => item.id))
 	}

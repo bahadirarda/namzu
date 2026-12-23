@@ -18,6 +18,7 @@ import { ExpectedRuntimeCloseError } from './expected-close.js'
 import { OPTIONAL_EXTENSION_GROUPS, type OptionalExtensionGroup } from './extension-groups.js'
 import type { HostLauncher, HostRun } from './host-launcher.js'
 import { scrub } from './kernel/log.js'
+import { mainActivity } from './main-activity.js'
 import { REQUIRED_EXTENSIONS, desktopInitializeParams } from './required-extensions.js'
 
 const MAX_FRAME = 8 * 1024 * 1024
@@ -674,7 +675,8 @@ export class RuntimeClient extends EventEmitter {
 		this.report('cli_started')
 		const decoder = new StringDecoder('utf8')
 		child.stdout.on('data', (chunk: Buffer) => {
-			if (generation === this.generation) this.consume(decoder.write(chunk))
+			if (generation === this.generation)
+				mainActivity.run('engineMessage', () => this.consume(decoder.write(chunk)))
 		})
 		const stderrDecoder = new StringDecoder('utf8')
 		child.stderr.on('data', (chunk: Buffer) => {

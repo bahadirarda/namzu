@@ -4119,6 +4119,20 @@ export function App({
 			}
 			const id = event.kind === 'permission' ? event.request.sessionId : event.sessionId
 			if (removedConversations.current.has(id)) return
+			if (event.kind === 'conversation-released') {
+				// One in front here keeps its copy; any other is read again when it is shown.
+				if (
+					activeSession.current === id ||
+					context.current.group.activeTabId === id ||
+					openFlights.current.has(id)
+				)
+					return
+				loadedHistory.current.delete(id)
+				warmSessions.current.forget(id)
+				if (hydratedSession.current === id) hydratedSession.current = null
+				setThreads((all) => omitRecords(all, new Set([id])))
+				return
+			}
 			// Also for a conversation that is not on screen: its message may open a reply later.
 			settleSent(event)
 			// A server that came back, or another one missing, ends the outage that was dismissed.

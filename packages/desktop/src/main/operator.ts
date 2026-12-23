@@ -447,6 +447,7 @@ import { scrub } from './kernel/log.js'
 import { locateFile, stillReachable } from './live-files.js'
 import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { type MadeFile, madeSince, reportedCandidates, scanFolder } from './made-files.js'
+import { mainActivity } from './main-activity.js'
 import { ModelListStore, type StoredModelList, modelListKey } from './model-list-store.js'
 import { ModelMemoryStore } from './model-memory-store.js'
 import { isNormalChatWorkspace } from './normal-chat-workspace.js'
@@ -521,6 +522,7 @@ import { readUnreadFile, writeUnreadFile } from './unread-file.js'
 import { mcpServerActionName } from './user-mcp-servers.js'
 import { WaitingMessageStore } from './waiting-messages.js'
 import { isWorkflowRunId, workflowJobRows } from './workflow-rows.js'
+import { WriteQueue } from './write-queue.js'
 
 /** The engine's answer to a load of a conversation it already holds on this connection. */
 const ENGINE_ALREADY_OPEN = 'is already open or being loaded on this connection'
@@ -827,6 +829,9 @@ interface Replacing {
 }
 /** Sent messages whose files are kept, so that editing one can bring them back. */
 const KEPT_SENT_MESSAGES = 8
+/** Loaded histories kept for conversations nobody has on screen, and for how long one is kept. */
+const KEPT_LOADED_CONVERSATIONS = 10
+const IDLE_RELEASE_MS = 3 * 60 * 60 * 1000
 interface Conversation extends ConversationRecord {
 	readonly turn: TurnLedger
 	readonly running: boolean
@@ -1413,6 +1418,8 @@ export class Operator {
 	/** Conversations closing a paused turn: the one admission that may put its message back. */
 	private readonly continuing = new Set<string>()
 	private readonly backgroundWork: BackgroundWorkStatusTracker
+	/** Both files of saved state are written through this, so they land in the order asked. */
+	private readonly writes = new WriteQueue()
 	private readonly desktopStore?: DesktopConversationStore
 	private readonly waitingMessages?: WaitingMessageStore
 	private waitingWriteFailed = false
@@ -1509,6 +1516,8 @@ export class Operator {
 			}
 			/** The conversations some open window is showing right now. */
 			viewedConversations?: () => ReadonlySet<string>
+			/** The conversations some window has in front, hidden and minimized windows included. */
+			conversationsOpen?: () => ReadonlySet<string>
 			openConversationTabs?: () => ReadonlySet<string>
 			/** The conversations that need the person changed; called with every one that does. */
 			attentionChanged?: (
@@ -1582,20 +1591,24 @@ export class Operator {
 			this.modelLists = new ModelListStore(registryDirectory, {
 				onError: (error) => diagnostics?.record('ipc_failed', { operation: 'models', error }),
 			})
-			this.desktopStore = new DesktopConversationStore(registryDirectory)
-			this.waitingMessages = new WaitingMessageStore(registryDirectory, (error) => {
-				this.diagnostics?.record('ipc_failed', { operation: 'saveDraft', error })
-				if (this.waitingWriteFailed) return
-				this.waitingWriteFailed = true
-				// Said after start-up too: the window may not be listening yet.
-				setTimeout(() => {
-					if (!this.closing)
-						this.emit({
-							kind: 'home-notice',
-							text: 'Namzu couldn’t save your waiting messages. They stay here until you quit; check that the disk has free space.',
-						})
-				}, 0).unref?.()
-			})
+			this.desktopStore = new DesktopConversationStore(registryDirectory, this.writes)
+			this.waitingMessages = new WaitingMessageStore(
+				registryDirectory,
+				(error) => {
+					this.diagnostics?.record('ipc_failed', { operation: 'saveDraft', error })
+					if (this.waitingWriteFailed) return
+					this.waitingWriteFailed = true
+					// Said after start-up too: the window may not be listening yet.
+					setTimeout(() => {
+						if (!this.closing)
+							this.emit({
+								kind: 'home-notice',
+								text: 'Namzu couldn’t save your waiting messages. They stay here until you quit; check that the disk has free space.',
+							})
+					}, 0).unref?.()
+				},
+				this.writes,
+			)
 			this.unreadConversations = new ConversationUnread(readUnreadFile(registryDirectory))
 			try {
 				this.savedDesktop = this.desktopStore.read()
@@ -1776,36 +1789,46 @@ export class Operator {
 	/** The write typed words are waiting for, and when it can wait no longer. */
 	private draftWrite: { timer: ReturnType<typeof setTimeout>; due: number } | undefined
 	private draftWriteFailed = false
-	/** Writes the drafts file once typing pauses, instead of blocking on the disk for every key. */
+	/** Writes the drafts file once typing pauses, instead of writing it for every key. */
 	private persistDraftSoon(): void {
 		if (!this.desktopStore) return
 		const due = this.draftWrite?.due ?? Date.now() + DRAFT_WRITE_MAX_MS
 		if (this.draftWrite) clearTimeout(this.draftWrite.timer)
 		const timer = setTimeout(
-			() => this.flushDrafts(),
+			() => this.persistDesktop(true),
 			Math.max(0, Math.min(DRAFT_WRITE_PAUSE_MS, due - Date.now())),
 		)
 		timer.unref?.()
 		this.draftWrite = { timer, due }
 	}
-	/** Writes any draft still waiting. A failure is said, once until a write succeeds again. */
+	/** Writes everything still waiting before it returns: for a quit and the end of a session. */
 	flushDrafts(): void {
-		if (!this.draftWrite) return
-		clearTimeout(this.draftWrite.timer)
-		this.draftWrite = undefined
-		try {
-			this.persistDesktop()
-		} catch {
-			if (this.draftWriteFailed) return
-			this.draftWriteFailed = true
-			this.emit({
-				kind: 'home-notice',
-				text: 'Namzu couldn’t save your draft. Your words are still in the box; check that the disk has free space.',
-			})
+		if (this.draftWrite) {
+			clearTimeout(this.draftWrite.timer)
+			this.draftWrite = undefined
+			try {
+				this.persistDesktop(false, true)
+			} catch {
+				this.saveFailed()
+			}
 		}
+		this.writes.flush()
 	}
-	/** Private desktop metadata restores view/draft identities; submitted prompts are never replayed. */
-	private persistDesktop(reportOnly = false): void {
+	/** A failed save is said, once until a write succeeds again. */
+	private saveFailed(): void {
+		if (this.draftWriteFailed || this.closing) return
+		this.draftWriteFailed = true
+		this.emit({
+			kind: 'home-notice',
+			text: 'Namzu couldn’t save your draft. Your words are still in the box; check that the disk has free space.',
+		})
+	}
+	/**
+	 * Private desktop metadata restores view/draft identities; submitted prompts are never replayed.
+	 * The file is written off the main thread; `now` writes it before returning, for a change that is
+	 * taken back when it cannot be saved, and for the way out.
+	 */
+	private persistDesktop(reportOnly = false, now = false): void {
 		if (!this.desktopStore) return
 		const projects = new Map((this.savedDesktop?.projects ?? []).map((item) => [item.id, item]))
 		for (const { view } of this.projects.values())
@@ -1825,7 +1848,7 @@ export class Operator {
 					!!item.needsHistory ||
 					(item.hasPrompted &&
 						// Saved while the first message is still on its way: there is no journal yet.
-						!(item.starting?.first && !item.starting.sent) &&
+						!(item.starting?.first && !item.starting.sent && !item.starting.handing) &&
 						(!item.view.palId ||
 							item.projection.messages.some(
 								(message) => message.role === 'user' && !message.unsent,
@@ -1859,16 +1882,29 @@ export class Operator {
 		this.waitingMessages?.keepDraftPastes(
 			[...this.attachmentFiles.values()].filter((item) => !this.isComputerSession(item.ownerId)),
 		)
+		const failed = (error: unknown) =>
+			this.diagnostics?.record('ipc_failed', { operation: 'saveDraft', error })
 		try {
-			this.desktopStore.write(snapshot)
+			if (now) {
+				this.desktopStore.write(snapshot)
+				this.draftWriteFailed = false
+			} else
+				this.desktopStore.writeSoon(snapshot).then(
+					() => {
+						this.draftWriteFailed = false
+					},
+					(error: unknown) => {
+						failed(error)
+						this.saveFailed()
+					},
+				)
 			this.savedDesktop = snapshot
 			this.noteSavedChats(snapshot)
-			// Every draft is in what was just written.
+			// Every draft is in what is being written.
 			clearTimeout(this.draftWrite?.timer)
 			this.draftWrite = undefined
-			this.draftWriteFailed = false
 		} catch (error) {
-			this.diagnostics?.record('ipc_failed', { operation: 'saveDraft', error })
+			failed(error)
 			if (reportOnly) return
 			throw new Error('Namzu could not save desktop drafts. Check diagnostic storage and retry.')
 		}
@@ -2509,6 +2545,7 @@ export class Operator {
 	reconcileViewedConversations(): void {
 		const viewed = this.options.viewedConversations?.()
 		if (viewed && this.unreadConversations.reconcile(viewed).length > 0) this.unreadChanged()
+		this.releaseIdleHistory()
 	}
 	private unreadChanged(): void {
 		if (this.registryDirectory) {
@@ -4376,15 +4413,18 @@ export class Operator {
 			},
 		}
 	}
-	/** Puts what has not reached the engine on disk, so a quit or a crash loses none of it. */
-	private keepWaiting(session: Conversation): boolean {
-		if (!this.waitingMessages || session.computerSession) return true
+	/**
+	 * Puts what has not reached the engine on disk, so a quit or a crash loses none of it. The answer
+	 * says whether it got there.
+	 */
+	private keepWaiting(session: Conversation): Promise<boolean> {
+		if (!this.waitingMessages || session.computerSession) return Promise.resolve(true)
 		const { starting, turn } = session
 		return this.waitingMessages.keep(session.view.id, [
 			// Once asked of the engine it may already be there, so after a quit it is never sent again
 			// by itself.
 			...(starting && !turn.queue.some((row) => row.id === starting.id)
-				? [starting.sent ? { ...starting, uncertainLiveInput: true } : starting]
+				? [starting.sent || starting.handing ? { ...starting, uncertainLiveInput: true } : starting]
 				: []),
 			...turn.queue,
 			// Sent into the reply and not read yet: after a quit nobody can say whether it arrived.
@@ -4498,6 +4538,9 @@ export class Operator {
 					this.beginMadeScan(session)
 				}
 				if (wasRunning && !session.projection.running) {
+					this.usedAt.set(session, Date.now())
+					// After this event is out: letting a history go says so to the window.
+					queueMicrotask(() => this.releaseIdleHistory())
 					this.noticeTurnEnded(session)
 					this.endMadeScan(session)
 					this.suggestNextPrompt(session)
@@ -6349,7 +6392,7 @@ export class Operator {
 						names.set(newPath, trimmed)
 						folders.moved(oldPath, newPath)
 						folders.saveList()
-						this.persistDesktop(false)
+						this.persistDesktop(false, true)
 					} catch (error) {
 						restorePaths()
 						throw error
@@ -9258,6 +9301,9 @@ export class Operator {
 		thread?: ThreadState
 	}> {
 		const opened = await this.readConversation(projectId, sessionId)
+		const session = this.conversations.get(sessionId)
+		if (session) this.usedAt.set(session, Date.now())
+		this.releaseIdleHistory()
 		// A projection built again from history holds neither; what is still in force is listed.
 		const allows = this.conversationAllows.get(sessionId)
 		const apps = this.computerGrants.get(sessionId)?.view()
@@ -9283,7 +9329,11 @@ export class Operator {
 		const existing = this.conversations.get(sessionId)
 		if (existing && existing.view.projectId !== projectId)
 			throw new ExpectedHostAnswer('This conversation belongs to another project.')
-		if (existing && this.projects.get(projectId)?.view.status === 'error') {
+		if (
+			existing &&
+			!existing.needsHistory &&
+			this.projects.get(projectId)?.view.status === 'error'
+		) {
 			this.attachmentPreviews.touch(sessionId)
 			return {
 				messages: existing.projection.messages,
@@ -9434,8 +9484,116 @@ export class Operator {
 			thread: { ...session.projection, turnLedger: session.turn.snapshot() },
 		}
 	}
-	/** Durable display does not require a provider context. Share the exact owned read with admission. */
-	private async restoreConversationHistory(session: Conversation): Promise<void> {
+	/** When each loaded conversation was last on screen or at work. */
+	private readonly usedAt = new WeakMap<Conversation, number>()
+	/** What was on screen at the last look: it was in use until then. */
+	private shownBefore: ReadonlySet<string> = new Set()
+	private releaseTimer: ReturnType<typeof setTimeout> | undefined
+	/**
+	 * Lets go of the history of conversations nobody has on screen and nothing is happening in: those
+	 * beyond the newest few, and any left alone for hours. It is read again when the conversation is
+	 * opened or goes on, as after a restart.
+	 */
+	private releaseIdleHistory(): void {
+		clearTimeout(this.releaseTimer)
+		this.releaseTimer = undefined
+		if (this.closing) return
+		const now = Date.now()
+		const shown = new Set([
+			...(this.options.viewedConversations?.() ?? []),
+			...(this.options.conversationsOpen?.() ?? []),
+		])
+		const idle: { session: Conversation; since: number }[] = []
+		for (const [id, session] of this.conversations) {
+			const inUse = shown.has(id) || !this.mayRelease(session)
+			if (inUse || this.shownBefore.has(id) || !this.usedAt.has(session))
+				this.usedAt.set(session, now)
+			if (!inUse) idle.push({ session, since: this.usedAt.get(session) as number })
+		}
+		this.shownBefore = shown
+		idle.sort((a, b) => a.since - b.since)
+		let next: number | undefined
+		for (const [at, { session, since }] of idle.entries()) {
+			if (at < idle.length - KEPT_LOADED_CONVERSATIONS || now - since >= IDLE_RELEASE_MS)
+				mainActivity.run('releaseHistory', () => this.releaseHistory(session))
+			else next ??= since + IDLE_RELEASE_MS
+		}
+		if (next === undefined) return
+		this.releaseTimer = setTimeout(() => this.releaseIdleHistory(), next - now)
+		this.releaseTimer.unref?.()
+	}
+	/** Loaded, saved by the engine, and nothing of it exists only here. */
+	private mayRelease(session: Conversation): boolean {
+		const { view, projection, turn } = session
+		const project = this.projects.get(view.projectId)
+		const background = this.backgroundWork.snapshot()[view.id]
+		return (
+			!session.computerSession &&
+			!view.palId &&
+			session.hasPrompted &&
+			!session.needsHistory &&
+			project?.view.status === 'ready' &&
+			!session.running &&
+			!session.admitting &&
+			!session.preparing &&
+			!session.starting &&
+			!session.reattaching &&
+			!session.historyRead &&
+			!session.selectionPending &&
+			!session.takingInCall &&
+			!session.liveInputCalls?.size &&
+			!session.queue.length &&
+			!session.permissions.size &&
+			!turn.liveInputs.size &&
+			!projection.running &&
+			!projection.permissions.length &&
+			!this.changingPlugins.has(view.id) &&
+			!this.heldThreadNews.has(view.id) &&
+			!this.workflowEndedWhileBusy.has(view.id) &&
+			!this.workEndedWhileBusy.has(view.id) &&
+			!(background?.state === 'known' && background.runningCount > 0) &&
+			!(view.overview && this.threadsAtWork(view.projectId) > 0) &&
+			// An answer in it shows the engine has its journal; a message marked unsent is only here.
+			projection.messages.some((message) => message.role === 'assistant') &&
+			!projection.messages.some((message) => message.unsent)
+		)
+	}
+	private releaseHistory(session: Conversation): void {
+		const empty = emptyThread()
+		session.projection = {
+			...session.projection,
+			messages: empty.messages,
+			timeline: empty.timeline,
+			turn: empty.turn,
+			turns: empty.turns,
+			tools: empty.tools,
+			activeToolIds: empty.activeToolIds,
+			liveInputs: empty.liveInputs,
+			reasoning: empty.reasoning,
+			responding: empty.responding,
+			asked: undefined,
+			activeReasoningId: undefined,
+			priorThoughtId: undefined,
+			computerFrames: undefined,
+			computerSteps: undefined,
+			unanswered: undefined,
+			unplacedOutcomes: undefined,
+			compaction: undefined,
+			activity: undefined,
+			providerWait: undefined,
+			partial: undefined,
+			historyStart: undefined,
+			historyWorkPartial: undefined,
+		}
+		session.needsHistory = true
+		this.attachmentPreviews.forget(session.view.id)
+		this.publish({ kind: 'conversation-released', sessionId: session.view.id })
+	}
+	/**
+	 * Durable display does not require a provider context. Share the exact owned read with admission.
+	 * `starting`: the reply about to be drawn on this history is what asks for it.
+	 */
+	private async restoreConversationHistory(session: Conversation, starting = false): Promise<void> {
 		if (!session.needsHistory) return
 		const project = this.project(session.view.projectId)
 		const assertCurrent = this.metadataRead(project, session, Boolean(session.selectionPending))
@@ -9486,7 +9644,7 @@ export class Operator {
 			if (
 				this.conversations.get(session.view.id) !== session ||
 				(session.executionRevision ?? 0) !== executionRevision ||
-				session.running
+				(session.running && !starting)
 			)
 				throw new ExpectedHostAnswer('This conversation changed while opening. Open it again.')
 			const attachmentIds = this.attachmentPreviews.forget(session.view.id)
@@ -11369,6 +11527,9 @@ export class Operator {
 				status: 'unknown',
 			})
 			let acceptedStatus = status.inputs.find((item) => item.id === inputId)?.status
+			// It is on disk before the engine can have it: a kill from here on neither loses it nor
+			// offers it as one that was not sent.
+			if (!acceptedStatus) await this.writes.settled()
 			try {
 				if (!acceptedStatus) {
 					const reply = (await client.request(
@@ -11687,7 +11848,11 @@ export class Operator {
 	 * Keeps a message the window could not send. It asks nothing of the engine, the model choice or
 	 * an admission, any of which may still be busy with the very send that was stopped.
 	 */
-	private holdMessage(session: Conversation, prompt: string, options: DesktopSendOptions): void {
+	private holdMessage(
+		session: Conversation,
+		prompt: string,
+		options: DesktopSendOptions,
+	): Promise<void> {
 		const files = this.draftFiles(session, options.attachmentIds ?? [])
 		assertSendValues(options)
 		if (typeof prompt !== 'string' || (!prompt.trim() && !files.length) || prompt.length > 50_000)
@@ -11708,10 +11873,12 @@ export class Operator {
 		this.persistDesktop(true)
 		const kept = this.keepWaiting(session)
 		this.state(session)
-		if (!kept)
-			throw new ExpectedHostAnswer(
-				'Your message is in the waiting list, but it couldn’t be saved to disk. Copy it before you quit Namzu.',
-			)
+		return kept.then((saved) => {
+			if (!saved)
+				throw new ExpectedHostAnswer(
+					'Your message is in the waiting list, but it couldn’t be saved to disk. Copy it before you quit Namzu.',
+				)
+		})
 	}
 	/** The person cancelled an edit: what waits from it is an ordinary message now. */
 	dropReplacement(sessionId: string, messageId: string): void {
@@ -13513,6 +13680,7 @@ export class Operator {
 		session.replyRoute = wake || point ? undefined : (item.route ?? this.chosenRoute(session))
 		// Kept until the engine is asked: a quit while the reply is being made ready loses nothing.
 		if (!wake && !repeatFailed && !point && !session.computerSession) {
+			item.handing = undefined
 			session.starting = item
 			this.keepWaiting(session)
 		}
@@ -13531,6 +13699,10 @@ export class Operator {
 		const messageId = `live:${item.id}`
 		const preparing = new SendPreparation()
 		session.preparing = preparing
+		// A history that was let go, or not read since a restart, is read before this reply is drawn on
+		// it. A read that fails leaves the reply to say what is wrong.
+		if (session.needsHistory)
+			await preparing.step(this.restoreConversationHistory(session, true)).catch(() => undefined)
 		// The failure a "Try again" answers, as it stood: a Stop before the engine is asked puts it back.
 		const failure = repeatFailed
 			? {
@@ -13692,6 +13864,15 @@ export class Operator {
 					...(id ? { durableId: id } : {}),
 				}
 			}
+			// Before the engine is asked, the disk says the message may have reached it, so a kill from
+			// here on never offers it as one that was not sent. The first message of a conversation is
+			// saved as sent as well: the engine may write the conversation from then on.
+			if (session.starting === item) {
+				item.handing = true
+				this.keepWaiting(session)
+				if (item.first) this.persistDesktop(true)
+				await preparing.step(this.writes.settled())
+			}
 			// The last look before the engine is asked: after this line a Stop is the engine's to do.
 			preparing.check()
 			if (session.turn.stopRequested) throw new StoppedBeforeSend()
@@ -13752,9 +13933,6 @@ export class Operator {
 				item.sent = true
 				this.keepWaiting(session)
 			}
-			// The engine may write the conversation from here on: after a crash it is looked for there
-			// before a new engine session takes its place.
-			if (item.first) this.persistDesktop(true)
 			const result = (await request) as AcpSessionPromptResult
 			// Stopped while the engine was still making ready: the conversation never saw it.
 			if (wasNotSent(result) && !repeatFailed) {
@@ -13849,6 +14027,12 @@ export class Operator {
 		} finally {
 			if (session.preparing === preparing) session.preparing = undefined
 			preparing.close()
+			// Not asked after all: the disk no longer says the message may have arrived.
+			if (item.handing && !dispatched) {
+				item.handing = undefined
+				if (session.starting === item) this.keepWaiting(session)
+				if (item.first && !this.closing) this.persistDesktop(true)
+			}
 			const holdable = !point && !session.computerSession && !wake && !repeatFailed
 			// The engine went away without a word of this reply: nobody can say whether it has it.
 			const unconfirmed =
@@ -15740,6 +15924,7 @@ export class Operator {
 		// Before anything that may fail or hang: what was typed is on disk.
 		this.flushDrafts()
 		this.closing = true
+		clearTimeout(this.releaseTimer)
 		for (const [id, held] of this.heldThreadNews) this.threadLines().add(id, held)
 		this.heldThreadNews.clear()
 		clearTimeout(this.persistSoon)
@@ -15774,7 +15959,7 @@ export class Operator {
 			)
 		}
 		this.registryClient = undefined
-		this.persistDesktop()
+		this.persistDesktop(false, true)
 		this.projects.clear()
 		this.conversations.clear()
 		this.attachmentFiles.clear()
