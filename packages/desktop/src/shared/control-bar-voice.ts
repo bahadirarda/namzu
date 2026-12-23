@@ -449,6 +449,8 @@ export const BAR_VOICE_MESSAGES = {
 	planCodex: 'Codex CLI was not found. Install Codex CLI to use subscription voice.',
 	planAccount: 'Sign in to Codex with a supported ChatGPT subscription to use voice.',
 	planSwitched: 'The ChatGPT sign-in changed, so voice ended. Start voice input again.',
+	planUnidentified:
+		'Namzu couldn’t confirm which ChatGPT workspace this is, so voice ended. Start voice input again.',
 	planTransport: 'The subscription voice connection was lost. Try again.',
 	planAllowance: `${PLAN_LIMIT} Try voice again later.`,
 	reconnect: 'Couldn’t reconnect voice. Start voice input again.',

@@ -2261,6 +2261,7 @@ export class ControlBar {
 				const refused =
 					known === BAR_VOICE_MESSAGES.planAccount ||
 					known === BAR_VOICE_MESSAGES.planSwitched ||
+					known === BAR_VOICE_MESSAGES.planUnidentified ||
 					known === BAR_VOICE_MESSAGES.planCodex ||
 					(known !== undefined && isPlanAllowance(known))
 				if (p.reconnect && !refused) this.suspendPlan(p)

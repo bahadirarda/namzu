@@ -2291,12 +2291,14 @@ export class PlanVoicePeer {
 					event.type === 'error' ||
 					event.type === 'conversation.item.input_audio_transcription.failed'
 				) {
-					// A used-up allowance is the service's answer, not a lost connection.
+					// A refusal is the service's answer, not a lost connection.
 					const refusal = (event as { error?: { code?: unknown } | null }).error
 					if (refusal?.code === 'rate_limit_exceeded') {
 						this.allowance = planAllowanceMessage(refusalReset(refusal))
 						this.stop(new Error(this.allowance))
-					} else this.lost()
+					} else if (refusal?.code === 'forbidden' || refusal?.code === 'input_too_large')
+						this.broken()
+					else this.lost()
 					return
 				}
 				// Background energy alone is not a speech signal. Wait for the service's

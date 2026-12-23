@@ -221,16 +221,17 @@ export class PlanVoiceServer {
 			const email = typeof account.email === 'string' ? account.email : ''
 			const routing = object(signedIn?.workspaceRouting)?.[WORKSPACE_FIELD]
 			const accountId = typeof routing === 'string' ? routing : ''
-			this.identity =
-				email || accountId ? JSON.stringify([email, account.planType, accountId]) : undefined
+			// The same name the engine knows the sign-in by. A workspace that is not named has none,
+			// since two under one address could not be told apart.
+			this.identity = email
+				? subscriptionAccountScope(email, account.planType, accountId || undefined)
+				: undefined
 			// What was said under one sign-in is not handed to another, nor is the microphone.
-			if (from !== undefined && this.identity !== from)
-				throw new PlanVoiceError(messages.planSwitched)
-			const recalled = this.host.recall?.(
-				email
-					? subscriptionAccountScope(email, account.planType, accountId || undefined)
-					: undefined,
-			)
+			if (from !== undefined) {
+				if (!from || !this.identity) throw new PlanVoiceError(messages.planUnidentified)
+				if (this.identity !== from) throw new PlanVoiceError(messages.planSwitched)
+			}
+			const recalled = this.host.recall?.(this.identity)
 			const started = object(
 				await this.request(run, 'thread/start', {
 					ephemeral: true,
