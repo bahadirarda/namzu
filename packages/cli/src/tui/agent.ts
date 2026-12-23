@@ -93,6 +93,7 @@ import {
 	createComputerUseEnableTool,
 } from './computer-use-enable-offer.js'
 import { type ComputerUseLive, createComputerUseLive } from './computer-use-live.js'
+import { type ComputerUseStandby, createComputerUseStandby } from './computer-use-standby.js'
 import { connectorCallSummary } from './connector-label.js'
 import { conversationInUseSentence, minutesUntilFree } from './conversation-in-use.js'
 import { type ProposedChange, diffBodyFromFacts, proposedFromInput } from './diff-rows.js'
@@ -5138,6 +5139,14 @@ export async function createAgentSession(
 	let computerUseTool: ReturnType<typeof createComputerUseTool> | undefined
 	let computerUseError: Error | undefined
 	let computerUseLive: ComputerUseLive | undefined
+	// An ordinary conversation is shown a stand-in until a call needs the helper; see the module.
+	let computerUseStandby: ComputerUseStandby | undefined
+	let standByComputer: (() => Promise<boolean>) | undefined
+	const computerOffered = (): boolean =>
+		computerUseStandby?.offered() ??
+		(computerUseLive?.ready() === true &&
+			computerUseHost !== undefined &&
+			computerUseHasControl(computerUseHost.capabilities))
 	let announceComputerBackend: (() => void) | undefined
 	// Said once at the start: the helper is being downloaded the first time it is needed.
 	const computerUseNotices: string[] = []
@@ -5443,7 +5452,11 @@ export async function createAgentSession(
 					},
 					policy: () => options.readForegroundPolicy?.() ?? options.foregroundPolicy ?? 'ask',
 				},
-				windows: { onNotice: (notice) => computerUseNotices.push(notice) },
+				windows: {
+					// Once the helper starts inside a turn, the turn is what can still say it.
+					onNotice: (notice) =>
+						(computerUseStandby ? computerBackendNotices : computerUseNotices).push(notice),
+				},
 				...(options.ephemeral
 					? options.onComputerStep
 						? {
@@ -5477,11 +5490,13 @@ export async function createAgentSession(
 				publishedSessions.add(scope.sessionId)
 				options.onComputerBackend(scope.sessionId, backend)
 			}
-			options.onComputerStartup?.(scope.sessionId, true)
+			// With a stand-in, a start is said only while a call waits for it.
+			if (!computerUseStandby) options.onComputerStartup?.(scope.sessionId, true)
 			try {
 				await candidate.initialize()
+				if (sessionClosing) throw new Error('The conversation closed while the helper started.')
 				const advisor = createPickAdvisor(decisionPoints)
-				computerUseTool = createComputerUseTool(candidate, {
+				const built = createComputerUseTool(candidate, {
 					...(panel
 						? {
 								requireFocusedWindow: true,
@@ -5566,7 +5581,8 @@ export async function createAgentSession(
 						? { onObservation: (seen) => options.onComputerObservation?.(seen) }
 						: {}),
 				})
-				current = computerUseTool
+				current = built
+				computerUseTool = computerUseStandby?.tool ?? built
 				computerUseHost = candidate
 				computerUseError = undefined
 			} catch (error) {
@@ -5598,9 +5614,13 @@ export async function createAgentSession(
 						throw failed
 					},
 				})
+				if (computerUseStandby)
+					computerBackendNotices.push(
+						explainFailure(failed, 'Computer use is unavailable on this device.'),
+					)
 				throw failed
 			} finally {
-				options.onComputerStartup?.(scope.sessionId, false)
+				if (!computerUseStandby) options.onComputerStartup?.(scope.sessionId, false)
 				for (const listener of changeListeners) listener()
 			}
 		}
@@ -5623,14 +5643,45 @@ export async function createAgentSession(
 		refreshPanelTool = () => {
 			for (const listener of changeListeners) listener()
 		}
+		const standBy = async (): Promise<boolean> => {
+			if (computerUseStandby) return false
+			try {
+				const { planComputerUseHost } = await import('@namzu/computer-use')
+				const host = await planComputerUseHost()
+				const advisor = createPickAdvisor(decisionPoints)
+				computerUseStandby = createComputerUseStandby({
+					host,
+					// Only what shapes the definition; the calls run on the started tool.
+					planned: createComputerUseTool(host, {
+						...(advisor ? { advisor } : {}),
+						browserWindows: () =>
+							elicitationHost.ask === undefined
+								? 'look'
+								: (options.readBrowserWindows?.() ?? options.browserWindows ?? 'ask'),
+					}),
+					live,
+					started: () =>
+						current && computerUseHost ? { tool: current, host: computerUseHost } : undefined,
+					hasControl: computerUseHasControl,
+					onWaiting: (waiting) => options.onComputerStartup?.(scope.sessionId, waiting),
+				})
+				computerUseTool = computerUseStandby.tool
+				for (const listener of changeListeners) listener()
+				return false
+			} catch (error) {
+				cliLogger().warn('could not plan computer use', exceptionAttributes(error))
+				// Nothing to show the model without a start, so start as a call would.
+				return true
+			}
+		}
+		if (!panel) standByComputer = standBy
 		const liveToolset: Toolset = {
 			...toolset('computer-use', []),
-			tools: () =>
-				turnLaunch
-					? [turnLaunch.tool]
-					: current
-						? [inspectOnly ? observationTool(current) : noted(current)]
-						: [],
+			tools: () => {
+				if (turnLaunch) return [turnLaunch.tool]
+				if (computerUseStandby) return [computerUseStandby.listed(noted(computerUseStandby.tool))]
+				return current ? [inspectOnly ? observationTool(current) : noted(current)] : []
+			},
 			onChange: (listener) => {
 				changeListeners.add(listener)
 				return () => {
@@ -5638,17 +5689,16 @@ export async function createAgentSession(
 				}
 			},
 		}
-		// Read live, per request: the switch is on, the host started, the model reads images, and
-		// the host reports a control (one that loaded but reports no screenshot, mouse, keyboard,
-		// clipboard or window access would answer every call with its limitation).
+		// Read live, per request: the switch is on, the host started (or starts at the first call),
+		// the model reads images, and a started host reports a control (one that loaded but reports
+		// no screenshot, mouse, keyboard, clipboard or window access would answer every call with its
+		// limitation).
 		toolsets.push(
 			readyWhen(liveToolset, () =>
 				turnLaunch
 					? live.wanted()
-					: live.ready() &&
+					: computerOffered() &&
 						turnReadsImages &&
-						computerUseHost !== undefined &&
-						computerUseHasControl(computerUseHost.capabilities) &&
 						// With the executor on, the conversation hands screen tasks over instead.
 						!computerExecutorActive(),
 			),
@@ -5678,8 +5728,9 @@ export async function createAgentSession(
 				),
 			)
 		}
-		// A switch that is on when the session is built starts now, as it always did.
-		if (!panel) await startupTime('session_build.computer_use', () => live.refresh())
+		// A switch that is on when the session is built puts the tool in the first request. The
+		// helper starts at the first call that needs it, so no message waits for it.
+		if (!panel) await startupTime('session_build.computer_use', () => live.refresh(standBy))
 	}
 	// The browser: mounted for a surface that asked for it, never launched
 	// here. The host detects the engine now and starts the browser on the
@@ -5910,6 +5961,7 @@ export async function createAgentSession(
 				? computerUseLive.wanted()
 				: (options.computerUseSwitch?.() ?? true),
 			hostStarted: computerUseHost !== undefined,
+			onDemand: computerUseStandby !== undefined,
 			...(computerUseProviderRefusal !== undefined
 				? { providerRefusal: computerUseProviderRefusal }
 				: {}),
@@ -6649,20 +6701,13 @@ export async function createAgentSession(
 							// timings and the backend notice), not under a session of their own.
 							tools: () => {
 								const tool = computerUseTool
-								return tool
-									? [
-											toolset('computer-operator', [
-												{
-													...tool,
-													execute: (input: unknown, context: ToolContext) =>
-														tool.execute(input as never, {
-															...context,
-															sessionId: scope.sessionId,
-														}),
-												},
-											]),
-										]
-									: []
+								if (!tool) return []
+								const own = {
+									...tool,
+									execute: (input: unknown, context: ToolContext) =>
+										tool.execute(input as never, { ...context, sessionId: scope.sessionId }),
+								}
+								return [toolset('computer-operator', [computerUseStandby?.listed(own) ?? own])]
 							},
 							prompt: COMPUTER_OPERATOR_PROMPT,
 							onSession: (sessionId: string) => operatorSessions.add(sessionId),
@@ -6751,12 +6796,7 @@ export async function createAgentSession(
 			agentToolsets.push(
 				readyWhen(
 					toolset('computer-task', [notingUse(sub.computerTaskTool, noteScreenUse)]),
-					() =>
-						computerUseLive?.ready() === true &&
-						turnReadsImages &&
-						computerUseHost !== undefined &&
-						computerUseHasControl(computerUseHost.capabilities) &&
-						computerExecutorActive(),
+					() => computerOffered() && turnReadsImages && computerExecutorActive(),
 				),
 			)
 		}
@@ -7671,17 +7711,22 @@ export async function createAgentSession(
 	}
 	// Read per turn: computer use can be switched on after the session starts, and the host is
 	// only there from then.
-	const browserDesktopRouting = (): string | undefined =>
-		browserControl &&
-		browserUnavailable === undefined &&
-		computerUseHost?.capabilities.windowCapture === true &&
-		computerUseHost.capabilities.windows === true &&
-		typeof computerUseHost.captureWindow === 'function' &&
-		typeof computerUseHost.executeWindow === 'function' &&
-		typeof computerUseHost.listWindows === 'function' &&
-		typeof computerUseHost.focusWindow === 'function' &&
-		liveManager().get('browser') &&
-		liveManager().get('computer_use')
+	const browserDesktopRouting = (): string | undefined => {
+		// With a stand-in, the same words before and after the helper is up.
+		const desktop =
+			computerUseStandby && computerUseLive?.state !== 'failed'
+				? computerUseStandby.host
+				: computerUseHost
+		return browserControl &&
+			browserUnavailable === undefined &&
+			desktop?.capabilities.windowCapture === true &&
+			desktop.capabilities.windows === true &&
+			typeof desktop.captureWindow === 'function' &&
+			typeof desktop.executeWindow === 'function' &&
+			typeof desktop.listWindows === 'function' &&
+			typeof desktop.focusWindow === 'function' &&
+			liveManager().get('browser') &&
+			liveManager().get('computer_use')
 			? browserWindowRouting(
 					elicitationHost.ask === undefined
 						? 'look'
@@ -7689,6 +7734,7 @@ export async function createAgentSession(
 					options.browser?.browserAttachedToWindow !== undefined,
 				)
 			: undefined
+	}
 	// How to go about a web task, said only where the browser tools are
 	// mounted and can run.
 	const browserWebTask =
@@ -9798,8 +9844,10 @@ export async function createAgentSession(
 										// other bar controls, including on the first request.
 										return !clarification
 									}
-								: undefined,
+								: standByComputer,
 						)
+					// Before any request: what an earlier turn met is over, and a review can stop waiting.
+					computerUseStandby?.turnStarted(signal)
 					if (launch && !computerUseLive?.ready()) {
 						clarification = launch.hostUnavailable
 						launch = undefined
@@ -10870,6 +10918,9 @@ export async function createAgentSession(
 										failedOnItsModel(event, signal?.aborted === true),
 									)
 								}
+								// A helper started inside this turn may have something to say about itself.
+								for (const text of computerBackendNotices.splice(0))
+									yield { kind: 'computer-backend-notice', text }
 								yield event
 								if (
 									event.kind === 'done' &&
@@ -13614,7 +13665,8 @@ function exceptionAttributes(err: unknown): LogAttributes {
 
 /**
  * What the start line says about computer use. One word per real state:
- * `off` (the person's setting is off), `on` (the desktop host started),
+ * `off` (the person's setting is off), `on` (the desktop host started, or
+ * `on (starts when first used)`),
  * `unavailable (<reason>)` (it is wanted and could not start) and
  * `not in this run (<why>)` (this host does not offer it at all).
  */
@@ -13623,6 +13675,8 @@ export function computerUseStartState(input: {
 	readonly packagePresent: boolean
 	readonly switchOn: boolean
 	readonly hostStarted: boolean
+	/** The tool is offered and its host starts at the first call that needs it. */
+	readonly onDemand?: boolean
 	readonly providerRefusal?: string
 	readonly failure?: string
 }): string {
@@ -13632,6 +13686,7 @@ export function computerUseStartState(input: {
 	if (!input.packagePresent) return 'unavailable (the computer-use package is not installed)'
 	if (input.providerRefusal !== undefined) return `unavailable (${input.providerRefusal})`
 	if (input.failure !== undefined) return `unavailable (${input.failure})`
+	if (input.onDemand) return 'on (starts when first used)'
 	return 'unavailable (the desktop host did not start)'
 }
 

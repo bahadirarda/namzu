@@ -6,8 +6,9 @@
  * This follows the setting between messages instead:
  *
  * - `refresh()` is awaited at the top of every turn, before the request is built. It reads the
- *   setting (or takes the value a write just reported through `notify`) and, the first time it is
- *   on, starts the host exactly once.
+ *   setting (or takes the value a write just reported through `notify`). The computer bar asks for
+ *   the host there; an ordinary conversation does not, and its host starts at the first call that
+ *   needs it (`computer-use-standby.ts`). Either way it starts exactly once.
  * - `ready()` is read for every request. It is false the moment the setting is off, so the tool
  *   leaves the next request even in the middle of a turn that was already running.
  * - A host that does not start stays suspended with its reason and is not retried while the
@@ -25,7 +26,7 @@ export interface ComputerUseLive {
 	readonly state: ComputerUseLiveState
 	/** Why the host did not start, while `state` is `failed`. */
 	readonly failure: Error | undefined
-	/** Follow the setting; starts the host the first time it is on. Never throws. */
+	/** Follow the setting; starts the host unless `needsHost` says not to. Never throws. */
 	refresh(needsHost?: () => Promise<boolean>): Promise<void>
 	/**
 	 * The setting was just written with this value. It takes effect at once, and the next

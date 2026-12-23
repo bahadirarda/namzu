@@ -815,6 +815,9 @@ export async function execJson(
 					busy = dead
 					writeRun({ ...event, code: 'turn_in_progress' })
 				} else if (event.kind === 'done') done = event
+				// The same kind the session's own notices have above.
+				else if (event.kind === 'computer-backend-notice')
+					write({ kind: 'notice', message: event.text })
 				else {
 					if (event.kind === 'error') failed = event.message
 					writeRun(event)
