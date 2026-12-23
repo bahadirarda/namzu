@@ -5432,8 +5432,18 @@ export function createComputerUseTool(
 	// reach nothing captures nothing.
 	const observes =
 		available.has('screenshot') || available.has('list_windows') || available.has('ui_snapshot')
+	// An input that reads its place off a screenshot, with none taken yet, is answered with one
+	// instead of being sent (see `runSteps`): that call looks too, `cursor_position` included.
+	const takesFirstLook = (input: unknown): boolean =>
+		!frames.latest() &&
+		available.has('screenshot') &&
+		hostActionAvailable(caps, 'screenshot') &&
+		(batchActions(input) ?? [input]).some(
+			(item) => isRecord(item) && NEEDS_FRAME.has(String(item.type)),
+		)
 	const capturesScreen = (input: ActionInput): boolean =>
-		observes && capturesScreenInput(input, settings.screenshotAfterActions)
+		observes &&
+		(takesFirstLook(input) || capturesScreenInput(input, settings.screenshotAfterActions))
 
 	/** The newest window list this tool read, so naming an application costs the host no call of its own. */
 	let knownWindows: readonly WindowInfo[] = []
@@ -5600,13 +5610,13 @@ export function createComputerUseTool(
 						!(backgroundTarget() ?? (options.requireFocusedWindow && frames.latest()?.window)))
 				)
 			if (type === 'list_windows') return true
-			if (type === 'ui_snapshot' || type === 'cursor_position') return false
+			if (type === 'ui_snapshot') return false
 			// An action with no window behind it ends in a picture of the display, or has one taken
 			// first where none ever was.
 			if (tied || frameOf(shot)?.window) return false
 			if (!available.has('screenshot') || !hostActionAvailable(caps, 'screenshot')) return false
 			if (NEEDS_FRAME.has(type) && !frames.latest()) return backgroundTarget() === undefined
-			return settings.screenshotAfterActions
+			return type !== 'cursor_position' && settings.screenshotAfterActions
 		})
 	}
 
