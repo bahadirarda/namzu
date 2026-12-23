@@ -67,6 +67,8 @@ export type InkOp =
 			readonly points: readonly InkPoint[]
 			/** The command still arriving this is part of: what it draws comes off if it is refused. */
 			readonly draft?: string
+			/** The command that arrived in parts and whose rest this is. */
+			readonly finishes?: string
 	  }
 	| {
 			readonly kind: 'text'
@@ -382,7 +384,9 @@ export class LiveInk {
 		const drawn = stream?.drawn ?? 0
 		return result.ops.flatMap((op) => {
 			if (op.kind === 'text') return [{ ...op, key: id }]
-			return rest(op, drawn) ?? []
+			const left = rest(op, drawn)
+			if (!left) return []
+			return stream ? [{ ...left, finishes: id }] : [left]
 		})
 	}
 

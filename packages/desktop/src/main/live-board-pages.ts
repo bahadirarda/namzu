@@ -56,8 +56,9 @@ const DARK_LETTERS_FROM = 0.179
  *
  * One drawing of ink is what is painted close together, kept as the small rectangles of its parts: a
  * ring around other drawings is not one with them, and `__eraseInk` wipes one drawing's parts and leaves
- * the rest. `__ink`, `__stopInk` and `__eraseInk` answer with the drawings there are, each as its number
- * and the rectangle around it.
+ * the rest. `__ink`, `__stopInk` and `__eraseInk` answer with the drawings there are, each as its number,
+ * the rectangle around it and the rectangles of its parts. What a command still has to draw of a drawing
+ * that was erased does not come.
  */
 export const INK_SCRIPT = String.raw`(()=>{
 if(window.__ink)return
@@ -71,6 +72,8 @@ const at=(p)=>[p[0]*innerWidth,p[1]*innerHeight]
 // Rectangles are left, top, right and bottom, in points. A drawing is {id,box,parts}; one that changes is
 // replaced, never written into, so that a copy of the list stays what it was.
 let areas=[],drawn=0
+// The commands whose ink the person erased, and the command an operation draws for.
+const erased=new Set(),commandOf=(op)=>op.draft??op.finishes
 const meets=(a,b,gap)=>a[0]<=b[2]+gap&&b[0]<=a[2]+gap&&a[1]<=b[3]+gap&&b[1]<=a[3]+gap
 const span=(a,b)=>a?[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[2],b[2]),Math.max(a[3],b[3])]:b
 const around=(points,by)=>points.reduce((box,[x,y])=>span(box,[x-by,y-by,x+by,y+by]),undefined)
@@ -78,7 +81,7 @@ const near=(a,part,gap)=>meets(a.box,part,gap)&&a.parts.some((p)=>meets(p,part,g
 const claim=(part)=>{const joined=areas.filter((a)=>near(a,part,${INK_JOIN}))
 areas=areas.filter((a)=>!joined.includes(a))
 areas.push({id:joined.length?Math.min(...joined.map((a)=>a.id)):++drawn,box:joined.reduce((box,a)=>span(box,a.box),part),parts:joined.flatMap((a)=>a.parts).concat([part])})}
-const report=()=>areas.map((a)=>[a.id,...a.box])
+const report=()=>areas.map((a)=>[a.id,...a.box,a.parts])
 // The pixels of a rectangle, on a canvas whose own units are points.
 const dots=(a)=>{const r=window.devicePixelRatio||1,x=Math.max(0,Math.floor(a[0]*r)),y=Math.max(0,Math.floor(a[1]*r))
 return [x,y,Math.max(1,Math.ceil(a[2]*r)-x),Math.max(1,Math.ceil(a[3]*r)-y)]}
@@ -88,7 +91,10 @@ const d=s.getImageData(...dots(a)).data
 for(let i=3;i<d.length;i+=4)if(d[i])return false
 return true})
 const pen=(job,draw)=>{const erase=job.op.layer==='erase';for(const id of erase?['marker','ink']:[job.op.layer]){const s=sheet(id);s.save();s.globalCompositeOperation=erase?'destination-out':'source-over';s.strokeStyle=s.fillStyle=job.color;s.lineWidth=job.op.width;s.lineCap=s.lineJoin='round';s.beginPath();draw(s);s.restore()}}
-const own=(job,points)=>{if(job.op.layer!=='erase')claim(around(points,job.op.width/2+1))}
+const own=(job,points)=>{if(job.op.layer==='erase')return
+const part=around(points,job.op.width/2+1),command=commandOf(job.op)
+if(command!==undefined)part.of=command
+claim(part)}
 // A long stretch is claimed in pieces: one rectangle around a slanting line would take in all beside it.
 const line=(job,a,b)=>{const pieces=Math.max(1,Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/${INK_JOIN}))
 const on=(i)=>[a[0]+(b[0]-a[0])*i/pieces,a[1]+(b[1]-a[1])*i/pieces]
@@ -221,7 +227,7 @@ restore(key)
 drop(key)}
 window.__ink=(all)=>new Promise((done)=>{
 for(const op of all)if(op.kind==='drop')unwrite(op.key)
-const ops=all.filter((op)=>op.kind!=='drop')
+const ops=all.filter((op)=>op.kind!=='drop'&&!erased.has(commandOf(op)))
 if(!ops.length)return done(report())
 ops.forEach((op,i)=>jobs.push({op,done:i===ops.length-1?done:undefined}))
 if(!timer){last=performance.now();timer=setTimeout(tick,16)}})
@@ -236,12 +242,13 @@ const gone=areas.find((a)=>a.id===id)
 if(!gone)return report()
 areas=areas.filter((a)=>a!==gone)
 for(const part of gone.parts){
+if(part.of!==undefined)erased.add(part.of)
 for(const name of ['marker','ink'])if(sheets[name])unpaint(sheets[name],part)
 if(kept)for(const [,copy] of kept.copies)unpaint(copy.getContext('2d'),part)}
 if(kept){const parts=new Set(gone.parts);kept.areas=kept.areas.filter((a)=>!a.parts.some((p)=>parts.has(p)))}
 // The rest of a drawing still being made does not come after all.
 for(let i=jobs.length-1;i>=0;i--){const op=jobs[i].op,[x,y]=at(op.kind==='text'?op.at:op.points[0])
-if(near(gone,[x,y,x,y],${INK_JOIN}))jobs.splice(i,1)[0].done?.(report())}
+if(erased.has(commandOf(op))||near(gone,[x,y,x,y],${INK_JOIN}))jobs.splice(i,1)[0].done?.(report())}
 return report()}
 })()`
 

@@ -91,6 +91,21 @@ interface Thing {
 	readonly rect: Rect
 	/** The count of changes when this was last drawn. */
 	readonly revision: number
+	/** The rectangles ink is painted in, each left, top, right and bottom. Without them all of `rect` is. */
+	parts?: readonly (readonly number[])[]
+}
+
+/** How far a point is from what is painted of a drawing. */
+function paintGap({ parts }: Thing, at: Point): number {
+	if (!parts?.length) return 0
+	return parts.reduce(
+		(least, [left = 0, top = 0, right = 0, bottom = 0]) =>
+			Math.min(
+				least,
+				Math.hypot(Math.max(left - at.x, 0, at.x - right), Math.max(top - at.y, 0, at.y - bottom)),
+			),
+		Number.POSITIVE_INFINITY,
+	)
 }
 
 /** The window of the button that erases one drawing. */
@@ -452,11 +467,14 @@ export class LiveBoard {
 		board.inkAreas = answer.flatMap((area): Thing[] => {
 			if (!Array.isArray(area)) return []
 			const [ink, left, top, right, bottom] = area as number[]
+			const parts: unknown = area[5]
 			const rect = rectOf([left, top, Number(right) - Number(left), Number(bottom) - Number(top)])
 			if (!rect || ink === undefined) return []
 			// One that has not changed is the same drawing still.
 			const same = board.inkAreas.find((old) => old.ink === ink && sameRect(old.rect, rect))
-			return [same ?? { ink, rect, revision: ++this.revision }]
+			const thing: Thing = same ?? { ink, rect, revision: ++this.revision }
+			thing.parts = Array.isArray(parts) ? (parts as number[][]) : undefined
+			return [thing]
 		})
 		this.watch()
 	}
@@ -670,13 +688,14 @@ export class LiveBoard {
 		})
 	}
 
-	/** Puts the button at the corner of the drawing the pointer is on, the smallest where several are. */
+	/** Puts the button at the corner of the drawing the pointer is on: the one painted nearest to it,
+	 * and the smallest where several are as near. */
 	private followDrawings(board: Board, cursor: Point): void {
 		const shown = this.eraser
 		// On the button itself it stays, whatever else lies there.
 		if (shown?.thing && shown.at && this.there(shown.thing) && inside(cursor, shown.at)) return
 		const local = { x: cursor.x - board.origin.x, y: cursor.y - board.origin.y }
-		const [over] = this.erasable(board)
+		const near = this.erasable(board)
 			.filter(({ rect }) =>
 				inside(local, {
 					x: rect.x - NEAR,
@@ -685,7 +704,16 @@ export class LiveBoard {
 					height: rect.height + 2 * NEAR,
 				}),
 			)
-			.sort((a, b) => a.rect.width * a.rect.height - b.rect.width * b.rect.height)
+			.map((thing) => ({ thing, gap: Math.max(0, paintGap(thing, local) - NEAR) }))
+			.sort(
+				(a, b) =>
+					a.gap - b.gap ||
+					a.thing.rect.width * a.thing.rect.height - b.thing.rect.width * b.thing.rect.height,
+			)
+		const [best] = near
+		// Off every line, the button that is up stays, so that the way to its corner does not lose it.
+		const kept = best?.gap ? near.find(({ thing }) => thing === shown?.thing) : undefined
+		const over = (kept ?? best)?.thing
 		if (over) this.showEraser(board, over)
 		else this.hideEraser()
 	}
