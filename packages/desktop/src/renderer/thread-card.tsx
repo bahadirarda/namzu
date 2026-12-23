@@ -181,30 +181,32 @@ export function ThreadCard({
 						</span>
 					)}
 					<div className="conversation-row">
-						<span className="conversation-row-mark">
-							{glyph.kind === 'permission' ? (
-								<ShieldQuestionIcon
-									className="size-3.5 text-warning-foreground"
-									aria-label={glyph.label}
-								/>
-							) : glyph.kind === 'question' ? (
-								<QuestionCircleIcon
-									className="size-3.5 text-warning-foreground"
-									aria-label={glyph.label}
-								/>
-							) : glyph.kind === 'running' ? (
-								<LoaderCircleIcon
-									className="thread-running-indicator"
-									role="img"
-									aria-label={glyph.label}
-									aria-hidden={false}
-								/>
-							) : glyph.kind === 'error' ? (
-								<span className="connection-dot error" role="img" aria-label={glyph.label} />
-							) : glyph.kind === 'unread' ? (
-								<span className="thread-unread-dot" role="img" aria-label={glyph.label} />
-							) : null}
-						</span>
+						{glyph.kind !== 'idle' && (
+							<span className="conversation-row-mark">
+								{glyph.kind === 'permission' ? (
+									<ShieldQuestionIcon
+										className="size-3.5 text-warning-foreground"
+										aria-label={glyph.label}
+									/>
+								) : glyph.kind === 'question' ? (
+									<QuestionCircleIcon
+										className="size-3.5 text-warning-foreground"
+										aria-label={glyph.label}
+									/>
+								) : glyph.kind === 'running' ? (
+									<LoaderCircleIcon
+										className="thread-running-indicator"
+										role="img"
+										aria-label={glyph.label}
+										aria-hidden={false}
+									/>
+								) : glyph.kind === 'error' ? (
+									<span className="connection-dot error" role="img" aria-label={glyph.label} />
+								) : (
+									<span className="thread-unread-dot" role="img" aria-label={glyph.label} />
+								)}
+							</span>
+						)}
 						<span className="conversation-row-title" title={conversation.title}>
 							{shortenTitle(conversation.title, ROW_TITLE_CHARS)}
 						</span>

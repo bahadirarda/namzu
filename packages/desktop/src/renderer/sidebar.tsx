@@ -1008,6 +1008,7 @@ function MissingProjectRow({
 				)}
 				{onRemove && (
 					<Button
+						className="sidebar-project-missing-remove"
 						variant="ghost-muted"
 						size="xs"
 						aria-label={`Remove “${project.name}”`}

@@ -141,7 +141,8 @@
 	--diffs-font-size: var(--font-size-code);
 	/* The frame: one rhythm for the header, the rows and the foot. Every rule that places or sizes
 	   one of these reads the token; none repeats the number. A row is inset from the sidebar's
-	   edge, padded, holds a 16px icon slot and a gap, so every label starts at --frame-label-start.
+	   edge and padded. A row with an icon (16px slot, then a gap), and a row under a project, starts
+	   its label at --frame-label-start; Recents and archived rows start theirs at the row's padding.
 	   The values are fixed positions, so a few (10, 22) are not on the 2/4/6/8/12/16/20/24/32
 	   scale used everywhere else. */
 	--frame-header-height: 36px;
@@ -168,10 +169,6 @@
 	--frame-title-before: 22px;
 	--frame-title-after: 4px;
 	--frame-thread-height: 28px;
-	/* How far a project's conversations sit inside the guide line under its folder, and the line's colour. */
-	--sidebar-nest-inset: 2px;
-	--sidebar-nest-row-padding: 6px;
-	--sidebar-nest-line: color-mix(in srgb, var(--sidebar-border) 70%, transparent);
 	--frame-thread-space: 2px;
 	--frame-day-band: 22px;
 	--frame-day-before: 8px;
