@@ -391,7 +391,7 @@ function railBulletColor(status: SubagentActivityStatus): string | undefined {
 }
 
 /** What a workflow row shows about how the group ended; `running` until every member has settled. */
-export type RailWorkflowStatus = 'running' | 'completed' | 'failed' | 'stopped'
+export type RailWorkflowStatus = 'running' | 'completed' | 'failed' | 'stopped' | 'paused'
 
 /**
  * One row of the rail: the agents that share an explicit `workflow` label,
@@ -529,6 +529,14 @@ export function settledWorkflows(agents: readonly SubagentActivity[]): readonly 
 	)
 }
 
+/** How a settled group of labelled agents ended. A pause is not a failure, but still needs someone. */
+function groupOutcome(members: readonly SubagentActivity[]): RailWorkflowStatus {
+	const { failed, paused } = countFailures(members)
+	if (failed > 0) return 'failed'
+	if (members.some((agent) => agent.status === 'cancelled')) return 'stopped'
+	return paused > 0 ? 'paused' : 'completed'
+}
+
 function groupWorkflows(
 	agents: readonly SubagentActivity[],
 	now: number,
@@ -575,13 +583,7 @@ function groupWorkflows(
 			...(spent !== undefined ? { tokens: spent } : {}),
 			...(wroteMembers !== undefined ? { outputTokens: wroteMembers } : {}),
 			failed,
-			status: running
-				? 'running'
-				: failed > 0
-					? 'failed'
-					: members.some((agent) => agent.status === 'cancelled')
-						? 'stopped'
-						: 'completed',
+			status: running ? 'running' : groupOutcome(members),
 			agents: members,
 		})
 	}
@@ -600,7 +602,7 @@ export function railWorkflowActionFor(workflow: RailWorkflow): 'stop' | 'clear' 
  */
 export function railWorkflowBulletColor(workflow: RailWorkflow): string | undefined {
 	if (workflow.status === 'completed') return theme.status.ok
-	if (workflow.status === 'failed' || workflow.status === 'stopped') return theme.status.error
+	if (workflow.status !== 'running') return theme.status.error
 	if (workflow.failed > 0) return theme.status.error
 	return workflow.waiting ? theme.status.warn : undefined
 }
@@ -1479,7 +1481,7 @@ export function AgentCockpit({
 										? `${item.phases.length} ${item.phases.length === 1 ? 'phase' : 'phases'} · `
 										: ''}
 									{item.agents.length} agents ·{' '}
-									{waitsForNetwork(item.agents) ? WAITING_WORDS : statusLabel(item.status)}
+									{waitsForNetwork(item.agents) ? WAITING_WORDS : groupLabel(item)}
 								</Text>
 							</Box>
 						</Box>
@@ -2952,12 +2954,14 @@ function agentMetaParts(
 }
 
 function phaseStatus(agents: readonly SubagentActivity[]): SubagentActivityStatus {
-	if (agents.some((agent) => agent.status === 'failed')) return 'failed'
+	const { failed, paused } = countFailures(agents)
+	if (failed > 0) return 'failed'
 	if (agents.some((agent) => agent.status === 'working')) return 'working'
 	if (agents.some((agent) => agent.status === 'queued')) return 'queued'
 	if (agents.some((agent) => agent.status === 'starting')) return 'starting'
 	if (agents.some((agent) => agent.status === 'cancelled')) return 'cancelled'
-	return 'completed'
+	// Drawn as a failed one is, and worded as paused by `groupLabel`.
+	return paused > 0 ? 'failed' : 'completed'
 }
 
 /**
@@ -3008,6 +3012,13 @@ function statusGlyph(status: SubagentActivityStatus): string {
 
 function statusLabel(status: SubagentActivityStatus): string {
 	return status[0]?.toUpperCase() + status.slice(1)
+}
+
+/** A group's status word: one that stopped only on pauses is paused, not failed. */
+function groupLabel(group: Pick<AgentWorkflow, 'status' | 'agents'>): string {
+	return group.status === 'failed' && countFailures(group.agents).failed === 0
+		? 'Paused'
+		: statusLabel(group.status)
 }
 
 function statusColor(status: SubagentActivityStatus): string {

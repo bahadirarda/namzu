@@ -141,6 +141,8 @@ export type ToolFacts =
 			readonly description?: string
 			readonly childSessionId?: string
 			readonly childStatus?: import('../agent/task.js').AgentTaskState
+			/** With `failed`: the child only paused, and what it did is kept. */
+			readonly paused?: true
 	  }
 	| {
 			readonly kind: 'command'

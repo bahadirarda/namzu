@@ -151,6 +151,7 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 					status === 'input-required'
 						? status
 						: undefined,
+				paused: flag(value.paused) === true ? true : undefined,
 			})
 		}
 		case 'command':

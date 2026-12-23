@@ -863,6 +863,8 @@ export interface SubagentCompletion {
 	readonly stoppedBy?: 'user' | 'parent'
 	/** A project thread that failed on the provider's limit: it is held and goes on by itself. */
 	readonly heldForLimit?: true
+	/** It stopped on a pause, its work kept: `state` says failed, and a host says paused. */
+	readonly paused?: true
 	/** The result as the model reads it: the same envelope a task notification carries. */
 	readonly text: string
 }
@@ -1836,6 +1838,8 @@ export async function createSubagentRuntime(
 		handle: TaskHandle,
 		shape?: CompletionShape,
 		heldForLimit?: boolean,
+		/** A project thread now held as failed: paused or not, that is what became of it. */
+		closedThread?: boolean,
 	): void => {
 		if (closed || backgroundCompletionListeners.size === 0) return
 		if (!isTerminalAgentTaskState(handle.state)) return
@@ -1854,6 +1858,9 @@ export async function createSubagentRuntime(
 			state: ended,
 			...(shown?.stoppedBy ? { stoppedBy: shown.stoppedBy } : {}),
 			...(heldForLimit ? { heldForLimit: true as const } : {}),
+			...(ended === 'failed' && handle.result?.stopReason === 'paused' && !closedThread
+				? { paused: true as const }
+				: {}),
 			text:
 				shape && 'notice' in shape
 					? shape.notice
@@ -2934,6 +2941,8 @@ export async function createSubagentRuntime(
 						: outcome.handle.result?.status === 'failed'
 							? 'failed'
 							: outcome.handle.state,
+				// Saved with the call, so a restored row does not call a pause a failure.
+				...(outcome.handle.result?.stopReason === 'paused' ? { paused: true as const } : {}),
 			}
 			const named = typeof call.name === 'string' && call.name.trim().length > 0
 			const nameNote = named
@@ -3158,6 +3167,7 @@ export async function createSubagentRuntime(
 									: outcome.handle.result?.status === 'failed'
 										? 'failed'
 										: outcome.handle.state,
+							...(outcome.handle.result?.stopReason === 'paused' ? { paused: true as const } : {}),
 						}
 						if (outcome.kind === 'yielded')
 							return {
@@ -4710,6 +4720,21 @@ export async function createSubagentRuntime(
 		}
 	}
 
+	/**
+	 * A project thread the scheduler records as failed: any failed turn but one waiting out a
+	 * limit, unless the person had held or stopped it.
+	 */
+	const closesThread = (name: string, outcome: TurnOutcome): boolean => {
+		const status = threadScheduler?.get(name)?.status
+		return (
+			status !== undefined &&
+			status !== 'paused' &&
+			status !== 'stopped' &&
+			outcome.state === 'failed' &&
+			!isLimitFailure(outcome.text)
+		)
+	}
+
 	/** What the lead hears of a teammate's ended turn, decided from what the turn left behind. */
 	const teammateShape = (
 		owned: OwnedConversation,
@@ -4728,7 +4753,7 @@ export async function createSubagentRuntime(
 			!teamRunner.saidToLead(target.team, target.name, outcome.text)
 		)
 			verdict = 'answered'
-		return teammateNotice(target.name, verdict, outcome)
+		return teammateNotice(target.name, verdict, outcome, closesThread(target.name, outcome))
 	}
 
 	/** A teammate's turn ended: the runner decides what it does next, and the lead is told like for any background agent. */
@@ -4766,6 +4791,7 @@ export async function createSubagentRuntime(
 					threadScheduler?.get(target.name) !== undefined &&
 						outcome.state === 'failed' &&
 						isLimitFailure(outcome.text),
+					closesThread(target.name, outcome),
 				)
 		})()
 	}

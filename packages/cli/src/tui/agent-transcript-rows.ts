@@ -380,7 +380,7 @@ export function workflowAgentProgress(counts: {
 
 export interface WorkflowNotice {
 	readonly content: string
-	/** Completed reads quiet, failed is red, stopped is yellow. */
+	/** Completed reads quiet, failed and paused are red, stopped is yellow. */
 	readonly tone: 'ok' | 'error' | 'warn'
 	readonly glyph: string
 }
@@ -395,7 +395,7 @@ const WORKFLOW_NAME_CELLS = 48
  */
 export function workflowNotice(workflow: RailWorkflow, now = Date.now()): WorkflowNotice {
 	// A run that ended well says `completed`; a failed or stopped one keeps its own word.
-	const ended = endWord(workflow.status)
+	const ended = workflow.status === 'paused' ? 'paused' : endWord(workflow.status)
 	const word = ended === END_WORDS.finished ? 'completed' : ended
 	const elapsed = formatElapsed(Math.max(0, (workflow.endedAt ?? now) - workflow.startedAt))
 	const parts = [
@@ -408,7 +408,13 @@ export function workflowNotice(workflow: RailWorkflow, now = Date.now()): Workfl
 	]
 	return {
 		content: parts.join(' · '),
-		tone: workflow.status === 'failed' ? 'error' : workflow.status === 'stopped' ? 'warn' : 'ok',
+		// A paused one reads as its paused agent's own row does: it needs someone.
+		tone:
+			workflow.status === 'failed' || workflow.status === 'paused'
+				? 'error'
+				: workflow.status === 'stopped'
+					? 'warn'
+					: 'ok',
 		glyph: SYSTEM_ROW_GLYPH,
 	}
 }

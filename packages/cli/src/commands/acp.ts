@@ -2976,7 +2976,7 @@ export function createCliAcpRuntime(
 								mail.map((entry) => entry.text),
 							)
 					}
-					const tellApp = (news: { title: string; event: WorkNewsEvent }) => {
+					const tellApp = (news: { title: string; event: WorkNewsEvent; paused?: true }) => {
 						if (
 							!closed &&
 							records.get(sessionId) === record &&
@@ -3005,6 +3005,8 @@ export function createCliAcpRuntime(
 								tellApp({
 									title: completion.description,
 									event: completion.state === 'completed' ? 'finished' : 'failed',
+									// Beside the event, so an older application still shows its line.
+									...(completion.paused ? { paused: true as const } : {}),
 								})
 							})
 						: undefined

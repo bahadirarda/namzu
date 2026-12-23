@@ -1308,6 +1308,8 @@ function historyWork(
 					childSessionId: child.childSessionId,
 					description: facts?.description ?? child.description.slice(0, 240),
 					childStatus: status === 'cancelled' ? 'canceled' : (status ?? facts?.childStatus),
+					// An ending recorded since then is how it stands now.
+					paused: status === undefined ? facts?.paused : undefined,
 				})
 			}
 		}

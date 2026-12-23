@@ -984,6 +984,7 @@
       "shortenings[].decisions",
       "decisions",
       "tools[].asked",
+      "tools[].facts.paused",
       "turns[].refusals",
       "turns[].failure.cutOff"
     ],
@@ -997,6 +998,7 @@
       "cutOff"
     ],
     "session/update.tool_call": ["skipped"],
+    "namzu/work/ended.news": ["paused"],
     "session/update.turn_ended": ["failure"],
     "session/update.provider_retry": ["resumed"],
     "namzu/conversations/history.work.turns[]": ["failure"],

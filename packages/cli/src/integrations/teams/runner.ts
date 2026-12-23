@@ -675,11 +675,13 @@ export class TeamRunner {
 				kind: 'idle',
 				text: JSON.stringify({
 					idleReason,
+					// Beside the reason, so an older version still reads it as it did.
+					...(outcome.paused ? { paused: true } : {}),
 					...(awaiting ? { awaiting: true } : {}),
 					...(outcome.text ? { result: outcome.text.slice(0, IDLE_RESULT_CHARS) } : {}),
 					...(tracked.lastMessage ? { lastMessage: tracked.lastMessage } : {}),
 				}),
-				summary: `${tracked.name} is idle (${idleReason})`,
+				summary: `${tracked.name} is idle (${outcome.paused ? 'paused' : idleReason})`,
 			})
 			// The lead is told through its conversation; the file keeps the record, not a queue.
 			this.markRead(team, TEAM_LEAD_NAME, idle)

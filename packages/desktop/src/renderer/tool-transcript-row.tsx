@@ -343,10 +343,23 @@ export function ToolTranscriptRow({
 		quietCompleted ||
 		outcomeSaid ||
 		(state === 'failed' && kind === 'command' && Boolean(tail || (shell && !step)))
+	const delegate = tool.facts?.kind === 'delegate' ? tool.facts : undefined
+	const recordedChild = tool.childSessionId ?? delegate?.childSessionId
+	const liveAgent = recordedChild
+		? delegation?.live?.get(`session:${recordedChild}`)
+		: delegation?.live?.get(`tool:${tool.toolCallId}`)
+	const child = recordedChild ?? liveAgent?.sessionId
+	// The agent as it is now, where the engine says; else what the call itself saved.
+	const paused =
+		kind === 'delegate' &&
+		(liveAgent ? liveAgent.pausedCause !== undefined : delegate?.paused === true)
+	// A paused delegation is headlined so: the call's own "failed" would contradict it.
 	const trailing = (
 		<>
-			<span className={quietStatus ? 'tool-status transcript-visually-hidden' : 'tool-status'}>
-				{statusLabel}
+			<span
+				className={quietStatus || paused ? 'tool-status transcript-visually-hidden' : 'tool-status'}
+			>
+				{paused ? 'Paused' : statusLabel}
 			</span>
 			{!quiet && <MessageTime time={tool.startedTime ?? tool.endedTime} />}
 		</>
@@ -361,12 +374,6 @@ export function ToolTranscriptRow({
 				? [quietTime, took].filter(Boolean).join('. ') || undefined
 				: undefined,
 	}
-	const delegate = tool.facts?.kind === 'delegate' ? tool.facts : undefined
-	const recordedChild = tool.childSessionId ?? delegate?.childSessionId
-	const liveAgent = recordedChild
-		? delegation?.live?.get(`session:${recordedChild}`)
-		: delegation?.live?.get(`tool:${tool.toolCallId}`)
-	const child = recordedChild ?? liveAgent?.sessionId
 	const childStatus = tool.childStatus ?? delegate?.childStatus
 	const canStop =
 		liveAgent?.running ??
@@ -395,7 +402,7 @@ export function ToolTranscriptRow({
 			<>
 				{liveAgent?.status === 'cancelled' ? (
 					<span className="tool-label">Stopped</span>
-				) : liveAgent?.pausedCause !== undefined && presentation.subagent ? (
+				) : paused && presentation.subagent ? (
 					// Its work is kept: neither a failure nor a finished run.
 					<SubagentWords {...presentation.subagent} verb="Paused subagent" />
 				) : presentation.subagent ? (
