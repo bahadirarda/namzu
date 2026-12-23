@@ -38,7 +38,7 @@
 	color: inherit;
 	font: inherit;
 	line-height: 24px;
-	text-align: left;
+	text-align: start;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	cursor: text;

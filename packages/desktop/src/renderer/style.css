@@ -836,6 +836,21 @@ pre {
 	direction: ltr;
 	unicode-bidi: isolate;
 }
+/* A name is aligned by its own direction, though the row that holds it reads from the left. */
+:where(
+		.conversation-row-title,
+		.sidebar-project-name,
+		.conversation-bar-title,
+		.conversation-bar-title-text,
+		.thread-row-title
+	) {
+	text-align: start;
+}
+/* A list item that reads the other way than its list keeps room for its marker on its own side. */
+.chat-markdown :is(ul, ol):dir(ltr) > li:dir(rtl),
+.chat-markdown :is(ul, ol):dir(rtl) > li:dir(ltr) {
+	margin-inline-start: var(--list-gutter);
+}
 .composer-input {
 	display: block;
 }

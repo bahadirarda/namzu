@@ -45,7 +45,7 @@ export function ArchivedThreadRow({
 			>
 				<div className="conversation-row">
 					<span className="conversation-row-mark" aria-hidden="true" />
-					<span className="conversation-row-title" title={conversation.title}>
+					<span className="conversation-row-title" dir="auto" title={conversation.title}>
 						{shortenTitle(conversation.title, ROW_TITLE_CHARS)}
 					</span>
 					<span

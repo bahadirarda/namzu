@@ -498,23 +498,33 @@ function remarkLiteralHtml() {
 interface ElementNode {
 	type: string
 	tagName?: string
+	value?: string
 	properties?: Record<string, unknown>
 	children?: ElementNode[]
 }
 
 /**
- * A list or a quote takes the direction of its own first letter, so its markers and its bar stand
- * on the side it is read from. Code inside one stays left to right and does not decide that
- * direction. Paragraphs, headings and cells are handled by the style sheet.
+ * A list, a quote or a later item of a list takes the direction of its own first letter, so its
+ * markers and its bar stand on the side it is read from. What begins a list or a quote is what
+ * gives that one its direction, so it takes none of its own. Code inside one stays left to right
+ * and does not decide a direction. Paragraphs, headings and cells are handled by the style sheet.
  */
 function rehypeDirection() {
 	return (tree: unknown): void => {
 		const remaining = [{ node: tree as ElementNode, directed: false }]
 		for (let next = remaining.pop(); next; next = remaining.pop()) {
+			// Whether something stands before the child in what holds it.
+			let begun = false
 			for (const child of next.node.children ?? []) {
-				if (child.type !== 'element') continue
+				if (child.type !== 'element') {
+					begun ||= child.type === 'text' && child.value?.trim() !== ''
+					continue
+				}
 				const name = child.tagName ?? ''
-				const takes = !next.directed && ['ul', 'ol', 'blockquote'].includes(name)
+				const takes = ['ul', 'ol', 'blockquote'].includes(name)
+					? !next.directed || begun
+					: name === 'li' && next.directed && begun
+				begun = true
 				if (takes) child.properties = { ...child.properties, dir: 'auto' }
 				else if (next.directed && (name === 'pre' || name === 'code'))
 					child.properties = { ...child.properties, dir: 'ltr' }

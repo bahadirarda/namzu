@@ -63,6 +63,7 @@ export function FittedTitle({
 		<span
 			ref={box}
 			className={`fitted-title ${className}`.trim()}
+			dir="auto"
 			title={title ?? candidates[0]}
 			data-fitted-title
 		>

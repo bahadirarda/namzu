@@ -250,7 +250,9 @@ function Card({
 					) : (
 						<span className="thread-row-dot" aria-hidden="true" />
 					)}
-					<span className="thread-row-title">{title}</span>
+					<span className="thread-row-title" dir="auto">
+						{title}
+					</span>
 					{unread && (
 						<span className="thread-row-tag" data-tag="unread">
 							New messages

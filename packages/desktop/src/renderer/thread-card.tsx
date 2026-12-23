@@ -205,7 +205,7 @@ export function ThreadCard({
 								<span className="thread-unread-dot" role="img" aria-label={glyph.label} />
 							) : null}
 						</span>
-						<span className="conversation-row-title" title={conversation.title}>
+						<span className="conversation-row-title" dir="auto" title={conversation.title}>
 							{shortenTitle(conversation.title, ROW_TITLE_CHARS)}
 						</span>
 						{projectLabel && (

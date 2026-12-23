@@ -353,7 +353,9 @@ function ThreadCard({
 					) : (
 						<span className="thread-row-dot" aria-hidden="true" />
 					)}
-					<span className="thread-row-title">{row.title}</span>
+					<span className="thread-row-title" dir="auto">
+						{row.title}
+					</span>
 					{elapsed && <span className="thread-row-age">{elapsed}</span>}
 				</span>
 				{row.step && <span className="thread-row-step">{row.step}</span>}
