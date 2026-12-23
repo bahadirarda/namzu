@@ -57,6 +57,10 @@ export interface CapturedFrame {
 	gray: Uint8Array
 	/** Every pixel black: the secure desktop, protected video, a permission prompt. */
 	black: boolean
+	/** Not taken or not kept for the Denied apps list; `black` is true with it. */
+	listed?: true
+	/** Not taken or not kept because that list could not be read; `black` is true with it. */
+	unread?: true
 }
 
 export interface FrameSource {
@@ -64,7 +68,12 @@ export interface FrameSource {
 	capture(cursor?: { x: number; y: number }): Promise<CapturedFrame>
 }
 
-export type AssemblerNote = 'typing-not-recorded' | 'screenshots-failing' | 'secure-field'
+export type AssemblerNote =
+	| 'typing-not-recorded'
+	| 'screenshots-failing'
+	| 'secure-field'
+	| 'denied-app'
+	| 'denied-unread'
 
 export interface AssemblerOptions {
 	/** Monotonic milliseconds. */
@@ -76,6 +85,8 @@ export interface AssemblerOptions {
 	id: string
 	/** Told when the pill should say something once. */
 	note?: (note: AssemblerNote) => void
+	/** Whether this program is on the Denied apps list: nothing done in it is recorded. */
+	listed?: (program: string) => boolean | 'unread'
 }
 
 interface PendingText {
@@ -129,6 +140,8 @@ export class RecordingAssembler {
 	private pausedTotal = 0
 	private pausedAt: number | undefined
 	private pauseReason: RecordingPauseReason | undefined
+	/** How many pauses began. */
+	private pauses = 0
 	private finished = false
 	private inflight: Promise<void> | undefined
 	private lastKept: { gray: Uint8Array; hash: number; at: number; index: number } | undefined
@@ -149,6 +162,8 @@ export class RecordingAssembler {
 	private controlsSeen = false
 	private typingNoted = false
 	private deniedUntilApp = false
+	/** The application and field last reported in front, also while paused. */
+	private front?: { process?: string; window?: string; secure: boolean }
 	private lastApp: string | undefined
 
 	constructor(private readonly options: AssemblerOptions) {}
@@ -213,10 +228,20 @@ export class RecordingAssembler {
 
 	private hearOne(event: WatchedEvent): void {
 		const now = this.options.clock()
-		const denied = isDeniedWindow(event)
+		this.follow(event)
+		// Asked for an event that names no program too: an unread list keeps out every one of them.
+		const answer = this.options.listed?.(event.process ?? '')
+		const listed = answer === true || answer === 'unread'
+		const denied = listed || isDeniedWindow(event)
+		const why = answer === 'unread' ? 'denied-unread' : listed ? 'denied-app' : 'secure-field'
 		if (this.paused) {
 			// Only a way out of a secure pause is read while paused.
-			if (this.pauseReason !== 'secure-field') return
+			if (
+				this.pauseReason !== 'secure-field' &&
+				this.pauseReason !== 'denied-app' &&
+				this.pauseReason !== 'denied-unread'
+			)
+				return
 			const leaves =
 				(event.kind === 'app' && !denied) || (event.kind === 'focus' && !event.secure && !denied)
 			if (!leaves) return
@@ -225,9 +250,9 @@ export class RecordingAssembler {
 		}
 		if (event.secure || denied) {
 			this.pendingText.clear()
-			this.pause('secure-field')
+			this.pause(why)
 			this.deniedUntilApp = denied
-			this.options.note?.('secure-field')
+			this.options.note?.(why)
 			return
 		}
 		if (event.kind !== 'app') this.controlsSeen = true
@@ -307,6 +332,31 @@ export class RecordingAssembler {
 		}
 	}
 
+	private follow(event: WatchedEvent): void {
+		// A switch to another program takes nothing over; anything else says what it names.
+		const held = event.kind === 'app' ? undefined : this.front
+		this.front = {
+			process: event.process ?? held?.process,
+			window: event.window ?? held?.window,
+			secure: !!event.secure || (event.kind !== 'focus' && !!held?.secure),
+		}
+	}
+
+	/** The list could be read again: a pause that only its absence caused ends, also where the person
+	 * stayed in the same field, unless what is in front is to be kept out for itself. */
+	private recover(): void {
+		const front = this.front
+		if (this.pauseReason !== 'denied-unread' || !front) return
+		if (this.options.listed?.(front.process ?? '') || front.secure || isDeniedWindow(front)) return
+		this.resume()
+		this.deniedUntilApp = false
+	}
+
+	/** The Denied apps list cannot be read now: nothing that happens is kept. */
+	private unread(): boolean {
+		return this.options.listed?.('') === 'unread'
+	}
+
 	private fieldKey(event: WatchedEvent): string {
 		return `${event.windowId ?? event.window ?? ''}|${event.role ?? ''}|${event.name ?? ''}`
 	}
@@ -330,7 +380,7 @@ export class RecordingAssembler {
 
 	/** Spoken words that began `spokenAt` recorded milliseconds in. */
 	say(text: string, spokenAt?: number): void {
-		if (this.finished) return
+		if (this.finished || this.unread()) return
 		const { text: clean, redacted } = scrub(text.trim())
 		this.cutCounts.redacted += redacted
 		if (!clean) return
@@ -351,11 +401,12 @@ export class RecordingAssembler {
 	pause(reason: RecordingPauseReason): void {
 		if (this.finished || this.paused) return
 		this.flushText(true)
+		this.pauses++
 		this.pausedAt = this.options.clock()
 		this.pauseReason = reason
 		this.pendingFrameAt = undefined
 		this.forced = undefined
-		if (reason === 'secure-field' || reason === 'protected-screen') this.cutCounts.paused++
+		if (reason !== 'user' && reason !== 'lock' && reason !== 'sleep') this.cutCounts.paused++
 		this.events.push({ t: this.elapsed(), type: 'paused', reason })
 	}
 
@@ -373,6 +424,7 @@ export class RecordingAssembler {
 
 	/** Called often by the session. Takes pictures the policy asks for and settles typed text. */
 	async tick(): Promise<void> {
+		if (this.paused) this.recover()
 		if (this.finished || this.paused || this.inflight) return
 		const now = this.options.clock()
 		this.flushText(false)
@@ -394,7 +446,7 @@ export class RecordingAssembler {
 
 	private settlePointer(now: number): void {
 		const point = this.cursorAt
-		if (!point || now - this.cursorMovedAt < POINTER_SETTLE_MS) return
+		if (!point || now - this.cursorMovedAt < POINTER_SETTLE_MS || this.unread()) return
 		const { w, h } = this.options.display
 		const x = Math.round((point.x / w) * 1000) / 1000
 		const y = Math.round((point.y / h) * 1000) / 1000
@@ -425,6 +477,7 @@ export class RecordingAssembler {
 		const forced = this.forced
 		this.forced = undefined
 		let frame: CapturedFrame
+		const pauses = this.pauses
 		try {
 			const point = this.cursorAt
 			frame = await this.options.frames.capture(point)
@@ -439,12 +492,20 @@ export class RecordingAssembler {
 		}
 		this.failureRun = 0
 		if (this.finished && reason !== 'end') return
+		// Paused while it was being taken, as for an application to be kept out: it is not kept.
+		if (this.pauses !== pauses) return
 		{
 			if (frame.black) {
 				if (!this.blackRun) {
 					this.blackRun = true
 					this.cutCounts.paused++
-					this.events.push({ t: this.elapsed(), type: 'paused', reason: 'protected-screen' })
+					const why = frame.listed ? 'denied-app' : frame.unread ? 'denied-unread' : undefined
+					this.events.push({
+						t: this.elapsed(),
+						type: 'paused',
+						reason: why ?? 'protected-screen',
+					})
+					if (why) this.options.note?.(why)
 				}
 				return
 			}

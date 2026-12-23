@@ -174,6 +174,29 @@ export function readScreenResume(value: unknown): ScreenResume | undefined {
 	}
 }
 
+/** A record of earlier voice sessions, and the sign-in it was kept under. */
+export interface EarlierSessions {
+	readonly account: string
+	readonly text: string
+}
+
+/** The bounded records an application offers a new session, or none when it offers none. */
+export function readEarlierSessions(value: unknown): readonly EarlierSessions[] | undefined {
+	if (!Array.isArray(value)) return
+	const records = value.slice(0, 3).flatMap((item) => {
+		const { account, text } = (item ?? {}) as Record<string, unknown>
+		return typeof account === 'string' &&
+			account.length > 0 &&
+			account.length <= 128 &&
+			typeof text === 'string' &&
+			text.trim() &&
+			!text.includes('\0')
+			? [{ account, text: text.slice(0, 4000) }]
+			: []
+	})
+	return records.length ? records : undefined
+}
+
 /** The one input that lets a replacing session go on with work the loss cut off. */
 export const screenResumeBrief =
 	'The connection was lost while you were working on my request. Look at the screen now, then go on with what is left of it. Do not repeat anything that already happened.'

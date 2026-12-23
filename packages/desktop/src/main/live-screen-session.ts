@@ -15,6 +15,10 @@ interface LiveHost {
 	clickResult?(result: ScreenClickResult): void
 	/** Invalidate pre-effect images without interrupting the completed command. */
 	effectObserved?(): void
+	/** A task sent nothing of what it was to do: what was planned on it having run is not sent. */
+	missed?(): void
+	/** A request that waited for the task at hand is not going to run. */
+	dropped?(task: string): void
 	current(): boolean
 	sameTarget(): boolean
 	busy(): boolean
@@ -301,7 +305,10 @@ export class LiveScreenSession {
 		try {
 			await (point ? this.host.run(task, point) : this.host.run(task))
 		} catch (error) {
-			if (this.revision === token) this.reset()
+			if (this.revision === token) {
+				this.host.missed?.()
+				this.reset()
+			}
 			throw error
 		}
 	}
@@ -326,6 +333,8 @@ export class LiveScreenSession {
 			outcome === 'cancelled' || outcome === 'failed' || outcome === 'unverified'
 				? { at: performance.now(), commandIds: this.unanswered(click, command) }
 				: undefined
+		// Said before whoever waits for this task is woken.
+		if (outcome === 'refused' || outcome === 'outdated') this.host.missed?.()
 		// The click's receipt goes out below, before anything waiting for idle runs.
 		queueMicrotask(() => this.wakeIdle())
 		const next = this.next
@@ -439,12 +448,15 @@ export class LiveScreenSession {
 			}
 			// The queued press depended on one that did not happen. It was never sent.
 			if (outcome === 'refused' && !next.replace) this.skipQueuedClick(next.point)
+			// It was asked for on its own: where it cannot go on, the person is told, not only the model.
 			if (next.replace ? outcome !== 'cancelled' : !completed) {
 				if (next.command) this.never(next.command)
+				this.host.dropped?.(next.task)
 				return this.host.expired()
 			}
 			if (performance.now() >= next.deadline || (next.point && !selectionCurrent(next.point))) {
 				this.withdraw(next)
+				this.host.dropped?.(next.task)
 				return this.host.expired()
 			}
 			if (
@@ -452,6 +464,7 @@ export class LiveScreenSession {
 				!this.submit(next.task, false, next.point, next.command)
 			) {
 				if (next.command) this.never(next.command)
+				this.host.dropped?.(next.task)
 				this.host.expired()
 			}
 		})

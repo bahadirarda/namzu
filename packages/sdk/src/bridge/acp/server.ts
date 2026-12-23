@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { isAbsolute } from 'node:path'
 
 import {
@@ -216,6 +217,8 @@ interface Session {
 	controller: AbortController
 	/** One live prompt per protocol session. Other sessions remain independent. */
 	promptInFlight: boolean
+	/** Which `session/cancel` of this connection was the last to name this session. */
+	cancelledAt?: number
 	/**
 	 * Whether the human said "approve all" for THIS session.
 	 *
@@ -287,6 +290,10 @@ export class ACPServer {
 	private readonly reservedSessionIds = new Map<string, symbol>()
 	private initialized = false
 	private stopped = false
+	/** How many `session/cancel` requests have arrived. */
+	private cancels = 0
+	/** For a host extension request: how many had arrived when it did. */
+	private readonly askedAt = new AsyncLocalStorage<number>()
 	private clientCapabilities: readonly string[] = []
 
 	/**
@@ -534,7 +541,7 @@ export class ACPServer {
 				? (params: Record<string, unknown>) => {
 						this.requireInitialized()
 						this.requirePermissionCapability()
-						return extension(params)
+						return this.askedAt.run(this.cancels, () => extension(params))
 					}
 				: undefined)
 		if (!handler) {
@@ -831,6 +838,11 @@ export class ACPServer {
 				ACP_ERROR_CODES.INVALID_REQUEST,
 				'This agent does not accept prompt attachments.',
 			)
+		// A host request may look things up before it starts its turn. A cancel that arrived meanwhile
+		// found no turn to stop, and stops this one.
+		const asked = this.askedAt.getStore()
+		if (asked !== undefined && (session.cancelledAt ?? 0) > asked)
+			return { stopReason: 'cancelled', reason: 'cancelled' }
 		if (session.promptInFlight) {
 			throw new AcpError(
 				ACP_ERROR_CODES.INVALID_REQUEST,
@@ -850,7 +862,8 @@ export class ACPServer {
 		let updateFailure: Error | undefined
 
 		try {
-			const outcome = await run({
+			// Outside the request's record: what the turn itself starts later is not held to it.
+			const outcome = await this.askedAt.exit(run, {
 				sessionId: params.sessionId,
 				prompt: params.prompt,
 				...(attachments.length ? { attachments } : {}),
@@ -957,7 +970,9 @@ export class ACPServer {
 	}
 
 	private onSessionCancel(params: AcpSessionCancelParams): null {
-		this.requireSession(params.sessionId).controller.abort(
+		const session = this.requireSession(params.sessionId)
+		session.cancelledAt = ++this.cancels
+		session.controller.abort(
 			// The reason an abort carries by default, marked: everything that reads
 			// it sees the same cancellation, and only a running command differs.
 			params.keepCommands === true

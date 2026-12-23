@@ -48,7 +48,7 @@ export default defineConfig({
 	build: {
 		outDir: 'dist/renderer',
 		emptyOutDir: true,
-		rolldownOptions: { input: ['index.html', 'control-bar.html'] },
+		rolldownOptions: { input: ['index.html', 'control-bar.html', 'voice-history.html'] },
 	},
 	server: { host: '127.0.0.1', port: 5173, strictPort: true },
 })

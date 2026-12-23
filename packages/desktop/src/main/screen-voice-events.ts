@@ -1,5 +1,5 @@
 import { type Hash, createHash } from 'node:crypto'
-import type { ScreenInspection } from '../shared/control-bar-voice.js'
+import { type ScreenInspection, refusalReset } from '../shared/control-bar-voice.js'
 import { sentScreenCapture } from '../shared/screen-capture-time.js'
 import {
 	DRAWING_SCREEN_COMMANDS,
@@ -44,7 +44,8 @@ const MAX_TYPED_BYTES = 8187
 /** The longest a text command's body is kept: those words with every unit escaped, in their wrapper. */
 const MAX_BODY_LENGTH = MAX_TYPED_BYTES * 6 + 64
 const PARTIAL_TIMEOUT_MS = 15_000
-/** How long, at most, a command that says no picture time is doubted after what was planned was ended. */
+/** How long, at most, a command that says no picture time is doubted where nothing was stopped or
+ * failed and no command of the session has said a picture time. */
 const DOUBT_MS = 2000
 /** How long a move and click wait for a name to begin before they run as a click of their own. */
 const COMMAND_TYPE = SCREEN_TEXT_COMMAND
@@ -302,7 +303,8 @@ interface ScreenVoiceEventsOptions {
 	readonly questionTooLarge?: (eventId: string) => boolean
 	readonly interrupted?: () => void
 	readonly questionPending?: () => boolean
-	readonly failed: (reason: ScreenVoiceFailure) => void
+	/** `resetsAt`: when a used-up allowance comes back, in ms, where the service said so. */
+	readonly failed: (reason: ScreenVoiceFailure, resetsAt?: number) => void
 	readonly issue?: (code: ScreenProtocolIssue) => void
 	readonly unrecognized?: (cause: ScreenIntentIssue) => void
 	/** A command type outside the ones this client knows ended the session; only its name from a
@@ -515,6 +517,11 @@ function isAnswer(body: unknown): boolean {
 	return kind === 'reply' || kind === 'clarify'
 }
 
+/** Whether a text command's body says to stop. */
+function isStop(body: unknown): boolean {
+	return typeof body === 'string' && parseLiveIntent(body)?.kind === 'stop'
+}
+
 interface CommandBatch {
 	inspect?: { id: string; capture: unknown }
 	atomicInspect: boolean
@@ -606,6 +613,8 @@ export class ScreenVoiceEvents {
 	private readonly captured = new Map<string, number>()
 	/** Whether any command of this session has said a picture time. */
 	private dated = false
+	/** How often a request of the person has been under way. */
+	requestCount = 0
 	/** Until when a command that says no picture time may be of what was stopped. */
 	private doubtUntil = 0
 	/** The commands that said none and came in that time. */
@@ -719,10 +728,12 @@ export class ScreenVoiceEvents {
 	}
 
 	/** The person's next request is under way, by their speech or their typed words: what comes from
-	 * here on is for it. */
-	requestUnderWay(): void {
+	 * here on is for it. `heard`: only the microphone's level says so, which any loud sound raises. Where
+	 * commands say their picture, such a level ends no doubt: a command of the request says a newer one. */
+	requestUnderWay(heard = false): void {
+		this.requestCount++
 		this.underWay = true
-		this.doubtUntil = 0
+		if (!(heard && this.dated)) this.doubtUntil = 0
 	}
 
 	/** Whether a later update could still date this command before what outdated the pictures: only in
@@ -749,15 +760,27 @@ export class ScreenVoiceEvents {
 	/**
 	 * A stop: Escape, Stop, a spoken stop, a NACK, the person's own input, a gap in the picture, a safety
 	 * check that does not allow, or a hold taken from the model. What was planned ends, and until the
-	 * person's next request is under way, or a command says a picture from after, and for DOUBT_MS at
-	 * most, a command that says no picture time may be of it. After that it runs.
+	 * person's next request is under way, or a command says a picture from after, a command that says no
+	 * picture time may be of it, however late it comes. `byPerson`: they said or pressed stop. Any other
+	 * of these, in a session that says no picture time, leaves that in doubt for DOUBT_MS only, since
+	 * nothing but a request of theirs could end it.
 	 */
-	stopped(): void {
+	stopped(byPerson = false): void {
 		const at = Date.now()
 		this.stoppedAt = at
 		this.underWay = false
 		this.endPlanned(at)
-		this.doubtUntil = Math.max(this.doubtUntil, at + DOUBT_MS)
+		this.doubtUntil =
+			byPerson || this.dated ? Number.POSITIVE_INFINITY : Math.max(this.doubtUntil, at + DOUBT_MS)
+	}
+
+	/** A command did not run. What was planned before now was planned on it having run, so it does not
+	 * run either, in whatever message it comes. One that says no picture time stays in doubt however late
+	 * it comes, until one says a picture from after or the person's next request is under way. It is no
+	 * stop: the pointer stays where the last move left it. */
+	commandFailed(): void {
+		this.ended = Math.max(this.ended, Date.now())
+		this.doubtUntil = Number.POSITIVE_INFINITY
 	}
 
 	/** Whether this command is known to be of after what was last ended: its picture is from later, or,
@@ -890,8 +913,8 @@ export class ScreenVoiceEvents {
 			this.captured.set(id, Math.min(this.captured.get(id) ?? at, at))
 			this.dated = true
 			this.newestCapture = Math.max(this.newestCapture, at)
-			// A picture from after the stop ends the doubt.
-			if (at > Math.max(this.stoppedAt, this.shortcutFloor)) this.doubtUntil = 0
+			// A picture from after what was last ended ends the doubt.
+			if (at > Math.max(this.ended, this.shortcutFloor)) this.doubtUntil = 0
 		} else if (!this.planned.has(id) && now < this.doubtUntil) this.doubted.add(id)
 		if (this.underWay && !this.planned.has(id)) this.requested.add(id)
 		this.planned.set(id, Math.min(this.planned.get(id) ?? at, at))
@@ -1185,6 +1208,12 @@ export class ScreenVoiceEvents {
 					(event.reason === 'expired' || event.reason === 'server_closed'))
 			if (event.type === 'session.closed') this.noteClose(event.reason)
 			else if (ordinary || refusal(event)) this.outcome = 'never'
+			// A used-up allowance met before the session is ready says when it comes back, where told.
+			const spent =
+				record(event.error) && event.error.code === 'rate_limit_exceeded'
+					? refusalReset(event.error)
+					: undefined
+			if (spent !== undefined) return this.fail('limit', spent)
 			return this.fail(ordinary ? 'ended' : 'transport')
 		}
 		if (event.type === 'session.closed') return this.sessionClosed(event.reason)
@@ -1963,6 +1992,23 @@ export class ScreenVoiceEvents {
 		}
 		// A drag records only moves, pauses and its release. Anything else ends it, unsent.
 		if (this.dragging && !this.nativeUpdate(update)) this.endDragging(batch)
+		// A stop is heard whatever has become of its command: begun during a safety check, discarded,
+		// expired or never begun. It is read before anything that could drop it, and it approves nothing.
+		if (
+			this.options.interrupted &&
+			update.op === 'ready' &&
+			record(update.command) &&
+			update.command.type === COMMAND_TYPE &&
+			isStop(update.command.text)
+		) {
+			this.notePlanned(id, update.input_video_capture_ntp_ms)
+			if (this.active?.id === id) this.clearActive()
+			this.dropPointer('user_input')
+			this.seen.set(id, 'reserved')
+			batch.completed++
+			batch.results.push({ id, value: { kind: 'stop' } })
+			return
+		}
 		const expiredPicture =
 			typeof update.input_video_capture_ntp_ms === 'number' &&
 			this.expiredCaptures.has(update.input_video_capture_ntp_ms)
@@ -2526,7 +2572,7 @@ export class ScreenVoiceEvents {
 			if (named && this.options.questionTooLarge?.(named)) return
 			return this.end('protocol')
 		}
-		if (code === 'rate_limit_exceeded') return this.fail('limit')
+		if (code === 'rate_limit_exceeded') return this.fail('limit', refusalReset(error))
 		// The service is busy for a moment: reading goes on.
 		if (
 			type === 'service_unavailable_error' &&
@@ -2582,9 +2628,10 @@ export class ScreenVoiceEvents {
 		this.options.failed('protocol')
 	}
 
-	private fail(reason: Exclude<ScreenVoiceFailure, 'protocol'>) {
+	private fail(reason: Exclude<ScreenVoiceFailure, 'protocol'>, resetsAt?: number) {
 		this.close()
-		this.options.failed(reason)
+		if (resetsAt === undefined) this.options.failed(reason)
+		else this.options.failed(reason, resetsAt)
 	}
 
 	/** Ends the session for a reason already noted, with no further code. */

@@ -3,7 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
-import { BAR_VOICE_MESSAGES as messages } from '../shared/control-bar-voice.js'
+import { subscriptionAccountScope } from '@namzu/sdk'
+import {
+	BAR_VOICE_MESSAGES as messages,
+	planAllowanceMessage,
+	refusalReset,
+} from '../shared/control-bar-voice.js'
 import { planLanguage, planLanguages } from '../shared/plan-voice-language.js'
 import { defaultTerminalEnvDeps, findProgram } from './terminal-env.js'
 
@@ -50,14 +55,25 @@ const PAID_PLANS = new Set([
 ])
 
 type Child = ChildProcessByStdio<Writable, Readable, null>
-type VoiceMessage = (typeof messages)[keyof typeof messages]
 
 class PlanVoiceError extends Error {}
 
+/** What a text of the service says when the allowance is what stopped it; nothing otherwise. */
+function allowanceIn(text: unknown): string | undefined {
+	return typeof text === 'string' && text.includes('usage_limit_reached')
+		? planAllowanceMessage(refusalReset(text))
+		: undefined
+}
+
 interface Host {
-	failed(message: VoiceMessage): void
+	/** `lost`: the connection went, and a new session may take over. Otherwise the service ended it. */
+	failed(message: string, lost: boolean): void
 	event(method: string, params: Record<string, unknown>): void
 	reply?(text: string): void
+	/** A finished sentence of the person arrived and is held back for now. */
+	held?(): void
+	/** Told the sign-in this voice runs under. Answers what it is to be told of earlier sessions. */
+	recall?(account: string | undefined): string | undefined
 }
 
 interface Pending<T> {
@@ -87,13 +103,25 @@ function isSdp(value: unknown): value is string {
 	return typeof value === 'string' && value.length <= MAX_SDP_CHARS && /^v=0\r?\n/u.test(value)
 }
 
+/** The field of the service's sign-in answer that names the workspace, as the service spells it. */
+const WORKSPACE_FIELD = 'chatgptAccountId'
+
 /** Owns the private app-server connection. No project or caller options cross this boundary. */
 export class PlanVoiceServer {
 	private current?: Run
+	/** The sign-in the last start ran under, where one could be told: what a successor has to match. */
+	identity?: string
 
 	constructor(private readonly host: Host) {}
 
-	async start(sdp: string, language?: string): Promise<string> {
+	/** `earlier`: what was said before the connection of this voice was lost. `from`: the sign-in
+	 * that voice ran under, which this one has to run under too. */
+	async start(
+		sdp: string,
+		language?: string,
+		earlier: readonly string[] = [],
+		from?: string,
+	): Promise<string> {
 		if (this.current) throw new PlanVoiceError(messages.busy)
 		if (!isSdp(sdp)) throw new PlanVoiceError(messages.plan)
 		const deps = defaultTerminalEnvDeps()
@@ -163,13 +191,15 @@ export class PlanVoiceServer {
 		this.current = run
 		child.once('close', () => {
 			remove()
-			this.fail(run)
+			this.fail(run, undefined, true)
 		})
 		child.on('error', (error: NodeJS.ErrnoException) =>
-			this.fail(run, error.code === 'ENOENT' ? messages.planCodex : undefined),
+			error.code === 'ENOENT'
+				? this.fail(run, messages.planCodex)
+				: this.fail(run, undefined, true),
 		)
-		child.stdin.on('error', () => this.fail(run))
-		child.stdout.on('error', () => this.fail(run))
+		child.stdin.on('error', () => this.fail(run, undefined, true))
+		child.stdout.on('error', () => this.fail(run, undefined, true))
 		this.read(run)
 
 		try {
@@ -178,19 +208,33 @@ export class PlanVoiceServer {
 				capabilities: { experimentalApi: true },
 			})
 			this.write(run, { method: 'initialized' })
-			const account = object(
-				object(
-					await this.request(run, 'account/read', {
-						refreshToken: false,
-					}),
-				)?.account,
+			const signedIn = object(
+				await this.request(run, 'account/read', {
+					refreshToken: false,
+				}),
 			)
+			const account = object(signedIn?.account)
 			if (
 				account?.type !== 'chatgpt' ||
 				typeof account.planType !== 'string' ||
 				!PAID_PLANS.has(account.planType)
 			)
 				throw run.error ?? new PlanVoiceError(messages.planAccount)
+			const email = typeof account.email === 'string' ? account.email : ''
+			const routing = object(signedIn?.workspaceRouting)?.[WORKSPACE_FIELD]
+			const accountId = typeof routing === 'string' ? routing : ''
+			// The same name the engine knows the sign-in by. A workspace that is not named has none,
+			// since two under one address could not be told apart.
+			const scope = email
+				? subscriptionAccountScope(email, account.planType, accountId || undefined)
+				: undefined
+			// The name of a person's own plan leaves the account id out; a successor compares that too.
+			this.identity = scope && JSON.stringify([scope, accountId])
+			// What was said under one sign-in is not handed to another, nor is the microphone.
+			if (from !== undefined) {
+				if (!from || !this.identity) throw new PlanVoiceError(messages.planUnidentified)
+				if (this.identity !== from) throw new PlanVoiceError(messages.planSwitched)
+			}
 			const started = object(
 				await this.request(run, 'thread/start', {
 					ephemeral: true,
@@ -208,6 +252,9 @@ export class PlanVoiceServer {
 			if (typeof thread !== 'string' || !thread || this.current !== run)
 				throw run.error ?? new PlanVoiceError(messages.plan)
 			run.thread = thread
+			// Asked for as it is sent: recall switched off, or history cleared, while the thread started
+			// is kept to.
+			const recalled = this.host.recall?.(scope)
 			const [answer] = await Promise.all([
 				new Promise<string>((resolve, reject) => {
 					run.answer = { resolve, reject }
@@ -220,7 +267,15 @@ export class PlanVoiceServer {
 					includeStartupContext: false,
 					clientManagedHandoffs: true,
 					flushTranscriptTailOnSessionEnd: false,
-					prompt: transcriptionPrompt(language, this.host.reply !== undefined),
+					prompt: [
+						transcriptionPrompt(language, this.host.reply !== undefined),
+						...(recalled ? [recalled] : []),
+						...(earlier.length
+							? [
+									`The connection was lost and this session goes on from it. What was said before, for context only; do not answer or act on it again: ${JSON.stringify(earlier)}`,
+								]
+							: []),
+					].join(' '),
 				}),
 			])
 			if (this.current !== run) throw run.error ?? new PlanVoiceError(messages.plan)
@@ -238,7 +293,7 @@ export class PlanVoiceServer {
 		if (run) this.dispose(run, messages.ended)
 	}
 
-	private dispose(run: Run, message: VoiceMessage): void {
+	private dispose(run: Run, message: string): void {
 		this.current = undefined
 		clearTimeout(run.interruption?.deadline)
 		clearTimeout(run.deadline)
@@ -262,11 +317,12 @@ export class PlanVoiceServer {
 
 	private fail(
 		run: Run,
-		message: VoiceMessage = run.open ? messages.planTransport : messages.plan,
+		message: string = run.open ? messages.planTransport : messages.plan,
+		lost = false,
 	): void {
 		if (this.current !== run) return
 		this.dispose(run, message)
-		if (run.open) this.host.failed(message)
+		if (run.open) this.host.failed(message, lost)
 	}
 
 	private write(run: Run, message: Record<string, unknown>): void {
@@ -314,7 +370,10 @@ export class PlanVoiceServer {
 			const request = run.request
 			if (!request || id !== request.id) return
 			run.request = undefined
-			if ('error' in message) request.reject(new PlanVoiceError(messages.plan))
+			if ('error' in message)
+				request.reject(
+					new PlanVoiceError(allowanceIn(object(message.error)?.message) ?? messages.plan),
+				)
 			else request.resolve(message.result)
 			return
 		}
@@ -378,7 +437,11 @@ export class PlanVoiceServer {
 		}
 		if (!ownThread || !params) return
 		if (method === 'thread/realtime/error' || method === 'thread/realtime/closed') {
-			this.fail(run)
+			this.fail(
+				run,
+				allowanceIn(params.message),
+				method === 'thread/realtime/closed' && params.reason === 'transport_closed',
+			)
 			return
 		}
 		if (method === 'thread/realtime/sdp' && isSdp(params.sdp)) {
@@ -412,7 +475,10 @@ export class PlanVoiceServer {
 		}
 		if (pending && field === 'text') {
 			if (pending.final !== undefined) this.fail(run, messages.planHandoff)
-			else pending.final = text
+			else {
+				pending.final = text
+				this.host.held?.()
+			}
 			return
 		}
 		this.host.event(method, { role: 'user', [field]: text })

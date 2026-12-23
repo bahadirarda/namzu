@@ -1343,7 +1343,14 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 	if (event.kind === 'computer-step')
 		return { ...thread, computerSteps: keepSteps(thread.computerSteps ?? [], event.step) }
 	if (event.kind === 'computer-apps')
-		return { ...thread, computerApps: { granted: event.granted, used: event.used } }
+		return {
+			...thread,
+			computerApps: {
+				granted: event.granted,
+				used: event.used,
+				...(event.always ? { always: event.always } : {}),
+			},
+		}
 	if (event.kind === 'conversation-allows') return { ...thread, conversationAllows: event.allows }
 	if (event.kind === 'settings-waiting') return { ...thread, settingsWaiting: true }
 	if (event.kind === 'permission') {

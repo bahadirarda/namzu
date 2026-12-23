@@ -21,6 +21,7 @@ import type { PermissionResponse, PermissionView, SedEditView } from '../shared/
 import {
 	type ApprovalCardModel,
 	FEEDBACK_NOTE_MAX,
+	alwaysAllowNote,
 	appAccessNote,
 	approvalConsequence,
 	approvalConsequenceTitle,
@@ -947,6 +948,11 @@ export function ComposerApproval({
 							: appAccessNote(appAccess.apps, appAccess.look)}
 					</p>
 				)}
+				{permission.alwaysAllow && (
+					<p className="approval-note">
+						{alwaysAllowNote(permission.alwaysAllow.apps, permission.alwaysAllow.browser)}
+					</p>
+				)}
 				{permission.sharesScreen && (
 					<p className="approval-note approval-consequence">{SCREEN_CONSENT_NOTE}</p>
 				)}
@@ -1146,6 +1152,21 @@ export function ComposerApproval({
 											Always allow…
 										</button>
 									)
+								)}
+								{permission.alwaysAllow && (
+									<button
+										type="button"
+										className="approval-button"
+										data-tone="lasting"
+										data-held={guarding || undefined}
+										aria-disabled={guarding || undefined}
+										title="Allow in every conversation, until you remove it in Settings"
+										onClick={() =>
+											allow({ outcome: appAccess ? 'approve_all' : 'approve', always: true })
+										}
+									>
+										Always allow
+									</button>
 								)}
 								{appAccess && !browserApp && !appAccess.look && (
 									<button

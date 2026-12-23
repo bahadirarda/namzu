@@ -3,7 +3,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 /** What the working pill's page may do: hear what to draw, and say what the person pressed. */
 type PillAction =
 	| { type: 'stop'; sessionId: string }
-	| { type: 'answer'; requestId: string; choice: 'allow' | 'once' | 'deny' }
+	| { type: 'answer'; requestId: string; choice: 'allow' | 'once' | 'deny' | 'always' }
 
 contextBridge.exposeInMainWorld('pill', {
 	onView: (listener: (view: unknown) => void) => {

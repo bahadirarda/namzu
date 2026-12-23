@@ -3,8 +3,10 @@ import {
 	SCREEN_CONSENT_NOTE,
 	SCREEN_GOES_TO_PROVIDER,
 	WHOLE_SCREEN,
+	alwaysAllowNote,
 	appLabel,
 } from '../shared/computer-protocol.js'
+import { ChoiceNotSaved } from '../shared/expected-host-answer.js'
 import type { DesktopEvent, PermissionResponse, PermissionView } from '../shared/protocol.js'
 import type { GlowRun } from './computer-glow.js'
 import { BROWSER_WINDOW_TOOL, COMPUTER_TOOL, SCREEN_MOMENT_TOOL } from './computer-grants.js'
@@ -31,14 +33,14 @@ export interface PillApproval {
 	/** What the action is, when the question is about one action. */
 	detail?: string
 	/** The buttons, in order; `once` is only offered for a question about an application. */
-	choices: ('allow' | 'once' | 'deny')[]
+	choices: ('allow' | 'once' | 'deny' | 'always')[]
 	/** Why a person should read this one: it closes, deletes, sends or submits. */
 	warning?: string
 }
 
 export type PillAction =
 	| { type: 'stop'; sessionId: string }
-	| { type: 'answer'; requestId: string; choice: 'allow' | 'once' | 'deny' }
+	| { type: 'answer'; requestId: string; choice: 'allow' | 'once' | 'deny' | 'always' }
 
 /** The window the pill lives in. The Electron one is in `working-pill-window.ts`; tests use a fake. */
 export interface PillSurface {
@@ -418,7 +420,17 @@ export class WorkingPill {
 		return named && named !== WHOLE_SCREEN ? appLabel(named) : YOUR_COMPUTER
 	}
 
+	/** The card, with what "Always allow" gives said on it, as a conversation's card says it. */
 	private approvalOf(request: PermissionView): PillApproval {
+		const card = this.cardOf(request)
+		const lasting = request.alwaysAllow
+		if (!lasting) return card
+		const note = alwaysAllowNote(lasting.apps, lasting.browser)
+		return { ...card, detail: [card.detail, note].filter(Boolean).join(' ') }
+	}
+
+	private cardOf(request: PermissionView): PillApproval {
+		const lasting = request.alwaysAllow ? (['always'] as const) : []
 		if (request.appRequest) {
 			const apps = request.appRequest.apps.map((app) =>
 				app === WHOLE_SCREEN ? 'the whole screen' : app,
@@ -428,7 +440,7 @@ export class WorkingPill {
 				return {
 					requestId: request.id,
 					title: `Let Namzu click and type in ${apps.join(' and ')} in this conversation?`,
-					choices: ['allow', 'deny'],
+					choices: ['allow', ...lasting, 'deny'],
 				}
 			// Looking is allowed for the conversation, so a card that covers it has no "once".
 			if (request.appRequest.look)
@@ -436,12 +448,12 @@ export class WorkingPill {
 					requestId: request.id,
 					title: `Allow Namzu to see and use ${apps.join(' and ')} in this conversation?`,
 					detail: SCREEN_GOES_TO_PROVIDER,
-					choices: ['allow', 'deny'],
+					choices: ['allow', ...lasting, 'deny'],
 				}
 			return {
 				requestId: request.id,
 				title: `Allow Namzu to use ${apps.join(' and ')} in this conversation?`,
-				choices: ['allow', 'once', 'deny'],
+				choices: ['allow', 'once', ...lasting, 'deny'],
 			}
 		}
 		const first = request.calls[0]
@@ -475,7 +487,7 @@ export class WorkingPill {
 						: 'Allow this step?',
 			...(detail ? { detail } : {}),
 			...(warning ? { warning: `This ${warning}.` } : {}),
-			choices: ['allow', 'deny'],
+			choices: ['allow', ...lasting, 'deny'],
 		}
 	}
 
@@ -520,10 +532,16 @@ export class WorkingPill {
 		return item && this.approvalOf(item)
 	}
 
-	answerFor(sessionId: string, requestId: string, choice: 'allow' | 'deny' | 'once'): void {
+	answerFor(
+		sessionId: string,
+		requestId: string,
+		choice: 'allow' | 'deny' | 'once' | 'always',
+	): void {
 		const pending = this.approvalFor(sessionId)
-		if (pending?.requestId === requestId && pending.choices.includes(choice))
-			this.act({ type: 'answer', requestId, choice })
+		if (!pending || pending.requestId !== requestId || !pending.choices.includes(choice)) return
+		const unsaved = this.act({ type: 'answer', requestId, choice })
+		// Told to whoever pressed it, whose buttons come back.
+		if (unsaved) throw unsaved
 	}
 
 	/** The conversations using the computer now, the newest first. */
@@ -605,7 +623,8 @@ export class WorkingPill {
 		this.surface.show(view)
 	}
 
-	private act(action: PillAction): void {
+	/** Answers what was pressed. Returns the failure that left the question waiting, if one did. */
+	private act(action: PillAction): ChoiceNotSaved | undefined {
 		if (action.type === 'stop') {
 			const view = this.view()
 			// Only the conversation the pill shows can be stopped from it.
@@ -617,12 +636,16 @@ export class WorkingPill {
 		const response: PermissionResponse =
 			action.choice === 'deny'
 				? { outcome: 'reject' }
-				: action.choice === 'allow' && request.appRequest
-					? { outcome: 'approve_all' }
-					: { outcome: 'approve' }
+				: action.choice === 'always'
+					? { outcome: request.appRequest ? 'approve_all' : 'approve', always: true }
+					: action.choice === 'allow' && request.appRequest
+						? { outcome: 'approve_all' }
+						: { outcome: 'approve' }
 		try {
 			this.host.answer(request.sessionId, request.id, response)
-		} catch {
+		} catch (error) {
+			// Its choice could not be kept: it is still asked, so the card stays to be answered.
+			if (error instanceof ChoiceNotSaved) return error
 			/* Already answered in the window. */
 		}
 		this.pending.delete(request.id)

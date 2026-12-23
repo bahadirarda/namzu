@@ -11,6 +11,7 @@
  */
 
 import { type FSWatcher, readdirSync, statSync, watch } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { type ScreenArea, deniedScreenAreas } from '@namzu/sdk'
 import { readConfigSettingsView } from '../shared/config-settings-protocol.js'
@@ -28,10 +29,11 @@ export interface DeniedList {
 	/** Reading it now would wake an engine that sleeps. */
 	asleep(): boolean
 	/**
-	 * Calls `changed` when a file it was read from changes, also for one written since `since`.
-	 * Returns how to stop, or undefined where the files cannot be watched.
+	 * Calls `changed` when a file it was read from changes, also for one written since `since`, and
+	 * `touched` as soon as a write is seen, which may still be under way. Returns how to stop, or
+	 * undefined where the files cannot be watched.
 	 */
-	watch(changed: () => void, since: number): (() => void) | undefined
+	watch(changed: () => void, since: number, touched?: () => void): (() => void) | undefined
 }
 
 export interface ControlScreenDeniedOptions {
@@ -42,8 +44,16 @@ export interface ControlScreenDeniedOptions {
 	shared(bounds: ScreenArea['bounds']): boolean
 	/** A display is selected for a share. Outside one nothing is read again. */
 	sharing(): boolean
-	/** A share that was told of no list now has one to keep to. */
-	listed(): void
+	/**
+	 * A share that was told of no list has to ask again: a settings file changed, or a list came in.
+	 * It keeps its picture back until it is answered.
+	 */
+	changed(): void
+	/**
+	 * Every answer is of the list as it stands: any change seen holds the next one until it is read,
+	 * also with names already listed, and a list nothing watches is read each time.
+	 */
+	everyPicture?: true
 }
 
 /** Nothing has been asked for this long: the window reader is let go. */
@@ -61,6 +71,8 @@ export class ControlScreenDenied {
 	private stale = true
 	/** A share was answered that there is no list, so it is not asking any more. */
 	private open = false
+	/** A file changed under such a share, and what it holds now has not been read. */
+	private unread?: { done: () => void; readonly read: Promise<void>; settled: boolean }
 	private reading?: Promise<void>
 	private retry?: ReturnType<typeof setTimeout>
 	private retries = 0
@@ -77,6 +89,10 @@ export class ControlScreenDenied {
 	 */
 	begin(): void {
 		this.open = false
+		if (this.unread) {
+			this.stale = true
+			this.answered()
+		}
 		this.retries = 0
 		clearTimeout(this.retry)
 		if (this.failed || !this.unwatch) this.stale = true
@@ -86,6 +102,17 @@ export class ControlScreenDenied {
 	async check(): Promise<ScreenDenied> {
 		clearTimeout(this.idle)
 		this.idle = setTimeout(() => this.release(), IDLE_MS)
+		if (this.unread) {
+			await within(this.unread.read, SETTLED_MS + READ_MS).catch(() => undefined)
+			if (this.unread) {
+				// Not read in time: read again, also where the engine sleeps, and nothing goes out yet.
+				this.unread.settled = true
+				void this.refresh()
+				this.open = false
+				return { listed: true, unknown: true }
+			}
+		}
+		if (this.options.everyPicture && !this.unwatch) this.stale = true
 		if (this.stale || this.reading) {
 			const read = this.refresh()
 			// The first answer is waited for: no share has started, and it needs the same engine.
@@ -96,10 +123,8 @@ export class ControlScreenDenied {
 			else await read
 		}
 		const names = this.names
-		if (!names?.length) {
-			this.open = true
-			return { listed: false }
-		}
+		this.open = !names?.length
+		if (!names?.length) return { listed: false }
 		// A list that cannot be read again may lack what was added since.
 		if (this.failed) return { listed: true, unknown: true }
 		try {
@@ -111,6 +136,17 @@ export class ControlScreenDenied {
 		} catch {
 			return { listed: true, unknown: true }
 		}
+	}
+
+	/** The latest read of the list failed: what is on it now cannot be told. */
+	get unreadable(): boolean {
+		return this.failed
+	}
+
+	/** Whether an application is on the list as last read. */
+	lists(app: string): boolean {
+		const window = { app, bounds: { x: 0, y: 0, width: 0, height: 0 } }
+		return deniedScreenAreas([window], this.names ?? []).length > 0
 	}
 
 	/** One request is open at a time. A change told while it is open is read after it. */
@@ -125,8 +161,12 @@ export class ControlScreenDenied {
 		do {
 			this.stale = false
 			const since = Date.now()
+			// Only a read begun after the write settled answers what was asked about it.
+			const asked = this.unread?.settled ? this.unread : undefined
 			try {
-				this.took(await this.options.list.read(), since)
+				const names = await this.options.list.read()
+				if (asked?.settled && asked === this.unread) this.answered()
+				this.took(names, since)
 			} catch {
 				this.missed()
 			}
@@ -139,10 +179,35 @@ export class ControlScreenDenied {
 		this.failed = false
 		this.retries = 0
 		clearTimeout(this.retry)
-		this.unwatch ??= this.options.list.watch(() => this.changed(), since)
+		this.unwatch ??= this.options.list.watch(
+			() => this.changed(),
+			since,
+			() => this.touched(),
+		)
 		if (!names.length || !this.open) return
 		this.open = false
-		this.options.listed()
+		this.options.changed()
+	}
+
+	/** A write was seen under a share without a list: it holds its picture until the list is read. */
+	private touched(): void {
+		if (this.closed || !(this.open || this.options.everyPicture) || !this.options.sharing()) return
+		if (this.unread) {
+			this.unread.settled = false
+			return
+		}
+		let done = () => {}
+		const read = new Promise<void>((resolve) => {
+			done = resolve
+		})
+		this.unread = { done, read, settled: false }
+		this.open = false
+		this.options.changed()
+	}
+
+	private answered(): void {
+		this.unread?.done()
+		this.unread = undefined
 	}
 
 	private missed(): void {
@@ -165,8 +230,10 @@ export class ControlScreenDenied {
 	 */
 	private changed(): void {
 		this.stale = true
+		if (this.unread) this.unread.settled = true
 		if (this.closed || !this.options.sharing()) return
-		if (this.options.list.asleep()) this.later()
+		// A picture held back for this read is worth waking the engine for.
+		if (this.options.list.asleep() && !this.unread) this.later()
 		else void this.refresh()
 	}
 
@@ -178,6 +245,7 @@ export class ControlScreenDenied {
 
 	close(): void {
 		this.closed = true
+		this.answered()
 		clearTimeout(this.idle)
 		clearTimeout(this.retry)
 		this.unwatch?.()
@@ -214,11 +282,13 @@ function watchListFiles(
 	folder: string,
 	changed: () => void,
 	since: number,
+	touched?: () => void,
 ): (() => void) | undefined {
 	const watchers = new Map<string, FSWatcher>()
 	let settled: ReturnType<typeof setTimeout> | undefined
 	let newer = false
 	const heard = () => {
+		touched?.()
 		clearTimeout(settled)
 		settled = setTimeout(changed, SETTLED_MS)
 	}
@@ -281,8 +351,31 @@ function watchListFiles(
 		stop()
 		return
 	}
-	if (newer) changed()
+	if (newer) {
+		touched?.()
+		changed()
+	}
 	return stop
+}
+
+/** Two projects' lists as one: an application on either is kept out, and none is read without both. */
+export function bothDenied(one: DeniedList, other: DeniedList): DeniedList {
+	return {
+		read: async () => (await Promise.all([one.read(), other.read()])).flat(),
+		asleep: () => one.asleep() || other.asleep(),
+		watch: (changed, since, touched) => {
+			const first = one.watch(changed, since, touched)
+			const second = other.watch(changed, since, touched)
+			if (first && second)
+				return () => {
+					first()
+					second()
+				}
+			first?.()
+			second?.()
+			return undefined
+		},
+	}
 }
 
 /**
@@ -302,6 +395,16 @@ export function projectDeniedApps(
 	}
 	const ask = async () => {
 		const { connection } = await engine()
+		if (connection.supportsDeniedApps?.()) {
+			const reply = (await connection.request('namzu/computer/denied-apps')) as {
+				file?: unknown
+				deniedComputerApps?: unknown
+			}
+			const apps = reply.deniedComputerApps
+			if (!Array.isArray(apps)) throw new Error('The Denied apps list cannot be read.')
+			userFile = typeof reply.file === 'string' ? reply.file : ''
+			return apps.filter((app): app is string => typeof app === 'string')
+		}
 		const view = readConfigSettingsView(await connection.request('namzu/config/get'))
 		userFile = view.file
 		return deniedAppsIn(view)
@@ -323,10 +426,35 @@ export function projectDeniedApps(
 		},
 		asleep: () => found?.connection.isSleeping() === true,
 		// The engine's own folder: a folderless chat's terminal opens elsewhere.
-		watch: (changed, since) =>
+		watch: (changed, since, touched) =>
 			found && userFile
-				? watchListFiles(userFile, found.connection.cwd, changed, since)
+				? watchListFiles(userFile, found.connection.cwd, changed, since, touched)
 				: undefined,
+	}
+}
+
+/**
+ * The list where no project's engine is there to read it, from the person's own settings and the
+ * computer's. Only an engine can tell what such a file means: one that names the setting leaves the
+ * list unreadable here, and where neither names it there is no list. It is read every time.
+ */
+export function ownDeniedApps(
+	userFile: string,
+	managedFile: string = join(MANAGED_FOLDER, 'config.json'),
+): DeniedList {
+	return {
+		async read() {
+			for (const file of [userFile, managedFile]) {
+				const written = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+					if (error.code === 'ENOENT') return ''
+					throw error
+				})
+				if (written.includes('deniedApps')) throw new Error('The Denied apps list cannot be read.')
+			}
+			return []
+		},
+		asleep: () => false,
+		watch: () => undefined,
 	}
 }
 
