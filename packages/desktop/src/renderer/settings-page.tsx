@@ -71,6 +71,7 @@ import { ExportDialog } from './export-dialog.js'
 import { EXPORT_COPY } from './export-model.js'
 import { ExtensionsSection } from './extensions-section.js'
 import { ADD_EXTENSION_EVENT, useExtensionsSnapshot } from './extensions-store.js'
+import { attentionCopy } from './first-run-extras.js'
 import { FontChoice } from './font-choice.js'
 import { HooksRows } from './hooks-section.js'
 import {
@@ -1124,6 +1125,7 @@ function CatalogueRow({
 	below,
 	children,
 	label,
+	description,
 	child,
 	note,
 }: {
@@ -1135,6 +1137,8 @@ function CatalogueRow({
 	children?: ReactNode
 	/** The name this system calls it, when it differs from the catalogue's. */
 	label?: string
+	/** What it does on this system, when the catalogue's words are for every system. */
+	description?: string
 	child?: boolean
 }) {
 	const entry = catalogueEntry(id)
@@ -1143,7 +1147,7 @@ function CatalogueRow({
 			id={id}
 			label={label ?? entry.label}
 			child={child}
-			description={entry.description}
+			description={description ?? entry.description}
 			helpOnDemand={optionalCatalogueHelp(entry)}
 			meta={[catalogueMeta(entry), note].filter(Boolean).join(' ')}
 			badge={
@@ -1215,7 +1219,7 @@ export function NotificationsSection({ settings }: { settings: DesktopSettingsCo
 	)
 	return (
 		<>
-			<CatalogueRow id="attention-signals">
+			<CatalogueRow id="attention-signals" description={attentionCopy(navigator.platform).does}>
 				<AppSwitch
 					settings={settings}
 					settingKey="attentionSignals"

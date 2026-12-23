@@ -1,4 +1,4 @@
-import { AudioLines, MicOff, ScreenShare } from 'lucide-react'
+import { AudioLines, MicOff, PhoneOff, ScreenShare } from 'lucide-react'
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
@@ -365,8 +365,10 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		},
 	})
 	const dictating = voice.phase !== 'off'
+	const muted = voice.muted && dictating
 	// Nothing of the microphone is sent while the person types, or while it delivers nothing.
-	const paused = (keys.typing || microphoneAway) && continuous && voice.phase === 'listening'
+	const paused =
+		!muted && (keys.typing || microphoneAway) && continuous && voice.phase === 'listening'
 	// A microphone that is away can be heard again before this says so, so only a pause for typing,
 	// which silences it at once, is called one.
 	const pausedLabel = keys.typing ? 'Voice paused' : 'Waiting for the microphone'
@@ -479,6 +481,14 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			else if (canType && !queueVisible) input.current?.focus()
 		}
 		const key = (event: KeyboardEvent) => {
+			// Mute and unmute, where the voice goes on after it.
+			const mutes =
+				(event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'm'
+			if (mutes && continuous && dictating && !event.repeat) {
+				event.preventDefault()
+				void voice.toggle()
+				return
+			}
 			if (event.key !== 'Escape' || event.isComposing) return
 			event.preventDefault()
 			// Escape during a countdown or an attempt ends voice and everything it holds.
@@ -525,6 +535,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		reconnecting,
 		escapeWatched,
 		voice.sharingScreen,
+		continuous,
+		voice.toggle,
 	])
 
 	// The sharing indicator carries the stream state. Keep one stable label
@@ -532,7 +544,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const step = state?.step?.trim()
 	const preparing = step === 'Preparing…' || step === 'Starting the computer helper'
 	const listening = voice.phase === 'listening' && !busy && !sending
-	const liveAudio = voice.sharingScreen && listening
+	const liveAudio = voice.sharingScreen && listening && !muted
 	// A question of the app's own stays in front of the service's check.
 	const checking = !!state?.checking && !state.approval
 	const reconnectStatus = reconnect ? `Reconnecting in ${reconnect} s` : 'Reconnecting'
@@ -577,9 +589,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 								: paused
 									? pausedLabel
 									: continuous && voice.phase === 'listening'
-										? voice.sharingScreen
-											? liveStatus
-											: 'Listening'
+										? muted
+											? shown === 'stalled' || shown === 'screenStalled'
+												? activityStatus[shown]
+												: (liveWork ?? 'Microphone muted')
+											: voice.sharingScreen
+												? liveStatus
+												: 'Listening'
 										: voice.phase === 'starting' && voice.sharingScreen
 											? 'Starting voice…'
 											: voiceStatus[voice.phase]
@@ -604,13 +620,16 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						? 'Starting display and microphone sharing with ChatGPT…'
 						: paused
 							? `Sharing your entire display with ChatGPT. ${pausedLabel}.`
-							: 'Sharing your entire display and microphone with ChatGPT'
+							: muted
+								? 'Sharing your entire display with ChatGPT. Microphone muted.'
+								: 'Sharing your entire display and microphone with ChatGPT'
 				: undefined
-	const mic = voice.sharingScreen
-		? 'Mute microphone and stop screen sharing'
-		: continuous
+	const mic =
+		continuous || voice.sharingScreen
 			? dictating
-				? 'Mute microphone'
+				? muted
+					? 'Unmute microphone'
+					: 'Mute microphone'
 				: shareScreenAvailable && chooseSource
 					? 'Choose voice input'
 					: sharesScreen
@@ -619,20 +638,33 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							? 'Unmute microphone'
 							: 'Start listening. Send after a pause.'
 			: voiceLabels[voice.phase]
+	const muteKeys = /Mac/.test(navigator.platform) ? '⌘⇧M' : 'Ctrl+Shift+M'
+	// Mute leaves the session as it is, so ending it has a control of its own.
+	const endLabel = voice.sharingScreen ? 'End voice and screen sharing' : 'End voice'
+	const endVoice = (
+		<button
+			type="button"
+			aria-label={endLabel}
+			title={endLabel}
+			className="control-action"
+			onClick={voice.cancel}
+		>
+			<PhoneOff className="size-4" aria-hidden="true" />
+		</button>
+	)
 	const microphone = (
 		<button
 			type="button"
 			aria-label={mic}
-			aria-pressed={dictating}
+			aria-pressed={dictating && !muted}
 			title={
-				paused
-					? `${pausedLabel} · ${mic}`
-					: liveAudio && activity === 'audio'
-						? `Audio detected · ${mic}`
-						: mic
+				dictating && continuous
+					? `${muted ? 'Microphone muted' : paused ? pausedLabel : liveAudio && activity === 'audio' ? 'Audio detected' : 'Microphone on'} · ${mic} (${muteKeys})`
+					: mic
 			}
+			aria-keyshortcuts={dictating && continuous ? 'Meta+Shift+M Control+Shift+M' : undefined}
 			className="control-action control-mic"
-			data-active={!paused && (notch ? voice.phase === 'listening' : dictating)}
+			data-active={!paused && !muted && (notch ? voice.phase === 'listening' : dictating)}
 			disabled={!state || (sending && !voice.sharingScreen)}
 			onClick={() => {
 				setIssue(undefined)
@@ -649,7 +681,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		>
 			{!continuous && dictating ? (
 				<span className="control-square" aria-hidden="true" />
-			) : (paused && keys.typing) || (busy && !dictating) ? (
+			) : muted || (paused && keys.typing) || (busy && !dictating) ? (
 				// Off only where it is off: a microphone that delivers nothing can be heard again at any time.
 				<MicOff className="size-4" aria-hidden="true" />
 			) : !notchMeter && liveAudio && activity === 'audio' ? (
@@ -684,17 +716,19 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				? 'Screen hidden'
 				: working
 					? 'Working…'
-					: status === 'Voice paused'
-						? 'Paused'
-						: status === 'Waiting for the microphone'
-							? 'Mic waiting'
-							: status === 'Starting voice…' || status === voiceStatus.starting
-								? 'Starting…'
-								: status === activityStatus.screenStalled
-									? 'Screen delayed'
-									: status === activityStatus.stalled
-										? 'Restart voice'
-										: status
+					: status === 'Microphone muted'
+						? 'Muted'
+						: status === 'Voice paused'
+							? 'Paused'
+							: status === 'Waiting for the microphone'
+								? 'Mic waiting'
+								: status === 'Starting voice…' || status === voiceStatus.starting
+									? 'Starting…'
+									: status === activityStatus.screenStalled
+										? 'Screen delayed'
+										: status === activityStatus.stalled
+											? 'Restart voice'
+											: status
 	const notchStyle = notch
 		? ({
 				'--notch-width': `${notch.width}px`,
@@ -839,8 +873,10 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					)}
 					{!asking &&
 						!reconnecting &&
-						((busy && continuous) || (!busy && (voice.sharingScreen || paused) && canSend)) &&
+						((busy && continuous) ||
+							(!busy && (voice.sharingScreen || paused || muted) && canSend)) &&
 						microphone}
+					{!asking && !reconnecting && continuous && dictating && endVoice}
 					{canAsk && (
 						<button
 							type="button"
@@ -900,7 +936,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						<h2>Choose voice input</h2>
 						<p>
 							{shareScreenAvailable
-								? 'Subscription shares your entire display, including everything visible, and your microphone live with ChatGPT. Mute stops both.'
+								? 'Subscription shares your entire display, including everything visible, and your microphone live with ChatGPT. Mute stops your voice; the display is shared until you end voice.'
 								: 'Subscription sends microphone audio to ChatGPT.'}
 							{shareScreenAvailable &&
 								state?.fullAccess &&

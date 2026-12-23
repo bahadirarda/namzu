@@ -203,7 +203,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Draw attention when a conversation needs you',
 		description:
-			'Show a count on the icon and flash the taskbar when a conversation is waiting for you.',
+			'Show a count on the app icon and draw attention to it when a conversation is waiting for you.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -213,6 +213,8 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 			'badge',
 			'flash',
 			'taskbar',
+			'dock',
+			'bounce',
 			'dock',
 			'attention',
 			'approval',
@@ -764,7 +766,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Keep listening after each request',
 		description:
-			'Pausing sends your request. The microphone stays on until you mute it or close the bar.',
+			'Pausing sends your request. The microphone stays on until you mute it, end voice or close the bar.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',

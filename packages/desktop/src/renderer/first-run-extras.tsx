@@ -19,7 +19,7 @@ type Api = Pick<
 const COMPUTER_USE = 'computerUse.enabled'
 
 /** What `attentionSignals` does here (`main/attention-signals.ts`), named as this system names it. */
-function attentionCopy(platform: string): { name: string; does: string } {
+export function attentionCopy(platform: string): { name: string; does: string } {
 	if (/Mac/.test(platform))
 		return {
 			name: 'Dock badge and bounce',

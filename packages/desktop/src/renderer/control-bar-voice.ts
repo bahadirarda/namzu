@@ -44,6 +44,8 @@ interface VoiceCallbacks {
 	onScreenShare?(active: boolean): void
 	/** The microphone in use delivers nothing for a moment, or does again. */
 	onMicrophone?(away: boolean): void
+	/** The person muted the microphone, or no longer does. */
+	onMuted?(muted: boolean): void
 	/** Seconds until the next attempt to reconnect, 0 while one is under way, nothing once over. */
 	onReconnect?(seconds: number | undefined): void
 	onError(message: string, needsSetup: boolean): void
@@ -88,6 +90,8 @@ interface CaptureRun {
 	heard?: boolean
 	/** The microphone delivers nothing for now. */
 	away?: boolean
+	/** The person's own mute. It lasts across reconnects, and only they lift it. */
+	muted?: boolean
 	/** The start sound is playing and the microphone is held back until it is over. */
 	cueing?: ReturnType<typeof setTimeout>
 	/** Counting down to the next attempt. */
@@ -257,14 +261,19 @@ export class ControlBarVoiceController {
 	cueLeft = (): number => Math.max(0, Math.ceil(this.soundEnds - performance.now()))
 
 	private held(run: CaptureRun): boolean {
-		return this.typing || run.cueing !== undefined
+		return this.typing || !!run.muted || run.cueing !== undefined
+	}
+
+	/** Whether what was said and not yet used goes with the hold. */
+	private discards(run: CaptureRun): boolean {
+		return this.typing || !!run.muted
 	}
 
 	private applyHold(run: CaptureRun): void {
-		// What was said before the typing and not yet used goes with it.
-		run.peer?.hold(this.held(run), this.typing)
+		// What was said before the typing or the mute and not yet used goes with it.
+		run.peer?.hold(this.held(run), this.discards(run))
 		// A level, a wait or a counter from before says nothing about what is sent now.
-		if (this.typing) run.feedback?.reset()
+		if (this.discards(run)) run.feedback?.reset()
 		run.resetAudioCheck?.()
 	}
 
@@ -379,6 +388,7 @@ export class ControlBarVoiceController {
 		// After the microphone is let go of, so that the sound is never sent.
 		this.hush(run)
 		this.microphoneAway(run, false)
+		if (run.muted) this.callbacks.onMuted?.(false)
 		if (run.attempts) this.callbacks.onReconnect?.(undefined)
 		if (run.shareScreen) this.callbacks.onScreenShare?.(false)
 		// An idle picker alone cannot tell us why a live share ended. Report
@@ -1071,7 +1081,7 @@ export class ControlBarVoiceController {
 				)
 			},
 		})
-		if (this.held(run)) run.peer.hold(true, this.typing)
+		if (this.held(run)) run.peer.hold(true, this.discards(run))
 		run.selecting = undefined
 		if (screen && run.screenEvents) {
 			const video = screen.getVideoTracks()[0]
@@ -1303,7 +1313,14 @@ export class ControlBarVoiceController {
 	toggle = async (plan = false, language?: string, shareScreen = false): Promise<void> => {
 		const run = this.current
 		if (!run) return this.start(plan, language, shareScreen)
-		if (!run.listening || run.continuous) return this.end('endMicToggle')
+		// A session that goes on is muted, not ended: the screen and running work stay.
+		if (run.continuous || run.shareScreen) {
+			run.muted = !run.muted
+			this.applyHold(run)
+			this.callbacks.onMuted?.(run.muted)
+			return
+		}
+		if (!run.listening) return this.end('endMicToggle')
 		run.listening = false
 		run.capture?.stop()
 		this.hush(run)
@@ -1327,6 +1344,7 @@ export class ControlBarVoiceController {
 export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCallbacks) {
 	const [phase, setPhase] = useState<ControlBarVoicePhase>('off')
 	const [sharingScreen, setSharingScreen] = useState(false)
+	const [muted, setMuted] = useState(false)
 	const [hidden, setHidden] = useState<ScreenHidden>()
 	const latest = useRef(callbacks)
 	latest.current = callbacks
@@ -1351,6 +1369,7 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 				onActivity: (activity) => latest.current.onActivity?.(activity),
 				onReconnect: (seconds) => latest.current.onReconnect?.(seconds),
 				onMicrophone: (away) => latest.current.onMicrophone?.(away),
+				onMuted: setMuted,
 				onLevel: (height) => latest.current.onLevel?.(height),
 				onPhase: setPhase,
 				onScreenShare: setSharingScreen,
@@ -1384,6 +1403,7 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 	}
 	return {
 		...(hidden ? { hidden } : {}),
+		...(muted ? { muted } : {}),
 		phase,
 		sharingScreen,
 		toggle: voice.toggle,
