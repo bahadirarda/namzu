@@ -304,6 +304,77 @@ async function probe(): Promise<ProbeResult> {
 	return { hasScreencapture, hasOsascript, hasPbcopy, hasCliclick }
 }
 
+/** What the adapter offers with these programs on PATH and, or not, the accessibility helper. */
+function darwinCapabilities(probeResult: ProbeResult, hasAx: boolean): ComputerUseCapabilities {
+	return Object.freeze({
+		...(hasAx
+			? {
+					displays: true,
+					windows: true,
+					windowCapture: true,
+					windowScroll: true,
+					// The helper sends down and up to one window with the same flags.
+					windowKeyChords: Object.freeze([
+						'ctrl+a',
+						'ctrl+e',
+						'ctrl+u',
+						'cmd+left',
+						'cmd+right',
+						'cmd+f',
+					]),
+					windowNamedKeys: Object.freeze([
+						'pageup',
+						'pagedown',
+						'tab',
+						'escape',
+						'backspace',
+						'space',
+						'enter',
+						'f1',
+						'f2',
+						'f3',
+						'f4',
+						'f5',
+						'f6',
+						'f7',
+						'f8',
+						'f9',
+						'f10',
+						'f11',
+						'f12',
+					]),
+					uiTree: true,
+					maxClickCount: 3 as const,
+				}
+			: {}),
+		displayServer: 'darwin',
+		screenshot: probeResult.hasScreencapture,
+		mouse: probeResult.hasOsascript,
+		keyboard: probeResult.hasOsascript,
+		cursorPosition: probeResult.hasCliclick,
+		clipboard: probeResult.hasPbcopy,
+		supportedActions: Object.freeze([
+			...(probeResult.hasScreencapture ? ['screenshot' as const] : []),
+			...(probeResult.hasOsascript
+				? ['mouse_click' as const, 'type_text' as const, 'key' as const]
+				: []),
+			...(probeResult.hasCliclick
+				? ['cursor_position' as const, 'mouse_move' as const, 'mouse_drag' as const]
+				: []),
+			...(hasAx ? ['scroll' as const] : []),
+		]),
+		mouseClickButtons: Object.freeze(
+			probeResult.hasCliclick ? ['left' as const, 'right' as const] : ['left' as const],
+		),
+		mouseDragButtons: Object.freeze(probeResult.hasCliclick ? ['left' as const] : []),
+	})
+}
+
+/** {@link DarwinAdapter.create}'s capabilities as far as they are known with no helper started. */
+export async function plannedDarwinCapabilities(hasAx: boolean): Promise<ComputerUseCapabilities> {
+	return darwinCapabilities(await probe(), hasAx)
+}
+
 // ---------------------------------------------------------------------------
 // Adapter
 // ---------------------------------------------------------------------------
@@ -369,68 +440,7 @@ export class DarwinAdapter implements Adapter {
 		this.ax = ax
 		this.backend = ax ? 'osascript + namzu-helper' : 'osascript'
 		this.fallbackReason = note
-		this.capabilities = Object.freeze({
-			...(ax
-				? {
-						displays: true,
-						windows: true,
-						windowCapture: true,
-						windowScroll: true,
-						// The helper sends down and up to one window with the same flags.
-						windowKeyChords: Object.freeze([
-							'ctrl+a',
-							'ctrl+e',
-							'ctrl+u',
-							'cmd+left',
-							'cmd+right',
-							'cmd+f',
-						]),
-						windowNamedKeys: Object.freeze([
-							'pageup',
-							'pagedown',
-							'tab',
-							'escape',
-							'backspace',
-							'space',
-							'enter',
-							'f1',
-							'f2',
-							'f3',
-							'f4',
-							'f5',
-							'f6',
-							'f7',
-							'f8',
-							'f9',
-							'f10',
-							'f11',
-							'f12',
-						]),
-						uiTree: true,
-						maxClickCount: 3 as const,
-					}
-				: {}),
-			displayServer: 'darwin',
-			screenshot: probeResult.hasScreencapture,
-			mouse: probeResult.hasOsascript,
-			keyboard: probeResult.hasOsascript,
-			cursorPosition: probeResult.hasCliclick,
-			clipboard: probeResult.hasPbcopy,
-			supportedActions: Object.freeze([
-				...(probeResult.hasScreencapture ? ['screenshot' as const] : []),
-				...(probeResult.hasOsascript
-					? ['mouse_click' as const, 'type_text' as const, 'key' as const]
-					: []),
-				...(probeResult.hasCliclick
-					? ['cursor_position' as const, 'mouse_move' as const, 'mouse_drag' as const]
-					: []),
-				...(ax ? ['scroll' as const] : []),
-			]),
-			mouseClickButtons: Object.freeze(
-				probeResult.hasCliclick ? ['left' as const, 'right' as const] : ['left' as const],
-			),
-			mouseDragButtons: Object.freeze(probeResult.hasCliclick ? ['left' as const] : []),
-		})
+		this.capabilities = darwinCapabilities(probeResult, ax !== undefined)
 	}
 
 	/**

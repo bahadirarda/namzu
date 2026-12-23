@@ -51,6 +51,35 @@ async function probe(): Promise<ProbeResult> {
 	return { hasGrim, hasWtype, hasYdotool, hasWlCopy }
 }
 
+/** What the adapter offers with these programs on PATH and, or not, AT-SPI. */
+function waylandCapabilities(probeResult: ProbeResult, hasAtspi: boolean): ComputerUseCapabilities {
+	return Object.freeze({
+		...(hasAtspi ? { windows: true, uiTree: true } : {}),
+		displayServer: 'wayland',
+		screenshot: probeResult.hasGrim,
+		mouse: probeResult.hasYdotool,
+		keyboard: probeResult.hasWtype || probeResult.hasYdotool,
+		cursorPosition: false,
+		clipboard: probeResult.hasWlCopy,
+		supportedActions: Object.freeze([
+			...(probeResult.hasGrim ? ['screenshot' as const] : []),
+			...(probeResult.hasYdotool
+				? ['mouse_move' as const, 'mouse_click' as const, 'mouse_drag' as const, 'scroll' as const]
+				: []),
+			...(probeResult.hasWtype || probeResult.hasYdotool
+				? ['type_text' as const, 'key' as const]
+				: []),
+		]),
+	})
+}
+
+/** The adapter's capabilities as far as they are known with nothing started. */
+export async function plannedWaylandCapabilities(
+	hasAtspi: boolean,
+): Promise<ComputerUseCapabilities> {
+	return waylandCapabilities(await probe(), hasAtspi)
+}
+
 export interface LinuxWaylandAdapterOptions {
 	/**
 	 * Windows and controls through AT-SPI, which a Wayland compositor does not
@@ -84,29 +113,7 @@ export class LinuxWaylandAdapter implements Adapter {
 		this.hasWtype = probeResult.hasWtype
 		this.atspi = atspi
 		this.backend = atspi ? 'wayland + at-spi' : 'wayland'
-		this.capabilities = Object.freeze({
-			...(atspi ? { windows: true, uiTree: true } : {}),
-			displayServer: 'wayland',
-			screenshot: probeResult.hasGrim,
-			mouse: probeResult.hasYdotool,
-			keyboard: probeResult.hasWtype || probeResult.hasYdotool,
-			cursorPosition: false,
-			clipboard: probeResult.hasWlCopy,
-			supportedActions: Object.freeze([
-				...(probeResult.hasGrim ? ['screenshot' as const] : []),
-				...(probeResult.hasYdotool
-					? [
-							'mouse_move' as const,
-							'mouse_click' as const,
-							'mouse_drag' as const,
-							'scroll' as const,
-						]
-					: []),
-				...(probeResult.hasWtype || probeResult.hasYdotool
-					? ['type_text' as const, 'key' as const]
-					: []),
-			]),
-		})
+		this.capabilities = waylandCapabilities(probeResult, atspi !== undefined)
 	}
 
 	static async create(options: LinuxWaylandAdapterOptions = {}): Promise<LinuxWaylandAdapter> {

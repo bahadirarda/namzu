@@ -468,6 +468,31 @@ interface ListedWindow {
 	readonly focused: boolean
 }
 
+/** What the PowerShell path offers. */
+export function powerShellCapabilities(): ComputerUseCapabilities {
+	return Object.freeze({
+		displayServer: 'win32',
+		screenshot: true,
+		mouse: true,
+		keyboard: true,
+		cursorPosition: true,
+		clipboard: true,
+		displays: true,
+		// The windows are listed and the one in front is named; none can be switched to.
+		frontWindow: true,
+		supportedActions: Object.freeze([
+			'screenshot' as const,
+			'cursor_position' as const,
+			'mouse_move' as const,
+			'mouse_click' as const,
+			'mouse_drag' as const,
+			'scroll' as const,
+			'type_text' as const,
+			'key' as const,
+		]),
+	})
+}
+
 export class Win32PowerShellAdapter implements Adapter {
 	readonly capabilities: ComputerUseCapabilities
 	private version: string | undefined
@@ -483,27 +508,7 @@ export class Win32PowerShellAdapter implements Adapter {
 		private readonly env: NodeJS.ProcessEnv | undefined,
 		readonly fallbackReason: string | undefined,
 	) {
-		this.capabilities = Object.freeze({
-			displayServer: 'win32',
-			screenshot: true,
-			mouse: true,
-			keyboard: true,
-			cursorPosition: true,
-			clipboard: true,
-			displays: true,
-			// The windows are listed and the one in front is named; none can be switched to.
-			frontWindow: true,
-			supportedActions: Object.freeze([
-				'screenshot' as const,
-				'cursor_position' as const,
-				'mouse_move' as const,
-				'mouse_click' as const,
-				'mouse_drag' as const,
-				'scroll' as const,
-				'type_text' as const,
-				'key' as const,
-			]),
-		})
+		this.capabilities = powerShellCapabilities()
 	}
 
 	static async create(
