@@ -6645,7 +6645,7 @@ async function whatQuittingLoses(): Promise<ShutdownWork> {
 			...(operator.commitUnderWay ? ['A commit is still being made.'] : []),
 			...(engineUpdates.busy ? ['An engine program is still updating.'] : []),
 			...(operator.signInWaiting ? ['A sign-in is still waiting.'] : []),
-			...(controlBarRunning ? ['The screen control bar is still listening or working.'] : []),
+			...(controlBarRunning ? ['The Computer Use bar is still listening or working.'] : []),
 		],
 		replies,
 		jobs: backgroundJobs,

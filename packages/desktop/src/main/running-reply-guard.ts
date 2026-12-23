@@ -81,7 +81,7 @@ function lost(work: Partial<ShutdownWork>): string[] {
 		)
 	if (work.voice) lines.push('What voice input hasn’t turned into text yet')
 	if (work.quickEntry) lines.push('A Quick Entry message that hasn’t been sent')
-	if (work.controlBar) lines.push('Words in the screen control bar that haven’t been sent')
+	if (work.controlBar) lines.push('Words in the Computer Use bar that haven’t been sent')
 	if (work.recording)
 		lines.push('A screen recording (press Send on its review sheet first to keep it)')
 	if (work.files?.length) lines.push(`Attached files that aren’t kept: ${work.files.join(', ')}`)
