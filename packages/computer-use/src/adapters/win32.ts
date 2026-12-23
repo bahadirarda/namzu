@@ -227,7 +227,7 @@ export class Win32Adapter {
 				...(options.presence ? { presence: options.presence } : {}),
 				...(options.a11y ? { a11y: options.a11y } : {}),
 				// The driver pictures the primary display only; another one is shown and clicked without
-				// it, by what would do everything where there is no driver, started when first asked.
+				// it, by what would do everything where there is no driver.
 				otherDisplays: () => perActionAdapter(),
 			}
 			adapter = options.createCuaDriverAdapter
@@ -235,6 +235,8 @@ export class Win32Adapter {
 				: new CuaDriverAdapter(adapterOptions)
 			// Starts the driver and proves it reaches the desktop.
 			await adapter.getDisplayGeometry()
+			// Read the displays behind the start, so that the first picture does not wait to name them.
+			void adapter.listDisplays?.().catch(() => undefined)
 			return guard(adapter)
 		} catch (error) {
 			await adapter?.dispose?.().catch(() => undefined)

@@ -164,6 +164,8 @@ export interface CuaDriverAdapterOptions {
 
 const CAPTURE_TIMEOUT_MS = 30_000
 const LIST_TIMEOUT_MS = 20_000
+/** How old a list of displays may be before it is read again behind the call that asks for it. */
+const DISPLAY_LIST_AGE_MS = 30_000
 /** A browser window's tree takes 2–3 s; a huge one is cut by `UI_MAX_ELEMENTS` first. */
 const UI_TREE_TIMEOUT_MS = 30_000
 /** The most nodes one read walks. The model is shown an outline of a large one, never all of it. */
@@ -664,9 +666,33 @@ export class CuaDriverAdapter implements Adapter {
 		return screenAreasOf(driverWindows(listed))
 	}
 
+	/** The displays as last read, and when. */
+	private displayList: { readonly at: number; readonly list: readonly DisplayInfo[] } | undefined
+	private displayRead: Promise<readonly DisplayInfo[]> | undefined
+
+	/**
+	 * The driver knows the primary display only, so the list comes from what shows the others, which
+	 * takes a moment to start. A list already read is answered at once and read again behind the call.
+	 */
 	async listDisplays(): Promise<readonly DisplayInfo[]> {
-		const listed = (await (await this.otherDisplays()).listDisplays?.()) ?? []
-		return listed.map((display) => (display.primary ? { ...display, id: this.primaryId } : display))
+		const kept = this.displayList
+		if (!kept) return this.readDisplays()
+		if (this.now() - kept.at >= DISPLAY_LIST_AGE_MS) void this.readDisplays().catch(() => undefined)
+		return kept.list
+	}
+
+	private readDisplays(): Promise<readonly DisplayInfo[]> {
+		this.displayRead ??= (async () => {
+			const listed = (await (await this.otherDisplays()).listDisplays?.()) ?? []
+			const list = listed.map((display) =>
+				display.primary ? { ...display, id: this.primaryId } : display,
+			)
+			this.displayList = { at: this.now(), list }
+			return list
+		})().finally(() => {
+			this.displayRead = undefined
+		})
+		return this.displayRead
 	}
 
 	async execute(action: ComputerUseAction): Promise<ComputerUseResult> {

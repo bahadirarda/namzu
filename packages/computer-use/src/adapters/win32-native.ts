@@ -80,6 +80,8 @@ export class NativeWin32Adapter implements Adapter {
 	private readonly ownsDir: boolean
 	/** The display points are relative to: the one of the last capture. */
 	private display: DisplayInfo | undefined
+	/** The displays as the latest capture read them, for the one question that follows it. */
+	private pictured: readonly DisplayInfo[] | undefined
 
 	private constructor(
 		private readonly process: NativeHelper,
@@ -182,6 +184,12 @@ export class NativeWin32Adapter implements Adapter {
 	}
 
 	async listDisplays(): Promise<readonly DisplayInfo[]> {
+		const pictured = this.pictured
+		this.pictured = undefined
+		return pictured ?? this.readDisplays()
+	}
+
+	private async readDisplays(): Promise<readonly DisplayInfo[]> {
 		const reply = await this.process.request({ op: 'displays' }, REQUEST_MS)
 		return reply.displays.map(toDisplayInfo)
 	}
@@ -190,14 +198,14 @@ export class NativeWin32Adapter implements Adapter {
 	private async named(id: string | undefined): Promise<DisplayInfo> {
 		if (id === undefined) return this.origin()
 		if (this.display?.id === id) return this.display
-		const found = (await this.listDisplays()).find((d) => d.id === id)
+		const found = (await this.readDisplays()).find((d) => d.id === id)
 		if (!found)
 			throw new Error('That display is not connected any more. Take a new screenshot first.')
 		return found
 	}
 
 	private async primary(): Promise<DisplayInfo> {
-		const all = await this.listDisplays()
+		const all = await this.readDisplays()
 		const found = all.find((d) => d.primary) ?? all[0]
 		if (!found) throw new Error('namzu-native: the helper lists no display')
 		return found
@@ -237,7 +245,8 @@ export class NativeWin32Adapter implements Adapter {
 		if (picture.path === undefined)
 			throw new Error('namzu-native capture: the helper sent no picture')
 		const data = this.takePicture(picture.path)
-		const all = await this.listDisplays()
+		const all = await this.readDisplays()
+		this.pictured = all
 		const shown = all.find((d) => d.id === picture.display) ?? all.find((d) => d.primary) ?? all[0]
 		if (!shown) throw new Error('namzu-native: the helper lists no display')
 		if (!region) this.display = shown
