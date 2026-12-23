@@ -1283,8 +1283,10 @@ export class MacA11yHost extends WindowsA11yHost {
 
 	/**
 	 * One click at a point, physical pixels of the window list, for the window seen there: the left
-	 * button unless another is named, with the modifiers in `flags` held for it. Resolves with the window
-	 * it went to, and that window's process when the helper names it.
+	 * button unless another is named, with the modifiers in `flags` held for it. With `owner`, that
+	 * window's process, the click may go to another ordinary window of the same process that has the point
+	 * when it arrives. Resolves with the window it went to, and that window's process when the helper
+	 * names it.
 	 */
 	async liveClick(
 		request: {
@@ -1298,6 +1300,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly flags?: readonly LiveModifier[]
 			/** The visible name of the control, where one is known. In a dialog the control must fit it. */
 			readonly label?: string
+			/** The process of the window, for a click on an ordinary window that names no control. */
+			readonly owner?: number
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
 		},
@@ -1315,12 +1319,22 @@ export class MacA11yHost extends WindowsA11yHost {
 			beforeSend,
 			stop,
 		)
-		if (reply.done !== true || reply.hwnd !== hwnd)
-			throw new A11yError('bad_reply', 'The helper could not confirm click delivery.')
 		const { pid } = reply
+		// Another window only where the process was named, and then only one of that process.
+		const to =
+			request.owner !== undefined &&
+			pid === request.owner &&
+			typeof reply.hwnd === 'number' &&
+			Number.isSafeInteger(reply.hwnd) &&
+			reply.hwnd > 0 &&
+			reply.hwnd <= 0xffffffff
+				? reply.hwnd
+				: hwnd
+		if (reply.done !== true || reply.hwnd !== to)
+			throw new A11yError('bad_reply', 'The helper could not confirm click delivery.')
 		return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff
-			? { hwnd, pid }
-			: { hwnd }
+			? { hwnd: to, pid }
+			: { hwnd: to }
 	}
 
 	/**

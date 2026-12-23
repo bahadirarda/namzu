@@ -1267,6 +1267,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 							flags,
 							...(input.holding !== undefined ? { holding: input.holding } : {}),
 							...(surface ? { label: surface.label } : {}),
+							// A click on an ordinary window may look again within the same process.
+							...(!surface && !target.surface && target.pids.length === 1
+								? { owner: target.pids[0] }
+								: {}),
 							expiresAt: input.expiresAt,
 							exclude: input.exclude,
 						},
