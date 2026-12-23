@@ -64,6 +64,7 @@ function toDisplayInfo(d: A11yDisplay): DisplayInfo {
 		height: d.bounds.height,
 		scaleFactor: d.scale,
 		primary: d.primary,
+		...(d.name ? { name: d.name } : {}),
 	}
 }
 
@@ -110,6 +111,7 @@ export class NativeWin32Adapter implements Adapter {
 			mouseDragButtons: Object.freeze(['left', 'right', 'middle'] as const),
 			maxClickCount: 3,
 			regionCapture: true,
+			displays: true,
 		})
 	}
 
@@ -176,13 +178,23 @@ export class NativeWin32Adapter implements Adapter {
 		}
 	}
 
-	private async displays(): Promise<readonly DisplayInfo[]> {
+	async listDisplays(): Promise<readonly DisplayInfo[]> {
 		const reply = await this.process.request({ op: 'displays' }, REQUEST_MS)
 		return reply.displays.map(toDisplayInfo)
 	}
 
+	/** The display an action names, else the one of the last capture, else the primary one. */
+	private async named(id: string | undefined): Promise<DisplayInfo> {
+		if (id === undefined) return this.origin()
+		if (this.display?.id === id) return this.display
+		const found = (await this.listDisplays()).find((d) => d.id === id)
+		if (!found)
+			throw new Error('That display is not connected any more. Take a new screenshot first.')
+		return found
+	}
+
 	private async primary(): Promise<DisplayInfo> {
-		const all = await this.displays()
+		const all = await this.listDisplays()
 		const found = all.find((d) => d.primary) ?? all[0]
 		if (!found) throw new Error('namzu-native: the helper lists no display')
 		return found
@@ -222,7 +234,7 @@ export class NativeWin32Adapter implements Adapter {
 		if (picture.path === undefined)
 			throw new Error('namzu-native capture: the helper sent no picture')
 		const data = this.takePicture(picture.path)
-		const all = await this.displays()
+		const all = await this.listDisplays()
 		const shown = all.find((d) => d.id === picture.display) ?? all.find((d) => d.primary) ?? all[0]
 		if (!shown) throw new Error('namzu-native: the helper lists no display')
 		if (!region) this.display = shown
@@ -235,9 +247,9 @@ export class NativeWin32Adapter implements Adapter {
 		}
 	}
 
-	async captureRegion(rect: Rect): Promise<ScreenshotResult> {
-		// The rectangle is relative to the display of the last capture.
-		const origin = await this.origin()
+	async captureRegion(rect: Rect, display?: string): Promise<ScreenshotResult> {
+		// The rectangle is relative to the display named, else to the one of the last capture.
+		const origin = await this.named(display)
 		return this.shot(
 			{
 				kind: 'region',
@@ -258,33 +270,34 @@ export class NativeWin32Adapter implements Adapter {
 			.map((window) => ({ app: window.processName, bounds: window.bounds }))
 	}
 
-	private async absolute(p: Point): Promise<Point> {
-		const origin = await this.origin()
+	private async absolute(p: Point, display: string | undefined): Promise<Point> {
+		const origin = await this.named(display)
 		return { x: p.x + origin.x, y: p.y + origin.y }
 	}
 
 	async execute(action: ComputerUseAction): Promise<ComputerUseResult> {
 		switch (action.type) {
 			case 'screenshot': {
-				const primary = await this.primary()
-				const result = await this.shot({ kind: 'display', id: primary.id })
+				const shown =
+					action.display === undefined ? await this.primary() : await this.named(action.display)
+				const result = await this.shot({ kind: 'display', id: shown.id })
 				return { type: 'screenshot', result }
 			}
 			case 'cursor_position': {
 				const state = await this.process.request({ op: 'foreground.get' }, REQUEST_MS)
-				const origin = await this.origin()
+				const origin = await this.named(action.display)
 				return {
 					type: 'cursor_position',
 					point: { x: state.cursor.x - origin.x, y: state.cursor.y - origin.y },
 				}
 			}
 			case 'mouse_move': {
-				const to = await this.absolute(action.to)
+				const to = await this.absolute(action.to, action.display)
 				await this.sendInput({ op: 'input', kind: 'move', x: to.x, y: to.y })
 				return { type: 'ok' }
 			}
 			case 'mouse_click': {
-				const at = await this.absolute(action.at)
+				const at = await this.absolute(action.at, action.display)
 				await this.sendInput({
 					op: 'input',
 					kind: 'click',
@@ -296,8 +309,8 @@ export class NativeWin32Adapter implements Adapter {
 				return { type: 'ok' }
 			}
 			case 'mouse_drag': {
-				const from = await this.absolute(action.from)
-				const to = await this.absolute(action.to)
+				const from = await this.absolute(action.from, action.display)
+				const to = await this.absolute(action.to, action.display)
 				await this.sendInput({
 					op: 'input',
 					kind: 'drag',
@@ -310,7 +323,7 @@ export class NativeWin32Adapter implements Adapter {
 				return { type: 'ok' }
 			}
 			case 'scroll': {
-				const at = await this.absolute(action.at)
+				const at = await this.absolute(action.at, action.display)
 				await this.sendInput({
 					op: 'input',
 					kind: 'scroll',

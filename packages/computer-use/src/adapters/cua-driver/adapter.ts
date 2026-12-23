@@ -146,6 +146,11 @@ export interface CuaDriverAdapterOptions {
 	 * always did.
 	 */
 	readonly a11y?: AccessibilityBackend
+	/**
+	 * Starts what captures and clicks the displays the driver does not show: it pictures the
+	 * primary one only. Absent, the adapter offers that one display.
+	 */
+	readonly otherDisplays?: () => Promise<Adapter>
 	/** For tests: the clock the freshness of a read is judged by. */
 	readonly now?: () => number
 	/** For tests: how the adapter waits for a window to show an input's effect. */
@@ -537,6 +542,9 @@ export class CuaDriverAdapter implements Adapter {
 	private windowOperation: Promise<void> = Promise.resolve()
 	/** The size of the display the latest desktop capture showed: the only screen the model has seen. */
 	private shownDisplay: { readonly width: number; readonly height: number } | undefined
+	/** What this adapter's own captures call the primary display. */
+	private primaryId = 'primary'
+	private other: Promise<Adapter> | undefined
 	/** Refs the model holds, by the adapter's ref. A handle is usable only in its window's latest read; otherwise the ref is found again. */
 	private uiRefs = new Map<string, UiRefEntry>()
 	/** Per window: the latest read of its tree, which is the only one its driver handles belong to. */
@@ -598,6 +606,7 @@ export class CuaDriverAdapter implements Adapter {
 			mouseDragButtons: Object.freeze(['left' as const, 'right' as const, 'middle' as const]),
 			// The driver's click takes a count of 1 to 3.
 			maxClickCount: 3,
+			...(options.otherDisplays ? { displays: true } : {}),
 			windows: true,
 			windowCapture: true,
 			windowScroll: true,
@@ -622,7 +631,26 @@ export class CuaDriverAdapter implements Adapter {
 		}
 	}
 
+	private otherDisplays(): Promise<Adapter> {
+		const start = this.options.otherDisplays
+		if (!start) throw new Error('computer-use: this backend shows the primary display only')
+		this.other ??= start().catch((error: unknown) => {
+			this.other = undefined
+			throw error
+		})
+		return this.other
+	}
+
+	async listDisplays(): Promise<readonly DisplayInfo[]> {
+		const listed = (await (await this.otherDisplays()).listDisplays?.()) ?? []
+		return listed.map((display) => (display.primary ? { ...display, id: this.primaryId } : display))
+	}
+
 	async execute(action: ComputerUseAction): Promise<ComputerUseResult> {
+		// Only the primary display is the driver's.
+		const display = 'display' in action ? action.display : undefined
+		if (display !== undefined && display !== this.primaryId && this.options.otherDisplays)
+			return (await this.otherDisplays()).execute(action)
 		if (action.type === 'cursor_position') return this.executeDisplay(action)
 		return this.withInput(() => this.executeDisplay(action))
 	}
@@ -2857,6 +2885,7 @@ export class CuaDriverAdapter implements Adapter {
 	}
 
 	async dispose(): Promise<void> {
+		await (await this.other?.catch(() => undefined))?.dispose?.()
 		await this.client.dispose()
 	}
 
@@ -2866,6 +2895,7 @@ export class CuaDriverAdapter implements Adapter {
 	 * the process counter already says.
 	 */
 	async release(stillIdle: () => boolean = () => true): Promise<void> {
+		await (await this.other?.catch(() => undefined))?.release?.(stillIdle)
 		const before = this.client.starts
 		const ended = await this.client.release()
 		// Nothing below runs unless the process really ended and no call began while it wound down;
@@ -3145,8 +3175,9 @@ export class CuaDriverAdapter implements Adapter {
 			)
 		}
 		this.shownDisplay = { width: screenWidth, height: screenHeight }
+		this.primaryId = typeof facts.display === 'string' ? facts.display : 'primary'
 		const display: DisplayInfo = {
-			id: typeof facts.display === 'string' ? facts.display : 'primary',
+			id: this.primaryId,
 			x: 0,
 			y: 0,
 			width: screenWidth,

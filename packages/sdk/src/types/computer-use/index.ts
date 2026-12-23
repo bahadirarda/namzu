@@ -62,6 +62,13 @@ export interface ComputerUseCapabilities {
 	 */
 	readonly windowCapture?: boolean
 	/**
+	 * The host can tell its displays apart: it implements
+	 * {@link ComputerUseHost.listDisplays} and honours `display` on actions and
+	 * on {@link ComputerUseHost.captureRegion}. Absent or false, the tool does
+	 * not offer a choice of display.
+	 */
+	readonly displays?: boolean
+	/**
 	 * Whether scoped pixel scrolling can be delivered safely. Explicit false
 	 * refuses it before a batch starts; absent retains host-defined behavior.
 	 */
@@ -100,9 +107,12 @@ export interface ComputerUseCapabilities {
 //
 // Display actions use PHYSICAL pixels, not logical points or DPI-scaled
 // units. A 3440x1440 monitor at 150 % scaling is 3440x1440 here. A point a
-// host is asked to act on is relative to the top-left of the display it last
-// captured (the primary display until a host offers display selection); the
-// host adds that display's origin itself. Window actions are the explicit
+// host is asked to act on is relative to the top-left of one display: the one
+// the action names, else the one the host last captured (the primary display
+// for a host that cannot tell displays apart); the host adds that display's
+// origin itself. A desktop whose displays have different pixel densities and
+// one coordinate space in points (macOS) uses the primary display's pixels for
+// every display's place and size. Window actions are the explicit
 // exception: their coordinates are pixels of captureWindow's returned PNG,
 // which the window driver may have downscaled.
 // Window and UI-element bounds are the exception and say so: they are in
@@ -135,6 +145,8 @@ export interface DisplayInfo {
 	readonly scaleFactor: number
 	/** True for the display the operating system calls primary. */
 	readonly primary?: boolean
+	/** What the system calls this display, such as a monitor's model name. */
+	readonly name?: string
 }
 
 export interface ScreenshotResult {
@@ -502,9 +514,26 @@ export type ComputerUseAction =
 			 * a record of what it did keeps no picture of this capture.
 			 */
 			readonly record?: false
+			/**
+			 * {@link DisplayInfo.id} of the display to capture; absent means the primary one. Sent
+			 * only to a host with {@link ComputerUseCapabilities.displays}.
+			 */
+			readonly display?: string
 	  }
-	| { readonly type: 'cursor_position' }
-	| { readonly type: 'mouse_move'; readonly to: Point }
+	| {
+			readonly type: 'cursor_position'
+			/** The display the answer is to be relative to, as for the pointer actions below. */
+			readonly display?: string
+	  }
+	| {
+			readonly type: 'mouse_move'
+			readonly to: Point
+			/**
+			 * {@link DisplayInfo.id} of the display the points are relative to, on this and the other
+			 * pointer actions. Sent only to a host with {@link ComputerUseCapabilities.displays}.
+			 */
+			readonly display?: string
+	  }
 	| {
 			readonly type: 'mouse_click'
 			readonly at: Point
@@ -515,18 +544,21 @@ export type ComputerUseAction =
 			 * host whose {@link ComputerUseCapabilities.maxClickCount} allows it.
 			 */
 			readonly count?: 1 | 2 | 3
+			readonly display?: string
 	  }
 	| {
 			readonly type: 'mouse_drag'
 			readonly from: Point
 			readonly to: Point
 			readonly button: MouseButton
+			readonly display?: string
 	  }
 	| {
 			readonly type: 'scroll'
 			readonly at: Point
 			readonly direction: ScrollDirection
 			readonly amount: number
+			readonly display?: string
 	  }
 	| { readonly type: 'type_text'; readonly text: string }
 	| { readonly type: 'key'; readonly keys: string }
@@ -614,9 +646,14 @@ export interface ComputerUseHost {
 
 	getDisplayGeometry(): Promise<DisplayGeometry>
 	/**
-	 * Points in `action` are physical pixels relative to the display of the
-	 * most recent capture; a `screenshot` result carries that display in
-	 * {@link ScreenshotResult.display}.
+	 * Every display attached now, in a stable order. Offered to the model only
+	 * with {@link ComputerUseCapabilities.displays}.
+	 */
+	listDisplays?(signal?: AbortSignal): Promise<readonly DisplayInfo[]>
+	/**
+	 * Points in `action` are physical pixels relative to the display it names,
+	 * else to the display of the most recent capture; a `screenshot` result
+	 * carries the captured display in {@link ScreenshotResult.display}.
 	 *
 	 * Every method that reaches the desktop takes a trailing `signal`: the
 	 * tool call's cancellation (the user interrupted the turn). On abort a host
@@ -687,12 +724,12 @@ export interface ComputerUseHost {
 		// biome-ignore lint/suspicious/noConfusingVoidType: widening an existing `Promise<void>` return
 	): Promise<void | WindowInputResult>
 	/**
-	 * Capture one region of the current display at full physical resolution.
-	 * `rect` is display-relative physical pixels; the result's `width` and
-	 * `height` are the region's. Used by `zoom` when
-	 * {@link ComputerUseCapabilities.regionCapture} is set.
+	 * Capture one region of a display at full physical resolution: `display`
+	 * ({@link DisplayInfo.id}), else the current one. `rect` is display-relative
+	 * physical pixels; the result's `width` and `height` are the region's. Used
+	 * by `zoom` when {@link ComputerUseCapabilities.regionCapture} is set.
 	 */
-	captureRegion?(rect: Rect, signal?: AbortSignal): Promise<ScreenshotResult>
+	captureRegion?(rect: Rect, signal?: AbortSignal, display?: string): Promise<ScreenshotResult>
 	/**
 	 * Every area of the screen a window takes up now, so that the applications the person put off
 	 * limits can be left out of pictures: dialogs, menus and floating panels too, covered windows

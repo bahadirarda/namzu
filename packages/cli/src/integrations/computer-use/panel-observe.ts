@@ -58,6 +58,7 @@ export function observationTool(tool: ComputerUseTool): ComputerUseTool {
 										'window_id',
 										'detail',
 										'display_reason',
+										'display',
 										'screenshot_id',
 										'ms',
 										'region',

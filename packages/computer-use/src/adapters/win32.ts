@@ -227,6 +227,20 @@ export class Win32Adapter {
 				...(ladder ? { foreground: ladder } : {}),
 				...(options.presence ? { presence: options.presence } : {}),
 				...(options.a11y ? { a11y: options.a11y } : {}),
+				// The driver pictures the primary display only; the native helper, where one is
+				// named, shows and clicks the others.
+				...(named
+					? {
+							otherDisplays: () =>
+								NativeWin32Adapter.create({
+									executable: named,
+									env: nativeHelperEnvironment(env, wsl, probes),
+									...(options.captureDir ? { captureDir: options.captureDir } : {}),
+									...(wsl ? { toHelperPath: (path: string) => windowsPathFor(path, env) } : {}),
+									...(options.spawnHelper ? { spawnHelper: options.spawnHelper } : {}),
+								}),
+						}
+					: {}),
 			}
 			adapter = options.createCuaDriverAdapter
 				? options.createCuaDriverAdapter(adapterOptions)

@@ -222,6 +222,7 @@ export class WindowsA11yHost implements AccessibilityBackend {
 			},
 			scale: num(d.scale, 1),
 			primary: d.primary === true,
+			...(typeof d.name === 'string' && d.name ? { name: d.name } : {}),
 		}))
 	}
 

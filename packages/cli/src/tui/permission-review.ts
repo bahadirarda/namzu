@@ -1240,13 +1240,16 @@ function computerUseAction(
 				: null
 	switch (item.type) {
 		case 'screenshot':
-			return fields('window_id') &&
-				(item.window_id === undefined || (text(item.window_id) && item.window_id.length > 0))
+			return fields('window_id', 'display') &&
+				(item.window_id === undefined || (text(item.window_id) && item.window_id.length > 0)) &&
+				(item.display === undefined || (text(item.display) && item.display.length > 0))
 				? {
 						line:
-							item.window_id === undefined
-								? 'Take a screenshot'
-								: `Take a screenshot of window ${JSON.stringify(item.window_id)}`,
+							item.window_id !== undefined
+								? `Take a screenshot of window ${JSON.stringify(item.window_id)}`
+								: item.display !== undefined
+									? `Take a screenshot of the display ${JSON.stringify(item.display)}`
+									: 'Take a screenshot',
 						coordinates: false,
 					}
 				: null

@@ -150,10 +150,12 @@ if (-not ([System.Management.Automation.PSTypeName]'Namzu.Desktop').Type) {
 				try { if (SetProcessDpiAwareness(2) == 0) return; } catch (Exception) {}
 				try { SetProcessDPIAware(); } catch (Exception) {}
 			}
-			public static double PrimaryScale() {
+			public static double PrimaryScale() { return ScaleAt(0, 0); }
+			public static double ScaleAt(int px, int py) {
 				try {
 					uint x, y;
-					IntPtr monitor = MonitorFromPoint(new POINT(), 1);
+					POINT at = new POINT(); at.X = px; at.Y = py;
+					IntPtr monitor = MonitorFromPoint(at, 1);
 					if (GetDpiForMonitor(monitor, 0, out x, out y) == 0 && x > 0) return x / 96.0;
 				} catch (Exception) {}
 				return 1.0;
@@ -203,7 +205,19 @@ const MOUSE_DOWN_UP: Readonly<Record<MouseButton, readonly [number, number]>> = 
 	middle: [MOUSEEVENTF.middleDown, MOUSEEVENTF.middleUp],
 }
 
-/** The primary display, physical. The primary display's origin is (0, 0) by definition. */
+/** The id of the primary display, whose origin is (0, 0) by definition. */
+const PRIMARY = 'primary'
+
+/** Every display, physical, as `$screens`. */
+const SCREENS_JSON = `
+Add-Type -AssemblyName System.Windows.Forms
+$screens = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object {
+	$r = $_.Bounds
+	@{ id = $(if ($_.Primary) { '${PRIMARY}' } else { $_.DeviceName }); x = $r.X; y = $r.Y; width = $r.Width; height = $r.Height; scaleFactor = [Namzu.Desktop]::ScaleAt($r.X + 1, $r.Y + 1); primary = $_.Primary }
+})
+`.trim()
+
+/** The primary display, physical. */
 const DISPLAY_JSON = `
 Add-Type -AssemblyName System.Windows.Forms
 $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -217,9 +231,29 @@ $display.version = $PSVersionTable.PSVersion.ToString()
 [Console]::Out.Write(($display | ConvertTo-Json -Compress))
 `.trim()
 
-const SCREENSHOT_SCRIPT = `
+const LIST_SCRIPT = `
 ${DESKTOP_TYPE}
-${DISPLAY_JSON}
+${SCREENS_JSON}
+[Console]::Out.Write((@{ screens = $screens } | ConvertTo-Json -Compress -Depth 4))
+`.trim()
+
+/** A picture of the primary display, or of the one named. */
+function screenshotScript(id?: string): string {
+	const chosen =
+		id === undefined || id === PRIMARY
+			? DISPLAY_JSON
+			: `
+Add-Type -AssemblyName System.Windows.Forms
+$screen = [System.Windows.Forms.Screen]::AllScreens | Where-Object { $_.DeviceName -eq '${id.replace(/'/g, "''")}' }
+if (-not $screen) { throw 'That display is not connected any more.' }
+$b = $screen.Bounds
+$display = @{ x = $b.X; y = $b.Y; width = $b.Width; height = $b.Height; scaleFactor = [Namzu.Desktop]::ScaleAt($b.X + 1, $b.Y + 1) }
+`.trim()
+	return `
+${DESKTOP_TYPE}
+${chosen}
+${SCREENS_JSON}
+$display.screens = $screens
 Add-Type -AssemblyName System.Drawing
 $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
 $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -229,8 +263,9 @@ $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose()
 $bmp.Dispose()
 $display.png = [Convert]::ToBase64String($ms.ToArray())
-[Console]::Out.Write(($display | ConvertTo-Json -Compress))
+[Console]::Out.Write(($display | ConvertTo-Json -Compress -Depth 4))
 `.trim()
+}
 
 const CURSOR_POSITION_SCRIPT = `
 ${DESKTOP_TYPE}
@@ -346,6 +381,8 @@ async function findPowerShell(
 export class Win32PowerShellAdapter implements Adapter {
 	readonly capabilities: ComputerUseCapabilities
 	private version: string | undefined
+	/** The displays as the last script saw them: asking again costs a PowerShell start. */
+	private screens: readonly DisplayInfo[] | undefined
 
 	get backend(): string {
 		return this.version ? `powershell ${this.version}` : 'powershell'
@@ -363,6 +400,7 @@ export class Win32PowerShellAdapter implements Adapter {
 			keyboard: true,
 			cursorPosition: true,
 			clipboard: true,
+			displays: true,
 			supportedActions: Object.freeze([
 				'screenshot' as const,
 				'cursor_position' as const,
@@ -414,10 +452,41 @@ export class Win32PowerShellAdapter implements Adapter {
 		return { width: parsed.width, height: parsed.height, scaleFactor: parsed.scaleFactor }
 	}
 
+	private remember(screens: readonly DisplayInfo[] | DisplayInfo | undefined): void {
+		if (screens) this.screens = [screens].flat()
+	}
+
+	async listDisplays(): Promise<readonly DisplayInfo[]> {
+		if (!this.screens)
+			this.remember(JSON.parse((await this.run(LIST_SCRIPT)).toString('utf8')).screens)
+		return this.screens ?? []
+	}
+
+	/** Where the display an action names starts; the primary one starts at (0, 0). */
+	private async originOf(id: string | undefined): Promise<Point> {
+		if (id === undefined || id === PRIMARY) return { x: 0, y: 0 }
+		const found = (await this.listDisplays()).find((d) => d.id === id)
+		if (!found)
+			throw new Error('That display is not connected any more. Take a new screenshot first.')
+		return found
+	}
+
 	async execute(action: ComputerUseAction): Promise<ComputerUseResult> {
+		const origin =
+			action.type === 'screenshot' || !('display' in action)
+				? { x: 0, y: 0 }
+				: await this.originOf(action.display)
+		const placed = (p: Point): Point => ({ x: p.x + origin.x, y: p.y + origin.y })
 		switch (action.type) {
 			case 'screenshot': {
-				const parsed = JSON.parse((await this.run(SCREENSHOT_SCRIPT)).toString('utf8')) as {
+				// A display that went away fails once; the list is then read afresh.
+				const script = screenshotScript(action.display)
+				const output = await this.run(script).catch((error: unknown) => {
+					this.screens = undefined
+					throw error
+				})
+				const parsed = JSON.parse(output.toString('utf8')) as {
+					screens?: readonly DisplayInfo[]
 					x: number
 					y: number
 					width: number
@@ -427,14 +496,16 @@ export class Win32PowerShellAdapter implements Adapter {
 				}
 				const data = Buffer.from(parsed.png, 'base64')
 				const dims = decodePngDims(data)
+				this.remember(parsed.screens)
+				const id = action.display ?? PRIMARY
 				const display: DisplayInfo = {
-					id: 'primary',
+					id,
 					x: parsed.x,
 					y: parsed.y,
 					width: parsed.width,
 					height: parsed.height,
 					scaleFactor: parsed.scaleFactor,
-					primary: true,
+					primary: id === PRIMARY,
 				}
 				return {
 					type: 'screenshot',
@@ -446,19 +517,22 @@ export class Win32PowerShellAdapter implements Adapter {
 					x: number
 					y: number
 				}
-				return { type: 'cursor_position', point: { x: parsed.x, y: parsed.y } }
+				return {
+					type: 'cursor_position',
+					point: { x: parsed.x - origin.x, y: parsed.y - origin.y },
+				}
 			}
 			case 'mouse_move':
-				await this.run(mouseMoveScript(action.to))
+				await this.run(mouseMoveScript(placed(action.to)))
 				return { type: 'ok' }
 			case 'mouse_click':
-				await this.run(mouseClickScript(action.at, action.button))
+				await this.run(mouseClickScript(placed(action.at), action.button))
 				return { type: 'ok' }
 			case 'mouse_drag':
-				await this.run(mouseDragScript(action.from, action.to, action.button))
+				await this.run(mouseDragScript(placed(action.from), placed(action.to), action.button))
 				return { type: 'ok' }
 			case 'scroll':
-				await this.run(scrollScript(action.at, action.direction, action.amount))
+				await this.run(scrollScript(placed(action.at), action.direction, action.amount))
 				return { type: 'ok' }
 			case 'type_text':
 				await this.run(typeTextScript(action.text))
@@ -484,6 +558,6 @@ function decodePngDims(buffer: Buffer): { width: number; height: number } {
 export const _scripts = {
 	typeText: typeTextScript,
 	mouseDrag: mouseDragScript,
-	screenshot: SCREENSHOT_SCRIPT,
+	screenshot: screenshotScript(),
 	geometry: GEOMETRY_SCRIPT,
 }

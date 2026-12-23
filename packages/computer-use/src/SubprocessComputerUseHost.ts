@@ -7,6 +7,7 @@ import type {
 	ComputerUseSettleRequest,
 	ComputerUseSettleResult,
 	DisplayGeometry,
+	DisplayInfo,
 	FocusWindowResult,
 	Rect,
 	ScreenArea,
@@ -735,6 +736,15 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				(adapter.listWindows as NonNullable<Adapter['listWindows']>)(),
 			)
 		})
+	}
+
+	/** Offered to the model only when `capabilities.displays` is true. */
+	async listDisplays(signal?: AbortSignal): Promise<readonly DisplayInfo[]> {
+		const adapter = this.requireAdapter()
+		if (!adapter.listDisplays) throw unsupported('listDisplays', this._capabilities.displayServer)
+		return this.scoped(signal, () =>
+			(adapter.listDisplays as NonNullable<Adapter['listDisplays']>)(),
+		)
 	}
 
 	/** Where every window is now, so that applications can be left out of a picture. */
@@ -1800,14 +1810,18 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	/** Offered to the model only when `capabilities.regionCapture` is true. */
-	async captureRegion(rect: Rect, signal?: AbortSignal): Promise<ScreenshotResult> {
+	async captureRegion(
+		rect: Rect,
+		signal?: AbortSignal,
+		display?: string,
+	): Promise<ScreenshotResult> {
 		const adapter = this.requireAdapter()
 		if (!adapter.captureRegion) throw unsupported('captureRegion', this._capabilities.displayServer)
 		return this.scoped(signal, async () => {
 			await this.refuseWhenLocked()
 			const shot = await this.looked(() =>
 				timeStage('capture_encode', () =>
-					(adapter.captureRegion as NonNullable<Adapter['captureRegion']>)(rect),
+					(adapter.captureRegion as NonNullable<Adapter['captureRegion']>)(rect, display),
 				),
 			)
 			await this.notCapturedLocked()

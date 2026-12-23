@@ -3,6 +3,7 @@ import type {
 	ComputerUseCapabilities,
 	ComputerUseResult,
 	DisplayGeometry,
+	DisplayInfo,
 	FocusWindowResult,
 	Rect,
 	ScreenArea,
@@ -43,6 +44,8 @@ export interface Adapter {
 	 */
 	readonly cancelsInFlight?: boolean
 	getDisplayGeometry(): Promise<DisplayGeometry>
+	/** With `capabilities.displays`. */
+	listDisplays?(): Promise<readonly DisplayInfo[]>
 	execute(action: ComputerUseAction): Promise<ComputerUseResult>
 	/** With `capabilities.windows`. */
 	listWindows?(): Promise<readonly WindowInfo[]>
@@ -74,7 +77,7 @@ export interface Adapter {
 		signal?: AbortSignal,
 	): Promise<{ readonly waitedMs: number; readonly changed: boolean } | undefined>
 	/** With `capabilities.regionCapture`. */
-	captureRegion?(rect: Rect): Promise<ScreenshotResult>
+	captureRegion?(rect: Rect, display?: string): Promise<ScreenshotResult>
 	/** With `capabilities.uiTree`. */
 	uiSnapshot?(windowId?: string, options?: UiSnapshotOptions): Promise<UiSnapshot>
 	/** With `capabilities.uiTree`. */

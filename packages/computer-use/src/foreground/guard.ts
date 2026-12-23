@@ -168,6 +168,7 @@ export function guardForeground(adapter: Adapter, ladder: ForegroundLadder): Ada
 		'captureWindow',
 		'executeWindow',
 		'captureRegion',
+		'listDisplays',
 		'listScreenAreas',
 		'uiSnapshot',
 		'uiAct',

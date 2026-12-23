@@ -41,6 +41,8 @@ export interface A11yDisplay {
 	/** 1 is 96 dpi, 1.5 is 144 dpi. */
 	readonly scale: number
 	readonly primary: boolean
+	/** What the system calls the display, where the helper says. */
+	readonly name?: string
 }
 
 /** What a control can be asked to do, by the pattern it offers. */

@@ -1004,7 +1004,7 @@ func displaysReply() -> Json {
                 "width": Int((f.width * scale).rounded()), "height": Int((f.height * scale).rounded()),
                 "workX": Int((v.origin.x * scale).rounded()), "workY": Int((vtop * scale).rounded()),
                 "workWidth": Int((v.width * scale).rounded()), "workHeight": Int((v.height * scale).rounded()),
-                "scale": Double(s.backingScaleFactor), "primary": i == 0,
+                "scale": Double(s.backingScaleFactor), "primary": i == 0, "name": s.localizedName,
             ])
         }
     }

@@ -13,6 +13,7 @@ import type {
 	ComputerUseCapabilities,
 	ComputerUseHost,
 	ComputerUseOutcomeUnknown,
+	DisplayInfo,
 	MouseButton,
 	Point,
 	Rect,
@@ -119,6 +120,14 @@ async function settleAfterActions(
 	await wait(() => sleep(settleMs, signal))
 }
 const MAX_LISTED_WINDOWS = 50
+/** Actions whose points are read on one display of the desktop. */
+const DISPLAY_POINT_ACTIONS: ReadonlySet<string> = new Set([
+	'cursor_position',
+	'mouse_move',
+	'mouse_click',
+	'mouse_drag',
+	'scroll',
+])
 /** Actions that move or press with the person's own pointer when they run on the display. */
 const POINTER_ACTIONS: ReadonlySet<string> = new Set([
 	'mouse_move',
@@ -485,6 +494,14 @@ export function deniedScreenAreas(
 	return areas.filter((area) => denied.has(deniedAppKey(area.app)))
 }
 
+/**
+ * The size a picture of a display is told with. One placed on another display's pixel grid is
+ * told by its capture's own size.
+ */
+function displaySize(frame: ScreenshotFrame): { readonly width: number; readonly height: number } {
+	return frame.display.primary === false && frame.source ? frame.source : frame.display
+}
+
 /** Said with a picture of the display that has an application on the denied list painted out. */
 const HIDDEN_AREAS_NOTE =
 	'Black areas hide windows of applications the person put off limits; there is nothing to read or click there.'
@@ -723,6 +740,8 @@ const actionSchema = z.discriminatedUnion('type', [
 		window_id: windowIdSchema.optional(),
 		/** Why the whole display is needed; without it a window already being worked in is shown instead. */
 		display_reason: z.string().trim().min(1).max(200).optional(),
+		/** The display to look at, by the name a screenshot note gave it. It stays until another is named. */
+		display: z.string().trim().min(1).max(160).optional(),
 		/** Number the text in the window picture, for a window whose controls cannot be read. */
 		marks: z.boolean().optional(),
 	}),
@@ -1532,6 +1551,17 @@ function hostModelSchema(
 		if (
 			!forItems &&
 			present.includes('screenshot') &&
+			caps.displays === true &&
+			typeof host.listDisplays === 'function'
+		)
+			fields.display = {
+				type: 'string',
+				description:
+					'For screenshot: the name of another display to look at, as a screenshot note lists it. Later screenshots stay on that display until you name another.',
+			}
+		if (
+			!forItems &&
+			present.includes('screenshot') &&
 			caps.ocrMarks === true &&
 			windowCaptureAvailable(host, caps)
 		)
@@ -1815,7 +1845,8 @@ function itemLabel(
 ): string {
 	switch (input.type) {
 		case 'screenshot':
-			return input.window_id ? `Capture window ${input.window_id}` : 'Capture screenshot'
+			if (input.window_id) return `Capture window ${input.window_id}`
+			return input.display ? `Capture display ${input.display}` : 'Capture screenshot'
 		case 'zoom':
 			return `Zoom into ${input.region.width}x${input.region.height} at ${pointLabel(input.region)}`
 		case 'cursor_position':
@@ -2421,6 +2452,7 @@ export function createComputerUseTool(
 				regionCapture: false,
 				uiTree: false,
 				windowCapture: false,
+				displays: false,
 				unavailableReason: options.unavailableReason,
 			}
 		: host.capabilities
@@ -2647,6 +2679,40 @@ export function createComputerUseTool(
 			)
 		}
 	}
+	/** The display screenshots show when it is not the primary one, by the host's id for it. */
+	let chosenDisplay: string | undefined
+	const otherDisplay = (display: DisplayInfo): string | undefined =>
+		caps.displays === true && !display.primary ? display.id : undefined
+	/** The attached displays under the names they are asked for by; none where the host has one. */
+	const namedDisplays = async (): Promise<Array<{ display: DisplayInfo; label: string }>> => {
+		if (caps.displays !== true || !host.listDisplays) return []
+		const taken = new Map<string, number>()
+		return (await host.listDisplays(callSignal)).map((display, index) => {
+			const name = display.name?.trim() || `Display ${index + 1}`
+			const count = (taken.get(name) ?? 0) + 1
+			taken.set(name, count)
+			return { display, label: count === 1 ? name : `${name} (${count})` }
+		})
+	}
+	const chooseDisplay = async (wanted: string): Promise<void> => {
+		const all = await namedDisplays().catch((error) => {
+			throw new StepFailure(
+				`the displays could not be listed (${errorText(error)}); leave display out`,
+			)
+		})
+		if (all.length === 0)
+			throw new StepFailure('this computer cannot switch displays; leave display out')
+		const found =
+			all.find((entry) => entry.label.toLowerCase() === wanted.toLowerCase()) ??
+			all.find((entry) => entry.display.id === wanted)
+		if (!found)
+			throw new StepFailure(
+				all.length === 1
+					? 'Only one display is connected. Leave display out.'
+					: `There is no display named "${wanted}". Connected: ${all.map((entry) => `"${entry.label}"`).join(', ')}.`,
+			)
+		chosenDisplay = otherDisplay(found.display)
+	}
 	/**
 	 * Where the windows of denied applications are now. A picture is taken only where that can be
 	 * read: otherwise it could show what the person put off limits.
@@ -2706,10 +2772,16 @@ export function createComputerUseTool(
 	}
 
 	/** The one way a picture of the display is taken: what is off limits is not in it. */
-	const displayPicture = async (): Promise<{ shot: ScreenshotResult; hidden: boolean }> => {
+	const displayPicture = async (
+		which: string | undefined,
+	): Promise<{ shot: ScreenshotResult; hidden: boolean }> => {
 		const before = await deniedAreas()
 		const result = await host.execute(
-			{ type: 'screenshot', ...(before.length > 0 ? { record: false as const } : {}) },
+			{
+				type: 'screenshot',
+				...(which !== undefined ? { display: which } : {}),
+				...(before.length > 0 ? { record: false as const } : {}),
+			},
 			callSignal,
 		)
 		if (result.type !== 'screenshot')
@@ -2799,13 +2871,31 @@ export function createComputerUseTool(
 				'this host requires window_id for screenshots; no display screenshot was taken',
 			)
 		sampledWindowId = undefined
-		const { shot, hidden } = await displayPicture()
+		let listed = chosenDisplay === undefined ? undefined : await namedDisplays().catch(() => [])
+		let unplugged = ''
+		if (listed?.length && !listed.some((entry) => entry.display.id === chosenDisplay)) {
+			chosenDisplay = undefined
+			unplugged =
+				'The display you were looking at is no longer connected; this is the primary one. '
+		}
+		const { shot, hidden } = await displayPicture(chosenDisplay)
 		usageCounts.displayScreenshots++
 		const image = await measure('capture_encode', () =>
 			fitPng(shot.data, settings.limits(), settings.screenshotFormat()),
 		)
 		const display = shot.display ?? assumedDisplay(image.sourceWidth, image.sourceHeight)
-		const frame = frames.record(image, display, hidden)
+		// Names only help to choose: a list that cannot be read costs the picture nothing.
+		listed ??= await namedDisplays().catch(() => [])
+		const current = listed.find((entry) => entry.display.id === display.id)
+		const others = listed.filter((entry) => entry !== current).map((entry) => `"${entry.label}"`)
+		const displayNote =
+			current && others.length > 0
+				? `${unplugged}This is the display "${current.label}". Other displays: ${others.join(', ')}. A screenshot with display set to one of these names looks at it.`
+				: unplugged.trim()
+		const frame = frames.record(image, display, hidden, {
+			source: { width: image.sourceWidth, height: image.sourceHeight },
+			...(displayNote ? { displayNote } : {}),
+		})
 		noteDigest(frame, image)
 		return { frame, image }
 	}
@@ -3027,7 +3117,7 @@ export function createComputerUseTool(
 			rechecked = { frame, captureId: shot.captureId }
 			data = shot.data
 		} else if (hostActionAvailable(caps, 'screenshot')) {
-			data = (await readForCheck(displayPicture)).shot.data
+			data = (await readForCheck(() => displayPicture(otherDisplay(frame.display)))).shot.data
 		}
 		return data
 			? {
@@ -3112,12 +3202,27 @@ export function createComputerUseTool(
 						: undefined
 				return observedTree ? { ...outcome, observedTree } : outcome
 			}
+			// The points are read on the display of the picture they were taken from, whatever was
+			// captured last, and the next picture shows the display acted on.
+			let sent = action as ComputerUseAction
+			const on = frame ?? frames.latest()
+			if (caps.displays === true && DISPLAY_POINT_ACTIONS.has(action.type) && on && !on.window) {
+				sent = { ...sent, display: on.display.id } as ComputerUseAction
+				if (action.type !== 'cursor_position') chosenDisplay = otherDisplay(on.display)
+			}
 			// Counted before the call: a refused or failed move may still have touched the pointer.
 			if (POINTER_ACTIONS.has(action.type)) usageCounts.pointerActions++
-			const result = await host.execute(action, callSignal)
+			const result = await host.execute(sent, callSignal)
 			if (result.type === 'cursor_position') {
 				const selected = frame ?? frames.latest()
 				if (!selected) return `at display pixel ${pointLabel(result.point)}`
+				const { x, y } = result.point
+				if (
+					caps.displays === true &&
+					!selected.window &&
+					(x < 0 || y < 0 || x >= selected.display.width || y >= selected.display.height)
+				)
+					return `on a display that ${selected.id} does not show`
 				return `at ${pointLabel(toImagePoint(selected, result.point))} in ${selected.id}`
 			}
 			return result.type === 'ok' ? hostOutcome(result) : 'done'
@@ -4217,7 +4322,7 @@ export function createComputerUseTool(
 					: ''
 			return `Screenshot ${frame.id}: ${frame.imageWidth}x${frame.imageHeight} pixels captured for window ${visibleWindowId(window.id)}. Send coordinates in this image's pixels (x 0–${frame.imageWidth - 1}, y 0–${frame.imageHeight - 1}); actions target this window. Take a new window screenshot if it moves or changes size. If the image is blank or shows another window, do not click it; focus the target and capture it again.${focusWarning}${coverage}${describeMarks(frame)}`
 		}
-		const { display } = frame
+		const display = displaySize(frame)
 		const scaled = frame.imageWidth !== display.width || frame.imageHeight !== display.height
 		// A display much larger than the image makes small text unreadable in it; say so, and say
 		// what to do, rather than let the model guess at blurred pixels.
@@ -4230,7 +4335,7 @@ export function createComputerUseTool(
 							: ''
 					}`
 				: ''
-		const hidden = frame.hiddenAreas ? ` ${HIDDEN_AREAS_NOTE}` : ''
+		const hidden = `${frame.displayNote ? ` ${frame.displayNote}` : ''}${frame.hiddenAreas ? ` ${HIDDEN_AREAS_NOTE}` : ''}`
 		return scaled
 			? `Screenshot ${frame.id}: ${frame.imageWidth}x${frame.imageHeight} pixels, showing the ${display.width}x${display.height} display. Send coordinates in this image's pixels (x 0–${frame.imageWidth - 1}, y 0–${frame.imageHeight - 1}); the tool maps them onto the display.${shrunkNote}${hidden}`
 			: `Screenshot ${frame.id}: ${frame.imageWidth}x${frame.imageHeight} pixels, the display at full size. Send coordinates in this image's pixels (x 0–${frame.imageWidth - 1}, y 0–${frame.imageHeight - 1}).${hidden}`
@@ -4282,7 +4387,7 @@ export function createComputerUseTool(
 		success: true,
 		output: shot.frame.window
 			? `Screenshot ${shot.frame.id} captured (${shot.frame.imageWidth}x${shot.frame.imageHeight} of window ${visibleWindowId(shot.frame.window.window.id)}).`
-			: `Screenshot ${shot.frame.id} captured (${shot.frame.imageWidth}x${shot.frame.imageHeight} of the ${shot.frame.display.width}x${shot.frame.display.height} display).`,
+			: `Screenshot ${shot.frame.id} captured (${shot.frame.imageWidth}x${shot.frame.imageHeight} of the ${displaySize(shot.frame).width}x${displaySize(shot.frame).height} display).`,
 		content: [
 			{
 				type: 'text',
@@ -4393,7 +4498,11 @@ export function createComputerUseTool(
 			)
 		} else if (caps.regionCapture === true && typeof host.captureRegion === 'function') {
 			const before = await deniedAreas()
-			const taken = await host.captureRegion(rect, callSignal)
+			const taken = await host.captureRegion(
+				rect,
+				callSignal,
+				...(caps.displays === true ? ([frame.display.id] as const) : ([] as const)),
+			)
 			const covered =
 				deniedKeys().size === 0
 					? { shot: taken, hidden: false }
@@ -4408,12 +4517,16 @@ export function createComputerUseTool(
 				fitPng(piece.data, settings.limits(), settings.screenshotFormat()),
 			)
 		} else {
-			const taken = await displayPicture()
+			const taken = await displayPicture(otherDisplay(frame.display))
 			hidden = taken.hidden
 			const full = taken.shot
 			const size = pngSize(full.data)
 			const display = full.display ?? assumedDisplay(size.width, size.height)
-			if (display.width !== frame.display.width || display.height !== frame.display.height)
+			if (
+				display.width !== frame.display.width ||
+				display.height !== frame.display.height ||
+				(caps.displays === true && display.id !== frame.display.id)
+			)
 				throw new StepFailure(
 					`the display is now ${display.width}x${display.height}, not what ${frame.id} showed; take a new screenshot`,
 				)
@@ -4976,6 +5089,7 @@ export function createComputerUseTool(
 			// comparable with the "after": no verdict rather than a wrong one.
 			const sameFraming =
 				beforeLook !== undefined &&
+				(frameBefore.window !== undefined || frameBefore.display.id === shot.frame.display.id) &&
 				beforeLook.size.width === shot.image.sourceWidth &&
 				beforeLook.size.height === shot.image.sourceHeight
 			if (beforeLook && !sameFraming) {
@@ -5323,6 +5437,7 @@ export function createComputerUseTool(
 				return (
 					typeof item.window_id !== 'string' &&
 					(item.display_reason !== undefined ||
+						item.display !== undefined ||
 						!(backgroundTarget() ?? (options.requireFocusedWindow && frames.latest()?.window)))
 				)
 			if (type === 'list_windows') return true
@@ -5640,7 +5755,7 @@ export function createComputerUseTool(
 				case 'screenshot':
 					return await timeStep(input.type, async () => {
 						if (input.detail === 'high') {
-							if (!input.window_id || input.display_reason || input.marks)
+							if (!input.window_id || input.display_reason || input.display || input.marks)
 								throw new StepFailure(
 									'A detailed look needs an explicit window ID without display capture or text marks.',
 								)
@@ -5655,6 +5770,18 @@ export function createComputerUseTool(
 							options.bindWithoutPicture?.(input.window_id) === true
 						)
 							return await bind(input.window_id)
+						if (input.display !== undefined) {
+							if (input.window_id !== undefined)
+								throw new StepFailure('display names a whole screen; leave window_id out')
+							const before = chosenDisplay
+							await chooseDisplay(input.display)
+							return screenshotResult(
+								await capture().catch((error) => {
+									chosenDisplay = before
+									throw error
+								}),
+							)
+						}
 						// The person's whole screen is not the target: once a window has been read, a plain
 						// look is that window, unless the model says why it needs the display.
 						const target =
@@ -5842,7 +5969,8 @@ export function createComputerUseTool(
 					options.requireFocusedWindow &&
 					input.type === 'screenshot' &&
 					input.window_id === undefined &&
-					input.display_reason === undefined
+					input.display_reason === undefined &&
+					input.display === undefined
 				) {
 					const latest = frames.latest()
 					const target =
