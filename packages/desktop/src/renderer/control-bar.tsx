@@ -706,13 +706,24 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const notchMeter = !!notch && showStatus && listening && status === 'Listening'
 	const detail = busy && preparing && !state?.approval ? step : status
 	const statusTitle = hiddenNote ?? (busy && state?.app ? `${state.app} · ${detail}` : detail)
+	const screens = state?.screens ?? 1
+	const sharedScreens = state?.sharedScreens ?? 1
 	/** What a share of the screen sends now, in words. */
-	const displayed = (state?.sharedScreens ?? 1) > 1 ? 'all your screens' : 'your entire display'
+	const displayed =
+		sharedScreens < 2
+			? 'your entire display'
+			: sharedScreens < screens
+				? `${sharedScreens} of your ${screens} screens`
+				: 'all your screens'
 	/** What the next one would send. */
 	const toShare =
-		(state?.screens ?? 1) > 1 && state?.shareScreens === 'all'
-			? 'all your screens'
-			: 'your entire display'
+		screens > 1 && state?.shareScreens === 'all' ? 'all your screens' : 'your entire display'
+	/** What was said about the other screens can be changed with one press. */
+	const changeScreens = () => {
+		const next = state?.shareScreens === 'all' ? 'one' : 'all'
+		answeredScreens.current = next
+		api.chooseScreens?.(next)
+	}
 	const sharing = hiddenNote
 		? hiddenNote
 		: question.phase
@@ -1139,20 +1150,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						<div className="control-source">
 							<p>
 								<span>
-									{(state?.sharedScreens ?? 1) > 1
-										? `Sharing all ${state?.sharedScreens} screens.`
+									{sharedScreens > 1
+										? `Sharing ${displayed}.`
 										: state?.shareScreens === 'all'
 											? 'Sharing this screen only. The others come with the next start.'
 											: 'Sharing this screen only.'}
 								</span>
-								<button
-									type="button"
-									onClick={() => {
-										const next = state?.shareScreens === 'all' ? 'one' : 'all'
-										answeredScreens.current = next
-										api.chooseScreens?.(next)
-									}}
-								>
+								<button type="button" onClick={changeScreens}>
 									{state?.shareScreens === 'all' ? 'This screen only' : 'Share all next time'}
 								</button>
 							</p>
@@ -1175,6 +1179,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 											: 'Subscription sends your microphone to ChatGPT, not your screen.'}{' '}
 									Full access is {state?.fullAccess ? 'on' : 'off'}.
 								</span>
+								{sharesScreen && screens > 1 && state?.shareScreens && !!api.chooseScreens && (
+									<button type="button" onClick={changeScreens}>
+										{state.shareScreens === 'all' ? 'This screen only' : 'All screens'}
+									</button>
+								)}
 								<button
 									type="button"
 									aria-label="Change voice input"

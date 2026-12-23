@@ -96,18 +96,24 @@ export class ControlDisplay {
 		return all?.numbers.get(all.view)
 	}
 
-	/** The number of the bar's own screen, in a share with others. */
-	get own(): number | undefined {
+	/** What "this screen" means in a share with others: the shared screen the bar is on now, or the
+	 * large one where the bar is on a screen that is not shared. */
+	here(): number | undefined {
 		const all = this.selection?.all
-		return this.selection && all?.numbers.get(this.selection.id)
+		if (!all || this.window.isDestroyed()) return
+		const at = screen.getDisplayMatching(this.window.getBounds()).id
+		return all.numbers.get(all.shared.includes(at) ? at : all.view)
 	}
 
 	/** The display sent large, where it is still there to point at. */
 	shownDisplay() {
 		const selection = this.selection
 		if (!selection || this.window.isDestroyed()) return
-		if (selection.all) {
-			return screen.getAllDisplays().find((one) => one.id === selection.all?.view)
+		const all = selection.all
+		if (all) {
+			// A screen that left the picture is not pointed at while another one takes its place.
+			if (!all.shared.includes(all.view)) return
+			return screen.getAllDisplays().find((one) => one.id === all.view)
 		}
 		const display = screen.getDisplayMatching(this.window.getBounds())
 		return display.id === selection.id ? display : undefined
@@ -120,6 +126,20 @@ export class ControlDisplay {
 		if (!all || id === undefined) return false
 		all.view = id
 		return true
+	}
+
+	/**
+	 * The page's word on which screens are in its picture: one could not be captured, or its capture
+	 * ended. A number: the large one is not among them, and this screen takes its place.
+	 */
+	kept(numbers: readonly unknown[]): number | undefined {
+		const all = this.selection?.all
+		if (!all) return
+		all.shared = all.shared.filter((id) => numbers.includes(all.numbers.get(id)))
+		// Nothing more is captured for this share.
+		all.queue.length = 0
+		const next = all.shared[0]
+		if (next !== undefined && !all.shared.includes(all.view)) return all.numbers.get(next)
 	}
 
 	/** The person turned the other screens off: only the large one stays shared. */

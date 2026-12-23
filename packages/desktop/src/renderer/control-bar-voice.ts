@@ -92,6 +92,8 @@ interface CaptureRun {
 	screen?: MediaStream
 	/** Set when `screen` is several screens in one picture. */
 	composite?: ScreenComposite
+	/** Stops hearing which screen is to be sent large. */
+	unview?: () => void
 	microphone?: MediaStream
 	/** Changes when a connection is given up, so that nothing still under way for it applies. */
 	generation: number
@@ -442,6 +444,7 @@ export class ControlBarVoiceController {
 		run.selecting = undefined
 		clearTimeout(run.retry)
 		run.unwatch?.()
+		run.unview?.()
 		this.callbacks.onScreenHidden?.(undefined)
 		run.peer?.close()
 		// A screen session's sources outlive its connections, so they are stopped here.
@@ -1170,9 +1173,6 @@ export class ControlBarVoiceController {
 			})
 			if (unsubscribe)
 				run.screenEvents.signal.addEventListener('abort', () => unsubscribe(), { once: true })
-			const unsubscribeView = this.api.onScreenView?.((view) => void this.showScreen(run, view))
-			if (unsubscribeView)
-				run.screenEvents.signal.addEventListener('abort', () => unsubscribeView(), { once: true })
 			// A result tells of something that already happened: only the session that
 			// asked for it limits where it goes, never a gap, a mute or a typed question.
 			const unsubscribeClick = this.api.onScreenClickResult?.((result) => {
@@ -1219,8 +1219,9 @@ export class ControlBarVoiceController {
 		this.api.screenViewed?.(view.request, shown)
 	}
 
-	/** The captures of the other screens, asked for right after the bar's own. One that cannot be
-	 * had is left out. */
+	/** The captures of the other screens, asked for right after the bar's own. The host hands them
+	 * out in the order of its numbers, so after one that cannot be had no more are asked for: none
+	 * is ever called by another's number. */
 	private async captureOthers(set: ScreenSet): Promise<CapturedScreen[]> {
 		const others: CapturedScreen[] = []
 		for (const number of set.screens.slice(1)) {
@@ -1228,7 +1229,8 @@ export class ControlBarVoiceController {
 				const stream = await navigator.mediaDevices.getDisplayMedia(LIVE_SCREEN_CAPTURE)
 				others.push({ number, stream })
 			} catch {
-				// The share goes on without that screen.
+				// The share goes on with the screens it has.
+				break
 			}
 		}
 		return others
@@ -1251,6 +1253,9 @@ export class ControlBarVoiceController {
 					constrainScreenCapture(stream, large ? 'voice' : 'idle', sizes.get(number)),
 				reshaped: () => {
 					if (this.current === run) void run.peer?.rebindScreen()
+				},
+				lost: () => {
+					if (this.current === run) this.api.screensShared?.(run.composite?.numbers() ?? [])
 				},
 			})
 			run.composite = composite
@@ -1386,6 +1391,8 @@ export class ControlBarVoiceController {
 					run.hostStarted = true
 					const set = (await prepareScreen(true)) as ScreenSet | undefined
 					if (this.current !== run) return
+					// Heard for as long as the screens are held, also while a connection is replaced.
+					if (set) run.unview = this.api.onScreenView?.((view) => void this.showScreen(run, view))
 					if (!canShare()) {
 						this.cancel()
 						return
@@ -1414,6 +1421,9 @@ export class ControlBarVoiceController {
 							const sizing = constrainScreenCapture(screen, 'voice')
 							if (sizing) await sizing
 						}
+						if (this.current !== run) return
+						// What is in the picture now, which may be fewer screens than were asked for.
+						if (set) this.api.screensShared?.(run.composite?.numbers() ?? set.screens.slice(0, 1))
 					} catch {
 						if (this.current !== run) return
 						// Electron can also reject on lost focus, an unplugged display or a stale gesture.

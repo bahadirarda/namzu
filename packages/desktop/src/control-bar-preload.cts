@@ -83,6 +83,7 @@ const panel: ControlBarApi = {
 				screenVoicePrepare: (others) =>
 					call<ScreenSet | undefined>('screen-voice-prepare', others === true),
 				chooseScreens: (choice) => ipcRenderer.send('control-bar:screens-choice', choice),
+				screensShared: (numbers) => ipcRenderer.send('control-bar:screens-shared', numbers),
 				onScreenView: (listener) => listen<ScreenViewRequest>('control-bar:screen-view', listener),
 				screenViewed: (request, shown) =>
 					ipcRenderer.send('control-bar:screen-viewed', request, shown === true),

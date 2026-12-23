@@ -676,9 +676,15 @@ export class ControlBar {
 			if (choice !== 'all' && choice !== 'one') return
 			this.options.rememberScreensChoice?.(choice)
 			// Turned off during a share: the other screens stop now, not at the next start.
-			const own = p.display?.own
-			if (choice === 'one' && own !== undefined && (p.display?.screens?.length ?? 0) > 1)
-				void this.showScreen(p, own, true)
+			const here = p.display?.here()
+			if (choice === 'one' && here !== undefined && (p.display?.screens?.length ?? 0) > 1)
+				void this.showScreen(p, here, true)
+			this.showState(p, p.session.state)
+		})
+		on('screens-shared', (p, numbers) => {
+			if (!Array.isArray(numbers)) return
+			const next = p.display?.kept(numbers)
+			if (next !== undefined) void this.showScreen(p, next)
 			this.showState(p, p.session.state)
 		})
 		on('screen-viewed', (p, request, shown) => {
@@ -2708,11 +2714,11 @@ export class ControlBar {
 	private async showScreen(p: Panel, number: number, only = false): Promise<boolean> {
 		const display = p.display
 		const shared = p.shared
-		if (!display || !shared || p.window.isDestroyed() || !display.screens?.includes(number))
-			return false
+		// Also while a connection is being replaced: the picture and what it shows outlive it.
+		if (!display || p.window.isDestroyed() || !display.screens?.includes(number)) return false
 		if (display.viewed === number && !only) return true
 		p.view?.done(false)
-		shared.screenChanging()
+		shared?.screenChanging()
 		const request = ++this.viewRequests
 		const shown = await new Promise<boolean>((resolve) => {
 			const done = (value: boolean) => {
@@ -2736,8 +2742,9 @@ export class ControlBar {
 			display.show(number)
 			if (only) display.onlyViewed()
 		}
-		if (p.shared === shared) {
-			shared.screenChanged(Date.now())
+		if (this.panel === p) {
+			// A later change that is still under way says when its own picture counts.
+			if (!p.view) p.shared?.screenChanged(Date.now())
 			this.showState(p, p.session.state)
 		}
 		return shown

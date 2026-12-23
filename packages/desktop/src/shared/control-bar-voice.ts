@@ -402,6 +402,9 @@ export interface ControlBarVoiceApi {
 	// biome-ignore lint/suspicious/noConfusingVoidType: nothing comes back for one screen.
 	screenVoicePrepare?(others?: boolean): Promise<ScreenSet | void>
 	chooseScreens?(choice: ScreensChoice): void
+	/** The screens that are in the page's picture, by number: said once they are captured, and again
+	 * when a capture ends. The host points at no other. */
+	screensShared?(numbers: readonly number[]): void
 	onScreenView?(listener: (view: ScreenViewRequest) => void): () => void
 	/** The page's answer to a view request: whether the picture now shows that screen large. */
 	screenViewed?(request: number, shown: boolean): void

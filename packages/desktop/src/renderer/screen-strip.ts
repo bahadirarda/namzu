@@ -44,6 +44,8 @@ export interface ScreenComposite {
 	measure(sent: Size): Size & { readonly whole: Size }
 	/** Sends the screen of this number large; `only` stops the others. False where it cannot. */
 	view(number: number, only?: boolean): Promise<boolean>
+	/** The screens in the picture. */
+	numbers(): number[]
 }
 
 export interface ComposeOptions {
@@ -55,6 +57,11 @@ export interface ComposeOptions {
 	rate(number: number, screen: MediaStream, large: boolean): Promise<void> | undefined
 	/** The whole picture or the large screen in it changed its size. */
 	reshaped(): void
+	/**
+	 * A screen's capture ended by itself. Where it was the large one, the picture stands still until
+	 * `view` names another: the host maps what is pointed at, so only it may change the screen.
+	 */
+	lost(): void
 }
 
 interface Source {
@@ -196,6 +203,7 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 	const read = (
 		reader: ReadableStreamDefaultReader<VideoFrame>,
 		take: (frame: VideoFrame) => void,
+		failed: () => void,
 	) => {
 		void (async () => {
 			for (;;) {
@@ -206,7 +214,7 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 				}
 				take(value)
 			}
-		})().catch(end)
+		})().catch(failed)
 	}
 
 	const next = () =>
@@ -224,16 +232,17 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 		sources = sources.filter((one) => one !== source)
 		close(source)
 		stale = true
-		const first = sources[0]
-		if (!first) {
+		if (!sources.length) {
 			end()
 			generator.dispatchEvent(new Event('ended'))
-			return
 		}
-		if (source === active) {
-			active = first
-			options.rate(first.number, first.stream, true)
-		}
+	}
+
+	/** A capture that ended without being asked to. */
+	const lose = (source: Source) => {
+		if (over || !sources.includes(source)) return
+		drop(source)
+		if (ready && !over) options.lost()
 	}
 
 	try {
@@ -256,13 +265,21 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 				readers: [large, small],
 			}
 			sources.push(source)
-			read(large, (frame) => (source === active ? draw(frame) : frame.close()))
-			read(small, (frame) => {
-				source.thumb?.close()
-				source.thumb = frame
-				stale = true
-			})
-			track.addEventListener('ended', () => drop(source))
+			read(
+				large,
+				(frame) => (source === active ? draw(frame) : frame.close()),
+				() => lose(source),
+			)
+			read(
+				small,
+				(frame) => {
+					source.thumb?.close()
+					source.thumb = frame
+					stale = true
+				},
+				() => lose(source),
+			)
+			track.addEventListener('ended', () => lose(source))
 			track.addEventListener('mute', () => {
 				if (source === active) generator.dispatchEvent(new Event('mute'))
 			})
@@ -299,6 +316,7 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 	return {
 		stream: new MediaStream([generator]),
 		area: () => ({ width: shape.width, height: shape.height }),
+		numbers: () => sources.map((source) => source.number),
 		measure: (size) => ({
 			width: Math.round((size.width * shape.width) / shape.whole.width),
 			height: Math.round((size.height * shape.height) / shape.whole.height),
@@ -309,7 +327,7 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 			if (over || !chosen) return false
 			const before = active
 			if (chosen !== before) {
-				options.rate(before.number, before.stream, false)
+				if (sources.includes(before)) options.rate(before.number, before.stream, false)
 				active = chosen
 				options.rate(chosen.number, chosen.stream, true)
 				stale = true
