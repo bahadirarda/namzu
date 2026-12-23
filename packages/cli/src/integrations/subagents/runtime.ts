@@ -1707,8 +1707,16 @@ export async function createSubagentRuntime(
 				queuedSideSpend.set(input.turnId, queue)
 				return
 			}
-			// The turn has closed: nothing else writes its ledger, so it is
-			// reopened from the store, which holds it after the turn.
+			// A closed turn whose background agents still run keeps its ledger in
+			// memory and they write it. Counted there: a second copy opened beside
+			// it would make their next save a stale one, and fail them.
+			const held = await parents.get(input.turnId)?.catch(() => undefined)
+			if (held) {
+				await countSideSpend(held.budget, spend)
+				return
+			}
+			// Nothing else writes the ledger now, so it is reopened from the
+			// store, which holds it after the turn.
 			await openSessionTokenBudget({
 				store: tokenBudgetStore,
 				scope: { rootSessionId: input.sessionId, rootTurnId: input.turnId },
