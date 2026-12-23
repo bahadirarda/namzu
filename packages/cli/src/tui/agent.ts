@@ -9418,8 +9418,10 @@ export async function createAgentSession(
 							]
 						},
 						noticesDelivered: async (ids) => {
+							// Read once: these are the notices of the conversation on screen now.
+							const sessionId = scope.sessionId
 							await markOrphanNoticesDelivered(
-								join(paths.sessionDir({ sessionId: scope.sessionId }), 'runs'),
+								join(paths.sessionDir({ sessionId }), 'runs'),
 								ids.filter((id) => !id.startsWith('agents:')),
 							)
 							const agents = ids.filter((id) => id.startsWith('agents:'))

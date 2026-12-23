@@ -17,12 +17,15 @@ import {
 	type SavedChildScope,
 	listSavedChildren,
 	unfinishedTurn,
+	writtenSinceEnded,
 } from './replay.js'
 
 /** Marks the ids of a notice about agents, among the ids of notices about workflow runs. */
 export const CUT_AGENT_ID_PREFIX = 'agents:'
 
 const DELIVERED_FILE = 'cut-agents.json'
+/** Child logs looked at side by side: the next message waits for all of them. */
+const LOGS_AT_ONCE = 8
 
 interface CutAgent {
 	/** The child session and the turn that was cut: an agent cut again is named again. */
@@ -101,12 +104,16 @@ function modelText(agents: readonly CutAgent[]): string {
 export async function findCutAgents(scope: SavedChildScope): Promise<readonly OrphanNotice[]> {
 	const delivered = new Set(await readDelivered(sessionDirectory(scope)))
 	const agents: CutAgent[] = []
-	for (const child of await listSavedChildren(scope)) {
-		// One the parent saw end may have been given more work since, so every log is asked.
+	const children = await listSavedChildren(scope)
+	const look = async (child: SavedChild): Promise<CutAgent | undefined> => {
+		// One the parent saw end may have been given more work since: only a log written after that is read.
+		if (!(await writtenSinceEnded(child))) return undefined
 		const turnId = await unfinishedTurn(child)
-		if (turnId === undefined) continue
-		const agent = await cutAgent(child, turnId)
-		if (agent && !delivered.has(agent.id)) agents.push(agent)
+		return turnId === undefined ? undefined : cutAgent(child, turnId)
+	}
+	for (let at = 0; at < children.length; at += LOGS_AT_ONCE) {
+		for (const agent of await Promise.all(children.slice(at, at + LOGS_AT_ONCE).map(look)))
+			if (agent && !delivered.has(agent.id)) agents.push(agent)
 	}
 	if (agents.length === 0) return []
 	const runIds = agents.map((agent) => agent.id)

@@ -3198,13 +3198,14 @@ function AppBody({
 	const announceUnfinishedRuns = useCallback((): void => {
 		const source = session?.workflows
 		if (!source) return
-		const asked = scopeRef.current?.sessionId
+		// The conversation itself, not its id: a switch clears the notices before the id moves.
+		const asked = conversationGenRef.current
 		void source
 			.recoverUnfinished()
 			.then((notices) => {
 				if (previousSessionRef.current !== session || appLifetime.signal.aborted) return
 				// Looked up for a conversation that has been left: it is asked again on return.
-				if (scopeRef.current?.sessionId !== asked) return
+				if (conversationGenRef.current !== asked) return
 				for (const notice of notices) {
 					const key = `${ORPHAN_NOTICE_PREFIX}${notice.runIds.join(',')}`
 					// Already waiting for the model: not named to the person twice.

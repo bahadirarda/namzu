@@ -1,4 +1,4 @@
-import { access, readFile } from 'node:fs/promises'
+import { access, readFile, stat } from 'node:fs/promises'
 
 import {
 	type ChildSessionSummary,
@@ -14,6 +14,7 @@ import {
 	type TurnExecutionStatus,
 	asSessionId,
 	readSessionLog,
+	turnHolder,
 } from '@namzu/sdk'
 
 import {
@@ -217,17 +218,49 @@ export async function replaySavedChildren(
  * The turn a child's log holds open with nobody writing it: its process ended
  * before it did. A turn that is running, or paused and waiting for an answer,
  * is not one.
+ *
+ * A process that was killed gave no lease back. When the holder is provably gone
+ * the lease is taken as of its expiry and given back, so the turn reads as cut
+ * now, and the agent can be continued now, not minutes later.
  */
 export async function unfinishedTurn(child: SavedChild): Promise<string | undefined> {
 	try {
-		const open = await new DiskSessionLog({
+		const log = new DiskSessionLog({
 			sessionId: child.sessionId,
 			file: child.logPath,
 			sessionDir: child.logPath.replace(/\.jsonl$/, ''),
-		}).activeTurn()
+		})
+		let open = await log.activeTurn()
+		if (open?.state === 'running') {
+			const held = await log.lease()
+			const { holderIsGone } = await import('../../commands/acp-provider-retry.js')
+			if (held && holderIsGone(held.holder, String(open.turnId))) {
+				const lease = await log.claim({
+					holder: turnHolder(child.sessionId),
+					ttlMs: 30_000,
+					now: held.expiresAt,
+				})
+				if (lease) await log.release(lease)
+				open = await log.activeTurn()
+			}
+		}
 		return open?.state === 'interrupted' ? String(open.turnId) : undefined
 	} catch {
 		return undefined
+	}
+}
+
+/**
+ * Whether a child's log may say more than the ending its parent recorded: there
+ * is none, or the log was written after it, as by further work.
+ */
+export async function writtenSinceEnded(child: SavedChild): Promise<boolean> {
+	if (child.endedAt === undefined) return true
+	try {
+		// An unreadable time compares as false, so the log is read.
+		return !((await stat(child.logPath)).mtimeMs <= timeOf(child.endedAt))
+	} catch {
+		return true
 	}
 }
 
@@ -272,6 +305,7 @@ interface ChildLogEvidence {
 	 */
 	readonly terminal?: {
 		readonly status: TurnExecutionStatus
+		readonly paused?: true
 		/** Absent for a pause, which settles no usage. */
 		readonly tokens?: number
 		readonly at: number
@@ -377,7 +411,7 @@ export function projectChildLog(
 				terminal = undefined
 				break
 			case 'turn_paused':
-				terminal = { status: 'failed', at: timeOf(record.ts) }
+				terminal = { status: 'failed', paused: true, at: timeOf(record.ts) }
 				break
 			case 'turn_completed':
 				terminal = {

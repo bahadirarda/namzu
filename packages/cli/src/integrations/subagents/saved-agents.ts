@@ -14,8 +14,10 @@ import {
 import {
 	type SavedChild,
 	type SavedChildScope,
+	projectChildLog,
 	readSavedChildren,
 	readSavedChildrenPage,
+	writtenSinceEnded,
 } from './replay.js'
 
 /** Saved agents one listing returns, newest first; the rest are counted, not shown. */
@@ -46,7 +48,7 @@ export interface SavedAgent {
 	/** The parent turn that spawned it. */
 	readonly parentTurnId: string
 	readonly description: string
-	readonly status: TurnExecutionStatus | 'unresolved'
+	readonly status: TurnExecutionStatus | 'paused' | 'unresolved'
 	readonly spawnedAt: string
 	readonly endedAt?: string
 	/** The child's settled answer (its last `turn_completed.result`), on {@link SavedAgentHistory.read} only. */
@@ -247,24 +249,28 @@ export function createSavedAgentsStep(
 }
 
 /**
- * A child whose parent never recorded its end is not necessarily unfinished:
- * its own log may hold the settled turn. That log decides the status; a child
- * with no settled turn stays `unresolved`.
+ * How a child stands now. Its parent records only the first ending, and may
+ * record none, so where the child's log says more, its newest turn decides; a
+ * newest turn that has not settled leaves it `unresolved`.
  */
 async function withOwnEnd(child: SavedChild): Promise<SavedAgent> {
 	const agent = savedAgent(child)
-	if (child.endedAt !== undefined) return agent
+	if (!(await writtenSinceEnded(child))) return agent
 	try {
 		const read = await readSessionLog(child.logPath, {
 			mode: 'tolerant',
 			sessionId: child.sessionId,
 		})
-		let status: TurnExecutionStatus | undefined
-		for (const { record } of read.entries) {
-			if (record.type === 'turn_completed' || record.type === 'turn_failed')
-				status = record.settlement.status
+		const { turns, terminal } = projectChildLog(read.entries.map(({ record }) => record))
+		if (child.endedAt !== undefined && turns <= 1) return agent
+		const { endedAt: _first, ...open } = agent
+		if (!terminal) return { ...open, status: 'unresolved' }
+		if (terminal.paused) return { ...open, status: 'paused' }
+		return {
+			...open,
+			status: terminal.status,
+			...(Number.isFinite(terminal.at) ? { endedAt: new Date(terminal.at).toISOString() } : {}),
 		}
-		return status === undefined ? agent : { ...agent, status }
 	} catch {
 		return agent
 	}
@@ -282,14 +288,15 @@ function savedAgent(child: SavedChild): SavedAgent {
 }
 
 /**
- * The child's last settled answer: `turn_completed.result`, which is the
+ * The answer of the child's newest turn: `turn_completed.result`, which is the
  * authoritative answer after any guardrail, review or structured-output
- * override. A child that never completed a turn has none.
+ * override. A turn that did not complete has none, also where an earlier one did.
  */
 async function settledAnswer(child: SavedChild): Promise<string | undefined> {
 	const read = await readSessionLog(child.logPath, { mode: 'tolerant', sessionId: child.sessionId })
 	let answer: string | undefined
 	for (const { record } of read.entries) {
+		if (record.type === 'turn_started' || record.type === 'turn_resuming') answer = undefined
 		if (record.type === 'turn_completed') answer = record.result
 	}
 	return answer
