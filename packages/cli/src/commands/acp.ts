@@ -1721,6 +1721,8 @@ export function createCliAcpRuntime(
 	const retryCarry = new Map<string, AcpRuntimeRecord['retrySettings']>()
 	/** Ends of workflows a conversation had not yet told the model when it was closed to be rebuilt. */
 	const newsCarry = new Map<string, Map<string, string>>()
+	/** The same for ends of background commands: the next message carries what they said. */
+	const jobNotesCarry = new Map<string, string>()
 	// Conversations an undo is writing into right now: no prompt may start under it.
 	const undoing = new Set<string>()
 	// What an undo changed, for the model's next turn in that conversation. Keyed
@@ -2089,10 +2091,12 @@ export function createCliAcpRuntime(
 		at.unresolved &&= standsIn(probe, record.provider)
 		return false
 	}
-	const signInRefusal = (): Error =>
+	const signInRefusal = (computerSession = false): Error =>
 		engineFailure(
 			'sign-in-changed',
-			'You signed in again, and this conversation still has work running under the sign-in before it. Stop that work or let it finish, then send again.',
+			computerSession
+				? 'You signed in again, and this computer session is still on the sign-in before it. Start a new one to go on.'
+				: 'You signed in again, and this conversation still has work running under the sign-in before it. Stop that work or let it finish, then send again.',
 		)
 	const probeFor = async (provider: string) => {
 		let probe = await sharedProbe()
@@ -2261,7 +2265,7 @@ export function createCliAcpRuntime(
 			if (existing.route || !(await signInBehind(existing))) return existing
 			// Nothing new goes out on the old sign-in: built again, or refused while work runs.
 			if (records.get(sessionId) === existing) {
-				if (computer || hasRunningWork(existing)) throw signInRefusal()
+				if (computer || hasRunningWork(existing)) throw signInRefusal(Boolean(computer))
 				if (selecting.has(sessionId) || undoing.has(sessionId))
 					throw new Error('Wait for the model change to finish.')
 				await retireToRebuild(sessionId, existing)
@@ -3169,6 +3173,12 @@ export function createCliAcpRuntime(
 					})
 			}
 			if (record.workflowNews?.size) newsCarry.set(sessionId, record.workflowNews)
+			const unsaid = record.session.monitors?.peek().text
+			if (unsaid)
+				jobNotesCarry.set(
+					sessionId,
+					[jobNotesCarry.get(sessionId), unsaid].filter(Boolean).join('\n\n'),
+				)
 			await retireRecord(sessionId, record)
 		} finally {
 			selecting.delete(sessionId)
@@ -3739,6 +3749,7 @@ export function createCliAcpRuntime(
 				const orphans = record.orphanNotices ?? []
 				const hostNotes = [
 					...(toolServerNote ? [toolServerNote] : []),
+					...(jobNotesCarry.has(sessionId) ? [jobNotesCarry.get(sessionId) as string] : []),
 					// The text a wake turn carries as its message is not said twice.
 					...(monitorSnapshot.text && !jobWake ? [monitorSnapshot.text] : []),
 					// What a thread or teammate said to this conversation, unless the wake carries it as its message.
@@ -3908,6 +3919,7 @@ export function createCliAcpRuntime(
 				if (stopReason === 'end_turn' && monitorSnapshot.ids.length > 0)
 					record.session.monitors?.acknowledge(monitorSnapshot.ids)
 				if (stopReason === 'end_turn') for (const run of toldRuns) record.workflowNews?.delete(run)
+				if (stopReason === 'end_turn') jobNotesCarry.delete(sessionId)
 				if (stopReason === 'end_turn' && record.leadNews && toldMail.size > 0) {
 					for (let at = record.leadNews.length - 1; at >= 0; at--)
 						if (toldMail.has(record.leadNews[at]?.id ?? -1)) record.leadNews.splice(at, 1)
@@ -5128,7 +5140,12 @@ export function createCliAcpRuntime(
 		},
 		abandonPausedTurn: async (sessionId, requestedCwd, turnId, options) => {
 			personActed(sessionId)
-			const record = await ensureSession(sessionId, requestedCwd, new AbortController().signal)
+			// Closing a reply asks no provider, so one already open here serves whatever its sign-in is.
+			const held = records.get(sessionId)
+			const record =
+				held?.cwd === requestedCwd
+					? held
+					: await ensureSession(sessionId, requestedCwd, new AbortController().signal)
 			// Closing a reply is one append to the conversation's own log; it needs no provider and no
 			// live-session method, so a session that does not carry one is closed through the log.
 			if (!record.conversations)
@@ -5832,7 +5849,10 @@ export function createCliAcpRuntime(
 			return session?.stopSubagent?.(child.viewId) ?? false
 		},
 		messageAgent: async (sessionId, childSessionId, message) => {
-			const record = records.get(sessionId)
+			let record = records.get(sessionId)
+			// A message to an agent is a new request: not on a sign-in that was replaced.
+			if (record && (await signInBehind(record)))
+				record = await ensureSession(sessionId, record.cwd, new AbortController().signal)
 			const session = record?.session
 			const child = session?.subagents
 				?.getSnapshot()
