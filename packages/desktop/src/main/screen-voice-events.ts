@@ -44,8 +44,8 @@ const MAX_TYPED_BYTES = 8187
 /** The longest a text command's body is kept: those words with every unit escaped, in their wrapper. */
 const MAX_BODY_LENGTH = MAX_TYPED_BYTES * 6 + 64
 const PARTIAL_TIMEOUT_MS = 15_000
-/** How long, at most, a command that says no picture time is doubted where nothing was stopped or
- * failed and no command of the session has said a picture time. */
+/** How long, at most, a command that says no picture time is doubted after what was planned was ended,
+ * after a system shortcut or after a task did not run. */
 const DOUBT_MS = 2000
 /** How long a move and click wait for a name to begin before they run as a click of their own. */
 const COMMAND_TYPE = SCREEN_TEXT_COMMAND
@@ -613,12 +613,28 @@ export class ScreenVoiceEvents {
 	private readonly captured = new Map<string, number>()
 	/** Whether any command of this session has said a picture time. */
 	private dated = false
-	/** How often a request of the person has been under way. */
-	requestCount = 0
 	/** Until when a command that says no picture time may be of what was stopped. */
 	private doubtUntil = 0
 	/** The commands that said none and came in that time. */
 	private readonly doubted = new Set<string>()
+	/** When a task last did not run: keys and text planned until then are not sent. */
+	private keysMissed = 0
+	/** Until when keys or text that say no picture time may be for that task. */
+	private keysDoubtUntil = 0
+	/** The commands that said none and came in that time. */
+	private readonly keysDoubted = new Set<string>()
+	/** The highest microphone turn a message of the session has carried. */
+	private turn = 0
+	/** When the microphone's level last rose. */
+	private heardAt = 0
+	/** When the person's latest request began, by their typed words or a new turn of speech. */
+	private requestAt = 0
+	/** The same two on `performance`'s clock, which orders them against when a command or a task was
+	 * taken, also within one millisecond. */
+	private heardOrder = 0
+	private requestOrder = 0
+	/** A turn of speech heard after this, on that clock, ends the doubt. */
+	private doubtFrom = 0
 	/** When the last stop was. */
 	private stoppedAt = 0
 	/** The person's next request has been under way since that stop. */
@@ -708,7 +724,10 @@ export class ScreenVoiceEvents {
 	shortcutChanged(): void {
 		this.shortcutFloor = Date.now()
 		// Where commands say their picture, one that says none may still be of the screen before.
-		if (this.dated) this.doubtUntil = Math.max(this.doubtUntil, this.shortcutFloor + DOUBT_MS)
+		if (this.dated) {
+			this.doubtUntil = Math.max(this.doubtUntil, this.shortcutFloor + DOUBT_MS)
+			this.doubtFrom = Math.max(this.doubtFrom, performance.now())
+		}
 	}
 
 	/** Whether this native command was planned before the last such shortcut. One of the same millisecond
@@ -721,19 +740,40 @@ export class ScreenVoiceEvents {
 	 * The one decision: its own picture time, or else when it came, is not after `floor`; or it says no
 	 * picture time and came while that was still in doubt. After that a command without one runs.
 	 */
-	private plannedBefore(id: string, floor: number): boolean {
+	private plannedBefore(id: string, floor: number, doubted = this.doubted): boolean {
 		const at = this.planned.get(id)
 		if (floor <= 0 || at === undefined) return false
-		return at <= floor || (this.doubted.has(id) && !this.captured.has(id))
+		return at <= floor || (doubted.has(id) && !this.captured.has(id))
 	}
 
 	/** The person's next request is under way, by their speech or their typed words: what comes from
-	 * here on is for it. `heard`: only the microphone's level says so, which any loud sound raises. Where
-	 * commands say their picture, such a level ends no doubt: a command of the request says a newer one. */
+	 * here on is for it. `heard`: only the microphone's level says so, which any loud sound raises, so it
+	 * ends no doubt before a message carries a new turn of speech (`turnHeard`). */
 	requestUnderWay(heard = false): void {
-		this.requestCount++
 		this.underWay = true
-		if (!(heard && this.dated)) this.doubtUntil = 0
+		if (heard) {
+			this.heardAt = Date.now()
+			this.heardOrder = performance.now()
+			return
+		}
+		this.requestAt = Date.now()
+		this.requestOrder = performance.now()
+		this.endDoubt()
+	}
+
+	/** The microphone turn a message carries. A new one, heard after what put commands in doubt, is the
+	 * person's next request: what comes from here on is not doubted. */
+	turnHeard(turn: number): void {
+		if (!(turn > this.turn)) return
+		this.turn = turn
+		this.requestAt = Math.max(this.requestAt, this.heardAt)
+		this.requestOrder = Math.max(this.requestOrder, this.heardOrder)
+		if (this.heardOrder > this.doubtFrom) this.endDoubt()
+	}
+
+	private endDoubt(): void {
+		this.doubtUntil = 0
+		this.keysDoubtUntil = 0
 	}
 
 	/** Whether a later update could still date this command before what outdated the pictures: only in
@@ -760,27 +800,51 @@ export class ScreenVoiceEvents {
 	/**
 	 * A stop: Escape, Stop, a spoken stop, a NACK, the person's own input, a gap in the picture, a safety
 	 * check that does not allow, or a hold taken from the model. What was planned ends, and until the
-	 * person's next request is under way, or a command says a picture from after, a command that says no
-	 * picture time may be of it, however late it comes. `byPerson`: they said or pressed stop. Any other
-	 * of these, in a session that says no picture time, leaves that in doubt for DOUBT_MS only, since
-	 * nothing but a request of theirs could end it.
+	 * person's next request is under way, or a command says a picture from after, and for DOUBT_MS at
+	 * most, a command that says no picture time may be of it. After that it runs.
 	 */
-	stopped(byPerson = false): void {
+	stopped(): void {
 		const at = Date.now()
 		this.stoppedAt = at
 		this.underWay = false
 		this.endPlanned(at)
-		this.doubtUntil =
-			byPerson || this.dated ? Number.POSITIVE_INFINITY : Math.max(this.doubtUntil, at + DOUBT_MS)
+		this.doubtUntil = Math.max(this.doubtUntil, at + DOUBT_MS)
+		this.doubtFrom = Math.max(this.doubtFrom, performance.now())
 	}
 
 	/** A command did not run. What was planned before now was planned on it having run, so it does not
-	 * run either, in whatever message it comes. One that says no picture time stays in doubt however late
-	 * it comes, until one says a picture from after or the person's next request is under way. It is no
-	 * stop: the pointer stays where the last move left it. */
-	commandFailed(): void {
-		this.ended = Math.max(this.ended, Date.now())
-		this.doubtUntil = Number.POSITIVE_INFINITY
+	 * run either, in whatever message it comes; a command that says no picture time is doubted as after a
+	 * stop. It is no stop: the pointer stays where the last move left it. `askedAt`: when what failed was
+	 * taken in, on `performance`'s clock. Where the person has begun a request since, only what came
+	 * before that one falls, and nothing is doubted. */
+	commandFailed(askedAt = performance.now()): void {
+		if (this.requestOrder > askedAt) {
+			this.ended = Math.max(this.ended, this.requestAt - 1)
+			return
+		}
+		const at = Date.now()
+		this.ended = Math.max(this.ended, at)
+		this.doubtUntil = Math.max(this.doubtUntil, at + DOUBT_MS)
+		this.doubtFrom = Math.max(this.doubtFrom, askedAt)
+	}
+
+	/** As `commandFailed`, for a task, which sent nothing: the screen is as it was. Only keys and text
+	 * were planned for what it was to focus, so only they fall; a click, a shortcut or another task
+	 * stands on its own. */
+	taskMissed(askedAt = performance.now()): void {
+		if (this.requestOrder > askedAt) {
+			this.keysMissed = Math.max(this.keysMissed, this.requestAt - 1)
+			return
+		}
+		const at = Date.now()
+		this.keysMissed = Math.max(this.keysMissed, at)
+		this.keysDoubtUntil = at + DOUBT_MS
+		this.doubtFrom = Math.max(this.doubtFrom, askedAt)
+	}
+
+	/** Whether these keys or this text may have been planned for a task that did not run. */
+	plannedBeforeMiss(id: string): boolean {
+		return this.plannedBefore(id, this.keysMissed, this.keysDoubted)
 	}
 
 	/** Whether this command is known to be of after what was last ended: its picture is from later, or,
@@ -862,6 +926,7 @@ export class ScreenVoiceEvents {
 		this.planned.delete(id)
 		this.captured.delete(id)
 		this.doubted.delete(id)
+		this.keysDoubted.delete(id)
 		this.requested.delete(id)
 		this.blindBegun.delete(id)
 		if (this.seen.get(id) === 'reserved') this.seen.set(id, 'answered')
@@ -904,7 +969,8 @@ export class ScreenVoiceEvents {
 		return this.planned.get(id)
 	}
 
-	/** Every update of a command says when it was planned at the latest; the earliest of them counts. */
+	/** The earliest picture time any update of the command names; for one that names none, when it first
+	 * came. */
 	private notePlanned(id: string, capture: unknown) {
 		const taken = screenCaptureTime(capture)
 		const now = Date.now()
@@ -915,9 +981,13 @@ export class ScreenVoiceEvents {
 			this.newestCapture = Math.max(this.newestCapture, at)
 			// A picture from after what was last ended ends the doubt.
 			if (at > Math.max(this.ended, this.shortcutFloor)) this.doubtUntil = 0
-		} else if (!this.planned.has(id) && now < this.doubtUntil) this.doubted.add(id)
+			if (at > this.keysMissed) this.keysDoubtUntil = 0
+		} else if (!this.planned.has(id)) {
+			if (now < this.doubtUntil) this.doubted.add(id)
+			if (now < this.keysDoubtUntil) this.keysDoubted.add(id)
+		}
 		if (this.underWay && !this.planned.has(id)) this.requested.add(id)
-		this.planned.set(id, Math.min(this.planned.get(id) ?? at, at))
+		this.planned.set(id, this.captured.get(id) ?? Math.min(this.planned.get(id) ?? at, at))
 	}
 
 	private queueNative(

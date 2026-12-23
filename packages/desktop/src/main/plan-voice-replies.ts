@@ -90,6 +90,8 @@ export class PlanVoiceReplies {
 		// it is still the only possible owner. Any overlap retires pairing
 		// in observeUser before another question can be claimed.
 		if (this.phase === 'draining') {
+			// The wait for it ends here: left running, it would end the next question's instead.
+			clearTimeout(this.deadline)
 			this.phase = 'idle'
 			return
 		}
@@ -152,7 +154,8 @@ export class PlanVoiceReplies {
 
 	/** A locally handled offer can have an early or a pending assistant final. */
 	skip() {
-		clearTimeout(this.deadline)
+		// A quiet wait already under way goes on: nothing else would end it.
+		if (this.phase === 'offered' || this.phase === 'waiting') clearTimeout(this.deadline)
 		if (this.phase === 'offered') {
 			this.phase = this.early ? 'idle' : 'draining'
 			// Its reply may never come.
