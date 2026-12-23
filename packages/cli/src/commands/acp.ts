@@ -948,7 +948,7 @@ export interface CliAcpRuntime {
 	): Promise<
 		/** A click that went out names the window it went to and that window's process, when known. */
 		| { status: 'sent'; hwnd?: number; pid?: number; lost?: string }
-		| { status: 'refused'; cause: string }
+		| { status: 'refused'; cause: string; check?: string }
 		| { status: 'uncertain'; cause?: string }
 	>
 	/**

@@ -2,9 +2,11 @@ import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { panelActionWarning } from '@namzu/sdk'
 import {
 	COMMAND_SETTLE_MS,
+	LIVE_REFUSAL_CHECKS,
 	type LiveHeld,
 	type LiveInputReply,
 	type LiveInputRequest,
+	type LiveRefusalCheck,
 	type LiveTextWindow,
 	type ScreenClickResult,
 	type ScreenInput,
@@ -197,6 +199,7 @@ type NativeIssue =
 	| UnknownCommandName
 	| 'voiceNativeSecureInput'
 	| `voiceNativeCause${'Owner' | 'App' | 'AppKeys' | 'Surface' | 'Label' | 'Input' | 'Picture' | 'Pointer' | 'Busy' | 'Terminal' | 'Other'}`
+	| `voiceNativeCheck.${LiveRefusalCheck}`
 
 /** Why a draft's field check refused, in fixed words. Each is also one of the turn's issues. */
 type DraftRefusal =
@@ -2407,8 +2410,10 @@ export class ScreenVoice {
 						: { status: 'uncertain' }
 			}
 			// Nothing went out, so the model hears that the step failed and may try another way.
-			if (click.status === 'refused')
+			if (click.status === 'refused') {
+				this.noteCheck(click.check)
 				return refuse(`voiceDraftClickRefused.${draftInputCause(click.cause)}`, unsent)
+			}
 			// A click that went out, or may have, makes every older picture and point stale.
 			this.events?.retirePictures()
 			// Focus is unknown: nothing is typed, nothing is answered and nothing is clicked again.
@@ -3590,7 +3595,7 @@ export class ScreenVoice {
 			if (reply.status === 'uncertain' || sent) {
 				// Some of it is there. The next picture shows what, so nothing invites it a second time.
 				note('Uncertain')
-				if (reply.status === 'refused') this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
+				if (reply.status === 'refused') this.noteRefusal(reply)
 				const went = sent + (reply.status === 'uncertain' ? (reply.typed ?? 0) : 0)
 				await answer('interrupted', 'user_input', partial(went))
 				return false
@@ -3600,7 +3605,7 @@ export class ScreenVoice {
 				const [status, code] = nativeStopped(stop)
 				return answer(status, code)
 			}
-			this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
+			this.noteRefusal(reply)
 			const refusal = await this.refused(reply.cause, stop, signal)
 			return answer(refusal.status, refusal.code, refusal.output)
 		}
@@ -3872,8 +3877,19 @@ export class ScreenVoice {
 			const [status, code] = nativeStopped(stop)
 			return { status, code }
 		}
-		this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
+		this.noteRefusal(reply)
 		return this.refused(reply.cause, stop, signal)
+	}
+
+	/** Why the engine refused an input, and which of its checks did, where it names one. */
+	private noteRefusal({ cause, check }: { readonly cause: string; readonly check?: string }) {
+		this.host.turnIssue?.(nativeRefusalIssue(cause))
+		this.noteCheck(check)
+	}
+
+	private noteCheck(check: string | undefined) {
+		const word = LIVE_REFUSAL_CHECKS.find((known) => known === check)
+		if (word) this.host.turnIssue?.(`voiceNativeCheck.${word}`)
 	}
 
 	close() {

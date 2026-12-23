@@ -892,7 +892,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		surface?: { readonly label: string; readonly claim?: () => boolean },
 		cancel?: AbortSignal,
 	): Promise<LiveInputOutcome | { readonly status: 'window' }> {
-		const refused = (cause: string): LiveInputOutcome => ({ status: 'refused', cause })
+		const refused = (cause: string, check?: string): LiveInputOutcome => ({
+			status: 'refused',
+			cause,
+			...(check ? { check } : {}),
+		})
 		// Taken before the first await: what this input learns and reads is this one's alone.
 		const live = this.live
 		const helper = this.macHelper?.host
@@ -1114,8 +1118,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				const target = await read(() =>
 					helper.liveTarget({ x, y, scale: scaleFactor, exclude: input.exclude }, signal),
 				)
-				if (!target || target.pids.some((pid) => input.exclude.includes(pid)))
-					return refused('owner')
+				if (!target) return refused('owner', 'host_no_window')
+				if (target.pids.some((pid) => input.exclude.includes(pid)))
+					return refused('owner', 'host_own_window')
 				if (target.apps.some((app) => input.refuseApp?.(app) !== false)) return refused('app')
 				const at = {
 					windowId: target.windowId,
@@ -1244,8 +1249,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					helper.liveTarget({ x, y, scale: scaleFactor, exclude: input.exclude }, signal),
 				)
 				if (surface && target?.surface !== true) return { status: 'window' }
-				if (!target || target.pids.some((pid) => input.exclude.includes(pid)))
-					return refused('owner')
+				if (!target) return refused('owner', 'host_no_window')
+				if (target.pids.some((pid) => input.exclude.includes(pid)))
+					return refused('owner', 'host_own_window')
 				if (target.apps.some((app) => input.refuseApp?.(app) !== false)) return refused('app')
 				if (input.kind === 'click') {
 					// What had the keyboard before it, to tell later whether anything else came to the front.
@@ -1314,7 +1320,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				if (signal.aborted || (error instanceof A11yError && error.code === 'aborted'))
 					return refused('aborted')
 				if (error instanceof A11yError && refusedBeforeSending(error.code))
-					return refused(error.code)
+					return refused(error.code, error.check)
 				return refused(raw instanceof ReadFailed ? 'read' : 'unavailable')
 			}
 			// The selected keyboard layout has no key for that character.
@@ -1325,7 +1331,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			// stops it partway, and its answer is awaited.
 			if (error instanceof A11yError && error.code === 'aborted' && input.kind === 'drag')
 				return refused('aborted')
-			if (error instanceof A11yError && refusedBeforeSending(error.code)) return refused(error.code)
+			if (error instanceof A11yError && refusedBeforeSending(error.code))
+				return refused(error.code, error.check)
 			// A drag stopped partway had its button lifted, but may have moved something. Its code says what
 			// stopped it.
 			if (

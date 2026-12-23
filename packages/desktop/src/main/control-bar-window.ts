@@ -1134,8 +1134,9 @@ export class ControlBar {
 			check.activity.clear()
 			check.step.clear()
 		}
-		// What each answer looked like counts every time, as many as there are answers.
-		if (resultSent(operation)) {
+		// What each answer looked like counts every time, as many as there are answers, and so does the
+		// check that refused an input: the one that refuses next must not be lost to an earlier one.
+		if (resultSent(operation) || operation.startsWith('voiceNativeCheck.')) {
 			try {
 				this.options.voiceHealth(operation)
 			} catch {

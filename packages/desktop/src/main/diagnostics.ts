@@ -13,6 +13,7 @@ import {
 	KEY_KINDS,
 	KEY_LISTENERS,
 	KEY_SOURCES,
+	LIVE_REFUSAL_CHECKS,
 	SCREEN_VOICE_HEALTH_STAGES,
 } from '../shared/control-bar-voice.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
@@ -342,6 +343,7 @@ const OPERATIONS = new Set([
 	'voiceDrawFailed',
 	'voiceNativeCauseBusy',
 	'voiceNativeCauseOther',
+	...LIVE_REFUSAL_CHECKS.map((check) => `voiceNativeCheck.${check}`),
 	'voiceBoundaryPending',
 	'voiceBoundaryExpired',
 	'voiceBoundaryQuiet',
