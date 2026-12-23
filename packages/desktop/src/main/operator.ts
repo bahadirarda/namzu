@@ -9799,6 +9799,8 @@ export class Operator {
 			!session.queue.length &&
 			!session.permissions.size &&
 			!projection.retry?.awaitsNetwork &&
+			// The sidebar marks a failed reply from the loaded history.
+			!projection.error &&
 			!turn.liveInputs.size &&
 			!projection.running &&
 			!projection.permissions.length &&
