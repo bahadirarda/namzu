@@ -857,6 +857,8 @@ async function execPrint(
 			// stderr, like every other status line, so it reaches a person
 			// watching without contaminating the answer a caller piped.
 			else if (event.kind === 'context') ctx.formatter.info(event.text)
+			// What the computer helper says of itself when a call of this run started it.
+			else if (event.kind === 'computer-backend-notice') ctx.formatter.info(event.text)
 			// Which model took over, on stderr with the other status lines.
 			else if (event.kind === 'provider-fallback') ctx.formatter.info(event.text)
 			// A model that declined, and the model that answered in its place. The

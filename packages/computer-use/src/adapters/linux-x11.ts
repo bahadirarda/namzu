@@ -43,15 +43,59 @@ interface ProbeResult {
 	readonly hasXclip: boolean
 }
 
-async function probe(options: LinuxX11AdapterOptions): Promise<ProbeResult> {
+async function probe(
+	options: LinuxX11AdapterOptions,
+	has = hasExecutable,
+	canCapture = canCaptureX11,
+): Promise<ProbeResult> {
 	const [hasXdotool, hasMaim, hasBuiltinCapture, hasXrandr, hasXclip] = await Promise.all([
-		hasExecutable('xdotool'),
-		hasExecutable('maim'),
-		options.capture ? Promise.resolve(true) : canCaptureX11(options.env),
-		hasExecutable('xrandr'),
-		hasExecutable('xclip'),
+		has('xdotool'),
+		has('maim'),
+		options.capture ? Promise.resolve(true) : canCapture(options.env),
+		has('xrandr'),
+		has('xclip'),
 	])
 	return { hasXdotool, hasMaim, hasBuiltinCapture, hasXrandr, hasXclip }
+}
+
+/** What the adapter offers with these programs on PATH and, or not, AT-SPI. */
+function x11Capabilities(probeResult: ProbeResult, hasAtspi: boolean): ComputerUseCapabilities {
+	return Object.freeze({
+		...(hasAtspi ? { windows: true, uiTree: true } : {}),
+		displayServer: 'x11',
+		screenshot: probeResult.hasMaim || probeResult.hasBuiltinCapture,
+		mouse: probeResult.hasXdotool,
+		keyboard: probeResult.hasXdotool,
+		cursorPosition: probeResult.hasXdotool,
+		clipboard: probeResult.hasXclip,
+		supportedActions: Object.freeze([
+			...(probeResult.hasMaim || probeResult.hasBuiltinCapture ? ['screenshot' as const] : []),
+			...(probeResult.hasXdotool
+				? [
+						'cursor_position' as const,
+						'mouse_move' as const,
+						'mouse_click' as const,
+						'mouse_drag' as const,
+						'scroll' as const,
+						'type_text' as const,
+						'key' as const,
+					]
+				: []),
+		]),
+	})
+}
+
+/**
+ * The adapter's capabilities as far as they are known with nothing started. The display is not
+ * asked: one that is named is taken to give pictures, and the start says when it does not.
+ */
+export async function plannedX11Capabilities(
+	hasAtspi: boolean,
+	env: NodeJS.ProcessEnv,
+	has: (name: string) => Promise<boolean>,
+): Promise<ComputerUseCapabilities> {
+	const display = async () => !!env.DISPLAY
+	return x11Capabilities(await probe({ env }, has, display), hasAtspi)
 }
 
 export interface LinuxX11AdapterOptions {
@@ -88,29 +132,7 @@ export class LinuxX11Adapter implements Adapter {
 			probeResult.hasMaim && (options.preferMaim === true || !probeResult.hasBuiltinCapture)
 		this.capture = options.capture ?? (() => captureX11Screen(options.env))
 		this.backend = atspi ? 'xdotool + at-spi' : 'xdotool'
-		this.capabilities = Object.freeze({
-			...(atspi ? { windows: true, uiTree: true } : {}),
-			displayServer: 'x11',
-			screenshot: probeResult.hasMaim || probeResult.hasBuiltinCapture,
-			mouse: probeResult.hasXdotool,
-			keyboard: probeResult.hasXdotool,
-			cursorPosition: probeResult.hasXdotool,
-			clipboard: probeResult.hasXclip,
-			supportedActions: Object.freeze([
-				...(probeResult.hasMaim || probeResult.hasBuiltinCapture ? ['screenshot' as const] : []),
-				...(probeResult.hasXdotool
-					? [
-							'cursor_position' as const,
-							'mouse_move' as const,
-							'mouse_click' as const,
-							'mouse_drag' as const,
-							'scroll' as const,
-							'type_text' as const,
-							'key' as const,
-						]
-					: []),
-			]),
-		})
+		this.capabilities = x11Capabilities(probeResult, atspi !== undefined)
 	}
 
 	static async create(options: LinuxX11AdapterOptions = {}): Promise<LinuxX11Adapter> {

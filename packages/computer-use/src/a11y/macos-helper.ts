@@ -148,6 +148,10 @@ export interface EnsureMacHelperOptions {
 	readonly env: NodeJS.ProcessEnv
 	/** Told once, in plain words, before the helper is compiled. */
 	readonly onNotice?: (notice: string) => void
+	/** Takes what is only true while the build runs; {@link onNotice} takes it when absent. */
+	readonly onProgress?: (notice: string) => void
+	/** Gives up the wait for another build and ends the compiler. */
+	readonly signal?: AbortSignal
 	/** For tests. */
 	readonly sourcePath?: string
 	readonly run?: typeof runCommand
@@ -217,7 +221,7 @@ export async function ensureMacHelper(options: EnsureMacHelperOptions): Promise<
 	if (done?.signing === 'identity') return paths
 	if (done && Date.now() < (done.retryAfter ?? 0)) return paths
 	mkdirSync(paths.root, { recursive: true, mode: 0o700 })
-	const release = await takeBuildLock(paths.root, () => current() !== undefined)
+	const release = await takeBuildLock(paths.root, () => current() !== undefined, options.signal)
 	if (!release) return paths
 	try {
 		return await buildMacHelper(options, paths, source, run, env)
@@ -235,9 +239,11 @@ const LOCK_STALE_MS = 10 * 60 * 1000
 async function takeBuildLock(
 	root: string,
 	ready: () => boolean,
+	signal?: AbortSignal,
 ): Promise<(() => void) | undefined> {
 	const lock = join(root, 'build.lock')
 	for (let attempt = 0; attempt < 240; attempt++) {
+		signal?.throwIfAborted()
 		try {
 			writeFileSync(lock, `${process.pid}\n`, { flag: 'wx', mode: 0o600 })
 			return () => rmSync(lock, { force: true })
@@ -313,7 +319,8 @@ async function buildMacHelper(
 		env,
 	}).catch(() => undefined)
 	if (!developerDir || developerDir.exitCode !== 0) return giveUp(noCompiler)
-	options.onNotice?.(
+	options.signal?.throwIfAborted()
+	;(options.onProgress ?? options.onNotice)?.(
 		`Namzu is building its macOS helper (${MAC_HELPER_NAME}) from source, once. It takes a few seconds.`,
 	)
 	const stage = join(
@@ -350,7 +357,7 @@ async function buildMacHelper(
 				'-framework',
 				'ScreenCaptureKit',
 			],
-			{ timeoutMs: 300_000, env },
+			{ timeoutMs: 300_000, env, ...(options.signal ? { signal: options.signal } : {}) },
 		)
 		if (compile.exitCode !== 0) {
 			if (/xcode-select|developer tools/i.test(compile.stderr)) return giveUp(noCompiler)
@@ -512,6 +519,8 @@ export interface ConnectMacHelperOptions {
 	/** How long to wait for a started helper to open its socket, ms. Default 15 000. */
 	readonly waitMs?: number
 	readonly run?: typeof runCommand
+	/** Gives up: the helper is not launched, or not waited for. */
+	readonly signal?: AbortSignal
 }
 
 /** A connection to the running helper, starting it when nothing listens. */
@@ -521,18 +530,20 @@ export async function connectMacHelper(options: ConnectMacHelperOptions): Promis
 	// LaunchServices otherwise reactivates the previous build, whose socket
 	// belongs to another hash. Serialize cold starts with builds and recheck
 	// after acquiring the lock so two clients cannot replace a live socket.
-	const release = await takeBuildLock(options.paths.root, () => false)
+	const release = await takeBuildLock(options.paths.root, () => false, options.signal)
 	try {
 		const existing = await tryConnect(options.paths.socket)
 		if (existing) return existing
 		const state = readState(options.paths.state)
 		if (!release || (state && state.hash !== options.paths.hash))
 			throw new A11yError('launch_failed', 'The helper build changed during startup. Try again.')
+		options.signal?.throwIfAborted()
 		await launchMacHelper(options.paths, options.env, options.run)
 		const deadline = Date.now() + (options.waitMs ?? 15_000)
 		for (;;) {
 			const socket = await tryConnect(options.paths.socket)
 			if (socket) return socket
+			options.signal?.throwIfAborted()
 			if (Date.now() > deadline)
 				throw new A11yError(
 					'helper_not_listening',

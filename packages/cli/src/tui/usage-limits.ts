@@ -1,0 +1,328 @@
+/**
+ * How much of a subscription's allowance is used, as the terminal says it: `/usage`, the rows of
+ * `/status` and the `rate_limits` a status line command reads.
+ *
+ * The readings come from the same feed the app's Usage page uses, so both say one thing. They are
+ * held in memory only, for the account the conversation is bound to. Asking a vendor happens when the person asks (`/usage`, `/status`), and for a
+ * status line command whose provider reports nothing with its replies, rarely.
+ */
+
+import { CredentialWithdrawnError } from '@namzu/sdk'
+import {
+	type LimitsFeed,
+	type LimitsNotification,
+	type LimitsProviderNotice,
+	type LimitsWindowNotice,
+	createLimitsFeed,
+} from '../commands/desktop-limits-feed.js'
+import { configuredTimeZone, promptSettings } from '../context/prompt-settings.js'
+import { isDefaultAccountId } from '../integrations/accounts/binding.js'
+import { openCliAccounts } from '../integrations/accounts/open.js'
+import { limitsSignInKey, limitsSources } from '../integrations/limits/sources.js'
+import {
+	type ProbedAccount,
+	type ProbedAccounts,
+	type UsageUnavailableReason,
+	probeAccounts,
+	probeBoundAccount,
+} from '../integrations/limits/usage-probe.js'
+import { doneClock } from './agent-transcript-rows.js'
+import { timeLeft } from './background-view.js'
+
+/** A reading this young is shown as it is; an older one is read again first. */
+const FRESH_MS = 60_000
+
+/** How often a status line may have a vendor asked, when replies carry no reading. */
+const STATUS_LINE_ASK_MS = 5 * 60_000
+
+export interface TerminalLimits {
+	/** Whose readings these are: a different value means another account or sign-in. */
+	owner(): string
+	/** Reads again, asking the signed-in subscriptions. */
+	refresh(): Promise<LimitsNotification>
+	/** What is known now, asking nobody. */
+	peek(): Promise<LimitsNotification>
+	/** The last answer about one provider, when it was asked less than a minute ago. */
+	recent(providerId: string): LimitsProviderNotice | undefined
+	/** Whether this provider is used through a subscription sign-in, as far as this process knows. */
+	signedIn(providerId: string | undefined): boolean
+	/** The one provider's reading for a status line; may start a rare question in the background. */
+	forStatusLine(providerId: string, replied: boolean): Promise<LimitsProviderNotice | undefined>
+}
+
+/** The account a conversation runs on, when it is not the usual sign-in. */
+export interface LimitsAccount {
+	readonly id: string
+	readonly label: string
+	readonly provider: string
+}
+
+/** What the bound account's own sign-in says, with its token renewed as a turn renews it. */
+async function probeOwn(account: LimitsAccount): Promise<ProbedAccount | undefined> {
+	const label = `${account.provider === 'codex' ? 'ChatGPT' : 'Claude'} · ${account.label}`
+	try {
+		const signal = AbortSignal.timeout(30_000)
+		const credential = await openCliAccounts().registry.resolve(account.id, signal)
+		return await probeBoundAccount({
+			provider: account.provider,
+			label,
+			accessToken: credential.accessToken,
+			...(credential.accountId === undefined ? {} : { accountId: credential.accountId }),
+		})
+	} catch (error) {
+		const withdrawn = error instanceof CredentialWithdrawnError
+		return {
+			provider: account.provider,
+			label,
+			kind: 'sign-in',
+			asOf: Date.now(),
+			unavailable: { reason: withdrawn ? 'expired' : 'failed' },
+		}
+	}
+}
+
+/**
+ * Every signed-in subscription. For a bound account the provider's entry is that account's, and the
+ * usual sign-in of the same provider is listed apart under a name of its own.
+ */
+async function probeFor(account: LimitsAccount | undefined): Promise<ProbedAccounts> {
+	if (!account) return probeAccounts()
+	const [usual, own] = await Promise.all([probeAccounts(), probeOwn(account)])
+	return {
+		subscriptions: [
+			...usual.subscriptions.map((entry) =>
+				entry.provider === account.provider
+					? {
+							...entry,
+							provider: `${entry.provider}:default`,
+							label: `${entry.label} · default sign-in`,
+						}
+					: entry,
+			),
+			...(own ? [own] : []),
+		],
+		keys: usual.keys.filter((key) => key.provider !== account.provider),
+	}
+}
+
+export function createTerminalLimits(
+	options: {
+		/** The open conversation's account; undefined for the usual sign-in. Read at every use. */
+		readonly account?: () => LimitsAccount | undefined
+		/** A question a status line started has been answered. */
+		readonly onRead?: () => void
+		readonly feed?: (account: LimitsAccount | undefined) => Pick<LimitsFeed, 'refresh' | 'peek'>
+	} = {},
+): TerminalLimits {
+	const makeFeed =
+		options.feed ??
+		((account: LimitsAccount | undefined) =>
+			createLimitsFeed({
+				sources: limitsSources,
+				probe: () => probeFor(account),
+				notify: () => {},
+				now: () => Date.now(),
+			}))
+	interface Held {
+		readonly key: string
+		readonly feed: Pick<LimitsFeed, 'refresh' | 'peek'>
+		asked?: { readonly at: number; readonly view: LimitsNotification }
+		askedAt: number
+	}
+	let held: Held | undefined
+	/** The readings of the account in use; another account starts with none. */
+	const current = (): Held => {
+		const bound = options.account?.()
+		const account = bound && !isDefaultAccountId(bound.id) ? bound : undefined
+		// The usual sign-in has no id of its own, and can be another account than a minute ago.
+		const key = `${account?.id ?? ''} ${limitsSignInKey()}`
+		if (held?.key !== key)
+			held = { key, feed: makeFeed(account), askedAt: Number.NEGATIVE_INFINITY }
+		return held
+	}
+	const find = (view: LimitsNotification, providerId: string) =>
+		view.providers.find((entry) => entry.provider === providerId)
+	const refresh = async (of: Held = current()): Promise<LimitsNotification> => {
+		of.askedAt = Date.now()
+		const view = await of.feed.refresh({ force: true })
+		of.asked = { at: Date.now(), view }
+		return view
+	}
+	const signedIn = (providerId: string | undefined): boolean =>
+		limitsSources().some((source) => source.id === providerId && source.kind === 'sign-in')
+	return {
+		owner: () => current().key,
+		refresh: () => refresh(),
+		peek: () => current().feed.peek(),
+		recent(providerId) {
+			const { asked } = current()
+			return asked && Date.now() - asked.at < FRESH_MS ? find(asked.view, providerId) : undefined
+		},
+		signedIn,
+		async forStatusLine(providerId, replied) {
+			const of = current()
+			const known = find(await of.feed.peek(), providerId)
+			if (
+				replied &&
+				(!known?.windows || Date.now() - (known.asOf ?? 0) >= STATUS_LINE_ASK_MS) &&
+				signedIn(providerId) &&
+				Date.now() - of.askedAt >= STATUS_LINE_ASK_MS
+			) {
+				// The line is drawn now with what is known, and again when the answer is in.
+				void refresh(of).then(
+					() => options.onRead?.(),
+					() => {},
+				)
+			}
+			return known
+		},
+	}
+}
+
+/** The two windows every subscription has, under each name a reading gives them. */
+const SESSION_WINDOW = new Set(['Current session', '5-hour limit'])
+const WEEK_WINDOW = new Set(['Current week (all models)', 'Weekly · all models'])
+
+const UNREAD: Readonly<Record<UsageUnavailableReason, string>> = {
+	expired: 'The sign-in has expired. /login signs in again.',
+	offline: 'The provider could not be reached. Try /usage again.',
+	unsupported: 'This account reports no usage limits.',
+	failed: 'The usage could not be read. Try /usage again.',
+}
+
+const NO_LIMITS =
+	'No subscription sign-in here reports usage limits. /login adds a Claude or ChatGPT one; /cost shows tokens and spend.'
+
+/** `3:45 PM` today, `Mon, Dec 28, 9:00 AM` on another day, in the person's clock and zone. */
+function moment(at: number, now: number): string {
+	const timeZone = configuredTimeZone(promptSettings())
+	const day = (value: number) =>
+		new Date(value).toLocaleDateString('en-US', {
+			weekday: 'short',
+			month: 'short',
+			day: 'numeric',
+			...(timeZone ? { timeZone } : {}),
+		})
+	const clock = doneClock(new Date(at))
+	return day(at) === day(now) ? clock : `${day(at)}, ${clock}`
+}
+
+/** `35% used · resets 5:00 PM (in 2h 10m)`. A window that has reset since it was read says so. */
+function windowWords(window: LimitsWindowNotice, now: number): string {
+	const resetsAt = window.resetsAt
+	if (resetsAt !== undefined && resetsAt <= now)
+		return `reset ${moment(resetsAt, now)}; the new use is not read yet`
+	const percent = Math.round(window.usedFraction * 100)
+	const used = window.rejected ? `${percent}% used, limit reached` : `${percent}% used`
+	return resetsAt === undefined
+		? used
+		: `${used} · resets ${moment(resetsAt, now)} (in ${timeLeft(new Date(resetsAt).toISOString(), now)})`
+}
+
+/** The date of a reading that is not from just now, such as one kept while offline. */
+function readWhen(entry: LimitsProviderNotice, now: number): string | undefined {
+	return entry.asOf !== undefined && (entry.unavailable || now - entry.asOf > 2 * FRESH_MS)
+		? `Read ${moment(entry.asOf, now)}.`
+		: undefined
+}
+
+function providerLines(entry: LimitsProviderNotice, now: number): string[] {
+	const windows = entry.windows ?? []
+	const width = Math.max(0, ...windows.map((window) => window.label.length))
+	const lines = windows.map(
+		(window) => `  ${window.label.padEnd(width)}  ${windowWords(window, now)}`,
+	)
+	const credit = entry.credit
+	if (credit?.remaining !== undefined)
+		lines.push(`  Remaining: ${credit.remaining} ${credit.currency}`)
+	else if (credit?.used !== undefined)
+		lines.push(
+			`  Used: ${credit.used}${credit.limit === undefined ? '' : ` of ${credit.limit}`} ${credit.currency}`,
+		)
+	if (lines.length === 0) {
+		if (entry.unavailable) lines.push(`  ${UNREAD[entry.unavailable.reason]}`)
+		else if (entry.kind === 'sign-in') lines.push('  No usage limits are reported yet.')
+		else if (entry.kind === 'key')
+			lines.push('  No usage limits are reported for an API key. /cost shows the spend.')
+		else lines.push('  Runs on this computer; there is no usage limit.')
+	}
+	if (windows.length > 0) {
+		// Numbers kept from before a failed read say both: why, and how old they are.
+		if (entry.unavailable) lines.push(`  ${UNREAD[entry.unavailable.reason]}`)
+		const when = readWhen(entry, now)
+		if (when) lines.push(`  ${when}`)
+	}
+	return lines
+}
+
+/** What `/usage` prints: every provider in use or signed in, this conversation's first. */
+export function usageReport(
+	view: LimitsNotification,
+	providerId: string | undefined,
+	now: number = Date.now(),
+): string {
+	const entries = [...view.providers].sort(
+		(a, b) => Number(b.provider === providerId) - Number(a.provider === providerId),
+	)
+	if (entries.length === 0) return NO_LIMITS
+	return [
+		'Usage limits',
+		...entries.flatMap((entry) => [
+			'',
+			[
+				entry.label,
+				...(entry.plan ? [`${entry.plan} plan`] : []),
+				...(entry.provider === providerId ? ['this conversation'] : []),
+			].join(' · '),
+			...providerLines(entry, now),
+		]),
+	].join('\n')
+}
+
+/** The rows `/status` adds for the conversation's subscription. */
+export function usageRows(
+	entry: LimitsProviderNotice,
+	now: number = Date.now(),
+): [string, string][] {
+	const rows = (entry.windows ?? []).map((window): [string, string] => {
+		if (SESSION_WINDOW.has(window.label)) return ['5-hour limit', windowWords(window, now)]
+		if (WEEK_WINDOW.has(window.label)) return ['Weekly limit', windowWords(window, now)]
+		return ['Limit', `${window.label}: ${windowWords(window, now)}`]
+	})
+	if (rows.length > 0 && entry.unavailable) {
+		const when = readWhen(entry, now)
+		rows.push(['Limits', `${UNREAD[entry.unavailable.reason]}${when ? ` ${when}` : ''}`])
+	}
+	if (rows.length > 0) return rows
+	return [
+		[
+			'Limits',
+			entry.unavailable ? UNREAD[entry.unavailable.reason] : 'No usage limits are reported yet.',
+		],
+	]
+}
+
+/** The `rate_limits` of a status line: only windows that were read and have not reset since. */
+export function statusLineRateLimits(
+	entry: LimitsProviderNotice | undefined,
+	now: number = Date.now(),
+): { five_hour?: StatusLineWindow; seven_day?: StatusLineWindow } | undefined {
+	const of = (names: ReadonlySet<string>): StatusLineWindow | undefined => {
+		const window = entry?.windows?.find((candidate) => names.has(candidate.label))
+		if (!window || (window.resetsAt !== undefined && window.resetsAt <= now)) return undefined
+		return {
+			used_percentage: Math.round(window.usedFraction * 100),
+			...(window.resetsAt === undefined ? {} : { resets_at: Math.round(window.resetsAt / 1000) }),
+		}
+	}
+	const five = of(SESSION_WINDOW)
+	const seven = of(WEEK_WINDOW)
+	return five || seven
+		? { ...(five ? { five_hour: five } : {}), ...(seven ? { seven_day: seven } : {}) }
+		: undefined
+}
+
+export interface StatusLineWindow {
+	readonly used_percentage: number
+	readonly resets_at?: number
+}

@@ -12,7 +12,6 @@ import {
 	type Citation,
 	DiskTaskStore,
 	EDIT_COMPACTION_STRATEGY,
-	MESSAGES_WITHDRAWN_DETAIL,
 	type MessageId,
 	type PalComputerInput,
 	SessionEvidenceOffsetError,
@@ -28,7 +27,6 @@ import {
 	selectAssistantText,
 	toAcpTurnFailure,
 	toolImageAt,
-	turnsReplacedByEdits,
 } from '@namzu/sdk'
 import { asTheDesktopReads } from '../config/conversation-stamp.js'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
@@ -58,7 +56,7 @@ import {
 	archiveIdleConversations,
 	readArchiveInactive,
 } from '../integrations/sessions/archive-inactive.js'
-import { scheduleBoundSessions } from '../integrations/sessions/cleanup.js'
+import { deleteConversationForGood } from '../integrations/sessions/delete.js'
 import { titleFromMessages } from '../integrations/sessions/display-title.js'
 import { readPersonWords } from '../integrations/sessions/person-words.js'
 import type { RecapTurn } from '../integrations/sessions/recap.js'
@@ -78,7 +76,6 @@ import {
 	archiveConversation,
 	closeSessions,
 	conversationLogPath,
-	deleteIdleConversation,
 	discardConversation,
 	displayTitleOf,
 	forkConversation,
@@ -98,6 +95,7 @@ import {
 	setTitle,
 	storedAssistantPhase,
 	unarchiveConversation,
+	withdrawnTurns,
 } from '../integrations/sessions/store.js'
 import {
 	historyUsage,
@@ -444,22 +442,6 @@ interface CancelledReply {
 	time?: { at: number; source: 'journal' }
 	/** The connection cut it, rather than the person stopping it. */
 	cutOff?: true
-}
-
-/**
- * Turns whose messages the fold leaves out of the history: closed with `messagesWithdrawn`, or
- * replaced by an edit of the last message.
- */
-function withdrawnTurns(records: readonly SessionRecord[]): ReadonlySet<string> {
-	const turns = new Set<string>(turnsReplacedByEdits(records))
-	for (const record of records)
-		if (
-			record.type === 'turn_failed' &&
-			record.failure?.code === 'abandoned' &&
-			record.failure.details?.[MESSAGES_WITHDRAWN_DETAIL] === true
-		)
-			turns.add(record.turnId)
-	return turns
 }
 
 /**
@@ -2855,17 +2837,6 @@ export function createDesktopHostExtensions(
 				if (palAtWorkspace(cwd, state.root))
 					throw new Error('A Pal conversation cannot be deleted here.')
 				const id = asSessionId(await ownedSessionIn(params, state))
-				const facts = await readConversationFacts(state, id)
-				if (facts?.started.projectId !== state.projectId)
-					throw new Error('This conversation does not belong to this project.')
-				if (facts.started.parent) throw new Error('Only a conversation of its own can be deleted.')
-				if (facts.activeTurn)
-					throw new Error('This conversation is still working. Stop it first, then delete it.')
-				// A scheduled task that returns its results here would be left with nowhere to put them.
-				if (scheduleBoundSessions(namzuHomePath()).has(id))
-					throw new Error(
-						'A scheduled task returns its results to this conversation. Change or remove the task first.',
-					)
 				const assertJobsIdle = (sessionId: string) => {
 					const jobs = runtime.jobs(sessionId)
 					if (
@@ -2874,16 +2845,21 @@ export function createDesktopHostExtensions(
 					)
 						throw new Error('Stop this conversation’s background work first, then delete it.')
 				}
-				const remove = async () => {
-					if (!isTrustedAtStateRoot(cwd, state.root))
-						throw new Error('Trust this folder before deleting its conversations.')
-					await deleteIdleConversation(state, id, assertJobsIdle)
-					return { sessionId: id, deleted: true as const }
-				}
 				const harness = runtime as Partial<CliHarnessRuntime>
-				return harness.withIdleConversationForArchive
-					? await harness.withIdleConversationForArchive(id, state, remove)
-					: await remove()
+				await deleteConversationForGood(state, id, {
+					assertJobsIdle,
+					guard: async (remove) => {
+						const trusted = async () => {
+							if (!isTrustedAtStateRoot(cwd, state.root))
+								throw new Error('Trust this folder before deleting its conversations.')
+							await remove()
+						}
+						await (harness.withIdleConversationForArchive
+							? harness.withIdleConversationForArchive(id, state, trusted)
+							: trusted())
+					},
+				})
+				return { sessionId: id, deleted: true as const }
 			})
 		},
 		'namzu/conversations/unarchive': async (params: Record<string, unknown>) => {

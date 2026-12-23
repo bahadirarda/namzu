@@ -173,6 +173,7 @@ import {
 import { isLimitFailure } from '../threads/limits.js'
 import { linkedThreadSession } from '../threads/link.js'
 import type { OverviewSource, ProjectRef } from '../threads/overview.js'
+import { ownedElsewhere, thisRun } from '../threads/owner.js'
 import { normalizeThreadPaths } from '../threads/paths.js'
 import { PERSON_TYPED, STARTED_AFRESH, withReport } from '../threads/person.js'
 import { threadBrief } from '../threads/prompt.js'
@@ -204,7 +205,11 @@ import { AgentNames, agentNameProblem, normalizeAgentName } from './agent-names.
 import { hardStopWasRaised, isHardStop } from './hard-stop.js'
 import { chargeLabelRequest } from './label-ledger.js'
 import { CLI_INTERACTIVE_TURN_TIMEOUT_MS } from './policy.js'
-import { SAVED_AGENTS_GUIDANCE, type SavedAgentHistory } from './saved-agents.js'
+import {
+	SAVED_AGENTS_GUIDANCE,
+	type SavedAgentHistory,
+	type createSavedAgentHistory,
+} from './saved-agents.js'
 import { taskActivityOutput } from './task-observation.js'
 import { DelegatedWorktreeDriver, worktreeNameProblem } from './worktree-driver.js'
 
@@ -534,7 +539,11 @@ export interface SubagentRuntimeOptions {
 	 * index and the child logs (`createSavedAgentHistory`). Absent: the
 	 * `agent_task_list` history view reports that saved history is unavailable.
 	 */
-	readonly savedAgents?: (sessionId: SessionId) => SavedAgentHistory
+	readonly savedAgents?: (
+		sessionId: SessionId,
+	) => SavedAgentHistory & Partial<Pick<ReturnType<typeof createSavedAgentHistory>, 'transcript'>>
+	/** What a saved conversation is called, to say which one to open. */
+	readonly conversationTitle?: (sessionId: SessionId) => Promise<string | undefined>
 	/**
 	 * The status of everything still going in one parent conversation (jobs,
 	 * monitors, agents, workflow runs) as the same lines the request note
@@ -2548,7 +2557,11 @@ export async function createSubagentRuntime(
 						// A thread remembers its conversation as soon as it has one, so it can be read again
 						// after the app is relaunched, even when it was cut off before it finished.
 						if (hooks.teammate && event.type === 'turn_started') {
-							threadScheduler?.linked(hooks.teammate.name, String(event.sessionId))
+							threadScheduler?.linked(
+								hooks.teammate.name,
+								String(event.sessionId),
+								hooks.teammate.lead,
+							)
 							if (hooks.thread) threadSessions.add(String(event.sessionId))
 						}
 						const message =
@@ -5377,11 +5390,31 @@ export async function createSubagentRuntime(
 		if (entry.sessionId !== undefined || !opts.savedAgents) return
 		try {
 			const parent = await resolveParent(turnId)
-			const { agents } = await opts.savedAgents(parent.sessionId).list()
+			// Its conversation is kept under the one that started it, which need not be this one.
+			const lead = (entry.lead as SessionId | undefined) ?? parent.sessionId
+			const { agents } = await opts.savedAgents(lead).list()
 			const had = linkedThreadSession(agents, entry)
 			if (had !== undefined) threadScheduler?.linked(entry.name, had)
 		} catch {
 			// What cannot be read is not linked; the thread then says it began again.
+		}
+	}
+
+	/**
+	 * Whether the thread's saved conversation is kept under another conversation that is still
+	 * there, which is the only place it can be continued from.
+	 */
+	const keptUnderAnother = async (entry: ThreadEntry): Promise<boolean> => {
+		if (entry.lead === undefined || entry.lead === leadSession || !opts.savedAgents) return false
+		try {
+			// A thread is not listed in the conversation's log: its own record names it, which
+			// reading its transcript checks.
+			const history = opts.savedAgents(entry.lead as SessionId)
+			if (!history.transcript) return false
+			await history.transcript(entry.sessionId as SessionId)
+			return true
+		} catch {
+			return false
 		}
 	}
 
@@ -5413,24 +5446,40 @@ export async function createSubagentRuntime(
 		}
 		// The conversation it had goes on with only what is new. A checkout of its own is closed with
 		// its work, so a thread that had one cannot; neither can one whose saved log will not do.
-		if (how.resume && !how.afresh && !how.worktree) {
+		if (how.resume && !how.afresh) {
 			await linkSavedConversation(entry, context.turnId)
 			if (entry.sessionId !== undefined) {
-				const again: ThreadAgain = { sessionId: entry.sessionId as SessionId }
-				try {
-					const continued = await start(how.text ?? '', again)
-					if (!again.unavailable) return continued
-				} catch (error) {
-					if (!again.unavailable) throw error
+				if (!how.worktree) {
+					const again: ThreadAgain = { sessionId: entry.sessionId as SessionId }
+					try {
+						const continued = await start(how.text ?? '', again)
+						if (!again.unavailable) return continued
+					} catch (error) {
+						if (!again.unavailable) throw error
+					}
+					// Beginning another now would leave what it remembers behind for good.
+					if (again.held)
+						return {
+							ok: false,
+							held: true,
+							error:
+								'Its earlier conversation is still held by another run of Namzu, so nothing was sent. Try again in a few minutes.',
+						}
 				}
-				// Beginning another now would leave what it remembers behind for good.
-				if (again.held)
+				// The person is sent to where it began; starting it over here stays their choice.
+				if (await keptUnderAnother(entry)) {
+					const title = await opts
+						.conversationTitle?.(entry.lead as SessionId)
+						.catch(() => undefined)
+					const where = title ? `the conversation “${title}”` : 'another conversation'
 					return {
 						ok: false,
 						held: true,
-						error:
-							'Its earlier conversation is still held by another run of Namzu, so nothing was sent. Try again in a few minutes.',
+						error: how.worktree
+							? `Thread "${name}" was started in ${where} and worked in a copy of its own, which is closed, so it cannot go on from where it was. Nothing was sent, and what it said stays saved there. To start it over from its brief here, use /overview restart ${name} in the terminal.`
+							: `Thread "${name}" was started in ${where}, so nothing was sent. To keep what it remembers, open that conversation and try there, or start the thread over here. In the terminal: /resume in a new Namzu window, or /overview restart ${name} here.`,
 					}
+				}
 			}
 		}
 		const own =
@@ -5483,6 +5532,9 @@ export async function createSubagentRuntime(
 					: false,
 			heldElsewhere: async (entry) =>
 				entry.sessionId !== undefined && (await heldByAnother(entry.sessionId as SessionId)),
+			self: () => thisRun(),
+			ownedElsewhere: (owner) => ownedElsewhere(owner),
+			canStart: () => leadContext !== undefined && teamRunner !== undefined,
 			isGit: gitFolder,
 			now: () => Date.now(),
 			setTimer: (run, ms) => {
@@ -5503,6 +5555,7 @@ export async function createSubagentRuntime(
 		// A turned-off setting stops the threads the next moment, whether or not a tool is called.
 		settingWatch = setInterval(() => {
 			void settingOff()
+			void threadScheduler?.tick()
 		}, 2_000)
 		settingWatch.unref?.()
 		return threadScheduler
@@ -5633,7 +5686,12 @@ export async function createSubagentRuntime(
 	): Promise<boolean> => {
 		const project = opts.overview?.enabled() ? opts.overview.of() : undefined
 		if (!project || !ensureThreads()) return false
-		if (leadContext === undefined)
+		// A conversation opened since takes over, unless a thread still runs under the earlier one.
+		const running = threadScheduler?.all().some((entry) => {
+			const member = memberState(entry.name)
+			return member !== undefined && member.state !== 'stopped'
+		})
+		if (leadContext === undefined || (leadSession !== String(from.sessionId) && !running))
 			await captureLead(
 				{
 					...from,
@@ -6151,6 +6209,7 @@ export async function createSubagentRuntime(
 		stopThreadNamed: (name) => {
 			const entry = threadScheduler?.get(name)
 			if (!entry || !threadScheduler || !isActive(entry.status)) return false
+			if (threadScheduler.inAnotherRun(name)) return false
 			void threadScheduler.stop(name, undefined)
 			return true
 		},

@@ -74,6 +74,35 @@ function baseName(path: string): string {
 	return path.split(/[\\/]/).pop() ?? path
 }
 
+/** What the native helper offers once it runs. */
+export function nativeWin32Capabilities(): ComputerUseCapabilities {
+	return Object.freeze({
+		displayServer: 'win32',
+		screenshot: true,
+		mouse: true,
+		keyboard: true,
+		cursorPosition: true,
+		clipboard: false,
+		supportedActions: Object.freeze([
+			'screenshot' as const,
+			'cursor_position' as const,
+			'mouse_move' as const,
+			'mouse_click' as const,
+			'mouse_drag' as const,
+			'scroll' as const,
+			'type_text' as const,
+			'key' as const,
+		]),
+		mouseClickButtons: Object.freeze(['left', 'right', 'middle'] as const),
+		mouseDragButtons: Object.freeze(['left', 'right', 'middle'] as const),
+		maxClickCount: 3,
+		regionCapture: true,
+		displays: true,
+		// The windows are listed and the one in front is named; none can be switched to.
+		frontWindow: true,
+	})
+}
+
 export class NativeWin32Adapter implements Adapter {
 	readonly capabilities: ComputerUseCapabilities
 	readonly backend: string
@@ -93,31 +122,7 @@ export class NativeWin32Adapter implements Adapter {
 	) {
 		this.ownsDir = ownsDir
 		this.backend = `namzu-native ${process.hello?.version ?? ''}`.trim()
-		this.capabilities = Object.freeze({
-			displayServer: 'win32',
-			screenshot: true,
-			mouse: true,
-			keyboard: true,
-			cursorPosition: true,
-			clipboard: false,
-			supportedActions: Object.freeze([
-				'screenshot' as const,
-				'cursor_position' as const,
-				'mouse_move' as const,
-				'mouse_click' as const,
-				'mouse_drag' as const,
-				'scroll' as const,
-				'type_text' as const,
-				'key' as const,
-			]),
-			mouseClickButtons: Object.freeze(['left', 'right', 'middle'] as const),
-			mouseDragButtons: Object.freeze(['left', 'right', 'middle'] as const),
-			maxClickCount: 3,
-			regionCapture: true,
-			displays: true,
-			// The windows are listed and the one in front is named; none can be switched to.
-			frontWindow: true,
-		})
+		this.capabilities = nativeWin32Capabilities()
 	}
 
 	/**

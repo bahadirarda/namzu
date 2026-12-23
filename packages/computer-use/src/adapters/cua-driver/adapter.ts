@@ -514,6 +514,41 @@ function withRefs(
 	}) as UiElement
 }
 
+/** What the driver path offers; `otherDisplays` where something else serves the other displays. */
+export function cuaDriverCapabilities(otherDisplays: boolean): ComputerUseCapabilities {
+	return Object.freeze({
+		displayServer: 'win32',
+		screenshot: true,
+		mouse: true,
+		keyboard: true,
+		cursorPosition: true,
+		// cua-driver has clipboard tools; this adapter offers no clipboard action.
+		clipboard: false,
+		supportedActions: Object.freeze([
+			'screenshot' as const,
+			'cursor_position' as const,
+			'mouse_move' as const,
+			'mouse_click' as const,
+			'mouse_drag' as const,
+			'scroll' as const,
+			'type_text' as const,
+			'key' as const,
+		]),
+		mouseClickButtons: Object.freeze(['left' as const, 'right' as const, 'middle' as const]),
+		mouseDragButtons: Object.freeze(['left' as const, 'right' as const, 'middle' as const]),
+		// The driver's click takes a count of 1 to 3.
+		maxClickCount: 3,
+		...(otherDisplays ? { displays: true } : {}),
+		windows: true,
+		windowCapture: true,
+		windowScroll: true,
+		// No display-relative region capture in cua-driver (its zoom is
+		// per-window and pads the region); the tool crops a full capture.
+		regionCapture: false,
+		uiTree: true,
+	})
+}
+
 export class CuaDriverAdapter implements Adapter {
 	readonly cancelsInFlight = true
 	readonly capabilities: ComputerUseCapabilities
@@ -587,37 +622,7 @@ export class CuaDriverAdapter implements Adapter {
 				this.driverCursorOff = await disableAgentCursor(call)
 			},
 		})
-		this.capabilities = Object.freeze({
-			displayServer: 'win32',
-			screenshot: true,
-			mouse: true,
-			keyboard: true,
-			cursorPosition: true,
-			// cua-driver has clipboard tools; this adapter offers no clipboard action.
-			clipboard: false,
-			supportedActions: Object.freeze([
-				'screenshot' as const,
-				'cursor_position' as const,
-				'mouse_move' as const,
-				'mouse_click' as const,
-				'mouse_drag' as const,
-				'scroll' as const,
-				'type_text' as const,
-				'key' as const,
-			]),
-			mouseClickButtons: Object.freeze(['left' as const, 'right' as const, 'middle' as const]),
-			mouseDragButtons: Object.freeze(['left' as const, 'right' as const, 'middle' as const]),
-			// The driver's click takes a count of 1 to 3.
-			maxClickCount: 3,
-			...(options.otherDisplays ? { displays: true } : {}),
-			windows: true,
-			windowCapture: true,
-			windowScroll: true,
-			// No display-relative region capture in cua-driver (its zoom is
-			// per-window and pads the region); the tool crops a full capture.
-			regionCapture: false,
-			uiTree: true,
-		})
+		this.capabilities = cuaDriverCapabilities(options.otherDisplays !== undefined)
 	}
 
 	/** How many driver processes this adapter has started (a restart after a crash counts). */

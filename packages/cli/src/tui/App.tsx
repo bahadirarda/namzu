@@ -119,6 +119,7 @@ import {
 	backgroundJobsPageSize,
 	maxBackgroundJobTailOffset,
 } from './BackgroundJobsPanel.js'
+import type { DiffScreen, DiffSource } from './DiffScreen.js'
 import { ProviderSetup } from './ProviderSetup.js'
 import { TranscriptScreen } from './TranscriptScreen.js'
 import {
@@ -164,6 +165,7 @@ import {
 	preparePlanHandover,
 	readPlanHandoverNotes,
 } from '../plan/handover.js'
+import { readPlan } from '../plan/plan-file.js'
 
 import { localView } from '../commands/desktop-host-decision.js'
 import { resolveComposerTriggers, withWorkflowKeywordSwitch } from '../config/composer-triggers.js'
@@ -275,6 +277,7 @@ import {
 	type QuestionGate,
 	createQuestionGate,
 } from '../integrations/learning/generator-trigger.js'
+import { noteLimitsSignIn } from '../integrations/limits/sources.js'
 import { entryId, watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
 import { mcpPersonCommand } from '../integrations/mcp/person-commands.js'
 import {
@@ -345,6 +348,7 @@ import {
 import { storageOffSentence } from '../integrations/providers/store-failure.js'
 import { createTitleAttempts, generateTitle } from '../integrations/sessions/ai-title.js'
 import { conversationFactsOf } from '../integrations/sessions/conversation-facts.js'
+import { deleteConversationForGood } from '../integrations/sessions/delete.js'
 import {
 	chipTypedPastes,
 	displayConversationTitle,
@@ -401,9 +405,11 @@ import {
 	conversationMarkdown,
 	writeConversationExport,
 } from '../integrations/sessions/transcript-export.js'
+import { holdWorking, workingHere } from '../integrations/sessions/working.js'
 import type { SideModel } from '../integrations/small-model/side-model.js'
 import { readSessionTreeCost } from '../integrations/spend/session-cost.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
+import { namzuHomePath } from '../integrations/state/home.js'
 import {
 	DEFAULT_AGENT_WORKFLOW,
 	type SubagentActivity,
@@ -1060,6 +1066,7 @@ import { describeTurnDuration, setShowTurnDuration } from './turn-duration-setti
 import { typedInputOf } from './typed-input.js'
 import { type TypedKeySave, logoutWordFor, saveTypedKey } from './typed-key-save.js'
 import { formatCompactCount } from './units.js'
+import { useResumeSearch } from './use-resume-search.js'
 import { useSpinnerTip } from './use-spinner-tip.js'
 import { type WebActivity, webCallTitle, webLiveStatus } from './web-activity.js'
 import { withWorkflowRuns } from './workflow-runs.js'
@@ -1094,6 +1101,7 @@ import { EXIT_HINT_MS } from './exit-hint.js'
 import { useExtensionIndicators } from './extension-indicators.js'
 import { GENERATE_IMAGE_TOOL } from './generated-image-rows.js'
 import { mergeGroupRows } from './group-rows.js'
+import { runMcpControl, toolServerStatus } from './mcp-control.js'
 import { type MentionSources, NO_MENTION_SOURCES, loadMentionSources } from './mention-sources.js'
 import {
 	type ExpandedMessage,
@@ -1211,7 +1219,7 @@ import {
 import { theme, tokenColor } from './theme.js'
 import { useTitleFrame } from './title-frame.js'
 import { type ToolRow, formatToolCall, interruptedCallHeads, toolEndRows } from './tool-end-rows.js'
-import { toolServerRows } from './tool-server-rows.js'
+import { type McpControlVerb, toolServerRows } from './tool-server-rows.js'
 import {
 	PAUSED_TURN_LINES,
 	describeTurnStop,
@@ -1220,6 +1228,12 @@ import {
 } from './turn-interruption.js'
 import type { TranscriptMessage, TuiContext } from './types.js'
 import { updaterEventAmbient } from './update-notice.js'
+import {
+	createTerminalLimits,
+	statusLineRateLimits,
+	usageReport,
+	usageRows,
+} from './usage-limits.js'
 import { useIdleCompaction } from './use-idle-compaction.js'
 import { usePrStatus } from './use-pr-status.js'
 import { useSelectionIndex } from './use-selection-index.js'
@@ -1227,7 +1241,7 @@ import { useNotifications } from './useNotifications.js'
 import { useReadSearchGroup } from './useReadSearchGroup.js'
 import { wakeSettleMs } from './wake-settle.js'
 import { workingFolderNotice } from './working-folder-notice.js'
-import { renderWorkspaceDiff, workspaceDiff } from './workspace-diff.js'
+import type { ChangeSet } from './workspace-diff.js'
 import {
 	type ReviewCommit,
 	listReviewBranches,
@@ -1237,6 +1251,8 @@ import {
 
 /** The footer notice that says what auto mode does; leaving the mode takes it away. */
 const AUTO_MODE_NOTICE_KEY = 'auto-mode'
+/** Shown in the plan box when there is no longer a text in the file to approve. */
+const PLAN_GONE_NOTICE = 'The plan file is empty or missing. Write it again, or press esc.'
 
 /** A keypress this recent means the person is at the keyboard, so the model's notice is not sent. */
 const AGENT_NOTIFICATION_PRESENCE_MS = 60_000
@@ -2423,6 +2439,16 @@ function AppBody({
 	const [rawOutput, setRawOutput] = useState(false)
 	/** The detailed transcript screen (Ctrl+O) is up in place of the composer. */
 	const [transcriptScreen, setTranscriptScreen] = useState(false)
+	/** The `/diff` screen, up in place of the composer like the detailed transcript. */
+	const [diffScreen, setDiffScreen] = useState<{
+		readonly source: DiffSource
+		readonly set: ChangeSet
+		readonly load: (source: DiffSource) => Promise<ChangeSet>
+		/** Loaded with the first `/diff`: a start has no use for the screen or what reads for it. */
+		readonly Screen: typeof DiffScreen
+	} | null>(null)
+	/** A screen the person is reading stands where the composer was. */
+	const readingScreen = transcriptScreen || diffScreen !== null
 	/** The scrollable transcript, opened by paging up from the composer. */
 	const [scrollOpen, setScrollOpen] = useState(false)
 	/**
@@ -3301,21 +3327,42 @@ function AppBody({
 	const [resumeScope, setResumeScope] = useState<ResumeScope>('folder')
 	const [resumeRenaming, setResumeRenaming] = useState<string | null>(null)
 	const [resumeNotice, setResumeNotice] = useState<string | undefined>(undefined)
-	const resumeList = useMemo(
-		() =>
-			filterConversations(
-				onlyLinkedToPullRequest(
-					resumeScope === 'all' && resumeOthers
-						? [...resumeHere, ...resumeOthers].sort((a, b) =>
-								b.updatedAt.localeCompare(a.updatedAt),
-							)
-						: resumeHere,
-					resumePr,
-				),
-				resumeQuery,
+	const resumeSearch = useResumeSearch({
+		list: phase === 'resume' ? 'active' : phase === 'unarchive' ? 'archived' : null,
+		query: resumeQuery,
+		where: () => {
+			const sessions = palDefinitionRef.current ? null : sessionsRef.current
+			const current = scopeRef.current?.sessionId
+			return sessions ? { sessions, ...(current ? { current } : {}) } : null
+		},
+	})
+	const resumeList = useMemo(() => {
+		const listed = filterConversations(
+			onlyLinkedToPullRequest(
+				resumeScope === 'all' && resumeOthers
+					? [...resumeHere, ...resumeOthers].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+					: resumeHere,
+				resumePr,
 			),
-		[resumeHere, resumeOthers, resumeScope, resumeQuery, resumePr],
+			resumeQuery,
+		)
+		// Found by what was said, they go under the rows already there, so a row never moves
+		// under the cursor while older logs are still being read.
+		const shown = new Set(listed.map((conversation) => conversation.id))
+		const said = resumeSearch.matches.map((match) => match.row).filter((row) => !shown.has(row.id))
+		return [...listed, ...onlyLinkedToPullRequest(said, resumePr)]
+	}, [resumeHere, resumeOthers, resumeScope, resumeQuery, resumePr, resumeSearch.matches])
+	const resumeMatchLines = useMemo(
+		() => new Map(resumeSearch.matches.map((match) => [match.row.id as string, match.line])),
+		[resumeSearch.matches],
 	)
+	/** The conversation a second ctrl+x deletes. */
+	const [resumeDeleting, setResumeDeletingState] = useState<SessionId | null>(null)
+	const resumeDeletingRef = useRef<SessionId | null>(null)
+	const setResumeDeleting = useCallback((id: SessionId | null) => {
+		resumeDeletingRef.current = id
+		setResumeDeletingState(id)
+	}, [])
 	const {
 		selection: selectedResume,
 		selectionRef: selectedResumeRef,
@@ -4462,7 +4509,7 @@ function AppBody({
 	// transcript, the rewind and resume pickers) was not seen while it waited:
 	// the settle window starts again when that surface closes.
 	const promptHiddenNow =
-		transcriptScreen || phase === 'edit' || phase === 'resume' || phase === 'unarchive'
+		readingScreen || phase === 'edit' || phase === 'resume' || phase === 'unarchive'
 	const promptWasHiddenRef = useRef(false)
 	useEffect(() => {
 		if (promptWasHiddenRef.current && !promptHiddenNow && permissionOpenedAtRef.current !== null)
@@ -4615,9 +4662,16 @@ function AppBody({
 	 * answers it for the operator.
 	 */
 	const [planPrompt, setPlanPromptState] = useState<{
+		/** One per ask, so the box keeps what is typed in it when the text is shown again. */
+		readonly token: number
 		readonly request: PlanApprovalRequest
 		readonly resolve: (answer: PlanApprovalAnswer) => void
+		/** Opens the plan file in the person's editor and shows what they saved. */
+		readonly edit: (pressed: string) => void
+		readonly notice?: string
+		readonly revision: number
 	} | null>(null)
+	const planTokenRef = useRef(0)
 	const planPromptRef = useRef<typeof planPrompt>(null)
 	const setPlanPrompt = useCallback(
 		(next: typeof planPrompt) => {
@@ -4944,6 +4998,7 @@ function AppBody({
 		setJobSurface(null)
 		setAgentSurface(null)
 		setTranscriptScreen(false)
+		setDiffScreen(null)
 		setSelectedChoice(0)
 		setChoicePicker({
 			kind: 'leave',
@@ -5192,6 +5247,11 @@ function AppBody({
 	/** A goal mutation is ordered before any later conversation command. */
 	const goalCommandInFlightRef = useRef(false)
 	const mcpCommandInFlightRef = useRef(false)
+	/** `/mcp` changes being saved and applied: no reply starts, and no later command, until then. */
+	const toolChangesRef = useRef(0)
+	/** Paused replies waiting for those changes, and how many: what was typed waits behind them. */
+	const toolChangeWaitersRef = useRef<(() => void)[]>([])
+	const resumeWaitingRef = useRef(0)
 	/**
 	 * Whether a conversation has been chosen and is still being read.
 	 *
@@ -5211,7 +5271,10 @@ function AppBody({
 			// Fullscreen has no scrollback to clear and Ink's line diff must keep
 			// matching the screen, so the view repaints itself instead.
 			if (stdout.isTTY && !fullscreenOn) writeStdout('\x1b[2J\x1b[3J\x1b[H')
-			if (!options.preserveTranscriptScreen) setTranscriptScreen(false)
+			if (!options.preserveTranscriptScreen) {
+				setTranscriptScreen(false)
+				setDiffScreen(null)
+			}
 			// The scrollback floor goes with the log it counted. <Static> is remounted
 			// by the key below and has emitted nothing again; a floor that survived
 			// would keep the next conversation's rows out of the live window.
@@ -5261,10 +5324,10 @@ function AppBody({
 	const scrollWasOpenRef = useRef(false)
 	useEffect(() => {
 		const wasOpen = scrollWasOpenRef.current
-		const open = scrollOpen || transcriptScreen
+		const open = scrollOpen || readingScreen
 		scrollWasOpenRef.current = open
 		if (wasOpen !== open) resetTranscript({ preserveTranscriptScreen: true })
-	}, [scrollOpen, transcriptScreen, resetTranscript])
+	}, [scrollOpen, readingScreen, resetTranscript])
 
 	// With the default screen's own writer on the terminal a resize needs no rebuild: it erases
 	// and redraws the live region at the new width, and printed rows stay as the terminal
@@ -5279,7 +5342,7 @@ function AppBody({
 			!(paintsLiveRegion && !fullscreenOn) &&
 			(terminal.columns !== previous.columns ||
 				terminal.rows < previous.rows ||
-				((scrollOpen || transcriptScreen) && terminal.rows !== previous.rows))
+				((scrollOpen || readingScreen) && terminal.rows !== previous.rows))
 		) {
 			// A contraction can move live rows into native scrollback before Ink
 			// receives resize; expansion leaves already-printed Static rows wrapped
@@ -5291,23 +5354,11 @@ function AppBody({
 			// frames remain incremental.
 			resetTranscript({ preserveTranscriptScreen: true })
 		}
-	}, [terminal, resetTranscript, scrollOpen, transcriptScreen, paintsLiveRegion, fullscreenOn])
+	}, [terminal, resetTranscript, scrollOpen, readingScreen, paintsLiveRegion, fullscreenOn])
 
-	const requestExternalEditor = useCallback(
+	/** Hands the terminal to the editor. The caller says whether now is a moment for that. */
+	const openExternalEditorNow = useCallback(
 		(seed: string, pressed?: string, file?: string): Promise<string> => {
-			if (
-				phase !== 'ready' ||
-				state !== 'idle' ||
-				abortRef.current !== null ||
-				hasUnsettledTurn() ||
-				roundQueueRef.current.items().length > 0 ||
-				compactingRef.current ||
-				conversationMutationRef.current !== null
-			) {
-				return Promise.reject(
-					new ExternalEditorError('wait for the current reply and queued messages to finish'),
-				)
-			}
 			if (externalEditorRequestRef.current) {
 				return Promise.reject(new Error('an external editor is already open'))
 			}
@@ -5325,7 +5376,27 @@ function AppBody({
 				setExternalEditorRequest(request)
 			})
 		},
-		[hasUnsettledTurn, phase, state],
+		[],
+	)
+
+	const requestExternalEditor = useCallback(
+		(seed: string, pressed?: string, file?: string): Promise<string> => {
+			if (
+				phase !== 'ready' ||
+				state !== 'idle' ||
+				abortRef.current !== null ||
+				hasUnsettledTurn() ||
+				roundQueueRef.current.items().length > 0 ||
+				compactingRef.current ||
+				conversationMutationRef.current !== null
+			) {
+				return Promise.reject(
+					new ExternalEditorError('wait for the current reply and queued messages to finish'),
+				)
+			}
+			return openExternalEditorNow(seed, pressed, file)
+		},
+		[hasUnsettledTurn, openExternalEditorNow, phase, state],
 	)
 
 	useEffect(() => {
@@ -7287,14 +7358,52 @@ function AppBody({
 		[ctx.cwd, clipboard, pushMessage, stableExportSource],
 	)
 
+	/** The names `/mcp reconnect|enable|…` completes, as of the last time the servers were read. */
+	const toolServerNamesRef = useRef<readonly string[]>([])
+	/** Every tool server as it stands for `/mcp` and the plugin screen. */
+	const toolServerView = (owner: AgentSession) => {
+		const current = toolServerStatus(owner)
+		if (ctx.strictMcpConfig || ctx.palId) return current
+		try {
+			const held = new Set([...current.connected, ...current.failed].map((item) => item.name))
+			const profile = ctx.configDebug?.selectedProfile?.name
+			const { toolServers } = loadConfigWithProvenance({
+				cwd: ctx.cwd,
+				...(profile ? { profile } : {}),
+			})
+			// Only the command line's own servers stand over a project's waiting one of the name.
+			const waiting = pendingProjectMcpServers({ cwd: ctx.cwd }).pending.filter(
+				(name) =>
+					waitsForApproval(toolServers, name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name),
+			)
+			const off = [...(toolServers?.off ?? []), ...(owner.pluginServersOff?.() ?? [])].filter(
+				(name) => !held.has(name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name),
+			)
+			toolServerNamesRef.current = off
+			return { ...current, waiting: [...waiting, ...current.waiting], off }
+		} catch {
+			// The configuration loader reports unreadable project files.
+			return current
+		}
+	}
+	const toolServerNames = (): readonly string[] => {
+		if (!session) return []
+		const status = toolServerStatus(session)
+		return [
+			...new Set([
+				...Object.keys(session.toolServerDefinitions?.() ?? {}),
+				...[...status.connected, ...status.failed].map((server) => server.name),
+				...toolServerNamesRef.current,
+			]),
+		]
+	}
+
+	/** The sign-ins waiting on a browser, by server name. */
+	const toolServerSignInsRef = useRef(new Map<string, AbortController>())
+
 	/** Everything the plugin screen shows, read from the session and the folder as they are now. */
 	const pluginScreenInputs = (owner: AgentSession | null | undefined): ScreenInputs => ({
-		mcp: owner
-			? (owner.mcpStatus?.() ?? {
-					connected: owner.mcpConnected ?? [],
-					failed: owner.mcpFailed ?? [],
-				})
-			: null,
+		mcp: owner ? toolServerView(owner) : null,
 		...(ctxRef.current.mcpServers ? { mcpServers: ctxRef.current.mcpServers } : {}),
 		plugins: owner?.plugins?.list() ?? [],
 		pluginsNote: noPluginsReason(ctxRef.current.plugins),
@@ -7308,6 +7417,15 @@ function AppBody({
 
 	/** The one thing a key on the plugin screen can ask the session for: turn a plugin on or off, or remember its state. */
 	const runPluginEffect = (screen: PluginScreenState, effect: ScreenEffect): void => {
+		// A server's action is the command of the same name, so it waits and reports as typed.
+		if (effect.kind === 'mcp') {
+			setPluginScreen(null)
+			setChoicePicker(null)
+			handleSubmitRef.current?.(`/mcp ${effect.verb} ${effect.name}`, undefined, 'submit', {
+				source: 'keybinding',
+			})
+			return
+		}
 		const owner = session
 		if (!owner?.plugins) return
 		if (state !== 'idle' || permission) {
@@ -7674,30 +7792,39 @@ function AppBody({
 							return
 						}
 
-						const diff = await workspaceDiff(ctx.cwd)
+						// The names only: the reviewer reads what it needs itself.
+						const { fileHeading, workspaceDiff } = await import('./workspace-diff.js')
+						const set = await workspaceDiff(ctx.cwd, { bodies: false })
 						if (
 							appLifetime.signal.aborted ||
 							reviewChoiceInFlightRef.current !== operation ||
 							choicePickerRef.current !== picker
 						)
 							return
-						if (diff === null) {
+						if (set.kind === 'unavailable') {
+							setChoicePicker(null)
+							pushMessage('system', `Cannot review here. ${set.reason}`)
+							return
+						}
+						if (set.files.length === 0) {
 							setChoicePicker(null)
 							pushMessage(
 								'system',
-								'Cannot review here — this is not a git repository, or git is unavailable.',
+								set.problems.length > 0
+									? `Cannot review here. ${set.problems.join(' ')}`
+									: 'Nothing to review — the working tree is clean.',
 							)
-							return
-						}
-						if (diff.stat.length === 0 && diff.untracked.length === 0) {
-							setChoicePicker(null)
-							pushMessage('system', 'Nothing to review — the working tree is clean.')
 							return
 						}
 						advanceQueueContinuation()
 						enqueueQueued({
 							kind: 'human',
-							text: reviewPrompt(diff.stat, diff.untracked),
+							text: reviewPrompt(
+								[...set.problems, ...set.files.filter((f) => !f.untracked).map(fileHeading)].join(
+									'\n',
+								),
+								set.files.filter((f) => f.untracked).map((f) => f.path),
+							),
 						})
 						setChoicePicker(null)
 					} finally {
@@ -9490,6 +9617,9 @@ function AppBody({
 			} = {},
 		) => {
 			const { signal, announce = false, signedIn: justSignedIn, signedOut } = options
+			// Usage read for the earlier sign-in is not this one's.
+			for (const provider of [justSignedIn, ...(signedOut ?? [])])
+				if (provider) noteLimitsSignIn(provider)
 			try {
 				if (signal?.aborted) return
 				// An exact shell resume owns conversation admission before provider
@@ -9941,6 +10071,20 @@ function AppBody({
 		const { height } = measureElement(node)
 		if (height > 0 && height !== composerBoxRows) setComposerBoxRows(height)
 	})
+	// What the providers say about the account's limits, for `/usage`, `/status` and the status line.
+	const limitsAccountRef = useRef<AgentSession['account']>(undefined)
+	limitsAccountRef.current = session?.account
+	const limitsProviderRef = useRef<string | undefined>(undefined)
+	limitsProviderRef.current = session?.providerId
+	const [limitsReadings, setLimitsReadings] = useState(0)
+	const terminalLimits = useMemo(
+		() =>
+			createTerminalLimits({
+				account: () => limitsAccountRef.current,
+				onRead: () => setLimitsReadings((count) => count + 1),
+			}),
+		[],
+	)
 	const statusLineText = useStatusLine({
 		config: ctx.statusLine,
 		enabled: stdout.isTTY === true && phase !== 'trust' && phase !== 'review',
@@ -9949,6 +10093,10 @@ function AppBody({
 		read: async () => {
 			const sessionId = scopeRef.current?.sessionId
 			const reading = sessionId ? await readSavedSpend(sessionId) : null
+			const provider = session?.providerId
+			const rateLimits = provider
+				? statusLineRateLimits(await terminalLimits.forStatusLine(provider, Boolean(usage)))
+				: undefined
 			const spend = sessionId === scopeRef.current?.sessionId ? reading : null
 			return {
 				sessionId,
@@ -9961,6 +10109,7 @@ function AppBody({
 				...(reasoningEffort ? { effort: reasoningEffort } : {}),
 				...(palDefinitionRef.current ? { agentName: palDefinitionRef.current.name } : {}),
 				pr: prStatus,
+				...(rateLimits ? { rateLimits } : {}),
 				...(spend
 					? {
 							...(spend.unpricedTokens === 0 && spend.includedTokens !== spend.tokens
@@ -9989,6 +10138,8 @@ function AppBody({
 			session?.modelSummary,
 			reasoningEffort,
 			prStatus.kind === 'pr' ? `${prStatus.number}:${prStatus.review}` : prStatus.kind,
+			limitsReadings,
+			session?.account?.id,
 			finalized.length,
 		],
 	})
@@ -10011,7 +10162,7 @@ function AppBody({
 	const pendingInputVisible =
 		phase === 'ready' &&
 		agentSurface === null &&
-		!transcriptScreen &&
+		!readingScreen &&
 		!scrollOpen &&
 		jobSurface === null &&
 		permission === null &&
@@ -10169,7 +10320,7 @@ function AppBody({
 	)
 	if (
 		agentSurface === null &&
-		!transcriptScreen &&
+		!readingScreen &&
 		!scrollOpen &&
 		jobSurface === null &&
 		scheduleReviewPrompt === null
@@ -10177,7 +10328,7 @@ function AppBody({
 		settledRef.current = nextSettled
 	const renderedSettled =
 		agentSurface === null &&
-		!transcriptScreen &&
+		!readingScreen &&
 		!scrollOpen &&
 		jobSurface === null &&
 		scheduleReviewPrompt === null
@@ -10197,13 +10348,15 @@ function AppBody({
 	 * Between replies only.
 	 */
 	const takeToolServerSwitches = useCallback(
-		(owner: AgentSession | null): void => {
+		(owner: AgentSession | null, quiet = false): readonly string[] => {
 			const now = ctxRef.current
-			if (!owner?.applyToolServerSwitches) return
+			if (!owner?.applyToolServerSwitches) return []
 			const current = currentToolServers(now)
 			// Settings that cannot be read just now leave the conversation as it is.
-			if (!current) return
+			if (!current) return []
 			const { closed, started } = owner.applyToolServerSwitches({ servers: current.servers })
+			// `/mcp` says its own outcome.
+			if (quiet) return started
 			if (closed.length > 0) {
 				// A damaged list closes them too, and then nobody turned them off.
 				const { problem } = readMcpSwitches(resolveNamzuHome())
@@ -10222,6 +10375,7 @@ function AppBody({
 					)
 			}
 			if (started.length > 0) pushMessage('system', `Now connecting: ${started.join(', ')}.`)
+			return started
 		},
 		[pushMessage],
 	)
@@ -10299,31 +10453,7 @@ function AppBody({
 		mcp: () => {
 			if (!session) return null
 			if (stateRef.current === 'idle' && !abortRef.current) takeToolServerSwitches(session)
-			const current = session.mcpStatus?.() ?? {
-				connected: session.mcpConnected,
-				failed: session.mcpFailed,
-			}
-			if (ctx.strictMcpConfig || ctx.palId) return current
-			try {
-				const held = new Set([...current.connected, ...current.failed].map((item) => item.name))
-				const profile = ctx.configDebug?.selectedProfile?.name
-				const { toolServers } = loadConfigWithProvenance({
-					cwd: ctx.cwd,
-					...(profile ? { profile } : {}),
-				})
-				// Only the command line's own servers stand over a project's waiting one of the name.
-				const waiting = pendingProjectMcpServers({ cwd: ctx.cwd }).pending.filter(
-					(name) =>
-						waitsForApproval(toolServers, name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name),
-				)
-				const off = [...(toolServers?.off ?? []), ...(session.pluginServersOff?.() ?? [])].filter(
-					(name) => !held.has(name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name),
-				)
-				return { ...current, waiting, off }
-			} catch {
-				// The configuration loader reports unreadable project files.
-				return current
-			}
+			return toolServerView(session)
 		},
 		providerSummary: session?.providerSummary ?? null,
 		modelSummary: session?.modelSummary ?? null,
@@ -10422,6 +10552,15 @@ function AppBody({
 	 */
 	// `applyEvent` is declared further down; the resume path reads it at call time.
 	const applyEventRef = useRef<((event: AgentEvent, st: StreamState) => void) | null>(null)
+	/** The plan approval box of a continued turn; it is defined further down, beside a new turn's. */
+	const askPlanApprovalRef = useRef<
+		| ((
+				turnId: TurnId,
+				request: PlanApprovalRequest,
+				signal?: AbortSignal,
+		  ) => Promise<PlanApprovalAnswer>)
+		| null
+	>(null)
 	const resumeActiveTurn = useCallback(
 		async (resume?: {
 			/** Continuing a turn a tool paused for a person: what the tool asked for. */
@@ -10442,7 +10581,26 @@ function AppBody({
 					pushMessage('system', 'Nothing to continue here: this conversation has no reply yet.')
 				return false
 			}
+			// A tool server being changed is changed before the reply goes on, so it runs without what
+			// was turned off. The conversation and its pause are read again after the wait.
+			if (toolChangesRef.current > 0) {
+				const generation = conversationGenRef.current
+				const park = resume?.park ?? handoffParkRef.current
+				resumeWaitingRef.current += 1
+				try {
+					await new Promise<void>((resolve) => toolChangeWaitersRef.current.push(resolve))
+					if (generation !== conversationGenRef.current) return true
+					return await resumeActiveTurnRef.current({ ...resume, ...(park ? { park } : {}) })
+				} finally {
+					resumeWaitingRef.current -= 1
+					setQueueSettleVersion((version) => version + 1)
+				}
+			}
 			const resumedSessionId = scope.sessionId
+			// An approved plan may move the person to a new conversation while this reply is still
+			// settling: from then on the screen and the history are no longer its own.
+			const generation = conversationGenRef.current
+			const stillHere = (): boolean => conversationGenRef.current === generation
 			const active = await activeConversationTurn(sessions, resumedSessionId).catch(() => undefined)
 			if (!active) {
 				if (resume?.explain) pushMessage('system', 'Nothing to continue here: no reply is paused.')
@@ -10473,6 +10631,7 @@ function AppBody({
 				}
 				return true
 			}
+			if (!stillHere()) return true
 			const park = resume?.park ?? handoffParkRef.current
 			const cutReply = park?.turnId === active.turnId && park.cutReply === true
 			setHandoffPark(null)
@@ -10550,6 +10709,11 @@ function AppBody({
 								permissionMode: permissionModeRef.current,
 								currentPermissionMode: () => permissionModeRef.current,
 								onAutoModeLimit: handleAutoModeLimit,
+								// A turn cut while planning presents its plan to the person, as a new one does.
+								onPlanExit: (request: PlanApprovalRequest, signal?: AbortSignal) =>
+									askPlanApprovalRef.current?.(active.turnId as TurnId, request, signal) ??
+									Promise.resolve({ kind: 'keep-planning' as const, undecided: true }),
+								bypassAvailable: () => bypassAvailableRef.current,
 								// The skills the operator has on, as a new turn carries them.
 								extraSystem: composeSkillsPrompt(activeSkills) || undefined,
 								...(resume?.handoffReason
@@ -10565,13 +10729,16 @@ function AppBody({
 							}),
 				})) {
 					if (scheduledRun && event.kind === 'tool-end') scheduledCalls.push(event)
-					applyEventRef.current?.(event, st)
+					if (stillHere()) applyEventRef.current?.(event, st)
 				}
-				flushStream(st)
-				if (st.assistantId) finalizeMessage(st.assistantId)
+				if (stillHere()) {
+					flushStream(st)
+					if (st.assistantId) finalizeMessage(st.assistantId)
+				}
 				// The resumed segment was appended to the log; the fold is the context
 				// the next prompt continues from.
-				modelHistoryRef.current = await loadConversation(sessions, resumedSessionId)
+				const history = await loadConversation(sessions, resumedSessionId)
+				if (stillHere()) modelHistoryRef.current = history
 				// A successfully completed checkpoint frees the conversation's active
 				// slot. Only then may prompts queued behind the paused turn start. A
 				// repeated pause, failed resume, unreadable log, or conversation switch
@@ -10587,10 +10754,12 @@ function AppBody({
 					advanceQueueContinuation()
 				}
 			} catch (err) {
-				pushSystem('error', explainFailure(err, 'Couldn’t continue this reply.'))
+				if (stillHere()) pushSystem('error', explainFailure(err, 'Couldn’t continue this reply.'))
 			} finally {
+				// A reply that started since owns the screen.
+				const replaced = abortRef.current !== null && abortRef.current !== ac
 				if (abortRef.current === ac) abortRef.current = null
-				setState('idle')
+				if (stillHere() && !replaced) setState('idle')
 				// A scheduled run answered here records its end in its job now —
 				// completed, failed or cancelled — not at a scheduler's next tick,
 				// which may never come. One that parked again stays waiting.
@@ -10826,7 +10995,10 @@ function AppBody({
 					await openConversationRef.current(exact)
 					return
 				}
-				const others = filterConversations(onlyLinkedToPullRequest(everyone, pr ?? null), needle)
+				const linked = onlyLinkedToPullRequest(everyone, pr ?? null)
+				// Words that no title holds may still be in what was said, which the open picker
+				// searches; only a list with nothing to search is turned down here.
+				const others = needle.length > 0 && !owner ? linked : filterConversations(linked, needle)
 				if (others.length === 0) {
 					pushMessage(
 						'system',
@@ -10907,6 +11079,105 @@ function AppBody({
 		[pushMessage, pushSystem, terminal.columns],
 	)
 
+	/**
+	 * Ask the subscriptions and print what they say: every provider for `/usage`, only the
+	 * conversation's own after `/status`.
+	 */
+	const showUsageLimits = useCallback(
+		(providerId: string | undefined, which: 'all' | 'own' = 'own') => {
+			const generation = conversationGenRef.current
+			const owner = () => `${limitsProviderRef.current} ${terminalLimits.owner()}`
+			const askedFor = owner()
+			// An account report is for the person: a command the model runs meanwhile never gets it.
+			const show = (...row: Parameters<typeof pushMessage>) => {
+				const capture = commandCaptureRef.current
+				commandCaptureRef.current = null
+				try {
+					return pushMessage(...row)
+				} finally {
+					commandCaptureRef.current = capture
+				}
+			}
+			const progressId = show('system', 'Reading usage limits…')
+			const done = () => setMessages((rows) => rows.filter((row) => row.id !== progressId))
+			void terminalLimits.refresh().then(
+				(view) => {
+					done()
+					if (generation !== conversationGenRef.current) return
+					if (owner() !== askedFor) {
+						show('system', ACCOUNT_CHANGED_WHILE_READING)
+						return
+					}
+					const providers =
+						which === 'all'
+							? view.providers
+							: view.providers.filter((entry) => entry.provider === providerId)
+					show('system', usageReport({ providers }, providerId), false, '⎿')
+				},
+				(err) => {
+					done()
+					if (generation !== conversationGenRef.current) return
+					show(
+						'system',
+						owner() === askedFor
+							? explainFailure(err, 'Could not read the usage limits.')
+							: ACCOUNT_CHANGED_WHILE_READING,
+					)
+				},
+			)
+		},
+		[pushMessage, terminalLimits],
+	)
+
+	/** `/mcp reconnect|login|enable|disable`. */
+	const controlToolServers = (verb: McpControlVerb, target: string | undefined): void => {
+		if (!session) {
+			pushMessage('system', 'Tool servers can be changed once the conversation starts.')
+			return
+		}
+		const now = ctxRef.current
+		const profile = now.configDebug?.selectedProfile?.name
+		// A sign-in takes a while: what follows it works on the session that is open then.
+		const owner = () => previousSessionRef.current ?? session
+		void runMcpControl(
+			{
+				cwd: now.cwd,
+				...(now.configOptions || profile
+					? { configOptions: { ...now.configOptions, ...(profile ? { profile } : {}) } }
+					: {}),
+				launched: now.launchMcpServers ?? {},
+				strict: now.strictMcpConfig === true,
+				get session() {
+					return owner()
+				},
+				say: (text) => pushMessage('system', text, false, '⎿'),
+				applySettings: () => takeToolServerSwitches(owner(), true),
+				hold: () => {
+					toolChangesRef.current += 1
+					let held = true
+					return () => {
+						if (!held) return
+						held = false
+						toolChangesRef.current -= 1
+						if (toolChangesRef.current === 0)
+							for (const go of toolChangeWaitersRef.current.splice(0)) go()
+						// What waited behind the change starts now.
+						setQueueSettleVersion((version) => version + 1)
+					}
+				},
+				busy: () => stateRef.current !== 'idle' || abortRef.current !== null,
+				later: (line) => enqueueQueued({ kind: 'human', text: line, command: true }),
+				openBrowser: (url) => openInBrowser(url),
+				signIns: toolServerSignInsRef.current,
+				signal: appLifetime.signal,
+			},
+			verb,
+			target,
+		).catch((error: unknown) =>
+			pushSystem('error', explainFailure(error, 'The tool server command did not finish.')),
+		)
+	}
+
 	/** `/keybindings`: make the file if it is missing, open it, and read it again when the editor closes. */
 	const openKeybindingsInSession = useCallback(async () => {
 		const file = keybindingsPath()
@@ -10978,23 +11249,64 @@ function AppBody({
 	}, [resumeScope, resumeOthers, setSelectedResume])
 
 	/** Save a new name for a conversation in the picker, then show the list as it now reads. */
-	const renameResumeRow = useCallback(async (target: RecentConversation, value: string) => {
-		const sessions = sessionsRef.current
-		if (!sessions) return
-		const name = value.trim()
-		// An empty name on a conversation nobody named changes nothing.
-		if (name === '' && !target.named) return
-		try {
-			await setTitle(sessions, target.id, name)
-			const refreshed = (await listRecent(sessions, 50)).filter(
-				(c) => c.id !== scopeRef.current?.sessionId,
-			)
-			setResumeList(refreshed)
-			setResumeNotice(undefined)
-		} catch (err) {
-			setResumeNotice(explainFailure(err, 'Could not save the name.'))
-		}
-	}, [])
+	const renameResumeRow = useCallback(
+		async (target: RecentConversation, value: string) => {
+			const sessions = sessionsRef.current
+			if (!sessions) return
+			const name = value.trim()
+			// An empty name on a conversation nobody named changes nothing.
+			if (name === '' && !target.named) return
+			try {
+				await setTitle(sessions, target.id, name)
+				resumeSearch.changed(target.id)
+				const refreshed = (await listRecent(sessions, 50)).filter(
+					(c) => c.id !== scopeRef.current?.sessionId,
+				)
+				setResumeList(refreshed)
+				setResumeNotice(undefined)
+			} catch (err) {
+				setResumeNotice(explainFailure(err, 'Could not save the name.'))
+			}
+		},
+		[resumeSearch.changed],
+	)
+
+	/** Delete a conversation from the picker for good, after its second key. */
+	const deleteResumeRow = useCallback(
+		async (target: RecentConversation) => {
+			const sessions = sessionsRef.current
+			if (!sessions) return
+			// The keyboard waits, as it does while a conversation is being opened.
+			resumeCommittedRef.current = true
+			setResumeNotice('Deleting…')
+			try {
+				await deleteConversationForGood(sessions, target.id, {
+					// A job, or a `!` command, started in that conversation and still running.
+					assertJobsIdle: (id) => {
+						if (workingHere(namzuHomePath(), id)) {
+							throw new Error('Stop this conversation’s background work first, then delete it.')
+						}
+					},
+				})
+				const without = (rows: readonly RecentConversation[]) =>
+					rows.filter((row) => row.id !== target.id)
+				setResumeList(without)
+				resumeSearch.changed(target.id)
+				setSelectedResume((index) => Math.max(0, index - 1))
+				setResumeNotice(`Deleted “${displayConversationTitle(target.title)}”.`)
+			} catch (err) {
+				// A refusal is a sentence of its own; a failure of the system is put in plain words.
+				setResumeNotice(
+					err instanceof Error && !('code' in err)
+						? `Not deleted. ${err.message}`
+						: explainFailure(err, 'Could not delete the conversation.'),
+				)
+			} finally {
+				resumeCommittedRef.current = false
+			}
+		},
+		[resumeSearch.changed, setSelectedResume],
+	)
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the list predates linting of .tsx files; changing it changes when this runs, so it is left as written.
 	const doUnarchive = useCallback(async () => {
@@ -13721,6 +14033,10 @@ function AppBody({
 	 * decision of the turn is made under the mode the person picked — through
 	 * the same `applyPermissionMode` Shift+Tab uses. Approving also writes the
 	 * plan into the transcript; "keep planning" with words leaves those words.
+	 *
+	 * The person may edit the plan file first. What is approved is always the
+	 * text on screen, and only while the file still holds it: the answer, the
+	 * row here, the model's result and the file then say the same thing.
 	 */
 	const askPlanApproval = useCallback(
 		(turnId: TurnId, request: PlanApprovalRequest, signal?: AbortSignal) =>
@@ -13731,7 +14047,11 @@ function AppBody({
 				}
 				closeLiveReply()
 				let answered = false
-				const finish = (answer: PlanApprovalAnswer) => {
+				let checking = false
+				let text = request.plan
+				let revision = 0
+				const token = ++planTokenRef.current
+				const settle = (answer: PlanApprovalAnswer) => {
 					if (answered) return
 					answered = true
 					signal?.removeEventListener('abort', onAbort)
@@ -13739,19 +14059,25 @@ function AppBody({
 					// App's; clearing the ref now would hand the same Esc to App as an
 					// interrupt of the turn this answer is for.
 					queueMicrotask(() => {
-						if (planPromptRef.current === entry) setPlanPrompt(null)
+						if (planPromptRef.current?.token === token) setPlanPrompt(null)
 					})
-					if (answer.kind === 'new-session') {
-						void startFreshConversation(true, { request, mode: answer.mode, turnId, signal }).then(
-							(started) => resolve(started ? answer : { kind: 'keep-planning', undecided: true }),
+					const decided = text === request.plan ? answer : { ...answer, plan: text }
+					if (decided.kind === 'new-session') {
+						void startFreshConversation(true, {
+							request: { ...request, plan: text },
+							mode: decided.mode,
+							turnId,
+							signal,
+						}).then((started) =>
+							resolve(started ? decided : { kind: 'keep-planning', undecided: true }),
 						)
 						return
 					}
-					if (answer.kind === 'approve') {
-						applyPermissionMode(answer.mode, false)
+					if (decided.kind === 'approve') {
+						applyPermissionMode(decided.mode, false)
 						pushMessage(
 							'system',
-							`Plan approved · ${permissionModeLabel(answer.mode)}`,
+							`Plan approved · ${permissionModeLabel(decided.mode)}`,
 							false,
 							'✓',
 							[
@@ -13759,26 +14085,82 @@ function AppBody({
 									? 'Saved as the plan'
 									: `Saved to ${request.planPath}`,
 								'',
-								...request.plan.trimEnd().split('\n'),
+								...text.trimEnd().split(/\r?\n/),
 							],
 						)
-					} else if (answer.feedback) {
+					} else if (decided.feedback) {
 						// The tool's own row already says the plan was not approved.
-						pushMessage('system', `Changes asked for · ${answer.feedback}`)
+						pushMessage('system', `Changes asked for · ${decided.feedback}`)
 					}
-					resolve(answer)
+					resolve(decided)
+				}
+				const finish = (answer: PlanApprovalAnswer) => {
+					// Refusing never waits.
+					if (answer.kind === 'keep-planning') {
+						settle(answer)
+						return
+					}
+					if (answered || checking) return
+					checking = true
+					void readPlan(request.planPath).then((latest) => {
+						checking = false
+						if (latest === text) settle(answer)
+						else if (latest === undefined) show(text, PLAN_GONE_NOTICE)
+						else show(latest, 'The plan file changed. Read it again before approving.')
+					})
+				}
+				const edit = (pressed: string) => {
+					if (answered || checking || externalEditorRequestRef.current) return
+					const before = text
+					void openExternalEditorNow('', pressed, request.planPath)
+						.catch((error: unknown) => {
+							const reason =
+								error instanceof Error && error.name === 'ExternalEditorError'
+									? `Cannot open your editor: ${error.message}.`
+									: explainFailure(error, 'Cannot open your editor.')
+							pushSystem(
+								'error',
+								`${reason} You can edit ${request.planPath} in any program, then approve.`,
+							)
+						})
+						.then(() => readPlan(request.planPath))
+						.then((latest) => {
+							if (answered) {
+								if (latest !== before)
+									pushMessage(
+										'system',
+										`The plan was closed while you were editing. Your text is in ${request.planPath}.`,
+									)
+								return
+							}
+							if (latest === undefined) show(before, PLAN_GONE_NOTICE)
+							else if (latest !== before)
+								show(latest, 'Edited. Approving uses the text shown here.')
+						})
 				}
 				// Auto mode is a row only where this session can enter it right now.
-				const shown: PlanApprovalRequest = {
+				const offered: PlanApprovalRequest = {
 					...request,
 					newSessionAvailable: Boolean(sessionsRef.current && conversationMaterializedRef.current),
 					newSessionBypassAvailable: request.bypassAvailable && hasAcknowledgedBypass(),
 					autoAvailable: session?.hasProvider === true && permissionAvailability().auto,
 				}
-				const entry = { request: shown, resolve: finish }
-				const onAbort = () => finish({ kind: 'keep-planning', undecided: true })
+				const show = (plan: string, notice?: string) => {
+					if (answered) return
+					text = plan
+					revision += 1
+					setPlanPrompt({
+						token,
+						request: { ...offered, plan },
+						resolve: finish,
+						edit,
+						revision,
+						...(notice ? { notice } : {}),
+					})
+				}
+				const onAbort = () => settle({ kind: 'keep-planning', undecided: true })
 				signal?.addEventListener('abort', onAbort, { once: true })
-				setPlanPrompt(entry)
+				show(text)
 				announceApproval()
 			}),
 		[
@@ -13786,12 +14168,15 @@ function AppBody({
 			startFreshConversation,
 			closeLiveReply,
 			pushMessage,
+			pushSystem,
+			openExternalEditorNow,
 			announceApproval,
 			setPlanPrompt,
 			permissionAvailability,
 			session,
 		],
 	)
+	askPlanApprovalRef.current = askPlanApproval
 	/**
 	 * The model proposed planning first and the person agreed (the question was
 	 * asked by the tool). The switch goes through the same path Shift+Tab uses,
@@ -17676,6 +18061,8 @@ function AppBody({
 				abortRef.current !== null ||
 				hasUnsettledTurn() ||
 				permissionResolveRef.current !== null ||
+				toolChangesRef.current > 0 ||
+				resumeWaitingRef.current > 0 ||
 				compactingRef.current ||
 				Boolean(pendingModelSwitchRef.current) ||
 				// Messages held by a pause are not ahead of it in any useful sense:
@@ -17717,6 +18104,8 @@ function AppBody({
 				const generation = conversationGenRef.current
 				const startedIn = scopeRef.current?.sessionId
 				shellRunRef.current = stopper
+				// Its output is owed to this conversation until it ends.
+				const stopSaying = startedIn ? holdWorking(namzuHomePath(), startedIn) : undefined
 				shellCommandRef.current = escaped
 				shellFromRef.current = { owner: startedIn, generation }
 				setShellRunning(true)
@@ -17740,6 +18129,7 @@ function AppBody({
 					},
 				})
 				void Promise.all([ran, published]).then(([result]) => {
+					stopSaying?.()
 					clearTimeout(paint)
 					if (shellRunRef.current === stopper) shellRunRef.current = null
 					setShellRunning(false)
@@ -17880,6 +18270,22 @@ function AppBody({
 					slashWhileReplyRef.current = false
 				})
 			}
+			// `/status` says the limits of the subscription in use: at once when they were just
+			// read, else in a line that follows, so the panel itself never waits for a vendor.
+			// A command the model runs is given no account readings.
+			const limitsProvider =
+				operatorText &&
+				commandCaptureRef.current === null &&
+				/^\/status(?:\s+details)?\s*$/i.test(dispatch.trim())
+					? session?.providerId
+					: undefined
+			const limitsKnown = limitsProvider ? terminalLimits.recent(limitsProvider) : undefined
+			const limitsFollow = !limitsKnown && terminalLimits.signedIn(limitsProvider)
+			const limitRows: [string, string][] | undefined = limitsKnown
+				? usageRows(limitsKnown)
+				: limitsFollow
+					? [['Limits', 'Reading them; they follow below.']]
+					: undefined
 			if (operatorText && /^\/cost(?:\s+(?:details|all))?\s*$/i.test(dispatch.trim())) {
 				const generation = conversationGenRef.current
 				const id = scopeRef.current?.sessionId
@@ -17897,7 +18303,9 @@ function AppBody({
 				tipHistory?.recordUse('cost')
 				return
 			}
-			const slash = operatorText ? runSlash(dispatch, slashCtx, hostCommands) : null
+			const slash = operatorText
+				? runSlash(dispatch, limitRows ? { ...slashCtx, limitRows } : slashCtx, hostCommands)
+				: null
 			if (slash) {
 				const commandName = /^\/([\w-]+)/u.exec(dispatch.trim())?.[1]
 				// The second pass of a line whose expansion hooks have answered is
@@ -17929,6 +18337,7 @@ function AppBody({
 								},
 							])
 						} else pushMessage(slash.role, slash.content, false, '⎿')
+						if (limitsFollow) showUsageLimits(limitsProvider)
 						return
 					case 'command-picker': {
 						if (slash.commands.length === 0) {
@@ -18185,6 +18594,11 @@ function AppBody({
 							)
 						return
 					}
+					case 'usage-limits': {
+						pushMessage('system', dispatch.trim(), false, '›', undefined, tokenColor('accent.user'))
+						showUsageLimits(session?.providerId, 'all')
+						return
+					}
 					case 'doctor': {
 						void runDoctorInSession()
 						return
@@ -18335,9 +18749,8 @@ function AppBody({
 							return
 						}
 						const generation = conversationGenRef.current
-						void (async () => {
-							// After a restart nothing has opened the saved threads yet.
-							await session
+						const open = () =>
+							session
 								?.openThreads?.({
 									permissionMode: permissionModeRef.current,
 									currentPermissionMode: () => permissionModeRef.current,
@@ -18350,6 +18763,13 @@ function AppBody({
 									},
 								})
 								.catch(() => false)
+						// Stopping or holding a thread must not be preceded by starting it, so those act on
+						// the saved threads first and open them after.
+						const first = asked.kind === 'stop' || asked.kind === 'pause'
+						void (async () => {
+							// After a restart nothing has opened the saved threads yet.
+							if (first) session?.threadsWithoutConversation?.()
+							else await open()
 							const controller = threadsControllerFor(project.id)
 							if (!controller) {
 								pushMessage(
@@ -18365,6 +18785,7 @@ function AppBody({
 									? `${thread.name}: ${{ stop: 'stopped', pause: 'paused', resume: 'carrying on', restart: 'starting over' }[asked.kind]}.`
 									: answer.error,
 							)
+							if (first) await open()
 						})()
 						return
 					}
@@ -19288,6 +19709,11 @@ function AppBody({
 							})
 						return
 					}
+					case 'mcp-control': {
+						pushMessage('system', dispatch.trim(), false, '›', undefined, tokenColor('accent.user'))
+						controlToolServers(slash.verb, slash.target)
+						return
+					}
 					case 'mcp-person': {
 						if (mcpCommandInFlightRef.current || state !== 'idle' || abortRef.current) {
 							pushMessage(
@@ -19671,10 +20097,38 @@ function AppBody({
 						return
 					}
 					case 'diff': {
-						// Fire-and-forget, like its neighbours: a git invocation is not
-						// something to block a keystroke on.
-						void (async () => {
-							const { summary, detail, diff } = renderWorkspaceDiff(await workspaceDiff(ctx.cwd))
+						const { source } = slash
+						const load = async (from: DiffSource) => {
+							if (from !== 'turn') {
+								const { workspaceDiff } = await import('./workspace-diff.js')
+								return workspaceDiff(ctxRef.current.cwd)
+							}
+							const { readLatestTurnId, turnChanges } = await import('./turn-changes.js')
+							return turnChanges(session?.checkpoints, async () => {
+								const sessions = sessionsRef.current
+								const id = scopeRef.current?.sessionId
+								if (!sessions || !id || !conversationMaterializedRef.current) return undefined
+								return readLatestTurnId(conversationLogPath(sessions, id), id)
+							})
+						}
+						// A command the model ran prints; the person's opens the screen.
+						const printed = commandCaptureRef.current !== null
+						const generation = conversationGenRef.current
+						// Not awaited by the key press: a git invocation is not something to block it on.
+						const shown = (async () => {
+							const set = await load(source)
+							if (generation !== conversationGenRef.current) return
+							const nothing =
+								set.kind === 'unavailable' || (set.files.length === 0 && set.problems.length === 0)
+							// Nothing to scroll, so one line says it; a pending question keeps the screen.
+							if (!printed && !nothing) {
+								const { DiffScreen: Screen } = await import('./DiffScreen.js')
+								if (generation !== conversationGenRef.current) return
+								setDiffScreen({ source, set, load, Screen })
+								return
+							}
+							const { renderChanges } = await import('./workspace-diff.js')
+							const { summary, detail, diff } = renderChanges(set)
 							// Through the one row writer, so a long diff is numbered and Ctrl+O opens it.
 							pushMessage(
 								'system',
@@ -19690,6 +20144,7 @@ function AppBody({
 								diff,
 							)
 						})()
+						if (printed) hostCommandSettledRef.current = shown
 						return
 					}
 					case 'compact': {
@@ -20297,7 +20752,7 @@ function AppBody({
 			textPrompt !== null ||
 			choicePicker !== null ||
 			phase !== 'ready' ||
-			transcriptScreen,
+			readingScreen,
 		session,
 		sendNotification: sendTerminalNotification,
 	}
@@ -20785,7 +21240,11 @@ function AppBody({
 		turnRunning: Boolean(abortRef.current),
 		unsettledTurn: hasUnsettledTurn(),
 		pendingModelSwitch: Boolean(pendingModelSwitchRef.current),
-		conversationMutation: Boolean(conversationMutationRef.current) || resumeOpeningRef.current,
+		conversationMutation:
+			Boolean(conversationMutationRef.current) ||
+			resumeOpeningRef.current ||
+			toolChangesRef.current > 0 ||
+			resumeWaitingRef.current > 0,
 		exporting: Boolean(exportingRef.current),
 		compacting: Boolean(compactingRef.current),
 		textPrompt: Boolean(textPromptRef.current),
@@ -21626,7 +22085,7 @@ function AppBody({
 	const sideChatActive =
 		sideChat !== null &&
 		phase === 'ready' &&
-		!transcriptScreen &&
+		!readingScreen &&
 		!fullscreenSearching &&
 		!scrollOpen &&
 		jobSurface === null &&
@@ -21646,7 +22105,7 @@ function AppBody({
 			lastKeyAtRef.current = Date.now()
 			terminalFocus.noteInput()
 			if (sideChatActive) return
-			if (transcriptScreen || (scrollOpen && permission === null)) return
+			if (readingScreen || (scrollOpen && permission === null)) return
 			// The fullscreen search line owns typed keys; only Esc (closes it) and
 			// Ctrl+C (interrupt) stay the App's.
 			if (fullscreenSearching && !key.escape && !isAction('app:interrupt', input, key)) return
@@ -21750,6 +22209,29 @@ function AppBody({
 						const next = editLine(resumeRenaming, { ...key, input })
 						if (next !== null) setResumeRenaming(next)
 					}
+					return
+				}
+				// The key after ctrl+x answers it: ctrl+x again deletes, anything else keeps.
+				const deleting = resumeDeletingRef.current
+				if (deleting !== null) {
+					setResumeDeleting(null)
+					const target = resumeList[selectedResumeRef.current]
+					if (key.ctrl && input === 'x' && target?.id === deleting) void deleteResumeRow(target)
+					return
+				}
+				if (key.ctrl && input === 'x') {
+					const target = resumeList[selectedResumeRef.current]
+					if (!target) return
+					if (target.folder !== undefined) {
+						setResumeNotice('Open Namzu in that folder to delete its conversation.')
+						return
+					}
+					if (palDefinitionRef.current) {
+						setResumeNotice('A Pal conversation cannot be deleted here.')
+						return
+					}
+					setResumeNotice(undefined)
+					setResumeDeleting(target.id)
 					return
 				}
 				if (phase === 'resume' && key.ctrl && input === 'a') {
@@ -23282,7 +23764,7 @@ function AppBody({
 	const viewingAgent = childComposerAvailable ? selectedSubagent : undefined
 	viewingAgentRef.current = viewingAgent?.viewId ?? null
 	const lifecycleOwnsViewport =
-		transcriptScreen ||
+		readingScreen ||
 		scrollOpen ||
 		jobSurface !== null ||
 		scheduleReviewPrompt !== null ||
@@ -23299,7 +23781,7 @@ function AppBody({
 	const conversationStaysUnderPane =
 		fullscreenOn &&
 		phase === 'ready' &&
-		!transcriptScreen &&
+		!readingScreen &&
 		!scrollOpen &&
 		scheduleReviewPrompt === null &&
 		(jobSurface !== null || (agentSurface !== null && agentSurface.kind === 'cockpit'))
@@ -23458,7 +23940,7 @@ function AppBody({
 		phase !== 'edit' &&
 		phase !== 'picker'
 	const childSurfaceOpen =
-		(agentSurface !== null && viewingAgent === undefined) || transcriptScreen || jobSurface !== null
+		(agentSurface !== null && viewingAgent === undefined) || readingScreen || jobSurface !== null
 	const replyRunningNow =
 		(!compacting &&
 			(state === 'thinking' || state === 'tool' || pendingModelSwitchRef.current !== null)) ||
@@ -23477,7 +23959,7 @@ function AppBody({
 		choicePicker === null &&
 		copyPicker === null &&
 		agentSurface?.kind === 'cockpit' &&
-		!transcriptScreen &&
+		!readingScreen &&
 		jobSurface === null
 	// The conversation keeps its top rows; the detail is the rest of the screen (less the extension row).
 	const detailRows = workflowDetailHeight(terminal.rows - (extensionMarks.length > 0 ? 1 : 0))
@@ -23593,8 +24075,8 @@ function AppBody({
 							columns={Math.max(4, terminal.columns - SCREEN_MARGIN)}
 							maxRows={Math.max(3, terminal.rows - 1)}
 							hidden={lifecycleOwnsViewport && !conversationStaysUnderPane}
-							inert={transcriptScreen}
-							yielded={transcriptScreen}
+							inert={readingScreen}
+							yielded={readingScreen}
 							keysActive={
 								phase === 'ready' &&
 								permission === null &&
@@ -23712,6 +24194,12 @@ function AppBody({
 							scope={resumeScope}
 							renaming={resumeRenaming}
 							{...(resumeNotice !== undefined ? { notice: resumeNotice } : {})}
+							matches={resumeMatchLines}
+							{...(resumeSearch.status !== undefined ? { searching: resumeSearch.status } : {})}
+							pending={resumeSearch.pending}
+							confirmingDelete={
+								resumeDeleting !== null && resumeList[selectedResume]?.id === resumeDeleting
+							}
 						/>
 					) : phase === 'edit' ? (
 						rewind ? (
@@ -23761,7 +24249,7 @@ function AppBody({
 						    depend on an estimate of rows Ink has already rendered. */}
 							{shellShown &&
 							agentSurface === null &&
-							!transcriptScreen &&
+							!readingScreen &&
 							!scrollOpen &&
 							jobSurface === null &&
 							scheduleReviewPrompt === null ? (
@@ -23780,7 +24268,7 @@ function AppBody({
 								/>
 							) : null}
 							{agentSurface === null &&
-							!transcriptScreen &&
+							!readingScreen &&
 							!scrollOpen &&
 							jobSurface === null &&
 							scheduleReviewPrompt === null ? (
@@ -23825,7 +24313,7 @@ function AppBody({
 								/>
 							) : null}
 							{agentSurface === null &&
-							!transcriptScreen &&
+							!readingScreen &&
 							!scrollOpen &&
 							jobSurface === null &&
 							permission === null &&
@@ -23840,7 +24328,7 @@ function AppBody({
 						    A sibling of the activity rows, not a mode: the composer
 						    below stays mounted and usable while it is up. */}
 							{agentSurface === null &&
-							!transcriptScreen &&
+							!readingScreen &&
 							!scrollOpen &&
 							jobSurface === null &&
 							permission === null &&
@@ -23854,7 +24342,7 @@ function AppBody({
 						    trigger. The composer now stays mounted and draws
 						    nothing while the prompt is up, so its state survives a
 						    decision it had nothing to do with. */}
-							{permission && !transcriptScreen ? (
+							{permission && !readingScreen ? (
 								<PermissionOverlay
 									toolCalls={permission.toolCalls}
 									review={permission.review}
@@ -23893,7 +24381,7 @@ function AppBody({
 							{saveSkillPrompt &&
 							permission === null &&
 							scheduleReviewPrompt === null &&
-							!transcriptScreen ? (
+							!readingScreen ? (
 								<SaveSkillOverlay
 									key={saveSkillPrompt.request.markdown}
 									request={saveSkillPrompt.request}
@@ -23906,10 +24394,14 @@ function AppBody({
 							{planPrompt &&
 							permission === null &&
 							scheduleReviewPrompt === null &&
-							!transcriptScreen ? (
+							!readingScreen ? (
 								<PlanApprovalOverlay
-									key={planPrompt.request.plan}
+									key={planPrompt.token}
 									request={planPrompt.request}
+									revision={planPrompt.revision}
+									{...(planPrompt.notice ? { notice: planPrompt.notice } : {})}
+									onEdit={planPrompt.edit}
+									editing={externalEditorRequest !== null}
 									columns={Math.max(1, (terminal.columns ?? 80) - SCREEN_MARGIN)}
 									rows={terminal.rows}
 									onAnswer={planPrompt.resolve}
@@ -23919,7 +24411,7 @@ function AppBody({
 							{questionDialog &&
 							permission === null &&
 							scheduleReviewPrompt === null &&
-							!transcriptScreen ? (
+							!readingScreen ? (
 								<QuestionDialog
 									key={questionDialog.token}
 									question={questionDialog.question}
@@ -23927,7 +24419,7 @@ function AppBody({
 									onAnswer={finishQuestionDialog}
 								/>
 							) : null}
-							{scheduleReviewPrompt && permission === null && !transcriptScreen ? (
+							{scheduleReviewPrompt && permission === null && !readingScreen ? (
 								<ScheduleReviewOverlay
 									key={scheduleReviewPrompt.token}
 									request={scheduleReviewPrompt.request}
@@ -24168,7 +24660,7 @@ function AppBody({
 										reasoningEffortLevels={session?.reasoningEffortLevels}
 										onCycleMode={cyclePermissionMode}
 										disabled={
-											transcriptScreen ||
+											readingScreen ||
 											fullscreenSearching ||
 											scrollOpen ||
 											jobSurface !== null ||
@@ -24278,6 +24770,7 @@ function AppBody({
 										railFocused={railFocus !== null}
 										userCommands={userCommands}
 										slashServers={session?.mcpConnected.map(({ name }) => name) ?? []}
+										toolServerNames={toolServerNames}
 										scheduleJobNames={() => scheduleRef.current?.jobNames() ?? []}
 										loadModelArguments={loadModelArguments}
 										builtins={listedCommands(hostCommands, slashCtx).map((command) => ({
@@ -24307,7 +24800,7 @@ function AppBody({
 				    does nothing before the folder is trusted. */}
 					{phase === 'trust' ||
 					phase === 'review' ||
-					transcriptScreen ||
+					readingScreen ||
 					workflowDetailOpen ||
 					!showComposerSurface ||
 					statusLineText === undefined ? null : (
@@ -24322,7 +24815,7 @@ function AppBody({
 				    its box was a stale row from the composer it replaced. */}
 					{phase === 'trust' ||
 					phase === 'review' ||
-					transcriptScreen ||
+					readingScreen ||
 					workflowDetailOpen ||
 					(dialogShowing && !exitHint && !noticeIsImmediate) ? null : (
 						<StatusBar
@@ -24388,7 +24881,7 @@ function AppBody({
 					{showComposerSurface &&
 					permission === null &&
 					agentSurface === null &&
-					!transcriptScreen &&
+					!readingScreen &&
 					!scrollOpen &&
 					jobSurface === null &&
 					scheduleReviewPrompt === null ? (
@@ -24396,7 +24889,7 @@ function AppBody({
 					) : null}
 					{showComposerSurface &&
 					(agentSurface === null || viewingAgent !== undefined) &&
-					!transcriptScreen &&
+					!readingScreen &&
 					!scrollOpen &&
 					jobSurface === null &&
 					scheduleReviewPrompt === null &&
@@ -24515,6 +25008,23 @@ function AppBody({
 							onClose={() => setTranscriptScreen(false)}
 						/>
 					) : null}
+					{diffScreen && !transcriptScreen ? (
+						<diffScreen.Screen
+							initial={diffScreen.source}
+							initialSet={diffScreen.set}
+							load={diffScreen.load}
+							rows={terminal.rows}
+							columns={Math.max(10, terminal.columns - SCREEN_MARGIN)}
+							dialogWaiting={
+								permission !== null ||
+								saveSkillPrompt !== null ||
+								planPrompt !== null ||
+								questionDialog !== null ||
+								scheduleReviewPrompt !== null
+							}
+							onClose={() => setDiffScreen(null)}
+						/>
+					) : null}
 					{jobSurface && permission === null && scheduleReviewPrompt === null ? (
 						<BackgroundJobsPanel
 							entries={listedBackgroundRows(
@@ -24552,6 +25062,9 @@ function AppBody({
  * system dot marks a note between turns, and this is not one.
  */
 const STARTUP_STOP_GLYPH = ' '
+const ACCOUNT_CHANGED_WHILE_READING =
+	'The account changed while the usage limits were being read. Run /usage again.'
+
 const ACCOUNT_REMOVED_NOTICE =
 	'The account this conversation used was removed. It continues on your usual sign-in.'
 

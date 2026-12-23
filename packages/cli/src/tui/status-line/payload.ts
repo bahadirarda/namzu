@@ -6,13 +6,15 @@
  * fact; a script must read every field except `session_id`, `cwd`, `model`,
  * `workspace` and `version` as possibly absent. What is never sent, because
  * Namzu has no data for it: `output_style`, `fast_mode`, `thinking`,
- * `vim`, `rate_limits`, `prompt_cache`, `remote`, `worktree`,
+ * `vim`, `prompt_cache`, `remote`, `worktree`,
  * `transcript_path`, `cost.total_api_duration_ms` and the line counters.
+ * `rate_limits` is sent for a subscription whose windows have been read.
  */
 
 import { permissionModeName } from '../../permissions/mode.js'
 import type { PermissionMode } from '../../permissions/mode.js'
 import type { PrFooterState } from '../pr-status.js'
+import type { StatusLineWindow } from '../usage-limits.js'
 
 export interface StatusLinePayloadInput {
 	readonly sessionId: string | undefined
@@ -38,6 +40,10 @@ export interface StatusLinePayloadInput {
 	readonly now: number
 	/** Tokens in the context now and the model's window; absent before the first answer. */
 	readonly context?: { readonly tokens: number; readonly windowTokens: number } | undefined
+	/** The five-hour and weekly windows of the subscription in use, where they are known. */
+	readonly rateLimits?:
+		| { readonly five_hour?: StatusLineWindow; readonly seven_day?: StatusLineWindow }
+		| undefined
 }
 
 /** The review words sent; `merged` has no counterpart among them, so none is sent. */
@@ -90,6 +96,7 @@ export function buildStatusLinePayload(input: StatusLinePayloadInput): Record<st
 		...(context ? { exceeds_200k_tokens: context.tokens > 200_000 } : {}),
 		...(input.effort ? { effort: { level: input.effort } } : {}),
 		...(input.agentName ? { agent: { name: input.agentName } } : {}),
+		...(input.rateLimits ? { rate_limits: input.rateLimits } : {}),
 		...(pr
 			? {
 					pr: {

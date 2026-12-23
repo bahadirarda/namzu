@@ -23,16 +23,24 @@ export type PlanApprovalAnswer =
 	| {
 			readonly kind: 'approve'
 			readonly mode: PermissionMode
-			/** The text approved when the host refreshed a changed plan. */
+			/**
+			 * The text approved, as the plan file holds it, where the host showed a
+			 * later text than the request's: the person edited it, or it changed.
+			 */
 			readonly plan?: string
 			readonly feedback?: string
 	  }
-	| { readonly kind: 'new-session'; readonly mode: PermissionMode }
+	| {
+			readonly kind: 'new-session'
+			readonly mode: PermissionMode
+			/** The text approved, as for `approve`. */
+			readonly plan?: string
+	  }
 	/** Stay in plan mode; `feedback` is what to change, absent when the person only backed out. */
 	| {
 			readonly kind: 'keep-planning'
 			readonly feedback?: string
-			/** The text they were shown when the host refreshed a changed plan. */
+			/** The text they were shown, where it is later than the request's. */
 			readonly plan?: string
 			/** Nobody decided: the dialog went away by itself, so nothing is recorded as their answer. */
 			readonly undecided?: true

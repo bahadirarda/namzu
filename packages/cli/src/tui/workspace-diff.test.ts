@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../__fixtures__/temp-dir.js'
-import { parsePatch, renderWorkspaceDiff, workspaceDiff } from './workspace-diff.js'
+import { type ChangeSet, parsePatch, renderChanges, workspaceDiff } from './workspace-diff.js'
 
 /**
  * `/diff` answers "what is uncommitted here", and the thing it must never do is
@@ -54,35 +54,45 @@ function repo({ commit = true, globalConfig = '', objectFormat = 'sha1' } = {}):
 	return dir
 }
 
+/** The answer of a folder git can read. */
+async function changes(dir: string): Promise<Extract<ChangeSet, { kind: 'changes' }>> {
+	const set = await workspaceDiff(dir)
+	if (set.kind !== 'changes') throw new Error(set.reason)
+	return set
+}
+
+/** A set as git would answer it, for what no real repository makes on demand. */
+function changeSet(files: Extract<ChangeSet, { kind: 'changes' }>['files']): ChangeSet {
+	return { kind: 'changes', files, problems: [], notes: [], empty: 'clean' }
+}
+
 describe('workspaceDiff', () => {
-	it('returns null outside a repository, so the caller can say "cannot tell"', async () => {
+	it('says it is unavailable outside a repository, so the caller can say "cannot tell"', async () => {
 		// The load-bearing one. An empty result here would render as "working
 		// tree clean", which is a claim about a repository that does not exist.
 		const plain = mkdtempSync(join(tmpdir(), 'namzu-not-a-repo-'))
 		dirs.push(plain)
-		expect(await workspaceDiff(plain)).toBeNull()
+		expect(await workspaceDiff(plain)).toMatchObject({ kind: 'unavailable' })
 	})
 
 	it('reports a modified tracked file', async () => {
 		const dir = repo()
 		writeFileSync(join(dir, 'kept.txt'), 'changed\n')
 
-		const diff = await workspaceDiff(dir)
-		expect(diff).not.toBeNull()
-		expect(diff?.stat).toContain('kept.txt')
-		expect(diff?.patch).toContain('-original')
-		expect(diff?.patch).toContain('+changed')
+		const diff = await changes(dir)
+		expect(diff.files).toMatchObject([
+			{ path: 'kept.txt', hunks: [{ lines: ['-original', '+changed'] }] },
+		])
 	})
 
 	it('lists an untracked file, which no diff would show', async () => {
 		const dir = repo()
 		writeFileSync(join(dir, 'brand-new.txt'), 'hello\n')
 
-		const diff = await workspaceDiff(dir)
-		expect(diff?.untracked).toEqual(['brand-new.txt'])
-		// And the patch genuinely does not mention it — which is the reason the
-		// field exists rather than a quirk of this assertion.
-		expect(diff?.patch).not.toContain('brand-new.txt')
+		const diff = await changes(dir)
+		expect(diff.files).toMatchObject([
+			{ path: 'brand-new.txt', untracked: true, hunks: [{ lines: ['+hello'] }] },
+		])
 	})
 
 	it('renders non-ASCII names and keeps their hunks separate', async () => {
@@ -95,10 +105,11 @@ describe('workspaceDiff', () => {
 		writeFileSync(join(dir, 'çalışma notları.md'), 'yeni satır\nikinci yeni\n')
 		writeFileSync(join(dir, 'görev listesi.txt'), 'untracked\n')
 
-		const { summary, diff } = renderWorkspaceDiff(await workspaceDiff(dir))
+		const { summary, diff } = renderChanges(await workspaceDiff(dir))
 		expect(diff?.files?.map((file) => file.heading)).toEqual([
 			'kept.txt +1 −1',
 			'çalışma notları.md +2 −1',
+			'görev listesi.txt +1 · new, not tracked',
 		])
 		expect(summary).toContain('çalışma notları.md')
 		expect(summary).toContain('görev listesi.txt')
@@ -111,7 +122,7 @@ describe('workspaceDiff', () => {
 	])('keeps the patch with %s', async (_setting, globalConfig) => {
 		const dir = repo({ globalConfig })
 		writeFileSync(join(dir, 'kept.txt'), 'changed\n')
-		const { detail } = renderWorkspaceDiff(await workspaceDiff(dir))
+		const { detail } = renderChanges(await workspaceDiff(dir))
 		expect(detail).toEqual(['kept.txt +1 −1', ' 1 -original', ' 1 +changed'])
 	})
 
@@ -124,11 +135,10 @@ describe('workspaceDiff', () => {
 			writeFileSync(join(dir, 'a.txt'), 'edited after staging\n')
 			writeFileSync(join(dir, 'b.txt'), 'untracked\n')
 
-			const diff = await workspaceDiff(dir)
-			expect(diff?.stat).toContain('a.txt')
-			expect(diff?.untracked).toEqual(['b.txt'])
-			expect(renderWorkspaceDiff(diff).diff?.files).toMatchObject([
-				{ heading: 'a.txt +1', hunks: [{ newStart: 1, lines: ['+edited after staging'] }] },
+			const diff = await changes(dir)
+			expect(diff.files).toMatchObject([
+				{ path: 'a.txt', added: 1, hunks: [{ newStart: 1, lines: ['+edited after staging'] }] },
+				{ path: 'b.txt', untracked: true },
 			])
 		},
 	)
@@ -143,30 +153,33 @@ describe('workspaceDiff', () => {
 			writeFileSync(join(dir, 'new-at-root.txt'), 'new\n')
 			writeFileSync(join(sub, 'görev listesi.txt'), 'new\n')
 
-			const diff = await workspaceDiff(sub)
-			expect(diff?.stat).toContain('kept.txt')
-			expect(diff?.untracked).toEqual(['new-at-root.txt', 'sub/görev listesi.txt'])
+			const diff = await changes(sub)
+			expect(diff.files.map((file) => file.path)).toEqual([
+				'kept.txt',
+				'new-at-root.txt',
+				'sub/görev listesi.txt',
+			])
 		},
 	)
 
-	it('is empty on both axes for a clean tree', async () => {
-		const diff = await workspaceDiff(repo())
-		expect(diff?.stat).toBe('')
-		expect(diff?.untracked).toEqual([])
+	it('has no file and no problem for a clean tree', async () => {
+		const diff = await changes(repo())
+		expect(diff.files).toEqual([])
+		expect(diff.problems).toEqual([])
 	})
 })
 
-describe('renderWorkspaceDiff', () => {
+describe('renderChanges', () => {
 	it('says it cannot tell, rather than showing an empty diff', async () => {
 		const plain = mkdtempSync(join(tmpdir(), 'namzu-not-a-repo-'))
 		dirs.push(plain)
-		const { summary } = renderWorkspaceDiff(await workspaceDiff(plain))
+		const { summary } = renderChanges(await workspaceDiff(plain))
 		expect(summary).toMatch(/Cannot read a diff/)
 		expect(summary).not.toMatch(/clean/)
 	})
 
 	it('says the tree is clean when it is', async () => {
-		const { summary, detail } = renderWorkspaceDiff(await workspaceDiff(repo()))
+		const { summary, detail } = renderChanges(await workspaceDiff(repo()))
 		expect(summary).toMatch(/clean/)
 		expect(detail).toEqual([])
 	})
@@ -177,14 +190,14 @@ describe('renderWorkspaceDiff', () => {
 		// command can cause and cannot detect.
 		const dir = repo()
 		writeFileSync(join(dir, 'kept.txt'), 'changed\n')
-		const { summary } = renderWorkspaceDiff(await workspaceDiff(dir))
+		const { summary } = renderChanges(await workspaceDiff(dir))
 		expect(summary).toMatch(/not only what the agent changed/)
 	})
 
 	it('puts the patch in the collapsible body, not the summary line', async () => {
 		const dir = repo()
 		writeFileSync(join(dir, 'kept.txt'), 'changed\n')
-		const { summary, detail } = renderWorkspaceDiff(await workspaceDiff(dir))
+		const { summary, detail } = renderChanges(await workspaceDiff(dir))
 		expect(detail.join('\n')).toContain('+changed')
 		expect(summary).not.toContain('+ changed')
 	})
@@ -192,20 +205,25 @@ describe('renderWorkspaceDiff', () => {
 	it('names untracked files in the summary, where they cannot be missed', async () => {
 		const dir = repo()
 		writeFileSync(join(dir, 'brand-new.txt'), 'hello\n')
-		const { summary } = renderWorkspaceDiff(await workspaceDiff(dir))
+		const { summary } = renderChanges(await workspaceDiff(dir))
 		expect(summary).toContain('brand-new.txt')
-		expect(summary).toMatch(/Untracked/)
+		expect(summary).toMatch(/not tracked/)
 	})
 
-	it('says when the patch was truncated rather than ending mid-hunk', async () => {
-		const diff = {
-			stat: ' f | 1 +',
-			patch: 'a'.repeat(100),
-			truncated: true,
-			untracked: [],
-		}
-		const { detail } = renderWorkspaceDiff(diff)
-		expect(detail.join('\n')).toMatch(/truncated/)
+	it('says when not all of the change is printed rather than ending mid-hunk', () => {
+		const { detail } = renderChanges(
+			changeSet([
+				{
+					path: 'f',
+					added: 1,
+					removed: 0,
+					tags: [],
+					hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: ['+a'] }],
+					notice: 'More lines of this file are not shown here.',
+				},
+			]),
+		)
+		expect(detail.join('\n')).toMatch(/not all of the change/)
 	})
 })
 
@@ -228,21 +246,16 @@ describe('the patch as rows', () => {
 		])
 	})
 
-	it('shows the raw patch when the file headers cannot be parsed', () => {
+	it('takes no lines from a file header it cannot parse', () => {
+		// The file is still listed from git's own list, and says its lines were not read.
 		const patch = 'diff --git file.txt file.txt\n@@ -1 +1 @@\n-old\n+new\n'
-		const { detail } = renderWorkspaceDiff({
-			stat: 'file.txt | 2 +-',
-			patch,
-			truncated: false,
-			untracked: [],
-		})
-		expect(detail).toEqual(patch.trimEnd().split('\n'))
+		expect(parsePatch(patch)).toEqual([])
 	})
 
 	it('groups the body per file under a plain header with its counts', async () => {
 		const dir = repo()
 		writeFileSync(join(dir, 'kept.txt'), 'changed\nmore\n')
-		const { detail, diff } = renderWorkspaceDiff(await workspaceDiff(dir))
+		const { detail, diff } = renderChanges(await workspaceDiff(dir))
 		expect(detail).toEqual(['kept.txt +2 −1', ' 1 -original', ' 1 +changed', ' 2 +more'])
 		expect(detail.join('\n')).not.toMatch(/diff --git|^@@|^---|^\+\+\+/mu)
 		expect(diff).toMatchObject({ mode: 'hunks', preview: 40 })
@@ -263,10 +276,21 @@ describe('the patch as rows', () => {
 			' keep',
 			'-old2',
 			'+new2',
+			'diff --git a/b.txt b/b.txt',
+			'@@ -1 +1 @@',
+			'-x',
+			'+y',
 			'diff --git a/b.png b/b.png',
 			'Binary files a/b.png and b/b.png differ',
 		].join('\n')
-		const { detail } = renderWorkspaceDiff({ stat: ' x', patch, truncated: false, untracked: [] })
+		const files = parsePatch(patch).map((file) => ({
+			path: file.path,
+			added: file.added,
+			removed: file.removed,
+			tags: file.binary ? ['binary'] : [],
+			hunks: file.hunks,
+		}))
+		const { summary, detail } = renderChanges(changeSet(files))
 		expect(detail).toEqual([
 			'a.txt +2 −2',
 			' 1  keep',
@@ -277,7 +301,11 @@ describe('the patch as rows', () => {
 			' 41 -old2',
 			' 41 +new2',
 			'',
-			'b.png · binary file',
+			'b.txt +1 −1',
+			' 1 -x',
+			' 1 +y',
 		])
+		// A file with no lines to draw is named in the summary.
+		expect(summary).toContain('b.png · binary')
 	})
 })
