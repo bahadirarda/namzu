@@ -567,9 +567,30 @@ async function execPrint(
 			? headlessBrowser(ctx.config, permissions.rules, sessions?.root)
 			: undefined
 	for (const message of browserRun?.diagnostics ?? []) ctx.formatter.error({ message })
+	// `--wait-for-provider` is one budget: the wait for a connection inside a turn
+	// and the waits between a paused turn and its resume both spend it.
+	const waitBudgetMs = flags.waitForProviderMs ?? ctx.config.limits?.waitForProviderMs ?? 0
+	let waitedMs = 0
+	let waitingForNetwork = false
+	const waitLeft = () =>
+		waitBudgetMs > waitedMs
+			? { ...TERMINAL_CONNECTION_WAIT, maxElapsedMs: waitBudgetMs - waitedMs }
+			: undefined
+	const connectionWait = () => {
+		const wait = waitLeft()
+		return wait ? { connectionWait: wait } : {}
+	}
+	// Once per outage, on stderr: a caller reading the answer is not disturbed.
+	const sayWaiting = (): void => {
+		if (!waitingForNetwork)
+			ctx.formatter.info('Cannot reach the provider: waiting for the network.')
+		waitingForNetwork = true
+	}
 	const buildStartedAt = startupNow()
 	const session = await createAgentSession(prefs, probe.detected, {
 		cwd,
+		// A delegated agent waits too, for at most what is left of the budget when it starts.
+		delegatedConnectionWait: waitLeft,
 		...(structuredOutput ? { structuredOutput } : {}),
 		...(sessions
 			? {
@@ -860,10 +881,7 @@ async function execPrint(
 		for await (const event of stream) {
 			if (event.kind === 'provider-wait' && event.waiting) {
 				waitedMs += event.delayMs
-				// Once per outage, on stderr: a caller reading the answer is not disturbed.
-				if (!waitingForNetwork)
-					ctx.formatter.info('Cannot reach the provider: waiting for the network.')
-				waitingForNetwork = true
+				sayWaiting()
 				continue
 			}
 			waitingForNetwork = false
@@ -992,6 +1010,12 @@ async function execPrint(
 	// The settled conversation, for the turns that follow the first: a workflow
 	// the model started is reported on in a turn of its own.
 	let history: readonly Message[] | undefined
+	// A run blocked on an agent says that the agent waits, as it says it of itself.
+	if (waitBudgetMs > 0)
+		session.subagents?.subscribe(() => {
+			if (waitingForNetwork) return
+			if (session.subagents?.getSnapshot().some((agent) => agent.waiting)) sayWaiting()
+		})
 	const watch = watchWorkflows(session.workflows)
 	const monitorWatch = watchMonitors(session.monitors, {
 		ceilingMs: backgroundWaitCeilingMs(),
@@ -1047,20 +1071,6 @@ async function execPrint(
 			// Settings that cannot be read just now leave the run as it is.
 		}
 	}
-	// `--wait-for-provider` is one budget: the wait for a connection inside a turn
-	// and the waits between a paused turn and its resume both spend it.
-	const waitBudgetMs = flags.waitForProviderMs ?? ctx.config.limits?.waitForProviderMs ?? 0
-	let waitedMs = 0
-	let waitingForNetwork = false
-	const connectionWait = () =>
-		waitBudgetMs > waitedMs
-			? {
-					connectionWait: {
-						...TERMINAL_CONNECTION_WAIT,
-						maxElapsedMs: waitBudgetMs - waitedMs,
-					},
-				}
-			: {}
 	// Only the first turn carries words the person typed; the report turns after a
 	// workflow or monitor are written by Namzu and can never set a token target.
 	const startFirstTurn = () =>

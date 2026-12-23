@@ -76,6 +76,7 @@ import {
 	type PrepareStep,
 	type Project,
 	type ProjectInstructionContext,
+	type ProviderRetryConfig,
 	type ReasoningEffort,
 	type ResumeHandler,
 	type SandboxProvider,
@@ -143,6 +144,7 @@ import {
 import { askUserQuestionDescription } from '../../context/system-prompt.js'
 import { composeMemoryGuidance } from '../../memory/typed.js'
 import { EXIT_PLAN_MODE_TOOL_NAME } from '../../plan/approval.js'
+import { terminalProviderRetry } from '../../provider-retry.js'
 import { questionClosedByMessage } from '../../tui/message-closes-ask.js'
 import { changeDetectorFor } from '../outcome/change-detector.js'
 import { teammateIdle, teammateStart, teammateStop } from '../plugins/lifecycle-events.js'
@@ -631,6 +633,12 @@ export interface SubagentRuntimeOptions {
 	 * instead of the session's. `undefined`: the session's model.
 	 */
 	readonly resolveTurnModel?: (turnId: TurnId) => DelegatedModel | undefined
+	/**
+	 * How a delegated agent on this model retries a failed request, the wait for
+	 * the network included where the host asked for one. Absent: the terminal's
+	 * policy with counted tries.
+	 */
+	readonly childRetry?: (selection?: DelegatedModel) => Partial<ProviderRetryConfig>
 	readonly resolveModel?: (
 		request: { model: string; provider?: string; effort?: string },
 		signal: AbortSignal,
@@ -6669,6 +6677,9 @@ function buildDefinition(
 				pruneKeepLast: CLI_CHECKPOINT_RETENTION,
 				pruneKeepLastWhenCompleted: CLI_COMPLETED_TURN_CHECKPOINTS,
 				provider,
+				// Without this a child had the engine's few seconds of tries, and a reply
+				// cut after its first words was given up.
+				retry: opts.childRetry?.(selection) ?? terminalProviderRetry(true),
 				...(pluginManager ? { pluginManager } : {}),
 				...(opts.compactionConfig ? { compactionConfig: opts.compactionConfig } : {}),
 				...(webSearch ? { webSearch } : {}),

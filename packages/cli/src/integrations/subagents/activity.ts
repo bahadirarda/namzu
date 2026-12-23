@@ -43,6 +43,8 @@ export const PARTIAL_EVIDENCE_NOTICE =
 	'Saved transcript is damaged or truncated; this replay shows only the records that could be read.'
 
 export const DEFAULT_AGENT_WORKFLOW = 'Delegated work'
+/** What a row says while its agent's request cannot leave this computer. */
+export const WAITING_FOR_NETWORK = 'Waiting for the network'
 export const DEFAULT_AGENT_PHASE = 'Work'
 
 export type SubagentActivityStatus =
@@ -168,6 +170,8 @@ export interface SubagentActivity {
 	readonly stoppedBy?: 'user' | 'parent'
 	/** A teammate whose turn the person cut short: it stays on its team and can be messaged again. */
 	readonly interrupted?: true
+	/** There is no connection, and the running agent is waiting for one. Gone with its next event. */
+	readonly waiting?: 'connection'
 	readonly prompt: string
 	/** Direct tool batch that launched this concurrent sibling cohort. */
 	readonly batchId: string
@@ -399,6 +403,9 @@ interface MutableActivity {
 	stoppedBy?: 'user' | 'parent'
 	/** Its turn was cut short, and it stays on its team: a later message resumes it. */
 	interrupted?: true
+	waiting?: 'connection'
+	/** The message the agent's latest request writes into: a restart drops what it had written. */
+	messageId?: string
 	prompt: string
 	batchId: string
 	toolUseId?: string
@@ -670,6 +677,8 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 		}
 		if (input.tokens !== undefined) record.tokens = input.tokens
 		if (input.status) record.status = input.status
+		// Nothing is attached to a saved row, so it waits for nothing.
+		delete record.waiting
 		if (input.startedAt !== undefined) record.startedAt = input.startedAt
 		if (input.completedAt !== undefined) record.completedAt = input.completedAt
 		// The same label `settle()` writes for a live child, for the same
@@ -853,6 +862,7 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 			...(record.released ? { released: true } : {}),
 			...(record.stoppedBy ? { stoppedBy: record.stoppedBy } : {}),
 			...(record.interrupted ? { interrupted: true as const } : {}),
+			...(record.waiting && !isTerminal(record.status) ? { waiting: record.waiting } : {}),
 			prompt: record.prompt,
 			batchId: record.batchId,
 			...(record.toolUseId ? { toolUseId: record.toolUseId } : {}),
@@ -1103,8 +1113,19 @@ function displayLabels(input: SubagentDisplayLabels): SubagentDisplayLabels {
 	}
 }
 
+/** The request starts over under the same message: what the failed try wrote goes. */
+function discardAttempt(record: MutableActivity): void {
+	const id = `${record.viewId}:assistant:${record.messageId}`
+	record.rows = record.rows.filter((row) => row.id !== id)
+}
+
 function projectEvent(record: MutableActivity, event: SessionEvent): void {
+	// Whatever the agent does next, it is no longer waiting.
+	delete record.waiting
 	switch (event.type) {
+		case 'message_started':
+			record.messageId = String(event.messageId)
+			return
 		case 'agent_pending':
 			record.taskId = String(event.taskId)
 			record.agentId = bounded(event.childAgentId, MAX_AGENT_ACTIVITY_LABEL_CODE_UNITS)
@@ -1239,7 +1260,16 @@ function projectEvent(record: MutableActivity, event: SessionEvent): void {
 			return
 		}
 		case 'provider_retry':
+			if (event.restart) discardAttempt(record)
+			if (event.waiting) {
+				record.waiting = event.waiting
+				record.latestActivity = WAITING_FOR_NETWORK
+				return
+			}
 			record.latestActivity = `Retrying (${event.attempt}/${event.maxRetries})`
+			return
+		case 'provider_fallback':
+			if (event.restart) discardAttempt(record)
 			return
 		case 'agent_completed':
 			record.status =

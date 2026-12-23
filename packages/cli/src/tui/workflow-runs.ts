@@ -84,8 +84,14 @@ export function projectRunAgents(
 			status: STATUS[agent.status],
 			startedAt: agent.startedAt ?? agent.queuedAt,
 			...(agent.finishedAt !== undefined ? { completedAt: agent.finishedAt } : {}),
-			...((agent.lastTool ?? child?.latestActivity)
-				? { latestActivity: (agent.lastTool ?? child?.latestActivity) as string }
+			// A wait for the network is what the agent is doing now, not the last tool it ran.
+			...(child?.waiting && agent.status === 'running' ? { waiting: child.waiting } : {}),
+			...((child?.waiting ? child.latestActivity : (agent.lastTool ?? child?.latestActivity))
+				? {
+						latestActivity: (child?.waiting
+							? child.latestActivity
+							: (agent.lastTool ?? child?.latestActivity)) as string,
+					}
 				: {}),
 			...(agent.status === 'failed' && (agent.error ?? child?.error)
 				? { error: (agent.error ?? child?.error) as string }

@@ -8,6 +8,7 @@ import {
 	type SubagentActivity,
 	type SubagentActivityStatus,
 	type SubagentNarrationLine,
+	WAITING_FOR_NETWORK,
 } from '../integrations/subagents/activity.js'
 import type { TeamMemberView, TeamTaskView } from '../integrations/teams/view.js'
 import {
@@ -422,6 +423,8 @@ export interface RailWorkflow {
 	readonly largeWhy?: LargeRunReason
 	/** Titles of the phases that have an agent running now, in phase order. */
 	readonly runningPhases?: readonly string[]
+	/** Every agent at work in it is waiting for the network. */
+	readonly waiting?: true
 }
 
 /** What the rail needs to decide whether a running workflow is a large one. */
@@ -494,8 +497,10 @@ export function runRailWorkflow(
 					)
 					.map((phase) => phase.title)
 			: []
+	const members = agents.filter((agent) => agent.workflowRunId === run.runId)
 	return {
 		...(largeWhy ? { large: true as const, largeWhy } : {}),
+		...(run.status === 'running' && waitsForNetwork(members) ? { waiting: true as const } : {}),
 		...(runningPhases.length > 0 ? { runningPhases } : {}),
 		id: run.groupId,
 		focusId: `${WORKFLOW_FOCUS_PREFIX}${run.groupId}`,
@@ -508,7 +513,7 @@ export function runRailWorkflow(
 		...(wrote !== undefined ? { outputTokens: wrote } : {}),
 		failed: facts.failed,
 		status: run.status,
-		agents: agents.filter((agent) => agent.workflowRunId === run.runId),
+		agents: members,
 		runId: run.runId,
 	}
 }
@@ -558,6 +563,7 @@ function groupWorkflows(
 			undefined,
 		)
 		rows.push({
+			...(running && waitsForNetwork(members) ? { waiting: true as const } : {}),
 			id,
 			focusId,
 			name: members[0]?.workflow ?? DEFAULT_AGENT_WORKFLOW,
@@ -594,7 +600,8 @@ export function railWorkflowActionFor(workflow: RailWorkflow): 'stop' | 'clear' 
 export function railWorkflowBulletColor(workflow: RailWorkflow): string | undefined {
 	if (workflow.status === 'completed') return theme.status.ok
 	if (workflow.status === 'failed' || workflow.status === 'stopped') return theme.status.error
-	return workflow.failed > 0 ? theme.status.error : undefined
+	if (workflow.failed > 0) return theme.status.error
+	return workflow.waiting ? theme.status.warn : undefined
 }
 
 /** Widths the progress bar tries, widest first. */
@@ -701,7 +708,12 @@ function workflowFacts(workflow: RailWorkflow, now: number): WorkflowFacts {
 			count: `${workflow.done}/${workflow.total}`,
 			elapsed: railWorkflowElapsed(Math.max(0, (workflow.endedAt ?? now) - workflow.startedAt)),
 			...(tokens !== undefined ? { tokens } : {}),
-			...(workflow.large ? { warning: LARGE_WORKFLOW_WARNING, mark: LARGE_WORKFLOW_GLYPH } : {}),
+			// Why nothing moves outranks the note about its size.
+			...(workflow.waiting
+				? { warning: WAITING_WORDS, mark: 'waiting' }
+				: workflow.large
+					? { warning: LARGE_WORKFLOW_WARNING, mark: LARGE_WORKFLOW_GLYPH }
+					: {}),
 		},
 		phases: railPhaseTexts(workflow.runningPhases),
 	}
@@ -905,9 +917,19 @@ export function railLiveLabel(agent: SubagentActivity, narrow = false): string |
 	return truncateChoiceText(label, RAIL_LIVE_LABEL_WIDTH)
 }
 
+/** What a row says, in place of its live label, while its agent has no connection. */
+const WAITING_WORDS = WAITING_FOR_NETWORK.toLowerCase()
+
+/** Whether every agent of a group that is at work is waiting for the network. */
+function waitsForNetwork(agents: readonly SubagentActivity[]): boolean {
+	const atWork = agents.filter((agent) => agent.status === 'working' || agent.status === 'starting')
+	return atWork.length > 0 && atWork.every((agent) => agent.waiting !== undefined)
+}
+
 /** The row's right-hand block: the live label (when there is one), the clock and the spend. */
 function railStatusBlock(agent: SubagentActivity, now: number, narrow: boolean): string {
-	const label = railLiveLabel(agent, narrow)
+	// Said on a narrow screen too: it is why nothing moves.
+	const label = agent.waiting ? WAITING_WORDS : railLiveLabel(agent, narrow)
 	const status = railStatusText(agent, now)
 	return label ? `${label} · ${status}` : status
 }
@@ -955,6 +977,7 @@ export function AgentTaskPanel({
 		team?.members.get(agent.viewId)?.name ?? agent.agentId
 	const statusOf = (agent: SubagentActivity): string => {
 		const member = team?.members.get(agent.viewId)
+		if (member && agent.waiting) return WAITING_WORDS
 		return member ? teamStatusText(member, now) : railStatusBlock(agent, now, narrow)
 	}
 	const mainViewed = viewingId === undefined || viewingId === null
@@ -1051,13 +1074,15 @@ export function AgentTaskPanel({
 						const member = team?.members.get(agent.viewId)
 						const finished = member ? member.state !== 'working' : isTerminalStatus(agent.status)
 						const status = statusOf(agent)
-						const bulletColor = member
-							? member.state === 'waiting'
-								? theme.status.warn
-								: member.state === 'stopped'
-									? theme.status.error
-									: undefined
-							: railBulletColor(agent.status)
+						const bulletColor = agent.waiting
+							? theme.status.warn
+							: member
+								? member.state === 'waiting'
+									? theme.status.warn
+									: member.state === 'stopped'
+										? theme.status.error
+										: undefined
+								: railBulletColor(agent.status)
 						const bright = viewed || selected || hoveredId === agent.viewId
 						return (
 							<RailRowBox
@@ -1105,7 +1130,15 @@ export function AgentTaskPanel({
 									</Text>
 								</Box>
 								<Box flexShrink={0} marginLeft={1} minWidth={statusWidth} justifyContent="flex-end">
-									<Text color={finished ? theme.text.muted : theme.text.secondary}>
+									<Text
+										color={
+											agent.waiting
+												? theme.status.warn
+												: finished
+													? theme.text.muted
+													: theme.text.secondary
+										}
+									>
 										{status}
 										{railQueuedText(agent) ? (
 											<Text color={theme.status.warn}> · {railQueuedText(agent)}</Text>
@@ -1431,11 +1464,17 @@ export function AgentCockpit({
 								</Text>
 							</Box>
 							<Box flexShrink={0} marginLeft={1}>
-								<Text color={statusColor(item.status)} wrap="truncate-end">
+								<Text
+									color={
+										waitsForNetwork(item.agents) ? theme.status.warn : statusColor(item.status)
+									}
+									wrap="truncate-end"
+								>
 									{terminalColumns >= 70
 										? `${item.phases.length} ${item.phases.length === 1 ? 'phase' : 'phases'} · `
 										: ''}
-									{item.agents.length} agents · {statusLabel(item.status)}
+									{item.agents.length} agents ·{' '}
+									{waitsForNetwork(item.agents) ? WAITING_WORDS : statusLabel(item.status)}
 								</Text>
 							</Box>
 						</Box>
@@ -1552,10 +1591,11 @@ export function workflowDetailPageSize(terminalRows: number): number {
 	return Math.max(4, Math.min(DETAIL_LIST_ROWS, terminalRows - 20))
 }
 
-function agentDetailGlyph(agent: Pick<SubagentActivity, 'status' | 'workflowRunId'>): {
+function agentDetailGlyph(agent: Pick<SubagentActivity, 'status' | 'workflowRunId' | 'waiting'>): {
 	text: string
 	color: string | undefined
 } {
+	if (agent.waiting) return { text: '●', color: theme.status.warn }
 	switch (agent.status) {
 		case 'completed':
 			return { text: '✔', color: theme.status.ok }
@@ -1672,6 +1712,7 @@ export function agentDetailMeta(agent: SubagentActivity, columns: number, cells?
 				? [truncateChoiceText(agent.model, MAX_MODEL_LABEL_WIDTH)]
 				: []),
 			...(withUsage ? usagePart(agent, columns >= WIDE_USAGE_COLUMNS) : []),
+			...(agent.waiting ? [WAITING_WORDS] : []),
 			...(agent.status === 'failed' ? ['failed'] : []),
 			...(agent.status === 'cancelled'
 				? [agent.workflowRunId !== undefined ? 'skipped' : 'stopped']
@@ -2396,8 +2437,11 @@ export function AgentTranscript({
 					</Text>
 				</Box>
 				<Box flexShrink={0}>
-					<Text color={statusColor(agent.status)} wrap="truncate-end">
-						{statusLabel(agent.status)}
+					<Text
+						color={agent.waiting ? theme.status.warn : statusColor(agent.status)}
+						wrap="truncate-end"
+					>
+						{agent.waiting ? WAITING_FOR_NETWORK : statusLabel(agent.status)}
 						{terminalColumns >= 40 ? ` · ${elapsed}` : ''}
 					</Text>
 				</Box>

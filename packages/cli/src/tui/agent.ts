@@ -3459,6 +3459,12 @@ export interface AgentSessionOptions {
 	 * teammates, a workflow's agents) when the call names none. Read once as the session opens;
 	 * the launch environment (`NAMZU_SUBAGENT_MODEL`, `NAMZU_EFFORT_LEVEL`) wins over it.
 	 */
+	/**
+	 * How delegated agents (sub-agents, teammates, threads, workflow agents) wait
+	 * for the network, read as each one starts; see
+	 * {@link SendOptions.connectionWait}. Absent: their counted tries only.
+	 */
+	readonly delegatedConnectionWait?: () => ProviderConnectionWait | undefined
 	readonly helperModel?: () =>
 		| { readonly model: string; readonly effort?: ReasoningEffort }
 		| undefined
@@ -6557,6 +6563,13 @@ export async function createAgentSession(
 			resolveLimits: (turnId) => delegationLimits.get(turnId),
 			resolveTurnStartedAt: (turnId) => delegationStartedAt.get(turnId),
 			resolveTurnModel: (turnId) => delegationModels.get(turnId),
+			childRetry: (selection) => {
+				const wait = options.delegatedConnectionWait?.()
+				return retryFor(selection?.provider ?? turnRouteTarget?.provider ?? primary.id, {
+					...terminalProviderRetry(true),
+					...(wait ? { connectionWait: wait } : {}),
+				})
+			},
 			timeoutMs: options.limits?.timeoutMs,
 			...(options.saveGraceMs ? { saveGraceMs: options.saveGraceMs } : {}),
 			definitions: discovered.definitions,
