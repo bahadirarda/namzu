@@ -1,0 +1,13 @@
+---
+'@namzu/computer-use': minor
+---
+
+New, for macOS: live input, the input of a voice session that works the screen outside a model turn. All of it is new; code that does not use it keeps working.
+
+- `SubprocessComputerUseHost.liveInput(input, signal, cancel?)` sends one key, hotkey, text, click, scroll, move, hold, release or drag (`LiveInput`, `LiveInputOutcome`). `refuseApp` decides which apps take it. A `refused` outcome sent nothing; `uncertain` may have. A refusal can name its `check`, and text that stopped partway says how many characters went out (`typed`).
+- Also on the host: `liveEscapes` (Escape presses and, by count only, the person's own input), `forgetLiveTargets()`, `pressLiveSurface` (menu bar, Dock, menus, system panels), `pressApplicationIcon`, `bindWindow` and `noteAnswer()` (call it when a person answers your own approval prompt during `duringInterventionPrompt`).
+- Host options: `onIntervention`, `verifyForegroundPointer` (with it, a `scroll` for no window answers `not_delivered`), `continuousWindowCapture`, `reserveWindowCapture`, `liveVisualTarget`, `liveDraftTarget`, `previewWindowTarget` and `previewApplicationIcon`. The foreground `quiet` callback gets the click's `QuietTarget.requested`.
+- Exports: `LiveButton`, `LiveModifier`, `LiveHotkey`, `LIVE_HOTKEYS`, `LiveHeld`, `LiveSurfacePress`, `LiveTextWindow`, `liveTextWindowShape`, `LivePersonActivity`, `LivePersonCount`, `LivePersonKeys`, `LiveKeySent`, `liveDragShape`, `LIVE_DRAG_MAX_POINTS`, `LIVE_DRAG_MAX_LEG_MS`, `LIVE_DRAG_MAX_TOTAL_MS`, `LIVE_DRAG_STOPS`, `holdMacDock`.
+- Drafts in a text field: `focusMacDraftAtPoint`, `readMacDraftBoundary`, `prepareMacTerminalDraft`, `prepareMacClearDraft`, `DRAFT_CHECKS`. After `draft_press_unconfirmed` the press may have happened, so send nothing more; `draft_owner_mismatch` means another app is at the point and nothing was pressed. `A11yError` has an optional `check`.
+
+On macOS, a drag of the computer tool now ends where it started if you press a key, a mouse button or the wheel, or press Escape. Live input needs the Mac helper of this release: rebuild one you sign yourself.

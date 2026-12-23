@@ -1,0 +1,15 @@
+---
+'@namzu/desktop': patch
+---
+
+New in the desktop app: talk to the Computer Use bar. Nothing is heard or shared until you start it.
+
+**Two voice sources.** "On this device" turns speech into text with a downloaded model, and the task runs on your selected model. "Subscription" is a live conversation with ChatGPT and sends your microphone audio there. It needs a paid ChatGPT plan, uses that plan's allowance, and needs "Keep listening after each request" (on by default). Without screen sharing it also needs the Codex CLI installed and signed in (on Windows the `codex.exe` program, not an npm `.cmd` wrapper).
+
+**Screen sharing** is for macOS 15 or later with computer use turned on; the published desktop installer is for Windows, so on a Mac the app has to be built from source. It sends your whole display (the one with the bar) and your microphone live to ChatGPT, with the ChatGPT sign-in you use in Namzu or Codex. Denied apps are sent as a black picture. "Ask about screen" shares the display for one typed question, without the microphone and without running anything.
+
+**What else is sent.** A shared-screen session also gets your standing instructions from Settings (the first 4,000 characters), not project instruction files. "Remember recent voice sessions", off by default, adds a short summary of your recent sessions under the same ChatGPT sign-in.
+
+**Control.** The microphone button mutes and unmutes (Cmd or Ctrl+Shift+M while the bar has the keyboard); a separate button ends voice and sharing. Nothing from the microphone is sent while you type in the bar, and you can say you are done to end the session. The bar remembers your last voice choice, including screen sharing, but listens only when you start it. Choose the microphone in Settings; the system default takes over if it cannot be used.
+
+A dropped or expired session reconnects by itself, up to six times, and nothing said or shown in the gap is sent. It does not reconnect after a refused sign-in, a used-up allowance, a changed ChatGPT sign-in or an end you asked for. A used-up allowance says when it returns, if the service says.
