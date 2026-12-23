@@ -1,5 +1,12 @@
 import { ChevronDownIcon, ChevronUpIcon, XIcon } from 'lucide-react'
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import {
+	type KeyboardEvent,
+	type MutableRefObject,
+	type ReactNode,
+	useEffect,
+	useRef,
+	useState,
+} from 'react'
 import {
 	BROWSER_DEVICES,
 	BROWSER_DEVICE_MAX,
@@ -24,6 +31,8 @@ export function useBrowserFind(tab: BrowserTabView | undefined, act: Act | undef
 	// The words the field holds, ahead of what the page has answered.
 	const [open, setOpen] = useState<{ tabId: string; text: string }>()
 	const [asked, setAsked] = useState(0)
+	// Set by asking for Find, spent by the field: a bar that only comes back takes no keys.
+	const wanted = useRef(false)
 	const latest = useRef({ tab, act, open })
 	latest.current = { tab, act, open }
 	// The host remembers a search the page is under, so the bar comes back with its pane.
@@ -43,6 +52,7 @@ export function useBrowserFind(tab: BrowserTabView | undefined, act: Act | undef
 			return
 		}
 		setOpen({ tabId: tab.id, text: text ?? '' })
+		wanted.current = true
 		setAsked((value) => value + 1)
 	})
 	useEffect(() => {
@@ -58,6 +68,7 @@ export function useBrowserFind(tab: BrowserTabView | undefined, act: Act | undef
 				text={shown.text}
 				found={tab?.found}
 				asked={asked}
+				wanted={wanted}
 				onText={(text) => {
 					setOpen({ tabId: shown.tabId, text })
 					act?.({ kind: 'find', text })
@@ -78,6 +89,7 @@ function FindBar({
 	text,
 	found,
 	asked,
+	wanted,
 	onText,
 	onStep,
 	onClose,
@@ -86,17 +98,19 @@ function FindBar({
 	found: BrowserTabView['found']
 	/** Raised each time Find is asked for, so the words are selected again. */
 	asked: number
+	wanted: MutableRefObject<boolean>
 	onText: (text: string) => void
 	onStep: (back: boolean) => void
 	onClose: () => void
 }) {
 	const input = useRef<HTMLInputElement>(null)
 	useEffect(() => {
-		// Only when Find was asked for: a bar that comes back with its pane takes no keys.
-		if (!asked) return
+		// Only when Find was asked for, not when the bar comes back with its pane or its tab.
+		if (!asked || !wanted.current) return
+		wanted.current = false
 		input.current?.focus()
 		input.current?.select()
-	}, [asked])
+	}, [asked, wanted])
 	const count = found?.count ?? 0
 	return (
 		<search className="browser-find">
