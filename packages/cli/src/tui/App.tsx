@@ -1160,6 +1160,7 @@ import {
 	shellEscapeRowLines,
 	shellEscapeStartsTurn,
 } from './shell-escape.js'
+import type { PersonShell } from './shell-snapshot.js'
 import { SIGNIN_AUTO_RESUME_CAP, SIGNIN_WATCH_MS, startSignInWatch } from './sign-in-watch.js'
 import {
 	type CommandPickerEntry,
@@ -1268,6 +1269,10 @@ export interface AppProps {
 	 * width does not change and the App's own resize reset would not run.
 	 */
 	readonly repaint?: { current: (() => void) | null }
+	/** Filled with a redraw of the last frame, for coming back from Ctrl+Z in fullscreen. */
+	readonly redraw?: { current: (() => void) | null }
+	/** The person's own shell for their `!` lines; absent, they run in the model's shell. */
+	readonly personShell?: PersonShell
 	/**
 	 * True when the default screen's writer (`paint/live-paint.ts`) is on the terminal: a resize
 	 * redraws only the live region at the new width, and the rows already printed stay as the
@@ -2279,6 +2284,8 @@ function AppBody({
 	externalEditor = defaultExternalEditor,
 	terminationExit,
 	repaint,
+	redraw,
+	personShell,
 	paintsLiveRegion = false,
 	fullscreen,
 	onOpenWorkspaces,
@@ -5176,6 +5183,14 @@ function AppBody({
 			repaint.current = null
 		}
 	}, [repaint, resetTranscript])
+	useEffect(() => {
+		if (!redraw) return
+		// Ink draws its whole last frame again after anything written through it.
+		redraw.current = () => writeStdout('')
+		return () => {
+			redraw.current = null
+		}
+	}, [redraw, writeStdout])
 
 	// The scroll view grows the live frame to nearly the screen height, and
 	// closing it shrinks the frame back. Either way Ink repaints the frame in
@@ -17640,6 +17655,7 @@ function AppBody({
 				const ran = runShellEscape(escaped, {
 					cwd: ctx.cwd,
 					signal: stopper.signal,
+					...(personShell ? { personShell } : {}),
 					onOutput: (output, lineBreaks) => {
 						latest = { output, lineBreaks }
 						paint ??= setTimeout(() => {
