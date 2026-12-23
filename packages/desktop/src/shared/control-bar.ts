@@ -66,6 +66,8 @@ export interface ControlBarState {
 		title: string
 		detail?: string
 		once: boolean
+		/** The card may offer "Always allow" for the applications it names. */
+		always?: true
 		provider?: { allow: string; keep: string }
 	}
 }
@@ -88,7 +90,7 @@ export interface ControlBarApi
 	stop(): void
 	resize(height: number): void
 	position?: ControlBarPositionApi
-	answer(id: string, choice: 'allow' | 'once' | 'deny'): Promise<void>
+	answer(id: string, choice: 'allow' | 'once' | 'deny' | 'always'): Promise<void>
 	settings(): void
 	/** Opens the window with what was asked, answered and done here. */
 	history?(): void

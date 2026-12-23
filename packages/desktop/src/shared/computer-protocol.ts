@@ -46,6 +46,15 @@ export interface ComputerAppsView {
 	used: string[]
 }
 
+/** An application the person chose "Always allow" for, and what that lets happen in it. */
+export interface ComputerAllowedApp {
+	name: string
+	/** Clicking and typing in it as a browser. */
+	browser?: true
+	/** Looking at its window as well as using it. */
+	look?: true
+}
+
 /** Browsers whose process name is not how a person says it: the name they know, by lower case process name. */
 const BROWSER_NAMES: Record<string, string> = {
 	'brave-browser': 'Brave',

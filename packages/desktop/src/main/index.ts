@@ -137,6 +137,7 @@ import { bundledProgramsStatus, withPackedCuaDriver } from './bundled-programs.j
 import { bundledCliEntry } from './bundled-runtime.js'
 import { createToolchain } from './bundled-toolchain.js'
 import { ClipboardTextWriter } from './clipboard-text.js'
+import { ComputerAllowedApps } from './computer-allowed-apps.js'
 import { createGlowSurface } from './computer-glow-window.js'
 import { ComputerGlow } from './computer-glow.js'
 import { type ComputerRun, computerStopItems } from './computer-stop-menu.js'
@@ -1813,6 +1814,11 @@ const operator = new Operator(
 		notices,
 		// The agent is never allowed into Namzu's own windows: it could answer its own questions.
 		shrinkPicture,
+		allowedApps: new ComputerAllowedApps({
+			file: join(app.getPath('userData'), 'computer-allowed-apps.json'),
+			onError: (error, operation) =>
+				diagnostics.record('ipc_failed', { operation: `allowedApps.${operation}`, error }),
+		}),
 		ownAppNames,
 		applyPreferences: (patch) => {
 			settingsStore.set(patch)
@@ -5407,6 +5413,8 @@ function register(): void {
 		operator.answerQuestion(id, request, response),
 	)
 	handle('revokeComputerApp', (id: string, app: string) => operator.revokeComputerApp(id, app))
+	handle('computerAllowedApps', () => operator.alwaysAllowedApps())
+	handle('removeComputerAllowedApp', (app: unknown) => operator.removeAlwaysAllowedApp(app))
 	handle('removeConversationAllow', (id: string, key: string) =>
 		operator.removeConversationAllow(id, key),
 	)

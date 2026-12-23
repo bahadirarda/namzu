@@ -14,6 +14,7 @@ import {
 import { TimerOff } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { CODE_FONT_SIZE_DEFAULT, type CodeThemeKey } from '../shared/code-themes.js'
+import type { ComputerAllowedApp } from '../shared/computer-protocol.js'
 import { type OsState, meteredLine, trayName } from '../shared/os-state.js'
 import type { DesktopApi, ProjectView } from '../shared/protocol.js'
 import {
@@ -703,6 +704,7 @@ function SectionRows(props: SectionProps) {
 				},
 				{
 					heading: 'App permissions',
+					after: <AllowedAppsRow />,
 					before:
 						computerUseEnabled(config.view) && !config.confirmation ? (
 							<MacHelperCard
@@ -1785,6 +1787,73 @@ function StorageRow() {
 		<ManageRow id="storage" label="storage" available={!!bridge?.storageUsage}>
 			<StoragePanelContainer bridge={bridge} />
 		</ManageRow>
+	)
+}
+
+/** What a yes given for every conversation lets happen in one application. */
+function allowedWords(app: ComputerAllowedApp): string {
+	if (app.browser) return 'Click and type in it'
+	return app.look ? 'See and use it' : 'Use it'
+}
+
+/** The apps "Always allow" was chosen for, each with its way back. Only a card adds one. */
+function AllowedAppsRow() {
+	const bridge = typeof window === 'undefined' ? undefined : window.namzu
+	const [apps, setApps] = useState<ComputerAllowedApp[]>()
+	const [problem, setProblem] = useState<string>()
+	useEffect(() => {
+		let live = true
+		const read = () =>
+			void bridge?.computerAllowedApps?.().then(
+				(next) => live && setApps(next),
+				() => live && setProblem('The list could not be read.'),
+			)
+		read()
+		window.addEventListener('focus', read)
+		return () => {
+			live = false
+			window.removeEventListener('focus', read)
+		}
+	}, [bridge])
+	const remove = (name: string) => {
+		setProblem(undefined)
+		void bridge
+			?.removeComputerAllowedApp?.(name)
+			.then(setApps, () => setProblem(`${name} could not be removed. Try again.`))
+	}
+	return (
+		<CatalogueRow
+			id="computer-allowed-apps"
+			below={
+				<>
+					{apps?.length === 0 && (
+						<RowLine>None yet. Choose Always allow when Namzu asks to use an app.</RowLine>
+					)}
+					{!!apps?.length && (
+						<ul className="flex flex-col gap-1" aria-label="Always allowed apps">
+							{apps.map((app) => (
+								<li key={app.name} className="flex items-center justify-between gap-3">
+									<span className="min-w-0 break-words">
+										{app.name}
+										<span className="text-muted-foreground"> · {allowedWords(app)}</span>
+									</span>
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										aria-label={`Remove ${app.name}`}
+										onClick={() => remove(app.name)}
+									>
+										Remove
+									</Button>
+								</li>
+							))}
+						</ul>
+					)}
+					{problem && <RowLine>{problem}</RowLine>}
+				</>
+			}
+		/>
 	)
 }
 

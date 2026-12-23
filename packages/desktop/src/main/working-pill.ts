@@ -31,14 +31,14 @@ export interface PillApproval {
 	/** What the action is, when the question is about one action. */
 	detail?: string
 	/** The buttons, in order; `once` is only offered for a question about an application. */
-	choices: ('allow' | 'once' | 'deny')[]
+	choices: ('allow' | 'once' | 'deny' | 'always')[]
 	/** Why a person should read this one: it closes, deletes, sends or submits. */
 	warning?: string
 }
 
 export type PillAction =
 	| { type: 'stop'; sessionId: string }
-	| { type: 'answer'; requestId: string; choice: 'allow' | 'once' | 'deny' }
+	| { type: 'answer'; requestId: string; choice: 'allow' | 'once' | 'deny' | 'always' }
 
 /** The window the pill lives in. The Electron one is in `working-pill-window.ts`; tests use a fake. */
 export interface PillSurface {
@@ -419,6 +419,7 @@ export class WorkingPill {
 	}
 
 	private approvalOf(request: PermissionView): PillApproval {
+		const lasting = request.alwaysAllow ? (['always'] as const) : []
 		if (request.appRequest) {
 			const apps = request.appRequest.apps.map((app) =>
 				app === WHOLE_SCREEN ? 'the whole screen' : app,
@@ -428,7 +429,7 @@ export class WorkingPill {
 				return {
 					requestId: request.id,
 					title: `Let Namzu click and type in ${apps.join(' and ')} in this conversation?`,
-					choices: ['allow', 'deny'],
+					choices: ['allow', ...lasting, 'deny'],
 				}
 			// Looking is allowed for the conversation, so a card that covers it has no "once".
 			if (request.appRequest.look)
@@ -436,12 +437,12 @@ export class WorkingPill {
 					requestId: request.id,
 					title: `Allow Namzu to see and use ${apps.join(' and ')} in this conversation?`,
 					detail: SCREEN_GOES_TO_PROVIDER,
-					choices: ['allow', 'deny'],
+					choices: ['allow', ...lasting, 'deny'],
 				}
 			return {
 				requestId: request.id,
 				title: `Allow Namzu to use ${apps.join(' and ')} in this conversation?`,
-				choices: ['allow', 'once', 'deny'],
+				choices: ['allow', 'once', ...lasting, 'deny'],
 			}
 		}
 		const first = request.calls[0]
@@ -475,7 +476,7 @@ export class WorkingPill {
 						: 'Allow this step?',
 			...(detail ? { detail } : {}),
 			...(warning ? { warning: `This ${warning}.` } : {}),
-			choices: ['allow', 'deny'],
+			choices: ['allow', ...lasting, 'deny'],
 		}
 	}
 
@@ -520,7 +521,11 @@ export class WorkingPill {
 		return item && this.approvalOf(item)
 	}
 
-	answerFor(sessionId: string, requestId: string, choice: 'allow' | 'deny' | 'once'): void {
+	answerFor(
+		sessionId: string,
+		requestId: string,
+		choice: 'allow' | 'deny' | 'once' | 'always',
+	): void {
 		const pending = this.approvalFor(sessionId)
 		if (pending?.requestId === requestId && pending.choices.includes(choice))
 			this.act({ type: 'answer', requestId, choice })
@@ -617,9 +622,11 @@ export class WorkingPill {
 		const response: PermissionResponse =
 			action.choice === 'deny'
 				? { outcome: 'reject' }
-				: action.choice === 'allow' && request.appRequest
-					? { outcome: 'approve_all' }
-					: { outcome: 'approve' }
+				: action.choice === 'always'
+					? { outcome: request.appRequest ? 'approve_all' : 'approve', always: true }
+					: action.choice === 'allow' && request.appRequest
+						? { outcome: 'approve_all' }
+						: { outcome: 'approve' }
 		try {
 			this.host.answer(request.sessionId, request.id, response)
 		} catch {

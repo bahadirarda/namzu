@@ -723,6 +723,16 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		keywords: ['voice', 'history', 'memory', 'remember', 'earlier sessions', 'computer use'],
 	},
 	{
+		id: 'computer-allowed-apps',
+		owner: 'view',
+		label: 'Always allowed apps',
+		description:
+			'Apps you chose Always allow for. Namzu uses them without asking first; it still asks before steps that close, delete, send or submit, and about your whole screen. Denied apps win.',
+		control: panel,
+		appliesWhen: 'now',
+		keywords: ['computer use', 'allowed apps', 'always allow', 'permissions', 'take back'],
+	},
+	{
 		id: 'voice-consent',
 		key: 'voiceInputAccepted',
 		owner: 'desktop',

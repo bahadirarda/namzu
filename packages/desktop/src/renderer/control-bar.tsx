@@ -90,6 +90,16 @@ function ControlBarApproval({
 						Allow once
 					</button>
 				)}
+				{approval.always && (
+					<button
+						type="button"
+						disabled={pending}
+						title="Allow in every conversation, until you remove it in Settings"
+						onClick={() => void answer('always')}
+					>
+						Always allow
+					</button>
+				)}
 				<button type="button" disabled={pending} onClick={() => void answer('allow')}>
 					{approval.provider?.allow ?? 'Allow'}
 				</button>

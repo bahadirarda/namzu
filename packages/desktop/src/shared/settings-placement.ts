@@ -219,6 +219,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		},
 		{
 			heading: 'App permissions',
+			ids: ['computer-allowed-apps'],
 			paths: [
 				'computerUse.enabled',
 				'computerUse.browserWindows',

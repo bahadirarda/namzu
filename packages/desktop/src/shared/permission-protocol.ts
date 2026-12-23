@@ -118,10 +118,13 @@ export function readPermissionResponse(value: unknown): PermissionResponse {
 		(value.outcome !== 'approve' && value.outcome !== 'approve_all' && value.outcome !== 'reject')
 	)
 		throw new Error('Invalid approval.')
-	if (value.feedback === undefined && value.note === undefined)
+	if (value.feedback === undefined && value.note === undefined) {
+		const always =
+			value.outcome !== 'reject' && value.always === true ? { always: true as const } : {}
 		return value.outcome === 'approve' && value.remember === true
 			? { outcome: 'approve', remember: true }
-			: { outcome: value.outcome }
+			: ({ outcome: value.outcome, ...always } as PermissionResponse)
+	}
 	// Only a reject carries words; an approval of either kind has none.
 	if (value.outcome !== 'reject') throw new Error('Invalid approval.')
 	if (

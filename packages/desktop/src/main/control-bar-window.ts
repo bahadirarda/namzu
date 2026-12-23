@@ -2758,6 +2758,7 @@ export class ControlBar {
 					title: a.title,
 					detail: [a.detail, a.warning].filter(Boolean).join(' '),
 					once: a.choices.includes('once'),
+					...(a.choices.includes('always') ? { always: true as const } : {}),
 				}
 			},
 			provider: (id, request, selected) =>

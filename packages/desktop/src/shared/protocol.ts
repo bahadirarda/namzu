@@ -12,6 +12,7 @@ import type { BrowserPaneRequest, BrowserPaneState } from './browser-pane.js'
 import type { BundledProgramsStatus } from './bundled-programs-protocol.js'
 import type { CommitOutcomeView, CommitPreviewView, CommitRequestView } from './commit-protocol.js'
 import type {
+	ComputerAllowedApp,
 	ComputerAppsView,
 	ComputerBackendView,
 	ComputerFrameView,
@@ -1160,6 +1161,11 @@ export interface PermissionView {
 	/** Set by this application where a yes to this card also shares the screen from now on. */
 	sharesScreen?: true
 	/**
+	 * Set by this application where the card may offer "Always allow": these applications would then
+	 * be used in every conversation without this card, until the person removes them in Settings.
+	 */
+	alwaysAllow?: { apps: string[]; browser?: true; look?: true }
+	/**
 	 * Set by this application on a request that asks whether Namzu may use these applications in
 	 * this conversation, instead of asking about one action. "Allow" (`approve_all`) allows them for
 	 * the conversation, "Allow once" (`approve`) answers this action only, and No refuses.
@@ -1204,12 +1210,19 @@ export interface PermissionView {
 }
 /**
  * Reject carries the person's note to the model (`feedback`) and, apart from any wrapper, as they wrote it (`note`) for the record; approve carries nothing.
+ * `always` keeps the applications the request names in `alwaysAllow` for every conversation.
  * `remember` also keeps the narrow allows this request offers ({@link allowOffer}), worked out by main from the request it holds. `approve_all` answers only this application's own question about an application; the engine is never told it.
  */
 export type PermissionResponse =
-	| { outcome: 'approve'; remember?: true; feedback?: undefined }
-	| { outcome: 'approve_all'; remember?: undefined; feedback?: undefined }
-	| { outcome: 'reject'; remember?: undefined; feedback?: string; note?: string }
+	| { outcome: 'approve'; remember?: true; always?: true; feedback?: undefined }
+	| { outcome: 'approve_all'; remember?: undefined; always?: true; feedback?: undefined }
+	| {
+			outcome: 'reject'
+			remember?: undefined
+			always?: undefined
+			feedback?: string
+			note?: string
+	  }
 export type WindowMenu = 'edit' | 'view' | 'window'
 /** One entry of a window menu as the main process's application menu holds it, in its order. */
 export interface WindowMenuEntry {
@@ -2743,6 +2756,10 @@ export interface DesktopApi {
 	answerQuestion?(sessionId: string, requestId: string, response: QuestionResponse): Promise<void>
 	/** Take an application back from the conversation: the next action in it asks again. Absent in an older shell. */
 	revokeComputerApp?(sessionId: string, app: string): Promise<ComputerAppsView>
+	/** The applications allowed for every conversation. Absent in an older shell. */
+	computerAllowedApps?(): Promise<ComputerAllowedApp[]>
+	/** Take one of them back; returns the list that is left. */
+	removeComputerAllowedApp?(app: string): Promise<ComputerAllowedApp[]>
 	/** Take one allowance back, named by its key: the next such call asks again. Absent in an older shell. */
 	removeConversationAllow?(sessionId: string, key: string): Promise<void>
 	jobs(sessionId: string): Promise<JobView[]>

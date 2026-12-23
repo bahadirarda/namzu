@@ -1,4 +1,5 @@
 import {
+	type ComputerAllowedApp,
 	type ComputerAppsView,
 	WHOLE_SCREEN,
 	appKey,
@@ -27,9 +28,16 @@ export type ComputerDecision =
 const record = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value)
 
+/** What was chosen for every conversation, read as it stands now. */
+export interface AlwaysAllowed {
+	get(app: string): ComputerAllowedApp | undefined
+	remove(app: string): ComputerAllowedApp | undefined
+}
+
 /**
  * The applications one conversation may drive. A yes lasts for the conversation (it is held by the
- * conversation, so it ends with it) and the person can take it back. What the agent marks as
+ * conversation, so it ends with it), or for every conversation where the person chose "Always
+ * allow", and the person can take either back. What the agent marks as
  * something it asks about every time, and an action that closes, deletes, sends or submits, are never
  * covered: they keep their own card.
  */
@@ -42,9 +50,20 @@ export class ComputerGrants {
 	private readonly seen = new Set<string>()
 
 	/** `ownApps` names this application's own windows: the agent is never allowed to approve itself. */
-	constructor(private readonly ownApps: () => readonly string[]) {}
+	constructor(
+		private readonly ownApps: () => readonly string[],
+		private readonly always?: AlwaysAllowed,
+	) {}
 
-	private own(app: string): boolean {
+	private mayUse(app: string): boolean {
+		return this.granted.has(appKey(app)) || this.always?.get(app) !== undefined
+	}
+
+	private maySee(app: string): boolean {
+		return this.seen.has(appKey(app)) || this.always?.get(app)?.look === true
+	}
+
+	own(app: string): boolean {
 		const key = appKey(app)
 		return this.ownApps().some((name) => appKey(name) === key)
 	}
@@ -111,11 +130,11 @@ export class ComputerGrants {
 				if (browserAsk.has(appKey(app))) {
 					// An acting call the engine will ask about needs the browser's own yes; the plain
 					// yes that a look was given does not cover clicking and typing.
-					if (!this.browsers.has(appKey(app))) missingBrowsers.set(appKey(app), appLabel(app))
+					if (!this.browserAllowed(app)) missingBrowsers.set(appKey(app), appLabel(app))
 					continue
 				}
 				// A look is covered only where the card for this application said it would be.
-				if (this.granted.has(appKey(app)) && (!unseen || this.seen.has(appKey(app)))) continue
+				if (this.mayUse(app) && (!unseen || this.maySee(app))) continue
 				// Which application a step that names no window will reach is a guess.
 				if (unseen && !first) return { kind: 'ask' }
 				if (first) look = true
@@ -150,14 +169,15 @@ export class ComputerGrants {
 
 	/** Whether the person already said yes to clicking and typing in this browser. */
 	browserAllowed(app: string): boolean {
-		return this.browsers.has(appKey(app))
+		return this.browsers.has(appKey(app)) || this.always?.get(app)?.browser === true
 	}
 
-	/** The person took an application back. Returns whether it was allowed. */
+	/** The person took an application back, here and for good. Returns whether it was allowed. */
 	revoke(app: string): boolean {
 		this.browsers.delete(appKey(app))
 		this.seen.delete(appKey(app))
-		return this.granted.delete(appKey(app))
+		const here = this.granted.delete(appKey(app))
+		return this.always?.remove(app) !== undefined || here
 	}
 
 	/** Whether computer steps look no further than applications already allowed to be seen. */
@@ -166,8 +186,7 @@ export class ComputerGrants {
 		return (
 			steps.length > 0 &&
 			steps.every(
-				(call) =>
-					!call.computer?.wide && this.appsOf(call).every((app) => this.seen.has(appKey(app))),
+				(call) => !call.computer?.wide && this.appsOf(call).every((app) => this.maySee(app)),
 			)
 		)
 	}
@@ -192,10 +211,14 @@ export class ComputerGrants {
 	}
 
 	has(app: string): boolean {
-		return this.granted.has(appKey(app))
+		return this.mayUse(app)
 	}
 
 	view(): ComputerAppsView {
-		return { granted: [...this.granted.values()], used: [...this.used.values()] }
+		const granted = new Map(this.granted)
+		// An application used here under "Always allow" is allowed here, and can be taken back here.
+		for (const [key, name] of this.used)
+			if (this.always?.get(name) !== undefined) granted.set(key, name)
+		return { granted: [...granted.values()], used: [...this.used.values()] }
 	}
 }

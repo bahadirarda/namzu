@@ -51,6 +51,8 @@ import {
 	COMPUTER_ICON_PREVIEW,
 	COMPUTER_POINTER_NOTIFICATION,
 	COMPUTER_STEP_NOTIFICATION,
+	type ComputerAllowedApp,
+	WHOLE_SCREEN,
 	readComputerBackend,
 	readComputerFrame,
 	readComputerPointer,
@@ -421,9 +423,11 @@ import {
 	validateAttachmentBatch,
 } from './attachments.js'
 import { type BackgroundWorkOwner, BackgroundWorkStatusTracker } from './background-work-status.js'
+import type { ComputerAllowedApps } from './computer-allowed-apps.js'
 import {
 	BROWSER_WINDOW_TOOL,
 	COMPUTER_TOOL,
+	type ComputerDecision,
 	ComputerGrants,
 	SCREEN_MOMENT_TOOL,
 } from './computer-grants.js'
@@ -1548,6 +1552,8 @@ export class Operator {
 			 * is never allowed into them, so it cannot answer its own questions.
 			 */
 			ownAppNames?: () => readonly string[]
+			/** The applications the person chose "Always allow" for. */
+			allowedApps?: ComputerAllowedApps
 			/** A smaller copy of a picture, or undefined to keep it as it is; the app supplies the decoder. */
 			shrinkPicture?: (
 				bytes: Buffer,
@@ -2400,7 +2406,11 @@ export class Operator {
 	private grantsFor(sessionId: string): ComputerGrants {
 		let grants = this.computerGrants.get(sessionId)
 		if (!grants) {
-			grants = new ComputerGrants(() => this.options.ownAppNames?.() ?? ['Namzu', 'Electron'])
+			grants = new ComputerGrants(
+				() => this.options.ownAppNames?.() ?? ['Namzu', 'Electron'],
+				// What the person allowed Namzu is not handed to a Pal.
+				this.conversations.get(sessionId)?.view.palId ? undefined : this.options.allowedApps,
+			)
 			this.computerGrants.set(sessionId, grants)
 		}
 		return grants
@@ -2480,23 +2490,45 @@ export class Operator {
 		this.session(sessionId)
 		if (typeof app !== 'string' || !app.trim() || app.length > 120)
 			throw new Error('Invalid application.')
+		// An app allowed for every conversation is taken back from all of them, not only this one.
+		if (this.options.allowedApps?.get(app)) this.removeAlwaysAllowedApp(app)
 		const heldBrowser = this.grantsFor(sessionId).browserAllowed(app)
 		this.grantsFor(sessionId).revoke(app)
 		this.announceComputerApps(sessionId)
 		// The engine holds its own copy of a browser's yes; take it back there too, or it would keep
 		// acting in the browser without asking while this side shows it as taken away.
-		if (heldBrowser) {
-			const session = this.session(sessionId)
-			if (session.client.supportsBrowserRevoke() && session.runtimeSessionId)
-				void session.client
-					.request(
-						'namzu/session/revoke-browser',
-						{ sessionId: session.runtimeSessionId, app },
-						8_000,
-					)
-					.catch(() => {})
-		}
+		if (heldBrowser) this.revokeEngineBrowser(sessionId, app)
 		return this.grantsFor(sessionId).view()
+	}
+	private revokeEngineBrowser(sessionId: string, app: string): void {
+		const session = this.conversations.get(sessionId)
+		if (session?.client.supportsBrowserRevoke() && session.runtimeSessionId)
+			void session.client
+				.request(
+					'namzu/session/revoke-browser',
+					{ sessionId: session.runtimeSessionId, app },
+					8_000,
+				)
+				.catch(() => {})
+	}
+	/** The applications the person chose "Always allow" for. */
+	alwaysAllowedApps(): ComputerAllowedApp[] {
+		return this.options.allowedApps?.list() ?? []
+	}
+	/** Takes one back everywhere: in open conversations too, the next action in it asks again. */
+	removeAlwaysAllowedApp(app: unknown): ComputerAllowedApp[] {
+		if (typeof app !== 'string' || !app.trim() || app.length > 200)
+			throw new Error('Invalid application.')
+		const held = this.options.allowedApps?.remove(app)
+		for (const [sessionId, grants] of held ? this.computerGrants : []) {
+			// An engine that was told yes to this browser holds that yes itself.
+			const browser = held?.browser || grants.browserAllowed(app)
+			// A conversation's own yes to it goes too: the person asked to be asked again.
+			grants.revoke(app)
+			if (browser) this.revokeEngineBrowser(sessionId, app)
+			this.announceComputerApps(sessionId)
+		}
+		return this.alwaysAllowedApps()
 	}
 	/** The applications this conversation has allowed and the ones it has used. */
 	computerApps(sessionId: string): ComputerAppsViewResult {
@@ -15421,6 +15453,20 @@ export class Operator {
 		// Read before the card settles: what is kept is what main was asked, never what a window sends.
 		const offer =
 			answer.outcome === 'approve' && answer.remember ? allowOffer(pending.request) : undefined
+		// Saved before the card settles: a list that cannot be written leaves the card to be answered.
+		const always =
+			answer.outcome !== 'reject' && answer.always && this.options.allowedApps
+				? pending.request.alwaysAllow
+				: undefined
+		if (always) {
+			try {
+				this.options.allowedApps?.add(always.apps, always)
+			} catch (error) {
+				throw new ExpectedHostAnswer(
+					error instanceof Error ? error.message : 'Namzu could not save this.',
+				)
+			}
+		}
 		session.turn.settlePrompt(requestId, 'answer')
 		const {
 			wireId,
@@ -15436,13 +15482,19 @@ export class Operator {
 		// The person's yes to the engine's browser question is also their yes to the application here,
 		// so Desktop's own card is not drawn for it as well.
 		if (browserApp !== undefined && answer.outcome !== 'reject') {
-			this.grantsFor(sessionId).grant([browserApp], { browser: true })
+			// What is kept for every conversation is not also held by this one, so that removing it in
+			// Settings takes it back here too.
+			if (!always) this.grantsFor(sessionId).grant([browserApp], { browser: true })
+			else this.grantsFor(sessionId).markUsed(browserApp)
 			this.announceComputerApps(sessionId)
 		}
 		if (appRequest) {
 			// The yes of a whole conversation is Namzu's to keep; the engine is told one plain yes,
 			// so its own "approve all" is never set by a question about an application.
-			if (answer.outcome === 'approve_all') {
+			if (always) {
+				for (const app of appRequest.apps) this.grantsFor(sessionId).markUsed(app)
+				this.announceComputerApps(sessionId)
+			} else if (answer.outcome === 'approve_all') {
 				this.grantsFor(sessionId).grant(appRequest.apps, {
 					...(appRequest.browser ? { browser: true } : {}),
 					...(appRequest.look ? { look: true } : {}),
@@ -15926,6 +15978,9 @@ export class Operator {
 					!(typeof input === 'object' && input !== null && 'windowId' in input) &&
 					this.grantsFor(session.view.id).browserAllowed(app)
 				) {
+					// Listed with the conversation, so it can be taken back from there.
+					if (this.grantsFor(session.view.id).markUsed(app))
+						this.announceComputerApps(session.view.id)
 					project.client.answer(frame.id, { outcome: 'approve' })
 					return
 				}
@@ -15944,6 +15999,10 @@ export class Operator {
 				})
 				return
 			}
+			const always =
+				this.options.allowedApps && !session.view.palId
+					? this.alwaysOffer(session.view.id, decision, browserApp)
+					: undefined
 			const id = randomUUID()
 			const folders = this.options.extraFolders?.(project.view.path) ?? []
 			// Only an engine that takes a project's folders can be given one from the card.
@@ -15966,6 +16025,7 @@ export class Operator {
 				...(decision.kind !== 'ask-app' && this.grantsFor(session.view.id).sharesScreen(calls)
 					? { sharesScreen: true as const }
 					: {}),
+				...(always ? { alwaysAllow: always } : {}),
 				...(decision.kind === 'ask-app'
 					? {
 							appRequest: {
@@ -16012,6 +16072,29 @@ export class Operator {
 		) {
 			project.client.answer(frame.id, { outcome: 'reject' })
 		}
+	}
+	/**
+	 * What a card about applications may keep for every conversation: exactly what a yes to it gives
+	 * one. The screen as a whole and a single window of a browser are never offered.
+	 */
+	private alwaysOffer(
+		sessionId: string,
+		decision: ComputerDecision,
+		browser: { input?: unknown } | undefined,
+	): PermissionView['alwaysAllow'] {
+		if (decision.kind === 'ask-app')
+			return decision.apps.includes(WHOLE_SCREEN)
+				? undefined
+				: {
+						apps: decision.apps,
+						...(decision.browser ? { browser: true as const } : {}),
+						...(decision.look ? { look: true as const } : {}),
+					}
+		const input = browser?.input as { app?: unknown; windowId?: unknown } | undefined
+		const app = typeof input?.app === 'string' ? input.app.trim() : ''
+		return app && input?.windowId === undefined && !this.grantsFor(sessionId).own(app)
+			? { apps: [app], browser: true }
+			: undefined
 	}
 	/** Explicit read-only Activity refresh; active runs retain their ordered event stream. */
 	async refreshTasks(sessionId: string): Promise<void> {

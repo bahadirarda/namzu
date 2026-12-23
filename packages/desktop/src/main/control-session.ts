@@ -162,7 +162,7 @@ interface TaskHost {
 	/** Under Full access one located click is a single exact press. */
 	fullAccess?(): boolean
 	provider(id: string, request: string, selected: 'allow' | 'keep'): Promise<void>
-	answer(id: string, request: string, choice: 'allow' | 'once' | 'deny'): void
+	answer(id: string, request: string, choice: 'allow' | 'once' | 'deny' | 'always'): void
 }
 
 // Match only the routine lines produced by the local panel action provider.
@@ -714,7 +714,10 @@ export class ControlSession {
 			!this.session ||
 			!approval ||
 			approval.id !== id ||
-			(choice !== 'allow' && choice !== 'deny' && !(choice === 'once' && approval.once))
+			(choice !== 'allow' &&
+				choice !== 'deny' &&
+				!(choice === 'once' && approval.once) &&
+				!(choice === 'always' && approval.always))
 		)
 			throw new ExpectedHostAnswer('This request is no longer available.')
 		if (approval.provider)

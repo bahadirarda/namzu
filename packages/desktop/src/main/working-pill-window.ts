@@ -179,7 +179,10 @@ function readAction(value: unknown): PillAction | undefined {
 		raw.type === 'answer' &&
 		typeof raw.requestId === 'string' &&
 		raw.requestId.length <= 200 &&
-		(raw.choice === 'allow' || raw.choice === 'once' || raw.choice === 'deny')
+		(raw.choice === 'allow' ||
+			raw.choice === 'once' ||
+			raw.choice === 'deny' ||
+			raw.choice === 'always')
 	)
 		return { type: 'answer', requestId: raw.requestId, choice: raw.choice }
 	return undefined
