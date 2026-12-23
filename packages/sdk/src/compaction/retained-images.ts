@@ -19,9 +19,12 @@ function label(text: string): string {
 	return text.replace(/\s+/g, ' ').trim().slice(0, 100)
 }
 
+/** How the note left in place of a picture a compaction took out begins. */
+export const COMPACTED_IMAGE_MARKER = '[image omitted by compaction:'
+
 export function compactedImageMarker(block: RichBlock, source: string): string {
 	const name = 'name' in block && block.name ? ` "${label(block.name)}"` : ''
-	return `[image omitted by compaction: ${label(source)}${name} (${label(block.mediaType)})]`
+	return `${COMPACTED_IMAGE_MARKER} ${label(source)}${name} (${label(block.mediaType)})]`
 }
 
 /**

@@ -152,6 +152,7 @@ import { ToolCallBudget, assertMaxToolCalls } from './tool-call-budget.js'
 import {
 	DEFAULT_MAX_TOOL_OUTPUT_CHARS,
 	DEFAULT_MAX_TOOL_OUTPUT_CHARS_PER_MESSAGE,
+	RICH_WITHHELD_MARKER,
 	type RetainedOutputRoutes,
 	type ToolOutputBudgetResult,
 	applyToolOutputBudget,
@@ -4193,9 +4194,13 @@ export class ToolExecutor {
 				: {}),
 			...(result.launched === true && !effectiveIsError ? { launched: true as const } : {}),
 			...(revealedTools !== undefined ? { revealedTools } : {}),
-			// A hook that replaced the output made it something other than a
-			// listing of what was loaded.
-			...(revealedTools !== undefined && result.revealNote !== undefined && !postOverride
+			// A hook that replaced the output, or added to it, made it something
+			// other than a listing of what was loaded: it is sent as it reads, so
+			// what the hook said reaches the model. Hook words stay in the result.
+			...(revealedTools !== undefined &&
+			result.revealNote !== undefined &&
+			!postOverride &&
+			hookTexts.length === 0
 				? { revealNote: result.revealNote }
 				: {}),
 			...(contentShed ? { contentShed: true as const } : {}),
@@ -4942,7 +4947,7 @@ export class ToolExecutor {
 				? content
 				: content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
 		const notice = richWithheld
-			? `[rich content withheld: ${size} base64 chars exceeds this turn's ${cap} cap] ${describeDroppedContent(content) ?? ''}`
+			? `${RICH_WITHHELD_MARKER} ${size} base64 chars exceeds this turn's ${cap} cap] ${describeDroppedContent(content) ?? ''}`
 			: undefined
 		if (richWithheld) {
 			this.log.warn('Tool result content exceeded the rich-content budget', {

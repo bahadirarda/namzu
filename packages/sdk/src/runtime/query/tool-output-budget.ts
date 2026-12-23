@@ -43,6 +43,9 @@ export const MESSAGE_BUDGET_PREVIEW_CHARS = 2_000
  */
 export const SPILL_MARKER = 'The full output was written to:'
 
+/** How the note left where a result's pictures or documents were too large to keep begins. */
+export const RICH_WITHHELD_MARKER = '[rich content withheld:'
+
 /**
  * The recovery routes a host has mounted for a retained output. A pointer
  * names only a tool that exists, so the same sentence is true wherever it is

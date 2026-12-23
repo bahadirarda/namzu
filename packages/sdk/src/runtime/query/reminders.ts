@@ -21,12 +21,12 @@ export interface ReminderContext {
  * A host's hidden reminders for the next model request.
  *
  * The kernel calls it once at the start of every model request of a turn
- * (never the closing one) and appends each returned text to the conversation
- * as a user-role message with provenance `{ type: 'runtime-context', kind:
- * 'reminder' }`. The message is part of the durable history, so it is not
- * operator input, never counts as the latest user request, and is not shown as
- * something the operator typed. The channel is opt-in
- * (`QueryParams.reminders`): a turn without a source behaves as before.
+ * (the closing one asks only {@link ReminderSource.restate}) and appends each
+ * returned text to the conversation as a user-role message with provenance
+ * `{ type: 'runtime-context', kind: 'reminder' }`. The message is part of the
+ * durable history, so it is not operator input, never counts as the latest user
+ * request, and is not shown as something the operator typed. The channel is
+ * opt-in (`QueryParams.reminders`): a turn without a source behaves as before.
  *
  * A source that throws is treated as having nothing to say; a reminder is
  * context, and a fault in one must not end a turn.
@@ -36,9 +36,10 @@ export type ReminderSource = ((
 ) => readonly string[] | undefined | Promise<readonly string[] | undefined>) & {
 	/**
 	 * Asked a second time within one request, when a compaction after the first
-	 * call took something out of the conversation or cut it. Return what the
-	 * model must not be without and is no longer in `messages` (the mode it runs
-	 * under, its settings), and nothing that counts requests, such as a nudge.
+	 * call took something out of the conversation or cut it, and in place of the
+	 * first call on the closing request of a turn. Return what the model must
+	 * not be without and is no longer in `messages` (the mode it runs under, its
+	 * settings), and nothing that counts requests, such as a nudge.
 	 * Absent: a notice that was cut is sent again with the next request.
 	 */
 	readonly restate?: (

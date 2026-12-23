@@ -1,6 +1,7 @@
+import { COMPACTED_IMAGE_MARKER } from '../compaction/retained-images.js'
 import { isStubbedNarration } from '../compaction/salience/working-set.js'
 import { isClearedToolResult } from '../compaction/tool-result-editing.js'
-import { SPILL_MARKER } from '../runtime/query/tool-output-budget.js'
+import { RICH_WITHHELD_MARKER, SPILL_MARKER } from '../runtime/query/tool-output-budget.js'
 import type { Message } from '../types/message/index.js'
 
 /**
@@ -38,8 +39,17 @@ function messageShed(message: Message): boolean {
 				typeof message.content === 'string'
 					? [message.content]
 					: message.content.flatMap((block) => (block.type === 'text' ? [block.text] : []))
-			return texts.some((text) => isClearedToolResult(text) || text.includes(SPILL_MARKER))
+			return texts.some(
+				(text) =>
+					isClearedToolResult(text) ||
+					text.includes(SPILL_MARKER) ||
+					text.includes(RICH_WITHHELD_MARKER) ||
+					text.includes(COMPACTED_IMAGE_MARKER),
+			)
 		}
+		case 'user':
+			// An attachment taken out by a compaction left its note after what was typed.
+			return typeof message.content === 'string' && message.content.includes(COMPACTED_IMAGE_MARKER)
 		default:
 			return false
 	}

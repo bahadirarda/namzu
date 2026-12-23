@@ -914,7 +914,9 @@ export class IterationOrchestrator {
 						yield* this.ctx.drainPending()
 					}
 
-					if (!forceFinalize) await this.deliverReminders(iterationNum)
+					// The closing request still needs what stands (the mode, the person's
+					// settings), so it asks for that alone and leaves out the nudges.
+					await this.deliverReminders(iterationNum, forceFinalize)
 
 					// Re-pin the working-memory block from ground truth at the primacy
 					// edge BEFORE compaction runs (so the refreshed slot is what
@@ -922,8 +924,7 @@ export class IterationOrchestrator {
 					await refreshWorkingMemory(this.ctx)
 					// What the reminders were just read against, to see below whether a
 					// compaction took any of it out again.
-					const reminded =
-						!forceFinalize && this.ctx.reminders?.restate ? [...recorder.messages] : undefined
+					const reminded = this.ctx.reminders?.restate ? [...recorder.messages] : undefined
 					// A turn that starts after the prompt cache lapsed installs a summary
 					// written earlier, when one is ready and still valid, before the old
 					// tool results are trimmed.
@@ -4220,11 +4221,17 @@ function enforcedModelInputToolNames(
 	tools: readonly LLMToolSchema[],
 	deferred: readonly LLMToolSchema[] = [],
 ): readonly string[] | undefined {
-	// The tools that load on request are ranked by the list they are declared
-	// from, not by when they were loaded: the choice of strict tools is then
-	// the same before and after a load.
+	// What the model can call now takes the budget first; a tool not loaded yet
+	// takes only what is left, so it never costs a loaded one its strictness on a
+	// wire that does not send it. The loaded on-request tools keep the order they
+	// are declared in: while everything fits, a load changes nothing.
 	const onRequest = new Set(deferred.map((tool) => tool.function.name))
-	const ranked = [...tools.filter((tool) => !onRequest.has(tool.function.name)), ...deferred]
+	const loaded = new Set(tools.map((tool) => tool.function.name))
+	const ranked = [
+		...tools.filter((tool) => !onRequest.has(tool.function.name)),
+		...deferred.filter((tool) => loaded.has(tool.function.name)),
+		...deferred.filter((tool) => !loaded.has(tool.function.name)),
+	]
 	// The strict tools of one request share a size budget on the wire; the set
 	// that does not fit is trimmed here rather than rejected there ("Schema is
 	// too complex" fails the whole turn, not the one tool).
