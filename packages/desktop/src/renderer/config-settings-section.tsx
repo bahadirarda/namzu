@@ -573,7 +573,7 @@ function NumberInput({
 	const [draft, setDraft] = useState<string>()
 	const [local, setLocal] = useState('')
 	const text = draft ?? saved
-	useUnsavedWork(draft !== undefined && draft !== saved)
+	useUnsavedWork(draft !== undefined && draft !== saved, 'An unsaved setting')
 	const commit = async () => {
 		if (draft === undefined || draft === saved) return setDraft(undefined)
 		const parsed = numberFromText(draft, control)
@@ -638,7 +638,7 @@ function TextInput({
 	const saved = typeof value === 'string' ? value : ''
 	const [draft, setDraft] = useState<string>()
 	const [pickError, setPickError] = useState('')
-	useUnsavedWork(draft !== undefined && draft !== saved)
+	useUnsavedWork(draft !== undefined && draft !== saved, 'An unsaved setting')
 	const pick = folderPicker ? config.tools?.pickFolder : undefined
 	const commit = async () => {
 		const action = textCommitAction(draft, saved)

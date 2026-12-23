@@ -39,7 +39,10 @@ export function SideChatPanel({
 	const [pending, setPending] = useState(false)
 	const [failure, setFailure] = useState('')
 	// Nothing here is saved: the whole exchange, its question and a reply on the way go with the app.
-	useUnsavedWork(messages.length > 0 || pending || draft.trim() !== '')
+	useUnsavedWork(
+		messages.length > 0 || pending || draft.trim() !== '',
+		'A side chat, which isn’t saved',
+	)
 	const request = useRef<string | null>(null)
 	const input = useRef<HTMLTextAreaElement>(null)
 	const transcript = useRef<HTMLDivElement>(null)

@@ -1,4 +1,5 @@
 import { threadsStillWorking } from '../shared/thread-work.js'
+import type { UnsavedItem } from '../shared/unsaved-work-protocol.js'
 
 /** What the window needs from Electron's dialog, so the question can be tested without Electron. */
 export interface MessageDialog {
@@ -17,25 +18,86 @@ export interface MessageDialog {
 export const KEEP_WORKING = 0
 export const QUIT_AND_STOP = 1
 
-interface ShutdownWork {
+/** What holds changes of its own that a quit, or a closing window, would lose. */
+export interface HeldWork {
+	/** Editors and forms of the windows. */
+	unsaved?: readonly UnsavedItem[]
+	/** A window did not say what it holds. */
+	unanswered?: boolean
+}
+
+export interface ShutdownWork extends HeldWork {
 	replies: number
 	jobs: number
-	/** Threads of projects that work or wait to go on. */
 	threads?: number
-	/** Scheduled runs that quitting would end. */
+	/** Other things under way that a quit would cut off, each as a sentence. */
+	underWay?: readonly string[]
+	/** Scheduled runs that the quit would end with the engine that started them. */
 	scheduled?: number
-	/** Messages not sent yet. They are kept, so they are no reason to ask by themselves. */
+	/** Messages that are kept and not sent until the person resumes. */
 	waiting?: number
+	/** Waiting messages that could not be written to disk. */
+	waitingUnsaved?: boolean
+	/** A waiting message has a file that is not kept with it. */
+	waitingWithoutFiles?: boolean
+	/** Attached files that no file of the app keeps. */
+	files?: readonly string[]
+	/** A Quick Entry message that was not sent. */
+	quickEntry?: boolean
+	/** Words or requests the screen control bar has not sent. */
+	controlBar?: boolean
+	recording?: boolean
+	/** A terminal the person used still runs. A busy one and an idle one cannot be told apart. */
+	terminal?: boolean
+}
+
+export interface StopQuestion {
+	type: 'warning'
+	title: string
+	message: string
+	detail: string
+	buttons: string[]
+	defaultId: number
+	cancelId: number
+	noLink: true
+	/** The button that goes on without saving. */
+	goId: number
+	/** The button that saves first, when everything a window holds can be saved. */
+	saveId?: number
+}
+
+/** One line for each thing only memory holds, in the words the question names it by. */
+function lost(work: Partial<ShutdownWork>): string[] {
+	const lines = (work.unsaved ?? []).map((item) => item.what)
+	if (work.quickEntry) lines.push('A Quick Entry message that hasn’t been sent')
+	if (work.controlBar) lines.push('Words in the screen control bar that haven’t been sent')
+	if (work.recording)
+		lines.push('A screen recording (press Send on its review sheet first to keep it)')
+	if (work.files?.length) lines.push(`Attached files that aren’t kept: ${work.files.join(', ')}`)
+	if (work.waitingUnsaved) lines.push('Waiting messages that couldn’t be saved')
+	if (work.unanswered) lines.push('Whatever a window that isn’t answering holds')
+	return lines
+}
+
+const list = (items: readonly string[]): string => items.map((item) => `• ${item}`).join('\n')
+
+/** The buttons of a question about something that would be lost: Stay, and what leaving can do. */
+function leaving(
+	work: HeldWork,
+	saveAndGo: string,
+	go: string,
+): Pick<StopQuestion, 'buttons' | 'goId' | 'saveId'> {
+	// Saving is offered only when it leaves nothing of the windows behind.
+	const savable =
+		!work.unanswered && work.unsaved?.length && work.unsaved.every((item) => item.savable)
+	return savable
+		? { buttons: ['Stay', saveAndGo, go], saveId: 1, goId: 2 }
+		: { buttons: ['Stay', go], goId: 1 }
 }
 
 /** The wording, kept in one place so the question and its tests agree. */
-export function stopQuestion({
-	replies,
-	jobs,
-	threads = 0,
-	scheduled = 0,
-	waiting = 0,
-}: ShutdownWork) {
+export function stopQuestion(work: ShutdownWork): StopQuestion {
+	const { replies, jobs, threads = 0, scheduled = 0, waiting = 0 } = work
 	const running = [
 		replies
 			? replies === 1
@@ -53,9 +115,14 @@ export function stopQuestion({
 				? 'A scheduled task is still running.'
 				: `${scheduled} scheduled tasks are still running.`
 			: undefined,
+		...(work.underWay ?? []),
+		work.terminal ? 'A terminal you used is still open.' : undefined,
 	].filter((line) => line !== undefined)
-	const message = running.join(' ')
-	const consequence = `If you quit now, Namzu stops ${replies + jobs + threads + scheduled === 1 ? 'it' : 'them'}.`
+	const stops = replies + jobs + threads + scheduled + (work.underWay?.length ?? 0)
+	const consequence = stops
+		? `If you quit now, Namzu stops ${stops === 1 ? 'it' : 'them'}.`
+		: undefined
+	const terminalEnds = work.terminal ? 'Quitting ends what runs in a terminal.' : undefined
 	const replyRecord =
 		replies === 0
 			? undefined
@@ -65,15 +132,45 @@ export function stopQuestion({
 	const threadRecord = threads
 		? `You can resume ${threads === 1 ? 'the thread' : 'threads'} from the project when you open Namzu again.`
 		: undefined
-	const kept = waiting
-		? `${waiting === 1 ? 'The waiting message is' : 'Waiting messages are'} kept and not sent until you resume.`
-		: undefined
+	// Nothing is called kept that is not on disk.
+	const without = work.waitingWithoutFiles ? ', without the files named above,' : ''
+	const kept =
+		waiting && !work.waitingUnsaved
+			? `${waiting === 1 ? 'The waiting message is' : 'Waiting messages are'} kept${without} and not sent until you resume.`
+			: undefined
+	const effects = [consequence, terminalEnds, replyRecord, threadRecord, kept]
+		.filter(Boolean)
+		.join(' ')
+	const items = lost(work)
+	const message = running.join(' ')
 	return {
-		type: 'warning' as const,
-		title: running.length > 1 ? 'Work is still running' : message.slice(0, -1),
-		message,
-		detail: [consequence, replyRecord, threadRecord, kept].filter(Boolean).join(' '),
-		buttons: ['Keep working', 'Quit and stop'],
+		type: 'warning',
+		title: items.length
+			? 'Quitting loses unsaved work'
+			: running.length > 1
+				? 'Work is still running'
+				: message.slice(0, -1),
+		message: [message, items.length ? 'Quitting loses work that isn’t saved.' : '']
+			.filter(Boolean)
+			.join(' '),
+		detail: [list(items), effects].filter(Boolean).join('\n\n'),
+		...(items.length
+			? leaving(work, 'Save and quit', 'Quit and discard')
+			: { buttons: ['Keep working', 'Quit and stop'], goId: QUIT_AND_STOP }),
+		defaultId: KEEP_WORKING,
+		cancelId: KEEP_WORKING,
+		noLink: true,
+	}
+}
+
+/** The question a window asks before it closes on work only it holds; the app stays open. */
+export function closeQuestion(work: HeldWork): StopQuestion {
+	return {
+		type: 'warning',
+		title: 'This window has unsaved work',
+		message: 'Closing this window loses work that isn’t saved.',
+		detail: list(lost({ unsaved: work.unsaved, unanswered: work.unanswered })),
+		...leaving(work, 'Save and close', 'Close and discard'),
 		defaultId: KEEP_WORKING,
 		cancelId: KEEP_WORKING,
 		noLink: true,
@@ -81,29 +178,40 @@ export function stopQuestion({
 }
 
 /**
- * Asks before quitting while work runs. A second close request joins the open question.
+ * Quitting stops replies, background tasks and terminals and forgets what only memory holds. When
+ * there is any of that, the person is asked first. A second close request joins the open question.
  */
 export class RunningReplyGuard {
-	private asking: Promise<boolean> | undefined
-	private confirmed = false
+	private pending: Promise<boolean> | undefined
+	private approved = false
+
 	constructor(private readonly dialog: MessageDialog) {}
-	/** Returns undefined when quitting can proceed without a question. */
-	confirm(work: ShutdownWork): Promise<boolean> | undefined {
-		if (this.asking) return this.asking
-		if (
-			this.confirmed ||
-			(work.replies === 0 && work.jobs === 0 && !work.threads && !work.scheduled)
-		)
-			return
-		this.asking = this.dialog
-			.showMessageBox(stopQuestion(work))
-			.then((result) => {
-				this.confirmed = result.response === QUIT_AND_STOP
-				return this.confirmed
+
+	/** What was agreed to did not happen. */
+	takeBack(): void {
+		this.approved = false
+	}
+
+	/**
+	 * Undefined when the close may go on at once: nothing would be stopped or lost, or the person
+	 * already chose. `save` saves what the windows hold and answers false when it could not.
+	 */
+	confirm(work: ShutdownWork, save?: () => Promise<boolean>): Promise<boolean> | undefined {
+		if (this.approved) return undefined
+		if (this.pending) return this.pending
+		const { replies, jobs, threads = 0, scheduled = 0 } = work
+		const running = replies + jobs + threads + scheduled + (work.underWay?.length ?? 0)
+		if (!running && !work.terminal && !lost(work).length) return undefined
+		const { goId, saveId, ...question } = stopQuestion(work)
+		this.pending = this.dialog
+			.showMessageBox(question)
+			.then(async ({ response }) => {
+				this.approved = response === goId || (response === saveId && (await save?.()) === true)
+				return this.approved
 			})
 			.finally(() => {
-				this.asking = undefined
+				this.pending = undefined
 			})
-		return this.asking
+		return this.pending
 	}
 }

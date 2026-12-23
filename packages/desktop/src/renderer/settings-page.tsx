@@ -1282,7 +1282,7 @@ export function SecondsInput({
 	const [draft, setDraft] = useState(shown)
 	useEffect(() => setDraft(shown), [shown])
 	const text = draft.trim()
-	useUnsavedWork(draft !== shown)
+	useUnsavedWork(draft !== shown, 'An unsaved setting')
 	const parsed = text === '' ? FINISHED_NOTICE_AFTER_SECONDS : Number(text)
 	const invalid =
 		!Number.isInteger(parsed) || /\D/.test(text) || parsed < control.min || parsed > control.max
@@ -1419,7 +1419,7 @@ export function CodeFontInput({
 	const [draft, setDraft] = useState(value)
 	useEffect(() => setDraft(value), [value])
 	const text = draft.trim()
-	useUnsavedWork(text !== value)
+	useUnsavedWork(text !== value, 'An unsaved setting')
 	const invalid = text !== '' && !isSafeFontName(text)
 	const messageId = useId()
 	const commit = () => {

@@ -9184,12 +9184,15 @@ export function App({
 	)
 	// A message promised for when the connection is back, still being handed over, or drawn and not yet
 	// kept by the app, is not anyone's but this window's. Emptying its box takes a promise back.
+	useUnsavedWork(editUnderWay, 'An edit of your last message')
 	useUnsavedWork(
-		editUnderWay ||
-			Object.values(sending).some(Boolean) ||
-			outgoing.length > 0 ||
-			(heldSend !== undefined &&
-				(Boolean(drafts[heldSend.owner]?.trim()) || attached.get(heldSend.owner).length > 0)),
+		Object.values(sending).some(Boolean) || outgoing.length > 0,
+		'A message that hasn’t been handed over yet',
+	)
+	useUnsavedWork(
+		heldSend !== undefined &&
+			(Boolean(drafts[heldSend.owner]?.trim()) || attached.get(heldSend.owner).length > 0),
+		'A message set to send after the reply, which won’t be sent by itself',
 	)
 	// A message held behind a reply outlives that reply only when it ends well: after a Stop or a
 	// failure nothing goes out by itself. Files still being read say nothing yet.

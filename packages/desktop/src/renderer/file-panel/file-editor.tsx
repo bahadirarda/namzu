@@ -9,7 +9,6 @@ import { baseNameOf } from './project-refs.js'
 
 export function useFileEdits(api: DesktopApi) {
 	const [drafts, setDrafts] = useState<ReadonlyMap<string, FileDraft>>(() => new Map())
-	useUnsavedWork(drafts.size > 0)
 	const [saving, setSaving] = useState<string>()
 	const inFlight = useRef<string>(undefined)
 	const [refresh, setRefresh] = useState(0)
@@ -46,6 +45,13 @@ export function useFileEdits(api: DesktopApi) {
 		},
 		[api, reload, update],
 	)
+	const edited = [...drafts.keys()].map((key) => baseNameOf((JSON.parse(key) as string[])[1] ?? ''))
+	useUnsavedWork(drafts.size > 0, `Unsaved edits to ${edited.join(', ')}`, async () => {
+		for (const [key, draft] of drafts) {
+			const [projectId = '', path = ''] = JSON.parse(key) as string[]
+			await save(projectId, path, draft)
+		}
+	})
 	const guard = useCallback(
 		(projectId: string | undefined, path: string | undefined, proceed: () => void) => {
 			const draft = projectId && path ? drafts.get(fileDraftKey(projectId, path)) : undefined

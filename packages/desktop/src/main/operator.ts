@@ -1665,6 +1665,24 @@ export class Operator {
 			)
 		)
 	}
+	/** What a quit would lose of attached files and waiting messages: files by name. */
+	lostByQuitting(): { files: string[]; waitingUnsaved: boolean; waitingWithoutFiles: boolean } {
+		const boxes = [...this.attachmentFiles.values()]
+			.filter(
+				(item) =>
+					item.draft &&
+					!this.isComputerSession(item.ownerId) &&
+					!keptInDrafts(item) &&
+					!this.waitingMessages?.keepsDraft(item.view.id),
+			)
+			.map((item) => item.view.name)
+		const waiting = this.waitingMessages?.unkeptFiles ?? []
+		return {
+			files: [...boxes, ...waiting],
+			waitingWithoutFiles: waiting.length > 0,
+			waitingUnsaved: this.waitingMessages?.unsaved ?? false,
+		}
+	}
 	/** Whether a conversation on this engine has a reply running, queued, or a permission waiting. */
 	engineBusy(engine: 'codex-cli' | 'claude-code'): boolean {
 		for (const item of this.conversations.values())

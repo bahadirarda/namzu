@@ -44,7 +44,7 @@ function Editor({
 	const attached = row.text.slice(authored.length).replace(/^\n\n/, '')
 	const [text, setText] = useState(authored)
 	// New words live only here until they are saved, so a restart waits for them.
-	useUnsavedWork(text !== authored)
+	useUnsavedWork(text !== authored, 'An edit of a waiting message')
 	// Whether the name it starts with is still the one the person wrote.
 	const command = useRef(row.command === true)
 	const edits = useDraftEdits()

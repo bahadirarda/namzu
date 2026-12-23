@@ -106,6 +106,7 @@ import {
 	readTerminalOpenRequest,
 } from '../shared/terminal-view.js'
 import { readTranscriptSnapshot } from '../shared/transcript-snapshot.js'
+import { UNSAVED_WORK, type UnsavedItem } from '../shared/unsaved-work-protocol.js'
 import { updateMenuEntry } from '../shared/update-protocol.js'
 import type { UsageGroupBy } from '../shared/usage-report-protocol.js'
 import { readVoiceChunk } from '../shared/voice-input-protocol.js'
@@ -286,7 +287,6 @@ import {
 	quickEntryUrl,
 } from './quick-entry-page.js'
 import { RecordingHost } from './recording/host.js'
-import { RecordingQuitGuard } from './recording/quit-guard.js'
 import { readRecordingStart } from './recording/start-options.js'
 import { announceRecordingTheme } from './recording/windows.js'
 import { recoveryCardPage, recoveryCardUrl } from './recovery-card.js'
@@ -305,7 +305,7 @@ import {
 import { restartHolds } from './restart-holds.js'
 import { restoreProjects } from './restore-projects.js'
 import type { RuntimeCommand } from './rpc-client.js'
-import { RunningReplyGuard } from './running-reply-guard.js'
+import { RunningReplyGuard, type ShutdownWork, closeQuestion } from './running-reply-guard.js'
 import {
 	desktopCliPrefix,
 	desktopRuntimeNodeArgs,
@@ -799,6 +799,11 @@ function reconcileViewed(): void {
 const transferTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const closeTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const allowNativeClose = new Set<string>()
+/** Windows cleared to close, and whether what was asked was the question of a quit. */
+const closeCleared = new Map<string, boolean>()
+const closeAsking = new Set<string>()
+/** The last window, once its close was cleared as the quit it is. */
+let lastWindowCleared: string | undefined
 const localSpeech = new LocalSpeechService({
 	directory: join(app.getPath('userData'), 'local-speech'),
 	// Chromium uses the native trust store and proxy policy; never disable TLS verification.
@@ -877,11 +882,16 @@ function finishWindowClose(id: string, window: BrowserWindow): void {
 			([otherId, candidate]) => otherId !== id && !pending.has(otherId) && !candidate.isDestroyed(),
 		)
 	if (target || staysRunningWithoutWindows()) {
+		// The app stays, so nothing agreed to for a quit still stands.
+		replyGuard.takeBack()
 		workspace.closeWindow(id, target?.[0])
 		discardAbortedWindows()
 		allowNativeClose.add(id)
 		window.close()
-	} else app.quit()
+	} else {
+		if (lastWindowCleared === id) quitCleared = true
+		app.quit()
+	}
 }
 function watchTransfer(id: string): void {
 	if (transferTimers.has(id)) return
@@ -2276,6 +2286,21 @@ async function lookBeforeRestart(): Promise<void> {
 	]).finally(() => clearTimeout(timer))
 	await Promise.all([lookAtScheduledRuns(), threads, closeEmptyQuickEntry()])
 }
+/** A page of this app, asked one thing. `unanswered` is the answer of one that says nothing in time. */
+async function askPage(
+	window: BrowserWindow,
+	expression: string,
+	unanswered: unknown,
+	limit = 1_000,
+): Promise<unknown> {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	return Promise.race([
+		window.webContents.executeJavaScript(expression).catch(() => unanswered),
+		new Promise<unknown>((resolve) => {
+			timer = setTimeout(() => resolve(unanswered), limit)
+		}),
+	]).finally(() => clearTimeout(timer))
+}
 /**
  * The Quick Entry box stays, hidden, when the person clicks elsewhere. One with nothing in it keeps
  * nothing, so it closes and holds no restart. A box that does not answer is taken to hold words.
@@ -2284,13 +2309,7 @@ async function closeEmptyQuickEntry(): Promise<void> {
 	const window = quickEntryWindow
 	if (!window || window.isDestroyed() || window.isVisible() || window.webContents.isLoading())
 		return
-	let timer: ReturnType<typeof setTimeout> | undefined
-	const empty = await Promise.race([
-		window.webContents.executeJavaScript('window.holdsNothing()').catch(() => false),
-		new Promise<false>((resolve) => {
-			timer = setTimeout(() => resolve(false), 1_000)
-		}),
-	]).finally(() => clearTimeout(timer))
+	const empty = await askPage(window, 'window.holdsNothing()', false)
 	if (empty === true && quickEntryWindow === window && !window.isVisible()) closeQuickEntry()
 }
 async function countScheduledRuns(jobs: readonly ScheduleJobSummaryAnswer[] | null) {
@@ -4563,8 +4582,13 @@ function register(): void {
 	})
 	handle('extensionsHasOpenedFile', () => openedExtensionFile.has())
 	handle('restartApp', () => {
-		app.relaunch(safeStart ? { args: normalLaunchArgs } : undefined)
-		app.quit()
+		// Asked first: a relaunch registered before the answer would start the app after a later quit.
+		void mayQuit().then((go) => {
+			if (!go) return
+			quitCleared = true
+			app.relaunch(safeStart ? { args: normalLaunchArgs } : undefined)
+			app.quit()
+		})
 	})
 	handleWindow('extensionsAddFromFile', async ({ window }, locale?: string, opened?: unknown) => {
 		if (!window) return null
@@ -5596,17 +5620,25 @@ async function createWindow(
 	window.on('close', (event) => {
 		if (stopped || quitting || allowNativeClose.delete(windowId)) return
 		event.preventDefault()
-		// The last window ends the app on Windows and Linux unless the tray keeps it running; ask first
-		// when work would be cut off.
-		if (!staysRunningWithoutWindows() && windows.entries().length <= 1) {
-			const confirmation = confirmStoppingWork()
-			if (confirmation) {
-				void confirmation.then((quit) => {
-					if (quit && !window.isDestroyed()) window.close()
+		// The last window ends the app on Windows and Linux unless the tray keeps it running, so its
+		// close asks what a quit asks. Any other close asks about what only that window holds.
+		const last = !staysRunningWithoutWindows() && windows.entries().length <= 1
+		const asked = closeCleared.get(windowId)
+		closeCleared.delete(windowId)
+		// A window cleared by its own question that has since become the last one asks again.
+		if (asked === undefined || (last && !asked)) {
+			if (closeAsking.has(windowId)) return
+			closeAsking.add(windowId)
+			void (last ? mayQuit() : mayCloseWindow(window))
+				.then((go) => {
+					if (!go || window.isDestroyed()) return
+					closeCleared.set(windowId, last)
+					window.close()
 				})
-				return
-			}
+				.finally(() => closeAsking.delete(windowId))
+			return
 		}
+		lastWindowCleared = asked ? windowId : undefined
 		saveBounds()
 		viewState.flush()
 		// A window showing the recovery card, or whose process is gone, has no page to acknowledge
@@ -5627,6 +5659,8 @@ async function createWindow(
 		const timer = setTimeout(() => {
 			closeTimers.delete(windowId)
 			workspace.cancelClose(windowId)
+			// The quit this close would have been did not happen: the next one asks again.
+			replyGuard.takeBack()
 			diagnostics.record('ipc_failed', {
 				operation: 'workspaceCloseReady',
 				error: new Error('Workspace close was not acknowledged.'),
@@ -5638,6 +5672,7 @@ async function createWindow(
 	if (process.platform === 'win32') window.on('session-end', flushForSessionEnd)
 	window.on('closed', () => {
 		windowFocusOrder.delete(windowId)
+		closeCleared.delete(windowId)
 		projectWatches.get(windowId)?.close()
 		projectWatches.delete(windowId)
 		recovery.dispose()
@@ -6397,35 +6432,105 @@ const engineSwitcher: EngineSwitcher | undefined = engineDelivery
 let quitting = false
 let stopped = false
 const replyGuard = new RunningReplyGuard(dialog)
-/** When the scheduler was last asked for a quit, so the quit that follows at once does not ask again. */
-let quitLookedAt = 0
-let quitQuestion: Promise<boolean> | undefined
-/** Asks about work a quit would cut off; undefined when it may go on without a question. */
-function confirmStoppingWork(): Promise<boolean> | undefined {
-	// Only Windows counts scheduled runs here, so only there is the scheduler asked first.
-	if (process.platform !== 'win32' || Date.now() - quitLookedAt < 5_000) return askAboutWork()
-	quitQuestion ??= lookAtScheduledRuns()
-		.then(() => {
-			quitLookedAt = Date.now()
-			return askAboutWork() ?? true
-		})
-		.finally(() => {
-			quitQuestion = undefined
-		})
-	return quitQuestion
+/** The person was asked about this quit, or there was nothing to ask. */
+let quitCleared = false
+let quitAsking: Promise<boolean> | undefined
+/** What a window holds that only its page knows; undefined when the page does not say. */
+async function unsavedIn(window: BrowserWindow): Promise<UnsavedItem[] | undefined> {
+	const page = window.isDestroyed() ? undefined : window.webContents
+	// A page that is gone or not there yet holds nothing.
+	if (!page || page.isCrashed() || page.isLoadingMainFrame()) return []
+	const found = await askPage(window, `window.${UNSAVED_WORK}?.list() ?? []`, undefined)
+	return Array.isArray(found) ? (found as UnsavedItem[]) : undefined
 }
-function askAboutWork(): Promise<boolean> | undefined {
+/** Saves what these windows hold; false, with the person told, when some of it did not save. */
+async function saveUnsaved(targets: readonly BrowserWindow[]): Promise<boolean> {
+	const answers = await Promise.all(
+		targets.map(async (window) => {
+			if (window.isDestroyed() || window.webContents.isCrashed()) return []
+			return askPage(window, `window.${UNSAVED_WORK}?.save() ?? []`, undefined, 30_000)
+		}),
+	)
+	const left = answers.flatMap((answer) =>
+		Array.isArray(answer) ? (answer as string[]) : ['A window didn’t finish saving'],
+	)
+	if (!left.length) return true
+	await dialog.showMessageBox({
+		type: 'warning',
+		message: 'Some of your work couldn’t be saved.',
+		detail: `${left.map((item) => `• ${item}`).join('\n')}\n\nNamzu stayed open so you can look.`,
+		buttons: ['OK'],
+		noLink: true,
+	})
+	return false
+}
+/** Everything a quit would stop, and everything it would lose. */
+async function whatQuittingLoses(): Promise<ShutdownWork> {
+	// Only Windows counts scheduled runs here, so only there is the scheduler asked first.
+	if (process.platform === 'win32') await lookAtScheduledRuns()
+	// What the boxes hold reaches the disk first, so only what cannot is named.
+	operator.flushDrafts()
+	const pages = await Promise.all(windows.entries().map(([, window]) => unsavedIn(window)))
+	const box = quickEntryWindow
+	const boxHolds =
+		box !== undefined &&
+		!box.isDestroyed() &&
+		!box.webContents.isLoading() &&
+		(await askPage(box, 'window.holdsNothing()', false)) !== true
 	const { replies, backgroundJobs, threads, waiting } = operator.shutdownActivity()
+	const { files, waitingUnsaved, waitingWithoutFiles } = operator.lostByQuitting()
 	// A scheduled run is a process of its own and goes on after a quit, except on Windows when the
 	// app's own scheduler started it: it ends with the engine that did.
 	const scheduled = process.platform === 'win32' && scheduledRunsOwn ? scheduledRunsWorking : 0
-	return replyGuard.confirm({
+	return {
+		underWay: [
+			...(operator.commitUnderWay ? ['A commit is still being made.'] : []),
+			...(engineUpdates.busy ? ['An engine program is still updating.'] : []),
+			...(operator.signInWaiting ? ['A sign-in is still waiting.'] : []),
+		],
 		replies,
 		jobs: backgroundJobs,
 		...(threads ? { threads } : {}),
 		...(scheduled ? { scheduled } : {}),
 		...(waiting ? { waiting } : {}),
+		unsaved: pages.flatMap((page) => page ?? []),
+		unanswered: pages.includes(undefined),
+		files,
+		waitingUnsaved,
+		waitingWithoutFiles,
+		quickEntry: boxHolds || pendingEntries.holdsQuickEntry,
+		controlBar: working.bar?.unsent === true,
+		recording: recording.holdsRecording,
+		terminal: terminals.inUse(),
+	}
+}
+/** Whether a quit may go on: asks once about everything it would lose or stop. */
+function mayQuit(): Promise<boolean> {
+	quitAsking ??= whatQuittingLoses()
+		.then(
+			(found) =>
+				replyGuard.confirm(found, () => saveUnsaved(windows.entries().map(([, w]) => w))) ?? true,
+		)
+		.catch((error: unknown) => {
+			// A look that fails must not leave an app that cannot be closed.
+			diagnostics.record('shutdown_failed', { error })
+			return true
+		})
+		.finally(() => {
+			quitAsking = undefined
+		})
+	return quitAsking
+}
+/** Whether a window may close while the app stays: its tabs move on, what only its page holds does not. */
+async function mayCloseWindow(window: BrowserWindow): Promise<boolean> {
+	const unsaved = await unsavedIn(window)
+	if (unsaved && !unsaved.length) return true
+	const { goId, saveId, ...question } = closeQuestion({
+		unsaved: unsaved ?? [],
+		unanswered: !unsaved,
 	})
+	const { response } = await dialog.showMessageBox(window, question)
+	return response === goId || (response === saveId && (await saveUnsaved([window])))
 }
 /** The one option a removal takes from a window: stop the running reply first. */
 function stopFirst(options: unknown): { stop: true } | undefined {
@@ -6433,7 +6538,6 @@ function stopFirst(options: unknown): { stop: true } | undefined {
 		? { stop: true }
 		: undefined
 }
-const recordingGuard = new RecordingQuitGuard(dialog, () => recording.holdsRecording)
 const flushForSessionEnd = createSessionEndFlush({
 	// Windows is ending the session: no installer may start while it shuts down.
 	endSession: () => updates.sessionEnd(),
@@ -6534,20 +6638,15 @@ function restartWithoutExtensions(): void {
 app.on('before-quit', (event) => {
 	if (stopped) return
 	event.preventDefault()
-	const confirmation = confirmStoppingWork()
-	if (confirmation) {
-		void confirmation.then((quit) => {
-			if (quit) app.quit()
-		})
-		return
-	}
-	if (!recordingGuard.approved && recording.holdsRecording) {
-		void recordingGuard.confirm().then((quit) => {
-			if (quit) app.quit()
-		})
-		return
-	}
 	if (shutdownRun) return
+	if (!quitCleared) {
+		void mayQuit().then((go) => {
+			if (!go) return
+			quitCleared = true
+			app.quit()
+		})
+		return
+	}
 	void shutdown()
 		.then(() => updates.beforeQuit())
 		.then(() => {

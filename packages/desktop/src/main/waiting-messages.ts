@@ -151,8 +151,8 @@ export class WaitingMessageStore {
 	private readonly signatures = new Map<string, string>()
 	private drafts: (SavedFile & { ownerId: string })[] = []
 	private draftSignature = ''
-	/** Conversations with a waiting message that is not whole on disk. */
-	private readonly incomplete = new Set<string>()
+	/** Conversations with a waiting message that is not whole on disk, and the files of it that are not. */
+	private readonly incomplete = new Map<string, string[]>()
 	/** The file holds what this build cannot write back: it is left as it is. */
 	private frozen = false
 	/** The last write did not reach the disk. */
@@ -163,6 +163,25 @@ export class WaitingMessageStore {
 	/** A quit now would lose a waiting message, or a file of one. */
 	get holdsOnlyInMemory(): boolean {
 		return this.failed || this.incomplete.size > 0
+	}
+
+	/** Names of the files of waiting messages that no file keeps. */
+	get unkeptFiles(): string[] {
+		return [...this.incomplete.values()].flat()
+	}
+
+	/** The waiting messages on disk are not the ones waiting now. */
+	get unsaved(): boolean {
+		return this.failed || (this.frozen && this.incomplete.size > 0)
+	}
+
+	/** Whether this file of a message box is kept here: a long paste that had room and was written. */
+	keepsDraft(attachmentId: string): boolean {
+		return (
+			!this.failed &&
+			!this.frozen &&
+			this.drafts.some((file) => String(file.view.id) === attachmentId)
+		)
 	}
 
 	constructor(
@@ -326,7 +345,7 @@ export class WaitingMessageStore {
 		const moving = new Set(messages.flatMap((item) => item.files.map((file) => file.view.id)))
 		const moved = new Set<string>()
 		let room = this.room(sessionId)
-		let whole = true
+		const unkept: string[] = []
 		for (const file of this.drafts)
 			if (!moving.has(String(file.view.id))) room -= Number(file.view.size) || 0
 		this.saved.set(
@@ -343,7 +362,7 @@ export class WaitingMessageStore {
 						(!file.image || file.image.data.length <= MAX_IMAGE_DATA) &&
 						file.view.size <= room
 					if (!keepable) {
-						whole = false
+						unkept.push(file.view.name)
 						lost.push(file.view.name)
 						continue
 					}
@@ -376,8 +395,8 @@ export class WaitingMessageStore {
 			this.draftSignature = pasteSignature(this.drafts)
 		}
 		this.signatures.set(sessionId, signature)
-		if (whole && !this.frozen) this.incomplete.delete(sessionId)
-		else this.incomplete.add(sessionId)
+		if (!unkept.length && !this.frozen) this.incomplete.delete(sessionId)
+		else this.incomplete.set(sessionId, unkept)
 		const written = this.write()
 		void written.then((done) => {
 			if (!done && this.signatures.get(sessionId) === signature) this.signatures.delete(sessionId)

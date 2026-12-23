@@ -7,6 +7,7 @@ import type { DesktopApi } from '../shared/protocol.js'
 import { plainErrorText } from './plain-error.js'
 import { INSTRUCTIONS_EMPTY_TEXT, instructionsPreview } from './project-files-model.js'
 import { counterText, tooLongText } from './project-settings-model.js'
+import { saveUnchangedInstructions } from './save-instructions.js'
 import { Button } from './ui/button.js'
 import { useUnsavedWork } from './unsaved-work.js'
 
@@ -29,7 +30,6 @@ export function ProjectInstructionsCard({
 	const [draft, setDraft] = useState<string>()
 	const [problem, setProblem] = useState<string>()
 	const [saving, setSaving] = useState(false)
-	useUnsavedWork(draft !== undefined && draft !== view?.text)
 
 	const load = useCallback(async () => {
 		try {
@@ -39,6 +39,16 @@ export function ProjectInstructionsCard({
 			setProblem(plainErrorText(error, 'read the instructions'))
 		}
 	}, [api, projectId])
+	useUnsavedWork(
+		draft !== undefined && draft !== view?.text,
+		'Unsaved project instructions',
+		async () => {
+			if (!view || draft === undefined) return
+			await saveUnchangedInstructions(api, projectId, draft, view.revision)
+			setDraft(undefined)
+			await load()
+		},
+	)
 	useEffect(() => {
 		setView(undefined)
 		setDraft(undefined)
