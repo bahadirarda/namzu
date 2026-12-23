@@ -622,7 +622,7 @@ export function McpServersRows({
 				!fileBroken && <p className="settings-note">{NO_TOOL_SERVERS}.</p>}
 			{rows.map((row) => (
 				<section
-					key={row.name}
+					key={`${row.origin}:${row.name}`}
 					className="mcp-connector"
 					data-state={row.state}
 					aria-label={row.name}
@@ -637,7 +637,7 @@ export function McpServersRows({
 							</dd>
 						</div>
 						{/* One connector's own page says where it is set under its name. */}
-						{only === undefined && (
+						{(only === undefined || rows.length > 1) && (
 							<div>
 								<dt>Set in</dt>
 								<dd>{row.where}</dd>
@@ -658,7 +658,7 @@ export function McpServersRows({
 					</dl>
 					{servers.rowActions && (
 						<ConnectionActions
-							key={`${servers.rowActions.projectId}\n${row.name}`}
+							key={`${servers.rowActions.projectId}\n${row.origin}\n${row.name}`}
 							row={row}
 							bridge={servers.rowActions}
 							reload={servers.reload}
@@ -667,7 +667,7 @@ export function McpServersRows({
 					<div className="settings-config-field">
 						{servers.viewLogs && <ViewLogsButton name={row.name} open={servers.viewLogs} />}
 						{fileEntry(row) && actions(row.name)}
-						{only !== undefined && editConfig}
+						{only !== undefined && row === rows.at(-1) && editConfig}
 					</div>
 				</section>
 			))}

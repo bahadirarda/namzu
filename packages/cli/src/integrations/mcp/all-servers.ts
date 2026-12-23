@@ -108,8 +108,12 @@ export async function switchListedMcpServer(options: {
 		setMcpServerSwitch(home, scope, declared, on)
 		return
 	}
-	// Where the loader found this definition; a `.mcp.json` server still waiting is not in it.
-	const scope = loadConfigWithProvenance({ cwd }).toolServers?.scopes[name]
+	// Where the loader found this definition; a `.mcp.json` server still waiting is not in it, and
+	// a definition of the person's own under the same name is another entry.
+	const scope =
+		row.state === 'waiting'
+			? undefined
+			: loadConfigWithProvenance({ cwd }).toolServers?.scopes[name]
 	setMcpServerSwitch(home, scope ?? { origin: 'project-file', folder: cwd }, name, on)
 }
 

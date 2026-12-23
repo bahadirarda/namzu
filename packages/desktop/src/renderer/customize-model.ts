@@ -364,9 +364,14 @@ export function connectorRows(
 	})
 	// A project whose settings could not be read says nothing about what it uses.
 	if (!view || (view.error && view.servers.length === 0)) return mine
-	const listed = new Set(view.servers.map((server) => server.name))
+	// One row a name. A project's server may wait beside the person's own of that name, which is
+	// used meanwhile; the row then asks for the approval.
+	const listed = new Map<string, McpServerView>()
+	for (const server of view.servers)
+		if (!listed.has(server.name) || (server.state === 'waiting' && !server.off))
+			listed.set(server.name, server)
 	return [
-		...view.servers.map(connectorRow),
+		...[...listed.values()].map(connectorRow),
 		...mine
 			.filter((row) => !listed.has(row.name))
 			.map(

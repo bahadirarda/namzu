@@ -186,7 +186,7 @@ export function ComposerAddMenu({
 									const on = !server.off
 									return toolServers.onSwitch && !server.fixed && !attention ? (
 										<Menu.CheckboxItem
-											key={server.name}
+											key={`${server.origin}:${server.name}`}
 											className="menu-item"
 											checked={on}
 											closeOnClick={false}
@@ -210,7 +210,7 @@ export function ComposerAddMenu({
 										</Menu.CheckboxItem>
 									) : (
 										<Menu.Item
-											key={server.name}
+											key={`${server.origin}:${server.name}`}
 											className="menu-item"
 											title={server.reason ?? server.detail}
 											onClick={() => toolServers.onManage(server.name)}

@@ -354,7 +354,11 @@ export function SessionPanel({
 						{serversOpen && (
 							<ul className="session-list">
 								{toolServers.rows.map((row) => (
-									<li key={row.name} data-state={row.state} title={row.detail ?? row.where}>
+									<li
+										key={`${row.origin}:${row.name}`}
+										data-state={row.state}
+										title={row.detail ?? row.where}
+									>
 										<span className="session-label">{row.name}</span>
 										<span className="session-value">{row.stateLabel}</span>
 									</li>

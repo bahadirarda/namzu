@@ -377,7 +377,7 @@ async function listAllServers(ctx: CommandContext): Promise<number> {
 				? ['No tool servers are configured.']
 				: listing.servers.map(
 						(row) =>
-							`  ${oneLine(row.name)}: ${source(row)}; ${row.off ? TURNED_OFF_WORDS : (STATE_WORDS[row.state] ?? row.state)}${row.reason ? ` (${oneLine(row.reason)})` : ''}${row.detail ? `; ${oneLine(row.detail)}` : ''}`,
+							`  ${oneLine(row.name)}: ${source(row)}; ${row.off ? TURNED_OFF_WORDS : (STATE_WORDS[row.state] ?? row.state)}${row.state === 'waiting' && listing.servers.some((other) => other !== row && other.name === row.name) ? ', the other of this name is used meanwhile' : ''}${row.reason ? ` (${oneLine(row.reason)})` : ''}${row.detail ? `; ${oneLine(row.detail)}` : ''}`,
 					)
 		ctx.formatter.print({
 			servers: listing.servers.map(({ fingerprint: _print, ...row }) => ({

@@ -392,6 +392,17 @@ export interface ConfigToolServers {
 	readonly problem?: string
 }
 
+/**
+ * Whether the project's `.mcp.json` entry of this name would be used once approved, so it is still
+ * asked about and listed as waiting. It would not where something above that file holds the name.
+ * The person's own entry is below it and goes on being used while the project's one waits.
+ */
+export function waitsForApproval(servers: ConfigToolServers | undefined, name: string): boolean {
+	if (!servers || !Object.hasOwn(servers.declared, name)) return true
+	const scope = servers.scopes[name]
+	return scope?.origin === 'your-config' && scope.profile === undefined
+}
+
 export interface LoadedConfig {
 	config: NamzuCliConfig
 	provenance: ConfigProvenance

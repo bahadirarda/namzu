@@ -2830,7 +2830,6 @@ export function createCliAcpRuntime(
 						cwd,
 						profile: projectCtx.selectedProfile,
 						ask: questionRelay.hostQuestion(sessionId),
-						isShadowed: (name) => Object.hasOwn(projectCtx.config.mcpServers ?? {}, name),
 						canAsk: () =>
 							!record.route &&
 							isTrustedAtStateRoot(cwd, record.conversations?.root ?? resolveNamzuHome()),
