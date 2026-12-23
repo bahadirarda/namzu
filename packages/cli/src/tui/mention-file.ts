@@ -10,7 +10,7 @@ import {
 	statSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { sniffImageFormat } from '../integrations/clipboard/image-fit.js'
 
@@ -68,18 +68,45 @@ export function isInFolder(folder: string, realPath: string): boolean {
  */
 const MAX_SCANNED_ENTRIES = 20_000
 
-/** The first entries of a folder, and whether there are more. Throws when it cannot be read. */
-export function scanFolder(abs: string): { readonly entries: Dirent[]; readonly more: boolean } {
+/**
+ * The first entries of a folder whose names `keep` takes, and whether there are more. Throws when
+ * it cannot be read.
+ */
+export function scanFolder(
+	abs: string,
+	keep?: (name: string) => boolean,
+): { readonly entries: Dirent[]; readonly more: boolean } {
 	const folder = opendirSync(abs, { bufferSize: 256 })
 	try {
 		const entries: Dirent[] = []
 		for (let entry = folder.readSync(); entry !== null; entry = folder.readSync()) {
+			if (keep && !keep(entry.name)) continue
 			if (entries.length === MAX_SCANNED_ENTRIES) return { entries, more: true }
 			entries.push(entry)
 		}
 		return { entries, more: false }
 	} finally {
 		folder.closeSync()
+	}
+}
+
+/**
+ * Whether `path`, as it is written, goes through the folder `root`. The disk is asked which folder
+ * each part of it is, since it knows which spellings (upper or lower case) are one folder.
+ */
+function namedWithin(root: string, path: string): boolean {
+	if (isWithin(root, path)) return true
+	const own = statSync(root, { bigint: true })
+	// A file system without file numbers cannot tell one folder from another.
+	if (own.ino === 0n) return false
+	for (let at = path; ; at = dirname(at)) {
+		try {
+			const found = statSync(at, { bigint: true })
+			if (found.dev === own.dev && found.ino === own.ino) return true
+		} catch {
+			// A part that is not there is no folder.
+		}
+		if (dirname(at) === at) return false
 	}
 }
 
@@ -105,7 +132,8 @@ export function mentionTargetPath(cwd: string, path: string): MentionTargetPath 
 			inside,
 			linkedOut:
 				!inside &&
-				[resolve(cwd), root].some((base) => isWithin(base, resolve(base, expandHome(path)))),
+				(isWithin(resolve(cwd), resolve(cwd, expandHome(path))) ||
+					namedWithin(root, resolve(root, expandHome(path)))),
 			folder: found.isDirectory(),
 		}
 	} catch {

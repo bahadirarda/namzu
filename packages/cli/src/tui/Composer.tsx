@@ -2124,7 +2124,8 @@ export function Composer({
 				)
 			// A file completed inside quotes closes them; a folder stays open to be gone into.
 			const finishWord = (word: PathWord, row: MentionSuggestion) => {
-				const quote = word.quote ?? (word.escape && row.insert.startsWith('"') ? '"' : undefined)
+				const opened = word.escape ? /^["']/u.exec(row.insert)?.[0] : undefined
+				const quote = word.quote ?? opened
 				if (row.folder) return writeWord(word, row.insert)
 				const text = `${row.insert}${quote ?? ''} `
 				const closed = quote !== undefined && valueRef.current[word.end] === quote ? 1 : 0
@@ -2139,10 +2140,15 @@ export function Composer({
 				const [first] = rows
 				// Nothing to add: the key keeps its other meaning.
 				if (!first || (rows.length === 1 && first.label === word.query)) return false
-				// Outside a `!` line Tab also sends, so a word that already names something is left to it.
+				// Outside a `!` line Tab also sends, so a word that already names something is left to
+				// it. A folder is named with or without the separator after it.
 				if (
 					!shellRef.current &&
-					(isFolderPath(word.query) || rows.some((row) => row.label === word.query))
+					(isFolderPath(word.query) ||
+						rows.some(
+							(row) =>
+								row.label === word.query || (row.folder && row.label.slice(0, -1) === word.query),
+						))
 				)
 					return false
 				if (rows.length === 1) {
@@ -2156,7 +2162,7 @@ export function Composer({
 					const written = writePath(common, word)
 					writeWord(word, written)
 					// A quote opened for the word stands before it.
-					if (!word.quote && written.startsWith('"')) start += 1
+					if (!word.quote && /^["']/u.test(written)) start += 1
 				}
 				setPathMenuAt(start)
 				setSelectedIndex(0)
@@ -2259,13 +2265,10 @@ export function Composer({
 				// or with the `!` itself typed here.
 				const words = holdsWords()
 				const literal = !shell && message.startsWith('!') && startsUntyped()
-				if (
-					commandRunning &&
-					!literal &&
-					!words &&
-					!plainText &&
-					shellEscapeCommand(message) !== null
-				) {
+				const command = !literal && !words && !plainText && shellEscapeCommand(message) !== null
+				// Only Enter runs a command: Tab leaves it in the box, however it is spelled.
+				if (command && mode === 'queue') return false
+				if (commandRunning && command) {
 					onNotice?.(SHELL_BUSY_NOTICE)
 					return false
 				}

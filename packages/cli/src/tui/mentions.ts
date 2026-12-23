@@ -27,7 +27,7 @@ import { readFile as readBytes, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, parse, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { type MessageAttachment, hostGitEnv } from '@namzu/sdk'
+import { type MessageAttachment, hostCommandShell, hostGitEnv } from '@namzu/sdk'
 import { wrapUntrusted } from '@namzu/sdk'
 import { loadImageFiles } from '../integrations/clipboard/image-paths.js'
 import {
@@ -285,21 +285,45 @@ interface FolderEntry {
 /** A folder just read is kept this long: the screen asks again on every key and every frame. */
 const FOLDER_KEPT_MS = 1_000
 const MAX_KEPT_FOLDERS = 8
-const recentFolders = new Map<string, { at: number; entries: FolderEntry[] }>()
+const recentFolders = new Map<string, { at: number; entries: FolderEntry[]; more: boolean }>()
 
-function entriesOf(base: string): FolderEntry[] {
-	const kept = recentFolders.get(base)
-	if (kept && Date.now() - kept.at < FOLDER_KEPT_MS) return kept.entries
-	const entries = scanFolder(base)
-		.entries.map((entry) => ({
-			name: entry.name,
-			directory: entry.isDirectory(),
-			link: entry.isSymbolicLink(),
-		}))
-		.sort((a, b) => a.name.localeCompare(b.name))
+function keptFolder(key: string) {
+	const kept = recentFolders.get(key)
+	return kept && Date.now() - kept.at < FOLDER_KEPT_MS ? kept : undefined
+}
+
+function readFolder(key: string, base: string, keep?: (name: string) => boolean) {
+	const kept = keptFolder(key)
+	if (kept) return kept
+	const scanned = scanFolder(base, keep)
+	const read = {
+		at: Date.now(),
+		more: scanned.more,
+		entries: scanned.entries
+			.map((entry) => ({
+				name: entry.name,
+				directory: entry.isDirectory(),
+				link: entry.isSymbolicLink(),
+			}))
+			.sort((a, b) => a.name.localeCompare(b.name)),
+	}
 	if (recentFolders.size >= MAX_KEPT_FOLDERS) recentFolders.clear()
-	recentFolders.set(base, { at: Date.now(), entries })
-	return entries
+	recentFolders.set(key, read)
+	return read
+}
+
+/** The entries of `base` among which are all those beginning with `start` (lower case). */
+function entriesOf(base: string, start: string): FolderEntry[] {
+	const first = readFolder(base, base)
+	if (!first.more || !start) return first.entries
+	// Too large to hold whole, so the name asked for is looked for in all of it. What was found
+	// for a shorter start a moment ago holds every longer one.
+	for (let end = start.length; end > 0; end -= 1) {
+		const shorter = keptFolder(`${base}\0${start.slice(0, end)}`)
+		if (shorter && !shorter.more) return shorter.entries
+	}
+	return readFolder(`${base}\0${start}`, base, (name) => name.toLowerCase().startsWith(start))
+		.entries
 }
 
 const foldersFirst = (a: FolderEntry, b: FolderEntry): number =>
@@ -318,7 +342,7 @@ export function listPathEntries(cwd: string, typed: string): readonly string[] |
 	const start = typed.slice(slash + 1).toLowerCase()
 	try {
 		const base = resolve(cwd, expandHome(folder) || '.')
-		const shown = entriesOf(base)
+		const shown = entriesOf(base, start)
 			.filter(
 				(entry) =>
 					entry.name.toLowerCase().startsWith(start) &&
@@ -410,12 +434,29 @@ export function activePathWord(text: string, cursor: number, shell: boolean): Pa
 
 /** How a completed path is written back into the box. */
 export function writePath(path: string, word: PathWord): string {
-	if (word.quote && !onWindows())
+	if (!word.escape && !word.quote) return path
+	// The shell that runs the line decides the spelling: cmd takes Windows' own, and every other
+	// one (Git Bash on Windows) reads a backslash as an escape, so it is given `/`.
+	const cmd = onWindows() && hostCommandShell().dialect === 'cmd'
+	if (cmd) {
+		// The quote is left open: whoever finishes a file name closes it, and a folder goes on
+		// being completed inside it.
+		return word.escape && /[\s&|<>()^;,]/u.test(path) ? `"${path}` : path
+	}
+	if (onWindows()) {
+		const spelled = path.replaceAll('\\', '/')
+		if (word.quote === "'") return spelled.replaceAll("'", "'\\''")
+		if (word.quote) return spelled.replace(/["$`]/gu, '\\$&')
+		if (!/[\s"'$`&;|<>()*?[\]{}!#]/u.test(spelled)) return spelled
+		// Quoted, since a backslash before a space would be read as a separator here; `~` is
+		// spelled out because a shell does not read it inside quotes.
+		const whole = expandHome(spelled).replaceAll('\\', '/')
+		return /[$`]/u.test(whole) && !whole.includes("'")
+			? `'${whole}`
+			: `"${whole.replace(/["$`]/gu, '\\$&')}`
+	}
+	if (word.quote)
 		return word.quote === '"' ? path.replace(/["\\$`]/gu, '\\$&') : path.replaceAll("'", "'\\''")
-	if (!word.escape) return path
-	// Windows shells take quotes, not backslashes. The quote is left open: whoever
-	// finishes a file name closes it, and a folder goes on being completed inside it.
-	if (onWindows()) return /[\s&|<>()^;,]/u.test(path) ? `"${path}` : path
 	const home = path.startsWith('~/') ? '~/' : ''
 	return home + path.slice(home.length).replace(/[\s"'\\$`&;|<>()*?[\]{}!#~]/gu, '\\$&')
 }
@@ -451,11 +492,14 @@ export function matchMentionSuggestions(
 ): readonly MentionSuggestion[] {
 	const normalizedQuery = query.toLowerCase()
 	const usable = extras.filter((extra) => isMentionableLabel(extra.label))
-	const fileRow = (path: string): MentionSuggestion => ({
-		kind: 'file',
-		label: path,
-		insert: mentionText(path),
-	})
+	// Project files are listed with `/`. On Windows one may be asked for with `\`, and is then
+	// written that way.
+	const native = onWindows() && query.includes('\\')
+	const fileQuery = native ? normalizedQuery.replaceAll('\\', '/') : normalizedQuery
+	const fileRow = (path: string): MentionSuggestion => {
+		const spelled = native ? path.replaceAll('/', '\\') : path
+		return { kind: 'file', label: spelled, insert: mentionText(spelled) }
+	}
 	const extraRow = (extra: MentionExtra): MentionSuggestion => ({
 		kind: extra.kind,
 		label: extra.label,
@@ -471,7 +515,7 @@ export function matchMentionSuggestions(
 	}
 	const rows: Array<{ row: MentionSuggestion; rank: readonly [number, number, string] }> = []
 	for (const path of files) {
-		const rank = mentionRank(path, normalizedQuery)
+		const rank = mentionRank(path, fileQuery)
 		if (rank !== null) rows.push({ row: fileRow(path), rank })
 	}
 	for (const extra of usable) {
@@ -567,6 +611,8 @@ export interface MentionedMediaFile {
 	readonly kind: MentionMedia['media']
 	/** It lies outside the working folder, and may be read. */
 	readonly outside?: true
+	/** Where the path led when it was checked; it is attached only while it still leads there. */
+	readonly abs?: string
 }
 
 /** Raw bytes of PDF one message may carry: what a provider request still holds. */
@@ -588,7 +634,7 @@ export async function loadMentionedMedia(
 	const attachments: MessageAttachment[] = []
 	const notes: string[] = []
 	let documentBytes = 0
-	for (const { path, kind, outside } of files) {
+	for (const { path, kind, outside, abs } of files) {
 		if (kind === 'binary') {
 			notes.push(`${path} was not included: it is not text, a picture or a PDF.`)
 			continue
@@ -597,6 +643,12 @@ export async function loadMentionedMedia(
 		const file = mentionedFilePath(cwd, path, outside)
 		if (file === null) {
 			notes.push(unreadable)
+			continue
+		}
+		if (abs !== undefined && file !== abs) {
+			notes.push(
+				`${path} now leads somewhere else, so it was not attached. Send the message again to attach it.`,
+			)
 			continue
 		}
 		if (kind === 'image') {
@@ -675,6 +727,7 @@ export function expandFileMentions(
 		attemptedFiles++
 		const maxChars = Math.min(MAX_FILE_CHARS, remainingChars)
 		let outside = false
+		let checked: string | undefined
 		// The path as the model is told it: a `~` only the person's shell could read is spelled out.
 		let shown = parsed.path
 		if (!readFile) {
@@ -696,6 +749,7 @@ export function expandFileMentions(
 				continue
 			}
 			outside = !found.inside
+			checked = found.abs
 			if (parsed.path.startsWith('~')) shown = found.abs
 			if (found.folder) {
 				const listing = folderListing(
@@ -735,6 +789,7 @@ export function expandFileMentions(
 				path: parsed.path,
 				kind: content.media,
 				...(outside ? { outside: true as const } : {}),
+				...(checked ? { abs: checked } : {}),
 			})
 			if (content.media === 'binary')
 				blocks.push(
