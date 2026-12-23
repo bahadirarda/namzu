@@ -21,6 +21,7 @@ import type { PermissionResponse, PermissionView, SedEditView } from '../shared/
 import {
 	type ApprovalCardModel,
 	FEEDBACK_NOTE_MAX,
+	alwaysAllowNote,
 	appAccessNote,
 	approvalConsequence,
 	approvalConsequenceTitle,
@@ -949,8 +950,7 @@ export function ComposerApproval({
 				)}
 				{permission.alwaysAllow && (
 					<p className="approval-note">
-						Always allow does the same in every conversation, until you remove it in Settings,
-						Computer use.
+						{alwaysAllowNote(permission.alwaysAllow.apps, permission.alwaysAllow.browser)}
 					</p>
 				)}
 				{permission.sharesScreen && (

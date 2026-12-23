@@ -46,24 +46,21 @@ function readApps(value: unknown): ComputerAllowedApp[] {
  * to a card adds to it: no settings file, project or engine can. The screen as a whole is never one.
  */
 export class ComputerAllowedApps {
-	private apps: ComputerAllowedApp[]
+	private apps: ComputerAllowedApp[] = []
+	/** The file is there but could not be read: nothing is taken from it, and it is not replaced. */
+	private unread = true
 
 	constructor(private readonly options: Options) {
-		this.apps = readApps(
-			readStoredFile({
-				file: options.file,
-				parse: (text) => parseJsonShape(text, 'object', MAX_FILE_BYTES),
-				onDamaged: (movedAside) => options.onDamaged?.(movedAside),
-				onUnreadable: (error) => options.onError?.(error, 'read'),
-			}),
-		)
+		this.readable()
 	}
 
 	list(): ComputerAllowedApp[] {
+		this.readable()
 		return this.apps.map((app) => ({ ...app }))
 	}
 
 	get(app: string): ComputerAllowedApp | undefined {
+		this.readable()
 		const key = appKey(app)
 		return this.apps.find((item) => appKey(item.name) === key)
 	}
@@ -91,7 +88,29 @@ export class ComputerAllowedApps {
 		return held
 	}
 
+	private readable(): boolean {
+		if (!this.unread) return true
+		let failed = false
+		const apps = readApps(
+			readStoredFile({
+				file: this.options.file,
+				parse: (text) => parseJsonShape(text, 'object', MAX_FILE_BYTES),
+				onDamaged: (movedAside) => this.options.onDamaged?.(movedAside),
+				onUnreadable: (error) => {
+					failed = true
+					this.options.onError?.(error, 'read')
+				},
+			}),
+		)
+		if (failed) return false
+		this.unread = false
+		this.apps = apps
+		return true
+	}
+
 	private save(apps: ComputerAllowedApp[]): void {
+		if (!this.readable())
+			throw new Error('Namzu cannot read the list of allowed apps right now. Try again.')
 		try {
 			mkdirSync(dirname(this.options.file), { recursive: true, mode: 0o700 })
 			const temporary = `${this.options.file}.${process.pid}.${randomUUID()}.tmp`

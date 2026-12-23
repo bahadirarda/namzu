@@ -1796,7 +1796,7 @@ function StorageRow() {
 
 /** What a yes given for every conversation lets happen in one application. */
 function allowedWords(app: ComputerAllowedApp): string {
-	if (app.browser) return 'Click and type in it'
+	if (app.browser) return app.look ? 'See, click and type in it' : 'Click and type in it'
 	return app.look ? 'See and use it' : 'Use it'
 }
 

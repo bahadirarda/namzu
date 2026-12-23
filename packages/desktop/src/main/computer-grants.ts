@@ -169,7 +169,12 @@ export class ComputerGrants {
 
 	/** Whether the person already said yes to clicking and typing in this browser. */
 	browserAllowed(app: string): boolean {
-		return this.browsers.has(appKey(app)) || this.always?.get(app)?.browser === true
+		return this.browsers.has(appKey(app)) || this.browserAlways(app)
+	}
+
+	/** Whether they said it for every window of it, in every conversation. */
+	browserAlways(app: string): boolean {
+		return this.always?.get(app)?.browser === true
 	}
 
 	/** The person took an application back, here and for good. Returns whether it was allowed. */

@@ -15978,10 +15978,13 @@ export class Operator {
 					typeof input === 'object' && input !== null && !Array.isArray(input)
 						? (input as Record<string, unknown>).app
 						: undefined
+				// A yes of this conversation does not answer for one window; "Always allow", which
+				// was said for every window of the browser, does.
 				if (
 					typeof app === 'string' &&
-					!(typeof input === 'object' && input !== null && 'windowId' in input) &&
-					this.grantsFor(session.view.id).browserAllowed(app)
+					(this.grantsFor(session.view.id).browserAlways(app) ||
+						(!(typeof input === 'object' && input !== null && 'windowId' in input) &&
+							this.grantsFor(session.view.id).browserAllowed(app)))
 				) {
 					// Listed with the conversation, so it can be taken back from there.
 					if (this.grantsFor(session.view.id).markUsed(app))
@@ -16079,8 +16082,10 @@ export class Operator {
 		}
 	}
 	/**
-	 * What a card about applications may keep for every conversation: exactly what a yes to it gives
-	 * one. The screen as a whole and a single window of a browser are never offered.
+	 * What a card about applications may keep for every conversation. It always includes seeing the
+	 * application: a new conversation holds no yes to seeing the screen, and would ask again before
+	 * its first look. The card about one browser window offers the whole browser, and says so. The
+	 * screen as a whole is never offered.
 	 */
 	private alwaysOffer(
 		sessionId: string,
@@ -16093,12 +16098,12 @@ export class Operator {
 				: {
 						apps: decision.apps,
 						...(decision.browser ? { browser: true as const } : {}),
-						...(decision.look ? { look: true as const } : {}),
+						look: true,
 					}
-		const input = browser?.input as { app?: unknown; windowId?: unknown } | undefined
+		const input = browser?.input as { app?: unknown } | undefined
 		const app = typeof input?.app === 'string' ? input.app.trim() : ''
-		return app && input?.windowId === undefined && !this.grantsFor(sessionId).own(app)
-			? { apps: [app], browser: true }
+		return app && !this.grantsFor(sessionId).own(app)
+			? { apps: [app], browser: true, look: true }
 			: undefined
 	}
 	/** Explicit read-only Activity refresh; active runs retain their ordered event stream. */

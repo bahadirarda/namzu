@@ -180,7 +180,10 @@ export function createApprovalPreview(emit: (event: DesktopEvent) => void) {
 						}
 					: {}),
 				...(scenario === 'app'
-					? { appRequest: { apps: ['Notes'] }, alwaysAllow: { apps: ['Notes'] } }
+					? {
+							appRequest: { apps: ['Notes'] },
+							alwaysAllow: { apps: ['Notes'], look: true as const },
+						}
 					: {}),
 				...(scenario === 'folder'
 					? { folderOffer: { path: '/home/arda/projects/design-tokens' } }

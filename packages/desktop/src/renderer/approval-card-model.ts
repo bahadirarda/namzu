@@ -266,6 +266,13 @@ export function appAccessNote(apps: readonly string[], look = false): string {
 	return `${lets} It still asks before steps it recognises as closing, deleting, sending or submitting, and is told to ask before it sends or deletes, but that is no guarantee. Access is to the whole application, every window in it. You can take it back from the conversation details.${look ? '' : ' Allow once covers this step only.'}`
 }
 
+/** What "Always allow" gives, said beside it: it reaches further than the card's own yes. */
+export function alwaysAllowNote(apps: readonly string[], browser = false): string {
+	const them = apps.join(' and ')
+	const gives = browser ? `see, click and type in every ${them} window` : `see and use ${them}`
+	return `Always allow lets Namzu ${gives} in every conversation, until you remove it in Settings, Computer use.`
+}
+
 export function buildApprovalCard(
 	permission: PermissionView,
 	palNames?: ReadonlyMap<string, string>,
