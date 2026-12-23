@@ -173,7 +173,8 @@ export function ResumePicker({
 				<Text color={theme.status.warn} wrap="wrap">
 					Delete “{displayConversationTitle(conversations[selected]?.title ?? '')}” for good? Its
 					messages and saved file history, and those of its threads and agents, are removed from
-					this computer. Press ctrl+x again to delete; any other key keeps it.
+					this computer. What you typed stays in the up-arrow history. Press ctrl+x again to delete;
+					any other key keeps it.
 				</Text>
 			)}
 			{notice !== undefined && (

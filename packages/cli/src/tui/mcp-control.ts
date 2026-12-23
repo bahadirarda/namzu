@@ -164,6 +164,8 @@ async function switchRows(
 	}
 	const changed: McpServerRow[] = []
 	const lines: string[] = []
+	// Servers that were off before: `enable all` would start them too, so it is not their undo.
+	const offBefore = rows.filter((row) => !row.fixed && row.off === true).map((row) => row.name)
 	for (const row of rows) {
 		if (row.fixed) {
 			lines.push(
@@ -207,10 +209,14 @@ async function switchRows(
 				: everywhere.length === names.length
 					? ' in every project'
 					: ` (${everywhere.join(', ')} in every project)`
+		const undo =
+			target === 'all' && offBefore.length > 0
+				? `/mcp enable <server> turns one on again; ${offBefore.join(', ')} ${offBefore.length === 1 ? 'was' : 'were'} already off.`
+				: `/mcp enable ${target} turns ${names.length === 1 ? 'it' : 'them'} on again.`
 		lines.unshift(
 			on
 				? `Turned on ${names.join(', ')}${reach}.`
-				: `Turned off ${names.join(', ')}${reach}. ${names.length === 1 ? 'Its' : 'Their'} tools are gone from your next message. /mcp enable ${target} turns ${names.length === 1 ? 'it' : 'them'} on again.`,
+				: `Turned off ${names.join(', ')}${reach}. ${names.length === 1 ? 'Its' : 'Their'} tools are gone from your next message. ${undo}`,
 		)
 	}
 	if (on) for (const row of changed) if (row.state === 'waiting') lines.push(approveWords(row.name))
