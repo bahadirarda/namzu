@@ -1039,8 +1039,11 @@ export interface CliAcpRuntime {
 	saveProviderKey(provider: string, apiKey: string): Promise<{ saved: true }>
 	removeProviderKey(provider: string): Promise<{ removed: true }>
 	/** A cheap authenticated call; never a model turn. */
-	/** Forget the cached provider list so the next read sees keys saved by another connection. */
-	refreshProviders(): Promise<{ refreshed: true }>
+	/**
+	 * Forget the cached provider list so the next read sees keys saved by another connection.
+	 * `signedIn`: someone signed in, so an open conversation is built again at its next message.
+	 */
+	refreshProviders(signedIn?: boolean): Promise<{ refreshed: true }>
 	testProvider(provider: string): Promise<{
 		status: 'ok' | 'rejected' | 'unchecked' | 'missing'
 		/** Why an unchecked key learned nothing, when the provider's answer says. */
@@ -1448,12 +1451,14 @@ export function createCliAcpRuntime(
 	/** The mode the person chose since a conversation's last request arrived. A reply still being
 	 * made ready, or one resumed by itself, goes under it rather than under what the request named. */
 	const personModes = new Map<string, PermissionMode>()
-	/** The saved API keys, hashed: a conversation built under other ones is built again. */
+	/** Sign-ins made since this connection started. A sign-in kept here names no account to compare. */
+	let signIns = 0
+	/** The saved API keys and sign-ins, hashed: a conversation built under other ones is built again. */
 	const savedKeysStamp = (): string =>
 		createHash('sha256')
-			.update(JSON.stringify([readStoredApiKeys(), readStoredGeminiApiKey()]))
+			.update(JSON.stringify([signIns, readStoredApiKeys(), readStoredGeminiApiKey()]))
 			.digest('hex')
-	/** The saved keys as of the last change this connection was told of. */
+	/** The saved keys and sign-ins as of the last change this connection was told of. */
 	let savedKeys: string | undefined
 	const screenVoiceCalls = new Map<string, AbortController>()
 	const CLAIMED_INPUT_MS = 1_000
@@ -2906,7 +2911,7 @@ export function createCliAcpRuntime(
 			undoing.has(sessionId)
 		)
 			return
-		// A replaced or removed key: the client this conversation holds still has the old one.
+		// A replaced or removed key, or a new sign-in: this conversation's client still has the old one.
 		if (savedKeys === undefined || record.keysStamp === savedKeys) {
 			try {
 				const config = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
@@ -5180,7 +5185,8 @@ export function createCliAcpRuntime(
 				selecting.delete(sessionId)
 			}
 		},
-		refreshProviders: async () => {
+		refreshProviders: async (signedIn) => {
+			if (signedIn) signIns++
 			providersChanged()
 			return { refreshed: true }
 		},

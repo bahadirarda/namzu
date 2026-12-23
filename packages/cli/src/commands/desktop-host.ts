@@ -3729,7 +3729,8 @@ export function createDesktopHostExtensions(
 			writeSetting({ path: text(params, 'path'), value: params.value })
 			return hostSettings()
 		},
-		'namzu/providers/refresh': () => runtime.refreshProviders(),
+		'namzu/providers/refresh': (params: Record<string, unknown>) =>
+			runtime.refreshProviders(params?.signedIn === true),
 		'namzu/providers/remove_key': async (params: Record<string, unknown>) =>
 			runtime.removeProviderKey(text(params, 'provider')),
 		'namzu/providers/test': async (params: Record<string, unknown>) =>

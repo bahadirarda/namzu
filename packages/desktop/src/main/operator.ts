@@ -2505,8 +2505,11 @@ export class Operator {
 				complete: (attemptId, code) =>
 					client.request('namzu/providers/signin/complete', { attemptId, code }),
 				refresh: async () => {
-					await client.request('namzu/providers/refresh')
-					await this.providersChanged(client)
+					// An engine is told that someone signed in: an open conversation may hold the
+					// account before, and is built again at its next message.
+					const signedIn = { signedIn: true }
+					await client.request('namzu/providers/refresh', signedIn)
+					await this.providersChanged(client, signedIn)
 				},
 				// The Microsoft sign-in lives in a window of Namzu's own; with no window there is no sign-in.
 				...(provider.trim() === 'm365copilot' ? { browserRequired: true } : {}),
@@ -3440,7 +3443,10 @@ export class Operator {
 		return 'unchecked'
 	}
 	/** Every open project host and every window must see the new set of providers. */
-	private async providersChanged(registry: RuntimeClient): Promise<ProviderConnectionView[]> {
+	private async providersChanged(
+		registry: RuntimeClient,
+		change: { signedIn?: boolean } = {},
+	): Promise<ProviderConnectionView[]> {
 		const clients = new Set<RuntimeClient>()
 		for (const project of this.projects.values()) {
 			project.providers = undefined
@@ -3450,7 +3456,7 @@ export class Operator {
 		for (const session of this.conversations.values()) session.providers = undefined
 		clients.delete(registry)
 		await Promise.allSettled(
-			[...clients].map((client) => client.request('namzu/providers/refresh', {}, 10_000)),
+			[...clients].map((client) => client.request('namzu/providers/refresh', change, 10_000)),
 		)
 		this.emit({ kind: 'providers-changed' })
 		return this.readProviderRows(registry)
