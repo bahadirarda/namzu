@@ -757,15 +757,17 @@ export class DarwinAdapter implements Adapter {
 		}
 		const dims = decodePngDims(data)
 		if (other) return { data, mimeType: 'image/png', ...dims, display: other }
-		let main = await this.mainForPicture()
-		// A picture of another size than the last one, or than the kept display: macOS changed it
-		// without a word to us, so it is read again and the picture and the input after it agree.
-		const expected = this.pictured ?? main?.physical
+		const helper = await this.mainNow()
+		let main = helper ?? (await this.readGeometry().catch(() => undefined))
+		// A picture of another size than the last one, or than the helper's display: macOS changed it
+		// without a word to us, so it is read again and the picture and the input after it agree. The
+		// report's own size is not compared: a scaled resolution is pictured at another one.
+		const expected = this.pictured ?? helper?.physical
 		this.pictured = dims
 		if (expected && (dims.width !== expected.width || dims.height !== expected.height)) {
 			this.geometry = undefined
 			this.displayHost?.forgetDisplays?.()
-			main = await this.mainForPicture()
+			main = (await this.mainNow()) ?? (await this.readGeometry().catch(() => undefined))
 		}
 		const ratio = main && main.logical.width > 0 ? dims.width / main.logical.width : 1
 		const scaleFactor = Number.isFinite(ratio) && ratio > 0 ? ratio : 1
@@ -785,10 +787,6 @@ export class DarwinAdapter implements Adapter {
 	// --- cursor position (requires cliclick) --------------------------------
 
 	/** The cursor in points, as cliclick reports it; {@link execute} converts it. */
-	private async mainForPicture(): Promise<MainDisplay | undefined> {
-		return (await this.mainNow()) ?? (await this.readGeometry().catch(() => undefined))
-	}
-
 	private async cursorPosition(): Promise<Point> {
 		if (!this.hasCliclick) {
 			throw new ActionCapabilityError(
