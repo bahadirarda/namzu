@@ -843,7 +843,7 @@ describe('the code rows', () => {
 		expect(page('general')).not.toContain('>Notifications</h2>')
 		expect(page('notifications')).toContain('<h2 class="settings-section-title">Conversations</h2>')
 	})
-	it('draws the notification rows in the reference order, each level marking its default', () => {
+	it('draws the notification rows in their order, each level marking its default', () => {
 		const markup = page('notifications')
 		const order = [
 			'Draw attention when a conversation needs you',

@@ -25,8 +25,8 @@ interface LiveHost {
 }
 
 /**
- * The text command a task came from, answered once with the task's result answers each
- * command. `inputSent`: an input of the command already went out before its task, such as the press
+ * The text command a task came from, answered once with the task's result, as each
+ * command is answered. `inputSent`: an input of the command already went out before its task, such as the press
  * that focused a draft's field. It is then never answered as failed, which would say that nothing ran;
  * a task of it that does not run leaves it unanswered.
  */

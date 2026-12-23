@@ -153,7 +153,7 @@
 	line-height: inherit;
 	color: var(--muted-foreground);
 }
-/* The lines the turn added, after the sentence: the reference's green count. */
+/* The lines the turn added, after the sentence: a green count. */
 .normal-transcript .turn-activity-added {
 	margin-inline-start: 0.5em;
 	color: var(--changes-added, #15803d);

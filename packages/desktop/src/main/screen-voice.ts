@@ -107,7 +107,7 @@ interface NativePacket {
 	readonly scene: number
 }
 
-/** A native command's answer in the live service's terms: a status and, unless it succeeded, a code. No words. */
+/** A native command's answer in the service's terms: a status and, unless it succeeded, a code. No words. */
 type NativeAnswer =
 	| { readonly status: 'succeeded' }
 	| {
@@ -639,7 +639,7 @@ export class ScreenVoice {
 		this.events = new ScreenVoiceEvents({
 			id,
 			questionPending: () => !!this.question,
-			// Only the open question ends only the input it refused.
+			// Only the open question, not the session.
 			questionTooLarge: (eventId) => {
 				if (this.question?.id !== eventId) return false
 				this.endQuestion('voiceQuestionTooLarge')
@@ -849,7 +849,7 @@ export class ScreenVoice {
 	private questionTimeout() {
 		this.endQuestion('voiceQuestionTimeout')
 	}
-	/** Ends only the typed question, not the session, as a slow or interrupted answer in the live session does. */
+	/** Ends only the typed question, not the session, as for a slow or interrupted answer. */
 	private endQuestion(
 		issue:
 			| 'voiceQuestionTimeout'
@@ -1122,7 +1122,7 @@ export class ScreenVoice {
 			)
 		}
 	}
-	/** The person presses, types or scrolls. As in the live session: what the model planned before does not run,
+	/** The person presses, types or scrolls. What the model planned before does not run,
 	 * held keys are let go and older pictures no longer count. */
 	personBegan() {
 		if (this.closed || !this.events) return
@@ -1179,7 +1179,7 @@ export class ScreenVoice {
 		if (!use || this.question || !sessionId) return
 		this.host.inputNotice?.({
 			sessionId,
-			// One line for each kind of input writes them.
+			// One line for each kind of input.
 			nack: (use.scopes ?? [{ scope: 'all', since: use.since, latest: use.latest }])
 				.map(
 					({ scope, since, latest }) =>
@@ -1219,7 +1219,7 @@ export class ScreenVoice {
 			if (this.draft || this.proposal) this.clearPresentation()
 		}
 		if (this.question && performance.now() >= this.question.deadline) this.questionTimeout()
-		// As in the live session, each new command of the session may act once, however long the person keeps
+		// Each new command of the session may act once, however long the person keeps
 		// talking. With Full access an utterance whose action ran reopens for a command it has not
 		// seen. A command still acts only once: the event stream refuses a repeated ID. An utterance
 		// spent any other way (interrupted, answered, refused, held for review) stays spent.
@@ -1483,7 +1483,7 @@ export class ScreenVoice {
 		if (!command || this.claimed || this.holds(command.commandId)) return
 		this.answerCommand(command, 'failed')
 	}
-	/** One result for a text command answers each command: done, or certainly not run. A
+	/** One result for a text command: done, or certainly not run. A
 	 * command one of whose inputs already went out is never answered as not run, but as interrupted,
 	 * which the model does not send again unless asked. */
 	private answerCommand(command: TextCommand | undefined, status: 'succeeded' | 'failed') {
@@ -1909,7 +1909,7 @@ export class ScreenVoice {
 			return this.offerTask(value, undefined, true, priorTurn)
 		}
 		// The command began on a finished, unspent utterance, so that utterance asked for it. The person
-		// starting to speak again before its last packet does not withdraw it: the live session binds a command to its
+		// starting to speak again before its last packet does not withdraw it: a command is bound to its
 		// picture, never to the speech around it. The utterance is spent above, so a repeat stays refused.
 		if (
 			!fresh &&
@@ -2228,7 +2228,7 @@ export class ScreenVoice {
 		this.timer = setTimeout(() => refuse('voiceDraftStale'), remaining)
 		this.view = { running: true, step: 'Working' }
 		this.host.refresh()
-		// As the live session does, with Full access a field this check cannot read is still typed into: the virtual
+		// With Full access a field this check cannot read is still typed into: the virtual
 		// pointer clicks it unless it already has the keyboard, then the text goes to the field in front.
 		// A terminal keeps its own path. A secure field, such as a password, refuses the text in the helper.
 		const typeLive = (focused: boolean, unsent: boolean, found?: FocusedDraft) =>
@@ -2330,7 +2330,7 @@ export class ScreenVoice {
 	}
 
 	/**
-	 * the live service's click, then its text: each one answered by the helper, never repeated. The text goes only to
+	 * The click, then its text: each one answered by the helper, never repeated. The text goes only to
 	 * the window the click went to, or the one the focus check found, and only while its app is the one named.
 	 */
 	private async typeLive(
@@ -2769,7 +2769,7 @@ export class ScreenVoice {
 		if (wasShowing) this.host.refresh()
 		this.host.failed(reason)
 	}
-	/** A command that never ran is answered the way the live session answers one: skipped with stale_context
+	/** A command that never ran is answered like this: skipped with stale_context
 	 * when its picture was not current, otherwise failed with the code that says why (see `TextSkip`).
 	 * Nothing ran, so a resend cannot repeat an action. While the person is still speaking the answer
 	 * waits for quiet, so the resend comes with the finished utterance and a current picture. */
@@ -2952,7 +2952,7 @@ export class ScreenVoice {
 	}
 
 	/** Nothing queued from before runs, and what is held is let go. After a picture gap that is
-	 * stale_context answers the commands it drops while it waits for a new frame; otherwise
+	 * stale_context, the answer for commands dropped while waiting for a new frame; otherwise
 	 * the person interrupted. */
 	private endNativeEpoch(why: 'interrupted' | 'stale' = 'interrupted') {
 		this.endCommands(why)
@@ -2961,7 +2961,7 @@ export class ScreenVoice {
 		this.host.stopInk?.()
 	}
 
-	/** Answers one native command in the live service's shape. True when it succeeded. */
+	/** Answers one native command in the service's shape. True when it succeeded. */
 	private answerNative(
 		id: string,
 		status: ScreenClickResult['status'],
@@ -3366,7 +3366,7 @@ export class ScreenVoice {
 				return interrupted() ? stopped() : answer('succeeded')
 			}
 			case 'hotkey':
-				// As in the live session, a held key would make another shortcut of it.
+				// A held key would make another shortcut of it.
 				if (!this.keyboard.empty) return unsent('failed', 'invalid_command')
 				break
 			case 'press':
@@ -3506,7 +3506,7 @@ export class ScreenVoice {
 			return answer('skipped', 'stale_context')
 		}
 		const dated = this.events?.plannedAt(id) ?? 0
-		// As in the live session, held keys would make shortcuts of the words.
+		// Held keys would make shortcuts of the words.
 		if (!this.keyboard.empty || !input || !this.host.direct) {
 			note('Unsent')
 			return answer('failed', this.keyboard.empty ? 'execution_failed' : 'invalid_command')
@@ -3950,7 +3950,7 @@ function nativeStopped(
 	return stop.reason === 'stale' ? ['skipped', 'stale_context'] : ['interrupted', 'user_input']
 }
 
-/** Why the engine sent nothing, in the live service's terms: the person's own input, a picture that is no
+/** Why the engine sent nothing, in the service's terms: the person's own input, a picture that is no
  * longer current, or anything else, which did not run. */
 /** Why a native input was refused before anything was sent, in fixed words. The cause itself is never logged. */
 function nativeRefusalIssue(cause: string): NativeIssue {

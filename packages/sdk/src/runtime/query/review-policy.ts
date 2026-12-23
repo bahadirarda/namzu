@@ -1722,7 +1722,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 						outageRun += 1
 						options.onClassifierCheckFailed?.({ reason: decision.reason, asking: Boolean(prompt) })
 						if (prompt) {
-							// Fail closed first, as the reference does: one answer with no verdict holds
+							// Fail closed first: one answer with no verdict holds
 							// the call back with words that tell the model to try again, and the person
 							// is asked only when the check keeps failing, about the calls it left open.
 							if (outageRun >= AUTO_OUTAGE_ASKS_AFTER) {

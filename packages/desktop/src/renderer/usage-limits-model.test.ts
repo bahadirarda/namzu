@@ -183,7 +183,7 @@ describe('the rows', () => {
 		expect(model.critical).toBeUndefined()
 	})
 
-	it('words a window that has not begun, and one that resets later, as the reference does', () => {
+	it('words a window that has not begun, and one that resets later', () => {
 		const view: LimitsNotification = {
 			providers: [
 				{

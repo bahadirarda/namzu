@@ -19,7 +19,7 @@ export function typeable(text: string): boolean {
 
 /**
  * The text of a typing command, as it streams: the model's words go to the keyboard while it still
- * writes them types them. Whoever types takes one piece after another with `next`.
+ * writes them. Whoever types takes one piece after another with `next`.
  */
 export class LiveTyping {
 	private state: 'open' | 'complete' | 'dropped' = 'open'

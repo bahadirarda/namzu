@@ -1023,7 +1023,7 @@ export interface CliAcpRuntime {
 		sdp: string,
 		question?: string,
 		/** The conversation's folder. With it, a live session opens the conversation at once, so that
-		 * its first command does not wait for that acts on its first command at once. */
+		 * its first command does not wait for that. */
 		cwd?: string,
 		/** For a live session that replaces a lost one: what it is told about that one. */
 		resume?: ScreenResume,
@@ -4605,7 +4605,7 @@ export function createCliAcpRuntime(
 										: []),
 								].join('\n'),
 								resume?.unfinished ? screenResumeBrief : undefined,
-								// the live session opens every session at this level, and lists the function keys it can press.
+								// Every session opens at this level, and lists the function keys it can press.
 								{
 									inspect: true,
 									reasoningEffort: 'xhigh',

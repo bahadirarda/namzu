@@ -602,8 +602,7 @@ export function buildSeatbeltProfile(
  *
  * `sandbox-exec -Dname=value` binds an opaque argv value to `(param "name")`;
  * quotes, newlines, and parentheses in a legal Unix directory name therefore
- * remain path bytes instead of becoming policy syntax. This is the same
- * parameter boundary used by Codex's seatbelt builder.
+ * remain path bytes instead of becoming policy syntax.
  */
 function buildSeatbeltArgs(
 	sandboxRoot: string,

@@ -676,7 +676,7 @@ export class ControlSession {
 		}
 	}
 
-	/** A click that went out. In a live session nothing is written about it, as in the live session: the pointer shows
+	/** A click that went out. In a live session nothing is written about it: the pointer shows
 	 * where it went, the screen shows what it did, and the voice model gets its result. */
 	private settleClick(words: string) {
 		if (this.live) {

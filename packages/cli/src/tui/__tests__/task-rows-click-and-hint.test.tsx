@@ -137,7 +137,7 @@ it('draws the row under the pointer bright, once, and puts it out when the point
 	expect(await m.send({ kind: 'move', x: 1, y: 12 })).not.toBe('')
 })
 
-it('says what the keys do in the reference order', () => {
+it('says what the keys do in order', () => {
 	expect(railHint(worker('a'), 140)).toBe('↑↓ select · enter view · x stop')
 	expect(railHint({ ...worker('a'), status: 'completed' }, 140)).toBe(
 		'↑↓ select · enter view · x clear',

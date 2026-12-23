@@ -5,7 +5,7 @@
 "@namzu/desktop": patch
 ---
 
-The Computer Use bar now runs the voice model's keyboard, scroll and timing commands, the same ones the live session uses: `computer.press`, `computer.hold`, `computer.release`, `computer.scroll`, `computer.sleep` and `computer.wait`. A shortcut is a hold, a press and a release. A scroll goes where the last move put the pointer. Each command gets a result in the live service's form, with a code and a short reason when it did not run. Keys and scrolling need Full access.
+The Computer Use bar now runs the voice model's keyboard, scroll and timing commands: `computer.press`, `computer.hold`, `computer.release`, `computer.scroll`, `computer.sleep` and `computer.wait`. A shortcut is a hold, a press and a release. A scroll goes where the last move put the pointer. Each command gets a result, with a code and a short reason when it did not run. Keys and scrolling need Full access.
 
 A key goes only to the window that has the keyboard. A scroll goes only to the window a person sees at the point. Both go to that app alone, so the person's own pointer does not move. Nothing is sent in these cases:
 

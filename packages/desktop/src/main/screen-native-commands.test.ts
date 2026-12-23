@@ -7,7 +7,7 @@ import {
 	parseNativeCommand,
 } from './screen-native-commands.js'
 
-describe("the live service's native commands", () => {
+describe('native commands', () => {
 	it.each([
 		[
 			{ type: 'computer.press', key: 'enter' },
@@ -80,7 +80,7 @@ describe("the live service's native commands", () => {
 			{ type: 'computer.scroll', dy: -120, dx: 0 },
 			{ type: 'scroll', dy: -120, dx: 0 },
 		],
-		// the live session reads the horizontal distance as zero when it is left out.
+		// The horizontal distance is read as zero when it is left out.
 		[
 			{ type: 'computer.scroll', dy: 240 },
 			{ type: 'scroll', dy: 240, dx: 0 },

@@ -3,7 +3,7 @@ import { type InkCommand, parseInk } from './live-ink.js'
 import { typeable } from './live-typing.js'
 
 /**
- * the live service's keyboard, wheel and timing commands, read exactly as the live session sends them.
+ * The keyboard, wheel and timing commands, read exactly as the live session sends them.
  * Nothing here sends input: it only says which key, which wheel distance or how long to wait,
  * and why a command cannot run.
  */
@@ -28,7 +28,7 @@ export type NativeCommand =
 	| { readonly type: 'hold'; readonly key: string; readonly label: string }
 	| { readonly type: 'release' }
 	| { readonly type: 'scroll'; readonly dy: number; readonly dx: number }
-	/** A click where the last absolute move put the pointer sends one. Repeated at the
+	/** A click where the last absolute move put the pointer. Repeated at the
 	 * same place it becomes a double or triple click, as the helper counts it. */
 	| { readonly type: 'click'; readonly button: NativeButton }
 	/** Places the live session's own pointer; the person's cursor does not move. The events layer
@@ -43,7 +43,7 @@ export type NativeCommand =
 	| { readonly type: 'drag'; readonly button: NativeButton }
 	/** The model ends the voice session. */
 	| { readonly type: 'hangup' }
-	/** Turns the live service's drawn pointer. Nothing here turns. */
+	/** Turns the drawn pointer. Nothing here turns. */
 	| { readonly type: 'angle'; readonly degrees: number }
 	| { readonly type: 'hotkey'; readonly name: LiveHotkey }
 	| { readonly type: 'sleep'; readonly ms: number }
@@ -126,7 +126,7 @@ const MODIFIERS: Readonly<Record<string, NativeModifier>> = {
 	fn: 'fn',
 }
 
-/** the live service's names for keys that type nothing, mapped to the names of the `key` action. */
+/** The command names for keys that type nothing, mapped to the names of the `key` action. */
 const NAMED: Readonly<Record<string, string>> = {
 	enter: 'return',
 	return: 'return',
@@ -150,7 +150,7 @@ const NAMED: Readonly<Record<string, string>> = {
 	help: 'help',
 }
 
-/** Punctuation by name spells it. The helper finds its key on the person's layout. */
+/** Punctuation by name, as a command spells it. The helper finds its key on the person's layout. */
 const PUNCTUATION: Readonly<Record<string, string>> = {
 	equal: '=',
 	minus: '-',
@@ -172,7 +172,7 @@ const PUNCTUATION: Readonly<Record<string, string>> = {
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
-/** One character the person's keyboard layout may type takes it: one grapheme, its
+/** One character the person's keyboard layout may type: one grapheme, its
  * case kept, no control or line separator. The helper finds the key and the shift or option it needs. */
 function oneCharacter(value: string): string | undefined {
 	const text = value.normalize('NFC')
@@ -237,7 +237,7 @@ function keyOf(
 	if (character === undefined && typeof named === 'string') {
 		const raw = named.trim()
 		if (!raw || raw.length > 32) return { invalid: 'The key name is empty or too long.' }
-		// As in the live session, only a name longer than one character is read without its case.
+		// Only a name longer than one character is read without its case.
 		const single = oneCharacter(raw)
 		if (single) return { key: single, label: single, modifiers: [] }
 		const name = raw.toLowerCase()
@@ -258,7 +258,7 @@ function keyOf(
 
 export function parseNativeCommand(given: unknown): NativeParse | undefined {
 	if (!plain(given) || typeof given.type !== 'string') return
-	// As the live session decodes a command: a field it does not know is ignored, and one that is null is left out.
+	// When a command is decoded, a field it does not know is ignored, and one that is null is left out.
 	// Ours goes further for input: a field that says which key or where is not dropped unsaid.
 	const command: Record<string, unknown> = Object.fromEntries(
 		Object.entries(given).filter(([, value]) => value !== null),
@@ -272,7 +272,7 @@ export function parseNativeCommand(given: unknown): NativeParse | undefined {
 	}
 	switch (command.type) {
 		case 'computer.annotations.clear':
-			// The one command whose fields the live session counts.
+			// The one command whose fields are counted.
 			return exactly(given, 'type')
 				? { type: 'clearDrawings' }
 				: { invalid: 'Clear takes no fields.' }
@@ -285,7 +285,7 @@ export function parseNativeCommand(given: unknown): NativeParse | undefined {
 		case 'computer.press': {
 			const key = keyOf(command)
 			if ('invalid' in key) return key
-			// A modifier on its own is tapped taps one.
+			// A modifier on its own is tapped.
 			if ('modifier' in key)
 				return {
 					type: 'press',
@@ -330,7 +330,7 @@ export function parseNativeCommand(given: unknown): NativeParse | undefined {
 				? { type: 'click', button: command.button }
 				: { invalid: 'A click takes one button: left, right or middle.' }
 		case 'computer.scroll': {
-			// As in the live session, the horizontal distance may be left out and is then zero.
+			// The horizontal distance may be left out and is then zero.
 			const { dy } = command
 			const dx = Object.hasOwn(command, 'dx') ? command.dx : 0
 			if (

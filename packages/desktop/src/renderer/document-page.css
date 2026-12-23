@@ -32,7 +32,7 @@
 }
 /*
  * The sheet is 42rem of text with 52 px on each side, centred once the pane is wide. The type stays on the
- * app's scale: a 15/24 body (the reference draws 16), and serif headings at the scale's display, title and
+ * app's scale: a 15/24 body, and serif headings at the scale's display, title and
  * heading sizes, regular to medium weight, lighter than the 600 they had.
  */
 .file-document.document-page-sheet {

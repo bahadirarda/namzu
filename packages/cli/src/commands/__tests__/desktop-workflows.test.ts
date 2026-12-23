@@ -143,7 +143,7 @@ describe('a run as the app reads it', () => {
 		expect(projectWorkflowRun(view({ journalPath: '/x', resumable: 'yes' })).resumable).toBe(false)
 	})
 
-	it('words the end line like the reference', () => {
+	it('words the end line', () => {
 		expect(workflowEndText(projectWorkflowRun(view()))).toBe(
 			'Background workflow completed · Checks every package · took 3s',
 		)

@@ -52,7 +52,7 @@ function picturePoint(value: unknown): DisplayPoint | undefined {
 	if (pair) return { x: Number(pair[1]), y: Number(pair[2]) }
 }
 
-/** Pointer and keyboard actions the live session sends as their own commands, not inside a text command.
+/** Pointer and keyboard actions that come as their own commands, not inside a text command.
  * Only membership is recorded, never the value. */
 const NATIVE_ACTION_KINDS = new Set([
 	'click',

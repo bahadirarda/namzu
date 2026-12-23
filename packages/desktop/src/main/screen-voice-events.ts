@@ -39,14 +39,14 @@ const MAX_UPDATES = 64
 const MAX_TEXT_LENGTH = 4096
 /** How many expired partial commands keep what matches their late end. */
 const MAX_EXPIRED_PARTIALS = 64
-/** The most UTF-8 bytes of words one typing command carries limits streamed typing. */
+/** The most UTF-8 bytes of words one typing command carries, the limit for streamed typing. */
 const MAX_TYPED_BYTES = 8187
 /** The longest a text command's body is kept: those words with every unit escaped, in their wrapper. */
 const MAX_BODY_LENGTH = MAX_TYPED_BYTES * 6 + 64
 const PARTIAL_TIMEOUT_MS = 15_000
 /** How long, at most, a command that says no picture time is doubted after what was planned was ended. */
 const DOUBT_MS = 2000
-/** How long a move and click wait for a name to begin before they run. */
+/** How long a move and click wait for a name to begin before they run as a click of their own. */
 const COMMAND_TYPE = SCREEN_TEXT_COMMAND
 const INSPECT_TYPE = SCREEN_INSPECT_COMMAND
 const inertTypes = INERT_SCREEN_COMMANDS
@@ -231,7 +231,7 @@ export type UnknownCommandName =
 	| 'voiceUnknownOther'
 
 /** Never the type itself: a name from a closed list, so nothing the service sends is kept. */
-/** the live service's drawing commands that are counted apart when they are dropped: windows of its own,
+/** Drawing commands that are counted apart when they are dropped: windows of its own,
  * which nothing here draws, and ink where this session runs no native command. */
 const UNDRAWN_COMMANDS: ReadonlySet<unknown> = new Set([
 	'computer.ink',
@@ -288,7 +288,7 @@ interface ScreenVoiceEventsOptions {
 	/** The command `commandId` names what the click `clickId` waits for: unless that click ran, whatever
 	 * answers the command answers it too. */
 	readonly paired?: (commandId: string, clickId: string) => void
-	/** With Full access, a left click after a move runs where the pointer is runs one,
+	/** With Full access, a left click after a move runs where the pointer is,
 	 * instead of waiting for a name. */
 	readonly clicks?: boolean
 	readonly result: (value: LiveIntent, clickId?: string) => void
@@ -306,7 +306,7 @@ interface ScreenVoiceEventsOptions {
 	readonly issue?: (code: ScreenProtocolIssue) => void
 	readonly unrecognized?: (cause: ScreenIntentIssue) => void
 	/** A command type outside the ones this client knows ended the session; only its name from a
-	 * closed list is counted, to learn which of the live service's other commands the service sends. */
+	 * closed list is counted, to learn which other commands the service sends. */
 	readonly unknownCommand?: (name: UnknownCommandName) => void
 	readonly invalidate?: () => void
 	/** A safety check ended without allowing the action: nothing of it ran, and the session goes on.
@@ -466,7 +466,7 @@ function namedPointer(text: string, hint: PointerHint) {
 }
 
 /**
- * How a command that never ran is answered, in the live service's codes. `user_input` (interrupted) when the
+ * How a command that never ran is answered, in the service's codes. `user_input` (interrupted) when the
  * person or the service stopped it. `stale_context` (skipped) only when
  * its picture was not current, so that the same request from the current picture can run.
  * `invalid_command` (failed) when the command itself could not be read as one this host runs.
@@ -589,7 +589,7 @@ export class ScreenVoiceEvents {
 	private dragging = 0
 	private drags = 0
 	private pictureFloor = 0
-	/** As `pictureFloor`, for native commands: a click of the model's own does not raise it. As in the live session,
+	/** As `pictureFloor`, for native commands: a click of the model's own does not raise it. So
 	 * the rest of what the model planned on one picture still runs after a click it made there. */
 	private nativeFloor = 0
 	/** When the picture each native command was planned on was taken, or when the command first came if
@@ -654,7 +654,7 @@ export class ScreenVoiceEvents {
 		this.options.checking?.()
 	}
 
-	/** As in the live session, a check that does not allow the action drops it and the session goes on. Nothing
+	/** A check that does not allow the action drops it and the session goes on. Nothing
 	 * streamed during the check runs, and nothing is approved by the check ending this way. */
 	private endReview(outcome: SafetyEnd, check?: string, explanation?: string) {
 		if (!this.review) return
@@ -710,8 +710,7 @@ export class ScreenVoiceEvents {
 
 	/**
 	 * The one decision: its own picture time, or else when it came, is not after `floor`; or it says no
-	 * picture time and came while that was still in doubt. After that a command without one runs, as in
-	 * the live session.
+	 * picture time and came while that was still in doubt. After that a command without one runs.
 	 */
 	private plannedBefore(id: string, floor: number): boolean {
 		const at = this.planned.get(id)
@@ -751,7 +750,7 @@ export class ScreenVoiceEvents {
 	 * A stop: Escape, Stop, a spoken stop, a NACK, the person's own input, a gap in the picture, a safety
 	 * check that does not allow, or a hold taken from the model. What was planned ends, and until the
 	 * person's next request is under way, or a command says a picture from after, and for DOUBT_MS at
-	 * most, a command that says no picture time may be of it. After that it runs, as in the live session.
+	 * most, a command that says no picture time may be of it. After that it runs.
 	 */
 	stopped(): void {
 		const at = Date.now()
@@ -932,7 +931,7 @@ export class ScreenVoiceEvents {
 		const during = this.dragging
 		if (during && type === 'computer.move') {
 			// A point of the drag's path, placed on its own picture. The pointer is where the drag's
-			// moves put it.
+			// moves put it, which is where it is once the drag releases.
 			const placed =
 				this.measured && this.options.interrupted && !this.reviewing
 					? liveDragPoint(update, this.measured, this.nativeFloor, this.nativePointer)
@@ -955,8 +954,8 @@ export class ScreenVoiceEvents {
 				this.nativePointer = undefined
 		}
 		if (type === 'computer.move') {
-			// The pointer goes where the move says, on the move's own picture, and is answered. As in
-			// the live session a move may also be an offset from where the pointer is.
+			// The pointer goes where the move says, on the move's own picture, and is answered. A
+			// move may also be an offset from where the pointer is.
 			const placed = this.measured
 				? liveDragPoint(update, this.measured, this.nativeFloor, this.nativePointer)
 				: undefined
@@ -1085,7 +1084,7 @@ export class ScreenVoiceEvents {
 	}
 
 	/** The updates of a packet that can still say something. One for a command that already ended
-	 * changes nothing and gets no second answer, as in the live session; a cancellation is read on its own. */
+	 * changes nothing and gets no second answer; a cancellation is read on its own. */
 	private freshUpdates(updates: unknown[]): unknown[] {
 		const ended = new Set<string>()
 		const fresh = updates.filter((update) => {
@@ -1140,7 +1139,7 @@ export class ScreenVoiceEvents {
 
 	/** `measured` is false when the renderer sent no size: then the picture is missing for that,
 	 * whether or not a local turn is bound too. `size` places native moves, which are bound to their
-	 * picture and never to an utterance, as in the live session: one can come while the person still speaks. */
+	 * picture and never to an utterance: one can come while the person still speaks. */
 	receive(
 		raw: unknown,
 		picture?: PictureContext,
@@ -1179,7 +1178,7 @@ export class ScreenVoiceEvents {
 			endedBeforeReady.has(event.type) &&
 			(this.phase === 'opening' || !this.options.interrupted)
 		) {
-			// As the live session reads the reason, an expired or server-closed session is not a lost connection.
+			// By its reason, an expired or server-closed session is not a lost connection.
 			const ordinary =
 				event.type.endsWith('hangup') ||
 				(event.type === 'session.closed' &&
@@ -1190,7 +1189,7 @@ export class ScreenVoiceEvents {
 		}
 		if (event.type === 'session.closed') return this.sessionClosed(event.reason)
 		if (event.type === 'error') return this.serverError(event)
-		// An event type the live service's client does not know ends nothing; it was noted above.
+		// An event type that is not known ends nothing; it was noted above.
 		if (SCREEN_LIFECYCLE_EVENTS.has(event.type)) return
 
 		if (this.phase === 'opening') {
@@ -1251,7 +1250,7 @@ export class ScreenVoiceEvents {
 		}
 
 		if (event.type === 'computer.safety.started') {
-			// A check that starts during another one continues the same review, as in the live session. A lost
+			// A check that starts during another one continues the same review. A lost
 			// finish must not discard every later answer: the review then ends, and never approves.
 			const reviewing = this.reviewing
 			const checks = this.review?.checks ?? new Set<string>()
@@ -1509,7 +1508,7 @@ export class ScreenVoiceEvents {
 		missingTurn: boolean,
 	): unknown[] | undefined {
 		// With Full access a move and a click are commands of their own, run at once and in order
-		// wherever they come in a packet, as in the live session. No name completes them.
+		// wherever they come in a packet. No name completes them.
 		// During a safety check none of them runs, and each is read on its own all the same.
 		if (this.runsNative('computer.click') || (this.reviewing && this.options.clicks)) {
 			this.dropPointer('execution_failed')
@@ -1573,7 +1572,7 @@ export class ScreenVoiceEvents {
 		}
 		if (hint.move) {
 			const click = updates[i++]
-			// A move followed by a native command only places the pointer, as in the live session.
+			// A move followed by a native command only places the pointer.
 			if (this.nativeUpdate(click)) {
 				this.runHintMove(hint, batch)
 				this.clearPointer()
@@ -1614,7 +1613,7 @@ export class ScreenVoiceEvents {
 	}
 
 	/** The move that aimed for what comes next is used up: it places the pointer and is answered, as
-	 * the live session answers every move. */
+	 * every move is. */
 	private runHintMove(hint: PointerHint, batch: CommandBatch) {
 		const { move, moveId } = hint
 		if (!move || !record(move.command)) return
@@ -2308,7 +2307,7 @@ export class ScreenVoiceEvents {
 			if (!active.typing) this.failText(id, !!active.interrupted, batch)
 			return
 		}
-		// The command ended with other words than it streamed: it fails, as in the live session, and the
+		// The command ended with other words than it streamed: it fails, and the
 		// session goes on.
 		if (active.text && active.text !== update.command.text) {
 			this.diagnose('screenMismatch')
@@ -2478,7 +2477,7 @@ export class ScreenVoiceEvents {
 		} else batch.results.push({ id, value: result, clickId: hint?.clickId })
 	}
 
-	/** As the live session reads a close: expired, closed by the server or by us is the ordinary end. Any other
+	/** How a close is read: expired, closed by the server or by us is the ordinary end. Any other
 	 * reason, or none, means the two sides no longer agree on the session. */
 	private sessionClosed(reason: unknown) {
 		this.noteClose(reason)
@@ -2508,7 +2507,7 @@ export class ScreenVoiceEvents {
 	}
 
 	/**
-	 * Decides on an `error` in the order its own client does. It ends the session only for a
+	 * Decides on an `error` in a fixed order. It ends the session only for a
 	 * malformed error, an input too large that is not the open question, a rate limit, a code the
 	 * session cannot go on from, or an error about an input of ours the service had not accepted yet.
 	 * Anything else was noted and the session goes on: no command, picture or turn changes, and
@@ -2528,7 +2527,7 @@ export class ScreenVoiceEvents {
 			return this.end('protocol')
 		}
 		if (code === 'rate_limit_exceeded') return this.fail('limit')
-		// The service is busy for a moment: the live session reads on.
+		// The service is busy for a moment: reading goes on.
 		if (
 			type === 'service_unavailable_error' &&
 			(code === 'internal_error' || code === 'model_busy')
@@ -2559,7 +2558,7 @@ export class ScreenVoiceEvents {
 		return true
 	}
 
-	/** Nothing of these ran. Each is answered once, like any command a the live session session skips. */
+	/** Nothing of these ran. Each is answered once, like any command the session skips. */
 	private skipTexts(ids: readonly string[], answer: TextSkip = 'stale_context') {
 		if (!ids.length || !this.options.interrupted || !this.isReady()) return
 		try {

@@ -95,7 +95,7 @@ it.each([screenVoiceInstructions, draftVoiceInstructions])(
 		expect(instructions).toContain(
 			'Skipped with stale_context means it did not run because the picture had moved on: when the speaker has finished, look at the current picture and send that request once more from it, unless they have asked for something else since. Do not mention the skip to the speaker.',
 		)
-		// As the live service's results do, keyed on their codes alone: done is never resent, a refusal
+		// The rules are keyed on the result codes alone: done is never resent, a refusal
 		// invites another way, and an unanswered command is checked on the picture before anything
 		// could repeat it.
 		expect(instructions).toContain(

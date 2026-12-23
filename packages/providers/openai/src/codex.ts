@@ -337,8 +337,8 @@ export function toCodexTools(params: ChatCompletionParams, apiKey = false): Tool
 		// property must also be required. Namzu model schemas deliberately keep
 		// conditional edit shapes optional and validate the selected shape at
 		// execution, so claiming strictness rejects the whole request before the
-		// model can answer. The Codex client uses the same boundary for its own
-		// tools: Responses function tools are sent with `strict: false` and tool
+		// model can answer.
+		// Responses function tools are sent with `strict: false` and tool
 		// inputs are validated by the runtime. `enforceToolInputSchema` remains a
 		// provider hint; this transport cannot truthfully consume it for Namzu's
 		// general tool-schema contract.
@@ -578,8 +578,8 @@ const listingByAccount = new Map<
 >()
 
 /**
- * The `client_version` the model list is asked with. The backend's own client sends the plain
- * `major.minor.patch` of its release (its newest published release is 0.171); a version above
+ * The `client_version` the model list is asked with. It is a plain
+ * `major.minor.patch`; a version above
  * every release reads as the newest client, so no model or field is held back for being too new.
  */
 const MODELS_CLIENT_VERSION = '1.0.0'

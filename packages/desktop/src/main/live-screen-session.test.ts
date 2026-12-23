@@ -729,7 +729,7 @@ describe('live turn ownership', () => {
 		expect(live.submit('Retry')).toBe(false)
 	})
 
-	describe('the text command a task came from, answered answers each command', () => {
+	describe('the text command a task came from, answered once', () => {
 		const command = { sessionId: 'live', commandId: 'text-1' }
 		const answers = (host: ReturnType<typeof fixture>['host']) =>
 			host.clickResult.mock.calls.map(([result]) => result)

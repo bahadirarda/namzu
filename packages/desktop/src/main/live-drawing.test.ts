@@ -31,7 +31,7 @@ describe('reading a drawing command', () => {
 				[5, 6],
 			],
 		},
-	])('takes $type sends it', (command) => {
+	])('takes $type as the session sends it', (command) => {
 		expect(parseNativeCommand(command)).toMatchObject({ type: 'draw' })
 		expect(svg(command)).toMatch(/^<(?:g|rect|text) /u)
 	})

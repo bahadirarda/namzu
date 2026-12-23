@@ -93,7 +93,7 @@ describe('live intent rejection diagnostics', () => {
 	it.each([
 		['not JSON', 'voiceIntentJson'],
 		['{"kind":"private words","text":"private"}', 'voiceIntentShape'],
-		// A pointer or keyboard action written as a text command never sends one.
+		// A pointer or keyboard action written as a text command, which is not how one is sent.
 		['{"kind":"scroll","dy":-240}', 'voiceIntentNative'],
 		['{"kind":"Click","at":"10,20"}', 'voiceIntentNative'],
 		['{"type":"computer.scroll","dy":-240}', 'voiceIntentNative'],

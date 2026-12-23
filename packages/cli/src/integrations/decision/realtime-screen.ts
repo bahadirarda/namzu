@@ -83,13 +83,13 @@ export const SCREEN_REASONING_EFFORTS = [
 ] as const
 export type ScreenReasoningEffort = (typeof SCREEN_REASONING_EFFORTS)[number]
 
-/** The system shortcuts the live session lists. It takes `spotlight` as well, without listing it. */
+/** The system shortcuts that are listed. `spotlight` is taken as well, without being listed. */
 const SCREEN_HOTKEYS = ['space_left', 'space_right'] as const
 type ScreenHotkey = (typeof SCREEN_HOTKEYS)[number]
 
 export interface ScreenSessionOptions {
 	readonly inspect?: true
-	/** Sent sends it; absent leaves the level to the service. */
+	/** Sent when set; absent leaves the level to the service. */
 	readonly reasoningEffort?: ScreenReasoningEffort
 	/** Keys beyond letters and the usual named keys that this client can press, such as f5. */
 	readonly keys?: readonly string[]

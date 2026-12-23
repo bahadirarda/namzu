@@ -4,11 +4,11 @@ const DETAIL_EDGE = 2720
 const DETAIL_MS = 3000
 /** How often a boost is checked for its first sharp picture. */
 const DETAIL_SENT_MS = 100
-/** The normal live picture sends it: a long edge of 1024 and at most 768 patches of
+/** The normal live picture: a long edge of 1024 and at most 768 patches of
  * 32 by 32 pixels. */
 const LIVE_EDGE = 1024
 const LIVE_PIXELS = 768 * 32 * 32
-/** How many sent pictures stay on record, as many remembers. */
+/** How many sent pictures stay on record. */
 const RECORDED_PICTURES = 1024
 /** A frame taken this shortly before a size was last seen may already have the next one. */
 const SIZE_CHANGE_MARGIN_MS = 100
@@ -25,7 +25,7 @@ export function liveScale(width: number, height: number): number {
 	return Math.max(1, Math.max(width, height) / LIVE_EDGE, Math.sqrt((width * height) / LIVE_PIXELS))
 }
 
-/** the live service's cap at its frame rate: four bits for each pixel sent, at least 500 kbit/s. */
+/** The cap at the live frame rate: four bits for each pixel sent, at least 500 kbit/s. */
 export function liveBitrate(width: number, height: number, scale: number): number {
 	return Math.max(500_000, Math.round((width / scale) * (height / scale) * 4))
 }

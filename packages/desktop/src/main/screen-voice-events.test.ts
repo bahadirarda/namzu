@@ -105,7 +105,7 @@ describe('continuous screen command deadline', () => {
 	)
 
 	it.each(['blocked', 'cancelled', 'unavailable'])(
-		'drops an action a safety check %s and keeps the session does',
+		'drops an action a safety check %s and keeps the session',
 		(outcome) => {
 			const { events, result, failed, reviewEnded } = fixture()
 			events.receive(created)
@@ -2198,7 +2198,7 @@ describe('native keyboard, wheel and timing commands', () => {
 		expect(failed).not.toHaveBeenCalled()
 	})
 
-	it('runs a left click after a move where the pointer is, with Full access does', () => {
+	it('runs a left click after a move where the pointer is, with Full access', () => {
 		const { events, native, failed, unrecognized } = nativeFixture(true, () => false, true)
 		const click = { type: 'computer.click', button: 'left' }
 		events.receive(batch(1, move), picture)
@@ -2207,7 +2207,7 @@ describe('native keyboard, wheel and timing commands', () => {
 		expect(native).not.toHaveBeenCalled()
 		vi.advanceTimersByTime(150)
 		const pointer = { x: 500, y: 500, pixel: { x: 400, y: 300, width: 800, height: 600 } }
-		// The move is answered first answers every move.
+		// The move is answered first, as every move is.
 		expect(native).toHaveBeenCalledExactlyOnceWith([
 			{ id: move.command_id, command: move.command, pointer },
 			{ id: 'click', command: click, pointer },
@@ -2607,7 +2607,7 @@ describe('text commands that never ran', () => {
 	})
 })
 
-describe('what a live session ends on decides', () => {
+describe('what a live session ends on', () => {
 	const error = (fields: Record<string, unknown>, extra: object = {}) => ({
 		type: 'error',
 		error: { type: 'invalid_request_error', message: 'private words', ...fields },

@@ -21,12 +21,12 @@ const MAX_DRAWINGS = 64
 const LOAD_TIMEOUT_MS = 3000
 /** How long one batch of ink may take to be drawn before it counts as not shown. */
 const INK_TIMEOUT_MS = 15_000
-/** How long a drawing takes to leave. the live session names no time; this is our own. */
+/** How long a drawing takes to leave. No command names a time for it. */
 const LEAVE_MS = 260
 /** How often the person's pointer is read while there is a panel to act on, and while one is dragged. */
 const HOVER_MS = 80
 const DRAG_MS = 16
-/** As in the live session: a panel moves once the pointer has gone this far. */
+/** A panel moves once the pointer has gone this far. */
 const DRAG_FROM = 3
 /** A release that never arrives does not leave a panel stuck to the pointer. */
 const MAX_DRAG_MS = 30_000
@@ -191,7 +191,7 @@ function arriving(key: string): boolean {
 }
 
 /**
- * What the live voice model writes and draws on the screen. As in the live session, a drawing stays until the
+ * What the live voice model writes and draws on the screen. A drawing stays until the
  * model clears it or the session ends, and one with the name of an earlier one takes its place. The
  * drawing window takes no input, never has focus and is left out of the picture the model gets. Only
  * a panel takes the person's pointer: a window of its own over each one lets them drag it from

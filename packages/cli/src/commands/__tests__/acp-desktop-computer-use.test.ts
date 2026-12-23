@@ -98,7 +98,7 @@ it.each([
 		expect(connection?.id).toBe('connection')
 		expect(connection?.terminalDraft === true).toBe(allowed)
 		const prompt = screenVoice.signal.mock.calls[0][3] as string
-		// As in the live session, each step runs as soon as it is heard, not once the whole goal is spoken.
+		// Each step runs as soon as it is heard, not once the whole goal is spoken.
 		expect(prompt).not.toContain('Never send a standalone launch first')
 		expect(prompt).not.toContain('Wait for the speaker to finish')
 		expect(prompt).toContain(
@@ -119,10 +119,10 @@ it.each([
 		const keyTask = { kind: 'task', text: 'Press Tab in the Work Chat app.' }
 		expect(prompt).toContain(JSON.stringify(keyTask))
 		expect(panelTools(keyTask.text)).toContain('computer_task')
-		// Keys and scrolling go; a failed one comes back once as a task.
+		// Keys and scrolling go as native commands; a failed one comes back once as a task.
 		expect(prompt).toContain('{"type":"computer.press","key":"tab"}')
 		expect(prompt).toContain('{"type":"computer.scroll","dy":-240,"dx":0}')
-		// The direction is the live service's: the wheel distance goes to the window as it is.
+		// The wheel distance goes to the window as it is.
 		expect(prompt).toContain('a negative dy shows what is further down')
 		expect(prompt).toContain('Further scrolls in the same place need no new move.')
 		// A pointer click or drag runs only with Full access; this session was opened without it.
@@ -1769,7 +1769,7 @@ it('sends a live key or wheel input only in a Full access session with its own l
 			exclude: [],
 		}
 		await expect(send({ input: wheel })).resolves.toEqual({ status: 'sent' })
-		// the live service's text and click: Unicode text for the field in front, a click without a control name.
+		// Text and click: Unicode text for the field in front, a click without a control name.
 		const typed = {
 			kind: 'text',
 			text: 'merhaba ğüşıöç',

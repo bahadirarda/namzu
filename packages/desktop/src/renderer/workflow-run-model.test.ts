@@ -134,7 +134,7 @@ describe('the card', () => {
 })
 
 describe('the end line', () => {
-	it('is the reference wording: completed, what it was for, how long', () => {
+	it('reads: completed, what it was for, how long', () => {
 		expect(runEndLine(run())).toBe(
 			'Background workflow completed · A small test workflow: one agent, a structured answer · took 3s',
 		)
@@ -154,7 +154,7 @@ describe('the end line', () => {
 })
 
 describe('the row among the Background tasks', () => {
-	it('says agents and tokens like the reference', () => {
+	it('says agents and tokens in short', () => {
 		expect(runRowLine(run())).toBe('1 agent · 48K tokens')
 		expect(tokensText(198)).toBe('198 tokens')
 		expect(tokensText(47_510)).toBe('48K tokens')

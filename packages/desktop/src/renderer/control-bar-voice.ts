@@ -977,7 +977,7 @@ export class ControlBarVoiceController {
 					(run.turnAccess !== true || !textBatch || turn.speaking <= retiredLive)
 				)
 					turn = { speaking: turn.speaking }
-				// As in the live session, a command means the session heard the request end. With Full access the
+				// A command means the session heard the request end. With Full access the
 				// utterance it answers counts as finished now, so the command runs without waiting for
 				// local quiet. A picture loss or typed question still retires older speech first.
 				const spoken = typeof turn === 'object'

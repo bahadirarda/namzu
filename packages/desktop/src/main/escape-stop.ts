@@ -1,4 +1,4 @@
-/** Two Escape presses this close together stop a live voice session, as in the live session. */
+/** Two Escape presses this close together stop a live voice session. */
 export const ESCAPE_STOP_MS = 1_000
 /** How often the keyboard's Escape count is read while a live voice session runs. */
 export const ESCAPE_READ_MS = 100

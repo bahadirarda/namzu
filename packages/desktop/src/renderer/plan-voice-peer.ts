@@ -45,7 +45,7 @@ type ScreenHealth =
 	| 'commandErrorSent'
 	| 'commandErrorFailed'
 
-/** the live service's codes for a result that did not succeed. */
+/** The service's codes for a result that did not succeed. */
 const RESULT_CODES: ReadonlySet<string> = new Set([
 	'invalid_command',
 	'execution_failed',
@@ -55,14 +55,14 @@ const RESULT_CODES: ReadonlySet<string> = new Set([
 ])
 
 /**
- * One result in the live service's shape: the command, its status, a code of the live service's set for anything but
+ * One result in the service's shape: the command, its status, a code of its set for anything but
  * success, and the host's clock only on success. A click's receipt never carries the host's own
  * code: its status alone picks the code.
  */
 function wireResult({ commandId, status, code, timestamp }: ScreenClickResult, native: boolean) {
 	// `ScreenClickResult.output` stays in the app: the service answered `invalid_event` and the
 	// session ended both times a result carried words as `output`. Why a command failed goes in a
-	// `client.error` of its own sends it.
+	// `client.error` of its own.
 	if (status === 'succeeded')
 		return {
 			command_id: commandId,
@@ -90,7 +90,7 @@ const FAILURE_WORDS: Readonly<Record<string, string>> = {
 	execution_failed: 'The command could not be confirmed. Check the next picture.',
 	invalid_command: 'Namzu could not run that command.',
 }
-/** The longest reason and command id a `client.error` takes limits them. */
+/** The longest reason and command id a `client.error` takes. */
 const MAX_ERROR_MESSAGE_CHARS = 1024
 const MAX_ERROR_COMMAND_ID_LENGTH = 128
 /** Seconds between the start of NTP time and of Unix time, in milliseconds. */
@@ -146,7 +146,7 @@ const TRANSCRIPT_TIMEOUT_MS = 15_000
 const SCREEN_DISCONNECT_GRACE_MS = 2_000
 /** A microphone muted this long is treated as gone. A device switch mutes for less. */
 const MICROPHONE_SETTLE_MS = 1_000
-/** How long a microphone has to come back, or another to take its place, as in the live session. */
+/** How long a microphone has to come back, or another to take its place. */
 const MICROPHONE_REPLACE_MS = 2_000
 const MICROPHONE_CHECK_MS = 250
 const MICROPHONE_RETRY_MS = 500
@@ -1498,7 +1498,7 @@ export class PlanVoicePeer {
 			try {
 				const parameters = video.sender.getParameters()
 				parameters.degradationPreference = 'maintain-resolution'
-				// The live picture is the live service's: a long edge near 1024 at up to 60 a second,
+				// The live picture has a long edge near 1024 at up to 60 a second,
 				// with a bitrate to match. Never loosen a negotiated cap. The encoder lowers
 				// the rate by itself when the Mac or the network cannot keep up.
 				if (!this.screenOnly && this.options.screenFlow && parameters.encodings?.length === 1) {
@@ -1663,7 +1663,7 @@ export class PlanVoicePeer {
 			// gets no second. Ids are kept for the whole session.
 			if (receipts.has(id)) continue
 			const known = command.type.startsWith('computer.') && !unsupportedScreenCommand(command.type)
-			// Where native commands run, a move is answered too answers one.
+			// Where native commands run, a move is answered too.
 			const native =
 				NATIVE_SCREEN_COMMANDS.has(command.type) ||
 				(command.type === 'computer.move' && this.nativeReceipts !== undefined)
@@ -1683,8 +1683,8 @@ export class PlanVoicePeer {
 		this.clickResult(result)
 	}
 
-	/** Every command gets a result, as in the live session. One the host never runs is answered at once, as
-	 * failed with invalid_command answers a command it cannot read: the model can send the
+	/** Every command gets a result. One the host never runs is answered at once, as
+	 * failed with invalid_command, as for a command that cannot be read: the model can send the
 	 * request another way instead of telling the speaker it cannot be done. Nothing ran, so this can
 	 * never repeat an action. */
 	private refuseUnsupported(updates: unknown) {
@@ -1777,7 +1777,7 @@ export class PlanVoicePeer {
 		return true
 	}
 
-	/** Tells the service why a command failed, in the live service's `client.error`: a result has no words.
+	/** Tells the service why a command failed, in a `client.error`: a result has no words.
 	 * Best effort: it is not waited for or remembered, so an error that names it is read as one of an
 	 * input nobody waits for, and a failure to send it never holds back the result. */
 	private sendCommandError(
@@ -1854,7 +1854,7 @@ export class PlanVoicePeer {
 		// The person's own input or Escape ended it: said once, also for a text or a click command.
 		const byPerson = status === 'interrupted' && result.code === 'user_input'
 		if (this.textReceipts?.delete(commandId)) {
-			// A text command is answered once answers each command: done, certainly not
+			// A text command is answered once: done, certainly not
 			// run, skipped for a stale context, or interrupted.
 			if (status === 'skipped')
 				// What the host says of why goes with it, and the keys still held.
@@ -1883,7 +1883,7 @@ export class PlanVoicePeer {
 		this.sendResult(native || byPerson ? result : { sessionId, commandId, status }, native)
 	}
 
-	/** Tells the live model that the person used the computer, in the live service's shape. The host sends it once
+	/** Tells the live model that the person used the computer, in the service's shape. The host sends it once
 	 * for each stretch of use. */
 	inputNotice(notice: ScreenInputNotice): void {
 		const channel = this.channel
@@ -1916,7 +1916,7 @@ export class PlanVoicePeer {
 		this.screenHealth('inputNoticeSent')
 	}
 
-	/** Sends one result in the live service's shape. A result tells of something that already happened, so a
+	/** Sends one result in the service's shape. A result tells of something that already happened, so a
 	 * gap or a muted track never holds it back: only a peer or channel that is gone does. The ordered
 	 * channel holds it over a short disconnect. */
 	private sendResult(result: ScreenClickResult, native: boolean) {
@@ -1925,7 +1925,7 @@ export class PlanVoicePeer {
 		if ((!this.ready && !unrun) || this.closed || this.screenOnly) return
 		if (this.channel?.readyState !== 'open') return
 		if (this.screen?.getTracks()[0]?.readyState === 'ended') return
-		// Held keys always go with a native result, also when empty sends them, so the model
+		// Held keys always go with a native result, also when empty, so the model
 		// sees them let go.
 		this.sendResults(
 			wireResult(result, native),
@@ -1962,7 +1962,7 @@ export class PlanVoicePeer {
 		this.sendResults({ command_id: commandId, status: 'skipped', code }, 'inspect')
 	}
 
-	/** Every `tool.call` is answered, as in the live session: this client offers the service no tools, and a
+	/** Every `tool.call` is answered: this client offers the service no tools, and a
 	 * call left open would leave it waiting. */
 	private refuseToolCall(callId: unknown) {
 		const channel = this.channel

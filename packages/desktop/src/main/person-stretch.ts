@@ -75,8 +75,8 @@ export function personCauses(
 	return causes.length ? causes : [{ operation: 'voicePerson.button' }]
 }
 
-/** The kinds the live session tells apart: the pointer moved, keys and modifiers, and everything with a button
- * or the wheel, which it calls `all`. */
+/** The kinds that are told apart: the pointer moved, keys and modifiers, and everything with a button
+ * or the wheel, which is called `all`. */
 export const PERSON_SCOPES = ['pointer', 'keyboard', 'all'] as const
 export type PersonScope = (typeof PERSON_SCOPES)[number]
 
@@ -109,7 +109,7 @@ type ScopeUse = Partial<Record<PersonScope, { since: number; latest: number; cou
 
 /**
  * Turns readings of the person's input into stretches of use: it begins with their first action, goes on
- * while they act, and ends at the first reading with nothing new and nothing under way. As in the live session no quiet
+ * while they act, and ends at the first reading with nothing new and nothing under way. No quiet
  * time is added: what is planned on a picture taken after that is accepted.
  *
  * Pointer movement alone begins no stretch: nothing of a session uses the person's pointer. Movement

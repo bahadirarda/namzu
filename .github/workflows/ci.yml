@@ -1,6 +1,6 @@
 name: CI
 
-# One lean gate, in the shape opencode uses: lint, typecheck, build and the unit
+# One lean gate: lint, typecheck, build and the unit
 # suites on Linux, on every ready pull request to `main` and on every push to
 # `main`. Nothing else runs here: no Desktop e2e (it is a local suite, see
 # AGENTS.md), no coverage floor, no nightly, no merge-queue tier, no Windows

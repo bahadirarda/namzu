@@ -4,7 +4,7 @@
 
 A live voice session on the Computer Use bar no longer ends on a service error it can go on from, and the results it sends back to the voice model now have the shape the model expects.
 
-**What ends a session.** Before, any `error` event from the voice service, and any `session.error`, `session.cancelled` or hangup event, ended the session as "The subscription voice connection was lost", even when the connection was fine. Once the session is running, the bar now decides as ChatGPT's own client does:
+**What ends a session.** Before, any `error` event from the voice service, and any `session.error`, `session.cancelled` or hangup event, ended the session as "The subscription voice connection was lost", even when the connection was fine. Once the session is running, the bar now decides like this:
 
 - A close for `expired`, `server_closed` or `client_closed` ends the session normally. A close for `protocol_error`, with no reason or with an unknown reason, ends it as out of sync.
 - A malformed error, or `input_too_large` for anything but the open typed question, ends it as out of sync. `input_too_large` for the open typed question ends only that question, with "That question was too long for the voice session. Ask it in fewer words."

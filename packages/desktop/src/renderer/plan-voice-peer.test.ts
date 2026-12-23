@@ -550,7 +550,7 @@ describe('live click results', () => {
 				},
 				click(),
 			)
-			// Where native commands run, the move is answered on its own, with a code of the live service's set.
+			// Where native commands run, the move is answered on its own, with a code of the service's set.
 			peer.clickResult({ ...host, commandId: 'move' })
 			expect(channel.send).toHaveBeenCalledOnce()
 			expect(JSON.parse(channel.send.mock.calls[0][0]).results[0]).toMatchObject({
@@ -604,7 +604,7 @@ describe('live click results', () => {
 		expect(channel.send).toHaveBeenCalledTimes(2)
 	})
 
-	it("sends a native command's result in the live service's shape, once, with its code and held keys and no words", async () => {
+	it("sends a native command's result in the service's shape, once, with its code and held keys and no words", async () => {
 		const { peer, commands, channel } = await connected()
 		const ready = (command_id: string, command: object) => ({ op: 'ready', command_id, command })
 		commands(
@@ -650,7 +650,7 @@ describe('live click results', () => {
 		peer.close()
 	})
 
-	it('answers a click the host ran natively after a move with its code does', async () => {
+	it('answers a click the host ran natively after a move with its code', async () => {
 		const { peer, commands, channel } = await connected()
 		commands(click())
 		peer.clickResult({

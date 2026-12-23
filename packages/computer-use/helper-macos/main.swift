@@ -269,8 +269,8 @@ private func describeWindow(_ id: Int) -> (entry: WindowEntry, shown: Bool)? {
                         layer: window[kCGWindowLayer as String] as? Int ?? 0, z: 0), shown)
 }
 
-/// The window that a real click at `point` would go to. the live session looks for no window: it posts a click to the
-/// session, and the window server gives it to the front window there. This asks the window server the same
+/// The window that a real click at `point` would go to. A click posted to the
+/// session is given by the window server to the front window there. This asks the window server the same
 /// question, so a menu bar item, the Dock, an open menu, a panel or a notification is found like any other window.
 /// `listWindowEntries` has only the windows people work in, on layer 0. A window left out of every picture is
 /// passed, as nobody pointed at it, and so is a floating window of a process in `passing`.
@@ -846,8 +846,8 @@ func inputRevision(actionsOnly: Bool) -> UInt64 {
 
 func actionsOnly(_ req: Json) -> Bool { intOf(req["actionsOnly"]) == 1 }
 
-/// The kinds of the person's input the live session tells apart: the pointer moved, keys and modifiers, and what has a
-/// button or the wheel, which it calls `all`.
+/// The kinds of the person's input that are told apart: the pointer moved, keys and modifiers, and what has a
+/// button or the wheel, which is called `all`.
 private let personScopeKinds: [String: [CGEventType]] = [
     "pointer": [.mouseMoved],
     "keyboard": [.keyDown, .flagsChanged],
@@ -913,8 +913,8 @@ func liveEscapesReply(_ req: Json = [:]) -> Json {
     return reply
 }
 
-/// How long the person's own key, button or wheel input has to be over before a live input goes out. the live session adds
-/// no time of its own. This covers the gaps inside one scroll.
+/// How long the person's own key, button or wheel input has to be over before a live input goes out.
+/// It covers the gaps inside one scroll.
 private let personSettle = 0.1
 
 /// Whether the person presses, types or scrolls right now, so that the host can wait for the end of it and then send
@@ -2750,7 +2750,7 @@ func personActedWithin(_ seconds: Double) -> Bool {
 
 // MARK: - Live input parts that read nothing from the screen
 
-/// The mouse button of a live click names them.
+/// The mouse button of a live click.
 enum LiveButton: String {
     case left, right, middle
 
@@ -2839,10 +2839,10 @@ struct LiveClick: Equatable {
     let escapes: Int
 }
 
-/// The click count for a live click that arrived at `arrival` counts one: the same window,
+/// The click count for a live click that arrived at `arrival`, counted when it has the same window,
 /// where it was, the same process, button and point, no input of the person's in between, and at most the
 /// system's double-click interval from the last release. Then it is one more than the last count, with no
-/// upper limit and a mouse on macOS count. Anything else is a single click.
+/// upper limit, as a mouse on macOS counts. Anything else is a single click.
 func liveClickCount(after last: LiveClick?, window: Int, pid: pid_t, bounds: CGRect, point: CGPoint,
                     button: LiveButton, arrival: TimeInterval, interval: TimeInterval,
                     actions: UInt64, escapes: Int) -> Int {
@@ -2904,7 +2904,7 @@ struct LayoutKey: Equatable {
 }
 
 /// The keypad's keys. They often type what other keys type, and apps tell the two apart, so a keypad key
-/// is only the fallback for a character that no other key types, as in the live session.
+/// is only the fallback for a character that no other key types.
 let keypadKeyCodes: Set<Int> = [65, 67, 69, 71, 75, 76, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92, 95]
 
 /// Which key types each character, from what `translate` says a key types under Carbon's modifier bits
@@ -2939,7 +2939,7 @@ private func translateKey(_ layout: UnsafePointer<UCKeyboardLayout>, kind: UInt3
     return String(utf16CodeUnits: units, count: length)
 }
 
-/// The keys of the keyboard layout selected now reads them: one map without command and one with
+/// The keys of the keyboard layout selected now: one map without command and one with
 /// it, kept until another layout or keyboard type is selected. Nothing about a language is written down here.
 final class LayoutKeys {
     private let lock = NSLock()
@@ -3054,7 +3054,7 @@ private func liveInputShape(_ req: Json, wheel: Bool, click: Bool) -> LiveInputR
               abs(x) <= 131_072, abs(y) <= 131_072, let hwnd = integer(req["hwnd"]), hwnd > 0,
               req["code"] == nil, req["pid"] == nil else { return nil }
         if click {
-            // A click carries no wheel distance. Held modifiers go on both of its events, as in the live session.
+            // A click carries no wheel distance. Held modifiers go on both of its events.
             guard req["dy"] == nil, req["dx"] == nil, let button = liveButton(req["button"]) else { return nil }
             var label: String?
             if let raw = req["label"] {
@@ -3093,9 +3093,9 @@ private func liveInputShape(_ req: Json, wheel: Bool, click: Bool) -> LiveInputR
 
 /// The bounds of a live drag: points in its path, milliseconds for one leg and for all of them.
 let liveDragMaxPoints = 32, liveDragMaxLegMs = 5_000, liveDragMaxTotalMs = 10_000
-/// The pace of a leg that names no time, in points per second: the balanced cursor speed the live session drags at.
+/// The pace of a leg that names no time, in points per second: a balanced cursor speed.
 let liveDragPointsPerSecond = 5_200.0
-/// Seconds between two steps of a drag steps a held button.
+/// Seconds between two steps of a drag.
 let liveDragStepSeconds = 0.008
 /// How long the drag pasteboard is watched after the button came up: an app can begin a drag-and-drop session
 /// while it handles the last steps, after the helper's last look.
@@ -3188,7 +3188,7 @@ private func liveDragStopReply(_ req: Json) throws -> Json {
 }
 
 /// Seconds for each leg of a drag. A leg that names its time keeps it. One that does not moves at the helper's
-/// own pace, in a time that grows with its length moves a held button. If those legs would take the
+/// own pace, in a time that grows with its length. If those legs would take the
 /// drag past its 10 seconds, only they are made faster, all by the same factor.
 func liveDragLegTimes(_ path: [CGPoint], durations: [Int]) -> [Double] {
     let paced = zip(path, path.dropFirst()).map { Double(hypot($1.x - $0.x, $1.y - $0.y)) / liveDragPointsPerSecond }
@@ -3199,7 +3199,7 @@ func liveDragLegTimes(_ path: [CGPoint], durations: [Int]) -> [Double] {
     return zip(durations, paced).map { $0 > 0 ? Double($0) / 1000 : $1 * factor }
 }
 
-/// Smoothstep: a drag starts and ends gently eases a held button.
+/// Smoothstep: a drag starts and ends gently.
 func liveDragEase(_ progress: Double) -> Double {
     let p = min(max(progress, 0), 1)
     return p * p * (3 - 2 * p)
@@ -3588,8 +3588,8 @@ private let keysSent = KeysSent()
 /// saw there, or only the app when it has no window. Nothing goes out unless the keyboard is still there right before
 /// the key goes down. A plain key goes to that app only, also one that needs option on the person's layout: that is
 /// text. A shortcut, a function key and a modifier on its own can belong to macOS or to another app, so they go out as a
-/// keyboard sends them, as every key of the live session does, and so does every key for a panel, which is not the app in front.
-/// A key named by its character is looked up on the keyboard layout selected at this moment, as in the live session,
+/// keyboard sends them, and so does every key for a panel, which is not the app in front.
+/// A key named by its character is looked up on the keyboard layout selected at this moment,
 /// with the shift or option that it needs there. With command held, the layout's command keys decide.
 /// A modifier key on its own goes out as the flags-changed pair a keyboard sends for it.
 /// From a host of version 1 every key goes to the app only.
@@ -3723,7 +3723,7 @@ private func liveScrollReply(_ req: Json) throws -> Json {
     return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
 }
 
-/// Text for the window that has the keyboard, as the live service's `computer.text`: one key for each character, which
+/// Text for the window that has the keyboard, for `computer.text`: one key for each character, which
 /// carries the character itself, so that every layout and language types the same. Where the selected layout has a
 /// key for it, the event names that key and the shift or option it needs, which go down before it and come up after
 /// it, so that an app that reads keys gets them too. Any other character goes with key code 0. The checks of a live key run
@@ -3834,7 +3834,7 @@ private func liveTextReply(_ req: Json) throws -> Json {
                 break
             }
             pressed.append(stroke.up)
-            // the live service's default gap after each event.
+            // A short gap after each event.
             usleep(250)
         }
         // Never leave a key down, whatever changed in the meantime.
@@ -3854,7 +3854,7 @@ private func liveTextReply(_ req: Json) throws -> Json {
     return ["done": sent == text.utf16.count, "typed": sent, "hwnd": id]
 }
 
-/// One click at a point for the window a person sees there, as the live service's `computer.click`: no control name
+/// One click at a point for the window a person sees there, for `computer.click`: no control name
 /// is needed. The checks of a live press run right before the events go out. Where a control would itself
 /// send, delete or pay, no name says what it is, so the press is refused. The person's pointer stays put.
 /// The left, right or middle button, with the modifiers held. A click at the same place as the last one, soon
@@ -3989,7 +3989,7 @@ private func dragReason(_ error: Error) -> String {
     }
 }
 
-/// One drag inside one window, moves and release, in a single request: the button goes down at
+/// One drag inside one window, with its drag, moves and release in a single request: the button goes down at
 /// the first point, moves through the others and comes up at the last, so no button waits between requests for a
 /// command that may never come. The checks of a live click run before the button goes down, at every point of the
 /// path, and nothing of another app, floating windows included, may cover any place along it. Every step goes to
@@ -4099,7 +4099,7 @@ private func liveDragReply(_ req: Json) throws -> Json {
         }
     }
     do {
-        // One step's pause after the press and one before the release, where the live session has a command's turnaround.
+        // One step's pause after the press and one before the release.
         usleep(useconds_t(liveDragStepSeconds * 1_000_000))
         try walkLiveDrag(path, legs: liveDragLegTimes(path, durations: request.durations),
                          now: { ProcessInfo.processInfo.systemUptime },
@@ -5327,7 +5327,7 @@ private func readEditor(_ pid: pid_t) {
     while editorTerminalFocused(pid) == nil, ProcessInfo.processInfo.systemUptime < until { usleep(10_000) }
 }
 
-/// The key and modifiers that the person's settings give a system shortcut looks them up. Nil when it has none
+/// The key and modifiers that the person's settings give a system shortcut. Nil when it has none
 /// or it is turned off.
 private func symbolicHotKey(_ id: Int32) -> (code: Int, flags: CGEventFlags)? {
     var character: UInt16 = 0, code: UInt16 = 0, flags: UInt64 = 0
@@ -6305,7 +6305,7 @@ func stopHelper(unlinking: Bool = false) -> Never {
 }
 
 /// The down and up of each modifier in `flags`, in the order they go down, and what is held once all of them are.
-/// Each modifier names its left key, as in the live session. Nil when an event could not be made.
+/// Each modifier names its left key. Nil when an event could not be made.
 private func modifierKeys(_ flags: CGEventFlags, held already: CGEventFlags)
     -> (held: CGEventFlags, keys: [(code: Int, down: CGEvent, up: CGEvent)])? {
     // One that a live session holds is down already: it is neither pressed nor let go here.
@@ -8578,7 +8578,7 @@ final class Connection {
 }
 
 /// The helper's place in the Dock and the app switcher, from when an app in which the person opened computer use
-/// asks for it (`dock`) until the last such connection ends. As the live session it is then an ordinary app until it is quit.
+/// asks for it (`dock`) until the last such connection ends. It is then an ordinary app until it is quit.
 /// It has no window: a click on it and "Show" are told to the latest of those connections, "Stop" and a Quit to
 /// all of them. Everything here runs on the main thread.
 final class DockPresence: NSObject, NSApplicationDelegate {
@@ -9426,8 +9426,8 @@ func testLiveInputParts() {
     }
     precondition(flagsOf(["fn", "shift"]) == [.maskSecondaryFn, .maskShift])
 
-    // A second click at the same place soon enough is a double-click, a third a triple, and so on
-    // counts them. Exactly the interval still counts.
+    // A second click at the same place soon enough is a double-click, a third a triple, and so on.
+    // Exactly the interval still counts.
     let first = LiveClick(window: 7, pid: 99, bounds: CGRect(x: 0, y: 0, width: 400, height: 300),
                           point: CGPoint(x: 10, y: 20), button: .left, up: 100, count: 1, actions: 5, escapes: 0)
     func again(_ count: Int) -> LiveClick {

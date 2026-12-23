@@ -5369,7 +5369,7 @@ export async function createAgentSession(
 								return panelEvidence?.draftTarget
 							},
 							// The person goes on using the computer while a bar turn works, typed or
-							// spoken, as in the live session: only their Escape ends it here.
+							// spoken: only their Escape ends it here.
 							onIntervention: () =>
 								panelInterrupt?.abort(new DOMException('The user pressed Escape', 'AbortError')),
 						}

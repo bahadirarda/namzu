@@ -1696,7 +1696,7 @@ describe('screen and microphone on a private panel', () => {
 			if (!verified) {
 				expect(await call('state')).toMatchObject({ value: { running: false, result } })
 				// The peer learns that nothing was pressed, once, instead of guessing. The text command
-				// that asked for it is answered too answers each command.
+				// that asked for it is answered too, as each command is.
 				expect(receipts()).toEqual([
 					{ sessionId: 'private', commandId: 'press', status: 'failed' },
 					{

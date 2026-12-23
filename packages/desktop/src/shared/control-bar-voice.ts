@@ -22,7 +22,7 @@ export type ScreenClickResult = {
 	readonly sessionId: string
 	readonly commandId: string
 	readonly status: 'succeeded' | 'failed' | 'skipped' | 'interrupted'
-	/** the live service's reason for anything but success: `invalid_command`, `execution_failed`, `user_input`…
+	/** The reason for anything but success: `invalid_command`, `execution_failed`, `user_input`…
 	 * A click's receipt has none; the peer gives it the one its status calls for. */
 	readonly code?: ScreenResultCode
 	/** What the host has to say of the command: notes of what the person did to drawings and panels,
@@ -30,7 +30,7 @@ export type ScreenClickResult = {
 	readonly output?: string
 	/** Why a failed command did not run, in one plain sentence without any note. */
 	readonly reason?: string
-	/** Modifier keys still held after a native command, by the live service's names. Only a native command's
+	/** Modifier keys still held after a native command, by the service's names. Only a native command's
 	 * result has it, also when it is empty. */
 	readonly held?: readonly string[]
 	/** When the command finished, in seconds of the host's monotonic clock, which `wait` uses. Only a
@@ -461,7 +461,7 @@ export interface ScreenResume {
 	readonly unfinished: boolean
 }
 
-/** The service takes at most this many UTF-8 bytes of typed text in one event checks. */
+/** The service takes at most this many UTF-8 bytes of typed text in one event. */
 export const SCREEN_TYPED_BYTES = 8192
 /** What marks the Ask button's message as a question. Any other typed message is a request. */
 export const SCREEN_ASK_MARK =

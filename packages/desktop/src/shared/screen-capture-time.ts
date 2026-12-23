@@ -9,7 +9,7 @@ export function screenCaptureTime(time: unknown) {
 
 /**
  * A capture time this session can still act on: later than the last floor (a gap, a resize, a display
- * change, an effect or the person's input) and not in the future. It has no age limit: as in the live session,
+ * change, an effect or the person's input) and not in the future. It has no age limit:
  * a picture counts for as long as the record of sent pictures holds it and nothing retired it.
  */
 export function sentScreenCapture(time: unknown, floor: number) {

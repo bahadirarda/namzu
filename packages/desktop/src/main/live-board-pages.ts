@@ -32,7 +32,7 @@ const LONGEST_STROKE_SECONDS = 4
 /** With more than this waiting, the oldest are drawn at once, so that a long session keeps up. */
 const MOST_WAITING = 32
 
-/** How hand text looks draws it: each row this many letter sizes under the one before. */
+/** How hand text looks: each row this many letter sizes under the one before. */
 const LINE_PITCH = 1.08
 /** The room a background leaves around the words, and its soft shadow below, all in letter sizes. */
 const GROUND_PAD = 0.45

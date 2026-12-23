@@ -1,5 +1,5 @@
 /**
- * the live service's freehand ink, read as the live session sends it: `computer.ink` with a tool, an optional
+ * Freehand ink, read as the live session sends it: `computer.ink` with a tool, an optional
  * gesture, color, size and speed, points written `"X,Y"` and, for hand text, the words. A point is in
  * whole pixels of the picture; a part with a sign is counted from where the tool last was. Nothing
  * here draws, presses or types: it says what to put on the board.
@@ -24,15 +24,15 @@ const GESTURES: ReadonlySet<string> = new Set([
 ])
 type Gesture = 'stroke' | 'hold' | 'lift' | 'move' | 'down' | 'on' | 'off'
 
-/** As in the live session: the most points of one command, and the most characters of one hand text. */
+/** The most points of one command, and the most characters of one hand text. */
 export const MAX_INK_POINTS = 2048
 export const MAX_INK_TEXT = 4096
 const MAX_SIZE = 200
-/** the live service's widths, in points of the display. For hand text it is the size of the letters. */
+/** Widths, in points of the display. For hand text it is the size of the letters. */
 const PEN_WIDTH = 8.36
 const WIDE = 30
 const TEXT_SIZE = 18
-/** Points of the display in a second, and how much faster than that the live session plays by default. */
+/** Points of the display in a second, and how much faster than that ink plays by default. */
 const SPEED = 480
 const SPEED_FACTOR = 4
 
@@ -94,7 +94,7 @@ function part(text: string): Offset | undefined {
 }
 
 export function parseInk(command: Record<string, unknown>): InkParse {
-	// As the live session decodes it: a field it does not know is ignored, and one that is null is left out.
+	// When it is decoded, a field it does not know is ignored, and one that is null is left out.
 	const given = Object.fromEntries(Object.entries(command).filter(([, value]) => value !== null))
 	const { tool, gesture, color, size, speed, text } = given
 	if (typeof tool !== 'string' || !TOOLS.has(tool)) return { invalid: 'Unknown ink tool.' }

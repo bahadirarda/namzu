@@ -88,7 +88,7 @@ describe('search', () => {
 		expect(searchSettings('ŞEKİL', entries).map((e) => e.id)).toEqual(['a'])
 	})
 
-	it('finds rows by the reference words as well as Namzu\u2019s own', () => {
+	it('finds rows by other common words as well as Namzu\u2019s own', () => {
 		expect(searchSettings('chat font')[0]?.id).toBe('interface-font')
 		expect(searchSettings('ui font')[0]?.id).toBe('interface-font')
 		expect(searchSettings('text size').map((e) => e.id)).toContain('interface-font')

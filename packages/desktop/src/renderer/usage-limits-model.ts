@@ -26,7 +26,7 @@ const TONE_ORDER: Record<LimitTone, number> = { normal: 0, high: 1, full: 2 }
 export const worseTone = (a: LimitTone, b: LimitTone): LimitTone =>
 	TONE_ORDER[a] >= TONE_ORDER[b] ? a : b
 
-/** What a window that has not begun says: the reference's own wording for it. */
+/** What a window that has not begun says. */
 export const FRESH_WINDOW = 'Starts with your first message'
 
 const DAY_MS = 24 * 60 * 60 * 1000

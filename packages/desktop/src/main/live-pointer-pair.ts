@@ -92,14 +92,14 @@ export function livePointerPair(
 	return { at: { x, y, pixel }, capturedAt, captureNtp }
 }
 
-/** A record without the fields that are null, which the live session leaves out. */
+/** A record without the fields that are null, which count as left out. */
 function present(value: unknown): Record<string, unknown> | undefined {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return
 	return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== null))
 }
 
-/** A move's own fields: where it goes and, for a timed one, how long it takes. Others are ignored, as
- * the live session ignores them. */
+/** A move's own fields: where it goes and, for a timed one, how long it takes. Others are
+ * ignored. */
 function moveCommand(update: Record<string, unknown>) {
 	const command = present(update.command)
 	if (!command || command.type !== 'computer.move') return
@@ -168,7 +168,7 @@ export function liveMovePoint(
 }
 
 /** Where one move of a drag puts the pointer, in the exact recorded picture, and how long its leg
- * takes. As in the live session, a move while a button is held may also be an offset from the point before
+ * takes. A move while a button is held may also be an offset from the point before
  * it, `from`, when that was measured on a picture of the same size; it must stay inside the picture.
  * The picture time of a command is optional: without one the move is placed on the picture there is
  * now. Nothing is pressed here. */

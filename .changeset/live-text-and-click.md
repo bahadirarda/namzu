@@ -4,7 +4,7 @@
 "@namzu/desktop": patch
 ---
 
-A live voice session can now type and click the way the live session does.
+A live voice session can now type and click.
 
 `@namzu/computer-use`:
 - `LiveInput` has two new kinds. `text` types Unicode text into the field that has the keyboard, so every keyboard layout and language types the same. `click` sends one left click, without a control name, to the window a person sees at the point.

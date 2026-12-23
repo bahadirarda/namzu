@@ -1,7 +1,7 @@
 /*
  * The context panel: where the conversation's window goes. Quiet and dense. The body has no frame
  * and fills the width it is given; the popover and the details column each put it where they need it.
- * Sizes follow the reference's measured panel: a 4 px bar, 24 px rows, 10 px squares, two right columns.
+ * Sizes: a 4 px bar, 24 px rows, 10 px squares, two right columns.
  */
 :root {
 	--context-c1: #3b82f6;
@@ -161,7 +161,7 @@
 .context-panel-row[data-kind="deferred"][data-group-start] {
 	margin-top: 30px;
 }
-/* After the reserve rows the deferred ones follow with a short gap, as in the reference. */
+/* After the reserve rows the deferred ones follow with a short gap. */
 .context-panel-row:is([data-kind="reserve"], [data-kind="free"])
 	+ .context-panel-row[data-kind="deferred"][data-group-start] {
 	margin-top: 6px;

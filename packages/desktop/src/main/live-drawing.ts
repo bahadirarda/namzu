@@ -1,5 +1,5 @@
 /**
- * the live service's drawing commands, read exactly as the live session sends them, and the inert picture each
+ * The drawing commands, read exactly as the live session sends them, and the inert picture each
  * one makes. A position is a pair of whole pixels of the picture the model sees, `[x, y]`. Nothing here
  * presses, types or reads anything.
  */
@@ -49,13 +49,13 @@ export type LiveDrawing = {
 )
 
 export const MAX_LABEL = 500
-/** The family of every text on the board: the system's own, as in the live session, which on a Mac is San
+/** The family of every text on the board: the system's own, which on a Mac is San
  * Francisco and on Windows Segoe UI. */
 export const TEXT_FONT = "system-ui,'Segoe UI',sans-serif"
 const MAX_POINTS = 256
-/** its own default stroke, in points of the display. */
+/** The default stroke, in points of the display. */
 const STROKE = 2
-/** The corner radius of a platter that names none, in pixels of the picture, as in the live session. */
+/** The corner radius of a platter that names none, in pixels of the picture. */
 const PLATTER_RADIUS = 20
 
 /** One color for each appearance. The page it is drawn in says which one holds. */
@@ -64,7 +64,7 @@ const RED = either('#ff3b30', '#ff453a')
 const GRAY = either('#8e8e93', '#98989d')
 const LABEL = either('#000000d9', '#ffffffd9')
 
-/** macOS's own system colors by the names the live session takes, and a few more. `accent` is the person's,
+/** macOS's own system colors by the names a command may give, and a few more. `accent` is the person's,
  * which the page is given. */
 const COLORS: Readonly<Record<string, string>> = {
 	red: RED,
@@ -97,7 +97,7 @@ const COLORS: Readonly<Record<string, string>> = {
 	placeholder: either('#00000040', '#ffffff40'),
 }
 
-/** The system's text styles in points, by the names the live session takes. */
+/** The system's text styles in points, by the names a command may give. */
 const FONTS: Readonly<Record<string, Font>> = {
 	largetitle: { size: 26, line: 32, weight: 400 },
 	title1: { size: 22, line: 26, weight: 400 },
@@ -181,7 +181,7 @@ export function previewLiveLabel(
 	return drawing && !('invalid' in drawing) ? drawing : undefined
 }
 
-/** Undefined when the command does not draw. As the live session decodes a command, a field it does not know
+/** Undefined when the command does not draw. When a command is decoded, a field it does not know
  * is ignored. */
 export function parseLiveDrawing(
 	command: Record<string, unknown>,
@@ -212,7 +212,7 @@ export function parseLiveDrawing(
 		const from = point(command.from)
 		const to = point(command.to)
 		const panel = shape === 'platter'
-		// Only a panel has corners to round: the live session refuses a radius on any other shape.
+		// Only a panel has corners to round: a radius is refused on any other shape.
 		if (!from || !to || (!panel && command.radius !== undefined && command.radius !== null))
 			return invalid
 		const flat = from[0] === to[0]
@@ -324,7 +324,7 @@ export function liveDrawingSvg(
 		n((y * display.height) / picture.height),
 	]
 	const { style: look } = drawing
-	// Sizes follow the smaller of the two axes, as in the live session.
+	// Sizes follow the smaller of the two axes.
 	const smaller = Math.min(scale, display.height / picture.height)
 	const stroke = look.stroke ?? look.color ?? RED
 	const width = n(look.width === undefined ? STROKE : Math.max(0.5, look.width * smaller))
@@ -392,7 +392,7 @@ export function liveDrawingSvg(
 			if (!inside(drawing.at)) return
 			const [left, top] = at(drawing.at)
 			const font = look.font ?? BODY
-			// The point is the top left corner and stays it while the words arrive: as in the live session a line
+			// The point is the top left corner and stays it while the words arrive: a line
 			// does not wrap and nothing moves the label. Its letters have no outline or shadow.
 			const paint = look.color ?? LABEL
 			// Each line is a paragraph of its own. One read from right to left ends where it begins on the

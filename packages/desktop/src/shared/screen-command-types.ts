@@ -25,7 +25,7 @@ export const DRAWING_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 	'computer.annotations.clear',
 ])
 
-/** the live service's keyboard, wheel, timing and drawing commands. Each one is run and answered on its own. */
+/** The keyboard, wheel, timing and drawing commands. Each one is run and answered on its own. */
 export const NATIVE_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 	...DRAWING_SCREEN_COMMANDS,
 	/** The host's own name for text at the keyboard, which arrives as the body of a text command. */
@@ -37,7 +37,7 @@ export const NATIVE_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 	'computer.hotkey',
 	'computer.sleep',
 	'computer.wait',
-	/** Turns the live service's drawn pointer. Answered, so a begun one does not end the session. */
+	/** Turns the drawn pointer. Answered, so a begun one does not end the session. */
 	'computer.angle',
 	/** Holds a button where the pointer is. The moves after it are its path, and release sends the
 	 * whole drag at once: no button is ever left down between commands. */
@@ -73,8 +73,8 @@ export function unsupportedScreenCommand(type: unknown): boolean {
  * receipts in place, so that the host can still decide by them. */
 export const SCREEN_TERMINAL_EVENTS: ReadonlySet<string> = new Set(['session.closed'])
 
-/** Event types its own client does not know. One is noted and ignored ignores an
- * event type it cannot read; a `computer.hangup` command still ends the session. */
+/** Event types that are not acted on. One is noted and ignored, like an
+ * event type that cannot be read; a `computer.hangup` command still ends the session. */
 export const SCREEN_LIFECYCLE_EVENTS: ReadonlySet<string> = new Set([
 	'hangup',
 	'session.error',

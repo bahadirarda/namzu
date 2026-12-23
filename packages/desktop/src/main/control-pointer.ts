@@ -38,7 +38,7 @@ type Point = {
 	kind: 'move' | 'click' | 'drag' | 'scroll' | 'control'
 }
 
-/** The pace of the live session's pointer, as the live service's: the time grows with the logarithm of the
+/** The pace of the live session's pointer: the time grows with the logarithm of the
  * distance, about 41 ms for 100 points and 115 ms for 600. */
 function liveTravel(distance: number): number {
 	return ((600 * Math.log1p(distance / 100)) / Math.log(7) / 5200) * 1000

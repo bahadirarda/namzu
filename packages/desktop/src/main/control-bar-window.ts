@@ -343,7 +343,7 @@ export function activityTitle(view: PillView): string {
 const DICTATION_TTL_MS = 2000
 /** How long after its last command a direct live run is over. */
 const LIVE_QUIET_MS = 8_000
-/** How long the model's name for its work waits before the bar shows it, as in the live session. */
+/** How long the model's name for its work waits before the bar shows it. */
 const TITLE_REVEAL_MS = 500
 const TITLE_MAX_CHARS = 80
 /** The longest a new live session waits to hear whether Accessibility is on. Its click allows five
@@ -922,7 +922,7 @@ export class ControlBar {
 		})
 	}
 
-	/** As in the live session: one Escape on the keyboard interrupts what the live session was doing and leaves
+	/** One Escape on the keyboard interrupts what the live session was doing and leaves
 	 * its drawings, two within a second stop it, as the stop button does. An Escape the session itself
 	 * sends never counts. */
 	private watchEscapes(p: Panel, shared: ScreenVoice, screenId: string) {
@@ -1531,7 +1531,7 @@ export class ControlBar {
 							if (!liveScreen || !target || !open()) throw unsent()
 							if (input.kind === 'hold') holdTarget = target
 							// The virtual pointer shows where a click or scroll goes, or where a drag starts, as
-							// the live service's pointer stays in view while it works. The person's own pointer stays put.
+							// The session's pointer stays in view while it works. The person's own pointer stays put.
 							const from =
 								input.kind === 'click' ||
 								input.kind === 'scroll' ||
@@ -2260,7 +2260,7 @@ export class ControlBar {
 		this.noteRun()
 	}
 
-	/** The live model's name for its work. As in the live session it shows after a moment, so that work that is
+	/** The live model's name for its work. It shows after a moment, so that work that is
 	 * over at once names nothing. */
 	private nameWork(p: Panel, value: unknown) {
 		const text =
@@ -2343,7 +2343,7 @@ export class ControlBar {
 		if (p) this.showState(p, p.session.state)
 	}
 
-	/** The key that opens the bar from anywhere. During a live session it ends it, as in the live session;
+	/** The key that opens the bar from anywhere. During a live session it ends it;
 	 * otherwise it shows the bar, or hides an idle one that shows. False when there is no bar. */
 	shortcut(): boolean {
 		const p = this.panel

@@ -90,7 +90,7 @@ it('sends a reasoning level and pressable keys only when asked, and checks both'
 	})
 	const { computer } = JSON.parse(String(post.mock.calls[0]?.[1].body)).session
 	expect(computer.reasoning_effort).toBe('xhigh')
-	// As the live session orders them: the platform, then the reasoning level.
+	// In this order: the platform, then the reasoning level.
 	expect(Object.keys(computer).indexOf('reasoning_effort')).toBe(
 		Object.keys(computer).indexOf('platform') + 1,
 	)

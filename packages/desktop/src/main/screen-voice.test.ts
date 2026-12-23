@@ -635,7 +635,7 @@ describe('screen voice presentation', () => {
 		expect(host.completed).not.toHaveBeenCalled()
 	})
 
-	it('says a safety check stopped an action and keeps listening does', () => {
+	it('says a safety check stopped an action and keeps listening', () => {
 		const { voice, host, complete } = fixture()
 		voice.receive({ type: 'computer.safety.started' })
 		voice.receive({ type: 'computer.safety.finished', outcome: 'blocked' })
@@ -968,7 +968,7 @@ describe('ongoing live work', () => {
 		expect(host.dispatch).toHaveBeenCalledTimes(2)
 		voice.close()
 	})
-	describe('a pointer click sends one', () => {
+	describe('a pointer click', () => {
 		const picture = { width: 1600, height: 900 }
 		function clicking(reply: unknown = { status: 'sent' }) {
 			const clickResult = vi.fn()
@@ -1007,7 +1007,7 @@ describe('ongoing live work', () => {
 				{ kind: 'click', x: 500, y: 500, modifiers: [], expiresAt: expect.any(Number) },
 				expect.any(AbortSignal),
 			)
-			// The move is answered too answers every move; it sends no input.
+			// The move is answered too, as every move is; it sends no input.
 			expect(answers()).toEqual([
 				{ sessionId: session, commandId: 'move', status: 'succeeded', held: [] },
 				{ sessionId: session, commandId: 'click', status: 'succeeded', held: [] },
@@ -1068,7 +1068,7 @@ describe('ongoing live work', () => {
 			},
 		)
 
-		describe('writing on the screen does', () => {
+		describe('writing on the screen', () => {
 			const text = {
 				type: 'computer.label',
 				at: [800, 450],
@@ -1224,7 +1224,7 @@ describe('ongoing live work', () => {
 			voice.close()
 		})
 
-		it('clicks with the held keys and the button asked for does', async () => {
+		it('clicks with the held keys and the button asked for', async () => {
 			const { voice, liveInput, send, move, answers } = clicking()
 			send({ op: 'ready', command_id: 'hold', command: { type: 'computer.hold', key: 'cmd' } })
 			send(move)
@@ -1286,7 +1286,7 @@ describe('ongoing live work', () => {
 			voice.close()
 		})
 
-		it('scrolls where the move put the pointer, with no horizontal distance reads it', async () => {
+		it('scrolls where the move put the pointer, with no horizontal distance', async () => {
 			const { voice, host, liveInput, send, move, answers } = clicking()
 			send(move)
 			send({ op: 'ready', command_id: 'down', command: { type: 'computer.scroll', dy: -240 } })
@@ -1996,7 +1996,7 @@ describe('ongoing live work', () => {
 				release(),
 			)
 			await vi.advanceTimersByTimeAsync(200)
-			// the live session holds still from the end of the 300 ms leg until the wait's time.
+			// The drag holds still from the end of the 300 ms leg until the wait's time.
 			expect(liveInput).toHaveBeenCalledExactlyOnceWith(
 				expect.objectContaining({ kind: 'drag', durations: [300, 701, 0] }),
 				expect.any(AbortSignal),
@@ -2036,7 +2036,7 @@ describe('ongoing live work', () => {
 		})
 	})
 
-	describe('a result for each text command sends one', () => {
+	describe('a result for each text command', () => {
 		it('names the text command a task came from while the host starts it, and only then', () => {
 			const { host, voice, receive, begin, ready } = harness(true, { clickResult: vi.fn() })
 			const seen: unknown[] = []
@@ -2344,7 +2344,7 @@ describe('ongoing live work', () => {
 				voice.close()
 			},
 		)
-		describe('a field the check cannot read types it', () => {
+		describe('a field the check cannot read', () => {
 			const unreadable = Object.assign(new Error('no'), { code: 'draft_boundary_unverified' })
 			const clicked = { status: 'sent', hwnd: 77, pid: 501 }
 			const window = { hwnd: 77, pid: 501, app: 'Notes' }
@@ -2383,7 +2383,7 @@ describe('ongoing live work', () => {
 				expect(host.turnIssue).toHaveBeenCalledWith('voiceTextTyped')
 				expect(host.dispatch).not.toHaveBeenCalled()
 				expect(voice.view?.error).toBeUndefined()
-				// The model learns the text went in confirms a typing command.
+				// The model learns the text went in, which confirms the typing command.
 				expect(clickResult).toHaveBeenCalledExactlyOnceWith({
 					sessionId: session,
 					commandId: 'draft',
@@ -3705,7 +3705,7 @@ describe('ongoing live work', () => {
 		expect(voice.voiceNote).toBeUndefined()
 	})
 
-	it('runs each new action the person asks for while still speaking does', () => {
+	it('runs each new action the person asks for while still speaking', () => {
 		const { host, voice, push } = harness()
 		const edge = { kind: 'task', text: 'Open Edge.' }
 		push(1, edge)
@@ -3917,7 +3917,7 @@ describe('native keyboard, wheel and timing commands', () => {
 		])
 	})
 
-	it('ends the session on hangup once the commands before it are answered does', async () => {
+	it('ends the session on hangup once the commands before it are answered', async () => {
 		const { host, results, liveInput, send } = native()
 		send({ type: 'computer.press', key: 'tab' }, { type: 'computer.hangup' })
 		await vi.runAllTimersAsync()
@@ -4018,7 +4018,7 @@ describe('native keyboard, wheel and timing commands', () => {
 		},
 	)
 
-	it('drops what a picture gap kept from running as skipped and lets go of the holds does', async () => {
+	it('drops what a picture gap kept from running as skipped and lets go of the holds', async () => {
 		const { voice, results, liveInput, send } = native()
 		send(
 			{ type: 'computer.hold', key: 'cmd' },
@@ -4103,7 +4103,7 @@ describe('native keyboard, wheel and timing commands', () => {
 			{ status: 'refused', cause: 'frame' },
 			{ status: 'skipped', code: 'stale_context' },
 		],
-	])('reports a refusal before sending (%j) in the live session terms', async (reply, expected) => {
+	])('reports a refusal before sending (%j) in service codes', async (reply, expected) => {
 		const { results, send } = native({ reply })
 		send({ type: 'computer.press', key: 'enter' })
 		await vi.runAllTimersAsync()

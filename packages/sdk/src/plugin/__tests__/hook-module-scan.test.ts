@@ -484,7 +484,7 @@ describe('a hooks module in the common layout, read with the plugin', () => {
 		})
 	})
 
-	it('refuses a second module entry as the reference does', async () => {
+	it('refuses a second module entry', async () => {
 		const root = plugin({
 			[MANIFEST]: JSON.stringify({ name: 'plug' }),
 			'hooks/hooks.json': JSON.stringify({ modules: ['./a.js', './b.js'] }),

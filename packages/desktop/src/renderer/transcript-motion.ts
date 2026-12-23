@@ -565,7 +565,7 @@ export function foldParts(
 					? { duration: took }
 					: {}),
 				...(took ? { took } : {}),
-				// The lines the turn added, as the reference writes it at the end of the sentence.
+				// The lines the turn added, written at the end of the sentence.
 				...(added ? { added } : {}),
 				sentence: true,
 			}

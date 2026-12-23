@@ -303,7 +303,7 @@ describe('the serif face', () => {
 						(d.file === 'schedule-page.css' &&
 							(d.selector === '.schedule-title' || d.selector === '.schedule-detail-copy h2')) ||
 						(d.file === 'document-page.css' && DOCUMENT_HEADINGS.test(d.selector)) ||
-						// Owner design: the new-project screen's heading is a serif title, as in the reference image.
+						// Owner design: the new-project screen's heading is a serif title.
 						(d.file === 'new-project-screen.css' && d.selector === '.new-project-heading')
 					),
 			)
