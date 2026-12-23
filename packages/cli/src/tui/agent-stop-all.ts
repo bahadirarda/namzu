@@ -4,10 +4,16 @@
  * The chord works from the composer and from the rail. Nothing running says
  * so; the first press arms a short confirm; the second press inside the
  * window (3 s) stops every background agent still going and says how many.
+ *
+ * Leaving the terminal stops work too; what it would stop is listed here.
  */
 
+import type { BackgroundJob } from '@namzu/sdk'
 import type { SubagentActivity } from '../integrations/subagents/activity.js'
+import { type WorkflowRunView, isWorkflowRunAgent } from '../integrations/workflows/view.js'
 import { railActionFor } from './AgentExplorer.js'
+import { isRunning } from './background-agents.js'
+import { jobLabel } from './job-exit-row.js'
 
 /** How long the first press waits for the second. */
 export const STOP_ALL_CONFIRM_MS = 3000
@@ -64,4 +70,57 @@ export function stopAllStep(running: number, armed: boolean): StopAllStep {
 		}
 	}
 	return { kind: 'stop', notice: STOP_ALL_DONE_TEXT }
+}
+
+/** What leaving the terminal would stop. */
+export interface WorkStoppedByExit {
+	/** One line each, naming the piece of work. */
+	readonly lines: readonly string[]
+	/** How much of it there is by kind, e.g. `1 command and 2 agents`; absent when nothing runs. */
+	readonly summary?: string
+}
+
+/** Everything running now: commands, monitors, agents and workflow runs. */
+export function workStoppedByExit(work: {
+	readonly jobs: readonly BackgroundJob[]
+	readonly agents: readonly SubagentActivity[]
+	readonly workflows: readonly Pick<WorkflowRunView, 'name' | 'status'>[]
+	/** The `!` command running now, as the person typed it. */
+	readonly shell?: string
+}): WorkStoppedByExit {
+	const running = work.jobs.filter((job) => job.status === 'running')
+	const kinds: readonly (readonly [string, string, readonly string[]])[] = [
+		[
+			'command',
+			'Command',
+			[
+				...(work.shell !== undefined ? [work.shell] : []),
+				...running.filter((job) => job.kind !== 'monitor').map(jobLabel),
+			],
+		],
+		['monitor', 'Monitor', running.filter((job) => job.kind === 'monitor').map(jobLabel)],
+		[
+			'agent',
+			'Agent',
+			work.agents
+				// A saved row runs nothing, and a workflow's agents are counted as their run.
+				.filter((agent) => !agent.replayed && !isWorkflowRunAgent(agent) && isRunning(agent))
+				.map((agent) => agent.description),
+		],
+		[
+			'workflow',
+			'Workflow',
+			work.workflows.filter((run) => run.status === 'running').map((run) => run.name),
+		],
+	]
+	const counted = kinds
+		.filter(([, , names]) => names.length > 0)
+		.map(([kind, , names]) => `${names.length} ${kind}${names.length === 1 ? '' : 's'}`)
+	const last = counted.pop()
+	return {
+		lines: kinds.flatMap(([, title, names]) =>
+			names.map((name) => `${title}: ${name.replace(/\s+/gu, ' ').trim()}`),
+		),
+		...(last ? { summary: counted.length > 0 ? `${counted.join(', ')} and ${last}` : last } : {}),
+	}
 }

@@ -631,6 +631,8 @@ export interface SlashCommand {
 	}
 	/** Compatibility-only commands remain executable but stay out of discovery UI. */
 	readonly discoverable?: false
+	/** An alias that gives way to a command or skill of the person's own with its name. */
+	readonly yields?: true
 	/**
 	 * Whether the dropdown lists the command right now, read from the session's
 	 * state each time the menu is built. When it answers false the command is
@@ -709,7 +711,7 @@ export function matchSlashCommands(
 	// ones are offered too, carrying their reason as the description — running
 	// it prints the problem, which is how its author finds out.
 	// An unlisted command spelled out is what Enter must run: nothing longer is offered over it.
-	const unlisted = listedCommands(builtins, listing).filter(
+	const unlisted = withoutYielded(listedCommands(builtins, listing), userCommands).filter(
 		(command) => command.discoverable === false,
 	)
 	if (findSlashCommand(unlisted, typed)) return []
@@ -853,7 +855,10 @@ export function hostCommandNames(
 	descriptors: readonly SerializableHostCommand[] = kernelCommandDescriptors(),
 	locals: readonly SlashCommand[] = CLI_LOCAL_COMMANDS,
 ): string[] {
-	return mergeHostCommands(descriptors, locals).map((c) => c.name)
+	// An alias that gives way reserves no name.
+	return mergeHostCommands(descriptors, locals)
+		.filter((c) => !c.yields)
+		.map((c) => c.name)
 }
 
 /**
@@ -867,18 +872,29 @@ export function kernelCommandDescriptors(): readonly SerializableHostCommand[] {
 	return kernelHostCommands({}).map(({ handler: _handler, ...rest }) => rest)
 }
 
+/** The built-ins that hold their name against the person's own commands. */
+function withoutYielded(
+	builtins: readonly SlashCommand[],
+	userCommands: readonly UserCommand[],
+): readonly SlashCommand[] {
+	return builtins.filter(
+		(command) => !command.yields || !userCommands.some((own) => own.name === command.name),
+	)
+}
+
 /** Exact spellings take precedence over case and accent folding. */
 export function resolveSlashCommand(
 	name: string,
 	builtins: readonly SlashCommand[],
 	userCommands: readonly UserCommand[],
 ): { builtin?: SlashCommand; user?: UserCommand } {
-	const exactBuiltin = builtins.find((command) => command.name === name)
+	const holding = withoutYielded(builtins, userCommands)
+	const exactBuiltin = holding.find((command) => command.name === name)
 	if (exactBuiltin) return { builtin: exactBuiltin }
 	const exactUser = findUserCommand(userCommands, name)
 	if (exactUser) return { user: exactUser }
 
-	const builtin = findSlashCommand(builtins, name)
+	const builtin = findSlashCommand(holding, name)
 	if (builtin) return { builtin }
 	const user = findSlashCommand(userCommands, name)
 	return user ? { user } : {}
@@ -1576,6 +1592,15 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	},
 	{
 		name: 'exit',
+		modelRun: 'never',
+		immediate: true,
+		description: 'Exit namzu.',
+		action: () => ({ kind: 'exit' }),
+	},
+	{
+		name: 'quit',
+		discoverable: false,
+		yields: true,
 		modelRun: 'never',
 		immediate: true,
 		description: 'Exit namzu.',

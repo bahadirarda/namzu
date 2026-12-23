@@ -149,7 +149,8 @@ export function savedThreadViews(
  * app's own and every one is optional on its side: a row that is not a thread carries none of them.
  */
 export interface ThreadRowFields {
-	readonly thread: true
+	/** False on an earlier conversation of a thread that went on in another. */
+	readonly thread: boolean
 	/** What the thread tools call it: how a host finds the row of a thread a call started. */
 	readonly threadName: string
 	/** The person's message would reach it: it works, or it finished or was held and can carry on. */
@@ -224,14 +225,13 @@ export function threadRowFields(entry: ThreadEntry, view: ThreadView): ThreadRow
 	const newest = entry.copies?.at(-1)
 	const limited =
 		view.state === 'waiting-limit' || (view.state === 'queued' && entry.waitReason === 'limit')
-	// A thread in a checkout of its own cannot go on once its work there has ended.
+	// A thread whose checkout of its own is closed takes a message too: it starts afresh in a new one.
 	const takesMessages =
 		view.state === 'working' ||
 		view.state === 'needs-you' ||
-		((view.state === 'done' ||
-			view.state === 'interrupted' ||
-			(view.state === 'paused' && entry.launched === true)) &&
-			!entry.worktree)
+		view.state === 'done' ||
+		view.state === 'interrupted' ||
+		(view.state === 'paused' && entry.launched === true)
 	return {
 		thread: true,
 		threadName: entry.name,

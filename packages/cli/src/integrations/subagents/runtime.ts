@@ -105,6 +105,7 @@ import {
 	asTurnId,
 	buildAskUserQuestionTool,
 	chatStreamForSideRequest,
+	claimSession,
 	collectChatCompletion,
 	createSystemMessage,
 	createUserMessage,
@@ -118,8 +119,10 @@ import {
 	hostGitEnv,
 	isTerminalAgentTaskState,
 	mcpJsonSchemaToZod,
+	openSessionIndex,
 	openSessionTokenBudget,
 	readOnlyDelegateToolset,
+	releaseSession,
 	requireOpenProject,
 	toolset,
 	wrapUntrusted,
@@ -168,15 +171,18 @@ import {
 	viewOf,
 } from '../threads/controller.js'
 import { isLimitFailure } from '../threads/limits.js'
+import { linkedThreadSession } from '../threads/link.js'
 import type { OverviewSource, ProjectRef } from '../threads/overview.js'
 import { normalizeThreadPaths } from '../threads/paths.js'
-import { PERSON_TYPED } from '../threads/person.js'
+import { PERSON_TYPED, STARTED_AFRESH, withReport } from '../threads/person.js'
 import { threadBrief } from '../threads/prompt.js'
 import { type ThreadQuestioner, questionDecision } from '../threads/question.js'
 import {
 	NEEDS_OVERVIEW,
+	type SchedulerDone,
 	type ThreadEntry,
 	ThreadScheduler,
+	type ThreadStart,
 	isActive,
 	turnEndState,
 } from '../threads/scheduler.js'
@@ -394,8 +400,19 @@ type ChildLaunchContext = Pick<
 	| 'conversation'
 >
 
+/** The conversation a thread had, which a launch continues instead of opening a new one. */
+interface ThreadAgain {
+	readonly sessionId: SessionId
+	/** Set by the launch when that conversation could not be continued: nothing was started. */
+	unavailable?: boolean
+	/** It could not only because another run still holds it, which ends by itself. */
+	held?: boolean
+}
+
 /** Extra wiring a workflow run adds to a launch; the `Agent` tool passes none. */
 interface ChildLaunchHooks {
+	/** The child is a thread that goes on in the conversation it had. */
+	readonly again?: ThreadAgain
 	/** The child is the screen operator: this model, this roster, this prompt, instead of a type's. */
 	readonly operator?: {
 		readonly selection: DelegatedModel
@@ -1092,6 +1109,27 @@ const refuseUnownedChildReview: ResumeHandler = async () => ({
  */
 export function childJobOwner(viewId: string): string {
 	return `subagent:${viewId}`
+}
+
+/**
+ * Whether another live writer holds a saved conversation, asked by taking it for a moment and
+ * giving it back. A conversation that cannot be looked up is not held by anyone we can tell.
+ */
+async function heldByAnother(sessionId: SessionId): Promise<boolean> {
+	try {
+		const index = await openSessionIndex()
+		try {
+			const holder = `thread-check-${process.pid}-${randomUUID()}`
+			const lease = await claimSession(sessionId, { holder, ttlMs: 5_000, index })
+			if (lease === null) return true
+			await releaseSession(sessionId, lease, { index })
+			return false
+		} finally {
+			index.close()
+		}
+	} catch {
+		return false
+	}
 }
 
 /**
@@ -2216,6 +2254,27 @@ export async function createSubagentRuntime(
 				...(hooks.thread ? { thread: true } : {}),
 			})
 		}
+		// A thread that carries on continues the conversation it had. That one is made continuable
+		// again from its saved log before anything is shown or started, so a refusal leaves nothing.
+		const again = hooks.again
+		if (again) {
+			const gateway = await gatewayForTurn(hooks.teammate?.turnId ?? context.turnId)
+			const restored = await gateway
+				.restoreChild?.({
+					childSessionId: again.sessionId,
+					workingDirectory: opts.cwd,
+					agentFor: () => agentId,
+					// The caller starts no stopped thread, so a cancelled turn was a pause or a quit.
+					interrupted: true,
+				})
+				.catch(() => undefined)
+			if (restored?.status !== 'restored') {
+				again.unavailable = true
+				again.held = restored?.status === 'refused' && restored.reason === 'running'
+				if (dynamic) registry.unregister(agentId)
+				throw new Error('The earlier conversation cannot be continued.')
+			}
+		}
 		const seed = {
 			agentId,
 			model: selection?.model ?? fileAgent?.model ?? parentModel,
@@ -2416,6 +2475,7 @@ export async function createSubagentRuntime(
 					...(hooks.operator?.resumeSessionId
 						? { resumeSessionId: hooks.operator.resumeSessionId as SessionId }
 						: {}),
+					...(again ? { resumeSessionId: again.sessionId } : {}),
 					...(forked ? { inheritedMessages: forked.messages } : {}),
 					// What a later run of the program needs to rebuild this agent from its
 					// saved files. A role is free text that is not saved, so an agent that
@@ -2515,6 +2575,7 @@ export async function createSubagentRuntime(
 			await ownerWritten
 			return { outcome, agentId }
 		} catch (error) {
+			if (again && !taskOwnsCleanup) again.unavailable = true
 			tracker.fail(error)
 			throw error
 		} finally {
@@ -4309,6 +4370,34 @@ export async function createSubagentRuntime(
 					? 'This agent is already being resumed with an earlier message. Wait for it to start before sending another.'
 					: `Agent "${owned.seed.description}" is already being resumed with an earlier message. Wait for its notification before sending another.`,
 			)
+		// A thread whose own copy of the folder is closed has no conversation to go on in: the
+		// person's words start it again, as they do after a restart.
+		const copyClosed =
+			source === 'operator' &&
+			owned.workspace !== 'shared' &&
+			isTerminalAgentTaskState((owned.gateway.getTask(owned.task.taskId) ?? owned.task).state)
+		if (copyClosed && owned.teammate && threadScheduler?.has(owned.teammate.name)) {
+			if (threadsPaused)
+				throw new Error('This project is paused. Resume it, then send your message.')
+			const sent = await threadScheduler.personMessage(owned.teammate.name, message)
+			if (!sent.ok) throw new Error(sent.error)
+			const next = findTeammate(owned.teammate.team, owned.teammate.name)?.owned ?? owned
+			const current = next.gateway.getTask(next.task.taskId) ?? next.task
+			return {
+				kind: 'started',
+				taskId: String(current.taskId),
+				agentTaskId: next.publicTaskId,
+				state: current.state,
+				sessionId: current.childSessionId,
+				parentNotice: formatChildOperatorAdmission({
+					id: randomUUID(),
+					viewId,
+					taskId: next.publicTaskId,
+					message,
+					kind: 'started',
+				}),
+			}
+		}
 		// The person typing into a teammate's own view is the person, and the teammate is told so: its
 		// other mail is framed as another session's, so a bare line would not say whose it was.
 		const delivered =
@@ -4351,11 +4440,6 @@ export async function createSubagentRuntime(
 			if (owned.teammate && source === 'operator' && threadScheduler?.has(owned.teammate.name)) {
 				if (threadsPaused)
 					throw new Error('This project is paused. Resume it, then send your message.')
-				const state = (owned.gateway.getTask(owned.task.taskId) ?? owned.task).state
-				if (owned.workspace !== 'shared' && isTerminalAgentTaskState(state))
-					throw new Error(
-						'This thread worked in its own copy of the folder, which is closed now. Ask the project conversation to start a new thread.',
-					)
 				const admission = await threadScheduler.admitPerson(owned.teammate.name)
 				if (!admission.ok) throw new Error(admission.error)
 				restoreThread = admission.restore
@@ -4508,6 +4592,7 @@ export async function createSubagentRuntime(
 			readonly call: AgentCallInput
 			readonly context: ChildLaunchContext
 			readonly thread: boolean
+			readonly again?: ThreadAgain
 			started?: { readonly taskId: string; readonly state: string }
 		}
 	>()
@@ -4691,16 +4776,20 @@ export async function createSubagentRuntime(
 				{
 					...pending.call,
 					name: spec.member.name,
-					prompt: `${spec.prompt}\n\n${teammateAppendix(spec.member.name, spec.team, {
-						...(opts.unattendedTeams ? { unattended: true } : {}),
-						...(pending.call.workspace === 'worktree' ? { worktree: true } : {}),
-						...(pending.thread && opts.askThreadQuestion ? { asks: true } : {}),
-					})}`,
+					// A conversation that goes on already holds what a member is told about its team.
+					prompt: pending.again
+						? spec.prompt
+						: `${spec.prompt}\n\n${teammateAppendix(spec.member.name, spec.team, {
+								...(opts.unattendedTeams ? { unattended: true } : {}),
+								...(pending.call.workspace === 'worktree' ? { worktree: true } : {}),
+								...(pending.thread && opts.askThreadQuestion ? { asks: true } : {}),
+							})}`,
 					run_in_background: true,
 				},
 				pending.context,
 				{
 					...(pending.thread ? { thread: true } : {}),
+					...(pending.again ? { again: pending.again } : {}),
 					teammate: {
 						team: spec.team,
 						name: spec.member.name,
@@ -5115,7 +5204,7 @@ export async function createSubagentRuntime(
 	const startTeammate = async (
 		call: AgentCallInput,
 		context: ToolContext,
-		extra: { readonly project?: string } = {},
+		extra: { readonly project?: string; readonly again?: ThreadAgain } = {},
 	): Promise<ToolResult> => {
 		const runner = teamRunner
 		const name = call.name ?? ''
@@ -5137,6 +5226,7 @@ export async function createSubagentRuntime(
 			context,
 			// Only a thread is started with a project.
 			thread: extra.project !== undefined,
+			...(extra.again ? { again: extra.again } : {}),
 		}
 		launching.set(name, handover)
 		try {
@@ -5266,52 +5356,93 @@ export async function createSubagentRuntime(
 		showLead(findTeammate(team, from), from, team, 'a note about the threads', text)
 	}
 
-	/** A thread that starts again in a new worktree is told where its earlier work is. */
-	const resumedText = (
-		entry: ThreadEntry,
-		how: { readonly worktree: boolean; readonly text?: string },
-	): string => {
+	/** What a thread that carries on is told when it has to do so in a new conversation. */
+	const resumedText = (entry: ThreadEntry, how: ThreadStart): string => {
 		const earlier = entry.copies?.at(-1)
-		return how.worktree && earlier
-			? `${how.text}\n\nWhat you changed before is not in the folder you are in now. It is in the worktree ${earlier.path}, on the branch ${earlier.branch}: look there first.`
-			: (how.text ?? '')
+		const text = how.text ?? ''
+		return [
+			// Beginning again from the brief was asked for; losing a conversation was not.
+			how.afresh ? undefined : STARTED_AFRESH,
+			how.worktree && earlier
+				? `What you changed before is not in the folder you are in now. It is in the worktree ${earlier.path}, on the branch ${earlier.branch}: look there first.`
+				: undefined,
+			how.report ? withReport(text, how.report) : text,
+		]
+			.filter(Boolean)
+			.join('\n\n')
 	}
 
-	const launchThread = async (
-		entry: ThreadEntry,
-		how: { readonly worktree: boolean; readonly resume: boolean; readonly text?: string },
-	): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> => {
+	/** A record saved before the link was kept: its conversation, when one child can only be it. */
+	const linkSavedConversation = async (entry: ThreadEntry, turnId: TurnId): Promise<void> => {
+		if (entry.sessionId !== undefined || !opts.savedAgents) return
+		try {
+			const parent = await resolveParent(turnId)
+			const { agents } = await opts.savedAgents(parent.sessionId).list()
+			const had = linkedThreadSession(agents, entry)
+			if (had !== undefined) threadScheduler?.linked(entry.name, had)
+		} catch {
+			// What cannot be read is not linked; the thread then says it began again.
+		}
+	}
+
+	const launchThread = async (entry: ThreadEntry, how: ThreadStart): Promise<SchedulerDone> => {
 		const context = leadContext
 		if (!context || !teamRunner) return { ok: false, error: NEEDS_OVERVIEW }
 		const project: ProjectRef = leadProject ?? { id: entry.projectId, name: entry.projectId }
-		const own =
-			entry.paths.length > 0
-				? `The files and folders that are yours to change: ${entry.paths.map((path) => (path === '' ? 'the whole project folder' : path)).join(', ')}. Leave everything else as it is.`
-				: undefined
-		const prompt = threadBrief(project, entry.title, entry.prompt, {
-			...(own ? { own } : {}),
-			...(how.resume && how.text ? { resumeText: resumedText(entry, how) } : {}),
-		})
 		const model = entry.model ?? undefined
 		const effort = entry.effort
 		const { name } = entry
 		// A thread that goes on in a checkout of its own keeps the one-piece shape of a teammate in a worktree.
-		const result = await startTeammate(
-			{
-				description: entry.title,
-				name,
-				prompt,
-				...(model !== undefined ? { model } : {}),
-				...(effort !== undefined ? { effort } : {}),
-				...(how.worktree ? { workspace: 'worktree' as const } : {}),
-			},
-			context,
-			{ project: entry.projectId },
+		const start = async (prompt: string, again?: ThreadAgain) => {
+			const result = await startTeammate(
+				{
+					description: entry.title,
+					name,
+					prompt,
+					...(model !== undefined ? { model } : {}),
+					...(effort !== undefined ? { effort } : {}),
+					...(how.worktree ? { workspace: 'worktree' as const } : {}),
+				},
+				context,
+				{ project: entry.projectId, ...(again ? { again } : {}) },
+			)
+			if (!result.success)
+				return { ok: false as const, error: result.error ?? 'The thread could not be started.' }
+			if (entry.followsHelper) threadScheduler?.setHelperKey(name, helperKeyNow())
+			return { ok: true as const }
+		}
+		// The conversation it had goes on with only what is new. A checkout of its own is closed with
+		// its work, so a thread that had one cannot; neither can one whose saved log will not do.
+		if (how.resume && !how.afresh && !how.worktree) {
+			await linkSavedConversation(entry, context.turnId)
+			if (entry.sessionId !== undefined) {
+				const again: ThreadAgain = { sessionId: entry.sessionId as SessionId }
+				try {
+					const continued = await start(how.text ?? '', again)
+					if (!again.unavailable) return continued
+				} catch (error) {
+					if (!again.unavailable) throw error
+				}
+				// Beginning another now would leave what it remembers behind for good.
+				if (again.held)
+					return {
+						ok: false,
+						held: true,
+						error:
+							'Its earlier conversation is still held by another run of Namzu, so nothing was sent. Try again in a few minutes.',
+					}
+			}
+		}
+		const own =
+			entry.paths.length > 0
+				? `The files and folders that are yours to change: ${entry.paths.map((path) => (path === '' ? 'the whole project folder' : path)).join(', ')}. Leave everything else as it is.`
+				: undefined
+		return start(
+			threadBrief(project, entry.title, entry.prompt, {
+				...(own ? { own } : {}),
+				...(how.resume && how.text ? { resumeText: resumedText(entry, how) } : {}),
+			}),
 		)
-		if (!result.success)
-			return { ok: false, error: result.error ?? 'The thread could not be started.' }
-		if (entry.followsHelper) threadScheduler?.setHelperKey(name, helperKeyNow())
-		return { ok: true }
 	}
 
 	const ensureThreads = (): ThreadScheduler | undefined => {
@@ -5350,6 +5481,8 @@ export async function createSubagentRuntime(
 				leadSession !== undefined && teamRunner
 					? teamRunner.stop(leadSession, name, reason)
 					: false,
+			heldElsewhere: async (entry) =>
+				entry.sessionId !== undefined && (await heldByAnother(entry.sessionId as SessionId)),
 			isGit: gitFolder,
 			now: () => Date.now(),
 			setTimer: (run, ms) => {
@@ -5991,7 +6124,8 @@ export async function createSubagentRuntime(
 			// A thread resumed in a new conversation is that one: what it asks, waits for and takes is
 			// not the earlier conversation's, which stays readable as it ended.
 			return {
-				thread: true,
+				// Not the thread's row: a list of threads shows each once.
+				thread: false,
 				threadName: fields.threadName,
 				takesMessages: false,
 				paused: false,
@@ -6038,9 +6172,16 @@ export async function createSubagentRuntime(
 				: conversations.get(viewId)?.teammate
 			const entry = teammate && threadScheduler?.all().find((item) => item.name === teammate.name)
 			if (!entry || !threadScheduler) return false
-			if (paused) return (await threadScheduler.pause(entry.name)).ok
+			if (paused) {
+				const done = await threadScheduler.pause(entry.name)
+				if (!done.ok && done.held) throw new Error(done.error)
+				return done.ok
+			}
 			if (threadsPaused) return false
-			return (await threadScheduler.resume(entry.name)).ok
+			const done = await threadScheduler.resume(entry.name)
+			// Why it could not carry on yet, and when to try again, are for the person to read.
+			if (!done.ok && done.held) throw new Error(done.error)
+			return done.ok
 		},
 		holdThreads: async () => {
 			const endJobs = () => Promise.all([...jobOwnedViews].map(endChildJobs))

@@ -57,6 +57,11 @@ export interface ThreadEntry {
 	 * was relaunched reads its own transcript. Absent on a record saved before this was kept.
 	 */
 	sessionId?: string
+	/**
+	 * For a record saved without `sessionId`: the latest its conversation can have begun, kept
+	 * before `updatedAt` moves so the conversation can still be told apart from a later one.
+	 */
+	linkBy?: number
 	/** The Git worktrees this thread was given, oldest first; a thread that started over has several. */
 	copies?: readonly ThreadCopy[]
 	/** True once its conversation was started: a thread held before that goes back in line, not straight to work. */
@@ -75,21 +80,37 @@ export interface ThreadEntry {
 
 export type SchedulerDone<T = unknown> =
 	| ({ readonly ok: true } & T)
-	| { readonly ok: false; readonly error: string }
+	| {
+			readonly ok: false
+			readonly error: string
+			/** Nothing was started and the thread is not failed: the same may work later. */
+			readonly held?: true
+	  }
 
 export interface ThreadStorePort {
 	load(): readonly ThreadEntry[]
 	save(entries: readonly ThreadEntry[]): void
 }
 
+export interface ThreadStart {
+	readonly worktree: boolean
+	/** The thread carries on: it keeps the conversation it had, when the host can continue it. */
+	readonly resume: boolean
+	/** What a thread that carries on is told. */
+	readonly text?: string
+	/** What it last reported, for a new conversation, which does not hold it. */
+	readonly report?: string
+	/** The thread begins again from its brief: its earlier conversation is not continued. */
+	readonly afresh?: boolean
+}
+
 export interface SchedulerPorts {
-	/** Start the thread's conversation; `resume` when an earlier one was cut short and must carry on. */
-	launch(
-		entry: ThreadEntry,
-		how: { readonly worktree: boolean; readonly resume: boolean; readonly text?: string },
-	): Promise<SchedulerDone>
+	/** Start the thread's conversation, or go on in the one it had. */
+	launch(entry: ThreadEntry, how: ThreadStart): Promise<SchedulerDone>
 	/** True while the thread's conversation exists in this process. */
 	isLive(name: string): boolean
+	/** True while another live writer holds the thread's saved conversation. */
+	heldElsewhere?(entry: ThreadEntry): Promise<boolean>
 	/** True while a turn of the thread is starting or going. */
 	busy?(name: string): boolean
 	/** Hand text to a live thread; it wakes if it was idle. */
@@ -217,9 +238,21 @@ export class ThreadScheduler {
 	 */
 	reload(): readonly ThreadEntry[] {
 		const restored: ThreadEntry[] = []
+		const now = this.ports.now()
 		for (const saved of this.ports.store.load()) {
 			if (this.ports.projectId !== undefined && saved.projectId !== this.ports.projectId) continue
 			const entry: ThreadEntry = { ...saved, waitingOn: [...saved.waitingOn] }
+			if (entry.sessionId === undefined && entry.status !== 'queued')
+				entry.linkBy ??= saved.updatedAt
+			// A limit the threads were waiting for still holds: nothing is started into it.
+			if (
+				saved.status === 'waiting-limit' ||
+				(saved.status === 'queued' && saved.waitReason === 'limit')
+			) {
+				if (saved.resumeAt === undefined) this.limitUnknown = true
+				else if (saved.resumeAt > now)
+					this.limitUntil = Math.max(this.limitUntil ?? 0, saved.resumeAt)
+			}
 			if (
 				entry.status === 'running' ||
 				entry.status === 'waiting-limit' ||
@@ -236,6 +269,8 @@ export class ThreadScheduler {
 			this.entries.set(entry.name, entry)
 		}
 		if (restored.length > 0) this.persist()
+		if (this.limitUntil !== undefined) this.limitUnknown = false
+		this.armLimitTimer()
 		return restored
 	}
 
@@ -453,7 +488,7 @@ export class ThreadScheduler {
 		return this.limitUnknown
 	}
 
-	private readonly awaitingOverview = new Map<string, { resume: boolean; text?: string }>()
+	private readonly awaitingOverview = new Map<string, Omit<ThreadStart, 'worktree'>>()
 
 	/** An Overview turn is open now: threads that waited for one start. */
 	overviewOpened(): Promise<void> {
@@ -461,17 +496,17 @@ export class ThreadScheduler {
 			for (const [name, how] of [...this.awaitingOverview]) {
 				const entry = this.entries.get(name)
 				this.awaitingOverview.delete(name)
-				if (entry?.status === 'queued' && entry.waitReason === 'overview')
-					await this.launch(entry, { worktree: entry.worktree, ...how })
+				if (entry?.status === 'queued' && entry.waitReason === 'overview') {
+					const held = await this.launch(entry, { worktree: entry.worktree, ...how })
+					if (held !== undefined) this.ports.tell(`“${entry.title}”: ${held}`)
+				}
 			}
 			await this.pump()
 		})
 	}
 
-	private async launch(
-		entry: ThreadEntry,
-		how: { readonly worktree: boolean; readonly resume: boolean; readonly text?: string },
-	): Promise<void> {
+	/** Returns why nothing was started, when that leaves the thread as able to carry on as before. */
+	private async launch(entry: ThreadEntry, how: ThreadStart): Promise<string | undefined> {
 		entry.worktree = entry.worktree || how.worktree
 		entry.launched = true
 		entry.status = 'running'
@@ -482,11 +517,7 @@ export class ThreadScheduler {
 		this.persist()
 		let started: SchedulerDone
 		try {
-			started = await this.ports.launch(entry, {
-				worktree: entry.worktree,
-				resume: how.resume,
-				...(how.text !== undefined ? { text: how.text } : {}),
-			})
+			started = await this.ports.launch(entry, { ...how, worktree: entry.worktree })
 		} catch (error) {
 			started = { ok: false, error: error instanceof Error ? error.message : String(error) }
 		}
@@ -494,18 +525,22 @@ export class ThreadScheduler {
 			entry.status = 'queued'
 			entry.waitReason = 'overview'
 			entry.waitingOn = []
-			this.awaitingOverview.set(entry.name, {
-				resume: how.resume,
-				...(how.text !== undefined ? { text: how.text } : {}),
-			})
+			const { worktree: _worktree, ...waiting } = how
+			this.awaitingOverview.set(entry.name, waiting)
 			this.touch(entry)
 			this.persist()
+		} else if (!started.ok && started.held) {
+			entry.status = 'interrupted'
+			this.touch(entry)
+			this.persist()
+			return started.error
 		} else if (!started.ok) {
 			entry.status = 'failed'
 			entry.result = started.error
 			this.touch(entry)
 			this.persist()
 		}
+		return undefined
 	}
 
 	// ─── how a turn ended ────────────────────────────────────────────────
@@ -651,7 +686,28 @@ export class ThreadScheduler {
 
 	// ─── what the person can do ──────────────────────────────────────────
 
-	private async carryOn(entry: ThreadEntry, text: string): Promise<void> {
+	/**
+	 * Why a thread is left as it is: another run of Namzu is working its conversation, so acting on
+	 * this record would begin the work a second time, or call it stopped while it goes on there.
+	 */
+	private async workedElsewhere(entry: ThreadEntry): Promise<SchedulerDone | undefined> {
+		if (this.ports.isLive(entry.name) || (this.expectedCancels.get(entry.name) ?? 0) > 0)
+			return undefined
+		if (!(await this.ports.heldElsewhere?.(entry))) return undefined
+		return {
+			ok: false,
+			held: true,
+			error: `Thread "${entry.name}" is being worked on by another run of Namzu, so nothing was changed. Do this there, or try again in a few minutes.`,
+		}
+	}
+
+	private async carryOn(
+		entry: ThreadEntry,
+		text: string,
+		how: { readonly afresh?: boolean } = {},
+	): Promise<string | undefined> {
+		const before = entry.status
+		const report = !how.afresh && entry.status === 'done' ? entry.result?.trim() : undefined
 		entry.status = 'running'
 		entry.resumeAt = undefined
 		entry.waitReason = undefined
@@ -665,9 +721,21 @@ export class ThreadScheduler {
 				entry.result = sent.error
 				this.touch(entry)
 			}
-			return
+			return undefined
 		}
-		await this.launch(entry, { worktree: entry.worktree, resume: true, text })
+		const held = await this.launch(entry, {
+			worktree: entry.worktree,
+			resume: true,
+			text,
+			...(report ? { report } : {}),
+			...how,
+		})
+		// A finished thread is still finished, its report with it.
+		if (held !== undefined && before === 'done') {
+			entry.status = before
+			this.persist()
+		}
+		return held
 	}
 
 	/**
@@ -678,6 +746,8 @@ export class ThreadScheduler {
 		return this.serial(async () => {
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			const away = await this.workedElsewhere(entry)
+			if (away) return away
 			if (entry.status === 'stopped' || entry.status === 'failed')
 				return {
 					ok: false as const,
@@ -716,8 +786,9 @@ export class ThreadScheduler {
 				}
 				return { ok: true as const }
 			}
-			await this.carryOn(entry, text)
+			const held = await this.carryOn(entry, text)
 			this.persist()
+			if (held !== undefined) return { ok: false as const, error: held }
 			return this.failed(entry)
 				? { ok: false as const, error: entry.result ?? 'The message could not be delivered.' }
 				: { ok: true as const }
@@ -754,27 +825,22 @@ export class ThreadScheduler {
 	}
 
 	/**
-	 * The person writes to a thread whose conversation is closed (a restart ended it): the thread
-	 * carries on with their words, and what it last reported.
+	 * The person writes to a thread whose conversation is closed (a restart ended it, or its own
+	 * copy of the folder is gone): the thread carries on with their words.
 	 */
 	personMessage(name: string, text: string): Promise<SchedulerDone> {
 		return this.serial(async () => {
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: 'This thread is no longer listed.' }
-			const refusal =
-				this.personRefusal(entry) ??
-				(entry.worktree && entry.status === 'done'
-					? 'This thread worked in its own copy of the folder, which is closed now. Ask the project conversation to start a new thread.'
-					: undefined)
+			const refusal = this.personRefusal(entry)
 			if (refusal !== undefined) return { ok: false as const, error: refusal }
-			const report = entry.status === 'done' ? entry.result?.trim() : undefined
-			const words = [
-				entry.status === 'done' ? HAD_FINISHED : WAS_CUT_OFF,
-				...(report ? [`Your last report was:\n${report}`] : []),
-				`${PERSON_WRITES}${text}`,
-			].join('\n\n')
-			await this.carryOn(entry, words)
+			const away = await this.workedElsewhere(entry)
+			if (away) return away
+			const stood = entry.status === 'done' ? HAD_FINISHED : WAS_CUT_OFF
+			const words = `${stood}\n\n${PERSON_WRITES}${text}`
+			const held = await this.carryOn(entry, words)
 			this.persist()
+			if (held !== undefined) return { ok: false as const, error: held }
 			return this.failed(entry)
 				? { ok: false as const, error: entry.result ?? 'The message could not be delivered.' }
 				: { ok: true as const }
@@ -805,6 +871,8 @@ export class ThreadScheduler {
 		return this.serial(async () => {
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			const away = await this.workedElsewhere(entry)
+			if (away) return away
 			if (entry.status === 'queued' && entry.waitReason === 'limit') {
 				this.limitUntil = undefined
 				this.limitUnknown = false
@@ -838,9 +906,10 @@ export class ThreadScheduler {
 				this.limitUnknown = false
 				this.told.delete('limit')
 			}
-			await this.carryOn(entry, RESUME_TEXT)
+			const held = await this.carryOn(entry, RESUME_TEXT)
 			this.persist()
 			await this.pump()
+			if (held !== undefined) return { ok: false as const, error: held, held: true as const }
 			return this.failed(entry)
 				? { ok: false as const, error: entry.result ?? 'It could not be resumed.' }
 				: { ok: true as const }
@@ -852,6 +921,8 @@ export class ThreadScheduler {
 		return this.serial(async () => {
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			const away = await this.workedElsewhere(entry)
+			if (away) return away
 			if (
 				entry.status !== 'running' &&
 				entry.status !== 'queued' &&
@@ -914,6 +985,8 @@ export class ThreadScheduler {
 		return this.serial(async () => {
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			const away = await this.workedElsewhere(entry)
+			if (away) return away
 			if (entry.status === 'queued')
 				return { ok: false as const, error: `"${name}" has not started yet.` }
 			// Only a thread still working or held has its files. One that ended, and one paused before
@@ -927,7 +1000,7 @@ export class ThreadScheduler {
 				}
 			const text = `The person asked to start this over. Begin again from the brief below. What you already changed is still in the files: look at it, keep what is right, and finish the piece of work.\n\n${entry.prompt}`
 			if (entry.status === 'running') this.cut(name)
-			await this.carryOn(entry, text)
+			await this.carryOn(entry, text, { afresh: true })
 			this.persist()
 			return this.failed(entry)
 				? { ok: false as const, error: entry.result ?? 'It could not be restarted.' }
@@ -940,6 +1013,8 @@ export class ThreadScheduler {
 		return this.serial(async () => {
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			const away = await this.workedElsewhere(entry)
+			if (away) return away
 			if (!ACTIVE.has(entry.status))
 				return { ok: false as const, error: `Thread "${name}" has already ended.` }
 			this.stopEntry(entry, reason ?? 'The thread was stopped.')

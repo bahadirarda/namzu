@@ -13,9 +13,14 @@
  * stops it, and then its whole process group goes. The transcript and the
  * conversation keep the END of long output; the whole of it is in a file, up to
  * the shell runner's file limit, past which the command is stopped.
+ *
+ * In the terminal it runs in the person's own shell with their aliases and
+ * functions (`shell-snapshot.ts`), where that can be had.
  */
 
 import { execHostShell, hostCommandShell } from '@namzu/sdk'
+
+import type { PersonShell, PersonShellLine } from './shell-snapshot.js'
 
 export const SHELL_ESCAPE_MAX_OUTPUT_CHARS = 20_000
 /**
@@ -65,6 +70,8 @@ export async function runShellEscape(
 		readonly signal?: AbortSignal
 		/** Called as output arrives, with what is kept of it and the line breaks seen so far. */
 		readonly onOutput?: (output: string, lineBreaks: number) => void
+		/** The person's shell; without it, or when it gives nothing, the line runs as the model's would. */
+		readonly personShell?: PersonShell
 	},
 ): Promise<ShellEscapeResult> {
 	const startedAt = Date.now()
@@ -84,19 +91,22 @@ export async function runShellEscape(
 	let timedOut = false
 	let overflow = false
 	let fullOutputPath: string | undefined
+	let own: PersonShellLine | undefined
 	try {
-		const done = await execHostShell(command, {
+		own = await options.personShell?.(command, options.signal)
+		const done = await execHostShell(own?.line ?? command, {
 			cwd: options.cwd,
-			env: process.env,
+			// No keyboard either way: git must not open an editor and wait.
+			env: own ? { ...process.env, GIT_EDITOR: 'true' } : process.env,
 			...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
 			maxBuffer: SHELL_ESCAPE_FILE_BYTES,
 			// One stream, so the file holds both in the order they were printed.
 			mergeStderr: true,
-			// The shell the model's own `bash` tool runs in, so a line behaves the same
-			// typed after `!` as it does when the model runs it: bash where the machine
-			// has it (arrays, `[[ ]]`, process substitution work), the POSIX shell where
-			// it does not, and on Windows Git Bash, or cmd without it.
-			shell: hostCommandShell(),
+			// Without the person's shell, the one the model's own `bash` tool runs in:
+			// bash where the machine has it (arrays, `[[ ]]`, process substitution
+			// work), the POSIX shell where it does not, and on Windows Git Bash, or cmd
+			// without it.
+			shell: own?.shell ?? hostCommandShell(),
 			signal: options.signal,
 			onOutput: ({ data }) => append(data),
 		})
@@ -125,7 +135,9 @@ export async function runShellEscape(
 			(fullOutputPath === undefined &&
 				(failure.stdoutTruncated === true || failure.stderrTruncated === true))
 		// A spawn failure otherwise looks like an empty command result.
-		if (!output && !timedOut && !overflow && !options.signal?.aborted) append(failure.message)
+		// The runner's words quote what it ran: show the person's line, not the lines around it.
+		if (!output && !timedOut && !overflow && !options.signal?.aborted)
+			append(own ? failure.message.replace(own.line, () => command) : failure.message)
 	}
 	return {
 		output,

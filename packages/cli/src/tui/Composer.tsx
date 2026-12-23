@@ -54,7 +54,17 @@ import {
 	pressedKeyLabel,
 	primaryKeyLabel,
 } from './keymap.js'
-import { type MentionExtra, activeFileMention, matchMentionSuggestions } from './mentions.js'
+import {
+	type MentionExtra,
+	type MentionSuggestion,
+	type PathLister,
+	type PathWord,
+	activeFileMention,
+	activePathWord,
+	isFolderPath,
+	suggestMentions,
+	writePath,
+} from './mentions.js'
 import { parseModelSelectionIntent } from './model-selection-intent.js'
 import type { Notice } from './notifications.js'
 import {
@@ -206,8 +216,12 @@ export interface ComposerProps {
 	/** The scheduled jobs' names, read when `/schedule` arguments are completed. */
 	readonly scheduleJobNames?: () => readonly string[]
 	readonly loadModelArguments?: (signal: AbortSignal) => Promise<readonly string[]>
-	/** Project-relative paths admitted once by App for `@` completion. */
+	/** The project's files and folders, for `@` completion. */
 	readonly mentionCandidates?: readonly string[]
+	/** Called when an `@` mention opens, so the list above can be read again. */
+	readonly onMentionOpen?: () => void
+	/** Completes a typed path from the disk: after `@`, and with Tab. */
+	readonly listPaths?: PathLister
 	/** Sub-agents and tool-server resources the `@` picker offers beside files. */
 	readonly mentionExtras?: readonly MentionExtra[]
 	/**
@@ -443,10 +457,17 @@ export type SubmitMeta =
 			/** Which stretches of the message are pasted text: `[start, end)` in the message. */
 			readonly pasted?: readonly PasteRange[]
 			/**
+			 * Which stretches were not typed or picked here (pasted in any size, recalled, restored,
+			 * yanked, from an editor): an `@` in one names nothing outside the working folder.
+			 */
+			readonly notTyped?: readonly PasteRange[]
+			/**
 			 * The message starts with a `!` that was pasted, recalled or restored, not
 			 * typed here: it is text, not a command.
 			 */
 			readonly literal?: true
+			/** The message is the launch's own, sent from the box: `!` and `/` are words in it. */
+			readonly words?: true
 	  }
 	| {
 			readonly source: 'keybinding'
@@ -457,7 +478,12 @@ export type SubmitMeta =
 			 */
 			readonly draft?: Omit<ComposerDraft, 'token'>
 	  }
-	| { readonly source: Exclude<SubmitSource, 'composer' | 'keybinding'> }
+	| {
+			readonly source: 'launch-message'
+			/** The stretch of the message that was piped in, as `composer` marks a paste. */
+			readonly pasted?: readonly PasteRange[]
+	  }
+	| { readonly source: Exclude<SubmitSource, 'composer' | 'keybinding' | 'launch-message'> }
 
 export interface ComposerDraft {
 	readonly token: number
@@ -471,7 +497,12 @@ export interface ComposerDraft {
 	readonly shell?: boolean
 	/** Stretches of `text` that were pasted: each goes back behind a chip, as it was held. */
 	readonly pasted?: readonly { readonly start: number; readonly end: number }[]
+	/** `text` came with the launch, not from the box: it starts no `!` or `/` command. */
+	readonly words?: boolean
 }
+
+/** The first word of a message, by which a launch message is known again. */
+const headOf = (text: string): string => text.trimStart().split(/\s/u, 1)[0] ?? ''
 
 const MIN_SUGGESTIONS = 6
 const MAX_SUGGESTIONS = 12
@@ -812,6 +843,8 @@ export function Composer({
 	loadModelArguments,
 	mentionCandidates = [],
 	mentionExtras = [],
+	onMentionOpen,
+	listPaths,
 	hidden = false,
 	escapeInterrupts = false,
 	commandRunning = false,
@@ -959,6 +992,23 @@ export function Composer({
 	const verticalColumnRef = useRef<number | null>(null)
 	const killBufferRef = useRef('')
 	const [selected, setSelected] = useState<number>(0)
+	// Where the path starts whose completions Tab opened; no menu otherwise.
+	const [pathMenuAt, setPathMenuAtState] = useState<number | null>(null)
+	const pathMenuAtRef = useRef<number | null>(null)
+	const setPathMenuAt = useCallback((next: number | null) => {
+		pathMenuAtRef.current = next
+		setPathMenuAtState(next)
+	}, [])
+	const pathRows = useCallback(
+		(word: PathWord): readonly MentionSuggestion[] =>
+			(listPaths?.(word.query) ?? []).map((path) => ({
+				kind: 'file',
+				label: path,
+				insert: writePath(path, word),
+				...(isFolderPath(path) ? { folder: true as const } : {}),
+			})),
+		[listPaths],
+	)
 	const selectedRef = useRef(0)
 	// Esc on an open suggestion menu closes it and keeps the draft. The menu stays
 	// closed for exactly this text; the next edit opens it again.
@@ -992,6 +1042,47 @@ export function Composer({
 	// The highest number given out here or named by the conversation so far.
 	const attachmentHighRef = useRef(attachmentFloor)
 	const attachmentFloorRef = useRef(attachmentFloor)
+	/** `text` with each of its pasted stretches held behind a chip again. */
+	const holdPasted = useCallback((text: string, pasted: ComposerDraft['pasted']): string => {
+		let held = text
+		// From the last one back, so the ones before keep their places.
+		for (const { start, end } of [...(pasted ?? [])].sort((a, b) => b.start - a.start)) {
+			const body = text.slice(start, end)
+			if (!body) continue
+			const id = nextPasteIdRef.current
+			nextPasteIdRef.current += 1
+			pasteStoreRef.current.set(id, body)
+			held = `${held.slice(0, start)}${pasteChip(id, body)}${held.slice(end)}`
+		}
+		return held
+	}, [])
+	/** First words of the launch messages that were put in the box: see `holdsWords`. */
+	const wordsHeadsRef = useRef(new Set<string>())
+	const startsUntyped = (): boolean => {
+		const first = valueRef.current.search(/\S/u)
+		return spansRef.current.some(([from, to]) => from <= first && first < to)
+	}
+	/**
+	 * The box starts with a launch message, which is never a command however it was set aside,
+	 * cleared or recalled since. Typing in front of it, or typing anew, makes a command again.
+	 */
+	const holdsWords = (): boolean =>
+		wordsHeadsRef.current.size > 0 &&
+		!shellRef.current &&
+		startsUntyped() &&
+		wordsHeadsRef.current.has(headOf(expandChips(valueRef.current, pasteStoreRef.current)))
+	/** The draft as it can be put back: its text, and which parts of it were held as pastes. */
+	const keptDraft = (): Omit<ComposerDraft, 'token'> => {
+		const { text, ranges } = expandChipsWithRanges(valueRef.current, pasteStoreRef.current)
+		return {
+			text,
+			...(ranges.length > 0 ? { pasted: ranges } : {}),
+			...(attachmentsRef.current.length ? { attachments: attachmentsRef.current } : {}),
+			...(shellRef.current ? { shell: true } : {}),
+			...(holdsWords() ? { words: true } : {}),
+		}
+	}
+
 	const idFor = useCallback((attachment: MessageAttachment): number => {
 		let id = attachmentIdsRef.current.get(attachment)
 		if (id === undefined) {
@@ -1106,13 +1197,28 @@ export function Composer({
 	// unreachable no matter how many times the operator pressed Down.
 	const menuClosed = menuClosedFor === value
 	const commandSuggestions =
-		plainText || shellMode || menuClosed ? [] : matchSlashCommands(value, userCommands, builtins)
+		plainText || shellMode || menuClosed || holdsWords()
+			? []
+			: matchSlashCommands(value, userCommands, builtins)
 	const argumentHint = plainText || shellMode ? undefined : argumentHintFor(value, userCommands)
 	const activeMention = activeFileMention(value, cursor)
-	const fileSuggestions =
+	const mentionSuggestions =
 		activeMention && !menuClosed
-			? matchMentionSuggestions(activeMention.query, mentionCandidates, mentionExtras)
+			? suggestMentions(activeMention.query, mentionCandidates, mentionExtras, listPaths)
 			: []
+	const pathWord = pathMenuAt === null ? null : activePathWord(value, cursor, shellMode)
+	const pathSuggestions =
+		pathWord && pathWord.start === pathMenuAt && !menuClosed ? pathRows(pathWord) : []
+	const fileSuggestions = mentionSuggestions.length > 0 ? mentionSuggestions : pathSuggestions
+	const mentionOpen = activeMention !== null
+	useEffect(() => {
+		if (mentionOpen) onMentionOpen?.()
+	}, [mentionOpen, onMentionOpen])
+	// The path was finished, left or erased: Tab's menu does not come back by itself.
+	const pathMenuGone = pathMenuAt !== null && pathWord?.start !== pathMenuAt
+	useEffect(() => {
+		if (pathMenuGone) setPathMenuAt(null)
+	}, [pathMenuGone, setPathMenuAt])
 	const suggestionKind =
 		commandSuggestions.length > 0 ? 'command' : fileSuggestions.length > 0 ? 'file' : null
 	const suggestionCount =
@@ -1363,20 +1469,30 @@ export function Composer({
 	const recallEntry = (entry: string): void => {
 		const shellLine = !plainText && entry.length > 1 && entry.startsWith('!')
 		setShellMode(shellLine)
-		setBuffer(shellLine ? entry.slice(1) : entry, undefined, 'recalled')
-		const held = clearedAttachmentsRef.current.get(entry)
-		if (held) replaceAttachments([...held])
+		const held = clearedDraftsRef.current.get(entry)
+		const line = holdPasted(entry, held?.pasted)
+		setBuffer(shellLine ? line.slice(1) : line, undefined, 'recalled')
+		if (held?.attachments.length) replaceAttachments([...held.attachments])
 	}
 
-	/** Images and documents of cleared drafts, so recalling the line brings them back. */
-	const clearedAttachmentsRef = useRef<Map<string, readonly MessageAttachment[]>>(new Map())
+	/** What a cleared draft held beside its text, so recalling the line brings it back. */
+	const clearedDraftsRef = useRef(
+		new Map<
+			string,
+			{ attachments: readonly MessageAttachment[]; pasted: NonNullable<ComposerDraft['pasted']> }
+		>(),
+	)
 	/** Empty the box and keep what was there one Up away. */
 	const clearToHistory = (): void => {
-		const typed = expandChips(valueRef.current, pasteStoreRef.current)
+		const { text: typed, ranges } = expandChipsWithRanges(valueRef.current, pasteStoreRef.current)
 		if (typed.trim().length > 0) {
 			const entry = shellRef.current ? `!${typed}` : proseHistoryLine(typed)
-			const held = attachmentsRef.current
-			if (held.length > 0) clearedAttachmentsRef.current.set(entry, held)
+			// The pasted stretches stand where the entry has them, after what was put in front.
+			const lead = entry.length - typed.length
+			const attachments = attachmentsRef.current
+			const pasted = ranges.map(({ start, end }) => ({ start: start + lead, end: end + lead }))
+			if (attachments.length > 0 || pasted.length > 0)
+				clearedDraftsRef.current.set(entry, { attachments, pasted })
 			onClearedDraft?.(entry)
 		}
 		reset()
@@ -1434,20 +1550,13 @@ export function Composer({
 			const missing = restoredAttachments
 				.map((attachment) => chipFor(attachment, idFor(attachment)))
 				.filter((chip) => !restoredText.includes(chip))
-			if (missing.length > 0)
-				restoredText = `${missing.join(' ')}${restoredText ? ' ' : ''}${restoredText}`
 			if (!draft.ahead) clearPastes()
 			// A pasted stretch is held again, so what it quotes is not read as typed: an `@name`
-			// in it stays words. From the last one back, so the ones before keep their places.
-			const lead = restoredText.length - draft.text.length
-			for (const { start, end } of [...(draft.pasted ?? [])].sort((a, b) => b.start - a.start)) {
-				const body = draft.text.slice(start, end)
-				if (!body) continue
-				const id = nextPasteIdRef.current
-				nextPasteIdRef.current += 1
-				pasteStoreRef.current.set(id, body)
-				restoredText = `${restoredText.slice(0, lead + start)}${pasteChip(id, body)}${restoredText.slice(lead + end)}`
-			}
+			// in it stays words.
+			restoredText = holdPasted(draft.text, draft.pasted)
+			if (missing.length > 0)
+				restoredText = `${missing.join(' ')}${restoredText ? ' ' : ''}${restoredText}`
+			if (draft.words) wordsHeadsRef.current.add(headOf(draft.text))
 			const boxText = typedText ? `${restoredText}\n${typedText}` : restoredText
 			// A message put back in the box is a fresh prompt: vim starts it in INSERT.
 			if (vimOnRef.current && vimRef.current.mode !== 'INSERT') {
@@ -1478,6 +1587,7 @@ export function Composer({
 		[
 			idFor,
 			clearPastes,
+			holdPasted,
 			publishVim,
 			replaceAttachments,
 			setBuffer,
@@ -1975,15 +2085,25 @@ export function Composer({
 			}
 			const liveMenuClosed = menuClosedForRef.current === valueRef.current
 			const liveCommandSuggestions =
-				plainText || shellRef.current || liveMenuClosed
+				plainText || shellRef.current || liveMenuClosed || holdsWords()
 					? []
 					: matchSlashCommands(valueRef.current, userCommands, builtins)
 			const liveMention = liveMenuClosed
 				? null
 				: activeFileMention(valueRef.current, cursorRef.current)
-			const liveFileSuggestions = liveMention
-				? matchMentionSuggestions(liveMention.query, mentionCandidates, mentionExtras)
+			const liveMentionSuggestions = liveMention
+				? suggestMentions(liveMention.query, mentionCandidates, mentionExtras, listPaths)
 				: []
+			const livePathWord =
+				pathMenuAtRef.current === null || liveMenuClosed
+					? null
+					: activePathWord(valueRef.current, cursorRef.current, shellRef.current)
+			const liveFileSuggestions =
+				liveMentionSuggestions.length > 0
+					? liveMentionSuggestions
+					: livePathWord && livePathWord.start === pathMenuAtRef.current
+						? pathRows(livePathWord)
+						: []
 			const liveSuggestionKind =
 				liveCommandSuggestions.length > 0
 					? 'command'
@@ -1996,6 +2116,58 @@ export function Composer({
 					: liveFileSuggestions.length
 			const hasLiveSuggestions = liveSuggestionKind !== null
 			const liveSelection = Math.min(selectedRef.current, Math.max(0, liveSuggestionCount - 1))
+			const writeWord = (word: PathWord, text: string) =>
+				editBuffer(
+					valueRef.current.slice(0, word.start) + text + valueRef.current.slice(word.end),
+					word.start + text.length,
+					'completion',
+				)
+			// A file completed inside quotes closes them; a folder stays open to be gone into.
+			const finishWord = (word: PathWord, row: MentionSuggestion) => {
+				const opened = word.escape ? /^["']/u.exec(row.insert)?.[0] : undefined
+				const quote = word.quote ?? opened
+				if (row.folder) return writeWord(word, row.insert)
+				const text = `${row.insert}${quote ?? ''} `
+				const closed = quote !== undefined && valueRef.current[word.end] === quote ? 1 : 0
+				writeWord({ ...word, end: word.end + closed }, text)
+			}
+			// Tab on a path completes it as a shell does: as far as the names agree, then a menu.
+			const completePath = (): boolean => {
+				if (!listPaths || plainText) return false
+				const word = activePathWord(valueRef.current, cursorRef.current, shellRef.current)
+				if (!word) return false
+				const rows = pathRows(word)
+				const [first] = rows
+				// Nothing to add: the key keeps its other meaning.
+				if (!first || (rows.length === 1 && first.label === word.query)) return false
+				// Outside a `!` line Tab also sends, so a word that already names something is left to
+				// it. A folder is named with or without the separator after it.
+				if (
+					!shellRef.current &&
+					(isFolderPath(word.query) ||
+						rows.some(
+							(row) =>
+								row.label === word.query || (row.folder && row.label.slice(0, -1) === word.query),
+						))
+				)
+					return false
+				if (rows.length === 1) {
+					finishWord(word, first)
+					return true
+				}
+				let common = first.label
+				for (const { label } of rows) while (!label.startsWith(common)) common = common.slice(0, -1)
+				let start = word.start
+				if (common.length > word.query.length) {
+					const written = writePath(common, word)
+					writeWord(word, written)
+					// A quote opened for the word stands before it.
+					if (!word.quote && /^["']/u.test(written)) start += 1
+				}
+				setPathMenuAt(start)
+				setSelectedIndex(0)
+				return true
+			}
 			const acceptSuggestion = (): boolean => {
 				if (liveSuggestionKind === 'command') {
 					const completed = `/${liveCommandSuggestions[liveSelection]?.name ?? ''} `
@@ -2003,10 +2175,20 @@ export function Composer({
 					setSelectedIndex(0)
 					return true
 				}
+				if (liveSuggestionKind === 'file' && livePathWord && liveMentionSuggestions.length === 0) {
+					const picked = liveFileSuggestions[liveSelection]
+					if (!picked) return false
+					finishWord(livePathWord, picked)
+					setPathMenuAt(null)
+					setSelectedIndex(0)
+					return true
+				}
 				if (liveSuggestionKind === 'file' && liveMention) {
 					const picked = liveFileSuggestions[liveSelection]
 					if (!picked) return false
-					const replacement = `${picked.insert} `
+					// Tab on a folder goes into it: the mention stays open, its quote unclosed.
+					const into = picked.folder && key.tab && picked.label !== liveMention.query
+					const replacement = into ? picked.insert.replace(/"$/u, '') : `${picked.insert} `
 					// A quoted token the person closed already: the closing quote
 					// belongs to the mention being replaced, not to the text after it.
 					const isQuoted = valueRef.current[liveMention.start + 1] === '"'
@@ -2081,12 +2263,12 @@ export function Composer({
 				if (typedMessage.length === 0 && currentAttachments.length === 0) return false
 				// A `!` line is a command only when the person made it one: in shell mode,
 				// or with the `!` itself typed here.
-				const first = valueRef.current.search(/\S/u)
-				const literal =
-					!shell &&
-					message.startsWith('!') &&
-					spansRef.current.some(([from, to]) => from <= first && first < to)
-				if (commandRunning && !literal && !plainText && shellEscapeCommand(message) !== null) {
+				const words = holdsWords()
+				const literal = !shell && message.startsWith('!') && startsUntyped()
+				const command = !literal && !words && !plainText && shellEscapeCommand(message) !== null
+				// Only Enter runs a command: Tab leaves it in the box, however it is spelled.
+				if (command && mode === 'queue') return false
+				if (commandRunning && command) {
 					onNotice?.(SHELL_BUSY_NOTICE)
 					return false
 				}
@@ -2101,6 +2283,14 @@ export function Composer({
 				const wholeRanges = expandChipsWithRanges(valueRef.current, pastes).ranges
 				// Ranges are offsets in the typed text; a `!` line is a command, not a prompt.
 				const pastedRanges = shell ? [] : shiftRanges(wholeRanges, lead, typedMessage.length)
+				const offsetOf = (end: number) => toMessage(valueRef.current.slice(0, end)).length
+				const notTyped = shell
+					? []
+					: shiftRanges(
+							spansRef.current.map(([from, to]) => ({ start: offsetOf(from), end: offsetOf(to) })),
+							lead,
+							typedMessage.length,
+						)
 				const armed = detection.hits
 					.filter((hit) => hit.state === 'armed')
 					.map((hit) => ({
@@ -2114,14 +2304,16 @@ export function Composer({
 					onlyTriggers:
 						armed.length > 0 && detection.onlyTriggers && currentAttachments.length === 0,
 					...(pastedRanges.length > 0 ? { pasted: pastedRanges } : {}),
+					...(notTyped.length > 0 ? { notTyped } : {}),
 					...(literal ? { literal: true } : {}),
+					...(words ? { words: true } : {}),
 				})
 				reset()
 				// The box is empty because of Enter: a `←` typed ahead of the reply must not leave it.
 				leftGestureRef.current.noteSent()
 				// A draft set aside comes back once the message in its place is sent.
 				const stashed = stashRef.current
-				if (stashed && parseSlash(message) === null) {
+				if (stashed && (words || parseSlash(message) === null)) {
 					stashRef.current = null
 					restoreDraft(stashed)
 					onFooterNotice?.({
@@ -2139,7 +2331,7 @@ export function Composer({
 				// A slash or `!` line is a command, not a message: it runs on its own
 				// and leaves the reply alone.
 				const typed = valueRef.current.trim()
-				const isCommand = shellRef.current || parseSlash(typed) !== null
+				const isCommand = shellRef.current || (!holdsWords() && parseSlash(typed) !== null)
 				if (turnActive) submit('submit')
 				if (!(turnActive && isCommand)) onSendNow()
 				return
@@ -2159,13 +2351,9 @@ export function Composer({
 			// A key that opens a chooser keeps what was typed: the draft goes to the
 			// host with the request and comes back when the chooser closes.
 			const typedDraft = (): Omit<ComposerDraft, 'token'> | undefined => {
-				const text = expandChips(valueRef.current, pasteStoreRef.current)
-				if (text.trim().length === 0 && attachmentsRef.current.length === 0) return undefined
-				return {
-					text,
-					...(attachmentsRef.current.length ? { attachments: attachmentsRef.current } : {}),
-					...(shellRef.current ? { shell: true } : {}),
-				}
+				const draft = keptDraft()
+				if (draft.text.trim().length === 0 && attachmentsRef.current.length === 0) return undefined
+				return draft
 			}
 			if (isAction('chat:modelPicker', input, key) && !plainText) {
 				const draft = typedDraft()
@@ -2189,15 +2377,10 @@ export function Composer({
 					restoreDraft(stashed)
 					return
 				}
-				const draft = expandChips(valueRef.current, pasteStoreRef.current)
 				// A draft already set aside is not overwritten: the two trade places,
 				// and the same key swaps them back.
 				const earlier = stashRef.current
-				stashRef.current = {
-					text: draft,
-					...(attachmentsRef.current.length ? { attachments: attachmentsRef.current } : {}),
-					...(shellRef.current ? { shell: true } : {}),
-				}
+				stashRef.current = keptDraft()
 				reset()
 				if (earlier) restoreDraft(earlier)
 				onFooterNotice?.({
@@ -2330,7 +2513,9 @@ export function Composer({
 					setMenuClosedFor(null)
 					return
 				}
-				if (acceptSuggestion()) return
+				if (acceptSuggestion() || completePath()) return
+				// Tab is the completion key on a command line: only Enter runs one.
+				if (shellRef.current) return
 				// An empty composer with a suggested next message: Tab takes it.
 				const suggested = promptSuggestionRef.current
 				if (
@@ -2338,7 +2523,8 @@ export function Composer({
 					valueRef.current.length === 0 &&
 					attachmentsRef.current.length === 0
 				) {
-					setBuffer(suggested, undefined, 'typed')
+					// Offered, not typed: it arms nothing and attaches nothing outside by itself.
+					setBuffer(suggested, undefined, 'completion')
 					return
 				}
 				submit('queue')
@@ -2366,6 +2552,7 @@ export function Composer({
 				// and the clear window is not armed.
 				if (hasLiveSuggestions) {
 					setMenuClosedFor(valueRef.current)
+					setPathMenuAt(null)
 					return
 				}
 				// Esc in shell mode goes back to a prompt and keeps what was typed.
@@ -3007,7 +3194,9 @@ export function Composer({
 								bold={absoluteIndex === selIdx}
 								wrap="truncate-end"
 							>
-								{absoluteIndex === selIdx ? '› ' : '  '}@{row.label}
+								{absoluteIndex === selIdx ? '› ' : '  '}
+								{mentionSuggestions.length > 0 ? '@' : ''}
+								{row.label}
 								{row.description ? (
 									<Text color={theme.text.muted} bold={false}>
 										{'  '}

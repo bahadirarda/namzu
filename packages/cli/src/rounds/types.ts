@@ -33,6 +33,8 @@ export type QueuedPrompt<Trigger extends string = string> =
 			readonly mcpContext?: string
 			/** Only an operator-composed message can be returned to the composer. */
 			readonly recallable?: true
+			/** The launch's own message: taken back into the box, it is still words, not a command. */
+			readonly words?: true
 			/** A loop or a timer wrote it: it does not take what waits for the person's next message. */
 			readonly automatic?: true
 			/** The typed command when a slash action expanded it into `text` for the model. */
@@ -43,6 +45,13 @@ export type QueuedPrompt<Trigger extends string = string> =
 			 * the composer held.
 			 */
 			readonly pasted?: readonly PastedSpan[]
+			/**
+			 * `text` is what the person typed in the box, so an `@` path in it may
+			 * name a file outside the working folder.
+			 */
+			readonly typed?: true
+			/** The stretches of a typed message that were not typed or picked in the box. */
+			readonly notTyped?: readonly { readonly start: number; readonly end: number }[]
 			/**
 			 * A slash command typed while a reply was running that waits for it to end.
 			 * `text` is the command as typed; at the front of the queue it runs as a

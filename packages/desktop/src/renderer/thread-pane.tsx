@@ -20,6 +20,11 @@ export function threadComposer(row: ThreadRow): { open: boolean; note?: string }
 	if (row.takesMessages) {
 		if (row.status === 'needs-you')
 			return { open: true, note: 'This thread is waiting for your answer.' }
+		if (row.worktree && (row.status === 'done' || row.status === 'paused' || row.interrupted))
+			return {
+				open: true,
+				note: 'Its own copy of the folder is closed. A message starts it again in a new copy, without its earlier conversation.',
+			}
 		if (row.status === 'done')
 			return { open: true, note: 'Finished. A message starts it working again.' }
 		if (row.status === 'paused' || row.interrupted)
@@ -35,11 +40,9 @@ export function threadComposer(row: ThreadRow): { open: boolean; note?: string }
 					? 'This thread has not started yet.'
 					: row.status === 'waiting-limit'
 						? 'Waiting for the provider’s limit. You can write once it carries on.'
-						: row.worktree && row.status === 'done'
-							? 'This thread worked in its own copy of the folder, which is closed now. Ask the project conversation to start a new thread.'
-							: row.status === 'paused' || row.interrupted
-								? 'This thread is held. Resume it in the Threads list, then write to it.'
-								: undefined
+						: row.status === 'paused' || row.interrupted
+							? 'This thread is held. Resume it in the Threads list, then write to it.'
+							: undefined
 	return { open: false, ...(note ? { note } : {}) }
 }
 

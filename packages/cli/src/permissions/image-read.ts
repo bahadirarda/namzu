@@ -21,28 +21,35 @@ export interface ImageReadPolicyOptions {
 export type ImageReadPolicy = (path: string) => Promise<string | null>
 
 export function createImageReadPolicy(options: ImageReadPolicyOptions): ImageReadPolicy {
-	return async (path) => {
-		const rules = options.rules?.() ?? []
-		if (rules.length === 0) return null
-		// Each rule is asked on its own, so a deny always wins: an allow that is
-		// more specific than a deny cannot lift it.
-		for (const rule of rules) {
-			const gate = new AuthorizationGate(
-				{
-					enabled: true,
-					rules: [rule],
-					allowReadOnlyTools: false,
-					denyDangerousPatterns: false,
-					logDecisions: false,
-				},
-				NOOP_LOGGER,
-			)
-			// The rule looks through links itself, so a link into a denied folder is refused too.
-			const verdict = gate.evaluate({ toolName: 'read', toolInput: { path }, toolDef: undefined })
-			if (verdict.matchedRule !== null && verdict.decision === 'deny') {
-				return `A permission rule keeps this session from reading ${path}.`
-			}
+	return async (path) => readRefusal(path, options.rules?.())
+}
+
+/**
+ * The same answer for any file or folder the person named: `null` when no
+ * `deny` rule covers it, otherwise the sentence that says one does.
+ */
+export function readRefusal(
+	path: string,
+	rules: readonly AuthorizationRule[] | undefined,
+): string | null {
+	// Each rule is asked on its own, so a deny always wins: an allow that is
+	// more specific than a deny cannot lift it.
+	for (const rule of rules ?? []) {
+		const gate = new AuthorizationGate(
+			{
+				enabled: true,
+				rules: [rule],
+				allowReadOnlyTools: false,
+				denyDangerousPatterns: false,
+				logDecisions: false,
+			},
+			NOOP_LOGGER,
+		)
+		// The rule looks through links itself, so a link into a denied folder is refused too.
+		const verdict = gate.evaluate({ toolName: 'read', toolInput: { path }, toolDef: undefined })
+		if (verdict.matchedRule !== null && verdict.decision === 'deny') {
+			return `A permission rule keeps this session from reading ${path}.`
 		}
-		return null
 	}
+	return null
 }

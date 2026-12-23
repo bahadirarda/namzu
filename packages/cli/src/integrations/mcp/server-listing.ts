@@ -6,6 +6,7 @@ import {
 	type LoadConfigOptions,
 	loadConfigWithProvenance,
 	pendingProjectMcpServers,
+	waitsForApproval,
 } from '../../config/load.js'
 import { resolveNamzuHome } from '../state/home.js'
 import { approveShownMcpServers, fingerprintMcpServer } from './project-approval.js'
@@ -164,7 +165,7 @@ export function listMcpServers(options: {
 	}
 	const switches = readMcpSwitches(resolveNamzuHome())
 	for (const name of pending) {
-		if (rows.some((row) => row.name === name)) continue
+		if (!waitsForApproval(servers, name)) continue
 		const detail = detailOf(name, declared[name])
 		rows.push({
 			name,

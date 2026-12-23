@@ -91,6 +91,10 @@ export interface LivePaint {
 	readonly stream: NodeJS.WriteStream
 	/** Paints whatever is waiting, now. */
 	flush(): void
+	/** Takes the live region off the screen and writes nothing until `resume`: the shell gets the terminal. */
+	suspend(): void
+	/** Draws the region again below whatever the shell wrote meanwhile. */
+	resume(): void
 	/** Paints what is waiting, shows the cursor, and lets go of the terminal. */
 	/** Paints the last frame and gives the terminal back; `eraseBox` also takes the input box and its footer off the screen. */
 	dispose(options?: { readonly eraseBox?: boolean }): void
@@ -519,6 +523,12 @@ export function createLivePaint(
 	/** Ink cleared the terminal and wrote everything again: the next frame's erase count says how tall its last frame was. */
 	let adopt = false
 	let disposed = false
+	/** The shell has the terminal; nothing is painted. */
+	let suspended = false
+	/** A `resume` just drew the region; the `SIGCONT` that caused it must not draw it twice. */
+	let resumed = false
+	/** Ink's wish for the cursor, kept across a suspension. */
+	let hideAfterResume = false
 	/** How much text Ink has printed above the region, so a clear-and-print-all frame can be cut back to its frame. */
 	let printed = { length: 0, tail: '' }
 
@@ -644,7 +654,7 @@ export function createLivePaint(
 	}
 
 	const schedule = (): void => {
-		if (holding || resizing || pending === null || frameTimer !== null) return
+		if (suspended || holding || resizing || pending === null || frameTimer !== null) return
 		const wait = lastPaint + FRAME_MS - timers.now()
 		if (wait <= 0) paint()
 		else {
@@ -889,7 +899,7 @@ export function createLivePaint(
 	}
 	// Continued after a stop the shell has drawn under the frame: start a fresh one below it.
 	const onContinue = (): void => {
-		if (disposed || bypass()) return
+		if (disposed || suspended || resumed || bypass()) return
 		shown = []
 		pin = null
 		cursorRow = null
@@ -922,6 +932,28 @@ export function createLivePaint(
 	return {
 		stream,
 		flush,
+		suspend() {
+			if (disposed || suspended || bypass()) return
+			hideAfterResume = hideAsked
+			leave()
+			if (shown.length > 0) out(eraseFrom(shown.length))
+			shown = []
+			pin = null
+			cursorRow = null
+			suspended = true
+		},
+		resume() {
+			if (!suspended) return
+			suspended = false
+			resumed = true
+			timers.set(() => {
+				resumed = false
+			}, FRAME_MS)
+			hideAsked = hideAfterResume
+			fresh = true
+			reflow = null
+			if (lastFrame !== null) paint()
+		},
 		dispose(options) {
 			if (disposed) return
 			leave()

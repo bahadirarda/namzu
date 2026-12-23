@@ -20,6 +20,7 @@ import {
 	type SkillRowModel,
 	addedConnectorNotice,
 	connectorRows,
+	shownServers,
 	withSwitchLocks,
 } from './customize-model.js'
 import { EmptyState, type MenuEntry } from './customize-parts.js'
@@ -292,7 +293,7 @@ export function CustomizePage({
 		name: string,
 	): { origin: McpServerView['origin']; on: boolean; own?: true } | undefined => {
 		if (!canSwitch) return undefined
-		const server = servers.view?.servers.find((item) => item.name === name)
+		const server = shownServers(servers.view).get(name)
 		// One of the person's own that the project's list leaves out has its switch too.
 		const mine = server ? undefined : own?.view?.servers.find((item) => item.name === name)
 		if (server?.fixed || (!server && !mine)) return undefined
@@ -306,7 +307,7 @@ export function CustomizePage({
 	const switchConnector = (name: string, on: boolean) => {
 		const target = switchOf(name)
 		if (!target || !api.setMcpServerEnabled) return
-		const server = servers.view?.servers.find((item) => item.name === name)
+		const server = shownServers(servers.view).get(name)
 		const reach = (server ? server.everywhere : true) ? ' in every project' : ''
 		const next = !on
 			? 'Conversations stop using it at their next message.'
@@ -435,7 +436,7 @@ export function CustomizePage({
 		if (row.kind === 'connector') {
 			const entry = connectors.find((item) => item.name === name)
 			const target = switchOf(name)
-			const server = servers.view?.servers.find((item) => item.name === name)
+			const server = shownServers(servers.view).get(name)
 			const testable = server && server.state !== 'waiting' && server.state !== 'needs-setup'
 			// A switch that is not one project's says so before it is pressed.
 			const reach = (server ? server.everywhere : true) ? ' in every project' : ''
@@ -547,7 +548,7 @@ export function CustomizePage({
 	const detail = (() => {
 		if (connector) {
 			const target = switchOf(connector.name)
-			const server = servers.view?.servers.find((item) => item.name === connector.name)
+			const server = shownServers(servers.view).get(connector.name)
 			return (
 				<ConnectorDetail
 					connector={connector}

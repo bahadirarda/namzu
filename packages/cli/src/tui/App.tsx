@@ -9,6 +9,7 @@ import {
 	ConfigLoadError,
 	loadConfigWithProvenance,
 	pendingProjectMcpServers,
+	waitsForApproval,
 } from '../config/load.js'
 import { DEFAULT_SHOW_TURN_DURATION } from '../config/turn-duration-default.js'
 import { type TurnGuardKey, type TurnGuards, resolveTurnGuards } from '../config/turn-guards.js'
@@ -475,7 +476,7 @@ import {
 	markAutoModeDefaultNoticeSeen,
 } from '../permissions/consent.js'
 import { unaskedUnderFullAccess } from '../permissions/full-access.js'
-import { createImageReadPolicy } from '../permissions/image-read.js'
+import { createImageReadPolicy, readRefusal } from '../permissions/image-read.js'
 import { defaultStartMode } from '../permissions/launch.js'
 import {
 	type ModeAvailability,
@@ -644,7 +645,12 @@ import {
 	startApiKeyWizard,
 	wizardProvider,
 } from './account-flow.js'
-import { stopAllRow, stopAllStep, stoppableBackgroundAgents } from './agent-stop-all.js'
+import {
+	stopAllRow,
+	stopAllStep,
+	stoppableBackgroundAgents,
+	workStoppedByExit,
+} from './agent-stop-all.js'
 import {
 	type BackgroundRunningCounts,
 	childMessageNotice,
@@ -799,7 +805,7 @@ import { jobExitRow, monitorEndRow } from './job-exit-row.js'
 import { startKeybindings } from './keybindings-watch.js'
 import { ensureKeybindingsFile, keybindingsPath } from './keybindings.js'
 import { isAction, isChordAction, isChordLead, setKeyOverrides } from './keymap.js'
-import { choosesModel, launchPreferences } from './launch-settings.js'
+import { choosesModel, launchMessageOf, launchPreferences } from './launch-settings.js'
 import { activateLink, createLinkFinder, realFileWorld, realLinkHost } from './links.js'
 import {
 	LIVE_WINDOW_SAFETY_ROWS,
@@ -823,6 +829,7 @@ import {
 } from './login-prompt.js'
 import { memoryCuratedRow } from './memory-curated-row.js'
 import { type UsedMemory, memoryUsedRow, mergeUsedMemories } from './memory-used-row.js'
+import { isInFolder } from './mention-file.js'
 import {
 	AUTO_ALREADY_ON,
 	AUTO_MODEL_LABEL,
@@ -1090,9 +1097,12 @@ import { mergeGroupRows } from './group-rows.js'
 import { type MentionSources, NO_MENTION_SOURCES, loadMentionSources } from './mention-sources.js'
 import {
 	type ExpandedMessage,
+	type MentionAccess,
 	attachMentionedResources,
 	expandFileMentions,
 	listMentionableFiles,
+	listPathEntries,
+	loadMentionedMedia,
 } from './mentions.js'
 import { describeModelRefusal, refusalDetail } from './model-refusal.js'
 import { openInBrowser } from './open-browser.js'
@@ -1154,6 +1164,7 @@ import {
 	shellEscapeRowLines,
 	shellEscapeStartsTurn,
 } from './shell-escape.js'
+import type { PersonShell } from './shell-snapshot.js'
 import { SIGNIN_AUTO_RESUME_CAP, SIGNIN_WATCH_MS, startSignInWatch } from './sign-in-watch.js'
 import {
 	type CommandPickerEntry,
@@ -1262,6 +1273,10 @@ export interface AppProps {
 	 * width does not change and the App's own resize reset would not run.
 	 */
 	readonly repaint?: { current: (() => void) | null }
+	/** Filled with a redraw of the last frame, for coming back from Ctrl+Z in fullscreen. */
+	readonly redraw?: { current: (() => void) | null }
+	/** The person's own shell for their `!` lines; absent, they run in the model's shell. */
+	readonly personShell?: PersonShell
 	/**
 	 * True when the default screen's writer (`paint/live-paint.ts`) is on the terminal: a resize
 	 * redraws only the live region at the new width, and the rows already printed stay as the
@@ -1544,6 +1559,15 @@ type ChoicePickerState = {
 			readonly values: readonly ('cancel' | 'change')[]
 			readonly options: readonly ChoicePickerOption[]
 			readonly change: { readonly key: string; readonly text?: string }
+	  }
+	| {
+			/** Asked before leaving while work runs: stop it and leave, or stay. */
+			readonly kind: 'leave'
+			readonly title: string
+			readonly notice?: string
+			readonly values: readonly ('stop' | 'stay')[]
+			readonly options: readonly ChoicePickerOption[]
+			readonly leave: () => void
 	  }
 	| {
 			readonly kind: 'archive-conversation'
@@ -1902,10 +1926,15 @@ function firstTypedPrompt(messages: readonly Message[]): string | undefined {
 }
 
 /** A line handed back to the box: a `!` command returns in shell mode, its `!` left off. */
-function boxLine(value: string, meta: SubmitMeta): { text: string; shell?: true } {
-	return shellEscapeCommand(value) !== null && !(meta.source === 'composer' && meta.literal)
+function boxLine(value: string, meta: SubmitMeta): Omit<ComposerDraft, 'token'> {
+	const sent = meta.source === 'composer' ? meta : undefined
+	return shellEscapeCommand(value) !== null && !sent?.literal && !sent?.words
 		? { text: value.slice(1), shell: true }
-		: { text: value }
+		: {
+				text: value,
+				...(sent?.pasted ? { pasted: sent.pasted } : {}),
+				...(sent?.words ? { words: true } : {}),
+			}
 }
 
 /** Exact operator-authored prompts that belong in terminal input history. */
@@ -2125,6 +2154,9 @@ type RunningTool = ActiveTool & {
 }
 
 /** The round vocabulary, fixed to the composer trigger ids this screen knows. */
+/** How long the `@` file list just read is taken as current. */
+const MENTION_LIST_FRESH_MS = 1_000
+
 type QueuedPrompt = RoundQueuedPrompt<TriggerId>
 
 /** What the composer handed over, kept as it was while the start finishes (`startup-input.ts`). */
@@ -2264,6 +2296,8 @@ function AppBody({
 	externalEditor = defaultExternalEditor,
 	terminationExit,
 	repaint,
+	redraw,
+	personShell,
 	paintsLiveRegion = false,
 	fullscreen,
 	onOpenWorkspaces,
@@ -2288,6 +2322,25 @@ function AppBody({
 			createImageReadPolicy({
 				rules: () => ctxRef.current.rules,
 			}),
+		[],
+	)
+	// What an `@` path in a message may read. A Pal's conversation reads nothing outside its folder.
+	/** The folders `/add dir` added, read when a message is sent. */
+	const addedFoldersRef = useRef<() => readonly string[]>(() => [])
+	const mentionAccess = useCallback(
+		(prompt: HumanQueuedPrompt): MentionAccess => ({
+			outside: prompt.typed === true && !palDefinitionRef.current,
+			...(prompt.notTyped ? { notTyped: prompt.notTyped } : {}),
+			...(ctxRef.current.permissionSettings?.outsideRoot === 'refuse'
+				? {
+						refuseOutside: (path: string) =>
+							addedFoldersRef.current().some((folder) => isInFolder(folder, path))
+								? null
+								: `${path} is outside the working folder and the added folders, and the setting permissions.outsideRoot is refuse, so only its path was sent. Add its folder with /add dir to attach it.`,
+					}
+				: {}),
+			mayRead: (path) => readRefusal(path, ctxRef.current.rules),
+		}),
 		[],
 	)
 	const activateTrustedProject = useCallback((): TuiContext => {
@@ -2700,9 +2753,8 @@ function AppBody({
 	// per keypress is a cost nobody asked for. A file added mid-session is
 	// picked up by `/model` (which re-hydrates) or a restart.
 	const [userCommands, setUserCommands] = useState<readonly UserCommand[]>([])
-	/** Git-admitted file paths cached once per successful session hydration. */
+	/** The files and folders `@` offers, read again when it opens (`loadMentionFiles`). */
 	const [mentionCandidates, setMentionCandidates] = useState<readonly string[]>([])
-	const mentionLoadOwnerRef = useRef<object | null>(null)
 	/** Sub-agents and tool-server resources the `@` picker offers, and the names a sent message may use. */
 	const [mentionSources, setMentionSources] = useState<MentionSources>(NO_MENTION_SOURCES)
 	const mentionSourcesRef = useRef<MentionSources>(NO_MENTION_SOURCES)
@@ -2877,6 +2929,8 @@ function AppBody({
 	// The `!` command that is running, if any. It runs beside a reply, one at a
 	// time; Esc and Ctrl+C stop it once no reply is left to stop.
 	const shellRunRef = useRef<AbortController | null>(null)
+	/** The `!` command `shellRunRef` stops, for what an exit says it would end. */
+	const shellCommandRef = useRef('')
 	const shellFromRef = useRef<{ owner: SessionId | undefined; generation: number } | null>(null)
 	const habitsSaidRef = useRef(new Set<string>())
 	/** Whether the message box has a use for Esc of its own: a menu, a history search, shell mode. */
@@ -3355,6 +3409,9 @@ function AppBody({
 	const slashWhileReplyRef = useRef(false)
 	/** What was queued behind a command that waited for the reply, while that command starts. */
 	const resumeOpeningRef = useRef(false)
+	const resumeSwitchingRef = useRef(false)
+	/** A launch that asked for the picker: its message is for the conversation chosen there. */
+	const launchAwaitsChoiceRef = useRef(initialCtx.openResumePicker !== undefined)
 	const queuedBehindCommandRef = useRef<ReturnType<typeof roundQueue.items> | null>(null)
 	const retireAtTurnEndRef = useRef<ChoicePickerState | null>(null)
 	const setChoicePicker = useCallback((next: ChoicePickerState | null) => {
@@ -4112,6 +4169,25 @@ function AppBody({
 	/** Revokes automatic first-run construction when this App no longer exists. */
 	const [appLifetime] = useState(() => new AbortController())
 	useEffect(() => () => appLifetime.abort(new Error('The Namzu TUI was closed.')), [appLifetime])
+	// Where `@` looks, and the last time it looked: the list is read again when `@` opens.
+	const mentionRootRef = useRef<{ cwd: string; respectGitignore: boolean } | null>(null)
+	const mentionLoadRef = useRef<{ at: number; done: boolean } | null>(null)
+	const loadMentionFiles = useCallback(() => {
+		const root = mentionRootRef.current
+		const last = mentionLoadRef.current
+		if (!root || (last && (!last.done || Date.now() - last.at < MENTION_LIST_FRESH_MS))) return
+		const load = { at: Date.now(), done: false }
+		mentionLoadRef.current = load
+		void listMentionableFiles(root.cwd, appLifetime.signal, {
+			respectGitignore: root.respectGitignore,
+		}).then((files) => {
+			load.done = true
+			// A later session's list supersedes this one.
+			if (!appLifetime.signal.aborted && mentionLoadRef.current === load)
+				setMentionCandidates(files)
+		})
+	}, [appLifetime])
+	const listPaths = useCallback((typed: string) => listPathEntries(ctx.cwd, typed), [ctx.cwd])
 	const cancelPendingLogin = useCallback(() => {
 		loginAbortCleanupRef.current?.()
 		loginAbortCleanupRef.current = null
@@ -4175,6 +4251,7 @@ function AppBody({
 	useEffect(() => {
 		browserControlRef.current = session?.browser
 		reviewSessionRef.current = session
+		addedFoldersRef.current = () => session?.directories?.list() ?? []
 	}, [session])
 	useEffect(() => {
 		const source = session?.subagents
@@ -4826,8 +4903,20 @@ function AppBody({
 		)
 		closeAndExit()
 	}, [closeAndExit, leaveWaitingMessages, onExitSummary])
+	/** What runs now and would end with this process. */
+	const stoppedByExit = useCallback(
+		() =>
+			workStoppedByExit({
+				jobs: session?.jobs?.() ?? [],
+				// Those of conversations left behind too: exit stops them all.
+				agents: session?.subagents?.running?.() ?? subagentsRef.current,
+				workflows: workflowRunsRef.current,
+				...(shellRunRef.current ? { shell: shellCommandRef.current } : {}),
+			}),
+		[session],
+	)
 	const exitAsking = useRef(false)
-	const exitWithSummary = useCallback(() => {
+	const leaveScreen = useCallback(() => {
 		if (!onConfirmExit) {
 			exitNow()
 			return
@@ -4841,6 +4930,41 @@ function AppBody({
 				if (leave) exitNow()
 			})
 	}, [exitNow, onConfirmExit])
+	/**
+	 * Every way the person leaves comes through here. With work still running, what would stop is
+	 * listed and they choose; with none, the screen leaves at once.
+	 */
+	const exitWithSummary = useCallback(() => {
+		if (stoppedByExit().lines.length === 0) {
+			leaveScreen()
+			return
+		}
+		// The question needs the screen: whatever covers the place it is drawn in is closed.
+		if (phaseRef.current === 'picker') setPhase('ready')
+		setJobSurface(null)
+		setAgentSurface(null)
+		setTranscriptScreen(false)
+		setSelectedChoice(0)
+		setChoicePicker({
+			kind: 'leave',
+			title: 'Still running. Exit and stop it?',
+			values: ['stop', 'stay'],
+			options: [
+				{ label: 'Exit and stop', description: 'Stop everything listed and leave Namzu' },
+				{ label: 'Stay', description: 'Go back and keep it running' },
+			],
+			leave: leaveScreen,
+		})
+		// It is a question, not a panel beside the reply: the reply's end must not close it.
+		retireAtTurnEndRef.current = null
+	}, [
+		leaveScreen,
+		setAgentSurface,
+		setChoicePicker,
+		setJobSurface,
+		setSelectedChoice,
+		stoppedByExit,
+	])
 	/**
 	 * The first Ctrl+C (with nothing to interrupt) or Ctrl+D (on an empty
 	 * composer) arms exit and says so in the footer for 800 ms; the same key
@@ -5116,6 +5240,14 @@ function AppBody({
 			repaint.current = null
 		}
 	}, [repaint, resetTranscript])
+	useEffect(() => {
+		if (!redraw) return
+		// Ink draws its whole last frame again after anything written through it.
+		redraw.current = () => writeStdout('')
+		return () => {
+			redraw.current = null
+		}
+	}, [redraw, writeStdout])
 
 	// The scroll view grows the live frame to nearly the screen height, and
 	// closing it shrinks the frame back. Either way Ink repaints the frame in
@@ -5754,6 +5886,7 @@ function AppBody({
 				...(attachments.length > 0 ? { attachments } : {}),
 				...(triggers.length > 0 ? { triggers } : {}),
 				...(pasted.length > 0 ? { pasted } : {}),
+				...(taken[0]?.words ? { words: true } : {}),
 			}
 		},
 		[replaceQueued, setQueuePause],
@@ -7734,6 +7867,12 @@ function AppBody({
 				}
 				return
 			}
+			if (picker.kind === 'leave') {
+				setSelectedChoice(0)
+				setChoicePicker(null)
+				if (value === 'stop') picker.leave()
+				return
+			}
 			if (picker.kind === 'archive-conversation') {
 				if (value === 'archive') archiveCurrentConversation()
 				return
@@ -8814,18 +8953,12 @@ function AppBody({
 				})
 			}
 			setUserCommands(withMcpSkillCommands(commands, s.mcpSkillMenu?.list() ?? []))
-			const mentionLoadOwner = {}
-			mentionLoadOwnerRef.current = mentionLoadOwner
-			void (
-				definition
-					? Promise.resolve([])
-					: listMentionableFiles(activeCtx.cwd, appLifetime.signal, {
-							respectGitignore: activeCtx.respectGitignore !== false,
-						})
-			).then((files) => {
-				if (!appLifetime.signal.aborted && mentionLoadOwnerRef.current === mentionLoadOwner)
-					setMentionCandidates(files)
-			})
+			mentionRootRef.current = definition
+				? null
+				: { cwd: activeCtx.cwd, respectGitignore: activeCtx.respectGitignore !== false }
+			if (definition) setMentionCandidates([])
+			mentionLoadRef.current = null
+			loadMentionFiles()
 			if (examplePrompts)
 				void frequentlyModifiedFile(activeCtx.cwd, appLifetime.signal).then((file) => {
 					if (!appLifetime.signal.aborted) setExampleFile(file)
@@ -10170,16 +10303,20 @@ function AppBody({
 			}
 			if (ctx.strictMcpConfig || ctx.palId) return current
 			try {
-				const waiting = pendingProjectMcpServers({ cwd: ctx.cwd }).pending.filter(
-					(name) => !Object.hasOwn(ctx.mcpServers ?? {}, name),
-				)
 				const held = new Set([...current.connected, ...current.failed].map((item) => item.name))
 				const profile = ctx.configDebug?.selectedProfile?.name
-				const off = [
-					...(loadConfigWithProvenance({ cwd: ctx.cwd, ...(profile ? { profile } : {}) })
-						.toolServers?.off ?? []),
-					...(session.pluginServersOff?.() ?? []),
-				].filter((name) => !held.has(name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name))
+				const { toolServers } = loadConfigWithProvenance({
+					cwd: ctx.cwd,
+					...(profile ? { profile } : {}),
+				})
+				// Only the command line's own servers stand over a project's waiting one of the name.
+				const waiting = pendingProjectMcpServers({ cwd: ctx.cwd }).pending.filter(
+					(name) =>
+						waitsForApproval(toolServers, name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name),
+				)
+				const off = [...(toolServers?.off ?? []), ...(session.pluginServersOff?.() ?? [])].filter(
+					(name) => !held.has(name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name),
+				)
 				return { ...current, waiting, off }
 			} catch {
 				// The configuration loader reports unreadable project files.
@@ -11110,6 +11247,7 @@ function AppBody({
 				? { triggers: held.prompt.triggers }
 				: {}),
 			...(held.prompt.pasted ? { pasted: held.prompt.pasted } : {}),
+			...(held.prompt.words ? { words: true } : {}),
 		})
 	}, [])
 	/**
@@ -11237,7 +11375,7 @@ function AppBody({
 	 * addressed it to. The screen should not accept input for a conversation that
 	 * is not decided yet, and a read is usually too fast to see.
 	 */
-	const resumeConversation = useCallback(
+	const switchConversation = useCallback(
 		async (conv: RecentConversation) => {
 			const sessions = sessionsRef.current
 			const scope = scopeRef.current
@@ -11287,6 +11425,7 @@ function AppBody({
 				return
 			}
 			resumeCommittedRef.current = false
+			launchAwaitsChoiceRef.current = false
 			setPhase('ready')
 			const restored = projectConversation(msgs, nextId, [], {
 				trail: trailFromRecords(journalOf(msgs)),
@@ -11477,6 +11616,19 @@ function AppBody({
 			wakeGoalDriver,
 			pushSystem,
 		],
+	)
+	/** While a switch is under way nothing held for the chosen conversation is sent. */
+	const resumeConversation = useCallback(
+		async (conv: RecentConversation) => {
+			resumeSwitchingRef.current = true
+			try {
+				await switchConversation(conv)
+			} finally {
+				resumeSwitchingRef.current = false
+				setQueueSettleVersion((version) => version + 1)
+			}
+		},
+		[switchConversation],
 	)
 	openConversationRef.current = resumeConversation
 
@@ -13537,7 +13689,7 @@ function AppBody({
 			cwd: ctx.cwd,
 			profile: ctx.configDebug?.selectedProfile?.name,
 			ask: askQuestion,
-			isShadowed: (name) => Object.hasOwn(ctx.mcpServers ?? {}, name),
+			isShadowed: (name) => Object.hasOwn(ctx.launchMcpServers ?? {}, name),
 			asked: entriesAskedRef.current,
 			canAsk: () =>
 				stateRef.current === 'idle' &&
@@ -13552,7 +13704,7 @@ function AppBody({
 		askQuestion,
 		ctx.cwd,
 		ctx.configDebug?.selectedProfile?.name,
-		ctx.mcpServers,
+		ctx.launchMcpServers,
 		ctx.palId,
 		ctx.strictMcpConfig,
 		phase,
@@ -14772,7 +14924,7 @@ function AppBody({
 				wakeBudgetRef.current.reset()
 			}
 			let text = promptText
-			const attachments = prompt.kind === 'human' ? prompt.attachments : undefined
+			let attachments = prompt.kind === 'human' ? prompt.attachments : undefined
 			const goalRound = prompt.kind === 'goal' ? prompt.goalRound : undefined
 			if (
 				prompt.kind === 'goal' &&
@@ -14894,7 +15046,7 @@ function AppBody({
 					? { sendText: text, attached: [], inlined: prompt.mcpContext }
 					: prompt.kind === 'human' && !shellRecord && !planHandover
 						? expandMentionsAround(text, prompt.pasted, (clean) =>
-								expandFileMentions(clean, ctx.cwd, undefined, named.known),
+								expandFileMentions(clean, ctx.cwd, undefined, named.known, mentionAccess(prompt)),
 							)
 						: { sendText: text, attached: [] as readonly string[] }
 			// Resources a tool server publishes are read here, where waiting is
@@ -14913,6 +15065,16 @@ function AppBody({
 								) ?? Promise.resolve(null),
 						)
 					: filesExpanded
+			// Pictures and PDFs named with `@` go with the message itself. The prompt keeps
+			// only what was in the box, so taking it back does not attach them twice.
+			const mentioned = filesExpanded.media
+				? await loadMentionedMedia(ctx.cwd, filesExpanded.media, imageReadPolicy)
+				: undefined
+			if (mentioned) {
+				const held = new Set(attachments?.map((file) => ('data' in file ? file.data : '')))
+				const added = mentioned.attachments.filter((file) => 'data' in file && !held.has(file.data))
+				if (added.length > 0) attachments = [...(attachments ?? []), ...added]
+			}
 			if (conversationGenRef.current !== mcpGeneration || appLifetime.signal.aborted) return
 			const { sendText, attached, inlined } = expanded
 			const historyBeforeTurn = modelHistoryRef.current
@@ -15071,6 +15233,8 @@ function AppBody({
 					steered: false,
 				})
 				if (tagLine) userEchoTagId = pushSystem('notice', tagLine)
+				for (const note of [...(filesExpanded.notes ?? []), ...(mentioned?.notes ?? [])])
+					pushSystem('warning', note)
 				for (const id of requestedTriggers) {
 					const reason = triggerUnavailable(id, triggerContext)
 					if (reason) pushSystem('notice', notAppliedLine([triggerDefinition(id).label], reason))
@@ -15844,6 +16008,7 @@ function AppBody({
 								...(prompt.attachments ? { attachments: [...prompt.attachments] } : {}),
 								...(prompt.triggers ? { triggers: prompt.triggers } : {}),
 								...(prompt.pasted ? { pasted: prompt.pasted } : {}),
+								...(prompt.words ? { words: true } : {}),
 							})
 							pushSystem('notice', 'Your message was not sent. It is back in the box.')
 						} else pushSystem('notice', 'Your message was not sent. Up brings it back.')
@@ -17325,6 +17490,9 @@ function AppBody({
 				pushMessage('system', text)
 				return
 			}
+			// The launch's message is words, never a command, sent by itself or from the box.
+			const words =
+				meta.source === 'launch-message' || (meta.source === 'composer' && meta.words === true)
 			// An agent is on screen: what is typed goes to it, not to the conversation.
 			const viewedId = viewingAgentRef.current
 			if (
@@ -17340,14 +17508,10 @@ function AppBody({
 					const kept = meta.source === 'keybinding' ? (meta.draft ?? { text: '' }) : undefined
 					setComposerDraft({
 						token: composerDraftTokenRef.current,
-						text: kept ? kept.text : value,
-						...(kept
-							? kept.attachments?.length
-								? { attachments: [...kept.attachments] }
-								: {}
-							: attachments && attachments.length > 0
-								? { attachments: [...attachments] }
-								: {}),
+						...(kept ?? {
+							...boxLine(value, meta),
+							...(attachments && attachments.length > 0 ? { attachments: [...attachments] } : {}),
+						}),
 					})
 				}
 				const text = value.trim()
@@ -17356,7 +17520,7 @@ function AppBody({
 				// `/model` is refused. Other `/` text is for the agent.
 				const confirmed = mainCommandConfirmedRef.current === value
 				if (confirmed) mainCommandConfirmedRef.current = null
-				const parsed = confirmed ? null : parseSlash(text)
+				const parsed = confirmed || words ? null : parseSlash(text)
 				const builtin = parsed
 					? resolveSlashCommand(parsed.name, hostCommands, userCommands).builtin
 					: undefined
@@ -17399,7 +17563,7 @@ function AppBody({
 				setViewNotice(undefined)
 			}
 			// A temporary question must bypass the persistent prompt history.
-			if (meta.source !== 'model-loop' && meta.source !== 'launch-message') {
+			if (meta.source !== 'model-loop' && !words) {
 				const parsed = parseSlash(value)
 				if (parsed?.name === 'btw' && hostCommands.some((command) => command.name === 'btw')) {
 					if (attachments?.length) {
@@ -17414,8 +17578,14 @@ function AppBody({
 			const literal = meta.source === 'composer' && meta.literal === true
 			/** Up brings this line back, never as a command when it was sent as words. */
 			const rememberSent = (): void => {
-				const line = literal ? proseHistoryLine(value) : value
-				const shift = line.length - value.length
+				// What was piped in is not a line to bring back with Up; what was typed with it is.
+				const typed =
+					words && 'pasted' in meta && meta.pasted?.length
+						? value.slice(0, meta.pasted[0]?.start).trim()
+						: value
+				if (!typed) return
+				const line = literal || words ? proseHistoryLine(typed) : typed
+				const shift = line.length - typed.length
 				setHistory((prev) => [...prev, line])
 				// Only what the person sent from the box is kept across conversations.
 				if (meta.source === 'composer')
@@ -17447,9 +17617,9 @@ function AppBody({
 				!parkedForPerson.spentAllowance &&
 				meta.source === 'composer' &&
 				!attachments?.length &&
-				parseSlash(value) === null &&
-				// A `!` line is the operator acting directly, not an answer.
-				(literal || shellEscapeCommand(value) === null) &&
+				// A command, or a `!` line, is the operator acting directly, not an answer.
+				(words ||
+					(parseSlash(value) === null && (literal || shellEscapeCommand(value) === null))) &&
 				phase === 'ready' &&
 				state === 'idle' &&
 				!abortRef.current
@@ -17472,7 +17642,7 @@ function AppBody({
 				}
 			}
 			// The operator moved on; a parked turn is still there for /resume.
-			if (!(handoffParkRef.current && parseSlash(value) !== null)) setHandoffPark(null)
+			if (!(handoffParkRef.current && !words && parseSlash(value) !== null)) setHandoffPark(null)
 			autoResumeAttemptRef.current = 0
 			signInAutoResumesRef.current = 0
 			selfMendingPauseRowRef.current.forget()
@@ -17490,7 +17660,7 @@ function AppBody({
 			// after one review of its creation — so its text must not reach the
 			// host-side meanings of `/` or `!`: `!` runs on the host outside the
 			// sandbox with no review. It is sent as the prompt it looks like.
-			const operatorText = meta.source !== 'model-loop' && meta.source !== 'launch-message'
+			const operatorText = meta.source !== 'model-loop' && !words
 			const selectionIntent =
 				operatorText && !attachments?.length ? parseModelSelectionIntent(value) : undefined
 			if (selectionIntent) {
@@ -17545,6 +17715,7 @@ function AppBody({
 				const generation = conversationGenRef.current
 				const startedIn = scopeRef.current?.sessionId
 				shellRunRef.current = stopper
+				shellCommandRef.current = escaped
 				shellFromRef.current = { owner: startedIn, generation }
 				setShellRunning(true)
 				setShellLive(shellRunningView(escaped, '', 0))
@@ -17557,6 +17728,7 @@ function AppBody({
 				const ran = runShellEscape(escaped, {
 					cwd: ctx.cwd,
 					signal: stopper.signal,
+					...(personShell ? { personShell } : {}),
 					onOutput: (output, lineBreaks) => {
 						latest = { output, lineBreaks }
 						paint ??= setTimeout(() => {
@@ -18144,9 +18316,8 @@ function AppBody({
 							return
 						}
 						// Only threads: a teammate that is not a thread is neither listed nor stopped here.
-						const controller = threadsControllerFor(project.id)
 						const views =
-							controller?.list() ??
+							threadsControllerFor(project.id)?.list() ??
 							savedThreadViews(fileThreadStore(threadsFileFor(ctx.cwd)).load(), project.id)
 						if (asked.kind === 'threads') {
 							pushMessage('system', overviewThreadLines(views).join('\n'))
@@ -18161,21 +18332,38 @@ function AppBody({
 							)
 							return
 						}
-						if (!controller) {
-							pushMessage(
-								'system',
-								`${thread.name} is not running in this conversation. Ask the Overview to carry on with it.`,
-							)
-							return
-						}
-						void controller[asked.kind](thread.name).then((answer) =>
+						const generation = conversationGenRef.current
+						void (async () => {
+							// After a restart nothing has opened the saved threads yet.
+							await session
+								?.openThreads?.({
+									permissionMode: permissionModeRef.current,
+									currentPermissionMode: () => permissionModeRef.current,
+									onPermission: async (request) => {
+										if (conversationGenRef.current !== generation)
+											return { kind: 'reject', feedback: 'The owning conversation changed.' }
+										const decision = await onPermission(request)
+										if (!abortRef.current && !permissionResolveRef.current) setState('idle')
+										return decision
+									},
+								})
+								.catch(() => false)
+							const controller = threadsControllerFor(project.id)
+							if (!controller) {
+								pushMessage(
+									'system',
+									`${thread.name} is not running in this conversation. Ask the Overview to carry on with it.`,
+								)
+								return
+							}
+							const answer = await controller[asked.kind](thread.name)
 							pushMessage(
 								'system',
 								answer.ok
 									? `${thread.name}: ${{ stop: 'stopped', pause: 'paused', resume: 'carrying on', restart: 'starting over' }[asked.kind]}.`
 									: answer.error,
-							),
-						)
+							)
+						})()
 						return
 					}
 					case 'tasks': {
@@ -18532,7 +18720,10 @@ function AppBody({
 								},
 								{
 									label: 'Yes, archive and exit',
-									description: 'Make this conversation read-only and leave Namzu',
+									description:
+										stoppedByExit().lines.length > 0
+											? 'Make this conversation read-only, stop what is listed and leave Namzu'
+											: 'Make this conversation read-only and leave Namzu',
 								},
 							],
 						})
@@ -19927,9 +20118,11 @@ function AppBody({
 			// The pasted stretches are the composer's, and only while the text going
 			// to the model is exactly what it held: a command that rewrote it has
 			// moved every offset.
+			const pasted =
+				meta.source === 'composer' || meta.source === 'launch-message' ? meta.pasted : undefined
 			const pastedSpans =
-				meta.source === 'composer' && !skillFlow && outgoing === value && meta.pasted?.length
-					? meta.pasted.map((range) => ({ ...range, nonce: newPasteNonce(value) }))
+				!skillFlow && outgoing === value && pasted?.length
+					? pasted.map((range) => ({ ...range, nonce: newPasteNonce(value) }))
 					: undefined
 			const wasHeldByInterrupt = roundQueueRef.current.pause()?.source === 'operator-interrupt'
 			if (mode === 'submit') advanceQueueContinuation()
@@ -19944,6 +20137,13 @@ function AppBody({
 				...(skillFlow ? { skillFlow: true as const } : {}),
 				...(armedTriggers.length > 0 && !skillFlow ? { triggers: armedTriggers } : {}),
 				...(pastedSpans ? { pasted: pastedSpans } : {}),
+				...(words ? { words: true as const } : {}),
+				...(meta.source === 'composer' && !skillFlow && outgoing === value
+					? {
+							typed: true as const,
+							...(meta.notTyped ? { notTyped: meta.notTyped } : {}),
+						}
+					: {}),
 				...(fromLoop ? { automatic: true as const } : {}),
 			}
 			// `/skills save` and `/skills new` are turns of their own: steered into
@@ -19957,9 +20157,17 @@ function AppBody({
 				const inbox = activeTurnInboxRef.current
 				if (inbox) {
 					const expanded = expandMentionsAround(outgoing, pastedSpans, (text) =>
-						expandFileMentions(text, ctx.cwd, undefined, mentionSourcesRef.current.known),
+						expandFileMentions(
+							text,
+							ctx.cwd,
+							undefined,
+							mentionSourcesRef.current.known,
+							mentionAccess(prompt),
+						),
 					)
+					// A named picture or PDF is read when a turn starts, so this message waits for one.
 					if (
+						!expanded.media &&
 						inbox.accept({
 							prompt,
 							message: createUserMessage(expanded.sendText, prompt.attachments),
@@ -19968,6 +20176,7 @@ function AppBody({
 						})
 					) {
 						bindSteeredTriggers(armedTriggers)
+						for (const note of expanded.notes ?? []) pushSystem('warning', note)
 						// A command still running would hold the message until it ends:
 						// it moves to the background so the message reaches the model now.
 						const before = new Set((session?.jobs?.() ?? []).map((job) => job.id))
@@ -20361,7 +20570,8 @@ function AppBody({
 	}, [phase, state, permission, textPrompt, doResume])
 	// `--message`: the launch's first message, sent once the session can take it. The ref is
 	// spent before the call, so neither a re-render, a resume nor a reload can send it twice.
-	const launchMessageRef = useRef(initialCtx.launchSettings?.message)
+	const launchMessageRef = useRef(launchMessageOf(initialCtx.launchSettings))
+	// biome-ignore lint/correctness/useExhaustiveDependencies: queueSettleVersion runs this again when a resume has settled.
 	useEffect(() => {
 		const message = launchMessageRef.current
 		if (message === undefined) return
@@ -20371,12 +20581,37 @@ function AppBody({
 			!session?.hasProvider ||
 			permission !== null ||
 			textPrompt !== null ||
-			choicePicker !== null
+			choicePicker !== null ||
+			launchResumePickerRef.current !== undefined ||
+			resumeOpeningRef.current ||
+			resumeSwitchingRef.current
 		)
 			return
 		launchMessageRef.current = undefined
-		handleSubmit(message.trim(), undefined, 'submit', {
+		// The picker was left without a conversation, or the piped input the message is about
+		// never arrived: the message, which may be all there is of it, waits in the box.
+		const late = initialCtx.launchSettings?.pipedLate === true
+		if (launchAwaitsChoiceRef.current || late) {
+			launchAwaitsChoiceRef.current = false
+			composerDraftTokenRef.current += 1
+			setComposerDraft({
+				token: composerDraftTokenRef.current,
+				ahead: true,
+				words: true,
+				text: message.text,
+				...(message.pasted ? { pasted: message.pasted } : {}),
+			})
+			pushMessage(
+				'system',
+				late
+					? 'The piped input did not arrive in time, so your launch message is in the box, not sent. Press Enter to send it without the input, or run the command again.'
+					: 'No conversation was chosen, so your launch message is in the box, not sent. Press Enter to send it here.',
+			)
+			return
+		}
+		handleSubmit(message.text, undefined, 'submit', {
 			source: 'launch-message',
+			...(message.pasted ? { pasted: message.pasted } : {}),
 		})
 	}, [phase, state, session, permission, textPrompt, choicePicker, handleSubmit])
 	// `--name`: names the conversation once the composer is ready, the way `/rename` does, so the
@@ -23137,14 +23372,10 @@ function AppBody({
 	const noticeIsImmediate = currentNotice?.priority === 'immediate'
 	// A notice that is urgent or an error holds the footer; the update line waits.
 	const noticeIsCritical = noticeHoldsFooter(currentNotice, boxOwnsKeys)
-	// Leaving ends the background agents still going: the reminder says how many.
-	const endingAgents = exitHint ? stoppableBackgroundAgents(subagents).length : 0
+	// Leaving stops what still runs: the reminder says how much, and the list comes next.
+	const stillRunning = exitHint ? stoppedByExit().summary : undefined
 	const statusHint = exitHint
-		? `Press ${exitHint} again to exit${
-				endingAgents > 0
-					? ` · ends ${endingAgents} background agent${endingAgents === 1 ? '' : 's'}`
-					: ''
-			}`
+		? `Press ${exitHint} again to exit${stillRunning ? ` · ${stillRunning} still running` : ''}`
 		: noticeIsImmediate
 			? undefined
 			: conversationMutation === 'fork'
@@ -23771,6 +24002,10 @@ function AppBody({
 										{...(choicePicker.kind === 'peers-network' && choicePicker.body
 											? { body: choicePicker.body }
 											: {})}
+										{...(choicePicker.kind === 'leave' ||
+										choicePicker.kind === 'archive-conversation'
+											? { body: stoppedByExit().lines }
+											: {})}
 										{...(choicePicker.kind === 'account' ? { hints: ACCOUNT_PICKER_HINTS } : {})}
 										options={filterChoiceOptions(choicePicker.options, choiceQuery)}
 										describeSelected={choicePicker.kind === 'peers-network'}
@@ -24048,6 +24283,8 @@ function AppBody({
 											description: command.unavailable?.(slashCtx) ?? command.description,
 										}))}
 										mentionCandidates={mentionCandidates}
+										onMentionOpen={loadMentionFiles}
+										{...(palDefinitionRef.current ? {} : { listPaths })}
 										mentionExtras={mentionSources.extras}
 										history={composerHistory}
 										{...(composerTriggers ? { triggers: composerTriggers } : {})}

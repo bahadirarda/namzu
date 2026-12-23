@@ -15,7 +15,7 @@ import { preloadDriver } from '../integrations/providers/register.js'
 import { holdSessionCheckout } from '../integrations/worktrees/managed.js'
 import { startupMark } from '../startup-record.js'
 import { type TerminationSignal, handleTerminationSignals } from '../termination.js'
-import { mouseOn, resolveMouseMode, writeLaunchMouseReset } from '../workspaces/mouse.js'
+import { MOUSE_OFF, mouseOn, resolveMouseMode, writeLaunchMouseReset } from '../workspaces/mouse.js'
 import { type AgentsFocus, hostedByHost, workspacesSignal } from '../workspaces/signal.js'
 import { App } from './App.js'
 import { openConsoleInput } from './console-input.js'
@@ -48,6 +48,8 @@ import {
 import { installPasteMarkerGuard } from './paste-marker-guard.js'
 import { createPointerRegions } from './pointer/regions.js'
 import { liveRenderOption } from './render-mode.js'
+import { createPersonShell, removePersonShellSnapshot } from './shell-snapshot.js'
+import { createSuspend, installSuspendKey } from './suspend.js'
 import { terminalFocus } from './terminal-focus.js'
 import { installTerminalReplyFilter } from './terminal-reply-filter.js'
 import { applyLaunchTheme } from './theme-launch.js'
@@ -194,6 +196,8 @@ export async function launchTui(
 	} = {
 		current: null,
 	}
+	/** The loaded workspaces screen, for Ctrl+Z, which cannot wait for a promise. */
+	let loadedWorkspaces: import('./zoom/entry.js').WorkspacesEntry | undefined
 	const workspacesEntry = (): Promise<import('./zoom/entry.js').WorkspacesEntry> => {
 		workspaces.current ??= import('./zoom/entry.js').then((m) =>
 			m.createWorkspacesEntry({
@@ -221,6 +225,9 @@ export async function launchTui(
 					: {}),
 			}),
 		)
+		void workspaces.current.then((entry) => {
+			loadedWorkspaces = entry
+		})
 		return workspaces.current
 	}
 	const onOpenWorkspaces: ((focus?: AgentsFocus) => Promise<boolean>) | undefined = hosted
@@ -325,6 +332,9 @@ export async function launchTui(
 	// back when it unmounts; the release after the run below covers a run that never mounted it.
 	const rawInput = inputStream as NodeJS.ReadStream
 	let heldRaw = false
+	// The App fills this with Ink's own redraw of its last frame, for coming back from Ctrl+Z.
+	const redraw: { current: (() => void) | null } = { current: null }
+	const personShell = createPersonShell()
 	if (rawInput.isTTY === true && typeof rawInput.setRawMode === 'function') {
 		try {
 			rawInput.setRawMode(true)
@@ -341,6 +351,8 @@ export async function launchTui(
 			},
 			terminationExit,
 			repaint,
+			redraw,
+			personShell,
 			...(fullscreenHost ? { fullscreen: fullscreenHost } : {}),
 			...(paint ? { paintsLiveRegion: true } : {}),
 			...(onOpenWorkspaces ? { onOpenWorkspaces } : {}),
@@ -393,6 +405,83 @@ export async function launchTui(
 					{ hover: true, bypass: () => proxy?.mode === 'zoomed' },
 				)
 			: undefined
+	// Ctrl+Z (see `suspend.ts`). Where there is a proxy there is a shell's terminal to hand back: not
+	// on Windows, and not in a session the workspaces host runs, which has no shell to return to.
+	let rawBeforeSuspend = false
+	// What takes the workspaces screen back, while Ctrl+Z was pressed with it up.
+	let takeScreenBack: (() => void) | null = null
+	// The one writer of the hand-over to the shell and back: the control sequences and the line
+	// said in between.
+	const toTerminal = (text: string): void => {
+		process.stdout.write(text)
+	}
+	const setRaw = (mode: boolean): void => {
+		try {
+			rawInput.setRawMode(mode)
+		} catch {
+			// The terminal is gone.
+		}
+	}
+	const stopSuspendKey =
+		proxy === null
+			? undefined
+			: installSuspendKey(
+					inputStream,
+					createSuspend({
+						leave: () => {
+							rawBeforeSuspend = rawInput.isRaw
+							// The keyboard flags belong to the screen Ink pushed them on: the alternate one
+							// in fullscreen, the main one otherwise.
+							const popKeys = proxy.keyboardFlags === null ? '' : '\u001b[<u'
+							if (proxy.mode === 'zoomed' && loadedWorkspaces) {
+								if (fullscreen) toTerminal(popKeys)
+								takeScreenBack = loadedWorkspaces.suspendScreen()
+								if (!fullscreen) toTerminal(popKeys)
+								if (rawBeforeSuspend) setRaw(false)
+								return
+							}
+							paint?.suspend()
+							toTerminal(
+								`${fullscreen && mouseMode !== 'off' ? MOUSE_OFF : ''}${
+									proxy.bracketedPaste ? '\u001b[?2004l' : ''
+								}${popKeys}${fullscreen ? '\u001b[?1049l' : ''}\u001b[?25h`,
+							)
+							if (rawBeforeSuspend) setRaw(false)
+						},
+						say: (line) => toTerminal(`${line}\n`),
+						enter: () => {
+							// Continued in the background, this stops the process again until `fg`.
+							if (rawBeforeSuspend) setRaw(true)
+							if (takeScreenBack) {
+								toTerminal(
+									`${fullscreen ? '\u001b[?1049h' : ''}${
+										proxy.keyboardFlags === null ? '' : `\u001b[>${proxy.keyboardFlags}u`
+									}`,
+								)
+								// The window may have been resized while away.
+								process.kill(process.pid, 'SIGWINCH')
+								takeScreenBack()
+								takeScreenBack = null
+								return
+							}
+							toTerminal(
+								`${fullscreen ? '\u001b[?1049h\u001b[2J\u001b[H' : ''}${
+									proxy.keyboardFlags === null ? '' : `\u001b[>${proxy.keyboardFlags}u`
+								}${proxy.bracketedPaste ? '\u001b[?2004h' : ''}${
+									fullscreen && mouseMode !== 'off'
+										? mouseOn(selectable ? 'full' : 'scroll', selectable)
+										: ''
+								}${proxy.cursorHidden ? '\u001b[?25l' : ''}`,
+							)
+							// The window may have been resized while away.
+							process.kill(process.pid, 'SIGWINCH')
+							if (paint) return paint.resume()
+							// Ink erases its last frame before drawing it again: give it blank rows to erase.
+							if (!fullscreen) toTerminal('\n'.repeat(process.stdout.rows ?? 24))
+							redraw.current?.()
+						},
+					}),
+				)
 	const panicReset = fullscreen ? () => process.stdout.write(FULLSCREEN_PANIC_RESET) : undefined
 	if (panicReset) process.on('exit', panicReset)
 	// Everything that was switched on for this screen is switched off, once, whichever way out ran
@@ -413,6 +502,8 @@ export async function launchTui(
 			}
 		}
 		stopSizeWatch?.()
+		stopSuspendKey?.()
+		removePersonShellSnapshot()
 		stopEnterSplit()
 		stopFocusReporting()
 		stopWheel?.()

@@ -7,7 +7,12 @@ import {
 	folderEntryTitle,
 	readFolderEntries,
 } from '../../config/folder-entries.js'
-import { loadConfig, pendingProjectMcpServers } from '../../config/load.js'
+import {
+	loadConfig,
+	loadConfigWithProvenance,
+	pendingProjectMcpServers,
+	waitsForApproval,
+} from '../../config/load.js'
 import { folderConfigFiles } from '../../config/project-files.js'
 import type { QuestionFn } from '../../tui/agent.js'
 import { scriptText } from '../../tui/terminal-display.js'
@@ -167,7 +172,7 @@ export function projectMcpReview(options: ProjectMcpReviewOptions) {
 					: [{ name, spec, fingerprint }]
 			})
 			if (entries.length === 0) return
-			const config = loadConfig({ cwd, profile })
+			const { config, toolServers } = loadConfigWithProvenance({ cwd, profile })
 			if (customisationLocked('servers')) return
 			for (const { name, spec, fingerprint } of entries) {
 				if (!options.canAsk() || lifetime.signal.aborted) return
@@ -182,7 +187,7 @@ export function projectMcpReview(options: ProjectMcpReviewOptions) {
 					}
 					continue
 				}
-				if (Object.hasOwn(config.mcpServers ?? {}, name) || options.isShadowed?.(name)) continue
+				if (!waitsForApproval(toolServers, name) || options.isShadowed?.(name)) continue
 				// A server the person switched off is not asked about; its row still offers the approval.
 				if (readMcpSwitches(home).isOff({ origin: 'project-file', folder: cwd }, name)) continue
 				const command = spec.command

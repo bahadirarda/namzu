@@ -278,7 +278,7 @@ export type ConnectorStatus =
 	| { kind: 'setup'; reason?: string }
 	| { kind: 'idle' }
 	| { kind: 'off' }
-	/** One of the person's own that this project's own table replaces. */
+	/** One of the person's own that is not in this project's list. */
 	| { kind: 'unused' }
 
 export interface ConnectorRowModel {
@@ -341,12 +341,25 @@ export function addedConnectorNotice(name: string, view: McpServersView | undefi
 		return `Added ${name}. Your ${profile} profile’s connectors replace yours, so it isn’t used.`
 	return listed
 		? `Added ${name}. This project has its own connector of that name, so yours isn’t used here.`
-		: `Added ${name}. This project’s own connectors replace yours, so it isn’t used here.`
+		: `Added ${name}. It isn’t used in this project.`
+}
+
+/**
+ * The definition each name's row stands for, which its switch and menu act on. A project's server
+ * may wait beside the person's own of that name, which is used meanwhile; the row then asks for the
+ * approval.
+ */
+export function shownServers(view: McpServersView | undefined): ReadonlyMap<string, McpServerView> {
+	const shown = new Map<string, McpServerView>()
+	for (const server of view?.servers ?? [])
+		if (!shown.has(server.name) || (server.state === 'waiting' && !server.off))
+			shown.set(server.name, server)
+	return shown
 }
 
 /**
  * The table's rows: the open project's servers, then those of the person's own it does not use
- * (a project's own table replaces theirs), so each can still be changed or removed.
+ * (a profile's or the organization's list leaves theirs out), so each can still be changed or removed.
  */
 export function connectorRows(
 	view: McpServersView | undefined,
@@ -364,9 +377,9 @@ export function connectorRows(
 	})
 	// A project whose settings could not be read says nothing about what it uses.
 	if (!view || (view.error && view.servers.length === 0)) return mine
-	const listed = new Set(view.servers.map((server) => server.name))
+	const listed = shownServers(view)
 	return [
-		...view.servers.map(connectorRow),
+		...[...listed.values()].map(connectorRow),
 		...mine
 			.filter((row) => !listed.has(row.name))
 			.map(

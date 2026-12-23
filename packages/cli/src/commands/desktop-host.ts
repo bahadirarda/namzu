@@ -113,7 +113,12 @@ import { StateFileUnreadableError } from '../integrations/state/state-file.js'
 import { createSavedAgentHistory } from '../integrations/subagents/saved-agents.js'
 import { THREAD_ONLY_PREFIX } from '../integrations/threads/controller.js'
 import { linkedThreadSession } from '../integrations/threads/link.js'
-import { carriedWords, typedWords } from '../integrations/threads/person.js'
+import {
+	AFRESH_NOTICE,
+	STARTED_AFRESH,
+	carriedWords,
+	typedWords,
+} from '../integrations/threads/person.js'
 import { threadTaskOf } from '../integrations/threads/prompt.js'
 import {
 	isTrusted,
@@ -4141,6 +4146,13 @@ export function createDesktopHostExtensions(
 				// A closed thread the person wrote to carries their words in its brief: they are sent
 				// apart and shown under the task. No row is added to the list, whose messages the
 				// saved work hangs on.
+				// A thread that could not go on in its earlier conversation says so where it is read.
+				if (whole?.includes(STARTED_AFRESH))
+					display.unshift({
+						role: 'assistant',
+						text: AFRESH_NOTICE,
+						messageId: 'thread-afresh' as MessageId,
+					})
 				const carried = whole === undefined ? undefined : carriedWords(whole)
 				const threadTask = (carried?.task ?? whole)?.slice(0, 16_000)
 				const threadWords = carried?.words.slice(0, 4_000)

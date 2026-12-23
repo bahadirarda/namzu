@@ -29,6 +29,8 @@ export interface TerminalProxy {
 	readonly cursorHidden: boolean
 	/** Whether the last bracketed-paste sequence Ink wrote turned the mode on. */
 	readonly bracketedPaste: boolean
+	/** The kitty keyboard flags Ink last pushed and has not popped, or null. */
+	readonly keyboardFlags: string | null
 	/** Switch output to `output`; Ink is told the new size with a `resize`. */
 	enterZoomed(output: ZoomedOutput, onKey: (chunk: string) => string | null): void
 	/** Switch back to the real terminal; Ink is told the real size with a `resize`. */
@@ -46,6 +48,8 @@ const SHOW = '\u001b[?25h'
 const PASTE_ON = '\u001b[?2004h'
 const PASTE_OFF = '\u001b[?2004l'
 const RESIZE = 'resize'
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the sequence starts with the ESC byte
+const KEYBOARD = /\u001b\[(?:>(\d*)u|<\d*u)/gu
 
 export function createTerminalProxy(
 	realOut: NodeJS.WriteStream,
@@ -58,6 +62,7 @@ export function createTerminalProxy(
 	let announced = false
 	let cursorHidden = false
 	let bracketedPaste = false
+	let keyboardFlags: string | null = null
 	const resizes = new EventEmitter()
 	let subscribed = false
 
@@ -73,6 +78,7 @@ export function createTerminalProxy(
 			const off = chunk.lastIndexOf(PASTE_OFF)
 			if (on !== off) bracketedPaste = on > off
 		}
+		for (const match of chunk.matchAll(KEYBOARD)) keyboardFlags = match[1] ?? null
 	}
 
 	const subscribe = (): void => {
@@ -160,6 +166,9 @@ export function createTerminalProxy(
 		},
 		get bracketedPaste() {
 			return bracketedPaste
+		},
+		get keyboardFlags() {
+			return keyboardFlags
 		},
 		enterZoomed(output, onKey) {
 			zoomed = output

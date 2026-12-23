@@ -560,7 +560,7 @@ export function McpServersRows({
 	// A broken settings file is said once, and this list waits for it.
 	const fileBroken = isSettingsFileError(servers.error) || isSettingsFileError(servers.view?.error)
 	const rows = picked(servers.view?.servers ?? []).map(mcpServerRowView)
-	// The person's own entry of this name, where the project's table replaces it.
+	// The person's own entry of this name, where another definition is used instead of it.
 	// A project whose settings could not be read says nothing about what it uses.
 	const unread =
 		!servers.view || fileBroken || (!!servers.view.error && servers.view.servers.length === 0)
@@ -574,7 +574,7 @@ export function McpServersRows({
 	const fileEntry = (row: (typeof rows)[number]) =>
 		current && row.origin === 'your-config' && !row.profile
 	const replaced = mine && !rows.some(fileEntry) ? mine : undefined
-	// A profile's connectors replace the file's own, also the ones it does not name.
+	// A profile's connectors replace the files', also the ones it does not name.
 	const profile = servers.view?.servers.find((server) => server.profile)?.profile
 	return (
 		<div className="mcp-servers">
@@ -625,7 +625,7 @@ export function McpServersRows({
 				!fileBroken && <p className="settings-note">{NO_TOOL_SERVERS}.</p>}
 			{rows.map((row) => (
 				<section
-					key={row.name}
+					key={`${row.origin}:${row.name}`}
 					className="mcp-connector"
 					data-state={row.state}
 					aria-label={row.name}
@@ -640,7 +640,7 @@ export function McpServersRows({
 							</dd>
 						</div>
 						{/* One connector's own page says where it is set under its name. */}
-						{only === undefined && (
+						{(only === undefined || rows.length > 1) && (
 							<div>
 								<dt>Set in</dt>
 								<dd>{row.where}</dd>
@@ -661,7 +661,7 @@ export function McpServersRows({
 					</dl>
 					{servers.rowActions && (
 						<ConnectionActions
-							key={`${servers.rowActions.projectId}\n${row.name}`}
+							key={`${servers.rowActions.projectId}\n${row.origin}\n${row.name}`}
 							row={row}
 							bridge={servers.rowActions}
 							reload={servers.reload}
@@ -670,7 +670,7 @@ export function McpServersRows({
 					<div className="settings-config-field">
 						{servers.viewLogs && <ViewLogsButton name={row.name} open={servers.viewLogs} />}
 						{fileEntry(row) && actions(row.name)}
-						{only !== undefined && editConfig}
+						{only !== undefined && row === rows.at(-1) && editConfig}
 					</div>
 				</section>
 			))}
@@ -684,7 +684,7 @@ export function McpServersRows({
 								: rows.length === 0
 									? profile
 										? `Not used: your ${profile} profile’s connectors replace yours.`
-										: 'Not used in this project: its own connectors replace yours here.'
+										: 'Not used in this project.'
 									: profile
 										? `Your own “${replaced.name}” isn’t used: your ${profile} profile’s connectors replace yours.`
 										: `Your own “${replaced.name}” isn’t used in this project: the one above replaces it.`}
