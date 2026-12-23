@@ -8722,12 +8722,12 @@ export function App({
 	// The conversation whose held send was dropped, until it is sent or held again.
 	const [droppedHold, setDroppedHold] = useState<string>()
 	/** Everything a send would take with it, as one string. */
-	const heldSignature = () =>
+	const heldSignature = (words = draft) =>
 		JSON.stringify([
-			draft,
+			words,
 			filesInBox(attached.get(draftOwner), outgoingRef.current, draftOwner).map((file) => file.id),
 			// Whether the line runs a command, and where it goes.
-			commandDrafts.current.get(draftOwner)?.draft === draft,
+			commandDrafts.current.get(draftOwner)?.draft === words,
 			cliSurface,
 			choice.provider,
 			choice.model,
@@ -8843,7 +8843,8 @@ export function App({
 			setDroppedHold(undefined)
 			setHeldSend({
 				owner: draftOwner,
-				signature: heldSignature(),
+				// The words this press read, which the box of this render may not show yet.
+				signature: heldSignature(ownWords ? words : draft),
 				delivery,
 				running: thread.running,
 			})
@@ -9860,13 +9861,8 @@ export function App({
 					const all = new Map(found)
 					for (const ref of missing) {
 						const place = citedPlace(ref)
-						if (
-							changed.some(
-								(file) =>
-									(file.status === 'deleted' && file.path === place.path) ||
-									file.oldPath === place.path,
-							)
-						)
+						// A commit reviewed earlier may name a file the folder has lost since.
+						if (changed.some((file) => file.path === place.path || file.oldPath === place.path))
 							all.set(ref, { ref, ...place })
 					}
 					return all

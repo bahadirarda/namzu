@@ -259,7 +259,7 @@ export function ChangesReview({
 			return null
 		})
 	}, [source])
-	// biome-ignore lint/correctness/useExhaustiveDependencies: asked once per source.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: asked again when the folder may have moved, to another branch among them.
 	useEffect(() => {
 		if (!source) {
 			setProbe({ state: 'ready', repository: false, branches: null })
@@ -285,7 +285,7 @@ export function ChangesReview({
 		return () => {
 			live = false
 		}
-	}, [source])
+	}, [source, refreshToken, version])
 	const context: BaseContext = {
 		repository: probe.state === 'ready' ? probe.repository : true,
 		defaultBranch: probe.state === 'ready' ? (probe.branches?.defaultBranch ?? null) : null,

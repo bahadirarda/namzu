@@ -84,7 +84,10 @@ export function citedPlace(ref: string): { path: string; line?: number } {
 	return { path, ...(line >= 1 ? { line } : {}) }
 }
 
-/** An inline code span that reads as a file: a separator, or a name with an extension. */
+/**
+ * An inline code span that reads as a file: a separator, a name with an extension, or a name given
+ * with a line.
+ */
 export function codeRef(text: string | undefined): string | undefined {
 	if (!text || text.length > MAX_REF || /\s/.test(text) || hasControl(text)) return undefined
 	if (text.startsWith('-') || /^[a-z][a-z0-9+.-]*:\/\//i.test(text) || text.startsWith('//'))
@@ -92,6 +95,8 @@ export function codeRef(text: string | undefined): string | undefined {
 	const body = text.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, '')
 	if (!/[A-Za-z0-9]/.test(body)) return undefined
 	if (/[\\/]/.test(body)) return /[A-Za-z0-9_]\/?$|\.[A-Za-z0-9]+$/.test(body) ? text : undefined
+	// A line number says a name without an extension is a file's; the host still has to find it.
+	if (body !== text && /^[\w@.-]*[A-Za-z_][\w@-]*$/.test(body)) return text
 	return /^[\w@.-]*[A-Za-z_][\w@-]*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(body) ? text : undefined
 }
 

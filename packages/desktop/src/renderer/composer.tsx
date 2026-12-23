@@ -926,6 +926,25 @@ export function Composer({
 		setPasteNotice(PASTE_FILED_NOTICE)
 		onAddFiles([pasteAsFile(text)])
 	}
+	/** A command whose own words are the message: its name leaves the box. False for anything else. */
+	const takeCommandName = (): boolean => {
+		if (!commandsEnabled) return false
+		const line = slashLine(rows, draft)
+		const row = line && rows.find((item) => item.name === line.entry.name)
+		if (!row || !line?.argument || !('sends' in row && row.sends) || onlyText(row.name))
+			return false
+		setWalk(null)
+		// Only the name and the space after it: what is named or pasted under the words goes with them,
+		// an indented paste with its indentation.
+		const rest = draft.replace(/^\s*\/\S+\s/, '')
+		onDraftChange(rest, { kind: 'other', start: 0 })
+		setCaret(rest.length)
+		return true
+	}
+	const queueDraft = () => {
+		takeCommandName()
+		onQueue?.()
+	}
 	// Enter and the send button first ask whether the box holds a command; one runs and sends no reply.
 	const submit = () => {
 		if (commandsEnabled) {
@@ -934,18 +953,14 @@ export function Composer({
 				setPasteNotice(renamed)
 				return
 			}
+			if (takeCommandName()) {
+				onSend()
+				return
+			}
 			const line = slashLine(rows, draft)
 			const row = line && rows.find((item) => item.name === line.entry.name)
 			if (row && line && !onlyText(row.name)) {
 				setWalk(null)
-				if ('sends' in row && row.sends && line.argument) {
-					// Only the name leaves the box: what is named or pasted under the words goes with them.
-					const rest = draft.replace(/^\s*\/\S+\s*/, '')
-					onDraftChange(rest, { kind: 'other', start: 0 })
-					setCaret(rest.length)
-					onSend()
-					return
-				}
 				onDraftChange('')
 				setCaret(0)
 				runRow(row, line.argument)
@@ -1762,7 +1777,7 @@ export function Composer({
 													}
 													case 'queue':
 														event.preventDefault()
-														onQueue?.()
+														queueDraft()
 														return
 													case 'send':
 														event.preventDefault()
@@ -1832,7 +1847,7 @@ export function Composer({
 															disabled={
 																sending || draftDisabled || attachmentsStranded || !hasContent
 															}
-															onClick={onQueue}
+															onClick={queueDraft}
 														/>
 													}
 												>
