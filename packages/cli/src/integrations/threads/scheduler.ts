@@ -97,6 +97,8 @@ export interface ThreadStorePort {
 	save(entries: readonly ThreadEntry[]): void
 	/** A record just loaded was taken as it stands, so it is not this run's change to write. */
 	seen?(entry: ThreadEntry): void
+	/** Let go of the records that still name this run, changing nothing else in them. */
+	release?(pid: number): void
 }
 
 export interface ThreadStart {
@@ -471,6 +473,11 @@ export class ThreadScheduler {
 	}
 
 	private persist(): void {
+		// Only a thread this run acts on by itself is held; the rest any run may stop or resume.
+		const me = this.ports.self?.().pid
+		for (const entry of this.entries.values())
+			if (entry.owner !== undefined && entry.owner.pid === me && !IN_HAND.has(entry.status))
+				entry.owner = undefined
 		try {
 			// Another run's threads are its own to write.
 			this.ports.store.save(this.all().filter((entry) => !this.foreign(entry)))
@@ -1259,14 +1266,19 @@ export class ThreadScheduler {
 		this.closed = true
 		if (this.limitTimer !== undefined) this.ports.clearTimer(this.limitTimer)
 		this.limitTimer = undefined
-		// Another run of Namzu need not wait for this one's hold to lapse.
+		// Another run of Namzu need not wait for this one's hold to lapse. What is saved is
+		// newer than what this run remembers, so only the hold is taken off it.
 		const me = this.ports.self?.().pid
-		let released = false
+		if (me === undefined) return
+		try {
+			this.ports.store.release?.(me)
+		} catch {
+			// Left in the file, the hold lapses with this process.
+		}
 		for (const entry of this.entries.values())
-			if (entry.owner !== undefined && entry.owner.pid === me) {
+			if (entry.owner?.pid === me) {
 				entry.owner = undefined
-				released = true
+				this.ports.store.seen?.(entry)
 			}
-		if (released) this.persist()
 	}
 }

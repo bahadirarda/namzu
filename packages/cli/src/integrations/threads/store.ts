@@ -186,6 +186,12 @@ export function fileThreadStore(
 			}
 		return rows
 	}
+	const write = (rows: ReadonlyMap<string, Row>): void => {
+		const body = `${JSON.stringify({ version: 1, threads: [...rows.values()] }, null, '\t')}\n`
+		// The file of its own first, so no record is only in the file an older Namzu rewrites.
+		atomicWrite(recordsFileFor(file), body)
+		atomicWrite(file, body)
+	}
 	return {
 		load() {
 			const entries: ThreadEntry[] = []
@@ -212,10 +218,21 @@ export function fileThreadStore(
 					rows.set(key, { ...entry, ...(copies.length > 0 ? { copies } : {}) })
 					known.set(key, mine)
 				}
-				const body = `${JSON.stringify({ version: 1, threads: [...rows.values()] }, null, '\t')}\n`
-				// The file of its own first, so no record is only in the file an older Namzu rewrites.
-				atomicWrite(recordsFileFor(file), body)
-				atomicWrite(file, body)
+				write(rows)
+			})
+		},
+		release(pid) {
+			if (!existsSync(file) && !existsSync(recordsFileFor(file))) return
+			withFileLock(file, () => {
+				const rows = savedRows()
+				let released = false
+				for (const [key, row] of rows) {
+					if (readThreadEntry(row)?.owner?.pid !== pid) continue
+					const { owner: _owner, ...rest } = row
+					rows.set(key, rest)
+					released = true
+				}
+				if (released) write(rows)
 			})
 		},
 	}

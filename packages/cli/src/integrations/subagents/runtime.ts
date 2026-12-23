@@ -205,7 +205,11 @@ import { AgentNames, agentNameProblem, normalizeAgentName } from './agent-names.
 import { hardStopWasRaised, isHardStop } from './hard-stop.js'
 import { chargeLabelRequest } from './label-ledger.js'
 import { CLI_INTERACTIVE_TURN_TIMEOUT_MS } from './policy.js'
-import { SAVED_AGENTS_GUIDANCE, type SavedAgentHistory } from './saved-agents.js'
+import {
+	SAVED_AGENTS_GUIDANCE,
+	type SavedAgentHistory,
+	type createSavedAgentHistory,
+} from './saved-agents.js'
 import { taskActivityOutput } from './task-observation.js'
 import { DelegatedWorktreeDriver, worktreeNameProblem } from './worktree-driver.js'
 
@@ -535,7 +539,11 @@ export interface SubagentRuntimeOptions {
 	 * index and the child logs (`createSavedAgentHistory`). Absent: the
 	 * `agent_task_list` history view reports that saved history is unavailable.
 	 */
-	readonly savedAgents?: (sessionId: SessionId) => SavedAgentHistory
+	readonly savedAgents?: (
+		sessionId: SessionId,
+	) => SavedAgentHistory & Partial<Pick<ReturnType<typeof createSavedAgentHistory>, 'transcript'>>
+	/** What a saved conversation is called, to say which one to open. */
+	readonly conversationTitle?: (sessionId: SessionId) => Promise<string | undefined>
 	/**
 	 * The status of everything still going in one parent conversation (jobs,
 	 * monitors, agents, workflow runs) as the same lines the request note
@@ -5399,8 +5407,12 @@ export async function createSubagentRuntime(
 	const keptUnderAnother = async (entry: ThreadEntry): Promise<boolean> => {
 		if (entry.lead === undefined || entry.lead === leadSession || !opts.savedAgents) return false
 		try {
-			const { agents } = await opts.savedAgents(entry.lead as SessionId).list()
-			return agents.some((agent) => String(agent.sessionId) === entry.sessionId)
+			// A thread is not listed in the conversation's log: its own record names it, which
+			// reading its transcript checks.
+			const history = opts.savedAgents(entry.lead as SessionId)
+			if (!history.transcript) return false
+			await history.transcript(entry.sessionId as SessionId)
+			return true
 		} catch {
 			return false
 		}
@@ -5453,12 +5465,16 @@ export async function createSubagentRuntime(
 							'Its earlier conversation is still held by another run of Namzu, so nothing was sent. Try again in a few minutes.',
 					}
 				// The person is sent to where it began; starting it over here stays their choice.
-				if (await keptUnderAnother(entry))
+				if (await keptUnderAnother(entry)) {
+					const title = await opts
+						.conversationTitle?.(entry.lead as SessionId)
+						.catch(() => undefined)
 					return {
 						ok: false,
 						held: true,
-						error: `Thread "${name}" was started in another conversation, so nothing was sent. To keep what it remembers, open that conversation and try there (in the terminal: /resume in a new Namzu window), or start the thread over here (/overview restart ${name}).`,
+						error: `Thread "${name}" was started in ${title ? `the conversation “${title}”` : 'another conversation'}, so nothing was sent. To keep what it remembers, open that conversation and try there, or start the thread over here. In the terminal: /resume in a new Namzu window, or /overview restart ${name} here.`,
 					}
+				}
 			}
 		}
 		const own =

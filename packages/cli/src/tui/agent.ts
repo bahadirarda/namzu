@@ -598,8 +598,10 @@ import { buildPastConversationSearchTool } from '../integrations/sessions/past-c
 import {
 	type ConversationContext,
 	conversationLogPath,
+	displayTitleOf,
 	ensureSessionStarted,
 	readConversationFacts,
+	readConversationRecords,
 	recordAccountBound,
 } from '../integrations/sessions/store.js'
 import { createTaskContextStep } from '../integrations/sessions/task-context.js'
@@ -6366,6 +6368,10 @@ export async function createAgentSession(
 								session: { sessionId },
 								log: cliLogger(),
 							}),
+						conversationTitle: async (sessionId: SessionId) => {
+							const facts = await readConversationRecords({ paths }, sessionId, 'tolerant')
+							return facts ? displayTitleOf(facts) : undefined
+						},
 					}
 				: {}),
 			resolveParent: async (turnId) => {
