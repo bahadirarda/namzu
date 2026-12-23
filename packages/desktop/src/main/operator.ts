@@ -12456,7 +12456,7 @@ export class Operator {
 		checkpointId: string,
 		options?: Omit<DesktopSendOptions, 'attachmentIds'>,
 	): Promise<void> {
-		this.emit({ kind: 'retry', sessionId: session.view.id, turnId })
+		this.emit({ kind: 'retry', sessionId: session.view.id, turnId, at: Date.now() })
 		this.state(session)
 		let completed = false
 		try {

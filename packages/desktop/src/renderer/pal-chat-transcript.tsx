@@ -10,8 +10,16 @@ import { type PalOperatorMessage, interleavePalChat } from './pal-operator-messa
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
 import { PersonText } from './person-text.js'
-import { transcriptTurns, turnNotice } from './transcript-layout.js'
-import { transcriptEntryKey, useTranscriptEntryMotion } from './transcript-motion.js'
+import { cutOffNote, elapsedLabel, transcriptTurns, turnNotice } from './transcript-layout.js'
+import {
+	SHOWN_ELAPSED_MS,
+	liveIndicator,
+	sendingSince,
+	transcriptEntryKey,
+	turnActiveMs,
+	useSlowReply,
+	useTranscriptEntryMotion,
+} from './transcript-motion.js'
 import './pal-chat-transcript.css'
 
 export interface PalChatRow {
@@ -109,18 +117,31 @@ export function PalChatTranscript({
 	pendingEditing?: string | null
 	onPendingEditingChange?: (id: string | null) => void
 }) {
-	const waiting = thread.running && thread.stopReason === undefined && thread.providerWait
+	const sentAt = past ? undefined : sendingSince(thread)
+	const sending = sentAt !== undefined
+	const ticking = !past && ((thread.running && thread.stopReason === undefined) || sending)
 	const [now, setNow] = useState(Date.now)
 	useEffect(() => {
-		if (!waiting) return
+		if (!ticking) return
 		setNow(Date.now())
 		const timer = window.setInterval(() => setNow(Date.now()), 1000)
 		return () => window.clearInterval(timer)
-	}, [waiting])
+	}, [ticking])
+	const slow = useSlowReply(thread, !past)
+	const indicator = liveIndicator(thread, { slow, now, provider: providerName })
 	const status = palChatStatus(thread, { now, provider: providerName })
-	const sending = !past && thread.messages.at(-1)?.sending === true
+	// The dots say that the Pal is at work; only a wait, a pause or a named cause is written out.
+	const busy = sending || status === 'Typing…' || status === 'Working…'
+	const words = !busy ? status : indicator.words === 'Thinking' ? undefined : indicator.words
+	const total = sending ? Math.max(0, now - sentAt) : turnActiveMs(thread, thread.turn, now)
+	const elapsed =
+		busy && indicator.clock && total !== undefined && total >= SHOWN_ELAPSED_MS
+			? elapsedLabel(total)
+			: undefined
 	const notice = !past && !thread.running && !sending ? turnNotice(thread) : undefined
 	const rows = palChatRows(thread)
+	const turnOf = (index: number) =>
+		thread.timeline.find((entry) => entry.kind === 'message' && entry.index === index)?.turn ?? 0
 	const ref = useRef<HTMLDivElement>(null)
 	// Only what the chat draws can arrive in it: a reply appears once it is whole.
 	const drawn = new Set(rows.map((row) => row.index))
@@ -195,6 +216,11 @@ export function PalChatTranscript({
 							<MessageContent className="pal-chat-bubble" text={message.text} markdown />
 						)}
 						{message.clipped && message.messageId && <WholeMessage messageId={message.messageId} />}
+						{message.cutOff && (
+							<p className="pal-chat-notice">
+								{cutOffNote(thread, { kind: 'message', index, turn: turnOf(index) })}
+							</p>
+						)}
 						{message.attachments && message.attachments.length > 0 && (
 							<div className="pal-chat-attachments">
 								<AttachmentList attachments={message.attachments} delivering={message.sending} />
@@ -232,14 +258,24 @@ export function PalChatTranscript({
 					aria-live="polite"
 					data-pal-chat-phase={sending ? 'working' : threadPhase(thread)}
 				>
-					{(sending || status === 'Typing…') && (
-						<span className="pal-chat-typing" aria-hidden="true">
+					{busy && (
+						<span
+							className="pal-chat-typing"
+							data-still={indicator.mark === 'waiting' ? '' : undefined}
+							aria-hidden="true"
+						>
 							<span />
 							<span />
 							<span />
 						</span>
 					)}
-					<span className={sending ? 'sr-only' : undefined}>{sending ? 'Sending' : status}</span>
+					{busy && <span className="sr-only">{words ?? (sending ? 'Sending' : status)}</span>}
+					{words && <span aria-hidden={busy ? true : undefined}>{words}</span>}
+					{elapsed && (
+						<span className="pal-chat-elapsed" aria-hidden="true">
+							{words ? `· ${elapsed}` : elapsed}
+						</span>
+					)}
 				</output>
 			)}
 			{notice && <p className="pal-chat-notice">{notice}</p>}

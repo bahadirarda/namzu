@@ -101,9 +101,16 @@ function PalSentLine({
 				)}
 			</>
 		)
+	// With the button to open the Pal, what it is doing is visible there; the sentence is still read out.
+	const readOut = card.kind === 'reading' && card.openable === true && starts !== undefined
 	return (
 		<>
-			<span role={card.kind === 'failed' ? 'alert' : 'status'}>{card.text}</span>
+			<span
+				role={card.kind === 'failed' ? 'alert' : 'status'}
+				className={readOut ? 'sr-only' : undefined}
+			>
+				{card.text}
+			</span>
 			{card.kind === 'blocked' && (
 				<>
 					<Button variant="outline" size="xs" disabled>

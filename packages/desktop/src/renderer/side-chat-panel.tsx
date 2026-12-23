@@ -6,6 +6,8 @@ import { ReturnArrowIcon, XIcon } from './icons.js'
 import { MessageActions } from './message-actions.js'
 import { Message, MessageContent, MessageFooter } from './message.js'
 import { PersonText } from './person-text.js'
+import { elapsedLabel } from './transcript-layout.js'
+import { SHOWN_ELAPSED_MS, SLOW_REPLY, useStillSame } from './transcript-motion.js'
 import { WorkMark } from './transcript.js'
 import { Button } from './ui/button.js'
 import { Textarea } from './ui/textarea.js'
@@ -91,6 +93,21 @@ export function SideChatPanel({
 		}
 	}, [api, sessionId])
 
+	// The same mark, clock and slow line as in a conversation. Nothing arrives before the whole
+	// reply, so the wait is counted from the send.
+	const [since, setSince] = useState(0)
+	const [now, setNow] = useState(Date.now)
+	useEffect(() => {
+		if (!pending) return
+		const began = Date.now()
+		setSince(began)
+		setNow(began)
+		const timer = window.setInterval(() => setNow(Date.now()), 1000)
+		return () => window.clearInterval(timer)
+	}, [pending])
+	const slow = useStillSame(pending ? `${since}` : undefined)
+	const waited = since ? now - since : 0
+
 	useEffect(() => {
 		if (messages.length > 0 && transcript.current)
 			transcript.current.scrollTop = transcript.current.scrollHeight
@@ -149,9 +166,19 @@ export function SideChatPanel({
 						</Message>
 					))}
 					{pending && (
-						<output className="working" aria-live="polite">
+						<output className="working" aria-live="polite" data-words={slow ? '' : undefined}>
 							<WorkMark state="running" />
-							<span className="working-label">Thinking</span>
+							<span className="sr-only">{slow ? SLOW_REPLY : 'Working'}</span>
+							{slow && (
+								<span className="working-label" aria-hidden="true">
+									{SLOW_REPLY}
+								</span>
+							)}
+							{waited >= SHOWN_ELAPSED_MS && (
+								<span className="working-elapsed" aria-hidden="true">
+									{elapsedLabel(waited)}
+								</span>
+							)}
 						</output>
 					)}
 					{failure && (

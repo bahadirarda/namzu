@@ -247,7 +247,12 @@ export function ToolTranscriptRow({
 		state === 'failed'
 			? (reasonDetail ?? reason ?? (detailView?.kind === 'generic' ? detailView.label : undefined))
 			: undefined
-	const expandable = !shell && Boolean(callDetail || detailView || body || tool.progress)
+	// That a delegated agent is writing is not news about this call: the row already runs.
+	const progress =
+		tool.progress?.message === 'Writing a reply' && tool.progress.fraction === undefined
+			? undefined
+			: tool.progress
+	const expandable = !shell && Boolean(callDetail || detailView || body || progress)
 	// A declined change never happened, so there is no file to open; its note is what the row opens to.
 	// A call that failed for want of the file has nothing to open.
 	const opens =
@@ -658,12 +663,10 @@ export function ToolTranscriptRow({
 						text={plainTerminalText(failure)}
 					/>
 				)}
-				{tool.progress && (
+				{progress && (
 					<output className="tool-progress">
-						{plainTerminalText(tool.progress.message)}
-						{tool.progress.fraction !== undefined && (
-							<progress value={tool.progress.fraction} max={1} />
-						)}
+						{plainTerminalText(progress.message)}
+						{progress.fraction !== undefined && <progress value={progress.fraction} max={1} />}
 					</output>
 				)}
 			</CollapsiblePanel>

@@ -291,8 +291,7 @@ export class WorkingPill {
 							// Its label is the goal or description. Only use known phases of the handoff.
 							if (entry.taskId !== update.toolCallId) entry.step = 'Preparing screen task'
 							entry.taskId = update.toolCallId
-							if (update.progress?.message === 'Writing a reply') entry.step = 'Writing a reply'
-							else if (update.childStatus === 'running') entry.step = WORKING
+							if (update.childStatus === 'running') entry.step = WORKING
 						} else {
 							const entry = this.active.get(event.sessionId)
 							if (entry?.taskId !== update.toolCallId) break

@@ -366,6 +366,10 @@
 	font-variant-numeric: tabular-nums;
 	color: var(--muted-foreground);
 }
-.normal-transcript .working-elapsed::before {
+/* The dot parts words from the time; with no words the time stands alone beside the mark. */
+.normal-transcript .working[data-words] .working-elapsed::before {
 	content: "· ";
+}
+.normal-transcript .working:not([data-words]) .working-label {
+	display: none;
 }

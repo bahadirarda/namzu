@@ -83,6 +83,8 @@ export interface TurnState {
 	waitingSince?: number
 	/** When the last wait ended, so a step that began before it counts only from here. */
 	resumedAt?: number
+	/** The turn was tried again: its clock runs from the retry, not from the first message. */
+	retried?: true
 }
 /**
  * A finished edit reports a sentence for the model; the change itself is what the call carried.
@@ -1169,6 +1171,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			Object.entries(thread.turns).find(([, state]) => state.turnId === event.turnId)?.[0] ??
 			thread.turn
 		const attempted = abandonedAttempt({ ...thread, turn: Number(turn) }, true)
+		const at = timestamp(event.at)
 		return {
 			...attempted,
 			turns: {
@@ -1182,6 +1185,16 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 					stopReason: undefined,
 					reason: undefined,
 					result: undefined,
+					// A new attempt: its clock starts here, with none of the earlier waits in it.
+					...(at === undefined
+						? {}
+						: {
+								startedAt: at,
+								waitedMs: undefined,
+								waitingSince: undefined,
+								resumedAt: undefined,
+								retried: true as const,
+							}),
 				},
 			},
 			error: undefined,

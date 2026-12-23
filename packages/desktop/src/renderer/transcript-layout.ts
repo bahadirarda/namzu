@@ -787,3 +787,18 @@ export function runActionOf(presentation: {
 		background: presentation.shell?.background === true,
 	}
 }
+
+/** Under a reply the connection cut in the middle; it promises the rest only once that has begun. */
+export function cutOffNote(
+	thread: ThreadState,
+	entry: Extract<TimelineEntry, { kind: 'message' }>,
+): string {
+	const again = thread.timeline.some(
+		(other) =>
+			other.kind === 'message' &&
+			other.turn === entry.turn &&
+			other.index > entry.index &&
+			thread.messages[other.index]?.role === 'assistant',
+	)
+	return again ? 'This reply was cut off. It starts again below.' : 'This reply was cut off.'
+}

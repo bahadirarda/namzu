@@ -63,25 +63,34 @@ export function recordSent(id: string, at: number, record: SendRecord = sentMess
 /** One object per turn and time, so a redraw of an unchanged turn stays unchanged. */
 const counted = new WeakMap<TurnState, TurnState>()
 
-/** The current turn counted from the press that asked for it, not from when the app took it. */
+/**
+ * The turns of the recorded sends counted from the press that asked for them, not from when the app
+ * took the message. It holds as long as the record does, so a time once shown does not change when
+ * the next message is sent.
+ */
 function fromPress(thread: ThreadState, record: SendRecord): ThreadState {
-	const turn = thread.turns[thread.turn]
-	if (turn?.startedAt === undefined) return thread
-	let at: number | undefined
-	for (let index = thread.timeline.length - 1; index >= 0 && at === undefined; index--) {
+	let turns: ThreadState['turns'] | undefined
+	let left = record.size
+	for (let index = thread.timeline.length - 1; index >= 0 && left > 0; index--) {
 		const entry = thread.timeline[index]
-		if (!entry || entry.turn !== thread.turn) break
-		if (entry.kind !== 'message') continue
+		if (entry?.kind !== 'message') continue
 		const message = thread.messages[entry.index]
-		if (message?.role === 'user' && message.messageId) at = record.get(message.messageId)?.at
+		if (message?.role !== 'user' || !message.messageId) continue
+		const at = record.get(message.messageId)?.at
+		if (at === undefined) continue
+		left--
+		const turn = thread.turns[entry.turn]
+		// A turn tried again counts from the retry.
+		if (turn?.startedAt === undefined || turn.retried || at >= turn.startedAt) continue
+		let shown = counted.get(turn)
+		if (shown?.startedAt !== at) {
+			shown = { ...turn, startedAt: at }
+			counted.set(turn, shown)
+		}
+		turns ??= { ...thread.turns }
+		turns[entry.turn] = shown
 	}
-	if (at === undefined || at >= turn.startedAt) return thread
-	let shown = counted.get(turn)
-	if (shown?.startedAt !== at) {
-		shown = { ...turn, startedAt: at }
-		counted.set(turn, shown)
-	}
-	return { ...thread, turns: { ...thread.turns, [thread.turn]: shown } }
+	return turns ? { ...thread, turns } : thread
 }
 
 /** Whether the conversation itself shows this message now, sent or waiting. */

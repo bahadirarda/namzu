@@ -3957,7 +3957,9 @@ export function App({
 				const shown = engineTimeoutNotices.current.get(event.projectId)
 				if (event.state === 'slow') {
 					// Quiet: nothing failed. Namzu is still waiting for its engine and carries on by itself.
-					if (!shown && activeProjectId.current === event.projectId) {
+					// A message of this window on its way already says in its own row that it waits.
+					const sendingNow = outgoingRef.current.some((item) => item.state === 'sending')
+					if (!shown && !sendingNow && activeProjectId.current === event.projectId) {
 						const id = event.projectId
 						const notice = notify('Still working on it. This is taking longer than usual.', {
 							tone: 'neutral',
@@ -13150,7 +13152,7 @@ export function App({
 																										)
 																								: undefined
 																						}
-																						stopShownBelow={stopShownBelow}
+																						stopShownBelow={stopShownBelow && !sendingHere}
 																						renderPromptAction={renderPromptAction}
 																						renderUnsentAction={renderUnsentAction}
 																						renderMessageAction={(message, key, text) => (
@@ -13187,45 +13189,49 @@ export function App({
 											</ProviderNameContext.Provider>
 										</>
 									)}
-									<TurnRecovery
-										key={recoveryKey(sessionId, replyFailures)}
-										retry={thread.retry}
-										retrySavedMessage={retrySavedMessage}
-										retryUnavailable={retryUnavailable}
-										model={retryModel}
-										failures={replyFailures}
-										time={stopTime}
-										repeatsWork={
-											retrySavedMessage &&
-											thread.timeline.some(
-												(entry) => entry.kind === 'tool' && entry.turn === thread.turn,
-											)
-										}
-										onAction={(action) => {
-											if (action === 'continue') void act(continueWithoutReply)
-											else if (action === 'model') setModelMenuRequest((count) => count + 1)
-											else openSettings('models', 'models')
-										}}
-										disabled={
-											thread.running ||
-											loading ||
-											restoringTabs ||
-											frozen ||
-											project.status !== 'ready'
-										}
-										onRetry={
-											api.retryTurn && thread.retry
-												? () => void act(retryCheckpoint)
-												: retrySavedMessage && !retryUnavailable
-													? () =>
-															void act(async () => {
-																if (choice.provider)
-																	await applyRoute(sessionId, choice, autoRouting.active)
-																await api.retryLastTurn?.(sessionId)
-															})
-													: undefined
-										}
-									/>
+									{/* While a message is on its way the stop before it stands in its own turn,
+									    above the message, not under it. */}
+									{!sendingHere && (
+										<TurnRecovery
+											key={recoveryKey(sessionId, replyFailures)}
+											retry={thread.retry}
+											retrySavedMessage={retrySavedMessage}
+											retryUnavailable={retryUnavailable}
+											model={retryModel}
+											failures={replyFailures}
+											time={stopTime}
+											repeatsWork={
+												retrySavedMessage &&
+												thread.timeline.some(
+													(entry) => entry.kind === 'tool' && entry.turn === thread.turn,
+												)
+											}
+											onAction={(action) => {
+												if (action === 'continue') void act(continueWithoutReply)
+												else if (action === 'model') setModelMenuRequest((count) => count + 1)
+												else openSettings('models', 'models')
+											}}
+											disabled={
+												thread.running ||
+												loading ||
+												restoringTabs ||
+												frozen ||
+												project.status !== 'ready'
+											}
+											onRetry={
+												api.retryTurn && thread.retry
+													? () => void act(retryCheckpoint)
+													: retrySavedMessage && !retryUnavailable
+														? () =>
+																void act(async () => {
+																	if (choice.provider)
+																		await applyRoute(sessionId, choice, autoRouting.active)
+																	await api.retryLastTurn?.(sessionId)
+																})
+														: undefined
+											}
+										/>
+									)}
 								</div>
 							</div>
 							{transcriptScroll.showLatest && !historyPending && (

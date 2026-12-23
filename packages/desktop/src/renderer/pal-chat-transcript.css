@@ -87,6 +87,12 @@
 .pal-chat-typing > span:nth-child(3) {
 	animation-delay: 200ms;
 }
+.pal-chat-typing[data-still] > span {
+	animation: none;
+}
+.pal-chat-elapsed {
+	font-variant-numeric: tabular-nums;
+}
 .pal-chat-notice {
 	margin: 0;
 	padding: 6px 14px;

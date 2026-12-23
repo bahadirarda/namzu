@@ -1432,7 +1432,8 @@ export type DesktopEvent = (
 			attachmentIds: string[]
 	  }
 	| ({ kind: 'retry-status'; sessionId: string } & DesktopRetryStatus)
-	| { kind: 'retry'; sessionId: string; turnId: string }
+	/** `at`: when the retry began; the turn's clock counts from it. */
+	| { kind: 'retry'; sessionId: string; turnId: string; at?: number }
 	| { kind: 'turn-state'; sessionId: string; ledger: TurnLedgerView }
 	/**
 	 * The paused turn was closed without being repeated; the conversation takes new messages.

@@ -1,10 +1,11 @@
-import { type RefObject, useLayoutEffect, useRef } from 'react'
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/projection.js'
 import { COMPACTING_TEXT, compactedText } from './context-ring.js'
 import { isDecisionTool } from './decision-model.js'
+import { providerWaitAnnouncement, providerWaitText } from './friendly-errors.js'
 import { reducedMotion } from './motion-setting.js'
 import { type SendRecord, sentMessages } from './outgoing-message.js'
-import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
+import { isTaskEntry, isToolLoadEntry } from './plan-row.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import {
 	actionRunLabel,
@@ -57,30 +58,13 @@ export const WAITING_FOR_YOU = 'Waiting for you'
 /** What the status says while the person's own use of the computer holds a run and the engine gave no words. */
 export const PAUSED_FOR_YOU = 'Paused: you are using the computer. Going on when you stop.'
 
+/** The engine's phases that name a cause. The others say nothing the mark does not already say. */
 function engineActivityLabel(thread: ThreadState): string | undefined {
 	if (thread.activity?.phase === 'computer-paused') return thread.activity.line ?? PAUSED_FOR_YOU
-	if (thread.activity?.phase === 'model') return thread.responding ? 'Writing the reply' : 'Working'
 	if (thread.activity?.phase === 'computer-start') return 'Starting the computer helper'
-	if (thread.activity?.phase === 'preparing') return 'Preparing the next step'
 }
 
-export function slowStepLabel(label: string, stepMs: number | undefined, action: boolean): string {
-	if (stepMs === undefined || stepMs < 60_000) return label
-	// A pause for the person is not slow work; it stays as it was said.
-	if (label.startsWith('Paused:')) return label
-	if (action) return `${label} · still running`
-	switch (label) {
-		case 'Writing the reply':
-			return 'Still writing the reply'
-		case 'Starting the computer helper':
-			return 'Still waiting for the computer helper to start'
-		case 'Preparing the next step':
-			return 'Still preparing the next step'
-		default:
-			return 'Still working'
-	}
-}
-
+/** What there is to know about the live turn, in words; undefined while the mark says enough. */
 export function livePhaseLabel(thread: ThreadState): string | undefined {
 	const phase = threadPhase(thread)
 	if (phase === 'idle') return undefined
@@ -88,10 +72,166 @@ export function livePhaseLabel(thread: ThreadState): string | undefined {
 	if (thread.compaction) return compactionText(thread.compaction)
 	const activity = engineActivityLabel(thread)
 	if (activity) return activity
-	if (phase === 'thinking') return 'Thinking'
-	// Before anything of this turn has been drawn there is no action to name, so say what is happening.
-	if (phase === 'working' && drawnEntries(thread).length === 0) return 'Reading your message'
-	return 'Working'
+	return phase === 'thinking' ? 'Thinking' : undefined
+}
+
+/** A message this window sent that the app has not accepted yet, when the conversation ends in one. */
+export function sendingSince(thread: ThreadState): number | undefined {
+	if (thread.running) return undefined
+	const last = thread.messages.at(-1)
+	return last?.sending ? (last.time?.at ?? Date.now()) : undefined
+}
+
+/** The clock joins the mark only after this long. */
+export const SHOWN_ELAPSED_MS = 2_000
+/** After this long with nothing new, one line says the reply is still awaited. */
+export const SLOW_REPLY_MS = 30_000
+export const SLOW_REPLY = 'Still waiting for a reply'
+/** A running step keeps its words at least this long before the next step's words take over. */
+export const STEP_DWELL_MS = 2_000
+
+export interface LiveIndicator {
+	/** Something is under way; separate from the words, which are often none. */
+	present: boolean
+	words?: string
+	mark: 'running' | 'waiting'
+	clock: boolean
+	/** What a screen reader hears. */
+	spoken: string
+	/** The words are a running step's own, which are held against the next step's. */
+	step?: true
+}
+
+const nothing: LiveIndicator = { present: false, mark: 'running', clock: false, spoken: '' }
+
+/**
+ * The one place the live status is decided: the mark, the clock and the words of the work header,
+ * of the row under the conversation and of the other chats. Words are for a named cause.
+ */
+export function liveIndicator(
+	thread: ThreadState,
+	input: {
+		/** The running step, where this line is the one that names it. */
+		step?: { label: string; state: 'waiting' | 'running' }
+		/** The model's own headline, where this line stands in for its row. */
+		stage?: string
+		/** Nothing new for a long while (`useSlowReply`). */
+		slow?: boolean
+		now?: number
+		/** The provider's product name, for the wait line. */
+		provider?: string
+	} = {},
+): LiveIndicator {
+	const phase = threadPhase(thread)
+	// A message on its way has no reply yet: whatever the last turn left behind says nothing of it.
+	const sending = sendingSince(thread) !== undefined
+	if (phase === 'idle' && !sending) return nothing
+	const quiet = sending ? 'Sending' : 'Working'
+	const say = (words: string | undefined, rest: Partial<LiveIndicator> = {}): LiveIndicator => ({
+		present: true,
+		...(words ? { words } : {}),
+		mark: 'running',
+		clock: true,
+		spoken: words ?? quiet,
+		...rest,
+	})
+	const still = { mark: 'waiting', clock: false } as const
+	const { step, stage, slow } = input
+	if (sending) return say(slow ? SLOW_REPLY : undefined)
+	if (phase === 'waiting') return say(WAITING_FOR_YOU, still)
+	if (thread.activity?.phase === 'computer-paused') return say(engineActivityLabel(thread), still)
+	if (thread.compaction) return say(compactionText(thread.compaction))
+	if (thread.providerWait) {
+		const name = input.provider ?? 'the provider'
+		return say(providerWaitText(thread.providerWait, input.now ?? Date.now(), name), {
+			spoken: providerWaitAnnouncement(thread.providerWait, name),
+		})
+	}
+	if (thread.activity?.phase === 'computer-start') return say(engineActivityLabel(thread))
+	if (step) return say(step.label, step.state === 'waiting' ? still : { step: true })
+	if (slow && phase === 'working') return say(SLOW_REPLY)
+	return say(stage ?? (phase === 'thinking' ? 'Thinking' : undefined))
+}
+
+/** Changes when anything new arrives, so the wait for it starts over. */
+function progressOf(thread: ThreadState, sending: boolean): string {
+	const last = thread.timeline.at(-1)
+	const written =
+		last?.kind === 'message'
+			? thread.messages[last.index]?.text.length
+			: last?.kind === 'reasoning'
+				? thread.reasoning[last.id]?.text.length
+				: undefined
+	const thought = thread.activeReasoningId
+		? thread.reasoning[thread.activeReasoningId]?.text.length
+		: undefined
+	return [
+		thread.turn,
+		thread.timeline.length,
+		written,
+		thought,
+		thread.activeToolIds.map((id) => thread.tools[id]?.status).join(),
+		thread.turns[thread.turn]?.startedAt,
+		sending,
+		thread.permissions.length,
+	].join('|')
+}
+
+/**
+ * Whether the reply has been silent for `SLOW_REPLY_MS`. A wait that has a name of its own stops
+ * the count. A transcript drawn again starts it over, so the line can come late and never early.
+ */
+export function useSlowReply(thread: ThreadState, on = true): boolean {
+	const phase = threadPhase(thread)
+	const sending = sendingSince(thread) !== undefined
+	const named =
+		!sending &&
+		(phase === 'idle' ||
+			phase === 'waiting' ||
+			thread.providerWait !== undefined ||
+			thread.compaction?.state === 'running' ||
+			engineActivityLabel(thread) !== undefined)
+	const progress = on && !named ? progressOf(thread, sending) : undefined
+	return useStillSame(progress)
+}
+
+/** Whether `progress` has stayed the same for `SLOW_REPLY_MS`; undefined waits for nothing. */
+export function useStillSame(progress: string | undefined): boolean {
+	const [late, setLate] = useState<string>()
+	useEffect(() => {
+		setLate(undefined)
+		if (progress === undefined) return
+		const timer = window.setTimeout(() => setLate(progress), SLOW_REPLY_MS)
+		return () => window.clearTimeout(timer)
+	}, [progress])
+	return progress !== undefined && late === progress
+}
+
+/**
+ * The words to show now: a running step's stay `STEP_DWELL_MS` before another step's replace them,
+ * so quick steps do not flicker. Anything else, and a new turn, replaces them at once. The screen
+ * and the accessible name both read this, so they change together.
+ */
+export function useStepDwell(
+	words: string | undefined,
+	step: boolean,
+	scope: string,
+): string | undefined {
+	const held = useRef({ words, step, scope, since: Date.now() })
+	const [, redraw] = useState(0)
+	const kept = held.current
+	const wait =
+		step && kept.step && words !== kept.words && scope === kept.scope
+			? STEP_DWELL_MS - (Date.now() - kept.since)
+			: 0
+	if (wait <= 0 && (words !== kept.words || step !== kept.step || scope !== kept.scope))
+		held.current = { words, step, scope, since: Date.now() }
+	useEffect(() => {
+		if (wait <= 0) return
+		const timer = window.setTimeout(() => redraw((count) => count + 1), wait)
+		return () => window.clearTimeout(timer)
+	})
+	return held.current.words
 }
 
 export interface LiveStage {
@@ -163,10 +303,9 @@ function drawnEntries(thread: ThreadState): Exclude<TimelineEntry, { kind: 'shor
 
 /**
  * The one muted line at the bottom of the live Worked block, only when it adds something the block
- * does not already show. It changes at stage boundaries, never with elapsed time:
- * a decision wait; the newest reasoning's headline (and that row stands down); a gap where nothing
- * runs and nothing new arrived ("Thinking"); otherwise nothing, because the newest entry is itself
- * the live element (a running action, a plan step in progress, narration being written).
+ * does not already show. It changes at stage boundaries, never with elapsed time: a decision wait; a
+ * named cause; the newest reasoning's headline (and that row stands down); otherwise nothing,
+ * because the newest entry is itself the live element or the mark says enough.
  */
 export function liveStatus(thread: ThreadState): LiveStatus {
 	const phase = threadPhase(thread)
@@ -187,27 +326,14 @@ export function liveStatus(thread: ThreadState): LiveStatus {
 	const activity = engineActivityLabel(thread)
 	if (activity) return { stage: { text: activity, source: 'gap' } }
 	const newest = drawnEntries(thread).at(-1)
-	if (newest?.kind === 'reasoning') {
-		const segment = thread.reasoning[newest.id]
-		const headline = segment ? statedStage(segment.text, segment.status === 'completed') : undefined
-		return {
-			stage: headline
-				? { text: headline, source: 'reasoning' }
-				: { text: 'Thinking', source: 'gap' },
-			hiddenReasoningId: newest.id,
-		}
-	}
-	if (newest?.kind === 'message') {
-		const message = thread.messages[newest.index]
-		// Narration being written, or the answer itself: the text is the live element.
-		if (message?.phase !== 'commentary' || message.status !== 'completed') return {}
-	}
-	if (
-		latestPlanTurn(thread) === thread.turn &&
-		thread.tasks.some((task) => task.status === 'in_progress')
-	)
-		return {}
-	return { stage: { text: 'Thinking', source: 'gap' } }
+	if (newest?.kind !== 'reasoning') return {}
+	const segment = thread.reasoning[newest.id]
+	const headline = segment ? statedStage(segment.text, segment.status === 'completed') : undefined
+	if (headline)
+		return { stage: { text: headline, source: 'reasoning' }, hiddenReasoningId: newest.id }
+	return segment?.status === 'pending'
+		? { stage: { text: 'Thinking', source: 'gap' }, hiddenReasoningId: newest.id }
+		: {}
 }
 
 /** True while the newest drawn entry is a commentary message still being written. */
