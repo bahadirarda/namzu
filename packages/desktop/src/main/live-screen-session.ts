@@ -16,7 +16,7 @@ interface LiveHost {
 	/** Invalidate pre-effect images without interrupting the completed command. */
 	effectObserved?(): void
 	/** A task sent nothing of what it was to do: what was planned on it having run is not sent.
-	 * `askedAt`: when it was taken. */
+	 * `askedAt`: when it was accepted, on `performance`'s clock. */
 	missed?(askedAt: number): void
 	/** A request that waited for the task at hand is not going to run. */
 	dropped?(task: string): void
@@ -158,6 +158,7 @@ export class LiveScreenSession {
 	private located = false
 	private click?: Pick<ScreenClickResult, 'sessionId' | 'commandId'>
 	private command?: TextCommand
+	/** When the task at hand was accepted, on `performance`'s clock. */
 	private askedAt = 0
 	private running = false
 	private closed = false
@@ -170,6 +171,7 @@ export class LiveScreenSession {
 		replace: boolean
 		point?: LiveScreenPoint
 		command?: TextCommand
+		asked: number
 	}
 
 	/** The engine cancelled the task at hand: nothing that waited for it goes on. */
@@ -198,7 +200,14 @@ export class LiveScreenSession {
 	}
 
 	/** Only one *new* utterance may wait. Never drop a user request to make room. */
-	submit(task: string, replace = false, point?: LiveScreenPoint, command?: TextCommand): boolean {
+	submit(
+		task: string,
+		replace = false,
+		point?: LiveScreenPoint,
+		command?: TextCommand,
+		/** When it was accepted: earlier than now for one that waited in the slot. */
+		asked = performance.now(),
+	): boolean {
 		if (point && !selectionCurrent(point)) return false
 		if (this.closed || !this.host.current() || !this.host.sameTarget() || this.host.reviewing())
 			return false
@@ -235,6 +244,7 @@ export class LiveScreenSession {
 				replace,
 				point,
 				...(command ? { command } : {}),
+				asked,
 			}
 			if (replace) this.host.halt()
 			return true
@@ -246,6 +256,7 @@ export class LiveScreenSession {
 		// The private session already paints dispatch errors. The synchronous
 		// return value confirms admission only, never execution.
 		const first = plan && this.host.navigation ? this.start(plan, command) : task
+		this.askedAt = asked
 		void this.begin(first, point, plan && this.host.navigation ? undefined : command).catch(
 			() => undefined,
 		)
@@ -272,6 +283,7 @@ export class LiveScreenSession {
 			if (command) this.never(command)
 			return false
 		}
+		this.askedAt = performance.now()
 		await this.begin(plan ? this.start(plan, command) : task, point, plan ? undefined : command)
 		return true
 	}
@@ -297,7 +309,6 @@ export class LiveScreenSession {
 		this.running = true
 		this.located = !!point
 		this.command = command
-		this.askedAt = Date.now()
 		this.click =
 			point?.clickId && !point.following
 				? { sessionId: point.screenId, commandId: point.clickId }
@@ -464,7 +475,7 @@ export class LiveScreenSession {
 			}
 			if (
 				(next.named && !this.host.navigation) ||
-				!this.submit(next.task, false, next.point, next.command)
+				!this.submit(next.task, false, next.point, next.command, next.asked)
 			) {
 				if (next.command) this.never(next.command)
 				this.host.dropped?.(next.task)

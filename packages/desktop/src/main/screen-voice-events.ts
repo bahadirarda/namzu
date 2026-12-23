@@ -629,7 +629,11 @@ export class ScreenVoiceEvents {
 	private heardAt = 0
 	/** When the person's latest request began, by their typed words or a new turn of speech. */
 	private requestAt = 0
-	/** A turn of speech heard after this ends the doubt. */
+	/** The same two on `performance`'s clock, which orders them against when a command or a task was
+	 * taken, also within one millisecond. */
+	private heardOrder = 0
+	private requestOrder = 0
+	/** A turn of speech heard after this, on that clock, ends the doubt. */
 	private doubtFrom = 0
 	/** When the last stop was. */
 	private stoppedAt = 0
@@ -722,7 +726,7 @@ export class ScreenVoiceEvents {
 		// Where commands say their picture, one that says none may still be of the screen before.
 		if (this.dated) {
 			this.doubtUntil = Math.max(this.doubtUntil, this.shortcutFloor + DOUBT_MS)
-			this.doubtFrom = Math.max(this.doubtFrom, this.shortcutFloor)
+			this.doubtFrom = Math.max(this.doubtFrom, performance.now())
 		}
 	}
 
@@ -749,9 +753,11 @@ export class ScreenVoiceEvents {
 		this.underWay = true
 		if (heard) {
 			this.heardAt = Date.now()
+			this.heardOrder = performance.now()
 			return
 		}
 		this.requestAt = Date.now()
+		this.requestOrder = performance.now()
 		this.endDoubt()
 	}
 
@@ -761,7 +767,8 @@ export class ScreenVoiceEvents {
 		if (!(turn > this.turn)) return
 		this.turn = turn
 		this.requestAt = Math.max(this.requestAt, this.heardAt)
-		if (this.heardAt > this.doubtFrom) this.endDoubt()
+		this.requestOrder = Math.max(this.requestOrder, this.heardOrder)
+		if (this.heardOrder > this.doubtFrom) this.endDoubt()
 	}
 
 	private endDoubt(): void {
@@ -775,7 +782,7 @@ export class ScreenVoiceEvents {
 		return (
 			!this.captured.has(id) &&
 			this.dated &&
-			this.newestCapture <= Math.max(this.ended, this.shortcutFloor, this.keysMissed)
+			this.newestCapture <= Math.max(this.ended, this.shortcutFloor)
 		)
 	}
 
@@ -802,16 +809,16 @@ export class ScreenVoiceEvents {
 		this.underWay = false
 		this.endPlanned(at)
 		this.doubtUntil = Math.max(this.doubtUntil, at + DOUBT_MS)
-		this.doubtFrom = Math.max(this.doubtFrom, at)
+		this.doubtFrom = Math.max(this.doubtFrom, performance.now())
 	}
 
 	/** A command did not run. What was planned before now was planned on it having run, so it does not
 	 * run either, in whatever message it comes; a command that says no picture time is doubted as after a
 	 * stop. It is no stop: the pointer stays where the last move left it. `askedAt`: when what failed was
-	 * taken in. Where the person has begun a request since, only what came before that one falls, and
-	 * nothing is doubted. */
-	commandFailed(askedAt = Date.now()): void {
-		if (this.requestAt > askedAt) {
+	 * taken in, on `performance`'s clock. Where the person has begun a request since, only what came
+	 * before that one falls, and nothing is doubted. */
+	commandFailed(askedAt = performance.now()): void {
+		if (this.requestOrder > askedAt) {
 			this.ended = Math.max(this.ended, this.requestAt - 1)
 			return
 		}
@@ -824,8 +831,8 @@ export class ScreenVoiceEvents {
 	/** As `commandFailed`, for a task, which sent nothing: the screen is as it was. Only keys and text
 	 * were planned for what it was to focus, so only they fall; a click, a shortcut or another task
 	 * stands on its own. */
-	taskMissed(askedAt = Date.now()): void {
-		if (this.requestAt > askedAt) {
+	taskMissed(askedAt = performance.now()): void {
+		if (this.requestOrder > askedAt) {
 			this.keysMissed = Math.max(this.keysMissed, this.requestAt - 1)
 			return
 		}
@@ -962,7 +969,8 @@ export class ScreenVoiceEvents {
 		return this.planned.get(id)
 	}
 
-	/** Every update of a command says when it was planned at the latest; the earliest of them counts. */
+	/** The earliest picture time any update of the command names; for one that names none, when it first
+	 * came. */
 	private notePlanned(id: string, capture: unknown) {
 		const taken = screenCaptureTime(capture)
 		const now = Date.now()
@@ -979,7 +987,7 @@ export class ScreenVoiceEvents {
 			if (now < this.keysDoubtUntil) this.keysDoubted.add(id)
 		}
 		if (this.underWay && !this.planned.has(id)) this.requested.add(id)
-		this.planned.set(id, Math.min(this.planned.get(id) ?? at, at))
+		this.planned.set(id, this.captured.get(id) ?? Math.min(this.planned.get(id) ?? at, at))
 	}
 
 	private queueNative(

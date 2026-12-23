@@ -80,16 +80,18 @@ export class PlanVoiceInput {
 		this.review = false
 		this.crossedTask = false
 		this.cut = false
+		// A final that is not sent counts for a repeat of it all the same.
+		const usable = !!text && text.length <= 4000
+		if (usable) this.lastFinal = { text, at }
 		if (muted) {
 			if (this.stopTask && isControlStop(text) && currentTask) this.stopTask()
 			return 'handled'
 		}
-		if (!text || text.length > 4000) {
+		if (!usable) {
 			// An empty final settles the watchdog without creating a task.
 			this.progress(true)
 			return 'held'
 		}
-		this.lastFinal = { text, at }
 		if (this.stopTask && isControlStop(text)) {
 			if (currentTask) this.stopTask()
 			return 'handled'

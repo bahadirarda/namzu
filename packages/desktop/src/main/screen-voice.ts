@@ -325,6 +325,16 @@ export function joinDictation(text: string, context: DraftBoundary): string | un
 	return next.length <= 240 ? next : undefined
 }
 
+/** Whether the message begins a command, or brings one whole. */
+function bringsCommand(raw: unknown): boolean {
+	const { type, updates } = (raw ?? {}) as { type?: unknown; updates?: unknown }
+	return (
+		type === 'computer.commands' &&
+		Array.isArray(updates) &&
+		updates.some((update) => update?.op === 'begin' || update?.op === 'ready')
+	)
+}
+
 // The complete launch form. Everything after "Launch" is one application name: the
 // CLI presses only an icon it resolved and otherwise asks which app was meant, so a
 // longer instruction in this form cannot do anything else.
@@ -1276,8 +1286,9 @@ export class ScreenVoice {
 			microphoneTurn > 0
 				? microphoneTurn
 				: 0
-		// Before the message is read: what a new turn brings is not doubted.
-		this.events?.turnHeard(this.currentTurn || this.speaking)
+		// Before the message is read: what a new turn brings is not doubted. Only a command says that the
+		// person asked: a label or a notice can carry the turn before the microphone's level is told.
+		if (bringsCommand(raw)) this.events?.turnHeard(this.currentTurn || this.speaking)
 		// An inert label can accompany an in-flight command. It cannot release it,
 		// extend its deadline or carry it across a microphone turn.
 		const labelOnly = (turn: number) =>
@@ -3056,17 +3067,14 @@ export class ScreenVoice {
 		const epoch = this.nativeEpoch
 		const stop = this.nativeEpochStop.signal
 		const packet: NativePacket = { run, scene: this.sceneRevision }
-		const askedAt = Date.now()
-		// The first command of its message that does not run also ends what later messages planned on it.
+		const askedAt = performance.now()
+		// The first command of its message that does not run also ends what later messages planned on it,
+		// and so does a click or drag that is not made (`aimed`), also where its run had already broken.
 		// `covered`: what was ended before it came already says so.
-		const breakRun = (covered = false) => {
-			if (!run.broken && !covered) this.events?.commandFailed(askedAt)
+		const breakRun = (covered = false, aimed = false) => {
+			if ((aimed || !run.broken) && !covered) this.events?.commandFailed(askedAt)
 			run.broken = true
 		}
-		// A click or drag that is not made ends what was planned on it, whatever held it back.
-		const aims = commands.some(
-			({ command }) => command.type === 'computer.click' || command.type === 'computer.drag',
-		)
 		for (const [index, command] of commands.entries()) {
 			const { refused } = command
 			if (refused) {
@@ -3079,6 +3087,8 @@ export class ScreenVoice {
 			}
 			// A move that another command of its packet goes on from is only where that one starts.
 			const passing = POINTS.has(String(commands[index + 1]?.command.type))
+			const aimed =
+				command.command.type === 'computer.click' || command.command.type === 'computer.drag'
 			this.queuedNative.add(command.id)
 			this.nativeChain = this.nativeChain
 				.then(async () => {
@@ -3090,7 +3100,7 @@ export class ScreenVoice {
 						// The service took it back. What came with it was planned on it having run: a
 						// shortcut without its held key is another key, and text after a click that was not
 						// made goes to another field.
-						breakRun(before)
+						breakRun(before, aimed)
 						this.noteFailedDrag(command)
 						// A later reply may have been planned with it held, as after a hold that failed.
 						if (command.command.type === 'computer.hold' && !before) this.holdLost()
@@ -3115,12 +3125,22 @@ export class ScreenVoice {
 					if (this.waitedOut) run.outdated = true
 					this.settleMove(command, done && epoch === this.nativeEpoch)
 					if (!done) {
-						// The shortcut already refuses all that was planned before it: what was planned on the
-						// screen after it is not dropped for this skip. Nor is what a missed task left standing.
-						breakRun(before || this.missSkipped || (this.floorSkipped && !aims))
+						// A key press held back only for a missed task says nothing of the rest, each of which is
+						// judged on its own. Words or a held key do: a return after words that are not there, or a
+						// click without its modifier, is other input. The shortcut already refuses all that was
+						// planned before it: what was planned on the screen after it is not dropped for this skip.
+						if (!this.missSkipped || type !== 'computer.press')
+							breakRun(before || this.missSkipped || (this.floorSkipped && !aimed), aimed)
 						this.noteFailedDrag(command)
-						// A later reply may have been planned with it held.
-						if (type === 'computer.hold' && !before && epoch === this.nativeEpoch) this.holdLost()
+						// A later reply may have been planned with it held. One skipped for a missed task never
+						// went down.
+						if (
+							type === 'computer.hold' &&
+							!before &&
+							!this.missSkipped &&
+							epoch === this.nativeEpoch
+						)
+							this.holdLost()
 					}
 					// Its release succeeds all the same, and nothing after it runs either.
 					if (failedDrag && type === 'computer.release') {
@@ -3136,7 +3156,7 @@ export class ScreenVoice {
 						this.events?.shortcutChanged()
 				})
 				.catch(() => {
-					breakRun()
+					breakRun(false, aimed)
 					this.settleMove(command, false)
 					// What went wrong may have come after its input: never said to be unrun.
 					const keep = this.sparesHold(command.id, epoch, command.command.type)
@@ -3549,13 +3569,9 @@ export class ScreenVoice {
 			this.events?.plannedBeforeShortcut(id) === true || this.events?.plannedBeforeEnd(id) === true
 		/** Planned for what a task that did not run was to focus. Words already going out go on. */
 		const missed = () => this.events?.plannedBeforeMiss(id) === true
-		if (
-			outdated ||
-			(epoch === this.nativeEpoch && !waiting.aborted && (outdatedNow() || missed()))
-		) {
+		if (outdated || (epoch === this.nativeEpoch && !waiting.aborted && outdatedNow())) {
 			this.waitedOut = true
 			this.floorSkipped = this.events?.plannedBeforeEnd(id) !== true
-			this.missSkipped = missed() && this.floorSkipped
 			note('Unsent')
 			return answer('skipped', 'stale_context')
 		}
@@ -3584,7 +3600,13 @@ export class ScreenVoice {
 		for (;;) {
 			if (this.closed) return false
 			const stopped = epoch !== this.nativeEpoch || waiting.aborted
-			const piece = stopped ? DROPPED : await typing.next(sent, waiting)
+			let piece = stopped ? DROPPED : await typing.next(sent, waiting)
+			// Words a missed task would hold back are judged once they have ended: only then is their
+			// picture surely known.
+			if (!sent && piece !== DROPPED && missed()) {
+				await typing.ended(waiting)
+				piece = await typing.next(sent, waiting)
+			}
 			if (piece === DONE) {
 				note('Typed')
 				return answer('succeeded')
