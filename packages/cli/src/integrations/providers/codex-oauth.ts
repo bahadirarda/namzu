@@ -126,7 +126,8 @@ export async function requestCodexRefresh(
 	}
 	if (!response.ok) {
 		if (response.status === 400 || response.status === 401) {
-			const failure = await refreshResponseBody(response, limit)
+			// The refusal has arrived; details cut off on the way change nothing about it.
+			const failure = await refreshResponseBody(response, limit).catch(() => null)
 			if (DEAD_GRANT_CODES.has(asRecord(failure?.error)?.code ?? failure?.error)) {
 				throw new CredentialRefreshRejectedError('ChatGPT')
 			}

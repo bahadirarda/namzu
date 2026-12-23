@@ -6698,15 +6698,29 @@ export async function createAgentSession(
 				// A scheduled job's helper reaches a named provider only by naming it:
 				// a model with no provider stays on the job's own, so an outage or a
 				// gap in its listing cannot move the child onto another provider.
-				const resolution = await resolveModelSwitch(
-					options.helperProviders ? pinHelperProvider(request, primary.id) : request,
-					{
-						currentProvider: primary.id,
-						detected,
-						describeModels: describeProviderModels,
-						signal,
+				const asked = options.helperProviders ? pinHelperProvider(request, primary.id) : request
+				// A sign-in whose renewal got no answer cannot be asked for its models. The list kept
+				// for the account stands in. Without one, a model named with its provider is taken as
+				// given, and the run's own requests, which wait for the network, settle it.
+				const unasked = new Set<ProviderId>()
+				const resolution = await resolveModelSwitch(asked, {
+					currentProvider: primary.id,
+					detected,
+					describeModels: async (id, found, catalogueSignal) => {
+						const listing = await describeProviderModels(id, found, catalogueSignal)
+						const renewing =
+							listing.kind === 'failed'
+								? listing.unanswered === true
+								: listing.kind === 'timeout' && signInOver(found)
+						if (!renewing) return listing
+						const kept = await readCachedModelListing(id, found)
+						if (!kept && asked.provider?.trim() !== id) return listing
+						unasked.add(id)
+						const named = stripModelWindowSuffix(asked.model.trim())
+						return { kind: 'ok', models: kept?.models ?? [{ id: named, name: named }] }
 					},
-				)
+					signal,
+				})
 				if (resolution.kind === 'rejected')
 					throw new Error(`${resolution.reason} ${JSON.stringify(resolution.choices ?? [])}`)
 				const selection = resolution.selection
@@ -6715,7 +6729,7 @@ export async function createAgentSession(
 				const selectedProvider = constructProvider(selection.id, credential, selection.model, {
 					sessionId: scope.sessionId,
 				})
-				if (request.effort !== undefined) {
+				if (request.effort !== undefined && !unasked.has(selection.id)) {
 					await prepareDelegatedEffort(selectedProvider, selection.model, signal)
 					const menu =
 						selectedProvider.reasoningEffortLevelsFor?.(selection.model) ??
@@ -6779,7 +6793,11 @@ export async function createAgentSession(
 					: ((turnRouteTarget?.provider as ProviderId | undefined) ?? primary.id)
 				const selectedModel = selection?.model ?? turnRouteTarget?.model ?? model
 				const childProvider = await providerForModel(invokingSessionId, providerId, selectedModel)
-				if (selection?.effort) await prepareDelegatedEffort(childProvider, selectedModel)
+				if (selection?.effort)
+					await prepareDelegatedEffort(childProvider, selectedModel).catch((error: unknown) => {
+						// A sign-in waiting for its renewal cannot be asked; the run's requests wait for it.
+						if (!signInOver(findDetected(detected, providerId))) throw error
+					})
 				// What this conversation learned about text-only models reaches its
 				// children. A child that finds one out for itself pays one refused
 				// request in its own run; its warning does not reach this session.
@@ -9410,7 +9428,7 @@ export async function createAgentSession(
 								'../integrations/subagents/cut-agents.js'
 							)
 							await markCutAgentsDelivered(
-								{ index: conversationIndex, paths, session: { sessionId: scope.sessionId } },
+								{ index: conversationIndex, paths, session: { sessionId } },
 								agents,
 							)
 						},
@@ -11812,6 +11830,8 @@ export type ModelListing =
 			 * and is only shown with `--debug`.
 			 */
 			readonly cause?: ModelListingCause
+			/** The sign-in's renewal got no answer, so the account was not asked at all. */
+			readonly unanswered?: true
 	  }
 
 export type ModelListingCause =
@@ -11904,6 +11924,11 @@ export async function describeProviderReasoning(
 }
 
 const readCatalogueCredential = createCurrentCredentialReader()
+
+/** A sign-in past its time: nothing can be asked with it until its renewal is answered. */
+function signInOver(found: DetectedProvider | null): boolean {
+	return (signInExpiry(found) ?? Number.POSITIVE_INFINITY) <= Date.now()
+}
 
 /** Seams of `describeProviderModels`: how long it waits, where the last good list is kept, the clock. */
 export interface DescribeModelsOptions {
@@ -12039,6 +12064,7 @@ export async function describeProviderModels(
 			kind: 'failed',
 			reason: err instanceof Error ? err.message : String(err),
 			cause: modelListingCause(err),
+			...(isUnansweredRenewal(err) ? { unanswered: true as const } : {}),
 			...(err instanceof CredentialWithdrawnError
 				? { failure: 'credential-unavailable' as const }
 				: isCredentialRejection(err)
