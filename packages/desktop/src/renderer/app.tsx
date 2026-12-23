@@ -141,7 +141,7 @@ import { conversationFiles as reviewFiles, totalsOf } from './changes-review/mod
 import { type ChangeTotals, receiptOf } from './changes-totals.js'
 import { ChatErrorBanner } from './chat-error-banner.js'
 import { applyClosedTabEvent } from './closed-tab.js'
-import { type DraftEdit, keepsCommand } from './command-intent.js'
+import { type DraftEdit, REPLACED, keepsCommand } from './command-intent.js'
 import { CommandPalette, type CommandPaletteItem } from './command-palette.js'
 import { CommandShortcutsContext } from './command-shortcuts-context.js'
 import { CommitDialog } from './commit-dialog.js'
@@ -213,6 +213,7 @@ import { type ExternalEngine, signInHelpForConversation } from './engine-setup.j
 import { setEngineSignedOut } from './engine-sign-in.js'
 import { ExtensionsLayer } from './extensions-layer.js'
 import { createFailingPoll } from './failing-poll.js'
+import { readListing } from './file-listing.js'
 import { useFileEdits } from './file-panel/file-editor.js'
 import { FolderTreeIcon } from './file-panel/file-icons.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
@@ -8040,11 +8041,16 @@ export function App({
 		// What was pasted stays known while the person edits around it.
 		const pending = pendingPaste.current
 		pendingPaste.current = undefined
-		let tracked = trackEdit(
-			pasteRanges.current.get(target) ?? [],
-			draftsRef.current[target] ?? '',
-			value,
-		)
+		let tracked = pasteRanges.current.get(target) ?? []
+		// The words alone move what was pasted among them: what is named after them sits behind.
+		if (tracked.length)
+			tracked = trackEdit(
+				tracked,
+				readReferenceDraft(before).text,
+				readReferenceDraft(value).text,
+				// A whole new text has no place where it began to differ.
+				typeof edit === 'object' && edit !== REPLACED ? edit.start : undefined,
+			)
 		if (pending?.owner === target) tracked = addPaste(tracked, value, pending.start, pending.text)
 		if (tracked.length) pasteRanges.current.set(target, tracked)
 		else pasteRanges.current.delete(target)
@@ -13528,7 +13534,10 @@ export function App({
 								loadProjectFiles={
 									filesEnabled && api.projectFileIndex
 										? (id) =>
-												api.projectFileIndex?.(id) ?? Promise.reject(new Error('no file list'))
+												readListing(
+													id,
+													api.projectFileIndex?.(id) ?? Promise.reject(new Error('no file list')),
+												)
 										: undefined
 								}
 								filesId={conversationFiles ? filesProjectId : undefined}

@@ -890,13 +890,15 @@ export function Composer({
 		setPickedMentions((list) => (list.includes(token) ? list : [...list, token]))
 		caretAfterRecall.current = next.caret
 		setWalk(null)
-		onDraftChange(next.value)
-		// A folder is also named the way a dropped one is, so the message says where it is. That is
-		// a second change to the draft, at its end: what was pasted between the two stays known.
+		// A folder is also named the way a dropped one is, so the message says where it is.
 		const root = mentionOf === projectId ? projectPath : files?.root
 		const folder = path.endsWith('/') && root ? inProjectPath(root, path) : undefined
-		if (folder && !references.some((reference) => reference.live && reference.path === folder))
-			saveDraft(formatReferenceDraft(next.value, [...references, liveReference(folder, 'folder')]))
+		const named =
+			folder && !references.some((reference) => reference.live && reference.path === folder)
+				? [...references, liveReference(folder, 'folder')]
+				: references
+		// One write, said to change the words from the "@" on: what was pasted after it moves along.
+		saveDraft(formatReferenceDraft(next.value, named), { kind: 'other', start: mention.start })
 		setCaret(next.caret)
 	}
 	const takeLongText = (text: string) => {

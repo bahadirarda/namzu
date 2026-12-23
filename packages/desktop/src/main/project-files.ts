@@ -258,7 +258,7 @@ export class ProjectFiles {
 	private readonly maxPaths: number
 	private readonly maxDepth: number
 	private readonly respectGitignore: () => boolean | Promise<boolean>
-	/** A walk begun before files were written is not handed to whoever asks afterwards. */
+	/** A walk begun before files were written is not waited for by whoever asks afterwards. */
 	invalidate(root?: string): void {
 		if (root === undefined) this.walking.clear()
 		else {
@@ -268,6 +268,8 @@ export class ProjectFiles {
 	}
 
 	private readonly walking = new Map<string, Promise<FileIndex>>()
+	/** The walk that follows the running one, for those who asked while it ran. */
+	private readonly following = new Map<string, Promise<FileIndex>>()
 
 	constructor(options: ProjectFilesOptions = {}) {
 		this.now = options.now ?? Date.now
@@ -299,15 +301,27 @@ export class ProjectFiles {
 	}
 
 	/**
-	 * Read anew at every ask, so what was just made is in it; only asks that arrive while one
-	 * walk runs share it.
+	 * Read by a walk that begins after the ask, so what was just made is in it. Asks that arrive
+	 * while a walk runs share the one that follows it.
 	 */
 	async index(root: string): Promise<FileIndex> {
 		// The setting is part of the key: a walk made under the other choice is never shared.
 		const respect = await this.respectGitignore()
 		const key = walkKey(root, respect)
+		const waiting = this.following.get(key)
+		if (waiting) return waiting
 		const running = this.walking.get(key)
-		if (running) return running
+		if (!running) return this.begin(key, root, respect)
+		const follow = () => {
+			this.following.delete(key)
+			return this.begin(key, root, respect)
+		}
+		const next = running.then(follow, follow)
+		this.following.set(key, next)
+		return next
+	}
+
+	private begin(key: string, root: string, respect: boolean): Promise<FileIndex> {
 		const walk: Promise<FileIndex> = this.walk(root, respect).finally(() => {
 			if (this.walking.get(key) === walk) this.walking.delete(key)
 		})
