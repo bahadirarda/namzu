@@ -601,6 +601,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			atspi,
 			this.options.previewWindowTarget ? this.previewWindowTarget.bind(this) : undefined,
 			() => (this.waitsForPerson() ? this.seenActions : undefined),
+			signal,
 		)
 		// Loading an adapter proves its tools exist on PATH, not that a desktop
 		// answers. A WSL process finds PowerShell and still may have no
@@ -2332,6 +2333,7 @@ async function loadAdapter(
 	atspi: AtspiSurface | undefined,
 	previewPointer: MacPointerPreview | undefined,
 	personRevision: () => number | undefined,
+	signal?: AbortSignal,
 ): Promise<Adapter> {
 	switch (displayServer) {
 		case 'darwin': {
@@ -2375,6 +2377,7 @@ async function loadAdapter(
 				...(ladder ? { foreground: ladder } : {}),
 				...(presence ? { presence } : {}),
 				...(a11y ? { a11y } : {}),
+				...(signal ? { signal } : {}),
 			})
 		}
 		case 'unknown':

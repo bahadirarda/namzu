@@ -70,6 +70,11 @@ export interface Win32AdapterOptions {
 	readonly presence?: Presence
 	/** The resident accessibility host the driver backend serves its window list from. Absent, the driver does. */
 	readonly a11y?: AccessibilityBackend
+	/**
+	 * Gives the start up: a download is stopped, neither backend is started afterwards, and
+	 * `create` rejects. It has no say over the adapter once `create` has returned.
+	 */
+	readonly signal?: AbortSignal
 	/** For tests. */
 	readonly wslProbes?: WslProbes
 	/** For tests. */
@@ -156,13 +161,17 @@ export class Win32Adapter {
 		let managed = false
 		let managedReason: string | undefined
 		/** The native helper, else PowerShell: what pictures and acts without the driver. */
-		const perActionAdapter = async (fallbackReason?: string): Promise<Adapter> => {
+		const perActionAdapter = async (
+			fallbackReason?: string,
+			signal?: AbortSignal,
+		): Promise<Adapter> => {
 			if (!helper && options.helper === undefined && !nativeHelperDisabled(env)) {
 				if (platform === 'win32' && !isWsl(env, platform, probes)) {
 					const managedOptions: ResolveNativeHelperOptions = {
 						env,
 						...(progress ? { onDownload: progress } : {}),
 						...(options.download === false ? { download: false } : {}),
+						...(signal ? { signal } : {}),
 					}
 					const found = await (options.resolveManagedHelper ?? resolveManagedNativeHelper)(
 						managedOptions,
@@ -173,6 +182,7 @@ export class Win32Adapter {
 					} else managedReason = found.reason
 				}
 			}
+			signal?.throwIfAborted()
 			if (helper) {
 				const wsl = isWsl(env, platform, probes)
 				try {
@@ -187,6 +197,7 @@ export class Win32Adapter {
 				} catch (error) {
 					// A helper a person named that does not start is an error. The one Namzu fetched
 					// itself is not worth a failed run: PowerShell is the fallback, with the reason.
+					signal?.throwIfAborted()
 					if (!managed) throw error
 					managedReason = error instanceof Error ? error.message : String(error)
 				}
@@ -199,7 +210,7 @@ export class Win32Adapter {
 			})
 		}
 		const perAction = async (fallbackReason?: string) =>
-			guard(await perActionAdapter(fallbackReason))
+			guard(await perActionAdapter(fallbackReason, options.signal))
 		if (backend === 'powershell')
 			return perAction(
 				configured.off
@@ -219,8 +230,10 @@ export class Win32Adapter {
 				...(options.cacheDir !== undefined ? { cacheDir: options.cacheDir } : {}),
 				...(options.download !== undefined ? { download: options.download } : {}),
 				...(progress ? { onDownload: progress } : {}),
+				...(options.signal ? { signal: options.signal } : {}),
 			}
 			const resolved = await (options.resolve ?? resolveCuaDriver)(resolveOptions)
+			options.signal?.throwIfAborted()
 			const wsl = isWsl(env, platform, probes)
 			const adapterOptions = {
 				executable: resolved.path,
@@ -238,11 +251,14 @@ export class Win32Adapter {
 				: new CuaDriverAdapter(adapterOptions)
 			// Starts the driver and proves it reaches the desktop.
 			await adapter.getDisplayGeometry()
+			options.signal?.throwIfAborted()
 			// Read the displays behind the start, so that the first picture does not wait to name them.
 			void adapter.listDisplays?.().catch(() => undefined)
 			return guard(adapter)
 		} catch (error) {
 			await adapter?.dispose?.().catch(() => undefined)
+			// Given up, not broken: no fallback is started for a start nobody waits for.
+			options.signal?.throwIfAborted()
 			const reason = error instanceof Error ? error.message : String(error)
 			if (backend === 'cua-driver') {
 				throw new AdapterUnavailableError(`Win32Adapter: cua-driver is not usable: ${reason}`)
