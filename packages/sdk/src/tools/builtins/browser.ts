@@ -729,7 +729,7 @@ function blankAddress(address: string): string {
 			return at === -1 ? (part ? '…' : '') : `${part.slice(0, at)}=…`
 		})
 		.join('&')
-	const bare = head.replace(/^([a-z]+:\/\/)[^/]*@/i, '$1')
+	const bare = head.replace(/^((?:[a-z]+:)?\/\/)[^/]*@/i, '$1')
 	return `${bare}${names === undefined ? '' : `?${names}`}${fragment ? '#…' : ''}`
 }
 
@@ -738,14 +738,20 @@ function blankAddress(address: string): string {
  * A quoted value ends at its quote, any other at the end of the line.
  */
 const SECRET_HEADER =
-	/\b((?:proxy-)?authorization|(?:set-)?cookie|x-[\w-]*(?:key|token))\b(["']?[ \t]*[:=][ \t]*)(?:(["'])(?:\\.|(?!\3)[^\\\n])*\3|[^\n]+)/gi
+	/\b((?:proxy-)?authorization|(?:set-)?cookie|x-[\w-]*(?:key|token)|api-?key)\b(["']?[ \t]*[:=][ \t]*)(?:(["'])(?:\\.|(?!\3)[^\\\n])*\3|[^\n]+)/gi
 
 /** A `name=value` of a query or fragment, also in an address written without its site. */
 const QUERY_VALUE = /([?&#][^\s"'<>`?&#=]*=)[^\s"'<>`&#]+/g
 
+/**
+ * Where an address starts that may hold something secret: at its site, or, written without one, at
+ * a path that goes on to a query or a fragment, or at `//` followed by a sign-in part.
+ */
+const ADDRESS = /(?:\b(?:https?|wss?):\/\/|\/(?=\/[^\s"'<>`/?#]*@|[^\s"'<>`?#]*[?#]))[^\s"'<>`]+/gi
+
 /** One line of a page's log as the model reads it: addresses and credential shapes blanked, bounded. */
 function pageLogLine(text: string): string {
-	const blanked = text.replace(/\b(?:https?|wss?):\/\/[^\s"'<>`]+/gi, (found) => {
+	const blanked = text.replace(ADDRESS, (found) => {
 		// A closing bracket or a line and column after an address are the sentence's, not its query's.
 		const [, address = found, after = ''] =
 			/^([\s\S]*?)((?::\d+){0,2}[)\]}.,;:]*)$/.exec(found) ?? []

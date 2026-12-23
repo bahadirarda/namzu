@@ -195,8 +195,16 @@ interface Tab {
 	readonly log: Map<Request, BrowserRequestEntry>
 	/** How many times the log was started again for another document. */
 	documents: number
-	/** The document responses seen when a document last finished loading; undefined before one did. */
-	loadedResponses?: number
+	/** Chromium's ID of the document the log is of, once it has been read. */
+	logDocument?: string
+	/** The request for a new document that was heard and whose document is not yet on screen. */
+	asked?: Request
+	/** What was logged when a change of document could not be read. */
+	unread?: Request[]
+	/** The tab is being cleared to `about:blank`, which keeps the log. */
+	clearing?: boolean
+	/** Requests a full log gave up, which may still fail. */
+	evicted: WeakSet<Request>
 	/** When a request of that kind last started or ended. */
 	lastNetworkAt: number
 	/** The whole-page tree the model was last shown for this tab, for `delta` and effects. */
@@ -329,6 +337,7 @@ function worth(entry: BrowserRequestEntry): number {
 }
 
 function logRequest(tab: Tab, request: Request, entry: BrowserRequestEntry): void {
+	tab.evicted.delete(request)
 	tab.log.set(request, entry)
 	if (tab.log.size <= LOGGED_REQUESTS_MAX) return
 	let spare: Request | undefined
@@ -339,11 +348,15 @@ function logRequest(tab: Tab, request: Request, entry: BrowserRequestEntry): voi
 		least = worth(seen)
 		if (least === 0) break
 	}
-	if (spare !== undefined) tab.log.delete(spare)
+	if (spare === undefined) return
+	tab.log.delete(spare)
+	tab.evicted.add(spare)
 }
 
 function startLog(tab: Tab): void {
 	tab.log.clear()
+	tab.evicted = new WeakSet()
+	tab.unread = undefined
 	tab.documents += 1
 }
 
@@ -604,7 +617,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		for (const page of context.pages()) {
 			const tab = this.adopt(page, false)
 			// A page that was open already has loaded its document.
-			if (page.url() !== 'about:blank') tab.loadedResponses ??= tab.mainDocumentResponses
+			if (page.url() !== 'about:blank') void this.followDocument(tab)
 			void page.evaluate(installMutationClock).catch(() => undefined)
 		}
 		return context
@@ -714,6 +727,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			responsesByLoader: new Map(),
 			inflight: new Set(),
 			log: new Map(),
+			evicted: new WeakSet(),
 			documents: 0,
 			lastNetworkAt: Date.now(),
 		}
@@ -728,12 +742,17 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		page.on('framenavigated', (frame) => {
 			if (frame === page.mainFrame()) {
 				tab.mainFrameCommits += 1
+				void this.followDocument(tab)
 				this.checkLanding(tab)
 			}
 		})
 		page.on('response', (response) => {
-			const logged = tab.log.get(response.request())
-			if (logged) tab.log.set(response.request(), { ...logged, status: response.status() })
+			const answered = response.request()
+			const logged = tab.log.get(answered)
+			if (logged) tab.log.set(answered, { ...logged, status: response.status() })
+			else if (tab.evicted.has(answered) && response.status() >= 400) {
+				logRequest(tab, answered, requestEntry(answered))
+			}
 			try {
 				if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
 					const headers = response.headers()
@@ -754,7 +773,10 @@ export class PlaywrightBrowserHost implements BrowserHost {
 					tab.sent.list.push({ method: request.method(), url: request.url() })
 				}
 			}
-			if (startsDocument(page, request)) startLog(tab)
+			if (startsDocument(page, request)) {
+				startLog(tab)
+				tab.asked = request
+			}
 			logRequest(tab, request, requestEntry(request))
 			if (!kind(request)) return
 			tab.inflight.add(request)
@@ -768,13 +790,12 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			ended(request)
 			const logged = tab.log.get(request)
 			const failure = request.failure()?.errorText
-			if (logged && failure) tab.log.set(request, { ...logged, failure })
-		})
-		// A new document that no response was heard for was loaded where the requests are not passed
-		// on, as while a person holds the tab: what is in the log belongs to the page before it.
-		page.on('domcontentloaded', () => {
-			if (tab.loadedResponses === tab.mainDocumentResponses) startLog(tab)
-			tab.loadedResponses = tab.mainDocumentResponses
+			// A success the full log gave up comes back when it fails after all.
+			if (failure && (logged || tab.evicted.has(request))) {
+				logRequest(tab, request, { ...(logged ?? requestEntry(request)), failure })
+			}
+			// An abandoned load shows no document of its own.
+			if (failure === 'net::ERR_ABORTED' && tab.asked === request) tab.asked = undefined
 		})
 		void seedLog(tab).catch(() => undefined)
 		page.on('dialog', (dialog) => this.onDialog(tab, dialog))
@@ -853,10 +874,20 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		}
 		// What a refused site loaded is not the tool's to read either.
 		if (!url.startsWith('chrome-error:')) tab.log.clear()
+		// Clearing the tab keeps the log, so a failed load can still be read after its error page.
+		tab.clearing = true
 		const blank = tab.page
 			.goto('about:blank')
 			.catch(() => undefined)
-			.finally(() => this.blanking.delete(blank))
+			.then(async () => {
+				tab.logDocument = await this.loaderId(tab)
+			})
+			.finally(() => {
+				tab.clearing = false
+				tab.asked = undefined
+				tab.unread = undefined
+				this.blanking.delete(blank)
+			})
 		this.blanking.add(blank)
 	}
 
@@ -1105,6 +1136,32 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		tab.proxyAuthenticate = response.proxyAuthenticate
 	}
 
+	/**
+	 * Keeps the log with the document on screen. Where another one is shown and no request for it was
+	 * heard, as after a person drove the tab, what was logged before the change goes.
+	 */
+	private async followDocument(tab: Tab): Promise<void> {
+		const before = [...tab.log.keys()]
+		const asked = tab.asked
+		const id = await this.loaderId(tab)
+		if (id === undefined) {
+			// It cannot be read while a person holds the tab: the next reading decides.
+			tab.unread ??= before
+			return
+		}
+		if (tab.clearing) return
+		const earlier = tab.unread ?? before
+		tab.unread = undefined
+		if (id === tab.logDocument) return
+		if (tab.logDocument !== undefined && !tab.asked) {
+			for (const request of earlier) tab.log.delete(request)
+			tab.evicted = new WeakSet()
+		}
+		tab.logDocument = id
+		// A request heard meanwhile is for the document after this one.
+		if (tab.asked === asked) tab.asked = undefined
+	}
+
 	/** Chromium's loader ID belongs to a document, and survives same-document history moves. */
 	private async loaderId(tab: Tab): Promise<string | undefined> {
 		try {
@@ -1241,6 +1298,14 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			case 'read_network': {
 				// What the page already said: nothing is asked of it, so a paused or broken page answers too.
 				const tab = await this.activeTab()
+				// The log is checked against the document on screen. A dialog or a busy page cannot say
+				// which one that is, and is answered with what is held.
+				if (this.pendingDialog?.tab !== tab) {
+					await Promise.race([
+						this.followDocument(tab),
+						new Promise<void>((resolve) => setTimeout(resolve, 1000)),
+					])
+				}
 				const log =
 					action.action === 'read_console'
 						? { console: await consoleEntries(tab.page) }
