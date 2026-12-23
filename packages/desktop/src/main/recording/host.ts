@@ -167,6 +167,8 @@ export class RecordingHost {
 			sharing: () => true,
 			// Every picture asks, so a change of the list needs nothing more.
 			changed: () => {},
+			// A picture is kept, not only shown: it waits for every change to be read.
+			everyPicture: true,
 		})
 		kept.begin()
 		return {
@@ -211,10 +213,14 @@ export class RecordingHost {
 		window: BrowserWindow | undefined,
 		options: { provider: string; microphones?: ChooserMicrophone[]; microphone?: string },
 	): Promise<BeginResult> {
-		this.parent = window
-		this.narrator = window && !window.isDestroyed() ? window.webContents.id : undefined
-		// Read now, before anything is waited for: the person may move on while the chooser is open.
-		this.list = this.deps.deniedList?.(this.narrator)
+		// A recording being chosen or running keeps the window, the narrator and the list it began
+		// with: the start that is refused below changes none of them.
+		if (!this.controller.occupied) {
+			this.parent = window
+			this.narrator = window && !window.isDestroyed() ? window.webContents.id : undefined
+			// Read now, before anything is waited for: the person may move on while the chooser is open.
+			this.list = this.deps.deniedList?.(this.narrator)
+		}
 		return this.controller.begin(options)
 	}
 

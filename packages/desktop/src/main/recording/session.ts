@@ -141,6 +141,16 @@ export class RecordingSession {
 	/** Begins recording. `voice` asks for narration; it quietly stays off when it cannot run. */
 	async start(options: { voice: boolean }): Promise<void> {
 		if (this.busy) throw new ExpectedHostAnswer(RECORDING_WORDS.alreadyRunning)
+		try {
+			await this.open(options)
+		} catch (error) {
+			// Nothing else ends a recording that never began: its list reader would go on watching.
+			this.deps.denied?.close()
+			throw error
+		}
+	}
+
+	private async open(options: { voice: boolean }): Promise<void> {
 		// A recording left for review is replaced by the new one.
 		if (this.draft) this.closeReview('discarded')
 		try {

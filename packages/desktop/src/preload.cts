@@ -109,6 +109,7 @@ const api: DesktopApi = {
 		},
 	},
 	openExternal: (url) => invoke('openExternal', url),
+	setMicrophoneNaming: (on) => invoke('setMicrophoneNaming', on),
 	copyText: (text) => invoke('copyText', text),
 	copyRich: (payload) => invoke('copyRich', payload),
 	pasteTerminal: () => invoke('pasteTerminal'),

@@ -140,6 +140,8 @@ export class RecordingAssembler {
 	private pausedTotal = 0
 	private pausedAt: number | undefined
 	private pauseReason: RecordingPauseReason | undefined
+	/** How many pauses began. */
+	private pauses = 0
 	private finished = false
 	private inflight: Promise<void> | undefined
 	private lastKept: { gray: Uint8Array; hash: number; at: number; index: number } | undefined
@@ -399,6 +401,7 @@ export class RecordingAssembler {
 	pause(reason: RecordingPauseReason): void {
 		if (this.finished || this.paused) return
 		this.flushText(true)
+		this.pauses++
 		this.pausedAt = this.options.clock()
 		this.pauseReason = reason
 		this.pendingFrameAt = undefined
@@ -474,6 +477,7 @@ export class RecordingAssembler {
 		const forced = this.forced
 		this.forced = undefined
 		let frame: CapturedFrame
+		const pauses = this.pauses
 		try {
 			const point = this.cursorAt
 			frame = await this.options.frames.capture(point)
@@ -488,6 +492,8 @@ export class RecordingAssembler {
 		}
 		this.failureRun = 0
 		if (this.finished && reason !== 'end') return
+		// Paused while it was being taken, as for an application to be kept out: it is not kept.
+		if (this.pauses !== pauses) return
 		{
 			if (frame.black) {
 				if (!this.blackRun) {

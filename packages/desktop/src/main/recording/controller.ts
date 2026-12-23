@@ -123,6 +123,11 @@ export class RecordingController {
 		return this.session?.state ?? 'idle'
 	}
 
+	/** A recording is being chosen or runs: another cannot start. */
+	get occupied(): boolean {
+		return this.choosing || this.session?.busy === true
+	}
+
 	/** Quitting loses a recording that is running or waiting; the window asks first. */
 	get holdsRecording(): boolean {
 		return this.session?.holdsRecording ?? false
@@ -145,7 +150,7 @@ export class RecordingController {
 				reason: 'unavailable',
 				...(availability.message ? { message: availability.message } : {}),
 			}
-		if (this.choosing || this.session?.busy)
+		if (this.occupied)
 			return { started: false, reason: 'busy', message: RECORDING_WORDS.alreadyRunning }
 		this.choosing = true
 		try {

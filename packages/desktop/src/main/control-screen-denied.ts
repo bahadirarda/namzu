@@ -11,6 +11,7 @@
  */
 
 import { type FSWatcher, readdirSync, statSync, watch } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { type ScreenArea, deniedScreenAreas } from '@namzu/sdk'
 import { readConfigSettingsView } from '../shared/config-settings-protocol.js'
@@ -48,6 +49,11 @@ export interface ControlScreenDeniedOptions {
 	 * It keeps its picture back until it is answered.
 	 */
 	changed(): void
+	/**
+	 * Every answer is of the list as it stands: any change seen holds the next one until it is read,
+	 * also with names already listed, and a list nothing watches is read each time.
+	 */
+	everyPicture?: true
 }
 
 /** Nothing has been asked for this long: the window reader is let go. */
@@ -106,6 +112,7 @@ export class ControlScreenDenied {
 				return { listed: true, unknown: true }
 			}
 		}
+		if (this.options.everyPicture && !this.unwatch) this.stale = true
 		if (this.stale || this.reading) {
 			const read = this.refresh()
 			// The first answer is waited for: no share has started, and it needs the same engine.
@@ -184,7 +191,7 @@ export class ControlScreenDenied {
 
 	/** A write was seen under a share without a list: it holds its picture until the list is read. */
 	private touched(): void {
-		if (this.closed || !this.open || !this.options.sharing()) return
+		if (this.closed || !(this.open || this.options.everyPicture) || !this.options.sharing()) return
 		if (this.unread) {
 			this.unread.settled = false
 			return
@@ -423,6 +430,31 @@ export function projectDeniedApps(
 			found && userFile
 				? watchListFiles(userFile, found.connection.cwd, changed, since, touched)
 				: undefined,
+	}
+}
+
+/**
+ * The list where no project's engine is there to read it, from the person's own settings and the
+ * computer's. Only an engine can tell what such a file means: one that names the setting leaves the
+ * list unreadable here, and where neither names it there is no list. It is read every time.
+ */
+export function ownDeniedApps(
+	userFile: string,
+	managedFile: string = join(MANAGED_FOLDER, 'config.json'),
+): DeniedList {
+	return {
+		async read() {
+			for (const file of [userFile, managedFile]) {
+				const written = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+					if (error.code === 'ENOENT') return ''
+					throw error
+				})
+				if (written.includes('deniedApps')) throw new Error('The Denied apps list cannot be read.')
+			}
+			return []
+		},
+		asleep: () => false,
+		watch: () => undefined,
 	}
 }
 

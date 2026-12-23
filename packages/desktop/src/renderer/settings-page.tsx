@@ -12,7 +12,7 @@ import {
 	Wrench,
 } from 'lucide-react'
 import { TimerOff } from 'lucide-react'
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { CODE_FONT_SIZE_DEFAULT, type CodeThemeKey } from '../shared/code-themes.js'
 import type { ComputerAllowedApp } from '../shared/computer-protocol.js'
 import { type OsState, meteredLine, trayName } from '../shared/os-state.js'
@@ -2554,10 +2554,34 @@ function MicrophoneRow({ settings }: Pick<SectionProps, 'settings'>) {
 	const chosen = saved?.microphone ?? ''
 	const allowed = saved?.voiceInputAccepted
 	const [found, setFound] = useState<{ names: string[]; unnamed: boolean }>()
+	const [refused, setRefused] = useState(false)
+	// Names read once stay, where the system stops saying them again.
+	const keep = useCallback(
+		(value: { names: string[]; unnamed: boolean }) =>
+			setFound((before) => (value.unnamed && before?.names.length ? before : value)),
+		[],
+	)
+	/** Opens a microphone only to learn the names: nothing is listened to, and no voice is accepted. */
+	const nameThem = async () => {
+		setRefused(false)
+		try {
+			await window.namzu?.setMicrophoneNaming?.(true)
+			const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+			try {
+				keep(await listMicrophoneNames())
+			} finally {
+				for (const track of stream.getTracks()) track.stop()
+			}
+		} catch {
+			setRefused(true)
+		} finally {
+			await window.namzu?.setMicrophoneNaming?.(false)
+		}
+	}
 	// biome-ignore lint/correctness/useExhaustiveDependencies: names appear once access is allowed.
 	useEffect(() => {
 		let live = true
-		const read = () => void listMicrophoneNames().then((value) => live && setFound(value))
+		const read = () => void listMicrophoneNames().then((value) => live && keep(value))
 		read()
 		globalThis.navigator?.mediaDevices?.addEventListener?.('devicechange', read)
 		return () => {
@@ -2572,13 +2596,10 @@ function MicrophoneRow({ settings }: Pick<SectionProps, 'settings'>) {
 			below={
 				found?.unnamed && saved && !allowed ? (
 					<RowLine>
-						Allow microphone access to choose one by name.{' '}
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							onClick={() => void settings.change({ voiceInputAccepted: true })}
-						>
+						{refused
+							? 'No microphone could be opened. Check microphone access in your system settings.'
+							: 'Allow microphone access to choose one by name.'}{' '}
+						<Button type="button" variant="outline" size="sm" onClick={() => void nameThem()}>
 							Allow microphone access
 						</Button>
 					</RowLine>

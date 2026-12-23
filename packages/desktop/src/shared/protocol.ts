@@ -1805,6 +1805,8 @@ export interface DesktopApi {
 	readonly viewState?: ViewStateBridge
 	/** Open a user-selected HTTP(S) source in the system browser. */
 	openExternal?(url: string): Promise<void>
+	/** Lets this window open a microphone to learn the devices' names, without accepting voice input. */
+	setMicrophoneNaming?(on: boolean): Promise<void>
 	/** Explicit plain-text copy; bounded to 4 MiB UTF-8 and never truncated. */
 	copyText?(text: string): Promise<void>
 	/** Copy a reply in two formats at once: rendered HTML and plain text without Markdown marks. */
@@ -2934,6 +2936,8 @@ export interface DesktopApi {
 		computerUse?: true
 		/** Menu and tray rows the person chose, oldest first. */
 		commands?: MenuCommand[]
+		/** The place in Settings another window asked for while there was none to tell. */
+		settings?: { section?: SettingsSection; focusId?: string }
 		/** Quick Entry messages a window that closed still had. */
 		unsent?: HeldQuickEntry[]
 	}>

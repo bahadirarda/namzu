@@ -144,7 +144,7 @@ import { type ComputerRun, computerStopItems } from './computer-stop-menu.js'
 import { ConfigSettings } from './config-settings.js'
 import { buildContextMenuTemplate } from './context-menu.js'
 import { ControlBar } from './control-bar-window.js'
-import { bothDenied, projectDeniedApps } from './control-screen-denied.js'
+import { bothDenied, ownDeniedApps, projectDeniedApps } from './control-screen-denied.js'
 import { CRASH_FOLDER, CRASH_LIMITS, CrashNotices, pruneCrashDumps } from './crash-capture.js'
 import {
 	DamagedFileError,
@@ -2472,6 +2472,8 @@ function osRowsChanged(settings: DesktopSettings, previous: DesktopSettings): vo
 	}
 }
 const pendingEntries = new PendingQueue()
+/** Until when a window may open a microphone only to learn the devices' names. */
+let microphoneNamingUntil = 0
 let quickEntryWindow: BrowserWindow | undefined
 function closeQuickEntry(): void {
 	const window = quickEntryWindow
@@ -2878,7 +2880,7 @@ const recording = new RecordingHost({
 					operator.projectOfConversation(group.activeTabId),
 				),
 			].find((id) => projects.some((project) => project.id === id)) ?? projects[0]?.id
-		if (!projectId) return
+		if (!projectId) return ownDeniedApps(join(namzuHome(), 'config.yaml'))
 		const list = projectDeniedApps(operator, projectId)
 		// The conversation in front can be another project's than where a new one would start, as when
 		// its engine is unavailable: its list holds too.
@@ -3542,6 +3544,10 @@ function register(): void {
 		return view
 	})
 	handle('startNewTrustedFolders', () => engineTrustList.startNewList())
+	handle('setMicrophoneNaming', (on: unknown) => {
+		// Ended by the window itself; the time limit is for one that never does.
+		microphoneNamingUntil = on === true ? Date.now() + 60_000 : 0
+	})
 	handleWindow('takePendingEntries', ({ id }) => pendingEntries.take(Date.now(), id))
 	handleWindow('holdQuickEntries', ({ id }, entries: unknown) => {
 		if (Array.isArray(entries)) pendingEntries.hold(id, entries as HeldQuickEntry[])
@@ -3675,11 +3681,18 @@ function register(): void {
 		history: voiceHistory,
 		recall: historyRecall,
 		settings: () => {
-			showMainWindow()?.webContents.send('namzu:event', {
-				kind: 'open-settings',
-				section: 'computer-use',
-				focusId: 'voice-history-recall',
-			} satisfies DesktopEvent)
+			const wanted = { section: 'computer-use', focusId: 'voice-history-recall' } as const
+			const target = showMainWindow()
+			if (target && !target.webContents.isLoading()) {
+				target.webContents.send('namzu:event', {
+					kind: 'open-settings',
+					...wanted,
+				} satisfies DesktopEvent)
+				return
+			}
+			// A window still opening hears no event: it asks for this once it is up.
+			pendingEntries.addSettings(wanted)
+			pendingEntries.aim(windows.entries().find(([, window]) => window === target)?.[0])
 		},
 	})
 	working.history = { store: voiceHistory, window: historyWindow }
@@ -6879,6 +6892,7 @@ void app
 					.some(([, window]) => !window.isDestroyed() && window.webContents === webContents),
 			page: () => page,
 			accepted: () => settingsStore.get().voiceInputAccepted,
+			naming: () => Date.now() < microphoneNamingUntil,
 		})
 		// What the system says wins over what was saved: a startup entry removed in the system's own
 		// list is not turned back on, and the saved wish follows it.

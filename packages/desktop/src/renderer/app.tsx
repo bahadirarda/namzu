@@ -9291,9 +9291,13 @@ export function App({
 	// Menu and tray rows chosen for this window, run one at a time once it can take them.
 	const menuQueue = useRef<MenuCommand[]>([])
 	const [menuRequests, setMenuRequests] = useState(0)
+	const settingsAsked = useRef<{ section?: SettingsSection; focusId?: string }>(undefined)
 	useEffect(() => {
 		// A window just opened does not know its projects yet: "New conversation" waits for them.
 		if (!menuRequests || loading || frozen || !projectsLoaded) return
+		const settings = settingsAsked.current
+		settingsAsked.current = undefined
+		if (settings) openSettingsRef.current(settings.section, settings.focusId)
 		const command = menuQueue.current.shift()
 		if (!command) return
 		runMenuCommandRef.current(command)
@@ -9305,10 +9309,9 @@ export function App({
 		void api?.takePendingEntries?.().then(
 			(pending) => {
 				if (!pending || !mounted.current) return
-				if (pending.commands) {
-					menuQueue.current.push(...pending.commands)
-					setMenuRequests((count) => count + 1)
-				}
+				if (pending.commands) menuQueue.current.push(...pending.commands)
+				if (pending.settings) settingsAsked.current = pending.settings
+				if (pending.commands || pending.settings) setMenuRequests((count) => count + 1)
 				quickQueue.current.push(
 					...pending.quickEntries.map((entry) =>
 						typeof entry === 'string' ? { text: entry } : entry,

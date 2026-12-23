@@ -12,6 +12,7 @@ import {
 import { shortFileName } from '../shared/format-size.js'
 import type {
 	AttachmentInput,
+	DesktopEvent,
 	HeldQuickEntry,
 	LocatedFile,
 	MenuCommand,
@@ -119,9 +120,16 @@ export interface PendingEntries {
 	computerUse?: true
 	/** Menu and tray rows the person chose, oldest first. */
 	commands?: MenuCommand[]
+	/** The place in Settings another window asked for while there was none to tell. */
+	settings?: PendingSettings
 	/** Quick Entry messages a window that closed still had. */
 	unsent?: HeldQuickEntry[]
 }
+
+export type PendingSettings = Pick<
+	Extract<DesktopEvent, { kind: 'open-settings' }>,
+	'section' | 'focusId'
+>
 
 /**
  * What a global shortcut, a menu or the tray asked of the app window. A window that does not exist yet cannot be told
@@ -132,6 +140,7 @@ export class PendingQueue {
 	private voice = false
 	private computerUse = false
 	private commands: { command: MenuCommand; at: number }[] = []
+	private settings: (PendingSettings & { at: number }) | undefined
 	/** What each window says it still has of Quick Entry. */
 	private readonly held = new Map<string, HeldQuickEntry[]>()
 	/** What windows that are gone still had. */
@@ -200,6 +209,10 @@ export class PendingQueue {
 		this.commands.push({ command, at: now })
 	}
 
+	addSettings(wanted: PendingSettings, now = Date.now()): void {
+		this.settings = { ...wanted, at: now }
+	}
+
 	take(now = Date.now(), windowId?: string): PendingEntries {
 		if (this.owner !== undefined && windowId !== this.owner)
 			return { quickEntries: [], voice: false }
@@ -207,7 +220,9 @@ export class PendingQueue {
 		const commands = this.commands
 			.filter((item) => now - item.at < MENU_COMMAND_KEPT_MS)
 			.map((item) => item.command)
+		const { at, ...settings } = this.settings ?? { at: undefined }
 		const taken: PendingEntries = {
+			...(at !== undefined && now - at < MENU_COMMAND_KEPT_MS ? { settings } : {}),
 			...(commands.length ? { commands } : {}),
 			quickEntries: this.lines,
 			voice: this.voice,
@@ -219,6 +234,7 @@ export class PendingQueue {
 		this.voice = false
 		this.computerUse = false
 		this.commands = []
+		this.settings = undefined
 		return taken
 	}
 }
