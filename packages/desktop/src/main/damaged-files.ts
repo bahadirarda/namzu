@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync } from 'node:fs'
+import type { SavedStateProblem } from './desktop-conversation-store.js'
 
 /** The file's text is there but is not what Namzu wrote: unparseable, oversized or the wrong shape. */
 export class DamagedFileError extends Error {
@@ -106,6 +107,33 @@ function joined(words: string[]): string {
 	return `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`
 }
 
+function counted(count: number, one: string, many: string): string | undefined {
+	return count === 0 ? undefined : `${count} ${count === 1 ? one : many}`
+}
+
+/** What to say about the drafts file: what did not come back, and what happens to the original. */
+export function savedStateSentence({ kind, lost }: SavedStateProblem): string {
+	const what = 'your saved drafts, titles and pins'
+	const unsaved = 'changes to drafts, titles and pins made here are not saved'
+	if (kind === 'newer')
+		return `A newer Namzu wrote ${what}. This one will not change that file, so ${unsaved}. Update Namzu to keep them.`
+	if (kind === 'unreadable')
+		return `Namzu could not open ${what}. It will not change the file, so ${unsaved}. Check that the file can be read, then restart Namzu.`
+	if (kind === 'uncopied')
+		return `Namzu could not read ${what} in full and could not keep a copy of the file. It will not change it, so ${unsaved}. Free up disk space or check the folder’s permissions, then restart Namzu.`
+	if (kind === 'damaged')
+		return `Namzu could not read ${what}, so it started without them. The damaged file was set aside, not deleted.`
+	const parts = [
+		counted(lost.chats, 'chat', 'chats'),
+		counted(lost.drafts, 'draft', 'drafts'),
+		lost.files === 'all'
+			? 'the attached files'
+			: counted(lost.files, 'attached file', 'attached files'),
+		lost.other ? 'some settings' : undefined,
+	].filter((part): part is string => part !== undefined)
+	return `Namzu could not read ${joined(parts)} from ${what}. Everything else is here, and the original was kept.`
+}
+
 /**
  * Collects the files a start set aside and hands out one plain notice for them. The notice stays
  * until the window that showed it acknowledges it, so a window reloaded after a crash is told
@@ -114,6 +142,7 @@ function joined(words: string[]): string {
 export class DamagedFilesNotices {
 	private readonly kinds = new Set<DamagedFileKind>()
 	private readonly left = new Set<DamagedFileKind>()
+	private readonly said: string[] = []
 	private pending: DamagedFilesNotice | undefined
 
 	constructor(private readonly newId: () => string = randomUUID) {}
@@ -124,8 +153,14 @@ export class DamagedFilesNotices {
 		this.pending = undefined
 	}
 
+	/** A sentence of its own about a saved file, told in the same notice. */
+	say(sentence: string): void {
+		this.said.push(sentence)
+		this.pending = undefined
+	}
+
 	current(): DamagedFilesNotice | undefined {
-		if (this.kinds.size === 0) return undefined
+		if (this.kinds.size === 0 && this.said.length === 0) return undefined
 		this.pending ??= { id: this.newId(), text: this.text() }
 		return { ...this.pending }
 	}
@@ -135,11 +170,13 @@ export class DamagedFilesNotices {
 		if (!this.pending || this.pending.id !== id) return false
 		this.kinds.clear()
 		this.left.clear()
+		this.said.length = 0
 		this.pending = undefined
 		return true
 	}
 
 	private text(): string {
+		if (this.kinds.size === 0) return this.said.join(' ')
 		// Always in the same order, whichever file was read first.
 		const words = (Object.keys(KIND_WORDS) as DamagedFileKind[])
 			.filter((kind) => this.kinds.has(kind))
@@ -149,6 +186,6 @@ export class DamagedFilesNotices {
 		const kept = this.left.size
 			? ' It could not move the damaged file aside, so the next change will replace it.'
 			: ` The damaged ${many ? 'files were' : 'file was'} set aside, not deleted.`
-		return subject + kept
+		return [subject + kept, ...this.said].join(' ')
 	}
 }

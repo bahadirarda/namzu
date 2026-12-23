@@ -434,6 +434,7 @@ import {
 	DesktopConversationStore,
 	type SavedArchivedDraft,
 	type SavedLastModel,
+	type SavedStateProblem,
 } from './desktop-conversation-store.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { readDocumentAt, readProjectDocument } from './document-preview.js'
@@ -1634,6 +1635,10 @@ export class Operator {
 		if (this.threadsAtWorkTotal() > 0) found.add('thread-working')
 		if ((this.options.scheduledRunsWorking?.() ?? 0) > 0) found.add('scheduled-run-working')
 		return [...found]
+	}
+	/** What this start could not read back from the saved drafts file, if anything. */
+	get savedStateProblem(): SavedStateProblem | undefined {
+		return this.desktopStore?.problem
 	}
 	/** A waiting message, or a file in a message box, is not whole on disk: a restart would lose it. */
 	get waitingOnlyInMemory(): boolean {

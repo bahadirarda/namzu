@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
 	closeSync,
+	existsSync,
 	fstatSync,
 	fsyncSync,
 	mkdirSync,
 	openSync,
 	readSync,
+	renameSync,
 	unlinkSync,
 	writeFileSync,
 } from 'node:fs'
@@ -25,6 +27,7 @@ import {
 	sidebarViewFrom,
 } from '../shared/sidebar-sections.js'
 import { type AdmittedAttachment, admitAttachment, validateAttachmentBatch } from './attachments.js'
+import { DamagedFileError } from './damaged-files.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 
 export interface SavedDesktopConversation {
@@ -84,6 +87,63 @@ const PROMPT_SUGGESTION_MAX = 400
 const METADATA_FILE = 'desktop-conversations.json'
 const ATTACHMENT_FILE = /^desktop-draft-attachments\.[a-f0-9]{64}\.json$/
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+/** The newest metadata and attachment formats this build writes. A larger number is a newer Namzu's. */
+const NEWEST_VERSION = 3
+const NEWEST_ATTACHMENT_VERSION = 1
+const TOP_KEYS = [
+	'version',
+	'projects',
+	'conversations',
+	'projectDrafts',
+	'archivedDrafts',
+	'conversationTitles',
+	'lastModels',
+	'unreadPals',
+	'collapsedSections',
+	'sidebarFilter',
+	'sidebarView',
+] as const
+const PROJECT_KEYS = ['id', 'path'] as const
+const CONVERSATION_KEYS = [
+	'view',
+	'runtimeSessionId',
+	'hasPrompted',
+	'draft',
+	'draftSettings',
+	'providerSelection',
+] as const
+const VIEW_KEYS = [
+	'id',
+	'projectId',
+	'title',
+	'updatedAt',
+	'palId',
+	'harness',
+	'palGreeting',
+	'pinned',
+	'closedWhileRunning',
+	'overview',
+	'greeted',
+	'replied',
+	'promptSuggestion',
+] as const
+const DRAFT_KEYS = ['ownerId', 'draft', 'draftSettings'] as const
+const ARCHIVED_KEYS = ['sessionId', 'projectId', 'draft', 'draftSettings'] as const
+const ATTACHMENT_KEYS = ['ownerId', 'view', 'draft', 'image', 'text'] as const
+
+/** What a read could not bring back as it was, for the one notice the person gets. */
+export interface SavedStateProblem {
+	/**
+	 * `partial`: the rest was read and the original kept. `damaged`: nothing could be read and the
+	 * file was set aside. The other three leave the file as it is, and nothing is written over it:
+	 * `newer` was written by a newer Namzu, `unreadable` could not be opened, and `uncopied` is
+	 * damaged but no copy of it could be kept.
+	 */
+	kind: 'partial' | 'damaged' | 'newer' | 'unreadable' | 'uncopied'
+	/** Saved chats, unsent drafts, attached files (`all` when none could be listed) and the rest. */
+	lost: { chats: number; drafts: number; files: number | 'all'; other: number }
+}
+const nothingLost = (): SavedStateProblem['lost'] => ({ chats: 0, drafts: 0, files: 0, other: 0 })
 
 function record(value: unknown, keys: readonly string[]): Record<string, unknown> {
 	if (
@@ -171,29 +231,8 @@ function settings(input: unknown): DraftSettings {
 	return result
 }
 function conversation(input: unknown): SavedDesktopConversation {
-	const value = record(input, [
-		'view',
-		'runtimeSessionId',
-		'hasPrompted',
-		'draft',
-		'draftSettings',
-		'providerSelection',
-	])
-	const view = record(value.view, [
-		'id',
-		'projectId',
-		'title',
-		'updatedAt',
-		'palId',
-		'harness',
-		'palGreeting',
-		'pinned',
-		'closedWhileRunning',
-		'overview',
-		'greeted',
-		'replied',
-		'promptSuggestion',
-	])
+	const value = record(input, CONVERSATION_KEYS)
+	const view = record(value.view, VIEW_KEYS)
 	const greeting =
 		view.palGreeting === undefined ? undefined : record(view.palGreeting, ['id', 'text'])
 	if (greeting && view.palId === undefined) throw new Error('A greeting must belong to a Pal.')
@@ -285,7 +324,7 @@ function archivedDrafts(
 	const drafts = new Map<string, SavedArchivedDraft>()
 	for (const entry of input) {
 		try {
-			const item = record(entry, ['sessionId', 'projectId', 'draft', 'draftSettings'])
+			const item = record(entry, ARCHIVED_KEYS)
 			const sessionId = id(item.sessionId)
 			const projectId = id(item.projectId)
 			if (
@@ -320,28 +359,28 @@ function conversationTitles(input: unknown): Record<string, string> {
 	}
 	return Object.fromEntries(titles)
 }
+function project(input: unknown): { id: string; path: string } {
+	const item = record(input, PROJECT_KEYS)
+	const path = string(item.path, 8192)
+	if (path.includes('\u0000')) throw new Error('Invalid saved project path.')
+	return { id: id(item.id), path }
+}
+function projectDraft(input: unknown, projectIds: ReadonlySet<string>): SavedDesktopProjectDraft {
+	const item = record(input, DRAFT_KEYS)
+	const ownerId = id(item.ownerId)
+	const owner = projectDraftOwner(ownerId)
+	if (!owner || !projectIds.has(owner.projectId))
+		throw new Error('Unknown saved project draft owner.')
+	return {
+		ownerId,
+		draft: string(item.draft, 50_000, false),
+		...(item.draftSettings === undefined ? {} : { draftSettings: settings(item.draftSettings) }),
+	}
+}
 function metadata(input: unknown): Omit<DesktopConversationSnapshot, 'attachments'> {
-	const value = record(input, [
-		'version',
-		'projects',
-		'conversations',
-		'projectDrafts',
-		'archivedDrafts',
-		'conversationTitles',
-		'lastModels',
-		'unreadPals',
-		'collapsedSections',
-		'sidebarFilter',
-		'sidebarView',
-		'attachments',
-	])
+	const value = record(input, [...TOP_KEYS, 'attachments'])
 	if (value.version !== 1) throw new Error('Unsupported saved desktop conversation version.')
-	const projects = array(value.projects, 256).map((input) => {
-		const item = record(input, ['id', 'path'])
-		const path = string(item.path, 8192)
-		if (path.includes('\u0000')) throw new Error('Invalid saved project path.')
-		return { id: id(item.id), path }
-	})
+	const projects = array(value.projects, 256).map(project)
 	const projectIds = new Set(projects.map((item) => item.id))
 	if (
 		projectIds.size !== projects.length ||
@@ -353,18 +392,9 @@ function metadata(input: unknown): Omit<DesktopConversationSnapshot, 'attachment
 		throw new Error('Duplicate saved conversation.')
 	for (const item of conversations)
 		if (!projectIds.has(item.view.projectId)) throw new Error('Unknown saved conversation project.')
-	const projectDrafts = array(value.projectDrafts, 32_768).map((input) => {
-		const item = record(input, ['ownerId', 'draft', 'draftSettings'])
-		const ownerId = id(item.ownerId)
-		const owner = projectDraftOwner(ownerId)
-		if (!owner || !projectIds.has(owner.projectId))
-			throw new Error('Unknown saved project draft owner.')
-		return {
-			ownerId,
-			draft: string(item.draft, 50_000, false),
-			...(item.draftSettings === undefined ? {} : { draftSettings: settings(item.draftSettings) }),
-		}
-	})
+	const projectDrafts = array(value.projectDrafts, 32_768).map((item) =>
+		projectDraft(item, projectIds),
+	)
 	if (new Set(projectDrafts.map((item) => item.ownerId)).size !== projectDrafts.length)
 		throw new Error('Duplicate saved project draft.')
 	if (
@@ -400,7 +430,7 @@ export function parseSavedAttachment(input: unknown): SavedDesktopAttachment {
 	return attachment(input)
 }
 function attachment(input: unknown): SavedDesktopAttachment {
-	const value = record(input, ['ownerId', 'view', 'draft', 'image', 'text'])
+	const value = record(input, ATTACHMENT_KEYS)
 	const view = record(value.view, ['id', 'name', 'kind', 'size', 'mediaType', 'preview'])
 	if (value.draft !== true || (view.kind !== 'image' && view.kind !== 'text'))
 		throw new Error('Invalid saved draft attachment.')
@@ -468,20 +498,7 @@ function validateOwners(snapshot: DesktopConversationSnapshot): void {
 	for (const batch of batches.values()) validateAttachmentBatch(batch)
 }
 function parsed(input: unknown): DesktopConversationSnapshot {
-	const value = record(input, [
-		'version',
-		'projects',
-		'conversations',
-		'projectDrafts',
-		'archivedDrafts',
-		'conversationTitles',
-		'lastModels',
-		'unreadPals',
-		'collapsedSections',
-		'sidebarFilter',
-		'sidebarView',
-		'attachments',
-	])
+	const value = record(input, [...TOP_KEYS, 'attachments'])
 	const result = {
 		...metadata(value),
 		attachments: array(value.attachments, 131_072).map(attachment),
@@ -500,6 +517,201 @@ export function parseDesktopConversationSnapshot(
 	}
 }
 
+function object(value: unknown): Record<string, unknown> | undefined {
+	return value && typeof value === 'object' && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined
+}
+/** A record without the keys this build does not know; each one left out is counted. */
+function known(
+	input: unknown,
+	keys: readonly string[],
+	lost: SavedStateProblem['lost'],
+): Record<string, unknown> | undefined {
+	const value = object(input)
+	if (!value) return undefined
+	const entries = Object.entries(value)
+	const kept = entries.filter(([key]) => keys.includes(key))
+	lost.other += entries.length - kept.length
+	return Object.fromEntries(kept)
+}
+/** The records of a saved list, or none when it is not a list. */
+function listed(value: unknown, lost: SavedStateProblem['lost']): unknown[] {
+	if (value === undefined) return []
+	if (Array.isArray(value)) return value
+	lost.other += 1
+	return []
+}
+/** Reads one record; model settings that no longer read cost only themselves. */
+function salvaged<T>(
+	entry: Record<string, unknown> | undefined,
+	read: (input: unknown) => T,
+	lost: SavedStateProblem['lost'],
+): T | undefined {
+	if (!entry) return undefined
+	try {
+		return read(entry)
+	} catch {
+		try {
+			const result = read({ ...entry, draftSettings: undefined, providerSelection: undefined })
+			lost.other += 1
+			return result
+		} catch {
+			return undefined
+		}
+	}
+}
+/**
+ * Reads the metadata one record at a time and leaves out only what does not read, so one bad
+ * record never costs the others. What comes back passes the same checks a write makes.
+ */
+function readable(
+	saved: Record<string, unknown>,
+	lost: SavedStateProblem['lost'],
+): Omit<DesktopConversationSnapshot, 'attachments'> {
+	const value = known(saved, [...TOP_KEYS, 'attachmentFile'], lost) as Record<string, unknown>
+	const projects = new Map<string, { id: string; path: string }>()
+	const paths = new Set<string>()
+	for (const input of listed(value.projects, lost).slice(0, 256)) {
+		const item = salvaged(known(input, PROJECT_KEYS, lost), project, lost)
+		if (!item || projects.has(item.id) || paths.has(item.path)) {
+			lost.other += 1
+			continue
+		}
+		projects.set(item.id, item)
+		paths.add(item.path)
+	}
+	const projectIds: ReadonlySet<string> = new Set(projects.keys())
+	let room = MAX_DRAFT_CHARACTERS
+	/** Keeps a chat whose words no longer fit under the total, without them. */
+	const fitting = <T extends { draft: string }>(item: T): T => {
+		if (item.draft.length <= room) {
+			room -= item.draft.length
+			return item
+		}
+		lost.drafts += 1
+		return { ...item, draft: '' }
+	}
+	const conversations = new Map<string, SavedDesktopConversation>()
+	for (const input of listed(value.conversations, lost)) {
+		const entry = known(input, CONVERSATION_KEYS, lost)
+		if (entry) entry.view = known(entry.view, VIEW_KEYS, lost)
+		const item = salvaged(entry, conversation, lost)
+		if (
+			!item ||
+			!projectIds.has(item.view.projectId) ||
+			conversations.has(item.view.id) ||
+			conversations.size >= 16_384
+		) {
+			lost.chats += 1
+			continue
+		}
+		conversations.set(item.view.id, fitting(item))
+	}
+	const projectDrafts = new Map<string, SavedDesktopProjectDraft>()
+	for (const input of listed(value.projectDrafts, lost)) {
+		const item = salvaged(
+			known(input, DRAFT_KEYS, lost),
+			(entry) => projectDraft(entry, projectIds),
+			lost,
+		)
+		if (!item || projectDrafts.has(item.ownerId) || projectDrafts.size >= 32_768) {
+			lost.drafts += 1
+			continue
+		}
+		projectDrafts.set(item.ownerId, fitting(item))
+	}
+	const version = value.version as number
+	const archived = version === 1 ? [] : listed(value.archivedDrafts, lost)
+	for (const input of archived)
+		if (
+			!salvaged(
+				known(input, ARCHIVED_KEYS, lost),
+				(entry) => {
+					const item = record(entry, ARCHIVED_KEYS)
+					id(item.sessionId)
+					id(item.projectId)
+					string(item.draft, 50_000, false)
+					if (item.draftSettings !== undefined) settings(item.draftSettings)
+					return true
+				},
+				lost,
+			)
+		)
+			lost.drafts += 1
+	const models: [string, SavedLastModel][] = []
+	if (value.lastModels !== undefined) {
+		const entries = object(value.lastModels)
+		if (!entries) lost.other += 1
+		for (const [engine, item] of Object.entries(entries ?? {}).slice(0, 32))
+			try {
+				models.push(...Object.entries(lastModels({ [engine]: item })))
+			} catch {
+				lost.other += 1
+			}
+	}
+	const unread = new Set<string>()
+	for (const input of listed(value.unreadPals, lost).slice(0, 1024))
+		try {
+			unread.add(id(input))
+		} catch {
+			lost.other += 1
+		}
+	return metadata({
+		version: 1,
+		projects: [...projects.values()],
+		conversations: [...conversations.values()],
+		projectDrafts: [...projectDrafts.values()],
+		...(models.length ? { lastModels: Object.fromEntries(models) } : {}),
+		...(unread.size ? { unreadPals: [...unread] } : {}),
+		collapsedSections: value.collapsedSections,
+		sidebarFilter: value.sidebarFilter,
+		sidebarView: value.sidebarView,
+		archivedDrafts: version === 1 ? undefined : archived,
+		conversationTitles: version === 3 ? value.conversationTitles : undefined,
+	})
+}
+/** The attached files that read and still belong somewhere, within the limits a write checks. */
+function readableAttachments(
+	stored: readonly unknown[],
+	snapshot: Omit<DesktopConversationSnapshot, 'attachments'>,
+	version: number,
+	lost: SavedStateProblem['lost'],
+): SavedDesktopAttachment[] {
+	const sessions = new Set([
+		...snapshot.conversations.map((item) => item.view.id),
+		...(snapshot.archivedDrafts ?? []).map((item) => item.sessionId),
+	])
+	const projects = new Set(snapshot.projects.map((item) => item.id))
+	const ids = new Set<string>()
+	const batches = new Map<string, SavedDesktopAttachment[]>()
+	const files: SavedDesktopAttachment[] = []
+	let bytes = 0
+	let dropped = 0
+	for (const input of stored) {
+		try {
+			const file = attachment(known(input, ATTACHMENT_KEYS, lost))
+			const owner = projectDraftOwner(file.ownerId)
+			if (owner ? !projects.has(owner.projectId) : !sessions.has(file.ownerId)) {
+				// Since version 2 the files of a removed session stay in the blob and mean nothing.
+				if (!owner && version !== 1) continue
+				throw new Error('Unknown saved attachment owner.')
+			}
+			if (ids.has(file.view.id) || bytes + file.view.size > MAX_SAVED_ATTACHMENT_BYTES)
+				throw new Error('Saved attachment does not fit.')
+			const batch = [...(batches.get(file.ownerId) ?? []), file]
+			validateAttachmentBatch(batch)
+			batches.set(file.ownerId, batch)
+			ids.add(file.view.id)
+			bytes += file.view.size
+			files.push(file)
+		} catch {
+			dropped += 1
+		}
+	}
+	if (lost.files !== 'all') lost.files += dropped
+	return files
+}
 function sameAttachments(input: unknown[], previous: SavedDesktopAttachment[]): boolean {
 	if (input.length !== previous.length) return false
 	return input.every((input, at) => {
@@ -536,12 +748,13 @@ function cloneAttachments(files: SavedDesktopAttachment[]): SavedDesktopAttachme
 		...(file.image ? { image: { ...file.image } } : {}),
 	}))
 }
-function readJson(path: string): unknown {
+/** The file's bytes. A file over the limit is damaged; one that cannot be opened throws as `fs` does. */
+function readBytes(path: string): Buffer {
 	const descriptor = openSync(path, 'r')
 	try {
 		const info = fstatSync(descriptor)
-		if (!info.isFile() || info.size > MAX_FILE_BYTES)
-			throw new Error('Saved desktop file is too large.')
+		if (!info.isFile()) throw Object.assign(new Error('Not a file.'), { code: 'EISDIR' })
+		if (info.size > MAX_FILE_BYTES) throw new DamagedFileError('Saved desktop file is too large.')
 		const buffer = Buffer.alloc(Math.min(info.size + 1, MAX_FILE_BYTES + 1))
 		let size = 0
 		while (size < buffer.length) {
@@ -549,13 +762,21 @@ function readJson(path: string): unknown {
 			if (!read) break
 			size += read
 		}
-		if (size > info.size) throw new Error('Saved desktop file changed while reading.')
-		return JSON.parse(buffer.subarray(0, size).toString('utf8'))
+		if (size > info.size) throw new DamagedFileError('Saved desktop file changed while reading.')
+		return buffer.subarray(0, size)
 	} finally {
 		closeSync(descriptor)
 	}
 }
-function atomicWrite(path: string, data: string): void {
+const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT'
+/** A file the system would not open, as opposed to one whose content does not read. */
+const unopened = (error: unknown): boolean =>
+	typeof (error as NodeJS.ErrnoException).code === 'string' && !missing(error)
+/** The name a damaged original is kept under: the same bytes keep the same name, others never replace it. */
+function asideName(path: string, bytes: Buffer): string {
+	return `${path}.${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}.bad`
+}
+function atomicWrite(path: string, data: string | Buffer): void {
 	if (Buffer.byteLength(data) > MAX_FILE_BYTES) throw new Error('Saved desktop file is too large.')
 	const temporary = `${path}.${randomUUID()}.tmp`
 	let descriptor: number | undefined
@@ -579,77 +800,115 @@ export class DesktopConversationStore {
 	private cachedAttachments: SavedDesktopAttachment[] = []
 	private cachedAttachmentFile?: string
 	private committedMetadata?: string
+	/** What the last read could not bring back. */
+	problem?: SavedStateProblem
+	/** The file on disk must not be replaced: nothing this build could write would hold what it does. */
+	private frozen = false
 	constructor(private readonly directory: string) {}
 	read(): DesktopConversationSnapshot | undefined {
 		// Any explicit read retires the last commit assumption, even if the
 		// current file is missing or invalid and needs to be repaired.
 		this.committedMetadata = undefined
-		let input: unknown
+		this.cachedAttachments = []
+		this.cachedAttachmentFile = undefined
+		this.problem = undefined
+		this.frozen = false
+		const path = join(this.directory, METADATA_FILE)
+		let bytes: Buffer
 		try {
-			input = readJson(join(this.directory, METADATA_FILE))
+			bytes = readBytes(path)
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-			throw error
+			if (missing(error)) return undefined
+			if (error instanceof DamagedFileError) return this.setAside(path)
+			return this.keepAsItIs('unreadable', nothingLost())
 		}
-		const value = record(input, [
-			'version',
-			'projects',
-			'conversations',
-			'projectDrafts',
-			'archivedDrafts',
-			'conversationTitles',
-			'lastModels',
-			'unreadPals',
-			'collapsedSections',
-			'sidebarFilter',
-			'sidebarView',
-			'attachmentFile',
-		])
+		let value: Record<string, unknown> | undefined
+		try {
+			value = object(JSON.parse(bytes.toString('utf8')))
+		} catch {}
+		const version = value?.version
+		const newer = typeof version === 'number' && version > NEWEST_VERSION
 		if (
-			(value.version === 1 && 'archivedDrafts' in value) ||
-			(value.version !== 3 && 'conversationTitles' in value) ||
-			(value.version !== 1 && value.version !== 2 && value.version !== 3)
+			!value ||
+			!Number.isSafeInteger(version) ||
+			(version as number) < 1 ||
+			(!newer && !Array.isArray(value.projects) && !Array.isArray(value.conversations))
 		)
-			throw new Error('Unsupported saved desktop conversation version.')
-		let attachments: unknown[] = []
+			return this.setAside(path)
+		const lost = nothingLost()
+		let stored: unknown[] = []
 		let attachmentFile: string | undefined
+		let newerFiles = false
 		if (value.attachmentFile !== undefined) {
-			attachmentFile = string(value.attachmentFile, 120)
-			if (!ATTACHMENT_FILE.test(attachmentFile)) throw new Error('Invalid saved attachment file.')
-			const blob = record(readJson(join(this.directory, attachmentFile)), [
-				'version',
-				'attachments',
-			])
-			if (blob.version !== 1) throw new Error('Unsupported saved attachment version.')
-			attachments = array(blob.attachments, 131_072)
+			const name = value.attachmentFile
+			if (typeof name !== 'string' || !ATTACHMENT_FILE.test(name)) lost.files = 'all'
+			else
+				try {
+					const blob = object(JSON.parse(readBytes(join(this.directory, name)).toString('utf8')))
+					if (typeof blob?.version === 'number' && blob.version > NEWEST_ATTACHMENT_VERSION)
+						newerFiles = true
+					if (!Array.isArray(blob?.attachments) || (blob.version !== 1 && !newerFiles))
+						lost.files = 'all'
+					else {
+						stored = blob.attachments
+						attachmentFile = name
+					}
+				} catch (error) {
+					if (unopened(error)) return this.keepAsItIs('unreadable', lost)
+					lost.files = 'all'
+				}
 		}
-		const saved = metadata({
-			version: 1,
-			projects: value.projects,
-			conversations: value.conversations,
-			projectDrafts: value.projectDrafts,
-			lastModels: value.lastModels,
-			unreadPals: value.unreadPals,
-			collapsedSections: value.collapsedSections,
-			sidebarFilter: value.sidebarFilter,
-			sidebarView: value.sidebarView,
-			archivedDrafts: value.version !== 1 ? value.archivedDrafts : undefined,
-			conversationTitles: value.conversationTitles,
-		})
-		const sessionIds = new Set([
-			...saved.conversations.map((item) => item.view.id),
-			...(saved.archivedDrafts ?? []).map((item) => item.sessionId),
-		])
-		const storedFiles = attachments.map(attachment)
-		const files = storedFiles.filter(
-			(file) =>
-				value.version === 1 || projectDraftOwner(file.ownerId) || sessionIds.has(file.ownerId),
-		)
-		const snapshot = { ...saved, attachments: files }
-		validateOwners(snapshot)
-		this.cachedAttachments = cloneAttachments(storedFiles)
-		this.cachedAttachmentFile = attachmentFile
+		const saved = readable(value, lost)
+		const snapshot = {
+			...saved,
+			attachments: readableAttachments(stored, saved, version as number, lost),
+		}
+		if (newer || newerFiles) {
+			this.keepAsItIs('newer', lost)
+			return snapshot
+		}
+		if (!lost.chats && !lost.drafts && !lost.files && !lost.other) {
+			this.cachedAttachments = cloneAttachments(stored.map(attachment))
+			this.cachedAttachmentFile = attachmentFile
+			return snapshot
+		}
+		// The original goes aside before anything replaces it. The attachment file stays where it is:
+		// it is not remembered as this store's, so no later write removes it.
+		try {
+			const aside = asideName(path, bytes)
+			if (!existsSync(aside)) atomicWrite(aside, bytes)
+		} catch {
+			this.keepAsItIs('uncopied', lost)
+			return snapshot
+		}
+		this.problem = { kind: 'partial', lost }
+		// Written now, so that the next start reads a whole file and does not say this again.
+		try {
+			this.write(snapshot)
+		} catch {}
 		return snapshot
+	}
+	private keepAsItIs(
+		kind: 'newer' | 'unreadable' | 'uncopied',
+		lost: SavedStateProblem['lost'],
+	): undefined {
+		this.frozen = true
+		this.problem = { kind, lost }
+	}
+	/** A file of which nothing reads is moved aside, so the next write does not replace the only copy. */
+	private setAside(path: string): undefined {
+		try {
+			let name: string
+			try {
+				name = asideName(path, readBytes(path))
+			} catch {
+				name = `${path}.${randomUUID().slice(0, 12)}.bad`
+			}
+			renameSync(path, name)
+		} catch {
+			return this.keepAsItIs('uncopied', nothingLost())
+		}
+		this.problem = { kind: 'damaged', lost: nothingLost() }
 	}
 	write(input: DesktopConversationSnapshot): void {
 		const value = record(input, [
@@ -673,6 +932,8 @@ export class DesktopConversationStore {
 			: cloneAttachments(this.cachedAttachments)
 		const snapshot = { ...metadata(input), attachments }
 		validateOwners(snapshot)
+		// Checked as any write is, so a caller learns of an invalid state either way.
+		if (this.frozen) return
 		mkdirSync(this.directory, { recursive: true, mode: 0o700 })
 		let attachmentFile = this.cachedAttachmentFile
 		if (attachmentsChanged || attachments.length > 0 !== Boolean(attachmentFile)) {

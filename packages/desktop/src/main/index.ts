@@ -148,6 +148,7 @@ import {
 	DamagedFilesNotices,
 	parseJsonShape,
 	readStoredFile,
+	savedStateSentence,
 } from './damaged-files.js'
 import { WrittenExports, previewExport, runExport } from './data-export.js'
 import { rememberDerivedEnvironment } from './derived-environment.js'
@@ -1760,6 +1761,11 @@ const operator = new Operator(
 		},
 	},
 )
+// The drafts file was read as the operator was built; what did not come back is said with the rest.
+if (operator.savedStateProblem) {
+	diagnostics.record('project_restore_failed', { reason: 'file-damaged', severity: 'warn' })
+	damagedNotices.say(savedStateSentence(operator.savedStateProblem))
+}
 // The glow along the screen edge while Namzu works here. On Windows the native helper draws it
 // (CLI and Desktop engine alike); the app draws it elsewhere, unless the setting is off.
 const computerGlow = new ComputerGlow({

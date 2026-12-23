@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { renameResilientSync } from '@namzu/sdk'
 import { PASTE_FILE_NAME } from '../shared/attachment-limits.js'
@@ -151,6 +151,8 @@ export class WaitingMessageStore {
 	private draftSignature = ''
 	/** Conversations with a waiting message that is not whole on disk. */
 	private readonly incomplete = new Set<string>()
+	/** The file holds what this build cannot write back: it is left as it is. */
+	private frozen = false
 
 	/** A quit now would lose a waiting message, or a file of one. */
 	get holdsOnlyInMemory(): boolean {
@@ -168,11 +170,29 @@ export class WaitingMessageStore {
 				onDamaged: () => onError(new DamagedFileError(FILE)),
 				onUnreadable: onError,
 			})
+			const version = object(value)?.version
+			const newer = typeof version === 'number' && version > 1
 			const conversations = object(object(value)?.conversations)
+			let dropped = false
 			for (const [sessionId, rows] of Object.entries(conversations ?? {})) {
-				if (!Array.isArray(rows)) continue
+				if (!Array.isArray(rows)) {
+					dropped = true
+					continue
+				}
 				const read = rows.slice(0, 40).flatMap((row) => message(row) ?? [])
+				dropped ||= read.length !== rows.length
 				if (read.length) this.saved.set(sessionId, read)
+			}
+			// A newer Namzu's file is never written over, and one with a row that does not read is
+			// copied aside before the first write takes that row out of it.
+			if (newer) this.frozen = true
+			else if (dropped) {
+				try {
+					copyFileSync(join(directory, FILE), join(directory, `${FILE}.bad`))
+				} catch (error) {
+					this.frozen = true
+					onError(error)
+				}
 			}
 			const drafts = object(value)?.drafts
 			if (Array.isArray(drafts))
@@ -361,6 +381,7 @@ export class WaitingMessageStore {
 	}
 
 	private write(): boolean {
+		if (this.frozen) return false
 		const path = join(this.directory, FILE)
 		const temporary = `${path}.${randomUUID()}.tmp`
 		try {
