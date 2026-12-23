@@ -94,6 +94,7 @@ import {
 	permissionLayersOf,
 	warnLegacyMcpPermissionNames,
 } from '../permissions/rules.js'
+import { TERMINAL_PROVIDER_RETRY } from '../provider-retry.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
 import { refusedByLayers } from '../schedule/policy.js'
 import { useSkillHooksByName } from '../skills/use-hooks.js'
@@ -1123,6 +1124,7 @@ async function execPrint(
 				turnId: paused.turnId,
 				checkpointId: paused.checkpointId,
 				signal: turnAbort.signal,
+				retry: TERMINAL_PROVIDER_RETRY,
 			}),
 		)
 		afterPhase()

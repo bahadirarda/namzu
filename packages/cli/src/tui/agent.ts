@@ -207,6 +207,7 @@ import {
 	PromptContributionRegistry,
 	type ProviderChainMember,
 	ProviderRegistry,
+	type ProviderRetryConfig,
 	type ReasoningEffort,
 	type ReminderSource,
 	type RenderedMemoryIndex,
@@ -1758,6 +1759,11 @@ export interface ResumePausedParams {
 	 * skills. A turn that paused and resumed keeps them.
 	 */
 	readonly extraSystem?: string
+	/**
+	 * How the resumed turn retries a failed model call: the caller's own policy,
+	 * as its new turns use. Absent: the engine's default, a few quick tries.
+	 */
+	readonly retry?: Partial<ProviderRetryConfig>
 }
 
 /** Where `model: auto` sent a turn: shown beside "Auto" so the choice is visible. */
@@ -8360,7 +8366,9 @@ export async function createAgentSession(
 		model: pinned,
 		systemNote,
 		extraSystem,
+		retry,
 	}: ResumeDurableParams & {
+		readonly retry?: Partial<ProviderRetryConfig>
 		readonly systemNote?: string
 		readonly extraSystem?: string
 		readonly checkpointId?: CheckpointId
@@ -8564,6 +8572,7 @@ export async function createAgentSession(
 			const turnTaskStore = selectTaskStore(turnScope)
 			try {
 				return await resumeSession({
+					...(retry ? { retry } : {}),
 					provider: route?.provider ?? providerForSession(entry.sessionId),
 					fallbackProviders: route
 						? []
@@ -8785,6 +8794,7 @@ export async function createAgentSession(
 		onQuestion,
 		onPlanExit,
 		bypassAvailable,
+		retry,
 	}: ResumePausedParams): AsyncIterable<AgentEvent> => {
 		// The resumed turn is asked by this call's person, not the one a finished send left
 		// in the holder; absent, the holder is untouched (the terminal's way).
@@ -8832,6 +8842,7 @@ export async function createAgentSession(
 			...(pinned ? { model: pinned } : {}),
 			...(systemNote ? { systemNote } : {}),
 			...(extraSystem ? { extraSystem } : {}),
+			...(retry ? { retry } : {}),
 			listener: (event) => {
 				queue.push(event)
 				wake?.()
