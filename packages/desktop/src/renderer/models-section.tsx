@@ -191,8 +191,16 @@ function ProviderRow({
 								label={row.label}
 								reload={connections.reload}
 								disabled={anyBusy}
-								connected={Boolean(signedIn)}
+								// A sign-in can have ended while the row still counts it, and signing in
+								// again is also how to change accounts. Microsoft's row has Sign out instead.
+								connected={microsoft}
 								{...(proxy ? { signInLabel: 'Sign in with Microsoft', windowed: true } : {})}
+								{...(signedIn && !proxy
+									? {
+											again: true,
+											onConnected: () => setOutcome({ text: 'Signed in.', tone: 'good' }),
+										}
+									: {})}
 							/>
 						)}
 					{proxy && (

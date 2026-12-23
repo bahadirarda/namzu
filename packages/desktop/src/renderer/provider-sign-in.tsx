@@ -61,6 +61,7 @@ export function ProviderSignIn({
 	connected,
 	autoStart = false,
 	signInLabel,
+	again = false,
 	windowed = false,
 	onConnected,
 	onEnded,
@@ -69,6 +70,8 @@ export function ProviderSignIn({
 	onEnded?: (reason: string) => void
 	/** What the button says when it is not plain "Sign in" (the Microsoft row). */
 	signInLabel?: string
+	/** A sign-in is already in use: the button offers to replace it. */
+	again?: boolean
 	/** Namzu's own window finishes the sign-in: no address to copy and no code to paste. */
 	windowed?: boolean
 	/** Start the sign-in as soon as this shows, instead of waiting for the button. */
@@ -330,7 +333,9 @@ export function ProviderSignIn({
 						variant="outline"
 						disabled={disabled || busy}
 						aria-label={
-							row.action === 'retry' ? `Retry sign-in for ${label}` : `Sign in to ${label}`
+							row.action === 'retry'
+								? `Retry sign-in for ${label}`
+								: `Sign in ${again ? 'again ' : ''}to ${label}`
 						}
 						onClick={() => void start()}
 					>
@@ -338,7 +343,7 @@ export function ProviderSignIn({
 							? 'Starting sign-in…'
 							: row.action === 'retry'
 								? 'Retry'
-								: (signInLabel ?? 'Sign in')}
+								: (signInLabel ?? (again ? 'Sign in again' : 'Sign in'))}
 					</Button>
 				</div>
 			)}
