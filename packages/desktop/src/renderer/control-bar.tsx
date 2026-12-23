@@ -425,7 +425,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	// is still the person's press, with the line that says what it shares in front of them.
 	const source = state?.voiceSource
 	const chooseSource = liveChoice && !source
-	const sharesScreen = source === 'plan' && shareScreenAvailable
+	const sharesScreen = source === 'plan' && state?.voiceShares === true && shareScreenAvailable
 	const startVoice = (mode: 'plan' | 'local', withScreen = false, keepMuted = false) => {
 		setIssue(undefined)
 		setOfferShare(false)

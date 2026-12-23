@@ -2150,6 +2150,7 @@ const settingsStore = new DesktopSettingsStore({
 		if (
 			settings.screenTaskVoiceSounds !== previous.screenTaskVoiceSounds ||
 			settings.screenTaskVoiceSource !== previous.screenTaskVoiceSource ||
+			settings.screenTaskVoiceShares !== previous.screenTaskVoiceShares ||
 			settings.microphone !== previous.microphone
 		)
 			working.bar?.refresh()
@@ -3705,6 +3706,16 @@ function register(): void {
 			} catch (error) {
 				// A choice that cannot be saved is asked for again; voice starts all the same.
 				diagnostics.record('ipc_failed', { operation: 'voiceSource', error })
+			}
+		},
+		voiceShares: () => settingsStore.get().screenTaskVoiceShares === true,
+		rememberVoiceShares: () => {
+			if (settingsStore.get().screenTaskVoiceShares === true) return
+			try {
+				settingsStore.set({ screenTaskVoiceShares: true })
+			} catch (error) {
+				// Unsaved, the next start is the microphone alone and offers no more than that.
+				diagnostics.record('ipc_failed', { operation: 'voiceShares', error })
 			}
 		},
 		fullAccess: () => settingsStore.get().screenTaskFullAccess,

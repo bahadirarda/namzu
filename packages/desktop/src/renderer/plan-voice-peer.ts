@@ -728,6 +728,7 @@ export class PlanVoicePeer {
 			return again(MICROPHONE_CHECK_MS)
 		}
 		let stream: MediaStream
+		let fellBack = false
 		try {
 			// While the old one still works, the new default is opened by its own name: asking for
 			// the default again could hand back the capture that is already open.
@@ -738,12 +739,14 @@ export class PlanVoicePeer {
 			)
 		} catch {
 			// A chosen microphone that is listed and cannot be opened does not end voice: the default
-			// takes its place.
-			const fallback = current?.chosen
-				? await navigator.mediaDevices.getUserMedia(CAPTURE_CONSTRAINTS).catch(() => undefined)
-				: undefined
+			// takes the place of one that no longer works. One that works is not interrupted.
+			const fallback =
+				current?.chosen && (ended || track.muted)
+					? await navigator.mediaDevices.getUserMedia(CAPTURE_CONSTRAINTS).catch(() => undefined)
+					: undefined
 			if (!fallback) return again(MICROPHONE_RETRY_MS)
 			stream = fallback
+			fellBack = true
 		}
 		const next = stream.getAudioTracks()[0]
 		if (this.closed || this.replacement !== wait || next?.readyState !== 'live' || next.muted) {
@@ -762,8 +765,12 @@ export class PlanVoicePeer {
 			release(stream)
 			return again(MICROPHONE_RETRY_MS)
 		}
+		// The default in the chosen one's place is not filed as the chosen one: that one is tried
+		// again, now and at the next change of devices.
+		const opened = fellBack ? ((await wantedMicrophone())?.key ?? '') : current?.key
+		if (this.closed || this.replacement !== wait) return release(stream)
 		this.endReplacement()
-		if (current) openedOn.set(stream, current.key)
+		if (opened !== undefined) openedOn.set(stream, opened)
 		await this.useMicrophone(stream, next, withScreen)
 		// One that came while it was put in place.
 		if (!this.closed) this.followDefault?.()

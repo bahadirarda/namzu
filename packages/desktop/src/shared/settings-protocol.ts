@@ -71,6 +71,8 @@ export interface DesktopSettings {
 	screenTaskVoiceSounds?: boolean
 	/** The voice source last started in the Computer Use bar; `ask` until one was. It starts nothing. */
 	screenTaskVoiceSource?: 'ask' | 'plan' | 'local'
+	/** Subscription voice was last chosen with screen sharing. Absent means the microphone alone. */
+	screenTaskVoiceShares?: boolean
 	/**
 	 * Draw windows with the graphics card. Turn it off when windows flicker, go blank or crash at
 	 * start; it is read once, before the app is ready, so a change applies on the next start.

@@ -217,6 +217,10 @@ interface ControlOptions {
 	/** The name of the microphone the person chose; undefined is the system default. */
 	microphone?(): string | undefined
 	rememberVoiceSource?(source: 'plan' | 'local'): void
+	/** Whether the person last chose subscription voice with the screen, and where a share keeps it.
+	 * A start of the microphone alone says nothing about it. */
+	voiceShares?(): boolean
+	rememberVoiceShares?(): void
 	fullAccess?(): boolean
 	screenIssue?(code: string): void
 	voiceHealth?(
@@ -658,6 +662,7 @@ export class ControlBar {
 				p.sharedTaskTarget?.current()
 			)
 			if (ready) {
+				options.rememberVoiceShares?.()
 				p.sharedReady = shared
 				p.reconnect = undefined
 				p.recap?.resumed()
@@ -2295,6 +2300,7 @@ export class ControlBar {
 			continuous: this.options.continuous(),
 			...(this.options.voiceSounds?.() === false ? { voiceSounds: false as const } : {}),
 			...(this.options.voiceSource?.() ? { voiceSource: this.options.voiceSource() } : {}),
+			...(this.options.voiceShares?.() ? { voiceShares: true as const } : {}),
 			shareScreenAvailable: this.canShare(p),
 			fullAccess: this.options.fullAccess?.() === true,
 			docked,

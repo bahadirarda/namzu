@@ -869,6 +869,19 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		keywords: ['computer use', 'voice', 'microphone'],
 	},
 	{
+		id: 'screen-task-voice-shares',
+		key: 'screenTaskVoiceShares',
+		owner: 'desktop',
+		label: 'Share the screen with voice',
+		description:
+			'Subscription voice was last chosen with screen sharing, so the next start shares it too.',
+		control: toggle,
+		default: false,
+		appliesWhen: 'now',
+		hidden: true,
+		keywords: ['computer use', 'voice', 'screen sharing'],
+	},
+	{
 		id: 'screen-recording-voice',
 		key: 'screenRecordingVoice',
 		owner: 'desktop',

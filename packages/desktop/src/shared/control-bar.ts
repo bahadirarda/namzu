@@ -29,6 +29,8 @@ export interface ControlBarState {
 	voiceSounds?: false
 	/** The voice source used last, which the next press of the microphone starts again. */
 	voiceSource?: 'plan' | 'local'
+	/** Subscription voice was last chosen with the screen, so the next start shares it too. */
+	voiceShares?: boolean
 	shareScreenAvailable?: boolean
 	docked?: boolean
 	/** Physical gap in the camera strip, in logical screen points. */
