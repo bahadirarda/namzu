@@ -1,5 +1,5 @@
 import { LoaderCircle } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ProviderConnectionView } from '../shared/protocol.js'
 import { AddEndpointButton, CustomEndpoints, useCustomEndpoints } from './custom-endpoints.js'
 import {
@@ -110,6 +110,20 @@ function ProviderRow({
 	const noun = keyNoun(row)
 	const article = proxy ? 'a' : 'an'
 	const api = typeof window === 'undefined' ? undefined : window.namzu
+
+	// The row's own sign-in going away, from here or elsewhere, ends what the control says about the
+	// one before: it starts over.
+	const held = !!row.ownSignIn || microsoft
+	const wasHeld = useRef(held)
+	useEffect(() => {
+		if (wasHeld.current && !held) {
+			replaced.current++
+			setSignOuts((count) => count + 1)
+			setRejected(false)
+			setOutcome((current) => (current?.signedOut ? current : undefined))
+		}
+		wasHeld.current = held
+	}, [held])
 
 	const close = () => {
 		setEditing(false)
@@ -264,11 +278,7 @@ function ProviderRow({
 							onClick={() => {
 								setOutcome(undefined)
 								void connections.signOut(row.id).then((done) => {
-									if (!done) return
-									replaced.current++
-									setSignOuts((count) => count + 1)
-									setRejected(false)
-									setOutcome({ signedOut: true, tone: 'quiet' })
+									if (done) setOutcome({ signedOut: true, tone: 'quiet' })
 								})
 							}}
 						>
