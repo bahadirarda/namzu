@@ -14,17 +14,13 @@ export const TurnHeadingContext = createContext<string | undefined>(undefined)
 export const SentHeadingContext = createContext<string | undefined>(undefined)
 
 /**
- * Who a sent message's heading names. What became of it comes first: files that have not arrived are
- * never said to have been sent.
+ * Who a sent message's heading names. A message of files alone claims no sending: it is drawn while
+ * it is still being prepared, before anything has been asked of the engine.
  */
-export function sentWho(
-	message: Pick<ChatMessage, 'text' | 'unsent' | 'sending' | 'status'>,
-	said?: string,
-): string {
+export function sentWho(message: Pick<ChatMessage, 'text' | 'unsent'>, said?: string): string {
 	if (message.unsent) return 'Not sent'
 	if (said) return said
-	if (message.text.trim()) return 'You said'
-	return message.sending || message.status === 'pending' ? 'Sending files' : 'You sent files'
+	return message.text.trim() ? 'You said' : 'Your files'
 }
 
 const EXCERPT = 80
