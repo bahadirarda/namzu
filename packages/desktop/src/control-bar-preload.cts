@@ -53,6 +53,9 @@ const panel: ControlBarApi = {
 	planVoiceStart: (offer, confirmed, language) =>
 		call('plan-voice-start', offer, confirmed, language),
 	onPlanProgress: (listener) => listen('control-bar:plan-progress', listener),
+	// A dropped subscription connection, with a shared screen or without one, on every system.
+	screenVoiceLost: () => call<boolean>('screen-voice-lost'),
+	onScreenVoiceLost: (listener) => listen('control-bar:screen-voice-lost', listener),
 	voiceStart: (continuous) => call('voice-start', continuous === true),
 	voiceAudio: (samples) => call('voice-audio', samples),
 	voiceStop: () => call('voice-stop'),
@@ -91,8 +94,6 @@ const panel: ControlBarApi = {
 					ipcRenderer.send('control-bar:screen-speech-settled', turn, size, sessionId),
 				screenVoiceStart: (offer: string) => call<string>('screen-voice-start', offer),
 				screenVoiceReady: () => call<boolean>('screen-voice-ready'),
-				screenVoiceLost: () => call<boolean>('screen-voice-lost'),
-				onScreenVoiceLost: (listener) => listen('control-bar:screen-voice-lost', listener),
 				screenVoiceAsk: (text: string) => call<ScreenInput>('screen-voice-ask', text),
 				screenVoiceType: (text: string) => call<ScreenInput>('screen-voice-type', text),
 				onScreenVoiceAnswer: (listener) =>
