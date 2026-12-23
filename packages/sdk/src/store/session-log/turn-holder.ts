@@ -1,14 +1,17 @@
-import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, readlinkSync } from 'node:fs'
 import { hostname } from 'node:os'
+import { win32 } from 'node:path'
 
 /**
  * The name a turn writes into its writer lease: `namzu:<pid>:<turnId>@<place>`.
  *
  * A process id is valid only where it was issued. The place says where: a short token for the
- * machine's host name and, on Linux, the process-id namespace and the machine's own identity. A reader may take a dead process
- * id as proof that the holder is gone only when its own place is the same ({@link holderProcessIsGone}).
- * A holder written before the place existed ends at the turn id and carries no place.
+ * machine's host name, its own identity and, on Linux, the process-id namespace. A reader may take a
+ * dead process id as proof that the holder is gone only when its own place is the same
+ * ({@link holderProcessIsGone}). A holder written before the place existed ends at the turn id and
+ * carries no place.
  */
 
 /** The lengths and shape of the place token: the first 12 hex characters of a SHA-256. */
@@ -21,7 +24,10 @@ export interface PlaceSource {
 	readonly hostName: string
 	/** The target of `/proc/self/ns/pid`, or undefined where it cannot be read. */
 	readonly pidNamespace?: string | undefined
-	/** The machine's own identity (`/etc/machine-id`), or undefined where it cannot be read. */
+	/**
+	 * The machine's own identity (`/etc/machine-id`, the hardware UUID on macOS, the machine GUID
+	 * on Windows), or undefined where it cannot be read.
+	 */
 	readonly machineId?: string | undefined
 }
 
@@ -42,6 +48,18 @@ function readPidNamespace(): string | undefined {
 }
 
 function readMachineId(): string | undefined {
+	if (process.platform === 'darwin')
+		return commandField(
+			'/usr/sbin/ioreg',
+			['-rd1', '-c', 'IOPlatformExpertDevice'],
+			/"IOPlatformUUID"\s*=\s*"([^"]+)"/,
+		)
+	if (process.platform === 'win32')
+		return commandField(
+			win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'reg.exe'),
+			['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid', '/reg:64'],
+			/MachineGuid\s+REG_SZ\s+(\S+)/,
+		)
 	for (const path of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {
 		try {
 			const id = readFileSync(path, 'utf8').trim()
@@ -53,14 +71,32 @@ function readMachineId(): string | undefined {
 	return undefined
 }
 
+/** One field of a system command's answer; undefined when it cannot be run or does not say. */
+function commandField(file: string, args: readonly string[], field: RegExp): string | undefined {
+	try {
+		const answer = execFileSync(file, args, {
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'ignore'],
+			timeout: 2_000,
+			windowsHide: true,
+		})
+		return field.exec(answer)?.[1]
+	} catch {
+		return undefined
+	}
+}
+
 let cachedPlace: string | undefined
 
-/** Where this process's process id is valid. Computed once per process. */
+/** Where this process's process id is valid. Computed once per process, when first asked. */
 export function currentPlace(): string {
 	cachedPlace ??= placeOf({
 		hostName: hostname(),
 		pidNamespace: readPidNamespace(),
-		machineId: readMachineId(),
+		// Elsewhere than Linux a host name is all there is besides the machine's identity, and two
+		// computers can share a name. One that cannot say which it is takes a place of this process's
+		// own: no holder is then taken for a neighbour's, and every lease lasts its term.
+		machineId: readMachineId() ?? (process.platform === 'linux' ? undefined : randomUUID()),
 	})
 	return cachedPlace
 }
