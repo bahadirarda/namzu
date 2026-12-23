@@ -133,6 +133,10 @@
 }
 .models-sign-in-link {
 	align-items: center;
+	flex-wrap: nowrap;
+}
+.models-sign-in-link .models-key-hint {
+	min-width: 0;
 }
 .models-sign-in-paste > summary {
 	color: var(--muted-foreground);
