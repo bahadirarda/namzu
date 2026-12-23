@@ -44,6 +44,8 @@ export interface ComputerAppsView {
 	granted: string[]
 	/** Used in this conversation, allowed or not (Full access lists them without a card). */
 	used: string[]
+	/** Those of `granted` allowed in every conversation: taking one back does so everywhere. */
+	always?: string[]
 }
 
 /** What "Always allow" gives, said beside it on every card that offers it: it reaches further than

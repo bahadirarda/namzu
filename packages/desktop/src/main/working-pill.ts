@@ -6,6 +6,7 @@ import {
 	alwaysAllowNote,
 	appLabel,
 } from '../shared/computer-protocol.js'
+import { ChoiceNotSaved } from '../shared/expected-host-answer.js'
 import type { DesktopEvent, PermissionResponse, PermissionView } from '../shared/protocol.js'
 import type { GlowRun } from './computer-glow.js'
 import { BROWSER_WINDOW_TOOL, COMPUTER_TOOL, SCREEN_MOMENT_TOOL } from './computer-grants.js'
@@ -537,8 +538,10 @@ export class WorkingPill {
 		choice: 'allow' | 'deny' | 'once' | 'always',
 	): void {
 		const pending = this.approvalFor(sessionId)
-		if (pending?.requestId === requestId && pending.choices.includes(choice))
-			this.act({ type: 'answer', requestId, choice })
+		if (!pending || pending.requestId !== requestId || !pending.choices.includes(choice)) return
+		const unsaved = this.act({ type: 'answer', requestId, choice })
+		// Told to whoever pressed it, whose buttons come back.
+		if (unsaved) throw unsaved
 	}
 
 	/** The conversations using the computer now, the newest first. */
@@ -620,7 +623,8 @@ export class WorkingPill {
 		this.surface.show(view)
 	}
 
-	private act(action: PillAction): void {
+	/** Answers what was pressed. Returns the failure that left the question waiting, if one did. */
+	private act(action: PillAction): ChoiceNotSaved | undefined {
 		if (action.type === 'stop') {
 			const view = this.view()
 			// Only the conversation the pill shows can be stopped from it.
@@ -639,7 +643,9 @@ export class WorkingPill {
 						: { outcome: 'approve' }
 		try {
 			this.host.answer(request.sessionId, request.id, response)
-		} catch {
+		} catch (error) {
+			// Its choice could not be kept: it is still asked, so the card stays to be answered.
+			if (error instanceof ChoiceNotSaved) return error
 			/* Already answered in the window. */
 		}
 		this.pending.delete(request.id)

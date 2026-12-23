@@ -1140,6 +1140,8 @@ export interface PermissionView {
 			named?: true
 			/** It looks further than those applications: the window list, or the whole display. */
 			wide?: true
+			/** More applications than `apps` holds: no yes given by name covers the call. */
+			incomplete?: true
 		}
 		/**
 		 * What would cover later calls like this one for the rest of the conversation, from an

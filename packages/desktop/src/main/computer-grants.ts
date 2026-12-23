@@ -110,6 +110,8 @@ export class ComputerGrants {
 				continue
 			}
 			if (call.name !== COMPUTER_TOOL) return { kind: 'ask' }
+			// It works on more than it can be asked about by name.
+			if (call.computer?.incomplete) return { kind: 'ask' }
 			// Asked only because the engine holds no yes to seeing the screen. A yes to one
 			// application never becomes that yes (see `screenOnce`), so it covers what stays inside
 			// the application; the list of windows and the whole display keep their own question.
@@ -224,6 +226,11 @@ export class ComputerGrants {
 		// An application used here under "Always allow" is allowed here, and can be taken back here.
 		for (const [key, name] of this.used)
 			if (this.always?.get(name) !== undefined) granted.set(key, name)
-		return { granted: [...granted.values()], used: [...this.used.values()] }
+		const always = [...granted.values()].filter((name) => this.always?.get(name) !== undefined)
+		return {
+			granted: [...granted.values()],
+			used: [...this.used.values()],
+			...(always.length ? { always } : {}),
+		}
 	}
 }

@@ -168,7 +168,11 @@ import {
 } from '../shared/decision-model-protocol.js'
 import type { ProjectDocument } from '../shared/document-preview-protocol.js'
 import { isInRow } from '../shared/event-order.js'
-import { ExpectedHostAnswer, LiveInputNotSent } from '../shared/expected-host-answer.js'
+import {
+	ChoiceNotSaved,
+	ExpectedHostAnswer,
+	LiveInputNotSent,
+} from '../shared/expected-host-answer.js'
 import { EXTENSION_BRIDGE_METHODS, readStateEvent } from '../shared/extensions-view.js'
 import {
 	type HistoryWorkSnapshot,
@@ -15470,7 +15474,7 @@ export class Operator {
 			try {
 				this.options.allowedApps?.add(always.apps, always)
 			} catch (error) {
-				throw new ExpectedHostAnswer(
+				throw new ChoiceNotSaved(
 					error instanceof Error ? error.message : 'Namzu could not save this.',
 				)
 			}

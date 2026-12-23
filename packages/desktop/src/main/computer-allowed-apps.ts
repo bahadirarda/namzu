@@ -117,7 +117,8 @@ export class ComputerAllowedApps {
 			mkdirSync(dirname(this.options.file), { recursive: true, mode: 0o700 })
 			const temporary = `${this.options.file}.${process.pid}.${randomUUID()}.tmp`
 			writeFileSync(temporary, JSON.stringify({ version: FILE_VERSION, apps }), { mode: 0o600 })
-			renameResilientSync(temporary, this.options.file, { cleanup: true })
+			// A card waits on this: a short try, and the person presses again where it is still held.
+			renameResilientSync(temporary, this.options.file, { cleanup: true, budgetMs: 50 })
 		} catch (error) {
 			this.options.onError?.(error, 'write')
 			throw new Error('Namzu could not save this. Check that its data folder is writable.')
