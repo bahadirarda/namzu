@@ -245,8 +245,13 @@ private func displayTops() -> [CGFloat] {
 
 /// The windows on screen, front to back: those people work in, or with `surfaces` every one that takes up room.
 func listWindowEntries(surfaces: Bool = false) -> [WindowEntry] {
+    readWindowEntries(surfaces: surfaces) ?? []
+}
+
+/// As `listWindowEntries`, or nil where macOS did not list them, which is not a screen without windows.
+private func readWindowEntries(surfaces: Bool) -> [WindowEntry]? {
     let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-    guard let raw = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else { return [] }
+    guard let raw = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else { return nil }
     var out: [WindowEntry] = []
     var z = 0
     let tops = surfaces ? displayTops() : []
@@ -348,7 +353,7 @@ func focusedWindowId(pid: pid_t) -> Int? {
     return nil
 }
 
-func windowsReply(surfaces: Bool = false) -> Json {
+func windowsReply(surfaces: Bool = false) throws -> Json {
     let scale = mainScale()
     let front = frontmostPid()
     var frontId: Int?
@@ -356,7 +361,10 @@ func windowsReply(surfaces: Bool = false) -> Json {
     let me = ProcessInfo.processInfo.processIdentifier
     var list: [Json] = []
     var firstOfFront: Int?
-    let entries = listWindowEntries(surfaces: surfaces).filter { $0.pid != me }
+    let listed = readWindowEntries(surfaces: surfaces)
+    // `surfaces` asks what a picture would show: unread is said, so that no picture is taken for clear.
+    if listed == nil && surfaces { throw HelperError(code: "error", message: "macOS did not list the windows") }
+    let entries = (listed ?? []).filter { $0.pid != me }
     for e in entries where e.pid == front && firstOfFront == nil { firstOfFront = e.id }
     let focusedId = frontId ?? firstOfFront
     for e in entries {
@@ -3370,6 +3378,8 @@ private func appNames(of pid: pid_t) -> (shown: String, file: String?) {
         return (app, app.localizedName ?? "", app.bundleURL?.deletingPathExtension().lastPathComponent)
     }
     guard let found else { return ("", nil) }
+    // One still starting may not have a name yet: only both are kept.
+    guard !found.shown.isEmpty, found.file != nil else { return (found.shown, found.file) }
     appNamesLock.lock()
     appNamesKept = appNamesKept.filter { !$0.value.app.isTerminated }
     appNamesKept[pid] = found
@@ -8445,7 +8455,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "locate_app_icon": return try locateAppIconReply(req)
     case "press_app_icon": return try pressAppIconReply(req)
     case "permissions": return permissionsReply(prompt: (req["prompt"] as? Bool) == true)
-    case "windows": return windowsReply(surfaces: (req["surfaces"] as? Bool) == true)
+    case "windows": return try windowsReply(surfaces: (req["surfaces"] as? Bool) == true)
     case "displays": return displaysReply()
     case "presence": return presenceReply()
     case "answer_card": return answerCardReply(req)
@@ -8654,10 +8664,13 @@ final class DisplayListeners {
 
     /// `told` is what this connection's greeting said. One that changed meanwhile is told at once.
     func add(_ connection: Connection, told: Json) {
-        let now = displaysReply()
-        lock.lock(); defer { lock.unlock() }
-        connections.append(connection)
-        if !(now as NSDictionary).isEqual(told) { queue.async { connection.send(self.event(now)) } }
+        // On the main thread, where changes are told: none can fall between this look and the list.
+        onMain {
+            let now = displaysReply()
+            lock.lock(); defer { lock.unlock() }
+            connections.append(connection)
+            if !(now as NSDictionary).isEqual(told) { queue.async { connection.send(self.event(now)) } }
+        }
     }
 
     func remove(_ connection: Connection) {

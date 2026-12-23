@@ -610,13 +610,14 @@ export class MacA11yHost extends WindowsA11yHost {
 			this.shown = { displays: displaysOf(message.displays), announced: true }
 	}
 
+	/** A helper that announces no change is not asked again only for having been let go. */
 	protected override disconnected(): void {
-		this.shown = undefined
+		if (this.shown?.announced) this.shown = undefined
 	}
 
 	/**
 	 * The displays, without asking: the helper's greeting lists them and it announces every change.
-	 * One too old for that is asked once a connection.
+	 * One too old for that is asked once, and again when a picture no longer fits its answer.
 	 */
 	override async listDisplays(signal?: AbortSignal): Promise<readonly A11yDisplay[]> {
 		if (signal?.aborted) throw new A11yError('aborted', 'cancelled')
