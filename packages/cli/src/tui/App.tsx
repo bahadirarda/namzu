@@ -280,6 +280,7 @@ import {
 	approveShownMcpServers,
 	pendingServersMessage,
 } from '../integrations/mcp/project-approval.js'
+import { TURNED_OFF_WORDS, readMcpSwitches } from '../integrations/mcp/switch.js'
 import { mergeOrigins } from '../integrations/monitors/inbox.js'
 import { playMoment, soundFor } from '../integrations/notifications/sound.js'
 import {
@@ -10030,6 +10031,44 @@ function AppBody({
 	// disagree the moment a capability added a command.
 	const hostCommands = mergeHostCommands(kernelCommandDescriptors())
 
+	/**
+	 * A tool server switched off is no longer used from the next message, also by the conversation
+	 * that was open when it was switched off; one turned back on returns to it. Between replies only.
+	 */
+	const takeToolServerSwitches = useCallback(
+		(owner: AgentSession | null): void => {
+			const now = ctxRef.current
+			if (!owner?.applyToolServerSwitches || now.strictMcpConfig || now.palId) return
+			const profile = now.configDebug?.selectedProfile?.name
+			let loaded: ReturnType<typeof loadConfigWithProvenance>
+			try {
+				loaded = loadConfigWithProvenance({
+					...now.configOptions,
+					cwd: now.cwd,
+					...(profile ? { profile } : {}),
+				})
+			} catch {
+				// Settings that cannot be read just now leave the conversation as it is.
+				return
+			}
+			const { closed, restarted } = owner.applyToolServerSwitches({
+				off: loaded.toolServers?.off ?? [],
+				servers: loaded.config.mcpServers ?? {},
+			})
+			if (closed.length > 0) {
+				// A damaged list closes them too, and then nobody turned them off.
+				const { problem } = readMcpSwitches(resolveNamzuHome())
+				pushMessage(
+					'system',
+					`This conversation no longer uses ${closed.join(', ')}: ${problem ?? TURNED_OFF_WORDS}`,
+				)
+			}
+			if (restarted.length > 0)
+				pushMessage('system', `Turned on again and connecting: ${restarted.join(', ')}.`)
+		},
+		[pushMessage],
+	)
+
 	const slashCtx: SlashContext = {
 		cwd: ctx.cwd,
 		speedTiers: () => speedView.tiers,
@@ -10102,6 +10141,7 @@ function AppBody({
 		sandbox: session?.sandbox ?? null,
 		mcp: () => {
 			if (!session) return null
+			if (stateRef.current === 'idle' && !abortRef.current) takeToolServerSwitches(session)
 			const current = session.mcpStatus?.() ?? {
 				connected: session.mcpConnected,
 				failed: session.mcpFailed,
@@ -14694,6 +14734,7 @@ function AppBody({
 				pushMessage('system', session?.errorHint ?? 'Agent is not ready yet — give it a moment.')
 				return
 			}
+			takeToolServerSwitches(session)
 			if (prompt.kind === 'peer' && prompt.generation !== conversationGenRef.current) {
 				pushMessage('system', 'Peer message was not delivered because the conversation changed.')
 				return
@@ -15960,6 +16001,7 @@ function AppBody({
 			sendTerminalNotification,
 			session,
 			setQueuePause,
+			takeToolServerSwitches,
 			triggerContextNow,
 			wakeGoalDriver,
 		],
@@ -19038,6 +19080,7 @@ function AppBody({
 							)
 							return
 						}
+						takeToolServerSwitches(session)
 						const generation = conversationGenRef.current
 						mcpCommandInFlightRef.current = true
 						setState('thinking')
@@ -19964,6 +20007,7 @@ function AppBody({
 			stableExportSource,
 			startFreshConversation,
 			state,
+			takeToolServerSwitches,
 			terminal.rows,
 			userCommands,
 			attachSkillHooks,

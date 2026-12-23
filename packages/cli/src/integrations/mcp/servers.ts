@@ -344,6 +344,11 @@ export interface McpConnection {
 	 * roster. False when `name` is not such a server.
 	 */
 	reconnect?(name: string, spec: McpServerSpec): Promise<boolean>
+	/**
+	 * Close one server and forget it, so that it can be added again. Returns the roster entries it
+	 * held, for the caller to take out, or undefined when there is no server of that name.
+	 */
+	removeServer?(name: string): readonly Toolset[] | undefined
 	/** Current definitions from every connected server, read from its live toolsets. */
 	readonly tools: readonly ToolDefinition[]
 	/**
@@ -1235,6 +1240,12 @@ export function startMcpServers(
 		readonly run: () => Promise<void>
 	}> = []
 	const names = new Set(entries.map(([name]) => name))
+	// What each server holds, so that one can be taken out. A position is never used twice.
+	const held = new Map<
+		string,
+		{ readonly index: number; client?: MCPClient; slots?: readonly Toolset[] }
+	>()
+	const removed = new Set<number>()
 
 	const finish = (name: string): void => {
 		pending.delete(name)
@@ -1248,6 +1259,10 @@ export function startMcpServers(
 	}
 
 	const prepare = (name: string, spec: McpServerSpec, index: number) => {
+		const own: { readonly index: number; client?: MCPClient; slots?: readonly Toolset[] } = {
+			index,
+		}
+		held.set(name, own)
 		// What a server could not start with is written to its own log as well, so "View logs" has
 		// the reason even when no connection was ever tried.
 		const hidden = [
@@ -1363,12 +1378,16 @@ export function startMcpServers(
 		const changeListeners = new Set<() => void>()
 		const placeholders = placeholderToolsets(name, spec, () => mounted, changeListeners)
 		slots.push(...placeholders)
+		own.slots = placeholders
+		own.client = client
 		pending.add(name)
 		// Every client, connected or not yet: a session closed while a server is
 		// still being reached must not leave its child process behind.
 		clients.push(client)
 
 		const run = async (): Promise<void> => {
+			// Removed while it waited its turn: it was reported gone then, and is not started.
+			if (removed.has(index)) return
 			if (closed) {
 				finish(name)
 				return
@@ -1428,8 +1447,8 @@ export function startMcpServers(
 						})().catch(() => {})
 					},
 				)
-				if (closed) {
-					// The session ended while this server was still being reached. Its
+				if (closed || removed.has(index)) {
+					// The session ended, or the server was removed, while this server was still being reached. Its
 					// tools are not mounted; what it opened is closed.
 					await Promise.all(
 						discovered.map((entry) =>
@@ -1494,6 +1513,7 @@ export function startMcpServers(
 						`server "${name}" listing its skills`,
 					).catch(() => {})
 				}
+				if (removed.has(index)) return
 				live[index] = {
 					client,
 					name,
@@ -1512,8 +1532,10 @@ export function startMcpServers(
 				}
 				for (const listener of [...changeListeners]) listener()
 			} catch (err) {
-				serverLog?.append('error', `MCP server failed: ${reasonOf(err)}`)
-				startupFailed.push({ name, reason: reasonOf(err) })
+				if (!removed.has(index)) {
+					serverLog?.append('error', `MCP server failed: ${reasonOf(err)}`)
+					startupFailed.push({ name, reason: reasonOf(err) })
+				}
 				// A half-connected client still owns a child process. Tearing it down
 				// here is the difference between a failed server and a leaked one.
 				//
@@ -1530,7 +1552,8 @@ export function startMcpServers(
 					// already recorded and there is nothing further to do about it.
 				}
 			} finally {
-				finish(name)
+				// A server added again under this name is a new one, still being reached.
+				if (!removed.has(index)) finish(name)
 			}
 		}
 		return { remote: transport.type !== 'stdio', run }
@@ -1679,6 +1702,38 @@ export function startMcpServers(
 				.then(() => withDeadline(server.client.connect(), Number(connectDeadlineFor(spec)), name))
 				.catch(() => {})
 			return true
+		},
+		removeServer(name) {
+			const own = held.get(name)
+			if (closed || !own || !names.delete(name)) return undefined
+			held.delete(name)
+			removed.add(own.index)
+			const server = live[own.index]
+			live[own.index] = undefined
+			const mine = [...(own.slots ?? []), ...(server?.toolsets ?? [])]
+			// Its tool names are free again, so it gets the same ones if it is added back.
+			for (const entry of server?.toolsets ?? [])
+				for (const tool of entry.tools()) reservedToolNames.delete(tool.name)
+			for (let at = slots.length - 1; at >= 0; at--)
+				if (mine.includes(slots[at] as Toolset)) slots.splice(at, 1)
+			for (let at = startupFailed.length - 1; at >= 0; at--)
+				if (startupFailed[at]?.name === name) startupFailed.splice(at, 1)
+			const skills = skillSources.get(name)
+			if (skills) {
+				skillSources.delete(name)
+				skills.dispose()
+				for (const listener of [...skillListeners]) listener()
+			}
+			const { client } = own
+			if (client) {
+				const at = clients.indexOf(client)
+				if (at >= 0) clients.splice(at, 1)
+				void withDeadline(client.disconnect(), CLOSE_TIMEOUT_MS, `closing "${name}"`).catch(
+					() => {},
+				)
+			}
+			finish(name)
+			return mine
 		},
 		skills: skillsView,
 		get tools() {

@@ -342,6 +342,11 @@ export interface PluginRemoteHost {
 	 */
 	sync(): void
 	retryFailed(name: string): Promise<void>
+	/**
+	 * Closes the connections of servers switched off since they started, and starts again the ones
+	 * closed that way and turned back on. Returns their names.
+	 */
+	applySwitches(): { readonly closed: readonly string[]; readonly restarted: readonly string[] }
 	/** Resolves once every server now starting has answered or failed. */
 	settled(): Promise<unknown>
 	status(): PluginRemoteLive
@@ -353,6 +358,8 @@ export interface PluginRemoteHost {
 interface Slot {
 	readonly server: PluginRemoteServer
 	connection: McpConnection | undefined
+	/** The switch closed it, so turning it on starts it again. */
+	closedBySwitch?: boolean
 	unsubscribe: Array<() => void>
 	readonly listeners: Set<() => void>
 }
@@ -413,7 +420,7 @@ export function createPluginRemoteHost(options: {
 		slot.server.spec !== undefined &&
 		options.isOn(slot.server.pluginId) &&
 		pluginServerApproved(options.home, slot.server)
-	// Asked only to start one: a switch never closes a connection a running reply holds.
+	// Asked to start one, and between replies: a switch never closes a connection a reply holds.
 	const switchedOff = (slot: Slot): boolean =>
 		readMcpSwitches(options.home).isOff(...pluginSwitchOf(slot.server))
 	const reconcile = (closeOnly: boolean): void => {
@@ -439,6 +446,24 @@ export function createPluginRemoteHost(options: {
 		toolsets,
 		servers: () => options.servers,
 		sync: () => reconcile(false),
+		applySwitches() {
+			const closing: string[] = []
+			const restarted: string[] = []
+			for (const slot of slots) {
+				if (closed) break
+				const off = switchedOff(slot)
+				if (off && slot.connection !== undefined) {
+					slot.closedBySwitch = true
+					closing.push(slot.server.runtimeName)
+					void stop(slot)
+				} else if (!off && slot.closedBySwitch) {
+					slot.closedBySwitch = false
+					if (wanted(slot)) restarted.push(slot.server.runtimeName)
+				}
+			}
+			if (restarted.length > 0) reconcile(false)
+			return { closed: closing, restarted }
+		},
 		async retryFailed(name) {
 			const slot = slots.find(({ server }) => server.runtimeName === name)
 			if (!slot || !wanted(slot) || !slot.connection?.current().failed.length) return
