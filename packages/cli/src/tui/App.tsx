@@ -359,8 +359,12 @@ import {
 import { journalOf } from '../integrations/sessions/journal-trail.js'
 import {
 	claimShellRecord,
+	keepShellRecordWaiting,
 	newShellRecordId,
+	passedShellRecordsNote,
 	readShellRecords,
+	setAsidePassedShellRecords,
+	shellRecordWaits,
 	writeShellRecord,
 } from '../integrations/sessions/pending-shell.js'
 import { generatePromptSuggestion } from '../integrations/sessions/prompt-suggestion.js'
@@ -2920,21 +2924,45 @@ function AppBody({
 				(record) => isThisConversation(record) && (before === undefined || record.id < before),
 			)
 			if (taken.length === 0) return taken
-			shellRecordsRef.current = shellRecordsRef.current.filter((record) => !taken.includes(record))
+			// One whose file could not be removed is not sent now: it waits for the next message.
+			const held: ShellRecord[] = []
 			// Another terminal on this conversation may have sent one already: it is not sent twice.
-			return taken.filter((record) => {
+			const claimed = taken.filter((record) => {
 				const dir = record.stored ? shellRecordDir(record.owner) : undefined
-				return dir === undefined || claimShellRecord(dir, record.id)
+				if (dir === undefined || claimShellRecord(dir, record.id)) return true
+				if (shellRecordWaits(dir, record.id)) held.push(record)
+				return false
 			})
+			shellRecordsRef.current = shellRecordsRef.current.filter(
+				(record) => !taken.includes(record) || held.includes(record),
+			)
+			return claimed
 		},
 		[isThisConversation, shellRecordDir],
 	)
-	/** The unsent records of a conversation being opened, as messages. */
+	/** A turn of the program's own leaves them waiting: they still belong to what comes next. */
+	const leaveShellRecordsWaiting = useCallback(() => {
+		for (const record of shellRecordsRef.current) {
+			const dir =
+				record.stored && isThisConversation(record) ? shellRecordDir(record.owner) : undefined
+			if (dir) keepShellRecordWaiting(dir, record.id)
+		}
+	}, [isThisConversation, shellRecordDir])
+	/**
+	 * The unsent records of a conversation being opened, as messages, and what to say about ones
+	 * set aside because `history` shows the conversation went on without them.
+	 */
 	const restoreShellRecords = useCallback(
-		(owner: SessionId, from?: CliSessions): Message[] => {
+		(
+			owner: SessionId,
+			history: readonly Message[],
+			from?: CliSessions,
+		): { readonly messages: Message[]; readonly note?: string } => {
 			const dir = shellRecordDir(owner, from)
+			let passed = 0
 			if (dir) {
 				const generation = conversationGenRef.current
+				passed = setAsidePassedShellRecords(dir, history)
 				// The folder says what still waits: another terminal may have added or sent some.
 				shellRecordsRef.current = [
 					...shellRecordsRef.current.filter((record) => record.owner !== owner || !record.stored),
@@ -2946,9 +2974,12 @@ function AppBody({
 					})),
 				]
 			}
-			return shellRecordsRef.current
-				.filter((record) => record.owner === owner)
-				.map((record) => createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE))
+			return {
+				messages: shellRecordsRef.current
+					.filter((record) => record.owner === owner)
+					.map((record) => createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE)),
+				...(dir && passed > 0 ? { note: passedShellRecordsNote(dir, passed) } : {}),
+			}
 		},
 		[shellRecordDir],
 	)
@@ -8453,7 +8484,11 @@ function AppBody({
 			}
 			const resumedTitle = named ?? firstTypedPrompt(restored)
 			const restoredWaiting = restoreWaitingMessages(asSessionId(requestedConversationId), sessions)
-			const unsentShell = restoreShellRecords(asSessionId(requestedConversationId), sessions)
+			const { messages: unsentShell, note: passedShell } = restoreShellRecords(
+				asSessionId(requestedConversationId),
+				restored,
+				sessions,
+			)
 			const handoverNotes = await readPlanHandoverNotes(sessions, sessionId)
 			setMessages([
 				...projectConversation(restored, nextId, [], {
@@ -8463,7 +8498,7 @@ function AppBody({
 					showTurnDuration: showTurnDurationRef.current,
 				}),
 				...projectConversation(unsentShell, nextId, [], { cwd: ctxRef.current.cwd }),
-				...handoverNotes.map((content) => ({
+				...[...(passedShell ? [passedShell] : []), ...handoverNotes].map((content) => ({
 					id: nextId(),
 					role: 'system' as const,
 					content,
@@ -11804,11 +11839,12 @@ function AppBody({
 				setTimeout(() => setHistoryHeld(false), HISTORY_AFTER_END_MS)
 			}
 			// Commands run here whose output the model has not been sent yet.
-			const unsentShell = restoreShellRecords(conv.id)
+			const { messages: unsentShell, note: passedShell } = restoreShellRecords(conv.id, msgs)
 			setMessages([
 				...restored,
 				...projectConversation(unsentShell, nextId, [], { cwd: ctxRef.current.cwd }),
 			])
+			if (passedShell) pushMessage('system', passedShell)
 			for (const note of handoverNotes) pushMessage('system', note)
 			modelHistoryRef.current = msgs
 			restoreSavedModeRef.current(msgs, conv.id)
@@ -15554,6 +15590,7 @@ function AppBody({
 			// The person's message only: a wake, a peer's mail or a goal round leaves them waiting.
 			const carriedShellRecords =
 				prompt.kind === 'human' && !prompt.automatic ? takeShellRecords() : []
+			if (prompt.kind === 'human' && prompt.automatic) leaveShellRecordsWaiting()
 			const shellMessages = carriedShellRecords.map((record) =>
 				createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE),
 			)
@@ -15916,6 +15953,7 @@ function AppBody({
 								)),
 						input.message,
 					])
+					if (delivered.some((input) => input.prompt.automatic)) leaveShellRecordsWaiting()
 					// This callback runs at the kernel's provider-valid boundary: every
 					// delta from the prior answer has already crossed the event stream.
 					// Commit the user rows here, not at keypress time, so the transcript

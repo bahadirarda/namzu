@@ -734,6 +734,7 @@ async function execPrint(
 					? ' · as a copy that is not kept'
 					: ` · carrying on in a copy, ${sessionId}`
 		ctx.formatter.info(`resuming ${resume.sessionId} · ${prior.length} messages${copied}`)
+		if (resume.shellNote) ctx.formatter.info(resume.shellNote)
 	} else if (ephemeral) {
 		ctx.formatter.info('this run is not kept')
 	}

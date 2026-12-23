@@ -38,7 +38,12 @@ import {
 	type PullRequestFilter,
 	parsePullRequestFilter,
 } from '../integrations/github/pull-request.js'
-import { type StoredShellRecord, readShellRecords } from '../integrations/sessions/pending-shell.js'
+import {
+	type StoredShellRecord,
+	passedShellRecordsNote,
+	readShellRecords,
+	setAsidePassedShellRecords,
+} from '../integrations/sessions/pending-shell.js'
 import {
 	type CliSessions,
 	type RecentConversation,
@@ -118,6 +123,8 @@ export type ResumeOutcome =
 			readonly messages: readonly Message[]
 			/** `!` output still waiting to be sent, apart from the messages. Absent when there is none. */
 			readonly shell?: readonly StoredShellRecord[]
+			/** Said once, when output the conversation went on without was set aside. */
+			readonly shellNote?: string
 	  }
 	| { readonly kind: 'error'; readonly message: string }
 
@@ -226,14 +233,22 @@ async function load(sessions: CliSessions, sessionId: string, cwd: string): Prom
 		}
 	}
 	// A conversation that holds only `!` commands is resumable: their output still waits there.
-	const shell = readShellRecords(conversationDir(sessions, sessionId))
+	const dir = conversationDir(sessions, sessionId)
+	const passed = setAsidePassedShellRecords(dir, messages)
+	const shell = readShellRecords(dir)
 	if (messages.length === 0 && shell.length === 0) {
 		return {
 			kind: 'error',
 			message: `conversation "${sessionId}" has no messages to resume — its transcript is empty`,
 		}
 	}
-	return { kind: 'resumed', sessionId, messages, ...(shell.length > 0 ? { shell } : {}) }
+	return {
+		kind: 'resumed',
+		sessionId,
+		messages,
+		...(shell.length > 0 ? { shell } : {}),
+		...(passed > 0 ? { shellNote: passedShellRecordsNote(dir, passed) } : {}),
+	}
 }
 
 /** What the interactive launch should do for `--continue` / `--resume [value]`. */
