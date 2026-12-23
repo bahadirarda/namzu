@@ -4,6 +4,8 @@ import {
 	type ControlBarVoiceApi,
 	type MicrophoneTurn,
 	type ScreenVoiceHealthStage,
+	barVoiceMessage,
+	isPlanAllowance,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
 import {
@@ -199,10 +201,9 @@ const RECONNECT_ATTEMPTS = 6
 const RECONNECT_LONGEST_S = 10
 /** A connection that listened this long had recovered: its loss starts the waits over. */
 const RECONNECT_STEADY_MS = 30_000
-/** Another attempt cannot change these answers. */
+/** Another attempt cannot change these answers, nor a used-up allowance. */
 const FINAL_REFUSALS: readonly string[] = [
 	messages.planAccount,
-	messages.planAllowance,
 	messages.consent,
 	messages.setup,
 	messages.screenAccess,
@@ -227,7 +228,7 @@ export function failureMessage(error: unknown, fallback: string = messages.ended
 		error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
 			? error.message
 			: ''
-	return Object.values(messages).find((message) => detail.endsWith(message)) ?? fallback
+	return barVoiceMessage(detail) ?? fallback
 }
 
 /** The size with the time the picture was last established again, when it was after a gap. */
@@ -730,7 +731,8 @@ export class ControlBarVoiceController {
 		} catch (error) {
 			if (run !== this.current || run.generation !== generation) return
 			const message = failureMessage(error, '')
-			if (FINAL_REFUSALS.includes(message)) return this.fail(run, message)
+			if (FINAL_REFUSALS.includes(message) || isPlanAllowance(message))
+				return this.fail(run, message)
 			this.lose(run)
 		}
 	}

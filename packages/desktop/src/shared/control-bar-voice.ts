@@ -434,6 +434,9 @@ export interface ControlBarVoiceApi {
 	onVoiceFailed(listener: (message: string) => void): () => void
 }
 
+/** How a message about a used-up allowance begins; what follows says when to come back. */
+const PLAN_LIMIT = 'Your ChatGPT usage limit was reached.'
+
 export const BAR_VOICE_MESSAGES = {
 	screenAccess: 'Allow Screen & System Audio Recording in macOS Settings.',
 	accessibility: 'Turn on Accessibility for Namzu Computer Use in macOS Settings.',
@@ -442,7 +445,7 @@ export const BAR_VOICE_MESSAGES = {
 	planCodex: 'Codex CLI was not found. Install Codex CLI to use subscription voice.',
 	planAccount: 'Sign in to Codex with a supported ChatGPT subscription to use voice.',
 	planTransport: 'The subscription voice connection was lost. Try again.',
-	planAllowance: 'Your ChatGPT usage limit was reached. Try voice again later.',
+	planAllowance: `${PLAN_LIMIT} Try voice again later.`,
 	reconnect: 'Couldn’t reconnect voice. Start voice input again.',
 	planHandoff:
 		'The voice service started a separate task. Listening stopped to avoid running it twice.',
@@ -458,6 +461,48 @@ export const BAR_VOICE_MESSAGES = {
 	limit: 'The spoken request was too long. Try a shorter one.',
 	typedLimit: 'That question is too long for the screen session. Shorten it and try again.',
 } as const
+
+const DAY_MS = 24 * 60 * 60 * 1000
+/** A moment further ahead than this is not believed. */
+const LONGEST_WAIT_MS = 62 * DAY_MS
+
+/** What a used-up allowance says: when voice is available again, in the person's own clock, where the
+ * refusal said so, and otherwise only that it is used up. */
+export function planAllowanceMessage(resetsAt?: unknown, now: number = Date.now()): string {
+	if (typeof resetsAt !== 'number' || !(resetsAt > now && resetsAt - now <= LONGEST_WAIT_MS))
+		return BAR_VOICE_MESSAGES.planAllowance
+	const time = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' }).format(
+		resetsAt,
+	)
+	if (resetsAt - now <= DAY_MS) return `${PLAN_LIMIT} Voice is available again at ${time}.`
+	const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(resetsAt)
+	return `${PLAN_LIMIT} Voice is available again on ${day} at ${time}.`
+}
+
+export function isPlanAllowance(message: string): boolean {
+	return message.startsWith(PLAN_LIMIT)
+}
+
+/** The bar's own message that `text` ends with, as an error that crossed a process boundary does. */
+export function barVoiceMessage(text: string): string | undefined {
+	const limit = text.indexOf(PLAN_LIMIT)
+	if (limit >= 0) return text.slice(limit)
+	return Object.values(BAR_VOICE_MESSAGES).find((message) => text.endsWith(message))
+}
+
+/** When a refusal of the voice service says the allowance comes back, in ms. Read only from the
+ * fields it carries, also where they are quoted inside an error's text; never guessed. */
+export function refusalReset(refusal: unknown, now: number = Date.now()): number | undefined {
+	const fields = refusal && typeof refusal === 'object' ? (refusal as Record<string, unknown>) : {}
+	const quoted = (name: string) =>
+		typeof refusal === 'string'
+			? Number(new RegExp(`${name}\\\\?"?\\s*:\\s*(\\d{1,12})`, 'u').exec(refusal)?.[1])
+			: Number(typeof fields[name] === 'number' ? fields[name] : Number.NaN)
+	const at = quoted('resets_at')
+	if (Number.isFinite(at) && at > 0) return at * 1000
+	const after = quoted('resets_in_seconds')
+	return Number.isFinite(after) && after > 0 ? now + after * 1000 : undefined
+}
 
 /** What a live screen session that takes over is told about the one that was lost. */
 export interface ScreenResume {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
 	type ControlBarVoiceApi,
+	isPlanAllowance,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
 import { SCREEN_CAPTURE, constrainScreenCapture, failureMessage } from './control-bar-voice.js'
@@ -159,10 +160,11 @@ export class ScreenQuestionController {
 			await run.peer.start()
 			if (this.active(run)) this.callbacks.onPhase('sharing')
 		} catch (error) {
+			const known = failureMessage(error, '')
 			this.finish(
 				run,
 				true,
-				failureMessage(error) === messages.screenAccess ? messages.screenAccess : retry,
+				known === messages.screenAccess || isPlanAllowance(known) ? known : retry,
 			)
 		}
 	}

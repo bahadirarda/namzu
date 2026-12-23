@@ -407,7 +407,14 @@ function defaultPrefs(detected: readonly DetectedProvider[]): Preferences | null
 /** A live screen session, or why no attempt to open one can succeed now. */
 export type ScreenVoiceConnection =
 	| { id: string; sdp: string; terminalDraft?: true; refused?: never }
-	| { id?: never; sdp?: never; terminalDraft?: never; refused: 'signin' | 'allowance' }
+	/** `resetsAt`: when a used-up allowance comes back, in ms, where the refusal said so. */
+	| {
+			id?: never
+			sdp?: never
+			terminalDraft?: never
+			refused: 'signin' | 'allowance'
+			resetsAt?: number
+	  }
 
 function screenVoiceRefusal(error: unknown): 'signin' | 'allowance' | undefined {
 	if (
@@ -4682,7 +4689,12 @@ export function createCliAcpRuntime(
 			} catch (error) {
 				// Only what another attempt cannot change is named; anything else may pass.
 				const refused = screenVoiceRefusal(error)
-				return refused ? { refused } : undefined
+				if (!refused) return undefined
+				const resetsAt =
+					refused === 'allowance' && error && typeof error === 'object' && 'resetsAt' in error
+						? error.resetsAt
+						: undefined
+				return { refused, ...(typeof resetsAt === 'number' ? { resetsAt } : {}) }
 			} finally {
 				clearTimeout(timer)
 				screenVoiceCalls.delete(sessionId)

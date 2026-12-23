@@ -24,7 +24,10 @@ import {
 	type ScreenClickResult,
 	type ScreenInputNotice,
 	type ScreenVoiceHealthStage,
+	barVoiceMessage,
+	isPlanAllowance,
 	liveTextWindow,
+	planAllowanceMessage,
 } from '../shared/control-bar-voice.js'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer, LiveInputNotSent } from '../shared/expected-host-answer.js'
@@ -1998,7 +2001,7 @@ export class ControlBar {
 				const shown = control && display.pointerPoint(control)
 				return shown && this.board.press(shown, plain)
 			},
-			failed: (reason) => {
+			failed: (reason, resetsAt) => {
 				if (p.shared !== shared) return
 				// Each kind by its own word, and always recorded: what ended the session is the first thing
 				// a log of it has to say.
@@ -2027,7 +2030,11 @@ export class ControlBar {
 				}
 				this.cancelVoice(p)
 				if (!p.window.isDestroyed())
-					p.window.webContents.send('control-bar:voice-failed', screenFailure[reason])
+					p.window.webContents.send(
+						'control-bar:voice-failed',
+						// A session that met a used-up allowance says when it comes back, where told.
+						resetsAt === undefined ? screenFailure[reason] : planAllowanceMessage(resetsAt),
+					)
 			},
 		})
 		p.shared = shared
@@ -2070,8 +2077,7 @@ export class ControlBar {
 		} catch (error) {
 			const refused =
 				error instanceof ExpectedHostAnswer &&
-				(error.message === BAR_VOICE_MESSAGES.planAccount ||
-					error.message === BAR_VOICE_MESSAGES.planAllowance)
+				(error.message === BAR_VOICE_MESSAGES.planAccount || isPlanAllowance(error.message))
 			if (p.shared === shared) {
 				// An attempt to reconnect may be followed by another; a refusal ends voice.
 				if (p.reconnect && !refused) this.suspendVoice(p)
@@ -2169,11 +2175,15 @@ export class ControlBar {
 			return answer
 		} catch (error) {
 			const known =
-				error instanceof Error && Object.values(BAR_VOICE_MESSAGES).find((m) => m === error.message)
+				error instanceof Error && barVoiceMessage(error.message) === error.message
+					? error.message
+					: undefined
 			if (p.plan?.server === server) {
 				// An attempt to reconnect may be followed by another; a refusal ends voice.
 				const refused =
-					known === BAR_VOICE_MESSAGES.planAccount || known === BAR_VOICE_MESSAGES.planCodex
+					known === BAR_VOICE_MESSAGES.planAccount ||
+					known === BAR_VOICE_MESSAGES.planCodex ||
+					(known !== undefined && isPlanAllowance(known))
 				if (p.reconnect && !refused) this.suspendPlan(p)
 				else this.cancelVoice(p)
 			}

@@ -84,6 +84,7 @@ import {
 	type LiveInputRequest,
 	type ScreenResume,
 	liveWindowIds,
+	planAllowanceMessage,
 } from '../shared/control-bar-voice.js'
 import { type ConversationAllow, allowKey, allowOffer } from '../shared/conversation-allows.js'
 import { NO_PROJECT_NAME, conversationOfFilesId } from '../shared/conversation-files.js'
@@ -9108,7 +9109,9 @@ export class Operator {
 		if (answer && typeof answer === 'object' && 'refused' in answer) {
 			if (answer.refused === 'signin') throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.planAccount)
 			if (answer.refused === 'allowance')
-				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.planAllowance)
+				throw new ExpectedHostAnswer(
+					planAllowanceMessage('resetsAt' in answer ? answer.resetsAt : undefined),
+				)
 		}
 		if (
 			session.computerClosing ||

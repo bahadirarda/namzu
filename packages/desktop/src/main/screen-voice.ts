@@ -386,7 +386,7 @@ interface Output {
 	inspect?(request: ScreenInspection): void
 	available(): boolean
 	refresh(): void
-	failed(reason: ScreenVoiceFailure): void
+	failed(reason: ScreenVoiceFailure, resetsAt?: number): void
 	issue?(
 		code:
 			| ScreenProtocolIssue
@@ -685,7 +685,7 @@ export class ScreenVoice {
 						},
 					}
 				: {}),
-			failed: (reason) => this.fail(reason),
+			failed: (reason, resetsAt) => this.fail(reason, resetsAt),
 			checking: () => {
 				// While the service checks an action, nothing runs and nothing stays down.
 				if (this.events?.checking) {
@@ -2767,12 +2767,13 @@ export class ScreenVoice {
 		this.last = undefined
 		this.host.refresh()
 	}
-	private fail(reason: ScreenVoiceFailure) {
+	private fail(reason: ScreenVoiceFailure, resetsAt?: number) {
 		if (this.closed) return
 		const wasShowing = this.view !== undefined
 		this.close()
 		if (wasShowing) this.host.refresh()
-		this.host.failed(reason)
+		if (resetsAt === undefined) this.host.failed(reason)
+		else this.host.failed(reason, resetsAt)
 	}
 	/** A command that never ran is answered like this: skipped with stale_context
 	 * when its picture was not current, otherwise failed with the code that says why (see `TextSkip`).

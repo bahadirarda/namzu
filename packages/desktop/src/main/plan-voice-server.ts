@@ -3,7 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
-import { BAR_VOICE_MESSAGES as messages } from '../shared/control-bar-voice.js'
+import {
+	BAR_VOICE_MESSAGES as messages,
+	planAllowanceMessage,
+	refusalReset,
+} from '../shared/control-bar-voice.js'
 import { planLanguage, planLanguages } from '../shared/plan-voice-language.js'
 import { defaultTerminalEnvDeps, findProgram } from './terminal-env.js'
 
@@ -50,13 +54,19 @@ const PAID_PLANS = new Set([
 ])
 
 type Child = ChildProcessByStdio<Writable, Readable, null>
-type VoiceMessage = (typeof messages)[keyof typeof messages]
 
 class PlanVoiceError extends Error {}
 
+/** What a text of the service says when the allowance is what stopped it; nothing otherwise. */
+function allowanceIn(text: unknown): string | undefined {
+	return typeof text === 'string' && text.includes('usage_limit_reached')
+		? planAllowanceMessage(refusalReset(text))
+		: undefined
+}
+
 interface Host {
 	/** `lost`: the connection went, and a new session may take over. Otherwise the service ended it. */
-	failed(message: VoiceMessage, lost: boolean): void
+	failed(message: string, lost: boolean): void
 	event(method: string, params: Record<string, unknown>): void
 	reply?(text: string): void
 }
@@ -244,7 +254,7 @@ export class PlanVoiceServer {
 		if (run) this.dispose(run, messages.ended)
 	}
 
-	private dispose(run: Run, message: VoiceMessage): void {
+	private dispose(run: Run, message: string): void {
 		this.current = undefined
 		clearTimeout(run.interruption?.deadline)
 		clearTimeout(run.deadline)
@@ -268,7 +278,7 @@ export class PlanVoiceServer {
 
 	private fail(
 		run: Run,
-		message: VoiceMessage = run.open ? messages.planTransport : messages.plan,
+		message: string = run.open ? messages.planTransport : messages.plan,
 		lost = false,
 	): void {
 		if (this.current !== run) return
@@ -321,7 +331,10 @@ export class PlanVoiceServer {
 			const request = run.request
 			if (!request || id !== request.id) return
 			run.request = undefined
-			if ('error' in message) request.reject(new PlanVoiceError(messages.plan))
+			if ('error' in message)
+				request.reject(
+					new PlanVoiceError(allowanceIn(object(message.error)?.message) ?? messages.plan),
+				)
 			else request.resolve(message.result)
 			return
 		}
@@ -387,7 +400,7 @@ export class PlanVoiceServer {
 		if (method === 'thread/realtime/error' || method === 'thread/realtime/closed') {
 			this.fail(
 				run,
-				undefined,
+				allowanceIn(params.message),
 				method === 'thread/realtime/closed' && params.reason === 'transport_closed',
 			)
 			return

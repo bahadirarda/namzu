@@ -20,11 +20,55 @@ function invalid(): never {
 	throw new Error('Unsupported realtime decision response')
 }
 
+const MAX_REFUSAL_BYTES = 16 * 1024
+
+/** When a refused session says the allowance comes back, in ms, from its own body or headers. */
+async function resetOf(response: Response): Promise<number | undefined> {
+	const later = (seconds: unknown) =>
+		typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
+			? Date.now() + seconds * 1000
+			: undefined
+	const reader = response.body?.getReader()
+	if (reader) {
+		try {
+			const bytes: Uint8Array[] = []
+			let length = 0
+			for (;;) {
+				const part = await reader.read()
+				if (part.done) break
+				length += part.value.length
+				if (length > MAX_REFUSAL_BYTES) break
+				bytes.push(part.value)
+			}
+			const body: unknown = JSON.parse(Buffer.concat(bytes).toString('utf8'))
+			const error = record(body) && record(body.error) ? body.error : body
+			if (record(error)) {
+				if (typeof error.resets_at === 'number' && error.resets_at > 0)
+					return error.resets_at * 1000
+				const after = later(error.resets_in_seconds)
+				if (after !== undefined) return after
+			}
+		} catch {
+			// A body that is not what was expected leaves the header.
+		} finally {
+			await reader.cancel().catch(() => {})
+		}
+	}
+	const header = response.headers?.get('retry-after')?.trim()
+	if (!header) return undefined
+	if (/^\d+$/u.test(header)) return later(Number(header))
+	const date = Date.parse(header)
+	return Number.isNaN(date) ? undefined : date
+}
+
 async function readAnswer(response: Response) {
 	if (response.status !== 201 || !response.body) {
-		await response.body?.cancel().catch(() => {})
+		const spent = response.status === 402 || response.status === 429
+		const resetsAt = spent ? await resetOf(response) : undefined
+		if (!spent) await response.body?.cancel().catch(() => {})
 		throw Object.assign(new Error('Realtime screen session unavailable'), {
 			status: response.status,
+			...(resetsAt === undefined ? {} : { resetsAt }),
 		})
 	}
 	const reader = response.body.getReader()

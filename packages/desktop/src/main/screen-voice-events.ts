@@ -1,5 +1,5 @@
 import { type Hash, createHash } from 'node:crypto'
-import type { ScreenInspection } from '../shared/control-bar-voice.js'
+import { type ScreenInspection, refusalReset } from '../shared/control-bar-voice.js'
 import { sentScreenCapture } from '../shared/screen-capture-time.js'
 import {
 	DRAWING_SCREEN_COMMANDS,
@@ -302,7 +302,8 @@ interface ScreenVoiceEventsOptions {
 	readonly questionTooLarge?: (eventId: string) => boolean
 	readonly interrupted?: () => void
 	readonly questionPending?: () => boolean
-	readonly failed: (reason: ScreenVoiceFailure) => void
+	/** `resetsAt`: when a used-up allowance comes back, in ms, where the service said so. */
+	readonly failed: (reason: ScreenVoiceFailure, resetsAt?: number) => void
 	readonly issue?: (code: ScreenProtocolIssue) => void
 	readonly unrecognized?: (cause: ScreenIntentIssue) => void
 	/** A command type outside the ones this client knows ended the session; only its name from a
@@ -1199,6 +1200,12 @@ export class ScreenVoiceEvents {
 					(event.reason === 'expired' || event.reason === 'server_closed'))
 			if (event.type === 'session.closed') this.noteClose(event.reason)
 			else if (ordinary || refusal(event)) this.outcome = 'never'
+			// A used-up allowance met before the session is ready says when it comes back, where told.
+			const spent =
+				record(event.error) && event.error.code === 'rate_limit_exceeded'
+					? refusalReset(event.error)
+					: undefined
+			if (spent !== undefined) return this.fail('limit', spent)
 			return this.fail(ordinary ? 'ended' : 'transport')
 		}
 		if (event.type === 'session.closed') return this.sessionClosed(event.reason)
@@ -2557,7 +2564,7 @@ export class ScreenVoiceEvents {
 			if (named && this.options.questionTooLarge?.(named)) return
 			return this.end('protocol')
 		}
-		if (code === 'rate_limit_exceeded') return this.fail('limit')
+		if (code === 'rate_limit_exceeded') return this.fail('limit', refusalReset(error))
 		// The service is busy for a moment: reading goes on.
 		if (
 			type === 'service_unavailable_error' &&
@@ -2613,9 +2620,10 @@ export class ScreenVoiceEvents {
 		this.options.failed('protocol')
 	}
 
-	private fail(reason: Exclude<ScreenVoiceFailure, 'protocol'>) {
+	private fail(reason: Exclude<ScreenVoiceFailure, 'protocol'>, resetsAt?: number) {
 		this.close()
-		this.options.failed(reason)
+		if (resetsAt === undefined) this.options.failed(reason)
+		else this.options.failed(reason, resetsAt)
 	}
 
 	/** Ends the session for a reason already noted, with no further code. */
