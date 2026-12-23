@@ -57,7 +57,12 @@ export function ComposerMentionMenu({
 							</span>
 						))}
 					</span>
-					{row.directory && <span className="composer-list-folder">{row.directory}</span>}
+					{row.directory && (
+						<span className="composer-list-folder">
+							{/* The box cuts at the start; the path inside it still reads left to right. */}
+							<bdi dir="ltr">{row.directory}</bdi>
+						</span>
+					)}
 				</>
 			)}
 		/>
