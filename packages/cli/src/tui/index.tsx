@@ -410,6 +410,11 @@ export async function launchTui(
 	let rawBeforeSuspend = false
 	// What takes the workspaces screen back, while Ctrl+Z was pressed with it up.
 	let takeScreenBack: (() => void) | null = null
+	// The one writer of the hand-over to the shell and back: the control sequences and the line
+	// said in between.
+	const toTerminal = (text: string): void => {
+		process.stdout.write(text)
+	}
 	const setRaw = (mode: boolean): void => {
 		try {
 			rawInput.setRawMode(mode)
@@ -429,26 +434,26 @@ export async function launchTui(
 							// in fullscreen, the main one otherwise.
 							const popKeys = proxy.keyboardFlags === null ? '' : '\u001b[<u'
 							if (proxy.mode === 'zoomed' && loadedWorkspaces) {
-								if (fullscreen) process.stdout.write(popKeys)
+								if (fullscreen) toTerminal(popKeys)
 								takeScreenBack = loadedWorkspaces.suspendScreen()
-								if (!fullscreen) process.stdout.write(popKeys)
+								if (!fullscreen) toTerminal(popKeys)
 								if (rawBeforeSuspend) setRaw(false)
 								return
 							}
 							paint?.suspend()
-							process.stdout.write(
+							toTerminal(
 								`${fullscreen && mouseMode !== 'off' ? MOUSE_OFF : ''}${
 									proxy.bracketedPaste ? '\u001b[?2004l' : ''
 								}${popKeys}${fullscreen ? '\u001b[?1049l' : ''}\u001b[?25h`,
 							)
 							if (rawBeforeSuspend) setRaw(false)
 						},
-						say: (line) => process.stdout.write(`${line}\n`),
+						say: (line) => toTerminal(`${line}\n`),
 						enter: () => {
 							// Continued in the background, this stops the process again until `fg`.
 							if (rawBeforeSuspend) setRaw(true)
 							if (takeScreenBack) {
-								process.stdout.write(
+								toTerminal(
 									`${fullscreen ? '\u001b[?1049h' : ''}${
 										proxy.keyboardFlags === null ? '' : `\u001b[>${proxy.keyboardFlags}u`
 									}`,
@@ -459,7 +464,7 @@ export async function launchTui(
 								takeScreenBack = null
 								return
 							}
-							process.stdout.write(
+							toTerminal(
 								`${fullscreen ? '\u001b[?1049h\u001b[2J\u001b[H' : ''}${
 									proxy.keyboardFlags === null ? '' : `\u001b[>${proxy.keyboardFlags}u`
 								}${proxy.bracketedPaste ? '\u001b[?2004h' : ''}${
@@ -472,7 +477,7 @@ export async function launchTui(
 							process.kill(process.pid, 'SIGWINCH')
 							if (paint) return paint.resume()
 							// Ink erases its last frame before drawing it again: give it blank rows to erase.
-							if (!fullscreen) process.stdout.write('\n'.repeat(process.stdout.rows ?? 24))
+							if (!fullscreen) toTerminal('\n'.repeat(process.stdout.rows ?? 24))
 							redraw.current?.()
 						},
 					}),

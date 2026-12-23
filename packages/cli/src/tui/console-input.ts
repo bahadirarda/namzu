@@ -70,6 +70,11 @@ const WINDOWS_FIRST_BYTE_MS = 5_000
 
 export type PipedInput = { readonly text: string } | { readonly error: string }
 
+/** A plain line for the person while their piped input is read, before the screen is up. */
+function say(line: string): void {
+	process.stderr.write(`${line}\n`)
+}
+
 /**
  * `git diff | namzu`: reads what was piped in, then makes the terminal the
  * process's standard input again, so the screen can read keys and a program
@@ -102,7 +107,7 @@ export async function takePipedInput(
 	// else (an inherited socket nobody writes to) is only given a moment.
 	const ends = kind?.isFile() === true || (platform !== 'win32' && kind?.isFIFO() === true)
 	const slow = setTimeout(() => {
-		process.stderr.write('Reading the piped input. Press Ctrl-C to stop.\n')
+		say('Reading the piped input. Press Ctrl-C to stop.')
 	}, 500)
 	let text: string
 	try {
@@ -129,7 +134,7 @@ export async function takePipedInput(
 		}
 	// A pipe given up on is let go, so it cannot hold the process open or take keys.
 	if (platform === 'win32' && !ends && text === '' && !pipe.readableEnded) {
-		process.stderr.write('Nothing arrived on the piped input, so it was not used.\n')
+		say('Nothing arrived on the piped input, so it was not used.')
 		pipe.destroy()
 	}
 	if (platform !== 'win32' || text !== '') {
