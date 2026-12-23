@@ -633,6 +633,10 @@ export class ScreenVoiceEvents {
 	 * taken, also within one millisecond. */
 	private heardOrder = 0
 	private requestOrder = 0
+	/** When the person's words were last typed, on both clocks: a request known to be one, which a turn
+	 * heard is not. */
+	private typedAt = 0
+	private typedOrder = 0
 	/** A turn of speech heard after this, on that clock, ends the doubt. */
 	private doubtFrom = 0
 	/** When the last stop was. */
@@ -758,7 +762,14 @@ export class ScreenVoiceEvents {
 		}
 		this.requestAt = Date.now()
 		this.requestOrder = performance.now()
+		this.typedAt = this.requestAt
+		this.typedOrder = this.requestOrder
 		this.endDoubt()
+	}
+
+	/** When the person last began a request, by speech or typed words, on `performance`'s clock. */
+	get begunAt(): number {
+		return Math.max(this.heardOrder, this.requestOrder)
 	}
 
 	/** The microphone turn a message carries. A new one, heard after what put commands in doubt, is the
@@ -776,14 +787,14 @@ export class ScreenVoiceEvents {
 		this.keysDoubtUntil = 0
 	}
 
-	/** Whether a later update could still date this command before what outdated the pictures: only in
-	 * a session that says picture times, and only until one from after that has come. */
-	mayBeDatedEarlier(id: string): boolean {
-		return (
-			!this.captured.has(id) &&
-			this.dated &&
-			this.newestCapture <= Math.max(this.ended, this.shortcutFloor)
-		)
+	/** For how long typing that names no picture is still worth waiting for: its picture can show that it
+	 * was planned after what ended the rest or missed, or before it. Never past DOUBT_MS after that, and
+	 * not once a command has named a picture from after it. */
+	pictureWait(id: string): number {
+		const ended = Math.max(this.ended, this.shortcutFloor, this.keysMissed)
+		return this.captured.has(id) || this.newestCapture > ended
+			? 0
+			: Math.max(0, ended + DOUBT_MS - Date.now())
 	}
 
 	/** The one boundary: nothing planned before `at` runs from here on. A stop sets it, and so does
@@ -830,16 +841,28 @@ export class ScreenVoiceEvents {
 
 	/** As `commandFailed`, for a task, which sent nothing: the screen is as it was. Only keys and text
 	 * were planned for what it was to focus, so only they fall; a click, a shortcut or another task
-	 * stands on its own. */
-	taskMissed(askedAt = performance.now()): void {
-		if (this.requestOrder > askedAt) {
-			this.keysMissed = Math.max(this.keysMissed, this.requestAt - 1)
+	 * stands on its own. `sparedFrom`: from when keys and text are of a request begun since, and do not
+	 * fall. Only typed words say that by themselves: a turn heard while the task ran cannot be told from a
+	 * cough, and what was sent before the miss was known may be for the task. */
+	taskMissed(
+		askedAt = performance.now(),
+		sparedFrom = this.typedOrder > askedAt ? this.typedAt : undefined,
+	): void {
+		if (sparedFrom !== undefined) {
+			this.keysMissed = Math.max(this.keysMissed, sparedFrom - 1)
 			return
 		}
 		const at = Date.now()
 		this.keysMissed = Math.max(this.keysMissed, at)
 		this.keysDoubtUntil = at + DOUBT_MS
 		this.doubtFrom = Math.max(this.doubtFrom, askedAt)
+	}
+
+	/** A click or drag was not made, and what it was planned before had ended when its turn came. Keys and
+	 * words are still missed, or they reach what had the keyboard before it. The request that spares
+	 * them is one begun since that end. */
+	aimMissed(): void {
+		this.taskMissed(this.doubtFrom, this.requestAt >= this.ended ? this.requestAt : undefined)
 	}
 
 	/** Whether these keys or this text may have been planned for a task that did not run. */

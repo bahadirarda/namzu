@@ -155,14 +155,12 @@ export class PlanVoiceReplies {
 	/** A locally handled offer can have an early or a pending assistant final. */
 	skip() {
 		// A quiet wait already under way goes on: nothing else would end it.
-		if (this.phase === 'offered' || this.phase === 'waiting') clearTimeout(this.deadline)
-		if (this.phase === 'offered') {
+		if (this.phase === 'offered' || this.phase === 'waiting') {
+			clearTimeout(this.deadline)
+			// Its one reply is still to be let pass, unless it came early.
 			this.phase = this.early ? 'idle' : 'draining'
-			// Its reply may never come.
+			// It may never come.
 			if (!this.early) this.rest()
-		} else if (this.phase === 'waiting') {
-			this.phase = 'retired'
-			this.rest()
 		}
 		this.early = undefined
 		this.display = undefined

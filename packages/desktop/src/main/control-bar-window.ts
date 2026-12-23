@@ -838,7 +838,8 @@ export class ControlBar {
 			this.voiceOperation(p, operation)
 			// The bar waited for a reply in vain, and hears the person again.
 			if (stage === 'unanswered') p.shared.requestUnanswered()
-			else if (stage === 'input') p.shared.requestBegan(true)
+			// Not on `input`: the meter shows none of it while a task runs.
+			else if (stage === 'turnBegan') p.shared.requestBegan(true)
 			// An answer that says a command did not succeed, or that has words, is always recorded: it is
 			// what an error of the service can name, and what a log of the session has to show.
 			const notice =
@@ -1525,6 +1526,9 @@ export class ControlBar {
 			clickResult,
 			effectObserved: () => shared.taskEffect(),
 			missed: (askedAt) => shared.taskMissed(askedAt),
+			turn: () => shared.takenTurn,
+			begunAt: () => shared.begunAt,
+			personAt: () => shared.personAt,
 			dropped: (task) => {
 				if (p.live !== live) return
 				const words = [...task]
