@@ -1065,7 +1065,7 @@ export interface CliAcpRuntime {
 	/** A cheap authenticated call; never a model turn. */
 	/**
 	 * Forget the cached provider list so the next read sees keys saved by another connection.
-	 * `signedIn`: someone signed in, so an open conversation is built again at its next message.
+	 * `signedIn`: someone signed in or out, so an open conversation is built again at its next message.
 	 */
 	refreshProviders(signedIn?: boolean): Promise<{ refreshed: true }>
 	testProvider(provider: string): Promise<{

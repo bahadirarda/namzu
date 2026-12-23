@@ -3854,13 +3854,14 @@ export function createDesktopHostExtensions(
 			: {
 					...createProviderSignInMethods(
 						undefined,
-						// An open conversation may hold the account just signed out of: it is built again.
+						// An open conversation may hold the account just signed out of. The sign-ins
+						// changed, so it is built again at its next message.
 						Object.fromEntries(
 							Object.entries(providerSignOutDrivers).map(([provider, signOut]) => [
 								provider,
 								() => {
 									signOut()
-									void runtime.refreshProviders().catch(() => undefined)
+									void runtime.refreshProviders(true).catch(() => undefined)
 								},
 							]),
 						),

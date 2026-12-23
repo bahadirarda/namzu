@@ -237,8 +237,11 @@ export function signInSourceNote(row: ProviderConnectionView): string | undefine
 				: row.how === 'gemini-sign-in'
 					? 'the Gemini command line tool'
 					: undefined
-	if (owner)
-		return `This sign-in belongs to ${owner}. Namzu never removes it: sign out there to stop using it.`
+	if (owner) {
+		const note = `This sign-in belongs to ${owner}. Namzu never removes it: sign out there to stop using it.`
+		// A Sign out button stands beside this when Namzu holds a sign-in of its own as well.
+		return row.ownSignIn ? `${note} Sign out here removes only Namzu’s own sign-in.` : note
+	}
 	// Only a newer engine says whose a Namzu sign-in is.
 	return row.how === 'namzu-sign-in' && row.ownSignIn === false
 		? 'This is the sign-in of Namzu on Windows. Sign out there to remove it.'

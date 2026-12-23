@@ -2815,7 +2815,8 @@ export class Operator {
 		} catch {
 			throw new ExpectedHostAnswer('Could not sign out. Try again.')
 		}
-		return this.providersChanged(client)
+		// Other engines' conversations may hold the account too: the sign-ins changed for them as well.
+		return this.providersChanged(client, { signedIn: true })
 	}
 	/** An account's or a connector's sign-in is under way. */
 	get signInWaiting(): boolean {
