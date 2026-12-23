@@ -989,7 +989,7 @@ export class ScreenVoice {
 		this.events?.requestUnderWay(heard)
 	}
 
-	/** Something planned since the typed request went out came back: that is its reply. */
+	/** Something planned since the typed request went out ran, or began to: that is its reply. */
 	private replied(plannedAt = Date.now()) {
 		if (this.typedAt !== undefined && plannedAt >= this.typedAt) this.typedAt = undefined
 	}
@@ -3705,6 +3705,8 @@ export class ScreenVoice {
 			if (this.closed) return false
 			this.noteSearch(reply, meant, key)
 			if (reply.status === 'sent') {
+				// Long words are the reply from their first piece: a noise meanwhile does not ask again.
+				if (!sent) this.replied(this.events?.plannedAt(id))
 				sent += piece.length
 				continue
 			}

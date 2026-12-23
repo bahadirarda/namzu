@@ -633,6 +633,10 @@ export class ScreenVoiceEvents {
 	 * taken, also within one millisecond. */
 	private heardOrder = 0
 	private requestOrder = 0
+	/** When the person's words were last typed, on both clocks: a request known to be one, which a turn
+	 * heard is not. */
+	private typedAt = 0
+	private typedOrder = 0
 	/** A turn of speech heard after this, on that clock, ends the doubt. */
 	private doubtFrom = 0
 	/** When the last stop was. */
@@ -758,6 +762,8 @@ export class ScreenVoiceEvents {
 		}
 		this.requestAt = Date.now()
 		this.requestOrder = performance.now()
+		this.typedAt = this.requestAt
+		this.typedOrder = this.requestOrder
 		this.endDoubt()
 	}
 
@@ -830,10 +836,15 @@ export class ScreenVoiceEvents {
 
 	/** As `commandFailed`, for a task, which sent nothing: the screen is as it was. Only keys and text
 	 * were planned for what it was to focus, so only they fall; a click, a shortcut or another task
-	 * stands on its own. `asked`: the person has begun a request since, as for `commandFailed`. */
-	taskMissed(askedAt = performance.now(), asked = this.requestOrder > askedAt): void {
-		if (asked) {
-			this.keysMissed = Math.max(this.keysMissed, this.requestAt - 1)
+	 * stands on its own. `sparedFrom`: from when keys and text are of a request begun since, and do not
+	 * fall. Only typed words say that by themselves: a turn heard while the task ran cannot be told from a
+	 * cough, and what was sent before the miss was known may be for the task. */
+	taskMissed(
+		askedAt = performance.now(),
+		sparedFrom = this.typedOrder > askedAt ? this.typedAt : undefined,
+	): void {
+		if (sparedFrom !== undefined) {
+			this.keysMissed = Math.max(this.keysMissed, sparedFrom - 1)
 			return
 		}
 		const at = Date.now()
@@ -846,7 +857,7 @@ export class ScreenVoiceEvents {
 	 * words are still missed, or they reach what had the keyboard before it. The request that spares
 	 * them is one begun since that end. */
 	aimMissed(): void {
-		this.taskMissed(this.doubtFrom, this.requestAt >= this.ended)
+		this.taskMissed(this.doubtFrom, this.requestAt >= this.ended ? this.requestAt : undefined)
 	}
 
 	/** Whether these keys or this text may have been planned for a task that did not run. */

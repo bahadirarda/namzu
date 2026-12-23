@@ -477,7 +477,9 @@ export class LiveScreenSession {
 				if (next.command) this.never(next.command)
 				return abandon()
 			}
-			if (performance.now() >= next.deadline || (next.point && !selectionCurrent(next.point))) {
+			// Only what points at the screen grows old while the task before it runs. A request that points
+			// at nothing keeps its place however long that takes; its deadline only lets a newer one in.
+			if (next.point && (performance.now() >= next.deadline || !selectionCurrent(next.point))) {
 				this.withdraw(next)
 				return abandon()
 			}
