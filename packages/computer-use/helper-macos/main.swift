@@ -868,8 +868,8 @@ private func personTotal(_ kinds: [CGEventType],
     var count = UInt64(0)
     var age = Double.greatestFiniteMagnitude
     for kind in kinds {
-        count += read[kind]?.count ?? personCount(kind)
-        let seconds = read[kind]?.age ?? secondsSincePerson(kind)
+        count += read[kind]?.count ?? 0
+        let seconds = read[kind]?.age ?? -1
         if seconds >= 0 && seconds < age { age = seconds }
     }
     return (count, milliseconds(age))
@@ -890,7 +890,11 @@ func liveEscapesReply(_ req: Json = [:]) -> Json {
     // Read before the keys: an Escape counted here then has its key press in the reading below, or in the next.
     let escapes = escapeWatcher.keyboardCount
     // The keys of one moment, for the counts and for what they were seen as.
-    let (read, seen) = keyCount.reading()
+    var (read, seen) = keyCount.reading()
+    // Every other counter is read once too: the total and the kinds then agree about a press that lands meanwhile.
+    for kind in Set(personActionKinds + personScopeKinds.values.flatMap { $0 }) where read[kind] == nil {
+        read[kind] = (personCount(kind), secondsSincePerson(kind))
+    }
     let actions = personTotal(personActionKinds, read)
     reply.merge([
         "escapes": escapes, "actions": actions.count, "actionAgeMs": actions.ageMs,
@@ -3570,6 +3574,12 @@ private func liveKeyReply(_ req: Json) throws -> Json {
     try inputs()
     let aim = try target()
     let word = liveKeyKind(code: code, asked: asked, character: request.character)
+    // A removal after a selection goes only to the window and control the selection was made in.
+    if word == "deletion", let chosen = liveSelection.target(), chosen.pid != pid || !chosen.stands() {
+        throw visualFailure("visual_owner")
+    }
+    // Any other key ends the selection's say, except a removal, whose replacement follows, and a modifier on its own.
+    if tap == nil, word != "deletion" { liveSelection.keep(word == "selection" ? TypingTarget(pid) : nil) }
     // While the session's own bar has the keyboard, only what macOS itself takes can go out for the whole system.
     // All of the system's shortcuts are read only there.
     if aim.route == .system ||
@@ -3700,7 +3710,10 @@ private func liveTextReply(_ req: Json) throws -> Json {
     if editor { readEditor(pid) }
     // The rest of a text is held to what its first part was held to.
     let continues = (req["continues"] as? NSNumber)?.boolValue == true
-    held = (continues ? liveTypingMemory.target(for: pid) : nil) ?? TypingTarget(pid)
+    // Text that takes the place of a selection goes only where it was made.
+    let chosen = continues ? nil : liveSelection.target()
+    if let chosen, chosen.pid != pid { throw visualFailure("visual_owner") }
+    held = (continues ? liveTypingMemory.target(for: pid) : chosen) ?? TypingTarget(pid)
     let aim = try check()
     // A window's app never changes, so once before the first character is enough.
     if let app = app as? String {
@@ -3767,6 +3780,7 @@ private func liveTextReply(_ req: Json) throws -> Json {
         sent += units.count
     }
     liveTypingMemory.keep(held)
+    liveSelection.keep(nil)
     return ["done": sent == text.utf16.count, "typed": sent, "hwnd": id]
 }
 
@@ -4861,6 +4875,29 @@ private final class LiveTypingMemory {
 }
 
 private let liveTypingMemory = LiveTypingMemory()
+
+/// Where a live key last selected, so that the key that removes it, or the text that takes its place, goes only there.
+/// Kept for the keys sent right after, until a click, a shortcut of the system or the person's own input.
+private final class LiveSelectionMemory {
+    private let lock = NSLock()
+    private var last: (target: TypingTarget, actions: UInt64, at: Double)?
+
+    func keep(_ target: TypingTarget?) {
+        let now = target.map { (target: $0, actions: liveActionRevision(), at: ProcessInfo.processInfo.systemUptime) }
+        lock.lock(); defer { lock.unlock() }
+        last = now
+    }
+
+    /// The control selected in, or nil when there was no selection or it no longer says anything.
+    func target() -> TypingTarget? {
+        let actions = liveActionRevision()
+        lock.lock(); defer { lock.unlock() }
+        guard let last, last.actions == actions, ProcessInfo.processInfo.systemUptime - last.at < 5 else { return nil }
+        return last.target
+    }
+}
+
+private let liveSelection = LiveSelectionMemory()
 
 /// Whether what is posted to the app of window `id` reaches that window: the app names no other window as the one
 /// with its keyboard. A sheet or a panel that belongs to the window counts as the window.
@@ -8219,6 +8256,11 @@ func dispatch(_ cmd: String, _ req: Json) throws -> Json {
     // A key, text, wheel input or any other command that can act ends a run of live clicks.
     if !liveClickNeutralCommands.contains(cmd) { liveClicks.reset() }
     if liveVoiceCommands.contains(cmd), req["escapesOnly"] as? Bool != true { keyListener.live() }
+    // Each of these can move the keyboard elsewhere on purpose: what was selected no longer says where to remove.
+    if ["live_click", "live_drag", "live_hotkey", "live_end"].contains(cmd) || holdEndingCommands.contains(cmd) ||
+        (cmd == "live_hold" && req["button"] != nil) {
+        liveSelection.keep(nil)
+    }
     // The wait lets the system read the release before the command reads the person's input.
     if holdEndingCommands.contains(cmd), try inputOwner.endHolds() { usleep(120_000) }
     try requireHoldsAllow(cmd, req)

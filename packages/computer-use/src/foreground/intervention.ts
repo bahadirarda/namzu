@@ -30,6 +30,9 @@ interface Watch {
 	intervened: boolean
 }
 
+/** Only Escape ends the turn, so it counts also while one of Namzu's own cards is up. */
+const escapeOnly = (watch: Watch): boolean => watch.rules.actionsCount?.() === false
+
 /** One physical intervention invalidates the entire current turn. */
 export class HumanIntervention {
 	private watch: Watch | undefined
@@ -76,7 +79,7 @@ export class HumanIntervention {
 
 	private async sample(): Promise<void> {
 		const watch = this.watch
-		if (!watch || watch.intervened || this.prompts) return
+		if (!watch || watch.intervened || (this.prompts && !escapeOnly(watch))) return
 		const pending = this.read(watch)
 		this.pending = pending
 		try {
@@ -89,16 +92,15 @@ export class HumanIntervention {
 	private async read(watch: Watch): Promise<void> {
 		const startedAt = this.now()
 		const input = await this.input().catch(() => undefined)
-		if (this.watch !== watch || this.prompts || !input || !Number.isFinite(input.idleMs)) return
+		if (this.watch !== watch || (this.prompts && !escapeOnly(watch))) return
+		if (!input || !Number.isFinite(input.idleMs)) return
 		const previous = watch.previous
 		watch.previous = { ...input, endedAt: this.now() }
 		if (!previous) return
 		// With no input, idle grows by at least the time between the two requests.
 		// A reset can be visible even when the new idle value is greater than the old one.
 		const intervened =
-			previous.escapes !== undefined &&
-			input.escapes !== undefined &&
-			watch.rules.actionsCount?.() === false
+			previous.escapes !== undefined && input.escapes !== undefined && escapeOnly(watch)
 				? input.escapes !== previous.escapes
 				: previous.actionRevision !== undefined &&
 						input.actionRevision !== undefined &&
@@ -128,7 +130,9 @@ export class HumanIntervention {
 		} finally {
 			this.prompts -= 1
 			if (this.watch && !this.prompts) {
-				this.watch.previous = undefined
+				// What answered the card is not the person's use of the computer. An Escape count is
+				// kept, so that a press while the card was up still ends the turn.
+				if (!escapeOnly(this.watch)) this.watch.previous = undefined
 				await this.check()
 			}
 		}
