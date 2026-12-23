@@ -14682,15 +14682,21 @@ export class Operator {
 			),
 		}
 	}
+	/** A spoken "stop" while no reply runs: a message still on its way is not sent. */
+	dropSpoken(sessionId: string): void {
+		this.session(sessionId).turn.noteStopRequest()
+	}
 	/**
 	 * Sends spoken text exactly as the composer sends typed text with nothing attached: the saved
 	 * model choice (or Auto, when this conversation runs on it) and message settings, a new turn
-	 * when idle, and current-turn input (or the queue) while a reply runs.
+	 * when idle, and current-turn input (or the queue) while a reply runs. A Stop that arrives while
+	 * the model is being chosen wins: nothing is sent, and the caller gets the words back.
 	 */
 	async sendSpoken(sessionId: string, text: string): Promise<'accepted' | 'queued'> {
 		const session = this.session(sessionId)
 		const saved = this.draftSettings(sessionId)
 		const pending = session.draftSettings
+		const halts = session.turn.halts
 		if (!session.running) {
 			// The composer's rule: Auto is on only where the CLI offers it, never for a Pal or an
 			// external engine, and the person's saved choice wins over what the conversation started
@@ -14709,6 +14715,7 @@ export class Operator {
 				this.persistDesktop()
 			}
 		}
+		if (session.turn.halts !== halts) throw new StoppedBeforeSend()
 		return this.sendCurrent(sessionId, text, saved.options ? { ...saved.options } : undefined)
 	}
 	/**

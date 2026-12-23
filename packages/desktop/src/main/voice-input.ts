@@ -12,6 +12,7 @@ import {
 	readVoiceChunk,
 } from '../shared/voice-input-protocol.js'
 import { AsyncChannel, type ListeningFrame } from './local-listening-stream.js'
+import { StoppedBeforeSend } from './send-preparation.js'
 import {
 	type EndpointOptions,
 	UtteranceEndpointer,
@@ -178,6 +179,8 @@ export interface VoiceActivity {
 export interface VoiceConversation {
 	activity(sessionId: string): VoiceActivity
 	cancel(sessionId: string): Promise<void>
+	/** A message still on its way to a conversation that shows no reply yet is not sent. */
+	dropSpoken?(sessionId: string): void
 	/** Sends the way the composer sends typed text: a new turn when idle, current-turn input when running. */
 	sendSpoken(sessionId: string, text: string): Promise<void>
 }
@@ -323,7 +326,7 @@ export class VoiceInputManager {
 				if (conversation.activity(sessionId).running) {
 					await conversation.cancel(sessionId)
 					this.send(windowId, { type: 'reply-stopped', sessionId })
-				}
+				} else conversation.dropSpoken?.(sessionId)
 				return
 			}
 			if (conversation.activity(sessionId).waitingOnPerson) {
@@ -334,7 +337,8 @@ export class VoiceInputManager {
 			this.send(windowId, { type: 'sent', sessionId })
 		} catch (error) {
 			this.options.record?.('voiceInputSend', error)
-			this.send(windowId, { type: 'not-sent', sessionId, text })
+			const stopped = error instanceof StoppedBeforeSend ? { stopped: true as const } : {}
+			this.send(windowId, { type: 'not-sent', sessionId, text, ...stopped })
 		}
 	}
 }

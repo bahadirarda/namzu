@@ -3037,12 +3037,18 @@ export class ScreenVoice {
 		const epoch = this.nativeEpoch
 		const stop = this.nativeEpochStop.signal
 		const packet: NativePacket = { run, scene: this.sceneRevision }
+		// The first command of its message that does not run also ends what later messages planned on it.
+		// `covered`: what was ended before it came already says so.
+		const breakRun = (covered = false) => {
+			if (!run.broken && !covered) this.events?.commandFailed()
+			run.broken = true
+		}
 		for (const [index, command] of commands.entries()) {
 			const { refused } = command
 			if (refused) {
 				// In its turn, so that what came before it still runs.
 				this.nativeChain = this.nativeChain.then(() => {
-					run.broken = true
+					breakRun()
 					if (refused === 'stale_context') run.outdated = true
 				})
 				continue
@@ -3060,7 +3066,7 @@ export class ScreenVoice {
 						// The service took it back. What came with it was planned on it having run: a
 						// shortcut without its held key is another key, and text after a click that was not
 						// made goes to another field.
-						run.broken = true
+						breakRun(before)
 						this.noteFailedDrag(command)
 						// A later reply may have been planned with it held, as after a hold that failed.
 						if (command.command.type === 'computer.hold' && !before) this.holdLost()
@@ -3083,7 +3089,7 @@ export class ScreenVoice {
 					if (this.waitedOut) run.outdated = true
 					this.settleMove(command, done && epoch === this.nativeEpoch)
 					if (!done) {
-						run.broken = true
+						breakRun(before)
 						this.noteFailedDrag(command)
 						// A later reply may have been planned with it held.
 						if (type === 'computer.hold' && !before && epoch === this.nativeEpoch) this.holdLost()
@@ -3091,7 +3097,7 @@ export class ScreenVoice {
 					// Its release succeeds all the same, and nothing after it runs either.
 					if (failedDrag && type === 'computer.release') {
 						this.refusedDrag = undefined
-						run.broken = true
+						breakRun(before)
 					}
 					// What the model types after the system search opened goes into it. Another desktop shows other
 					// windows, and after a search that did not open its words would go to the app behind it.
@@ -3102,7 +3108,7 @@ export class ScreenVoice {
 						this.events?.shortcutChanged()
 				})
 				.catch(() => {
-					run.broken = true
+					breakRun()
 					this.settleMove(command, false)
 					// What went wrong may have come after its input: never said to be unrun.
 					const keep = this.sparesHold(command.id, epoch, command.command.type)

@@ -515,6 +515,11 @@ function isAnswer(body: unknown): boolean {
 	return kind === 'reply' || kind === 'clarify'
 }
 
+/** Whether a text command's body says to stop. */
+function isStop(body: unknown): boolean {
+	return typeof body === 'string' && parseLiveIntent(body)?.kind === 'stop'
+}
+
 interface CommandBatch {
 	inspect?: { id: string; capture: unknown }
 	atomicInspect: boolean
@@ -760,6 +765,15 @@ export class ScreenVoiceEvents {
 		this.doubtUntil = Math.max(this.doubtUntil, at + DOUBT_MS)
 	}
 
+	/** A command did not run. What was planned before now was planned on it having run, so it does not
+	 * run either, in whatever message it comes; a command that says no picture time is doubted as after a
+	 * stop. It is no stop: the pointer stays where the last move left it. */
+	commandFailed(): void {
+		const at = Date.now()
+		this.ended = Math.max(this.ended, at)
+		this.doubtUntil = Math.max(this.doubtUntil, at + DOUBT_MS)
+	}
+
 	/** Whether this command is known to be of after what was last ended: its picture is from later, or,
 	 * where it says none, it came once the person's next request was under way. */
 	knownAfterEnd(id: string): boolean {
@@ -890,8 +904,8 @@ export class ScreenVoiceEvents {
 			this.captured.set(id, Math.min(this.captured.get(id) ?? at, at))
 			this.dated = true
 			this.newestCapture = Math.max(this.newestCapture, at)
-			// A picture from after the stop ends the doubt.
-			if (at > Math.max(this.stoppedAt, this.shortcutFloor)) this.doubtUntil = 0
+			// A picture from after what was last ended ends the doubt.
+			if (at > Math.max(this.ended, this.shortcutFloor)) this.doubtUntil = 0
 		} else if (!this.planned.has(id) && now < this.doubtUntil) this.doubted.add(id)
 		if (this.underWay && !this.planned.has(id)) this.requested.add(id)
 		this.planned.set(id, Math.min(this.planned.get(id) ?? at, at))
@@ -1963,6 +1977,23 @@ export class ScreenVoiceEvents {
 		}
 		// A drag records only moves, pauses and its release. Anything else ends it, unsent.
 		if (this.dragging && !this.nativeUpdate(update)) this.endDragging(batch)
+		// A stop is heard whatever has become of its command: begun during a safety check, discarded,
+		// expired or never begun. It is read before anything that could drop it, and it approves nothing.
+		if (
+			this.options.interrupted &&
+			update.op === 'ready' &&
+			record(update.command) &&
+			update.command.type === COMMAND_TYPE &&
+			isStop(update.command.text)
+		) {
+			this.notePlanned(id, update.input_video_capture_ntp_ms)
+			if (this.active?.id === id) this.clearActive()
+			this.dropPointer('user_input')
+			this.seen.set(id, 'reserved')
+			batch.completed++
+			batch.results.push({ id, value: { kind: 'stop' } })
+			return
+		}
 		const expiredPicture =
 			typeof update.input_video_capture_ntp_ms === 'number' &&
 			this.expiredCaptures.has(update.input_video_capture_ntp_ms)

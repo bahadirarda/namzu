@@ -2777,6 +2777,7 @@ const voiceInput = new VoiceInputManager({
 	conversation: {
 		activity: (sessionId) => operator.voiceActivity(sessionId),
 		cancel: (sessionId) => operator.cancel(sessionId),
+		dropSpoken: (sessionId) => operator.dropSpoken(sessionId),
 		sendSpoken: async (sessionId, text) => {
 			await operator.sendSpoken(sessionId, text)
 		},

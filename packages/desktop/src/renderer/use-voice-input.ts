@@ -48,6 +48,7 @@ export interface VoiceInputSnapshot {
 export const HELD_NOTICE =
 	'A question is waiting on the screen. Answer it there; voice can’t approve actions. What you said wasn’t sent.'
 export const NOT_SENT_NOTICE = 'Namzu couldn’t send what you said. Try again, or type it.'
+export const STOPPED_NOTICE = 'Stopped. What you said was not sent.'
 export const ENDED_NOTICES = {
 	error: 'Voice input stopped because something went wrong. Turn it on to try again.',
 	uninstalled: 'Voice input was removed, so listening stopped.',
@@ -259,7 +260,9 @@ export class VoiceInputController {
 				return
 			case 'not-sent':
 				this.update({
-					notice: { kind: 'error', text: NOT_SENT_NOTICE, heard: heardText(event.text) },
+					notice: event.stopped
+						? { kind: 'info', text: STOPPED_NOTICE, heard: heardText(event.text) }
+						: { kind: 'error', text: NOT_SENT_NOTICE, heard: heardText(event.text) },
 				})
 				return
 			case 'ended': {
