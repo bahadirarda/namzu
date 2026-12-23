@@ -78,4 +78,11 @@ export interface ProviderRequestErrorInit extends ProviderErrorInfo {
 	 * has to survive the wrapping or no one downstream can act on it.
 	 */
 	readonly transport?: import('./errors.js').TransportCause
+	/**
+	 * The request failed before it left this computer (the name did not resolve,
+	 * no connection could be opened), so nothing was generated or billed. Data
+	 * and not a `cause`, for the same reason as `transport`. A driver that builds
+	 * its error by hand sets it only when it knows nothing was sent.
+	 */
+	readonly neverSent?: boolean
 }
