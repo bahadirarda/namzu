@@ -828,6 +828,7 @@ import {
 } from './login-prompt.js'
 import { memoryCuratedRow } from './memory-curated-row.js'
 import { type UsedMemory, memoryUsedRow, mergeUsedMemories } from './memory-used-row.js'
+import { isInFolder } from './mention-file.js'
 import {
 	AUTO_ALREADY_ON,
 	AUTO_MODEL_LABEL,
@@ -2318,9 +2319,20 @@ function AppBody({
 		[],
 	)
 	// What an `@` path in a message may read. A Pal's conversation reads nothing outside its folder.
+	/** The folders `/add dir` added, read when a message is sent. */
+	const addedFoldersRef = useRef<() => readonly string[]>(() => [])
 	const mentionAccess = useCallback(
-		(typed: boolean): MentionAccess => ({
-			outside: typed && !palDefinitionRef.current,
+		(prompt: HumanQueuedPrompt): MentionAccess => ({
+			outside: prompt.typed === true && !palDefinitionRef.current,
+			...(prompt.notTyped ? { notTyped: prompt.notTyped } : {}),
+			...(ctxRef.current.permissionSettings?.outsideRoot === 'refuse'
+				? {
+						refuseOutside: (path: string) =>
+							addedFoldersRef.current().some((folder) => isInFolder(folder, path))
+								? null
+								: `${path} is outside the working folder and the added folders, and the setting permissions.outsideRoot is refuse, so only its path was sent. Add its folder with /add dir to attach it.`,
+					}
+				: {}),
 			mayRead: (path) => readRefusal(path, ctxRef.current.rules),
 		}),
 		[],
@@ -4231,6 +4243,7 @@ function AppBody({
 	useEffect(() => {
 		browserControlRef.current = session?.browser
 		reviewSessionRef.current = session
+		addedFoldersRef.current = () => session?.directories?.list() ?? []
 	}, [session])
 	useEffect(() => {
 		const source = session?.subagents
@@ -15017,13 +15030,7 @@ function AppBody({
 					? { sendText: text, attached: [], inlined: prompt.mcpContext }
 					: prompt.kind === 'human' && !shellRecord && !planHandover
 						? expandMentionsAround(text, prompt.pasted, (clean) =>
-								expandFileMentions(
-									clean,
-									ctx.cwd,
-									undefined,
-									named.known,
-									mentionAccess(prompt.typed === true),
-								),
+								expandFileMentions(clean, ctx.cwd, undefined, named.known, mentionAccess(prompt)),
 							)
 						: { sendText: text, attached: [] as readonly string[] }
 			// Resources a tool server publishes are read here, where waiting is
@@ -20098,7 +20105,10 @@ function AppBody({
 				...(armedTriggers.length > 0 && !skillFlow ? { triggers: armedTriggers } : {}),
 				...(pastedSpans ? { pasted: pastedSpans } : {}),
 				...(meta.source === 'composer' && !skillFlow && outgoing === value
-					? { typed: true as const }
+					? {
+							typed: true as const,
+							...(meta.notTyped ? { notTyped: meta.notTyped } : {}),
+						}
 					: {}),
 				...(fromLoop ? { automatic: true as const } : {}),
 			}
@@ -20118,7 +20128,7 @@ function AppBody({
 							ctx.cwd,
 							undefined,
 							mentionSourcesRef.current.known,
-							mentionAccess(prompt.typed === true),
+							mentionAccess(prompt),
 						),
 					)
 					// A named picture or PDF is read when a turn starts, so this message waits for one.

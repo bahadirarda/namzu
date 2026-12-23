@@ -11,16 +11,18 @@
  *
  * A folder goes as the list of what it holds.
  *
- * Safety: a path *outside* the working directory is read only when the caller
- * says the person typed it (so `@/etc/passwd` in text a loop or a command wrote
- * is sent as words, with a line saying so), a `deny` rule for reading is obeyed
- * everywhere, and each file is capped so a huge file can't blow up the turn.
+ * Safety: a path *outside* the working directory is read only when the person
+ * typed its `@` (so `@/etc/passwd` in text a loop wrote or somebody pasted is
+ * sent as words, with a line saying so) and the path says itself that it is
+ * outside (a link in the folder that leads out is not followed), a `deny` rule
+ * for reading is obeyed everywhere, and each file is capped so a huge file can't
+ * blow up the turn.
  * Non-existent tokens are left as literal text.
  */
 
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { readdirSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { readFile as readBytes, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, parse, resolve } from 'node:path'
@@ -35,7 +37,9 @@ import {
 	mentionTargetPath,
 	mentionedFilePath,
 	readMentionFile,
+	scanFolder,
 } from './mention-file.js'
+import type { PasteRange } from './paste-chips.js'
 
 /**
  * What an unquoted `@path` may be made of: this class —
@@ -246,44 +250,95 @@ async function walkMentionableFiles(cwd: string, signal?: AbortSignal): Promise<
 	return found
 }
 
+const onWindows = (): boolean => process.platform === 'win32'
+
+/** Where the last separator of a typed path stands; a backslash is one on Windows only. */
+function lastSeparator(path: string): number {
+	return onWindows()
+		? Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+		: path.lastIndexOf('/')
+}
+
+export function isFolderPath(path: string): boolean {
+	return path.length > 0 && lastSeparator(path) === path.length - 1
+}
+
 /** A query that names a place by its path, not by what is in the project: `~/`, `/`, `./`, `../`. */
 export function isPathQuery(query: string): boolean {
-	return /^(?:~(?:$|\/)|\/|\.\/|\.\.(?:$|\/))/u.test(query)
+	return (
+		onWindows()
+			? /^(?:~(?:$|[\\/])|[\\/]|\.(?=[\\/])|\.\.(?:$|[\\/])|[a-z]:[\\/])/iu
+			: /^(?:~(?:$|\/)|\/|\.\/|\.\.(?:$|\/))/u
+	).test(query)
 }
 
 /** Lists what completes a typed path; see {@link listPathEntries}. */
 export type PathLister = (typed: string) => readonly string[] | undefined
 
+interface FolderEntry {
+	readonly name: string
+	directory: boolean
+	/** A link not yet asked what it leads to. */
+	link: boolean
+}
+
+/** A folder just read is kept this long: the screen asks again on every key and every frame. */
+const FOLDER_KEPT_MS = 1_000
+const MAX_KEPT_FOLDERS = 8
+const recentFolders = new Map<string, { at: number; entries: FolderEntry[] }>()
+
+function entriesOf(base: string): FolderEntry[] {
+	const kept = recentFolders.get(base)
+	if (kept && Date.now() - kept.at < FOLDER_KEPT_MS) return kept.entries
+	const entries = scanFolder(base)
+		.entries.map((entry) => ({
+			name: entry.name,
+			directory: entry.isDirectory(),
+			link: entry.isSymbolicLink(),
+		}))
+		.sort((a, b) => a.name.localeCompare(b.name))
+	if (recentFolders.size >= MAX_KEPT_FOLDERS) recentFolders.clear()
+	recentFolders.set(base, { at: Date.now(), entries })
+	return entries
+}
+
+const foldersFirst = (a: FolderEntry, b: FolderEntry): number =>
+	Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name)
+
 /**
  * The entries that complete `typed`, spelled as typed (`~/Down` gives
- * `~/Downloads/`), folders first and with a `/`. Hidden ones only when the last
- * part starts with a dot. Undefined when the folder it names cannot be read.
+ * `~/Downloads/`), folders first and with a separator. Hidden ones only when the
+ * last part starts with a dot. Undefined when the folder it names cannot be read.
  */
 export function listPathEntries(cwd: string, typed: string): readonly string[] | undefined {
 	if (typed === '~' || typed === '..') return [`${typed}/`]
-	const slash = typed.lastIndexOf('/')
+	const slash = lastSeparator(typed)
 	const folder = typed.slice(0, slash + 1)
+	const separator = folder.at(-1) ?? '/'
 	const start = typed.slice(slash + 1).toLowerCase()
 	try {
 		const base = resolve(cwd, expandHome(folder) || '.')
-		const found: { name: string; directory: boolean }[] = []
-		for (const entry of readdirSync(base, { withFileTypes: true })) {
-			if (!entry.name.toLowerCase().startsWith(start)) continue
-			if (entry.name.startsWith('.') && !start.startsWith('.')) continue
-			let directory = entry.isDirectory()
-			if (entry.isSymbolicLink()) {
-				try {
-					directory = statSync(join(base, entry.name)).isDirectory()
-				} catch {
-					// A link that leads nowhere is offered as the name it is.
-				}
-			}
-			found.push({ name: entry.name, directory })
-		}
-		return found
-			.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name))
+		const shown = entriesOf(base)
+			.filter(
+				(entry) =>
+					entry.name.toLowerCase().startsWith(start) &&
+					(!entry.name.startsWith('.') || start.startsWith('.')),
+			)
+			.sort(foldersFirst)
 			.slice(0, MAX_PATH_ENTRIES)
-			.map(({ name, directory }) => `${folder}${name}${directory ? '/' : ''}`)
+		// Links are followed only for the names that will be offered.
+		for (const entry of shown) {
+			if (!entry.link) continue
+			entry.link = false
+			try {
+				entry.directory = statSync(join(base, entry.name)).isDirectory()
+			} catch {
+				// A link that leads nowhere is offered as the name it is.
+			}
+		}
+		return shown
+			.sort(foldersFirst)
+			.map(({ name, directory }) => `${folder}${name}${directory ? separator : ''}`)
 	} catch {
 		return undefined
 	}
@@ -294,7 +349,7 @@ function pathRow(path: string): MentionSuggestion {
 		kind: 'file',
 		label: path,
 		insert: mentionText(path),
-		...(path.endsWith('/') ? { folder: true as const } : {}),
+		...(isFolderPath(path) ? { folder: true as const } : {}),
 	}
 }
 
@@ -312,7 +367,9 @@ export function suggestMentions(
 	if (!listPaths || !isPathQuery(query)) return matchMentionSuggestions(query, files, extras)
 	const entries = listPaths(query)
 	if (entries === undefined) return []
-	return [...(query.endsWith('/') ? [query] : []), ...entries].map(pathRow)
+	// The disk's root alone names nothing a message can carry.
+	const itself = isFolderPath(query) && !/^[\\/]+$/u.test(query)
+	return [...(itself ? [query] : []), ...entries].map(pathRow)
 }
 
 /** A path being typed outside an `@` mention, for Tab to complete. */
@@ -323,6 +380,8 @@ export interface PathWord {
 	readonly query: string
 	/** Whether what replaces it must be escaped for the shell. */
 	readonly escape: boolean
+	/** The quote still open around it in a `!` line. */
+	readonly quote?: '"' | "'"
 }
 
 /**
@@ -333,22 +392,30 @@ export interface PathWord {
 export function activePathWord(text: string, cursor: number, shell: boolean): PathWord | null {
 	const prefix = text.slice(0, Math.max(0, Math.min(cursor, text.length)))
 	const quoted = shell ? /(?:^|\s)(["'])((?:(?!\1).)*)$/u.exec(prefix) : null
-	const word = quoted ? (quoted[2] ?? '') : (/(?:\\.|[^\s\\])*$/u.exec(prefix)?.[0] ?? '')
+	// On Windows a backslash separates folders, so it does not escape the space after it.
+	const bare = onWindows() ? /\S*$/u : /(?:\\.|[^\s\\])*$/u
+	const word = quoted ? (quoted[2] ?? '') : (bare.exec(prefix)?.[0] ?? '')
 	const start = prefix.length - word.length
 	if (word.length === 0 || word.startsWith('@')) return null
-	const looksLikePath = word === '~' || word.includes('/')
+	const looksLikePath = word === '~' || lastSeparator(word) >= 0
 	const first = prefix.slice(0, quoted ? start - 1 : start).trim().length === 0
 	if (shell ? first && !looksLikePath : !looksLikePath || (start === 0 && word.startsWith('/')))
 		return null
 	const escaping = shell && !quoted
-	// A backslash before a letter or digit is left: it is a Windows path's separator.
-	const query = escaping ? word.replace(/\\([^\p{L}\p{N}])/gu, '$1') : word
-	return { start, end: prefix.length, query, escape: escaping }
+	// A backslash before a letter or digit is left: it is part of the name as written.
+	const query = escaping && !onWindows() ? word.replace(/\\([^\p{L}\p{N}])/gu, '$1') : word
+	const quote = quoted?.[1] as PathWord['quote']
+	return { start, end: prefix.length, query, escape: escaping, ...(quote ? { quote } : {}) }
 }
 
 /** How a completed path is written back into the box. */
 export function writePath(path: string, word: PathWord): string {
+	if (word.quote && !onWindows())
+		return word.quote === '"' ? path.replace(/["\\$`]/gu, '\\$&') : path.replaceAll("'", "'\\''")
 	if (!word.escape) return path
+	// Windows shells take quotes, not backslashes. The quote is left open: whoever
+	// finishes a file name closes it, and a folder goes on being completed inside it.
+	if (onWindows()) return /[\s&|<>()^;,]/u.test(path) ? `"${path}` : path
 	const home = path.startsWith('~/') ? '~/' : ''
 	return home + path.slice(home.length).replace(/[\s"'\\$`&;|<>()*?[\]{}!#~]/gu, '\\$&')
 }
@@ -487,6 +554,10 @@ export interface ExpandedMessage {
 export interface MentionAccess {
 	/** The person typed the message, so a path outside the working folder is theirs to send. */
 	readonly outside?: boolean
+	/** Stretches of the message they did not type here: an `@` in one names nothing outside. */
+	readonly notTyped?: readonly PasteRange[]
+	/** Why the settings keep this path outside the folder from being sent; `null` when they do not. */
+	readonly refuseOutside?: (realPath: string) => string | null
 	/** `null` when a path may be read, otherwise why not. */
 	readonly mayRead?: (path: string) => string | null
 }
@@ -577,6 +648,8 @@ export function expandFileMentions(
 	const resources: ResourceReference[] = []
 	const media: MentionedMediaFile[] = []
 	const notes: string[] = []
+	/** Said of a path only while no mention of it was allowed to attach it. */
+	const keptOutside = new Map<string, string>()
 	const budget = { bytes: 16 * 1024 * 1024 }
 	let remainingChars = MAX_MESSAGE_FILE_CHARS
 	let attemptedFiles = 0
@@ -607,12 +680,14 @@ export function expandFileMentions(
 		if (!readFile) {
 			const found = mentionTargetPath(cwd, parsed.path)
 			if (found === null) continue
-			if (!found.inside && !access.outside) {
-				notes.push(
-					`${parsed.path} is outside the working folder, so only its path was sent. Mention it in a message you type to attach it.`,
-				)
+			const kept = found.inside ? null : outsideRefusal(parsed.path, found, match.index, access)
+			if (kept !== null) {
+				keptOutside.set(label, kept)
+				// A later mention of the same path, typed this time, still counts.
+				seen.delete(label)
 				continue
 			}
+			keptOutside.delete(label)
 			// Asked for the path as written and for what it leads to.
 			const refusal =
 				access.mayRead?.(resolve(cwd, expandHome(parsed.path))) ?? access.mayRead?.(found.abs)
@@ -678,6 +753,7 @@ export function expandFileMentions(
 		attached.push(label)
 	}
 	for (const name of agents) blocks.push(agentNote(name))
+	notes.push(...keptOutside.values())
 	const extra = {
 		...(agents.length > 0 ? { agents } : {}),
 		...(resources.length > 0 ? { resources } : {}),
@@ -687,6 +763,20 @@ export function expandFileMentions(
 	if (blocks.length === 0) return { sendText: text, attached: [], ...extra }
 	const inlined = blocks.join('\n\n')
 	return { sendText: `${text}\n\n${inlined}`, attached, inlined, ...extra }
+}
+
+/** Why a path that leads outside the working folder does not go with the message; `null` when it may. */
+function outsideRefusal(
+	path: string,
+	found: { readonly abs: string; readonly linkedOut: boolean },
+	at: number,
+	access: MentionAccess,
+): string | null {
+	if (found.linkedOut)
+		return `${path} is a link that leads outside the working folder, so only its path was sent. Mention the file it points to if you mean to attach that.`
+	if (!access.outside || access.notTyped?.some((range) => range.start <= at && at < range.end))
+		return `${path} is outside the working folder, so only its path was sent. Type the @ mention yourself to attach it.`
+	return access.refuseOutside?.(found.abs) ?? null
 }
 
 type MentionTarget =
@@ -835,7 +925,8 @@ function parseMention(token: string, quoted: boolean): ParsedMention | null {
 			body = suffix[1] as string
 		}
 	}
-	if (body.length === 0) return null
+	// A mention names something: an alias such as `@/` in a sentence does not.
+	if (body.length === 0 || /^[\\/]+$/u.test(body)) return null
 	return range ? { path: body, range } : { path: body }
 }
 

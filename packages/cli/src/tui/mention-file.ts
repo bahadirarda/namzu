@@ -1,10 +1,11 @@
 import {
 	constants,
+	type Dirent,
 	closeSync,
 	fstatSync,
 	openSync,
+	opendirSync,
 	readSync,
-	readdirSync,
 	realpathSync,
 	statSync,
 } from 'node:fs'
@@ -38,15 +39,56 @@ function isBinary(chunk: Buffer): boolean {
 	return chunk.some((byte) => byte < 0x20 && !(byte >= 0x07 && byte <= 0x0d) && byte !== 0x1b)
 }
 
-/** `~` and `~/…` as the person's home folder, as their shell reads them. */
+/** `~` and `~/…` (and `~\…` on Windows) as the person's home folder, as their shell reads them. */
 export function expandHome(path: string): string {
-	return path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(2)) : path
+	const home =
+		path === '~' ||
+		path.startsWith('~/') ||
+		(process.platform === 'win32' && path.startsWith('~\\'))
+	return home ? join(homedir(), path.slice(2)) : path
+}
+
+/** Whether `path` is `root` or below it, as the two are written. */
+export function isWithin(root: string, path: string): boolean {
+	return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
+}
+
+/** Whether a path already resolved is in `folder`, wherever a link puts that folder. */
+export function isInFolder(folder: string, realPath: string): boolean {
+	try {
+		return isWithin(realpathSync(folder), realPath)
+	} catch {
+		return false
+	}
+}
+
+/**
+ * How many entries of one folder are looked at. A folder is read while the screen waits, so the
+ * work on a very large one is cut here and said to be cut.
+ */
+const MAX_SCANNED_ENTRIES = 20_000
+
+/** The first entries of a folder, and whether there are more. Throws when it cannot be read. */
+export function scanFolder(abs: string): { readonly entries: Dirent[]; readonly more: boolean } {
+	const folder = opendirSync(abs, { bufferSize: 256 })
+	try {
+		const entries: Dirent[] = []
+		for (let entry = folder.readSync(); entry !== null; entry = folder.readSync()) {
+			if (entries.length === MAX_SCANNED_ENTRIES) return { entries, more: true }
+			entries.push(entry)
+		}
+		return { entries, more: false }
+	} finally {
+		folder.closeSync()
+	}
 }
 
 /** What a mentioned path points at: its real path, and whether that is inside the working folder. */
 export interface MentionTargetPath {
 	readonly abs: string
 	readonly inside: boolean
+	/** It is named by a path in the working folder, and a link takes it outside. */
+	readonly linkedOut: boolean
 	readonly folder: boolean
 }
 
@@ -57,9 +99,13 @@ export function mentionTargetPath(cwd: string, path: string): MentionTargetPath 
 		const abs = realpathSync(resolve(root, expandHome(path)))
 		const found = statSync(abs)
 		if (!found.isFile() && !found.isDirectory()) return null
+		const inside = isWithin(root, abs)
 		return {
 			abs,
-			inside: abs === root || abs.startsWith(root + sep),
+			inside,
+			linkedOut:
+				!inside &&
+				[resolve(cwd), root].some((base) => isWithin(base, resolve(base, expandHome(path)))),
 			folder: found.isDirectory(),
 		}
 	} catch {
@@ -82,15 +128,22 @@ const MAX_FOLDER_ENTRIES = 200
  */
 export function folderListing(abs: string, mayName: (path: string) => boolean): string | null {
 	try {
-		const names = readdirSync(abs, { withFileTypes: true })
-			.filter((entry) => mayName(join(abs, entry.name)))
-			.map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name))
-			.sort((a, b) => a.localeCompare(b))
-		if (names.length === 0) return '(empty)'
-		const more = names.length - MAX_FOLDER_ENTRIES
-		return [...names.slice(0, MAX_FOLDER_ENTRIES), ...(more > 0 ? [`… (${more} more)`] : [])].join(
-			'\n',
-		)
+		const scanned = scanFolder(abs)
+		const names = scanned.entries
+			.map((entry) => ({ entry, name: entry.isDirectory() ? `${entry.name}/` : entry.name }))
+			.sort((a, b) => a.name.localeCompare(b.name))
+		// Rules are asked only for names that would be shown.
+		const shown: string[] = []
+		let looked = 0
+		for (const { entry, name } of names) {
+			if (shown.length === MAX_FOLDER_ENTRIES) break
+			looked++
+			if (mayName(join(abs, entry.name))) shown.push(name)
+		}
+		const more = names.length - looked
+		if (scanned.more) shown.push('… (more, not counted)')
+		else if (more > 0) shown.push(`… (${more} more)`)
+		return shown.length === 0 ? '(empty)' : shown.join('\n')
 	} catch {
 		return null
 	}
@@ -110,8 +163,7 @@ export function readMentionFile(
 	try {
 		const root = realpathSync(resolve(cwd))
 		const abs = realpathSync(resolve(root, expandHome(rel)))
-		const inside = (path: string): boolean =>
-			outside || path === root || path.startsWith(root + sep)
+		const inside = (path: string): boolean => outside || isWithin(root, path)
 		if (!inside(abs)) return null
 		const before = statSync(abs)
 		if (!before.isFile()) return null

@@ -61,6 +61,7 @@ import {
 	type PathWord,
 	activeFileMention,
 	activePathWord,
+	isFolderPath,
 	suggestMentions,
 	writePath,
 } from './mentions.js'
@@ -455,6 +456,11 @@ export type SubmitMeta =
 			readonly onlyTriggers: boolean
 			/** Which stretches of the message are pasted text: `[start, end)` in the message. */
 			readonly pasted?: readonly PasteRange[]
+			/**
+			 * Which stretches were not typed or picked here (pasted in any size, recalled, restored,
+			 * yanked, from an editor): an `@` in one names nothing outside the working folder.
+			 */
+			readonly notTyped?: readonly PasteRange[]
 			/**
 			 * The message starts with a `!` that was pasted, recalled or restored, not
 			 * typed here: it is text, not a command.
@@ -992,7 +998,7 @@ export function Composer({
 				kind: 'file',
 				label: path,
 				insert: writePath(path, word),
-				...(path.endsWith('/') ? { folder: true as const } : {}),
+				...(isFolderPath(path) ? { folder: true as const } : {}),
 			})),
 		[listPaths],
 	)
@@ -2062,6 +2068,14 @@ export function Composer({
 					word.start + text.length,
 					'completion',
 				)
+			// A file completed inside quotes closes them; a folder stays open to be gone into.
+			const finishWord = (word: PathWord, row: MentionSuggestion) => {
+				const quote = word.quote ?? (word.escape && row.insert.startsWith('"') ? '"' : undefined)
+				if (row.folder) return writeWord(word, row.insert)
+				const text = `${row.insert}${quote ?? ''} `
+				const closed = quote !== undefined && valueRef.current[word.end] === quote ? 1 : 0
+				writeWord({ ...word, end: word.end + closed }, text)
+			}
 			// Tab on a path completes it as a shell does: as far as the names agree, then a menu.
 			const completePath = (): boolean => {
 				if (!listPaths || plainText) return false
@@ -2071,14 +2085,26 @@ export function Composer({
 				const [first] = rows
 				// Nothing to add: the key keeps its other meaning.
 				if (!first || (rows.length === 1 && first.label === word.query)) return false
+				// Outside a `!` line Tab also sends, so a word that already names something is left to it.
+				if (
+					!shellRef.current &&
+					(isFolderPath(word.query) || rows.some((row) => row.label === word.query))
+				)
+					return false
 				if (rows.length === 1) {
-					writeWord(word, first.folder ? first.insert : `${first.insert} `)
+					finishWord(word, first)
 					return true
 				}
 				let common = first.label
 				for (const { label } of rows) while (!label.startsWith(common)) common = common.slice(0, -1)
-				if (common.length > word.query.length) writeWord(word, writePath(common, word))
-				setPathMenuAt(word.start)
+				let start = word.start
+				if (common.length > word.query.length) {
+					const written = writePath(common, word)
+					writeWord(word, written)
+					// A quote opened for the word stands before it.
+					if (!word.quote && written.startsWith('"')) start += 1
+				}
+				setPathMenuAt(start)
 				setSelectedIndex(0)
 				return true
 			}
@@ -2092,7 +2118,7 @@ export function Composer({
 				if (liveSuggestionKind === 'file' && livePathWord && liveMentionSuggestions.length === 0) {
 					const picked = liveFileSuggestions[liveSelection]
 					if (!picked) return false
-					writeWord(livePathWord, picked.folder ? picked.insert : `${picked.insert} `)
+					finishWord(livePathWord, picked)
 					setPathMenuAt(null)
 					setSelectedIndex(0)
 					return true
@@ -2197,6 +2223,14 @@ export function Composer({
 				const wholeRanges = expandChipsWithRanges(valueRef.current, pastes).ranges
 				// Ranges are offsets in the typed text; a `!` line is a command, not a prompt.
 				const pastedRanges = shell ? [] : shiftRanges(wholeRanges, lead, typedMessage.length)
+				const offsetOf = (end: number) => toMessage(valueRef.current.slice(0, end)).length
+				const notTyped = shell
+					? []
+					: shiftRanges(
+							spansRef.current.map(([from, to]) => ({ start: offsetOf(from), end: offsetOf(to) })),
+							lead,
+							typedMessage.length,
+						)
 				const armed = detection.hits
 					.filter((hit) => hit.state === 'armed')
 					.map((hit) => ({
@@ -2210,6 +2244,7 @@ export function Composer({
 					onlyTriggers:
 						armed.length > 0 && detection.onlyTriggers && currentAttachments.length === 0,
 					...(pastedRanges.length > 0 ? { pasted: pastedRanges } : {}),
+					...(notTyped.length > 0 ? { notTyped } : {}),
 					...(literal ? { literal: true } : {}),
 				})
 				reset()
@@ -2427,6 +2462,8 @@ export function Composer({
 					return
 				}
 				if (acceptSuggestion() || completePath()) return
+				// Tab is the completion key on a command line: only Enter runs one.
+				if (shellRef.current) return
 				// An empty composer with a suggested next message: Tab takes it.
 				const suggested = promptSuggestionRef.current
 				if (
@@ -2434,7 +2471,8 @@ export function Composer({
 					valueRef.current.length === 0 &&
 					attachmentsRef.current.length === 0
 				) {
-					setBuffer(suggested, undefined, 'typed')
+					// Offered, not typed: it arms nothing and attaches nothing outside by itself.
+					setBuffer(suggested, undefined, 'completion')
 					return
 				}
 				submit('queue')
