@@ -7,7 +7,10 @@
  */
 
 import { type ScreenArea, deniedScreenAreas } from '@namzu/sdk'
+import { readConfigSettingsView } from '../shared/config-settings-protocol.js'
 import type { ScreenDenied } from '../shared/control-bar-voice.js'
+import type { Operator } from './operator.js'
+import type { RuntimeClient } from './rpc-client.js'
 
 export interface ScreenAreaReader {
 	read(signal?: AbortSignal): Promise<readonly ScreenArea[]>
@@ -15,7 +18,7 @@ export interface ScreenAreaReader {
 }
 
 export interface ControlScreenDeniedOptions {
-	/** The list as it is now. Rejects where it cannot be read. */
+	/** The list as it is now. Rejects where it cannot be read: then nothing is sent. */
 	deniedApps(): Promise<readonly string[]>
 	/** Where the windows are read from, or undefined where they cannot be. Asked only with a list. */
 	reader(): ScreenAreaReader | undefined
@@ -25,15 +28,13 @@ export interface ControlScreenDeniedOptions {
 
 /** A list this old is read again before the next answer. */
 const LIST_AGE_MS = 500
-/** With no read of the list for this long, nothing of the screen is sent. */
-const LIST_KEPT_MS = 5_000
 /** Nothing has been asked for this long: the share is over, and the window reader is let go. */
 const IDLE_MS = 5_000
 const READ_MS = 2_000
 
 export class ControlScreenDenied {
+	/** The list as last read, or undefined where the last read failed. */
 	private names?: readonly string[]
-	private namesAt = 0
 	private triedAt = Number.NEGATIVE_INFINITY
 	private reading?: Promise<void>
 	private windows?: ScreenAreaReader
@@ -46,8 +47,7 @@ export class ControlScreenDenied {
 		this.idle = setTimeout(() => this.close(), IDLE_MS)
 		if (performance.now() - this.triedAt >= LIST_AGE_MS) await this.readNames()
 		const names = this.names
-		if (!names || performance.now() - this.namesAt >= LIST_KEPT_MS)
-			return { listed: true, unknown: true }
+		if (!names) return { listed: true, unknown: true }
 		if (names.length === 0) return { listed: false }
 		try {
 			this.windows ??= this.options.reader()
@@ -60,14 +60,15 @@ export class ControlScreenDenied {
 		}
 	}
 
-	/** A list that cannot be read keeps the last one read, for {@link LIST_KEPT_MS}. */
+	/** A list that cannot be read is not the one read before: that one may lack what was added since. */
 	private readNames(): Promise<void> {
 		this.reading ??= within(this.options.deniedApps(), READ_MS)
 			.then((names) => {
 				this.names = names
-				this.namesAt = performance.now()
 			})
-			.catch(() => undefined)
+			.catch(() => {
+				this.names = undefined
+			})
 			.finally(() => {
 				this.triedAt = performance.now()
 				this.reading = undefined
@@ -92,6 +93,27 @@ function within<T>(read: Promise<T>, ms: number): Promise<T> {
 		timer = setTimeout(() => reject(new Error('The list was not read in time.')), ms)
 	})
 	return Promise.race([read, late]).finally(() => clearTimeout(timer))
+}
+
+/**
+ * The list as the project's own engine reads it: the only one that reads the project's settings
+ * files. No other engine's answer stands in for it, so where this one does not answer the read fails.
+ */
+export function projectDeniedApps(
+	host: Pick<Operator, 'terminalHost'>,
+	projectId: string,
+): () => Promise<string[]> {
+	let engine: RuntimeClient | undefined
+	return async () => {
+		// Asked for once: finding the engine also reads the folder's own settings for changes.
+		engine ??= (await host.terminalHost(projectId)).connection
+		try {
+			return deniedAppsIn(readConfigSettingsView(await engine.request('namzu/config/get')))
+		} catch (error) {
+			engine = undefined
+			throw error
+		}
+	}
 }
 
 /**

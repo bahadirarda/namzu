@@ -1521,7 +1521,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	): Promise<WindowScreenshotResult> {
 		this.authorizedSampleWindow = undefined
 		this.stopWindowSampling()
-		const shot = await this.readWindowCapture(id, signal, true)
+		const shot = await this.readWindowCapture(id, signal, true, options?.record)
 		return options?.marks ? this.withMarks(shot, signal) : shot
 	}
 
@@ -1543,6 +1543,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		id: string,
 		signal: AbortSignal | undefined,
 		explicit: boolean,
+		record: false | undefined,
 	): Promise<WindowScreenshotResult> {
 		const adapter = this.requireAdapter()
 		if (!adapter.captureWindow) throw unsupported('captureWindow', this._capabilities.displayServer)
@@ -1565,7 +1566,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				await this.startWindowSampling(adapter, taken.window, epoch)
 			return taken
 		})
-		this.noteWindowCapture(shot)
+		this.noteWindowCapture(shot, record)
 		return shot
 	}
 
@@ -1574,6 +1575,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		id: string,
 		after: number,
 		signal?: AbortSignal,
+		options?: Pick<WindowCaptureOptions, 'record'>,
 	): Promise<WindowScreenshotResult> {
 		const adapter = this.requireAdapter()
 		const sampling = this.windowSampling
@@ -1598,17 +1600,17 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				return undefined
 			})
 			if (shot) {
-				this.noteWindowCapture(shot)
+				this.noteWindowCapture(shot, options?.record)
 				return shot
 			}
 		}
 		if (sampling && sampling.window.id !== id) this.stopWindowSampling()
-		return this.readWindowCapture(id, signal, false)
+		return this.readWindowCapture(id, signal, false, options?.record)
 	}
 
-	private noteWindowCapture(shot: WindowScreenshotResult): void {
+	private noteWindowCapture(shot: WindowScreenshotResult, record: false | undefined): void {
 		this.trailRecorder?.noteCapture(shot.captureId, shot.window)
-		this.trailRecorder?.capture(shot.window, shot.data)
+		this.trailRecorder?.capture(shot.window, record === false ? undefined : shot.data)
 	}
 
 	private async startWindowSampling(

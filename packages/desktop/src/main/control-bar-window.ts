@@ -39,7 +39,7 @@ import { ControlInk, type ControlMark } from './control-ink.js'
 import { readControlNotch } from './control-notch.js'
 import { ControlPointer } from './control-pointer.js'
 import { ControlScreenAccess } from './control-screen-access.js'
-import { ControlScreenDenied, deniedAppsIn } from './control-screen-denied.js'
+import { ControlScreenDenied, projectDeniedApps } from './control-screen-denied.js'
 import {
 	ControlSession,
 	type UnverifiedVoiceCause,
@@ -198,7 +198,7 @@ interface ControlOptions {
 		| 'takeLivePerson'
 		| 'computerLiveStop'
 		| 'computerLiveEnd'
-		| 'configSettings'
+		| 'terminalHost'
 	>
 	pill: WorkingPill
 	helper?: MacHelperSetup
@@ -2712,7 +2712,7 @@ export class ControlBar {
 			)
 			partition.setDisplayMediaRequestHandler(panel.display.handle, { useSystemPicker: false })
 			panel.screenDenied = new ControlScreenDenied({
-				deniedApps: async () => deniedAppsIn(await this.options.operator.configSettings(projectId)),
+				deniedApps: projectDeniedApps(this.options.operator, projectId),
 				reader: () => createMacScreenAreaReader(),
 				shared: (bounds) => panel.display?.shows(bounds) ?? true,
 			})

@@ -494,39 +494,16 @@ export function deniedScreenAreas(
 	return areas.filter((area) => denied.has(deniedAppKey(area.app)))
 }
 
-/**
- * What is painted for two readings of the denied windows, one on each side of a capture. Where an
- * application's windows changed in between, the box around everything it covered is painted: a
- * window being dragged was also between its two places.
- */
-function coveredRects(before: readonly ScreenArea[], after: readonly ScreenArea[]): Rect[] {
-	const byApp = new Map<string, [Rect[], Rect[]]>()
-	for (const [side, areas] of [before, after].entries())
-		for (const { app, bounds } of areas) {
-			const held = byApp.get(app) ?? [[], []]
-			held[side as 0 | 1].push(bounds)
-			byApp.set(app, held)
-		}
-	const spelled = (rects: readonly Rect[]) =>
-		rects
-			.map(({ x, y, width, height }) => `${x},${y},${width},${height}`)
-			.sort()
-			.join(' ')
-	return [...byApp.values()].flatMap(([first, last]) => {
-		if (spelled(first) === spelled(last)) return first
-		const all = [...first, ...last]
-		const x = Math.min(...all.map((rect) => rect.x))
-		const y = Math.min(...all.map((rect) => rect.y))
-		return [
-			{
-				x,
-				y,
-				width: Math.max(...all.map((rect) => rect.x + rect.width)) - x,
-				height: Math.max(...all.map((rect) => rect.y + rect.height)) - y,
-			},
-		]
-	})
+/** Where the windows were, so that two readings can be told apart. */
+function areasKey(areas: readonly ScreenArea[]): string {
+	return areas
+		.map(({ app, bounds: { x, y, width, height } }) => `${app}\t${x},${y},${width},${height}`)
+		.sort()
+		.join('\n')
 }
+
+/** How often a picture is taken before denied windows that keep changing get none. */
+const DENIED_PICTURE_TRIES = 3
 
 /**
  * The size a picture of a display is told with. One placed on another display's pixel grid is
@@ -2787,22 +2764,42 @@ export function createComputerUseTool(
 	}
 
 	/**
+	 * A picture, and where the denied windows were while it was taken. The windows are read on both
+	 * sides of the capture and have to be the same: one that moved in between may be anywhere on its
+	 * way, so that picture is thrown away and another is taken.
+	 */
+	const heldStill = async <T>(
+		take: () => Promise<T>,
+	): Promise<{ taken: T; areas: readonly ScreenArea[] }> => {
+		let before = await deniedAreas()
+		for (let tries = 1; ; tries += 1) {
+			const taken = await take()
+			if (deniedKeys().size === 0) return { taken, areas: [] }
+			const after = await deniedAreas()
+			if (areasKey(before) === areasKey(after)) return { taken, areas: after }
+			if (tries === DENIED_PICTURE_TRIES)
+				throw new StepFailure(
+					'A window of an application that is off limits kept moving or changing, so no picture of the screen was taken. Try again once it is still, or tell the person.',
+				)
+			before = after
+		}
+	}
+
+	/**
 	 * A picture with the denied applications painted out. `area` is what it shows, in virtual-desktop
-	 * physical pixels, and the windows are read before and after the capture: see
-	 * {@link coveredRects}.
+	 * physical pixels, and `areas` are the windows {@link heldStill} read around its capture.
 	 */
 	const coverDenied = async (
 		picture: ScreenshotResult,
 		area: Rect,
-		before: readonly ScreenArea[],
+		areas: readonly ScreenArea[],
 	): Promise<{ shot: ScreenshotResult; hidden: boolean }> => {
-		const all = coveredRects(before, await deniedAreas())
-		if (all.length === 0) return { shot: picture, hidden: false }
+		if (areas.length === 0) return { shot: picture, hidden: false }
 		const size = pngSize(picture.data)
 		const sx = size.width / area.width
 		const sy = size.height / area.height
-		const local = all
-			.map((rect) => ({
+		const local = areas
+			.map(({ bounds: rect }) => ({
 				x: (rect.x - area.x) * sx,
 				y: (rect.y - area.y) * sy,
 				width: rect.width * sx,
@@ -2819,27 +2816,32 @@ export function createComputerUseTool(
 		return { shot: { ...picture, data: await blackOutPng(picture.data, local) }, hidden: true }
 	}
 
+	/**
+	 * While the list names an application, the host's record keeps no picture: one can show a window
+	 * that appeared after the look for it, or one that shows another application's.
+	 */
+	const unrecorded = (): { record?: false } => (deniedKeys().size > 0 ? { record: false } : {})
+
 	/** The one way a picture of the display is taken: what is off limits is not in it. */
 	const displayPicture = async (
 		which: string | undefined,
 	): Promise<{ shot: ScreenshotResult; hidden: boolean }> => {
-		const before = await deniedAreas()
-		const result = await host.execute(
-			{
-				type: 'screenshot',
-				...(which !== undefined ? { display: which } : {}),
-				// A window of a listed application can appear after the look above, so while the list
-				// names one the record keeps no picture at all.
-				...(deniedKeys().size > 0 ? { record: false as const } : {}),
-			},
-			callSignal,
-		)
-		if (result.type !== 'screenshot')
-			throw new Error(`computer_use: the host answered a screenshot with "${result.type}"`)
-		const shot = result.result
-		if (deniedKeys().size === 0) return { shot, hidden: false }
+		const { taken: shot, areas } = await heldStill(async () => {
+			const result = await host.execute(
+				{
+					type: 'screenshot',
+					...(which !== undefined ? { display: which } : {}),
+					...unrecorded(),
+				},
+				callSignal,
+			)
+			if (result.type !== 'screenshot')
+				throw new Error(`computer_use: the host answered a screenshot with "${result.type}"`)
+			return result.result
+		})
+		if (areas.length === 0) return { shot, hidden: false }
 		const display = shot.display ?? { x: 0, y: 0, ...pngSize(shot.data) }
-		return coverDenied(shot, display, before)
+		return coverDenied(shot, display, areas)
 	}
 
 	/**
@@ -2892,14 +2894,14 @@ export function createComputerUseTool(
 				sampledWindowId === windowId &&
 				host.freshWindowFrame
 			const shot = useSample
-				? await useSample.call(host, windowId, after, callSignal).catch((error) => {
+				? await useSample.call(host, windowId, after, callSignal, unrecorded()).catch((error) => {
 						if (sampledWindowId === windowId) sampledWindowId = undefined
 						throw error
 					})
 				: await (host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>)(
 						windowId,
 						callSignal,
-						marks ? { marks: true } : undefined,
+						{ ...(marks ? { marks: true } : {}), ...unrecorded() },
 					)
 			if (options.requireFocusedWindow) {
 				if (!shot.window.focused || shot.window.minimized) sampledWindowId = undefined
@@ -3184,7 +3186,7 @@ export function createComputerUseTool(
 				(host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>)(
 					window.window.id,
 					callSignal,
-					window.marksDrawn ? { marks: true } : undefined,
+					{ ...(window.marksDrawn ? { marks: true } : {}), ...unrecorded() },
 				),
 			)
 			if (frames.latest() !== frame || !sameWindowCapture(window, shot))
@@ -4579,20 +4581,19 @@ export function createComputerUseTool(
 				settings.screenshotFormat(),
 			)
 		} else if (caps.regionCapture === true && typeof host.captureRegion === 'function') {
-			const before = await deniedAreas()
-			const taken = await host.captureRegion(
-				rect,
-				callSignal,
-				...(caps.displays === true ? ([frame.display.id] as const) : ([] as const)),
+			const region = host.captureRegion.bind(host)
+			const { taken, areas } = await heldStill(() =>
+				region(
+					rect,
+					callSignal,
+					...(caps.displays === true ? ([frame.display.id] as const) : ([] as const)),
+				),
 			)
-			const covered =
-				deniedKeys().size === 0
-					? { shot: taken, hidden: false }
-					: await coverDenied(
-							taken,
-							{ ...rect, x: frame.display.x + rect.x, y: frame.display.y + rect.y },
-							before,
-						)
+			const covered = await coverDenied(
+				taken,
+				{ ...rect, x: frame.display.x + rect.x, y: frame.display.y + rect.y },
+				areas,
+			)
 			hidden = covered.hidden
 			const piece = covered.shot
 			fitted = await measure('capture_encode', () =>

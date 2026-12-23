@@ -233,6 +233,8 @@ export interface WindowMark {
 export interface WindowCaptureOptions {
 	/** Number the text in the picture ({@link WindowScreenshotResult.marks}). */
 	readonly marks?: boolean
+	/** `false`: a record of screen control the host keeps gets the look but no picture. */
+	readonly record?: false
 }
 
 /** A PNG of one window. Its pixels are window-local, not display-relative. */
@@ -720,6 +722,7 @@ export interface ComputerUseHost {
 		id: string,
 		after: number,
 		signal?: AbortSignal,
+		options?: Pick<WindowCaptureOptions, 'record'>,
 	): Promise<WindowScreenshotResult>
 	/**
 	 * Act in the PNG pixel space of `captureId`. The host must verify the

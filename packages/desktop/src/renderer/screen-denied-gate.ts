@@ -184,9 +184,10 @@ export function watchDenied(check: Check, listed: () => boolean): () => void {
 	let over = false
 	let timer: ReturnType<typeof setTimeout> | undefined
 	const ask = async () => {
-		const answer = await check().catch(() => undefined)
+		// A question that fails is no answer that the list is empty.
+		const answer = await check().catch(() => ({ listed: true }))
 		if (over) return
-		if (answer?.listed && listed()) return
+		if (answer.listed && listed()) return
 		timer = setTimeout(() => void ask(), WATCH_MS)
 	}
 	timer = setTimeout(() => void ask(), WATCH_MS)
