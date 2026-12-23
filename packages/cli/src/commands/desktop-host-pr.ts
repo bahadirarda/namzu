@@ -1,4 +1,10 @@
-import { type PrInfo, type RunCommand, lookupPr, runCommand } from '../tui/pr-status.js'
+import {
+	PR_COMMAND_TIMEOUT_MS,
+	type PrInfo,
+	type RunCommand,
+	lookupPr,
+	runCommand,
+} from '../tui/pr-status.js'
 
 /** The pull request of the project's branch, as Desktop's footer shows it. */
 export type ProjectPrView = Pick<PrInfo, 'number' | 'url' | 'review' | 'checks' | 'conflicting'>
@@ -9,6 +15,8 @@ export interface ProjectBranchPr {
 	branch?: string
 	/** `gh` could not answer this time, so no pull request here means nothing about the branch. */
 	unread?: true
+	/** A commit is checked out and no branch is. */
+	detached?: true
 }
 
 /**
@@ -32,8 +40,18 @@ export async function projectBranchPr(
 			...(conflicting ? { conflicting } : {}),
 		}
 	}
+	const detached =
+		!found.branch &&
+		(await run('git', ['rev-parse', '-q', '--verify', 'HEAD'], {
+			cwd,
+			timeoutMs: PR_COMMAND_TIMEOUT_MS,
+		}).then(
+			({ stdout }) => stdout.trim() !== '',
+			() => false,
+		))
 	return {
 		pr,
+		...(detached ? { detached: true as const } : {}),
 		...(found.branch ? { branch: found.branch } : {}),
 		...(found.failed ? { unread: true as const } : {}),
 	}

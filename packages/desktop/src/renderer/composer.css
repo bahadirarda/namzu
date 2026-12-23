@@ -636,6 +636,7 @@
 	inset-inline-end: var(--menu-check-inset);
 }
 .composer-project-empty {
+	display: block;
 	margin: 0;
 	padding: 12px 8px;
 	color: var(--muted-foreground);
@@ -674,6 +675,65 @@
 	width: var(--menu-icon-size);
 	height: var(--menu-icon-size);
 	margin-inline: 0;
+}
+/* The branch menu is the project chooser's frame, with a step of its own for a switch or a new name. */
+.composer-branch-said,
+.composer-branch-refusal {
+	display: block;
+	flex: none;
+	margin: 0;
+	padding: 4px 8px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+/* git's own words, with the files it names on lines of their own. */
+.composer-branch-git,
+.composer-branch-refusal p {
+	max-height: 144px;
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+.composer-branch-refusal p {
+	margin: 0 0 6px;
+}
+.composer-branch-refusal[role="alert"] p {
+	color: var(--error-foreground);
+}
+.composer-branch-refusal div {
+	display: flex;
+	gap: 4px;
+}
+.composer-branch-step {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 8px;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	overflow-wrap: anywhere;
+}
+.composer-branch-step > p {
+	margin: 0;
+	color: var(--muted-foreground);
+}
+.composer-branch-step > p[role="alert"] {
+	color: var(--error-foreground);
+}
+.composer-branch-step > .composer-branch-title {
+	color: var(--foreground);
+	font-size: var(--text-interface);
+	font-weight: var(--weight-strong);
+	line-height: var(--leading-interface);
+}
+.composer-branch-step .composer-branch-refusal {
+	padding-inline: 0;
+}
+.composer-branch-buttons {
+	display: flex;
+	justify-content: flex-end;
+	gap: 6px;
 }
 @media (pointer: coarse) {
 	.composer-project-row,
@@ -778,7 +838,8 @@
 }
 /* A narrow box keeps the number and what is wrong; the branch name gives way to them. */
 @container composer-row (max-width: 520px) {
-	.composer-branch:has(.composer-pr) .composer-branch-name {
+	/* The branch keeps its icon, which still opens the menu. */
+	.composer-branch:has(.composer-pr) .composer-branch-text {
 		display: none;
 	}
 	.composer-branch-text {

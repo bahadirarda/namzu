@@ -52,8 +52,11 @@ import {
 } from './preview-activity.js'
 import { createApprovalPreview } from './preview-approval.js'
 import {
+	sampleBranches,
 	sampleIndexChanges,
 	sampleIndexDiff,
+	sampleProjectBranch,
+	sampleSwitchBranch,
 	sampleWorkingDiff,
 	sampleWorkingTree,
 } from './preview-changes.js'
@@ -1433,6 +1436,18 @@ const api: DesktopApi = {
 	projectIndexDiff: async (projectId, scope, path) => {
 		project(projectId)
 		return sampleIndexDiff(scope, path)
+	},
+	projectPr: async (projectId) => {
+		project(projectId)
+		return sampleProjectBranch()
+	},
+	projectBranches: async (projectId) => {
+		project(projectId)
+		return sampleBranches()
+	},
+	projectSwitchBranch: async (projectId, request) => {
+		project(projectId)
+		return sampleSwitchBranch(request.branch, request.create)
 	},
 	projectChange: async (projectId) => {
 		project(projectId)

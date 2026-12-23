@@ -443,6 +443,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsProjectStage(): boolean {
 		return this.projectStage
 	}
+	private projectBranches = false
+	/** A host that predates branch switching lists no branches and switches none. */
+	supportsProjectBranches(): boolean {
+		return this.projectBranches
+	}
 	private customEndpoints = false
 	supportsCustomEndpoints(): boolean {
 		return this.customEndpoints
@@ -806,6 +811,7 @@ export class RuntimeClient extends EventEmitter {
 		this.projectUntrust = offers('projectUntrust')
 		this.projectChanges = offers('projectChanges')
 		this.projectStage = offers('projectStage')
+		this.projectBranches = offers('projectBranches')
 		this.turnRetry = offers('turnRetry')
 		this.retryLastTurn = offers('retryLastTurn')
 		this.abandonPaused = offers('abandonPaused')

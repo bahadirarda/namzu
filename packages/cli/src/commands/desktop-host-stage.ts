@@ -110,7 +110,7 @@ interface RunResult {
 }
 
 /** git with an argument list and no shell; `write` calls keep the person's hooks and may take locks. */
-function git(
+export function git(
 	args: readonly string[],
 	cwd: string,
 	options: { write?: boolean; input?: Buffer; maxBytes?: number } = {},
@@ -147,7 +147,7 @@ const textOf = async (args: readonly string[], cwd: string): Promise<string> =>
 	(await git(args, cwd)).data.toString('utf8')
 
 /** git's reason in its own words, for the person. */
-function reasonOf(failure: unknown, fallback: string): string {
+export function reasonOf(failure: unknown, fallback: string): string {
 	const output = (failure as { output?: string }).output
 	if (!output) return fallback
 	if (/index\.lock/.test(output))

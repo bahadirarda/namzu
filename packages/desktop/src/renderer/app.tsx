@@ -563,7 +563,12 @@ import { usePalComputerSetup } from './use-pal-computer-setup.js'
 import { usePalOperatorMessages } from './use-pal-operator-messages.js'
 import { usePalStarts } from './use-pal-starts.js'
 import { useProjectIcons } from './use-project-icons.js'
-import { noteProjectCommit, usePullRequest } from './use-pull-request.js'
+import {
+	noteProjectCommit,
+	noteProjectSwitch,
+	useProjectMoves,
+	usePullRequest,
+} from './use-pull-request.js'
 import { useRecording } from './use-recording.js'
 import { useSetupChat } from './use-setup-chat.js'
 import { useTranscriptScroll } from './use-transcript-scroll.js'
@@ -3010,9 +3015,12 @@ export function App({
 		if (wasRunning.current && !turnRunning) setFilesRefresh(refreshAllFiles)
 		wasRunning.current = turnRunning
 	}, [turnRunning])
-	// Read when the popover opens, and again if a turn ends while it is open. The host caches briefly.
+	const gitMoves = useProjectMoves(gitProjectId)
+	// Read when the popover opens, and again if a turn ends or the repository is moved from the app
+	// while it is open. The host caches briefly.
 	useEffect(() => {
 		void turnRunning
+		void gitMoves
 		if (!sessionPanelOpen || !gitProjectId || !api.projectGit) return
 		let current = true
 		void api.projectGit(gitProjectId).then(
@@ -3026,7 +3034,7 @@ export function App({
 		return () => {
 			current = false
 		}
-	}, [sessionPanelOpen, gitProjectId, turnRunning, api])
+	}, [sessionPanelOpen, gitProjectId, turnRunning, gitMoves, api])
 	const normalTabs = group.tabs.map(
 		(id): ConversationView =>
 			conversations.find((item) => item.id === id) ??
@@ -3849,6 +3857,8 @@ export function App({
 			if (event.kind === 'workspace' || event.kind === 'project-files-changed') return
 			if (event.kind === 'project-committed') {
 				noteProjectCommit(event.projectId)
+				// A switch of branch changes the files the panes are showing.
+				setFilesRefresh(refreshAllFiles)
 				return
 			}
 			if (event.kind === 'pending-entry') {
@@ -13867,6 +13877,24 @@ export function App({
 									pullRequest
 										? {
 												...pullRequest,
+												branches:
+													branchProject && api.projectBranches && api.projectSwitchBranch
+														? {
+																list: () =>
+																	api.projectBranches?.(branchProject) ?? Promise.resolve(null),
+																switchTo: async (request) => {
+																	const outcome = await api.projectSwitchBranch?.(
+																		branchProject,
+																		request,
+																	)
+																	if (!outcome)
+																		throw new Error('Namzu cannot switch branches here.')
+																	if (outcome.ok) noteProjectSwitch(branchProject, outcome.branch)
+																	return outcome
+																},
+																onReview: () => openPane('changes'),
+															}
+														: undefined,
 												onOpen: () => {
 													const url = pullRequest.pr?.url
 													if (url) void act(() => api.openExternal?.(url) ?? Promise.resolve())

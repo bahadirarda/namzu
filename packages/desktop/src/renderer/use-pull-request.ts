@@ -73,6 +73,27 @@ export function noteProjectCommit(projectId: string): void {
 	for (const listener of commitListeners) listener()
 }
 
+/** The branch a project was last switched to from the app, and the count that switch made. */
+const switches = new Map<string, { branch: string; at: number }>()
+
+/**
+ * The branch was switched from the app: the new name is shown at once, without the other branch's
+ * pull request, and every pane showing the project asks again.
+ */
+export function noteProjectSwitch(projectId: string, branch: string): void {
+	switches.set(projectId, { branch, at: (commitsMade.get(projectId) ?? 0) + 1 })
+	noteProjectCommit(projectId)
+}
+
+/** Moves on each time a commit or a switch made from the app moved this project's repository. */
+export function useProjectMoves(projectId: string | undefined): number {
+	return useSyncExternalStore(
+		onCommit,
+		() => commitsMade.get(projectId ?? '') ?? 0,
+		() => 0,
+	)
+}
+
 const onCommit = (listener: () => void) => {
 	commitListeners.add(listener)
 	return () => {
@@ -164,16 +185,13 @@ export function usePullRequest(
 	const [found, setFound] = useState<{ projectId: string; view: ProjectBranchView | null }>()
 	const lookup = api?.projectPr
 	const { enabled, running } = options
-	const commits = useSyncExternalStore(
-		onCommit,
-		() => commitsMade.get(projectId ?? '') ?? 0,
-		() => 0,
-	)
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a new commit only asks for another look.
+	const commits = useProjectMoves(projectId)
 	useEffect(() => {
 		if (!enabled || !lookup || !projectId || running) return
+		const switched = switches.get(projectId)
+		if (switched?.at === commits) setFound({ projectId, view: { branch: switched.branch } })
 		// A reply or a commit may have moved the branch: an earlier verdict is not shown meanwhile.
-		setFound((before) => before && { ...before, view: withoutVerdict(before.view) })
+		else setFound((before) => before && { ...before, view: withoutVerdict(before.view) })
 		return startPullRequestLook({
 			look: () => Promise.resolve(lookup(projectId)),
 			onFound: (view) =>

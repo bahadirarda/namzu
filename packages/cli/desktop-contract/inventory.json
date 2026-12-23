@@ -140,6 +140,10 @@
     "projectPr": [
       "namzu/project/pr"
     ],
+    "projectBranches": [
+      "namzu/project/branches",
+      "namzu/project/switch-branch"
+    ],
     "mcpActions": [
       "namzu/mcp/login",
       "namzu/mcp/login/status",
@@ -993,7 +997,10 @@
     ],
     "namzu/project/commit-preview.files[]": ["oldPath"],
     "namzu/conversations/input/status": ["pasted"],
-    "namzu/project/pr": ["branch", "unread"],
+    "namzu/project/pr": ["branch", "unread", "detached"],
+    "namzu/project/branches": ["unreferenced", "blocked"],
+    "namzu/project/branches.branches[]": ["elsewhere"],
+    "namzu/project/switch-branch": ["note", "reason"],
     "namzu/project/pr.pr": ["checks", "conflicting"],
     "namzu/plugins/list.plugins[]": ["loaded"],
     "namzu/mcp/servers.servers[]": ["off", "fixed", "sends", "everywhere", "profile"],

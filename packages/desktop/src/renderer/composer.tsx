@@ -31,6 +31,7 @@ import { type DraftEdit, REPLACED, useDraftEdits } from './command-intent.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { type AddMenuToolServers, ComposerAddMenu } from './composer-add-menu.js'
 import { ComposerApproval } from './composer-approval.js'
+import type { BranchControl } from './composer-branch-menu.js'
 import { caretPoint, copyBoxText } from './composer-caret.js'
 import { ComposerHandoff } from './composer-handoff.js'
 import {
@@ -360,7 +361,7 @@ export function Composer({
 	/** Lets the ring open the context panel; absent when the engine cannot say where the window goes. */
 	contextPanel?: ContextPanelSource
 	/** The project's branch and its pull request; absent when there is neither to show. */
-	pullRequest?: ProjectBranchView & { onOpen: () => void }
+	pullRequest?: ProjectBranchView & { onOpen: () => void; branches?: BranchControl }
 	onSend: () => void
 	onQueue?: () => void
 	onStop: () => void
@@ -1970,6 +1971,7 @@ export function Composer({
 									{!waiting && pullRequest && (
 										<ComposerPullRequest
 											found={pullRequest}
+											branches={pullRequest.branches}
 											running={running}
 											fixDisabled={sending || draftDisabled}
 											onOpen={pullRequest.onOpen}

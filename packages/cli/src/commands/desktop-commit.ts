@@ -291,7 +291,8 @@ export interface ProjectCommit {
 	): Promise<CommitResult>
 }
 
-const IN_PROGRESS = [
+/** What git keeps in its folder while a merge, rebase, cherry-pick or revert waits to be finished. */
+export const IN_PROGRESS = [
 	'MERGE_HEAD',
 	'CHERRY_PICK_HEAD',
 	'REVERT_HEAD',

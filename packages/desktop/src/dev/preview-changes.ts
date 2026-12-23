@@ -147,3 +147,36 @@ export function sampleIndexDiff(scope: 'staged' | 'unstaged', path: string) {
 				: [],
 	}
 }
+
+/** A repository's branches for the preview's branch menu; a switch only renames what is shown. */
+let sampleBranch = 'feature/review-pane'
+const sampleBranchNames = ['feature/review-pane', 'main', 'fix/login-redirect', 'release/1.4']
+
+export function sampleProjectBranch() {
+	return { branch: sampleBranch }
+}
+
+export function sampleBranches() {
+	return {
+		current: sampleBranch,
+		commit: 'sample',
+		branches: sampleBranchNames.map((name) => ({
+			name,
+			...(name === 'release/1.4' ? { elsewhere: '/work/namzu-release' } : {}),
+		})),
+		truncated: false,
+		uncommitted: sampleWorkingTree().files.length,
+	}
+}
+
+export function sampleSwitchBranch(branch: string, create: boolean) {
+	if (branch === 'fix/login-redirect')
+		return {
+			ok: false as const,
+			reason:
+				'error: Your local changes to the following files would be overwritten by checkout:\n\tdocs/README.md\nPlease commit your changes or stash them before you switch branches.\nAborting',
+		}
+	if (create) sampleBranchNames.unshift(branch)
+	sampleBranch = branch
+	return { ok: true as const, branch }
+}

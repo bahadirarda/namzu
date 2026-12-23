@@ -1,4 +1,5 @@
 import type { ProjectBranchView, ProjectPrView } from '../shared/protocol.js'
+import { type BranchControl, ComposerBranchMenu } from './composer-branch-menu.js'
 import { GitBranchIcon } from './icons.js'
 import { Button } from './ui/button.js'
 import { pullRequestState } from './use-pull-request.js'
@@ -12,8 +13,9 @@ const REVIEW_WORDS: Record<ProjectPrView['review'], string> = {
 }
 
 /**
- * The project's branch under the box, with its pull request and what GitHub says about it. Fix only
- * writes a request into the box: nothing is sent, changed or merged from here.
+ * The project's branch under the box, which opens the branch menu, with its pull request and what
+ * GitHub says about it. Fix only writes a request into the box: nothing is sent, changed or merged
+ * from here.
  */
 export function ComposerPullRequest({
 	found,
@@ -21,8 +23,11 @@ export function ComposerPullRequest({
 	fixDisabled,
 	onOpen,
 	onFix,
+	branches,
 }: {
 	found: ProjectBranchView
+	/** Switching and creating branches; without it the branch is only named. */
+	branches?: BranchControl
 	running: boolean
 	/** The box cannot be written in just now. */
 	fixDisabled: boolean
@@ -30,19 +35,23 @@ export function ComposerPullRequest({
 	onFix: (request: string) => void
 }) {
 	const { branch, pr } = found
+	const label = branch ?? (found.detached ? 'Detached HEAD' : undefined)
 	const state = pullRequestState(found, running)
 	const said = pr
 		? [REVIEW_WORDS[pr.review], state.detail].filter((part) => part !== undefined).join(', ')
 		: ''
 	return (
 		<div className="composer-branch">
-			{branch && (
-				<span className="composer-footer-chip composer-branch-name" title={branch}>
-					<GitBranchIcon aria-hidden="true" />
-					<span className="sr-only">Branch </span>
-					<span className="composer-branch-text">{branch}</span>
-				</span>
-			)}
+			{label &&
+				(branches ? (
+					<ComposerBranchMenu label={label} control={branches} running={running} />
+				) : (
+					<span className="composer-footer-chip composer-branch-name" title={label}>
+						<GitBranchIcon aria-hidden="true" />
+						<span className="sr-only">Branch </span>
+						<span className="composer-branch-text">{label}</span>
+					</span>
+				))}
 			{pr && (
 				<Button
 					variant="ghost-muted"

@@ -174,6 +174,12 @@ import {
 import { readContextRequest } from './desktop-context.js'
 import { sharedExtensionHost } from './desktop-extensions.js'
 import { historyCitations } from './desktop-history-citations.js'
+import {
+	BRANCHES_METHOD,
+	SWITCH_BRANCH_METHOD,
+	projectBranches,
+	switchProjectBranch,
+} from './desktop-host-branch.js'
 import { createProjectChanges } from './desktop-host-changes.js'
 import { createCustomEndpointMethods } from './desktop-host-custom-endpoints.js'
 import { createDecisionMethods } from './desktop-host-decision.js'
@@ -3767,6 +3773,42 @@ export function createDesktopHostExtensions(
 			// gh runs git, and repository config can execute code in a folder nobody trusted.
 			if (!isTrusted(cwd)) return { pr: null }
 			return projectBranchPr(cwd)
+		},
+		/** The local branches, for the branch menu under the message box. */
+		[BRANCHES_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).length > 0
+			)
+				throw new Error('Invalid branches request.')
+			if (!isTrusted(cwd)) return null
+			return projectBranches(cwd)
+		},
+		/** Switch to a branch, or create one and switch: only from the state the person was shown. */
+		[SWITCH_BRANCH_METHOD]: async (params: Record<string, unknown> = {}) => {
+			const from = params?.from as Record<string, unknown> | undefined
+			const named = (value: unknown) => value === null || typeof value === 'string'
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => !['branch', 'create', 'from'].includes(key)) ||
+				typeof params.branch !== 'string' ||
+				params.branch.length === 0 ||
+				params.branch.length > 255 ||
+				typeof params.create !== 'boolean' ||
+				!from ||
+				!named(from.branch) ||
+				!named(from.commit)
+			)
+				throw new Error('Invalid switch request.')
+			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
+			return switchProjectBranch(
+				cwd,
+				params as unknown as Parameters<typeof switchProjectBranch>[1],
+			)
 		},
 		'namzu/project/changes': async (params: Record<string, unknown> = {}) => {
 			if (

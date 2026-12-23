@@ -4746,6 +4746,10 @@ function register(): void {
 		operator.searchConversations(query, id),
 	)
 	handle('projectPr', (id: string) => operator.projectPr(id))
+	handle('projectBranches', (id: string) => operator.projectBranches(id))
+	handle('projectSwitchBranch', (id: string, request: unknown) =>
+		operator.projectSwitchBranch(id, request),
+	)
 	handle('projectChanges', (id: string) => operator.projectChanges(id))
 	handle('projectDiff', (id: string, path: string) => operator.projectDiff(id, path))
 	handle('projectCompare', (id: string, request: unknown) => operator.projectCompare(id, request))

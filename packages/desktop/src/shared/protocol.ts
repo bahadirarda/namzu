@@ -8,6 +8,11 @@ import type {
 	ReviewMode,
 } from '@namzu/sdk'
 import type { BackgroundWorkStatus, BackgroundWorkStatusEvent } from './background-work-protocol.js'
+import type {
+	BranchSwitchOutcomeView,
+	BranchSwitchRequestView,
+	ProjectBranchesView,
+} from './branch-protocol.js'
 import type { BrowserPaneRequest, BrowserPaneState } from './browser-pane.js'
 import type { BundledProgramsStatus } from './bundled-programs-protocol.js'
 import type {
@@ -621,6 +626,8 @@ export interface ProjectBranchView {
 	pr?: ProjectPrView
 	/** The last look could not reach GitHub; a `pr` here is an earlier answer. */
 	unread?: true
+	/** A commit is checked out and no branch is. */
+	detached?: true
 }
 /** Where a tool server is defined. */
 export type McpServerOrigin = 'your-config' | 'this-project' | 'project-file' | 'plugin'
@@ -2635,6 +2642,13 @@ export interface DesktopApi {
 	searchConversations?(query: string): Promise<ConversationSearchHit[]>
 	/** The project's branch and its pull request through `gh`; null when there is neither to show. */
 	projectPr?(projectId: string): Promise<ProjectBranchView | null>
+	/** The local branches; null where the folder is not a repository. */
+	projectBranches?(projectId: string): Promise<ProjectBranchesView | null>
+	/** Switch to a branch, or create one and switch; a refusal is an answer with git's reason. */
+	projectSwitchBranch?(
+		projectId: string,
+		request: BranchSwitchRequestView,
+	): Promise<BranchSwitchOutcomeView>
 	/** Remove a conversation from active lists; its durable journal remains readable. */
 	removeConversation?(
 		sessionId: string,

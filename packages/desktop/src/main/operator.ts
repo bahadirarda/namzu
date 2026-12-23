@@ -34,6 +34,14 @@ import {
 import { needsYouIds } from '../shared/attention-state.js'
 import type { BackgroundWorkStatus } from '../shared/background-work-protocol.js'
 import {
+	BRANCHES_METHOD,
+	type BranchSwitchOutcomeView,
+	type ProjectBranchesView,
+	SWITCH_BRANCH_METHOD,
+	readBranchSwitch,
+	readProjectBranches,
+} from '../shared/branch-protocol.js'
+import {
 	CHANGE_METHOD,
 	type ChangeOutcomeView,
 	type ChangeScope,
@@ -951,14 +959,21 @@ export function checkedProjectChanges(value: unknown): ProjectChangesView | null
 /** A provider status answer that lists no provider at all. */
 /** The host's branch and pull request, with nothing in it the window cannot vouch for. */
 function readBranchPr(value: unknown): ProjectBranchView | null {
-	const answer = (value ?? {}) as { pr?: unknown; branch?: unknown; unread?: unknown }
+	const answer = (value ?? {}) as {
+		pr?: unknown
+		branch?: unknown
+		unread?: unknown
+		detached?: unknown
+	}
 	const branch =
 		typeof answer.branch === 'string' && answer.branch.length <= 255
 			? withoutControls(answer.branch)
 			: ''
 	const pr = readPr(answer.pr)
-	if (!branch && !pr) return null
+	const detached = !branch && answer.detached === true
+	if (!branch && !pr && !detached) return null
 	return {
+		...(detached ? { detached: true as const } : {}),
 		...(branch ? { branch } : {}),
 		...(pr ? { pr } : {}),
 		...(answer.unread === true ? { unread: true as const } : {}),
@@ -8350,6 +8365,52 @@ export class Operator {
 	}
 	/** What each engine last said of its project's branch and pull request. */
 	private readonly branchAnswers = new WeakMap<object, ProjectBranchView>()
+	private branchProject(projectId: string): Project {
+		const project = this.project(projectId)
+		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
+		if (project.view.isChat || project.view.palId)
+			throw new ExpectedHostAnswer('Branches are only available in a project folder.')
+		if (!project.client.supportsProjectBranches())
+			throw new ExpectedHostAnswer('Update Namzu to a version that can switch branches.')
+		return project
+	}
+	/** The local branches; null where the folder is not a repository. */
+	async projectBranches(projectId: string): Promise<ProjectBranchesView | null> {
+		const project = this.branchProject(projectId)
+		const result = await project.client.request(BRANCHES_METHOD, {})
+		if (result === null) return null
+		const view = readProjectBranches(result)
+		if (!view) throw new Error('Namzu returned an invalid list of branches.')
+		return view
+	}
+	/** Switches or creates a branch, from the state the person was shown and never under a reply. */
+	async projectSwitchBranch(projectId: string, request: unknown): Promise<BranchSwitchOutcomeView> {
+		const project = this.branchProject(projectId)
+		const { branch, create, from } = (request ?? {}) as Record<string, unknown>
+		if (typeof branch !== 'string' || typeof create !== 'boolean' || !from)
+			throw new Error('Invalid switch request.')
+		if (await this.replyRunningIn(project.view.path))
+			return {
+				ok: false,
+				reason: 'A reply is running in this folder. Wait for it to finish, or stop it.',
+			}
+		// A checkout hook may take as long as a commit's: the engine is not ended meanwhile.
+		this.commits += 1
+		const outcome = readBranchSwitch(
+			await project.client
+				.request(SWITCH_BRANCH_METHOD, { branch, create, from }, 120_000)
+				.finally(() => {
+					this.commits -= 1
+				}),
+		)
+		if (!outcome) throw new Error('Namzu returned an unreadable answer to the switch.')
+		if (outcome.ok) {
+			this.branchAnswers.delete(project.client)
+			// Said to every window: the files and the branch under each of them have moved.
+			this.emit({ kind: 'project-committed', projectId })
+		}
+		return outcome
+	}
 	/** Working-tree changes from the host's git reader; null when there is nothing to review. */
 	async projectChanges(projectId: string): Promise<ProjectChangesView | null> {
 		const project = this.project(projectId)
