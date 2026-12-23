@@ -424,11 +424,15 @@
     },
     "namzu/providers/refresh": {
       "optional": ["signedIn"],
-      "reason": "Someone signed in: an open conversation is built again at its next message, so it answers under the new sign-in. An older host ignores it."
+      "reason": "Whether someone signed in. Unless it is false, an open conversation is built again at its next message, so it answers under the new sign-in; an app that sends nothing is taken as having signed someone in. An older host ignores it."
     },
     "namzu/providers/signin/start": {
       "optional": ["way"],
       "reason": "`code` asks for the code instead of the browser's return. Sent only after a reply with `returns`, so a host that does not know it never receives it."
+    },
+    "namzu/plugins/set_enabled": {
+      "optional": ["save"],
+      "reason": "Keeps the switch for new conversations. A host that saves says so with saves on the plugin views; an older one ignores it and changes the open conversation only, and the app says that."
     },
     "namzu/conversations/history": {
       "optional": ["before"],
@@ -983,10 +987,12 @@
     "namzu/project/commit-preview.files[]": ["oldPath"],
     "namzu/project/pr": ["branch", "unread"],
     "namzu/project/pr.pr": ["checks", "conflicting"],
+    "namzu/plugins/list": ["saves"],
     "namzu/plugins/list.plugins[]": ["loaded"],
     "namzu/mcp/servers.servers[]": ["off", "fixed", "sends", "everywhere", "profile"],
     "namzu/mcp/user-servers.servers[]": ["off"],
     "namzu/mcp/test": ["reason"],
+    "namzu/plugins/set_enabled": ["saves"],
     "namzu/plugins/set_enabled.plugins[]": ["loaded"],
     "session/prompt": ["notSent"],
     "namzu/providers/signin/start": ["returns", "instead"],

@@ -1067,7 +1067,8 @@ export interface CliAcpRuntime {
 	/** A cheap authenticated call; never a model turn. */
 	/**
 	 * Forget the cached provider list so the next read sees keys saved by another connection.
-	 * `signedIn`: someone signed in, so an open conversation is built again at its next message.
+	 * `signedIn`: someone may have signed in, so an open conversation is built again at its next
+	 * message.
 	 */
 	refreshProviders(signedIn?: boolean): Promise<{ refreshed: true }>
 	testProvider(provider: string): Promise<{
@@ -1128,11 +1129,16 @@ export interface CliAcpRuntime {
 	retryPluginMcpServer?(cwd: string, name: string): void
 	/** A tool server of the person's own configuration that failed at start: connect it again before the next turn. */
 	retryMcpServer?(cwd: string, name: string, spec: McpServerSpec): void
+	/**
+	 * Turns a loaded plugin on or off in this conversation. `save` keeps the choice for later
+	 * conversations too; without it, as every app before this one asks, nothing is saved.
+	 */
 	setPluginEnabled(
 		sessionId: string,
 		name: string,
 		enabled: boolean,
 		cwd?: string,
+		save?: boolean,
 	): Promise<PluginInventoryView>
 	models(
 		provider: string,
@@ -1694,6 +1700,9 @@ export function createCliAcpRuntime(
 	) =>
 		autoAvailable(config, pal) &&
 		((sessionId ? autoChoices.get(sessionId) : undefined) ?? config.model === 'auto')
+	// A switch that was not asked to be saved stays with its conversation, also when the
+	// conversation is built again.
+	const pluginOverrides = new Map<string, Map<string, boolean>>()
 	const selecting = new Set<string>()
 	/**
 	 * The approval settings of a paused turn, kept across a model change: choosing another model closes
@@ -2702,6 +2711,13 @@ export function createCliAcpRuntime(
 					throw new Error(failure)
 				}
 				mcpFailures.delete(mcpKey(cwd))
+				for (const [name, enabled] of pluginOverrides.get(sessionId) ?? []) {
+					// One no longer installed has nothing left to turn on or off.
+					if (!candidate.plugins?.list().some((plugin) => plugin.name === name)) continue
+					await candidate.plugins.setEnabled(name, enabled)
+					signal.throwIfAborted()
+					if (closed) throw new Error('The connection closed while restoring plugin choices.')
+				}
 				const record: AcpRuntimeRecord = {
 					cwd,
 					workspace,
@@ -5248,7 +5264,7 @@ export function createCliAcpRuntime(
 				if (mcpKey(record.cwd) === key) record.session.syncPluginServers?.()
 			}
 		},
-		setPluginEnabled: async (sessionId, name, enabled, cwd) => {
+		setPluginEnabled: async (sessionId, name, enabled, cwd, save) => {
 			if (
 				!isEntityId(sessionId, 'session') ||
 				typeof name !== 'string' ||
@@ -5282,9 +5298,15 @@ export function createCliAcpRuntime(
 			try {
 				await plugins.setEnabled(name, enabled)
 				if (closed) throw new Error('The connection is closed.')
-				// The switch has one meaning, the saved one: what it shows is what the next conversation,
-				// this one after a restart and the Plugins page read.
-				if (loaded()?.startupEnabled !== enabled) {
+				let overrides = pluginOverrides.get(sessionId)
+				if (!overrides) {
+					overrides = new Map()
+					pluginOverrides.set(sessionId, overrides)
+				}
+				// A saved switch is what the next conversation, this one after a restart and the Plugins
+				// page read.
+				if (!save) overrides.set(name, enabled)
+				else if (loaded()?.startupEnabled !== enabled) {
 					try {
 						await plugins.rememberState(name)
 					} catch (error) {
@@ -5296,6 +5318,8 @@ export function createCliAcpRuntime(
 						)
 					}
 				}
+				// Saved: the saved value decides from here on.
+				if (save) overrides.delete(name)
 				if (enabled) {
 					const { config } = deps.resolveProjectContext(bootstrapCtx, record.cwd)
 					const files = await readPluginFileSources({
@@ -5769,6 +5793,7 @@ export function createCliAcpRuntime(
 			for (const id of liveScreens.keys()) clearLiveScreen(id)
 			for (const inbox of liveInputs.values()) inbox.close()
 			liveInputs.clear()
+			pluginOverrides.clear()
 			catalogueController.abort(new Error('The connection is closed.'))
 			const owned = [...records.values()]
 			// A name chosen during a reply that never finished is written now, or stays in the file.
