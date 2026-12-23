@@ -298,7 +298,7 @@ export interface SubprocessComputerUseHostForegroundOptions {
 
 export type SubprocessComputerUseHostWindowsOptions = Pick<
 	Win32AdapterOptions,
-	'backend' | 'cuaDriverPath' | 'cacheDir' | 'download' | 'onNotice'
+	'backend' | 'cuaDriverPath' | 'cacheDir' | 'download' | 'onNotice' | 'onProgress'
 >
 
 function screenSignalEnabled(options: SubprocessComputerUseHostOptions): boolean {
@@ -495,7 +495,12 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		})
 	}
 
-	async initialize(): Promise<void> {
+	/**
+	 * `signal` gives the start up: a macOS build or launch is ended, nothing further is started, and
+	 * the call rejects. {@link dispose} then lets go of what was made.
+	 */
+	async initialize({ signal }: { readonly signal?: AbortSignal } = {}): Promise<void> {
+		signal?.throwIfAborted()
 		if (this.adapter) {
 			await this.prepareOcr(this.adapter)
 			this.announceBackend(this.adapter)
@@ -544,6 +549,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					...(this.options.platform !== undefined ? { platform: this.options.platform } : {}),
 					...(this.options.a11y === false ? { enabled: false } : {}),
 					...(this.options.windows?.onNotice ? { onNotice: this.options.windows.onNotice } : {}),
+					...(this.options.windows?.onProgress
+						? { onProgress: this.options.windows.onProgress }
+						: {}),
+					...(signal ? { signal } : {}),
 				})
 		}
 		const watch = {
@@ -581,6 +590,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				if (this.options.atspi || (await atspiAvailable())) atspi = surface
 			}
 		}
+		signal?.throwIfAborted()
 		const adapter = await loadAdapter(
 			displayServer,
 			this.options,
@@ -600,9 +610,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		// same error asks again. One cheap read here turns that into "computer
 		// use is unavailable on this device" before any tool is mounted.
 		try {
+			signal?.throwIfAborted()
 			await adapter.getDisplayGeometry()
 		} catch (error) {
 			await adapter.dispose?.().catch(() => undefined)
+			signal?.throwIfAborted()
 			const reason = error instanceof Error ? error.message : String(error)
 			const fallback = adapter.fallbackReason
 				? ` (cua-driver was not used: ${adapter.fallbackReason})`

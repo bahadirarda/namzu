@@ -29,6 +29,7 @@ export {
 	liveTextWindowShape,
 } from './live-input.js'
 export { detectDisplayServer } from './detect/index.js'
+export { planComputerUseHost, type PlanComputerUseHostOptions } from './plan.js'
 export {
 	ComputerUseOutcomeUnknownError,
 	ComputerUseLockedError,

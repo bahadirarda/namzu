@@ -2297,6 +2297,10 @@ export interface MacA11yFactoryOptions {
 	/** Default true. `false` starts nothing, whatever the environment says. */
 	readonly enabled?: boolean
 	readonly onNotice?: (notice: string) => void
+	/** Takes what is only true while a build runs; {@link onNotice} takes it when absent. */
+	readonly onProgress?: (notice: string) => void
+	/** The signal of the start this handle belongs to: it ends a build or a wait for the helper. */
+	readonly signal?: AbortSignal
 	/** For tests: a helper that is not the real one. */
 	readonly spawnHelper?: () => A11yProcess
 	/** By default the signed app for this Namzu home. */
@@ -2331,6 +2335,8 @@ export function createMacA11yHost(options: MacA11yFactoryOptions = {}): MacA11yH
 		building ??= (options.ensure ?? ensureMacHelper)({
 			env,
 			...(options.onNotice ? { onNotice: options.onNotice } : {}),
+			...(options.onProgress ? { onProgress: options.onProgress } : {}),
+			...(options.signal ? { signal: options.signal } : {}),
 		}).then(
 			(p) => {
 				paths = p
@@ -2351,7 +2357,11 @@ export function createMacA11yHost(options: MacA11yFactoryOptions = {}): MacA11yH
 			(() =>
 				socketProcess(async () => {
 					const p = paths ?? (await ensure())
-					return connectMacHelper({ paths: p, env })
+					return connectMacHelper({
+						paths: p,
+						env,
+						...(options.signal ? { signal: options.signal } : {}),
+					})
 				})),
 	})
 	return {

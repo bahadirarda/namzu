@@ -48,6 +48,8 @@ export interface Win32AdapterOptions {
 	readonly download?: boolean
 	/** Told once, in plain words, before the pinned build is downloaded. */
 	readonly onNotice?: (notice: string) => void
+	/** Takes what is only true while a download runs; {@link onNotice} takes it when absent. */
+	readonly onProgress?: (notice: string) => void
 	/**
 	 * The path of the native helper, `namzu-native.exe`. Default: the
 	 * `NAMZU_NATIVE_HELPER` variable. Set, the helper is the per-action path and
@@ -146,6 +148,7 @@ export class Win32Adapter {
 		const ladder = options.foreground
 		const guard = (adapter: Adapter): Adapter =>
 			ladder ? guardForeground(adapter, ladder) : adapter
+		const progress = options.onProgress ?? options.onNotice
 		const named = resolveNativeHelper(options.helper, env)
 		// Nothing named, on Windows itself (not WSL, whose helper needs the Windows side): the
 		// signed pinned helper, downloaded once. Without one the path stays PowerShell.
@@ -158,7 +161,7 @@ export class Win32Adapter {
 				if (platform === 'win32' && !isWsl(env, platform, probes)) {
 					const managedOptions: ResolveNativeHelperOptions = {
 						env,
-						...(options.onNotice ? { onDownload: options.onNotice } : {}),
+						...(progress ? { onDownload: progress } : {}),
 						...(options.download === false ? { download: false } : {}),
 					}
 					const found = await (options.resolveManagedHelper ?? resolveManagedNativeHelper)(
@@ -215,7 +218,7 @@ export class Win32Adapter {
 					: {}),
 				...(options.cacheDir !== undefined ? { cacheDir: options.cacheDir } : {}),
 				...(options.download !== undefined ? { download: options.download } : {}),
-				...(options.onNotice ? { onDownload: options.onNotice } : {}),
+				...(progress ? { onDownload: progress } : {}),
 			}
 			const resolved = await (options.resolve ?? resolveCuaDriver)(resolveOptions)
 			const wsl = isWsl(env, platform, probes)
