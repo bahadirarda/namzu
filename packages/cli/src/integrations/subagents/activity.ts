@@ -6,7 +6,7 @@ import {
 	isTerminalAgentTaskState,
 	plainTaskReceipt,
 } from '@namzu/sdk'
-import { plainChildFailure } from './failure-words.js'
+import { pausedCause, plainChildFailure } from './failure-words.js'
 import { stepTaskOnly } from './workflow-assignment.js'
 
 const MAX_RETAINED_AGENTS = 80
@@ -172,6 +172,11 @@ export interface SubagentActivity {
 	readonly interrupted?: true
 	/** There is no connection, and the running agent is waiting for one. Gone with its next event. */
 	readonly waiting?: 'connection'
+	/**
+	 * Why its turn paused, in a few words. The row is failed, since it needs
+	 * someone, but the agent kept what it did and can be continued.
+	 */
+	readonly paused?: string
 	readonly prompt: string
 	/** Direct tool batch that launched this concurrent sibling cohort. */
 	readonly batchId: string
@@ -404,6 +409,7 @@ interface MutableActivity {
 	/** Its turn was cut short, and it stays on its team: a later message resumes it. */
 	interrupted?: true
 	waiting?: 'connection'
+	paused?: string
 	/** The message the agent's latest request writes into: a restart drops what it had written. */
 	messageId?: string
 	prompt: string
@@ -601,9 +607,11 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 				owned.completedAt = handle.completedAt ?? Date.now()
 				owned.queued = 0
 				owned.latestActivity =
-					handle.result?.stopReason && handle.result.stopReason !== 'end_turn'
-						? `Stopped · ${handle.result.stopReason}`
-						: terminalLabel(owned.status)
+					handle.result?.stopReason === 'paused'
+						? 'Paused'
+						: handle.result?.stopReason && handle.result.stopReason !== 'end_turn'
+							? `Stopped · ${handle.result.stopReason}`
+							: terminalLabel(owned.status)
 				if (owned.rows.length === 0) {
 					pushRow(owned, {
 						id: `${owned.viewId}:unavailable`,
@@ -863,6 +871,9 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 			...(record.stoppedBy ? { stoppedBy: record.stoppedBy } : {}),
 			...(record.interrupted ? { interrupted: true as const } : {}),
 			...(record.waiting && !isTerminal(record.status) ? { waiting: record.waiting } : {}),
+			...(record.paused !== undefined && record.status === 'failed'
+				? { paused: record.paused }
+				: {}),
 			prompt: record.prompt,
 			batchId: record.batchId,
 			...(record.toolUseId ? { toolUseId: record.toolUseId } : {}),
@@ -1145,6 +1156,7 @@ function projectEvent(record: MutableActivity, event: SessionEvent): void {
 			}
 			// A new turn is a new life: an earlier cut-short turn must not hide how this one ends.
 			delete record.interrupted
+			delete record.paused
 			return
 		case 'token_usage_updated':
 			// `usage` is cumulative spend across the turn; `contextTokens` beside
@@ -1278,7 +1290,13 @@ function projectEvent(record: MutableActivity, event: SessionEvent): void {
 					? 'completed'
 					: 'failed'
 			record.completedAt = Date.now()
-			record.latestActivity = terminalLabel(record.status)
+			record.latestActivity =
+				event.result.stopReason === 'paused' ? 'Paused' : terminalLabel(record.status)
+			return
+		case 'turn_paused':
+			record.paused = pausedCause({ ...event, kind: 'paused' })
+			record.latestActivity = 'Paused'
+			pushFailure(record, `${record.viewId}:turn-paused`, `Paused: ${record.paused}`)
 			return
 		case 'agent_failed':
 			record.status = 'failed'

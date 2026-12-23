@@ -67,6 +67,24 @@ import {
 } from './child-session.js'
 
 /**
+ * A child turn that paused on a failure keeps its log's one turn open, so the
+ * message that would continue the child is refused. It is closed here and its
+ * messages stay. A turn parked on a decision, or paused by a handoff or a
+ * policy, records no failure and is left for its answer.
+ */
+async function closeTurnPausedOnFailure(log: SessionLog, sessionId: SessionId): Promise<void> {
+	const open = await log.activeTurn()
+	if (open?.state !== 'paused') return
+	let onFailure = false
+	for await (const { record } of log.read({ mode: 'tolerant' })) {
+		if (record.type === 'turn_paused' && record.turnId === open.turnId)
+			onFailure = record.failure !== undefined
+	}
+	if (!onFailure) return
+	await abandonTurn(sessionId, open.turnId, 'Paused on a failure, then continued.', { log })
+}
+
+/**
  * Dependencies threaded into {@link AgentManager}. Phase 6 promoted the
  * SubSession + Session + WorkspaceRef triple to mandatory spawn primitives —
  * these collaborators replace the old `Object.assign({sourceAgentId,
@@ -1915,6 +1933,7 @@ export class AgentManager {
 				return refuse('foreign')
 			break
 		}
+		await closeTurnPausedOnFailure(log, id)
 		// A turn the dead or interrupting host left open would refuse the next one.
 		// The host vouches that nothing stopped this child, so it is closed here.
 		if (options.interrupted) {
@@ -2088,6 +2107,7 @@ export class AgentManager {
 		const edges = await store.getChildren(options.parentSessionId, context.tenantId)
 		if (!edges.some((edge) => edge.id === origin.subSessionId && edge.childSessionId === id))
 			throw new Error('Child conversation origin is no longer attached to this parent')
+		await closeTurnPausedOnFailure(conversation.log, id)
 		const edge = await store.createSubSession(
 			{
 				parentSessionId: options.parentSessionId,

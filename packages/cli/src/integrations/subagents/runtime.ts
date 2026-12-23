@@ -1861,7 +1861,10 @@ export async function createSubagentRuntime(
 								{
 									...handle,
 									taskId: publicTaskId(handle.taskId) as TaskId,
-									...(ended === 'failed' ? { state: 'failed' as const } : {}),
+									// A paused one is told as paused, not as a failed task.
+									...(ended === 'failed' && handle.result?.stopReason !== 'paused'
+										? { state: 'failed' as const }
+										: {}),
 								},
 							],
 							{ titleOf: () => shown?.description },
@@ -3311,7 +3314,7 @@ export async function createSubagentRuntime(
 					state: 'error',
 					tokens,
 					toolCalls,
-					error: `The agent ended as ${status}${turn?.lastError ? `: ${turn.lastError}` : '.'}`,
+					error: `${status === 'paused' ? 'The agent paused before it finished' : `The agent ended as ${status}`}${turn?.lastError ? `: ${turn.lastError}` : '.'}`,
 					...(turn?.outcome ? { outcome: turn.outcome } : {}),
 				}
 			}
@@ -6418,6 +6421,8 @@ async function runBlockingAgentTask(
 
 function agentTaskOutcome(task: TaskHandle): string {
 	const result = task.result
+	// Read before the status: a paused turn's status still says `running`.
+	if (task.state === 'completed' && result?.stopReason === 'paused') return 'paused'
 	if (result?.status && result.status !== 'completed') return result.status
 	if (task.state === 'completed' && result?.stopReason && result.stopReason !== 'end_turn')
 		return 'incomplete'
@@ -6462,6 +6467,7 @@ export function completedAgentResult(
 	const turn = completed.result
 	const status = agentTaskOutcome(completed)
 	const succeeded = status === 'completed'
+	const paused = status === 'paused'
 	const value = turn?.structuredOutput ?? turn?.result
 	let resultText =
 		typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value)
@@ -6478,8 +6484,14 @@ export function completedAgentResult(
 			)?.content
 		if (typeof partial === 'string') resultText = partial
 	}
-	const stopNote =
-		turn?.stopReason && turn.stopReason !== 'end_turn'
+	// An agent in a checkout of its own has no conversation that can be taken up again.
+	const stopNote = paused
+		? `The agent is paused, not finished: what it did is kept and its result is partial. ${
+				completed.workspace
+					? 'It worked in a checkout of its own and cannot be continued.'
+					: `send_message to ${shownTaskId} continues it from there; do not start a new agent for the same work.`
+			}\n\n`
+		: turn?.stopReason && turn.stopReason !== 'end_turn'
 			? `Sub-agent turn ended with stop reason "${turn.stopReason}". Output may be partial; this does not establish task completion.\n\n`
 			: ''
 	// ToolResult.data is host metadata, not necessarily model-visible content.
@@ -6506,7 +6518,7 @@ export function completedAgentResult(
 			(succeeded
 				? '(sub-agent returned no text)'
 				: turn?.lastError
-					? `(sub-agent failed before it answered: ${plainChildFailure(turn.lastError)})`
+					? `(sub-agent ${paused ? 'paused' : 'failed'} before it answered: ${plainChildFailure(turn.lastError)})`
 					: '(sub-agent failed before it answered)'),
 	)
 	// The kernel's own record of the child's turn, written outside the child's

@@ -929,7 +929,11 @@ function waitsForNetwork(agents: readonly SubagentActivity[]): boolean {
 /** The row's right-hand block: the live label (when there is one), the clock and the spend. */
 function railStatusBlock(agent: SubagentActivity, now: number, narrow: boolean): string {
 	// Said on a narrow screen too: it is why nothing moves.
-	const label = agent.waiting ? WAITING_WORDS : railLiveLabel(agent, narrow)
+	const label = agent.waiting
+		? WAITING_WORDS
+		: agent.paused !== undefined
+			? 'paused'
+			: railLiveLabel(agent, narrow)
 	const status = railStatusText(agent, now)
 	return label ? `${label} · ${status}` : status
 }
@@ -1713,7 +1717,7 @@ export function agentDetailMeta(agent: SubagentActivity, columns: number, cells?
 				: []),
 			...(withUsage ? usagePart(agent, columns >= WIDE_USAGE_COLUMNS) : []),
 			...(agent.waiting ? [WAITING_WORDS] : []),
-			...(agent.status === 'failed' ? ['failed'] : []),
+			...(agent.status === 'failed' ? [agent.paused !== undefined ? 'paused' : 'failed'] : []),
 			...(agent.status === 'cancelled'
 				? [agent.workflowRunId !== undefined ? 'skipped' : 'stopped']
 				: []),
@@ -2441,7 +2445,11 @@ export function AgentTranscript({
 						color={agent.waiting ? theme.status.warn : statusColor(agent.status)}
 						wrap="truncate-end"
 					>
-						{agent.waiting ? WAITING_FOR_NETWORK : statusLabel(agent.status)}
+						{agent.waiting
+							? WAITING_FOR_NETWORK
+							: agent.paused !== undefined
+								? 'Paused'
+									: statusLabel(agent.status)}
 						{terminalColumns >= 40 ? ` · ${elapsed}` : ''}
 					</Text>
 				</Box>

@@ -98,7 +98,9 @@ export function createSavedAgentHistory(scope: SavedChildScope): SavedAgentHisto
 		if (!isEntityId(childSessionId, 'session'))
 			throw new Error('A saved agent is named by its session UUID.')
 		const child = (await readSavedChildren(scope, Number.MAX_SAFE_INTEGER)).find(
-			(candidate) => candidate.sessionId === childSessionId,
+			// Or by the id of the task that started it, which is what the conversation's own messages name.
+			(candidate) =>
+				candidate.sessionId === childSessionId || candidate.toolCallId === childSessionId,
 		)
 		if (!child) throw new Error(`No saved agent ${childSessionId} in this conversation.`)
 		return child

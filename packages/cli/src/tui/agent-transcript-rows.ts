@@ -311,7 +311,7 @@ export function failureReason(agent: SubagentActivity): string {
 		.find(
 			(item) =>
 				item.kind === 'system' &&
-				/:(failure|agent-failed|turn-failed)$/u.test(item.id) &&
+				/:(failure|agent-failed|turn-failed|turn-paused)$/u.test(item.id) &&
 				item.text.trim().length > 0,
 		)
 	if (row) return oneLine(row.text)
@@ -344,10 +344,12 @@ export function agentNotice(
 		}
 	}
 	const reason = failureReason(agent)
+	const ended = agent.paused !== undefined ? 'paused' : 'failed'
 	// A failure carries no duration: the line says what went wrong, not how long it took.
 	if (previousFailure !== undefined && previousFailure === reason)
-		return { content: `Agent "${label}" failed again`, tone: 'error' }
-	return { content: `Agent "${label}" failed: ${reason}`, tone: 'error' }
+		return { content: `Agent "${label}" ${ended} again`, tone: 'error' }
+	// A pause is red too: the agent goes on only when somebody asks it to.
+	return { content: `Agent "${label}" ${ended}: ${agent.paused ?? reason}`, tone: 'error' }
 }
 
 /**

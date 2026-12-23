@@ -96,6 +96,7 @@ export function projectRunAgents(
 			...(agent.status === 'failed' && (agent.error ?? child?.error)
 				? { error: (agent.error ?? child?.error) as string }
 				: {}),
+			...(agent.status === 'failed' && child?.paused !== undefined ? { paused: child.paused } : {}),
 			transcript: child?.transcript ?? [],
 			workflowRunId: run.runId,
 			workflowAgentIndex: agent.index,
