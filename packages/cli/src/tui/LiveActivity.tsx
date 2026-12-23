@@ -221,7 +221,9 @@ export function LiveActivity({
 	const now = Date.now()
 	const elapsedMs = now - (startedAtRef.current ?? now) - pausedRef.current.total
 	const running = Math.max(runningCount ?? 0, activeTools.length)
-	const offline = waitNotice?.offline === true
+	// Offline while the countdown runs; once the try is under way, only retrying.
+	const offline = waitNotice?.offline === true && now < (waitNotice.retryAt ?? 0)
+	const said = waitNotice?.offline && !offline ? waitNotice.trying : waitNotice?.what
 	const label = workingWord({
 		activityLabel,
 		waitingFor,
@@ -292,7 +294,7 @@ export function LiveActivity({
 								: theme.status.error
 					}
 				>
-					● {terminalDisplayText(waitNotice.what)}
+					● {terminalDisplayText(said ?? waitNotice.what)}
 				</Text>
 				{waitNotice.retryAt === undefined ? null : (
 					<Text color={theme.text.muted}> · {describeProviderWaitClock(waitNotice, now)}</Text>

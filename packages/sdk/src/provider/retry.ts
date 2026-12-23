@@ -18,11 +18,12 @@ export interface ProviderConnectionWait {
 	/** The longest wait between two tries: how late a returned connection is noticed. */
 	readonly maxDelayMs: number
 	/**
-	 * The most time spent waiting in all, over every request the wrapper serves.
-	 * Past it the failure is retried and counted like any other. Absent: no limit,
-	 * and only the caller's abort signal ends the wait.
+	 * The time that may still be spent waiting. Each wait is taken from it before
+	 * it begins, so every turn and agent handed the same object shares it. With
+	 * nothing left the failure is retried and counted like any other. Absent: no
+	 * limit, and only the caller's abort signal ends the wait.
 	 */
-	readonly maxElapsedMs?: number
+	readonly allowance?: { remainingMs: number }
 }
 
 /**
@@ -242,7 +243,6 @@ export function withProviderRetry(
 	if (config.maxRetries <= 0) return provider
 
 	const overloadLimit = config.overloadedFallOverAfter ?? 0
-	let waitedForConnectionMs = 0
 
 	async function* chatStream(params: ChatCompletionParams): AsyncIterable<StreamChunk> {
 		let overloadedInARow = 0
@@ -310,8 +310,8 @@ export function withProviderRetry(
 				// to retry is now decided the same way for both, by the
 				// classification's own `retryable`.
 				const classified = classifyProviderError(err, provider.id)
-				const left =
-					(connectionWait?.maxElapsedMs ?? Number.POSITIVE_INFINITY) - waitedForConnectionMs
+				const allowance = connectionWait?.allowance
+				const left = allowance?.remainingMs ?? Number.POSITIVE_INFINITY
 
 				// Nothing left this computer, so nothing can be done twice and
 				// nothing is wrong with the request: wait for the connection.
@@ -340,7 +340,7 @@ export function withProviderRetry(
 						})
 					}
 					waits++
-					waitedForConnectionMs += delay
+					if (allowance) allowance.remainingMs -= delay
 					yield {
 						id: '',
 						delta: {},

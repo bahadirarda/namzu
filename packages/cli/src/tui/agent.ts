@@ -61,6 +61,7 @@ import {
 	rememberLimitsSource,
 } from '../integrations/limits/sources.js'
 import { changeDetectorFor } from '../integrations/outcome/change-detector.js'
+import { heldCodexAccountCredential } from '../integrations/providers/codex-account.js'
 import { createCurrentCredentialReader } from '../integrations/providers/current-credential.js'
 import {
 	endpointDriverConfig,
@@ -1772,7 +1773,8 @@ export interface ResumePausedParams {
 	readonly extraSystem?: string
 	/**
 	 * How the resumed turn retries a failed model call: the caller's own policy,
-	 * as its new turns use. Absent: the engine's default, a few quick tries.
+	 * as its new turns use. Absent: the counted tries of a new reply whose output
+	 * cannot be taken back.
 	 */
 	readonly retry?: Partial<ProviderRetryConfig>
 }
@@ -4285,13 +4287,23 @@ export async function createAgentSession(
 		try {
 			resolved = await accountsHandle.registry.resolve(found.id, AbortSignal.timeout(30_000))
 		} catch (err) {
-			return refuse(
-				err instanceof AccountCredentialWithdrawnError
-					? `${found.label} needs to be signed in again. Choose it in /auth to add it once more, or pick another account.`
-					: explainFailure(err, `Namzu could not use the account ${found.label}.`),
-				'environment',
-				describeError(err),
-			)
+			// A renewal that got no answer does not keep the session from opening, as with the
+			// usual sign-in: the account stays this one, and its requests wait for the renewal.
+			const held =
+				found.source.kind === 'codex-home' &&
+				(isUnansweredRenewal(err) || (err as Error | null)?.name === 'TimeoutError')
+					? heldCodexAccountCredential(found.source.dir)
+					: undefined
+			if (!held) {
+				return refuse(
+					err instanceof AccountCredentialWithdrawnError
+						? `${found.label} needs to be signed in again. Choose it in /auth to add it once more, or pick another account.`
+						: explainFailure(err, `Namzu could not use the account ${found.label}.`),
+					'environment',
+					describeError(err),
+				)
+			}
+			resolved = held
 		}
 		boundAccount = found
 		detected = [
@@ -4704,7 +4716,7 @@ export async function createAgentSession(
 		const found = findDetected(detected, providerId as ProviderId)
 		// A Microsoft sign-in talks to the service itself; only its proxy is local.
 		if (found?.m365?.mode === 'sign-in') return retry
-		if (!localEndpoint(providerId, found?.customEndpoint?.baseUrl ?? found?.baseUrl)) return retry
+		if (!localEndpoint(providerId, requestBaseUrl(providerId, found))) return retry
 		const { connectionWait: _local, ...counted } = retry
 		return counted
 	}
@@ -6698,7 +6710,7 @@ export async function createAgentSession(
 				if (resolution.kind === 'rejected')
 					throw new Error(`${resolution.reason} ${JSON.stringify(resolution.choices ?? [])}`)
 				const selection = resolution.selection
-				const credential = await currentCredentialFor(selection.id, signal)
+				const credential = await startingCredentialFor(selection.id, signal)
 				await ensureRegistered(selection.id)
 				const selectedProvider = constructProvider(selection.id, credential, selection.model, {
 					sessionId: scope.sessionId,
@@ -8613,7 +8625,8 @@ export async function createAgentSession(
 			const turnTaskStore = selectTaskStore(turnScope)
 			try {
 				return await resumeSession({
-					...(retry ? { retry: retryFor(pinned?.provider ?? primary.id, retry) } : {}),
+					// As a new reply of this session does, where the caller named no policy.
+					retry: retryFor(pinned?.provider ?? primary.id, retry ?? terminalProviderRetry(false)),
 					provider: route?.provider ?? providerForSession(entry.sessionId),
 					fallbackProviders: route
 						? []
@@ -9365,8 +9378,10 @@ export async function createAgentSession(
 							),
 						recoverUnfinished: async () => {
 							if (options.ephemeral) return []
+							// Read once: the screen may move to another conversation while this looks.
+							const sessionId = scope.sessionId
 							const runs = await recoverUnfinishedWorkflows({
-								runsDirectory: join(paths.sessionDir({ sessionId: scope.sessionId }), 'runs'),
+								runsDirectory: join(paths.sessionDir({ sessionId }), 'runs'),
 								liveRunIds: new Set(host.registry.list().map((view) => view.runId)),
 								...(workflowJournalKey(paths.home) !== undefined
 									? { key: workflowJournalKey(paths.home) as string }
@@ -9379,7 +9394,7 @@ export async function createAgentSession(
 								...(await findCutAgents({
 									index: conversationIndex,
 									paths,
-									session: { sessionId: scope.sessionId },
+									session: { sessionId },
 									log: cliLogger(),
 								})),
 							]
@@ -11540,6 +11555,14 @@ function limitsKindOf(id: ProviderId, det: DetectedProvider | null): LimitsKind 
 	return 'key'
 }
 
+/** Where requests to `id` really go; undefined for the provider's own default address. */
+function requestBaseUrl(id: string, det: DetectedProvider | null): string | undefined {
+	if (det?.customEndpoint) return det.customEndpoint.baseUrl
+	// `ANTHROPIC_BASE_URL`, where it is used, wins over what discovery found.
+	if (id === 'anthropic') return resolveAnthropicEndpoint().endpoint?.baseURL ?? det?.baseUrl
+	return det?.baseUrl
+}
+
 /**
  * The silence a driver allows inside one read, where its own default is shorter
  * than the turn's five-minute limit: a slow model is not cut early, and the
@@ -11581,7 +11604,7 @@ function constructBareProvider(
 				})
 				return provider
 			}
-			const baseURL = endpoint?.baseURL ?? det?.baseUrl
+			const baseURL = requestBaseUrl(id, det)
 			const make = (token: string): LLMProvider => {
 				const isOAuth = token.length > 0 && isAnthropicOAuthToken(token)
 				return ProviderRegistry.create({

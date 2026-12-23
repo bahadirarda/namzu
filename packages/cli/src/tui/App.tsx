@@ -3198,10 +3198,13 @@ function AppBody({
 	const announceUnfinishedRuns = useCallback((): void => {
 		const source = session?.workflows
 		if (!source) return
+		const asked = scopeRef.current?.sessionId
 		void source
 			.recoverUnfinished()
 			.then((notices) => {
 				if (previousSessionRef.current !== session || appLifetime.signal.aborted) return
+				// Looked up for a conversation that has been left: it is asked again on return.
+				if (scopeRef.current?.sessionId !== asked) return
 				for (const notice of notices) {
 					const key = `${ORPHAN_NOTICE_PREFIX}${notice.runIds.join(',')}`
 					// Already waiting for the model: not named to the person twice.
@@ -4413,6 +4416,10 @@ function AppBody({
 		wakeLedgerRef.current.clearDirectChild()
 		session?.subagents?.reset()
 		session?.workflows?.reset()
+		// News not yet told belongs to the conversation left, never to the next one. Runs and
+		// agents cut short are found again when it is opened.
+		wakeLedgerRef.current.resetWorkflows()
+		wakeLedgerRef.current.resetChildMessages()
 		setAgentSurface(null)
 		// The monitor clears its own commentary on reset; this drops the copy
 		// already on screen in the same pass as the rows, so the band cannot

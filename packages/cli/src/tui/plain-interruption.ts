@@ -530,6 +530,8 @@ export interface ProviderWaitNotice {
 	readonly maxRetries?: number
 	/** There is no connection: the row is in the waiting colour and counts no attempts. */
 	readonly offline?: true
+	/** With {@link offline}: what the row says once the next try has begun. */
+	readonly trying?: string
 }
 
 export function describeProviderWait(
@@ -557,6 +559,9 @@ export function describeProviderWait(
 			what: `Cannot reach ${service}${localAt ? ` at ${localAt}` : ''}`,
 			retryAt: now + event.delayMs,
 			offline: true,
+			// A try under way may have reached the service already, which only its answer
+			// would say: the row no longer claims that it cannot be reached.
+			trying: `Trying ${service} again`,
 		}
 	}
 	const limited = event.code === 'rate_limit' || event.status === 429
@@ -587,8 +592,7 @@ export function describeProviderWaitClock(notice: ProviderWaitNotice, now: numbe
 	if (notice.retryAt === undefined) return ''
 	const left = Math.max(0, Math.ceil((notice.retryAt - now) / 1000)) * 1000
 	if (notice.offline) {
-		const next = left === 0 ? 'trying again' : `next try in ${formatSpan(left)}`
-		return `${next} · esc to stop`
+		return left === 0 ? 'esc to stop' : `next try in ${formatSpan(left)} · esc to stop`
 	}
 	const attempt = `attempt ${notice.attempt}/${notice.maxRetries}`
 	return left === 0 ? `Trying again · ${attempt}` : `Retrying in ${formatSpan(left)} · ${attempt}`

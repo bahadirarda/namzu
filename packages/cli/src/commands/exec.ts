@@ -567,19 +567,14 @@ async function execPrint(
 			? headlessBrowser(ctx.config, permissions.rules, sessions?.root)
 			: undefined
 	for (const message of browserRun?.diagnostics ?? []) ctx.formatter.error({ message })
-	// `--wait-for-provider` is one budget: the wait for a connection inside a turn
-	// and the waits between a paused turn and its resume both spend it.
+	// `--wait-for-provider` is one budget for the whole run: the waits for a
+	// connection, of its turns and of its agents, and the waits between a paused
+	// turn and its resume all take from it.
 	const waitBudgetMs = flags.waitForProviderMs ?? ctx.config.limits?.waitForProviderMs ?? 0
-	let waitedMs = 0
+	const allowance = { remainingMs: waitBudgetMs }
+	const networkWait = waitBudgetMs > 0 ? { ...TERMINAL_CONNECTION_WAIT, allowance } : undefined
+	const connectionWait = networkWait ? { connectionWait: networkWait } : {}
 	let waitingForNetwork = false
-	const waitLeft = () =>
-		waitBudgetMs > waitedMs
-			? { ...TERMINAL_CONNECTION_WAIT, maxElapsedMs: waitBudgetMs - waitedMs }
-			: undefined
-	const connectionWait = () => {
-		const wait = waitLeft()
-		return wait ? { connectionWait: wait } : {}
-	}
 	// Once per outage, on stderr: a caller reading the answer is not disturbed.
 	const sayWaiting = (): void => {
 		if (!waitingForNetwork)
@@ -589,8 +584,7 @@ async function execPrint(
 	const buildStartedAt = startupNow()
 	const session = await createAgentSession(prefs, probe.detected, {
 		cwd,
-		// A delegated agent waits too, for at most what is left of the budget when it starts.
-		delegatedConnectionWait: waitLeft,
+		delegatedConnectionWait: () => networkWait,
 		...(structuredOutput ? { structuredOutput } : {}),
 		...(sessions
 			? {
@@ -880,7 +874,6 @@ async function execPrint(
 		let refusalExplanation: string | undefined
 		for await (const event of stream) {
 			if (event.kind === 'provider-wait' && event.waiting) {
-				waitedMs += event.delayMs
 				sayWaiting()
 				continue
 			}
@@ -1077,7 +1070,7 @@ async function execPrint(
 		consume(
 			session.send([...prior, ...shellMessages, firstMessage], {
 				...turnOptions,
-				...connectionWait(),
+				...connectionWait,
 				onTurnRecord: (recorded: boolean) => {
 					turnRecorded = recorded
 					if (recorded) keepUnsentShell()
@@ -1129,6 +1122,7 @@ async function execPrint(
 			break
 		}
 		const asked = retryAfterMs(paused)
+		const waitedMs = waitBudgetMs - allowance.remainingMs
 		const decision = pauseWait({
 			waited: waits,
 			...(asked !== undefined ? { retryAfterMs: asked } : {}),
@@ -1140,6 +1134,8 @@ async function execPrint(
 			break
 		}
 		waits += 1
+		// Taken before the wait, so that an agent still at work cannot take it too.
+		allowance.remainingMs -= decision.delayMs
 		ctx.formatter.info(
 			`provider paused the turn: waiting ${duration(decision.delayMs)}, then resuming from ${paused.checkpointId} (wait ${waits}, ${duration(waitedMs)} of ${duration(waitBudgetMs)} spent)`,
 		)
@@ -1147,7 +1143,6 @@ async function execPrint(
 		// A signal during the wait: the process is on its way out, and the
 		// turn keeps its checkpoint for whoever resumes it next.
 		if (stopped) break
-		waitedMs += decision.delayMs
 		phase = 'running'
 		if (paused.providerError?.replayRisk === 'shown_text') cutFrom = openReply?.start
 		holdToToolServers()
@@ -1156,7 +1151,7 @@ async function execPrint(
 				turnId: paused.turnId,
 				checkpointId: paused.checkpointId,
 				signal: turnAbort.signal,
-				retry: { ...TERMINAL_PROVIDER_RETRY, ...connectionWait() },
+				retry: { ...TERMINAL_PROVIDER_RETRY, ...connectionWait },
 			}),
 		)
 		afterPhase()
@@ -1219,7 +1214,7 @@ async function execPrint(
 				],
 				{
 					...turnOptions,
-					...connectionWait(),
+					...connectionWait,
 					...(spendLimitUsd > 0
 						? { limits: { costLimitUsd: spendLimitUsd - closedTurnsUsd } }
 						: {}),

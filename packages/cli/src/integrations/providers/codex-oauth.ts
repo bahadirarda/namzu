@@ -177,8 +177,14 @@ async function refreshResponseBody(
 ): Promise<Record<string, unknown> | null> {
 	try {
 		return asRecord(await withSignal(response.json(), limit))
-	} catch {
-		return null
+	} catch (error) {
+		// Text that is not JSON arrived whole. Anything else cut the answer off,
+		// so nothing has been said about the sign-in.
+		if (error instanceof SyntaxError) return null
+		throw new SignInRenewalError(CHATGPT_NOT_RENEWED, {
+			cause: error,
+			unanswered: true,
+		})
 	}
 }
 
