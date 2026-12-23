@@ -109,6 +109,7 @@ export function fitRetainedImages(
 		if (message.role === 'tool' && typeof message.content !== 'string') {
 			return {
 				...message,
+				contentShed: true,
 				content: message.content.map((block, itemIndex): ToolResultBlock => {
 					const marker = blocks.get(itemIndex)
 					return marker ? { type: 'text', text: marker } : block
@@ -121,6 +122,7 @@ export function fitRetainedImages(
 			const markers = attachments?.flatMap((_, itemIndex) => blocks.get(itemIndex) ?? []) ?? []
 			return {
 				...rest,
+				contentShed: true,
 				content: [message.content, ...markers].filter(Boolean).join('\n'),
 				...(kept.length > 0 ? { attachments: kept } : {}),
 			}

@@ -31,9 +31,20 @@ export interface ReminderContext {
  * A source that throws is treated as having nothing to say; a reminder is
  * context, and a fault in one must not end a turn.
  */
-export type ReminderSource = (
+export type ReminderSource = ((
 	context: ReminderContext,
-) => readonly string[] | undefined | Promise<readonly string[] | undefined>
+) => readonly string[] | undefined | Promise<readonly string[] | undefined>) & {
+	/**
+	 * Asked a second time within one request, when a compaction after the first
+	 * call took something out of the conversation or cut it. Return what the
+	 * model must not be without and is no longer in `messages` (the mode it runs
+	 * under, its settings), and nothing that counts requests, such as a nudge.
+	 * Absent: a notice that was cut is sent again with the next request.
+	 */
+	readonly restate?: (
+		context: ReminderContext,
+	) => readonly string[] | undefined | Promise<readonly string[] | undefined>
+}
 
 /** Whether a message is a reminder the kernel appended for a {@link ReminderSource}. */
 export function isReminderMessage(message: Message): boolean {

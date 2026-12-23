@@ -94,16 +94,23 @@ export interface CliReminderOptions {
  * The reminders this terminal feeds a turn: the date and mode notices, plan mode's, hypermode's, then the task nudge.
  * Both read the conversation they are handed, so there is nothing to carry
  * between requests.
+ *
+ * `restate` is the part that stands: what is on, and what holds, said again
+ * when a compaction cut it out of the request being built. A nudge and a
+ * changed-file notice are events, not standing facts, and are not repeated.
  */
 export function createCliReminderSource(options: CliReminderOptions): ReminderSource {
-	return async ({ messages, iteration }) => {
+	const remind = async (
+		{ messages, iteration }: Parameters<ReminderSource>[0],
+		standingOnly: boolean,
+	): Promise<string[]> => {
 		const out: string[] = []
 		if (options.model) out.push(...modelReminders(messages, options.model()))
 		if (options.environment) {
 			out.push(...environmentReminders({ messages, facts: options.environment() }))
 		}
 		if (options.memory) out.push(...memoryIndexReminders({ messages, sections: options.memory() }))
-		if (options.changedFiles)
+		if (options.changedFiles && !standingOnly)
 			out.push(
 				...(await changedFileReminders({
 					...(await options.changedFiles()),
@@ -142,6 +149,7 @@ export function createCliReminderSource(options: CliReminderOptions): ReminderSo
 			const hypermode = options.hypermode()
 			out.push(...hypermodeReminders({ messages, ...hypermode }))
 		}
+		if (standingOnly) return out
 		if (options.tasks) {
 			// Counted before the read: no list is fetched on the many requests that owe no nudge.
 			const nudge = taskNudge(messages, [])
@@ -152,4 +160,7 @@ export function createCliReminderSource(options: CliReminderOptions): ReminderSo
 		if (options.quietStretch) out.push(...options.quietStretch.remind(messages))
 		return out
 	}
+	return Object.assign((context: Parameters<ReminderSource>[0]) => remind(context, false), {
+		restate: (context: Parameters<ReminderSource>[0]) => remind(context, true),
+	})
 }

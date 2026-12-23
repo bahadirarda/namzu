@@ -306,6 +306,14 @@ export interface BaseMessage {
 	 * quietly is worse than a turn that overflows in the open.
 	 */
 	retain?: boolean
+	/**
+	 * The model no longer holds everything this message carried or followed:
+	 * its text was cleared, cut to a preview or shortened, a picture was taken
+	 * out of it, or earlier messages were dropped ahead of it with no summary in
+	 * their place. Set by the kernel where it happens, stored with the message,
+	 * never sent to a model. `historyContentShed` reads it.
+	 */
+	readonly contentShed?: true
 }
 
 export interface SystemMessage extends BaseMessage {

@@ -920,6 +920,10 @@ export class IterationOrchestrator {
 					// edge BEFORE compaction runs (so the refreshed slot is what
 					// compaction preserves). No-op when no provider is configured.
 					await refreshWorkingMemory(this.ctx)
+					// What the reminders were just read against, to see below whether a
+					// compaction took any of it out again.
+					const reminded =
+						!forceFinalize && this.ctx.reminders?.restate ? [...recorder.messages] : undefined
 					// A turn that starts after the prompt cache lapsed installs a summary
 					// written earlier, when one is ready and still valid, before the old
 					// tool results are trimmed.
@@ -1005,6 +1009,13 @@ export class IterationOrchestrator {
 					// Publish context edits before entering a possibly slow provider.
 					yield* this.ctx.drainPending()
 					if (this.stopForCompactionBreaker()) break
+					// After the last compaction check of this step: a standing notice it
+					// cut goes into this request, not only the next one.
+					if (reminded) {
+						const kept = new Set(recorder.messages)
+						if (!reminded.every((message) => kept.has(message)))
+							await this.deliverReminders(iterationNum, true)
+					}
 
 					const stepAllowedTools = step.allowedTools ?? this.ctx.allowedTools
 					const deferredMcpContext = deferredMcpHints?.forNames(stepAllowedTools) ?? ''
@@ -2863,8 +2874,8 @@ export class IterationOrchestrator {
 	 * the history ends in the operator's message or in a finished tool batch.
 	 * A source that throws has nothing to say; it never fails the turn.
 	 */
-	private async deliverReminders(iteration: number): Promise<void> {
-		const source = this.ctx.reminders
+	private async deliverReminders(iteration: number, restating = false): Promise<void> {
+		const source = restating ? this.ctx.reminders?.restate : this.ctx.reminders
 		if (!source) return
 		const { recorder } = this.ctx
 		let texts: readonly string[] | undefined

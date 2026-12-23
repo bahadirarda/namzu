@@ -713,6 +713,8 @@ export interface ToolCallOutcome {
 	 * (`toolsets/manager.ts`) can derive activation from history instead of
 	 * a mutable map.
 	 */
+	/** The model is given less than the tool returned; see `BaseMessage.contentShed`. */
+	contentShed?: true
 	revealedTools?: readonly ToolRevealReceipt[]
 	/**
 	 * Why the call did not simply run, as the executor knows it where it made
@@ -2907,9 +2909,16 @@ export class ToolExecutor {
 		// tuple narrowed to {toolCallId, output} BEFORE the message was built,
 		// so the failure signal and any image block were structurally lost at
 		// the last possible moment.
-		const messages: Message[] = results.map((r) =>
-			createToolMessage(r.content ?? r.output, r.toolCallId, r.isError, r.revealedTools, r.outcome),
-		)
+		const messages: Message[] = results.map((r) => {
+			const message = createToolMessage(
+				r.content ?? r.output,
+				r.toolCallId,
+				r.isError,
+				r.revealedTools,
+				r.outcome,
+			)
+			return r.contentShed ? { ...message, contentShed: true } : message
+		})
 
 		return { messages, results, observations }
 	}
@@ -3043,7 +3052,7 @@ export class ToolExecutor {
 		for (const [i, r] of results.entries()) {
 			const replacement = replacements.get(r.toolCallId)
 			if (replacement === undefined) continue
-			results[i] = { ...r, output: replacement.output }
+			results[i] = { ...r, output: replacement.output, contentShed: true }
 		}
 		this.log.warn("Tool results exceeded the message's combined budget", {
 			[NAMZU.TURN_ID]: this.config.turnId,
@@ -3994,6 +4003,10 @@ export class ToolExecutor {
 						sourceOutput,
 						budgeted,
 					})
+		// Asked before hook notes are added: whether the model's copy, rich or
+		// text, is less than what there was.
+		const contentShed =
+			selectedContent === undefined ? budgeted.truncated : modelContent !== selectedContent
 		// What hooks said about this call rides with its result, in the model's
 		// receipt and the host's alike, framed as a hook's words. Added after
 		// the output budget so a bounded result is never trimmed to make room
@@ -4173,6 +4186,7 @@ export class ToolExecutor {
 				: {}),
 			...(result.launched === true && !effectiveIsError ? { launched: true as const } : {}),
 			...(revealedTools !== undefined ? { revealedTools } : {}),
+			...(contentShed ? { contentShed: true as const } : {}),
 			...(result.facts !== undefined && !postOverride ? { facts: result.facts } : {}),
 			// A call that failed while the turn was being stopped was cut short, not
 			// a tool that failed on its own.
