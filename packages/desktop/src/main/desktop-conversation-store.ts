@@ -77,7 +77,8 @@ const METADATA_FILE = 'desktop-conversations.json'
 /**
  * The projects the metadata file does not hold, with their chats. An older Namzu reads at most 256
  * projects and refuses the whole file beyond that, so a longer list is split: it sees the newest
- * ones, and leaves this file, which it does not know, as it is.
+ * ones, and leaves this file, which it does not know, as it is. Their attached files are split off
+ * too, into a file this one names: an older Namzu refuses a file whose owner it was not given.
  */
 const MORE_FILE = 'desktop-conversations-more.json'
 const MORE_VERSION = 1
@@ -322,6 +323,15 @@ function unreadPals(input: unknown): string[] {
 	if (new Set(ids).size !== ids.length) throw new Error('Duplicate saved unread Pal.')
 	return ids
 }
+function archivedDraft(input: unknown): SavedArchivedDraft {
+	const item = record(input, ARCHIVED_KEYS)
+	return {
+		sessionId: id(item.sessionId),
+		projectId: id(item.projectId),
+		draft: string(item.draft, 50_000, false),
+		...(item.draftSettings === undefined ? {} : { draftSettings: settings(item.draftSettings) }),
+	}
+}
 function archivedDrafts(
 	input: unknown,
 	projectIds: ReadonlySet<string>,
@@ -331,23 +341,14 @@ function archivedDrafts(
 	const drafts = new Map<string, SavedArchivedDraft>()
 	for (const entry of input) {
 		try {
-			const item = record(entry, ARCHIVED_KEYS)
-			const sessionId = id(item.sessionId)
-			const projectId = id(item.projectId)
+			const item = archivedDraft(entry)
 			if (
-				sessionId.startsWith('project:') ||
-				activeIds.has(sessionId) ||
-				!projectIds.has(projectId)
+				item.sessionId.startsWith('project:') ||
+				activeIds.has(item.sessionId) ||
+				!projectIds.has(item.projectId)
 			)
 				continue
-			drafts.set(sessionId, {
-				sessionId,
-				projectId,
-				draft: string(item.draft, 50_000, false),
-				...(item.draftSettings === undefined
-					? {}
-					: { draftSettings: settings(item.draftSettings) }),
-			})
+			drafts.set(item.sessionId, item)
 		} catch {
 			// An unrecognized archived draft does not prevent active drafts from loading.
 		}
@@ -559,13 +560,25 @@ function salvaged<T>(
 	try {
 		return read(entry)
 	} catch {
-		try {
-			const result = read({ ...entry, draftSettings: undefined, providerSelection: undefined })
-			lost.other += 1
-			return result
-		} catch {
-			return undefined
-		}
+		// Left out, not set to undefined: a record refuses a key its kind does not have. One setting
+		// at a time, so the other one stays.
+		const { draftSettings, providerSelection, ...text } = entry
+		const without = [
+			...(draftSettings !== undefined && providerSelection !== undefined
+				? [
+						{ ...text, providerSelection },
+						{ ...text, draftSettings },
+					]
+				: []),
+			text,
+		]
+		for (const candidate of without)
+			try {
+				const result = read(candidate)
+				lost.other += 1
+				return result
+			} catch {}
+		return undefined
 	}
 }
 /**
@@ -629,23 +642,12 @@ function readable(
 		projectDrafts.set(item.ownerId, fitting(item))
 	}
 	const version = value.version as number
-	const archived = version === 1 ? [] : listed(value.archivedDrafts, lost)
-	for (const input of archived)
-		if (
-			!salvaged(
-				known(input, ARCHIVED_KEYS, lost),
-				(entry) => {
-					const item = record(entry, ARCHIVED_KEYS)
-					id(item.sessionId)
-					id(item.projectId)
-					string(item.draft, 50_000, false)
-					if (item.draftSettings !== undefined) settings(item.draftSettings)
-					return true
-				},
-				lost,
-			)
-		)
-			lost.drafts += 1
+	const archived: SavedArchivedDraft[] = []
+	for (const input of version === 1 ? [] : listed(value.archivedDrafts, lost)) {
+		const item = salvaged(known(input, ARCHIVED_KEYS, lost), archivedDraft, lost)
+		if (item) archived.push(item)
+		else lost.drafts += 1
+	}
 	const models: [string, SavedLastModel][] = []
 	if (value.lastModels !== undefined) {
 		const entries = object(value.lastModels)
@@ -793,6 +795,23 @@ function part<T extends Omit<DesktopConversationSnapshot, 'attachments'>>(
 			: {}),
 	}
 }
+/** The attached files of the projects named: of their message boxes and of their chats. */
+function attachmentsOf(
+	snapshot: DesktopConversationSnapshot,
+	projects: ReadonlySet<string>,
+): SavedDesktopAttachment[] {
+	const sessions = new Map([
+		...snapshot.conversations.map((item) => [item.view.id, item.view.projectId] as const),
+		...(snapshot.archivedDrafts ?? []).map((item) => [item.sessionId, item.projectId] as const),
+	])
+	return snapshot.attachments.filter((file) =>
+		projects.has(projectDraftOwner(file.ownerId)?.projectId ?? sessions.get(file.ownerId) ?? ''),
+	)
+}
+/** What a file of attached files holds, told by each one and its owner: neither's bytes change. */
+function blobKey(files: readonly SavedDesktopAttachment[]): string {
+	return JSON.stringify(files.map((file) => [file.ownerId, file.view.id]))
+}
 /** The attached files that read and still belong somewhere, within the limits a write checks. */
 function readableAttachments(
 	stored: readonly unknown[],
@@ -906,11 +925,13 @@ function bounded(data: string): string {
 
 /** Main-owned local persistence. Image bytes are encoded only when draft attachments change. */
 export class DesktopConversationStore {
-	/** The attached files as they are on disk. */
-	private cachedAttachments: SavedDesktopAttachment[] = []
 	/** The attached files last asked to be saved, which the disk may not hold yet. */
 	private latestAttachments: SavedDesktopAttachment[] = []
+	/** The file of attached files each of the two files names now. */
 	private cachedAttachmentFile?: string
+	private moreAttachmentFile?: string
+	/** The files of attached files on disk, by what they hold, so none is encoded again. */
+	private blobs = new Map<string, string>()
 	private committedMetadata?: string
 	/** The second file as it is on disk, and the projects it holds. */
 	private committedMore?: string
@@ -934,9 +955,10 @@ export class DesktopConversationStore {
 		this.committedMetadata = undefined
 		this.committedMore = undefined
 		this.moreProjects = new Set()
-		this.cachedAttachments = []
 		this.latestAttachments = []
 		this.cachedAttachmentFile = undefined
+		this.moreAttachmentFile = undefined
+		this.blobs = new Map()
 		this.problem = undefined
 		this.frozen = false
 		const path = join(this.directory, METADATA_FILE)
@@ -979,32 +1001,39 @@ export class DesktopConversationStore {
 			value = { version: 1, projects: [], conversations: [], projectDrafts: [] }
 			version = 1
 		}
-		let stored: unknown[] = []
-		let attachmentFile: string | undefined
-		/** The attachment file as it was read, to keep a copy of before anything is replaced. */
-		let blobFile: { path: string; bytes?: Buffer } | undefined
+		/** The attachment files as they were read, to keep a copy of before anything is replaced. */
+		const blobFiles: { path: string; bytes?: Buffer }[] = []
 		let newerFiles = more.newer
-		if (value.attachmentFile !== undefined) {
-			const name = value.attachmentFile
-			if (typeof name !== 'string' || !ATTACHMENT_FILE.test(name)) lost.files = 'all'
-			else
-				try {
-					blobFile = { path: join(this.directory, name) }
-					blobFile.bytes = readBytes(blobFile.path)
-					const blob = object(JSON.parse(blobFile.bytes.toString('utf8')))
-					if (typeof blob?.version === 'number' && blob.version > NEWEST_ATTACHMENT_VERSION)
-						newerFiles = true
-					if (!Array.isArray(blob?.attachments) || (blob.version !== 1 && !newerFiles))
-						lost.files = 'all'
-					else {
-						stored = blob.attachments
-						attachmentFile = name
-					}
-				} catch (error) {
-					if (unopened(error)) unopenedFile = true
+		const readBlob = (name: unknown): { name: string; stored: unknown[] } | undefined => {
+			if (name === undefined) return
+			if (typeof name !== 'string' || !ATTACHMENT_FILE.test(name)) {
+				lost.files = 'all'
+				return
+			}
+			const file: { path: string; bytes?: Buffer } = { path: join(this.directory, name) }
+			blobFiles.push(file)
+			try {
+				file.bytes = readBytes(file.path)
+				const blob = object(JSON.parse(file.bytes.toString('utf8')))
+				if (typeof blob?.version === 'number' && blob.version > NEWEST_ATTACHMENT_VERSION)
+					newerFiles = true
+				if (!Array.isArray(blob?.attachments) || (blob.version !== 1 && !newerFiles))
 					lost.files = 'all'
-				}
+				else return { name, stored: blob.attachments }
+			} catch (error) {
+				if (unopened(error)) unopenedFile = true
+				lost.files = 'all'
+			}
 		}
+		const blob = readBlob(value.attachmentFile)
+		const moreBlob = readBlob(more.value?.attachmentFile)
+		// A stop between two writes can leave a file in both: the metadata file's is the newer.
+		const fileId = (input: unknown) => object(object(input)?.view)?.id
+		const inMain = new Set(blob?.stored.map(fileId))
+		const stored = [
+			...(blob?.stored ?? []),
+			...(moreBlob?.stored.filter((item) => !inMain.has(fileId(item))) ?? []),
+		]
 		const saved = readable(more.value ? together(value, more.value) : value, lost)
 		const snapshot = {
 			...saved,
@@ -1015,9 +1044,11 @@ export class DesktopConversationStore {
 			return snapshot
 		}
 		if (!lost.chats && !lost.drafts && !lost.files && !lost.other && !lost.uncounted) {
-			this.cachedAttachments = cloneAttachments(stored.map(attachment))
-			this.latestAttachments = this.cachedAttachments
-			this.cachedAttachmentFile = attachmentFile
+			this.latestAttachments = stored.map(attachment)
+			this.cachedAttachmentFile = blob?.name
+			this.moreAttachmentFile = moreBlob?.name
+			for (const item of [blob, moreBlob])
+				if (item) this.blobs.set(blobKey(item.stored.map(attachment)), item.name)
 			return snapshot
 		}
 		// The originals go aside before anything replaces them. The attachment file is copied as well:
@@ -1026,7 +1057,7 @@ export class DesktopConversationStore {
 			for (const [file, content] of [
 				[path, bytes],
 				[join(this.directory, MORE_FILE), more.bytes],
-				...(blobFile ? [[blobFile.path, blobFile.bytes] as const] : []),
+				...blobFiles.map((item) => [item.path, item.bytes] as const),
 			] as const) {
 				if (!content) {
 					// There and not read, so there is nothing to keep a copy from.
@@ -1155,31 +1186,20 @@ export class DesktopConversationStore {
 	}
 	/** The changes that bring the disk to `snapshot`, from what it holds when its turn comes. */
 	private *commit(snapshot: DesktopConversationSnapshot): Generator<FileStep, void, void> {
-		const { attachments } = snapshot
-		const attachmentsChanged = !sameAttachments(attachments, this.cachedAttachments)
-		let attachmentFile = this.cachedAttachmentFile
-		if (attachmentsChanged || attachments.length > 0 !== Boolean(attachmentFile)) {
-			if (attachments.length) {
-				const data = `${JSON.stringify({
-					version: 1,
-					attachments: attachments.map((file) => {
-						const { preview: _preview, ...view } = file.view
-						return { ...file, view }
-					}),
-				})}\n`
-				attachmentFile = `desktop-draft-attachments.${createHash('sha256').update(data).digest('hex')}.json`
-				yield { path: join(this.directory, attachmentFile), data: bounded(data) }
-			} else attachmentFile = undefined
-		}
 		const { attachments: _attachments, ...all } = snapshot
 		const main =
 			all.projects.length > MAIN_PROJECTS
 				? mainProjects(snapshot)
 				: new Set(all.projects.map((item) => item.id))
 		const rest = new Set(all.projects.flatMap((item) => (main.has(item.id) ? [] : [item.id])))
+		const previous = [this.cachedAttachmentFile, this.moreAttachmentFile]
+		// Each file names only the attached files of the projects it holds.
+		const files = rest.size ? attachmentsOf(snapshot, main) : snapshot.attachments
+		const attachmentFile = yield* this.blob(files)
 		// A project moving between the files is in both until the move is done, so a stop between two
 		// writes loses nothing: what both hold is read from the metadata file.
-		yield* this.writeMore(all, new Set([...rest, ...this.moreProjects]))
+		yield* this.writeMore(snapshot, new Set([...rest, ...this.moreProjects]))
+		previous.push(this.moreAttachmentFile)
 		const saved = rest.size ? part(all, main) : all
 		const content = `${JSON.stringify({ ...saved, version: saved.conversationTitles ? 3 : saved.archivedDrafts ? 2 : 1, ...(attachmentFile ? { attachmentFile } : {}) })}\n`
 		if (content !== this.committedMetadata) {
@@ -1187,37 +1207,64 @@ export class DesktopConversationStore {
 			// Only a completed atomic commit can authorize skipping an identical write.
 			this.committedMetadata = content
 		}
-		yield* this.writeMore(all, rest)
-		const previousFile = this.cachedAttachmentFile
-		this.cachedAttachments = cloneAttachments(attachments)
+		yield* this.writeMore(snapshot, rest)
 		this.cachedAttachmentFile = attachmentFile
-		// Metadata already committed. A failed cleanup leaves an unreferenced private blob.
-		if (previousFile && previousFile !== attachmentFile)
-			yield { path: join(this.directory, previousFile), remove: true, optional: true }
+		const kept = [attachmentFile, this.moreAttachmentFile]
+		this.blobs = new Map([...this.blobs].filter(([, name]) => kept.includes(name)))
+		// Both files are committed. A failed cleanup leaves an unreferenced private blob.
+		for (const name of new Set(previous))
+			if (name && !kept.includes(name))
+				yield { path: join(this.directory, name), remove: true, optional: true }
+	}
+	/** The file that holds these attached files, written when there is none on disk yet. */
+	private *blob(
+		files: readonly SavedDesktopAttachment[],
+	): Generator<FileStep, string | undefined, void> {
+		if (!files.length) return undefined
+		const key = blobKey(files)
+		const known = this.blobs.get(key)
+		if (known) return known
+		const data = `${JSON.stringify({
+			version: 1,
+			attachments: files.map((file) => {
+				const { preview: _preview, ...view } = file.view
+				return { ...file, view }
+			}),
+		})}\n`
+		const name = `desktop-draft-attachments.${createHash('sha256').update(data).digest('hex')}.json`
+		yield { path: join(this.directory, name), data: bounded(data) }
+		this.blobs.set(key, name)
+		return name
 	}
 	private *writeMore(
-		all: Omit<DesktopConversationSnapshot, 'attachments'>,
+		snapshot: DesktopConversationSnapshot,
 		projects: ReadonlySet<string>,
 	): Generator<FileStep, void, void> {
+		const { attachments: _attachments, ...all } = snapshot
 		const held = part(all, projects)
 		const path = join(this.directory, MORE_FILE)
 		if (!held.projects.length) {
+			this.moreAttachmentFile = undefined
 			if (this.committedMore === undefined) return
 			yield { path, remove: true }
 			this.committedMore = undefined
 			this.moreProjects = new Set()
 			return
 		}
+		const attachmentFile = yield* this.blob(attachmentsOf(snapshot, projects))
 		const content = `${JSON.stringify({
 			version: MORE_VERSION,
 			projects: held.projects,
 			conversations: held.conversations,
 			projectDrafts: held.projectDrafts,
 			...(held.archivedDrafts?.length ? { archivedDrafts: held.archivedDrafts } : {}),
+			...(attachmentFile ? { attachmentFile } : {}),
 		})}\n`
-		if (content === this.committedMore) return
-		yield { path, data: bounded(content) }
-		this.committedMore = content
-		this.moreProjects = new Set(held.projects.map((item) => item.id))
+		if (content !== this.committedMore) {
+			yield { path, data: bounded(content) }
+			this.committedMore = content
+			this.moreProjects = new Set(held.projects.map((item) => item.id))
+		}
+		this.moreAttachmentFile = attachmentFile
 	}
 }
