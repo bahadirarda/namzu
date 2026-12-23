@@ -63,10 +63,14 @@ export function ProviderSignIn({
 	signInLabel,
 	again = false,
 	windowed = false,
+	onStart,
 	onConnected,
 	onEnded,
 }: {
-	/** Called once with the reason when an attempt ends without signing in (cancelled, failed, expired). */
+	/**
+	 * Called once with the reason when an attempt ends without signing in. Not after a browser attempt
+	 * that failed or expired: these controls stay then, to offer the code instead.
+	 */
 	onEnded?: (reason: string) => void
 	/** What the button says when it is not plain "Sign in" (the Microsoft row). */
 	signInLabel?: string
@@ -76,7 +80,9 @@ export function ProviderSignIn({
 	windowed?: boolean
 	/** Start the sign-in as soon as this shows, instead of waiting for the button. */
 	autoStart?: boolean
-	/** Called once when the sign-in finishes. */
+	/** Called when the person or `autoStart` begins an attempt. */
+	onStart?: () => void
+	/** Called once when a sign-in finishes. */
 	onConnected?: () => void
 	api: Bridge
 	provider: string
@@ -127,8 +133,14 @@ export function ProviderSignIn({
 		setBusy(true)
 		setError(undefined)
 		setSubmitted(false)
+		reported.current = false
+		onStart?.()
+		if (status?.state === 'connected') setStatus(undefined)
 		// The attempt being left is no longer watched: its end is not this sign-in's end.
-		if (way) setAttempt(undefined)
+		if (way) {
+			setAttempt(undefined)
+			setStatus({ state: 'pending' })
+		}
 		try {
 			// Namzu opens the browser itself; this only shows what to do meanwhile.
 			const started = way
@@ -173,6 +185,7 @@ export function ProviderSignIn({
 		}
 	}
 
+	const reported = useRef(false)
 	const began = useRef(false)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: only the first show starts an attempt.
 	useEffect(() => {
@@ -180,7 +193,6 @@ export function ProviderSignIn({
 		began.current = true
 		void start()
 	}, [autoStart])
-	const reported = useRef(false)
 	useEffect(() => {
 		if (status?.state !== 'connected' || reported.current) return
 		reported.current = true
@@ -191,16 +203,16 @@ export function ProviderSignIn({
 	useEffect(() => {
 		if (ended.current || !onEnded) return
 		if (
-			status?.state === 'failed' ||
-			status?.state === 'expired' ||
-			status?.state === 'cancelled'
+			status?.state === 'cancelled' ||
+			((status?.state === 'failed' || status?.state === 'expired') && !attempt?.returns)
 		) {
 			ended.current = true
 			onEnded(status.reason)
 		}
-	}, [status, onEnded])
+	}, [status, attempt, onEnded])
 
-	if (row.action === 'done' || (row.action === 'start' && connected)) return null
+	// A replaceable sign-in keeps its button once it is done: the wrong account can be corrected.
+	if ((row.action === 'done' && !again) || (row.action === 'start' && connected)) return null
 	const finishing = submitted || (status?.state === 'pending' && status.finishing === true)
 	const cancelButton = (id: string) => (
 		<Button size="sm" variant="outline" disabled={busy} onClick={() => void cancel(id)}>
@@ -241,7 +253,7 @@ export function ProviderSignIn({
 	return (
 		<div
 			className="models-key-form models-sign-in"
-			data-active={row.action !== 'start' || undefined}
+			data-active={row.action === 'cancel' || row.action === 'retry' || undefined}
 		>
 			{row.action === 'retry' && <output className="models-key-problem">{row.reason}</output>}
 			{row.action === 'cancel' && !attempt ? (
@@ -249,7 +261,7 @@ export function ProviderSignIn({
 			) : row.action === 'cancel' && attempt && windowed ? (
 				<>
 					<output className="models-row-help">
-						{submitted || status?.state !== 'pending'
+						{finishing
 							? 'Finishing sign-in…'
 							: 'Finish signing in in the window that opened. Close it to cancel.'}
 					</output>
@@ -297,10 +309,10 @@ export function ProviderSignIn({
 						<p className="models-row-help">{SIGN_IN_CODE_SENTENCES[attempt.instead]}</p>
 					)}
 					<output className="models-row-help">
-						{attempt.kind === 'device-code'
-							? 'Enter this code in your browser.'
-							: submitted
-								? 'Finishing sign-in…'
+						{finishing
+							? 'Finishing sign-in…'
+							: attempt.kind === 'device-code'
+								? 'Enter this code in your browser.'
 								: 'Sign in in your browser, then paste the code or finished address here.'}
 					</output>
 					<div className="models-key-controls">
@@ -309,13 +321,22 @@ export function ProviderSignIn({
 							text={attempt.code ?? attempt.url}
 							label={attempt.code ? 'Copy sign-in code' : 'Copy sign-in address'}
 						/>
-						{attempt.code && <CopyButton text={attempt.url} label="Copy sign-in address" />}
+						{attempt.code && attempt.instead !== 'no-browser' && (
+							<CopyButton text={attempt.url} label="Copy sign-in address" />
+						)}
 					</div>
+					{attempt.code && attempt.instead === 'no-browser' && (
+						// No browser opened, so the address has to be readable to be opened by hand.
+						<div className="models-key-controls">
+							<code className="models-sign-in-value">{attempt.url}</code>
+							<CopyButton text={attempt.url} label="Copy sign-in address" />
+						</div>
+					)}
 					{attempt.kind === 'device-code' && provider === 'codex' && (
 						<p className="models-row-help">{CHATGPT_CODE_HINT}</p>
 					)}
 					{attempt.kind === 'url' &&
-						!submitted &&
+						!finishing &&
 						pasteForm(
 							attempt.attemptId,
 							'Code or address from the browser',
@@ -328,6 +349,16 @@ export function ProviderSignIn({
 				</>
 			) : (
 				<div className="models-row-actions">
+					{row.action === 'retry' && attempt?.returns && (
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={disabled || busy}
+							onClick={() => void start('code')}
+						>
+							Use a code instead
+						</Button>
+					)}
 					<Button
 						size="sm"
 						variant="outline"

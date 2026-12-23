@@ -88,6 +88,8 @@ function ProviderRow({
 	const [outcome, setOutcome] = useState<{ text: string; tone: 'good' | 'bad' | 'quiet' }>()
 	// A check showed the provider turns this key down: the row stops saying "Connected".
 	const [rejected, setRejected] = useState(false)
+	// Counts replaced sign-ins: what a check said about the one before is dropped.
+	const replaced = useRef(0)
 	const item = useRef<HTMLLIElement>(null)
 	const busy = connections.busy === row.id
 	const anyBusy = connections.busy !== undefined
@@ -107,8 +109,9 @@ function ProviderRow({
 	}
 	const check = async () => {
 		setOutcome(undefined)
+		const asked = replaced.current
 		const result = await connections.test(row.id)
-		if (result) {
+		if (result && asked === replaced.current) {
 			setRejected(result === 'rejected' && !proxy)
 			setOutcome(proxy ? proxyCheckOutcome(result) : testOutcome(result, row.label, row.how))
 			// The proxy row's status line is read from the list, so it is read again.
@@ -198,7 +201,12 @@ function ProviderRow({
 								{...(signedIn && !proxy
 									? {
 											again: true,
-											onConnected: () => setOutcome({ text: 'Signed in.', tone: 'good' }),
+											onStart: () => setOutcome(undefined),
+											onConnected: () => {
+												replaced.current++
+												setRejected(false)
+												setOutcome({ text: 'Signed in.', tone: 'good' })
+											},
 										}
 									: {})}
 							/>

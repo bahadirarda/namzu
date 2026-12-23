@@ -127,6 +127,10 @@
 .models-row-result[data-tone="bad"] {
 	color: var(--error, var(--destructive-foreground));
 }
+/* After a failed attempt its buttons start where the reason above them does. */
+.models-sign-in[data-active] > .models-row-actions {
+	justify-content: flex-start;
+}
 .models-sign-in-value {
 	min-width: 0;
 	overflow-wrap: anywhere;

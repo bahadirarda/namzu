@@ -25,7 +25,8 @@ type Bridge = Pick<
 	| 'removeProviderKey'
 	| 'testProvider'
 	| 'signOutProvider'
->
+> &
+	Partial<Pick<DesktopApi, 'onEvent'>>
 
 /** The sentence a failure carries, without Electron's wrapper around it. */
 export function plainFailure(failure: unknown): string {
@@ -68,6 +69,14 @@ export function useProviderConnections(
 	useEffect(() => {
 		if (enabled) load()
 	}, [enabled, load])
+	// Keys and sign-ins also change where this list did not ask for it: a sign-in whose controls
+	// were folded away, another window, the computer waking.
+	useEffect(() => {
+		if (!enabled) return
+		return api?.onEvent?.((event) => {
+			if (event.kind === 'providers-changed') load()
+		})
+	}, [api, enabled, load])
 	const run = useCallback(
 		async <T>(provider: string, action: () => Promise<T>): Promise<T | undefined> => {
 			setBusy(provider)

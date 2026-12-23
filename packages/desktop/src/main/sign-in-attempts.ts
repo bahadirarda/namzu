@@ -29,6 +29,9 @@ export interface SignInStartOptions {
 	onReturn?: () => void
 }
 
+/** How long the system gets to say it opened the browser before the controls show anyway. */
+const BROWSER_LAUNCH_WAIT_MS = 5_000
+
 const systemScheduler: Scheduler = {
 	now: Date.now,
 	schedule(task, delay) {
@@ -94,6 +97,10 @@ export class SignInAttempts {
 	private readonly attempts = new Map<string, Attempt>()
 	private readonly starting = new Map<string, Promise<SignInStart>>()
 	private closed = false
+	private release: () => void = () => {}
+	private readonly closing = new Promise<void>((resolve) => {
+		this.release = resolve
+	})
 
 	constructor(private readonly scheduler: Scheduler = systemScheduler) {}
 
@@ -107,13 +114,16 @@ export class SignInAttempts {
 		const starting = this.starting.get(provider)
 		if (starting) return starting
 		const current = [...this.attempts.values()].find((attempt) => attempt.provider === provider)
+		// The code was asked for by a screen that had not yet heard of the browser's return.
+		if (options.way === 'code' && current?.status.state === 'connected')
+			return Promise.resolve(current.start)
 		// Asked for the code while the browser was being waited for: that attempt is withdrawn first.
 		const replace =
 			options.way === 'code' && current?.status.state === 'pending' && current.start.returns
 		if (current?.status.state === 'pending' && !replace) {
 			current.onReturn = options.onReturn
 			// Pressing Sign in again is asking for the page again. A window of Namzu's own is still there.
-			if (!transport.browserRequired)
+			if (!transport.browserRequired && !current.settling)
 				void open(current.start.url, current.start.attemptId).catch(() => {})
 			return Promise.resolve(current.start)
 		}
@@ -139,9 +149,7 @@ export class SignInAttempts {
 			if (attempt.provider === provider) this.attempts.delete(id)
 		let start = await this.request(provider, transport, options.way)
 		if (start.returns) {
-			try {
-				await open(start.url, start.attemptId)
-			} catch {
+			if (!(await this.launch(open, start))) {
 				// With no browser to open there is nothing to come back from: the code way takes over.
 				await transport.cancel(start.attemptId).catch(() => {})
 				start = { ...(await this.request(provider, transport, 'code')), instead: 'no-browser' }
@@ -175,6 +183,30 @@ export class SignInAttempts {
 			})
 		}
 		return start
+	}
+
+	/**
+	 * False only when the system refused to open the browser. A launch that never answers is not
+	 * waited for: the link, the code and Cancel are what the person needs then.
+	 */
+	private async launch(
+		open: (url: string, attemptId: string) => Promise<void>,
+		start: SignInStart,
+	): Promise<boolean> {
+		let stop = () => {}
+		const opening = async () => open(start.url, start.attemptId)
+		const launched = await Promise.race([
+			opening().then(
+				() => true,
+				() => false,
+			),
+			this.closing.then(() => true),
+			new Promise<boolean>((resolve) => {
+				stop = this.scheduler.schedule(() => resolve(true), BROWSER_LAUNCH_WAIT_MS)
+			}),
+		])
+		stop()
+		return launched
 	}
 
 	private async request(
@@ -273,6 +305,8 @@ export class SignInAttempts {
 
 	private async publish(attempt: Attempt, status: SignInStatus): Promise<void> {
 		if (status.state === 'connected' && attempt.transport.refresh) {
+			// The sign-in is stored; only the provider list is still being read.
+			attempt.status = { state: 'pending', finishing: true }
 			try {
 				await attempt.transport.refresh()
 			} catch {
@@ -312,6 +346,7 @@ export class SignInAttempts {
 
 	async close(): Promise<void> {
 		this.closed = true
+		this.release()
 		await Promise.allSettled([
 			...this.starting.values(),
 			...[...this.attempts.values()].map((attempt) => this.cancel(attempt.start.attemptId)),
