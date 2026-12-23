@@ -6,6 +6,7 @@ import { ReturnArrowIcon, XIcon } from './icons.js'
 import { MessageActions } from './message-actions.js'
 import { Message, MessageContent, MessageFooter } from './message.js'
 import { PersonText } from './person-text.js'
+import { finishedSentence } from './reply-announcement.js'
 import { elapsedLabel } from './transcript-layout.js'
 import { SHOWN_ELAPSED_MS, SLOW_REPLY, useStillSame } from './transcript-motion.js'
 import { WorkMark } from './transcript.js'
@@ -195,7 +196,9 @@ export function SideChatPanel({
 					)}
 					{/* A failure is an alert of its own. */}
 					<output className="sr-only" aria-live="polite" data-reply-announcement="">
-						{!pending && messages.at(-1)?.role === 'assistant' ? 'Namzu finished replying.' : ''}
+						{!pending && messages.at(-1)?.role === 'assistant'
+							? finishedSentence(messages.at(-1)?.text)
+							: ''}
 					</output>
 					{failure && (
 						<p role="alert" className="temporary-side-chat-failure">

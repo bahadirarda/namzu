@@ -21,7 +21,7 @@ import {
 	useSlowReply,
 	useTranscriptEntryMotion,
 } from './transcript-motion.js'
-import { TurnHeading, TurnHeadingContext } from './turn-heading.js'
+import { TurnHeading, TurnHeadingContext, sentWho } from './turn-heading.js'
 import { refusalNote, savingNote } from './turn-note-text.js'
 import './pal-chat-transcript.css'
 
@@ -226,13 +226,7 @@ export function PalChatTranscript({
 					>
 						<TurnHeading
 							id={headingId}
-							who={
-								message.role !== 'user'
-									? `${name} replied`
-									: message.text.trim()
-										? 'You said'
-										: 'You sent files'
-							}
+							who={message.role === 'user' ? sentWho(message) : `${name} replied`}
 							text={message.text}
 						/>
 						{message.role === 'user' ? (

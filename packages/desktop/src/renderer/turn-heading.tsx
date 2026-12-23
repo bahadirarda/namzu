@@ -1,4 +1,5 @@
 import { createContext } from 'react'
+import type { ChatMessage } from '../shared/protocol.js'
 
 /**
  * The heading of the message being drawn. Its actions are grouped under that name, so a row of
@@ -11,6 +12,20 @@ export const TurnHeadingContext = createContext<string | undefined>(undefined)
  * agent's transcript holds Namzu's messages to it beside the person's.
  */
 export const SentHeadingContext = createContext<string | undefined>(undefined)
+
+/**
+ * Who a sent message's heading names. What became of it comes first: files that have not arrived are
+ * never said to have been sent.
+ */
+export function sentWho(
+	message: Pick<ChatMessage, 'text' | 'unsent' | 'sending' | 'status'>,
+	said?: string,
+): string {
+	if (message.unsent) return 'Not sent'
+	if (said) return said
+	if (message.text.trim()) return 'You said'
+	return message.sending || message.status === 'pending' ? 'Sending files' : 'You sent files'
+}
 
 const EXCERPT = 80
 

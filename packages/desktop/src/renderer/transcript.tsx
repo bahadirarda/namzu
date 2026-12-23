@@ -90,7 +90,7 @@ import {
 } from './transcript-motion.js'
 import { attentionFlags, turnAttention } from './turn-attention.js'
 import { turnChanges } from './turn-changes.js'
-import { SentHeadingContext, TurnHeading, TurnHeadingContext } from './turn-heading.js'
+import { SentHeadingContext, TurnHeading, TurnHeadingContext, sentWho } from './turn-heading.js'
 import { refusalNote, savingNote } from './turn-note-text.js'
 import { AttentionFlags, TurnOutcomeLine, visibleOutcome } from './turn-outcome-line.js'
 import { TurnRecovery } from './turn-recovery.js'
@@ -1424,8 +1424,7 @@ function PersonHeading({
 	const text = message?.text.trim() ? message.text : undefined
 	// A message that draws nothing, as an agent's task shown above its transcript, has no heading.
 	if (!message || (!text && !message.attachments?.length)) return null
-	const who = message.unsent ? 'Not sent' : (said ?? (text ? 'You said' : 'You sent files'))
-	return <TurnHeading id={id} who={who} text={text} />
+	return <TurnHeading id={id} who={sentWho(message, said)} text={text} />
 }
 
 /** One continuous assistant message: the pieces of a reply, with one footer after the last text. */

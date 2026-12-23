@@ -2,6 +2,26 @@ import { useEffect, useRef, useState } from 'react'
 import { type ThreadState, threadPhase } from '../shared/projection.js'
 import { transcriptOutcome } from './transcript-layout.js'
 
+/** A reply that finished, by its last words: one that ends on a question waits for the person. */
+export function finishedSentence(words: string | undefined, name = 'Namzu'): string {
+	return words && /[?？]\s*$/.test(words)
+		? `${name} finished with a question.`
+		: `${name} finished replying.`
+}
+
+/** What the reply of `turn` said last; a note on the way is not it. */
+function lastWords(thread: ThreadState, turn: number): string | undefined {
+	for (let at = thread.timeline.length - 1; at >= 0; at -= 1) {
+		const entry = thread.timeline[at]
+		if (!entry || entry.turn < turn) break
+		if (entry.turn !== turn || entry.kind !== 'message') continue
+		const message = thread.messages[entry.index]
+		if (message?.role === 'assistant' && message.phase !== 'commentary' && message.text.trim())
+			return message.text
+	}
+	return undefined
+}
+
 /** How the reply of one turn ended, in one sentence. Nothing is said that the record does not. */
 export function replyEndSentence(thread: ThreadState, turn: number, name = 'Namzu'): string {
 	const ended = thread.turns[turn]
@@ -20,10 +40,12 @@ export function replyEndSentence(thread: ThreadState, turn: number, name = 'Namz
 		return 'The reply stopped with an error.'
 	switch (outcome) {
 		case 'completed':
-			return `${name} finished replying.`
+			return finishedSentence(lastWords(thread, turn), name)
 		case 'stopped':
 			return 'The reply was stopped.'
 		case 'paused':
+			// A pause with a failure on record is not a handoff; its own alert says the cause.
+			if (ended?.error || ended?.failure) return 'The reply paused after an error.'
 			return latest && thread.handoff
 				? `${name} paused and is waiting for you.`
 				: 'The reply paused.'
@@ -53,7 +75,7 @@ export function ReplyAnnouncement({ thread, name }: { thread: ThreadState; name?
 		setSaid(was.running ? replyEndSentence(thread, was.turn, name) : '')
 	}, [running, thread.turn])
 	return (
-		<output className="transcript-visually-hidden" aria-live="polite" data-reply-announcement="">
+		<output className="sr-only" aria-live="polite" data-reply-announcement="">
 			{said}
 		</output>
 	)
