@@ -268,7 +268,8 @@ export function ExtrasBand({ api, productName }: { api: Api; productName: string
 						/>
 					</div>
 				)}
-				{computer && !config.confirmation && (
+				{/* The switch shows the press at once; what it leads to waits for the saved setting. */}
+				{computerUseEnabled(config.saved) && (
 					<>
 						<MacHelperCard api={api} placement="first-run" />
 						<ComputerUseSteps api={api} settings={desktop.settings} takesShortcut />

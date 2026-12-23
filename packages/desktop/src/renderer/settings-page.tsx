@@ -707,7 +707,7 @@ function SectionRows(props: SectionProps) {
 					after: <AllowedAppsRow />,
 					before: (
 						<>
-							{computerUseEnabled(config.view) && !config.confirmation ? (
+							{computerUseEnabled(config.saved) ? (
 								<MacHelperCard
 									api={typeof window === 'undefined' ? undefined : window.namzu}
 									placement="settings"
@@ -716,9 +716,7 @@ function SectionRows(props: SectionProps) {
 							<ComputerUseFirstTry
 								api={typeof window === 'undefined' ? undefined : window.namzu}
 								settings={props.settings.settings}
-								enabled={
-									config.view && !config.confirmation ? computerUseEnabled(config.view) : undefined
-								}
+								enabled={config.saved ? computerUseEnabled(config.saved) : undefined}
 								target={{
 									projectId: props.engineTarget?.projectId,
 									sessionId: props.activeSessionId,
