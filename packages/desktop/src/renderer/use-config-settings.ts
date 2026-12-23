@@ -55,6 +55,11 @@ export interface ConfigSettingsControls {
 	tools?: ConfigListTools
 	/** Undefined until the engine answers, or when this window has no engine. */
 	view: ConfigSettingsView | undefined
+	/**
+	 * `view` as the engine last answered, without values still being written or confirmed: what may
+	 * act on a setting reads this one.
+	 */
+	saved?: ConfigSettingsView
 	/** Why the list could not be read, in words. Empty once a later read worked. */
 	loadError: string
 	/** A read is under way and nothing has been shown yet. */
@@ -341,6 +346,7 @@ export function useConfigSettings(
 	return {
 		tools,
 		view: shown,
+		saved: view,
 		loadError,
 		loading: loading && !view,
 		reload,

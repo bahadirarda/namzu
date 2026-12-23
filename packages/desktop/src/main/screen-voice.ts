@@ -450,6 +450,8 @@ interface Output {
 	 * interrupted it, and what was asked is still wanted. */
 	interrupt?(byPerson?: boolean): void
 	point?(x: number, y: number, current: () => boolean): boolean | Promise<boolean>
+	/** Sends another shared screen large. False where there is none of this number. */
+	showScreen?(number: number): Promise<boolean>
 	mark?(mark: ControlMark | 'clear', current: () => boolean): boolean | Promise<boolean>
 	completed(answer: string): void
 }
@@ -1103,6 +1105,20 @@ export class ScreenVoice {
 	awaitPicture() {
 		this.events?.awaitPicture()
 	}
+	/** Another screen is about to be sent large, or the large one changed its shape: what was planned
+	 * on the picture until now does not run, and held keys and buttons are let go. */
+	screenChanging() {
+		if (this.closed || !this.events) return
+		this.events.awaitPicture()
+		this.retirePoints()
+		this.endNativeEpoch('stale')
+		this.selectionStart = undefined
+		this.pendingEdit = undefined
+	}
+	/** The other screen is being sent from this time on: nothing planned before it counts. */
+	screenChanged(at: number) {
+		if (!this.closed) this.events?.pictureSince(at)
+	}
 	/** The command was answered elsewhere, as by the task or click it started. */
 	noteAnswered(commandId: string, status?: ScreenClickResult['status']) {
 		if (this.answeredCommands.has(commandId)) return
@@ -1711,6 +1727,16 @@ export class ScreenVoice {
 			this.claimed = true
 			this.skipCommand(commandId)
 			this.skipCommand(clickId)
+			return
+		}
+		if (value.kind === 'screen') {
+			// Looking spends nothing of the utterance: what was asked is done on the new picture.
+			const command = this.answeringCommand
+			const shown = this.host.showScreen?.(value.number)
+			if (!shown) return this.answerCommand(command, 'failed')
+			this.claimed = true
+			const finish = (done: boolean) => this.answerCommand(command, done ? 'succeeded' : 'failed')
+			void shown.then(finish, () => finish(false))
 			return
 		}
 		this.replied(commandId ? this.events?.plannedAt(commandId) : undefined)

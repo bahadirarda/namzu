@@ -96,6 +96,8 @@ function readStatus(value: unknown): SignInStatus {
 export class SignInAttempts {
 	private readonly attempts = new Map<string, Attempt>()
 	private readonly starting = new Map<string, Promise<SignInStart>>()
+	/** How often each provider was signed out of, so that a start from before one is dropped. */
+	private readonly signOuts = new Map<string, number>()
 	private closed = false
 	private release: () => void = () => {}
 	private readonly closing = new Promise<void>((resolve) => {
@@ -128,9 +130,25 @@ export class SignInAttempts {
 			return Promise.resolve(current.start)
 		}
 		const request = this.begin(provider, transport, open, options, replace ? current : undefined)
-		const done = request.finally(() => this.starting.delete(provider))
+		const done: Promise<SignInStart> = request.finally(() => {
+			if (this.starting.get(provider) === done) this.starting.delete(provider)
+		})
 		this.starting.set(provider, done)
 		return done
+	}
+
+	/**
+	 * The person signed out of `provider`, which withdrew what was waiting there: an attempt held
+	 * or still starting here is over too, and the next start is a new one.
+	 */
+	signedOut(provider: string): void {
+		this.signOuts.set(provider, (this.signOuts.get(provider) ?? 0) + 1)
+		this.starting.delete(provider)
+		for (const attempt of this.attempts.values()) {
+			if (attempt.provider !== provider || attempt.status.state !== 'pending') continue
+			this.stopTimers(attempt)
+			attempt.status = { state: 'cancelled', reason: 'Sign-in was cancelled.' }
+		}
 	}
 
 	private async begin(
@@ -140,6 +158,7 @@ export class SignInAttempts {
 		options: SignInStartOptions,
 		replaced?: Attempt,
 	): Promise<SignInStart> {
+		const signOuts = this.signOuts.get(provider)
 		if (replaced) {
 			await this.end(replaced, { state: 'cancelled', reason: 'Sign-in was cancelled.' })
 			// It finished while the person was asking for the code: that is the answer.
@@ -158,6 +177,10 @@ export class SignInAttempts {
 				await transport.cancel(start.attemptId).catch(() => {})
 				throw new ExpectedHostAnswer('Namzu is closing.')
 			}
+		}
+		if (this.signOuts.get(provider) !== signOuts) {
+			await transport.cancel(start.attemptId).catch(() => {})
+			throw new ExpectedHostAnswer('Sign-in was cancelled.')
 		}
 		const attempt: Attempt = {
 			provider,

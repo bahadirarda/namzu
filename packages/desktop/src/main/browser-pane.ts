@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { BrowserWindow, Rectangle, Session, WebContents, WebContentsView } from 'electron'
 import {
+	BROWSER_ZOOM_STEPS,
 	type BrowserBounds,
+	type BrowserDevice,
 	type BrowserPaneRequest,
 	type BrowserPaneState,
 	type BrowserTabControl,
@@ -9,8 +11,15 @@ import {
 	type BrowserTabView,
 	MAX_AGENT_BROWSER_TABS,
 	MAX_BROWSER_TABS,
+	tabTakesPageSize,
+	tabTakesViewSize,
 } from '../shared/browser-pane.js'
-import { BROWSER_PANE_FOCUS_EVENT, paneFocusChord } from '../shared/pane-keys.js'
+import {
+	BROWSER_PANE_FIND_EVENT,
+	BROWSER_PANE_FOCUS_EVENT,
+	pageChord,
+	paneFocusChord,
+} from '../shared/pane-keys.js'
 import type { BrowserCookieScope } from '../shared/settings-protocol.js'
 import { browserTabsKey } from '../shared/state-registry.js'
 import {
@@ -75,6 +84,12 @@ interface Tab {
 	workingTimer?: ReturnType<typeof setTimeout>
 	/** An agent's tab put outside the window for a picture: how many pictures wait on it, and where it was. */
 	revealed?: { count: number; bounds: Rectangle }
+	/** The page size the person asked for, when not the pane's own. */
+	device?: BrowserDevice
+	/** The view's rectangle from before a size was chosen. */
+	unsized?: Rectangle
+	/** What the person is looking for in the page, and where the search stands. */
+	find?: { text: string; count: number; at: number }
 }
 /** Whether `next` is no looser than `current`: every deny kept, and an allow list only narrower. */
 export function siteRulesTighten(current: SiteRules, next: SiteRules): boolean {
@@ -110,6 +125,26 @@ function readSavedTabs(raw: string | undefined): SavedTabs | undefined {
 	} catch {
 		return undefined
 	}
+}
+
+function sizedAs(tab: Tab): { owner: BrowserTabOwner; agentRules?: boolean } {
+	return { owner: tab.owner, ...(tab.agentSiteRules ? { agentRules: true } : {}) }
+}
+
+/** A page's zoom in percent, when it is not the usual one. The engine keeps it over a reload. */
+function zoomOf(contents: WebContents): { zoom?: number } {
+	const percent = Math.round((contents.getZoomFactor?.() ?? 1) * 100)
+	return percent === 100 || !Number.isFinite(percent) ? {} : { zoom: percent }
+}
+
+/** The next zoom step above or below a factor; the outermost one at either end. */
+function zoomStep(factor: number, step: 'in' | 'out' | 'reset'): number {
+	if (step === 'reset') return 1
+	const further =
+		step === 'in'
+			? BROWSER_ZOOM_STEPS.find((candidate) => candidate > factor + 0.001)
+			: [...BROWSER_ZOOM_STEPS].reverse().find((candidate) => candidate < factor - 0.001)
+	return further ?? factor
 }
 
 function tabUrl(tab: Tab): string {
@@ -369,6 +404,10 @@ export class BrowserPaneHost {
 					canGoBack: contents.navigationHistory.canGoBack(),
 					canGoForward: contents.navigationHistory.canGoForward(),
 					owner: tab.owner,
+					...(tab.agentSiteRules ? { agentRules: true } : {}),
+					...zoomOf(contents),
+					...(tab.device ? { device: tab.device } : {}),
+					...(tab.find ? { found: { ...tab.find } } : {}),
 					...(tab.owner === 'agent'
 						? { control: tab.control, ...(tab.working ? { working: true } : {}) }
 						: {}),
@@ -393,28 +432,34 @@ export class BrowserPaneHost {
 		const contents: WebContents = tab.view.webContents
 		contents.on('before-input-event', (event, input) => {
 			if (this.attached?.tab !== tab || input.isComposing) return
-			const action = paneFocusChord(
-				{
-					key: input.key,
-					code: input.code,
-					ctrlKey: input.control,
-					metaKey: input.meta,
-					shiftKey: input.shift,
-					altKey: input.alt,
-					getModifierState: () => input.modifiers.includes('altGr'),
-				},
-				process.platform === 'darwin',
-			)
-			if (!action) return
+			const pressed = {
+				key: input.key,
+				code: input.code,
+				ctrlKey: input.control,
+				metaKey: input.meta,
+				shiftKey: input.shift,
+				altKey: input.alt,
+				getModifierState: () => input.modifiers.includes('altGr'),
+			}
+			const mac = process.platform === 'darwin'
+			const action = paneFocusChord(pressed, mac)
+			const chord = action ? undefined : pageChord(pressed, mac)
+			if (!action && !chord) return
+			// A tab Namzu drives keeps its size, and the keys stay the page's.
+			if (chord && 'zoom' in chord && !tabTakesViewSize(sizedAs(tab))) return
 			event.preventDefault()
 			const window = this.deps.window
 			if (input.type !== 'keyDown' || window.isDestroyed()) return
+			if (chord && 'zoom' in chord) {
+				this.zoom(sessionId, tab, chord.zoom)
+				return
+			}
 			const renderer = window.webContents
 			// Send the matched action to the app page. The guest supplies no script or event data.
 			renderer.focus()
 			void renderer
 				.executeJavaScript(
-					`window.dispatchEvent(new CustomEvent(${JSON.stringify(BROWSER_PANE_FOCUS_EVENT)}, { detail: ${JSON.stringify(action)} }))`,
+					`window.dispatchEvent(new CustomEvent(${JSON.stringify(chord ? BROWSER_PANE_FIND_EVENT : BROWSER_PANE_FOCUS_EVENT)}, { detail: ${JSON.stringify(chord ? chord.find : action)} }))`,
 				)
 				.catch(() => undefined)
 		})
@@ -436,9 +481,22 @@ export class BrowserPaneHost {
 			tab.loading = false
 			changed()
 		})
+		// A page read again is looked through again for the same words.
+		contents.on('did-finish-load', () => {
+			if (tab.find) contents.findInPage(tab.find.text, { findNext: true })
+		})
+		// A new document starts at the pane's own size; the chosen one is put back on it.
+		contents.on('dom-ready', () => this.emulate(tab))
+		contents.on('found-in-page', (_event, result) => {
+			if (!tab.find || !result.finalUpdate) return
+			tab.find = { ...tab.find, count: result.matches, at: result.activeMatchOrdinal }
+			changed()
+		})
 		contents.on('did-navigate', () => {
 			if (tab.restored?.url !== contents.getURL()) tab.title = ''
 			tab.restored = undefined
+			if (tab.find) tab.find = { ...tab.find, count: 0, at: 0 }
+			this.emulate(tab)
 			save()
 		})
 		contents.on('did-navigate-in-page', save)
@@ -677,8 +735,66 @@ export class BrowserPaneHost {
 			width: Math.round(bounds.width),
 			height: Math.round(bounds.height),
 		})
+		this.emulate(tab)
 		// The page is back where it was: the picture that stood in for it goes.
 		if (stale) this.emit(sessionId)
+	}
+
+	/**
+	 * Lays the page out at the size the person chose, drawn to fit the rectangle it has on screen (the
+	 * renderer gives the view a rectangle of that shape).
+	 */
+	private emulate(tab: Tab): void {
+		const { device } = tab
+		if (!device || tab.view.webContents.isDestroyed()) return
+		const size = { width: device.width, height: device.height }
+		tab.view.webContents.enableDeviceEmulation({
+			screenPosition: device.mobile ? 'mobile' : 'desktop',
+			screenSize: size,
+			viewSize: size,
+			viewPosition: { x: 0, y: 0 },
+			deviceScaleFactor: 0,
+			scale: Math.min(1, tab.view.getBounds().width / device.width),
+		})
+	}
+
+	/** Lays the tab out as `device`, or at the pane's own size again. */
+	private size(tab: Tab, device: Tab['device']): void {
+		// The view takes the chosen size's shape from here on: what it had before is kept to go back to.
+		if (device && !tab.device) tab.unsized = tab.view.getBounds()
+		tab.device = device
+		if (device) this.emulate(tab)
+		else if (!tab.view.webContents.isDestroyed()) tab.view.webContents.disableDeviceEmulation()
+	}
+
+	/**
+	 * Gives the view back the rectangle it had before a size was chosen, without waiting for the
+	 * renderer, which places it again once it has drawn the pane.
+	 */
+	private unshape(tab: Tab): void {
+		const bounds = tab.unsized
+		if (!bounds || tab.view.webContents.isDestroyed()) return
+		tab.view.setBounds(bounds)
+		if (this.attached?.tab === tab && this.placed) this.placed = { ...this.placed, bounds }
+	}
+
+	private zoom(sessionId: string, tab: Tab, step: 'in' | 'out' | 'reset'): void {
+		const contents = tab.view.webContents
+		contents.setZoomFactor(zoomStep(contents.getZoomFactor(), step))
+		this.emit(sessionId)
+	}
+
+	private find(tab: Tab, text: string, back: boolean): void {
+		const contents = tab.view.webContents
+		if (!text) {
+			tab.find = undefined
+			contents.stopFindInPage('clearSelection')
+			return
+		}
+		if (tab.find?.text !== text) {
+			tab.find = { text, count: 0, at: 0 }
+			contents.findInPage(text, { findNext: true })
+		} else contents.findInPage(text, { forward: !back, findNext: false })
 	}
 
 	private closeTab(sessionId: string, tabId: string): void {
@@ -857,6 +973,11 @@ export class BrowserPaneHost {
 		if (!tab || tab.owner !== 'agent') return false
 		if (tab.control !== control) {
 			tab.control = control
+			// Namzu drives its page at its own size again before it is told it may.
+			if (control === 'agent' && tab.device) {
+				this.size(tab, undefined)
+				this.unshape(tab)
+			}
 			void this.tell({ kind: 'control', sessionId, tabId, control })
 			this.emit(sessionId)
 		}
@@ -965,6 +1086,23 @@ export class BrowserPaneHost {
 			case 'reload': {
 				const tab = this.activeTab(sessionId)
 				if (tab && !this.activateRestored(sessionId, tab)) tab.view.webContents.reload()
+				break
+			}
+			case 'zoom': {
+				const tab = this.activeTab(sessionId)
+				if (tab && tabTakesViewSize(sizedAs(tab))) this.zoom(sessionId, tab, request.step)
+				break
+			}
+			case 'find': {
+				const tab = this.activeTab(sessionId)
+				if (tab && !tab.restored?.dormant) this.find(tab, request.text, request.back === true)
+				break
+			}
+			case 'device': {
+				const tab = this.activeTab(sessionId)
+				const held = tab?.owner === 'agent' ? tab.control : undefined
+				if (tab && tabTakesPageSize({ ...sizedAs(tab), control: held }))
+					this.size(tab, request.device ?? undefined)
 				break
 			}
 			case 'place':

@@ -3,11 +3,13 @@ import type {
 	BrowserActAction,
 	BrowserCallOptions,
 	BrowserCapabilities,
+	BrowserConsoleEntry,
 	BrowserEffect,
 	BrowserHost,
 	BrowserObserveAction,
 	BrowserPageInfo,
 	BrowserRefDescription,
+	BrowserRequestEntry,
 	BrowserResult,
 	BrowserSessionInfo,
 	BrowserSnapshot,
@@ -189,6 +191,20 @@ interface Tab {
 	readonly inflight: Set<Request>
 	/** Requests the page started since an action began; undefined outside an action. */
 	sent?: { count: number; list: { method: string; url: string }[] }
+	/** Every request since the main document was last asked for, for `read_network`. */
+	readonly log: Map<Request, BrowserRequestEntry>
+	/** How many times the log was started again for another document. */
+	documents: number
+	/** Chromium's ID of the document the log is of, once it has been read. */
+	logDocument?: string
+	/** The request for a new document that was heard and whose document is not yet on screen. */
+	asked?: Request
+	/** What was logged when a change of document could not be read. */
+	unread?: Request[]
+	/** The tab is being cleared to `about:blank`, which keeps the log. */
+	clearing?: boolean
+	/** Requests a full log gave up, which may still fail. */
+	evicted: WeakSet<Request>
 	/** When a request of that kind last started or ended. */
 	lastNetworkAt: number
 	/** The whole-page tree the model was last shown for this tab, for `delta` and effects. */
@@ -254,6 +270,10 @@ const EFFECT_LINES_SHOWN = 10
 /** Smallest frame that can hold a CAPTCHA a person is meant to solve. */
 const CAPTCHA_FRAME_MIN_PX = 30
 const REMEMBERED_DOCUMENTS_MAX = 64
+/** Most requests kept per tab. The oldest that succeeded goes first. */
+const LOGGED_REQUESTS_MAX = 200
+/** Most characters of one console message or address the host passes on. */
+const LOG_TEXT_MAX = 2000
 
 /** Something the credential guards can ask about: a located element or a handle to one. */
 type Probe = Locator | ElementHandle
@@ -282,6 +302,98 @@ function withoutQuery(url: string): string {
 	} catch {
 		return url
 	}
+}
+
+/** Whether a request starts the document a tab is about to show (not a redirect on the way). */
+function startsDocument(page: Page, request: Request): boolean {
+	try {
+		return (
+			request.isNavigationRequest() &&
+			request.frame() === page.mainFrame() &&
+			!request.redirectedFrom()
+		)
+	} catch {
+		// A request without a frame (a service worker's) replaces no document.
+		return false
+	}
+}
+
+function requestEntry(request: Request): BrowserRequestEntry {
+	const status = request.existingResponse()?.status()
+	const failure = request.failure()?.errorText
+	return {
+		method: request.method(),
+		url: request.url().slice(0, LOG_TEXT_MAX),
+		kind: request.resourceType(),
+		...(status !== undefined ? { status } : {}),
+		...(failure ? { failure } : {}),
+	}
+}
+
+/** What a full log gives up first: a success, then a request still unanswered, then a failure. */
+function worth(entry: BrowserRequestEntry): number {
+	if (entry.failure !== undefined || (entry.status ?? 0) >= 400) return 2
+	return entry.status === undefined ? 1 : 0
+}
+
+function logRequest(tab: Tab, request: Request, entry: BrowserRequestEntry): void {
+	tab.evicted.delete(request)
+	tab.log.set(request, entry)
+	if (tab.log.size <= LOGGED_REQUESTS_MAX) return
+	let spare: Request | undefined
+	let least = Number.POSITIVE_INFINITY
+	for (const [old, seen] of tab.log) {
+		if (worth(seen) >= least) continue
+		spare = old
+		least = worth(seen)
+		if (least === 0) break
+	}
+	if (spare === undefined) return
+	tab.log.delete(spare)
+	tab.evicted.add(spare)
+}
+
+function startLog(tab: Tab): void {
+	tab.log.clear()
+	tab.evicted = new WeakSet()
+	tab.unread = undefined
+	tab.documents += 1
+}
+
+/**
+ * A popup asks for its document before the page is announced, so no listener hears of it: the engine
+ * kept those requests. Nothing is added once the tab has gone on to another document.
+ */
+async function seedLog(tab: Tab): Promise<void> {
+	const earlier = await tab.page.requests()
+	if (tab.documents > 0) return
+	const heard = new Map(tab.log)
+	tab.log.clear()
+	for (const request of earlier) {
+		if (startsDocument(tab.page, request)) tab.log.clear()
+		logRequest(tab, request, heard.get(request) ?? requestEntry(request))
+	}
+	for (const [request, entry] of heard) if (!tab.log.has(request)) logRequest(tab, request, entry)
+}
+
+/** What the page wrote since it loaded; uncaught errors first. The engine keeps the last 200 of each. */
+async function consoleEntries(page: Page): Promise<BrowserConsoleEntry[]> {
+	const errors = await page.pageErrors({ filter: 'since-navigation' })
+	const messages = await page.consoleMessages({ filter: 'since-navigation' })
+	return [
+		...errors.map((error) => ({
+			level: 'error',
+			text: `Uncaught ${error.stack || `${error.name}: ${error.message}`}`.slice(0, LOG_TEXT_MAX),
+		})),
+		...messages.map((message) => {
+			const { url, lineNumber } = message.location()
+			return {
+				level: message.type(),
+				text: message.text().slice(0, LOG_TEXT_MAX),
+				...(url ? { source: url.slice(0, LOG_TEXT_MAX), line: lineNumber } : {}),
+			}
+		}),
+	]
 }
 
 function pngSize(data: Uint8Array): { width: number; height: number } {
@@ -387,6 +499,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			headless: this.plan.headless,
 			screenshot: true,
 			upload: true,
+			pageLog: true,
 			snapshotMaxChars: pageChars,
 			// With a preferred provider the plan's browser is only the way back: a machine that has
 			// none can still use the pane, and the refusal comes when both are out.
@@ -502,7 +615,9 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			if (opened.policy !== 'external') throw error
 		}
 		for (const page of context.pages()) {
-			this.adopt(page, false)
+			const tab = this.adopt(page, false)
+			// A page that was open already has loaded its document.
+			if (page.url() !== 'about:blank') void this.followDocument(tab)
 			void page.evaluate(installMutationClock).catch(() => undefined)
 		}
 		return context
@@ -611,6 +726,9 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			mainDocumentResponses: 0,
 			responsesByLoader: new Map(),
 			inflight: new Set(),
+			log: new Map(),
+			evicted: new WeakSet(),
+			documents: 0,
 			lastNetworkAt: Date.now(),
 		}
 		this.tabs.set(tab.id, tab)
@@ -624,10 +742,17 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		page.on('framenavigated', (frame) => {
 			if (frame === page.mainFrame()) {
 				tab.mainFrameCommits += 1
+				void this.followDocument(tab)
 				this.checkLanding(tab)
 			}
 		})
 		page.on('response', (response) => {
+			const answered = response.request()
+			const logged = tab.log.get(answered)
+			if (logged) tab.log.set(answered, { ...logged, status: response.status() })
+			else if (tab.evicted.has(answered) && response.status() >= 400) {
+				logRequest(tab, answered, requestEntry(answered))
+			}
 			try {
 				if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
 					const headers = response.headers()
@@ -648,6 +773,11 @@ export class PlaywrightBrowserHost implements BrowserHost {
 					tab.sent.list.push({ method: request.method(), url: request.url() })
 				}
 			}
+			if (startsDocument(page, request)) {
+				startLog(tab)
+				tab.asked = request
+			}
+			logRequest(tab, request, requestEntry(request))
 			if (!kind(request)) return
 			tab.inflight.add(request)
 			tab.lastNetworkAt = Date.now()
@@ -656,7 +786,18 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			if (tab.inflight.delete(request)) tab.lastNetworkAt = Date.now()
 		}
 		page.on('requestfinished', ended)
-		page.on('requestfailed', ended)
+		page.on('requestfailed', (request) => {
+			ended(request)
+			const logged = tab.log.get(request)
+			const failure = request.failure()?.errorText
+			// A success the full log gave up comes back when it fails after all.
+			if (failure && (logged || tab.evicted.has(request))) {
+				logRequest(tab, request, { ...(logged ?? requestEntry(request)), failure })
+			}
+			// An abandoned load shows no document of its own.
+			if (failure === 'net::ERR_ABORTED' && tab.asked === request) tab.asked = undefined
+		})
+		void seedLog(tab).catch(() => undefined)
 		page.on('dialog', (dialog) => this.onDialog(tab, dialog))
 		page.on('download', (download) => {
 			const name = download.suggestedFilename()
@@ -731,10 +872,22 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			const note = `Tab ${tab.id} ended up on ${verdict.origin}: ${verdict.reason}. It was cleared to about:blank.`
 			if (!this.notes.includes(note)) this.notes.push(note)
 		}
+		// What a refused site loaded is not the tool's to read either.
+		if (!url.startsWith('chrome-error:')) tab.log.clear()
+		// Clearing the tab keeps the log, so a failed load can still be read after its error page.
+		tab.clearing = true
 		const blank = tab.page
 			.goto('about:blank')
 			.catch(() => undefined)
-			.finally(() => this.blanking.delete(blank))
+			.then(async () => {
+				tab.logDocument = await this.loaderId(tab)
+			})
+			.finally(() => {
+				tab.clearing = false
+				tab.asked = undefined
+				tab.unread = undefined
+				this.blanking.delete(blank)
+			})
 		this.blanking.add(blank)
 	}
 
@@ -983,6 +1136,32 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		tab.proxyAuthenticate = response.proxyAuthenticate
 	}
 
+	/**
+	 * Keeps the log with the document on screen. Where another one is shown and no request for it was
+	 * heard, as after a person drove the tab, what was logged before the change goes.
+	 */
+	private async followDocument(tab: Tab): Promise<void> {
+		const before = [...tab.log.keys()]
+		const asked = tab.asked
+		const id = await this.loaderId(tab)
+		if (id === undefined) {
+			// It cannot be read while a person holds the tab: the next reading decides.
+			tab.unread ??= before
+			return
+		}
+		if (tab.clearing) return
+		const earlier = tab.unread ?? before
+		tab.unread = undefined
+		if (id === tab.logDocument) return
+		if (tab.logDocument !== undefined && !tab.asked) {
+			for (const request of earlier) tab.log.delete(request)
+			tab.evicted = new WeakSet()
+		}
+		tab.logDocument = id
+		// A request heard meanwhile is for the document after this one.
+		if (tab.asked === asked) tab.asked = undefined
+	}
+
 	/** Chromium's loader ID belongs to a document, and survives same-document history moves. */
 	private async loaderId(tab: Tab): Promise<string | undefined> {
 		try {
@@ -1115,6 +1294,24 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				return this.tabsCall(action)
 			case 'value':
 				return this.readValue(action.ref)
+			case 'read_console':
+			case 'read_network': {
+				// What the page already said: nothing is asked of it, so a paused or broken page answers too.
+				const tab = await this.activeTab()
+				// The log is checked against the document on screen. A dialog or a busy page cannot say
+				// which one that is, and is answered with what is held.
+				if (this.pendingDialog?.tab !== tab) {
+					await Promise.race([
+						this.followDocument(tab),
+						new Promise<void>((resolve) => setTimeout(resolve, 1000)),
+					])
+				}
+				const log =
+					action.action === 'read_console'
+						? { console: await consoleEntries(tab.page) }
+						: { network: [...tab.log.values()] }
+				return this.result({ page: await this.pageInfo(tab), ...log })
+			}
 		}
 	}
 

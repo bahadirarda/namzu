@@ -7,7 +7,9 @@
  *
  * The list is held and read again only when a file it comes from changes, so a share asks the
  * engine for nothing while nothing changed. While no application is known to be on it the screen is
- * never held back, whatever becomes of the reading.
+ * not held back by a later reading that fails, unless the files may have changed since it was read.
+ * A list that was never read, or changed, and cannot be holds the screen back until it is, since it
+ * may name what is showing.
  */
 
 import { type FSWatcher, readdirSync, statSync, watch } from 'node:fs'
@@ -69,6 +71,8 @@ export class ControlScreenDenied {
 	private failed = false
 	/** The list is to be read before the next answer. */
 	private stale = true
+	/** A file changed and the list has not been read since. */
+	private outdated = false
 	/** A share was answered that there is no list, so it is not asking any more. */
 	private open = false
 	/** A file changed under such a share, and what it holds now has not been read. */
@@ -123,6 +127,12 @@ export class ControlScreenDenied {
 			else await read
 		}
 		const names = this.names
+		// Reading failed, and the list was never read or may be another one since: there may be a name
+		// on it, and no screen is known to be free of it. Without a watch any change may have gone by.
+		if (this.failed && (!names || (!names.length && (this.outdated || !this.unwatch)))) {
+			this.open = false
+			return { listed: true, unknown: true }
+		}
 		this.open = !names?.length
 		if (!names?.length) return { listed: false }
 		// A list that cannot be read again may lack what was added since.
@@ -179,8 +189,13 @@ export class ControlScreenDenied {
 		this.failed = false
 		this.retries = 0
 		clearTimeout(this.retry)
+		// One written while it was being read is read again, and only that answers it.
+		if (!this.stale) this.outdated = false
 		this.unwatch ??= this.options.list.watch(
-			() => this.changed(),
+			() => {
+				this.outdated = true
+				this.changed()
+			},
 			since,
 			() => this.touched(),
 		)
@@ -216,10 +231,12 @@ export class ControlScreenDenied {
 		this.later()
 	}
 
-	/** Tried again after a while, for as long as the share lasts. */
+	/**
+	 * Tried again after a while, for as long as the share lasts. Also set where the read failed before
+	 * the display of a share was chosen: `changed` reads only during a share.
+	 */
 	private later(): void {
 		clearTimeout(this.retry)
-		if (!this.options.sharing()) return
 		const wait = RETRY_MS[Math.min(this.retries++, RETRY_MS.length - 1)]
 		this.retry = setTimeout(() => this.changed(), wait)
 	}

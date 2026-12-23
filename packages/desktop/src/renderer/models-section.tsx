@@ -1,5 +1,5 @@
 import { LoaderCircle } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ProviderConnectionView } from '../shared/protocol.js'
 import { AddEndpointButton, CustomEndpoints, useCustomEndpoints } from './custom-endpoints.js'
 import {
@@ -14,6 +14,8 @@ import {
 	keyProblem,
 	proxyCheckOutcome,
 	savedKeyIgnoredNote,
+	signInSourceNote,
+	signedOutWords,
 	storedInLine,
 	testOutcome,
 	unconnectedHint,
@@ -85,11 +87,18 @@ function ProviderRow({
 	const [editing, setEditing] = useState(false)
 	const [draft, setDraft] = useState('')
 	const [problem, setProblem] = useState<string>()
-	const [outcome, setOutcome] = useState<{ text: string; tone: 'good' | 'bad' | 'quiet' }>()
+	const [outcome, setOutcome] = useState<{
+		text?: string
+		/** Words about a sign-out are read off the row as it now is. */
+		signedOut?: boolean
+		tone: 'good' | 'bad' | 'quiet'
+	}>()
 	// A check showed the provider turns this key down: the row stops saying "Connected".
 	const [rejected, setRejected] = useState(false)
 	// Counts replaced sign-ins: what a check said about the one before is dropped.
 	const replaced = useRef(0)
+	// Counts sign-outs: the sign-in control starts over, also after one that finished here.
+	const [signOuts, setSignOuts] = useState(0)
 	const item = useRef<HTMLLIElement>(null)
 	const busy = connections.busy === row.id
 	const anyBusy = connections.busy !== undefined
@@ -101,6 +110,20 @@ function ProviderRow({
 	const noun = keyNoun(row)
 	const article = proxy ? 'a' : 'an'
 	const api = typeof window === 'undefined' ? undefined : window.namzu
+
+	// The row's own sign-in going away, from here or elsewhere, ends what the control says about the
+	// one before: it starts over.
+	const held = !!row.ownSignIn || microsoft
+	const wasHeld = useRef(held)
+	useEffect(() => {
+		if (wasHeld.current && !held) {
+			replaced.current++
+			setSignOuts((count) => count + 1)
+			setRejected(false)
+			setOutcome((current) => (current?.signedOut ? current : undefined))
+		}
+		wasHeld.current = held
+	}, [held])
 
 	const close = () => {
 		setEditing(false)
@@ -168,6 +191,7 @@ function ProviderRow({
 					{proxy && row.canSignIn && !microsoft && (
 						<p className="models-row-help">{MICROSOFT_SIGN_IN_NOTE}</p>
 					)}
+					{signInSourceNote(row) && <p className="models-row-help">{signInSourceNote(row)}</p>}
 					{storedInLine(row) && (
 						<p className="models-row-help" data-testid="models-row-stored-in">
 							{storedInLine(row)}
@@ -184,6 +208,7 @@ function ProviderRow({
 						api.cancelProviderSignIn &&
 						api.completeProviderSignIn && (
 							<ProviderSignIn
+								key={signOuts}
 								api={{
 									startProviderSignIn: api.startProviderSignIn,
 									providerSignInStatus: api.providerSignInStatus,
@@ -198,17 +223,13 @@ function ProviderRow({
 								// again is also how to change accounts. Microsoft's row has Sign out instead.
 								connected={microsoft}
 								{...(proxy ? { signInLabel: 'Sign in with Microsoft', windowed: true } : {})}
-								{...(signedIn && !proxy
-									? {
-											again: true,
-											onStart: () => setOutcome(undefined),
-											onConnected: () => {
-												replaced.current++
-												setRejected(false)
-												setOutcome({ text: 'Signed in.', tone: 'good' })
-											},
-										}
-									: {})}
+								again={signedIn && !proxy}
+								onStart={() => setOutcome(undefined)}
+								onConnected={() => {
+									replaced.current++
+									setRejected(false)
+									setOutcome(proxy ? undefined : { text: 'Signed in.', tone: 'good' })
+								}}
 							/>
 						)}
 					{proxy && (
@@ -248,18 +269,18 @@ function ProviderRow({
 							Check
 						</Button>
 					)}
-					{microsoft && (
+					{(microsoft || row.ownSignIn) && (
 						<Button
 							size="sm"
 							variant="outline"
 							disabled={anyBusy}
 							aria-label={`Sign out of ${row.label}`}
-							onClick={() =>
+							onClick={() => {
+								setOutcome(undefined)
 								void connections.signOut(row.id).then((done) => {
-									if (done)
-										setOutcome({ text: 'Signed out of Microsoft 365 Copilot.', tone: 'quiet' })
+									if (done) setOutcome({ signedOut: true, tone: 'quiet' })
 								})
-							}
+							}}
 						>
 							Sign out
 						</Button>
@@ -340,7 +361,10 @@ function ProviderRow({
 				</SettingsDialog>
 			)}
 			<output className="models-row-result" data-tone={outcome?.tone} aria-live="polite">
-				{outcome?.text}
+				{/* Said only while Namzu holds no sign-in here: one made since, here or elsewhere, ends it. */}
+				{outcome?.signedOut && !row.ownSignIn && !microsoft
+					? signedOutWords(row.label, row)
+					: outcome?.text}
 			</output>
 		</li>
 	)

@@ -33,6 +33,8 @@ export type LiveIntent =
 			confirm?: true
 	  }
 	| { kind: 'stop' }
+	/** Send the screen of this number large. It only looks: nothing on it is touched. */
+	| { kind: 'screen'; number: number }
 	| { kind: 'correct'; task: string; confirm?: true }
 	| { kind: 'point'; x: number; y: number }
 	| { kind: 'mark'; mark: ControlMark | 'clear' }
@@ -287,6 +289,10 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 	const app = 'app' in message ? message.app : undefined
 	if (scoped && !appName(app)) return
 	if (kind === 'stop') return text === '' ? { kind: 'stop' } : undefined
+	if (kind === 'screen')
+		return typeof text === 'string' && /^[1-9]$/u.test(text)
+			? { kind, number: Number(text) }
+			: undefined
 	if (kind === 'point') {
 		if (typeof text !== 'string' || !/^\d{1,4},\d{1,4}$/u.test(text)) return
 		const [x, y] = text.split(',').map(Number)

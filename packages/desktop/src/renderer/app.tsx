@@ -40,6 +40,7 @@ import {
 import { isAbsoluteOutputPath, outputToProjectPath, tidyOutputPath } from '../shared/output-path.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
+	BROWSER_PANE_FIND_EVENT,
 	BROWSER_PANE_FOCUS_EVENT,
 	PANE_FOCUS_ACTIONS,
 	type PaneFocusAction,
@@ -10251,6 +10252,11 @@ export function App({
 			return true
 		}
 		if (renamingConversation || removingConversation || deletingConversation) return false
+		// With the keyboard in the Browser pane, Find is the page's.
+		if (document.activeElement?.closest('[data-browser-pane]')) {
+			window.dispatchEvent(new CustomEvent(BROWSER_PANE_FIND_EVENT, { detail: command }))
+			return true
+		}
 		// The menu's Find with the keyboard in a terminal is the terminal's own.
 		const terminal =
 			document.activeElement?.closest<HTMLElement>('[data-terminal-tab]')?.dataset.terminalTab ??

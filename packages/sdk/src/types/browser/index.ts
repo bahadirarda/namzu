@@ -16,6 +16,8 @@ export type BrowserObserveActionName =
 	| 'wait_for'
 	| 'tabs'
 	| 'value'
+	| 'read_console'
+	| 'read_network'
 
 /** Every action the `browser_act` tool (change the page) can ask for. */
 export type BrowserActActionName =
@@ -51,6 +53,11 @@ export interface BrowserCapabilities {
 	readonly screenshot: boolean
 	/** `upload` can attach a local file to a file input. */
 	readonly upload: boolean
+	/**
+	 * The host keeps what a page logs and requests, and answers
+	 * `read_console` and `read_network`. Absent: those two are not offered.
+	 */
+	readonly pageLog?: boolean
 	/**
 	 * Exact action subset when known. Absent: every action whose broad flag
 	 * above allows it. Actions outside the subset are removed from the model
@@ -128,6 +135,15 @@ export type BrowserObserveAction =
 			readonly timeMs?: number
 			/** Wait until the page is quiet: no DOM change and no request in flight for a short window. */
 			readonly stable?: boolean
+	  }
+	| {
+			/**
+			 * What the active tab's page logged (`read_console`), or the requests
+			 * it made (`read_network`), since it loaded.
+			 */
+			readonly action: 'read_console' | 'read_network'
+			/** Only entries containing this (case-insensitive). */
+			readonly query?: string
 	  }
 	| {
 			/** Read one element's current value and state, without a snapshot. */
@@ -327,6 +343,35 @@ export interface BrowserResult {
 	readonly effect?: BrowserEffect
 	/** `value`: the element's value and state. */
 	readonly value?: BrowserValue
+	/** `read_console`: what the page logged, oldest first. */
+	readonly console?: readonly BrowserConsoleEntry[]
+	/** `read_network`: the page's requests, oldest first. */
+	readonly network?: readonly BrowserRequestEntry[]
+}
+
+/** One line a page wrote to its console, or an error nothing caught. Page-controlled. */
+export interface BrowserConsoleEntry {
+	/** `error`, `warning`, `log`, `info`, `debug`, or another console method's word. */
+	readonly level: string
+	readonly text: string
+	/** Where it was written from, when the engine knows: an address. */
+	readonly source?: string
+	readonly line?: number
+}
+
+/**
+ * One request a page made: its address and how it ended. Headers and bodies
+ * are not part of it. Page-controlled.
+ */
+export interface BrowserRequestEntry {
+	readonly method: string
+	readonly url: string
+	/** What kind of request: `document`, `script`, `fetch`, `image`. */
+	readonly kind: string
+	/** The answer's HTTP status; absent while none has arrived. */
+	readonly status?: number
+	/** Why no answer arrived: the engine's own error name. */
+	readonly failure?: string
 }
 
 /** What a snapshot said about one ref, for labelling a call before it runs. */

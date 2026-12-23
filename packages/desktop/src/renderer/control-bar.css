@@ -323,6 +323,14 @@
 	background: rgb(255 255 255 / 18%);
 }
 
+.control-choices.control-examples {
+	flex-direction: column;
+	align-items: stretch;
+}
+.control-examples button {
+	text-align: left;
+}
+
 .control-pill textarea:placeholder-shown {
 	font-weight: 600;
 }

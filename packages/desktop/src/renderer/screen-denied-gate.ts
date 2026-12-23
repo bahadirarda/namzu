@@ -19,6 +19,16 @@ type Check = () => Promise<ScreenDenied>
 /** Captured tracks that send black for a moment on purpose: a gap in the picture, not a failure. */
 export const heldPictures = new WeakSet<MediaStreamTrack>()
 
+const forgets = new WeakMap<MediaStreamTrack, (through: number) => void>()
+
+/**
+ * No picture of `screen` with a timestamp up to `through` goes out any more, whether it waits, is
+ * being asked about or was held back.
+ */
+export function forgetPictures(screen: MediaStreamTrack, through: number): void {
+	forgets.get(screen)?.(through)
+}
+
 /** Keeps the captured picture from going out, or lets it again. The capture goes on. */
 export function holdPicture(screen: MediaStream, held: boolean): void {
 	const track = screen.getVideoTracks()[0]
@@ -69,6 +79,8 @@ export function gateScreen(
 	let later: ReturnType<typeof setTimeout> | undefined
 	let cover: OffscreenCanvas | undefined
 	let said = ''
+	/** Pictures up to this timestamp are not to go out. */
+	let forgotten = -1
 
 	const say = (hidden: ScreenHidden) => {
 		const next = hidden ? JSON.stringify(hidden) : ''
@@ -100,6 +112,14 @@ export function gateScreen(
 		kept?.close()
 		kept = frame
 	}
+	forgets.set(source, (through) => {
+		forgotten = through
+		if (held && held.timestamp <= through) {
+			held.close()
+			held = undefined
+		}
+		if (kept && kept.timestamp <= through) keep()
+	})
 	const again = (wait: number) => {
 		clearTimeout(later)
 		later = setTimeout(() => void pump(), wait)
@@ -113,7 +133,7 @@ export function gateScreen(
 		busy = true
 		clearTimeout(later)
 		// Taken before the question: the answer is newer than the frame.
-		const frame = held
+		let frame = held
 		const arrived = heldAt
 		held = undefined
 		checkedAt = performance.now()
@@ -125,6 +145,10 @@ export function gateScreen(
 		}
 		busy = false
 		if (over) return frame?.close()
+		if (frame && frame.timestamp <= forgotten) {
+			frame.close()
+			frame = undefined
+		}
 		const now = performance.now()
 		if (answer.app !== undefined || answer.unknown === true) {
 			seenAt = now
@@ -192,6 +216,10 @@ export function gateScreen(
 			if (done || over) {
 				value?.close()
 				return
+			}
+			if (value.timestamp <= forgotten) {
+				value.close()
+				continue
 			}
 			held?.close()
 			held = value

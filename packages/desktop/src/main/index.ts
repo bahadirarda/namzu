@@ -2746,6 +2746,10 @@ function syncShortcuts(): void {
 		if (!learned) return
 		syncShortcuts()
 		working.bar?.refresh()
+		// A page that says whether the keys are held reads that again.
+		windows.fanout({ kind: 'settings', settings: settingsStore.get() }, (error) =>
+			diagnostics.record('renderer_failed', { error }),
+		)
 	})
 }
 function controlStopKeys(): string | undefined {
@@ -3556,7 +3560,9 @@ function register(): void {
 		// Ended by the window itself; the time limit is for one that never does.
 		microphoneNamingUntil = on === true ? Date.now() + 60_000 : 0
 	})
-	handleWindow('takePendingEntries', ({ id }) => pendingEntries.take(Date.now(), id))
+	handleWindow('takePendingEntries', ({ id }, only: unknown) =>
+		pendingEntries.take(Date.now(), id, only === 'computerUse'),
+	)
 	handleWindow('holdQuickEntries', ({ id }, entries: unknown) => {
 		if (Array.isArray(entries)) pendingEntries.hold(id, entries as HeldQuickEntry[])
 	})
@@ -3664,8 +3670,14 @@ function register(): void {
 	const helper =
 		process.platform === 'darwin'
 			? new MacHelperSetup({
-					read: () =>
-						readMacHelperPermissions({ env: { ...process.env, NAMZU_HOME: namzuHome() } }),
+					read: async () => {
+						const status = await readMacHelperPermissions({
+							env: { ...process.env, NAMZU_HOME: namzuHome() },
+						})
+						// The helper is built: keys that waited for its word on what macOS uses are taken.
+						syncShortcuts()
+						return status
+					},
 					icon: (bundle) => app.getFileIcon(bundle, { size: 'normal' }),
 					open: (url) => shell.openExternal(url),
 					reveal: (path) => shell.showItemInFolder(path),
@@ -3744,6 +3756,18 @@ function register(): void {
 			} catch (error) {
 				// Unsaved, the next start goes by the choice before.
 				diagnostics.record('ipc_failed', { operation: 'voiceShares', error })
+			}
+		},
+		screensChoice: () => {
+			const choice = settingsStore.get().screenTaskVoiceScreens
+			return choice === 'all' || choice === 'one' ? choice : undefined
+		},
+		rememberScreensChoice: (choice) => {
+			try {
+				settingsStore.set({ screenTaskVoiceScreens: choice })
+			} catch (error) {
+				// Unsaved, the person is asked again.
+				diagnostics.record('ipc_failed', { operation: 'voiceScreens', error })
 			}
 		},
 		fullAccess: () => settingsStore.get().screenTaskFullAccess,

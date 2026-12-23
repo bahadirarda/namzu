@@ -5,6 +5,8 @@ import type {
 	ScreenInput,
 	ScreenInputNotice,
 	ScreenInspection,
+	ScreenSet,
+	ScreenViewRequest,
 	ScreenVoiceHealthStage,
 } from './shared/control-bar-voice.js'
 import type { ControlBarApi } from './shared/control-bar.js'
@@ -78,7 +80,13 @@ const panel: ControlBarApi = {
 				screenAccess: () => call<{ appName: string; granted: boolean }>('screen-access'),
 				screenAccessAction: (action: 'settings' | 'reveal' | 'drag') =>
 					call<void>('screen-access-action', action),
-				screenVoicePrepare: () => call<void>('screen-voice-prepare'),
+				screenVoicePrepare: (others) =>
+					call<ScreenSet | undefined>('screen-voice-prepare', others === true),
+				chooseScreens: (choice) => ipcRenderer.send('control-bar:screens-choice', choice),
+				screensShared: (numbers) => ipcRenderer.send('control-bar:screens-shared', numbers),
+				onScreenView: (listener) => listen<ScreenViewRequest>('control-bar:screen-view', listener),
+				screenViewed: (request, shown) =>
+					ipcRenderer.send('control-bar:screen-viewed', request, shown === true),
 				screenDenied: () => call<ScreenDenied>('screen-denied'),
 				onScreenDeniedChanged: (listener) => listen('control-bar:screen-denied-changed', listener),
 				onScreenInspect: (listener) =>

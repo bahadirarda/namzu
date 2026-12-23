@@ -216,6 +216,7 @@ import { storedContextReport } from './desktop-stored-context.js'
 import { readDesktopSavedCost } from './desktop-usage-feed.js'
 import { USAGE_REPORT_METHOD, buildUsageReport, readUsageRequest } from './desktop-usage-report.js'
 import { projectWorkflowRun } from './desktop-workflows.js'
+import { providerSignOutDrivers } from './login.js'
 
 /** What a damaged trusted folders list refusal tells a Desktop user to do. */
 const DESKTOP_NEW_TRUST_LIST =
@@ -4010,7 +4011,21 @@ export function createDesktopHostExtensions(
 		...(pal()
 			? {}
 			: {
-					...createProviderSignInMethods(undefined, undefined, clientOffers),
+					...createProviderSignInMethods(
+						undefined,
+						// An open conversation may hold the account just signed out of. The sign-ins
+						// changed, so it is built again at its next message.
+						Object.fromEntries(
+							Object.entries(providerSignOutDrivers).map(([provider, signOut]) => [
+								provider,
+								() => {
+									signOut()
+									void runtime.refreshProviders(true).catch(() => undefined)
+								},
+							]),
+						),
+						clientOffers,
+					),
 					...createCustomEndpointMethods(() => runtime.refreshProviders()),
 					...createDecisionMethods({ ...(notify ? { notify } : {}) }),
 				}),
