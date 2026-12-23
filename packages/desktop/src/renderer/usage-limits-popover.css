@@ -190,6 +190,9 @@
 .limits-part {
 	white-space: nowrap;
 }
+.limits-age {
+	display: block;
+}
 .limits-state {
 	display: inline-flex;
 	align-items: center;
@@ -207,12 +210,17 @@
 	width: 12px;
 	height: 12px;
 }
-/* The context line keeps its link beside its name, so every share ends on the same edge. */
+/* The context line shows its link beside its name and its share on the same edge as every other. In
+   the document the share comes first, so it is read with the name it belongs to. */
 .limits-row[data-row="context"] .limits-label {
 	flex: 0 1 auto;
 }
 .limits-row[data-row="context"] .limits-link {
-	margin: -4px auto -4px -4px;
+	margin: -4px;
+}
+.limits-panel .limits-row[data-row="context"] .limits-percent {
+	order: 1;
+	margin-inline-start: auto;
 }
 /* Forced colours drop backgrounds, which is all a bar is made of. */
 @media (forced-colors: active) {

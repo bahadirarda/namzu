@@ -68,7 +68,8 @@ function Share({ percent }: { percent: string }) {
 
 /**
  * The line under a bar: the tone in words first, then when the window starts anew and how old the
- * reading is. A long line breaks between those, never inside one.
+ * reading is. A long line breaks between those, never inside one; after a warning the age takes a
+ * line of its own, so no separator is left hanging.
  */
 function Foot({
 	tone,
@@ -92,8 +93,9 @@ function Foot({
 			)}
 			{word && reset ? ' · ' : ''}
 			{reset && <span className="limits-part">{reset}</span>}
-			{(word || reset) && asOf ? ' · ' : ''}
-			{asOf && <span className="limits-part">{asOf}</span>}
+			{/* Before a line of its own the space only keeps the two apart for a reader of the text. */}
+			{asOf && (word ? ' ' : reset ? ' · ' : '')}
+			{asOf && <span className={word ? 'limits-part limits-age' : 'limits-part'}>{asOf}</span>}
 		</span>
 	)
 }
@@ -224,13 +226,13 @@ export function UsageLimitsPanel({
 					<div className="limits-row" data-row="context" data-tone={context.tone}>
 						<div className="limits-line">
 							<span className="limits-label">Context</span>
+							<Share percent={`${context.percent}%`} />
 							{control.onDetails && (
 								<button type="button" className="limits-link" onClick={control.onDetails}>
 									Details
 									<ChevronRightIcon />
 								</button>
 							)}
-							<Share percent={`${context.percent}%`} />
 						</div>
 						<Bar fraction={context.fraction} tone={context.tone} />
 						<Foot tone={context.tone} word={toneWord(context.tone, undefined, 'Almost full')} />
