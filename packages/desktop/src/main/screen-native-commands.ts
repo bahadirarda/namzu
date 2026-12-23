@@ -45,7 +45,7 @@ export type NativeCommand =
 	| { readonly type: 'hangup' }
 	/** Turns the drawn pointer. Nothing here turns. */
 	| { readonly type: 'angle'; readonly degrees: number }
-	| { readonly type: 'hotkey'; readonly name: LiveHotkey }
+	| { readonly type: 'hotkey'; readonly name: NativeHotkey }
 	| { readonly type: 'sleep'; readonly ms: number }
 	| { readonly type: 'wait'; readonly timestamp: number }
 	/** Writes or draws on the screen, on the picture it came with. No input is sent. */
@@ -182,8 +182,8 @@ function oneCharacter(value: string): string | undefined {
 	return text
 }
 
-const LIVE_HOTKEYS = ['spotlight', 'space_left', 'space_right'] as const
-type LiveHotkey = (typeof LIVE_HOTKEYS)[number]
+const NATIVE_HOTKEYS = ['spotlight', 'space_left', 'space_right'] as const
+type NativeHotkey = (typeof NATIVE_HOTKEYS)[number]
 
 /** Only plain records, without inherited fields or accessors. */
 function plain(value: unknown): value is Record<string, unknown> {
@@ -344,8 +344,8 @@ export function parseNativeCommand(given: unknown): NativeParse | undefined {
 			return { type: 'scroll', dy: dy as number, dx: dx as number }
 		}
 		case 'computer.hotkey': {
-			const name = LIVE_HOTKEYS.find((known) => known === command.name)
-			if (!name) return { invalid: 'Unsupported the live session hotkey.' }
+			const name = NATIVE_HOTKEYS.find((known) => known === command.name)
+			if (!name) return { invalid: 'Unsupported hotkey.' }
 			return { type: 'hotkey', name }
 		}
 		case 'computer.sleep': {
@@ -358,7 +358,7 @@ export function parseNativeCommand(given: unknown): NativeParse | undefined {
 		case 'computer.wait': {
 			const { timestamp } = command
 			if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp < 0)
-				return { invalid: 'Invalid the live session wait timestamp.' }
+				return { invalid: 'Invalid wait timestamp.' }
 			return { type: 'wait', timestamp }
 		}
 	}

@@ -725,8 +725,8 @@ export function layoutAgentsScreen(input: ScreenInput): ScreenLayout {
 		}
 	})
 
-	// The reply panel takes the place of the box at the bottom, as it does in the screen it follows, and
-	// the list keeps at least three rows.
+	// The reply panel takes the place of the box at the bottom, and the list keeps
+	// at least three rows.
 	const built = input.panel
 		? replyPanel(input.panel, columns, Math.min(6, Math.max(1, height - top.length - 1 - 3 - 3)))
 		: undefined

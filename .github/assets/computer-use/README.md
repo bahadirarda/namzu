@@ -10,10 +10,4 @@ The [Desktop indicator](../../../packages/desktop/src/main/working-pill-page.ts)
 | Thinking | A blue mark after 1.5 seconds without a new step. This reflects the gap between steps. |
 | Waiting for you | An amber mark and the permission question. The action buttons remain available when long text scrolls. |
 
-The preview shows the actual indicator page rendered with sample events in a local browser.
-
-## Visual reference
-
-<img src="working-indicator-reference.png" width="406" alt="Supplied reference screenshot showing a blue floating icon above a dark activity label and a circular Stop button">
-
-The original still informed the stacked layout, short label and Stop control. The pixel initial, state colors and approval panel are Namzu design choices. Neither image is loaded by the application.
+The preview shows the actual indicator page rendered with sample events in a local browser. The application does not load the image.
