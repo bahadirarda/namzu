@@ -6,6 +6,7 @@ import type { EnvironmentReminderFacts } from '../context/environment.js'
 import type { PermissionMode } from '../permissions/mode.js'
 import { type ChangedFilesInput, changedFileReminders } from './changed-files.js'
 import { environmentReminders } from './environment.js'
+import { historyRulesReminders } from './history.js'
 import { hypermodeReminders } from './hypermode.js'
 import { type McpInstructionsInput, mcpInstructionsReminders } from './mcp-instructions.js'
 import { type MemoryIndexInput, memoryIndexReminders } from './memory-index.js'
@@ -67,6 +68,11 @@ export interface CliReminderOptions {
 	 */
 	readonly settings?: () => SessionSettingsFacts
 	/**
+	 * The rules of the history tools, for a session that has them; said once the
+	 * conversation has lost content. Absent says nothing.
+	 */
+	readonly historyRules?: string | undefined
+	/**
 	 * The skills the model may use and the instructions its tool servers supplied,
 	 * as of this request; absent means the system prompt carries them. Each is
 	 * said when the conversation has not heard it, and again only for what changed.
@@ -120,6 +126,9 @@ export function createCliReminderSource(options: CliReminderOptions): ReminderSo
 			out.push(...sessionSettingsReminders({ messages, facts: options.settings() }))
 		}
 		if (options.memory) out.push(...memoryIndexReminders({ messages, sections: options.memory() }))
+		if (options.historyRules) {
+			out.push(...historyRulesReminders({ messages, rules: options.historyRules }))
+		}
 		if (options.changedFiles && !standingOnly)
 			out.push(
 				...(await changedFileReminders({

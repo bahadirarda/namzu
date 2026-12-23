@@ -25,6 +25,7 @@ export type ReminderKind =
 	| 'changed-file'
 	| 'memory-index'
 	| 'session-settings'
+	| 'history-rules'
 	| 'mode-auto'
 	| 'mode-unattended'
 	| 'mode-strict'
@@ -49,6 +50,7 @@ const KINDS: ReadonlySet<string> = new Set<ReminderKind>([
 	'changed-file',
 	'memory-index',
 	'session-settings',
+	'history-rules',
 	'mode-auto',
 	'mode-unattended',
 	'mode-strict',

@@ -15,9 +15,8 @@
  * | reply rules               | yes (Desktop adds a line) | yes | no, its final report |
  * | nobody can answer         | only with no one to ask | same | yes, inside its role |
  * | browser/desktop routing   | yes          | yes          | no        |
- * | delegation doctrine       | if the Agent tool is not withheld | same | no, a child does not delegate |
  * | pal block                 | yes          | yes          | no        |
- * | conversation evidence     | if enabled   | if enabled   | no        |
+ * | conversation evidence     | a reminder, once content was shed | same | no |
  * | where-files-go guidance  | yes          | yes          | no        |
  * | memory guidance           | if the memory tool is mounted | same | taught in its own prompt, when it holds the tool |
  * | deferred-tool guidance    | if any tool is deferred | same | no |
@@ -37,7 +36,6 @@ import { activeAgentName } from '../integrations/brand/active.js'
 import { CONVERSATION_EVIDENCE_GUIDANCE } from '../integrations/sessions/conversation-search.js'
 import { toolOnOffer } from '../permissions/tool-flags.js'
 import {
-	NAMZU_DELEGATION_DOCTRINE,
 	NAMZU_PLAN_FILE_DOCTRINE,
 	NAMZU_PLAN_MODE_DOCTRINE,
 	NAMZU_WORKING_DOCTRINE,
@@ -85,34 +83,62 @@ export const PLAIN_REPLY_GUIDANCE_DESKTOP =
 export const SHELL_ESCAPE_GUIDANCE =
 	'When the person has to run a command themselves, give it as one exact line they can paste and tell them they can run it here by typing `!` before it. A `!` line runs in this session, in the working directory, with their own authority, and its output comes back to you. It cannot answer a prompt: for a command that asks for a password or an interactive sign-in, tell them to run it in another terminal instead. Do not suggest it for a command you can run with your own tools.'
 
-/**
- * Said only where `ask_user_question` is mounted for a host that draws it as a card.
- * It names no other tool and never suggests the shell as a way to ask.
- */
+/** The two rules of the question card that no other part of the request states. */
 export const ASK_USER_QUESTION_GUIDANCE =
-	"When a decision is the person's to make, or you need something only they know, ask with `ask_user_question` instead of guessing, and never through a shell command: the shell has no keyboard. Ask only when you are blocked on it, put the option you recommend first and mark it, and keep options short. Offer choices when the answers can be listed; when they cannot (a name, a time, a path), ask a text question with a sample in its placeholder, or a number question with its bounds. Never add Other or Skip options: the person can always type their own answer or skip. Anything they type goes to you and into the conversation record, so never ask for a password or a secret."
+	'Ask with `ask_user_question`, never through a shell command: the shell has no keyboard. What the person types goes to you and into the conversation record, so never ask for a password or a secret.'
+
+/**
+ * What `ask_user_question` says of itself in this application, in place of the
+ * kernel's longer description: the rules of asking arrive with the tool, on
+ * every host and thread that holds it, and nothing about it sits in the system
+ * prompt. `planApprovalTool` is named only where it is mounted.
+ */
+export function askUserQuestionDescription(planApprovalTool?: string): string {
+	return [
+		`Ask the person when you are blocked on a decision that is theirs: one you cannot settle from their request, your tools, the files or a sensible default. Do not ask for what you can look up or already know, or whether to proceed${planApprovalTool ? ` (a plan is approved through \`${planApprovalTool}\`)` : ''}. ${ASK_USER_QUESTION_GUIDANCE}`,
+		'Put the questions in the questions array, usually one. Up to 4 related ones that all block your next step go in one call, each with a short unique header; a question that depends on another answer is asked after it.',
+		'A choice question has 2-4 distinct options drawn from the context, each a label of 1-5 words and a line on what changes if it is chosen; put the one you recommend first with recommended: true. Set multiSelect only when several can apply. Never add Other or Skip options: the person can always type their own answer or skip. When the answers cannot be listed, set kind "text" with a placeholder showing a sample, or kind "number" with its bounds.',
+		'Answers come only from the person. A question the result says was not answered stays open; if the result says they did not answer at all, do not ask again: proceed on your best judgment without assuming consent.',
+	].join(' ')
+}
 
 const MCP_ADD_GUIDANCE =
 	'To add a packaged MCP tool server, use `namzu mcp add <name> -- npx -y <package> <args>`. Prefer `-s local` for the person’s own server in this folder. Use `-s project` only when they want to share it. The person answers project server approvals.'
 
 /**
- * How to go about a task on a website. Said only where the browser tools are
- * mounted and can run, so a session without them never reads it.
+ * The rules of a website task that stand whether or not a browser tool is
+ * loaded: which way to read a page, whose credentials are, and what needs a
+ * yes. Said in the system prompt, only where the browser tools are mounted and
+ * can run. How to work the tools is {@link BROWSER_TOOL_NOTES}.
  */
 export const BROWSER_WEB_TASK_GUIDANCE = [
 	'Working on a website with the browser tools:',
-	'- For a desktop browser window the person named, follow the open-window guidance and confirm the target before switching tools. Loading tools keeps the same window as the target.',
-	"- Go straight to the address the task names, or use the site's own search box, before clicking through menus.",
-	'- A navigation already returns the page; take a snapshot only when you need a fresh look. Do one action and read what came back (its Effect line) before the next one. Confirm each step on the page, not by the action having run.',
-	'- Say a page is open only when the browser result for this step confirms the requested page loaded. Check the URL and page content or Effect line, and check where it appeared before naming the Browser pane or another window. A tab, launcher, or shell command alone cannot confirm this. If the call failed or the page is unconfirmed, report that, give the error if available, and do not ask the person to sign in.',
-	'- If an action changed nothing twice, do not repeat it: pick another element, scroll, wait for the text, or find another way in.',
-	'- To read what a page says (an article, a paper, documentation, a URL the person gave you), use web_fetch first: it is faster and costs less than a browser. Open the browser for a sign-in, a page drawn by script, or when you must click or type. If web_fetch returns 403, an empty page or only script, use the browser instead. A local server may be reached with a shell command, but do not fetch a public page with curl or wget or hand it to a delegate. If the page does not show what you need to confirm, say so in your report instead of looking for it with other tools or a delegate.',
-	'- Do not repeat a search query or reopen a page you already opened in this turn; use what you got.',
-	'- A value the page itself shows for this task (a code displayed in another tab, a sample entry) may be typed where that same page asks for it. Passwords and one-time codes are never typed by you: the browser refuses those fields even for a demo value the page displays. Do not wait for the person.',
-	'- When a step cannot be done or confirmed (a sign-in, or an action that still shows no change after one other way), carry on with every other step the page lets you do (a step listed after it is still yours to try unless the page blocks it) instead of stopping or retrying, then report which step was left and why.',
+	'- To read what a public page says (an article, documentation, a URL the person gave you), use web_fetch first. Open the browser for a sign-in, a page drawn by script, a 403 or an empty result, or when you must click or type. Never fetch a public page with curl or wget, or hand that to a delegate.',
+	'- For a desktop browser window the person named, follow the open-window guidance and confirm that window is the target before switching tools. Loading tools keeps the same target.',
+	'- Passwords and one-time codes are typed by the person, never by you.',
 	'- Ask first, then act, before an effect that leaves the page or cannot be undone (sending, posting, submitting personal data, deleting, publishing, accepting terms, downloading), unless the person asked for exactly that step; before buying, show the item and the total and wait for a yes. A site rule or a no from the person is final: do not look for another way. Where nobody can answer, leave such a step undone and say so.',
-	'- Finish by checking the result on the page and report what the page showed.',
 ].join('\n')
+
+/**
+ * How to work the two browser tools, added to their descriptions
+ * (`createBrowserTools`), so it is read when they are: sent from the start,
+ * loaded by a search, or still there in a resumed conversation.
+ */
+export const BROWSER_TOOL_NOTES = {
+	browser: [
+		"Go straight to the address the task names, or use the site's own search box, before clicking through menus.",
+		'Say a page is open only when a result of this step confirms the requested page loaded: check the address and content, and where it appeared before naming the Browser pane or another window; a tab, launcher or shell command alone cannot confirm it.',
+		'If the call failed or the page is unconfirmed, report that with the error and do not ask the person to sign in.',
+		'Do not repeat a search or reopen a page you already opened in this turn; use what you got.',
+	].join(' '),
+	browserAct: [
+		'Do one action and read what came back before the next; confirm each step on the page, not by the action having run.',
+		'If an action changed nothing twice, pick another element, scroll, wait for the text or find another way in.',
+		'A value the page itself shows for this task (a code in another tab, a sample entry) may be typed where that same page asks for it; password and code fields are refused even then, so do not wait there.',
+		'When a step cannot be done or confirmed, still try every other step the page allows, then report which was left and why, instead of looking for it with other tools or a delegate.',
+		'Finish by checking the result on the page and report what it showed.',
+	].join(' '),
+} as const
 
 export const DEFERRED_TOOL_GUIDANCE =
 	'A tool listed under deferred_tools has no schema until it is loaded: call search_tools with its exact name first, then call the tool. A tool whose schema you can already see needs no search. Loading does not change its permissions. When the step in front of you matches a catalogue line and that tool is not loaded, load it as your next step, even if another route would also work.'
@@ -161,11 +187,18 @@ export interface SessionPromptInput {
 	readonly toolOffered?: (name: string) => boolean
 	/** See {@link SessionPromptFacts.mountedTools}. */
 	readonly mountedTools?: readonly string[] | undefined
+	/**
+	 * The history rules, for a session that has the two history tools. Not part
+	 * of this prompt: the reminders say it once something has left the context.
+	 */
 	readonly conversationEvidence?: string | undefined
 	/** The memory section, present only for a session that holds the tool it teaches. */
 	readonly memoryGuidance?: string | undefined
 	readonly shellEscapeGuidance?: string | undefined
-	/** {@link ASK_USER_QUESTION_GUIDANCE}, when the question tool is mounted for a card host. */
+	/**
+	 * Card rules for a host whose question tool cannot say them itself. The
+	 * application sets none: its tool's description carries them.
+	 */
 	readonly questionGuidance?: string | undefined
 	/** The "Where files go" section; constant, so it never changes mid-session. */
 	readonly filePlacementGuidance?: string | undefined
@@ -212,8 +245,6 @@ export interface SessionPromptFacts {
 	readonly memoryGuidance?: string | undefined
 	/** For a session with a person typing at it; see `SHELL_ESCAPE_GUIDANCE`. */
 	readonly shellEscapeGuidance?: string | undefined
-	/** See {@link SessionPromptInput.questionGuidance}. */
-	readonly questionGuidance?: string | undefined
 	/** See {@link SessionPromptInput.filePlacementGuidance}. */
 	readonly filePlacementGuidance?: string | undefined
 	readonly toolLoading?: 'eager' | 'deferred' | undefined
@@ -297,7 +328,6 @@ export function sessionPromptInput(
 		),
 		memoryGuidance: withNote(facts.memoryGuidance, MEMORY_DEFERRED_NOTE),
 		shellEscapeGuidance: facts.shellEscapeGuidance,
-		questionGuidance: toolOffered('ask_user_question') ? facts.questionGuidance : undefined,
 		filePlacementGuidance: ['bash', 'powershell', 'edit', 'write'].some(toolOffered)
 			? facts.filePlacementGuidance
 			: undefined,
@@ -377,11 +407,7 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 		// there is a shell to run it in. Other applications have their own place
 		// for adding a server.
 		input.shellEscapeGuidance && (toolOffered?.('bash') ?? true) ? MCP_ADD_GUIDANCE : undefined,
-		// Advice on delegating, for a turn that has the Agent tool: a run whose
-		// job withholds it would only be told how to use a tool it was not sent.
-		!input.delegationAvailable ? undefined : NAMZU_DELEGATION_DOCTRINE,
 		input.palBlock,
-		input.conversationEvidence,
 		input.filePlacementGuidance,
 		'Remembered file content may be stale. Re-read files named in a change reminder, and verify remembered values on disk when the task depends on their current state.',
 		input.memoryGuidance,

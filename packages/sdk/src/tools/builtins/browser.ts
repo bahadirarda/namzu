@@ -1099,6 +1099,10 @@ function actDescription(caps: BrowserCapabilities): string {
 	].join(' ')
 }
 
+function withNotes(description: string, notes: string | undefined): string {
+	return notes ? `${description} ${notes}` : description
+}
+
 // ---------------------------------------------------------------------------
 // Factory
 // ---------------------------------------------------------------------------
@@ -1124,6 +1128,15 @@ export interface BrowserToolsOptions {
 	 * non-web address is.
 	 */
 	readonly localPages?: boolean
+	/**
+	 * A host's own working rules for the two tools, added to the end of each
+	 * description, so they are read with the tool: at once where it is sent
+	 * from the start, and when it is loaded where it waits behind a search.
+	 */
+	readonly notes?: {
+		readonly browser?: string
+		readonly browserAct?: string
+	}
 }
 
 /**
@@ -1218,7 +1231,7 @@ export function createBrowserTools(
 		name: BROWSER_TOOL_NAME,
 		discoveryHint:
 			'Real browser: sign-in pages, script-drawn pages, reading what is on screen; use over web_fetch then',
-		description: observeDescription(caps),
+		description: withNotes(observeDescription(caps), options.notes?.browser),
 		inputSchema: observeSchema,
 		// An unavailable host keeps the full enum: an empty one is invalid on
 		// some provider wires, and every call is refused before the host anyway.
@@ -1285,7 +1298,7 @@ export function createBrowserTools(
 		name: BROWSER_ACT_TOOL_NAME,
 		discoveryHint:
 			'Act on a browser page: click, type, fill a form, select, press a key, upload, answer a dialog',
-		description: actDescription(caps),
+		description: withNotes(actDescription(caps), options.notes?.browserAct),
 		inputSchema: actSchema,
 		modelInputSchema: actModelSchema(actActions.length > 0 ? actActions : ACT_ACTIONS),
 		validationErrorHint:
