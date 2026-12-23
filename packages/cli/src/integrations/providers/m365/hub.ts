@@ -164,7 +164,7 @@ export async function* runHubTurn(
 	try {
 		socket = factory(buildHubUrl(options.origin, turn), hubHeaders(turn.conversationId))
 	} catch {
-		throw networkError()
+		throw networkError(true, false)
 	}
 
 	let idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -229,11 +229,11 @@ export async function* runHubTurn(
 				}
 				return
 			}
-			if (signalled.kind === 'idle') throw networkError(!sent)
+			if (signalled.kind === 'idle') throw networkError(!sent, opened)
 			if (signalled.kind === 'closed') {
 				if (stopping) return
 				if (!handshaken) {
-					throw signalled.refused && !opened ? connectionRefusedError() : networkError()
+					throw signalled.refused && !opened ? connectionRefusedError() : networkError(true, opened)
 				}
 				if (!ended) throw networkError(!sent)
 				return

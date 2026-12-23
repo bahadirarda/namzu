@@ -20,7 +20,7 @@ import {
 	withProviderFallback,
 } from '../../provider/fallback.js'
 import { resolveStreamIdleTimeoutMs, withStreamIdleTimeout } from '../../provider/idle-timeout.js'
-import { withProviderRetry } from '../../provider/retry.js'
+import { showsWait, withProviderRetry } from '../../provider/retry.js'
 import { withTokenBudget } from '../../provider/token-budget.js'
 import { resolveAttachments } from '../../store/attachment/index.js'
 import type { SessionTokenBudget } from '../../store/budget/index.js'
@@ -456,6 +456,14 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			const withIdleBound = withStreamIdleTimeout(provider, {
 				idleTimeoutMs: streamIdleTimeoutMs,
 				countServiceEvents: params.turnConfig.streamIdleCountsServiceEvents,
+				// A turn that waits for the network has one to lose. A chain does not
+				// wait, so none of its members is watched, a local one among them.
+				// Nor is a request the driver may not send twice.
+				watchLink:
+					params.retry !== false &&
+					params.retry?.connectionWait !== undefined &&
+					chain.length === 1 &&
+					provider.capabilities?.requestsAreCounted !== true,
 				log,
 			})
 			const metered = withTokenBudget(withIdleBound, budget)
@@ -467,8 +475,11 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 							overloadedFallOverAfter: hasSuccessor
 								? (params.retry?.overloadedFallOverAfter ?? 0)
 								: 0,
+							// Another member is somewhere else to go; only a lone provider waits.
+							...(chain.length > 1 ? { connectionWait: undefined } : {}),
 						},
 						log,
+						waitsFor: showsWait,
 						canRetry: () => budget.remaining > 0,
 					})
 		}

@@ -6,7 +6,7 @@ import {
 	isTerminalAgentTaskState,
 	plainTaskReceipt,
 } from '@namzu/sdk'
-import { plainChildFailure } from './failure-words.js'
+import { pausedCause, plainChildFailure } from './failure-words.js'
 import { stepTaskOnly } from './workflow-assignment.js'
 
 const MAX_RETAINED_AGENTS = 80
@@ -43,7 +43,22 @@ export const PARTIAL_EVIDENCE_NOTICE =
 	'Saved transcript is damaged or truncated; this replay shows only the records that could be read.'
 
 export const DEFAULT_AGENT_WORKFLOW = 'Delegated work'
+/** What a row says while its agent's request cannot leave this computer. */
+export const WAITING_FOR_NETWORK = 'Waiting for the network'
 export const DEFAULT_AGENT_PHASE = 'Work'
+
+/**
+ * How many of `agents` failed and how many only paused. A paused row carries the
+ * failed status, since it needs someone, and is not counted as a failure.
+ */
+export function countFailures(agents: readonly Pick<SubagentActivity, 'status' | 'paused'>[]): {
+	readonly failed: number
+	readonly paused: number
+} {
+	const stopped = agents.filter((agent) => agent.status === 'failed')
+	const paused = stopped.filter((agent) => agent.paused !== undefined).length
+	return { failed: stopped.length - paused, paused }
+}
 
 export type SubagentActivityStatus =
 	| 'starting'
@@ -168,6 +183,13 @@ export interface SubagentActivity {
 	readonly stoppedBy?: 'user' | 'parent'
 	/** A teammate whose turn the person cut short: it stays on its team and can be messaged again. */
 	readonly interrupted?: true
+	/** There is no connection, and the running agent is waiting for one. Gone with its next event. */
+	readonly waiting?: 'connection'
+	/**
+	 * Why its turn paused, in a few words. The row is failed, since it needs
+	 * someone, but the agent kept what it did.
+	 */
+	readonly paused?: string
 	readonly prompt: string
 	/** Direct tool batch that launched this concurrent sibling cohort. */
 	readonly batchId: string
@@ -356,6 +378,8 @@ export interface ReplaySubagentInput {
 	readonly completedAt?: number
 	/** Some records in the saved transcript could not be read. */
 	readonly partial?: boolean
+	/** Its process ended before it did. */
+	readonly interrupted?: true
 }
 
 /** What {@link SubagentActivityMonitor.progressOf} reports about one child. */
@@ -399,6 +423,12 @@ interface MutableActivity {
 	stoppedBy?: 'user' | 'parent'
 	/** Its turn was cut short, and it stays on its team: a later message resumes it. */
 	interrupted?: true
+	waiting?: 'connection'
+	/** Ends {@link waiting} when the next try begins. */
+	waitTimer?: ReturnType<typeof setTimeout>
+	paused?: string
+	/** The message the agent's latest request writes into: a restart drops what it had written. */
+	messageId?: string
 	prompt: string
 	batchId: string
 	toolUseId?: string
@@ -576,6 +606,7 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 				if (event.type === 'agent_pending') this.relabel(owned, event)
 				owned.lastProgressAt = Date.now()
 				projectEvent(owned, event)
+				if (event.type === 'provider_retry' && event.waiting) this.endWaitAt(owned, event.delayMs)
 				this.scheduleNotify()
 			},
 			settle: (handle) => {
@@ -594,9 +625,11 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 				owned.completedAt = handle.completedAt ?? Date.now()
 				owned.queued = 0
 				owned.latestActivity =
-					handle.result?.stopReason && handle.result.stopReason !== 'end_turn'
-						? `Stopped · ${handle.result.stopReason}`
-						: terminalLabel(owned.status)
+					handle.result?.stopReason === 'paused'
+						? 'Paused'
+						: handle.result?.stopReason && handle.result.stopReason !== 'end_turn'
+							? `Stopped · ${handle.result.stopReason}`
+							: terminalLabel(owned.status)
 				if (owned.rows.length === 0) {
 					pushRow(owned, {
 						id: `${owned.viewId}:unavailable`,
@@ -626,6 +659,22 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 			},
 		}
 		return { record, tracker }
+	}
+
+	/**
+	 * Once the countdown is over the request is being tried, and nothing tells the
+	 * row whether it arrived until the service answers: it stops saying that there
+	 * is no connection.
+	 */
+	private endWaitAt(record: MutableActivity, delayMs: number): void {
+		clearTimeout(record.waitTimer)
+		record.waitTimer = setTimeout(() => {
+			if (this.closed || !record.waiting) return
+			delete record.waiting
+			record.latestActivity = 'Trying again'
+			this.scheduleNotify()
+		}, delayMs)
+		record.waitTimer.unref?.()
 	}
 
 	/**
@@ -670,12 +719,20 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 		}
 		if (input.tokens !== undefined) record.tokens = input.tokens
 		if (input.status) record.status = input.status
+		if (input.interrupted) record.interrupted = true
+		// Nothing is attached to a saved row, so it waits for nothing.
+		delete record.waiting
 		if (input.startedAt !== undefined) record.startedAt = input.startedAt
 		if (input.completedAt !== undefined) record.completedAt = input.completedAt
 		// The same label `settle()` writes for a live child, for the same
 		// reason: the last streamed activity line describes a moment that is
 		// over, and leaving it up reads as a child still doing that thing.
-		if (isTerminal(record.status)) record.latestActivity = terminalLabel(record.status)
+		if (isTerminal(record.status))
+			record.latestActivity = input.interrupted
+				? 'Interrupted'
+				: record.paused !== undefined && record.status === 'failed'
+					? 'Paused'
+					: terminalLabel(record.status)
 		if (input.partial) {
 			pushRow(record, {
 				id: `${record.viewId}:partial`,
@@ -853,6 +910,10 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 			...(record.released ? { released: true } : {}),
 			...(record.stoppedBy ? { stoppedBy: record.stoppedBy } : {}),
 			...(record.interrupted ? { interrupted: true as const } : {}),
+			...(record.waiting && !isTerminal(record.status) ? { waiting: record.waiting } : {}),
+			...(record.paused !== undefined && record.status === 'failed'
+				? { paused: record.paused }
+				: {}),
 			prompt: record.prompt,
 			batchId: record.batchId,
 			...(record.toolUseId ? { toolUseId: record.toolUseId } : {}),
@@ -1103,8 +1164,19 @@ function displayLabels(input: SubagentDisplayLabels): SubagentDisplayLabels {
 	}
 }
 
+/** The request starts over under the same message: what the failed try wrote goes. */
+function discardAttempt(record: MutableActivity): void {
+	const id = `${record.viewId}:assistant:${record.messageId}`
+	record.rows = record.rows.filter((row) => row.id !== id)
+}
+
 function projectEvent(record: MutableActivity, event: SessionEvent): void {
+	// Whatever the agent does next, it is no longer waiting.
+	delete record.waiting
 	switch (event.type) {
+		case 'message_started':
+			record.messageId = String(event.messageId)
+			return
 		case 'agent_pending':
 			record.taskId = String(event.taskId)
 			record.agentId = bounded(event.childAgentId, MAX_AGENT_ACTIVITY_LABEL_CODE_UNITS)
@@ -1124,6 +1196,7 @@ function projectEvent(record: MutableActivity, event: SessionEvent): void {
 			}
 			// A new turn is a new life: an earlier cut-short turn must not hide how this one ends.
 			delete record.interrupted
+			delete record.paused
 			return
 		case 'token_usage_updated':
 			// `usage` is cumulative spend across the turn; `contextTokens` beside
@@ -1239,7 +1312,16 @@ function projectEvent(record: MutableActivity, event: SessionEvent): void {
 			return
 		}
 		case 'provider_retry':
+			if (event.restart) discardAttempt(record)
+			if (event.waiting) {
+				record.waiting = event.waiting
+				record.latestActivity = WAITING_FOR_NETWORK
+				return
+			}
 			record.latestActivity = `Retrying (${event.attempt}/${event.maxRetries})`
+			return
+		case 'provider_fallback':
+			if (event.restart) discardAttempt(record)
 			return
 		case 'agent_completed':
 			record.status =
@@ -1248,7 +1330,18 @@ function projectEvent(record: MutableActivity, event: SessionEvent): void {
 					? 'completed'
 					: 'failed'
 			record.completedAt = Date.now()
-			record.latestActivity = terminalLabel(record.status)
+			record.latestActivity =
+				event.result.stopReason === 'paused' ? 'Paused' : terminalLabel(record.status)
+			return
+		case 'turn_resuming':
+			record.status = 'working'
+			record.latestActivity = 'Working'
+			delete record.paused
+			return
+		case 'turn_paused':
+			record.paused = pausedCause({ ...event, kind: 'paused' })
+			record.latestActivity = 'Paused'
+			pushFailure(record, `${record.viewId}:turn-paused`, `Paused: ${record.paused}`)
 			return
 		case 'agent_failed':
 			record.status = 'failed'

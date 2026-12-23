@@ -500,6 +500,7 @@ import {
 } from '../permissions/mode.js'
 import { sandboxRunsShellUnasked } from '../permissions/sandbox-shell.js'
 import { type SessionAllow, allowsFor, sameAllow } from '../permissions/session-allow.js'
+import { TERMINAL_CONNECTION_WAIT, terminalProviderRetry } from '../provider-retry.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
 import { type RoundGateFacts, admissionBlocked } from '../rounds/gates.js'
 import { admitGoalRound } from '../rounds/goal-admission.js'
@@ -3198,10 +3199,14 @@ function AppBody({
 	const announceUnfinishedRuns = useCallback((): void => {
 		const source = session?.workflows
 		if (!source) return
+		// The conversation itself, not its id: a switch clears the notices before the id moves.
+		const asked = conversationGenRef.current
 		void source
 			.recoverUnfinished()
 			.then((notices) => {
 				if (previousSessionRef.current !== session || appLifetime.signal.aborted) return
+				// Looked up for a conversation that has been left: it is asked again on return.
+				if (conversationGenRef.current !== asked) return
 				for (const notice of notices) {
 					const key = `${ORPHAN_NOTICE_PREFIX}${notice.runIds.join(',')}`
 					// Already waiting for the model: not named to the person twice.
@@ -4413,6 +4418,10 @@ function AppBody({
 		wakeLedgerRef.current.clearDirectChild()
 		session?.subagents?.reset()
 		session?.workflows?.reset()
+		// News not yet told belongs to the conversation left, never to the next one. Runs and
+		// agents cut short are found again when it is opened.
+		wakeLedgerRef.current.resetWorkflows()
+		wakeLedgerRef.current.resetChildMessages()
 		setAgentSurface(null)
 		// The monitor clears its own commentary on reset; this drops the copy
 		// already on screen in the same pass as the rows, so the band cannot
@@ -8792,6 +8801,7 @@ function AppBody({
 				// The composer opens on the saved or automatic model. The effort menu
 				// waits for the provider's model listing, not the person.
 				deferEffortCatalogue: true,
+				delegatedConnectionWait: () => TERMINAL_CONNECTION_WAIT,
 				// A person is here: list `monitor` up front so the model can pick it.
 				monitorEager: true,
 				...(palEnvironment
@@ -10888,6 +10898,8 @@ function AppBody({
 				for await (const event of session.resumePaused({
 					turnId: active.turnId,
 					signal: ac.signal,
+					// The policy a new message has here: this screen can redraw a cut reply.
+					retry: { ...terminalProviderRetry(true), connectionWait: TERMINAL_CONNECTION_WAIT },
 					...(scheduled
 						? scheduledParams
 						: {
@@ -16334,6 +16346,7 @@ function AppBody({
 							abandonInterrupted: !continued,
 							// A redrawing screen can take back a reply a dropped connection cut short.
 							restartableOutput: true,
+							connectionWait: TERMINAL_CONNECTION_WAIT,
 							permissionMode: turnPermissionMode,
 							// Read at every decision: the operator may change the mode
 							// while this turn runs, and the change governs what follows.

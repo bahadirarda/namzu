@@ -195,6 +195,11 @@ export interface ProviderRetryNotice {
 	 * and the consumer must drop it before the next chunk.
 	 */
 	readonly restart?: boolean
+	/**
+	 * The request never left this computer and is waiting for a connection; this
+	 * try is not one of the `maxRetries`.
+	 */
+	readonly waiting?: 'connection'
 }
 
 /**

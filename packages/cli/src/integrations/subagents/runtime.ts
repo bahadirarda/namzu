@@ -76,6 +76,7 @@ import {
 	type PrepareStep,
 	type Project,
 	type ProjectInstructionContext,
+	type ProviderRetryConfig,
 	type ReasoningEffort,
 	type ResumeHandler,
 	type SandboxProvider,
@@ -143,6 +144,7 @@ import {
 import { askUserQuestionDescription } from '../../context/system-prompt.js'
 import { composeMemoryGuidance } from '../../memory/typed.js'
 import { EXIT_PLAN_MODE_TOOL_NAME } from '../../plan/approval.js'
+import { terminalProviderRetry } from '../../provider-retry.js'
 import { questionClosedByMessage } from '../../tui/message-closes-ask.js'
 import { changeDetectorFor } from '../outcome/change-detector.js'
 import { teammateIdle, teammateStart, teammateStop } from '../plugins/lifecycle-events.js'
@@ -157,6 +159,7 @@ import {
 	TeamRunner,
 	type TeammateEngine,
 	type TeamsHost,
+	type TurnOutcome,
 	teammateAppendix,
 } from '../teams/runner.js'
 import type { TeamMemberView, TeamTaskView, TeamViewSource } from '../teams/view.js'
@@ -631,6 +634,12 @@ export interface SubagentRuntimeOptions {
 	 * instead of the session's. `undefined`: the session's model.
 	 */
 	readonly resolveTurnModel?: (turnId: TurnId) => DelegatedModel | undefined
+	/**
+	 * How a delegated agent on this model retries a failed request, the wait for
+	 * the network included where the host asked for one. Absent: the terminal's
+	 * policy with counted tries.
+	 */
+	readonly childRetry?: (selection?: DelegatedModel) => Partial<ProviderRetryConfig>
 	readonly resolveModel?: (
 		request: { model: string; provider?: string; effort?: string },
 		signal: AbortSignal,
@@ -854,6 +863,8 @@ export interface SubagentCompletion {
 	readonly stoppedBy?: 'user' | 'parent'
 	/** A project thread that failed on the provider's limit: it is held and goes on by itself. */
 	readonly heldForLimit?: true
+	/** It stopped on a pause, its work kept: `state` says failed, and a host says paused. */
+	readonly paused?: true
 	/** The result as the model reads it: the same envelope a task notification carries. */
 	readonly text: string
 }
@@ -1707,8 +1718,16 @@ export async function createSubagentRuntime(
 				queuedSideSpend.set(input.turnId, queue)
 				return
 			}
-			// The turn has closed: nothing else writes its ledger, so it is
-			// reopened from the store, which holds it after the turn.
+			// A closed turn whose background agents still run keeps its ledger in
+			// memory and they write it. Counted there: a second copy opened beside
+			// it would make their next save a stale one, and fail them.
+			const held = await parents.get(input.turnId)?.catch(() => undefined)
+			if (held) {
+				await countSideSpend(held.budget, spend)
+				return
+			}
+			// Nothing else writes the ledger now, so it is reopened from the
+			// store, which holds it after the turn.
 			await openSessionTokenBudget({
 				store: tokenBudgetStore,
 				scope: { rootSessionId: input.sessionId, rootTurnId: input.turnId },
@@ -1819,6 +1838,8 @@ export async function createSubagentRuntime(
 		handle: TaskHandle,
 		shape?: CompletionShape,
 		heldForLimit?: boolean,
+		/** A project thread now held as failed: paused or not, that is what became of it. */
+		closedThread?: boolean,
 	): void => {
 		if (closed || backgroundCompletionListeners.size === 0) return
 		if (!isTerminalAgentTaskState(handle.state)) return
@@ -1837,6 +1858,9 @@ export async function createSubagentRuntime(
 			state: ended,
 			...(shown?.stoppedBy ? { stoppedBy: shown.stoppedBy } : {}),
 			...(heldForLimit ? { heldForLimit: true as const } : {}),
+			...(ended === 'failed' && handle.result?.stopReason === 'paused' && !closedThread
+				? { paused: true as const }
+				: {}),
 			text:
 				shape && 'notice' in shape
 					? shape.notice
@@ -1845,7 +1869,10 @@ export async function createSubagentRuntime(
 								{
 									...handle,
 									taskId: publicTaskId(handle.taskId) as TaskId,
-									...(ended === 'failed' ? { state: 'failed' as const } : {}),
+									// A paused one is told as paused, not as a failed task.
+									...(ended === 'failed' && handle.result?.stopReason !== 'paused'
+										? { state: 'failed' as const }
+										: {}),
 								},
 							],
 							{ titleOf: () => shown?.description },
@@ -2914,6 +2941,8 @@ export async function createSubagentRuntime(
 						: outcome.handle.result?.status === 'failed'
 							? 'failed'
 							: outcome.handle.state,
+				// Saved with the call, so a restored row does not call a pause a failure.
+				...(outcome.handle.result?.stopReason === 'paused' ? { paused: true as const } : {}),
 			}
 			const named = typeof call.name === 'string' && call.name.trim().length > 0
 			const nameNote = named
@@ -3138,6 +3167,7 @@ export async function createSubagentRuntime(
 									: outcome.handle.result?.status === 'failed'
 										? 'failed'
 										: outcome.handle.state,
+							...(outcome.handle.result?.stopReason === 'paused' ? { paused: true as const } : {}),
 						}
 						if (outcome.kind === 'yielded')
 							return {
@@ -3295,7 +3325,7 @@ export async function createSubagentRuntime(
 					state: 'error',
 					tokens,
 					toolCalls,
-					error: `The agent ended as ${status}${turn?.lastError ? `: ${turn.lastError}` : '.'}`,
+					error: `${status === 'paused' ? 'The agent paused before it finished' : `The agent ended as ${status}`}${turn?.lastError ? `: ${turn.lastError}` : '.'}`,
 					...(turn?.outcome ? { outcome: turn.outcome } : {}),
 				}
 			}
@@ -3742,6 +3772,8 @@ export async function createSubagentRuntime(
 			const restored = await gateway.restoreChild?.({
 				childSessionId: saved.sessionId,
 				workingDirectory: opts.cwd,
+				// One cut by a close or crash never recorded how it ended.
+				closeUnfinished: true,
 				agentFor: (profile) => {
 					const base = profile.agent
 					if (base === undefined || !agentTypeIds.includes(base)) return undefined
@@ -4666,9 +4698,7 @@ export async function createSubagentRuntime(
 		return found
 	}
 
-	const teammateOutcome = (
-		handle: TaskHandle,
-	): { state: 'completed' | 'failed' | 'cancelled'; text?: string; rounds?: number } => {
+	const teammateOutcome = (handle: TaskHandle): TurnOutcome => {
 		const state = turnEndState(handle.state, handle.result)
 		const value = handle.result?.structuredOutput ?? handle.result?.result
 		const text =
@@ -4680,7 +4710,29 @@ export async function createSubagentRuntime(
 						: undefined
 					: JSON.stringify(value)
 		const rounds = handle.result?.iterations
-		return { state, ...(text ? { text } : {}), ...(rounds !== undefined ? { rounds } : {}) }
+		return {
+			state,
+			...(text ? { text } : {}),
+			...(rounds !== undefined ? { rounds } : {}),
+			...(handle.result?.stopReason === 'paused'
+				? { paused: { continuable: !handle.workspace } }
+				: {}),
+		}
+	}
+
+	/**
+	 * A project thread the scheduler records as failed: any failed turn but one waiting out a
+	 * limit, unless the person had held or stopped it.
+	 */
+	const closesThread = (name: string, outcome: TurnOutcome): boolean => {
+		const status = threadScheduler?.get(name)?.status
+		return (
+			status !== undefined &&
+			status !== 'paused' &&
+			status !== 'stopped' &&
+			outcome.state === 'failed' &&
+			!isLimitFailure(outcome.text)
+		)
 	}
 
 	/** What the lead hears of a teammate's ended turn, decided from what the turn left behind. */
@@ -4701,7 +4753,7 @@ export async function createSubagentRuntime(
 			!teamRunner.saidToLead(target.team, target.name, outcome.text)
 		)
 			verdict = 'answered'
-		return teammateNotice(target.name, verdict, outcome)
+		return teammateNotice(target.name, verdict, outcome, closesThread(target.name, outcome))
 	}
 
 	/** A teammate's turn ended: the runner decides what it does next, and the lead is told like for any background agent. */
@@ -4739,6 +4791,7 @@ export async function createSubagentRuntime(
 					threadScheduler?.get(target.name) !== undefined &&
 						outcome.state === 'failed' &&
 						isLimitFailure(outcome.text),
+					closesThread(target.name, outcome),
 				)
 		})()
 	}
@@ -6402,6 +6455,8 @@ async function runBlockingAgentTask(
 
 function agentTaskOutcome(task: TaskHandle): string {
 	const result = task.result
+	// Read before the status: a paused turn's status still says `running`.
+	if (task.state === 'completed' && result?.stopReason === 'paused') return 'paused'
 	if (result?.status && result.status !== 'completed') return result.status
 	if (task.state === 'completed' && result?.stopReason && result.stopReason !== 'end_turn')
 		return 'incomplete'
@@ -6446,6 +6501,7 @@ export function completedAgentResult(
 	const turn = completed.result
 	const status = agentTaskOutcome(completed)
 	const succeeded = status === 'completed'
+	const paused = status === 'paused'
 	const value = turn?.structuredOutput ?? turn?.result
 	let resultText =
 		typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value)
@@ -6462,8 +6518,14 @@ export function completedAgentResult(
 			)?.content
 		if (typeof partial === 'string') resultText = partial
 	}
-	const stopNote =
-		turn?.stopReason && turn.stopReason !== 'end_turn'
+	// An agent in a checkout of its own has no conversation that can be taken up again.
+	const stopNote = paused
+		? `The agent is paused, not finished: what it did is kept and its result is partial. ${
+				completed.workspace
+					? 'It worked in a checkout of its own and cannot be continued.'
+					: `send_message to ${shownTaskId} continues it from there; do not start a new agent for the same work.`
+			}\n\n`
+		: turn?.stopReason && turn.stopReason !== 'end_turn'
 			? `Sub-agent turn ended with stop reason "${turn.stopReason}". Output may be partial; this does not establish task completion.\n\n`
 			: ''
 	// ToolResult.data is host metadata, not necessarily model-visible content.
@@ -6490,7 +6552,7 @@ export function completedAgentResult(
 			(succeeded
 				? '(sub-agent returned no text)'
 				: turn?.lastError
-					? `(sub-agent failed before it answered: ${plainChildFailure(turn.lastError)})`
+					? `(sub-agent ${paused ? 'paused' : 'failed'} before it answered: ${plainChildFailure(turn.lastError)})`
 					: '(sub-agent failed before it answered)'),
 	)
 	// The kernel's own record of the child's turn, written outside the child's
@@ -6661,6 +6723,9 @@ function buildDefinition(
 				pruneKeepLast: CLI_CHECKPOINT_RETENTION,
 				pruneKeepLastWhenCompleted: CLI_COMPLETED_TURN_CHECKPOINTS,
 				provider,
+				// Without this a child had the engine's few seconds of tries, and a reply
+				// cut after its first words was given up.
+				retry: opts.childRetry?.(selection) ?? terminalProviderRetry(true),
 				...(pluginManager ? { pluginManager } : {}),
 				...(opts.compactionConfig ? { compactionConfig: opts.compactionConfig } : {}),
 				...(webSearch ? { webSearch } : {}),

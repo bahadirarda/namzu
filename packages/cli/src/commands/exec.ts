@@ -94,6 +94,7 @@ import {
 	permissionLayersOf,
 	warnLegacyMcpPermissionNames,
 } from '../permissions/rules.js'
+import { TERMINAL_CONNECTION_WAIT, TERMINAL_PROVIDER_RETRY } from '../provider-retry.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
 import { refusedByLayers } from '../schedule/policy.js'
 import { useSkillHooksByName } from '../skills/use-hooks.js'
@@ -566,9 +567,24 @@ async function execPrint(
 			? headlessBrowser(ctx.config, permissions.rules, sessions?.root)
 			: undefined
 	for (const message of browserRun?.diagnostics ?? []) ctx.formatter.error({ message })
+	// `--wait-for-provider` is one budget for the whole run: the waits for a
+	// connection, of its turns and of its agents, and the waits between a paused
+	// turn and its resume all take from it.
+	const waitBudgetMs = flags.waitForProviderMs ?? ctx.config.limits?.waitForProviderMs ?? 0
+	const allowance = { remainingMs: waitBudgetMs }
+	const networkWait = waitBudgetMs > 0 ? { ...TERMINAL_CONNECTION_WAIT, allowance } : undefined
+	const connectionWait = networkWait ? { connectionWait: networkWait } : {}
+	let waitingForNetwork = false
+	// Once per outage, on stderr: a caller reading the answer is not disturbed.
+	const sayWaiting = (): void => {
+		if (!waitingForNetwork)
+			ctx.formatter.info('Cannot reach the provider: waiting for the network.')
+		waitingForNetwork = true
+	}
 	const buildStartedAt = startupNow()
 	const session = await createAgentSession(prefs, probe.detected, {
 		cwd,
+		delegatedConnectionWait: () => networkWait,
 		...(structuredOutput ? { structuredOutput } : {}),
 		...(sessions
 			? {
@@ -857,6 +873,11 @@ async function execPrint(
 		stop.paused = null
 		let refusalExplanation: string | undefined
 		for await (const event of stream) {
+			if (event.kind === 'provider-wait' && event.waiting) {
+				sayWaiting()
+				continue
+			}
+			waitingForNetwork = false
 			const treeCost = 'budget' in event ? event.budget?.treeCost : undefined
 			if (treeCost) openTurnUsd = treeCost.totalCost
 			if (event.kind === 'delta') {
@@ -982,6 +1003,12 @@ async function execPrint(
 	// The settled conversation, for the turns that follow the first: a workflow
 	// the model started is reported on in a turn of its own.
 	let history: readonly Message[] | undefined
+	// A run blocked on an agent says that the agent waits, as it says it of itself.
+	if (waitBudgetMs > 0)
+		session.subagents?.subscribe(() => {
+			if (waitingForNetwork) return
+			if (session.subagents?.getSnapshot().some((agent) => agent.waiting)) sayWaiting()
+		})
 	const watch = watchWorkflows(session.workflows)
 	const monitorWatch = watchMonitors(session.monitors, {
 		ceilingMs: backgroundWaitCeilingMs(),
@@ -1043,6 +1070,7 @@ async function execPrint(
 		consume(
 			session.send([...prior, ...shellMessages, firstMessage], {
 				...turnOptions,
+				...connectionWait,
 				onTurnRecord: (recorded: boolean) => {
 					turnRecorded = recorded
 					if (recorded) keepUnsentShell()
@@ -1081,9 +1109,7 @@ async function execPrint(
 	// this process, with its own context, rather than being re-prompted from
 	// notes by a wrapper that saw exit 75. A pause with no provider behind
 	// it is not waited on: that is a turn parked on something else.
-	const waitBudgetMs = flags.waitForProviderMs ?? ctx.config.limits?.waitForProviderMs ?? 0
 	let waits = 0
-	let waitedMs = 0
 	while (
 		!stopped &&
 		stop.paused &&
@@ -1096,6 +1122,7 @@ async function execPrint(
 			break
 		}
 		const asked = retryAfterMs(paused)
+		const waitedMs = waitBudgetMs - allowance.remainingMs
 		const decision = pauseWait({
 			waited: waits,
 			...(asked !== undefined ? { retryAfterMs: asked } : {}),
@@ -1107,6 +1134,8 @@ async function execPrint(
 			break
 		}
 		waits += 1
+		// Taken before the wait, so that an agent still at work cannot take it too.
+		allowance.remainingMs -= decision.delayMs
 		ctx.formatter.info(
 			`provider paused the turn: waiting ${duration(decision.delayMs)}, then resuming from ${paused.checkpointId} (wait ${waits}, ${duration(waitedMs)} of ${duration(waitBudgetMs)} spent)`,
 		)
@@ -1114,7 +1143,6 @@ async function execPrint(
 		// A signal during the wait: the process is on its way out, and the
 		// turn keeps its checkpoint for whoever resumes it next.
 		if (stopped) break
-		waitedMs += decision.delayMs
 		phase = 'running'
 		if (paused.providerError?.replayRisk === 'shown_text') cutFrom = openReply?.start
 		holdToToolServers()
@@ -1123,6 +1151,7 @@ async function execPrint(
 				turnId: paused.turnId,
 				checkpointId: paused.checkpointId,
 				signal: turnAbort.signal,
+				retry: { ...TERMINAL_PROVIDER_RETRY, ...connectionWait },
 			}),
 		)
 		afterPhase()
@@ -1183,9 +1212,13 @@ async function execPrint(
 						? [monitorReportMessage(monitorReport, monitorWatch?.lastOrigins)]
 						: []),
 				],
-				spendLimitUsd > 0
-					? { ...turnOptions, limits: { costLimitUsd: spendLimitUsd - closedTurnsUsd } }
-					: turnOptions,
+				{
+					...turnOptions,
+					...connectionWait,
+					...(spendLimitUsd > 0
+						? { limits: { costLimitUsd: spendLimitUsd - closedTurnsUsd } }
+						: {}),
+				},
 			),
 		)
 		if (text.trim().length === 0) text = before

@@ -55,6 +55,7 @@ export function createCurrentCredentialReader() {
 			const credential = readSubscriptionCredential(origin, oauth.sourcePath)
 			if (!credential) throw new CredentialWithdrawnError()
 			// Keychain credentials remain owner-refreshed; only reread that source.
+			let unanswered = false
 			const current =
 				origin === 'keychain'
 					? credential
@@ -62,12 +63,18 @@ export function createCurrentCredentialReader() {
 							credential.accessToken,
 							{ ...oauth, ...credential, origin },
 							signal,
+							undefined,
+							() => {
+								unanswered = true
+							},
 						)
 			signal?.throwIfAborted()
 			if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) {
 				// A sign-in Namzu keeps itself that did not renew has not been withdrawn: the renewal
 				// did not get an answer (offline, a timeout, a server error). Say that, not "sign in again".
-				if (origin !== 'keychain') throw new SignInRenewalError(CLAUDE_NOT_RENEWED)
+				if (origin !== 'keychain') {
+					throw new SignInRenewalError(CLAUDE_NOT_RENEWED, { unanswered })
+				}
 				throw new CredentialWithdrawnError(
 					'The subscription credential is still expired after renewal. Retry when its owner has refreshed it, or sign in with /login.',
 				)

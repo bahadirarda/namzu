@@ -870,6 +870,9 @@ export class ZenProvider implements LLMProvider {
 				...(err.providerCode !== undefined ? { providerCode: err.providerCode } : {}),
 				...(err.status !== undefined ? { status: err.status } : {}),
 				...(err.retryAfterMs !== undefined ? { retryAfterMs: err.retryAfterMs } : {}),
+				...(err.shouldRetry !== undefined ? { shouldRetry: err.shouldRetry } : {}),
+				...(err.transport !== undefined ? { transport: err.transport } : {}),
+				...(err.neverSent ? { neverSent: true } : {}),
 				detail: err.detail ? `model "${model}": ${err.detail}` : `model "${model}"`,
 			})
 		}
@@ -900,7 +903,10 @@ export class ZenProvider implements LLMProvider {
 					// A fresh Error, not the `APICallError` itself: only the
 					// scrubbed message crosses this boundary, never its
 					// `responseBody`/`responseHeaders`/`cause`.
-					error: new Error(scrub(error.message)),
+					// Whether the request ever left is read off the causes, which stay behind.
+					error: Object.assign(new Error(scrub(error.message)), {
+						neverSent: providerVendorError({ providerId: this.id, error }).neverSent,
+					}),
 				}),
 			)
 		// Native streaming adapters can emit plain error envelopes after HTTP 200.
@@ -920,6 +926,8 @@ export class ZenProvider implements LLMProvider {
 				providerId: this.id,
 				error: Object.assign(new Error(body), {
 					...(envelope.code !== undefined ? { code: scrub(envelope.code) } : {}),
+					// Which call failed says whether a socket error came before or after sending.
+					...syscallOf(error),
 				}),
 			}),
 		)
@@ -951,6 +959,11 @@ function isStreamJSONParseError(error: unknown): boolean {
 	} catch {
 		return false
 	}
+}
+
+function syscallOf(error: unknown): { syscall?: string } {
+	const syscall = (error as { syscall?: unknown } | null)?.syscall
+	return typeof syscall === 'string' ? { syscall } : {}
 }
 
 function safeErrorEnvelope(error: unknown): {

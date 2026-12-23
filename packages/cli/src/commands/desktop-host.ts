@@ -1308,6 +1308,8 @@ function historyWork(
 					childSessionId: child.childSessionId,
 					description: facts?.description ?? child.description.slice(0, 240),
 					childStatus: status === 'cancelled' ? 'canceled' : (status ?? facts?.childStatus),
+					// An ending recorded since then is how it stands now.
+					paused: status === undefined ? facts?.paused : undefined,
 				})
 			}
 		}
@@ -4210,6 +4212,8 @@ export function createDesktopHostExtensions(
 										...(child.startedAt !== undefined ? { startedAt: child.startedAt } : {}),
 										...(child.completedAt !== undefined ? { completedAt: child.completedAt } : {}),
 										...(child.stoppedBy ? { stoppedBy: child.stoppedBy } : {}),
+										// Failed rows that only paused: the agent kept what it did.
+										...(child.paused !== undefined ? { pausedCause: child.paused } : {}),
 										...(child.unopened ? { unopened: true } : {}),
 										...child.threadFields,
 									},

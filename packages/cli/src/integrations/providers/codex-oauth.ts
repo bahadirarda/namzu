@@ -122,17 +122,18 @@ export async function requestCodexRefresh(
 			limit,
 		)
 	} catch (error) {
-		throw new SignInRenewalError(CHATGPT_NOT_RENEWED, { cause: error })
+		throw new SignInRenewalError(CHATGPT_NOT_RENEWED, { cause: error, unanswered: true })
 	}
 	if (!response.ok) {
 		if (response.status === 400 || response.status === 401) {
-			const failure = await refreshResponseBody(response, limit)
+			// The refusal has arrived; details cut off on the way change nothing about it.
+			const failure = await refreshResponseBody(response, limit).catch(() => null)
 			if (DEAD_GRANT_CODES.has(asRecord(failure?.error)?.code ?? failure?.error)) {
 				throw new CredentialRefreshRejectedError('ChatGPT')
 			}
 		}
 		if (response.status === 408 || response.status === 429 || response.status >= 500) {
-			throw new SignInRenewalError(CHATGPT_NOT_RENEWED)
+			throw new SignInRenewalError(CHATGPT_NOT_RENEWED, { unanswered: true })
 		}
 		throw new CredentialWithdrawnError(
 			`The Codex subscription could not be refreshed (HTTP ${response.status}). Sign in again.`,
@@ -177,8 +178,14 @@ async function refreshResponseBody(
 ): Promise<Record<string, unknown> | null> {
 	try {
 		return asRecord(await withSignal(response.json(), limit))
-	} catch {
-		return null
+	} catch (error) {
+		// Text that is not JSON arrived whole. Anything else cut the answer off,
+		// so nothing has been said about the sign-in.
+		if (error instanceof SyntaxError) return null
+		throw new SignInRenewalError(CHATGPT_NOT_RENEWED, {
+			cause: error,
+			unanswered: true,
+		})
 	}
 }
 

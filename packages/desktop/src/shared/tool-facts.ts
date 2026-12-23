@@ -93,6 +93,7 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 					].includes(status)
 						? status
 						: undefined,
+				paused: value.paused === true ? true : undefined,
 			})
 		}
 		case 'command':

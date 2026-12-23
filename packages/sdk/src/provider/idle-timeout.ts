@@ -2,6 +2,7 @@ import type { ChatCompletionParams, StreamChunk } from '../types/provider/index.
 import type { LLMProvider } from '../types/provider/interface.js'
 import type { Logger } from '../utils/logger.js'
 import { ProviderRequestError } from './errors.js'
+import { watchLink } from './link-watch.js'
 
 /** Five minutes without one provider chunk is a stalled model call. */
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 5 * 60_000
@@ -62,6 +63,14 @@ export interface WithStreamIdleTimeoutOptions {
 	 * `ChatCompletionParams.onStreamActivity` as life, not only its chunks.
 	 */
 	readonly countServiceEvents?: boolean
+	/**
+	 * While a request waits for data, also watch for signs that its connection
+	 * is gone (the computer slept, or its network addresses changed). After such
+	 * a sign a request that stays quiet for ten seconds is ended as stalled,
+	 * instead of after `idleTimeoutMs`. Leave it out for a model server on this
+	 * computer, which no sleep or network change disconnects.
+	 */
+	readonly watchLink?: boolean
 	readonly log?: Logger
 	/** Test seam. Defaults to `setTimeout`. */
 	readonly setTimeoutFn?: typeof setTimeout
@@ -113,16 +122,20 @@ export function withStreamIdleTimeout(
 		let iteratorForCleanup: AsyncIterator<StreamChunk> | undefined
 		// Restarts the limit of the pull that is waiting, if one is.
 		let restartLimit: (() => void) | undefined
+		// Ends the pull that is waiting, if one is, because its connection looks gone.
+		let cutPull: ((cause: string) => void) | undefined
+		const link = options.watchLink ? watchLink((cause) => cutPull?.(cause)) : undefined
 		try {
 			const iterator = provider
 				.chatStream({
 					...params,
 					signal: transportAbort.signal,
-					...(options.countServiceEvents
+					...(options.countServiceEvents || link
 						? {
 								onStreamActivity: () => {
 									params.onStreamActivity?.()
-									restartLimit?.()
+									link?.heard()
+									if (options.countServiceEvents) restartLimit?.()
 								},
 							}
 						: {}),
@@ -134,17 +147,13 @@ export function withStreamIdleTimeout(
 				let result: IteratorResult<StreamChunk>
 				try {
 					const idle = new Promise<never>((_resolve, reject) => {
-						const expire = () => {
+						const stall = (what: string) => {
 							if (terminalCause !== undefined) return
-							const duration =
-								idleTimeoutMs < 1_000 || idleTimeoutMs % 1_000 !== 0
-									? `${idleTimeoutMs}ms`
-									: `${idleTimeoutMs / 1_000}s`
 							const error = new ProviderRequestError({
 								kind: 'network',
 								providerId: provider.id,
 								providerCode: 'stream_stalled',
-								detail: `stream idle for ${duration} — aborting so the turn lifecycle can settle it`,
+								detail: `${what} — aborting so the turn lifecycle can settle it`,
 							})
 							// Latch BEFORE the transport is aborted. Some provider SDKs
 							// synchronously reject their pending `next()` with a generic
@@ -155,6 +164,15 @@ export function withStreamIdleTimeout(
 							transportAbort.abort(error)
 							reject(error)
 						}
+						const expire = () => {
+							const duration =
+								idleTimeoutMs < 1_000 || idleTimeoutMs % 1_000 !== 0
+									? `${idleTimeoutMs}ms`
+									: `${idleTimeoutMs / 1_000}s`
+							stall(`stream idle for ${duration}`)
+						}
+						cutPull = (cause) => stall(`no data since ${cause}`)
+						link?.waiting()
 						timer = arm(expire, idleTimeoutMs)
 						restartLimit = () => {
 							if (terminalCause !== undefined || timer === undefined) return
@@ -166,6 +184,7 @@ export function withStreamIdleTimeout(
 						? [iterator.next(), idle, callerAbort]
 						: [iterator.next(), idle]
 					result = await Promise.race(pending)
+					link?.heard()
 				} catch (err) {
 					// The first control-flow cause wins even if the driver's own
 					// abort listener rejected its pull with a different error object.
@@ -180,12 +199,15 @@ export function withStreamIdleTimeout(
 					// per stalled stream, and a leaked timer keeps the process
 					// alive past the turn it belonged to.
 					restartLimit = undefined
+					cutPull = undefined
+					link?.settled()
 					if (timer !== undefined) disarm(timer)
 				}
 				if (result.done) return
 				yield result.value
 			}
 		} finally {
+			link?.stop()
 			callerSignal?.removeEventListener('abort', onCallerAbort)
 			// Asked to clean up, NOT awaited — and the difference is the whole
 			// case this decorator exists for. A generator stalled inside an

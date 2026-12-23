@@ -196,6 +196,8 @@ export async function ensureFreshAnthropicCredential(
 	oauth: OAuthMetadata,
 	signal?: AbortSignal,
 	onRejected?: (credential: AgentOAuthCredential, error: CredentialRefreshRejectedError) => void,
+	/** Told when a renewal got no answer, so that the old credential handed back is not read as refused. */
+	onUnanswered?: () => void,
 ): Promise<AgentOAuthCredential> {
 	signal?.throwIfAborted()
 	const origin = oauth.origin ?? 'keychain'
@@ -258,7 +260,13 @@ export async function ensureFreshAnthropicCredential(
 				return await spendAndSave(
 					{ lockPath, refreshToken: current.refreshToken },
 					// Without the caller's signal: from here only the request's own limit ends it.
-					() => refreshAgentOAuthToken(spent.refreshToken as string, undefined, spent.scopes),
+					() =>
+						refreshAgentOAuthToken(
+							spent.refreshToken as string,
+							undefined,
+							spent.scopes,
+							onUnanswered,
+						),
 					(refreshed) =>
 						refreshed ? publishRefreshed(spent, refreshed, origin, sourcePath) : spent,
 				)
@@ -424,11 +432,15 @@ export function sameOAuthCredential(
  *
  * `signal` stops the request, and with it the only copy of a new token the
  * server may already have made. A renewal that is to be saved passes none.
+ *
+ * `onUnanswered` is told before a `null` that no refusal stands behind: no
+ * reply, a time limit, a busy or failing server.
  */
 export async function refreshAgentOAuthToken(
 	refreshToken: string,
 	signal?: AbortSignal,
 	scopes: readonly string[] = OAUTH_SCOPES.split(' '),
+	onUnanswered?: () => void,
 ): Promise<AgentOAuthCredential | null> {
 	signal?.throwIfAborted()
 	const requestController = new AbortController()
@@ -437,6 +449,15 @@ export async function refreshAgentOAuthToken(
 	signal?.addEventListener('abort', onCallerAbort, { once: true })
 	if (signal?.aborted) onCallerAbort()
 	const timer = setTimeout(() => requestController.abort(timeoutCause), REFRESH_DEADLINE_MS)
+
+	// A 4xx other than a timeout or a throttle is an answer about this sign-in.
+	let status: number | undefined
+	const noAnswer = (): null => {
+		const refused =
+			status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429
+		if (!refused) onUnanswered?.()
+		return null
+	}
 
 	try {
 		const res = await awaitWithSignal(
@@ -454,6 +475,7 @@ export async function refreshAgentOAuthToken(
 			requestController.signal,
 		)
 		signal?.throwIfAborted()
+		status = res.status
 		if (!res.ok) {
 			if (res.status === 400) {
 				const failure = (await awaitWithSignal(res.json(), requestController.signal)) as {
@@ -463,7 +485,7 @@ export async function refreshAgentOAuthToken(
 					throw new CredentialRefreshRejectedError()
 				}
 			}
-			return null
+			return noAnswer()
 		}
 		const data = (await awaitWithSignal(res.json(), requestController.signal)) as {
 			access_token?: unknown
@@ -488,7 +510,7 @@ export async function refreshAgentOAuthToken(
 		if (signal?.aborted && requestController.signal.reason === signal.reason) {
 			throw signal.reason
 		}
-		return null
+		return noAnswer()
 	} finally {
 		clearTimeout(timer)
 		signal?.removeEventListener('abort', onCallerAbort)

@@ -539,6 +539,11 @@ type CoreSessionEvent =
 			/** The attempt was ended because the service stopped sending data. */
 			stalled?: boolean
 			/**
+			 * The request never left this computer and is waiting for a
+			 * connection; this try is not one of the `maxRetries`.
+			 */
+			waiting?: 'connection'
+			/**
 			 * The failed attempt had already streamed text or reasoning and the
 			 * request starts over: drop what this message showed so far.
 			 */

@@ -221,9 +221,13 @@ export function LiveActivity({
 	const now = Date.now()
 	const elapsedMs = now - (startedAtRef.current ?? now) - pausedRef.current.total
 	const running = Math.max(runningCount ?? 0, activeTools.length)
+	// Offline while the countdown runs; once the try is under way, only retrying.
+	const offline = waitNotice?.offline === true && now < (waitNotice.retryAt ?? 0)
+	const said = waitNotice?.offline && !offline ? waitNotice.trying : waitNotice?.what
 	const label = workingWord({
 		activityLabel,
 		waitingFor,
+		offline,
 		retrying: waitNotice?.retryAt !== undefined,
 		tools: activeTools.map((tool) => ({
 			toolName: tool.toolName,
@@ -233,7 +237,8 @@ export function LiveActivity({
 		running,
 	})
 	const edge = tick % (label.length + 1)
-	const markColor = !motion ? theme.text.secondary : theme.live.done
+	// Waiting for a connection is not work going on: no fill moves through the word.
+	const markColor = offline ? theme.status.warn : !motion ? theme.text.secondary : theme.live.done
 	const mark = (
 		<Text>
 			<Text color={markColor}>{workingMark(tick, motion)} </Text>
@@ -242,13 +247,15 @@ export function LiveActivity({
 					// biome-ignore lint/suspicious/noArrayIndexKey: these rows have no identity of their own and hold no state, so the index is the key.
 					key={column}
 					color={
-						!motion
-							? theme.text.secondary
-							: column < edge
-								? theme.live.done
-								: column === edge
-									? theme.live.edge
-									: theme.live.ahead
+						offline
+							? theme.status.warn
+							: !motion
+								? theme.text.secondary
+								: column < edge
+									? theme.live.done
+									: column === edge
+										? theme.live.edge
+										: theme.live.ahead
 					}
 				>
 					{char}
@@ -276,15 +283,18 @@ export function LiveActivity({
 	const noticeRow = waitNotice ? (
 		<Box paddingLeft={2}>
 			<Text wrap="truncate-end">
-				{/* Red while the wait runs; quiet once the new try is on its way. */}
+				{/* Red while the wait runs; quiet once the new try is on its way. With no
+				    connection nothing is wrong that needs anyone: the waiting colour. */}
 				<Text
 					color={
-						waitNotice.retryAt === undefined || now >= waitNotice.retryAt
-							? theme.text.muted
-							: theme.status.error
+						offline
+							? theme.status.warn
+							: waitNotice.retryAt === undefined || now >= waitNotice.retryAt
+								? theme.text.muted
+								: theme.status.error
 					}
 				>
-					● {terminalDisplayText(waitNotice.what)}
+					● {terminalDisplayText(said ?? waitNotice.what)}
 				</Text>
 				{waitNotice.retryAt === undefined ? null : (
 					<Text color={theme.text.muted}> · {describeProviderWaitClock(waitNotice, now)}</Text>

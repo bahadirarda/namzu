@@ -61,6 +61,7 @@ import {
 	rememberLimitsSource,
 } from '../integrations/limits/sources.js'
 import { changeDetectorFor } from '../integrations/outcome/change-detector.js'
+import { heldCodexAccountCredential } from '../integrations/providers/codex-account.js'
 import { createCurrentCredentialReader } from '../integrations/providers/current-credential.js'
 import {
 	endpointDriverConfig,
@@ -105,7 +106,7 @@ import type { DiffInfo } from './diff-view.js'
 import { displayPath } from './display-path.js'
 import { withoutJobFooter } from './job-result-footer.js'
 import { createLiveModelStep } from './live-model-step.js'
-import { homePath } from './person-terms.js'
+import { homePath, localEndpoint } from './person-terms.js'
 import { explainFailure, workingDirectoryProblem } from './plain-failure.js'
 import { leadingMove, withFolderBeside, withoutCdToCwd } from './shell-display.js'
 import { shortenPathMiddle } from './shorten-path.js'
@@ -206,7 +207,9 @@ import {
 	type PromoteMemory,
 	PromptContributionRegistry,
 	type ProviderChainMember,
+	type ProviderConnectionWait,
 	ProviderRegistry,
+	type ProviderRetryConfig,
 	type ReasoningEffort,
 	type ReminderSource,
 	type RenderedMemoryIndex,
@@ -591,6 +594,7 @@ import {
 import {
 	CLAUDE_NOT_RENEWED,
 	SignInRenewalError,
+	isUnansweredRenewal,
 } from '../integrations/providers/sign-in-renewal.js'
 import { activeZenCatalogue, isOfferableModel } from '../integrations/providers/zen-catalogue.js'
 import { checkEmbeddingConsent } from '../integrations/semantic-search/consent.js'
@@ -924,6 +928,8 @@ export type AgentEvent =
 			readonly status?: number
 			/** The attempt was ended because the service stopped sending data. */
 			readonly stalled?: boolean
+			/** Nothing left this computer: the turn waits for a connection, and no try is counted. */
+			readonly waiting?: 'connection'
 			/**
 			 * The failed attempt had already streamed some of the reply and the
 			 * request starts over: drop what the screen showed of it.
@@ -1607,6 +1613,14 @@ export interface SendOptions {
 	 */
 	readonly restartableOutput?: boolean
 	/**
+	 * Wait for the network inside the turn instead of stopping it: a request that
+	 * never left this computer is tried again for as long as this allows, and the
+	 * host is told with `provider-wait` carrying `waiting`. Absent: the counted
+	 * tries only. Not applied to a model server on this computer or its network,
+	 * nor where a fallback provider can be asked instead.
+	 */
+	readonly connectionWait?: ProviderConnectionWait
+	/**
 	 * Called before a batch of non-read-only tools runs. Resolves with the
 	 * user's decision. When omitted, prompt mode auto-approves because nobody
 	 * can answer; strict mode still refuses and auto mode still approves.
@@ -1757,6 +1771,12 @@ export interface ResumePausedParams {
 	 * skills. A turn that paused and resumed keeps them.
 	 */
 	readonly extraSystem?: string
+	/**
+	 * How the resumed turn retries a failed model call: the caller's own policy,
+	 * as its new turns use. Absent: the counted tries of a new reply whose output
+	 * cannot be taken back.
+	 */
+	readonly retry?: Partial<ProviderRetryConfig>
 }
 
 /** Where `model: auto` sent a turn: shown beside "Auto" so the choice is visible. */
@@ -3441,6 +3461,12 @@ export interface AgentSessionOptions {
 	 * teammates, a workflow's agents) when the call names none. Read once as the session opens;
 	 * the launch environment (`NAMZU_SUBAGENT_MODEL`, `NAMZU_EFFORT_LEVEL`) wins over it.
 	 */
+	/**
+	 * How delegated agents (sub-agents, teammates, threads, workflow agents) wait
+	 * for the network, read as each one starts; see
+	 * {@link SendOptions.connectionWait}. Absent: their counted tries only.
+	 */
+	readonly delegatedConnectionWait?: () => ProviderConnectionWait | undefined
 	readonly helperModel?: () =>
 		| { readonly model: string; readonly effort?: ReasoningEffort }
 		| undefined
@@ -4261,13 +4287,23 @@ export async function createAgentSession(
 		try {
 			resolved = await accountsHandle.registry.resolve(found.id, AbortSignal.timeout(30_000))
 		} catch (err) {
-			return refuse(
-				err instanceof AccountCredentialWithdrawnError
-					? `${found.label} needs to be signed in again. Choose it in /auth to add it once more, or pick another account.`
-					: explainFailure(err, `Namzu could not use the account ${found.label}.`),
-				'environment',
-				describeError(err),
-			)
+			// A renewal that got no answer does not keep the session from opening, as with the
+			// usual sign-in: the account stays this one, and its requests wait for the renewal.
+			const held =
+				found.source.kind === 'codex-home' &&
+				(isUnansweredRenewal(err) || (err as Error | null)?.name === 'TimeoutError')
+					? heldCodexAccountCredential(found.source.dir)
+					: undefined
+			if (!held) {
+				return refuse(
+					err instanceof AccountCredentialWithdrawnError
+						? `${found.label} needs to be signed in again. Choose it in /auth to add it once more, or pick another account.`
+						: explainFailure(err, `Namzu could not use the account ${found.label}.`),
+					'environment',
+					describeError(err),
+				)
+			}
+			resolved = held
 		}
 		boundAccount = found
 		detected = [
@@ -4446,12 +4482,16 @@ export async function createAgentSession(
 		// A different non-null credential is an external winner (usually a fresh
 		// login). The old grant's refusal says nothing about this one.
 		rejectedRefresh = undefined
+		let unanswered = false
 		const fresh = await ensureFreshAnthropicCredential(
 			cred.accessToken,
 			{ ...cred, origin: credentialOrigin, sourcePath: credentialPath },
 			signal,
 			(credential, error) => {
 				rejectedRefresh = { credential, error }
+			},
+			() => {
+				unanswered = true
 			},
 		)
 		signal?.throwIfAborted()
@@ -4463,7 +4503,7 @@ export async function createAgentSession(
 			fresh.expiresAt <= Date.now() &&
 			(det?.sessionPick?.sessions.length ?? 0) < 2
 		) {
-			throw new SignInRenewalError(CLAUDE_NOT_RENEWED)
+			throw new SignInRenewalError(CLAUDE_NOT_RENEWED, { unanswered })
 		}
 		const oauth = {
 			refreshToken: fresh.refreshToken,
@@ -4663,6 +4703,31 @@ export async function createAgentSession(
 		credentialTail = queued.catch(() => {})
 		return signal ? observeWithSignal(queued, signal) : queued
 	}
+	/**
+	 * `retry` without the wait for a connection where the provider is a server on
+	 * this computer or its network: a refused connection there is not a lost
+	 * network, so it keeps its counted tries.
+	 */
+	const retryFor = (
+		providerId: string,
+		retry: Partial<ProviderRetryConfig>,
+	): Partial<ProviderRetryConfig> => {
+		if (!retry.connectionWait) return retry
+		const found = findDetected(detected, providerId as ProviderId)
+		// A Microsoft sign-in talks to the service itself; only its proxy is local.
+		if (found?.m365?.mode === 'sign-in') return retry
+		if (!localEndpoint(providerId, requestBaseUrl(providerId, found))) return retry
+		const { connectionWait: _local, ...counted } = retry
+		return counted
+	}
+	/**
+	 * The check at the start of a reply. A renewal that got no answer does not stop
+	 * the reply: each of its requests renews again, inside the wait for the network.
+	 */
+	const prepareReplyCredential = (signal?: AbortSignal): Promise<void> =>
+		prepareProviderCredential(signal).catch((error: unknown) => {
+			if (!isUnansweredRenewal(error)) throw error
+		})
 	const readCurrentAuxiliaryCredential = createCurrentCredentialReader()
 	const currentCredentialFor = async (id: ProviderId, signal?: AbortSignal) => {
 		const found = findDetected(detected, id)
@@ -4678,6 +4743,26 @@ export async function createAgentSession(
 				: found
 		}
 		return readCurrentAuxiliaryCredential(found, signal)
+	}
+	/**
+	 * {@link currentCredentialFor} for a run that is about to start. A renewal that
+	 * got no answer hands over the sign-in as it is: the run's requests renew it.
+	 */
+	const startingCredentialFor = async (id: ProviderId, signal?: AbortSignal) => {
+		try {
+			return await currentCredentialFor(id, signal)
+		} catch (error) {
+			if (!isUnansweredRenewal(error)) throw error
+			const found = findDetected(detected, id)
+			return found && id === primary.id
+				? {
+						...found,
+						apiKey: currentToken ?? found.apiKey,
+						oauth: currentOAuth,
+						codex: currentCodex,
+					}
+				: found
+		}
 	}
 	/** `constructProvider` for a client that makes the requests of a run: its sign-in is kept current. */
 	const constructCurrentProvider: typeof constructProvider = (id, credential, modelId, context) =>
@@ -6316,7 +6401,7 @@ export async function createAgentSession(
 		if (!invokingSessionId && (providerId === 'zen' || providerId === 'zen-go'))
 			throw new Error('A delegated provider requires its invoking conversation.')
 		await ensureRegistered(providerId)
-		const credential = await currentCredentialFor(providerId)
+		const credential = await startingCredentialFor(providerId)
 		return constructCurrentProvider(
 			providerId,
 			providerId === primary.id && credential
@@ -6490,6 +6575,13 @@ export async function createAgentSession(
 			resolveLimits: (turnId) => delegationLimits.get(turnId),
 			resolveTurnStartedAt: (turnId) => delegationStartedAt.get(turnId),
 			resolveTurnModel: (turnId) => delegationModels.get(turnId),
+			childRetry: (selection) => {
+				const wait = options.delegatedConnectionWait?.()
+				return retryFor(selection?.provider ?? turnRouteTarget?.provider ?? primary.id, {
+					...terminalProviderRetry(true),
+					...(wait ? { connectionWait: wait } : {}),
+				})
+			},
 			timeoutMs: options.limits?.timeoutMs,
 			...(options.saveGraceMs ? { saveGraceMs: options.saveGraceMs } : {}),
 			definitions: discovered.definitions,
@@ -6606,24 +6698,38 @@ export async function createAgentSession(
 				// A scheduled job's helper reaches a named provider only by naming it:
 				// a model with no provider stays on the job's own, so an outage or a
 				// gap in its listing cannot move the child onto another provider.
-				const resolution = await resolveModelSwitch(
-					options.helperProviders ? pinHelperProvider(request, primary.id) : request,
-					{
-						currentProvider: primary.id,
-						detected,
-						describeModels: describeProviderModels,
-						signal,
+				const asked = options.helperProviders ? pinHelperProvider(request, primary.id) : request
+				// A sign-in whose renewal got no answer cannot be asked for its models. The list kept
+				// for the account stands in. Without one, a model named with its provider is taken as
+				// given, and the run's own requests, which wait for the network, settle it.
+				const unasked = new Set<ProviderId>()
+				const resolution = await resolveModelSwitch(asked, {
+					currentProvider: primary.id,
+					detected,
+					describeModels: async (id, found, catalogueSignal) => {
+						const listing = await describeProviderModels(id, found, catalogueSignal)
+						const renewing =
+							listing.kind === 'failed'
+								? listing.unanswered === true
+								: listing.kind === 'timeout' && signInOver(found)
+						if (!renewing) return listing
+						const kept = await readCachedModelListing(id, found)
+						if (!kept && asked.provider?.trim() !== id) return listing
+						unasked.add(id)
+						const named = stripModelWindowSuffix(asked.model.trim())
+						return { kind: 'ok', models: kept?.models ?? [{ id: named, name: named }] }
 					},
-				)
+					signal,
+				})
 				if (resolution.kind === 'rejected')
 					throw new Error(`${resolution.reason} ${JSON.stringify(resolution.choices ?? [])}`)
 				const selection = resolution.selection
-				const credential = await currentCredentialFor(selection.id, signal)
+				const credential = await startingCredentialFor(selection.id, signal)
 				await ensureRegistered(selection.id)
 				const selectedProvider = constructProvider(selection.id, credential, selection.model, {
 					sessionId: scope.sessionId,
 				})
-				if (request.effort !== undefined) {
+				if (request.effort !== undefined && !unasked.has(selection.id)) {
 					await prepareDelegatedEffort(selectedProvider, selection.model, signal)
 					const menu =
 						selectedProvider.reasoningEffortLevelsFor?.(selection.model) ??
@@ -6687,7 +6793,11 @@ export async function createAgentSession(
 					: ((turnRouteTarget?.provider as ProviderId | undefined) ?? primary.id)
 				const selectedModel = selection?.model ?? turnRouteTarget?.model ?? model
 				const childProvider = await providerForModel(invokingSessionId, providerId, selectedModel)
-				if (selection?.effort) await prepareDelegatedEffort(childProvider, selectedModel)
+				if (selection?.effort)
+					await prepareDelegatedEffort(childProvider, selectedModel).catch((error: unknown) => {
+						// A sign-in waiting for its renewal cannot be asked; the run's requests wait for it.
+						if (!signInOver(findDetected(detected, providerId))) throw error
+					})
 				// What this conversation learned about text-only models reaches its
 				// children. A child that finds one out for itself pays one refused
 				// request in its own run; its warning does not reach this session.
@@ -8189,7 +8299,7 @@ export async function createAgentSession(
 			)
 		const pinnedModel = pin.model ?? found.entry.defaultModel
 		await ensureRegistered(providerId)
-		const credential = await currentCredentialFor(providerId, signal)
+		const credential = await startingCredentialFor(providerId, signal)
 		const pinnedProvider = constructCurrentProvider(providerId, credential, pinnedModel, {
 			sessionId,
 		})
@@ -8327,7 +8437,9 @@ export async function createAgentSession(
 		model: pinned,
 		systemNote,
 		extraSystem,
+		retry,
 	}: ResumeDurableParams & {
+		readonly retry?: Partial<ProviderRetryConfig>
 		readonly systemNote?: string
 		readonly extraSystem?: string
 		readonly checkpointId?: CheckpointId
@@ -8371,7 +8483,7 @@ export async function createAgentSession(
 			// OAuth token has to be renewed before the provider is used, and the
 			// fallback chain has to be built AFTER that so its members do not
 			// hold a client the refresh just replaced.
-			await prepareProviderCredential(ownedSignal)
+			await prepareReplyCredential(ownedSignal)
 			const route = await pinnedResumeRoute(pinned, entry.sessionId, ownedSignal)
 			const resumeWebSearch = route ? routedWebSearch(route) : nativeWebSearch
 			const turnSkills = await turnSkillsFor(route?.model ?? model)
@@ -8531,6 +8643,8 @@ export async function createAgentSession(
 			const turnTaskStore = selectTaskStore(turnScope)
 			try {
 				return await resumeSession({
+					// As a new reply of this session does, where the caller named no policy.
+					retry: retryFor(pinned?.provider ?? primary.id, retry ?? terminalProviderRetry(false)),
 					provider: route?.provider ?? providerForSession(entry.sessionId),
 					fallbackProviders: route
 						? []
@@ -8752,6 +8866,7 @@ export async function createAgentSession(
 		onQuestion,
 		onPlanExit,
 		bypassAvailable,
+		retry,
 	}: ResumePausedParams): AsyncIterable<AgentEvent> => {
 		// The resumed turn is asked by this call's person, not the one a finished send left
 		// in the holder; absent, the holder is untouched (the terminal's way).
@@ -8799,6 +8914,7 @@ export async function createAgentSession(
 			...(pinned ? { model: pinned } : {}),
 			...(systemNote ? { systemNote } : {}),
 			...(extraSystem ? { extraSystem } : {}),
+			...(retry ? { retry } : {}),
 			listener: (event) => {
 				queue.push(event)
 				wake?.()
@@ -9280,19 +9396,44 @@ export async function createAgentSession(
 							),
 						recoverUnfinished: async () => {
 							if (options.ephemeral) return []
-							return recoverUnfinishedWorkflows({
-								runsDirectory: join(paths.sessionDir({ sessionId: scope.sessionId }), 'runs'),
+							// Read once: the screen may move to another conversation while this looks.
+							const sessionId = scope.sessionId
+							const runs = await recoverUnfinishedWorkflows({
+								runsDirectory: join(paths.sessionDir({ sessionId }), 'runs'),
 								liveRunIds: new Set(host.registry.list().map((view) => view.runId)),
 								...(workflowJournalKey(paths.home) !== undefined
 									? { key: workflowJournalKey(paths.home) as string }
 									: {}),
 							})
+							if (!conversationIndex) return runs
+							const { findCutAgents } = await import('../integrations/subagents/cut-agents.js')
+							return [
+								...runs,
+								...(await findCutAgents({
+									index: conversationIndex,
+									paths,
+									session: { sessionId },
+									log: cliLogger(),
+								})),
+							]
 						},
-						noticesDelivered: (runIds) =>
-							markOrphanNoticesDelivered(
-								join(paths.sessionDir({ sessionId: scope.sessionId }), 'runs'),
-								runIds,
-							),
+						noticesDelivered: async (ids) => {
+							// Read once: these are the notices of the conversation on screen now.
+							const sessionId = scope.sessionId
+							await markOrphanNoticesDelivered(
+								join(paths.sessionDir({ sessionId }), 'runs'),
+								ids.filter((id) => !id.startsWith('agents:')),
+							)
+							const agents = ids.filter((id) => id.startsWith('agents:'))
+							if (!conversationIndex || agents.length === 0) return
+							const { markCutAgentsDelivered } = await import(
+								'../integrations/subagents/cut-agents.js'
+							)
+							await markCutAgentsDelivered(
+								{ index: conversationIndex, paths, session: { sessionId } },
+								agents,
+							)
+						},
 						onEnd: (listener) => {
 							workflowEndListeners.add(listener)
 							return () => workflowEndListeners.delete(listener)
@@ -9393,7 +9534,7 @@ export async function createAgentSession(
 							delegatedResumeHandlers.set(turnId, control.handler)
 							delegatedReviewAllowedCalls.set(turnId, control.reviewAllowedCalls)
 							try {
-								await prepareProviderCredential(signal)
+								await prepareReplyCredential(signal)
 								signal.throwIfAborted()
 								return await runtime.openThreads(turnId, {
 									sessionId: turnScope.sessionId,
@@ -9470,7 +9611,7 @@ export async function createAgentSession(
 							}
 							let retained = false
 							try {
-								await prepareProviderCredential(signal)
+								await prepareReplyCredential(signal)
 								signal.throwIfAborted()
 								if (scope.sessionId !== turnScope.sessionId)
 									throw new Error('The parent conversation changed before admission.')
@@ -10209,7 +10350,7 @@ export async function createAgentSession(
 						if (turnLaunch) {
 							computerUseHost?.beginTurn?.(turnId)
 							refreshPanelTool?.()
-						} else if (!clarification) await prepareProviderCredential(signal)
+						} else if (!clarification) await prepareReplyCredential(signal)
 						// namzu identity first (so it establishes who the agent is even when
 						// the credential layer prepends whatever prefix its token requires),
 						// then memory and per-turn extra context. Project instructions are a
@@ -10894,6 +11035,13 @@ export async function createAgentSession(
 							}
 							let finished = true
 							for await (const event of runTurn({
+								retry: retryFor(
+									autoRoute ? (turnRouteTarget?.provider ?? autoRoute.provider.id) : primary.id,
+									{
+										...terminalProviderRetry(opts?.restartableOutput === true),
+										...(opts?.connectionWait ? { connectionWait: opts.connectionWait } : {}),
+									},
+								),
 								provider: textOnlyModels.informing(turnProvider),
 								...(computerCommandPrefix ? { computerCommandPrefix } : {}),
 								fileReadTracker: (await observationsFor(turnScope.sessionId, messages)).tracker,
@@ -11427,6 +11575,14 @@ function limitsKindOf(id: ProviderId, det: DetectedProvider | null): LimitsKind 
 	return 'key'
 }
 
+/** Where requests to `id` really go; undefined for the provider's own default address. */
+function requestBaseUrl(id: string, det: DetectedProvider | null): string | undefined {
+	if (det?.customEndpoint) return det.customEndpoint.baseUrl
+	// `ANTHROPIC_BASE_URL`, where it is used, wins over what discovery found.
+	if (id === 'anthropic') return resolveAnthropicEndpoint().endpoint?.baseURL ?? det?.baseUrl
+	return det?.baseUrl
+}
+
 /**
  * The silence a driver allows inside one read, where its own default is shorter
  * than the turn's five-minute limit: a slow model is not cut early, and the
@@ -11468,7 +11624,7 @@ function constructBareProvider(
 				})
 				return provider
 			}
-			const baseURL = endpoint?.baseURL ?? det?.baseUrl
+			const baseURL = requestBaseUrl(id, det)
 			const make = (token: string): LLMProvider => {
 				const isOAuth = token.length > 0 && isAnthropicOAuthToken(token)
 				return ProviderRegistry.create({
@@ -11676,6 +11832,8 @@ export type ModelListing =
 			 * and is only shown with `--debug`.
 			 */
 			readonly cause?: ModelListingCause
+			/** The sign-in's renewal got no answer, so the account was not asked at all. */
+			readonly unanswered?: true
 	  }
 
 export type ModelListingCause =
@@ -11768,6 +11926,11 @@ export async function describeProviderReasoning(
 }
 
 const readCatalogueCredential = createCurrentCredentialReader()
+
+/** A sign-in past its time: nothing can be asked with it until its renewal is answered. */
+function signInOver(found: DetectedProvider | null): boolean {
+	return (signInExpiry(found) ?? Number.POSITIVE_INFINITY) <= Date.now()
+}
 
 /** Seams of `describeProviderModels`: how long it waits, where the last good list is kept, the clock. */
 export interface DescribeModelsOptions {
@@ -11903,6 +12066,7 @@ export async function describeProviderModels(
 			kind: 'failed',
 			reason: err instanceof Error ? err.message : String(err),
 			cause: modelListingCause(err),
+			...(isUnansweredRenewal(err) ? { unanswered: true as const } : {}),
 			...(err instanceof CredentialWithdrawnError
 				? { failure: 'credential-unavailable' as const }
 				: isCredentialRejection(err)
@@ -12271,6 +12435,8 @@ interface TurnParams {
 	 * one-member chain means and what every chain meant before this existed.
 	 */
 	readonly fallbackProviders: readonly ProviderChainMember[]
+	/** How this turn retries a failed model call, and waits for a connection where it does. */
+	readonly retry: Partial<ProviderRetryConfig>
 	readonly computerCommandPrefix?: string
 	readonly model: string
 	readonly toolsets: readonly Toolset[]
@@ -12393,6 +12559,7 @@ async function* runTurn({
 	monitorTimeoutCapMs,
 	scratchpadDirectory,
 	fallbackProviders,
+	retry,
 	computerCommandPrefix,
 	model,
 	toolsets,
@@ -12484,7 +12651,7 @@ async function* runTurn({
 			...(opts?.origin ? { origin: opts.origin } : {}),
 			...(opts?.abandonInterrupted ? { abandonInterrupted: true } : {}),
 			...(opts?.replaceFrom ? { replaceFrom: opts.replaceFrom } : {}),
-			retry: terminalProviderRetry(opts?.restartableOutput === true),
+			retry,
 			// Omitted rather than empty when there is no tail. `query` treats the
 			// two the same, but an absent option reads as "this turn has no chain"
 			// where `[]` reads as "this turn has a chain with nothing in it".
@@ -13262,6 +13429,7 @@ export function toAgentEvent(
 				code: event.code,
 				...(event.status !== undefined ? { status: event.status } : {}),
 				...(event.stalled ? { stalled: true } : {}),
+				...(event.waiting ? { waiting: event.waiting } : {}),
 				...(event.restart ? { restart: true } : {}),
 			}
 		case 'tool_progress':

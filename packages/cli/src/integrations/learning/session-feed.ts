@@ -61,6 +61,7 @@ export type FeedEvent =
 	  }
 	| {
 			readonly kind: 'provider-wait'
+			readonly waiting?: 'connection'
 			readonly turnId?: string
 			readonly code: string
 			readonly attempt: number
@@ -230,7 +231,8 @@ function classify(event: FeedEvent): Classified | null {
 	}
 	// Recoveries: the turn went on, but something had to be worked around. The
 	// wording is fixed here; the event's own text is never copied.
-	if (event.kind === 'provider-wait') {
+	// A wait for the network is no trouble of the provider's: nothing to learn from it.
+	if (event.kind === 'provider-wait' && !('waiting' in event && event.waiting)) {
 		const e = event as Extract<FeedEvent, { kind: 'provider-wait' }>
 		const code = redactSummary(e.code, '')
 		return {

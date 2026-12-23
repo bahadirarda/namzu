@@ -1,7 +1,8 @@
-import { access, readFile } from 'node:fs/promises'
+import { access, readFile, stat } from 'node:fs/promises'
 
 import {
 	type ChildSessionSummary,
+	DiskSessionLog,
 	type Logger,
 	SESSION_EVENT_TYPES,
 	type SessionEvent,
@@ -13,6 +14,7 @@ import {
 	type TurnExecutionStatus,
 	asSessionId,
 	readSessionLog,
+	turnHolder,
 } from '@namzu/sdk'
 
 import {
@@ -171,8 +173,12 @@ export async function replaySavedChildren(
 	const monitor = new SubagentActivityMonitor({ replay: true })
 	for (const child of children) {
 		const evidence = await readChildLog(child, log)
-		const ended = child.endedAt !== undefined
-		const status = ended ? child.status : evidence.terminal?.status
+		// The parent's log records how the first assignment ended. An agent given more
+		// work after that is where its own log's newest turn left it.
+		const ended = child.endedAt !== undefined && evidence.turns <= 1
+		const cut =
+			!ended && evidence.terminal === undefined && (await unfinishedTurn(child)) !== undefined
+		const status = ended ? child.status : cut ? 'cancelled' : evidence.terminal?.status
 		const tokens = ended ? child.tokens : evidence.terminal?.tokens
 		const completedAt = ended ? timeOf(child.endedAt) : evidence.terminal?.at
 		const startedAt = timeOf(child.spawnedAt)
@@ -200,11 +206,62 @@ export async function replaySavedChildren(
 				...(Number.isFinite(startedAt) ? { startedAt } : {}),
 				...(completedAt !== undefined && Number.isFinite(completedAt) ? { completedAt } : {}),
 				...(evidence.partial ? { partial: true } : {}),
+				...(cut ? { interrupted: true as const } : {}),
 			},
 			evidence.events,
 		)
 	}
 	return monitor.getSnapshot()
+}
+
+/**
+ * The turn a child's log holds open with nobody writing it: its process ended
+ * before it did. A turn that is running, or paused and waiting for an answer,
+ * is not one.
+ *
+ * A process that was killed gave no lease back. When the holder is provably gone
+ * the lease is taken as of its expiry and given back, so the turn reads as cut
+ * now, and the agent can be continued now, not minutes later.
+ */
+export async function unfinishedTurn(child: SavedChild): Promise<string | undefined> {
+	try {
+		const log = new DiskSessionLog({
+			sessionId: child.sessionId,
+			file: child.logPath,
+			sessionDir: child.logPath.replace(/\.jsonl$/, ''),
+		})
+		let open = await log.activeTurn()
+		if (open?.state === 'running') {
+			const held = await log.lease()
+			const { holderIsGone } = await import('../../commands/acp-provider-retry.js')
+			if (held && holderIsGone(held.holder, String(open.turnId))) {
+				const lease = await log.claim({
+					holder: turnHolder(child.sessionId),
+					ttlMs: 30_000,
+					now: held.expiresAt,
+				})
+				if (lease) await log.release(lease)
+				open = await log.activeTurn()
+			}
+		}
+		return open?.state === 'interrupted' ? String(open.turnId) : undefined
+	} catch {
+		return undefined
+	}
+}
+
+/**
+ * Whether a child's log may say more than the ending its parent recorded: there
+ * is none, or the log was written after it, as by further work.
+ */
+export async function writtenSinceEnded(child: SavedChild): Promise<boolean> {
+	if (child.endedAt === undefined) return true
+	try {
+		// An unreadable time compares as false, so the log is read.
+		return !((await stat(child.logPath)).mtimeMs <= timeOf(child.endedAt))
+	} catch {
+		return true
+	}
 }
 
 /**
@@ -240,10 +297,17 @@ interface ChildLogEvidence {
 	readonly agentId?: string
 	readonly model?: string
 	readonly prompt?: string
-	/** The child's last settled turn, for a child whose parent never recorded an ending. */
+	/** How many turns the child began. */
+	readonly turns: number
+	/**
+	 * How the child's newest turn settled or paused; absent while it is open. Used
+	 * where the parent never recorded an ending, or the child began again after it.
+	 */
 	readonly terminal?: {
 		readonly status: TurnExecutionStatus
-		readonly tokens: number
+		readonly paused?: true
+		/** Absent for a pause, which settles no usage. */
+		readonly tokens?: number
 		readonly at: number
 	}
 }
@@ -285,7 +349,7 @@ async function readChildLog(child: SavedChild, log?: Logger): Promise<ChildLogEv
 			'namzu.subagent.replay.child_log': child.logPath,
 			'namzu.subagent.replay.error': errorMessage(error),
 		})
-		return { events: [], partial: true }
+		return { events: [], partial: true, turns: 0 }
 	}
 	return { ...projectChildLog(entries.map((entry) => entry.record)), partial }
 }
@@ -313,6 +377,7 @@ export function projectChildLog(
 	let model: string | undefined
 	let prompt: string | undefined
 	let terminal: ChildLogEvidence['terminal']
+	let turns = 0
 	for (const record of records) {
 		switch (record.type) {
 			case 'session_started':
@@ -339,6 +404,14 @@ export function projectChildLog(
 			}
 			case 'turn_started':
 				model ??= record.config.model || undefined
+				turns++
+				terminal = undefined
+				break
+			case 'turn_resuming':
+				terminal = undefined
+				break
+			case 'turn_paused':
+				terminal = { status: 'failed', paused: true, at: timeOf(record.ts) }
 				break
 			case 'turn_completed':
 				terminal = {
@@ -361,6 +434,7 @@ export function projectChildLog(
 	}
 	return {
 		events,
+		turns,
 		...(agentId ? { agentId } : {}),
 		...(model ? { model } : {}),
 		...(prompt !== undefined ? { prompt } : {}),

@@ -15,6 +15,8 @@ export function teammateNotice(
 	name: string,
 	verdict: TurnVerdict,
 	outcome: TurnOutcome,
+	/** It is a project thread that is now held as failed, so no message reaches it any more. */
+	closedThread = false,
 ): CompletionShape | undefined {
 	if (verdict === 'answered') return undefined
 	if (verdict === 'delivered') return { told: true }
@@ -38,6 +40,18 @@ export function teammateNotice(
 	if (verdict === 'interrupted')
 		return {
 			notice: `Teammate ${JSON.stringify(name)} was interrupted before it answered. It is idle, not finished: send it a message with ${give} to carry on.${quoted}`,
+		}
+	if (closedThread)
+		return {
+			notice: `Thread ${JSON.stringify(name)} stopped on a failure before it finished. It is marked failed and takes no more messages. What it already did to the files is still there: start a new thread and say what is done, or do the rest yourself.${quoted}`,
+		}
+	if (outcome.paused)
+		return {
+			notice: `Teammate ${JSON.stringify(name)} paused before it finished and is idle. What it did is kept. ${
+				outcome.paused.continuable
+					? `Send it a message with ${give} to carry on from there; do not redo its work.`
+					: 'It worked in a checkout of its own and cannot be continued: look there before doing any of its work again.'
+			}${quoted}`,
 		}
 	return {
 		notice: `Teammate ${JSON.stringify(name)} failed and is idle; it has no answer for you. Send it a message with ${give} to try again, or do the work yourself.${quoted}`,

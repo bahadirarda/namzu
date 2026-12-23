@@ -240,6 +240,8 @@ function copyFor(
 	localAt?: string,
 	credential?: CredentialKind,
 ): Copy {
+	// The same name where it does not open the sentence.
+	const service = name === 'The provider' ? 'the provider' : name
 	switch (kind) {
 		case 'auth':
 			return refusedCredential(name, providerIdOf(event), credential)
@@ -279,10 +281,10 @@ function copyFor(
 				next: 'Try again in a minute.',
 			}
 		case 'network':
-			// Connected, then silent for the whole limit: nothing was unreachable.
+			// Connected, then silent too long: nothing was unreachable.
 			if (event.providerError?.providerCode === 'stream_stalled') {
 				return {
-					what: `No data arrived from ${name} in time, so the reply did not finish.`,
+					what: `No data arrived from ${service} in time, so the reply did not finish.`,
 					next: localAt
 						? 'Check that it is still running, then try again.'
 						: 'Check your internet connection, then try again.',
@@ -292,14 +294,14 @@ function copyFor(
 			// connection is fine, and trying again meets the same refusal.
 			if (refusedCertificate(event)) {
 				return {
-					what: `Namzu could not verify the security certificate of ${name}.`,
+					what: `Namzu could not verify the security certificate of ${service}.`,
 					next: 'Check the date on this computer and any proxy or custom certificate settings, then try again.',
 				}
 			}
 			// Part of the reply arrived, so the service was reached: the line broke under it.
 			if (event.providerError?.textShown || event.providerError?.replayRisk === 'shown_text') {
 				return {
-					what: `The connection to ${name} was lost, so the reply did not finish.`,
+					what: `The connection to ${service} was lost, so the reply did not finish.`,
 					next: localAt
 						? 'Check that it is still running, then try again.'
 						: 'Check your internet connection, then try again.',
@@ -307,11 +309,11 @@ function copyFor(
 			}
 			return localAt
 				? {
-						what: `Namzu could not reach ${name} at ${localAt}.`,
+						what: `Namzu could not reach ${service} at ${localAt}.`,
 						next: 'Start it, then try again.',
 					}
 				: {
-						what: `Namzu could not reach ${name}.`,
+						what: `Namzu could not reach ${service}.`,
 						next: 'Check your internet connection, then try again.',
 					}
 		case 'model_not_found':
@@ -526,6 +528,10 @@ export interface ProviderWaitNotice {
 	readonly retryAt?: number
 	readonly attempt?: number
 	readonly maxRetries?: number
+	/** There is no connection: the row is in the waiting colour and counts no attempts. */
+	readonly offline?: true
+	/** With {@link offline}: what the row says once the next try has begun. */
+	readonly trying?: string
 }
 
 export function describeProviderWait(
@@ -537,24 +543,38 @@ export function describeProviderWait(
 		readonly status?: number
 		/** The attempt was ended because the service stopped sending data. */
 		readonly stalled?: boolean
+		/** Nothing left this computer; the turn waits for a connection. */
+		readonly waiting?: 'connection'
 	},
 	providerId?: string,
 	baseUrl?: string,
 	now: number = Date.now(),
 ): ProviderWaitNotice {
 	const name = productName(providerId) ?? 'The provider'
+	// The same name where it does not open the sentence.
+	const service = productName(providerId) ?? 'the provider'
 	const localAt = localEndpoint(providerId, baseUrl)
+	if (event.waiting) {
+		return {
+			what: `Cannot reach ${service}${localAt ? ` at ${localAt}` : ''}`,
+			retryAt: now + event.delayMs,
+			offline: true,
+			// A try under way may have reached the service already, which only its answer
+			// would say: the row no longer claims that it cannot be reached.
+			trying: `Trying ${service} again`,
+		}
+	}
 	const limited = event.code === 'rate_limit' || event.status === 429
 	const offline = event.code === 'network' || event.code === 'timeout'
 	const plain = limited || offline || event.attempt >= Math.min(3, event.maxRetries)
 	const what = event.stalled
-		? `No data arrived from ${name} in time.`
+		? `No data arrived from ${service} in time.`
 		: !plain
 			? 'The request failed.'
 			: limited
 				? `${name} is limiting requests.`
 				: offline
-					? `Namzu could not reach ${name}${localAt ? ` at ${localAt}` : ''}.`
+					? `Namzu could not reach ${service}${localAt ? ` at ${localAt}` : ''}.`
 					: `${name} is having problems on its side.`
 	return {
 		what,
@@ -571,6 +591,9 @@ export function describeProviderWait(
 export function describeProviderWaitClock(notice: ProviderWaitNotice, now: number): string {
 	if (notice.retryAt === undefined) return ''
 	const left = Math.max(0, Math.ceil((notice.retryAt - now) / 1000)) * 1000
+	if (notice.offline) {
+		return left === 0 ? 'esc to stop' : `next try in ${formatSpan(left)} · esc to stop`
+	}
 	const attempt = `attempt ${notice.attempt}/${notice.maxRetries}`
 	return left === 0 ? `Trying again · ${attempt}` : `Retrying in ${formatSpan(left)} · ${attempt}`
 }

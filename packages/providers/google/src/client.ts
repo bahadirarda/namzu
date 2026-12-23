@@ -158,6 +158,9 @@ export class GoogleProvider implements LLMProvider {
 			if (isProviderRequestError(error)) throw error
 			if (error instanceof Error && error.name === 'TimeoutError')
 				throw this.transportError(error, signals)
+			// A token that could not be asked for is a lost connection, not a refused one.
+			const unsent = providerVendorError({ providerId: this.id, error })
+			if (unsent.neverSent) throw unsent
 			throw new ProviderRequestError({
 				kind: 'auth',
 				providerId: this.id,

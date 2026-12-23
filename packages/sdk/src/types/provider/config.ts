@@ -171,6 +171,13 @@ export interface ProviderCapabilities {
 	 */
 	reportsRequestCost?: boolean
 	/**
+	 * A request that went out costs an allowance whether or not an answer comes,
+	 * so it must not be sent twice. Such a request is not given up early on a
+	 * sign that its connection may be gone (see
+	 * `WithStreamIdleTimeoutOptions.watchLink`): the driver's own limits end it.
+	 */
+	requestsAreCounted?: boolean
+	/**
 	 * Prompt-cache lifetimes the driver can be asked for through
 	 * `cacheControl.ttl`. Absent means the driver offers none (it has no cache,
 	 * or the lifetime is the provider's own and cannot be chosen or read).

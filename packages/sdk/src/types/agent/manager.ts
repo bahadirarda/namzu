@@ -42,6 +42,12 @@ export interface RestoreChildOptions {
 	 * `running`.
 	 */
 	readonly interrupted?: boolean
+	/**
+	 * Close a turn whose writer is gone, its messages kept, so the next one can begin: the
+	 * process running the child ended without saying how it ended. A child that was stopped is
+	 * still refused, and a turn waiting on an answer is left as it is.
+	 */
+	readonly closeUnfinished?: boolean
 }
 
 export type RestoreChildResult =

@@ -31,6 +31,7 @@ import {
 	DEFAULT_AGENT_PHASE,
 	DEFAULT_AGENT_WORKFLOW,
 	type SubagentActivity,
+	countFailures,
 } from '../integrations/subagents/activity.js'
 import type { RailWorkflow } from './AgentExplorer.js'
 import { formatElapsed } from './LiveActivity.js'
@@ -126,10 +127,15 @@ function endedWords(members: readonly SubagentActivity[]): string {
 	const count = (status: SubagentActivity['status']): number =>
 		members.filter((agent) => agent.status === status).length
 	if (count('completed') === members.length) return `${members.length} agents finished`
+	// Cut by a session's end, not stopped by anyone.
+	const cut = members.filter((agent) => agent.interrupted && agent.replayed).length
+	const { failed, paused } = countFailures(members)
 	const parts = [
 		[count('completed'), 'finished'],
-		[count('failed'), 'failed'],
-		[count('cancelled'), 'stopped'],
+		[failed, 'failed'],
+		[paused, 'paused'],
+		[count('cancelled') - cut, 'stopped'],
+		[cut, 'did not finish'],
 	]
 		.filter(([n]) => (n as number) > 0)
 		.map(([n, word]) => `${n} ${word}`)
@@ -311,7 +317,7 @@ export function failureReason(agent: SubagentActivity): string {
 		.find(
 			(item) =>
 				item.kind === 'system' &&
-				/:(failure|agent-failed|turn-failed)$/u.test(item.id) &&
+				/:(failure|agent-failed|turn-failed|turn-paused)$/u.test(item.id) &&
 				item.text.trim().length > 0,
 		)
 	if (row) return oneLine(row.text)
@@ -335,6 +341,9 @@ export function agentNotice(
 	const took = formatTook(Math.max(0, (agent.completedAt ?? now) - agent.startedAt))
 	if (agent.status === 'completed')
 		return { content: `Agent "${label}" finished · ${took}`, tone: 'ok' }
+	// Read back from a session that ended first: nobody stopped it.
+	if (agent.status === 'cancelled' && agent.interrupted && agent.replayed)
+		return { content: `Agent "${label}" did not finish`, tone: 'warn' }
 	if (agent.status === 'cancelled') {
 		const by =
 			agent.stoppedBy === 'user' ? ' by user' : agent.stoppedBy === 'parent' ? ' by Namzu' : ''
@@ -344,10 +353,12 @@ export function agentNotice(
 		}
 	}
 	const reason = failureReason(agent)
+	const ended = agent.paused !== undefined ? 'paused' : 'failed'
 	// A failure carries no duration: the line says what went wrong, not how long it took.
 	if (previousFailure !== undefined && previousFailure === reason)
-		return { content: `Agent "${label}" failed again`, tone: 'error' }
-	return { content: `Agent "${label}" failed: ${reason}`, tone: 'error' }
+		return { content: `Agent "${label}" ${ended} again`, tone: 'error' }
+	// A pause is red too: the agent goes on only when somebody asks it to.
+	return { content: `Agent "${label}" ${ended}: ${agent.paused ?? reason}`, tone: 'error' }
 }
 
 /**
@@ -369,7 +380,7 @@ export function workflowAgentProgress(counts: {
 
 export interface WorkflowNotice {
 	readonly content: string
-	/** Completed reads quiet, failed is red, stopped is yellow. */
+	/** Completed reads quiet, failed and paused are red, stopped is yellow. */
 	readonly tone: 'ok' | 'error' | 'warn'
 	readonly glyph: string
 }
@@ -384,7 +395,7 @@ const WORKFLOW_NAME_CELLS = 48
  */
 export function workflowNotice(workflow: RailWorkflow, now = Date.now()): WorkflowNotice {
 	// A run that ended well says `completed`; a failed or stopped one keeps its own word.
-	const ended = endWord(workflow.status)
+	const ended = workflow.status === 'paused' ? 'paused' : endWord(workflow.status)
 	const word = ended === END_WORDS.finished ? 'completed' : ended
 	const elapsed = formatElapsed(Math.max(0, (workflow.endedAt ?? now) - workflow.startedAt))
 	const parts = [
@@ -397,7 +408,13 @@ export function workflowNotice(workflow: RailWorkflow, now = Date.now()): Workfl
 	]
 	return {
 		content: parts.join(' · '),
-		tone: workflow.status === 'failed' ? 'error' : workflow.status === 'stopped' ? 'warn' : 'ok',
+		// A paused one reads as its paused agent's own row does: it needs someone.
+		tone:
+			workflow.status === 'failed' || workflow.status === 'paused'
+				? 'error'
+				: workflow.status === 'stopped'
+					? 'warn'
+					: 'ok',
 		glyph: SYSTEM_ROW_GLYPH,
 	}
 }
@@ -489,12 +506,13 @@ export function settleLine(
 		return parts.length > 0 ? parts.join(' · ') : undefined
 	}
 	const spent = spentInAll ?? wroteBy(agents)
-	const failed = agents.filter((agent) => agent.status === 'failed').length
+	const { failed, paused } = countFailures(agents)
 	return [
 		...(showDuration ? [worked(elapsedMs)] : []),
 		`${agents.length} agent${agents.length === 1 ? '' : 's'}`,
 		...wroteLineParts(spent),
 		...(failed > 0 ? [`${failed} failed`] : []),
+		...(paused > 0 ? [`${paused} paused`] : []),
 		...(running ? [running] : []),
 	].join(' · ')
 }

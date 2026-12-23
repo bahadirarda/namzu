@@ -135,6 +135,15 @@ function publish(
 }
 
 /**
+ * The sign-in a Codex home holds as it stands, expired or not: for a session that
+ * starts while its renewal gets no answer. It is renewed before any request.
+ */
+export function heldCodexAccountCredential(dir: string): ResolvedAccountCredential | undefined {
+	const held = readCodexCredentialFile(join(dir, 'auth.json'))
+	return held ? resolved(held) : undefined
+}
+
+/**
  * The `codexHome` reader for `createAccountRegistry({ readers })`. A missing or
  * unusable `auth.json`, a refresh the server refuses, and a successor that
  * belongs to a different ChatGPT account all surface as the SDK's

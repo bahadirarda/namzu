@@ -28,6 +28,24 @@ import { CredentialStoreError, tryStoreLock } from './credential-store.js'
 /** A renewal that was not made, in words for a person. The sign-in itself is not known to be bad. */
 export class SignInRenewalError extends Error {
 	override readonly name = 'SignInRenewalError'
+	/** Set when nothing refused the sign-in: asking again may work. */
+	readonly retryable?: true
+	/** Set with {@link retryable}: the request that wanted the sign-in never left this computer. */
+	readonly neverSent?: true
+
+	/** `unanswered`: the renewal got no answer (offline, a time limit, a busy service or window). */
+	constructor(message: string, options: ErrorOptions & { readonly unanswered?: boolean } = {}) {
+		super(message, options)
+		if (options.unanswered) {
+			this.retryable = true
+			this.neverSent = true
+		}
+	}
+}
+
+/** A sign-in that could not be renewed for want of an answer: the reply waits for it, not for the person. */
+export function isUnansweredRenewal(error: unknown): boolean {
+	return error instanceof SignInRenewalError && error.neverSent === true
 }
 
 /** The renewal got no answer (offline, a time limit, a server fault). It is not a reason to sign in again. */
@@ -157,6 +175,7 @@ export function renewSignIn<T>({ lockPath, signal, stillUsable, run }: RenewalWo
 			error instanceof AccountLockError
 				? 'Another Namzu window is still renewing this sign-in. Try again in a moment.'
 				: 'Namzu did not renew this sign-in because it cannot write in its own folder.',
+			{ unanswered: error instanceof AccountLockError },
 		)
 	})
 	return waitUnlessCancelled(work, signal)
