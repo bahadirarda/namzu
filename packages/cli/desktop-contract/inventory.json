@@ -280,6 +280,7 @@
     "conversationSearch": [
       "namzu/conversations/search"
     ],
+    "folderDates": ["namzu/folders/dates"],
     "savedFolders": [
       "namzu/folders/search",
       "namzu/folders/markdown"

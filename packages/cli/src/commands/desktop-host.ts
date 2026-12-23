@@ -1415,6 +1415,9 @@ function workflowRunId(params: Record<string, unknown>): string {
 	return id
 }
 
+/** Folders of saved chats read side by side for one request. */
+const FOLDERS_AT_ONCE = 8
+
 export function createDesktopHostExtensions(
 	runtime: CliAcpRuntime,
 	directory: string,
@@ -1564,6 +1567,36 @@ export function createDesktopHostExtensions(
 		} finally {
 			closeSessions(state)
 		}
+	}
+	/**
+	 * The same read over many folders, a few at a time and answered in the order asked. One that
+	 * cannot be read is named.
+	 */
+	const inFolders = async <T>(
+		folders: readonly string[],
+		run: (state: Awaited<ReturnType<typeof openSessions>>) => Promise<T>,
+	): Promise<{ read: { folder: string; value: T }[]; failed: string[] }> => {
+		const answers: ({ value: T } | undefined)[] = []
+		let next = 0
+		const one = async () => {
+			while (next < folders.length) {
+				const at = next++
+				try {
+					answers[at] = { value: await withFolder(folders[at] as string, run) }
+				} catch {
+					answers[at] = undefined
+				}
+			}
+		}
+		await Promise.all(Array.from({ length: Math.min(FOLDERS_AT_ONCE, folders.length) }, one))
+		const read: { folder: string; value: T }[] = []
+		const failed: string[] = []
+		folders.forEach((folder, at) => {
+			const answer = answers[at]
+			if (answer) read.push({ folder, value: answer.value })
+			else failed.push(folder)
+		})
+		return { read, failed }
 	}
 	const searchRequest = (params: Record<string, unknown>, keys: readonly string[]) => {
 		if (
@@ -2705,18 +2738,33 @@ export function createDesktopHostExtensions(
 				folders.some((folder) => typeof folder !== 'string' || !folder || folder.length > 8_192)
 			)
 				throw new Error('Name the folders to search.')
-			const found: { folder: string; hits: unknown[] }[] = []
-			const failed: string[] = []
-			if (asked.query.length >= SEARCH_QUERY_MIN)
-				for (const folder of folders as string[]) {
-					try {
-						const { hits } = await withFolder(folder, (state) => searchSaved(state, asked))
-						if (hits.length) found.push({ folder, hits })
-					} catch {
-						failed.push(folder)
-					}
-				}
-			return { folders: found, failed }
+			if (asked.query.length < SEARCH_QUERY_MIN) return { folders: [], failed: [] }
+			const { read, failed } = await inFolders(folders as string[], (state) =>
+				searchSaved(state, asked),
+			)
+			return {
+				folders: read.flatMap(({ folder, value }) =>
+					value.hits.length ? [{ folder, hits: value.hits }] : [],
+				),
+				failed,
+			}
+		},
+		/** When the saved chats of other folders were last used, for a list drawn without them. */
+		'namzu/folders/dates': async (params: Record<string, unknown> = {}) => {
+			const folders = params?.folders
+			if (
+				Object.keys(params ?? {}).some((key) => key !== 'folders') ||
+				!Array.isArray(folders) ||
+				folders.length > 16_384 ||
+				folders.some((folder) => typeof folder !== 'string' || !folder || folder.length > 8_192)
+			)
+				throw new Error('Name the folders to read.')
+			const { read } = await inFolders(folders as string[], async (state) =>
+				(await state.index.listSessions({ slug: state.slug, rootsOnly: true }))
+					.filter((row) => row.projectId === state.projectId)
+					.map((row) => ({ id: row.id, updatedAt: row.updatedAt })),
+			)
+			return { folders: read.map(({ folder, value }) => ({ folder, rows: value })) }
 		},
 		'namzu/folders/markdown': async (params: Record<string, unknown>) => {
 			if (

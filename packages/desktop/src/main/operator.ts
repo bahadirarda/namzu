@@ -13,7 +13,7 @@ import {
 	writeFile,
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type {
 	AcpRequestPermissionParams,
 	AcpSessionPromptResult,
@@ -1136,6 +1136,12 @@ function validHandoff(value: unknown): value is DesktopTurnHandoff {
  * never ends a reply silently: "Stopped." is for a stop the person (or their message, or their voice)
  * made, so a stop nobody made is said to be a failure, with the saved conversation and a way forward.
  */
+/** Engines started side by side by a search when none can read another folder. */
+const SEARCH_ENGINES_AT_ONCE = 3
+const NOT_SENT_UNSAVED =
+	'Namzu couldn’t save your message to disk, so it wasn’t sent. Check that the disk has free space, then send it again.'
+const NOT_QUEUED_UNSAVED =
+	'Namzu couldn’t save your message to disk, so it wasn’t queued. It’s still in the box; check that the disk has free space.'
 const STOPPED_BY_ITSELF_TEXT =
 	'Namzu stopped this reply by itself; nothing you did caused it. Your conversation is saved. Try sending it again.'
 
@@ -1971,7 +1977,7 @@ export class Operator {
 	 * the person removed has nothing here any more. `own` is true for a chat that has a folder of
 	 * its own, which needs no engine until somebody looks at it.
 	 */
-	savedChatFolders(): { path: string; own: boolean; named: boolean }[] {
+	savedChatFolders(): { path: string; own: boolean }[] {
 		const saved = this.savedDesktop
 		if (!saved || !this.registryDirectory) return []
 		const byProject = new Map<string, SavedDesktopConversation[]>()
@@ -1982,15 +1988,10 @@ export class Operator {
 			const chats = byProject.get(project.id)
 			if (!chats) return []
 			const own = isScratchPath(project.path, this.registryDirectory)
-			if (!own && basename(project.path) !== 'chats') return []
-			return [
-				{
-					path: project.path,
-					own,
-					// One still waiting for its name takes it from the engine, which then has to start.
-					named: chats.every((item) => !item.hasPrompted || item.view.title !== 'New conversation'),
-				},
-			]
+			// Besides a chat's own folder, only the one folder older chats shared, not any of that name.
+			if (!own && resolve(project.path) !== join(this.registryDirectory as string, 'chats'))
+				return []
+			return [{ path: project.path, own }]
 		})
 	}
 	/** Lists a saved chat without starting its engine; the first thing that needs the engine does. */
@@ -7914,9 +7915,9 @@ export class Operator {
 		const searchable = [...this.projects.values()].filter(
 			(project) => project.view.trusted && !project.view.palId,
 		)
-		// Chats whose engine never started are read from disk by one engine that is up.
+		// A search starts no engine that sleeps: one that is up reads those folders from disk.
 		const elsewhere = await this.searchFolders(
-			searchable.filter((project) => project.client.isDormant?.()),
+			searchable.filter((project) => project.client.isSleeping?.()),
 			text,
 		)
 		const searched = searchable.filter(
@@ -7975,6 +7976,46 @@ export class Operator {
 			)
 		return [...hits, ...failed]
 	}
+	/**
+	 * The day each chat listed without an engine was last used, read by one engine that is up. An app
+	 * from before this kept only the day a chat was made in what it saved.
+	 */
+	async refreshDormantDates(): Promise<void> {
+		const dormant = [...this.projects.values()].filter(
+			(project) => project.view.trusted && project.client.isDormant?.(),
+		)
+		if (!dormant.length || this.closing) return
+		const reader = await this.folderReader()
+		if (!reader?.supportsFolderDates?.()) return
+		const byPath = new Map(dormant.map((project) => [project.view.path, project]))
+		const result = (await reader.request(
+			'namzu/folders/dates',
+			{ folders: [...byPath.keys()] },
+			60_000,
+		)) as {
+			folders?: { folder?: unknown; rows?: { id?: unknown; updatedAt?: unknown }[] }[]
+		} | null
+		let changed = false
+		for (const group of result?.folders ?? []) {
+			const project = byPath.get(String(group?.folder))
+			if (!project || this.projects.get(project.view.id) !== project) continue
+			let moved = false
+			for (const row of group.rows ?? []) {
+				const session = this.runtimeSession(project, String(row?.id))
+				const at = row?.updatedAt
+				if (!session || typeof at !== 'string' || !(at > session.view.updatedAt)) continue
+				session.view.updatedAt = at
+				const listed = project.conversationCatalogue?.get(session.view.id)
+				if (listed) listed.updatedAt = at
+				moved = true
+			}
+			if (!moved) continue
+			changed = true
+			// The window lists the project again and draws the dates.
+			this.emit({ kind: 'connection', project: { ...project.view } })
+		}
+		if (changed) this.persistDesktopSoon()
+	}
 	/** An engine that is up and reads any folder's saved chats; the app-wide one when none is awake. */
 	private async folderReader(): Promise<RuntimeClient | undefined> {
 		for (const { view, client } of this.projects.values())
@@ -7994,10 +8035,7 @@ export class Operator {
 		const nothing = { asked: new Set<string>(), failed: new Set<string>(), hits: [] }
 		if (!projects.length) return nothing
 		const reader = await this.folderReader()
-		if (!reader) {
-			await this.awaken(projects.map((project) => project.view.id))
-			return nothing
-		}
+		if (!reader) return this.searchInTurns(projects, query)
 		const byPath = new Map(projects.map((project) => [project.view.path, project.view.id]))
 		const asked = new Set(byPath.values())
 		try {
@@ -8017,6 +8055,42 @@ export class Operator {
 		} catch {
 			return { asked, failed: asked, hits: [] }
 		}
+	}
+	/**
+	 * For an engine that reads only its own folder: a few are started at a time, searched and put
+	 * back to sleep, so a search never has one running for every chat at once.
+	 */
+	private async searchInTurns(
+		projects: Project[],
+		query: string,
+	): Promise<{ asked: Set<string>; failed: Set<string>; hits: ConversationSearchHit[] }> {
+		const asked = new Set<string>()
+		const failed = new Set<string>()
+		const hits: ConversationSearchHit[] = []
+		for (let at = 0; at < projects.length && !this.closing; at += SEARCH_ENGINES_AT_ONCE)
+			await Promise.all(
+				projects.slice(at, at + SEARCH_ENGINES_AT_ONCE).map(async ({ view, client }) => {
+					asked.add(view.id)
+					try {
+						await this.awaken([view.id])
+						if (view.status !== 'ready') failed.add(view.id)
+						else if (client.supportsConversationSearch()) {
+							const result = await client.request('namzu/conversations/search', {
+								query,
+								limit: CONVERSATION_SEARCH_LIMIT,
+								...(client.supportsArchiveManagement() ? { archived: 'both' } : {}),
+							})
+							hits.push(...readSearchHits(result, view.id))
+						}
+					} catch {
+						failed.add(view.id)
+					} finally {
+						// Refused while anything is at work in it.
+						await this.sleepProject(view.id, 'restored').catch(() => false)
+					}
+				}),
+			)
+		return { asked, failed, hits }
 	}
 	async projectPr(projectId: string): Promise<ProjectBranchView | null> {
 		const project = this.project(projectId)

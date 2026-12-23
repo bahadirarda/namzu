@@ -781,6 +781,8 @@ function applyHeardAppearance(): void {
 const windowScrims = new WeakMap<BrowserWindow, number>()
 /** The tabs a person can see now: the active tab of every shown, not minimised window. */
 let operatorReady = false
+/** Resolves once every saved chat is listed; some are added after the first window is up. */
+let savedChatsListed: Promise<void> = Promise.resolve()
 function viewedConversations(): ReadonlySet<string> {
 	const open = new Map(windows.entries())
 	return viewedTabs(workspace.snapshot(), (windowId) => {
@@ -3106,6 +3108,8 @@ function register(): void {
 		'markThread',
 		'setConversationUnread',
 		'setPalUnread',
+		// Read from the app's own records; the Scheduled page asks it of every project at once.
+		'projectAccess',
 	])
 	const registerHandler = (
 		name: string,
@@ -3378,8 +3382,9 @@ function register(): void {
 		projects: () => operator.exportProjects(),
 		markdown: async (id: string) => (await operator.conversationMarkdown(id)).markdown,
 	}
-	handle('exportPreview', (range: unknown) => {
+	handle('exportPreview', async (range: unknown) => {
 		if (!isExportRange(range)) throw new Error('Choose a date range.')
+		await savedChatsListed
 		return previewExport(exportSource, namzuHome(), range, Date.now())
 	})
 	handleWindow('exportRun', async ({ window }, range: unknown) => {
@@ -3388,6 +3393,8 @@ function register(): void {
 		const controller = new AbortController()
 		activeExport = controller
 		try {
+			// Chats still being listed after a start belong in the export too.
+			await savedChatsListed
 			const outcome = await runExport({
 				source: exportSource,
 				namzuHome: namzuHome(),
@@ -7178,10 +7185,12 @@ void app
 			} catch (error) {
 				diagnostics.record('project_restore_failed', { error })
 			}
-		// A chat nobody is looking at is listed from what was saved, with no engine of its own.
+		// A chat nobody is looking at is listed from what was saved, with no engine of its own. One
+		// still waiting for its name takes it when it is opened. The folder older chats share is left
+		// to the ordinary start when it is gone, which says so.
 		const dormant = new Set(
 			chats
-				.filter((chat) => chat.own && chat.named && !looking.has(chat.path))
+				.filter((chat) => !looking.has(chat.path) && (chat.own || existsSync(chat.path)))
 				.map((chat) => chat.path),
 		)
 		const restorePaths = [
@@ -7237,8 +7246,11 @@ void app
 			await Promise.all(saved.map((layout) => createWindow(layout.id, layout.bounds)))
 		else await createWindow()
 		if (process.argv.includes(CONTINUE_SETUP_FLAG)) void palComputerSetup.continueAfterRestart()
-		void restored
-		void listed
+		savedChatsListed = listed
+		// The day each unopened chat was last used, once an engine is up to read it from.
+		void Promise.all([restored, listed])
+			.then(() => (quitting ? undefined : operator.refreshDormantDates()))
+			.catch((error: unknown) => diagnostics.record('project_restore_failed', { error }))
 	})
 	.catch((error: unknown) => {
 		diagnostics.record('startup_failed', { error })

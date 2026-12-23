@@ -157,6 +157,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	contextPanel: [CONTEXT_REQUEST],
 	conversationSearch: ['namzu/conversations/search'],
 	savedFolders: ['namzu/folders/search', 'namzu/folders/markdown'],
+	folderDates: ['namzu/folders/dates'],
 	projectUntrust: ['namzu/project/untrust'],
 	projectChanges: ['namzu/project/changes', 'namzu/project/diff'],
 	retryLastTurn: ['namzu/sessions/retry-last-turn'],

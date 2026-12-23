@@ -1078,7 +1078,10 @@ export function App({
 
 	useEffect(() => {
 		if (projectId) return
-		const first = projects.find((item) => !item.palId)
+		// Home reads its project's services, which starts that project's engine. A chat listed
+		// without one stays asleep while there is a folder to stand on instead.
+		const own = projects.filter((item) => !item.palId)
+		const first = own.find((item) => !item.isChat) ?? own[0]
 		if (first) setProjectId(first.id)
 	}, [projects, projectId])
 	const [, setOpenTabIds] = useState<string[]>([])

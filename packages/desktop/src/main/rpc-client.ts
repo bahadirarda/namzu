@@ -423,6 +423,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsSavedFolders(): boolean {
 		return this.savedFolders
 	}
+	private folderDates = false
+	/** The engine says when the chats of other folders were last used. */
+	supportsFolderDates(): boolean {
+		return this.folderDates
+	}
 	private conversationSearch = false
 	supportsConversationSearch(): boolean {
 		return this.conversationSearch
@@ -786,6 +791,7 @@ export class RuntimeClient extends EventEmitter {
 		this.extensions = offers('extensions')
 		this.conversationSearch = offers('conversationSearch')
 		this.savedFolders = offers('savedFolders')
+		this.folderDates = offers('folderDates')
 		this.projectUntrust = offers('projectUntrust')
 		this.projectChanges = offers('projectChanges')
 		this.turnRetry = offers('turnRetry')
