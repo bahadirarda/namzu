@@ -123,7 +123,13 @@ import { isCompletionArgument } from './login-prompt.js'
 import { type ModelRunDeclaration, byForm, declarationOf } from './model-run.js'
 import { terminalSetupText, tuiCommandText } from './screen-command.js'
 import type { SlashArgumentSpec } from './slash-argument-completion.js'
-import { KEYWORD_COMMANDS, type ParsedSlash, findSlashCommand, parseSlash } from './slash-parse.js'
+import {
+	KEYWORD_COMMANDS,
+	type ParsedSlash,
+	argumentText,
+	findSlashCommand,
+	parseSlash,
+} from './slash-parse.js'
 import { THEME_USAGE, parseThemeArgument } from './theme-command.js'
 import { THEME_NAMES, type ThemeSetting } from './theme-palettes.js'
 import {
@@ -349,7 +355,13 @@ export type SlashAction =
 	 * the action itself async would push that everywhere; naming the
 	 * dispatch as a result keeps the boundary where it is.
 	 */
-	| { kind: 'host-command'; name: string; args: readonly string[] }
+	| {
+			kind: 'host-command'
+			name: string
+			args: readonly string[]
+			/** For `/schedule`, what followed it as written, when `args` no longer says that. */
+			text?: string
+	  }
 	/**
 	 * Record a judgment on the turn's last assistant message.
 	 *
@@ -4025,9 +4037,13 @@ export function runSlash(
 	if (cmd) {
 		const commandContext = { ...ctx, builtins }
 		const reason = cmd.unavailable?.(commandContext)
-		return reason
-			? { kind: 'message', role: 'system', content: reason }
-			: cmd.action(commandContext, parsed.args)
+		if (reason) return { kind: 'message', role: 'system', content: reason }
+		const action = cmd.action(commandContext, parsed.args)
+		// A schedule's prompt and its quoted file names keep the spaces they were typed with,
+		// which the words above have lost.
+		if (action?.kind !== 'host-command' || action.name !== 'schedule') return action
+		const text = argumentText(line)
+		return text === parsed.args.join(' ') ? action : { ...action, text }
 	}
 
 	if (!user) {

@@ -19999,7 +19999,11 @@ function AppBody({
 							openScheduleScreen(slash.args)
 						)
 							return
-						const scheduleSettled = scheduleRef.current?.handleSlash(slash.name, slash.args)
+						const scheduleSettled = scheduleRef.current?.handleSlash(
+							slash.name,
+							slash.args,
+							slash.text,
+						)
 						if (scheduleSettled) {
 							// The tool waits for the command to finish, as for the others.
 							hostCommandSettledRef.current = scheduleSettled

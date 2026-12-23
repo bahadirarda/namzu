@@ -87,7 +87,8 @@ export interface ScheduleIntegration {
 	/** The tools a person-attended session offers. */
 	tools(): ToolDefinition[]
 	/** `/schedule` and `/loop`; false for any other name. */
-	handleSlash(name: string, args: readonly string[]): Promise<void> | false
+	/** `text` is what followed the command as written, when `args` no longer says that. */
+	handleSlash(name: string, args: readonly string[], text?: string): Promise<void> | false
 	/**
 	 * What a `/schedule` command is given, for the task screen; undefined, with the reason said,
 	 * while scheduled jobs are unavailable.
@@ -209,7 +210,7 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 			...buildSessionTimerTools(timers),
 			buildWakeUpTool(loops),
 		],
-		handleSlash(name, args) {
+		handleSlash(name, args, text) {
 			if (name === 'loop') {
 				return runLoopCommand(args, loops, deps.say)
 					.then(() => {
@@ -224,7 +225,7 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 			if (name !== 'schedule') return false
 			const context = commandContext()
 			if (!context) return Promise.resolve()
-			return runScheduleCommand(args, context).then(
+			return runScheduleCommand(args, context, text).then(
 				() => undefined,
 				(error) => {
 					deps.say(explainFailure(error, 'The schedule command failed.'))

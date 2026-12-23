@@ -703,14 +703,18 @@ export function parseAddArgs(
 export async function runScheduleCommand(
 	args: readonly string[],
 	ctx: ScheduleCommandContext,
+	/** What followed `/schedule` as written, when `args` no longer says that. */
+	text?: string,
 ): Promise<void> {
 	const say = (message: string) => ctx.say(visibleScheduleMessage(message))
 	const paths = schedulePaths(ctx.home)
 	const [verb, ...typed] = args
+	const written =
+		verb !== undefined && text !== undefined ? text.slice(verb.length).trimStart() : undefined
 	let restAll: string[] = typed
 	if (verb !== undefined && QUOTED_VERBS.has(verb)) {
 		try {
-			restAll = splitWords(typed.join(' '))
+			restAll = splitWords(written ?? typed.join(' '))
 		} catch (error) {
 			say(error instanceof Error ? error.message : String(error))
 			return
@@ -925,7 +929,7 @@ export async function runScheduleCommand(
 				return
 			}
 			case 'add': {
-				const parsed = parseAddArgs(rest)
+				const parsed = parseAddArgs(written === undefined ? rest : [written])
 				if (!parsed || !isPresetName(parsed.preset)) {
 					say(
 						`Usage: /schedule add <name> "<when>" <read-only|edit-in-folder> <prompt…>\nFor anything else: namzu schedule add --help`,
