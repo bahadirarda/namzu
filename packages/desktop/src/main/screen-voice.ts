@@ -430,7 +430,10 @@ interface Output {
 	stopInk?(): void
 	/** A click of the model's about to go out. Undefined where no control of a panel is; otherwise
 	 * the click is not sent to what lies under it. */
-	panelPress?(at: DisplayPoint, plain: boolean): 'closed' | 'refused' | 'changed' | undefined
+	panelPress?(
+		at: DisplayPoint,
+		plain: boolean,
+	): 'closed' | 'erased' | 'refused' | 'changed' | undefined
 	/** `byPerson`: the person stopped the work or replaced it. Otherwise the service or the session
 	 * interrupted it, and what was asked is still wanted. */
 	interrupt?(byPerson?: boolean): void
@@ -1611,7 +1614,7 @@ export class ScreenVoice {
 			.catch(() => false)
 	}
 
-	/** The person cleared the drawings, or closed or moved a panel. It is noted on the next result,
+	/** The person cleared the drawings, erased one, or closed or moved a panel. It is noted on the next result,
 	 * which starts no reply of its own; the peer does not send these notes to the model yet. */
 	drawingChanged(change: PanelChange | { readonly kind: 'cleared' }) {
 		if (this.closed) return
@@ -1622,7 +1625,7 @@ export class ScreenVoice {
 			]
 			return
 		}
-		if (change.kind === 'closed')
+		if (change.kind !== 'moved')
 			for (const key of change.keys) {
 				const id = previewed(key)
 				if (id !== undefined && this.previews.delete(id)) this.closedLabels.add(id)
@@ -1630,7 +1633,9 @@ export class ScreenVoice {
 		const note =
 			change.kind === 'closed'
 				? 'The person closed a panel you drew, with the labels on it.'
-				: `The person moved a panel you drew, with the labels on it. It now spans ${JSON.stringify(change.from)} to ${JSON.stringify(change.to)} in the picture.`
+				: change.kind === 'erased'
+					? 'The person erased one of your drawings. The others are still on the screen.'
+					: `The person moved a panel you drew, with the labels on it. It now spans ${JSON.stringify(change.from)} to ${JSON.stringify(change.to)} in the picture.`
 		this.drawingNotes = [...this.drawingNotes, note].slice(-4)
 	}
 
@@ -3403,6 +3408,7 @@ export class ScreenVoice {
 				parsed.type === 'click' && parsed.button === 'left' && this.keyboard.empty,
 			)
 			if (control === 'closed') return answer('succeeded', undefined, 'Closed that panel.')
+			if (control === 'erased') return answer('succeeded', undefined, 'Erased that drawing.')
 			if (control)
 				return unsent(
 					'failed',
