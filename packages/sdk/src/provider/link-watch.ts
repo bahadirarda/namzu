@@ -4,7 +4,7 @@
  * A connection that dies without being closed says nothing: after a sleep, or
  * when the computer leaves its network, the request just stays quiet until the
  * whole idle limit has passed. Two things visible from here make that likely:
- * the clock jumped, and the addresses that lead out of this computer changed.
+ * the clock jumped, and an address that led out of this computer is gone.
  * Neither proves it, so nothing is ended on the sign alone. From then on the
  * request only has to be heard from within {@link SILENCE_MS}.
  */
@@ -20,20 +20,17 @@ const SILENCE_MS = 10_000
 /** Addresses that reach no further than the local wire. */
 const LINK_LOCAL = /^(?:fe80:|169\.254\.)/i
 
-/** The ways out of this computer as one comparable string; `undefined` if unreadable. */
-function waysOut(): string | undefined {
+/** The ways out of this computer, one entry an interface; `undefined` if unreadable. */
+function waysOut(): readonly string[] | undefined {
 	try {
-		return Object.entries(networkInterfaces())
-			.flatMap(([name, addresses]) => {
-				const outside = (addresses ?? []).filter((a) => !a.internal && !LINK_LOCAL.test(a.address))
-				if (outside.length === 0) return []
-				// IPv6 privacy addresses change by themselves, so only IPv4 ones
-				// are compared by value.
-				const fixed = outside.filter((a) => a.family === 'IPv4').map((a) => a.address)
-				return [`${name} ${fixed.sort().join(' ')}`]
-			})
-			.sort()
-			.join(',')
+		return Object.entries(networkInterfaces()).flatMap(([name, addresses]) => {
+			const outside = (addresses ?? []).filter((a) => !a.internal && !LINK_LOCAL.test(a.address))
+			if (outside.length === 0) return []
+			// IPv6 privacy addresses change by themselves, so only IPv4 ones
+			// are compared by value.
+			const fixed = outside.filter((a) => a.family === 'IPv4').map((a) => a.address)
+			return [`${name} ${fixed.sort().join(' ')}`]
+		})
 	} catch {
 		return undefined
 	}
@@ -52,7 +49,8 @@ export interface LinkWatch {
 /** Watch one request; `giveUp` is called while it waits on a connection that looks gone. */
 export function watchLink(giveUp: (cause: string) => void): LinkWatch {
 	let lookedAt = Date.now()
-	let known: string | undefined
+	// Read now: a change before the first look is a change too.
+	let known = waysOut()
 	let doubt: { readonly at: number; readonly cause: string } | undefined
 	let quietSince: number | undefined
 	const timer = setInterval(() => {
@@ -60,7 +58,9 @@ export function watchLink(giveUp: (cause: string) => void): LinkWatch {
 		const slept = now - lookedAt > SLEPT_MS
 		lookedAt = now
 		const found = waysOut()
-		const moved = known !== undefined && found !== undefined && found !== known
+		// Only a way out that is gone can have taken the connection with it. One
+		// that appears beside it (a VPN, a virtual machine's bridge) took nothing.
+		const moved = found !== undefined && known?.some((way) => !found.includes(way)) === true
 		known = found ?? known
 		if (slept) doubt = { at: now, cause: 'the computer slept' }
 		else if (moved) doubt = { at: now, cause: 'the network changed' }

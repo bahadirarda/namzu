@@ -456,8 +456,14 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			const withIdleBound = withStreamIdleTimeout(provider, {
 				idleTimeoutMs: streamIdleTimeoutMs,
 				countServiceEvents: params.turnConfig.streamIdleCountsServiceEvents,
-				// A host that waits for the network has one to lose.
-				watchLink: params.retry !== false && params.retry?.connectionWait !== undefined,
+				// A turn that waits for the network has one to lose. A chain does not
+				// wait, so none of its members is watched, a local one among them.
+				// Nor is a request the driver may not send twice.
+				watchLink:
+					params.retry !== false &&
+					params.retry?.connectionWait !== undefined &&
+					chain.length === 1 &&
+					provider.capabilities?.requestsAreCounted !== true,
 				log,
 			})
 			const metered = withTokenBudget(withIdleBound, budget)

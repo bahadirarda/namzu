@@ -870,6 +870,9 @@ export class ZenProvider implements LLMProvider {
 				...(err.providerCode !== undefined ? { providerCode: err.providerCode } : {}),
 				...(err.status !== undefined ? { status: err.status } : {}),
 				...(err.retryAfterMs !== undefined ? { retryAfterMs: err.retryAfterMs } : {}),
+				...(err.shouldRetry !== undefined ? { shouldRetry: err.shouldRetry } : {}),
+				...(err.transport !== undefined ? { transport: err.transport } : {}),
+				...(err.neverSent ? { neverSent: true } : {}),
 				detail: err.detail ? `model "${model}": ${err.detail}` : `model "${model}"`,
 			})
 		}

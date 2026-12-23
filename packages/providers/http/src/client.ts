@@ -731,6 +731,9 @@ export class HttpProvider implements LLMProvider {
 			...(error.status === undefined ? {} : { status: error.status }),
 			...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
 			...(error.shouldRetry === undefined ? {} : { shouldRetry: error.shouldRetry }),
+			// Facts about the connection, not words from the endpoint.
+			...(error.transport === undefined ? {} : { transport: error.transport }),
+			...(error.neverSent ? { neverSent: true } : {}),
 		})
 	}
 
