@@ -1446,6 +1446,10 @@ const api: DesktopApi = {
 		project(projectId)
 		return samplePrReview()
 	},
+	projectReview: async (projectId) => {
+		project(projectId)
+		return { reason: 'This is a design preview. No review is started.' }
+	},
 	projectBranches: async (projectId) => {
 		project(projectId)
 		return sampleBranches()

@@ -350,6 +350,12 @@ import { ReconnectRetries } from '../shared/reconnect-retry.js'
 import { sameRoute } from '../shared/reply-model.js'
 import { lastReplyText } from '../shared/reply.js'
 import { currentReviewMode, isReviewModeId } from '../shared/review-modes.js'
+import {
+	REVIEW_METHOD,
+	type ReviewReplyView,
+	readReviewReply,
+	readReviewTarget,
+} from '../shared/review-protocol.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
 import {
 	SCHEDULE_ACTION_METHODS,
@@ -8429,6 +8435,20 @@ export class Operator {
 			this.emit({ kind: 'project-committed', projectId })
 		}
 		return outcome
+	}
+	/** What a review of the target sends, composed by the engine; a refusal is an answer. */
+	async projectReview(projectId: string, request: unknown): Promise<ReviewReplyView> {
+		const project = this.project(projectId)
+		const target = readReviewTarget(request)
+		if (!target) throw new Error('Invalid review request.')
+		if (!project.view.trusted) return { reason: 'Trust this folder first.' }
+		if (project.view.isChat || project.view.palId)
+			return { reason: 'Reviews are only available in a project folder.' }
+		if (!project.client.supportsProjectReview())
+			return { reason: 'Update Namzu to a version that can review from the app.' }
+		const reply = readReviewReply(await project.client.request(REVIEW_METHOD, { target }, 60_000))
+		if (!reply) throw new Error('Namzu returned an unreadable answer to the review request.')
+		return reply
 	}
 	/** Working-tree changes from the host's git reader; null when there is nothing to review. */
 	async projectChanges(projectId: string): Promise<ProjectChangesView | null> {

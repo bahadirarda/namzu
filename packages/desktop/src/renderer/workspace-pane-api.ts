@@ -79,6 +79,7 @@ export function createWorkspacePaneApi(
 		searchConversations,
 		projectPr,
 		projectSwitchBranch,
+		projectReview,
 		projectChanges,
 		projectDiff,
 		projectCompare,
@@ -607,6 +608,9 @@ export function createWorkspacePaneApi(
 							serializeOwner: `branch:${id}`,
 						}),
 				}
+			: {}),
+		...(projectReview
+			? { projectReview: (id, target) => invoke(() => projectReview(id, target), []) }
 			: {}),
 		...(projectChanges ? { projectChanges: (id) => invoke(() => projectChanges(id), []) } : {}),
 		...(projectDiff ? { projectDiff: (id, path) => invoke(() => projectDiff(id, path), []) } : {}),

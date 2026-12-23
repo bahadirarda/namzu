@@ -453,6 +453,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsProjectBranches(): boolean {
 		return this.projectBranches
 	}
+	private projectReview = false
+	/** A host that predates reviews from the app composes none. */
+	supportsProjectReview(): boolean {
+		return this.projectReview
+	}
 	private customEndpoints = false
 	supportsCustomEndpoints(): boolean {
 		return this.customEndpoints
@@ -817,6 +822,7 @@ export class RuntimeClient extends EventEmitter {
 		this.projectChanges = offers('projectChanges')
 		this.projectStage = offers('projectStage')
 		this.projectBranches = offers('projectBranches')
+		this.projectReview = offers('projectReview')
 		this.projectPrReview = offers('projectPrReview')
 		this.turnRetry = offers('turnRetry')
 		this.retryLastTurn = offers('retryLastTurn')

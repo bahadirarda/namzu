@@ -151,6 +151,7 @@ export function ChangesReview({
 	onShowInFolder,
 	onCopy,
 	onCommit,
+	onReview,
 	top,
 }: {
 	tools: Record<string, Tool>
@@ -174,6 +175,8 @@ export function ChangesReview({
 	onCopy?: (text: string, done: string) => void
 	/** Opens the commit dialog, offered beside what is staged. */
 	onCommit?: () => void
+	/** Asks for a review, starting from the comparison on screen. */
+	onReview?: (base: ChangesBase) => void
 	/** Drawn above the files: the replies' Undo and Redo. */
 	top?: ReactNode
 	/** Edits Undo took back; the conversation's own list leaves them out. */
@@ -743,6 +746,11 @@ export function ChangesReview({
 			),
 			actions: (
 				<>
+					{onReview && context.repository && (
+						<button type="button" className="changes-gate-button" onClick={() => onReview(used)}>
+							Review…
+						</button>
+					)}
 					{hasFiles && (
 						<GoToFile
 							files={ordered}

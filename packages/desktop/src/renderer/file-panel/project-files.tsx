@@ -32,6 +32,21 @@ export interface ProjectFiles {
 /** Absent in a chat without a project and in a Pal conversation, so nothing there becomes a link. */
 export const ProjectFilesContext = createContext<ProjectFiles | null>(null)
 
+/** For the reply to a message that asked for a review: where its file links go instead. */
+export const ReviewLinksContext = createContext<
+	((asked: string) => ProjectFiles['open'] | undefined) | null
+>(null)
+
+/** The file links of the turn that answers `asked`. */
+export function useTurnFiles(asked: string | undefined): ProjectFiles | null {
+	const files = useContext(ProjectFilesContext)
+	const review = useContext(ReviewLinksContext)
+	return useMemo(() => {
+		const open = asked === undefined ? undefined : review?.(asked)
+		return files && open ? { ...files, open } : files
+	}, [files, review, asked])
+}
+
 const none: ResolvedRefs = new Map()
 export const ResolvedRefsContext = createContext<ResolvedRefs>(none)
 

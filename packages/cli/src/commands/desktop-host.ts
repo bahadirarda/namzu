@@ -157,6 +157,7 @@ import {
 	readSkillFile,
 	skillFiles,
 } from '../skills/desktop-catalog.js'
+import type { ReviewTarget } from '../tui/review-request.js'
 import { pausedWords } from './acp-auto-resume.js'
 import { ANSWER_QUESTION_METHOD } from './acp-desktop-question.js'
 import type { CliHarnessRuntime } from './acp-harness.js'
@@ -3821,6 +3822,26 @@ export function createDesktopHostExtensions(
 				throw new Error('Invalid pull request review request.')
 			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
 			return projectPrReview(cwd)
+		},
+		/** What a review of the chosen target sends: the terminal's `/review`, asked from Desktop. */
+		'namzu/project/review': async (params: Record<string, unknown> = {}) => {
+			const target = params?.target as Record<string, unknown> | undefined
+			if (
+				!target ||
+				Object.keys(params).length > 1 ||
+				!(
+					target.kind === 'uncommitted' ||
+					(target.kind === 'branch' &&
+						typeof target.branch === 'string' &&
+						target.branch.length > 0 &&
+						target.branch.length <= 255) ||
+					(target.kind === 'commit' && typeof target.sha === 'string')
+				)
+			)
+				throw new Error('Invalid review request.')
+			if (!isTrusted(cwd)) return { reason: 'Trust this folder first.' }
+			const { reviewRequest } = await import('../tui/review-request.js')
+			return reviewRequest(cwd, target as unknown as ReviewTarget)
 		},
 		'namzu/project/changes': async (params: Record<string, unknown> = {}) => {
 			if (

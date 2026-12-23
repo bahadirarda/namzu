@@ -79,3 +79,10 @@ export async function reviewMergeBase(cwd: string, branch: string): Promise<stri
 	const sha = (await git(cwd, ['merge-base', 'HEAD', branch]))?.trim() ?? ''
 	return isCommitSha(sha) ? sha : null
 }
+
+/** The commit before `sha`; nothing for the first one, or for a name that is no commit id. */
+export async function reviewParent(cwd: string, sha: string): Promise<string | null> {
+	if (!isCommitSha(sha)) return null
+	const parent = (await git(cwd, ['rev-parse', '--verify', '-q', `${sha}^`]))?.trim() ?? ''
+	return isCommitSha(parent) ? parent : null
+}

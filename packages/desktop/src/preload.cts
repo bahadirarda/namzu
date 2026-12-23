@@ -439,6 +439,7 @@ const api: DesktopApi = {
 	projectPrReview: (id) => invoke('projectPrReview', id),
 	projectBranches: (id) => invoke('projectBranches', id),
 	projectSwitchBranch: (id, request) => invoke('projectSwitchBranch', id, request),
+	projectReview: (id, target) => invoke('projectReview', id, target),
 	projectChanges: (id) => invoke('projectChanges', id),
 	projectDiff: (id, path) => invoke('projectDiff', id, path),
 	projectCompare: (id, request) => invoke('projectCompare', id, request),

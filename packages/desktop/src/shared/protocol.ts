@@ -154,6 +154,7 @@ import type {
 	ScheduleReviewCard,
 	SkillSaveCard,
 } from './question-protocol.js'
+import type { ReviewReplyView, ReviewTargetView } from './review-protocol.js'
 import type {
 	ScheduleActionAnswer,
 	ScheduleActionName,
@@ -2645,6 +2646,8 @@ export interface DesktopApi {
 	projectPr?(projectId: string): Promise<ProjectBranchView | null>
 	/** The failing checks and review comments of the branch's pull request, read when asked. */
 	projectPrReview?(projectId: string): Promise<PrReviewView>
+	/** What a review of the target sends; a refusal is an answer with its reason. */
+	projectReview?(projectId: string, target: ReviewTargetView): Promise<ReviewReplyView>
 	/** The local branches; null where the folder is not a repository. */
 	projectBranches?(projectId: string): Promise<ProjectBranchesView | null>
 	/** Switch to a branch, or create one and switch; a refusal is an answer with git's reason. */

@@ -20,6 +20,7 @@ export type SlashId =
 	| 'rename'
 	| 'export'
 	| 'diff'
+	| 'review'
 	| 'terminal'
 	| 'browser'
 	| 'files'
@@ -71,6 +72,7 @@ export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
 	def('rename', 'Rename this conversation', true, { aliases: ['name'], argHint: '[new title]' }),
 	def('export', 'Copy this conversation as Markdown', true),
 	def('diff', "Show or hide this conversation's changes", true, { aliases: ['changes'] }),
+	def('review', 'Ask for a review of your changes', false, { argHint: '[instructions]' }),
 	def('terminal', 'Show or hide a terminal in this folder', true),
 	def('browser', 'Show or hide the browser', true),
 	def('files', "Show or hide the project's files", true),

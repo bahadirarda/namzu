@@ -1159,6 +1159,7 @@ import {
 	withSavedAgentRows,
 	workflowClosingRow,
 } from './restored-rows.js'
+import { reviewRequest } from './review-request.js'
 import { moveSelection } from './selection-window.js'
 import { colourLine, plainOf } from './sgr-colour.js'
 import {
@@ -1178,7 +1179,6 @@ import {
 	type CommandPickerEntry,
 	type SessionSpend,
 	type SlashContext,
-	baseBranchReviewPrompt,
 	commandPickerDescription,
 	commitReviewPrompt,
 	hostCommandNames,
@@ -1188,7 +1188,6 @@ import {
 	parseSlash,
 	renderOutcome,
 	resolveSlashCommand,
-	reviewPrompt,
 	runSlash,
 	slashTiming,
 } from './slashCommands.js'
@@ -1242,12 +1241,7 @@ import { useReadSearchGroup } from './useReadSearchGroup.js'
 import { wakeSettleMs } from './wake-settle.js'
 import { workingFolderNotice } from './working-folder-notice.js'
 import type { ChangeSet } from './workspace-diff.js'
-import {
-	type ReviewCommit,
-	listReviewBranches,
-	listReviewCommits,
-	reviewMergeBase,
-} from './workspace-review.js'
+import { type ReviewCommit, listReviewBranches, listReviewCommits } from './workspace-review.js'
 
 /** The footer notice that says what auto mode does; leaving the mode takes it away. */
 const AUTO_MODE_NOTICE_KEY = 'auto-mode'
@@ -7792,40 +7786,20 @@ function AppBody({
 							return
 						}
 
-						// The names only: the reviewer reads what it needs itself.
-						const { fileHeading, workspaceDiff } = await import('./workspace-diff.js')
-						const set = await workspaceDiff(ctx.cwd, { bodies: false })
+						const review = await reviewRequest(ctx.cwd, { kind: 'uncommitted' })
 						if (
 							appLifetime.signal.aborted ||
 							reviewChoiceInFlightRef.current !== operation ||
 							choicePickerRef.current !== picker
 						)
 							return
-						if (set.kind === 'unavailable') {
+						if ('reason' in review) {
 							setChoicePicker(null)
-							pushMessage('system', `Cannot review here. ${set.reason}`)
-							return
-						}
-						if (set.files.length === 0) {
-							setChoicePicker(null)
-							pushMessage(
-								'system',
-								set.problems.length > 0
-									? `Cannot review here. ${set.problems.join(' ')}`
-									: 'Nothing to review — the working tree is clean.',
-							)
+							pushMessage('system', review.reason)
 							return
 						}
 						advanceQueueContinuation()
-						enqueueQueued({
-							kind: 'human',
-							text: reviewPrompt(
-								[...set.problems, ...set.files.filter((f) => !f.untracked).map(fileHeading)].join(
-									'\n',
-								),
-								set.files.filter((f) => f.untracked).map((f) => f.path),
-							),
-						})
+						enqueueQueued({ kind: 'human', text: review.prompt })
 						setChoicePicker(null)
 					} finally {
 						if (reviewChoiceInFlightRef.current === operation) {
@@ -7842,23 +7816,20 @@ function AppBody({
 				reviewChoiceInFlightRef.current = operation
 				void (async () => {
 					try {
-						const mergeBase = await reviewMergeBase(ctx.cwd, branch)
+						const review = await reviewRequest(ctx.cwd, { kind: 'branch', branch })
 						if (
 							appLifetime.signal.aborted ||
 							reviewChoiceInFlightRef.current !== operation ||
 							choicePickerRef.current !== picker
 						)
 							return
-						if (!mergeBase) {
+						if ('reason' in review) {
 							setChoicePicker(null)
-							pushSystem('error', `Could not resolve a merge base for ${branch}.`)
+							pushSystem('error', review.reason)
 							return
 						}
 						advanceQueueContinuation()
-						enqueueQueued({
-							kind: 'human',
-							text: baseBranchReviewPrompt(mergeBase),
-						})
+						enqueueQueued({ kind: 'human', text: review.prompt })
 						setChoicePicker(null)
 					} finally {
 						if (reviewChoiceInFlightRef.current === operation) {

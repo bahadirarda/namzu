@@ -4751,6 +4751,7 @@ function register(): void {
 	handle('projectSwitchBranch', (id: string, request: unknown) =>
 		operator.projectSwitchBranch(id, request),
 	)
+	handle('projectReview', (id: string, target: unknown) => operator.projectReview(id, target))
 	handle('projectChanges', (id: string) => operator.projectChanges(id))
 	handle('projectDiff', (id: string, path: string) => operator.projectDiff(id, path))
 	handle('projectCompare', (id: string, request: unknown) => operator.projectCompare(id, request))

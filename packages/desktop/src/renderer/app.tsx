@@ -94,6 +94,7 @@ import type {
 import { usableProviders } from '../shared/provider-connections.js'
 import { ReconnectRetry } from '../shared/reconnect-retry.js'
 import { sameRoute } from '../shared/reply-model.js'
+import type { ReviewComparisonView, ReviewTargetView } from '../shared/review-protocol.js'
 import { normalizeFolder } from '../shared/schedule-folder.js'
 import type { ScheduleResultAnswer } from '../shared/schedule-protocol.js'
 import type { DataFolderKind, SettingsSection } from '../shared/settings-protocol.js'
@@ -238,7 +239,7 @@ import {
 } from './file-panel/file-tabs.js'
 import { type FileMark, FileTree } from './file-panel/file-tree.js'
 import { terminalOpensHere, useEditors } from './file-panel/open-in.js'
-import { ProjectFilesContext } from './file-panel/project-files.js'
+import { ProjectFilesContext, ReviewLinksContext } from './file-panel/project-files.js'
 import { createLinkCache, outputLinkPath, parentOf } from './file-panel/project-refs.js'
 import { FolderAccessDialog } from './folder-access-dialog.js'
 import { FolderTrustDialog } from './folder-trust-dialog.js'
@@ -279,7 +280,7 @@ import {
 } from './in-view.js'
 import { KeepAwakeItem } from './keep-awake.js'
 import { useLineComments } from './line-comments.js'
-import { LineFeedback, type ReferenceJump } from './line-feedback.js'
+import { LineFeedback, type ReferenceJump, comparisonOf } from './line-feedback.js'
 import {
 	type LineReference,
 	formatReferenceDraft,
@@ -468,6 +469,8 @@ import { ReplyUndo } from './reply-undo.js'
 import { RestoreSkeleton } from './restore-skeleton.js'
 import { RestoreTranscript } from './restore-transcript.js'
 import { pastedWithin, retryableReply } from './retry-reply.js'
+import { ReviewDialog } from './review-dialog.js'
+import { messageKey, readReviews, writeReviews } from './review-records.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
@@ -575,7 +578,7 @@ import { useSetupChat } from './use-setup-chat.js'
 import { useTranscriptScroll } from './use-transcript-scroll.js'
 import { useUndoKept } from './use-undo-kept.js'
 import { useBargeIn, useSpokenReplies, useVoiceInput } from './use-voice-input.js'
-import { viewState } from './view-state.js'
+import { useStateKey, viewState } from './view-state.js'
 import { VoiceInputStatus, VoiceMicButton, micAvailable } from './voice-input-ui.js'
 import { WindowDropOverlay } from './window-drop-overlay.js'
 import { WindowTitlebar } from './window-titlebar.js'
@@ -3070,6 +3073,13 @@ export function App({
 			openPane('changes')
 		} else openProjectFile(reference.path, reference.start, reference)
 	}
+	const [reviewAsk, setReviewAsk] = useState<{
+		owner: string
+		target?: ReviewTargetView
+		from: HTMLElement | null
+	}>()
+	const [storedReviews, storeReviews] = useStateKey(`namzu.review.${sessionId}`)
+	const reviews = useMemo(() => readReviews(storedReviews), [storedReviews])
 	const lineComments = useLineComments({
 		owner: draftOwner,
 		draft,
@@ -9725,6 +9735,80 @@ export function App({
 		}
 	}
 
+	/** Reviews run where the project's repository is read. */
+	const canReview = Boolean(
+		api.projectReview &&
+			sessionId &&
+			!palConversation &&
+			!project?.isChat &&
+			project?.trusted &&
+			project.status === 'ready',
+	)
+	/** Why words cannot be sent from here just now; nothing when they can. */
+	const sendRefusal = () =>
+		!choice.provider || !providerReady
+			? 'No model is connected. Connect one first.'
+			: context.current.frozen || loading || restoringTabs || sendingRef.current.has(sessionId)
+				? 'This conversation is not ready yet. Try again in a moment.'
+				: undefined
+	/** Sends words the box does not hold: at once, or as a waiting message while a reply runs. */
+	const sendWords = async (words: string) => {
+		if (!thread.running) return retryReply(words, { again: true })
+		await api.send(sessionId, words, {
+			...settings,
+			effort: effortToSend(capabilities, settings.effort),
+			attachmentIds: [],
+		})
+	}
+	const startReview = async (target: ReviewTargetView): Promise<string | undefined> => {
+		if (!canReview || !project) return 'This project is not ready for a review.'
+		const refused = sendRefusal()
+		if (refused) return refused
+		const reply = await api.projectReview?.(project.id, target)
+		if (!reply) return 'This version of Namzu cannot review from the app.'
+		if ('reason' in reply) return reply.reason
+		if (reply.comparison) storeReviews(writeReviews(reviews, reply.prompt, reply.comparison))
+		await sendWords(reply.prompt)
+	}
+	const openReview = (target?: ReviewTargetView) =>
+		setReviewAsk({
+			owner: sessionId,
+			target,
+			from: document.activeElement as HTMLElement | null,
+		})
+	/** A finding's place, in Changes on what was reviewed; a file that did not change opens itself. */
+	const openFinding = async (comparison: ReviewComparisonView, path: string, line?: number) => {
+		const view =
+			comparison.kind === 'uncommitted'
+				? await workingTree?.changes()
+				: await workingTree?.compare?.({ op: 'changes', base: comparison })
+		const files = view && 'files' in view ? view.files : []
+		const file = files.find((item) => item.path === path || item.path.endsWith(`/${path}`))
+		if (!file) return openLinkedFile(path, line)
+		openReference({
+			path: file.path,
+			start: line ?? 1,
+			end: line ?? 1,
+			excerpt: '',
+			side: 'new',
+			comparison: comparisonOf(comparison),
+		})
+	}
+	const openFindingRef = useRef(openFinding)
+	openFindingRef.current = openFinding
+	const reviewLinks = useCallback(
+		(asked: string) => {
+			const record = reviews.find((item) => item.message === messageKey(asked))
+			if (!record) return undefined
+			return (path: string, line?: number, system?: boolean, root?: string) => {
+				if (system) return openLinkedFile(path, line, system, root)
+				openFindingRef
+					.current(record.comparison, path, line)
+					.catch(() => openLinkedFile(path, line, system, root))
+			}
+		},
+		[reviews, openLinkedFile],
+	)
 	startThreadsRef.current = async (message, one) => {
 		// Every way this can not be sent is said: a press must not do nothing.
 		if (thread.running) throw new Error('Wait for the reply to finish.')
@@ -11039,6 +11123,18 @@ export function App({
 					key: crypto.randomUUID(),
 				})
 		if (offered.has('fork')) slashHandlers.fork = runAction('fork')
+		if (canReview)
+			slashHandlers.review = (argument) => {
+				const instructions = argument.trim()
+				if (!instructions) return openReview()
+				// The person's own instructions are the review, as in the terminal.
+				const refused = sendRefusal()
+				if (refused) {
+					announce(refused)
+					return `/review ${instructions}`
+				}
+				void act(() => sendWords(instructions))
+			}
 		if (listedCommands?.compact && conversation && api.compactConversation) {
 			const target = conversation.id
 			slashHandlers.compact = (argument) => {
@@ -11300,6 +11396,16 @@ export function App({
 								void copyToClipboard(text, done).catch(() =>
 									notify('Copy is unavailable.', { tone: 'error' }),
 								)
+							}
+							onReview={
+								canReview
+									? (base) =>
+											openReview(
+												base.kind === 'branch'
+													? { kind: 'branch', branch: base.ref }
+													: { kind: 'uncommitted' },
+											)
+									: undefined
 							}
 							onCommit={
 								sessionId && api.commitPreview && api.commit && !externalHarness
@@ -13335,180 +13441,185 @@ export function App({
 											<ProviderNameContext.Provider
 												value={providerName(choice.provider, chosenProviderLabel)}
 											>
-												<ProjectFilesContext.Provider value={projectFiles}>
-													<ThreadCardsContext.Provider value={threadCards}>
-														<OpenMemoryContext.Provider
-															value={
-																projectIdForEdits
-																	? () => openProjectSettings(projectIdForEdits, 'memory')
-																	: null
-															}
-														>
-															<BackgroundWorkContext.Provider value={openBackgroundWork}>
-																<BackgroundJobsContext.Provider value={backgroundJobs}>
-																	<WorkflowActionsContext.Provider value={workflowActions}>
-																		<PalStartContext.Provider value={palStartControls}>
-																			<OutputCardsContext.Provider value={outputCardsValue}>
-																				<WholeMessageContext.Provider
-																					value={api.wholeMessage ? earlier.showWhole : null}
-																				>
-																					<EarlierMessages
-																						key={`earlier:${sessionId}`}
-																						earlier={earlier}
-																						onMove={stopFollowing}
-																						page={(past) => (
-																							<Transcript
-																								past
-																								thread={past}
-																								sessionId={sessionId || undefined}
-																								projectRoot={project?.path}
-																								renderPromptAction={(message) => (
-																									<CopyButton
-																										text={message.text}
-																										label="Copy message"
-																									/>
-																								)}
-																								renderMessageAction={(message, key, text) => (
-																									<MessageActions
-																										text={text}
-																										citations={message.citations}
-																									>
-																										<LocalSpeechReadAloud
-																											speech={speech}
-																											messageId={key}
-																											text={text}
+												<ReviewLinksContext.Provider value={reviewLinks}>
+													<ProjectFilesContext.Provider value={projectFiles}>
+														<ThreadCardsContext.Provider value={threadCards}>
+															<OpenMemoryContext.Provider
+																value={
+																	projectIdForEdits
+																		? () => openProjectSettings(projectIdForEdits, 'memory')
+																		: null
+																}
+															>
+																<BackgroundWorkContext.Provider value={openBackgroundWork}>
+																	<BackgroundJobsContext.Provider value={backgroundJobs}>
+																		<WorkflowActionsContext.Provider value={workflowActions}>
+																			<PalStartContext.Provider value={palStartControls}>
+																				<OutputCardsContext.Provider value={outputCardsValue}>
+																					<WholeMessageContext.Provider
+																						value={api.wholeMessage ? earlier.showWhole : null}
+																					>
+																						<EarlierMessages
+																							key={`earlier:${sessionId}`}
+																							earlier={earlier}
+																							onMove={stopFollowing}
+																							page={(past) => (
+																								<Transcript
+																									past
+																									thread={past}
+																									sessionId={sessionId || undefined}
+																									projectRoot={project?.path}
+																									renderPromptAction={(message) => (
+																										<CopyButton
+																											text={message.text}
+																											label="Copy message"
 																										/>
-																									</MessageActions>
-																								)}
-																							/>
-																						)}
-																					/>
-																					<Transcript
-																						key={sessionId || 'blank'}
-																						thread={sentThread}
-																						stopping={isStopping(stopRequests, sessionId, thread)}
-																						scheduledResults={scheduledRows}
-																						scheduledResultsProblem={postedResults?.problem}
-																						onOpenScheduledRun={
-																							api.openScheduledRun
-																								? (result) => void openResultRun(result)
-																								: undefined
-																						}
-																						delegation={delegationActions}
-																						sessionId={sessionId || undefined}
-																						pending={withOutgoing(
-																							pendingMessages(thread),
-																							outgoing,
-																							draftOwner,
-																							thread,
-																						)}
-																						pendingActions={pendingActions}
-																						pendingEditing={
-																							pendingEditing?.sessionId === sessionId
-																								? pendingEditing.id
-																								: null
-																						}
-																						onPendingEditingChange={onPendingEditingChange}
-																						animate={!historyPending && !restoringTabs}
-																						workDisclosures={
-																							workDisclosureView.sessionId === sessionId
-																								? workDisclosureView.choices
-																								: undefined
-																						}
-																						onWorkDisclosureChange={(key, open) =>
-																							onWorkDisclosureChange(sessionId, key, open)
-																						}
-																						onOpenTurnChanges={(path, turn) => {
-																							focusChangesFile(path, turn)
-																							openPane('changes')
-																						}}
-																						onOpenChangedFile={
-																							projectFiles ? openChangedFile : undefined
-																						}
-																						onOpenPalInbox={openPalInbox}
-																						onCopySummary={(text) =>
-																							void copyToClipboard(text, 'Summary copied.').catch(
-																								() =>
-																									notify('Copy is unavailable.', { tone: 'error' }),
-																							)
-																						}
-																						onOpenTasks={() => {
-																							openSessionPane()
-																						}}
-																						onUndoTurn={
-																							api.undoPreview && api.undoTurn
-																								? (turnId) => setUndoingTurn({ sessionId, turnId })
-																								: undefined
-																						}
-																						onRedoTurn={
-																							canRedo && api.undoPreview && api.undoTurn
-																								? (turnId) =>
-																										setUndoingTurn({
-																											sessionId,
-																											turnId,
-																											redo: true,
-																										})
-																								: undefined
-																						}
-																						undoKept={undoKept}
-																						projectRoot={project?.path}
-																						closedWhileRunning={
-																							conversation?.closedWhileRunning === true
-																						}
-																						threadNews={conversation?.threadNews}
-																						threadNewsNoun={
-																							conversation?.overview ? 'Thread' : 'Agent'
-																						}
-																						onContinueStopped={
-																							conversation?.closedWhileRunning === true &&
-																							!thread.running &&
-																							!loading &&
-																							!restoringTabs &&
-																							!frozen &&
-																							project?.trusted &&
-																							project.status === 'ready' &&
-																							choice.provider &&
-																							providerReady
-																								? () =>
-																										void act(() =>
-																											retryReply(CONTINUE_STOPPED_PROMPT),
-																										)
-																								: undefined
-																						}
-																						stopShownBelow={stopShownBelow && !sendingHere}
-																						renderPromptAction={renderPromptAction}
-																						renderUnsentAction={renderUnsentAction}
-																						renderMessageAction={(message, key, text) => (
-																							<MessageActions
-																								text={text}
-																								citations={message.citations}
-																								onRetry={
-																									retryable && retryable.reply === message
-																										? () =>
-																												void act(() =>
-																													retryReply(retryable.prompt, retryable),
-																												)
-																										: undefined
-																								}
-																							>
-																								{renderReplyBranch?.(message)}
-																								<LocalSpeechReadAloud
-																									speech={speech}
-																									messageId={key}
-																									text={text}
+																									)}
+																									renderMessageAction={(message, key, text) => (
+																										<MessageActions
+																											text={text}
+																											citations={message.citations}
+																										>
+																											<LocalSpeechReadAloud
+																												speech={speech}
+																												messageId={key}
+																												text={text}
+																											/>
+																										</MessageActions>
+																									)}
 																								/>
-																							</MessageActions>
-																						)}
-																					/>
-																				</WholeMessageContext.Provider>
-																			</OutputCardsContext.Provider>
-																		</PalStartContext.Provider>
-																	</WorkflowActionsContext.Provider>
-																</BackgroundJobsContext.Provider>
-															</BackgroundWorkContext.Provider>
-														</OpenMemoryContext.Provider>
-													</ThreadCardsContext.Provider>
-												</ProjectFilesContext.Provider>
+																							)}
+																						/>
+																						<Transcript
+																							key={sessionId || 'blank'}
+																							thread={sentThread}
+																							stopping={isStopping(stopRequests, sessionId, thread)}
+																							scheduledResults={scheduledRows}
+																							scheduledResultsProblem={postedResults?.problem}
+																							onOpenScheduledRun={
+																								api.openScheduledRun
+																									? (result) => void openResultRun(result)
+																									: undefined
+																							}
+																							delegation={delegationActions}
+																							sessionId={sessionId || undefined}
+																							pending={withOutgoing(
+																								pendingMessages(thread),
+																								outgoing,
+																								draftOwner,
+																								thread,
+																							)}
+																							pendingActions={pendingActions}
+																							pendingEditing={
+																								pendingEditing?.sessionId === sessionId
+																									? pendingEditing.id
+																									: null
+																							}
+																							onPendingEditingChange={onPendingEditingChange}
+																							animate={!historyPending && !restoringTabs}
+																							workDisclosures={
+																								workDisclosureView.sessionId === sessionId
+																									? workDisclosureView.choices
+																									: undefined
+																							}
+																							onWorkDisclosureChange={(key, open) =>
+																								onWorkDisclosureChange(sessionId, key, open)
+																							}
+																							onOpenTurnChanges={(path, turn) => {
+																								focusChangesFile(path, turn)
+																								openPane('changes')
+																							}}
+																							onOpenChangedFile={
+																								projectFiles ? openChangedFile : undefined
+																							}
+																							onOpenPalInbox={openPalInbox}
+																							onCopySummary={(text) =>
+																								void copyToClipboard(text, 'Summary copied.').catch(
+																									() =>
+																										notify('Copy is unavailable.', {
+																											tone: 'error',
+																										}),
+																								)
+																							}
+																							onOpenTasks={() => {
+																								openSessionPane()
+																							}}
+																							onUndoTurn={
+																								api.undoPreview && api.undoTurn
+																									? (turnId) =>
+																											setUndoingTurn({ sessionId, turnId })
+																									: undefined
+																							}
+																							onRedoTurn={
+																								canRedo && api.undoPreview && api.undoTurn
+																									? (turnId) =>
+																											setUndoingTurn({
+																												sessionId,
+																												turnId,
+																												redo: true,
+																											})
+																									: undefined
+																							}
+																							undoKept={undoKept}
+																							projectRoot={project?.path}
+																							closedWhileRunning={
+																								conversation?.closedWhileRunning === true
+																							}
+																							threadNews={conversation?.threadNews}
+																							threadNewsNoun={
+																								conversation?.overview ? 'Thread' : 'Agent'
+																							}
+																							onContinueStopped={
+																								conversation?.closedWhileRunning === true &&
+																								!thread.running &&
+																								!loading &&
+																								!restoringTabs &&
+																								!frozen &&
+																								project?.trusted &&
+																								project.status === 'ready' &&
+																								choice.provider &&
+																								providerReady
+																									? () =>
+																											void act(() =>
+																												retryReply(CONTINUE_STOPPED_PROMPT),
+																											)
+																									: undefined
+																							}
+																							stopShownBelow={stopShownBelow && !sendingHere}
+																							renderPromptAction={renderPromptAction}
+																							renderUnsentAction={renderUnsentAction}
+																							renderMessageAction={(message, key, text) => (
+																								<MessageActions
+																									text={text}
+																									citations={message.citations}
+																									onRetry={
+																										retryable && retryable.reply === message
+																											? () =>
+																													void act(() =>
+																														retryReply(retryable.prompt, retryable),
+																													)
+																											: undefined
+																									}
+																								>
+																									{renderReplyBranch?.(message)}
+																									<LocalSpeechReadAloud
+																										speech={speech}
+																										messageId={key}
+																										text={text}
+																									/>
+																								</MessageActions>
+																							)}
+																						/>
+																					</WholeMessageContext.Provider>
+																				</OutputCardsContext.Provider>
+																			</PalStartContext.Provider>
+																		</WorkflowActionsContext.Provider>
+																	</BackgroundJobsContext.Provider>
+																</BackgroundWorkContext.Provider>
+															</OpenMemoryContext.Provider>
+														</ThreadCardsContext.Provider>
+													</ProjectFilesContext.Provider>
+												</ReviewLinksContext.Provider>
 											</ProviderNameContext.Provider>
 										</>
 									)}
@@ -13978,6 +14089,15 @@ export function App({
 						}
 						onClose={() => setCommitFor(undefined)}
 						returnFocus={() => commitTrigger.current}
+					/>
+				)}
+				{reviewAsk && reviewAsk.owner === sessionId && canReview && (
+					<ReviewDialog
+						initial={reviewAsk.target}
+						compare={workingTree?.compare}
+						onStart={startReview}
+						onClose={() => setReviewAsk(undefined)}
+						returnFocus={() => reviewAsk.from}
 					/>
 				)}
 				{headerActionsVisible && (

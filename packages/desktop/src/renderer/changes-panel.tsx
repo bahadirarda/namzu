@@ -1,6 +1,7 @@
 import type { AcpSessionUpdate } from '@namzu/sdk'
 import type { ReactNode } from 'react'
 import type { ThreadState } from '../shared/projection.js'
+import type { ChangesBase } from './changes-review/base.js'
 import { ChangesReview, type WorkingTreeSource } from './changes-review/review.js'
 
 type Tool = Extract<AcpSessionUpdate, { kind: 'tool_call' }>
@@ -26,6 +27,7 @@ export function ChangesPanel({
 	onShowInFolder,
 	onCopy,
 	onCommit,
+	onReview,
 	top,
 	undone,
 }: {
@@ -46,6 +48,7 @@ export function ChangesPanel({
 	onShowInFolder?: (path: string) => void
 	onCopy?: (text: string, done: string) => void
 	onCommit?: () => void
+	onReview?: (base: ChangesBase) => void
 	/** The replies' Undo and Redo, above the files. */
 	top?: ReactNode
 	/** Edits Undo took back. */
@@ -70,6 +73,7 @@ export function ChangesPanel({
 			onShowInFolder={onShowInFolder}
 			onCopy={onCopy}
 			onCommit={onCommit}
+			onReview={onReview}
 			top={top}
 		/>
 	)

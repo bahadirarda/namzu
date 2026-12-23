@@ -147,6 +147,9 @@
       "namzu/project/branches",
       "namzu/project/switch-branch"
     ],
+    "projectReview": [
+      "namzu/project/review"
+    ],
     "mcpActions": [
       "namzu/mcp/login",
       "namzu/mcp/login/status",
@@ -1013,6 +1016,7 @@
     "namzu/project/branches": ["unreferenced", "blocked"],
     "namzu/project/branches.branches[]": ["elsewhere"],
     "namzu/project/switch-branch": ["note", "reason"],
+    "namzu/project/review": ["prompt", "comparison", "reason"],
     "namzu/project/pr.pr": ["checks", "conflicting"],
     "namzu/plugins/list.plugins[]": ["loaded"],
     "namzu/mcp/servers.servers[]": ["off", "fixed", "sends", "everywhere", "profile"],
