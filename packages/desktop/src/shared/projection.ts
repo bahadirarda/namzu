@@ -224,6 +224,8 @@ export interface ThreadState {
 	unanswered?: { turn: number; calls: { id: string; name: string }[] }
 	reasoning: Record<string, ReasoningSegment>
 	activeReasoningId?: string
+	/** The newest thought from before the model request under way: a failed attempt leaves it. */
+	priorThoughtId?: string
 	responding: boolean
 	partial?: boolean
 	/** How many saved messages stand before the ones held; absent when the engine does not say. */
@@ -771,10 +773,10 @@ function completedMessage(
 	)
 }
 /**
- * The request is being made again. Thinking the failed attempt left after the turn's last reply
- * or call belongs to nothing that will be kept; a reply that was cut in the middle stays, marked.
- * `resumed` says the turn had paused: a step's own retry follows a reply the model itself ended
- * as refused, never a cut one.
+ * The request is being made again. Thinking the failed attempt left after the turn's last reply,
+ * call or earlier request belongs to nothing that will be kept; a reply that was cut in the
+ * middle stays, marked. `resumed` says the turn had paused: a step's own retry follows a reply the
+ * model itself ended as refused, never a cut one.
  */
 function abandonedAttempt(thread: ThreadState, resumed: boolean): ThreadState {
 	const dropped = new Set<string>()
@@ -782,8 +784,10 @@ function abandonedAttempt(thread: ThreadState, resumed: boolean): ThreadState {
 	for (let at = thread.timeline.length - 1; at >= 0; at--) {
 		const entry = thread.timeline[at]
 		if (!entry || entry.turn !== thread.turn) break
-		if (entry.kind === 'reasoning') dropped.add(entry.id)
-		else if (entry.kind === 'message') {
+		if (entry.kind === 'reasoning') {
+			if (entry.id === thread.priorThoughtId) break
+			dropped.add(entry.id)
+		} else if (entry.kind === 'message') {
 			const message = thread.messages[entry.index]
 			if (resumed && message?.role === 'assistant' && message.stopReason === 'refusal')
 				cut = entry.index
@@ -1250,14 +1254,26 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		}
 	if (event.kind === 'activity') {
 		if (!thread.running || thread.stopReason !== undefined) return thread
+		const dropped = event.phase === 'attempt-dropped'
+		const last = thread.timeline.at(-1)
 		return {
-			...thread,
+			// What a thrown-away attempt showed goes with it, and a wait it was in is over.
+			...(dropped ? { ...abandonedAttempt(thread, false), providerWait: undefined } : thread),
 			activity: {
 				phase: event.phase,
 				at: event.at,
 				...(event.line ? { line: event.line } : {}),
 			},
-			...(event.phase === 'model' ? { activeReasoningId: undefined, responding: false } : {}),
+			...(event.phase === 'model' || dropped
+				? { activeReasoningId: undefined, responding: false }
+				: {}),
+			// Arguments arriving end the thought, and a wait for the provider with it.
+			...(event.phase === 'tool-input'
+				? { activeReasoningId: undefined, providerWait: undefined }
+				: {}),
+			...(event.phase === 'model'
+				? { priorThoughtId: last?.kind === 'reasoning' ? last.id : undefined }
+				: {}),
 		}
 	}
 	if (event.kind === 'computer-backend') return { ...thread, computerBackend: event.backend }
@@ -1348,6 +1364,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		if (at === undefined) return thread
 		return {
 			...abandonedAttempt(thread, update.resumed === true),
+			// A call that was being written went with the attempt.
+			...(thread.activity?.phase === 'tool-input' ? { activity: undefined } : {}),
 			providerWait: {
 				at,
 				delayMs: Math.max(0, update.delayMs),

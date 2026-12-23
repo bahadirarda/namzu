@@ -95,7 +95,11 @@ export async function collectChatCompletion(
 	// there carry the same blocks in the same order.
 	const reasoningBuckets = new Map<
 		number,
-		{ -readonly [K in keyof ReasoningBlock]: ReasoningBlock[K] } & { text: string }
+		{ -readonly [K in keyof ReasoningBlock]: ReasoningBlock[K] } & {
+			text: string
+			/** Opened by a sign that the model thinks; kept only if something follows. */
+			transient?: true
+		}
 	>()
 
 	for await (const chunk of stream) {
@@ -133,6 +137,7 @@ export async function collectChatCompletion(
 			const bucket = reasoningBuckets.get(reasoning.index) ?? {
 				type: reasoning.type ?? 'thinking',
 				text: '',
+				...(reasoning.transient ? { transient: true as const } : {}),
 			}
 			if (reasoning.type) bucket.type = reasoning.type
 			if (reasoning.text) bucket.text += reasoning.text
@@ -218,7 +223,9 @@ export async function collectChatCompletion(
 
 	const reasoningBlocks: ReasoningBlock[] = [...reasoningBuckets.entries()]
 		.sort(([a], [b]) => a - b)
-		.map(([, b]) => b)
+		// A sign that nothing followed is no block of the reply.
+		.filter(([, b]) => !b.transient || b.text || b.signature || b.encrypted)
+		.map(([, { transient: _sign, ...block }]) => block)
 
 	return {
 		id,

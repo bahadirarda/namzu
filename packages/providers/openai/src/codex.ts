@@ -877,6 +877,8 @@ export class CodexProvider implements LLMProvider {
 		// part shown per item so a new one starts after a blank line.
 		const summarySent = new Map<string, string>()
 		const summaryPart = new Map<number, number>()
+		// Reasoning items the service announced as they began, by output index.
+		const announcedThoughts = new Set<number>()
 		const summaryChunk = (item: number, part: number, text: string): StreamChunk => {
 			const key = `${item}:${part}`
 			summarySent.set(key, (summarySent.get(key) ?? '') + text)
@@ -929,6 +931,17 @@ export class CodexProvider implements LLMProvider {
 						break
 					}
 					case 'response.output_item.added':
+						// The model has begun to think. A summary may follow, late or never,
+						// so this says only that, and asks for nothing more.
+						if (event.item.type === 'reasoning') {
+							announcedThoughts.add(event.output_index)
+							yield {
+								id: responseId,
+								delta: {
+									reasoning: { index: event.output_index, type: 'thinking', transient: true },
+								},
+							}
+						}
 						if (
 							event.item.type === 'message' &&
 							(event.item.phase === 'commentary' || event.item.phase === 'final_answer')
@@ -984,13 +997,18 @@ export class CodexProvider implements LLMProvider {
 					}
 					case 'response.output_item.done':
 						completedItems.set(event.output_index, event.item)
-						// One close per reasoning block, and only for one that showed text.
-						if (event.item.type === 'reasoning' && summaryPart.delete(event.output_index)) {
-							yield {
-								id: responseId,
-								delta: {
-									reasoning: { index: event.output_index, type: 'thinking', done: true },
-								},
+						// One close per reasoning block, and only for one that was announced
+						// or showed text. Both records are cleared, whichever of them had it.
+						if (event.item.type === 'reasoning') {
+							const announced = announcedThoughts.delete(event.output_index)
+							const showed = summaryPart.delete(event.output_index)
+							if (announced || showed) {
+								yield {
+									id: responseId,
+									delta: {
+										reasoning: { index: event.output_index, type: 'thinking', done: true },
+									},
+								}
 							}
 						}
 						if (event.item.type === 'web_search_call') {

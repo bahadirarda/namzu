@@ -1401,7 +1401,15 @@ export type DesktopEvent = (
 	| {
 			kind: 'activity'
 			sessionId: string
-			phase: 'model' | 'computer-start' | 'computer-paused' | 'preparing'
+			phase:
+				| 'model'
+				| 'computer-start'
+				| 'computer-paused'
+				| 'preparing'
+				/** A tool call has begun to be written: whatever was being thought is over. */
+				| 'tool-input'
+				/** The attempt so far was thrown away and the reply starts over. */
+				| 'attempt-dropped'
 			at: number
 			/** With `computer-paused`: the plain words that say why Namzu waits (one source, the engine's). */
 			line?: string

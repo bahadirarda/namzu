@@ -263,7 +263,6 @@ class CodexConnection implements HarnessConnection {
 	private closed = false
 	private hasDispatched = false
 	private permissionMode: ReviewMode = 'prompt'
-	private readonly reasoning = new Map<string, string>()
 	private readonly reviews = new Map<string, PendingReview>()
 	private readonly early: (() => Promise<void>)[] = []
 	private readonly emitted = new Set<string>()
@@ -426,7 +425,6 @@ class CodexConnection implements HarnessConnection {
 				this.active = undefined
 			}
 			this.uncertain = false
-			this.reasoning.clear()
 			for (const review of this.reviews.values()) {
 				if (review.request.nativeTurnId === nativeTurnId) {
 					this.reviews.delete(review.request.requestId)
@@ -456,16 +454,14 @@ class CodexConnection implements HarnessConnection {
 		} else if (method === 'item/reasoning/summaryTextDelta') {
 			const nativeItemId = codexString(params.itemId)
 			if (nativeItemId && typeof params.delta === 'string') {
-				const blockId = `${nativeItemId}:${String(params.summaryIndex ?? 0)}`
-				const text = (this.reasoning.get(blockId) ?? '') + params.delta
-				this.reasoning.set(blockId, text)
+				// The new piece alone: whoever reads the reply appends it.
 				await this.emit({
 					...turn,
 					nativeItemId,
 					kind: 'reasoning',
-					blockId,
+					blockId: `${nativeItemId}:${String(params.summaryIndex ?? 0)}`,
 					status: 'pending',
-					text,
+					text: params.delta,
 				})
 			}
 		} else if (

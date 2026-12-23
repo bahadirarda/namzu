@@ -108,6 +108,12 @@ export interface StreamChunk {
 			/** Opaque payload for a redacted block. */
 			encrypted?: string
 			done?: boolean
+			/**
+			 * A sign only: the model has begun to think and nothing to keep has
+			 * arrived yet. The block it opens is left out of the assembled
+			 * message unless text, a signature or encrypted data follows.
+			 */
+			transient?: true
 		}
 
 		/**

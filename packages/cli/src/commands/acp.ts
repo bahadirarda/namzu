@@ -1692,7 +1692,13 @@ export function createCliAcpRuntime(
 	const undoTails = new Map<string, Promise<void>>()
 	const announceActivity = (
 		sessionId: string,
-		phase: 'model' | 'computer-start' | 'computer-paused' | 'preparing',
+		phase:
+			| 'model'
+			| 'computer-start'
+			| 'computer-paused'
+			| 'preparing'
+			| 'tool-input'
+			| 'attempt-dropped',
 		line?: string,
 	) => {
 		if (runtimeOptions.computerUse === true)
@@ -1703,8 +1709,15 @@ export function createCliAcpRuntime(
 			})
 	}
 	const observeActivity = (sessionId: string, event: SessionEvent) => {
+		// Only the conversation's own steps: a delegated agent's say nothing of what this reply does.
+		if (event.lineage) return
 		if (event.type === 'message_started') announceActivity(sessionId, 'model')
 		if (event.type === 'message_completed') announceActivity(sessionId, 'preparing')
+		// Two ends of a thought that no session update carries: a tool call has begun to be
+		// written, and the attempt that was thinking has been thrown away.
+		if (event.type === 'tool_input_started') announceActivity(sessionId, 'tool-input')
+		if (event.type === 'provider_fallback' && event.restart)
+			announceActivity(sessionId, 'attempt-dropped')
 	}
 	// The questions the agent puts to the person, for the desktop only: said to the app as a
 	// notification, answered by an extension call (`answerQuestion`), closed when the turn stops.

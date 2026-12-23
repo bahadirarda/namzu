@@ -94,6 +94,8 @@ export interface LiveIndicator {
 	/** Something is under way; separate from the words, which are often none. */
 	present: boolean
 	words?: string
+	/** A thought is open: one word, said after the time and never in place of a named cause. */
+	tail?: typeof THINKING
 	mark: 'running' | 'waiting'
 	clock: boolean
 	/** What a screen reader hears. */
@@ -102,19 +104,24 @@ export interface LiveIndicator {
 	step?: true
 }
 
+/** The word for an open thought, on the live line. */
+export const THINKING = 'Thinking'
+
 const nothing: LiveIndicator = { present: false, mark: 'running', clock: false, spoken: '' }
 
 /**
  * The one place the live status is decided: the mark, the clock and the words of the work header,
- * of the row under the conversation and of the other chats. Words are for a named cause.
+ * of the row under the conversation and of the other chats. Words are for a named cause, and stand
+ * before the time; an open thought is one word after it. Nothing is guessed for a model that
+ * reports no thinking.
  */
 export function liveIndicator(
 	thread: ThreadState,
 	input: {
 		/** The running step, where this line is the one that names it. */
-		step?: { label: string; state: 'waiting' | 'running' }
-		/** The model's own headline, where this line stands in for its row. */
-		stage?: string
+		step?: LiveStep
+		/** The person asked this reply to stop: no thought is said until it ends. */
+		stopping?: boolean
 		/** Nothing new for a long while (`useSlowReply`). */
 		slow?: boolean
 		now?: number
@@ -136,7 +143,8 @@ export function liveIndicator(
 		...rest,
 	})
 	const still = { mark: 'waiting', clock: false } as const
-	const { step, stage, slow } = input
+	const { step, slow } = input
+	const thinking = phase === 'thinking'
 	if (sending) return say(slow ? SLOW_REPLY : undefined)
 	if (phase === 'waiting') return say(WAITING_FOR_YOU, still)
 	if (thread.activity?.phase === 'computer-paused') return say(engineActivityLabel(thread), still)
@@ -148,9 +156,15 @@ export function liveIndicator(
 		})
 	}
 	if (thread.activity?.phase === 'computer-start') return say(engineActivityLabel(thread))
-	if (step) return say(step.label, step.state === 'waiting' ? still : { step: true })
+	// An agent whose call has returned works on beside the reply: its own row names it, not this
+	// line, whose words would otherwise change with every short thought of the reply.
+	if (step && !step.detached)
+		return say(step.label, step.state === 'waiting' ? still : { step: true })
 	if (slow && phase === 'working') return say(SLOW_REPLY)
-	return say(stage ?? (phase === 'thinking' ? 'Thinking' : undefined))
+	// Stop also comes from "Send now" and the working pill, which the turn's ledger alone tells of.
+	const stopping = input.stopping || thread.turnLedger?.phase === 'stopping'
+	if (thinking && !stopping) return say(undefined, { tail: THINKING, spoken: THINKING })
+	return say(undefined)
 }
 
 /** Changes when anything new arrives, so the wait for it starts over. */
@@ -179,7 +193,8 @@ function progressOf(thread: ThreadState, sending: boolean): string {
 
 /**
  * Whether the reply has been silent for `SLOW_REPLY_MS`. A wait that has a name of its own stops
- * the count. A transcript drawn again starts it over, so the line can come late and never early.
+ * the count, and so does a call being written: its arguments arrive, though nothing of them is
+ * drawn. A transcript drawn again starts it over, so the line can come late and never early.
  */
 export function useSlowReply(thread: ThreadState, on = true): boolean {
 	const phase = threadPhase(thread)
@@ -190,6 +205,7 @@ export function useSlowReply(thread: ThreadState, on = true): boolean {
 			phase === 'waiting' ||
 			thread.providerWait !== undefined ||
 			thread.compaction?.state === 'running' ||
+			thread.activity?.phase === 'tool-input' ||
 			engineActivityLabel(thread) !== undefined)
 	const progress = on && !named ? progressOf(thread, sending) : undefined
 	return useStillSame(progress)
@@ -302,10 +318,9 @@ function drawnEntries(thread: ThreadState): Exclude<TimelineEntry, { kind: 'shor
 }
 
 /**
- * The one muted line at the bottom of the live Worked block, only when it adds something the block
- * does not already show. It changes at stage boundaries, never with elapsed time: a decision wait; a
- * named cause; the newest reasoning's headline (and that row stands down); otherwise nothing,
- * because the newest entry is itself the live element or the mark says enough.
+ * What the newest thing of a live turn states: a decision wait; a named cause; the newest
+ * reasoning's headline; otherwise nothing. The screen no longer draws this: the live line is
+ * `liveIndicator`'s, and a thought keeps its own row.
  */
 export function liveStatus(thread: ThreadState): LiveStatus {
 	const phase = threadPhase(thread)
@@ -347,15 +362,20 @@ export function narrationBeingWritten(thread: ThreadState): number | undefined {
 		: undefined
 }
 
+/** The action a live line names. */
+export interface LiveStep {
+	label: string
+	state: 'waiting' | 'running'
+	/** A call that has returned while the agent it started works on: the reply is not held on it. */
+	detached?: true
+}
+
 /**
  * The step a live turn is on, in the words the action's own row uses ("Waiting to edit session.ts",
  * "Running command"): the newest action that is waiting for an answer or running. Undefined when no
  * action is, so the line falls back to the stage.
  */
-export function liveStep(
-	thread: ThreadState,
-	entries: TimelineEntry[],
-): { label: string; state: 'waiting' | 'running' } | undefined {
+export function liveStep(thread: ThreadState, entries: TimelineEntry[]): LiveStep | undefined {
 	// A request waiting for the person is the step the turn is on, whether or not its row exists yet.
 	if (threadPhase(thread) === 'waiting') return { label: WAITING_FOR_YOU, state: 'waiting' }
 	const entry = liveStepEntry(thread, entries)
@@ -372,6 +392,11 @@ export function liveStep(
 				(presentation.kind === 'delegate' ? presentation.subagent?.title : undefined) ??
 				presentation.label,
 			state: presentation.state === 'waiting' ? 'waiting' : 'running',
+			...(presentation.kind === 'delegate' &&
+			entry?.kind === 'tool' &&
+			thread.tools[entry.id]?.status !== 'pending'
+				? { detached: true as const }
+				: {}),
 		}
 	return undefined
 }

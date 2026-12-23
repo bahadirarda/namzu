@@ -290,9 +290,14 @@ export class M365Provider implements LLMProvider {
 
 		let counted = 0
 		let first = plan.isStartOfSession
+		// The thought block being written, and whether it is still open.
+		let thought = 0
+		let thinking = false
 		const emit = (text: string, reasoning: boolean): StreamChunk => ({
 			id: `m365-${randomUUID()}`,
-			delta: reasoning ? { reasoning: { index: 0, type: 'thinking', text } } : { content: text },
+			delta: reasoning
+				? { reasoning: { index: thought, type: 'thinking', text } }
+				: { content: text },
 		})
 
 		/** One counted turn. Streams answer text live when asked, and returns the finished turn. */
@@ -310,9 +315,20 @@ export class M365Provider implements LLMProvider {
 			counted += 1
 			let end: TurnEnd | undefined
 			for await (const event of runHubTurn(turn, hubOptions, params.signal)) {
-				if (event.type === 'reasoning') yield emit(event.text, true)
-				else if (event.type === 'delta' && streamLive) yield emit(event.text, false)
-				else if (event.type === 'end') end = event.end
+				if (event.type === 'reasoning') {
+					thinking = true
+					yield emit(event.text, true)
+				} else if (event.type === 'delta' && streamLive) yield emit(event.text, false)
+				else if (event.type === 'delta' && thinking) {
+					// The answer is being written and held back: the thought is over,
+					// and whatever is thought after it is a block of its own.
+					thinking = false
+					yield {
+						id: `m365-${randomUUID()}`,
+						delta: { reasoning: { index: thought, type: 'thinking', done: true } },
+					}
+					thought++
+				} else if (event.type === 'end') end = event.end
 			}
 			if (!end) throw networkError(false)
 			return end
