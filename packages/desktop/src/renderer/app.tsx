@@ -8049,7 +8049,7 @@ export function App({
 				readReferenceDraft(before).text,
 				readReferenceDraft(value).text,
 				// A whole new text has no place where it began to differ.
-				typeof edit === 'object' && edit !== REPLACED ? edit.start : undefined,
+				typeof edit === 'object' && edit !== REPLACED && !edit.unplaced ? edit.start : undefined,
 			)
 		if (pending?.owner === target) tracked = addPaste(tracked, value, pending.start, pending.text)
 		if (tracked.length) pasteRanges.current.set(target, tracked)
