@@ -15,6 +15,8 @@ import { type ChangeSet, changeTotals, fileHeading } from './workspace-diff.js'
 
 /** Lines of a hunk turned into rows at once. */
 const CHUNK_LINES = 200
+/** Characters of one line turned into rows at once: a longer line is drawn a stretch at a time. */
+const CHUNK_CHARS = 2000
 
 export type PagerBlock =
 	| {
@@ -29,7 +31,23 @@ export type PagerBlock =
 			readonly hunk: ToolDiffHunk
 			readonly gutter: number
 			readonly removedBefore: number
+			/** A later stretch of a long line. */
+			readonly continued?: true
 	  }
+
+/** A long line as stretches of it, each with the line's own marker. */
+function stretches(line: string): string[] {
+	const marker = line[0] ?? ' '
+	const out: string[] = []
+	for (let start = 1; start < line.length; ) {
+		let end = start + CHUNK_CHARS
+		const last = line.charCodeAt(end - 1)
+		if (last >= 0xd800 && last <= 0xdbff) end -= 1
+		out.push(marker + line.slice(start, end))
+		start = end
+	}
+	return out
+}
 
 function pieces(hunk: ToolDiffHunk): PagerBlock[] {
 	const { lines } = hunk
@@ -38,17 +56,30 @@ function pieces(hunk: ToolDiffHunk): PagerBlock[] {
 	let number = hunk.oldStart
 	// Removed lines of the run a piece starts in: they do not move `number`.
 	let removed = 0
-	for (let start = 0; start < lines.length; ) {
-		let end = Math.min(lines.length, start + CHUNK_LINES)
-		// A note about a line stays with it.
-		while (lines[end]?.startsWith('\\')) end += 1
-		const part = lines.slice(start, end)
+	const push = (part: string[], continued: boolean) =>
 		blocks.push({
 			kind: 'hunk',
 			gutter,
 			removedBefore: removed,
 			hunk: { ...hunk, oldStart: number, lines: part },
+			...(continued ? { continued: true as const } : {}),
 		})
+	const long = (line: string) => line.length > CHUNK_CHARS + 1
+	for (let start = 0; start < lines.length; ) {
+		let end = start
+		while (end < lines.length && end - start < CHUNK_LINES && !long(lines[end] as string)) end += 1
+		const alone = end === start
+		if (alone) end += 1
+		// A note about a line stays with it.
+		while (lines[end]?.startsWith('\\')) end += 1
+		const part = lines.slice(start, end)
+		if (alone) {
+			const [line, ...notes] = part as [string, ...string[]]
+			const cut = stretches(line)
+			cut.forEach((stretch, at) =>
+				push(at === cut.length - 1 ? [stretch, ...notes] : [stretch], at > 0),
+			)
+		} else push(part, false)
 		for (const line of part) {
 			if (line.startsWith('-')) removed += 1
 			else if (!line.startsWith('\\')) {
@@ -110,6 +141,8 @@ export function createPager(blocks: readonly PagerBlock[], width: number) {
 						width,
 						gutter: block.gutter,
 						removedBefore: block.removedBefore,
+						whole: true,
+						...(block.continued ? { continued: true } : {}),
 					}).map((row) => ({ kind: 'diff' as const, row }))
 				: wrapText(block.text, width).map((text) => ({
 						kind: 'text' as const,

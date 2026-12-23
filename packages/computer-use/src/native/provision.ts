@@ -104,10 +104,10 @@ export interface ResolveNativeHelperOptions {
 	/** Download the pinned build when it is not cached. Default true. */
 	readonly download?: boolean
 	readonly downloadTimeoutMs?: number
-	/** Ends a download that is no longer wanted; the answer is then `none`. */
-	readonly signal?: AbortSignal
 	/** Told once, in plain words, before the download. */
 	readonly onDownload?: (notice: string) => void
+	/** Stops the download when whoever asked for the helper gives up; the answer is then `none`. */
+	readonly signal?: AbortSignal
 	/** For tests. */
 	readonly fetch?: typeof fetch
 	/** For tests: another release than the shipped one. */
@@ -149,13 +149,14 @@ export async function resolveManagedNativeHelper(
 		return { kind: 'none', reason: `the native helper is not in ${dir} and downloading is off` }
 	}
 
+	if (options.signal?.aborted) return { kind: 'none', reason: 'the download was given up' }
 	const url = `${release.baseUrl}/${release.tag}/${asset.file}`
 	options.onDownload?.(
 		`Namzu is downloading its Windows helper (${release.version}, about ${Math.max(1, Math.round(asset.size / 1_000_000))} MB) once. It is checked before it is used.`,
 	)
 	let content: Buffer
-	const timeout = AbortSignal.timeout(options.downloadTimeoutMs ?? 120_000)
 	try {
+		const timeout = AbortSignal.timeout(options.downloadTimeoutMs ?? 120_000)
 		const response = await (options.fetch ?? fetch)(url, {
 			redirect: 'follow',
 			signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,

@@ -46,6 +46,19 @@ export interface ChatCompletionParams {
 	webSearch?: { mode: 'cached' | 'live' }
 	tools?: LLMToolSchema[]
 	/**
+	 * Every tool of this request that loads on request, loaded or not, in an
+	 * order a load does not change. `tools` still holds what is loaded and may
+	 * be called.
+	 *
+	 * A driver whose service can declare a tool without putting it in front of
+	 * the model may declare all of these that way and, where a tool message
+	 * carries `toolReferences`, point at them there, so loading one leaves the
+	 * declarations as they were. A tool in `tools` that no message references
+	 * must still be declared in full. This is not a wire field, and a driver
+	 * that cannot do this ignores it.
+	 */
+	deferredTools?: LLMToolSchema[]
+	/**
 	 * Provider hint naming tools whose model-facing JSON Schema should be
 	 * enforced through constrained generation when the selected transport and
 	 * model support it.

@@ -172,6 +172,22 @@ function installMessages(live: Message[], next: readonly Message[]): void {
 }
 
 /**
+ * A reducer may drop messages and leave nothing in their place, and then
+ * nothing in the history says so. Mark the first message after the system run
+ * when it did; see `BaseMessage.contentShed`.
+ */
+function markDropped(before: readonly Message[], next: readonly Message[]): readonly Message[] {
+	const kept = new Set(next)
+	if (before.every((message) => kept.has(message))) return next
+	const at = next.findIndex((message) => message.role !== 'system')
+	const first = next[at]
+	if (!first) return next
+	const marked = [...next]
+	marked[at] = { ...first, contentShed: true }
+	return marked
+}
+
+/**
  * Publish a status snapshot for a context edit that has already committed.
  *
  * Cumulative usage and cost do not fall when history is shed. The context
@@ -747,7 +763,7 @@ async function applyReducer(
 
 	await recordShed(ctx, [...messages], next, reduction.reason)
 
-	installMessages(messages, next)
+	installMessages(messages, markDropped(messages, next))
 
 	// The provider's count described the pre-reduction prompt. Same reasoning
 	// as the structured path: leaving it would have the next trigger check

@@ -2443,7 +2443,7 @@ function AppBody({
 	const [diffScreen, setDiffScreen] = useState<{
 		readonly source: DiffSource
 		readonly set: ChangeSet
-		readonly load: (source: DiffSource) => Promise<ChangeSet>
+		readonly load: (source: DiffSource, signal?: AbortSignal) => Promise<ChangeSet>
 		/** Loaded with the first `/diff`: a start has no use for the screen or what reads for it. */
 		readonly Screen: typeof DiffScreen
 	} | null>(null)
@@ -8772,48 +8772,69 @@ function AppBody({
 										: {}),
 								},
 								HOSTS.terminal,
+								// Each setting is read from the files only when it is asked for, so one check
+								// of the switch reads them once.
 								() => ({
 									computerUse: {
 										...activeCtx.computerUse,
-										enabled: (
-											activeCtx.readComputerUseEnabled ??
-											(() => activeCtx.computerUse?.enabled === true)
-										)(),
-										...(activeCtx.readBrowserWindows
-											? { browserWindows: activeCtx.readBrowserWindows() }
-											: {}),
-										...(activeCtx.readForegroundPolicy
-											? { foreground: activeCtx.readForegroundPolicy() }
-											: {}),
-										...(activeCtx.readComputerScreenSignal
-											? { screenSignal: activeCtx.readComputerScreenSignal() }
-											: {}),
-										...(activeCtx.readComputerTrail
-											? { trail: activeCtx.readComputerTrail() }
-											: {}),
-										...(activeCtx.readComputerModel
-											? { model: activeCtx.readComputerModel() }
-											: {}),
-										...(activeCtx.readComputerFastModel
-											? { fastModel: activeCtx.readComputerFastModel() }
-											: {}),
-										...(activeCtx.readComputerReasoningModel
-											? { reasoningModel: activeCtx.readComputerReasoningModel() }
-											: {}),
-										...(activeCtx.readSuggestFastModel
-											? { suggestFastModel: activeCtx.readSuggestFastModel() }
-											: {}),
+										get enabled() {
+											return activeCtx.readComputerUseEnabled
+												? activeCtx.readComputerUseEnabled()
+												: activeCtx.computerUse?.enabled === true
+										},
+										get browserWindows() {
+											return activeCtx.readBrowserWindows
+												? activeCtx.readBrowserWindows()
+												: activeCtx.computerUse?.browserWindows
+										},
+										get foreground() {
+											return activeCtx.readForegroundPolicy
+												? activeCtx.readForegroundPolicy()
+												: activeCtx.computerUse?.foreground
+										},
+										get screenSignal() {
+											return activeCtx.readComputerScreenSignal
+												? activeCtx.readComputerScreenSignal()
+												: activeCtx.computerUse?.screenSignal
+										},
+										get trail() {
+											return activeCtx.readComputerTrail
+												? activeCtx.readComputerTrail()
+												: activeCtx.computerUse?.trail
+										},
+										get model() {
+											return activeCtx.readComputerModel
+												? activeCtx.readComputerModel()
+												: activeCtx.computerUse?.model
+										},
+										get fastModel() {
+											return activeCtx.readComputerFastModel
+												? activeCtx.readComputerFastModel()
+												: activeCtx.computerUse?.fastModel
+										},
+										get reasoningModel() {
+											return activeCtx.readComputerReasoningModel
+												? activeCtx.readComputerReasoningModel()
+												: activeCtx.computerUse?.reasoningModel
+										},
+										get suggestFastModel() {
+											return activeCtx.readSuggestFastModel
+												? activeCtx.readSuggestFastModel()
+												: activeCtx.computerUse?.suggestFastModel
+										},
 									},
-									...(activeCtx.readImageGenerationEnabled
+									...(activeCtx.readImageGenerationEnabled || activeCtx.imageGeneration
 										? {
 												imageGeneration: {
 													...activeCtx.imageGeneration,
-													enabled: activeCtx.readImageGenerationEnabled(),
+													get enabled() {
+														return activeCtx.readImageGenerationEnabled
+															? activeCtx.readImageGenerationEnabled()
+															: activeCtx.imageGeneration?.enabled
+													},
 												},
 											}
-										: activeCtx.imageGeneration
-											? { imageGeneration: activeCtx.imageGeneration }
-											: {}),
+										: {}),
 								}),
 								// By itself: the reader above reads the files once for each setting.
 								activeCtx.readDeniedComputerApps,
@@ -10695,6 +10716,9 @@ function AppBody({
 						`The browser uses the job’s profile ${jobBrowser.profile} for this run, on its sites only.`,
 					)
 				}
+				// As before a new message: a server turned off since the pause, from any window or
+				// terminal, is not used by the rest of this reply.
+				takeToolServerSwitches(session)
 				// Said once the turn really continues: a scheduled park can still
 				// be left waiting or abandoned above.
 				if (!resume?.automatic) pushMessage('system', PAUSED_TURN_LINES.resuming)
@@ -10781,6 +10805,7 @@ function AppBody({
 			setHandoffPark,
 			state,
 			pushSystem,
+			takeToolServerSwitches,
 		],
 	)
 
@@ -11100,7 +11125,7 @@ function AppBody({
 			}
 			const progressId = show('system', 'Reading usage limits…')
 			const done = () => setMessages((rows) => rows.filter((row) => row.id !== progressId))
-			void terminalLimits.refresh().then(
+			void terminalLimits.refresh(which === 'all' ? undefined : providerId).then(
 				(view) => {
 					done()
 					if (generation !== conversationGenRef.current) return
@@ -20098,18 +20123,22 @@ function AppBody({
 					}
 					case 'diff': {
 						const { source } = slash
-						const load = async (from: DiffSource) => {
+						const load = async (from: DiffSource, signal?: AbortSignal) => {
 							if (from !== 'turn') {
 								const { workspaceDiff } = await import('./workspace-diff.js')
 								return workspaceDiff(ctxRef.current.cwd)
 							}
 							const { readLatestTurnId, turnChanges } = await import('./turn-changes.js')
-							return turnChanges(session?.checkpoints, async () => {
-								const sessions = sessionsRef.current
-								const id = scopeRef.current?.sessionId
-								if (!sessions || !id || !conversationMaterializedRef.current) return undefined
-								return readLatestTurnId(conversationLogPath(sessions, id), id)
-							})
+							return turnChanges(
+								session?.checkpoints,
+								async () => {
+									const sessions = sessionsRef.current
+									const id = scopeRef.current?.sessionId
+									if (!sessions || !id || !conversationMaterializedRef.current) return undefined
+									return readLatestTurnId(conversationLogPath(sessions, id), id)
+								},
+								signal,
+							)
 						}
 						// A command the model ran prints; the person's opens the screen.
 						const printed = commandCaptureRef.current !== null

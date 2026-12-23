@@ -61,6 +61,7 @@ import {
 	type ToolResultOutcome,
 	type ToolRevealReceipt,
 	createToolMessage,
+	escapeNoticeFrame,
 } from '../../types/message/index.js'
 import {
 	PLAN_MODE_REFUSAL,
@@ -151,6 +152,7 @@ import { ToolCallBudget, assertMaxToolCalls } from './tool-call-budget.js'
 import {
 	DEFAULT_MAX_TOOL_OUTPUT_CHARS,
 	DEFAULT_MAX_TOOL_OUTPUT_CHARS_PER_MESSAGE,
+	RICH_WITHHELD_MARKER,
 	type RetainedOutputRoutes,
 	type ToolOutputBudgetResult,
 	applyToolOutputBudget,
@@ -713,7 +715,11 @@ export interface ToolCallOutcome {
 	 * (`toolsets/manager.ts`) can derive activation from history instead of
 	 * a mutable map.
 	 */
+	/** The model is given less than the tool returned; see `BaseMessage.contentShed`. */
+	contentShed?: true
 	revealedTools?: readonly ToolRevealReceipt[]
+	/** See {@link ToolResult.revealNote}; present only with `revealedTools`. */
+	revealNote?: string
 	/**
 	 * Why the call did not simply run, as the executor knows it where it made
 	 * this result; carried onto `ToolMessage.outcome`. Absent: it ran.
@@ -2907,9 +2913,20 @@ export class ToolExecutor {
 		// tuple narrowed to {toolCallId, output} BEFORE the message was built,
 		// so the failure signal and any image block were structurally lost at
 		// the last possible moment.
-		const messages: Message[] = results.map((r) =>
-			createToolMessage(r.content ?? r.output, r.toolCallId, r.isError, r.revealedTools, r.outcome),
-		)
+		const messages: Message[] = results.map((r) => {
+			const message = createToolMessage(
+				r.content ?? r.output,
+				r.toolCallId,
+				r.isError,
+				r.revealedTools,
+				r.outcome,
+			)
+			const kept = r.contentShed ? { ...message, contentShed: true as const } : message
+			// The note reaches a model outside the result it came with.
+			return r.revealNote === undefined
+				? kept
+				: { ...kept, revealNote: escapeNoticeFrame(r.revealNote) }
+		})
 
 		return { messages, results, observations }
 	}
@@ -3043,7 +3060,7 @@ export class ToolExecutor {
 		for (const [i, r] of results.entries()) {
 			const replacement = replacements.get(r.toolCallId)
 			if (replacement === undefined) continue
-			results[i] = { ...r, output: replacement.output }
+			results[i] = { ...r, output: replacement.output, contentShed: true }
 		}
 		this.log.warn("Tool results exceeded the message's combined budget", {
 			[NAMZU.TURN_ID]: this.config.turnId,
@@ -3994,6 +4011,10 @@ export class ToolExecutor {
 						sourceOutput,
 						budgeted,
 					})
+		// Asked before hook notes are added: whether the model's copy, rich or
+		// text, is less than what there was.
+		const contentShed =
+			selectedContent === undefined ? budgeted.truncated : modelContent !== selectedContent
 		// What hooks said about this call rides with its result, in the model's
 		// receipt and the host's alike, framed as a hook's words. Added after
 		// the output budget so a bounded result is never trimmed to make room
@@ -4173,6 +4194,16 @@ export class ToolExecutor {
 				: {}),
 			...(result.launched === true && !effectiveIsError ? { launched: true as const } : {}),
 			...(revealedTools !== undefined ? { revealedTools } : {}),
+			// A hook that replaced the output, or added to it, made it something
+			// other than a listing of what was loaded: it is sent as it reads, so
+			// what the hook said reaches the model. Hook words stay in the result.
+			...(revealedTools !== undefined &&
+			result.revealNote !== undefined &&
+			!postOverride &&
+			hookTexts.length === 0
+				? { revealNote: result.revealNote }
+				: {}),
+			...(contentShed ? { contentShed: true as const } : {}),
 			...(result.facts !== undefined && !postOverride ? { facts: result.facts } : {}),
 			// A call that failed while the turn was being stopped was cut short, not
 			// a tool that failed on its own.
@@ -4916,7 +4947,7 @@ export class ToolExecutor {
 				? content
 				: content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
 		const notice = richWithheld
-			? `[rich content withheld: ${size} base64 chars exceeds this turn's ${cap} cap] ${describeDroppedContent(content) ?? ''}`
+			? `${RICH_WITHHELD_MARKER} ${size} base64 chars exceeds this turn's ${cap} cap] ${describeDroppedContent(content) ?? ''}`
 			: undefined
 		if (richWithheld) {
 			this.log.warn('Tool result content exceeded the rich-content budget', {

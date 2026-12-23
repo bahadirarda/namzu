@@ -1,8 +1,6 @@
-import { createHash } from 'node:crypto'
-
 import type { Message } from '@namzu/sdk'
 
-import { frameReminder, reminderKindOf } from './frame.js'
+import { snapshotReminders } from './snapshot.js'
 
 /**
  * The memory the model starts every conversation with: the curated files and
@@ -36,48 +34,17 @@ const FIRST =
 const CHANGED =
 	'This memory changed since you were given it. Each part below replaces its earlier copy.'
 
-const SECTION = /^<memory-section key="([a-z-]+)" digest="([0-9a-f]+|none)">$/
-
-function digestOf(text: string): string {
-	return createHash('sha256').update(text).digest('hex').slice(0, 16)
-}
-
-/** The digest last announced for each part; `none` once a part was announced as gone. */
-function announced(messages: readonly Message[]): Map<string, string> {
-	const told = new Map<string, string>()
-	for (const message of messages) {
-		if (reminderKindOf(message) !== 'memory-index' || typeof message.content !== 'string') continue
-		for (const line of message.content.split('\n')) {
-			const match = SECTION.exec(line)
-			if (match?.[1] !== undefined && match[2] !== undefined) told.set(match[1], match[2])
-		}
-	}
-	return told
-}
-
 /** The reminders to append before the next request; empty when the memory is already known. */
 export function memoryIndexReminders(input: MemoryIndexInput): string[] {
-	const told = announced(input.messages)
-	const first = told.size === 0
-	const blocks: string[] = []
-	for (const section of input.sections) {
-		const text = section.text?.trim() ?? ''
-		const known = told.get(section.key)
-		if (text.length === 0) {
-			// Gone only matters to a conversation that was told it was there.
-			if (known !== undefined && known !== 'none') {
-				blocks.push(
-					`<memory-section key="${section.key}" digest="none">\nNo longer present: ${section.label}\n</memory-section>`,
-				)
-			}
-			continue
-		}
-		const digest = digestOf(text)
-		if (known === digest) continue
-		blocks.push(
-			`<memory-section key="${section.key}" digest="${digest}">\n${text}\n</memory-section>`,
-		)
-	}
-	if (blocks.length === 0) return []
-	return [frameReminder('memory-index', `${first ? FIRST : CHANGED}\n\n${blocks.join('\n\n')}`)]
+	return snapshotReminders({
+		messages: input.messages,
+		kind: 'memory-index',
+		tag: 'memory-section',
+		first: FIRST,
+		changed: CHANGED,
+		sections: input.sections.map((section) => ({
+			...section,
+			gone: `No longer present: ${section.label}`,
+		})),
+	})
 }

@@ -59,6 +59,7 @@ import {
 	oneTurnSessionOptions,
 } from '../../config/session-options.js'
 import { resolveTrustedProjectContext } from '../../config/trusted-project-context.js'
+import { closeToolServersTurnedOff } from '../../integrations/mcp/switch.js'
 import { sanitizeLine, summaryOf } from '../../integrations/notifications/desktop/sanitize.js'
 import type { Preferences, ProviderId } from '../../integrations/providers/index.js'
 import { wslDistroOfPath } from '../../integrations/providers/wsl-credentials.js'
@@ -866,6 +867,13 @@ async function fireRun(
 	writeRunResult(paths, { ...base(), status: 'running', exitCode: 0 })
 
 	const config = projectCtx.config
+	// The files as they are now, for what a person takes back while the run is going.
+	const reloadConfig = () =>
+		loadConfig({
+			...commandConfigOptions(projectCtx),
+			...(job.workspace === 'none' ? {} : { cwd: folder.canonical }),
+			env: { ...(deps.env ?? process.env), NAMZU_HOME: paths.home },
+		})
 	const saveGraceMs = saveGraceFor(job.budget)
 	const session = await agent.createAgentSession(prefs, [detected, ...helperProviders], {
 		cwd: folder.canonical,
@@ -879,6 +887,8 @@ async function fireRun(
 		},
 		// One turn, then the session closes: a monitor would be killed unreported.
 		monitorTool: false,
+		// Also where a resumed turn is handed a function that declines what nobody answered.
+		nobodyToAsk: true,
 		stateRoot: paths.home,
 		conversationSessions: sessions,
 		scope: {
@@ -915,13 +925,7 @@ async function fireRun(
 		...oneTurnSessionOptions(config, { cwd: folder.canonical }, SCHEDULED_EXCLUSIONS),
 		// Computer use when the person turned it on. Nobody is here: whatever needs a person is
 		// refused at once, and the job's own tool policy (`withheldTools`, rules, mode) still applies.
-		...followRevocations(capabilityOptionsFromConfig(config, HOSTS.scheduled), () =>
-			loadConfig({
-				...commandConfigOptions(projectCtx),
-				...(job.workspace === 'none' ? {} : { cwd: folder.canonical }),
-				env: { ...(deps.env ?? process.env), NAMZU_HOME: paths.home },
-			}),
-		),
+		...followRevocations(capabilityOptionsFromConfig(config, HOSTS.scheduled), reloadConfig),
 		...(policy.network && config.web ? { web: config.web } : {}),
 		sandbox:
 			job.permissions.execution === 'sandbox'
@@ -1244,6 +1248,12 @@ async function fireRun(
 			waits++
 			await new Promise((resolve) => setTimeout(resolve, decision.delayMs))
 			waitedMs += decision.delayMs
+			// A server turned off or removed during the wait is not used by what is resumed.
+			try {
+				closeToolServersTurnedOff(session, reloadConfig().mcpServers)
+			} catch {
+				// Settings that cannot be read just now leave the run as it is.
+			}
 			await consume(
 				session.resumePaused({
 					turnId: current.turnId,

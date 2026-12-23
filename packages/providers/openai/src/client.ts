@@ -754,6 +754,11 @@ export class OpenAIProvider implements LLMProvider {
 						stop: params.stop,
 						response_format: params.responseFormat,
 						...(serviceTier ? { service_tier: serviceTier } : {}),
+						// One key per conversation routes its requests to the same
+						// cache, as the Responses route already does.
+						...(params.cacheKey && (this.config.promptCacheKey ?? firstParty)
+							? { prompt_cache_key: params.cacheKey }
+							: {}),
 						...(offFields ?? {}),
 					},
 					effort,

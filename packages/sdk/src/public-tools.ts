@@ -225,7 +225,9 @@ export type {
 export {
 	WEB_FETCH_TOOL_NAME,
 	WEB_SEARCH_TOOL_NAME,
+	createWebFetchTool,
 	WebFetchTool,
+	type WebFetchToolOptions,
 	WebSearchTool,
 } from './tools/builtins/web.js'
 // The paragraph neither tool owns: how to use the two together, and what a

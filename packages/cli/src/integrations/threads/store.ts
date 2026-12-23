@@ -192,7 +192,21 @@ export function fileThreadStore(
 		atomicWrite(recordsFileFor(file), body)
 		atomicWrite(file, body)
 	}
+	/** Whether this process holds the records' lock now: a save inside {@link underLock} keeps it. */
+	let locked = false
+	const underLock = <T>(step: () => T): T => {
+		if (locked) return step()
+		return withFileLock(file, () => {
+			locked = true
+			try {
+				return step()
+			} finally {
+				locked = false
+			}
+		})
+	}
 	return {
+		exclusive: underLock,
 		load() {
 			const entries: ThreadEntry[] = []
 			for (const row of savedRows().values()) {
@@ -208,7 +222,7 @@ export function fileThreadStore(
 		},
 		save(entries) {
 			mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-			withFileLock(file, () => {
+			underLock(() => {
 				const rows = savedRows()
 				for (const entry of entries) {
 					const key = keyOf(entry)

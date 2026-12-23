@@ -1,7 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { useEffect, useState } from 'react'
-import { onExtensionState, sharedExtensionHost } from '../commands/desktop-extensions.js'
 import type { IndicatorView } from '../integrations/extensions/indicator.js'
 import { namzuHomePath } from '../integrations/state/home.js'
 
@@ -15,26 +14,34 @@ export function useExtensionIndicators(): readonly IndicatorView[] {
 	const [marks, setMarks] = useState<readonly IndicatorView[]>([])
 	useEffect(() => {
 		let active = true
-		let off: (() => void) | undefined
-		let shared: ReturnType<typeof sharedExtensionHost> | undefined
-		try {
+		let stop: (() => void) | undefined
+		const broken = () => {
+			// a broken extensions folder never takes the terminal down
+		}
+		const run = async () => {
 			if (!existsSync(join(namzuHomePath(), 'extensions'))) return
+			// Loaded only here: without an extension no start reads the host and what runs under it.
+			const { onExtensionState, sharedExtensionHost } = await import(
+				'../commands/desktop-extensions.js'
+			)
+			if (!active) return
 			const host = sharedExtensionHost('cli')
-			shared = host
 			const read = () => {
 				if (active) setMarks(host.list().flatMap((v) => (v.indicator ? [v.indicator] : [])))
 			}
-			off = onExtensionState(read)
+			const off = onExtensionState(read)
+			stop = () => {
+				off()
+				// The session is closing: stop what it was running, cleanly.
+				void host.stopSupervision()
+			}
 			host.startSupervision()
 			read()
-		} catch {
-			// a broken extensions folder never takes the terminal down
 		}
+		void run().catch(broken)
 		return () => {
 			active = false
-			off?.()
-			// The session is closing: stop what it was running, cleanly.
-			void shared?.stopSupervision()
+			stop?.()
 		}
 	}, [])
 	return marks

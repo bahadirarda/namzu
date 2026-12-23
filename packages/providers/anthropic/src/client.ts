@@ -148,11 +148,16 @@ interface AnthropicToolUseBlock {
 	cache_control?: AnthropicCacheControl
 }
 
+interface AnthropicToolReferenceBlock {
+	type: 'tool_reference'
+	tool_name: string
+}
+
 interface AnthropicToolResultBlock {
 	type: 'tool_result'
 	tool_use_id: string
 	/** Text, or the blocks this wire accepts inside a tool result. */
-	content: string | Array<AnthropicTextBlock | AnthropicImageBlock>
+	content: string | Array<AnthropicTextBlock | AnthropicImageBlock> | AnthropicToolReferenceBlock[]
 	cache_control?: AnthropicCacheControl
 }
 
@@ -168,6 +173,7 @@ interface AnthropicToolParam {
 	input_schema: unknown
 	strict?: boolean
 	eager_input_streaming?: boolean
+	defer_loading?: boolean
 	cache_control?: AnthropicCacheControl
 }
 
@@ -444,18 +450,37 @@ function toolResultContent(
 	return blocks.length > 0 ? blocks : ''
 }
 
+/**
+ * Sent after results that refer to tools, so the turn does not end on the bare
+ * references. The note of each result follows it.
+ */
+const TOOLS_LOADED_LINE = 'The tools referred to above are loaded.'
+
 function toAnthropicMessages(
 	messages: ChatCompletionParams['messages'],
 	targetRoute: ProviderRoute,
+	sendReferences: boolean,
 ): { messages: AnthropicMessageParam[]; cacheEnd: number } {
 	const out: AnthropicMessageParam[] = []
 	let cacheEnd: number | undefined
 	let pendingToolResults: AnthropicToolResultBlock[] = []
+	// What the results that became references had to say besides them. A tool
+	// result of references takes nothing else, so it follows as plain text.
+	let pendingNotes: string[] | undefined
 
 	const flushToolResults = () => {
 		if (pendingToolResults.length > 0) {
-			out.push({ role: 'user', content: pendingToolResults })
+			out.push({
+				role: 'user',
+				content: pendingNotes
+					? [
+							...pendingToolResults,
+							{ type: 'text', text: [TOOLS_LOADED_LINE, ...pendingNotes].join('\n\n') },
+						]
+					: pendingToolResults,
+			})
 			pendingToolResults = []
+			pendingNotes = undefined
 		}
 	}
 
@@ -485,11 +510,20 @@ function toAnthropicMessages(
 			const toolMsg = msg as {
 				toolCallId?: string
 				content?: ToolResultContent
+				toolReferences?: readonly string[]
+				revealNote?: string
+			}
+			const references = sendReferences ? toolMsg.toolReferences : undefined
+			if (references?.length) {
+				pendingNotes ??= []
+				if (toolMsg.revealNote) pendingNotes.push(toolMsg.revealNote)
 			}
 			pendingToolResults.push({
 				type: 'tool_result',
 				tool_use_id: toolMsg.toolCallId ?? 'unknown',
-				content: toolResultContent(toolMsg.content),
+				content: references?.length
+					? references.map((name) => ({ type: 'tool_reference' as const, tool_name: name }))
+					: toolResultContent(toolMsg.content),
 			})
 			continue
 		}
@@ -596,16 +630,54 @@ function toAnthropicMessages(
 	return { messages: out, cacheEnd: cacheEnd ?? out.length }
 }
 
+/** The declarations of a request that loads tools on request. */
+interface OnRequestDeclarations {
+	/** Every declaration, those in front of the model first, in a load-proof order. */
+	readonly tools: NonNullable<ChatCompletionParams['tools']>
+	/** The names held back until a reference loads them. */
+	readonly held: ReadonlySet<string>
+}
+
+/**
+ * A tool is held back when it loads on request and is either not loaded, or
+ * loaded by a result this request still carries and can refer to it in. A
+ * loaded tool nothing refers to (its result was summarised away, or came from
+ * an earlier version) is declared in full beside the others. Undefined when
+ * nothing would be held back, or nothing would be left in front of the model.
+ */
+function onRequestDeclarations(params: ChatCompletionParams): OnRequestDeclarations | undefined {
+	const deferred = params.deferredTools
+	if (!params.tools?.length || !deferred?.length) return undefined
+	const onRequest = new Set(deferred.map((tool) => tool.function.name))
+	const referred = new Set(
+		params.messages.flatMap((message) =>
+			message.role === 'tool' ? (message.toolReferences ?? []) : [],
+		),
+	)
+	const inFront = params.tools.filter(
+		(tool) => !onRequest.has(tool.function.name) || !referred.has(tool.function.name),
+	)
+	const inFrontNames = new Set(inFront.map((tool) => tool.function.name))
+	const later = deferred.filter((tool) => !inFrontNames.has(tool.function.name))
+	if (inFront.length === 0 || later.length === 0) return undefined
+	return {
+		tools: [...inFront, ...later],
+		held: new Set(later.map((tool) => tool.function.name)),
+	}
+}
+
 function toAnthropicTools(
 	params: ChatCompletionParams,
 	cachingEnabled: boolean,
 	strictToolUseEnabled: boolean,
 	ttl?: '5m' | '1h',
 	eagerInput = false,
+	onRequest?: OnRequestDeclarations,
 ): AnthropicToolParam[] | undefined {
-	if (!params.tools || params.tools.length === 0) return undefined
+	const declared = onRequest?.tools ?? params.tools
+	if (!declared || declared.length === 0) return undefined
 	const enforcedNames = new Set(params.enforceToolInputSchema ?? [])
-	const tools: AnthropicToolParam[] = params.tools.map((t) => {
+	const tools: AnthropicToolParam[] = declared.map((t) => {
 		const strict = strictToolUseEnabled && enforcedNames.has(t.function.name)
 		const inputSchema = toSchemaDialect(
 			objectToolInputSchema(t.function.name, t.function.parameters),
@@ -630,13 +702,15 @@ function toAnthropicTools(
 			// A strict tool's arguments are checked as they are written, so only
 			// the others are asked to stream unchecked and at once.
 			...(strict ? { strict: true } : eagerInput ? { eager_input_streaming: true } : {}),
+			...(onRequest?.held.has(t.function.name) ? { defer_loading: true } : {}),
 		}
 	})
 	if (cachingEnabled) {
 		// Breakpoint on the tools-array tail: tools render at position 0 of
 		// the cache prefix, so this caches every tool schema even when the
-		// system/message breakpoints downstream get invalidated.
-		const tail = tools[tools.length - 1]
+		// system/message breakpoints downstream get invalidated. A held-back
+		// declaration is not part of the prefix and takes no breakpoint.
+		const tail = tools[tools.length - 1 - (onRequest?.held.size ?? 0)]
 		if (tail) tail.cache_control = cacheMarker(ttl)
 	}
 	return tools
@@ -1262,6 +1336,21 @@ function refusesEagerInput(err: unknown): boolean {
 	)
 }
 
+/**
+ * A 400 about tool loading, or about a declaration that is only there because
+ * of it, for a request that asked for it. A held-back tool nobody has used must
+ * not fail a turn the ordinary form would answer.
+ */
+function refusesDeferredLoading(err: unknown, body: Record<string, unknown>): boolean {
+	const failure = err as { status?: unknown; message?: unknown } | null
+	const tools = body.tools as { defer_loading?: boolean }[] | undefined
+	if (failure?.status !== 400 || typeof failure.message !== 'string') return false
+	if (!tools?.some((tool) => tool.defer_loading)) return false
+	if (/defer_loading|tool[_ ]reference/i.test(failure.message)) return true
+	const named = /\btools\.(\d+)\./.exec(failure.message)?.[1]
+	return named !== undefined && tools[Number(named)]?.defer_loading === true
+}
+
 /** The same request without the field, or `undefined` when no tool carried it. */
 function withoutEagerInput(body: Record<string, unknown>): Record<string, unknown> | undefined {
 	const tools = body.tools as Record<string, unknown>[] | undefined
@@ -1278,6 +1367,8 @@ export class AnthropicProvider implements LLMProvider {
 	private config: AnthropicConfig
 	/** The newest usage windows a response carried. Account data: kept in memory, never logged. */
 	private lastLimits: ProviderLimits | undefined
+	/** The service answered 400 naming tool loading: not asked for again. */
+	private deferredLoadingRefused = false
 
 	constructor(config: AnthropicConfig) {
 		if (!config.apiKey && !config.authToken) {
@@ -1393,6 +1484,16 @@ export class AnthropicProvider implements LLMProvider {
 		}
 	}
 
+	private loadsOnRequest(model: string): boolean {
+		return (
+			this.config.deferredToolLoading === true &&
+			!this.deferredLoadingRefused &&
+			this.config.compatibleEndpoint !== true &&
+			isVendorEndpoint(this.config.baseURL) &&
+			modelVersionAtLeast(model.toLowerCase(), MODEL_ID_GRAMMAR, 4, 5)
+		)
+	}
+
 	private buildCreateParams(
 		params: ChatCompletionParams,
 		stream: boolean,
@@ -1407,18 +1508,36 @@ export class AnthropicProvider implements LLMProvider {
 		const model = this.resolveModel(params)
 		const providerRoute = resolveAnthropicRoute(model, params.providerRoute)
 		const system = extractSystem(params.messages, cachingEnabled, cacheTtl)
-		const { messages, cacheEnd } = toAnthropicMessages(params.messages, providerRoute)
-		if (cachingEnabled) applyMessageCacheBreakpoint(messages, cacheEnd, cacheTtl)
-		const tools = toAnthropicTools(
-			params,
-			cachingEnabled,
-			shouldUseStrictToolInputs(model, this.config.strictToolUse),
-			cacheTtl,
-			this.config.eagerToolInputStreaming === true &&
-				!eagerInputRefused &&
-				this.config.compatibleEndpoint !== true &&
-				isVendorEndpoint(this.config.baseURL),
+		const renderTools = (onRequest?: OnRequestDeclarations) =>
+			toAnthropicTools(
+				params,
+				cachingEnabled,
+				shouldUseStrictToolInputs(model, this.config.strictToolUse),
+				cacheTtl,
+				this.config.eagerToolInputStreaming === true &&
+					!eagerInputRefused &&
+					this.config.compatibleEndpoint !== true &&
+					isVendorEndpoint(this.config.baseURL),
+				onRequest,
+			)
+		let onRequest = this.loadsOnRequest(model) ? onRequestDeclarations(params) : undefined
+		let tools: AnthropicToolParam[] | undefined
+		if (onRequest) {
+			// A tool nobody has asked for must not fail the turn: when one of the
+			// held-back schemas would be refused here, send the ordinary form.
+			try {
+				tools = renderTools(onRequest)
+			} catch {
+				onRequest = undefined
+			}
+		}
+		if (!onRequest) tools = renderTools()
+		const { messages, cacheEnd } = toAnthropicMessages(
+			params.messages,
+			providerRoute,
+			onRequest !== undefined,
 		)
+		if (cachingEnabled) applyMessageCacheBreakpoint(messages, cacheEnd, cacheTtl)
 		const toolChoice = toAnthropicToolChoice(params.toolChoice, params.parallelToolCalls)
 
 		const body: Record<string, unknown> = {
@@ -1617,7 +1736,7 @@ export class AnthropicProvider implements LLMProvider {
 	async *chatStream(params: ChatCompletionParams): AsyncIterable<StreamChunk> {
 		params.signal?.throwIfAborted()
 		const providerRoute = resolveAnthropicRoute(this.resolveModel(params), params.providerRoute)
-		const createParams = this.buildCreateParams(params, true)
+		let createParams = this.buildCreateParams(params, true)
 		const requestedSpeed = createParams.speed === 'fast' ? ('fast' as const) : undefined
 		const signal = params.signal
 
@@ -1636,6 +1755,11 @@ export class AnthropicProvider implements LLMProvider {
 				if (plain && !signal?.aborted) {
 					eagerInputRefused = true
 					return open(plain)
+				}
+				if (refusesDeferredLoading(err, body) && !signal?.aborted) {
+					this.deferredLoadingRefused = true
+					createParams = this.buildCreateParams(params, true)
+					return open(createParams)
 				}
 				// The vendor SDK builds its error message FROM the response body, so a
 				// credential the upstream echoed back is already inside `err.message`

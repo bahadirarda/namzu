@@ -21,6 +21,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import type { AgentSession } from '../../tui/agent.js'
 import {
 	readFailureReason,
 	saveStateFile,
@@ -28,6 +29,7 @@ import {
 	withStateFileLock,
 } from '../state/state-file.js'
 import { approvalFolderKey } from './project-approval.js'
+import type { McpServerSpec } from './servers.js'
 
 const FILE_VERSION = 1
 
@@ -189,4 +191,22 @@ export function forgetMcpServerSwitch(
 	try {
 		setMcpServerSwitch(namzuHome, scope, name, true)
 	} catch {}
+}
+
+/**
+ * For a conversation that is already open and about to work again: it stops using the servers it
+ * holds that are not in `now`, the servers this run would start today (one turned off or removed
+ * is not). Nothing is started for a name in `now`, and a server it keeps keeps its definition.
+ */
+export function closeToolServersTurnedOff(
+	session: Partial<Pick<AgentSession, 'toolServerDefinitions' | 'applyToolServerSwitches'>>,
+	now: Readonly<Record<string, McpServerSpec>> | undefined,
+): void {
+	const held = session.toolServerDefinitions?.()
+	if (!held) return
+	session.applyToolServerSwitches?.({
+		servers: Object.fromEntries(
+			Object.entries(held).filter(([name]) => Object.hasOwn(now ?? {}, name)),
+		),
+	})
 }

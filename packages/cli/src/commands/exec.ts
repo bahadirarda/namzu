@@ -52,10 +52,14 @@ import { commandConfigOptions } from '../config/command-config-options.js'
 import { readFolderEntries, waitingEntriesMessage } from '../config/folder-entries.js'
 import { followRevocations } from '../config/follow-revocations.js'
 import { loadConfig, pendingProjectMcpServers, takeConfigWarnings } from '../config/load.js'
-import { resolveTrustedProjectContext } from '../config/trusted-project-context.js'
+import {
+	refreshTrustedProjectContext,
+	resolveTrustedProjectContext,
+} from '../config/trusted-project-context.js'
 import { OPERATOR_SHELL_SOURCE } from '../context/runtime-message.js'
 import { EXIT_BAD_CONFIG, EXIT_HANDED_BACK, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
 import { pendingServersMessage } from '../integrations/mcp/project-approval.js'
+import { closeToolServersTurnedOff } from '../integrations/mcp/switch.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
 import { PreferencesError } from '../integrations/providers/preferences.js'
 import { claimShellRecord, writeShellRecord } from '../integrations/sessions/pending-shell.js'
@@ -1001,6 +1005,24 @@ async function execPrint(
 			}
 		},
 	}
+	// A server turned off or removed while this run waited is not used by what it goes on with.
+	// What `--mcp-config` named stays.
+	const holdToToolServers = (): void => {
+		try {
+			const { config } = refreshTrustedProjectContext(bootstrapCtx, cwd)
+			const now = launchMcpServers(
+				config.mcpServers,
+				flags.mcpConfigs,
+				flags.strictMcpConfig,
+				config.plugins?.disableLaunchSources === true,
+				flags.strictConfig,
+				bootstrapCtx.launchCwd,
+			)
+			if (!('error' in now)) closeToolServersTurnedOff(session, now.servers)
+		} catch {
+			// Settings that cannot be read just now leave the run as it is.
+		}
+	}
 	// Only the first turn carries words the person typed; the report turns after a
 	// workflow or monitor are written by Namzu and can never set a token target.
 	const startFirstTurn = () =>
@@ -1080,6 +1102,7 @@ async function execPrint(
 		waitedMs += decision.delayMs
 		phase = 'running'
 		if (paused.providerError?.replayRisk === 'shown_text') cutFrom = openReply?.start
+		holdToToolServers()
 		await consume(
 			session.resumePaused({
 				turnId: paused.turnId,
@@ -1130,6 +1153,7 @@ async function execPrint(
 		text = ''
 		if (measured.budget) earlierBudgets.push(measured.budget)
 		measured.budget = undefined
+		holdToToolServers()
 		await consume(
 			session.send(
 				[

@@ -80,12 +80,12 @@ export interface ResolveCuaDriverOptions {
 	 * waiting on the first use knows why. Not called when the build is cached.
 	 */
 	readonly onDownload?: (notice: string) => void
+	/** Stops the archive download when whoever asked for the driver gives up. */
+	readonly signal?: AbortSignal
 	/** For tests. */
 	readonly fetch?: typeof fetch
 	/** For tests: another pin than the architecture's. */
 	readonly asset?: CuaDriverAssetPin
-	/** Ends a download that is no longer wanted. */
-	readonly signal?: AbortSignal
 }
 
 export interface ResolvedCuaDriver {
@@ -164,6 +164,7 @@ export async function resolveCuaDriver(
 		)
 	}
 
+	options.signal?.throwIfAborted()
 	const url = cuaDriverDownloadUrl(asset.archive)
 	options.onDownload?.(
 		`Namzu is downloading the computer-use helper (cua-driver ${CUA_DRIVER_RELEASE.version}, about ${Math.max(1, Math.round(asset.archiveSize / 1_000_000))} MB) once. It is checked before it is used, so the first use takes a little longer.`,

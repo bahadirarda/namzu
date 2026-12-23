@@ -34,7 +34,11 @@ export interface PersonWords {
 const REMEMBERED = 5_000
 const remembered = new Map<string, { head: string; said: PersonWords }>()
 
-function wordsOf(message: Message | undefined): string | undefined {
+/**
+ * The words a person put into a message, whichever way they arrived: typed, sent while a reply ran,
+ * sent from another terminal, or set as a goal. Undefined for a message that is not theirs.
+ */
+export function wordsOf(message: Message | undefined): string | undefined {
 	if (message?.role !== 'user' || typeof message.content !== 'string') return undefined
 	const source = message.source
 	if (source === undefined) return typedTextOf(message.content).text
