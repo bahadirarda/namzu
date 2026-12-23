@@ -115,14 +115,6 @@ function counted(count: number, one: string, many: string): string | undefined {
 export function savedStateSentence({ kind, lost }: SavedStateProblem): string {
 	const what = 'your saved drafts, titles and pins'
 	const unsaved = 'changes to drafts, titles and pins made here are not saved'
-	if (kind === 'newer')
-		return `A newer Namzu wrote ${what}. This one will not change that file, so ${unsaved}. Update Namzu to keep them.`
-	if (kind === 'unreadable')
-		return `Namzu could not open ${what}. It will not change the file, so ${unsaved}. Check that the file can be read, then restart Namzu.`
-	if (kind === 'uncopied')
-		return `Namzu could not read ${what} in full and could not keep a copy of the file. It will not change it, so ${unsaved}. Free up disk space or check the folder’s permissions, then restart Namzu.`
-	if (kind === 'damaged')
-		return `Namzu could not read ${what}, so it started without them. The damaged file was set aside, not deleted.`
 	const parts = [
 		counted(lost.chats, 'chat', 'chats'),
 		counted(lost.drafts, 'draft', 'drafts'),
@@ -132,6 +124,16 @@ export function savedStateSentence({ kind, lost }: SavedStateProblem): string {
 		lost.uncounted ? 'some chats' : undefined,
 		lost.other ? 'some settings' : undefined,
 	].filter((part): part is string => part !== undefined)
+	if (kind === 'newer')
+		return `A newer Namzu wrote ${what}. This one will not change that file, so ${unsaved}. Update Namzu to keep them.`
+	if (kind === 'unreadable' && parts.length)
+		return `Namzu could not open ${joined(parts)} from ${what}. Everything else is here. It will not change the files, so ${unsaved}. Check that the files can be read, then restart Namzu.`
+	if (kind === 'unreadable')
+		return `Namzu could not open ${what}. It will not change the file, so ${unsaved}. Check that the file can be read, then restart Namzu.`
+	if (kind === 'uncopied')
+		return `Namzu could not read ${what} in full and could not keep a copy of the file. It will not change it, so ${unsaved}. Free up disk space or check the folder’s permissions, then restart Namzu.`
+	if (kind === 'damaged')
+		return `Namzu could not read ${what}, so it started without them. The damaged file was set aside, not deleted.`
 	return `Namzu could not read ${joined(parts)} from ${what}. Everything else is here, and the original was kept.`
 }
 

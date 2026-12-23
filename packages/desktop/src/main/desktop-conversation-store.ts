@@ -917,6 +917,10 @@ export class DesktopConversationStore {
 		private readonly directory: string,
 		private readonly queue = new WriteQueue(),
 	) {}
+	/** Saves are accepted and nothing is written: what changes from here lives in memory only. */
+	get readOnly(): boolean {
+		return this.frozen
+	}
 	read(): DesktopConversationSnapshot | undefined {
 		this.queue.flush()
 		// Any explicit read retires the last commit assumption, even if the
@@ -957,21 +961,29 @@ export class DesktopConversationStore {
 		const lost = nothingLost()
 		if (gone) lost.uncounted = true
 		const more = this.readMore(lost)
-		if (more === 'unopened') return this.keepAsItIs('unreadable', lost)
+		// A file that is there and cannot be opened stays as it is; what the others hold still comes back.
+		let unopenedFile = more.unopened === true
 		if (!value) {
-			if (!more.value) return undefined
+			if (!more.value) {
+				if (more.newer) return this.keepAsItIs('newer', lost)
+				return unopenedFile ? this.keepAsItIs('unreadable', lost) : undefined
+			}
 			value = { version: 1, projects: [], conversations: [], projectDrafts: [] }
 			version = 1
 		}
 		let stored: unknown[] = []
 		let attachmentFile: string | undefined
+		/** The attachment file as it was read, to keep a copy of before anything is replaced. */
+		let blobFile: { path: string; bytes?: Buffer } | undefined
 		let newerFiles = more.newer
 		if (value.attachmentFile !== undefined) {
 			const name = value.attachmentFile
 			if (typeof name !== 'string' || !ATTACHMENT_FILE.test(name)) lost.files = 'all'
 			else
 				try {
-					const blob = object(JSON.parse(readBytes(join(this.directory, name)).toString('utf8')))
+					blobFile = { path: join(this.directory, name) }
+					blobFile.bytes = readBytes(blobFile.path)
+					const blob = object(JSON.parse(blobFile.bytes.toString('utf8')))
 					if (typeof blob?.version === 'number' && blob.version > NEWEST_ATTACHMENT_VERSION)
 						newerFiles = true
 					if (!Array.isArray(blob?.attachments) || (blob.version !== 1 && !newerFiles))
@@ -981,7 +993,7 @@ export class DesktopConversationStore {
 						attachmentFile = name
 					}
 				} catch (error) {
-					if (unopened(error)) return this.keepAsItIs('unreadable', lost)
+					if (unopened(error)) unopenedFile = true
 					lost.files = 'all'
 				}
 		}
@@ -990,8 +1002,8 @@ export class DesktopConversationStore {
 			...saved,
 			attachments: readableAttachments(stored, saved, version as number, lost),
 		}
-		if (newer || newerFiles) {
-			this.keepAsItIs('newer', lost)
+		if (newer || newerFiles || unopenedFile) {
+			this.keepAsItIs(newer || newerFiles ? 'newer' : 'unreadable', lost)
 			return snapshot
 		}
 		if (!lost.chats && !lost.drafts && !lost.files && !lost.other && !lost.uncounted) {
@@ -1000,14 +1012,19 @@ export class DesktopConversationStore {
 			this.cachedAttachmentFile = attachmentFile
 			return snapshot
 		}
-		// The originals go aside before anything replaces them. The attachment file stays where it is:
-		// it is not remembered as this store's, so no later write removes it.
+		// The originals go aside before anything replaces them. The attachment file is copied as well:
+		// its name comes from its content, so what is kept of it may be written back under that name.
 		try {
 			for (const [file, content] of [
 				[path, bytes],
 				[join(this.directory, MORE_FILE), more.bytes],
+				...(blobFile ? [[blobFile.path, blobFile.bytes] as const] : []),
 			] as const) {
-				if (!content) continue
+				if (!content) {
+					// There and not read, so there is nothing to keep a copy from.
+					if (existsSync(file)) throw new DamagedFileError(file)
+					continue
+				}
 				const aside = asideName(file, content)
 				if (!existsSync(aside)) atomicWrite(aside, content)
 			}
@@ -1023,9 +1040,12 @@ export class DesktopConversationStore {
 		return snapshot
 	}
 	/** The second file, remembered as it is on disk so that no write takes from it unseen. */
-	private readMore(
-		lost: SavedStateProblem['lost'],
-	): { value?: Record<string, unknown>; bytes?: Buffer; newer: boolean } | 'unopened' {
+	private readMore(lost: SavedStateProblem['lost']): {
+		value?: Record<string, unknown>
+		bytes?: Buffer
+		newer: boolean
+		unopened?: true
+	} {
 		let bytes: Buffer | undefined
 		let value: Record<string, unknown> | undefined
 		try {
@@ -1033,9 +1053,15 @@ export class DesktopConversationStore {
 			value = object(JSON.parse(bytes.toString('utf8')))
 		} catch (error) {
 			if (missing(error)) return { newer: false }
-			if (unopened(error)) return 'unopened'
+			if (unopened(error)) {
+				lost.uncounted = true
+				return { newer: false, unopened: true }
+			}
 		}
+		// Asked before the shape: a newer Namzu may lay this file out in another way.
+		const newer = typeof value?.version === 'number' && value.version > MORE_VERSION
 		if (!value || !Array.isArray(value.projects) || !Array.isArray(value.conversations)) {
+			if (newer) return { bytes, newer }
 			lost.uncounted = true
 			// Whatever it holds now is to be replaced, once a copy of it is kept.
 			this.committedMore = ''
@@ -1048,11 +1074,7 @@ export class DesktopConversationStore {
 				return typeof id === 'string' ? [id] : []
 			}),
 		)
-		return {
-			value,
-			bytes,
-			newer: typeof value.version === 'number' && value.version > MORE_VERSION,
-		}
+		return { value, bytes, newer }
 	}
 	private keepAsItIs(
 		kind: 'newer' | 'unreadable' | 'uncopied',
