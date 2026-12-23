@@ -1561,14 +1561,18 @@ export function GlobalShortcutRows({ settings, os }: Pick<SectionProps, 'setting
 					onChange={(value) => void settings.change({ voiceShortcut: value })}
 				/>
 			</CatalogueRow>
-			{(!os || os.platform === 'darwin') &&
-				(
-					[
-						['control-bar-shortcut', 'controlBarShortcut', 'controlBar'],
-						['control-voice-shortcut', 'controlVoiceShortcut', 'controlVoice'],
-						['control-stop-shortcut', 'controlStopShortcut', 'controlStop'],
-					] as const
-				).map(([id, key, slot]) => (
+			{(
+				[
+					['control-bar-shortcut', 'controlBarShortcut', 'controlBar'],
+					['control-voice-shortcut', 'controlVoiceShortcut', 'controlVoice'],
+					['control-stop-shortcut', 'controlStopShortcut', 'controlStop'],
+				] as const
+			)
+				.filter(
+					([, , slot]) =>
+						!os || os.platform === 'darwin' || (slot === 'controlVoice' && os.platform === 'win32'),
+				)
+				.map(([id, key, slot]) => (
 					<CatalogueRow
 						key={id}
 						id={id}

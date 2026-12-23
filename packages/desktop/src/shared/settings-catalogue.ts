@@ -681,7 +681,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Start talking shortcut',
 		description:
-			'On macOS, press it anywhere to open the Computer Use bar and start listening; press it again to end voice. It starts the microphone only: screen sharing starts when you press Share screen. Off until you set it.',
+			'Press it anywhere to open the Computer Use bar and start listening; press it again to end voice. It starts the microphone only: screen sharing, on macOS, starts when you press Share screen. Off until you set it.',
 		control: { kind: 'shortcut', placeholder: 'Off' },
 		default: '',
 		appliesWhen: 'now',

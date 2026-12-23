@@ -2638,7 +2638,8 @@ const shortcuts = new ShortcutController(
 		register: (accelerator, run) => globalShortcut.register(accelerator, run),
 		unregister: (accelerator) => globalShortcut.unregister(accelerator),
 		reserved: (slot, accelerator) =>
-			slot === 'controlBar' || slot === 'controlStop' || slot === 'controlVoice'
+			process.platform === 'darwin' &&
+			(slot === 'controlBar' || slot === 'controlStop' || slot === 'controlVoice')
 				? macSystemShortcuts.reserved(accelerator)
 				: undefined,
 	},
@@ -2717,7 +2718,9 @@ function syncShortcuts(): void {
 	const mac = process.platform === 'darwin'
 	const controlBar = (mac && settings.controlBarShortcut) || ''
 	const controlStop = (mac && settings.controlStopShortcut) || ''
-	const controlVoice = (mac && settings.controlVoiceShortcut) || ''
+	// The bar's voice, without a shared screen, is on Windows too.
+	const controlVoice =
+		((mac || process.platform === 'win32') && settings.controlVoiceShortcut) || ''
 	const apply = () =>
 		shortcuts.sync({
 			quickEntry: settings.quickEntryShortcut,
@@ -2728,6 +2731,7 @@ function syncShortcuts(): void {
 		})
 	apply()
 	// What macOS uses itself is read once for each choice, and the keys are taken after that.
+	if (!mac) return
 	void macSystemShortcuts.check([controlBar, controlStop, controlVoice]).then((learned) => {
 		if (!learned) return
 		syncShortcuts()
@@ -2793,8 +2797,10 @@ async function osState(): Promise<OsState> {
 				? {
 						controlBar: shortcuts.state('controlBar'),
 						controlStop: shortcuts.state('controlStop'),
-						controlVoice: shortcuts.state('controlVoice'),
 					}
+				: {}),
+			...(process.platform === 'darwin' || process.platform === 'win32'
+				? { controlVoice: shortcuts.state('controlVoice') }
 				: {}),
 		},
 		...(meteredWatch.available() ? { metered: { state: meteredWatch.state() } } : {}),
