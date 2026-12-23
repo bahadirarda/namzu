@@ -119,7 +119,7 @@ import {
 	backgroundJobsPageSize,
 	maxBackgroundJobTailOffset,
 } from './BackgroundJobsPanel.js'
-import { DiffScreen, type DiffSource } from './DiffScreen.js'
+import type { DiffScreen, DiffSource } from './DiffScreen.js'
 import { ProviderSetup } from './ProviderSetup.js'
 import { TranscriptScreen } from './TranscriptScreen.js'
 import {
@@ -136,7 +136,6 @@ import { DetailedScreen } from './fullscreen/DetailedScreen.js'
 import { CLEAR_SCREEN, createResizeSettler } from './resize-settle.js'
 import { type SetupWatch, openSetupConversation, watchSetup } from './setup-chat-watch.js'
 import { transcriptPlainText } from './transcript-screen.js'
-import { latestTurnId, turnChanges } from './turn-changes.js'
 
 import {
 	pinTrustedProjectPath,
@@ -1241,7 +1240,7 @@ import { useNotifications } from './useNotifications.js'
 import { useReadSearchGroup } from './useReadSearchGroup.js'
 import { wakeSettleMs } from './wake-settle.js'
 import { workingFolderNotice } from './working-folder-notice.js'
-import { type ChangeSet, fileHeading, renderChanges, workspaceDiff } from './workspace-diff.js'
+import type { ChangeSet } from './workspace-diff.js'
 import {
 	type ReviewCommit,
 	listReviewBranches,
@@ -2444,6 +2443,8 @@ function AppBody({
 		readonly source: DiffSource
 		readonly set: ChangeSet
 		readonly load: (source: DiffSource) => Promise<ChangeSet>
+		/** Loaded with the first `/diff`: a start has no use for the screen or what reads for it. */
+		readonly Screen: typeof DiffScreen
 	} | null>(null)
 	/** A screen the person is reading stands where the composer was. */
 	const readingScreen = transcriptScreen || diffScreen !== null
@@ -7823,6 +7824,7 @@ function AppBody({
 						}
 
 						// The names only: the reviewer reads what it needs itself.
+						const { fileHeading, workspaceDiff } = await import('./workspace-diff.js')
 						const set = await workspaceDiff(ctx.cwd, { bodies: false })
 						if (
 							appLifetime.signal.aborted ||
@@ -20081,16 +20083,20 @@ function AppBody({
 					}
 					case 'diff': {
 						const { source } = slash
-						const load = (from: DiffSource) =>
-							from === 'turn'
-								? turnChanges(session?.checkpoints, async () => {
-										const sessions = sessionsRef.current
-										const id = scopeRef.current?.sessionId
-										if (!sessions || !id || !conversationMaterializedRef.current) return undefined
-										const read = await readConversationRecords(sessions, id, 'tolerant')
-										return read ? latestTurnId(read.records) : undefined
-									})
-								: workspaceDiff(ctxRef.current.cwd)
+						const load = async (from: DiffSource) => {
+							if (from !== 'turn') {
+								const { workspaceDiff } = await import('./workspace-diff.js')
+								return workspaceDiff(ctxRef.current.cwd)
+							}
+							const { latestTurnId, turnChanges } = await import('./turn-changes.js')
+							return turnChanges(session?.checkpoints, async () => {
+								const sessions = sessionsRef.current
+								const id = scopeRef.current?.sessionId
+								if (!sessions || !id || !conversationMaterializedRef.current) return undefined
+								const read = await readConversationRecords(sessions, id, 'tolerant')
+								return read ? latestTurnId(read.records) : undefined
+							})
+						}
 						// A command the model ran prints; the person's opens the screen.
 						const printed = commandCaptureRef.current !== null
 						const generation = conversationGenRef.current
@@ -20102,9 +20108,12 @@ function AppBody({
 								set.kind === 'unavailable' || (set.files.length === 0 && set.problems.length === 0)
 							// Nothing to scroll, so one line says it; a pending question keeps the screen.
 							if (!printed && !nothing) {
-								setDiffScreen({ source, set, load })
+								const { DiffScreen: Screen } = await import('./DiffScreen.js')
+								if (generation !== conversationGenRef.current) return
+								setDiffScreen({ source, set, load, Screen })
 								return
 							}
+							const { renderChanges } = await import('./workspace-diff.js')
 							const { summary, detail, diff } = renderChanges(set)
 							// Through the one row writer, so a long diff is numbered and Ctrl+O opens it.
 							pushMessage(
@@ -24985,7 +24994,7 @@ function AppBody({
 						/>
 					) : null}
 					{diffScreen && !transcriptScreen ? (
-						<DiffScreen
+						<diffScreen.Screen
 							initial={diffScreen.source}
 							initialSet={diffScreen.set}
 							load={diffScreen.load}
