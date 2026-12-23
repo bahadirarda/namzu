@@ -1981,12 +1981,14 @@ export { isReviewRefusalResult } from './runtime/query/iteration/phases/per-call
 // The system prompt is open: a contribution registry the assembler
 // consumes, with skills as its first contributor. See `prompt/contributions.ts`.
 export {
+	CODING_AGENT_DEDICATED_TOOLS_RULE,
 	CODING_AGENT_DELEGATION_DOCTRINE,
 	CODING_AGENT_DOCTRINE_CONTRIBUTION_ID,
 	CODING_AGENT_HYPERMODE_DOCTRINE,
 	CODING_AGENT_ORCHESTRATE_DOCTRINE,
 	CODING_AGENT_TALKING_DOCTRINE,
 	CODING_AGENT_WORKING_DOCTRINE,
+	CODING_AGENT_WORKING_SECTIONS,
 	PLAN_MODE_DOCTRINE,
 	PromptContributionCollisionError,
 	PromptContributionRegistry,

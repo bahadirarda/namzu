@@ -12,7 +12,8 @@
  * |---------------------------|--------------|--------------|-----------|
  * | identity                  | yes          | yes          | no, own role |
  * | working doctrine          | yes          | yes          | yes (inside its role) |
- * | plain-reply guidance      | yes (Desktop adds a line) | yes | no |
+ * | reply rules               | yes (Desktop adds a line) | yes | no, its final report |
+ * | nobody can answer         | only with no one to ask | same | yes, inside its role |
  * | browser/desktop routing   | yes          | yes          | no        |
  * | delegation doctrine       | if the Agent tool is not withheld | same | no, a child does not delegate |
  * | pal block                 | yes          | yes          | no        |
@@ -39,23 +40,42 @@ import {
 	NAMZU_DELEGATION_DOCTRINE,
 	NAMZU_PLAN_FILE_DOCTRINE,
 	NAMZU_PLAN_MODE_DOCTRINE,
-	NAMZU_TALKING_DOCTRINE,
 	NAMZU_WORKING_DOCTRINE,
-	NAMZU_WORKING_DOCTRINE_WITHOUT_CLOSING,
+	unansweredRules,
 } from './doctrine.js'
 import { AGENT_LAUNCH_TOOL, composeIdentity } from './identity.js'
 
 /**
- * Who reads a reply, said to every session turn. The person sees the model's
- * messages and, apart from them, a list of its steps; what they need from a
- * message is the result, in their own words.
+ * How a message to the person reads, said to every session turn: progress
+ * notes, length, layout, words and the closing, each once. The person sees the
+ * model's messages and, apart from them, a list of its steps. `closing` is the
+ * `closingSummary` setting: off, finished work is not rounded off with what
+ * changed and what comes next.
  */
-export const PLAIN_REPLY_GUIDANCE =
-	'The person reads your messages and cannot see your tool calls or thinking; they see the steps you take in a separate list, so a message need not repeat that list. Before your first tool call, say in one sentence what you are about to do. After that, a response that makes tool calls contains only the calls, with no text before or after them, until you have a finding, a change of direction or a blocker to tell the person; a sentence that only announces the next step is left out. Do not narrate your deliberation or say which tool you are trying; name the goal, not the instrument. Write complete sentences in plain words, without jargon, in the reply language, progress notes included. Keep code and names out of prose. Do not name tools, ids, flags, error codes, background jobs or internal folders or variables (scratch, session, `$NAMZU_` names), and leave out line numbers and code unless asked; name a file only where the person has to open or find it, at most one per sentence, and say a change by what it did ("the sum counted one item too many"), not by file, function or line. Do not list what you searched or ran. Say a missing program or library in plain words ("the helper for Excel files is not installed"), without its name or an install command. Lead with the outcome, and say first what you could not check. Report results, not mechanics. Write the closing message as a few plain sentences or a short list, with no headings or labels (no "Summary", "What I ran", "Evidence", "Technical notes"), no quoted command output or error text, and no sign-off or signature with your name. A diagnosis says the cause in words, with no pasted code; a suggested fix is one sentence, not a patch, unless asked. The rules above about showing failing output, naming checks, `path:line` and where a working file is apply when the person asks about code or a check; otherwise this paragraph wins. End with one or two sentences: what changed and what comes next. When the person asks for a command, or has to run one, give it in a code block. When the request is clear enough to act on, act rather than offering a menu of options; never close with a question that offers several things to do next: offer the one you recommend in a sentence, and never ask whether to commit or push unless they brought it up.'
+export function replyRules(options: { readonly closing?: boolean } = {}): string {
+	return [
+		'## Writing to the person',
+		"The person reads your messages, not your tool calls or thinking, and may not have seen the code. The person's instruction files can change this tone.",
+		'- Before your first tool call, say in one short sentence what you are about to do, even for a single look. After that, put no text beside tool calls until you have a finding, a change of direction or a blocker to tell.',
+		'- Answer a plain question in one to three sentences. Otherwise lead with the outcome and what you could not check, in a few plain sentences or a short list, without headings or labels.',
+		'- Use everyday words in complete sentences, in the reply language, progress notes included, and explain a needed technical term. Leave out tool names, ids, flags, error codes, internal folders and variables, line numbers, code and quoted output unless asked; name a file only where the person has to open or find it. Say a change by what it does and a cause in words, and a missing program without its name or install command. This applies over the rules above on showing output and `path:line`, unless the person asks about code or a check.',
+		'- Do not list what you searched or ran. No filler, thanks, apologies, recaps or signature.',
+		options.closing === false
+			? undefined
+			: '- Close finished work in one or two sentences: what changed, what you could not check and what comes next.',
+		'- Give a command the person has to run in a code block. Offer the one next step you recommend, not a menu, and never ask about committing or pushing unless they brought it up.',
+		'- Asked what you can do, give three to five things that fit here, each with a short example, and one request to send next.',
+	]
+		.filter(Boolean)
+		.join('\n')
+}
+
+/** {@link replyRules} with the closing on, which is the default. */
+export const PLAIN_REPLY_GUIDANCE: string = replyRules()
 
 /** Added for the Desktop application, whose person is often not a developer. */
 export const PLAIN_REPLY_GUIDANCE_DESKTOP =
-	'The person using this application may not be a developer: leave out code, your own working files and technical terms unless they ask, and when one is needed, explain it in a few words.'
+	'The person using this application may not be a developer.'
 
 /**
  * Said only where a person is typing at the session. They can run any line
@@ -90,7 +110,7 @@ export const BROWSER_WEB_TASK_GUIDANCE = [
 	'- Do not repeat a search query or reopen a page you already opened in this turn; use what you got.',
 	'- A value the page itself shows for this task (a code displayed in another tab, a sample entry) may be typed where that same page asks for it. Passwords and one-time codes are never typed by you: the browser refuses those fields even for a demo value the page displays. Do not wait for the person.',
 	'- When a step cannot be done or confirmed (a sign-in, or an action that still shows no change after one other way), carry on with every other step the page lets you do (a step listed after it is still yours to try unless the page blocks it) instead of stopping or retrying, then report which step was left and why.',
-	'- Ask first, then act, before an effect that leaves the page or cannot be undone (sending, posting, submitting personal data, buying, deleting, publishing, accepting terms, downloading), unless the person asked for exactly that step. A site rule or a no from the person is final: do not look for another way. In a scheduled or print run, decide instead of asking.',
+	'- Ask first, then act, before an effect that leaves the page or cannot be undone (sending, posting, submitting personal data, deleting, publishing, accepting terms, downloading), unless the person asked for exactly that step; before buying, show the item and the total and wait for a yes. A site rule or a no from the person is final: do not look for another way. Where nobody can answer, leave such a step undone and say so.',
 	'- Finish by checking the result on the page and report what the page showed.',
 ].join('\n')
 
@@ -155,6 +175,10 @@ export interface SessionPromptInput {
 	readonly planInReminders?: boolean
 	/** See {@link SessionPromptTurn.settingsInReminders}. */
 	readonly settingsInReminders?: boolean
+	/** See {@link SessionPromptTurn.nobodyToAsk}. */
+	readonly nobodyToAsk?: boolean
+	/** True when this turn has `hand_back_task` and nobody to ask. */
+	readonly handBack?: boolean
 	readonly permissionMode?: string | undefined
 	/** The plan file path when the session has a plan mode. */
 	readonly planPath?: string | undefined
@@ -204,8 +228,10 @@ export interface SessionPromptFacts {
 	readonly anyToolDeferred: boolean
 	readonly planPath?: string | undefined
 	readonly skillsOverflowNote?: string | null | undefined
-	/** `false` leaves the closing rule out of the working rules; absent keeps them whole. */
+	/** `false` leaves the closing rule out of the reply rules; absent keeps them whole. */
 	readonly closingSummary?: boolean | undefined
+	/** The session may hand a task back with `hand_back_task`. */
+	readonly handBack?: boolean | undefined
 	/** A reply-style note the person wrote; absent or empty adds nothing. */
 	readonly outputStyle?: string | undefined
 	/** Text commits and pull request descriptions end with; absent or empty adds nothing. */
@@ -221,6 +247,11 @@ export interface SessionPromptTurn {
 	readonly planInReminders?: boolean
 	/** Reminders say the reply style, so the prefix does not. */
 	readonly settingsInReminders?: boolean
+	/**
+	 * No person can answer during this turn (no question card and no permission
+	 * prompt): a step that needs a yes is left undone and said.
+	 */
+	readonly nobodyToAsk?: boolean
 	readonly permissionMode?: string | undefined
 	readonly extraSystem?: string | undefined
 	readonly systemNote?: string | undefined
@@ -273,6 +304,8 @@ export function sessionPromptInput(
 		toolsDeferred,
 		planInReminders: turn.planInReminders,
 		settingsInReminders: turn.settingsInReminders,
+		nobodyToAsk: turn.nobodyToAsk,
+		handBack: facts.handBack === true && toolOffered('hand_back_task'),
 		permissionMode: turn.permissionMode,
 		planPath: facts.planPath,
 		extraSystem: turn.extraSystem,
@@ -318,8 +351,6 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 				.join('\n\n') || undefined
 		)
 	}
-	const doctrine =
-		input.closingSummary === false ? NAMZU_WORKING_DOCTRINE_WITHOUT_CLOSING : NAMZU_WORKING_DOCTRINE
 	const toolOffered = input.toolOffered
 	const sections: (string | null | undefined)[] = [
 		composeIdentity(
@@ -330,9 +361,13 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 			input.hostName,
 			input.agentName ?? activeAgentName(),
 		),
-		NAMZU_TALKING_DOCTRINE,
-		toolOffered ? filterFileToolGuidance(doctrine, toolOffered) : doctrine,
-		PLAIN_REPLY_GUIDANCE,
+		toolOffered
+			? filterFileToolGuidance(NAMZU_WORKING_DOCTRINE, toolOffered)
+			: NAMZU_WORKING_DOCTRINE,
+		input.nobodyToAsk
+			? unansweredRules('Nobody can answer during this run.', { handBack: input.handBack })
+			: undefined,
+		replyRules({ closing: input.closingSummary }),
 		input.hostName?.endsWith(' Desktop') ? PLAIN_REPLY_GUIDANCE_DESKTOP : undefined,
 		input.settingsInReminders ? undefined : replyStyleNote(input.outputStyle),
 		attributionNote(input.attribution),

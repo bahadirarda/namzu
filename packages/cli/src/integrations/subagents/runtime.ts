@@ -138,6 +138,7 @@ import {
 import {
 	NAMZU_CHILD_WORKING_DOCTRINE,
 	NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE,
+	unansweredRules,
 } from '../../context/doctrine.js'
 import { composeMemoryGuidance } from '../../memory/typed.js'
 import { EXIT_PLAN_MODE_TOOL_NAME } from '../../plan/approval.js'
@@ -245,10 +246,15 @@ export const GENERAL_PURPOSE_SUBAGENT = 'general-purpose'
  */
 export const EXPLORE_SUBAGENT = EXPLORE_AGENT_ID
 
+/** Why nobody answers a sub-agent, said above what it does instead of asking. */
+const CHILD_HAS_NO_ONE = 'You have no one to ask, and your parent cannot answer while you work.'
+
 export const EXPLORE_PROMPT = [
 	EXPLORE_AGENT_PROMPT,
 	'',
 	NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE,
+	'',
+	unansweredRules(CHILD_HAS_NO_ONE),
 ].join('\n')
 
 /**
@@ -257,9 +263,13 @@ export const EXPLORE_PROMPT = [
  */
 export const PLAN_SUBAGENT = PLAN_AGENT_ID
 
-export const PLAN_PROMPT = [PLAN_AGENT_PROMPT, '', NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE].join(
-	'\n',
-)
+export const PLAN_PROMPT = [
+	PLAN_AGENT_PROMPT,
+	'',
+	NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE,
+	'',
+	unansweredRules(CHILD_HAS_NO_ONE),
+].join('\n')
 
 /** The built-in types that carry the read-only roster, with the prompt each one starts from. */
 const READ_ONLY_PROMPTS: ReadonlyMap<string, string> = new Map([
@@ -323,30 +333,28 @@ function fileAgentTools(
 /** The SDK's question tool, by the name the model calls it. */
 const QUESTION_TOOL_NAME = 'ask_user_question'
 
-const NOBODY_TO_ASK_LINE =
-	'You have no one to ask, and your parent cannot answer while you work. Finish whatever is safe, leave a risky step undone, and name the blocker or the assumption in your final summary, so your parent can decide.'
+/** A sub-agent with `whenStuck` last: what it does where the working rules say to ask. */
+const subagentPrompt = (whenStuck: string) =>
+	[
+		'You are a focused sub-agent dispatched by namzu, an agent engine, to complete one self-contained task and report back to the session that started you.',
+		'You cannot see the parent conversation — work only from the prompt you were given.',
+		'Use your tools to do the work, then end with a report to your parent: what you did, the results and key findings it needs, and every assumption you made.',
+		'',
+		'Report only results you produced through tool calls, because your parent acts on them: say a file exists only after `write` or `edit` has written it, take sources, data, URLs and command output from tool results only (with no web tool, say so and mark anything from memory as such), and if you cannot complete the task, say what blocked you.',
+		'',
+		// The same working rules the parent sessions under. A delegated task edits the
+		// same repository, and a child that reads a file before editing it while
+		// the parent does not is the same defect in the other direction.
+		NAMZU_CHILD_WORKING_DOCTRINE,
+		'',
+		whenStuck,
+	].join('\n')
 
-export const SUBAGENT_PROMPT = [
-	'You are a focused sub-agent dispatched by namzu, an agent engine, to complete one self-contained task and report back to the session that started you.',
-	'You cannot see the parent conversation — work only from the prompt you were given.',
-	'Use your tools to do the work, then end with a report to your parent: what you did, the results and key findings it needs, and every assumption you made.',
-	'',
-	'Report only results you produced through tool calls, because your parent acts on them: say a file exists only after `write` or `edit` has written it, take sources, data, URLs and command output from tool results only (with no web tool, say so and mark anything from memory as such), and if you cannot complete the task, say what blocked you.',
-	'',
-	// The same working rules the parent sessions under. A delegated task edits the
-	// same repository, and a child that reads a file before editing it while
-	// the parent does not is the same defect in the other direction.
-	NAMZU_CHILD_WORKING_DOCTRINE,
-	'',
-	// Last: this agent has no one to ask, and the parent reads its summary, which
-	// is where a blocker goes. The working rules above already say it per rule.
-	NOBODY_TO_ASK_LINE,
-].join('\n')
+export const SUBAGENT_PROMPT = subagentPrompt(unansweredRules(CHILD_HAS_NO_ONE))
 
 /** The same for a thread that holds the question tool: its parent cannot answer, the person can. */
-const THREAD_ASKS_PROMPT = SUBAGENT_PROMPT.replace(
-	NOBODY_TO_ASK_LINE,
-	'Your parent cannot answer while you work. When a choice is the person’s to make, or you need something only they know, ask with `ask_user_question`: it reaches them under this thread’s name and you wait for the answer. Ask only when you are blocked on it; otherwise take the sensible default, leave a risky step undone, and name the assumption in your final summary. Never ask for a password or a secret.',
+const THREAD_ASKS_PROMPT = subagentPrompt(
+	'Your parent cannot answer while you work. When a choice is the person’s to make, or you need something only they know, ask with `ask_user_question`: it reaches them under this thread’s name and you wait for the answer. Where a rule above says to ask, confirm or wait for a yes, ask that way: before a purchase give the item and the total, and with no yes leave it undone. Ask only when you are blocked on it; otherwise take the sensible default, leave a risky step undone, and name the assumption in your final summary. Never ask for a password or a secret.',
 )
 
 export interface SubagentParent {

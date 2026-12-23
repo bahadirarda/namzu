@@ -877,6 +877,8 @@ async function fireRun(
 		},
 		// One turn, then the session closes: a monitor would be killed unreported.
 		monitorTool: false,
+		// Also where a resumed turn is handed a function that declines what nobody answered.
+		nobodyToAsk: true,
 		stateRoot: paths.home,
 		conversationSessions: sessions,
 		scope: {

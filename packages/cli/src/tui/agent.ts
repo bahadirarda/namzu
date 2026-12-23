@@ -3661,6 +3661,13 @@ export interface AgentSessionOptions {
 	 */
 	readonly questions?: boolean
 	/**
+	 * No person answers any turn of this session, even one handed a function
+	 * that answers reviews (a scheduled run declining what nobody answered).
+	 * Without it, a session with no question card reads a turn that has no
+	 * permission prompt the same way.
+	 */
+	readonly nobodyToAsk?: boolean
+	/**
 	 * Ask the model for one sentence after a long quiet stretch (see
 	 * `QuietStretch`). Set only on a surface where a person watches live; absent
 	 * for a sub-agent, a scheduled run, a Pal and any non-interactive run.
@@ -7757,6 +7764,9 @@ export async function createAgentSession(
 	// A `!` line only exists where a person types at the session, which is where
 	// `askUser` is on; a headless run is never told of a prefix it cannot be given.
 	const shellEscapeGuidance = options.askUser ? SHELL_ESCAPE_GUIDANCE : undefined
+	// Whether a turn has anybody to say yes: a question card, else its permission prompt.
+	const nobodyToAsk = (onPermission: PermissionFn | undefined): boolean =>
+		options.nobodyToAsk === true || !(options.askUser || options.questions || onPermission)
 	// The ask rule is written only where a host that asked for the question card also
 	// mounted the tool it names; the terminal keeps the prompt it has.
 	const questionGuidance =
@@ -8406,6 +8416,7 @@ export async function createAgentSession(
 						mountedTools: toolsHeld(sessionToolsets),
 						anyToolDeferred: anyDeferred(sessionToolsets),
 						closingSummary: options.closingSummary,
+						handBack: options.handBack,
 						outputStyle: options.outputStyle,
 						attribution: options.attribution,
 						planPath: resumePlanPath,
@@ -8414,6 +8425,7 @@ export async function createAgentSession(
 					{
 						planInReminders: true,
 						settingsInReminders: true,
+						nobodyToAsk: nobodyToAsk(onPermission),
 						extraSystem,
 						...(([systemNote, ...skillHooksNotAttached].filter(Boolean).join('\n') || undefined) !==
 						undefined
@@ -10557,6 +10569,7 @@ export async function createAgentSession(
 									mountedTools: toolsHeld(runToolsets),
 									anyToolDeferred: anyDeferred(runToolsets),
 									closingSummary: options.closingSummary,
+									handBack: options.handBack,
 									outputStyle: options.outputStyle,
 									attribution: options.attribution,
 									planPath,
@@ -10566,6 +10579,7 @@ export async function createAgentSession(
 								{
 									planInReminders: true,
 									settingsInReminders: true,
+									nobodyToAsk: nobodyToAsk(opts?.onPermission),
 									permissionMode: opts?.permissionMode,
 									extraSystem: opts?.extraSystem,
 									systemNote: opts?.systemNote,
