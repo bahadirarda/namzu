@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
 	ScreenClickResult,
+	ScreenDenied,
 	ScreenInput,
 	ScreenInputNotice,
 	ScreenInspection,
@@ -71,6 +72,8 @@ const panel: ControlBarApi = {
 				screenAccessAction: (action: 'settings' | 'reveal' | 'drag') =>
 					call<void>('screen-access-action', action),
 				screenVoicePrepare: () => call<void>('screen-voice-prepare'),
+				screenDenied: () => call<ScreenDenied>('screen-denied'),
+				onScreenDeniedListed: (listener) => listen('control-bar:screen-denied-listed', listener),
 				onScreenInspect: (listener) =>
 					listen<ScreenInspection>('control-bar:screen-inspect', listener),
 				onScreenClickResult: (listener) =>

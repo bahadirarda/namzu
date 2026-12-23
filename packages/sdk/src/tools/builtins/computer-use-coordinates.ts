@@ -18,6 +18,12 @@ export interface ScreenshotFrame {
 	readonly imageHeight: number
 	/** Physical size and virtual-desktop origin of what the image shows. */
 	readonly display: DisplayInfo
+	/** Pixel size of the capture the image was made from. */
+	readonly source?: { readonly width: number; readonly height: number }
+	/** Which display this shows and what the others are called, where there is more than one. */
+	readonly displayNote?: string
+	/** Parts of this picture of the display are painted out. */
+	readonly hiddenAreas?: true
 	/** Present only for an explicit capture of one window. */
 	readonly window?: Omit<WindowScreenshotResult, 'data'> & { readonly data?: Buffer }
 }
@@ -44,7 +50,12 @@ export class ScreenshotFrames {
 		}
 	}
 
-	record(image: { width: number; height: number }, display: DisplayInfo): ScreenshotFrame {
+	record(
+		image: { width: number; height: number },
+		display: DisplayInfo,
+		hidden = false,
+		more: Pick<ScreenshotFrame, 'source' | 'displayNote'> = {},
+	): ScreenshotFrame {
 		this.discardOldWindowPixels()
 		this.counter += 1
 		const frame: ScreenshotFrame = {
@@ -52,6 +63,8 @@ export class ScreenshotFrames {
 			imageWidth: image.width,
 			imageHeight: image.height,
 			display,
+			...(hidden ? { hiddenAreas: true as const } : {}),
+			...more,
 		}
 		this.frames.set(frame.id, frame)
 		this.newest = frame

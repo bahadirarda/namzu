@@ -10,6 +10,7 @@ import type {
 	DisplayInfo,
 	FocusWindowResult,
 	Point,
+	ScreenArea,
 	ScreenshotResult,
 	UiActResult,
 	UiElementAction,
@@ -348,8 +349,12 @@ export class DarwinAdapter implements Adapter {
 	private geometry: Promise<MainDisplay> | undefined
 	/** Captured pixels per point on the main display, from the latest capture. */
 	private pixelsPerPoint: number | undefined
+	/** The pixel size of the latest picture of the main display. */
+	private pictured: Size | undefined
 
 	private readonly ax: MacAxSurface | undefined
+	/** The helper, which alone knows where each display is. */
+	private displayHost: MacA11yHandle['host'] | undefined
 	readonly backend: string
 	readonly fallbackReason: string | undefined
 
@@ -359,7 +364,6 @@ export class DarwinAdapter implements Adapter {
 		note?: string,
 		private readonly onPointer?: (point: MacPointer) => void,
 		private readonly verifyPointerOwner = false,
-		private readonly liveAx?: MacA11yHandle,
 	) {
 		this.hasCliclick = probeResult.hasCliclick
 		this.ax = ax
@@ -368,6 +372,7 @@ export class DarwinAdapter implements Adapter {
 		this.capabilities = Object.freeze({
 			...(ax
 				? {
+						displays: true,
 						windows: true,
 						windowCapture: true,
 						windowScroll: true,
@@ -495,8 +500,8 @@ export class DarwinAdapter implements Adapter {
 			note,
 			options.onPointer,
 			options.verifyPointerOwner,
-			options.verifyPointerOwner && surface ? options.ax : undefined,
 		)
+		if (surface) adapter.displayHost = options.ax?.host
 		if (surface && !options.scale) surface.bindScale(() => adapter.scale())
 		return adapter
 	}
@@ -511,6 +516,10 @@ export class DarwinAdapter implements Adapter {
 
 	async listWindows(): Promise<readonly WindowInfo[]> {
 		return this.requireAx().listWindows()
+	}
+
+	async listScreenAreas(): Promise<readonly ScreenArea[]> {
+		return this.requireAx().listScreenAreas()
 	}
 
 	async focusWindow(id: string): Promise<FocusWindowResult> {
@@ -577,8 +586,10 @@ export class DarwinAdapter implements Adapter {
 
 	/** The main display in physical pixels (the capture's), with pixels per point. */
 	async getDisplayGeometry(): Promise<DisplayGeometry> {
-		const { logical } = await this.readGeometry()
-		const scaleFactor = await this.scale()
+		const now = await this.mainNow()
+		const main = now ?? (await this.readGeometry())
+		const { logical } = main
+		const scaleFactor = now?.scaleFactor ?? this.pixelsPerPoint ?? main.scaleFactor
 		return {
 			width: Math.round(logical.width * scaleFactor),
 			height: Math.round(logical.height * scaleFactor),
@@ -586,10 +597,53 @@ export class DarwinAdapter implements Adapter {
 		}
 	}
 
-	/** The main display in pixels and in points, read once; a failed read is retried next time. */
+	/**
+	 * Every display on the primary one's pixel grid, which is the grid window bounds are on: the
+	 * global space is in points, and displays of different densities only share it at one scale.
+	 */
+	async listDisplays(): Promise<readonly DisplayInfo[]> {
+		const listed = (await this.displayHost?.listDisplays()) ?? []
+		const scale = listed.find((display) => display.primary)?.scale
+		if (!scale) throw new Error('DarwinAdapter: the helper lists no primary display')
+		this.pixelsPerPoint = scale
+		return listed.map((display) => ({
+			id: display.primary ? MAIN_DISPLAY : display.id,
+			...display.bounds,
+			scaleFactor: scale,
+			primary: display.primary,
+			...(display.name ? { name: display.name } : {}),
+		}))
+	}
+
+	private async displayNamed(id: string): Promise<DisplayInfo> {
+		const found = (await this.listDisplays()).find((display) => display.id === id)
+		if (!found)
+			throw new Error('That display is not connected any more. Take a new screenshot first.')
+		return found
+	}
+
+	/** Where the display an action names starts on the grid; the primary one starts at (0, 0). */
+	private async originOf(id: string | undefined): Promise<Point> {
+		return id === undefined || id === MAIN_DISPLAY ? { x: 0, y: 0 } : this.displayNamed(id)
+	}
+
+	/**
+	 * The main display as the helper has it, or undefined without one. The helper is told of every
+	 * change, so nothing is asked and nothing is kept here.
+	 */
+	private async mainNow(): Promise<MainDisplay | undefined> {
+		return this.displayHost
+			? primaryBackingDisplay(this.displayHost).catch(() => undefined)
+			: undefined
+	}
+
+	/**
+	 * The main display as the system reports it, for where the helper does not answer. The report is
+	 * slow, so it is kept until a picture does not fit it; a failed read is retried next time.
+	 */
 	private readGeometry(): Promise<MainDisplay> {
 		if (!this.geometry) {
-			this.geometry = readMainDisplay(this.liveAx).catch((error: unknown) => {
+			this.geometry = readMainDisplay().catch((error: unknown) => {
 				this.geometry = undefined
 				throw error
 			})
@@ -598,8 +652,8 @@ export class DarwinAdapter implements Adapter {
 	}
 
 	private async scale(): Promise<number> {
-		if (this.pixelsPerPoint !== undefined) return this.pixelsPerPoint
-		return (await this.readGeometry()).scaleFactor
+		const now = await this.mainNow()
+		return now?.scaleFactor ?? this.pixelsPerPoint ?? (await this.readGeometry()).scaleFactor
 	}
 
 	private async toPoints(pixels: Point): Promise<Point> {
@@ -625,16 +679,21 @@ export class DarwinAdapter implements Adapter {
 				'display pointer actions require a verified window target',
 			)
 		}
+		if (action.type === 'screenshot')
+			return { type: 'screenshot', result: await this.screenshot(action.display) }
+		// Points arrive on one display and leave on the desktop.
+		const origin = await this.originOf('display' in action ? action.display : undefined)
+		const placed = (point: Point): Point => ({ x: point.x + origin.x, y: point.y + origin.y })
 		switch (action.type) {
-			case 'screenshot':
-				return { type: 'screenshot', result: await this.screenshot() }
-			case 'cursor_position':
-				return { type: 'cursor_position', point: await this.toPixels(await this.cursorPosition()) }
+			case 'cursor_position': {
+				const at = await this.toPixels(await this.cursorPosition())
+				return { type: 'cursor_position', point: { x: at.x - origin.x, y: at.y - origin.y } }
+			}
 			case 'mouse_move':
-				await this.mouseMove(action.to)
+				await this.mouseMove(placed(action.to))
 				return { type: 'ok' }
 			case 'mouse_click':
-				await this.mouseClick(action.at, action.button)
+				await this.mouseClick(placed(action.at), action.button)
 				return { type: 'ok' }
 			case 'mouse_drag':
 				if (action.button !== 'left')
@@ -643,7 +702,7 @@ export class DarwinAdapter implements Adapter {
 						'mouse',
 						'macOS drag supports only the left button',
 					)
-				await this.mouseDrag(action.from, action.to)
+				await this.mouseDrag(placed(action.from), placed(action.to))
 				return { type: 'ok' }
 			case 'scroll':
 				// A wheel step for no window goes out system-wide, at the person's pointer's expense.
@@ -656,7 +715,7 @@ export class DarwinAdapter implements Adapter {
 						detail: 'Capture the window first and scroll inside it. Nothing was scrolled.',
 					}
 				if (this.ax) {
-					await this.ax.scrollAt(action.at, action.direction, action.amount)
+					await this.ax.scrollAt(placed(action.at), action.direction, action.amount)
 					return { type: 'ok' }
 				}
 				throw new ActionCapabilityError(
@@ -677,23 +736,44 @@ export class DarwinAdapter implements Adapter {
 
 	// --- screenshot ---------------------------------------------------------
 
-	private async screenshot(): Promise<ScreenshotResult> {
+	private async screenshot(id?: string): Promise<ScreenshotResult> {
+		const other = id === undefined || id === MAIN_DISPLAY ? undefined : await this.displayNamed(id)
 		const tmpPath = join(tmpdir(), `namzu-cu-${randomUUID()}.png`)
 		let data: Buffer
 		try {
-			// `-m`: the main display only, the one every input tool here addresses.
-			await run('screencapture', ['-t', 'png', '-x', '-m', tmpPath])
+			// `-m` is the main display; another one is named by its rectangle, in points.
+			const which = other
+				? [
+						'-R',
+						[other.x, other.y, other.width, other.height]
+							.map((value) => Math.round(value / other.scaleFactor))
+							.join(','),
+					]
+				: ['-m']
+			await run('screencapture', ['-t', 'png', '-x', ...which, tmpPath])
 			data = await readFile(tmpPath)
 		} finally {
 			await unlink(tmpPath).catch(() => undefined)
 		}
 		const dims = decodePngDims(data)
-		const main = await this.readGeometry().catch(() => undefined)
+		if (other) return { data, mimeType: 'image/png', ...dims, display: other }
+		const helper = await this.mainNow()
+		let main = helper ?? (await this.readGeometry().catch(() => undefined))
+		// A picture of another size than the last one, or than the helper's display: macOS changed it
+		// without a word to us, so it is read again and the picture and the input after it agree. The
+		// report's own size is not compared: a scaled resolution is pictured at another one.
+		const expected = this.pictured ?? helper?.physical
+		this.pictured = dims
+		if (expected && (dims.width !== expected.width || dims.height !== expected.height)) {
+			this.geometry = undefined
+			this.displayHost?.forgetDisplays?.()
+			main = (await this.mainNow()) ?? (await this.readGeometry().catch(() => undefined))
+		}
 		const ratio = main && main.logical.width > 0 ? dims.width / main.logical.width : 1
 		const scaleFactor = Number.isFinite(ratio) && ratio > 0 ? ratio : 1
-		if (main) this.pixelsPerPoint = scaleFactor
+		this.pixelsPerPoint = main ? scaleFactor : undefined
 		const display: DisplayInfo = {
-			id: 'main',
+			id: MAIN_DISPLAY,
 			x: 0,
 			y: 0,
 			width: dims.width,
@@ -717,7 +797,7 @@ export class DarwinAdapter implements Adapter {
 		}
 		const result = await run('cliclick', ['p'])
 		// cliclick p emits "x,y"
-		const [xStr, yStr] = result.stdout.toString('utf8').trim().split(',')
+		const [xStr, yStr] = result.stdout.toString('utf8').trim().replaceAll('=', '').split(',')
 		const x = Number(xStr)
 		const y = Number(yStr)
 		if (!Number.isFinite(x) || !Number.isFinite(y)) {
@@ -736,7 +816,7 @@ export class DarwinAdapter implements Adapter {
 	private async mouseMove(pixels: Point) {
 		if (this.hasCliclick) {
 			const to = await this.toPoints(pixels)
-			await act('cliclick', [`m:${to.x},${to.y}`])
+			await act('cliclick', [`m:${cliclickPoint(to)}`])
 			reportPointer(this.onPointer, 'move', to)
 			return
 		}
@@ -764,7 +844,7 @@ export class DarwinAdapter implements Adapter {
 		const at = await this.toPoints(pixels)
 		if (this.hasCliclick) {
 			const prefix = button === 'right' ? 'rc' : 'c'
-			await act('cliclick', [`${prefix}:${at.x},${at.y}`])
+			await act('cliclick', [`${prefix}:${cliclickPoint(at)}`])
 		} else {
 			const script = `tell application "System Events" to click at {${at.x}, ${at.y}}`
 			await act('osascript', ['-e', script])
@@ -782,7 +862,7 @@ export class DarwinAdapter implements Adapter {
 		}
 		const from = await this.toPoints(fromPixels)
 		const to = await this.toPoints(toPixels)
-		await act('cliclick', [`dd:${from.x},${from.y}`, `du:${to.x},${to.y}`])
+		await act('cliclick', [`dd:${cliclickPoint(from)}`, `du:${cliclickPoint(to)}`])
 		reportPointer(this.onPointer, 'drag', to)
 	}
 
@@ -829,6 +909,14 @@ interface Size {
 	readonly height: number
 }
 
+/** The id of the main display here, in captures and in the list. */
+const MAIN_DISPLAY = 'main'
+
+/** A point as `cliclick` reads it: a bare minus would mean "that far from where the pointer is". */
+function cliclickPoint({ x, y }: Point): string {
+	return [x, y].map((value) => (value < 0 ? `=${value}` : `${value}`)).join(',')
+}
+
 /** The main display in pixels and points, with the corresponding scale. */
 interface MainDisplay {
 	readonly physical: Size
@@ -838,8 +926,10 @@ interface MainDisplay {
 
 /** The helper uses primary backing pixels for all AX bounds. A second
  * display's own scale must never enter that conversion. */
-async function primaryBackingDisplay(ax: MacA11yHandle): Promise<MainDisplay | undefined> {
-	const primary = (await ax.host.listDisplays()).filter((d) => d.primary)
+async function primaryBackingDisplay(
+	host: MacA11yHandle['host'],
+): Promise<MainDisplay | undefined> {
+	const primary = (await host.listDisplays()).filter((d) => d.primary)
 	if (primary.length !== 1 || !primary[0]) return
 	const { scale, bounds } = primary[0]
 	const { width, height } = bounds
@@ -858,21 +948,21 @@ async function primaryBackingDisplay(ax: MacA11yHandle): Promise<MainDisplay | u
 	}
 }
 
-async function readMainDisplay(liveAx?: MacA11yHandle): Promise<MainDisplay> {
-	if (liveAx) {
-		const display = await primaryBackingDisplay(liveAx).catch(() => undefined)
-		if (display) return display
-	}
+async function readMainDisplay(): Promise<MainDisplay> {
 	const result = await runCommandOrThrow('system_profiler', ['-json', 'SPDisplaysDataType'])
 	const parsed = JSON.parse(result.stdout.toString('utf8')) as {
 		SPDisplaysDataType?: readonly {
 			spdisplays_ndrvs?: readonly {
 				_spdisplays_resolution?: string
 				_spdisplays_pixels?: string
+				spdisplays_main?: string
 			}[]
 		}[]
 	}
-	const primary = parsed.SPDisplaysDataType?.[0]?.spdisplays_ndrvs?.[0]
+	// The main display need not be the first one, nor on the first graphics processor.
+	const displays = parsed.SPDisplaysDataType?.flatMap((card) => card.spdisplays_ndrvs ?? []) ?? []
+	const primary =
+		displays.find((display) => display.spdisplays_main === 'spdisplays_yes') ?? displays[0]
 	if (!primary) {
 		throw new Error('DarwinAdapter: could not parse display geometry from system_profiler')
 	}

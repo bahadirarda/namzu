@@ -1834,6 +1834,23 @@ export function liveInputRefused(
 	})
 }
 
+/**
+ * `allowed`, read once for the names of one target: a host asks about each of them in one go, and
+ * the foreground setting behind it is read from the settings files.
+ */
+function oncePerTarget(allowed: () => boolean): () => boolean {
+	let held: boolean | undefined
+	return () => {
+		if (held === undefined) {
+			held = allowed()
+			queueMicrotask(() => {
+				held = undefined
+			})
+		}
+		return held
+	}
+}
+
 export type LiveSessionInput = LiveInput extends infer T
 	? T extends LiveInput
 		? Omit<T, 'refuseApp' | 'mayHoldTerminal'>
@@ -9522,10 +9539,11 @@ export async function createAgentSession(
 							deniedApps: deniedApps(),
 							browserWindows: options.readBrowserWindows?.() ?? options.browserWindows ?? 'ask',
 						}
+						const mayTake = oncePerTarget(allowed)
 						return host.liveInput(
 							{
 								...input,
-								refuseApp: (app) => !allowed() || liveInputRefused(input, app, rules),
+								refuseApp: (app) => !mayTake() || liveInputRefused(input, app, rules),
 								...(input.kind === 'key' ||
 								input.kind === 'text' ||
 								(input.kind === 'hold' && 'key' in input)
@@ -10052,6 +10070,7 @@ export async function createAgentSession(
 													const host = computerUseHost
 													if (!host || !allowsActivation()) return { status: 'window' }
 													const denied = deniedApps()
+													const mayPress = oncePerTarget(allowsActivation)
 													return host.pressLiveSurface(
 														{
 															x,
@@ -10060,8 +10079,7 @@ export async function createAgentSession(
 															expiresAt,
 															// This process and the desktop that shows the session.
 															exclude: [process.pid, process.ppid],
-															refuseApp: (app) =>
-																!allowsActivation() || !liveWheelAllowed(app, denied),
+															refuseApp: (app) => !mayPress() || !liveWheelAllowed(app, denied),
 															...(point.claimPress ? { claim: point.claimPress } : {}),
 														},
 														stop ? AbortSignal.any([signal, stop]) : signal,

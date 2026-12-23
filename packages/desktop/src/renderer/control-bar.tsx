@@ -542,6 +542,20 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	// A live session also works with no task running: its name for the work shows all the same.
 	const liveWork = state?.title ? [state.title, stopHint].filter(Boolean).join(' · ') : undefined
 	const shown = activity === 'screenStalled' && !longGap ? undefined : activity
+	// Nothing of the screen goes out while an application on the Denied apps list is showing.
+	const hidden = voice.hidden ?? question.hidden
+	const hiddenStatus = hidden
+		? hidden.app
+			? `Screen hidden: ${hidden.app}`
+			: 'Screen hidden'
+		: undefined
+	const hiddenNote = hidden
+		? hidden.app
+			? `Your screen is not sent while ${hidden.app} is showing. Close, hide or minimise it.`
+			: hidden.still
+				? 'Your screen is sent again as soon as something on it changes. Move the pointer.'
+				: 'Your screen is not sent: Namzu cannot read your Denied apps or which apps are showing. Stop sharing and try again.'
+		: undefined
 	const liveStatus =
 		shown === 'stalled' || shown === 'screenStalled'
 			? activityStatus[shown]
@@ -550,44 +564,48 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		? `${reconnectStatus}… Esc to stop`
 		: checking
 			? 'Checking safety…'
-			: asking
-				? 'Working…'
-				: state?.approval
-					? 'Waiting for permission'
-					: busy
-						? work
-						: sending && !liveTyping
-							? 'Sending…'
-							: paused
-								? pausedLabel
-								: continuous && voice.phase === 'listening'
-									? voice.sharingScreen
-										? liveStatus
-										: 'Listening'
-									: voice.phase === 'starting' && voice.sharingScreen
-										? 'Starting voice…'
-										: voiceStatus[voice.phase]
+			: state?.approval && !asking
+				? 'Waiting for permission'
+				: hiddenStatus && !paused
+					? hiddenStatus
+					: asking
+						? 'Working…'
+						: busy
+							? work
+							: sending && !liveTyping
+								? 'Sending…'
+								: paused
+									? pausedLabel
+									: continuous && voice.phase === 'listening'
+										? voice.sharingScreen
+											? liveStatus
+											: 'Listening'
+										: voice.phase === 'starting' && voice.sharingScreen
+											? 'Starting voice…'
+											: voiceStatus[voice.phase]
 	// Keep the same native editor focused while the label occupies its space.
 	// Typing a correction replaces the label without intercepting keys or IME.
 	const notch = state?.notch
 	const showStatus = !!status && (!draft || !canType)
 	const notchMeter = !!notch && showStatus && listening && status === 'Listening'
 	const detail = busy && preparing && !state?.approval ? step : status
-	const statusTitle = busy && state?.app ? `${state.app} · ${detail}` : detail
-	const sharing = question.phase
-		? question.phase === 'starting'
-			? 'Starting display sharing with ChatGPT…'
-			: 'Sharing your entire display with ChatGPT'
-		: voice.sharingScreen
-			? // Only while the next attempt is waited for: an attempt sends again before it is over.
-				reconnect
-				? 'Display and microphone stay on. Nothing is sent until voice reconnects.'
-				: voice.phase === 'starting'
-					? 'Starting display and microphone sharing with ChatGPT…'
-					: paused
-						? `Sharing your entire display with ChatGPT. ${pausedLabel}.`
-						: 'Sharing your entire display and microphone with ChatGPT'
-			: undefined
+	const statusTitle = hiddenNote ?? (busy && state?.app ? `${state.app} · ${detail}` : detail)
+	const sharing = hiddenNote
+		? hiddenNote
+		: question.phase
+			? question.phase === 'starting'
+				? 'Starting display sharing with ChatGPT…'
+				: 'Sharing your entire display with ChatGPT'
+			: voice.sharingScreen
+				? // Only while the next attempt is waited for: an attempt sends again before it is over.
+					reconnect
+					? 'Display and microphone stay on. Nothing is sent until voice reconnects.'
+					: voice.phase === 'starting'
+						? 'Starting display and microphone sharing with ChatGPT…'
+						: paused
+							? `Sharing your entire display with ChatGPT. ${pausedLabel}.`
+							: 'Sharing your entire display and microphone with ChatGPT'
+				: undefined
 	const mic = voice.sharingScreen
 		? 'Mute microphone and stop screen sharing'
 		: continuous
@@ -662,19 +680,21 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			: 'Reconnecting…'
 		: checking
 			? 'Checking…'
-			: working
-				? 'Working…'
-				: status === 'Voice paused'
-					? 'Paused'
-					: status === 'Waiting for the microphone'
-						? 'Mic waiting'
-						: status === 'Starting voice…' || status === voiceStatus.starting
-							? 'Starting…'
-							: status === activityStatus.screenStalled
-								? 'Screen delayed'
-								: status === activityStatus.stalled
-									? 'Restart voice'
-									: status
+			: hiddenStatus && status === hiddenStatus
+				? 'Screen hidden'
+				: working
+					? 'Working…'
+					: status === 'Voice paused'
+						? 'Paused'
+						: status === 'Waiting for the microphone'
+							? 'Mic waiting'
+							: status === 'Starting voice…' || status === voiceStatus.starting
+								? 'Starting…'
+								: status === activityStatus.screenStalled
+									? 'Screen delayed'
+									: status === activityStatus.stalled
+										? 'Restart voice'
+										: status
 	const notchStyle = notch
 		? ({
 				'--notch-width': `${notch.width}px`,

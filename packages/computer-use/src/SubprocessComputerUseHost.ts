@@ -7,8 +7,10 @@ import type {
 	ComputerUseSettleRequest,
 	ComputerUseSettleResult,
 	DisplayGeometry,
+	DisplayInfo,
 	FocusWindowResult,
 	Rect,
+	ScreenArea,
 	ScreenshotResult,
 	UiActResult,
 	UiElementAction,
@@ -335,6 +337,11 @@ interface LiveMemory {
 	search?: { readonly pid: number; readonly windowId: string } | undefined
 }
 
+/** Every name an application is known by. A rule about any of them applies. */
+function appNames({ app, bundle }: { readonly app: string; readonly bundle?: string }): string[] {
+	return bundle ? [app, bundle] : [app]
+}
+
 /**
  * Subprocess-backed ComputerUseHost. Delegates platform-specific work to
  * adapters that spawn system CLIs (`screencapture`, `osascript`, `xdotool`,
@@ -643,7 +650,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				this.trailRecorder?.screen(
 					action,
 					failed ? undefined : result,
-					result?.type === 'screenshot' ? result.result.data : undefined,
+					// The record keeps no picture that shows an application the person put off limits.
+					result?.type === 'screenshot' &&
+						!(action.type === 'screenshot' && action.record === false)
+						? result.result.data
+						: undefined,
 				),
 			() => this.executeUntrailed(adapter, action, read, signal),
 		)
@@ -729,6 +740,38 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			return timeStage('list_windows', () =>
 				(adapter.listWindows as NonNullable<Adapter['listWindows']>)(),
 			)
+		})
+	}
+
+	/** Offered to the model only when `capabilities.displays` is true. */
+	async listDisplays(signal?: AbortSignal): Promise<readonly DisplayInfo[]> {
+		const adapter = this.requireAdapter()
+		if (!adapter.listDisplays) throw unsupported('listDisplays', this._capabilities.displayServer)
+		// Not a look and not an input: what the displays are called costs no reading of the person's
+		// own use, which every scoped call takes while a turn is watched.
+		signal?.throwIfAborted()
+		return adapter.listDisplays()
+	}
+
+	/** Where every window is now, so that applications can be left out of a picture. */
+	async listScreenAreas(signal?: AbortSignal): Promise<readonly ScreenArea[]> {
+		const adapter = this.requireAdapter()
+		const windows = adapter.listWindows?.bind(adapter)
+		const read =
+			adapter.listScreenAreas?.bind(adapter) ??
+			(windows &&
+				(async () =>
+					(await windows())
+						.filter((window) => !window.minimized)
+						.map(({ app, bundleName, bounds }) => ({
+							app,
+							...(bundleName ? { bundleName } : {}),
+							bounds,
+						}))))
+		if (!read) throw unsupported('listScreenAreas', this._capabilities.displayServer)
+		return this.scoped(signal, async () => {
+			await this.refuseWhenLocked()
+			return timeStage('list_windows', read)
 		})
 	}
 
@@ -980,7 +1023,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				  }
 				| undefined = meant
 				? search && front && front.pid === search.pid && had === search.windowId
-					? { windowId: search.windowId, pid: search.pid, apps: [front.app] }
+					? { windowId: search.windowId, pid: search.pid, apps: appNames(front) }
 					: undefined
 				: clicked &&
 						clicked.actions === seen.actionRevision &&
@@ -997,11 +1040,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						? {
 								windowId: String(front.windowId),
 								pid: front.pid,
-								apps: [front.app],
+								apps: appNames(front),
 								...(seen.keyboard && front !== seen.keyboard ? { take: true } : {}),
 							}
 						: bare && bare.pid > 0
-							? { pid: bare.pid, apps: [bare.app] }
+							? { pid: bare.pid, apps: appNames(bare) }
 							: undefined
 			const terminal = 'mayHoldTerminal' in input ? input.mayHoldTerminal : undefined
 			if (
@@ -1068,7 +1111,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				// that app is asked about, and the shortcut goes out only while it still has the keyboard.
 				const has = keyboardOf(seen) ?? seen.windowless
 				if (!has || has.pid <= 0 || exclude.includes(has.pid)) return refused('owner')
-				if (input.refuseApp?.(has.app) !== false) return refused('app')
+				if (appNames(has).some((app) => input.refuseApp?.(app) !== false)) return refused('app')
 				const windowId = 'windowId' in has ? String(has.windowId) : undefined
 				if (name === 'spotlight') live.search = undefined
 				took(
@@ -1220,7 +1263,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				const [start] = path
 				const target = start && seenAt(start)
 				if (!target || input.exclude.includes(target.processId)) return refused('owner')
-				if (input.refuseApp?.(target.processName) !== false) return refused('app')
+				const names = [target.processName, target.bundleName].filter((name) => name !== undefined)
+				if (names.some((app) => input.refuseApp?.(app) !== false)) return refused('app')
 				// The whole drag stays in that one window, which nothing else covers at any of its points.
 				if (path.some((point) => seenAt(point)?.windowId !== target.windowId))
 					return refused('path')
@@ -1482,7 +1526,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	): Promise<WindowScreenshotResult> {
 		this.authorizedSampleWindow = undefined
 		this.stopWindowSampling()
-		const shot = await this.readWindowCapture(id, signal, true)
+		const shot = await this.readWindowCapture(id, signal, true, options?.record)
 		return options?.marks ? this.withMarks(shot, signal) : shot
 	}
 
@@ -1504,6 +1548,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		id: string,
 		signal: AbortSignal | undefined,
 		explicit: boolean,
+		record: false | undefined,
 	): Promise<WindowScreenshotResult> {
 		const adapter = this.requireAdapter()
 		if (!adapter.captureWindow) throw unsupported('captureWindow', this._capabilities.displayServer)
@@ -1526,7 +1571,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				await this.startWindowSampling(adapter, taken.window, epoch)
 			return taken
 		})
-		this.noteWindowCapture(shot)
+		this.noteWindowCapture(shot, record)
 		return shot
 	}
 
@@ -1535,6 +1580,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		id: string,
 		after: number,
 		signal?: AbortSignal,
+		options?: Pick<WindowCaptureOptions, 'record'>,
 	): Promise<WindowScreenshotResult> {
 		const adapter = this.requireAdapter()
 		const sampling = this.windowSampling
@@ -1559,17 +1605,17 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				return undefined
 			})
 			if (shot) {
-				this.noteWindowCapture(shot)
+				this.noteWindowCapture(shot, options?.record)
 				return shot
 			}
 		}
 		if (sampling && sampling.window.id !== id) this.stopWindowSampling()
-		return this.readWindowCapture(id, signal, false)
+		return this.readWindowCapture(id, signal, false, options?.record)
 	}
 
-	private noteWindowCapture(shot: WindowScreenshotResult): void {
+	private noteWindowCapture(shot: WindowScreenshotResult, record: false | undefined): void {
 		this.trailRecorder?.noteCapture(shot.captureId, shot.window)
-		this.trailRecorder?.capture(shot.window, shot.data)
+		this.trailRecorder?.capture(shot.window, record === false ? undefined : shot.data)
 	}
 
 	private async startWindowSampling(
@@ -1777,14 +1823,18 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	/** Offered to the model only when `capabilities.regionCapture` is true. */
-	async captureRegion(rect: Rect, signal?: AbortSignal): Promise<ScreenshotResult> {
+	async captureRegion(
+		rect: Rect,
+		signal?: AbortSignal,
+		display?: string,
+	): Promise<ScreenshotResult> {
 		const adapter = this.requireAdapter()
 		if (!adapter.captureRegion) throw unsupported('captureRegion', this._capabilities.displayServer)
 		return this.scoped(signal, async () => {
 			await this.refuseWhenLocked()
 			const shot = await this.looked(() =>
 				timeStage('capture_encode', () =>
-					(adapter.captureRegion as NonNullable<Adapter['captureRegion']>)(rect),
+					(adapter.captureRegion as NonNullable<Adapter['captureRegion']>)(rect, display),
 				),
 			)
 			await this.notCapturedLocked()

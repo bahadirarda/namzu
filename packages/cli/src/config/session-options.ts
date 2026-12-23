@@ -454,6 +454,7 @@ export type HostCapabilityOptions = Pick<
 	| 'computerUseSwitch'
 	| 'computerUseUnattended'
 	| 'deniedComputerApps'
+	| 'readDeniedComputerApps'
 	| 'browserWindows'
 	| 'readBrowserWindows'
 	| 'readForegroundPolicy'
@@ -492,15 +493,29 @@ export function computerScreenshotFormat(
  * - Image generation: a host that lives past one turn reads its switch live.
  *
  * `readConfig` is how a long-lived host re-reads its files; absent, the loaded configuration stands.
+ * `readDeniedApps` reads the Denied apps list by itself, for a host whose `readConfig` reads the
+ * files once for each setting: the list is asked for at every action and picture.
  */
 export function capabilityOptionsFromConfig(
 	config: CapabilityConfig,
 	host: HostDescriptor,
 	readConfig?: () => CapabilityConfig,
+	readDeniedApps: () => readonly string[] = () => readConfig?.().computerUse?.deniedApps ?? [],
 ): HostCapabilityOptions {
 	// A Pal drives its own computer, never this one: nothing of the person's settings reaches it.
 	if (host.isPal) return {}
 	const read = readConfig ?? (() => config)
+	// The denied list as the files hold it now: a name added applies at the next action, one taken off
+	// from the next conversation. A list that cannot be read takes no name off.
+	const denied = new Set(config.computerUse?.deniedApps ?? [])
+	const readDenied = (): readonly string[] => {
+		try {
+			for (const app of readDeniedApps()) denied.add(app)
+		} catch {
+			// The names already known stay.
+		}
+		return [...denied]
+	}
 	return {
 		enableComputerUse: true,
 		computerUseSwitch: () => computerUseEnabled(read()),
@@ -517,6 +532,7 @@ export function capabilityOptionsFromConfig(
 		...(config.computerUse?.deniedApps?.length
 			? { deniedComputerApps: config.computerUse.deniedApps }
 			: {}),
+		...(readConfig ? { readDeniedComputerApps: readDenied } : {}),
 		// A host with nobody to ask never gets `allow`: it is held at `ask`, which refuses at once.
 		readForegroundPolicy: () =>
 			foregroundPolicyFor(read().computerUse?.foreground, host.canAsk && host.hasScreenOwner),

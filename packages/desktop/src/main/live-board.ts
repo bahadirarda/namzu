@@ -3,6 +3,7 @@ import {
 	CONTROLS_PAGE,
 	CONTROL_INSET,
 	CONTROL_SIZE,
+	ERASE_PAGE,
 	INK_SCRIPT,
 	boardPage,
 } from './live-board-pages.js'
@@ -30,12 +31,19 @@ const DRAG_MS = 16
 const DRAG_FROM = 3
 /** A release that never arrives does not leave a panel stuck to the pointer. */
 const MAX_DRAG_MS = 30_000
+/** How near a drawing, in points, the person's pointer counts as on it. */
+const NEAR = 6
 
-/** What the person did with a panel. A place is in pixels of the picture it was drawn on. */
+/** What the person did with a panel or a drawing. A place is in pixels of the picture it was drawn on. */
 export type PanelChange =
 	| {
 			readonly kind: 'closed'
 			/** The names of the drawings that went: the panel and what was on it. */
+			readonly keys: readonly string[]
+	  }
+	| {
+			readonly kind: 'erased'
+			/** The name of the drawing that went. Ink has none. */
 			readonly keys: readonly string[]
 	  }
 	| {
@@ -74,6 +82,42 @@ interface Item {
 	revision: number
 }
 
+/** A drawing the person can erase by itself: everything on the board that is not a panel. */
+interface Thing {
+	/** Its name. Ink has none, but the page's number for it. */
+	readonly key?: string
+	readonly ink?: number
+	/** In points of the display. */
+	readonly rect: Rect
+	/** The count of changes when this was last drawn. */
+	readonly revision: number
+	/** The rectangles ink is painted in, each left, top, right and bottom. Without them all of `rect` is. */
+	parts?: readonly (readonly number[])[]
+}
+
+/** How far a point is from what is painted of a drawing. */
+function paintGap({ parts }: Thing, at: Point): number {
+	if (!parts?.length) return 0
+	return parts.reduce(
+		(least, [left = 0, top = 0, right = 0, bottom = 0]) =>
+			Math.min(
+				least,
+				Math.hypot(Math.max(left - at.x, 0, at.x - right), Math.max(top - at.y, 0, at.y - bottom)),
+			),
+		Number.POSITIVE_INFINITY,
+	)
+}
+
+/** The window of the button that erases one drawing. */
+interface Eraser {
+	readonly window: BrowserWindow
+	/** The drawing it erases, while it is shown. */
+	thing?: Thing
+	/** Where it lies, in points of the screen. */
+	at?: Rect
+	pressed?: boolean
+}
+
 interface Board {
 	readonly window: BrowserWindow
 	readonly display: number
@@ -85,6 +129,10 @@ interface Board {
 	/** The page's own name for each drawing, by the name the model gave it or one made here. */
 	readonly drawings: Map<string, string>
 	readonly items: Map<string, Item>
+	/** Where each drawing that is not a panel lies, by its name, once the page has said. */
+	readonly things: Map<string, Thing>
+	/** The drawings of ink, as the page last told them. */
+	inkAreas: readonly Thing[]
 	/** Where panels that are being replaced are still seen, each until the page has drawn what takes
 	 * its place. */
 	readonly replaced: Set<Replaced>
@@ -196,7 +244,9 @@ function arriving(key: string): boolean {
  * drawing window takes no input, never has focus and is left out of the picture the model gets. Only
  * a panel takes the person's pointer: a window of its own over each one lets them drag it from
  * anywhere on it and shows its close button while their pointer is on it, so that nothing of a
- * press reaches what lies beneath.
+ * press reaches what lies beneath. Any other drawing has a button at its corner while their pointer
+ * is on it, which erases that one; its window is no larger than the button, so that the drawing never
+ * takes a press from what it is drawn on.
  */
 export class LiveBoard {
 	private board?: Board
@@ -208,6 +258,7 @@ export class LiveBoard {
 	private readonly controls = new Map<string, Controls>()
 	/** The panel whose close button is shown. */
 	private hovered?: Controls
+	private eraser?: Eraser
 	private drag?: Drag
 	private hover?: ReturnType<typeof setInterval>
 	private revision = 0
@@ -269,6 +320,7 @@ export class LiveBoard {
 				this.drag?.moving.set(key, dragged)
 			}
 			board.items.delete(takes)
+			board.things.delete(takes)
 			if (known) dropped.push(from)
 			else {
 				known = from
@@ -288,6 +340,7 @@ export class LiveBoard {
 				const oldest = board.items.get(old)
 				if (oldest) going.push([old, oldest])
 				board.items.delete(old)
+				board.things.delete(old)
 				dropped.push(element)
 			}
 		}
@@ -319,7 +372,7 @@ export class LiveBoard {
 			})
 		else board.items.delete(key)
 		const layer = drawing.kind === 'platter' ? 'panels' : 'board'
-		const script = `(()=>{const b=document.getElementById('${layer}');for(const d of ${JSON.stringify(dropped)})document.getElementById(d)?.remove();const m=${JSON.stringify(`<g id="${name}">${markup}</g>`)};const o=document.getElementById('${name}');if(o){if(o.parentNode!==b)b.appendChild(o);o.innerHTML=${JSON.stringify(markup)}}else b.insertAdjacentHTML('beforeend',m);const e=document.getElementById('${name}');if(e?.style)e.style.translate='${offsetStyle(offset)}';return !!e})()`
+		const script = `(()=>{const b=document.getElementById('${layer}');for(const d of ${JSON.stringify(dropped)})document.getElementById(d)?.remove();const m=${JSON.stringify(`<g id="${name}">${markup}</g>`)};const o=document.getElementById('${name}');if(o){if(o.parentNode!==b)b.appendChild(o);o.innerHTML=${JSON.stringify(markup)}}else b.insertAdjacentHTML('beforeend',m);const e=document.getElementById('${name}');if(e?.style)e.style.translate='${offsetStyle(offset)}';const r=e?.getBoundingClientRect?.();return r?[r.x,r.y,r.width,r.height]:!!e})()`
 		// What takes a press is there before the panel is seen, and a panel that cannot have it is not.
 		this.watch()
 		const item = board.items.get(key)
@@ -327,8 +380,10 @@ export class LiveBoard {
 			this.remove(key)
 			return false
 		}
+		let placed: unknown
 		try {
-			if ((await board.window.webContents.executeJavaScript(script)) !== true) return false
+			placed = await board.window.webContents.executeJavaScript(script)
+			if (placed !== true && !Array.isArray(placed)) return false
 		} catch {
 			if (live()) this.clear()
 			return false
@@ -337,6 +392,10 @@ export class LiveBoard {
 			for (const entry of held) board.replaced.delete(entry)
 		}
 		if (!live()) return false
+		const rect = item?.place.kind === 'platter' ? undefined : rectOf(placed)
+		if (rect && board.drawings.has(key))
+			board.things.set(key, { key, rect, revision: ++this.revision })
+		else board.things.delete(key)
 		this.show(board)
 		this.watch()
 		return board.window.isVisible()
@@ -381,7 +440,8 @@ export class LiveBoard {
 				contents.executeJavaScript(`window.__ink(${JSON.stringify(ops)})`),
 				gone,
 			])
-			return done === true && live() && board.window.isVisible()
+			this.takeInk(board, done)
+			return (done === true || Array.isArray(done)) && live() && board.window.isVisible()
 		} catch {
 			if (live()) this.clear()
 			return false
@@ -395,7 +455,28 @@ export class LiveBoard {
 	stopInk(): void {
 		const board = this.board
 		if (!board?.inkScript || board.window.isDestroyed()) return
-		void board.window.webContents.executeJavaScript('window.__stopInk?.()').catch(() => {})
+		void board.window.webContents
+			.executeJavaScript('window.__stopInk?.()')
+			.then((areas) => this.takeInk(board, areas))
+			.catch(() => {})
+	}
+
+	/** The drawings of ink there are now, as the page answers: each its number and rectangle. */
+	private takeInk(board: Board, answer: unknown): void {
+		if (this.board !== board || !Array.isArray(answer)) return
+		board.inkAreas = answer.flatMap((area): Thing[] => {
+			if (!Array.isArray(area)) return []
+			const [ink, left, top, right, bottom] = area as number[]
+			const parts: unknown = area[5]
+			const rect = rectOf([left, top, Number(right) - Number(left), Number(bottom) - Number(top)])
+			if (!rect || ink === undefined) return []
+			// One that has not changed is the same drawing still.
+			const same = board.inkAreas.find((old) => old.ink === ink && sameRect(old.rect, rect))
+			const thing: Thing = same ?? { ink, rect, revision: ++this.revision }
+			thing.parts = Array.isArray(parts) ? (parts as number[][]) : undefined
+			return [thing]
+		})
+		this.watch()
 	}
 
 	/** Takes one drawing away, such as a label whose command was withdrawn. */
@@ -405,6 +486,7 @@ export class LiveBoard {
 		if (!board || name === undefined) return
 		board.drawings.delete(key)
 		board.items.delete(key)
+		board.things.delete(key)
 		this.forgetReplaced(board, key)
 		this.watch()
 		if (board.window.isDestroyed()) return
@@ -466,11 +548,21 @@ export class LiveBoard {
 	/**
 	 * A click of the model's at a point of the screen. Undefined where no control is, so that the
 	 * click goes to what lies under the drawings. On a control it never does: a plain left click on
-	 * the close button closes the panel, and anything else is refused. `changed` says the panel is
-	 * not the one the model looked at.
+	 * the close button closes the panel or erases the drawing, and anything else is refused. `changed`
+	 * says it is not the one the model looked at.
 	 */
-	press(at: Point, plain: boolean): 'closed' | 'refused' | 'changed' | undefined {
+	press(at: Point, plain: boolean): 'closed' | 'erased' | 'refused' | 'changed' | undefined {
 		if (this.used && inside(at, this.used)) return 'changed'
+		// The button of a drawing lies over everything else.
+		const eraser = this.eraser
+		if (eraser?.thing && eraser.at && inside(at, eraser.at)) {
+			const { thing, at: button } = eraser
+			if (!this.there(thing) || thing.revision > this.pointed) return 'changed'
+			if (!plain) return 'refused'
+			this.erase(thing)
+			this.used = button
+			return 'erased'
+		}
 		// A panel on its way to being another one is not the one the model looked at.
 		for (const { frame } of this.board?.replaced ?? []) if (inside(at, frame)) return 'changed'
 		const key = this.hovered?.key
@@ -529,29 +621,197 @@ export class LiveBoard {
 			keys.push(other)
 			board.items.delete(other)
 			board.drawings.delete(other)
+			board.things.delete(other)
 			this.forgetReplaced(board, other)
 		}
 		this.revision++
-		// Its name is let go of at once, so that a new drawing does not land in the one that leaves. The
-		// page answers once what left is no longer on it.
-		const script = `new Promise(done=>{const still=matchMedia('(prefers-reduced-motion:reduce)').matches;const all=${JSON.stringify(names)}.map(n=>document.getElementById(n)).filter(e=>e);for(const e of all){e.removeAttribute('id');e.classList.add('leaving')}setTimeout(()=>{for(const e of all)e.remove();done(true)},still?0:${LEAVE_MS})})`
-		const faded = board.window.webContents.executeJavaScript(script)
-		this.watch(faded)
-		void faded.catch(() => {
-			if (this.board === board) this.clear()
-		})
+		this.watch(this.fadeOut(board, names))
 		return keys
 	}
 
-	/** Puts a window over every panel there is, and reads the person's pointer while there is one.
-	 * `faded`: the panels that just went are still seen until it settles. */
+	/** Takes these elements off the page, fading. Settles once they are no longer on it. */
+	private fadeOut(board: Board, names: readonly string[]): Promise<unknown> {
+		// Their names are let go of at once, so that a new drawing does not land in one that leaves.
+		const script = `new Promise(done=>{const still=matchMedia('(prefers-reduced-motion:reduce)').matches;const all=${JSON.stringify(names)}.map(n=>document.getElementById(n)).filter(e=>e);for(const e of all){e.removeAttribute('id');e.classList.add('leaving')}setTimeout(()=>{for(const e of all)e.remove();done(true)},still?0:${LEAVE_MS})})`
+		const faded = board.window.webContents.executeJavaScript(script)
+		void faded.catch(() => {
+			if (this.board === board) this.clear()
+		})
+		return faded
+	}
+
+	/** Takes one drawing away, as the person asked with its button. Returns its name, if it has one. */
+	private erase(thing: Thing): readonly string[] {
+		const board = this.board
+		if (!board || board.window.isDestroyed()) return []
+		this.hideEraser()
+		this.revision++
+		const { key } = thing
+		if (key === undefined) {
+			board.inkAreas = board.inkAreas.filter((ink) => ink !== thing)
+			void board.window.webContents
+				.executeJavaScript(`window.__eraseInk?.(${thing.ink})`)
+				.then((areas) => {
+					this.takeInk(board, areas)
+					if (Array.isArray(areas) && !areas.length) board.inked = undefined
+				})
+				.catch(() => {
+					if (this.board === board) this.clear()
+				})
+			this.watch()
+			return []
+		}
+		const name = board.drawings.get(key)
+		board.drawings.delete(key)
+		board.items.delete(key)
+		board.things.delete(key)
+		if (name !== undefined) void this.fadeOut(board, [name])
+		this.watch()
+		return [key]
+	}
+
+	/** Whether this is still a drawing on the board, as it was. */
+	private there(thing: Thing): boolean {
+		const board = this.board
+		if (!board) return false
+		return thing.key === undefined
+			? board.inkAreas.includes(thing)
+			: board.things.get(thing.key) === thing
+	}
+
+	/** The drawings that have a button of their own: what lies on a panel goes with the panel. */
+	private erasable(board: Board): Thing[] {
+		const panels = [...board.items.values()].filter((item) => item.place.kind === 'platter')
+		return [...board.things.values(), ...board.inkAreas].filter((thing) => {
+			const item = thing.key === undefined ? undefined : board.items.get(thing.key)
+			return !(item && panels.some((panel) => inside(this.rect(item), this.rect(panel))))
+		})
+	}
+
+	/** Puts the button at the corner of the drawing the pointer is on: the one painted nearest to it,
+	 * and the smallest where several are as near. */
+	private followDrawings(board: Board, cursor: Point): void {
+		const shown = this.eraser
+		// On the button itself it stays, whatever else lies there.
+		if (shown?.thing && shown.at && this.there(shown.thing) && inside(cursor, shown.at)) return
+		const local = { x: cursor.x - board.origin.x, y: cursor.y - board.origin.y }
+		const near = this.erasable(board)
+			.filter(({ rect }) =>
+				inside(local, {
+					x: rect.x - NEAR,
+					y: rect.y - NEAR,
+					width: rect.width + 2 * NEAR,
+					height: rect.height + 2 * NEAR,
+				}),
+			)
+			.map((thing) => ({ thing, gap: Math.max(0, paintGap(thing, local) - NEAR) }))
+			.sort(
+				(a, b) =>
+					a.gap - b.gap ||
+					a.thing.rect.width * a.thing.rect.height - b.thing.rect.width * b.thing.rect.height,
+			)
+		const [best] = near
+		// Off every line, the button that is up stays, so that the way to its corner does not lose it.
+		const kept = best?.gap ? near.find(({ thing }) => thing === shown?.thing) : undefined
+		const over = (kept ?? best)?.thing
+		if (over) this.showEraser(board, over)
+		else this.hideEraser()
+	}
+
+	private showEraser(board: Board, thing: Thing): void {
+		const eraser = this.eraser ?? this.openEraser()
+		if (!eraser || eraser.window.isDestroyed()) return
+		const corner = (from: number, origin: number, room: number) =>
+			origin +
+			Math.max(0, Math.min(Math.round(from - NEAR - CONTROL_SIZE / 2), room - CONTROL_SIZE))
+		const at = {
+			x: corner(thing.rect.x, board.origin.x, board.size.width),
+			y: corner(thing.rect.y, board.origin.y, board.size.height),
+			width: CONTROL_SIZE,
+			height: CONTROL_SIZE,
+		}
+		eraser.thing = thing
+		if (!eraser.at || !sameRect(eraser.at, at)) {
+			eraser.at = at
+			eraser.window.setBounds(at)
+		}
+		if (!eraser.window.isVisible()) eraser.window.showInactive()
+	}
+
+	private hideEraser(): void {
+		const eraser = this.eraser
+		if (!eraser?.thing) return
+		eraser.thing = undefined
+		if (eraser.pressed) this.pressed?.(false)
+		eraser.pressed = undefined
+		if (!eraser.window.isDestroyed()) eraser.window.hide()
+	}
+
+	private dropEraser(): void {
+		const window = this.eraser?.window
+		this.hideEraser()
+		this.eraser = undefined
+		// Not while the window is telling of the release that erased its drawing.
+		if (window && !window.isDestroyed())
+			setImmediate(() => {
+				if (!window.isDestroyed()) window.destroy()
+			})
+	}
+
+	private openEraser(): Eraser | undefined {
+		let window: BrowserWindow
+		try {
+			window = new BrowserWindow({
+				...WINDOW,
+				width: CONTROL_SIZE,
+				height: CONTROL_SIZE,
+				...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
+				acceptFirstMouse: true,
+				webPreferences: { ...webPreferences(), javascript: false },
+			})
+		} catch {
+			return
+		}
+		const eraser: Eraser = { window }
+		this.eraser = eraser
+		overlay(window, 2)
+		window.setIgnoreMouseEvents(false)
+		window.webContents.on('input-event', (_event, input) => {
+			if (this.eraser !== eraser) return
+			if (input.type === 'mouseDown') {
+				if ((input as Electron.MouseInputEvent).button !== 'left' || !eraser.thing) return
+				this.pressed?.(true)
+				eraser.pressed = true
+			} else if (input.type === 'mouseUp' && eraser.pressed) {
+				eraser.pressed = undefined
+				this.pressed?.(false)
+				const { x, y } = input as Electron.MouseInputEvent
+				// Let go off the button, nothing happens, as with any button.
+				const thing = eraser.thing
+				if (thing && eraser.at && this.there(thing) && inside({ x, y }, closeIn(eraser.at)))
+					this.changed?.({ kind: 'erased', keys: this.erase(thing) })
+			}
+		})
+		void window.loadURL(page(ERASE_PAGE)).catch(() => {
+			if (this.eraser === eraser) this.dropEraser()
+		})
+		return eraser
+	}
+
+	/** Puts a window over every panel there is, and reads the person's pointer while there is something
+	 * to act on. `faded`: the panels that just went are still seen until it settles. */
 	private watch(faded?: Promise<unknown>) {
 		const board = this.board
 		const panels = [...(board?.items ?? [])].filter(([, item]) => item.place.kind === 'platter')
-		if (!board || (!panels.length && !board.replaced.size)) {
+		if (
+			!board ||
+			(!panels.length && !board.replaced.size && !board.things.size && !board.inkAreas.length)
+		) {
 			this.unwatch(faded)
 			return
 		}
+		if (!panels.length) this.endDrag(false)
+		if (this.eraser?.thing && !this.there(this.eraser.thing)) this.hideEraser()
 		// Where a panel still is while it moves has a window of its own.
 		const left = [...board.replaced].filter(({ key, frame }) => {
 			const item = board.items.get(key)
@@ -572,6 +832,7 @@ export class LiveBoard {
 		this.hover = undefined
 		this.endDrag(false)
 		for (const key of [...this.controls.keys()]) this.dropControls(key, faded)
+		this.dropEraser()
 		this.used = undefined
 	}
 
@@ -588,6 +849,11 @@ export class LiveBoard {
 		if (!board || this.drag) return
 		const cursor = this.cursor()
 		if (!cursor) return
+		const eraser = this.eraser
+		if (eraser?.pressed) {
+			if (eraser.at && !inside(cursor, eraser.at)) this.pressed?.(false)
+			return
+		}
 		const pressed = [...this.controls.values()].find((controls) => controls.pressed)
 		if (pressed) {
 			// Held off the panel, as after a press on its close button: what they scroll there is theirs.
@@ -600,6 +866,7 @@ export class LiveBoard {
 			.reverse()
 			.find(([, item]) => item.place.kind === 'platter' && inside(local, this.rect(item)))
 		this.showClose(over && this.controls.get(over[0]))
+		this.followDrawings(board, cursor)
 	}
 
 	/** Draws the close button of one panel and no other. A style, as the page runs no script. */
@@ -735,6 +1002,7 @@ export class LiveBoard {
 		const from = this.cursor()
 		if (!board || !from) return
 		this.endDrag(false)
+		this.hideEraser()
 		const timer = setInterval(() => this.dragStep(), DRAG_MS)
 		timer.unref?.()
 		this.drag = {
@@ -845,6 +1113,8 @@ export class LiveBoard {
 			closing,
 			drawings: new Map(),
 			items: new Map(),
+			things: new Map(),
+			inkAreas: [],
 			replaced: new Set(),
 			next: 1,
 			stop: () => {
@@ -871,6 +1141,13 @@ export class LiveBoard {
 			.catch(dismiss)
 		return board
 	}
+}
+
+/** A rectangle the page answered with, when it is one with something in it. */
+function rectOf(value: unknown): Rect | undefined {
+	if (!Array.isArray(value) || value.length !== 4 || !value.every(Number.isFinite)) return
+	const [x, y, width, height] = value as [number, number, number, number]
+	return width > 0 || height > 0 ? { x, y, width, height } : undefined
 }
 
 /** The close button inside a controls' window of this size, as its page draws it: with its margin

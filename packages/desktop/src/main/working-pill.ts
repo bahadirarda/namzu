@@ -196,7 +196,7 @@ function actionWords(call: PermissionView['calls'][number]): string {
 	if (type === 'screenshot')
 		return input.window_id != null
 			? 'Capture a window'
-			: input.display_reason
+			: input.display_reason || input.display
 				? 'Capture the whole screen'
 				: 'Take a screenshot'
 	if (type === 'zoom') return 'Zoom in on a screenshot'
@@ -452,7 +452,8 @@ export class WorkingPill {
 				record(call.input) &&
 				call.input.type === 'screenshot' &&
 				call.input.window_id == null &&
-				!call.input.display_reason,
+				!call.input.display_reason &&
+				!call.input.display,
 		)
 		const detail = [
 			request.calls.length > 1

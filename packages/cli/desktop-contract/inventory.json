@@ -945,6 +945,7 @@
     "namzu/project/folders": ["whole"],
     "namzu/sessions/retry-status": ["retry.awaitsNetwork"],
     "namzu/agents/read": ["copies"],
+    "namzu/config/get": ["deniedComputerApps"],
     "namzu/session/question": ["teammate"],
     "namzu/conversations/history.work": [
       "shortenings",

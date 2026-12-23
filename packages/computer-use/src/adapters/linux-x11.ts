@@ -7,6 +7,7 @@ import type {
 	FocusWindowResult,
 	MouseButton,
 	Point,
+	ScreenArea,
 	ScrollDirection,
 	UiActResult,
 	UiElementAction,
@@ -175,6 +176,17 @@ export class LinuxX11Adapter implements Adapter {
 
 	async listWindows(): Promise<readonly WindowInfo[]> {
 		return this.requireAtspi().listWindows()
+	}
+
+	/** A window whose place the tree does not say could be anywhere, so it covers everything. */
+	async listScreenAreas(): Promise<readonly ScreenArea[]> {
+		const anywhere = { x: -1e6, y: -1e6, width: 2e6, height: 2e6 }
+		return (await this.listWindows())
+			.filter((window) => !window.minimized)
+			.map(({ app, bounds }) => ({
+				app,
+				bounds: bounds.width > 0 && bounds.height > 0 ? bounds : anywhere,
+			}))
 	}
 
 	async focusWindow(id: string): Promise<FocusWindowResult> {

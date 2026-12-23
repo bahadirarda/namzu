@@ -806,7 +806,23 @@ function threadModelOf(records: readonly SessionRecord[]): string | undefined {
 /** The settings list as this host answers it, with what an open conversation takes up saying so. */
 function hostSettings(): ReturnType<typeof readSettings> {
 	const snapshot = readSettings()
-	return { ...snapshot, descriptors: snapshot.descriptors.map(asTheDesktopReads) }
+	return {
+		...snapshot,
+		descriptors: snapshot.descriptors.map(asTheDesktopReads),
+	}
+}
+
+/**
+ * The Denied apps list as the loader merges it: a project's own files add to it, and no row of the
+ * snapshot shows those. Desktop keeps these applications out of a shared screen. Null where the
+ * files cannot be read.
+ */
+function deniedComputerApps(): readonly string[] | null {
+	try {
+		return loadConfig().computerUse?.deniedApps ?? []
+	} catch {
+		return null
+	}
 }
 
 export function threadStatsOf(records: readonly SessionRecord[], tokens: number) {
@@ -3869,7 +3885,8 @@ export function createDesktopHostExtensions(
 		},
 		'namzu/config/get': () => {
 			if (pal()) throw new Error('Pals do not read the host settings.')
-			return hostSettings()
+			// Only a read carries the merged list: it loads the settings files again.
+			return { ...hostSettings(), deniedComputerApps: deniedComputerApps() }
 		},
 		'namzu/config/set': (params: Record<string, unknown>) => {
 			if (pal()) throw new Error('Pals do not change the host settings.')

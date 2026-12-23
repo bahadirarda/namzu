@@ -2739,7 +2739,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'computerUse.deniedApps',
 		'tools',
 		'Denied apps',
-		'Apps Namzu will never use.',
+		'Apps Namzu will never use. Their windows are blacked out of its screenshots, and a shared screen is not sent while one is showing. A screen recording you make yourself still shows them.',
 		{ kind: 'list', itemLabel: 'app', placeholder: 'App name' },
 		{
 			group: 'computer-use',

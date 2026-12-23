@@ -1502,6 +1502,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 						'ask',
 					readForegroundPolicy: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.foreground ?? 'ask',
+					readDeniedComputerApps: () =>
+						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.deniedApps ?? [],
 					readComputerScreenSignal: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.screenSignal !==
 						false,

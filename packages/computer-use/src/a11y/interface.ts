@@ -11,6 +11,8 @@
  *   any window's contents.
  */
 
+import type { ScreenArea } from '@namzu/sdk'
+
 export interface A11yRect {
 	readonly x: number
 	readonly y: number
@@ -24,6 +26,8 @@ export interface A11yWindow {
 	readonly processId: number
 	/** The program's file name (`app.exe` on Windows); empty when it cannot be read. */
 	readonly processName: string
+	/** macOS: the application's file name, where {@link processName} is a translation of it. */
+	readonly bundleName?: string
 	readonly title: string
 	readonly bounds: A11yRect
 	readonly minimized: boolean
@@ -31,6 +35,30 @@ export interface A11yWindow {
 	readonly focused: boolean
 	/** Position front to back among the listed windows; 0 is in front. */
 	readonly z: number
+}
+
+/**
+ * What a listing puts in a picture: every window on screen, the untitled and floating ones too. The
+ * Windows shell's desktop, which lies under all of them, and a driver's own cursor overlay are not
+ * an application's window.
+ */
+export function screenAreasOf(
+	windows: readonly Pick<
+		A11yWindow,
+		'processName' | 'bundleName' | 'title' | 'bounds' | 'minimized'
+	>[],
+): ScreenArea[] {
+	return windows
+		.filter((window) => {
+			const name = window.processName.toLowerCase()
+			if (window.minimized || name === 'cua-driver.exe') return false
+			return !(/^explorer(\.exe)?$/.test(name) && window.title === 'Program Manager')
+		})
+		.map((window) => ({
+			app: window.processName,
+			...(window.bundleName ? { bundleName: window.bundleName } : {}),
+			bounds: window.bounds,
+		}))
 }
 
 export interface A11yDisplay {
@@ -41,6 +69,8 @@ export interface A11yDisplay {
 	/** 1 is 96 dpi, 1.5 is 144 dpi. */
 	readonly scale: number
 	readonly primary: boolean
+	/** What the system calls the display, where the helper says. */
+	readonly name?: string
 }
 
 /** What a control can be asked to do, by the pattern it offers. */
@@ -197,7 +227,8 @@ export interface AccessibilityBackend {
 	ready(): Promise<boolean>
 	/** The visible, un-cloaked, non-tool top-level windows, front to back. */
 	listWindows(
-		options?: { readonly includeOwned?: boolean },
+		/** `surfaces`: floating tool windows too, and on macOS every layer. For pictures. */
+		options?: { readonly includeOwned?: boolean; readonly surfaces?: boolean },
 		signal?: AbortSignal,
 	): Promise<readonly A11yWindow[]>
 	listDisplays(signal?: AbortSignal): Promise<readonly A11yDisplay[]>

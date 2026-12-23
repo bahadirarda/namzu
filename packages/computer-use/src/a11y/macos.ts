@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { readFile, unlink } from 'node:fs/promises'
 import { posix, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import type { ScreenArea } from '@namzu/sdk'
 import { keyEventOf } from '../adapters/darwin.js'
 import type {
 	LiveButton,
@@ -13,15 +14,17 @@ import type {
 } from '../live-input.js'
 import { currentCallSignal, markSent } from '../util/call-scope.js'
 import { runCommand } from '../util/spawn.js'
-import { WindowsA11yHost, toNode } from './a11y.js'
+import { WindowsA11yHost, displaysOf, toNode } from './a11y.js'
 import type { A11yProcess, WindowsA11yOptions } from './a11y.js'
 import {
+	type A11yDisplay,
 	A11yError,
 	type A11yFingerprint,
 	type A11yNode,
 	type A11yRect,
 	type A11ySnapshotRequest,
 	type A11yWindow,
+	screenAreasOf,
 } from './interface.js'
 import {
 	type EnsureMacHelperOptions,
@@ -299,6 +302,8 @@ export interface MacTree {
 	readonly truncated: boolean
 	readonly readMs: number
 	readonly app: string
+	/** The application's file name, where {@link app} is a translation of it. */
+	readonly bundleName?: string
 	readonly title: string
 	readonly pid: number
 	readonly selectedText?: string
@@ -371,28 +376,36 @@ export interface MacLiveTarget {
 	readonly surface: boolean
 }
 
+/** An application as {@link MacPresence} names it. */
+export interface MacPresenceApp {
+	readonly pid: number
+	readonly app: string
+	/** Its file name, where {@link app} is a translation of it. */
+	readonly bundle?: string
+}
+
 export interface MacPresence {
 	readonly inputRevision?: number
 	/** The same counter without plain pointer movement. */
 	readonly actionRevision?: number
 	readonly idleMs: number
 	readonly escapes: number
-	readonly front: {
-		readonly windowId: number
-		readonly pid: number
-		readonly app: string
-	} | null
+	readonly front: (MacPresenceApp & { readonly windowId: number }) | null
 	/** The app in front when it has no window, as on an empty desktop. `front` is then null. */
-	readonly windowless?: { readonly pid: number; readonly app: string }
+	readonly windowless?: MacPresenceApp
 	/** The panel that has the keyboard while another app stays in front, such as Spotlight. Absent when
 	 * the app in front has it, or a process that only runs a part of that app's window, as an open or save
 	 * dialog. */
-	readonly keyboard?: {
-		readonly windowId: number
-		readonly pid: number
-		readonly app: string
-	}
+	readonly keyboard?: MacPresenceApp & { readonly windowId: number }
 	readonly cursor?: { readonly x: number; readonly y: number }
+}
+
+function presenceApp(value: Record<string, unknown>): MacPresenceApp {
+	return {
+		pid: num(value.pid),
+		app: str(value.app),
+		...(typeof value.bundle === 'string' && value.bundle ? { bundle: value.bundle } : {}),
+	}
 }
 
 /** What the helper says a lease holds, or nothing where it says something else. */
@@ -587,6 +600,40 @@ export class MacA11yHost extends WindowsA11yHost {
 
 	private captureDir: string | undefined
 
+	/** The displays of this connection. `announced`: the helper says when they change. */
+	private shown:
+		| { readonly displays: readonly A11yDisplay[]; readonly announced: boolean }
+		| undefined
+
+	protected override heard(message: Record<string, unknown>): void {
+		if (Array.isArray(message.displays))
+			this.shown = { displays: displaysOf(message.displays), announced: true }
+	}
+
+	/** A helper that announces no change is not asked again only for having been let go. */
+	protected override disconnected(): void {
+		if (this.shown?.announced) this.shown = undefined
+	}
+
+	/**
+	 * The displays, without asking: the helper's greeting lists them and it announces every change.
+	 * One too old for that is asked once, and again when a picture no longer fits its answer.
+	 */
+	override async listDisplays(signal?: AbortSignal): Promise<readonly A11yDisplay[]> {
+		if (signal?.aborted) throw new A11yError('aborted', 'cancelled')
+		if (!this.shown) await this.ready()
+		if (this.shown) return this.shown.displays
+		const displays = await super.listDisplays(signal)
+		// The greeting may have come while this was asked, and it is the one that is kept current.
+		this.shown ??= { displays, announced: false }
+		return this.shown.displays
+	}
+
+	/** For a capture that does not fit what was kept: a helper that announces no change is asked again. */
+	forgetDisplays(): void {
+		if (this.shown && !this.shown.announced) this.shown = undefined
+	}
+
 	/** Where the helper writes window captures; created owner-only. */
 	useCaptureDir(dir: string): void {
 		mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -641,6 +688,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			truncated: reply.truncated === true,
 			readMs: num(reply.readMs),
 			app: str(reply.app),
+			...(typeof reply.bundle === 'string' && reply.bundle ? { bundleName: reply.bundle } : {}),
 			title: str(reply.title),
 			pid: num(reply.pid),
 			...(typeof reply.selectedText === 'string' ? { selectedText: reply.selectedText } : {}),
@@ -698,6 +746,15 @@ export class MacA11yHost extends WindowsA11yHost {
 			...(typeof reply.expected === 'string' ? { expected: reply.expected } : {}),
 			...(typeof reply.verified === 'boolean' ? { verified: reply.verified } : {}),
 		}
+	}
+
+	/**
+	 * Every area a window takes up now, menus and floating panels included: what has to be left out
+	 * of a picture when its application is off limits. An installed helper older than this answers
+	 * with the ordinary window list.
+	 */
+	async listScreenAreas(signal?: AbortSignal): Promise<readonly ScreenArea[]> {
+		return screenAreasOf(await this.listWindows({ includeOwned: true, surfaces: true }, signal))
 	}
 
 	/**
@@ -798,15 +855,11 @@ export class MacA11yHost extends WindowsA11yHost {
 		const windowless = reply.windowless as Record<string, unknown> | null | undefined
 		return {
 			...(windowless && typeof windowless === 'object'
-				? { windowless: { pid: num(windowless.pid), app: str(windowless.app) } }
+				? { windowless: presenceApp(windowless) }
 				: {}),
 			...(keyboard && typeof keyboard === 'object'
 				? {
-						keyboard: {
-							windowId: num(keyboard.windowId),
-							pid: num(keyboard.pid),
-							app: str(keyboard.app),
-						},
+						keyboard: { windowId: num(keyboard.windowId), ...presenceApp(keyboard) },
 					}
 				: {}),
 			idleMs: num(reply.idleMs, Number.MAX_SAFE_INTEGER),
@@ -819,11 +872,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			escapes: num(reply.escapes),
 			front:
 				front && typeof front === 'object' && num(front.windowId) > 0
-					? {
-							windowId: num(front.windowId),
-							pid: num(front.pid),
-							app: str(front.app),
-						}
+					? { windowId: num(front.windowId), ...presenceApp(front) }
 					: null,
 			...(cursor && typeof cursor === 'object'
 				? { cursor: { x: num(cursor.x), y: num(cursor.y) } }
@@ -2329,6 +2378,25 @@ export function createMacA11yHost(options: MacA11yFactoryOptions = {}): MacA11yH
 				}
 			}
 		},
+	}
+}
+
+/**
+ * Where the windows are, read by the Mac helper, for a shared screen that has to leave
+ * applications out. Undefined where there is no helper. Nothing is built or started until the
+ * first read; `close` lets the helper go.
+ */
+export function createMacScreenAreaReader(options: MacA11yFactoryOptions = {}):
+	| {
+			read(signal?: AbortSignal): Promise<readonly ScreenArea[]>
+			close(): Promise<void>
+	  }
+	| undefined {
+	const handle = createMacA11yHost(options)
+	if (!handle) return undefined
+	return {
+		read: (signal) => handle.host.listScreenAreas(signal),
+		close: () => handle.host.close(),
 	}
 }
 

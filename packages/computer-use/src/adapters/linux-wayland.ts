@@ -6,6 +6,7 @@ import type {
 	DisplayInfo,
 	FocusWindowResult,
 	MouseButton,
+	ScreenArea,
 	ScrollDirection,
 	UiActResult,
 	UiElementAction,
@@ -136,6 +137,17 @@ export class LinuxWaylandAdapter implements Adapter {
 
 	async listWindows(): Promise<readonly WindowInfo[]> {
 		return this.requireAtspi().listWindows()
+	}
+
+	/**
+	 * Wayland does not tell a program where a window is, so an open one may be anywhere: its area is
+	 * everything, and a picture with it is blank.
+	 */
+	async listScreenAreas(): Promise<readonly ScreenArea[]> {
+		const anywhere = { x: -1e6, y: -1e6, width: 2e6, height: 2e6 }
+		return (await this.listWindows())
+			.filter((window) => !window.minimized)
+			.map(({ app }) => ({ app, bounds: anywhere }))
 	}
 
 	async focusWindow(id: string): Promise<FocusWindowResult> {

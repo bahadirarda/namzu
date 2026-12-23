@@ -223,14 +223,41 @@ struct WindowEntry {
     let z: Int
 }
 
-func listWindowEntries() -> [WindowEntry] {
+/// Whether a window is in a listing. The windows people work in have some size. A picture's listing
+/// (`surfaces`), for leaving applications out of it, holds every surface down to a one-line tooltip: left out
+/// are only a status item in the menu bar, which stays on screen for as long as its program runs, and a dot
+/// of a pixel. A status item is one that sits in the menu bar: at its level and at the top of a display. A
+/// window of that level elsewhere, such as a floating palette, is a surface like any other.
+func isScreenSurface(layer: Int, bounds: CGRect, surfaces: Bool, displayTops: [CGFloat]) -> Bool {
+    if !surfaces { return bounds.width >= 24 && bounds.height >= 24 }
+    if layer == Int(CGWindowLevelForKey(.statusWindow)), bounds.height < 40,
+       displayTops.contains(bounds.minY) { return false }
+    return bounds.width > 1 && bounds.height > 1
+}
+
+/// Where each display begins from the top, on the window list's grid: a menu bar lies there.
+private func displayTops() -> [CGFloat] {
+    var count: UInt32 = 0
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+    guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success else { return [] }
+    return ids.prefix(Int(count)).map { CGDisplayBounds($0).minY }
+}
+
+/// The windows on screen, front to back: those people work in, or with `surfaces` every one that takes up room.
+func listWindowEntries(surfaces: Bool = false) -> [WindowEntry] {
+    readWindowEntries(surfaces: surfaces) ?? []
+}
+
+/// As `listWindowEntries`, or nil where macOS did not list them, which is not a screen without windows.
+private func readWindowEntries(surfaces: Bool) -> [WindowEntry]? {
     let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-    guard let raw = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else { return [] }
+    guard let raw = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else { return nil }
     var out: [WindowEntry] = []
     var z = 0
+    let tops = surfaces ? displayTops() : []
     for w in raw {
         let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
-        guard layer == 0 else { continue }
+        guard surfaces || layer == 0 else { continue }
         let alpha = (w[kCGWindowAlpha as String] as? Double) ?? 1
         if alpha <= 0.01 { continue }
         guard let id = w[kCGWindowNumber as String] as? Int,
@@ -238,7 +265,7 @@ func listWindowEntries() -> [WindowEntry] {
               let bd = w[kCGWindowBounds as String] as? [String: Any] else { continue }
         let rect = CGRect(
             x: num(bd["X"]), y: num(bd["Y"]), width: num(bd["Width"]), height: num(bd["Height"]))
-        if rect.width < 24 || rect.height < 24 { continue }
+        if !isScreenSurface(layer: layer, bounds: rect, surfaces: surfaces, displayTops: tops) { continue }
         out.append(WindowEntry(
             id: id, pid: pid_t(pid), owner: (w[kCGWindowOwnerName as String] as? String) ?? "",
             title: (w[kCGWindowName as String] as? String) ?? "", bounds: rect, layer: layer, z: z))
@@ -326,7 +353,7 @@ func focusedWindowId(pid: pid_t) -> Int? {
     return nil
 }
 
-func windowsReply() -> Json {
+func windowsReply(surfaces: Bool = false) throws -> Json {
     let scale = mainScale()
     let front = frontmostPid()
     var frontId: Int?
@@ -334,16 +361,21 @@ func windowsReply() -> Json {
     let me = ProcessInfo.processInfo.processIdentifier
     var list: [Json] = []
     var firstOfFront: Int?
-    let entries = listWindowEntries().filter { $0.pid != me }
+    let listed = readWindowEntries(surfaces: surfaces)
+    // `surfaces` asks what a picture would show: unread is said, so that no picture is taken for clear.
+    if listed == nil && surfaces { throw HelperError(code: "error", message: "macOS did not list the windows") }
+    let entries = (listed ?? []).filter { $0.pid != me }
     for e in entries where e.pid == front && firstOfFront == nil { firstOfFront = e.id }
     let focusedId = frontId ?? firstOfFront
     for e in entries {
-        list.append([
+        var window: Json = [
             "hwnd": e.id, "pid": Int(e.pid), "process": e.owner, "title": e.title,
             "x": Int((e.bounds.origin.x * scale).rounded()), "y": Int((e.bounds.origin.y * scale).rounded()),
             "width": Int((e.bounds.width * scale).rounded()), "height": Int((e.bounds.height * scale).rounded()),
             "minimized": false, "focused": e.id == focusedId, "z": e.z,
-        ])
+        ]
+        if let bundle = fileName(of: e.pid, besides: e.owner) { window["bundle"] = bundle }
+        list.append(window)
     }
     return ["windows": list]
 }
@@ -958,17 +990,22 @@ func presenceReply() -> Json {
         "inputRevision": physicalInputRevision(), "actionRevision": personActionRevision(),
     ]
     let front = frontmostPid()
+    func named(_ pid: pid_t, window: Int?) -> Json {
+        let name = appNames(of: pid).shown
+        var app: Json = ["pid": Int(pid), "app": name]
+        if let window { app["windowId"] = window }
+        if let bundle = fileName(of: pid, besides: name) { app["bundle"] = bundle }
+        return app
+    }
     if let pid = front {
-        let name = onMain { NSRunningApplication(processIdentifier: pid)?.localizedName ?? "" }
         if let id = focusedWindowId(pid: pid) {
-            out["front"] = ["windowId": id, "pid": Int(pid), "app": name] as Json
+            out["front"] = named(pid, window: id)
         } else {
-            out["windowless"] = ["pid": Int(pid), "app": name] as Json
+            out["windowless"] = named(pid, window: nil)
         }
     }
     if let pid = keyboardPid(), pid != front, front.map({ runsPart(of: $0, pid) }) != true, let id = panelWindowIds(pid).first {
-        let name = onMain { NSRunningApplication(processIdentifier: pid)?.localizedName ?? "" }
-        out["keyboard"] = ["windowId": id, "pid": Int(pid), "app": name] as Json
+        out["keyboard"] = named(pid, window: id)
     }
     if let here = CGEvent(source: nil)?.location {
         let scale = mainScale()
@@ -996,7 +1033,7 @@ func displaysReply() -> Json {
                 "width": Int((f.width * scale).rounded()), "height": Int((f.height * scale).rounded()),
                 "workX": Int((v.origin.x * scale).rounded()), "workY": Int((vtop * scale).rounded()),
                 "workWidth": Int((v.width * scale).rounded()), "workHeight": Int((v.height * scale).rounded()),
-                "scale": Double(s.backingScaleFactor), "primary": i == 0,
+                "scale": Double(s.backingScaleFactor), "primary": i == 0, "name": s.localizedName,
             ])
         }
     }
@@ -1587,6 +1624,7 @@ func snapshotReply(_ req: Json) throws -> Json {
         "skeleton": skeleton, "readMs": snap.readMs, "axRequests": snap.axRequests, "app": snap.app, "title": snap.title, "pid": Int(snap.pid),
     ]
     if let t = snap.selectedText { reply["selectedText"] = t }
+    if let bundle = fileName(of: snap.pid, besides: snap.app) { reply["bundle"] = bundle }
     return reply
 }
 
@@ -2682,13 +2720,16 @@ private func liveTargetReply(_ req: Json) throws -> Json {
     }
     let point = CGPoint(x: x / scale, y: y / scale)
     guard let entry = pressWindow(at: point, passing: exclude) else { return ["window": NSNull()] }
-    var window: Json = ["hwnd": entry.id, "pid": Int(entry.pid), "apps": [entry.owner], "surface": entry.layer != 0]
+    var window: Json = ["hwnd": entry.id, "pid": Int(entry.pid), "surface": entry.layer != 0]
+    var apps = [entry.owner]
     if entry.layer != 0 {
         try requireAccessibility()
         let (names, pid) = try surfaceApps(at: point, in: entry)
-        window["apps"] = names
+        apps = names
         if let pid { window["appPid"] = Int(pid) }
     }
+    if let bundle = fileName(of: entry.pid, besides: entry.owner) { apps.append(bundle) }
+    window["apps"] = apps
     return ["window": window]
 }
 
@@ -3320,6 +3361,36 @@ func liveDragCovers(_ points: [CGPoint], in entry: WindowEntry,
 
 private func bundleOf(_ pid: pid_t) -> String? {
     onMain { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier }
+}
+
+private let appNamesLock = NSLock()
+private var appNamesKept: [pid_t: (app: NSRunningApplication, shown: String, file: String?)] = [:]
+
+/// The name the system shows for an application and its file name. They are kept until macOS says that the
+/// application ended, so that a listing or a press does not wait for the main thread to be told them again.
+private func appNames(of pid: pid_t) -> (shown: String, file: String?) {
+    appNamesLock.lock()
+    let kept = appNamesKept[pid]
+    appNamesLock.unlock()
+    if let kept, !kept.app.isTerminated { return (kept.shown, kept.file) }
+    let found = onMain { () -> (app: NSRunningApplication, shown: String, file: String?)? in
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+        return (app, app.localizedName ?? "", app.bundleURL?.deletingPathExtension().lastPathComponent)
+    }
+    guard let found else { return ("", nil) }
+    // One still starting may not have a name yet: only both are kept.
+    guard !found.shown.isEmpty, found.file != nil else { return (found.shown, found.file) }
+    appNamesLock.lock()
+    appNamesKept = appNamesKept.filter { !$0.value.app.isTerminated }
+    appNamesKept[pid] = found
+    appNamesLock.unlock()
+    return (found.shown, found.file)
+}
+
+/// The application's file name where `shown`, the name the system gives it, is another one: a system set to
+/// another language translates the names of its own apps, and a rule about an app may name either.
+private func fileName(of pid: pid_t, besides shown: String) -> String? {
+    appNames(of: pid).file.flatMap { $0.isEmpty || $0 == shown ? nil : $0 }
 }
 
 /// The process that holds macOS's secure keyboard input, as an app does while a password field has the keyboard.
@@ -8384,7 +8455,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "locate_app_icon": return try locateAppIconReply(req)
     case "press_app_icon": return try pressAppIconReply(req)
     case "permissions": return permissionsReply(prompt: (req["prompt"] as? Bool) == true)
-    case "windows": return windowsReply()
+    case "windows": return try windowsReply(surfaces: (req["surfaces"] as? Bool) == true)
     case "displays": return displaysReply()
     case "presence": return presenceReply()
     case "answer_card": return answerCardReply(req)
@@ -8498,7 +8569,10 @@ final class Connection {
     }
 
     func serve() {
-        send(["ok": true, "hello": true, "version": protocolVersion, "helper": "macos-ax", "pid": Int(getpid()), "build": buildId])
+        // The displays come with the greeting, and again whenever macOS changes them: nobody asks before an input.
+        let greeted = displaysReply()
+        send(greeted.merging(["ok": true, "hello": true, "version": protocolVersion, "helper": "macos-ax", "pid": Int(getpid()), "build": buildId]) { $1 })
+        displayListeners.add(self, told: greeted)
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 65536)
         let queue = DispatchQueue(label: "namzu.requests", attributes: .concurrent)
@@ -8567,6 +8641,7 @@ final class Connection {
             }
         }
         // The engine ended, its process died or it closed the connection.
+        displayListeners.remove(self)
         inputOwner.connectionEnded(number)
         onMain { dockPresence.ended(self) }
         // Ends a write that waits for a client that reads no more.
@@ -8576,6 +8651,44 @@ final class Connection {
         close(fd)
     }
 }
+
+/// The connections, which are told of the displays as macOS changes them: each keeps what it was told.
+final class DisplayListeners {
+    private let lock = NSLock()
+    /// In the order the changes came. A client that reads no more must not hold up the main thread.
+    private let queue = DispatchQueue(label: "namzu.displays")
+    private var connections: [Connection] = []
+    private var last: NSDictionary?
+
+    private func event(_ displays: Json) -> Json { displays.merging(["event": "displays"]) { $1 } }
+
+    /// `told` is what this connection's greeting said. One that changed meanwhile is told at once.
+    func add(_ connection: Connection, told: Json) {
+        // On the main thread, where changes are told: none can fall between this look and the list.
+        onMain {
+            let now = displaysReply()
+            lock.lock(); defer { lock.unlock() }
+            connections.append(connection)
+            if !(now as NSDictionary).isEqual(told) { queue.async { connection.send(self.event(now)) } }
+        }
+    }
+
+    func remove(_ connection: Connection) {
+        lock.lock(); defer { lock.unlock() }
+        connections.removeAll { $0 === connection }
+    }
+
+    func changed() {
+        let now = displaysReply()
+        lock.lock(); defer { lock.unlock() }
+        if last?.isEqual(now) == true { return }
+        last = now as NSDictionary
+        let told = connections
+        queue.async { for connection in told { connection.send(self.event(now)) } }
+    }
+}
+
+let displayListeners = DisplayListeners()
 
 /// The helper's place in the Dock and the app switcher, from when an app in which the person opened computer use
 /// asks for it (`dock`) until the last such connection ends. It is then an ordinary app until it is quit.
@@ -8673,6 +8786,7 @@ func watchForHoldEnds() {
     var seen = displays()
     _ = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { _ in
+        displayListeners.changed()
         let now = displays()
         guard now != seen else { return }
         seen = now

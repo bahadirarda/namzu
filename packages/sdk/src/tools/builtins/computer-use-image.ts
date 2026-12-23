@@ -569,3 +569,30 @@ export async function cropAndFitPng(
 		sourceHeight: piece.height,
 	}
 }
+
+/**
+ * The picture with every rectangle painted solid black, as a PNG. The rectangles are in the
+ * picture's own pixels; parts outside it are ignored, and a partly covered pixel counts as covered.
+ */
+export async function blackOutPng(
+	data: Buffer,
+	rects: readonly { x: number; y: number; width: number; height: number }[],
+): Promise<Buffer> {
+	const image = await decodeRgba(data)
+	const { width, height } = image
+	const pixels = new Uint8Array(image.data)
+	for (const rect of rects) {
+		const left = Math.max(0, Math.floor(rect.x))
+		const right = Math.min(width, Math.ceil(rect.x + rect.width))
+		const top = Math.max(0, Math.floor(rect.y))
+		const bottom = Math.min(height, Math.ceil(rect.y + rect.height))
+		if (right <= left) continue
+		for (let y = top; y < bottom; y += 1) {
+			const start = (y * width + left) * 4
+			const end = (y * width + right) * 4
+			pixels.fill(0, start, end)
+			for (let alpha = start + 3; alpha < end; alpha += 4) pixels[alpha] = 255
+		}
+	}
+	return encodePng({ width, height, data: pixels })
+}

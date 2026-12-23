@@ -6,6 +6,7 @@ import type {
 	ActionDelivery,
 	FocusWindowResult,
 	Rect,
+	ScreenArea,
 	UiActFailureCode,
 	UiActResult,
 	UiElement,
@@ -230,6 +231,7 @@ function windowInfo(w: A11yWindow): WindowInfo {
 		id: String(cgWindowId(w.windowId)),
 		title: w.title,
 		app: w.processName,
+		...(w.bundleName ? { bundleName: w.bundleName } : {}),
 		pid: w.processId,
 		bounds: w.bounds,
 		focused: w.focused,
@@ -565,6 +567,11 @@ export class MacAxSurface {
 		const windows = (await this.host.listWindows({ includeOwned: true })).map(windowInfo)
 		for (const w of windows) this.apps.set(w.id, w.app)
 		return windows
+	}
+
+	/** Every window on screen, whatever its layer. */
+	async listScreenAreas(): Promise<readonly ScreenArea[]> {
+		return this.host.listScreenAreas()
 	}
 
 	async focusWindow(id: string | number): Promise<FocusWindowResult> {
@@ -1703,6 +1710,7 @@ export class MacAxSurface {
 			windowId: window.id,
 			...(window.title ? { title: tree.title || window.title } : {}),
 			app: tree.app || window.app,
+			...(tree.bundleName ? { bundleName: tree.bundleName } : {}),
 			root,
 			...(tree.truncated ? { truncated: true } : {}),
 			...(regions ? { outline: true } : {}),
