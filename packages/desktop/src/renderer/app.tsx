@@ -13393,6 +13393,7 @@ export function App({
 										<TurnRecovery
 											key={recoveryKey(sessionId, replyFailures)}
 											retry={thread.retry}
+											local={failedProvider?.via === 'local'}
 											retrySavedMessage={retrySavedMessage}
 											retryUnavailable={retryUnavailable}
 											model={retryModel}

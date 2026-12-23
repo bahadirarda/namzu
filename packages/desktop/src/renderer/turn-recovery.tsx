@@ -69,6 +69,7 @@ export function TurnRecovery({
 	retrySavedMessage,
 	retryUnavailable,
 	repeatsWork,
+	local,
 	onAction,
 }: {
 	retry?: DesktopTurnRetry
@@ -83,6 +84,8 @@ export function TurnRecovery({
 	retryUnavailable?: string
 	/** Trying again sends the saved message again, and the stopped reply had already done work. */
 	repeatsWork?: boolean
+	/** The model runs on this computer, so there is no network for its reply to wait for. */
+	local?: boolean
 	onAction?: (action: OtherAction) => void
 }) {
 	const [open, setOpen] = useState(false)
@@ -117,7 +120,7 @@ export function TurnRecovery({
 					{failure.kind === 'timeout' ? failure.text.replace(/ Try again\.$/, '') : failure.text}
 				</p>
 			))}
-			{canRetry && retry?.awaitsNetwork && (
+			{canRetry && retry?.awaitsNetwork && !local && (
 				<p className="turn-recovery-text" data-awaits-network>
 					Waiting for the network. Namzu continues this reply when the connection is back or this
 					computer wakes.
