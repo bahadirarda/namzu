@@ -1039,6 +1039,7 @@ function readMcpServers(value: unknown): McpServersView | null {
 		const detail = text(row.detail, 200)
 		const origin = row.origin as McpServersView['servers'][number]['origin']
 		const plugin = origin === 'plugin' ? text(row.plugin, 64) : undefined
+		const profile = origin === 'your-config' ? text(row.profile, 64) : undefined
 		const fingerprint = text(row.fingerprint, 128)
 		// Names only: a value the engine should never have sent is not looked for.
 		const variables = Array.isArray(row.variables)
@@ -1066,6 +1067,7 @@ function readMcpServers(value: unknown): McpServersView | null {
 			...(reason ? { reason } : {}),
 			...(detail ? { detail } : {}),
 			...(plugin ? { plugin } : {}),
+			...(profile ? { profile } : {}),
 			...(fingerprint && row.state === 'waiting' ? { fingerprint } : {}),
 			...(variables.length > 0 ? { variables } : {}),
 			...(row.off === true ? { off: true } : {}),

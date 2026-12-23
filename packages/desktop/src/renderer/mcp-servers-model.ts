@@ -20,9 +20,10 @@ export const SET_OUTSIDE = 'Set by your organisation or this launch'
 
 /** Where a server is set, as the person would name it: a plugin's by its name. */
 export function serverSourceLabel(
-	server: Pick<McpServerView, 'origin' | 'plugin' | 'fixed'>,
+	server: Pick<McpServerView, 'origin' | 'plugin' | 'profile' | 'fixed'>,
 ): string {
 	if (server.fixed) return SET_OUTSIDE
+	if (server.profile) return `Your ${server.profile} profile`
 	return server.origin === 'plugin' && server.plugin
 		? `Plugin ${server.plugin}`
 		: WHERE[server.origin]
@@ -72,6 +73,8 @@ export interface McpServerRowView {
 	actions: ReturnType<typeof mcpRowActions>
 	name: string
 	origin: McpServerView['origin']
+	/** The person's profile that defines it, not their file's own entry. */
+	profile?: string
 	where: string
 	state: McpServerView['state']
 	stateLabel: string
@@ -90,6 +93,7 @@ export function mcpServerRowView(server: McpServerView): McpServerRowView {
 		actions: mcpRowActions(server),
 		name: server.name,
 		origin: server.origin,
+		...(server.profile ? { profile: server.profile } : {}),
 		where: serverSourceLabel(server),
 		state: server.state,
 		stateLabel:

@@ -622,6 +622,8 @@ export interface McpServerView {
 	name: string
 	origin: McpServerOrigin
 	state: McpServerState
+	/** Only on `your-config`: the person's profile that defines it, not their file's own entry. */
+	profile?: string
 	/** The plugin it comes from; only on origin `plugin`. */
 	plugin?: string
 	/** Why it failed or needs setup; only on `failed` and `needs-setup`. */

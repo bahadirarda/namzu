@@ -552,7 +552,12 @@ export function McpServersRows({
 	const unread =
 		!servers.view || fileBroken || (!!servers.view.error && servers.view.servers.length === 0)
 	const mine = only === undefined || unread ? undefined : ownByName.get(only)
-	const replaced = mine && !rows.some((row) => row.origin === 'your-config') ? mine : undefined
+	// Edit and Remove change the file's own entries, so they go with those rows only: a profile's
+	// server of the same name is another definition.
+	const fileEntry = (row: (typeof rows)[number]) => row.origin === 'your-config' && !row.profile
+	const replaced = mine && !rows.some(fileEntry) ? mine : undefined
+	// A profile's connectors replace the file's own, also the ones it does not name.
+	const profile = servers.view?.servers.find((server) => server.profile)?.profile
 	return (
 		<div className="mcp-servers">
 			{servers.loading && !servers.view && <p className="settings-note">Reading the connectors…</p>}
@@ -646,7 +651,7 @@ export function McpServersRows({
 					)}
 					<div className="settings-config-field">
 						{servers.viewLogs && <ViewLogsButton name={row.name} open={servers.viewLogs} />}
-						{row.origin === 'your-config' && actions(row.name)}
+						{fileEntry(row) && actions(row.name)}
 						{only !== undefined && editConfig}
 					</div>
 				</section>
@@ -655,8 +660,12 @@ export function McpServersRows({
 				<section className="mcp-connector" aria-label={`Your own ${replaced.name}`}>
 					<p className="settings-note">
 						{rows.length === 0
-							? 'Not used in this project: its own connectors replace yours here.'
-							: `Your own “${replaced.name}” isn’t used in this project: the one above replaces it.`}
+							? profile
+								? `Not used: your ${profile} profile’s connectors replace yours.`
+								: 'Not used in this project: its own connectors replace yours here.'
+							: profile
+								? `Your own “${replaced.name}” isn’t used: your ${profile} profile’s connectors replace yours.`
+								: `Your own “${replaced.name}” isn’t used in this project: the one above replaces it.`}
 						{userServerDetail(replaced) ? ` Yours: ${userServerDetail(replaced)}` : ''}
 					</p>
 					<div className="settings-config-field">{actions(replaced.name)}</div>

@@ -1,7 +1,7 @@
 import type { InstalledSkillView } from '../shared/config-lists-protocol.js'
 import type { SkillCatalogEntryView, SkillCatalogState } from '../shared/customize-protocol.js'
 import type { McpServerView, McpServersView } from '../shared/protocol.js'
-import { SET_OUTSIDE } from './mcp-servers-model.js'
+import { serverSourceLabel } from './mcp-servers-model.js'
 import { foldedIncludes } from './text-fold.js'
 
 /**
@@ -319,11 +319,7 @@ export function connectorRow(server: McpServerView): ConnectorRowModel {
 	return {
 		name: server.name,
 		type: isAddress(server.detail) ? 'Remote' : 'Local',
-		source: server.fixed
-			? SET_OUTSIDE
-			: server.origin === 'plugin' && server.plugin
-				? `Plugin ${server.plugin}`
-				: SOURCE[server.origin],
+		source: serverSourceLabel(server),
 		status,
 		title:
 			(status.kind === 'failed' || status.kind === 'setup') && status.reason

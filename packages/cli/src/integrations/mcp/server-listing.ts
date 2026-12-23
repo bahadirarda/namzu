@@ -24,6 +24,11 @@ export interface McpServerRow {
 	readonly name: string
 	readonly origin: McpServerOrigin
 	readonly state: McpServerState
+	/**
+	 * Only on origin `your-config`: the profile of the person's file that defines it. Such a server
+	 * is not the file's own entry of the same name, which editing or removing would change.
+	 */
+	readonly profile?: string
 	/** The plugin a server comes from, for the source "Plugin <name>". Only on origin `plugin`. */
 	readonly plugin?: string
 	/** Why a server failed or needs setup, phrased for one line. Only on `failed` and `needs-setup`. */
@@ -128,6 +133,7 @@ export function listMcpServers(options: {
 		const off = turnedOff.has(name)
 		// What an open conversation still holds says nothing about a server that is off.
 		const failure = off ? undefined : failures.get(name)
+		const scope = servers?.scopes[name]
 		const row: McpServerRow = {
 			name,
 			origin: origin === 'fixed' ? 'this-project' : origin,
@@ -137,7 +143,10 @@ export function listMcpServers(options: {
 			...(variables.length > 0 ? { variables } : {}),
 			...(off ? { off } : {}),
 			...(origin === 'fixed' ? { fixed: true } : {}),
-			...(servers?.scopes[name]?.origin === 'your-config' ? { everywhere: true } : {}),
+			...(scope?.origin === 'your-config' ? { everywhere: true } : {}),
+			...(scope?.origin === 'your-config' && scope.profile !== undefined
+				? { profile: scope.profile }
+				: {}),
 		}
 		rows.push(options.decorate?.(row, spec as McpServerSpec) ?? row)
 	}
