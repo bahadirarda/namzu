@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { DesktopApi } from '../shared/protocol.js'
 import type { DesktopSettings } from '../shared/settings-protocol.js'
 import { shortcutLabel } from '../shared/shortcuts.js'
@@ -9,6 +9,7 @@ import { Button } from './ui/button.js'
 import { useConfigSettings } from './use-config-settings.js'
 import { useDesktopSettings } from './use-desktop-settings.js'
 import { useOsState } from './use-os-state.js'
+import './first-run.css'
 
 type Api = Pick<
 	DesktopApi,
@@ -23,6 +24,7 @@ type Api = Pick<
 	| 'openChat'
 	| 'openControlBar'
 	| 'osState'
+	| 'takePendingEntries'
 >
 
 const COMPUTER_USE = 'computerUse.enabled'
@@ -49,13 +51,26 @@ export function attentionCopy(platform: string): { name: string; does: string } 
  * What follows turning computer use on: the microphone, the key and a first try. Each is offered and
  * none happens by itself; leaving any of them, or all, keeps computer use on.
  */
-function ComputerUseSteps({ api, settings }: { api: Api; settings?: DesktopSettings }) {
+function ComputerUseSteps({
+	api,
+	settings,
+	target,
+	takesShortcut,
+}: {
+	api: Api
+	settings?: DesktopSettings
+	/** The project and conversation in front, for the bar to open on, where there are any. */
+	target?: { projectId?: string; sessionId?: string }
+	/** No app window is there to take the Computer Use shortcut: these steps do. */
+	takesShortcut?: boolean
+}) {
 	const [microphone, setMicrophone] = useState<'asking' | 'allowed' | 'refused'>()
 	const [problem, setProblem] = useState<string>()
 	const [opened, setOpened] = useState(false)
 	const os = useOsState(api)
 	const platform = typeof navigator === 'undefined' ? '' : navigator.platform
 	const mac = /Mac/.test(platform)
+	const windows = /Win/.test(platform)
 	// The key that opens the bar is the Mac's; elsewhere the one that starts talking to it.
 	const keys = mac ? settings?.controlBarShortcut : settings?.controlVoiceShortcut
 	// Whether the system really holds that key now. Undefined until it has answered.
@@ -78,14 +93,30 @@ function ComputerUseSteps({ api, settings }: { api: Api; settings?: DesktopSetti
 	const open = async () => {
 		setProblem(undefined)
 		try {
-			const chat = await api.openChat?.()
-			if (!chat) return
-			await api.openControlBar?.(chat.id)
+			const projectId = target?.projectId ?? (await api.openChat?.())?.id
+			if (!projectId) return
+			await api.openControlBar?.(projectId, target?.projectId ? target.sessionId : undefined)
 			setOpened(true)
 		} catch {
 			setProblem('Could not open the bar. Try again.')
 		}
 	}
+	// The shortcut, pressed while there is no bar, leaves its request for the app window. On the
+	// first-run page nothing else would read it, so the bar is opened from here.
+	const pressed = useRef(open)
+	pressed.current = open
+	useEffect(() => {
+		if (!takesShortcut) return
+		const take = () =>
+			void api.takePendingEntries?.('computerUse').then(
+				(pending) => pending?.computerUse && pressed.current(),
+				() => undefined,
+			)
+		take()
+		return api.onEvent?.((event) => {
+			if (event.kind === 'pending-entry') take()
+		})
+	}, [api, takesShortcut])
 	return (
 		<>
 			{api.setMicrophoneNaming && (
@@ -112,15 +143,18 @@ function ComputerUseSteps({ api, settings }: { api: Api; settings?: DesktopSetti
 					)}
 				</div>
 			)}
-			{keys && held && (
+			{(mac || windows) && settings && (!keys || held) && (
 				<div className="first-run-row">
 					<span className="first-run-copy">
 						<span className="first-run-name">Shortcut</span>
 						<span className="first-run-detail" aria-live="polite">
-							{held.registered
-								? `${shortcutLabel(keys, mac)} ${mac ? 'opens the bar' : 'starts talking to the bar'} from anywhere.`
-								: (held.problem ?? `${shortcutLabel(keys, mac)} is not registered.`)}{' '}
-							You can change it in Settings.
+							{!keys
+								? `Off. A key set in Settings, under Keyboard, ${mac ? 'opens the bar' : 'opens the bar and starts the microphone'} from anywhere.`
+								: `${
+										held?.registered
+											? `${shortcutLabel(keys, mac)} ${mac ? 'opens the bar' : 'opens the bar and starts the microphone'} from anywhere.`
+											: (held?.problem ?? `${shortcutLabel(keys, mac)} is not registered.`)
+									} You can change it in Settings, under Keyboard.`}
 						</span>
 					</span>
 				</div>
@@ -146,6 +180,31 @@ function ComputerUseSteps({ api, settings }: { api: Api; settings?: DesktopSetti
 				</div>
 			)}
 		</>
+	)
+}
+
+/**
+ * The same first try in Settings, for someone who turns computer use on there: it shows once the
+ * switch went from off to on while the page was up. `enabled` is undefined while that is not known.
+ */
+export function ComputerUseFirstTry({
+	api,
+	settings,
+	enabled,
+	target,
+}: {
+	api: Api | undefined
+	settings?: DesktopSettings
+	enabled: boolean | undefined
+	target?: { projectId?: string; sessionId?: string }
+}) {
+	const wasOff = useRef(false)
+	if (enabled === false) wasOff.current = true
+	if (!api || !enabled || !wasOff.current) return null
+	return (
+		<section className="first-run-rows first-try" aria-label="Try computer use">
+			<ComputerUseSteps api={api} settings={settings} target={target} />
+		</section>
 	)
 }
 
@@ -212,7 +271,7 @@ export function ExtrasBand({ api, productName }: { api: Api; productName: string
 				{computer && !config.confirmation && (
 					<>
 						<MacHelperCard api={api} placement="first-run" />
-						<ComputerUseSteps api={api} settings={desktop.settings} />
+						<ComputerUseSteps api={api} settings={desktop.settings} takesShortcut />
 					</>
 				)}
 				{(desktop.error || config.errors[COMPUTER_USE]) && (

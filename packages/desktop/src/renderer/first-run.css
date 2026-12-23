@@ -378,3 +378,8 @@
 		transition: none;
 	}
 }
+
+/* The same steps on the Computer Use settings page, in line with the open rows around them. */
+.settings-section .settings-card > .first-try {
+	padding: var(--settings-row-padding) 0;
+}

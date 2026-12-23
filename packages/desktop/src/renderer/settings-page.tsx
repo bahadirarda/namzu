@@ -72,7 +72,7 @@ import { ExportDialog } from './export-dialog.js'
 import { EXPORT_COPY } from './export-model.js'
 import { ExtensionsSection } from './extensions-section.js'
 import { ADD_EXTENSION_EVENT, useExtensionsSnapshot } from './extensions-store.js'
-import { attentionCopy } from './first-run-extras.js'
+import { ComputerUseFirstTry, attentionCopy } from './first-run-extras.js'
 import { FontChoice } from './font-choice.js'
 import { HooksRows } from './hooks-section.js'
 import {
@@ -705,13 +705,27 @@ function SectionRows(props: SectionProps) {
 				{
 					heading: 'App permissions',
 					after: <AllowedAppsRow />,
-					before:
-						computerUseEnabled(config.view) && !config.confirmation ? (
-							<MacHelperCard
+					before: (
+						<>
+							{computerUseEnabled(config.view) && !config.confirmation ? (
+								<MacHelperCard
+									api={typeof window === 'undefined' ? undefined : window.namzu}
+									placement="settings"
+								/>
+							) : null}
+							<ComputerUseFirstTry
 								api={typeof window === 'undefined' ? undefined : window.namzu}
-								placement="settings"
+								settings={props.settings.settings}
+								enabled={
+									config.view && !config.confirmation ? computerUseEnabled(config.view) : undefined
+								}
+								target={{
+									projectId: props.engineTarget?.projectId,
+									sessionId: props.activeSessionId,
+								}}
 							/>
-						) : undefined,
+						</>
+					),
 				},
 				{ heading: 'Models and diagnostics' },
 			])

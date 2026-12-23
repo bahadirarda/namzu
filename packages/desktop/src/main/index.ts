@@ -3552,7 +3552,9 @@ function register(): void {
 		// Ended by the window itself; the time limit is for one that never does.
 		microphoneNamingUntil = on === true ? Date.now() + 60_000 : 0
 	})
-	handleWindow('takePendingEntries', ({ id }) => pendingEntries.take(Date.now(), id))
+	handleWindow('takePendingEntries', ({ id }, only: unknown) =>
+		pendingEntries.take(Date.now(), id, only === 'computerUse'),
+	)
 	handleWindow('holdQuickEntries', ({ id }, entries: unknown) => {
 		if (Array.isArray(entries)) pendingEntries.hold(id, entries as HeldQuickEntry[])
 	})

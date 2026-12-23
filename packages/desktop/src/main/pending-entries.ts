@@ -213,9 +213,15 @@ export class PendingQueue {
 		this.settings = { ...wanted, at: now }
 	}
 
-	take(now = Date.now(), windowId?: string): PendingEntries {
+	/** `computerUseOnly`: a page with no workspace takes that shortcut and nothing else. */
+	take(now = Date.now(), windowId?: string, computerUseOnly = false): PendingEntries {
 		if (this.owner !== undefined && windowId !== this.owner)
 			return { quickEntries: [], voice: false }
+		if (computerUseOnly) {
+			const asked = this.computerUse
+			this.computerUse = false
+			return { quickEntries: [], voice: false, ...(asked ? { computerUse: true as const } : {}) }
+		}
 		this.owner = undefined
 		const commands = this.commands
 			.filter((item) => now - item.at < MENU_COMMAND_KEPT_MS)
