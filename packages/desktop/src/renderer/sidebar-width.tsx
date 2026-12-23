@@ -9,12 +9,16 @@ export const SIDEBAR_WIDTH_MIN = 240
 export const SIDEBAR_WIDTH_MAX = 480
 /** What the conversation keeps beside a widened sidebar. The style sheet holds the same figure. */
 const MAIN_WIDTH_KEPT = 480
+/** Where the sidebar lies over the page, and what stays in sight beside it: the style sheet's too. */
+const DRAWER_QUERY = '(max-width: 767px)'
+const DRAWER_WIDTH_KEPT = 64
 const KEY_STEP = 16
 const KEY_STEP_LARGE = 64
 
-/** The widest the sidebar is drawn in a window `windowWidth` wide. */
-export function sidebarWidthLimit(windowWidth: number): number {
-	return Math.max(SIDEBAR_WIDTH_MIN, Math.min(SIDEBAR_WIDTH_MAX, windowWidth - MAIN_WIDTH_KEPT))
+/** The widest the sidebar is drawn in a window `windowWidth` wide; `drawer` where it lies over the page. */
+export function sidebarWidthLimit(windowWidth: number, drawer = false): number {
+	const kept = drawer ? DRAWER_WIDTH_KEPT : MAIN_WIDTH_KEPT
+	return Math.max(SIDEBAR_WIDTH_MIN, Math.min(SIDEBAR_WIDTH_MAX, windowWidth - kept))
 }
 
 /** A width inside the bounds, or the standard one where nothing readable is stored. */
@@ -54,7 +58,10 @@ export function startSidebarWidth(): void {
 export function SidebarResizeHandle() {
 	const [stored, setStored] = useStateKey(SIDEBAR_WIDTH_KEY)
 	const drag = useRef<{ startX: number; startWidth: number; last: number } | null>(null)
-	const limit = () => sidebarWidthLimit(window.innerWidth)
+	const limit = () =>
+		typeof window === 'undefined'
+			? SIDEBAR_WIDTH_MAX
+			: sidebarWidthLimit(window.innerWidth, window.matchMedia?.(DRAWER_QUERY).matches)
 	/** The width on screen now, which a narrow window may hold under the kept one. */
 	const shown = () =>
 		document.getElementById('namzu-sidebar')?.offsetWidth || sidebarWidth(stored, limit())
@@ -76,8 +83,7 @@ export function SidebarResizeHandle() {
 		// A click that moved nothing keeps nothing, so a double click can put the width back.
 		if (state.last !== state.startWidth) keep(state.last)
 	}
-	const windowWidth = typeof window === 'undefined' ? Number.POSITIVE_INFINITY : window.innerWidth
-	const max = sidebarWidthLimit(windowWidth)
+	const max = limit()
 	return (
 		<div
 			className="pane-divider sidebar-resize-handle"

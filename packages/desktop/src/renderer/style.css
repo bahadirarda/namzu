@@ -1395,9 +1395,17 @@ pre {
 	.sidebar-foot {
 		display: none;
 	}
-	/* The overlay is not resized: it lies over the page, not beside it. */
+	/* The seam follows the open drawer's edge; a closed drawer has none. */
 	.sidebar-resize-handle {
 		display: none;
+	}
+	.sidebar.open + .pane-divider.sidebar-resize-handle {
+		display: block;
+		position: absolute;
+		grid-column: 1 / -1;
+		inset: var(--frame-header-height) auto 0
+			calc(var(--frame-rail-width) + min(var(--sidebar-width, 288px), 100vw - 64px));
+		z-index: calc(var(--z-nav) + 1);
 	}
 	.sidebar-close,
 	.sidebar-open-control {
