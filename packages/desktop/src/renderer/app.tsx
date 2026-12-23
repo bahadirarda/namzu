@@ -1480,7 +1480,11 @@ export function App({
 		if (limitsView) writeStoredLimits(viewState, limitsView)
 	}, [limitsView])
 	// The conversation and files the dialog was opened for: what it shows does not move under the person.
-	const [commitFor, setCommitFor] = useState<{ sessionId: string; paths: string[] }>()
+	const [commitFor, setCommitFor] = useState<{
+		sessionId: string
+		paths: string[]
+		staged?: true
+	}>()
 	const commitTrigger = useRef<HTMLElement | null>(null)
 	const [budgets, setBudgets] = useState(() => readBudgets(viewState))
 	const sessionPanelOpen = paneLayout.sessionWanted
@@ -11471,7 +11475,8 @@ export function App({
 								sessionId && api.commitPreview && api.commit && !externalHarness
 									? () => {
 											commitTrigger.current = document.activeElement as HTMLButtonElement | null
-											setCommitFor({ sessionId, paths: commitPaths })
+											// Changes offers this beside what is staged.
+											setCommitFor({ sessionId, paths: commitPaths, staged: true })
 										}
 									: undefined
 							}
@@ -14141,6 +14146,7 @@ export function App({
 				)}
 				{commitFor && commitFor.sessionId === sessionId && api.commitPreview && api.commit && (
 					<CommitDialog
+						staged={commitFor.staged}
 						load={() =>
 							api.commitPreview?.(commitFor.sessionId, commitFor.paths) ?? Promise.resolve(null)
 						}

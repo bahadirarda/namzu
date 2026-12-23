@@ -33,7 +33,10 @@ export function CommitDialog({
 	run,
 	onClose,
 	returnFocus,
+	staged,
 }: {
+	/** Opened to commit what is staged: whole files are then taken only when the person says so. */
+	staged?: boolean
 	load: () => Promise<CommitPreviewView | null>
 	run: (request: CommitRequestView) => Promise<CommitOutcomeView>
 	onClose: () => void
@@ -43,8 +46,11 @@ export function CommitDialog({
 	const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set())
 	const [message, setMessage] = useState('')
 	const [pending, setPending] = useState(false)
-	// Once chosen, a look again keeps it; until then what is staged is what a commit takes.
-	const [choice, setChoice] = useState<'staged' | 'files'>()
+	// What is staged is what a commit takes. Once shown, or asked for, a look again keeps it: an
+	// index emptied meanwhile never turns into whole files by itself.
+	const [choice, setChoice] = useState<'staged' | 'files' | undefined>(
+		staged ? 'staged' : undefined,
+	)
 	const [error, setError] = useState('')
 	const [copied, setCopied] = useState(false)
 	const mounted = useRef(true)
@@ -71,6 +77,7 @@ export function CommitDialog({
 								: preview.files.map((file) => file.path),
 						),
 				)
+				if (preview.staged) setChoice((before) => before ?? 'staged')
 				// An engine that cannot write one later needs the message in the box now.
 				if (!again) setMessage(preview.writesMessage ? '' : preview.suggestedMessage)
 				setStage({ name: 'ready', preview })
@@ -91,7 +98,7 @@ export function CommitDialog({
 		}
 	}, [])
 	const preview = stage.name === 'ready' ? stage.preview : undefined
-	const mode = preview?.staged ? (choice ?? 'staged') : 'files'
+	const mode = choice ?? (preview?.staged ? 'staged' : 'files')
 	const model = preview ? commitDialogModel(preview, ticked, message, mode) : undefined
 	const others = preview?.others ?? []
 	const fileRow = (file: CommitFileView) => {
@@ -176,6 +183,11 @@ export function CommitDialog({
 								<p data-commit-result>
 									{stage.result.hash && <code>{stage.result.hash}</code>} {stage.result.subject}
 								</p>
+								{stage.result.note && (
+									<p className="commit-note" role="alert">
+										{stage.result.note}
+									</p>
+								)}
 								<p className="commit-note">
 									The totals count this conversation’s edits, so they do not change.
 								</p>
@@ -200,7 +212,7 @@ export function CommitDialog({
 										? 'Not on a branch'
 										: `On ${preview.branch ?? 'the current branch'}`}
 								</p>
-								{preview.staged && (
+								{(preview.staged || mode === 'staged') && (
 									<fieldset className="commit-scope" disabled={pending}>
 										<legend>Commit</legend>
 										<label>

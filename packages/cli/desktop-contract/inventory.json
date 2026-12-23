@@ -1006,6 +1006,7 @@
       "partly"
     ],
     "namzu/project/commit-preview.files[]": ["oldPath"],
+    "namzu/project/commit": ["note"],
     "namzu/conversations/input/status": ["pasted"],
     "namzu/project/pr": ["branch", "unread", "detached"],
     "namzu/project/pr-review": [

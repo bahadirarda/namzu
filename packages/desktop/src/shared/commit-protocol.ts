@@ -68,6 +68,8 @@ export interface CommitRequestView {
 export interface CommitResultView {
 	hash: string
 	subject: string
+	/** Something about the staging area the person should know. */
+	note?: string
 }
 
 /** The host answers a commit with the commit, or with why it did not happen, in its own words. */
@@ -175,5 +177,6 @@ export function readCommitOutcome(value: unknown): CommitOutcomeView | undefined
 	const subject = line(value.subject, 500)
 	// An empty hash is a commit that was made but could not be read back.
 	if (hash === undefined || subject === undefined || !/^[0-9a-f]*$/i.test(hash)) return undefined
-	return { ok: true, hash, subject }
+	const note = line(value.note, 500)
+	return { ok: true, hash, subject, ...(note ? { note } : {}) }
 }

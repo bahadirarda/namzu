@@ -59,6 +59,17 @@ export function readUndos(raw: string | null): ChangeUndoView[] {
 	}
 }
 
+/** `undos` without that one record: another file reverted to the same contents keeps its own. */
+export function withoutUndo(
+	undos: readonly ChangeUndoView[],
+	undo: ChangeUndoView,
+): ChangeUndoView[] {
+	const key = (item: ChangeUndoView) =>
+		JSON.stringify([item.path, item.blob, item.kind, item.expect])
+	const at = undos.map(key).lastIndexOf(key(undo))
+	return undos.filter((_, index) => index !== at)
+}
+
 export function writeUndos(undos: readonly ChangeUndoView[]): string | null {
 	return undos.length === 0 ? null : JSON.stringify(undos.slice(-MAX_UNDOS))
 }

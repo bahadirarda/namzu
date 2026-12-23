@@ -686,7 +686,8 @@ async function undo(cwd: string, token: UndoToken): Promise<void> {
 	const top = (await textOf(['rev-parse', '--show-toplevel'], cwd)).replace(/\r?\n$/u, '')
 	await mkdir(dirname(absolute), { recursive: true })
 	// Made beside the file and moved over it only when complete, so a failure leaves the file alone.
-	const made = `${absolute}.namzu-undo-${randomUUID()}`
+	// Its own short name: the file's may already be as long as the disk takes.
+	const made = join(dirname(absolute), `.namzu-undo-${randomUUID()}`)
 	const link = `${made}-link`
 	try {
 		await readBlobInto(top, token.blob, made)
@@ -704,15 +705,18 @@ async function undo(cwd: string, token: UndoToken): Promise<void> {
 	}
 }
 
-/** Sets one index entry exactly; mode 000000 takes it out. Entries under or around it are not moved. */
-async function setEntry(top: string, path: string, mode: string, sha: string): Promise<void> {
-	await git(
-		mode === '000000'
-			? ['update-index', '--force-remove', '--', path]
-			: ['update-index', '--add', '--cacheinfo', `${mode},${sha},${path}`],
-		top,
-		{ write: true },
-	)
+/**
+ * Sets index entries exactly, all of them in one write of the index or none; mode 000000 takes one
+ * out. Nothing is added from the folder.
+ */
+async function setEntries(
+	top: string,
+	entries: readonly { path: string; mode: string; sha: string }[],
+): Promise<void> {
+	await git(['update-index', '-z', '--index-info'], top, {
+		write: true,
+		input: Buffer.from(entries.map(({ path, mode, sha }) => `${mode} ${sha}\t${path}\0`).join('')),
+	})
 }
 
 /** Puts one staged change back as the last commit has it, a rename with both of its names. */
@@ -737,8 +741,14 @@ async function unstageFile(state: Snapshot, target: string): Promise<void> {
 				`${inTheWay.path.slice(state.prefix.length)} is staged where ${back.slice(state.prefix.length)} was. Unstage it first.`,
 			)
 	}
-	if (back !== target) await setEntry(state.top, target, '000000', '')
-	if (back !== undefined && entry) await setEntry(state.top, back, entry.oldMode, entry.oldSha)
+	if (!entry) return
+	// The removal first: a rename that only changes the case of a name is one entry, not two.
+	await setEntries(state.top, [
+		...(back !== target
+			? [{ path: target, mode: '000000', sha: '0'.repeat(entry.newSha.length) }]
+			: []),
+		...(back !== undefined ? [{ path: back, mode: entry.oldMode, sha: entry.oldSha }] : []),
+	])
 }
 
 async function act(cwd: string, request: ChangeRequest): Promise<ChangeOutcome> {
@@ -779,8 +789,21 @@ async function act(cwd: string, request: ChangeRequest): Promise<ChangeOutcome> 
 
 	if (request.action === 'stage') {
 		// A deletion takes out that entry alone: by name, git would also add a folder now standing there.
-		if (entry?.letter === 'D') await setEntry(state.top, target, '000000', '')
-		else await git(['add', '-A', '--', literal(target)], state.top, { write: true })
+		if (entry?.letter === 'D') {
+			await setEntries(state.top, [{ path: target, mode: '000000', sha: entry.newSha }])
+			return { ok: true }
+		}
+		// Adding a file takes out what the index holds under its name, or a file where its folder is.
+		const gone = [...state.unstaged.values()].find(
+			(other) =>
+				other.letter === 'D' &&
+				(other.path.startsWith(`${target}/`) || target.startsWith(`${other.path}/`)),
+		)
+		if (gone)
+			throw new Refused(
+				`Staging ${name} would also take ${gone.path.slice(state.prefix.length)} out. Stage that deletion first.`,
+			)
+		await git(['add', '-A', '--', literal(target)], state.top, { write: true })
 		return { ok: true }
 	}
 	if (request.action === 'unstage') {

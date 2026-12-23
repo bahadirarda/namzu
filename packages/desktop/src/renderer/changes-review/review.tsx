@@ -70,7 +70,7 @@ import {
 	positionForFiles,
 	readReviewPosition,
 } from './position.js'
-import { type RevertChoice, readUndos, revertWords, writeUndos } from './writes.js'
+import { type RevertChoice, readUndos, revertWords, withoutUndo, writeUndos } from './writes.js'
 
 const CONVERSATION_BASE = { kind: 'conversation' } as const
 type FileFocus = { path?: string; turn?: number }
@@ -606,12 +606,12 @@ export function ChangesReview({
 			const outcome = await source.index.change(request)
 			if (!outcome.ok) setNotice({ text: outcome.reason, error: true })
 			else {
-				const rest = undos.filter((item) => item !== request.undo)
+				// Read as it is now: another window may have reverted something while this write ran.
+				const latest = readUndos(viewState.getItem(undoKey))
 				if (request.action === 'undo') {
-					// That one record: another file reverted to the same contents keeps its own.
-					storeUndos(writeUndos(rest))
+					if (request.undo) storeUndos(writeUndos(withoutUndo(latest, request.undo)))
 					setNotice({ text: `Brought back the reverted change to ${path}.` })
-				} else if (outcome.undo) storeUndos(writeUndos([...rest, outcome.undo]))
+				} else if (outcome.undo) storeUndos(writeUndos([...latest, outcome.undo]))
 				else if (outcome.trash) setNotice({ text: `Moved ${path} to the trash.` })
 				// The diff on screen no longer matches the file: its buttons go until it is read again.
 				setBodies((all) => {
