@@ -11788,7 +11788,12 @@ export class Operator {
 			throw new Error('Invalid command choice.')
 		if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 50_000)
 			throw new ExpectedHostAnswer('Enter a message under 50,000 characters.')
-		if (!session.running) await this.assertSettingsUnchanged(this.project(session.view.projectId))
+		if (!session.running) {
+			const halts = session.turn.halts
+			await this.assertSettingsUnchanged(this.project(session.view.projectId))
+			// A Stop said meanwhile has no reply to end: the message is not handed over.
+			if (session.turn.halts !== halts) throw new StoppedBeforeSend()
+		}
 		if (
 			!session.running ||
 			!!session.projection.stopReason ||

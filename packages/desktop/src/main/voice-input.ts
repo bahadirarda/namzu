@@ -203,6 +203,8 @@ interface Open {
 	limit: VoiceChunkRateLimit
 	/** Commits run one after another so two spoken messages never overtake each other. */
 	chain: Promise<void>
+	/** Stops said so far. A message said before one and still waiting its turn is not sent. */
+	stops: number
 }
 
 const NOT_READY = 'Voice input isn’t downloaded yet. Download it in Settings first.'
@@ -233,13 +235,21 @@ export class VoiceInputManager {
 			sessionId,
 			limit: new VoiceChunkRateLimit(this.options.now),
 			chain: Promise.resolve(),
+			stops: 0,
 			session: new VoiceSession({
 				...this.options,
 				detector,
 				recognizer,
 				onPhase: (phase) => this.send(windowId, { type: 'phase', sessionId, phase }),
 				onUtterance: (text) => {
-					entry.chain = entry.chain.then(() => this.commit(entry, text))
+					// A stop does not wait in line: the message it is for may still be on its way.
+					if (isStopCommand(text)) {
+						entry.stops += 1
+						void this.halt(entry, text)
+						return
+					}
+					const { stops } = entry
+					entry.chain = entry.chain.then(() => this.commit(entry, text, stops))
 				},
 				onFailure: (error) => {
 					this.options.record?.('voiceInput', error)
@@ -310,25 +320,45 @@ export class VoiceInputManager {
 		}
 	}
 
-	/** What a finished spoken message does. Voice never answers a permission or decision prompt. */
-	private async commit(entry: Open, text: string): Promise<void> {
+	/** Whether this listening session is still the window's, and the window still the conversation's. */
+	private async holds(entry: Open): Promise<boolean> {
 		const { windowId, sessionId } = entry
-		if (this.open.get(windowId) !== entry) return
+		if (this.open.get(windowId) !== entry) return false
 		try {
 			this.options.assertOwner(windowId, sessionId)
+			return true
 		} catch {
 			await this.end(windowId, 'conversation')
+			return false
+		}
+	}
+
+	/** A spoken stop: the running reply is stopped, or else the message still on its way is. */
+	private async halt(entry: Open, text: string): Promise<void> {
+		if (!(await this.holds(entry))) return
+		const { windowId, sessionId } = entry
+		const { conversation } = this.options
+		try {
+			if (conversation.activity(sessionId).running) {
+				await conversation.cancel(sessionId)
+				this.send(windowId, { type: 'reply-stopped', sessionId })
+			} else conversation.dropSpoken?.(sessionId)
+		} catch (error) {
+			this.options.record?.('voiceInputSend', error)
+			this.send(windowId, { type: 'not-sent', sessionId, text })
+		}
+	}
+
+	/** What a finished spoken message does. Voice never answers a permission or decision prompt. */
+	private async commit(entry: Open, text: string, stops: number): Promise<void> {
+		if (!(await this.holds(entry))) return
+		const { windowId, sessionId } = entry
+		if (entry.stops !== stops) {
+			this.send(windowId, { type: 'not-sent', sessionId, text, stopped: true })
 			return
 		}
 		const { conversation } = this.options
 		try {
-			if (isStopCommand(text)) {
-				if (conversation.activity(sessionId).running) {
-					await conversation.cancel(sessionId)
-					this.send(windowId, { type: 'reply-stopped', sessionId })
-				} else conversation.dropSpoken?.(sessionId)
-				return
-			}
 			if (conversation.activity(sessionId).waitingOnPerson) {
 				this.send(windowId, { type: 'held', sessionId, text })
 				return
