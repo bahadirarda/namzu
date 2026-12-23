@@ -87,6 +87,8 @@ export class RecordingHost {
 	private parent: BrowserWindow | undefined
 	/** The window that started the recording: the only one that opens the microphone. */
 	private narrator: number | undefined
+	/** The Denied apps list of where the recording was asked from. */
+	private list: DeniedList | undefined
 	private tray: Tray | undefined
 	private shortcutOn = false
 	private placed: Electron.Display | undefined
@@ -147,7 +149,7 @@ export class RecordingHost {
 
 	/** As a shared screen keeps to the list: the same reading, over the display that is recorded. */
 	private deniedOn(displayId: string): RecordingDenied | undefined {
-		const list = this.deps.deniedList?.(this.narrator)
+		const list = this.list
 		if (!list) return
 		const kept = new ControlScreenDenied({
 			list,
@@ -211,6 +213,8 @@ export class RecordingHost {
 	): Promise<BeginResult> {
 		this.parent = window
 		this.narrator = window && !window.isDestroyed() ? window.webContents.id : undefined
+		// Read now, before anything is waited for: the person may move on while the chooser is open.
+		this.list = this.deps.deniedList?.(this.narrator)
 		return this.controller.begin(options)
 	}
 

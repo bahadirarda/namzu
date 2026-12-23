@@ -160,6 +160,8 @@ export class RecordingAssembler {
 	private controlsSeen = false
 	private typingNoted = false
 	private deniedUntilApp = false
+	/** The application and field last reported in front, also while paused. */
+	private front?: { process?: string; window?: string; secure: boolean }
 	private lastApp: string | undefined
 
 	constructor(private readonly options: AssemblerOptions) {}
@@ -224,7 +226,9 @@ export class RecordingAssembler {
 
 	private hearOne(event: WatchedEvent): void {
 		const now = this.options.clock()
-		const answer = event.process !== undefined ? this.options.listed?.(event.process) : undefined
+		this.follow(event)
+		// Asked for an event that names no program too: an unread list keeps out every one of them.
+		const answer = this.options.listed?.(event.process ?? '')
 		const listed = answer === true || answer === 'unread'
 		const denied = listed || isDeniedWindow(event)
 		const why = answer === 'unread' ? 'denied-unread' : listed ? 'denied-app' : 'secure-field'
@@ -326,6 +330,31 @@ export class RecordingAssembler {
 		}
 	}
 
+	private follow(event: WatchedEvent): void {
+		// A switch to another program takes nothing over; anything else says what it names.
+		const held = event.kind === 'app' ? undefined : this.front
+		this.front = {
+			process: event.process ?? held?.process,
+			window: event.window ?? held?.window,
+			secure: !!event.secure || (event.kind !== 'focus' && !!held?.secure),
+		}
+	}
+
+	/** The list could be read again: a pause that only its absence caused ends, also where the person
+	 * stayed in the same field, unless what is in front is to be kept out for itself. */
+	private recover(): void {
+		const front = this.front
+		if (this.pauseReason !== 'denied-unread' || !front) return
+		if (this.options.listed?.(front.process ?? '') || front.secure || isDeniedWindow(front)) return
+		this.resume()
+		this.deniedUntilApp = false
+	}
+
+	/** The Denied apps list cannot be read now: nothing that happens is kept. */
+	private unread(): boolean {
+		return this.options.listed?.('') === 'unread'
+	}
+
 	private fieldKey(event: WatchedEvent): string {
 		return `${event.windowId ?? event.window ?? ''}|${event.role ?? ''}|${event.name ?? ''}`
 	}
@@ -349,7 +378,7 @@ export class RecordingAssembler {
 
 	/** Spoken words that began `spokenAt` recorded milliseconds in. */
 	say(text: string, spokenAt?: number): void {
-		if (this.finished) return
+		if (this.finished || this.unread()) return
 		const { text: clean, redacted } = scrub(text.trim())
 		this.cutCounts.redacted += redacted
 		if (!clean) return
@@ -392,6 +421,7 @@ export class RecordingAssembler {
 
 	/** Called often by the session. Takes pictures the policy asks for and settles typed text. */
 	async tick(): Promise<void> {
+		if (this.paused) this.recover()
 		if (this.finished || this.paused || this.inflight) return
 		const now = this.options.clock()
 		this.flushText(false)
@@ -413,7 +443,7 @@ export class RecordingAssembler {
 
 	private settlePointer(now: number): void {
 		const point = this.cursorAt
-		if (!point || now - this.cursorMovedAt < POINTER_SETTLE_MS) return
+		if (!point || now - this.cursorMovedAt < POINTER_SETTLE_MS || this.unread()) return
 		const { w, h } = this.options.display
 		const x = Math.round((point.x / w) * 1000) / 1000
 		const y = Math.round((point.y / h) * 1000) / 1000

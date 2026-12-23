@@ -351,6 +351,26 @@ function watchListFiles(
 	return stop
 }
 
+/** Two projects' lists as one: an application on either is kept out, and none is read without both. */
+export function bothDenied(one: DeniedList, other: DeniedList): DeniedList {
+	return {
+		read: async () => (await Promise.all([one.read(), other.read()])).flat(),
+		asleep: () => one.asleep() || other.asleep(),
+		watch: (changed, since, touched) => {
+			const first = one.watch(changed, since, touched)
+			const second = other.watch(changed, since, touched)
+			if (first && second)
+				return () => {
+					first()
+					second()
+				}
+			first?.()
+			second?.()
+			return undefined
+		},
+	}
+}
+
 /**
  * The list as the project's own engine reads it: the only one that reads the project's settings
  * files. No other engine's answer stands in for it, so where this one does not answer the read fails.

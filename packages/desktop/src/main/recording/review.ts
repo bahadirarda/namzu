@@ -66,17 +66,26 @@ export function stepLabel(event: RecordingEvent): string {
 }
 
 /** The sentences that say what a recording left out. */
-export function cutLines(cut: Readonly<RecordingCut>): string[] {
+export function cutLines(
+	cut: Readonly<RecordingCut>,
+	events: readonly RecordingEvent[] = [],
+): string[] {
 	const lines: string[] = []
 	const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 	if (cut.redacted)
 		lines.push(
 			`${plural(cut.redacted, 'piece of text', 'pieces of text')} that looked like a secret ${cut.redacted === 1 ? 'was' : 'were'} replaced with [removed].`,
 		)
-	if (cut.paused)
-		lines.push(
-			`Recording paused ${cut.paused === 1 ? 'once' : `${cut.paused} times`} for a password field or a protected screen.`,
-		)
+	const pausedFor = (reason: RecordingEvent['reason']) =>
+		events.filter((event) => event.type === 'paused' && event.reason === reason).length
+	const listed = pausedFor('denied-app')
+	const unread = pausedFor('denied-unread')
+	const paused = (count: number, why: string) => {
+		if (count > 0) lines.push(`Recording paused ${count === 1 ? 'once' : `${count} times`} ${why}.`)
+	}
+	paused(cut.paused - listed - unread, 'for a password field or a protected screen')
+	paused(listed, 'for an app on your Denied apps list')
+	paused(unread, 'because your Denied apps list could not be read')
 	if (cut.events)
 		lines.push(
 			`${plural(cut.events, 'step', 'steps')} past the limit of 2000 ${cut.events === 1 ? 'was' : 'were'} not kept.`,
@@ -186,7 +195,7 @@ export class ReviewDraft {
 				time: formatClock(frame.t),
 				thumb: thumb(frame),
 			})),
-			cutLines: cutLines(this.cut),
+			cutLines: cutLines(this.cut, this.events),
 			holdMs,
 			summary,
 		}

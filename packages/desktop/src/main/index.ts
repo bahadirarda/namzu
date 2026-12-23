@@ -144,7 +144,7 @@ import { type ComputerRun, computerStopItems } from './computer-stop-menu.js'
 import { ConfigSettings } from './config-settings.js'
 import { buildContextMenuTemplate } from './context-menu.js'
 import { ControlBar } from './control-bar-window.js'
-import { projectDeniedApps } from './control-screen-denied.js'
+import { bothDenied, projectDeniedApps } from './control-screen-denied.js'
 import { CRASH_FOLDER, CRASH_LIMITS, CrashNotices, pruneCrashDumps } from './crash-capture.js'
 import {
 	DamagedFileError,
@@ -2878,7 +2878,14 @@ const recording = new RecordingHost({
 					operator.projectOfConversation(group.activeTabId),
 				),
 			].find((id) => projects.some((project) => project.id === id)) ?? projects[0]?.id
-		return projectId ? projectDeniedApps(operator, projectId) : undefined
+		if (!projectId) return
+		const list = projectDeniedApps(operator, projectId)
+		// The conversation in front can be another project's than where a new one would start, as when
+		// its engine is unavailable: its list holds too.
+		const front = focused && operator.projectOfConversation(focused.activeTabId)
+		return front !== projectId && projects.some((project) => project.id === front)
+			? bothDenied(list, projectDeniedApps(operator, front as string))
+			: list
 	},
 })
 app.on('browser-window-created', (_event, window) => recording.watchWindow(window))
