@@ -558,7 +558,8 @@ export function McpServersRows({
 	const unread =
 		!servers.view || fileBroken || (!!servers.view.error && servers.view.servers.length === 0)
 	// The person's own entry stays theirs to change where the project's list cannot be read.
-	const mine = only === undefined ? undefined : ownByName.get(only)
+	const reading = servers.loading && !servers.view
+	const mine = only === undefined || reading ? undefined : ownByName.get(only)
 	// Edit and Remove change the file's own entries, so they go with those rows only: a profile's
 	// server of the same name is another definition.
 	const fileEntry = (row: (typeof rows)[number]) => row.origin === 'your-config' && !row.profile
