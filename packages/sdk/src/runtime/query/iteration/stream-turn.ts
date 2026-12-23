@@ -372,6 +372,8 @@ export async function* streamProviderTurn(
 			text: string
 			signature?: string
 			encrypted?: string
+			/** Opened by a sign that the model thinks; kept only if something follows. */
+			transient?: true
 		}
 	>()
 
@@ -592,9 +594,12 @@ export async function* streamProviderTurn(
 			// stalled one, which is exactly the distinction a streaming UI is
 			// judged on. Keyed off the delta rather than the first chunk
 			// because a provider may open with a metadata-only frame.
+			// A sign that a thought has begun carries no token, so it is not one.
 			if (
 				!firstDeltaSeen &&
-				(chunk.delta.content || chunk.delta.reasoning || chunk.delta.toolCalls?.length)
+				(chunk.delta.content ||
+					(chunk.delta.reasoning && !chunk.delta.reasoning.transient) ||
+					chunk.delta.toolCalls?.length)
 			) {
 				firstDeltaSeen = true
 				recordTimeToFirstToken(params.model, Date.now() - callStartedAt)
@@ -623,7 +628,11 @@ export async function* streamProviderTurn(
 				// on. A signature or a close is not: it ends a block already begun.
 				if (!bucket || reasoning.text) lastOutputCall = undefined
 				if (!bucket) {
-					bucket = { type: reasoning.type ?? 'thinking', text: '' }
+					bucket = {
+						type: reasoning.type ?? 'thinking',
+						text: '',
+						...(reasoning.transient ? { transient: true as const } : {}),
+					}
 					reasoningBuckets.set(reasoning.index, bucket)
 					await emitEvent({
 						type: 'reasoning_started',
@@ -1240,6 +1249,8 @@ export async function* streamProviderTurn(
 	// order, when a provider interleaves blocks.
 	const reasoningBlocks: ReasoningBlock[] = [...reasoningBuckets.entries()]
 		.sort(([a], [b]) => a - b)
+		// A sign that nothing followed is no block of the reply.
+		.filter(([, b]) => !b.transient || b.text || b.signature || b.encrypted)
 		.map(([, bucket]) => ({
 			type: bucket.type,
 			...(bucket.text ? { text: bucket.text } : {}),
