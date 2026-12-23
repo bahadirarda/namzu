@@ -30,14 +30,25 @@
  */
 const FIRST_BYTE_DEADLINE_MS = 250
 
-export async function readStdin(opts: { readonly deadline?: boolean } = {}): Promise<string> {
+export async function readStdin(
+	opts: {
+		readonly deadline?: boolean
+		/** Stop reading once more than this many bytes arrived; the caller sees the length. */
+		readonly limit?: number
+	} = {},
+): Promise<string> {
 	// Capture once. Tests and embedded hosts can replace the process getter;
 	// registration, observation and cleanup must still concern one stream.
 	const input = process.stdin
 	if (input.isTTY) return ''
 	const chunks: Buffer[] = []
 	const collect = async (): Promise<void> => {
-		for await (const chunk of input) chunks.push(chunk as Buffer)
+		let bytes = 0
+		for await (const chunk of input) {
+			chunks.push(chunk as Buffer)
+			bytes += (chunk as Buffer).length
+			if (opts.limit !== undefined && bytes > opts.limit) break
+		}
 	}
 	if (!opts.deadline) {
 		await collect()

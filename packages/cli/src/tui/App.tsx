@@ -799,7 +799,7 @@ import { jobExitRow, monitorEndRow } from './job-exit-row.js'
 import { startKeybindings } from './keybindings-watch.js'
 import { ensureKeybindingsFile, keybindingsPath } from './keybindings.js'
 import { isAction, isChordAction, isChordLead, setKeyOverrides } from './keymap.js'
-import { choosesModel, launchPreferences } from './launch-settings.js'
+import { choosesModel, launchMessageOf, launchPreferences } from './launch-settings.js'
 import { activateLink, createLinkFinder, realFileWorld, realLinkHost } from './links.js'
 import {
 	LIVE_WINDOW_SAFETY_ROWS,
@@ -1093,6 +1093,7 @@ import {
 	attachMentionedResources,
 	expandFileMentions,
 	listMentionableFiles,
+	loadMentionedMedia,
 } from './mentions.js'
 import { describeModelRefusal, refusalDetail } from './model-refusal.js'
 import { openInBrowser } from './open-browser.js'
@@ -14772,7 +14773,7 @@ function AppBody({
 				wakeBudgetRef.current.reset()
 			}
 			let text = promptText
-			const attachments = prompt.kind === 'human' ? prompt.attachments : undefined
+			let attachments = prompt.kind === 'human' ? prompt.attachments : undefined
 			const goalRound = prompt.kind === 'goal' ? prompt.goalRound : undefined
 			if (
 				prompt.kind === 'goal' &&
@@ -14913,6 +14914,16 @@ function AppBody({
 								) ?? Promise.resolve(null),
 						)
 					: filesExpanded
+			// Pictures and PDFs named with `@` go with the message itself. The prompt keeps
+			// only what was in the box, so taking it back does not attach them twice.
+			const mentioned = filesExpanded.media
+				? await loadMentionedMedia(ctx.cwd, filesExpanded.media, imageReadPolicy)
+				: undefined
+			if (mentioned) {
+				const held = new Set(attachments?.map((file) => ('data' in file ? file.data : '')))
+				const added = mentioned.attachments.filter((file) => 'data' in file && !held.has(file.data))
+				if (added.length > 0) attachments = [...(attachments ?? []), ...added]
+			}
 			if (conversationGenRef.current !== mcpGeneration || appLifetime.signal.aborted) return
 			const { sendText, attached, inlined } = expanded
 			const historyBeforeTurn = modelHistoryRef.current
@@ -15071,6 +15082,7 @@ function AppBody({
 					steered: false,
 				})
 				if (tagLine) userEchoTagId = pushSystem('notice', tagLine)
+				for (const note of mentioned?.notes ?? []) pushSystem('warning', note)
 				for (const id of requestedTriggers) {
 					const reason = triggerUnavailable(id, triggerContext)
 					if (reason) pushSystem('notice', notAppliedLine([triggerDefinition(id).label], reason))
@@ -17414,8 +17426,14 @@ function AppBody({
 			const literal = meta.source === 'composer' && meta.literal === true
 			/** Up brings this line back, never as a command when it was sent as words. */
 			const rememberSent = (): void => {
-				const line = literal ? proseHistoryLine(value) : value
-				const shift = line.length - value.length
+				// What was piped in is not a line to bring back with Up; what was typed with it is.
+				const typed =
+					meta.source === 'launch-message' && meta.pasted?.length
+						? value.slice(0, meta.pasted[0]?.start).trim()
+						: value
+				if (!typed) return
+				const line = literal ? proseHistoryLine(typed) : typed
+				const shift = line.length - typed.length
 				setHistory((prev) => [...prev, line])
 				// Only what the person sent from the box is kept across conversations.
 				if (meta.source === 'composer')
@@ -19927,9 +19945,11 @@ function AppBody({
 			// The pasted stretches are the composer's, and only while the text going
 			// to the model is exactly what it held: a command that rewrote it has
 			// moved every offset.
+			const pasted =
+				meta.source === 'composer' || meta.source === 'launch-message' ? meta.pasted : undefined
 			const pastedSpans =
-				meta.source === 'composer' && !skillFlow && outgoing === value && meta.pasted?.length
-					? meta.pasted.map((range) => ({ ...range, nonce: newPasteNonce(value) }))
+				!skillFlow && outgoing === value && pasted?.length
+					? pasted.map((range) => ({ ...range, nonce: newPasteNonce(value) }))
 					: undefined
 			const wasHeldByInterrupt = roundQueueRef.current.pause()?.source === 'operator-interrupt'
 			if (mode === 'submit') advanceQueueContinuation()
@@ -19959,7 +19979,9 @@ function AppBody({
 					const expanded = expandMentionsAround(outgoing, pastedSpans, (text) =>
 						expandFileMentions(text, ctx.cwd, undefined, mentionSourcesRef.current.known),
 					)
+					// A named picture or PDF is read when a turn starts, so this message waits for one.
 					if (
+						!expanded.media &&
 						inbox.accept({
 							prompt,
 							message: createUserMessage(expanded.sendText, prompt.attachments),
@@ -20361,7 +20383,7 @@ function AppBody({
 	}, [phase, state, permission, textPrompt, doResume])
 	// `--message`: the launch's first message, sent once the session can take it. The ref is
 	// spent before the call, so neither a re-render, a resume nor a reload can send it twice.
-	const launchMessageRef = useRef(initialCtx.launchSettings?.message)
+	const launchMessageRef = useRef(launchMessageOf(initialCtx.launchSettings))
 	useEffect(() => {
 		const message = launchMessageRef.current
 		if (message === undefined) return
@@ -20375,8 +20397,9 @@ function AppBody({
 		)
 			return
 		launchMessageRef.current = undefined
-		handleSubmit(message.trim(), undefined, 'submit', {
+		handleSubmit(message.text, undefined, 'submit', {
 			source: 'launch-message',
+			...(message.pasted ? { pasted: message.pasted } : {}),
 		})
 	}, [phase, state, session, permission, textPrompt, choicePicker, handleSubmit])
 	// `--name`: names the conversation once the composer is ready, the way `/rename` does, so the

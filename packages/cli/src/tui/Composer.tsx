@@ -457,7 +457,12 @@ export type SubmitMeta =
 			 */
 			readonly draft?: Omit<ComposerDraft, 'token'>
 	  }
-	| { readonly source: Exclude<SubmitSource, 'composer' | 'keybinding'> }
+	| {
+			readonly source: 'launch-message'
+			/** The stretch of the message that was piped in, as `composer` marks a paste. */
+			readonly pasted?: readonly PasteRange[]
+	  }
+	| { readonly source: Exclude<SubmitSource, 'composer' | 'keybinding' | 'launch-message'> }
 
 export interface ComposerDraft {
 	readonly token: number

@@ -371,7 +371,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 		.description('Operator CLI for the Namzu agent platform')
 		.argument(
 			'[prompt]',
-			'First message of the interactive session, sent as a plain prompt (never a slash command). With -p it is answered without opening the session.',
+			'First message of the interactive session, sent as a plain prompt (never a slash command). Piped input goes with it, as pasted text. With -p it is answered without opening the session.',
 		)
 		.version(CLI_VERSION, '-V, --version', 'Print version and exit')
 		.addOption(
@@ -984,6 +984,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 
 	/** The text of `namzu "<text>"`: the first message of the interactive launch. */
 	let launchPrompt: string | undefined
+	/** What was piped into the interactive launch; it goes with the first message. */
+	let pipedInput: string | undefined
 	/**
 	 * `--worktree [name]`: make or reuse the managed worktree, start the session with it as the
 	 * working folder (as `namzu worktree resume` does) and say where it stayed. Only a terminal
@@ -993,6 +995,18 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 		initialConversationId?: string,
 		pickConversation = false,
 	): Promise<void> => {
+		// `git diff | namzu`: the pipe is read and the terminal takes its place before
+		// anything asks whether there is one.
+		if (process.stdout.isTTY && !process.stdin.isTTY) {
+			const { takePipedInput } = await import('./tui/console-input.js')
+			const piped = await takePipedInput()
+			if ('error' in piped) {
+				getBootstrapContext().formatter.error({ message: piped.error })
+				setExitCode(EX_USAGE)
+				return
+			}
+			pipedInput = piped.text
+		}
 		const requested = program.opts<{ worktree?: string | boolean }>().worktree
 		if (requested === undefined || !process.stdout.isTTY) {
 			await launchInteractiveTuiHere(initialConversationId, pickConversation)
@@ -1265,6 +1279,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					? { permissionMode: launchPlan.mode }
 					: {}),
 				...(launchPrompt?.trim() ? { message: launchPrompt } : {}),
+				...(pipedInput?.trim() ? { piped: pipedInput } : {}),
 				...(launchOpts.name?.trim() ? { name: launchOpts.name.trim() } : {}),
 				...(launchOpts.fallbackModel?.length ? { fallbackModels: launchOpts.fallbackModel } : {}),
 			}

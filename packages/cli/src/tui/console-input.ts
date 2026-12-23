@@ -1,5 +1,6 @@
-import { closeSync, openSync } from 'node:fs'
+import { type Stats, closeSync, fstatSync, openSync } from 'node:fs'
 import { ReadStream } from 'node:tty'
+import { readStdin } from '../commands/stdin.js'
 
 /** The Windows device name of the console's input buffer. */
 export const CONSOLE_INPUT_DEVICE = String.raw`\\.\CONIN$`
@@ -56,4 +57,80 @@ export function openConsoleInput(
 		}
 		return undefined
 	}
+}
+
+/** Piped text past this size is refused: a file that large is better mentioned with `@`. */
+export const MAX_PIPED_BYTES = 10 * 1024 * 1024
+
+export type PipedInput = { readonly text: string } | { readonly error: string }
+
+/**
+ * `git diff | namzu`: reads what was piped in, then makes the terminal the
+ * process's standard input again, so the screen can read keys and a program
+ * started from it (an editor) gets the terminal and not the spent pipe. On
+ * Windows the screen opens the console itself (`openConsoleInput`), so only the
+ * reading happens here.
+ */
+export async function takePipedInput(
+	platform: NodeJS.Platform = process.platform,
+): Promise<PipedInput> {
+	const terminal = platform === 'win32' ? CONSOLE_INPUT_DEVICE : '/dev/tty'
+	// Asked before anything is read, so nothing is consumed that cannot be used.
+	try {
+		closeSync(openSync(terminal, 'r+'))
+	} catch {
+		return {
+			error:
+				'Input is piped and there is no terminal to read your keys from. Run namzu -p "<prompt>" to get an answer without the screen.',
+		}
+	}
+	const pipe = process.stdin
+	let kind: Stats | undefined
+	try {
+		kind = fstatSync(0)
+	} catch {
+		kind = undefined
+	}
+	// A pipeline or `< file` ends by itself, however slow its producer is. Anything
+	// else (an inherited socket nobody writes to) is only given a moment.
+	const ends = platform === 'win32' || kind?.isFIFO() === true || kind?.isFile() === true
+	const slow = setTimeout(() => {
+		process.stderr.write('Reading the piped input. Press Ctrl-C to stop.\n')
+	}, 500)
+	let text: string
+	try {
+		text = await readStdin({ deadline: !ends, limit: MAX_PIPED_BYTES })
+	} catch (error) {
+		return {
+			error: `The piped input could not be read: ${error instanceof Error ? error.message : String(error)}`,
+		}
+	} finally {
+		clearTimeout(slow)
+	}
+	if (Buffer.byteLength(text) > MAX_PIPED_BYTES)
+		return {
+			error: 'The piped input is over 10 MB. Save it to a file and mention it with @ instead.',
+		}
+	if (text.includes('\0'))
+		return {
+			error:
+				'The piped input is not text, so it was not used. Save it to a file and mention it with @ instead.',
+		}
+	if (platform !== 'win32') {
+		// A file stream would close descriptor 0 later, under the terminal; it holds nothing open.
+		if (kind?.isFIFO() || kind?.isSocket()) pipe.destroy()
+		try {
+			closeSync(0)
+		} catch {
+			// Already closed: the next open takes its place all the same.
+		}
+		// The lowest free descriptor is the one just closed, so the terminal is descriptor 0.
+		const stream = new ReadStream(openSync(terminal, 'r+'))
+		Object.defineProperty(process, 'stdin', {
+			configurable: true,
+			enumerable: true,
+			get: () => stream,
+		})
+	}
+	return { text }
 }

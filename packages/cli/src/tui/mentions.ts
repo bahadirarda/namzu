@@ -17,10 +17,13 @@
 
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { readFile as readBytes, stat } from 'node:fs/promises'
+import { basename } from 'node:path'
 import { promisify } from 'node:util'
-import { hostGitEnv } from '@namzu/sdk'
+import { type MessageAttachment, hostGitEnv } from '@namzu/sdk'
 import { wrapUntrusted } from '@namzu/sdk'
-import { readMentionFile } from './mention-file.js'
+import { loadImageFiles } from '../integrations/clipboard/image-paths.js'
+import { type MentionMedia, mentionedFilePath, readMentionFile } from './mention-file.js'
 
 /**
  * What an unquoted `@path` may be made of: this class —
@@ -305,6 +308,74 @@ export interface ExpandedMessage {
 	readonly agents?: readonly string[]
 	/** Resources the message names that {@link attachMentionedResources} reads. */
 	readonly resources?: readonly ResourceReference[]
+	/** Named files that are not text, for {@link loadMentionedMedia}. */
+	readonly media?: readonly MentionedMediaFile[]
+}
+
+export interface MentionedMediaFile {
+	readonly path: string
+	readonly kind: MentionMedia['media']
+}
+
+/** Raw bytes of PDF one message may carry: what a provider request still holds. */
+const MAX_MENTIONED_PDF_BYTES = 20 * 1024 * 1024
+
+/**
+ * The pictures and PDFs a message names, as attachments of that message, the
+ * way a pasted image path becomes one. `notes` says, a line each, which named
+ * files do not go with it and why.
+ */
+export async function loadMentionedMedia(
+	cwd: string,
+	files: readonly MentionedMediaFile[],
+	mayRead?: (path: string) => Promise<string | null>,
+): Promise<{
+	readonly attachments: readonly MessageAttachment[]
+	readonly notes: readonly string[]
+}> {
+	const attachments: MessageAttachment[] = []
+	const notes: string[] = []
+	let documentBytes = 0
+	for (const { path, kind } of files) {
+		if (kind === 'binary') {
+			notes.push(`${path} was not included: it is not text, a picture or a PDF.`)
+			continue
+		}
+		const unreadable = `${path} could not be read, so it was not attached.`
+		const file = mentionedFilePath(cwd, path)
+		if (file === null) {
+			notes.push(unreadable)
+			continue
+		}
+		if (kind === 'image') {
+			const loaded = await loadImageFiles([file], mayRead ? { mayRead } : {})
+			if (loaded.kind === 'images') attachments.push(...loaded.images)
+			else notes.push(loaded.kind === 'refused' ? loaded.message : unreadable)
+			continue
+		}
+		try {
+			const refusal = mayRead ? await mayRead(file) : null
+			if (refusal !== null) {
+				notes.push(refusal)
+				continue
+			}
+			if (documentBytes + (await stat(file)).size > MAX_MENTIONED_PDF_BYTES) {
+				notes.push(`${path} was not attached: PDFs can add up to 20 MB in one message.`)
+				continue
+			}
+			const bytes = await readBytes(file)
+			documentBytes += bytes.length
+			attachments.push({
+				type: 'document',
+				data: bytes.toString('base64'),
+				mediaType: 'application/pdf',
+				name: basename(file),
+			})
+		} catch {
+			notes.push(unreadable)
+		}
+	}
+	return { attachments, notes }
 }
 
 /**
@@ -322,6 +393,7 @@ export function expandFileMentions(
 	const seen = new Set<string>()
 	const agents: string[] = []
 	const resources: ResourceReference[] = []
+	const media: MentionedMediaFile[] = []
 	const budget = { bytes: 16 * 1024 * 1024 }
 	let remainingChars = MAX_MESSAGE_FILE_CHARS
 	let attemptedFiles = 0
@@ -346,7 +418,7 @@ export function expandFileMentions(
 		if (remainingChars <= 0 || attemptedFiles >= MAX_MESSAGE_FILES || budget.bytes <= 0) continue
 		attemptedFiles++
 		const maxChars = Math.min(MAX_FILE_CHARS, remainingChars)
-		let content: string | null
+		let content: ReturnType<typeof readMentionFile>
 		if (readFile) {
 			// Trusted test adapters return strings; production never allocates a whole file.
 			try {
@@ -357,6 +429,15 @@ export function expandFileMentions(
 			}
 		} else content = readMentionFile(cwd, parsed.path, parsed.range, maxChars, budget)
 		if (content === null) continue
+		if (typeof content !== 'string') {
+			if (media.some((file) => file.path === parsed.path)) continue
+			media.push({ path: parsed.path, kind: content.media })
+			if (content.media === 'binary')
+				blocks.push(
+					`<file path="${parsed.path}">\n(not included: this is a binary file, not text, a picture or a PDF)\n</file>`,
+				)
+			continue
+		}
 		const body =
 			content.length > maxChars ? `${content.slice(0, maxChars)}\n… (truncated)` : content
 		remainingChars -= body.length
@@ -371,6 +452,7 @@ export function expandFileMentions(
 	const extra = {
 		...(agents.length > 0 ? { agents } : {}),
 		...(resources.length > 0 ? { resources } : {}),
+		...(media.length > 0 ? { media } : {}),
 	}
 	if (blocks.length === 0) return { sendText: text, attached: [], ...extra }
 	const inlined = blocks.join('\n\n')

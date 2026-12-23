@@ -9,6 +9,7 @@ import {
 } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { sniffImageFormat } from '../integrations/clipboard/image-fit.js'
 
 /** Shared by every file in one composed message, including failed partial reads. */
 export interface MentionReadBudget {
@@ -18,6 +19,29 @@ export interface MentionReadBudget {
 const MAX_SCAN_BYTES = 8 * 1024 * 1024
 const CHUNK_BYTES = 16 * 1024
 
+/** A mentioned file that is not text: what it is, told from its own bytes. */
+export interface MentionMedia {
+	readonly media: 'image' | 'pdf' | 'binary'
+}
+
+function mediaOf(head: Buffer): MentionMedia['media'] | undefined {
+	const image = sniffImageFormat(head)
+	// Two letters alone would make a picture of a text file, so a BMP's zero bytes are asked for too.
+	if (image && (image !== 'image/bmp' || head.readUInt32LE(6) === 0)) return 'image'
+	return head.subarray(0, 5).toString('latin1') === '%PDF-' ? 'pdf' : undefined
+}
+
+/** The real path of a mentioned file, when it is a regular file inside the working folder. */
+export function mentionedFilePath(cwd: string, rel: string): string | null {
+	try {
+		const root = realpathSync(resolve(cwd))
+		const abs = realpathSync(resolve(root, rel))
+		return (abs === root || abs.startsWith(root + sep)) && statSync(abs).isFile() ? abs : null
+	} catch {
+		return null
+	}
+}
+
 /** Read only bounded chunks; a line range never requires retaining its preceding lines. */
 export function readMentionFile(
 	cwd: string,
@@ -25,7 +49,7 @@ export function readMentionFile(
 	range: { readonly start: number; readonly end: number } | undefined,
 	maxChars: number,
 	budget: MentionReadBudget,
-): string | null {
+): string | MentionMedia | null {
 	let fd: number | undefined
 	try {
 		const root = realpathSync(resolve(cwd))
@@ -51,7 +75,9 @@ export function readMentionFile(
 		let eof = false
 		if (remaining <= 0 && opened.size > 0) return null
 		const buffer = Buffer.alloc(Math.min(CHUNK_BYTES, remaining))
-		const decoder = new StringDecoder('utf8')
+		let decoder = new StringDecoder('utf8')
+		let wide = false
+		let first = true
 		let line = 1
 		let content = ''
 		let done = false
@@ -80,7 +106,20 @@ export function readMentionFile(
 			}
 			remaining -= count
 			budget.bytes -= count
-			consume(decoder.write(buffer.subarray(0, count)))
+			let chunk = buffer.subarray(0, count)
+			if (first) {
+				first = false
+				const media = mediaOf(chunk)
+				if (media) return { media }
+				// UTF-16 with its byte order mark, as Windows PowerShell writes a redirected file.
+				if (chunk[0] === 0xff && chunk[1] === 0xfe) {
+					wide = true
+					decoder = new StringDecoder('utf16le')
+					chunk = chunk.subarray(2)
+				}
+			}
+			if (!wide && chunk.includes(0)) return { media: 'binary' }
+			consume(decoder.write(chunk))
 		}
 		if (!done) consume(decoder.end())
 		if (range && line < range.start) return null
