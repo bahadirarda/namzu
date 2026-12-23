@@ -466,6 +466,116 @@
 	}
 }
 
+/*
+ * Tree lines in the empty column under a project's icon: a trunk from under the icon down to the
+ * last row, and a rounded branch toward each title. Decoration only: pseudo elements that take no
+ * room and no pointer. A border of half a pixel is drawn one device pixel wide at 1x and at 2x.
+ *
+ * On a row, ::before is the branch and ::after the trunk. The trunk starts in the gap above its row,
+ * so rows join up; the row lets that much paint outside the box its `content-visibility` clips to.
+ * Both stand above the row's fill, so the line runs through a hovered or selected row unbroken. Its
+ * colour is a share of the sidebar's own quiet text colour: a divider's hairline is too faint to be
+ * followed from row to row, and being translucent it stays a shade off any fill in either theme.
+ */
+.sidebar-project-group {
+	--tree-line: 0.5px solid color-mix(in srgb, var(--sidebar-muted-foreground) 40%, transparent);
+	/* The middle of the project's icon, from the start of a row. */
+	--tree-middle: calc(var(--frame-row-padding) + var(--frame-icon-slot) / 2);
+	--tree-x: calc(var(--tree-middle) - 0.5px);
+	--tree-corner: var(--radius-chip);
+}
+/* The plain folder glyph is drawn 2px before the slot's middle: the button it sits in gives every
+   glyph that negative margin. A tile holds its glyph in the middle. */
+.sidebar-project-group:has(> .sidebar-project-heading .sidebar-project-folder) {
+	--tree-middle: calc(var(--frame-row-padding) + var(--frame-icon-slot) / 2 - 2px);
+	--tree-x: calc(var(--tree-middle) - 0.5px);
+}
+.sidebar-project-list > .sidebar-thread-item {
+	isolation: isolate;
+	overflow-clip-margin: var(--frame-thread-space);
+}
+.sidebar-project-group > .sidebar-project-heading {
+	isolation: isolate;
+}
+.sidebar-project-list > .sidebar-thread-item::before,
+.sidebar-project-list > .sidebar-thread-item::after,
+.sidebar-project-group > .sidebar-project-heading::after {
+	position: absolute;
+	z-index: 1;
+	inset-inline-start: var(--tree-x);
+	pointer-events: none;
+}
+.sidebar-project-list > .sidebar-thread-item::before {
+	content: "";
+	top: calc(50% - var(--tree-corner));
+	/* Its lower edge is the branch, on the row's middle. It ends where the icon's column does. */
+	width: calc(var(--frame-row-padding) + var(--frame-icon-slot) - var(--tree-x));
+	height: calc(var(--tree-corner) + 0.5px);
+	border-inline-start: var(--tree-line);
+	border-bottom: var(--tree-line);
+	border-end-start-radius: var(--tree-corner);
+}
+/* The last row's trunk stops where its branch bends away, so nothing hangs below the corner. */
+.sidebar-project-list > .sidebar-thread-item::after {
+	content: "";
+	top: calc(-1 * var(--frame-thread-space));
+	bottom: calc(50% + var(--tree-corner));
+	border-inline-start: var(--tree-line);
+}
+/* A row has one below it in its own list (a copy that is fading out does not count), or, for the last
+   terminal, in the conversations that follow. */
+.sidebar-project-list > .sidebar-thread-item:has(~ .sidebar-thread-item:not([inert]))::after,
+.sidebar-terminal-list:has(~ .sidebar-project-list > .sidebar-thread-item)
+	> .sidebar-thread-item::after {
+	bottom: 0;
+}
+/* Where the trunk runs on, the first third of the bend lies on top of it: that part is left out, so
+   the two inks do not add up to a bright spot at every branch. */
+.sidebar-project-list
+	> .sidebar-thread-item:not(.sidebar-terminal-item):has(
+		~ .sidebar-thread-item:not([inert])
+	)::before {
+	clip-path: inset(calc(var(--tree-corner) / 3) 0 0);
+}
+/* A terminal's glyph stands in the column itself: the trunk stops above it and starts again below. */
+.sidebar-project-list > .sidebar-terminal-item::before {
+	top: calc(-1 * var(--frame-thread-space));
+	bottom: calc(50% + var(--frame-icon-slot) / 2);
+	width: 0;
+	height: auto;
+	border-bottom: 0;
+	border-radius: 0;
+}
+.sidebar-project-list > .sidebar-terminal-item::after {
+	content: none;
+}
+.sidebar-project-list > .sidebar-terminal-item:has(~ .sidebar-thread-item:not([inert]))::after,
+.sidebar-terminal-list:has(~ .sidebar-project-list > .sidebar-thread-item)
+	> .sidebar-terminal-item::after {
+	content: "";
+	top: calc(50% + var(--frame-icon-slot) / 2);
+}
+/* The first stretch, from just under the icon to the foot of the project's row. It stays while the
+   list is there, so it leaves with the rows when the project folds. */
+.sidebar-project-group:has(> .sidebar-project-panel .sidebar-thread-item)
+	> .sidebar-project-heading::after {
+	content: "";
+	top: calc(50% + var(--frame-icon-slot) / 2 + var(--frame-thread-space));
+	bottom: 0;
+	border-inline-start: var(--tree-line);
+}
+/* Under a plain folder the glyph stands on the folder's middle, where the trunk runs. */
+.sidebar-project-group:has(> .sidebar-project-heading .sidebar-project-folder)
+	.conversation-row-mark.sidebar-terminal-mark {
+	inset-inline-start: calc(var(--frame-row-padding) - 2px);
+}
+/* While selecting, the checkboxes stand in this column. */
+.sidebar[data-selecting] .sidebar-project-list > .sidebar-thread-item::before,
+.sidebar[data-selecting] .sidebar-project-list > .sidebar-thread-item::after,
+.sidebar[data-selecting] .sidebar-project-group > .sidebar-project-heading::after {
+	content: none;
+}
+
 /* A terminal row sits with the conversations: the same row, led by the engine's mark or a prompt. */
 .sidebar-terminal-mark {
 	color: var(--sidebar-icon-color);
