@@ -2819,6 +2819,11 @@ export class ControlBar {
 			p.window.webContents.send('control-bar:voice-failed', 'Voice input stopped.')
 	}
 
+	/** Speech being taken in that is not text yet. */
+	get listening(): boolean {
+		return this.panel?.voice?.active === true
+	}
+
 	/** Words or queued requests that would be gone after a restart. */
 	get unsent() {
 		return this.drafts.size > 0 || !!this.panel?.queued

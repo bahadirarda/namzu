@@ -344,7 +344,8 @@ export class WaitingMessageStore {
 				item.lost,
 			]),
 		)
-		if (this.signatures.get(sessionId) === signature) return this.last
+		if (this.signatures.get(sessionId) === signature)
+			return this.frozen ? Promise.resolve(false) : this.last
 		// A paste leaving its message box for a message is the same bytes: they are counted once, and
 		// one write takes it from the box's list to the message.
 		const moving = new Set(messages.flatMap((item) => item.files.map((file) => file.view.id)))

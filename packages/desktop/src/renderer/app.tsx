@@ -8782,6 +8782,8 @@ export function App({
 			echo
 				? stoppedSends.current.has(echo.id)
 				: (stopCounts.current.get(owner) ?? 0) !== stopsBefore
+		/** What a message for a running reply took out of the box, to put back if it isn't taken. */
+		let left: { ranges?: ReturnType<typeof pasteRanges.current.get> } | undefined
 		sendingRef.current.add(owner)
 		setSending((all) => ({ ...all, [owner]: true }))
 		if (echo) {
@@ -8905,6 +8907,13 @@ export function App({
 				changeOutgoing((all) =>
 					all.map((item) => (item.id === echo.id ? { ...item, handedOver: true } : item)),
 				)
+			// It leaves the box at once: the write it waits for must not collect what is typed next.
+			if (!echo && draftsRef.current[target] === prompt) {
+				left = { ranges: pasteRanges.current.get(target) }
+				pasteRanges.current.delete(target)
+				draftsRef.current[target] = ''
+				setDrafts((all) => ({ ...all, [target]: '' }))
+			}
 			if (usingCurrent && currentSender) {
 				const result = await currentSender(target, prompt, sent)
 				if (result === 'queued') draftAdmissions.current.delete(target)
@@ -8914,7 +8923,9 @@ export function App({
 					...(echo ? { submissionId: echo.id } : {}),
 				})
 			submitted = true
-			if (!echo) pasteRanges.current.delete(owner)
+			if (!echo) {
+				if (!left) pasteRanges.current.delete(owner)
+			}
 			// The conversation's own copy takes the drawn one's place as it arrives; this covers an
 			// engine or a preview that answers without one.
 			else window.setTimeout(() => dropOutgoing(echo.id), 5_000)
@@ -8936,16 +8947,17 @@ export function App({
 				)
 					showError(failure, 'load the attached files')
 			})
-			if (
-				!echo &&
-				draftsRef.current[target] === prompt &&
-				!admission.restored &&
-				admission.editRevision === (draftEditRevisions.current.get(target) ?? 0)
-			) {
-				draftsRef.current[target] = ''
-				setDrafts((all) => ({ ...all, [target]: '' }))
-			}
 		} catch (failure) {
+			if (left && target) {
+				// Not taken: back into the box, ahead of anything typed since.
+				const box = target
+				const since = draftsRef.current[box] ?? ''
+				const back = !since || since === prompt ? prompt : `${prompt}\n\n${since}`
+				draftsRef.current[box] = back
+				setDrafts((all) => ({ ...all, [box]: back }))
+				if (left.ranges && back === prompt) pasteRanges.current.set(box, left.ranges)
+				void api.saveDraft(box, back).catch((error) => showError(error, 'save your draft'))
+			}
 			// A refusal before the conversation took the message: its words go back.
 			if (!echo) throw failure
 			if (arrived(echo, threadsRef.current[target])) {

@@ -145,11 +145,6 @@ export class WriteQueue {
 		return job.done
 	}
 
-	/** Resolves once everything asked for so far has been written, or has failed. */
-	settled(): Promise<void> {
-		return (this.jobs.at(-1)?.done ?? Promise.resolve()).catch(() => {})
-	}
-
 	/** Writes everything that waits before it returns: for a quit and the end of a session. */
 	flush(failed?: (error: unknown, owner: object) => void): void {
 		this.epoch += 1

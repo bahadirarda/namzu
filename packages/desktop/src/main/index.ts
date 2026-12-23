@@ -6514,7 +6514,7 @@ async function whatQuittingLoses(): Promise<ShutdownWork> {
 		unanswered: pages.includes(undefined),
 		files,
 		drafts,
-		voice: windows.entries().some(([id]) => voiceInput.has(id)),
+		voice: windows.entries().some(([id]) => voiceInput.has(id)) || working.bar?.listening === true,
 		waitingUnsaved,
 		waitingWithoutFiles,
 		quickEntry: boxHolds || pendingEntries.holdsQuickEntry,
