@@ -137,12 +137,14 @@ import { bundledProgramsStatus, withPackedCuaDriver } from './bundled-programs.j
 import { bundledCliEntry } from './bundled-runtime.js'
 import { createToolchain } from './bundled-toolchain.js'
 import { ClipboardTextWriter } from './clipboard-text.js'
+import { ComputerAllowedApps } from './computer-allowed-apps.js'
 import { createGlowSurface } from './computer-glow-window.js'
 import { ComputerGlow } from './computer-glow.js'
 import { type ComputerRun, computerStopItems } from './computer-stop-menu.js'
 import { ConfigSettings } from './config-settings.js'
 import { buildContextMenuTemplate } from './context-menu.js'
 import { ControlBar } from './control-bar-window.js'
+import { bothDenied, ownDeniedApps, projectDeniedApps } from './control-screen-denied.js'
 import { CRASH_FOLDER, CRASH_LIMITS, CrashNotices, pruneCrashDumps } from './crash-capture.js'
 import {
 	DamagedFileError,
@@ -424,6 +426,8 @@ import {
 import { UserMcpServers } from './user-mcp-servers.js'
 import { viewedTabs, windowsHoldingTab } from './viewed-conversations.js'
 import { answerViewerRequest } from './viewer-scheme.js'
+import { VoiceHistoryWindow } from './voice-history-window.js'
+import { VoiceHistory } from './voice-history.js'
 import { VoiceInputManager } from './voice-input.js'
 import { createWakeRecheck } from './wake.js'
 import {
@@ -1227,7 +1231,12 @@ const bringBack = new BringBack(() =>
 	})),
 )
 // The pill is made when operator exists; events that arrive before then have nothing to show.
-const working: { pill?: WorkingPill; replies?: ScreenReplies; bar?: ControlBar } = {}
+const working: {
+	pill?: WorkingPill
+	replies?: ScreenReplies
+	bar?: ControlBar
+	history?: { store: VoiceHistory; window: VoiceHistoryWindow }
+} = {}
 /** A notification was clicked: bring a window forward and show that conversation or task. */
 function showConversationFromNotice(sessionId: string, task?: string): void {
 	const open = new Map(windows.entries())
@@ -1805,6 +1814,11 @@ const operator = new Operator(
 		notices,
 		// The agent is never allowed into Namzu's own windows: it could answer its own questions.
 		shrinkPicture,
+		allowedApps: new ComputerAllowedApps({
+			file: join(app.getPath('userData'), 'computer-allowed-apps.json'),
+			onError: (error, operation) =>
+				diagnostics.record('ipc_failed', { operation: `allowedApps.${operation}`, error }),
+		}),
 		ownAppNames,
 		applyPreferences: (patch) => {
 			settingsStore.set(patch)
@@ -2124,6 +2138,8 @@ const settingsStore = new DesktopSettingsStore({
 			if (item) item.checked = settings.showConversationTabs
 		}
 		if (!settings.screenTaskReplies) working.replies?.close()
+		if (settings.voiceHistoryRecall !== previous.voiceHistoryRecall)
+			working.history?.window.changed()
 		// Drop any pending approval, voice stream and private grants on a scope change.
 		if (settings.screenTaskFullAccess !== previous.screenTaskFullAccess) working.bar?.close()
 		if (
@@ -2133,7 +2149,9 @@ const settingsStore = new DesktopSettingsStore({
 			working.bar?.preferencesChanged()
 		if (
 			settings.screenTaskVoiceSounds !== previous.screenTaskVoiceSounds ||
-			settings.screenTaskVoiceSource !== previous.screenTaskVoiceSource
+			settings.screenTaskVoiceSource !== previous.screenTaskVoiceSource ||
+			settings.screenTaskVoiceShares !== previous.screenTaskVoiceShares ||
+			settings.microphone !== previous.microphone
 		)
 			working.bar?.refresh()
 		if (previous.voiceInputAccepted && !settings.voiceInputAccepted) working.bar?.interruptVoice()
@@ -2443,7 +2461,8 @@ function osRowsChanged(settings: DesktopSettings, previous: DesktopSettings): vo
 		settings.quickEntryShortcut !== previous.quickEntryShortcut ||
 		settings.voiceShortcut !== previous.voiceShortcut ||
 		settings.controlBarShortcut !== previous.controlBarShortcut ||
-		settings.controlStopShortcut !== previous.controlStopShortcut
+		settings.controlStopShortcut !== previous.controlStopShortcut ||
+		settings.controlVoiceShortcut !== previous.controlVoiceShortcut
 	)
 		syncShortcuts()
 	sleepGuard.update()
@@ -2453,6 +2472,8 @@ function osRowsChanged(settings: DesktopSettings, previous: DesktopSettings): vo
 	}
 }
 const pendingEntries = new PendingQueue()
+/** Until when a window may open a microphone only to learn the devices' names. */
+let microphoneNamingUntil = 0
 let quickEntryWindow: BrowserWindow | undefined
 function closeQuickEntry(): void {
 	const window = quickEntryWindow
@@ -2620,7 +2641,8 @@ const shortcuts = new ShortcutController(
 		register: (accelerator, run) => globalShortcut.register(accelerator, run),
 		unregister: (accelerator) => globalShortcut.unregister(accelerator),
 		reserved: (slot, accelerator) =>
-			slot === 'controlBar' || slot === 'controlStop'
+			process.platform === 'darwin' &&
+			(slot === 'controlBar' || slot === 'controlStop' || slot === 'controlVoice')
 				? macSystemShortcuts.reserved(accelerator)
 				: undefined,
 	},
@@ -2639,6 +2661,12 @@ const shortcuts = new ShortcutController(
 		controlStop: () => {
 			working.bar?.stopAll()
 			working.pill?.stopRuns()
+		},
+		controlVoice: () => {
+			if (working.bar?.talk()) return
+			// The bar keeps the request; the app window opens one for the project it shows.
+			pendingEntries.addComputerUse()
+			deliverPending()
 		},
 	},
 )
@@ -2693,16 +2721,21 @@ function syncShortcuts(): void {
 	const mac = process.platform === 'darwin'
 	const controlBar = (mac && settings.controlBarShortcut) || ''
 	const controlStop = (mac && settings.controlStopShortcut) || ''
+	// The bar's voice, without a shared screen, is on Windows too.
+	const controlVoice =
+		((mac || process.platform === 'win32') && settings.controlVoiceShortcut) || ''
 	const apply = () =>
 		shortcuts.sync({
 			quickEntry: settings.quickEntryShortcut,
 			voice: settings.voiceShortcut,
 			controlBar,
 			controlStop: controlBarRunning || computerRuns.length > 0 ? controlStop : '',
+			controlVoice,
 		})
 	apply()
 	// What macOS uses itself is read once for each choice, and the keys are taken after that.
-	void macSystemShortcuts.check([controlBar, controlStop]).then((learned) => {
+	if (!mac) return
+	void macSystemShortcuts.check([controlBar, controlStop, controlVoice]).then((learned) => {
 		if (!learned) return
 		syncShortcuts()
 		working.bar?.refresh()
@@ -2769,6 +2802,9 @@ async function osState(): Promise<OsState> {
 						controlStop: shortcuts.state('controlStop'),
 					}
 				: {}),
+			...(process.platform === 'darwin' || process.platform === 'win32'
+				? { controlVoice: shortcuts.state('controlVoice') }
+				: {}),
 		},
 		...(meteredWatch.available() ? { metered: { state: meteredWatch.state() } } : {}),
 	}
@@ -2777,6 +2813,7 @@ const voiceInput = new VoiceInputManager({
 	conversation: {
 		activity: (sessionId) => operator.voiceActivity(sessionId),
 		cancel: (sessionId) => operator.cancel(sessionId),
+		dropSpoken: (sessionId) => operator.dropSpoken(sessionId),
 		sendSpoken: async (sessionId, text) => {
 			await operator.sendSpoken(sessionId, text)
 		},
@@ -2824,6 +2861,34 @@ const recording = new RecordingHost({
 	},
 	openSettings: () => showMainWindow(),
 	fake: testProfile !== undefined && process.env.NAMZU_RECORDING_FAKE === '1',
+	// The list the project of the window's conversation reads; without one, any project's engine
+	// still reads the person's own and the computer's.
+	deniedList: (contents) => {
+		const [windowId] =
+			windows.entries().find(([, window]) => window.webContents.id === contents) ?? []
+		const shown = workspace.snapshot().windows.find((window) => window.id === windowId)
+		const projects = operator.listProjects().filter((project) => project.trusted && !project.palId)
+		// The pane the recording was started from: what its window says a new conversation there
+		// would be in, a draft included, or else its focused group. Another group's project only
+		// where neither names one that can be read.
+		const groups = workspaceGroups(shown?.root ?? null)
+		const focused = groups.find((group) => group.id === shown?.focusedGroupId)
+		const projectId =
+			[
+				quickDestinations.get(windowId ?? ''),
+				...[...(focused ? [focused] : []), ...groups].map((group) =>
+					operator.projectOfConversation(group.activeTabId),
+				),
+			].find((id) => projects.some((project) => project.id === id)) ?? projects[0]?.id
+		if (!projectId) return ownDeniedApps(join(namzuHome(), 'config.yaml'))
+		const list = projectDeniedApps(operator, projectId)
+		// The conversation in front can be another project's than where a new one would start, as when
+		// its engine is unavailable: its list holds too.
+		const front = focused && operator.projectOfConversation(focused.activeTabId)
+		return front !== projectId && projects.some((project) => project.id === front)
+			? bothDenied(list, projectDeniedApps(operator, front as string))
+			: list
+	},
 })
 app.on('browser-window-created', (_event, window) => recording.watchWindow(window))
 /** `NAMZU_HOME`, default `~/.namzu`: where the command line keeps conversations and its trust list. */
@@ -3479,6 +3544,10 @@ function register(): void {
 		return view
 	})
 	handle('startNewTrustedFolders', () => engineTrustList.startNewList())
+	handle('setMicrophoneNaming', (on: unknown) => {
+		// Ended by the window itself; the time limit is for one that never does.
+		microphoneNamingUntil = on === true ? Date.now() + 60_000 : 0
+	})
 	handleWindow('takePendingEntries', ({ id }) => pendingEntries.take(Date.now(), id))
 	handleWindow('holdQuickEntries', ({ id }, entries: unknown) => {
 		if (Array.isArray(entries)) pendingEntries.hold(id, entries as HeldQuickEntry[])
@@ -3601,7 +3670,36 @@ function register(): void {
 		)
 	}
 	if (!working.pill) throw new Error('The screen task indicator is unavailable.')
+	const voiceHistory = new VoiceHistory({
+		file: join(app.getPath('userData'), 'voice-history.json'),
+		onError: (error, operation) =>
+			diagnostics.record('ipc_failed', { operation: `voiceHistory.${operation}`, error }),
+	})
+	const historyRecall = () => settingsStore.get().voiceHistoryRecall === true
+	const historyWindow = new VoiceHistoryWindow({
+		page,
+		history: voiceHistory,
+		recall: historyRecall,
+		settings: () => {
+			const wanted = { section: 'computer-use', focusId: 'voice-history-recall' } as const
+			const target = showMainWindow()
+			if (target && !target.webContents.isLoading()) {
+				target.webContents.send('namzu:event', {
+					kind: 'open-settings',
+					...wanted,
+				} satisfies DesktopEvent)
+				return
+			}
+			// A window still opening hears no event: it asks for this once it is up.
+			pendingEntries.addSettings(wanted)
+			pendingEntries.aim(windows.entries().find(([, window]) => window === target)?.[0])
+		},
+	})
+	working.history = { store: voiceHistory, window: historyWindow }
 	const control = new ControlBar({
+		history: voiceHistory,
+		historyRecall,
+		openHistory: () => historyWindow.open(),
 		page,
 		operator,
 		pill: working.pill,
@@ -3630,7 +3728,18 @@ function register(): void {
 				diagnostics.record('ipc_failed', { operation: 'voiceSource', error })
 			}
 		},
+		voiceShares: () => settingsStore.get().screenTaskVoiceShares === true,
+		rememberVoiceShares: (shares) => {
+			if ((settingsStore.get().screenTaskVoiceShares === true) === shares) return
+			try {
+				settingsStore.set({ screenTaskVoiceShares: shares })
+			} catch (error) {
+				// Unsaved, the next start goes by the choice before.
+				diagnostics.record('ipc_failed', { operation: 'voiceShares', error })
+			}
+		},
 		fullAccess: () => settingsStore.get().screenTaskFullAccess,
+		microphone: () => settingsStore.get().microphone || undefined,
 		screenIssue: (operation) => diagnostics.record('screen_voice_rejected', { operation }),
 		voiceHealth: (operation, detail) => {
 			if (!app.isPackaged && process.env.NAMZU_VOICE_CHECK === '1')
@@ -5349,6 +5458,8 @@ function register(): void {
 		operator.answerQuestion(id, request, response),
 	)
 	handle('revokeComputerApp', (id: string, app: string) => operator.revokeComputerApp(id, app))
+	handle('computerAllowedApps', () => operator.alwaysAllowedApps())
+	handle('removeComputerAllowedApp', (app: unknown) => operator.removeAlwaysAllowedApp(app))
 	handle('removeConversationAllow', (id: string, key: string) =>
 		operator.removeConversationAllow(id, key),
 	)
@@ -6602,6 +6713,9 @@ function shutdown(forUpdate = false): Promise<void> {
 	shortcuts.dispose()
 	working.replies?.close()
 	working.bar?.close()
+	// Ending the bar's voice asked for a save too: this one is queued behind it and waited for below.
+	const historySaved = working.history?.store.save()
+	working.history?.window.close()
 	working.pill?.close()
 	computerGlow.close()
 	sidebarSnapshot.flush()
@@ -6621,6 +6735,7 @@ function shutdown(forUpdate = false): Promise<void> {
 		closeRuntimes: async () => {
 			await operator.close()
 			await engineStop
+			await historySaved
 		},
 		disposeSpeech: () => localSpeech.dispose(),
 		disposeListening: () => localListening.dispose(),
@@ -6777,6 +6892,7 @@ void app
 					.some(([, window]) => !window.isDestroyed() && window.webContents === webContents),
 			page: () => page,
 			accepted: () => settingsStore.get().voiceInputAccepted,
+			naming: () => Date.now() < microphoneNamingUntil,
 		})
 		// What the system says wins over what was saved: a startup entry removed in the system's own
 		// list is not turned back on, and the saved wish follows it.

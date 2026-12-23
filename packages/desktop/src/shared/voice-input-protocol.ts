@@ -28,7 +28,8 @@ export type VoiceInputEvent =
 	| { type: 'held'; sessionId: string; text: string }
 	/** A stop word ended the running reply. */
 	| { type: 'reply-stopped'; sessionId: string }
-	| { type: 'not-sent'; sessionId: string; text: string }
+	/** `stopped`: a Stop arrived before it was sent. */
+	| { type: 'not-sent'; sessionId: string; text: string; stopped?: true }
 	| { type: 'ended'; sessionId: string; reason: VoiceInputEndReason }
 
 /** Checks one chunk of audio from a window. Returns a copy that main owns. */

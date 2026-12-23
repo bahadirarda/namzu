@@ -1,4 +1,4 @@
-import { SCREEN_GOES_TO_PROVIDER } from '../shared/computer-protocol.js'
+import { SCREEN_GOES_TO_PROVIDER, alwaysAllowNote } from '../shared/computer-protocol.js'
 import { riskyCommand } from '../shared/conversation-allows.js'
 import { PERMISSION_FEEDBACK_MAX } from '../shared/permission-protocol.js'
 import type {
@@ -256,6 +256,8 @@ function palMessageTitle(call: Call, palNames?: ReadonlyMap<string, string>): st
 	const name = palNameOf(call, palNames)
 	return name ? `Message to ${name}` : 'Message to a Pal'
 }
+
+export { alwaysAllowNote }
 
 /** What saying yes to an application lets happen, and for how long. */
 export function appAccessNote(apps: readonly string[], look = false): string {

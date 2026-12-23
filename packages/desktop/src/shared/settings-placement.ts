@@ -214,10 +214,13 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'screen-task-continuous-voice',
 				'screen-task-voice-sounds',
 				'screen-task-voice-source',
+				'screen-task-voice-shares',
+				'voice-history-recall',
 			],
 		},
 		{
 			heading: 'App permissions',
+			ids: ['computer-allowed-apps'],
 			paths: [
 				'computerUse.enabled',
 				'computerUse.browserWindows',
@@ -352,6 +355,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'dictation-shortcut',
 				'voice-shortcut',
 				'control-bar-shortcut',
+				'control-voice-shortcut',
 				'control-stop-shortcut',
 			],
 		},
@@ -360,7 +364,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{ heading: 'Updates', ids: ['version', 'auto-download', 'pause-on-metered'] },
 		{ heading: 'Startup', ids: ['run-on-startup'] },
 		{ heading: 'Keep awake', ids: ['keep-awake', 'keep-awake-working', 'keep-awake-battery'] },
-		{ heading: 'Voice', ids: ['voice-consent', 'voice', 'voice-input'] },
+		{ heading: 'Voice', ids: ['voice-consent', 'microphone', 'voice', 'voice-input'] },
 		{
 			heading: 'System',
 			ids: [
@@ -514,5 +518,7 @@ export const LEGACY_ID_WORDS: Readonly<Record<string, readonly string[]>> = {
 	'dictation-shortcut': ['Desktop app'],
 	'voice-shortcut': ['Desktop app'],
 	'control-bar-shortcut': ['Desktop app'],
+	'control-voice-shortcut': ['Desktop app'],
 	'control-stop-shortcut': ['Desktop app'],
+	microphone: ['Speech'],
 }

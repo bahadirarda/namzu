@@ -169,11 +169,11 @@ export async function resolveCuaDriver(
 	options.onDownload?.(
 		`Namzu is downloading the computer-use helper (cua-driver ${CUA_DRIVER_RELEASE.version}, about ${Math.max(1, Math.round(asset.archiveSize / 1_000_000))} MB) once. It is checked before it is used, so the first use takes a little longer.`,
 	)
-	const timeout = AbortSignal.timeout(options.downloadTimeoutMs ?? 180_000)
 	const archive = await download(
 		url,
 		options.fetch ?? fetch,
-		options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
+		options.downloadTimeoutMs ?? 180_000,
+		options.signal,
 	)
 	if (archive.length !== asset.archiveSize || sha256(archive) !== asset.archiveSha256) {
 		throw new CuaDriverUnavailableError(
@@ -276,8 +276,15 @@ async function isPinnedExecutable(path: string, size: number, digest: string): P
 	return true
 }
 
-async function download(url: string, fetcher: typeof fetch, signal: AbortSignal): Promise<Buffer> {
+async function download(
+	url: string,
+	fetcher: typeof fetch,
+	timeoutMs: number,
+	stop: AbortSignal | undefined,
+): Promise<Buffer> {
 	let response: Response
+	const timeout = AbortSignal.timeout(timeoutMs)
+	const signal = stop ? AbortSignal.any([stop, timeout]) : timeout
 	try {
 		response = await fetcher(url, { redirect: 'follow', signal })
 	} catch (error) {

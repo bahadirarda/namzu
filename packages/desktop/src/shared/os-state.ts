@@ -24,6 +24,7 @@ export interface OsState {
 		/** The Computer Use bar: opening it, and stopping what it runs. macOS only. */
 		controlBar?: ShortcutState
 		controlStop?: ShortcutState
+		controlVoice?: ShortcutState
 	}
 	/** Absent where Namzu cannot read the connection's cost. */
 	metered?: { state: MeteredState }

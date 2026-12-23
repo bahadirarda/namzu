@@ -71,8 +71,8 @@ export interface Win32AdapterOptions {
 	/** The resident accessibility host the driver backend serves its window list from. Absent, the driver does. */
 	readonly a11y?: AccessibilityBackend
 	/**
-	 * Gives the start up: a download is stopped, neither backend is started afterwards, and
-	 * `create` rejects. It has no say over the adapter once `create` has returned.
+	 * Gives the start up: a download is stopped, no program is started, no other backend is tried,
+	 * and `create` rejects. It has no say over the adapter once `create` has returned.
 	 */
 	readonly signal?: AbortSignal
 	/** For tests. */
@@ -165,6 +165,7 @@ export class Win32Adapter {
 			fallbackReason?: string,
 			signal?: AbortSignal,
 		): Promise<Adapter> => {
+			signal?.throwIfAborted()
 			if (!helper && options.helper === undefined && !nativeHelperDisabled(env)) {
 				if (platform === 'win32' && !isWsl(env, platform, probes)) {
 					const managedOptions: ResolveNativeHelperOptions = {
@@ -232,6 +233,7 @@ export class Win32Adapter {
 				...(progress ? { onDownload: progress } : {}),
 				...(options.signal ? { signal: options.signal } : {}),
 			}
+			options.signal?.throwIfAborted()
 			const resolved = await (options.resolve ?? resolveCuaDriver)(resolveOptions)
 			options.signal?.throwIfAborted()
 			const wsl = isWsl(env, platform, probes)

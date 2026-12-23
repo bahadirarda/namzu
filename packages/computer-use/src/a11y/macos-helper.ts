@@ -379,7 +379,10 @@ async function buildMacHelper(
 					why = reason
 				},
 			})
+		// A cancelled build signs, installs and records nothing, and is no signing failure.
+		const stop = options.signal ? { signal: options.signal } : {}
 		const signWith = async (id: MacSigningIdentity): Promise<boolean> => {
+			options.signal?.throwIfAborted()
 			try {
 				if (!(await unlockSigningKeychain(id, env, run))) {
 					why = 'the signing keychain would not open'
@@ -397,7 +400,7 @@ async function buildMacHelper(
 						MAC_HELPER_BUNDLE_ID,
 						app,
 					],
-					{ timeoutMs: 60_000, env },
+					{ timeoutMs: 60_000, env, ...stop },
 				)
 				if (sign.exitCode !== 0) why = sign.stderr.trim()
 				return sign.exitCode === 0
@@ -406,9 +409,11 @@ async function buildMacHelper(
 			}
 		}
 		identity ??= await make()
+		options.signal?.throwIfAborted()
 		let signedBy: MacSigningIdentity | undefined
 		if (identity && (await signWith(identity))) signedBy = identity
 		else if (identity) {
+			options.signal?.throwIfAborted()
 			// The identity listed fine but would not open or sign: set it aside once and make a new one.
 			const dir = macSigningDir(paths.root)
 			try {
@@ -419,6 +424,7 @@ async function buildMacHelper(
 			} catch {
 				// Stays ad hoc below, with the reason.
 			}
+			options.signal?.throwIfAborted()
 		}
 		if (retrying && !signedBy) return giveUp(new A11yError('build_failed', why))
 		if (!signedBy) {
@@ -426,7 +432,7 @@ async function buildMacHelper(
 			const sign = await run(
 				'codesign',
 				['--force', '--sign', '-', '--identifier', MAC_HELPER_BUNDLE_ID, app],
-				{ timeoutMs: 60_000, env },
+				{ timeoutMs: 60_000, env, ...stop },
 			)
 			if (sign.exitCode !== 0)
 				throw new A11yError(
@@ -434,6 +440,7 @@ async function buildMacHelper(
 					`the macOS helper did not sign: ${sign.stderr.trim().slice(0, 600)}`,
 				)
 		}
+		options.signal?.throwIfAborted()
 		if (regrant)
 			options.onNotice?.(
 				`Namzu made a new signing identity for ${MAC_HELPER_NAME}, so macOS needs the permissions again: remove the old "${MAC_HELPER_NAME}" row in Privacy & Security first, then turn them on for the new one.`,
@@ -485,11 +492,12 @@ export async function launchMacHelper(
 	paths: MacHelperPaths,
 	env: NodeJS.ProcessEnv,
 	run: typeof runCommand = runCommand,
+	signal?: AbortSignal,
 ): Promise<void> {
 	const result = await run(
 		'open',
 		['-g', '-n', '-a', paths.bundle, '--args', '--socket', paths.socket, '--build', paths.hash],
-		{ timeoutMs: 20_000, env: cleanEnv(env) },
+		{ timeoutMs: 20_000, env: cleanEnv(env), ...(signal ? { signal } : {}) },
 	)
 	if (result.exitCode !== 0) {
 		throw new A11yError(
@@ -538,7 +546,7 @@ export async function connectMacHelper(options: ConnectMacHelperOptions): Promis
 		if (!release || (state && state.hash !== options.paths.hash))
 			throw new A11yError('launch_failed', 'The helper build changed during startup. Try again.')
 		options.signal?.throwIfAborted()
-		await launchMacHelper(options.paths, options.env, options.run)
+		await launchMacHelper(options.paths, options.env, options.run, options.signal)
 		const deadline = Date.now() + (options.waitMs ?? 15_000)
 		for (;;) {
 			const socket = await tryConnect(options.paths.socket)

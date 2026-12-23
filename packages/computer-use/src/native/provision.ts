@@ -182,6 +182,8 @@ export async function resolveManagedNativeHelper(
 			reason: `${url} did not match its pinned SHA-256; nothing was installed`,
 		}
 	}
+	// Given up meanwhile: the signature check below starts a program.
+	if (options.signal?.aborted) return { kind: 'none', reason: 'the start was given up' }
 	await mkdir(dir, { recursive: true, mode: 0o700 })
 	const temporary = join(dir, `${EXE_NAME}.${process.pid}.${Date.now()}.partial`)
 	try {

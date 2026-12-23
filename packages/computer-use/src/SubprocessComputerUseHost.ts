@@ -46,6 +46,7 @@ import type { Win32AdapterOptions } from './adapters/win32.js'
 import { detectDisplayServer } from './detect/index.js'
 import {
 	ComputerUseLockedError,
+	ComputerUseOffError,
 	ComputerUseOutcomeUnknownError,
 	ComputerUseStoppedError,
 	LOCKED_TEXT,
@@ -151,6 +152,11 @@ export interface ComputerUseBackendNotice {
 }
 
 export interface SubprocessComputerUseHostOptions {
+	/**
+	 * Whether the computer may be used now. Read before every look, input and lookup, and again after
+	 * a wait for the person: false refuses the call. What is already held is still let go.
+	 */
+	readonly allowed?: () => boolean
 	/** macOS only. Keep the latest verified foreground window frame in memory during a turn. */
 	readonly continuousWindowCapture?: boolean
 	/** Skip background samples that would invalidate this explicit frame's one-use click token. */
@@ -496,8 +502,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	/**
-	 * `signal` gives the start up: a macOS build or launch is ended, nothing further is started, and
-	 * the call rejects. {@link dispose} then lets go of what was made.
+	 * `signal` gives the start up: a download, build or launch is ended, nothing further is started or
+	 * announced, and the call rejects. {@link dispose} then lets go of what was made.
 	 */
 	async initialize({ signal }: { readonly signal?: AbortSignal } = {}): Promise<void> {
 		signal?.throwIfAborted()
@@ -613,6 +619,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		try {
 			signal?.throwIfAborted()
 			await adapter.getDisplayGeometry()
+			signal?.throwIfAborted()
 		} catch (error) {
 			await adapter.dispose?.().catch(() => undefined)
 			signal?.throwIfAborted()
@@ -624,9 +631,13 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				`SubprocessComputerUseHost: the ${displayServer} adapter loaded but the desktop did not answer: ${reason}${fallback}`,
 			)
 		}
-		this.adapter = adapter
 		this._capabilities = adapter.capabilities
 		await this.prepareOcr(adapter)
+		if (signal?.aborted) {
+			await adapter.dispose?.().catch(() => undefined)
+			signal.throwIfAborted()
+		}
+		this.adapter = adapter
 		this.armIdleRelease()
 		this.announceBackend(adapter)
 		this.sayWhenPersonIsUnseen()
@@ -708,6 +719,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						retrySafety: 'safe',
 						detail: PERSON_USED_TEXT,
 					}
+				this.refuseWhenOff()
 				try {
 					const result =
 						action.type === 'cursor_position'
@@ -1519,6 +1531,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						retrySafety: 'safe',
 						detail: PERSON_USED_TEXT,
 					}
+				this.refuseWhenOff()
 				return timeStage('input_delivery', () =>
 					(adapter.focusWindow as NonNullable<Adapter['focusWindow']>)(id),
 				)
@@ -1666,7 +1679,12 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			this.samplingInFlight = true
 			try {
 				await inCallScope(sampling.controller.signal, async () => {
-					if ((await this.locked()) || this.ladder?.stopped || this.ladder?.paused) {
+					if (
+						this.options.allowed?.() === false ||
+						(await this.locked()) ||
+						this.ladder?.stopped ||
+						this.ladder?.paused
+					) {
 						if (this.windowSampling === sampling) this.stopWindowSampling()
 						return
 					}
@@ -1804,6 +1822,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					}
 					return { delivery: 'not_delivered', retrySafety: 'safe', detail: PERSON_USED_TEXT }
 				}
+				this.refuseWhenOff()
 				try {
 					return await timeStage('input_delivery', () =>
 						stoppable(adapter, action.type, true, () =>
@@ -1939,6 +1958,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						retrySafety: 'safe',
 						detail: PERSON_USED_TEXT,
 					}
+				this.refuseWhenOff()
 				try {
 					return await timeStage('input_delivery', () =>
 						stoppable(adapter, 'ui_act', true, () =>
@@ -2254,11 +2274,16 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		if (await this.locked()) throw new ComputerUseLockedError()
 	}
 
+	private refuseWhenOff(): void {
+		if (this.options.allowed?.() === false) throw new ComputerUseOffError()
+	}
+
 	private requireAdapter(): Adapter {
 		if (this.ladder?.stopped) {
 			this.run.end('stop')
 			throw new ComputerUseStoppedError()
 		}
+		this.refuseWhenOff()
 		// A call is starting: the idle stretch starts over.
 		this.useEpoch += 1
 		this.armIdleRelease()

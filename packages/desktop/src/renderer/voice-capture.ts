@@ -57,19 +57,82 @@ function failureKind(error: unknown): CaptureFailure {
 	return 'unavailable'
 }
 
-export function browserEnvironment(deviceId?: string): CaptureEnvironment {
+/** The constraints that ask for one device and no other. */
+export function deviceConstraints(
+	constraints: MediaStreamConstraints,
+	deviceId: string,
+): MediaStreamConstraints {
+	return {
+		audio: {
+			...(typeof constraints.audio === 'object' ? constraints.audio : {}),
+			deviceId: { exact: deviceId },
+		},
+	}
+}
+
+/** The inputs that are devices of their own: not the entries that stand for a system default. */
+function devicesOfTheirOwn(devices: readonly MediaDeviceInfo[]): MediaDeviceInfo[] {
+	return devices.filter(
+		(device) =>
+			device.kind === 'audioinput' &&
+			!!device.deviceId &&
+			device.deviceId !== 'default' &&
+			device.deviceId !== 'communications',
+	)
+}
+
+/** The input of this name. A device is kept by its name: its id is not the same in every window. */
+export function namedMicrophone(
+	devices: readonly MediaDeviceInfo[],
+	name: string,
+): MediaDeviceInfo | undefined {
+	return devicesOfTheirOwn(devices).find((device) => device.label === name)
+}
+
+/** The microphones by name. `unnamed` while there are some and the system does not say their names. */
+export async function listMicrophoneNames(): Promise<{ names: string[]; unnamed: boolean }> {
+	try {
+		const inputs = (await navigator.mediaDevices.enumerateDevices()).filter(
+			(device) => device.kind === 'audioinput',
+		)
+		const names = [...new Set(devicesOfTheirOwn(inputs).map((device) => device.label))].filter(
+			Boolean,
+		)
+		return { names, unnamed: !names.length && inputs.length > 0 }
+	} catch {
+		return { names: [], unnamed: false }
+	}
+}
+
+/** Opens the microphone of this name, or the system's default where none is chosen or that one
+ * cannot be used. A refusal of access is passed on. */
+export async function openMicrophoneNamed(
+	name: string | undefined,
+	constraints: MediaStreamConstraints,
+): Promise<MediaStream> {
+	const media = navigator.mediaDevices
+	// Looked up only where one is chosen, so that the default opens as soon as before.
+	const id = name
+		? namedMicrophone(await media.enumerateDevices().catch(() => []), name)?.deviceId
+		: undefined
+	if (id) {
+		try {
+			return await media.getUserMedia(deviceConstraints(constraints, id))
+		} catch (error) {
+			if (failureKind(error) === 'denied') throw error
+		}
+	}
+	return media.getUserMedia(constraints)
+}
+
+/** `deviceId` opens that device and no other; `name` the person's chosen one, with the default
+ * in its place while it is not there. */
+export function browserEnvironment(deviceId?: string, name?: string): CaptureEnvironment {
 	return {
 		getUserMedia: (constraints) =>
-			navigator.mediaDevices.getUserMedia(
-				deviceId
-					? {
-							audio: {
-								...(typeof constraints.audio === 'object' ? constraints.audio : {}),
-								deviceId: { exact: deviceId },
-							},
-						}
-					: constraints,
-			) as unknown as Promise<CaptureStream>,
+			(deviceId
+				? navigator.mediaDevices.getUserMedia(deviceConstraints(constraints, deviceId))
+				: openMicrophoneNamed(name, constraints)) as unknown as Promise<CaptureStream>,
 		createContext: () =>
 			new AudioContext({ latencyHint: 'interactive' }) as unknown as CaptureContext,
 		createWorkletNode: (context) =>
@@ -100,6 +163,8 @@ export class VoiceCapture {
 		private readonly environment: CaptureEnvironment,
 		private readonly onChunk: (samples: Float32Array) => void,
 		private readonly onFailure: (error: CaptureError) => void,
+		/** Whether nothing of the microphone is to be sent now, as while muted. */
+		private readonly quiet?: () => boolean,
 	) {}
 
 	async start(): Promise<void> {
@@ -114,10 +179,16 @@ export class VoiceCapture {
 			await context.audioWorklet.addModule(this.environment.workletUrl)
 			if (this.stopped) return this.release()
 			const worklet = this.environment.createWorkletNode(context)
+			// Silenced as it arrives, before it waits to fill a piece: a piece is judged when it leaves,
+			// which can be after a mute was lifted.
+			let wasQuiet = false
 			worklet.port.onmessage = (event) => {
 				if (this.stopped) return
-				for (const piece of chunker.push(resampler.process(event.data)))
-					this.onChunk(clampSamples(piece))
+				const quiet = this.quiet?.() === true
+				// The first block after it was lifted was filled while it still held.
+				const data = quiet || wasQuiet ? new Float32Array(event.data.length) : event.data
+				wasQuiet = quiet
+				for (const piece of chunker.push(resampler.process(data))) this.onChunk(clampSamples(piece))
 			}
 			const source = context.createMediaStreamSource(stream)
 			// The node must be pulled by the graph, but it writes no output, so nothing is played.

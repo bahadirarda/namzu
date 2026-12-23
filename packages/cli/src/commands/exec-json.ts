@@ -91,7 +91,8 @@ const EXIT_TURN_IN_PROGRESS = 75
 
 import { commandConfigOptions } from '../config/command-config-options.js'
 import { readFolderEntries, waitingEntriesMessage } from '../config/folder-entries.js'
-import { pendingProjectMcpServers } from '../config/load.js'
+import { followRevocations } from '../config/follow-revocations.js'
+import { loadConfig, pendingProjectMcpServers } from '../config/load.js'
 import { resolveTrustedProjectContext } from '../config/trusted-project-context.js'
 import { EXIT_BAD_CONFIG, EXIT_FAIL, EXIT_OK, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
 import { pendingServersMessage } from '../integrations/mcp/project-approval.js'
@@ -577,7 +578,12 @@ export async function execJson(
 		// What the person's settings turn on that a host decides: computer use when they turned
 		// it on (anything that needs a person is refused at once, nobody is here to answer),
 		// browser windows, the image-generation switch. `--bare` is the minimal run: none of it.
-		...(ctx.bare ? {} : capabilityOptionsFromConfig(ctx.config, HOSTS.execJson)),
+		// Switched off, or an application put off limits, while this runs: that still applies.
+		...(ctx.bare
+			? {}
+			: followRevocations(capabilityOptionsFromConfig(ctx.config, HOSTS.execJson), () =>
+					loadConfig({ ...commandConfigOptions(ctx), cwd }),
+				)),
 		// A run with no screen of ours still says that Namzu uses the computer, and why it waits.
 		...plainRunLines(
 			(line) => ctx.formatter.info(line),

@@ -1112,7 +1112,10 @@ export {
 	isProviderRequestError,
 	providerHttpError,
 	providerVendorError,
+	redactSecrets,
 } from './provider/errors.js'
+
+export { subscriptionAccountScope } from './utils/account-scope.js'
 
 export { InMemoryCredentialVault } from './vault/index.js'
 

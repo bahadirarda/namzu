@@ -370,6 +370,19 @@ export function codexPlanType(accessToken: string): string | undefined {
 	}
 }
 
+/** The address a ChatGPT sign-in token names, where it names one. */
+export function codexAccountEmail(accessToken: string): string | undefined {
+	const parts = accessToken.split('.')
+	if (parts.length !== 3 || !parts[1]) return undefined
+	try {
+		const payload = record(JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')))
+		const profile = record(payload?.['https://api.openai.com/profile'])
+		return optionalString(profile?.email) ?? optionalString(payload?.email)
+	} catch {
+		return undefined
+	}
+}
+
 /**
  * Read the ChatGPT subscription record produced by Codex CLI.
  *

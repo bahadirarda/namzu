@@ -1,9 +1,12 @@
 import {
+	BAR_VOICE_MESSAGES,
 	SCREEN_ASK_MARK,
 	type ScreenClickResult,
 	type ScreenInput,
 	type ScreenInputNotice,
 	type ScreenInspection,
+	planAllowanceMessage,
+	refusalReset,
 } from '../shared/control-bar-voice.js'
 import { screenCaptureTime, sentScreenCapture } from '../shared/screen-capture-time.js'
 import {
@@ -14,6 +17,7 @@ import {
 	type ScreenInputKind,
 	unsupportedScreenCommand,
 } from '../shared/screen-command-types.js'
+import { heldPictures } from './screen-denied-gate.js'
 import {
 	type DetailOutcome,
 	PictureRecord,
@@ -23,7 +27,13 @@ import {
 	liveScale,
 	sentVideoEdge,
 } from './screen-video-detail.js'
-import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
+import {
+	CAPTURE_CONSTRAINTS,
+	captureMessage,
+	deviceConstraints,
+	namedMicrophone,
+	openMicrophoneNamed,
+} from './voice-capture.js'
 
 type PlanVoiceFailure = 'no-transcript' | 'microphone-muted' | 'microphone-lost'
 type ScreenHealth =
@@ -112,6 +122,8 @@ interface PlanVoiceOptions {
 	signal(offer: string): Promise<string>
 	event(event: unknown): undefined | Promise<boolean>
 	microphone?(track: MediaStreamTrack): void
+	/** The name of the microphone the person chose, read at each open. */
+	microphoneName?(): string | undefined
 	/** The microphone ended or stopped delivering sound, or is back. Nothing of it is sent while
 	 * away. */
 	microphoneAway?(away: boolean): void
@@ -191,8 +203,10 @@ function microphoneError(error: unknown): Error {
 	return new Error(captureMessage(name === 'NotReadableError' ? 'busy' : 'unavailable'))
 }
 
-interface DefaultMicrophone {
-	/** Tells one default input from another. */
+interface WantedMicrophone {
+	/** The person's own choice, not the system's default. */
+	readonly chosen?: true
+	/** Tells one input from another. */
 	readonly key: string
 	/** The device itself, to open it rather than a default already open. */
 	readonly deviceId?: string
@@ -200,15 +214,24 @@ interface DefaultMicrophone {
 	readonly group?: string
 }
 
-/** The default input each open microphone was opened on, so that a stream taken over later is
+/** The wanted input each open microphone was opened on, so that a stream taken over later is
  * compared with what it really records. */
 const openedOn = new WeakMap<MediaStream, string>()
 
-/** The system's default input, or nothing where the browser doesn't name it. */
-async function defaultMicrophone(): Promise<DefaultMicrophone | undefined> {
+/** The input to record: the one of this name while it is there, else the system's default, or
+ * nothing where the browser doesn't name it. */
+async function wantedMicrophone(name?: string): Promise<WantedMicrophone | undefined> {
 	try {
 		const devices = await navigator.mediaDevices.enumerateDevices()
 		const inputs = devices.filter((device) => device.kind === 'audioinput')
+		const named = name ? namedMicrophone(inputs, name) : undefined
+		if (named)
+			return {
+				chosen: true,
+				key: JSON.stringify([named.groupId, named.label]),
+				deviceId: named.deviceId,
+				...(named.groupId ? { group: named.groupId } : {}),
+			}
 		const chosen = inputs.find((device) => device.deviceId === 'default')
 		if (!chosen || (!chosen.groupId && !chosen.label)) return
 		const real = inputs.find(
@@ -469,6 +492,8 @@ export class PlanVoicePeer {
 	private readonly refusing = new Set<string>()
 	/** The inputs this peer sent that the service answers by their id, newest last. */
 	private sentInputs?: Map<string, SentInput>
+	/** Typed words the service has not said it took, by their event. They outlive the connection. */
+	private readonly typed = new Map<string, string>()
 	private closed = false
 	private ready = false
 	/** The connection was lost in a way a new session may make good. */
@@ -495,6 +520,8 @@ export class PlanVoicePeer {
 	private replacement?: {
 		/** The devices changed while it waited, which it has not looked at. */
 		changed?: true
+		/** How often the chosen one opened and gave nothing. */
+		silent?: number
 		next?: ReturnType<typeof setTimeout>
 		deadline: ReturnType<typeof setTimeout>
 		/** Why it began: what voice says if no microphone can be used. */
@@ -509,11 +536,16 @@ export class PlanVoicePeer {
 	private picture?: PictureBinding
 	private pictureCheck?: ReturnType<typeof setTimeout>
 	private frameCheck?: ReturnType<typeof setInterval>
+	private videoTransceiver?: RTCRtpTransceiver
+	private sharpen?: (track: MediaStreamTrack) => ScreenVideoDetail
 
 	constructor(private readonly options: PlanVoiceOptions) {
 		this.screen = options.screen
 		this.screenOnly = options.screenOnly === true
 	}
+
+	/** What to say where the service ended this peer for a used-up allowance. */
+	allowance?: string
 
 	/** Whether this peer stopped because its connection was lost, so that a new one may take over. */
 	get recoverable(): boolean {
@@ -601,13 +633,23 @@ export class PlanVoicePeer {
 		}
 	}
 
-	/** Follows the system's default input, also while the microphone in use still works. */
+	private wantedMicrophone() {
+		return wantedMicrophone(this.options.microphoneName?.())
+	}
+
+	/** Another microphone was chosen: it takes the place of the one in use. */
+	followMicrophone(): void {
+		this.followDefault?.()
+	}
+
+	/** Follows the chosen microphone or the system's default input, also while the one in use still
+	 * works. */
 	private watchDevices(withScreen: boolean) {
 		const devices = navigator.mediaDevices
 		const stream = this.capture
 		if (!stream || !devices?.addEventListener) return
 		const changed = () => {
-			void defaultMicrophone().then((current) => {
+			void this.wantedMicrophone().then((current) => {
 				if (this.closed || !current) return
 				// Looked at again once the replacement under way is over.
 				if (this.replacement) {
@@ -675,7 +717,7 @@ export class PlanVoicePeer {
 			clearTimeout(wait.next)
 			wait.next = setTimeout(() => void this.checkMicrophone(withScreen), after)
 		}
-		const current = await defaultMicrophone()
+		const current = await this.wantedMicrophone()
 		if (this.closed || this.replacement !== wait) return
 		const track = this.capture?.getAudioTracks()[0]
 		const before = this.capture && openedOn.get(this.capture)
@@ -690,17 +732,46 @@ export class PlanVoicePeer {
 			// The same microphone is not opened again and again: wait for it.
 			return again(MICROPHONE_CHECK_MS)
 		}
-		let stream: MediaStream
-		try {
-			// While the old one still works, the new default is opened by its own name: asking for
-			// the default again could hand back the capture that is already open.
-			stream = await navigator.mediaDevices.getUserMedia(
-				!ended && current?.deviceId
-					? { audio: { ...CAPTURE_CONSTRAINTS.audio, deviceId: { exact: current.deviceId } } }
+		let fellBack = false
+		// While the old one still works, the new default is opened by its own name: asking for
+		// the default again could hand back the capture that is already open.
+		let stream: MediaStream | undefined = await navigator.mediaDevices
+			.getUserMedia(
+				current?.deviceId && (current.chosen || !ended)
+					? deviceConstraints(CAPTURE_CONSTRAINTS, current.deviceId)
 					: CAPTURE_CONSTRAINTS,
 			)
-		} catch {
-			return again(MICROPHONE_RETRY_MS)
+			.catch(() => undefined)
+		// A chosen one that opens and twice gives nothing counts as one that cannot be opened.
+		const opening = stream?.getAudioTracks()[0]
+		if (stream && current?.chosen && (opening?.readyState !== 'live' || opening.muted)) {
+			wait.silent = (wait.silent ?? 0) + 1
+			if (wait.silent > 1) {
+				release(stream)
+				stream = undefined
+			}
+		}
+		if (!stream) {
+			// A chosen microphone that is listed and cannot be opened does not end voice: the default
+			// takes its place, also from another one that works, which the person chose away from.
+			const system = current?.chosen ? await wantedMicrophone() : undefined
+			const fallback =
+				current?.chosen &&
+				(ended ||
+					track.muted ||
+					// Where the default cannot be told apart it is opened too, once.
+					(system ? before !== undefined && before !== system.key : before !== ''))
+					? await navigator.mediaDevices
+							.getUserMedia(
+								system?.deviceId
+									? deviceConstraints(CAPTURE_CONSTRAINTS, system.deviceId)
+									: CAPTURE_CONSTRAINTS,
+							)
+							.catch(() => undefined)
+					: undefined
+			if (!fallback) return again(MICROPHONE_RETRY_MS)
+			stream = fallback
+			fellBack = true
 		}
 		const next = stream.getAudioTracks()[0]
 		if (this.closed || this.replacement !== wait || next?.readyState !== 'live' || next.muted) {
@@ -708,7 +779,7 @@ export class PlanVoicePeer {
 			return again(MICROPHONE_RETRY_MS)
 		}
 		// The default can change again while this one opens, and that change is not waited for twice.
-		const latest = current && (await defaultMicrophone())
+		const latest = current && (await this.wantedMicrophone())
 		if (this.closed || this.replacement !== wait) return release(stream)
 		if (current && latest && latest.key !== current.key) {
 			release(stream)
@@ -719,8 +790,12 @@ export class PlanVoicePeer {
 			release(stream)
 			return again(MICROPHONE_RETRY_MS)
 		}
+		// The default in the chosen one's place is not filed as the chosen one: that one is tried
+		// again, now and at the next change of devices.
+		const opened = fellBack ? ((await wantedMicrophone())?.key ?? '') : current?.key
+		if (this.closed || this.replacement !== wait) return release(stream)
 		this.endReplacement()
-		if (current) openedOn.set(stream, current.key)
+		if (opened !== undefined) openedOn.set(stream, opened)
 		await this.useMicrophone(stream, next, withScreen)
 		// One that came while it was put in place.
 		if (!this.closed) this.followDefault?.()
@@ -793,6 +868,33 @@ export class PlanVoicePeer {
 		}
 	}
 
+	/** The same display through another track, on the same connection. The picture is bound and
+	 * watched again from what the sender reports of the new one. */
+	async replaceScreen(screen: MediaStream): Promise<void> {
+		const video = this.videoTransceiver
+		const track = screen.getVideoTracks()[0]
+		if (this.closed || !video || !track) return
+		this.discardPicture()
+		clearInterval(this.frameCheck)
+		this.detail?.close()
+		this.screen = screen
+		track.onended = () => this.broken()
+		track.onmute = () => {
+			this.suspendPicture()
+			this.detail?.interrupt()
+		}
+		await video.sender.replaceTrack(track)
+		const mic = this.capture?.getAudioTracks()[0]
+		if (this.closed || !mic) return
+		this.detail = this.sharpen?.(track)
+		this.detail?.start()
+		// Without reports of it the session goes on, and nothing is pointed at on this picture.
+		void this.waitForPicture(video, track, mic).then(
+			() => this.picture && this.schedulePictureCheck(this.picture),
+			() => undefined,
+		)
+	}
+
 	private takeScreenTrack(): MediaStreamTrack | undefined {
 		if (!this.screen) return undefined
 		const tracks = this.screen.getTracks()
@@ -851,19 +953,22 @@ export class PlanVoicePeer {
 		if (this.closed || !local) return
 		const { pc, audio, video, channel, opened, sdp } = local
 		if (video && videoTrack) {
-			this.detail = new ScreenVideoDetail(
-				video.sender,
-				videoTrack,
-				() => !this.closed && channel.readyState === 'open' && !this.screenUnavailable(pc),
-				(scale) => {
-					const source = this.liveSource
-					if (!source) return
-					const bitrate = liveBitrate(source.width, source.height, scale)
-					// A negotiated cap holds for the sharper picture too.
-					return Math.min(this.bitrateCeiling ?? bitrate, bitrate)
-				},
-				(step, expected) => this.picture?.record[step](Date.now(), expected),
-			)
+			this.videoTransceiver = video
+			this.sharpen = (track) =>
+				new ScreenVideoDetail(
+					video.sender,
+					track,
+					() => !this.closed && channel.readyState === 'open' && !this.screenUnavailable(pc),
+					(scale) => {
+						const source = this.liveSource
+						if (!source) return
+						const bitrate = liveBitrate(source.width, source.height, scale)
+						// A negotiated cap holds for the sharper picture too.
+						return Math.min(this.bitrateCeiling ?? bitrate, bitrate)
+					},
+					(step, expected) => this.picture?.record[step](Date.now(), expected),
+				)
+			this.detail = this.sharpen(videoTrack)
 		}
 		const answer = await this.options.signal(sdp)
 		if (this.closed) return
@@ -914,7 +1019,7 @@ export class PlanVoicePeer {
 		if (stream?.getAudioTracks()[0]?.readyState === 'ended') stream = undefined
 		if (!stream) {
 			try {
-				stream = await navigator.mediaDevices.getUserMedia(CAPTURE_CONSTRAINTS)
+				stream = await openMicrophoneNamed(this.options.microphoneName?.(), CAPTURE_CONSTRAINTS)
 			} catch (error) {
 				throw microphoneError(error)
 			}
@@ -927,7 +1032,7 @@ export class PlanVoicePeer {
 			const opened = stream
 			const recording = opened.getAudioTracks()[0]
 			const captured = recording && settingsOf(recording)
-			void defaultMicrophone().then((current) => {
+			void this.wantedMicrophone().then((current) => {
 				if (!current || openedOn.has(opened)) return
 				// The default can change while the microphone opens: what was captured says which it is.
 				const device =
@@ -969,7 +1074,11 @@ export class PlanVoicePeer {
 		const pc = this.connection
 		if (!pc || this.channel?.readyState !== 'open' || this.screenUnavailable(pc))
 			throw new Error('The voice connection was interrupted. Try again.')
-		if (videoTrack.readyState !== 'live' || videoTrack.muted || !videoTrack.enabled)
+		if (
+			videoTrack.readyState !== 'live' ||
+			videoTrack.muted ||
+			(!videoTrack.enabled && !heldPictures.has(videoTrack))
+		)
 			throw screenEnded()
 		if (track && (track.readyState !== 'live' || track.muted))
 			throw new Error(captureMessage('missing'))
@@ -1341,14 +1450,19 @@ export class PlanVoicePeer {
 			this.capture?.getAudioTracks()[0] !== mic ||
 			// One this session silenced for a moment, to pause it, says nothing about the screen.
 			(!mic.enabled && this.silenced !== mic) ||
-			!track.enabled ||
+			(!track.enabled && !heldPictures.has(track)) ||
 			track.readyState !== 'live' ||
 			!this.samePictureSource(binding)
 		) {
 			this.discardPicture()
 			return false
 		}
-		if (track.muted || (mic.readyState !== 'ended' && mic.muted) || !this.connectedScreen()) {
+		if (
+			track.muted ||
+			heldPictures.has(track) ||
+			(mic.readyState !== 'ended' && mic.muted) ||
+			!this.connectedScreen()
+		) {
 			this.suspendPicture()
 			return false
 		}
@@ -1557,6 +1671,7 @@ export class PlanVoicePeer {
 					text: `${SCREEN_ASK_MARK}${request.text}`,
 				}),
 			)
+			this.typed.set(request.eventId, request.text)
 			this.remember(request.eventId, 'typedAsk', true)
 			return true
 		} catch {
@@ -1586,12 +1701,21 @@ export class PlanVoicePeer {
 					text: request.text,
 				}),
 			)
+			this.typed.set(request.eventId, request.text)
 			// Pending until the service takes it, so that an error about it is read as for speech.
 			this.remember(request.eventId, 'typedAsk', true)
 			return true
 		} catch {
 			return false
 		}
+	}
+
+	/** The typed words that may never have arrived, once: whoever ends this connection hands them
+	 * back to the person, who alone sends them again. */
+	unconfirmed(): string {
+		const words = [...this.typed.values()].join('\n')
+		this.typed.clear()
+		return words
 	}
 
 	/** The service no longer wants an answer to the one command it names. Nothing else is touched:
@@ -2084,6 +2208,16 @@ export class PlanVoicePeer {
 				return
 			}
 			const event: unknown = JSON.parse(text)
+			if (
+				event &&
+				typeof event === 'object' &&
+				'type' in event &&
+				event.type === 'session.closed'
+			) {
+				// Only an expired or server-closed session may be followed by a new one.
+				const reason = 'reason' in event ? event.reason : undefined
+				if (reason !== 'expired' && reason !== 'server_closed') this.refused = true
+			}
 			if (this.screen) {
 				if (
 					!event ||
@@ -2095,11 +2229,6 @@ export class PlanVoicePeer {
 				) {
 					this.broken()
 					return
-				}
-				if (event.type === 'session.closed') {
-					// Only an expired or server-closed session may be followed by a new one.
-					const reason = 'reason' in event ? event.reason : undefined
-					if (reason !== 'expired' && reason !== 'server_closed') this.refused = true
 				}
 				if (SCREEN_TERMINAL_EVENTS.has(event.type)) {
 					this.clickReceipts = undefined
@@ -2117,6 +2246,7 @@ export class PlanVoicePeer {
 				) {
 					const input = this.sentInputs?.get(event.client_event_id)
 					if (input) input.pending = false
+					this.typed.delete(event.client_event_id)
 				}
 				if (event.type === 'tool.call') {
 					this.refuseToolCall('call_id' in event ? event.call_id : undefined)
@@ -2197,7 +2327,17 @@ export class PlanVoicePeer {
 					event.type === 'error' ||
 					event.type === 'conversation.item.input_audio_transcription.failed'
 				) {
-					this.lost()
+					// A refusal is the service's answer, not a lost connection.
+					const refusal = (event as { error?: { code?: unknown } | null }).error
+					if (refusal?.code === 'rate_limit_exceeded') {
+						this.allowance = planAllowanceMessage(refusalReset(refusal))
+						this.stop(new Error(this.allowance))
+					} else if (refusal?.code === 'forbidden' || refusal?.code === 'input_too_large') {
+						// Said as what it is, also where it arrives while the connection still opens: no
+						// further attempt can change it.
+						this.refused = true
+						this.stop(new Error(BAR_VOICE_MESSAGES.planRefused))
+					} else this.lost()
 					return
 				}
 				// Background energy alone is not a speech signal. Wait for the service's

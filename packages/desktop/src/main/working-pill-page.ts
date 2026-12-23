@@ -8,6 +8,8 @@ import type { PillView } from './working-pill.js'
 export const PILL_WIDTH = 360
 export const PILL_COLLAPSED_HEIGHT = 102
 export const PILL_APPROVAL_HEIGHT = 252
+/** A card that offers "Always allow" says what that gives, and is taller so that it is read. */
+export const PILL_LASTING_HEIGHT = 320
 
 /** Text for a place in the page: markup-safe, and safe inside a single-quoted script string. */
 const forHtml = (text: string): string =>
@@ -111,10 +113,12 @@ button:focus-visible {outline:2px solid var(--light);outline-offset:1px}
 .q {font-weight:600;font-size:14px}
 .d {color:var(--subtle);margin-top:4px}
 .w {color:#ffcf82;margin-top:4px;max-height:40px;overflow:auto;flex:none}
-.btns {display:flex;gap:6px;margin-top:12px;justify-content:flex-end}
+.btns {display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;justify-content:flex-end}
 .allow {background:#85f7ad;color:#0c2e1a;border-color:transparent}
 .allow:hover {background:#a9ffc6}
 .deny {margin-right:auto}
+/* Four answers have to stay on one line: the window's height is fixed. */
+.btns:has(#always:not([hidden])) button {padding-inline:8px}
 [hidden] {display:none!important}
 @media (prefers-reduced-motion: no-preference) {
   @keyframes arrive {from {opacity:.55;transform:translateY(-3px) scale(.94)}}
@@ -154,6 +158,7 @@ ${workMark(name)}
   <div class="btns">
     <button class="deny" id="deny" type="button">Deny</button>
     <button id="once" type="button">Allow once</button>
+    <button id="always" type="button" title="Allow in every conversation, until you remove it in Settings">Always allow</button>
     <button class="allow" id="allow" type="button">Allow</button>
   </div>
 </div>
@@ -191,6 +196,7 @@ window.pill.onView((v)=>{
     $('d').textContent=a.detail||'';$('d').hidden=!a.detail;
     $('w').textContent=a.warning||'';$('w').hidden=!a.warning;
     $('once').hidden=!a.choices.includes('once');
+    $('always').hidden=!a.choices.includes('always');
   }
   document.documentElement.dataset.mode=a?'approval':'working';
   if(!animate)return;
@@ -205,7 +211,7 @@ window.pill.onView((v)=>{
     {opacity:[.62,1],transform:['translateY(2px)','translateY(0)']},{duration:125,easing:'ease-out'});
 });
 $('stop').addEventListener('click',()=>{if(view)window.pill.act({type:'stop',sessionId:view.sessionId})});
-for(const choice of ['allow','once','deny'])$(choice).addEventListener('click',()=>{if(view&&view.approval)window.pill.act({type:'answer',requestId:view.approval.requestId,choice})});
+for(const choice of ['allow','once','always','deny'])$(choice).addEventListener('click',()=>{if(view&&view.approval)window.pill.act({type:'answer',requestId:view.approval.requestId,choice})});
 </script></body></html>`
 }
 

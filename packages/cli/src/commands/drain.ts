@@ -43,6 +43,9 @@ import {
 	releaseSession,
 } from '@namzu/sdk'
 
+import { commandConfigOptions } from '../config/command-config-options.js'
+import { followRevocations } from '../config/follow-revocations.js'
+import { loadConfig } from '../config/load.js'
 import {
 	DRAIN_EXCLUSIONS,
 	HOSTS,
@@ -628,7 +631,9 @@ export const drainCommand: CommandDef = {
 			// hooks run here, as in any other entry point; `disableAllHooks` turns them off.
 			...oneTurnSessionOptions(ctx.config, { cwd }, DRAIN_EXCLUSIONS),
 			// Computer use when they turned it on; nobody is here, so anything that needs a person is refused.
-			...capabilityOptionsFromConfig(ctx.config, HOSTS.drain),
+			...followRevocations(capabilityOptionsFromConfig(ctx.config, HOSTS.drain), () =>
+				loadConfig({ ...commandConfigOptions(ctx), cwd }),
+			),
 		})
 		if (!session.hasProvider) {
 			await session.close()

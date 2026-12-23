@@ -21,6 +21,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { directImports } from './bundle-barrels.mjs'
 import { filesRead, mergeChunks, nameByContent, startGroups } from './bundle-merge.mjs'
 import { applyEdits, asciiRegexEdits } from './bundle-edits.mjs'
 import { productionDefine } from './bundle-options.mjs'
@@ -46,24 +47,13 @@ const entries = {
  * module layout (`../package.json`, `../../skills/`, `bin.js` next to it). A merged chunk sits
  * somewhere else, so each use is rewritten to that original path under the dist root, which is
  * located at run time from the file the code actually landed in.
+ *
+ * In these sources and in the other Namzu packages, a name imported through an index file is taken
+ * from the file that declares it: see bundle-barrels.mjs.
  */
-const importMetaUrl = {
-	name: 'import-meta-url',
+const sources = {
+	name: 'sources',
 	setup(b) {
-		b.onLoad({ filter: /\.tsx?$/ }, (args) => {
-			if (!args.path.startsWith(srcDir + sep) || args.path.endsWith('.test.ts')) return undefined
-			const text = readFileSync(args.path, 'utf8')
-			if (!text.includes('import.meta.url')) return undefined
-			const original = posix.join(
-				...relative(srcDir, args.path).split(sep).slice(0, -1),
-				`${posix.basename(args.path).replace(/\.tsx?$/, '')}.js`,
-			)
-			const replaced = text.replaceAll(
-				'import.meta.url',
-				`(${ROOT_TOKEN} + ${JSON.stringify(original)})`,
-			)
-			return { contents: replaced, loader: args.path.endsWith('x') ? 'tsx' : 'ts' }
-		})
 		// The SDK reads its own package.json for VERSION; next to a chunk that is this package's.
 		b.onLoad({ filter: /sdk[\\/]dist[\\/]version\.js$/ }, (args) => {
 			const manifest = JSON.parse(readFileSync(join(dirname(args.path), '..', 'package.json'), 'utf8'))
@@ -71,6 +61,32 @@ const importMetaUrl = {
 				contents: `export const VERSION = ${JSON.stringify(manifest.version)}\n`,
 				loader: 'js',
 			}
+		})
+		b.onLoad({ filter: /\.(tsx?|js)$/ }, async (args) => {
+			const own = args.path.startsWith(srcDir + sep) && !args.path.endsWith('.test.ts')
+			// Other people's modules are left as they are.
+			if (!own && args.path.includes(`${sep}node_modules${sep}`)) return undefined
+			const text = readFileSync(args.path, 'utf8')
+			let contents = await directImports(args.path, text, async (specifier) => {
+				const found = await b.resolve(specifier, {
+					kind: 'import-statement',
+					resolveDir: dirname(args.path),
+				})
+				return found.errors.length > 0 || found.external ? undefined : found.path
+			})
+			if (own && text.includes('import.meta.url')) {
+				const original = posix.join(
+					...relative(srcDir, args.path).split(sep).slice(0, -1),
+					`${posix.basename(args.path).replace(/\.tsx?$/, '')}.js`,
+				)
+				contents = (contents ?? text).replaceAll(
+					'import.meta.url',
+					`(${ROOT_TOKEN} + ${JSON.stringify(original)})`,
+				)
+			}
+			if (contents === undefined) return undefined
+			const loader = args.path.endsWith('x') ? 'tsx' : args.path.endsWith('ts') ? 'ts' : 'js'
+			return { contents, loader }
 		})
 	},
 }
@@ -218,7 +234,7 @@ const result = await build({
 	banner: {
 		js: "import { createRequire as __namzuCreateRequire } from 'node:module';\nconst require = __namzuCreateRequire(import.meta.url);",
 	},
-	plugins: [importMetaUrl, thirdParty, parserOnFirstUse],
+	plugins: [thirdParty, sources, parserOnFirstUse],
 	jsx: 'automatic',
 	define: productionDefine,
 	tsconfig: join(pkgDir, 'tsconfig.json'),

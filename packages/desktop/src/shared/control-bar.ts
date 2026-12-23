@@ -29,6 +29,8 @@ export interface ControlBarState {
 	voiceSounds?: false
 	/** The voice source used last, which the next press of the microphone starts again. */
 	voiceSource?: 'plan' | 'local'
+	/** Subscription voice was last chosen with the screen, so the next start shares it too. */
+	voiceShares?: boolean
 	shareScreenAvailable?: boolean
 	docked?: boolean
 	/** Physical gap in the camera strip, in logical screen points. */
@@ -42,6 +44,10 @@ export interface ControlBarState {
 	helperNeeded?: number
 	/** The keys that stop from anywhere, while they are registered. */
 	stopKeys?: string
+	/** The person pressed the key that starts talking; taken once by its number. */
+	voiceAsked?: number
+	/** The name of the microphone to listen with; absent is the system default. */
+	microphone?: string
 	/** The live session's watch reads Escape from anywhere, the bar included: one press interrupts and
 	 * two end the session, so the bar leaves the key to it. */
 	escapeWatched?: true
@@ -62,6 +68,8 @@ export interface ControlBarState {
 		title: string
 		detail?: string
 		once: boolean
+		/** The card may offer "Always allow" for the applications it names. */
+		always?: true
 		provider?: { allow: string; keep: string }
 	}
 }
@@ -84,8 +92,14 @@ export interface ControlBarApi
 	stop(): void
 	resize(height: number): void
 	position?: ControlBarPositionApi
-	answer(id: string, choice: 'allow' | 'once' | 'deny'): Promise<void>
+	answer(id: string, choice: 'allow' | 'once' | 'deny' | 'always'): Promise<void>
 	settings(): void
+	/** Opens the window with what was asked, answered and done here. */
+	history?(): void
+	/** The `voiceAsked` request is being acted on. */
+	voiceAskTaken?(id: number): void
+	/** The person turned down the screen share voice offered: the next start does not share. */
+	voiceShareDeclined?(): void
 }
 
 declare global {

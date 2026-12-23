@@ -97,11 +97,7 @@ import {
 	createComputerUseEnableTool,
 } from './computer-use-enable-offer.js'
 import { type ComputerUseLive, createComputerUseLive } from './computer-use-live.js'
-import {
-	type ComputerUseStandby,
-	createComputerUseStandby,
-	heldToSwitch,
-} from './computer-use-standby.js'
+import { type ComputerUseStandby, createComputerUseStandby } from './computer-use-standby.js'
 import { connectorCallSummary } from './connector-label.js'
 import { conversationInUseSentence, minutesUntilFree } from './conversation-in-use.js'
 import { type ProposedChange, diffBodyFromFacts, proposedFromInput } from './diff-rows.js'
@@ -5472,6 +5468,8 @@ export async function createAgentSession(
 						)
 				},
 				screenSignal: () => options.readComputerScreenSignal?.() !== false,
+				// Read at every look and input, so a switch turned off stops the turn that is running.
+				allowed: () => computerUseLive?.allowed() === true,
 				...(panel && options.onComputerPointer ? { onPointer: options.onComputerPointer } : {}),
 				...(panel && options.previewApplicationIcon
 					? {
@@ -5643,8 +5641,7 @@ export async function createAgentSession(
 						? { onObservation: (seen) => options.onComputerObservation?.(seen) }
 						: {}),
 				})
-				// Every path to the computer runs this one: the conversation, the screen operator, the bar.
-				current = computerUseLive ? heldToSwitch(built, computerUseLive) : built
+				current = built
 				computerUseTool = computerUseStandby?.tool ?? current
 				computerUseHost = candidate
 				computerUseError = undefined
@@ -9733,13 +9730,15 @@ export async function createAgentSession(
 						// The person's setting keeps the keyboard and mouse theirs, which is said as that.
 						const never = () =>
 							(options.readForegroundPolicy?.() ?? options.foregroundPolicy) === 'never'
-						const allowed = () => live?.wanted() === true && !never()
+						const allowed = () => live?.allowed() === true && !never()
 						if (!live || signal.aborted) return unavailable
 						if (never()) return { status: 'refused', cause: 'setting' } as const
-						await live.refresh()
+						// A stop ends the wait for a first start with the input; running out of time does not
+						// end the start.
+						await live.refresh(undefined, cancel ? AbortSignal.any([signal, cancel]) : signal)
+						if (cancel?.aborted) return { status: 'refused', cause: 'aborted' } as const
 						const host = computerUseHost
 						if (!host || !live.ready() || !allowed() || signal.aborted) return unavailable
-						if (cancel?.aborted) return { status: 'refused', cause: 'aborted' } as const
 						const rules = {
 							deniedApps: deniedApps(),
 							browserWindows: options.readBrowserWindows?.() ?? options.browserWindows ?? 'ask',
@@ -9989,7 +9988,7 @@ export async function createAgentSession(
 												return computerUseHost.pressApplicationIcon(
 													path,
 													activationSignal,
-													allowsActivation,
+													() => allowsActivation() && computerUseLive?.allowed() === true,
 												)
 											},
 											(message) => {
@@ -10006,15 +10005,24 @@ export async function createAgentSession(
 										return !clarification
 									}
 								: standByComputer,
+							signal,
 						)
 					// Before any request: what an earlier turn met is over, and a review can stop waiting.
 					computerUseStandby?.turnStarted(signal)
 					if (launch && !computerUseLive?.ready()) {
-						clarification = launch.hostUnavailable
+						// A turn stopped while the host started is told nothing about it.
+						if (!signal.aborted) clarification = launch.hostUnavailable
 						launch = undefined
 					}
 					// A disabled or unavailable host can skip the launch lookup entirely.
-					if (panel && !resolvePoint && !conversationOnly && !inspectOnly && !launch)
+					if (
+						panel &&
+						!resolvePoint &&
+						!conversationOnly &&
+						!inspectOnly &&
+						!launch &&
+						!signal.aborted
+					)
 						clarification ??= barLaunch?.unresolvedCanonicalLaunch(
 							lastPromptText(messages),
 							() => computerToolsOffered(turnOnlyTools) && allowsActivation(),

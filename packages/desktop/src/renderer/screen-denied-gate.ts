@@ -16,6 +16,18 @@ const RECHECK_MS = 100
 
 type Check = () => Promise<ScreenDenied>
 
+/** Captured tracks that send black for a moment on purpose: a gap in the picture, not a failure. */
+export const heldPictures = new WeakSet<MediaStreamTrack>()
+
+/** Keeps the captured picture from going out, or lets it again. The capture goes on. */
+export function holdPicture(screen: MediaStream, held: boolean): void {
+	const track = screen.getVideoTracks()[0]
+	if (!track) return
+	if (held) heldPictures.add(track)
+	else heldPictures.delete(track)
+	track.enabled = !held
+}
+
 /** Chromium's frames of a track, and a track made of frames. Neither is in the DOM types. */
 declare const MediaStreamTrackProcessor: new (init: {
 	track: MediaStreamTrack

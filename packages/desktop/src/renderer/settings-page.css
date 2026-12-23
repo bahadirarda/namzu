@@ -523,6 +523,9 @@
 /* The two voice cards on the Speech page follow the page's group and row rules. A card is a two-column
    grid: the heading, the help text and every row span both columns, except that a download row's copy sits
    at the left and the button that follows it at the right, on one line. */
+.settings-speech-microphone {
+	margin-bottom: var(--settings-group-before);
+}
 .settings-speech .local-speech-settings {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) auto;

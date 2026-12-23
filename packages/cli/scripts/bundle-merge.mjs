@@ -29,8 +29,12 @@ function closure(outputs, roots) {
 	return found
 }
 
-/** The most that joining may add to what one command reads, in bytes of code. */
-const EXTRA_PER_COMMAND = 150_000
+/**
+ * The most that joining may add to what one command reads, in bytes of code. A command reaches only
+ * what it imports (bundle-barrels.mjs), a few megabytes, so most of this is still less than it read
+ * when every one of them reached the whole SDK. Much less of it leaves the start over its file limit.
+ */
+const EXTRA_PER_COMMAND = 800_000
 
 /**
  * Which chunks become one file. Only chunks the terminal app's start reads are joined, and only

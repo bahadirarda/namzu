@@ -13,6 +13,9 @@ export class ExpectedHostAnswer extends Error {
 	override readonly name = 'ExpectedHostAnswer'
 }
 
+/** A lasting choice that could not be written down: the question it answered still waits. */
+export class ChoiceNotSaved extends ExpectedHostAnswer {}
+
 /** Why this app sent nothing: the person is typing in the bar, the shared screen is another one now,
  * Full access ended, or the engine refused it before sending. */
 export type LiveNotSentReason = 'typing' | 'screen' | 'grant' | 'unavailable'

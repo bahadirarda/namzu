@@ -143,8 +143,15 @@ function FolderActions({
 function AppRow({
 	app,
 	allowed,
+	everywhere,
 	onRevoke,
-}: { app: string; allowed: boolean; onRevoke?: ((app: string) => void) | undefined }) {
+}: {
+	app: string
+	allowed: boolean
+	/** Allowed in every conversation, so that taking it back here does so for all of them. */
+	everywhere: boolean
+	onRevoke?: ((app: string) => void) | undefined
+}) {
 	return (
 		<li data-testid="computer-app-row">
 			<span className="session-label">{app}</span>
@@ -153,10 +160,10 @@ function AppRow({
 				<button
 					type="button"
 					className="session-link"
-					aria-label={`Take back access to ${app}`}
+					aria-label={`Take back access to ${app}${everywhere ? ' everywhere' : ''}`}
 					onClick={() => onRevoke(app)}
 				>
-					Take back
+					{everywhere ? 'Take back everywhere' : 'Take back'}
 				</button>
 			)}
 		</li>
@@ -472,13 +479,20 @@ export function SessionPanel({
 									key={app}
 									app={app}
 									allowed={apps.granted.includes(app)}
+									everywhere={apps.always?.includes(app) === true}
 									onRevoke={onRevokeApp}
 								/>
 							))}
 							{apps.granted
 								.filter((app) => !apps.used.includes(app))
 								.map((app) => (
-									<AppRow key={app} app={app} allowed onRevoke={onRevokeApp} />
+									<AppRow
+										key={app}
+										app={app}
+										allowed
+										everywhere={apps.always?.includes(app) === true}
+										onRevoke={onRevokeApp}
+									/>
 								))}
 						</ul>
 					</Section>

@@ -41,6 +41,16 @@ export class ComputerUseStoppedError extends Error {
 	}
 }
 
+/** The host was told computer use may not be used (the `allowed` option). Nothing was sent. */
+export class ComputerUseOffError extends Error {
+	readonly code = 'computer_use_off' as const
+
+	constructor() {
+		super('Computer use is switched off. Nothing was done.')
+		this.name = 'ComputerUseOffError'
+	}
+}
+
 /** What the model reads when the computer is locked. Fixed on purpose. */
 export const LOCKED_TEXT =
 	'The computer is locked (or a system prompt only the user can answer has the screen), so nothing was done or read. Ask the user to unlock it, then continue. Do not try to work around it.'

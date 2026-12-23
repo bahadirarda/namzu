@@ -83,6 +83,12 @@ function readComputerCall(value: unknown): PermissionView['calls'][number]['comp
 	if (!record(value)) return undefined
 	const app = text(value.app, 120)
 	const consequence = text(value.consequence, 300)
+	// A name left out or unreadable: what is listed here is not all the call works on.
+	const short = (list: unknown) =>
+		list !== undefined &&
+		!(Array.isArray(list) && list.length <= 8 && list.every((entry) => text(entry, 120)))
+	const incomplete =
+		(value.app !== undefined && !app) || short(value.apps) || short(value.browserAsk)
 	const apps = Array.isArray(value.apps)
 		? value.apps
 				.slice(0, 8)
@@ -96,8 +102,9 @@ function readComputerCall(value: unknown): PermissionView['calls'][number]['comp
 				.filter((entry): entry is string => Boolean(entry))
 		: []
 	const wide = value.wide === true
-	return app || consequence || wide
+	return app || consequence || wide || incomplete
 		? {
+				...(incomplete ? { incomplete: true as const } : {}),
 				...(app ? { app } : {}),
 				...(apps.length > 1 ? { apps } : {}),
 				...(consequence ? { consequence } : {}),
@@ -118,10 +125,13 @@ export function readPermissionResponse(value: unknown): PermissionResponse {
 		(value.outcome !== 'approve' && value.outcome !== 'approve_all' && value.outcome !== 'reject')
 	)
 		throw new Error('Invalid approval.')
-	if (value.feedback === undefined && value.note === undefined)
+	if (value.feedback === undefined && value.note === undefined) {
+		const always =
+			value.outcome !== 'reject' && value.always === true ? { always: true as const } : {}
 		return value.outcome === 'approve' && value.remember === true
 			? { outcome: 'approve', remember: true }
-			: { outcome: value.outcome }
+			: ({ outcome: value.outcome, ...always } as PermissionResponse)
+	}
 	// Only a reject carries words; an approval of either kind has none.
 	if (value.outcome !== 'reject') throw new Error('Invalid approval.')
 	if (
