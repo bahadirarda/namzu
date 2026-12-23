@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
-import { chatGptAccountScope } from '@namzu/sdk'
+import { subscriptionAccountScope } from '@namzu/sdk'
 import {
 	BAR_VOICE_MESSAGES as messages,
 	planAllowanceMessage,
@@ -100,6 +100,9 @@ function object(value: unknown): Record<string, unknown> | undefined {
 function isSdp(value: unknown): value is string {
 	return typeof value === 'string' && value.length <= MAX_SDP_CHARS && /^v=0\r?\n/u.test(value)
 }
+
+/** The field of the service's sign-in answer that names the workspace, as the service spells it. */
+const WORKSPACE_FIELD = 'chatgptAccountId'
 
 /** Owns the private app-server connection. No project or caller options cross this boundary. */
 export class PlanVoiceServer {
@@ -216,7 +219,7 @@ export class PlanVoiceServer {
 			)
 				throw run.error ?? new PlanVoiceError(messages.planAccount)
 			const email = typeof account.email === 'string' ? account.email : ''
-			const routing = object(signedIn?.workspaceRouting)?.chatgptAccountId
+			const routing = object(signedIn?.workspaceRouting)?.[WORKSPACE_FIELD]
 			const accountId = typeof routing === 'string' ? routing : ''
 			this.identity =
 				email || accountId ? JSON.stringify([email, account.planType, accountId]) : undefined
@@ -224,7 +227,9 @@ export class PlanVoiceServer {
 			if (from !== undefined && this.identity !== from)
 				throw new PlanVoiceError(messages.planSwitched)
 			const recalled = this.host.recall?.(
-				email ? chatGptAccountScope(email, account.planType, accountId || undefined) : undefined,
+				email
+					? subscriptionAccountScope(email, account.planType, accountId || undefined)
+					: undefined,
 			)
 			const started = object(
 				await this.request(run, 'thread/start', {

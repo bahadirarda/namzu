@@ -34,7 +34,6 @@ import {
 	abandonTurn,
 	asSessionId,
 	asTurnId,
-	chatGptAccountScope,
 	createUserMessage,
 	generateSessionId,
 	generateTurnId,
@@ -45,6 +44,7 @@ import {
 	newPasteNonce,
 	openSessionIndex,
 	resolveWorkflowLimits,
+	subscriptionAccountScope,
 	turnsReplacedByEdits,
 	typedTextOf,
 } from '@namzu/sdk'
@@ -4615,7 +4615,9 @@ export function createCliAcpRuntime(
 				if (!['open', 'full'].includes(computerSessions.get(sessionId) ?? '')) return
 				const terminalDraft = question === undefined && canPreviewDraft(sessionId)
 				const email = codexAccountEmail(credential.accessToken)
-				const account = email ? chatGptAccountScope(email, plan, credential.accountId) : undefined
+				const account = email
+					? subscriptionAccountScope(email, plan, credential.accountId)
+					: undefined
 				const recalled = earlier?.find((record) => record.account === account)?.text
 				let standing: string | undefined
 				try {

@@ -4,13 +4,13 @@ import { createHash } from 'node:crypto'
 const PERSONAL_PLANS = new Set(['free', 'go', 'plus', 'pro', 'prolite', 'promax'])
 
 /**
- * Names a ChatGPT sign-in without holding its address, so that what was kept under one account is
+ * Names a subscription sign-in without holding its address, so that what was kept under one account is
  * not handed to another. A person's own plan and each workspace under the same address are names of
  * their own. A workspace takes the account id too; without it there is no name, since two
  * workspaces under one address could not be told apart. The engine and an application reach the
  * same name from what each is told of the sign-in.
  */
-export function chatGptAccountScope(
+export function subscriptionAccountScope(
 	email: string,
 	planType: string,
 	accountId?: string,

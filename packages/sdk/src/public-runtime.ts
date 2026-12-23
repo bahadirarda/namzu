@@ -1115,7 +1115,7 @@ export {
 	redactSecrets,
 } from './provider/errors.js'
 
-export { chatGptAccountScope } from './utils/account-scope.js'
+export { subscriptionAccountScope } from './utils/account-scope.js'
 
 export { InMemoryCredentialVault } from './vault/index.js'
 

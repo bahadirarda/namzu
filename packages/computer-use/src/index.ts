@@ -131,6 +131,7 @@ export type {
 	ResolveNativeHelperOptions,
 } from './native/provision.js'
 export { createNativeScreenAreaReader } from './native/areas.js'
+export type { NativeWinProcessOptions } from './native/process.js'
 export { NativeWatch } from './native/watch.js'
 export type { NativeWatchOptions, NativeWatchStart, NativeWatching } from './native/watch.js'
 export { NATIVE_WATCH_KINDS } from './native/protocol.js'

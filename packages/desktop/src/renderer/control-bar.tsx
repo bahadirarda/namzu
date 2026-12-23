@@ -1020,7 +1020,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					!reconnecting && (
 						<section className="control-note" aria-label="Screen sharing">
 							<p>
-								Voice is on without your screen. Share screen sends your entire display to ChatGPT.
+								{
+									'Voice is on without your screen. Share screen sends your entire display to ChatGPT.'
+								}
 								{state?.fullAccess && ' Full access is on. Spoken tasks can run immediately.'}
 							</p>
 							<div className="control-choices">
