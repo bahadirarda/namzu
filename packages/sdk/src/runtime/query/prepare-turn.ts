@@ -456,6 +456,8 @@ export async function prepareTurn(params: QueryParams): Promise<PreparedTurn> {
 			const withIdleBound = withStreamIdleTimeout(provider, {
 				idleTimeoutMs: streamIdleTimeoutMs,
 				countServiceEvents: params.turnConfig.streamIdleCountsServiceEvents,
+				// A host that waits for the network has one to lose.
+				watchLink: params.retry !== false && params.retry?.connectionWait !== undefined,
 				log,
 			})
 			const metered = withTokenBudget(withIdleBound, budget)

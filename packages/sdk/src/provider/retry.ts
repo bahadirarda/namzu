@@ -130,6 +130,10 @@ export interface ProviderRetryConfig extends BackoffPolicy {
 	 * only to the turn's own model requests and only without fallback providers,
 	 * where there is nowhere else to go. Leave it out for a model server on this
 	 * computer: a refused connection there is not a lost network.
+	 *
+	 * Where it is set, `query()` also ends a quiet request early once the
+	 * computer has slept or its network has changed: see
+	 * {@link import('./idle-timeout.js').WithStreamIdleTimeoutOptions.watchLink}.
 	 */
 	readonly connectionWait?: ProviderConnectionWait
 }
