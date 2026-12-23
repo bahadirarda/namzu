@@ -594,8 +594,9 @@ export function composeEnvironmentPrompt(
 	if (shellOffered && facts.documentRuntime && !facts.boundary?.sandbox)
 		lines.push(DOCUMENT_RUNTIME_FACT)
 	if (facts.boundary && (shellOffered || filesOffered))
-		lines.push(...boundaryLines(facts.boundary, stable, shellOffered, filesOffered))
-	if (facts.wsl && shellOffered) lines.push(...wslLines(facts.wsl, facts.boundary, filesOffered))
+		lines.push(...boundaryLines(facts.boundary, stable, shellOffered, filesOffered, facts.host))
+	if (facts.wsl && shellOffered)
+		lines.push(...wslLines(facts.wsl, facts.boundary, filesOffered, facts.host))
 	if (facts.host === 'desktop' && (shellOffered || fileWriter)) lines.push(DESKTOP_PREVIEW_FACT)
 	if (facts.temporaryFolder) lines.push(TEMPORARY_FOLDER_FACT)
 	if (facts.skills && facts.tools?.length !== 0) lines.push(...skillFactLines(facts.skills.save))
@@ -654,22 +655,30 @@ export function permissionSentence(boundary: ExecutionBoundary, stable = false):
 	}
 }
 
+/**
+ * How the person gives the session another directory. The desktop application
+ * has its own place for that, and no command line to type it in.
+ */
+const DESKTOP_GIVE_ACCESS = "give the project access to it on the project's Environment page"
+
 /** The boundary, and the way past it, in the words the model acts on. */
 function boundaryLines(
 	boundary: ExecutionBoundary,
 	stable: boolean,
 	shellOffered: boolean,
 	filesOffered: boolean,
+	host: EnvironmentFacts['host'],
 ): string[] {
+	const desktop = host === 'desktop'
 	if (!boundary.sandbox) {
 		const outside =
 			boundary.outsideRoot === 'refuse'
-				? 'A path anywhere else is refused without asking, in every mode, because the setting permissions.outsideRoot is refuse. If you need one, say which directory and why, so the user can add it (`--add-dir <path>` or `/add dir <path>`) or change the setting.'
+				? `A path anywhere else is refused without asking, in every mode, because the setting permissions.outsideRoot is refuse. If you need one, say which directory and why, so the user can ${desktop ? DESKTOP_GIVE_ACCESS : 'add it (`--add-dir <path>` or `/add dir <path>`)'} or change the setting.`
 				: boundary.delegated
 					? 'A path anywhere else is refused, or decided by the session that started you, and you cannot approve it yourself. If you needed a directory, name it in your summary.'
 					: boundary.interactive
-						? 'A path anywhere else is not refused outright: the user is asked to approve that call first, every time — in plan mode too, for a read; the strict permission mode refuses it. When you need a directory repeatedly, suggest the user add it with `/add dir <path>`.'
-						: 'A path anywhere else is refused in this session, because it needs a person to approve it and nobody is at the terminal. If you need one, say which directory and why, so the user can add it (`--add-dir <path>`) and run again.'
+						? `A path anywhere else is not refused outright: the user is asked to approve that call first, every time — in plan mode too, for a read; the strict permission mode refuses it. When you need a directory repeatedly, suggest the user ${desktop ? DESKTOP_GIVE_ACCESS : 'add it with `/add dir <path>`'}.`
+						: `A path anywhere else is refused in this session, because it needs a person to approve it and nobody is ${desktop ? `here to answer. If you need one, say which directory and why, so the user can ${DESKTOP_GIVE_ACCESS} and run it again.` : 'at the terminal. If you need one, say which directory and why, so the user can add it (`--add-dir <path>`) and run again.'}`
 		return [
 			`Tools run on this machine, not in a sandbox. ${shellOffered ? permissionSentence(boundary, stable) : 'File tool calls go through the permission settings.'}`,
 			`${filesOffered ? 'The file tools reach' : 'Shell commands can reach'} the working directory and any added directories directly. ${outside} A refusal that remains is a decision, not a missing file; say so rather than retrying another spelling.`,
@@ -678,7 +687,7 @@ function boundaryLines(
 	if (!shellOffered) {
 		return [
 			'The file tools reach only the working directory and the added directories.',
-			directoryAccessLine(boundary),
+			directoryAccessLine(boundary, desktop),
 		]
 	}
 	const { environment, enforced } = boundary.sandbox
@@ -700,14 +709,14 @@ function boundaryLines(
 		: ' It does not confine the file system here, so commands can still see files outside the working directory.'
 	return [
 		`Shell commands run in a sandbox (${environment}${enforced.length > 0 ? `, enforcing ${enforced.join(', ')}` : ', enforcing nothing on this platform'}).${files}${network}${filesOffered ? ' The file tools reach only the working directory and the added directories.' : ''}`,
-		`${directoryAccessLine(boundary)} ${escapeRoute}`,
+		`${directoryAccessLine(boundary, desktop)} ${escapeRoute}`,
 	]
 }
 
-function directoryAccessLine(boundary: ExecutionBoundary): string {
-	return boundary.delegated
-		? 'To reach another directory, name it in your summary; the session that started you decides whether to add it.'
-		: 'To reach another directory, ask the user to add it with `/add dir <path>` (the next turn binds it).'
+function directoryAccessLine(boundary: ExecutionBoundary, desktop: boolean): string {
+	if (boundary.delegated)
+		return 'To reach another directory, name it in your summary; the session that started you decides whether to add it.'
+	return `To reach another directory, ask the user to ${desktop ? `${DESKTOP_GIVE_ACCESS}.` : 'add it with `/add dir <path>` (the next turn binds it).'}`
 }
 
 /** WSL: where the Windows side is, and how to reach it from here. */
@@ -715,13 +724,15 @@ function wslLines(
 	wsl: WslFacts,
 	boundary: ExecutionBoundary | undefined,
 	filesOffered: boolean,
+	host: EnvironmentFacts['host'],
 ): string[] {
+	const desktop = host === 'desktop'
 	// Only a sandbox that confines the file system hides the drives; one that
 	// does not leaves them visible to commands, like the host.
 	const sandboxed = boundary?.sandbox?.enforced.includes('filesystem') === true
 	const fileTools =
 		boundary?.sandbox !== undefined
-			? 'the file tools reach them only once added with `/add dir`'
+			? `the file tools reach them only once ${desktop ? 'the user has given the project access to them' : 'added with `/add dir`'}`
 			: boundary?.outsideRoot === 'refuse'
 				? 'a file tool reaching them is refused, because the setting permissions.outsideRoot is refuse'
 				: boundary?.interactive === false
@@ -735,7 +746,7 @@ function wslLines(
 			? `Windows drives are mounted under ${wsl.drives.map((d) => `\`${d}\``).join(', ')} (\`C:\\Users\` is \`${root}c/Users\`; \`wslpath -w\` and \`wslpath -u\` convert).`
 			: `No Windows drive is mounted under \`${root === '/' ? '/' : root.slice(0, -1)}\` right now.`
 	const reach = sandboxed
-		? 'They are outside the sandbox, so a command there needs `/add dir` or the sandbox escape.'
+		? `They are outside the sandbox, so a command there needs ${desktop ? 'access the user gives the project' : '`/add dir`'} or the sandbox escape.`
 		: filesOffered
 			? `They are outside the working directory, so ${fileTools}.`
 			: 'They are outside the working directory.'

@@ -35,9 +35,11 @@ export type {
 export {
 	WEB_FETCH_TOOL_NAME,
 	WEB_SEARCH_TOOL_NAME,
+	createWebFetchTool,
 	WebFetchTool,
 	WebSearchTool,
 } from './web.js'
+export type { WebFetchToolOptions } from './web.js'
 export { WEB_GUIDANCE_CONTRIBUTION_ID, webGuidanceContribution } from './web-guidance.js'
 export { RUN_CODE_TOOL_NAME, buildRunCodeTool } from './run-code.js'
 export { LsTool } from './ls.js'

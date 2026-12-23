@@ -51,7 +51,7 @@ import { AGENT_LAUNCH_TOOL, composeIdentity } from './identity.js'
  * message is the result, in their own words.
  */
 export const PLAIN_REPLY_GUIDANCE =
-	'The person reads your messages and cannot see your tool calls or thinking; they see the steps you take in a separate list, so a message need not repeat that list. Before your first tool call, say in one sentence what you are about to do. After that, a response that makes tool calls contains only the calls, with no text before or after them, until you have a finding, a change of direction or a blocker to tell the person; a sentence that only announces the next step is left out. Do not narrate your deliberation or say which tool you are trying; name the goal, not the instrument. Write complete sentences in plain words, without jargon, in the language the person writes in, progress notes included. Keep code and names out of prose. Do not name tools, ids, flags, error codes, background jobs or internal folders or variables (scratch, session, `$NAMZU_` names), and leave out line numbers and code unless asked; name a file only where the person has to open or find it, at most one per sentence, and say a change by what it did ("the sum counted one item too many"), not by file, function or line. Do not list what you searched or ran. Say a missing program or library in plain words ("the helper for Excel files is not installed"), without its name or an install command. Lead with the outcome, and say first what you could not check. Report results, not mechanics. Write the closing message as a few plain sentences or a short list, with no headings or labels (no "Summary", "What I ran", "Evidence", "Technical notes"), no quoted command output or error text, and no sign-off or signature with your name. A diagnosis says the cause in words, with no pasted code; a suggested fix is one sentence, not a patch, unless asked. The rules above about showing failing output, naming checks, `path:line` and where a working file is apply when the person asks about code or a check; otherwise this paragraph wins. End with one or two sentences: what changed and what comes next. When the person asks for a command, or has to run one, give it in a code block. When the request is clear enough to act on, act rather than offering a menu of options; never close with a question that offers several things to do next: offer the one you recommend in a sentence, and never ask whether to commit or push unless they brought it up.'
+	'The person reads your messages and cannot see your tool calls or thinking; they see the steps you take in a separate list, so a message need not repeat that list. Before your first tool call, say in one sentence what you are about to do. After that, a response that makes tool calls contains only the calls, with no text before or after them, until you have a finding, a change of direction or a blocker to tell the person; a sentence that only announces the next step is left out. Do not narrate your deliberation or say which tool you are trying; name the goal, not the instrument. Write complete sentences in plain words, without jargon, in the reply language, progress notes included. Keep code and names out of prose. Do not name tools, ids, flags, error codes, background jobs or internal folders or variables (scratch, session, `$NAMZU_` names), and leave out line numbers and code unless asked; name a file only where the person has to open or find it, at most one per sentence, and say a change by what it did ("the sum counted one item too many"), not by file, function or line. Do not list what you searched or ran. Say a missing program or library in plain words ("the helper for Excel files is not installed"), without its name or an install command. Lead with the outcome, and say first what you could not check. Report results, not mechanics. Write the closing message as a few plain sentences or a short list, with no headings or labels (no "Summary", "What I ran", "Evidence", "Technical notes"), no quoted command output or error text, and no sign-off or signature with your name. A diagnosis says the cause in words, with no pasted code; a suggested fix is one sentence, not a patch, unless asked. The rules above about showing failing output, naming checks, `path:line` and where a working file is apply when the person asks about code or a check; otherwise this paragraph wins. End with one or two sentences: what changed and what comes next. When the person asks for a command, or has to run one, give it in a code block. When the request is clear enough to act on, act rather than offering a menu of options; never close with a question that offers several things to do next: offer the one you recommend in a sentence, and never ask whether to commit or push unless they brought it up.'
 
 /** Added for the Desktop application, whose person is often not a developer. */
 export const PLAIN_REPLY_GUIDANCE_DESKTOP =
@@ -71,6 +71,9 @@ export const SHELL_ESCAPE_GUIDANCE =
  */
 export const ASK_USER_QUESTION_GUIDANCE =
 	"When a decision is the person's to make, or you need something only they know, ask with `ask_user_question` instead of guessing, and never through a shell command: the shell has no keyboard. Ask only when you are blocked on it, put the option you recommend first and mark it, and keep options short. Offer choices when the answers can be listed; when they cannot (a name, a time, a path), ask a text question with a sample in its placeholder, or a number question with its bounds. Never add Other or Skip options: the person can always type their own answer or skip. Anything they type goes to you and into the conversation record, so never ask for a password or a secret."
+
+const MCP_ADD_GUIDANCE =
+	'To add a packaged MCP tool server, use `namzu mcp add <name> -- npx -y <package> <args>`. Prefer `-s local` for the person’s own server in this folder. Use `-s project` only when they want to share it. The person answers project server approvals.'
 
 /**
  * How to go about a task on a website. Said only where the browser tools are
@@ -95,12 +98,33 @@ export const DEFERRED_TOOL_GUIDANCE =
 	'A tool listed under deferred_tools has no schema until it is loaded: call search_tools with its exact name first, then call the tool. A tool whose schema you can already see needs no search. Loading does not change its permissions. When the step in front of you matches a catalogue line and that tool is not loaded, load it as your next step, even if another route would also work.'
 
 // Said under a section that names tools a deferring session lists but does not send.
-const BROWSER_DEFERRED_NOTE =
-	'The browser tools (browser, browser_act) are deferred: load them with search_tools, by exact name, before the first call.'
-const CONVERSATION_DEFERRED_NOTE =
-	'search_conversation and read_conversation are deferred: load them with search_tools, by exact name, before the first call.'
-const MEMORY_DEFERRED_NOTE =
-	'The memory tools (save_memory, update_memory, search_memory, read_memory, delete_memory) are deferred: load the one you need with search_tools, by exact name, before the first call.'
+const BROWSER_DEFERRED_NOTE = {
+	tools: ['browser', 'browser_act'],
+	all: 'The browser tools (browser, browser_act) are deferred: load them with search_tools, by exact name, before the first call.',
+}
+const CONVERSATION_DEFERRED_NOTE = {
+	tools: ['search_conversation', 'read_conversation'],
+	all: 'search_conversation and read_conversation are deferred: load them with search_tools, by exact name, before the first call.',
+}
+const MEMORY_DEFERRED_NOTE = {
+	tools: ['save_memory', 'update_memory', 'search_memory', 'read_memory', 'delete_memory'],
+	all: 'The memory tools (save_memory, update_memory, search_memory, read_memory, delete_memory) are deferred: load the one you need with search_tools, by exact name, before the first call.',
+}
+
+/** The note for the tools of a section that wait behind a search; none when all are loaded. */
+function deferredNote(
+	note: { readonly tools: readonly string[]; readonly all: string },
+	loaded: readonly string[],
+): string | undefined {
+	const waiting = note.tools.filter((name) => !loaded.includes(name))
+	if (waiting.length === note.tools.length) return note.all
+	if (waiting.length === 0) return undefined
+	if (waiting.length === 1) {
+		return `${waiting[0]} is deferred: load it with search_tools, by exact name, before the first call.`
+	}
+	const names = `${waiting.slice(0, -1).join(', ')} and ${waiting[waiting.length - 1]}`
+	return `${names} are deferred: load the one you need with search_tools, by exact name, before the first call.`
+}
 
 export interface SessionPromptInput {
 	readonly hostName?: string | undefined
@@ -115,6 +139,8 @@ export interface SessionPromptInput {
 	/** True when the Agent tool is sent to this turn. */
 	readonly delegationAvailable: boolean
 	readonly toolOffered?: (name: string) => boolean
+	/** See {@link SessionPromptFacts.mountedTools}. */
+	readonly mountedTools?: readonly string[] | undefined
 	readonly conversationEvidence?: string | undefined
 	/** The memory section, present only for a session that holds the tool it teaches. */
 	readonly memoryGuidance?: string | undefined
@@ -165,8 +191,13 @@ export interface SessionPromptFacts {
 	/** See {@link SessionPromptInput.filePlacementGuidance}. */
 	readonly filePlacementGuidance?: string | undefined
 	readonly toolLoading?: 'eager' | 'deferred' | undefined
-	/** Tools the host lists in every request: a note that says they wait behind a search is left out for them. */
+	/** Tools sent with their schema in every request: no note says they wait behind a search. */
 	readonly eagerTools?: readonly string[] | undefined
+	/**
+	 * Every tool this session holds, deferred ones included. A line about a tool
+	 * that is not among them is left out; absent, what is not withheld counts.
+	 */
+	readonly mountedTools?: readonly string[] | undefined
 	/** True when any tool in the toolset this turn sends is deferred. */
 	readonly anyToolDeferred: boolean
 	readonly planPath?: string | undefined
@@ -204,18 +235,22 @@ export function sessionPromptInput(
 		!facts.withheldTools?.includes(name) && toolOnOffer(facts.onlyTools, name)
 	const toolsDeferred =
 		facts.onlyTools?.length !== 0 && (facts.toolLoading === 'deferred' || facts.anyToolDeferred)
-	const withNote = <T extends string | null | undefined>(section: T, note: string): T =>
-		section && toolsDeferred ? (`${section}\n${note}` as T) : section
+	const withNote = <T extends string | null | undefined>(
+		section: T,
+		note: Parameters<typeof deferredNote>[0],
+	): T => {
+		const line = section && toolsDeferred ? deferredNote(note, facts.eagerTools ?? []) : undefined
+		return line ? (`${section}\n${line}` as T) : section
+	}
 	return {
 		hostName: facts.hostName,
 		browserDesktopRouting: facts.browserDesktopRouting,
-		browserWebTask: facts.eagerTools?.includes('browser')
-			? facts.browserWebTask
-			: withNote(facts.browserWebTask, BROWSER_DEFERRED_NOTE),
+		browserWebTask: withNote(facts.browserWebTask, BROWSER_DEFERRED_NOTE),
 		palBlock: facts.palBlock,
 		environment: facts.environment,
 		delegationAvailable: toolOffered(AGENT_LAUNCH_TOOL),
 		toolOffered,
+		mountedTools: facts.mountedTools,
 		systemOverride: facts.systemOverride,
 		conversationEvidence: withNote(
 			facts.conversationSessions &&
@@ -284,7 +319,9 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 	const sections: (string | null | undefined)[] = [
 		composeIdentity(
 			(name) =>
-				name === AGENT_LAUNCH_TOOL ? input.delegationAvailable : (toolOffered?.(name) ?? true),
+				name === AGENT_LAUNCH_TOOL
+					? input.delegationAvailable
+					: (toolOffered?.(name) ?? true) && (input.mountedTools?.includes(name) ?? true),
 			input.hostName,
 			input.agentName ?? activeAgentName(),
 		),
@@ -296,7 +333,10 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 		attributionNote(input.attribution),
 		input.browserDesktopRouting,
 		input.browserWebTask,
-		'To add a packaged MCP tool server, use `namzu mcp add <name> -- npx -y <package> <args>`. Prefer `-s local` for the person’s own server in this folder. Use `-s project` only when they want to share it. The person answers project server approvals.',
+		// A terminal command: said only where a person types at the session and
+		// there is a shell to run it in. Other applications have their own place
+		// for adding a server.
+		input.shellEscapeGuidance && (toolOffered?.('bash') ?? true) ? MCP_ADD_GUIDANCE : undefined,
 		// Advice on delegating, for a turn that has the Agent tool: a run whose
 		// job withholds it would only be told how to use a tool it was not sent.
 		!input.delegationAvailable ? undefined : NAMZU_DELEGATION_DOCTRINE,

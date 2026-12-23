@@ -251,7 +251,6 @@ import {
 	type TopicId,
 	type TurnId,
 	type TurnOutcome,
-	WebFetchTool,
 	abandonTurn,
 	asTaskId,
 	backgroundTasksDisabled,
@@ -274,6 +273,7 @@ import {
 	createMemoryRecallStep,
 	createReviewHandler,
 	createSkillTool,
+	createWebFetchTool,
 	deferred,
 	describeToolCatalogTokens,
 	ensureProject,
@@ -3185,6 +3185,12 @@ export function resolveToolLoading(value: 'eager' | 'deferred' | undefined): 'ea
 	return value === 'eager' ? 'eager' : 'deferred'
 }
 
+/** Every tool the toolsets hold, or only those whose schema rides each request. */
+const toolsHeld = (toolsets: readonly Toolset[], loadedOnly = false): string[] =>
+	toolsets
+		.filter((ts) => !loadedOnly || (ts.availability ?? 'active') === 'active')
+		.flatMap((ts) => ts.tools().map((tool) => tool.name))
+
 /** True when any toolset sent to a turn defers a tool behind `search_tools`. */
 const anyDeferred = (toolsets: readonly Toolset[]): boolean =>
 	toolsets.some((ts) => (ts.availability ?? 'active') === 'deferred' && ts.tools().length > 0)
@@ -6013,7 +6019,19 @@ export async function createAgentSession(
 					},
 				}
 			: undefined
-	if (webCapability) toolsets.push(toolset('web-fetch', [WebFetchTool]))
+	// A run without the browser tools is not told to open a page with them.
+	if (webCapability)
+		toolsets.push(
+			toolset('web-fetch', [
+				createWebFetchTool({
+					browserTools:
+						browserControl !== undefined &&
+						browserUnavailable === undefined &&
+						!options.withheldTools?.includes('browser') &&
+						toolOnOffer(options.onlyTools, 'browser'),
+				}),
+			]),
+		)
 	// Native sub-agents: register the canonical `Agent` tool so the model can
 	// delegate a self-contained task to a fresh sub-agent (own context window).
 	// Best-effort — if the runtime can't stand up, the chat still works.
@@ -8264,7 +8282,8 @@ export async function createAgentSession(
 						filePlacementGuidance,
 						conversationSessions: options.conversationSessions,
 						toolLoading: resolveToolLoading(options.toolLoading),
-						eagerTools: options.eagerTools,
+						eagerTools: toolsHeld(sessionToolsets, true),
+						mountedTools: toolsHeld(sessionToolsets),
 						anyToolDeferred: anyDeferred(sessionToolsets),
 						closingSummary: options.closingSummary,
 						outputStyle: options.outputStyle,
@@ -10370,7 +10389,8 @@ export async function createAgentSession(
 									filePlacementGuidance,
 									conversationSessions: options.conversationSessions,
 									toolLoading: resolveToolLoading(options.toolLoading),
-									eagerTools: options.eagerTools,
+									eagerTools: toolsHeld(runToolsets, true),
+									mountedTools: toolsHeld(runToolsets),
 									anyToolDeferred: anyDeferred(runToolsets),
 									closingSummary: options.closingSummary,
 									outputStyle: options.outputStyle,
