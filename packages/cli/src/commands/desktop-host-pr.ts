@@ -114,7 +114,7 @@ export type ProjectPrReview =
 			threads: ReviewThread[]
 			/** Something was left off: GitHub holds more than was read. */
 			truncated?: true
-			/** The comments on lines could not be read; why. */
+			/** Some or all of the comments on lines could not be read; why. */
 			commentsUnread?: string
 	  }
 	| { ok: false; reason: string }
@@ -167,7 +167,7 @@ async function reviewThreads(
 	run: RunCommand,
 	cwd: string,
 	url: string,
-): Promise<{ threads: ReviewThread[]; truncated: boolean }> {
+): Promise<{ threads: ReviewThread[]; truncated: boolean; unread?: unknown }> {
 	// The pull request's own address names its repository, which for a fork is not this one.
 	const address = /^https:\/\/([^/]+)\/([^/]+)\/([^/]+)\/pull\/(\d+)/u.exec(url)
 	if (!address) throw new Error('The pull request has no address to read comments from.')
@@ -175,8 +175,9 @@ async function reviewThreads(
 	const nodes: Record<string, unknown>[] = []
 	let after: string | undefined
 	let truncated = false
+	let unread: unknown
 	// Resolved threads fill pages too, so one page can hold none that still stands.
-	for (let page = 0; page < THREADS_PAGES; page += 1) {
+	const readPage = async () => {
 		const { stdout } = await run(
 			'gh',
 			[
@@ -211,6 +212,18 @@ async function reviewThreads(
 			}
 		).data?.repository?.pullRequest?.reviewThreads
 		if (!found) throw new Error('GitHub sent no review comments.')
+		return found
+	}
+	for (let page = 0; page < THREADS_PAGES; page += 1) {
+		let found: Awaited<ReturnType<typeof readPage>>
+		try {
+			found = await readPage()
+		} catch (error) {
+			// What the earlier pages held still stands.
+			if (page === 0) throw error
+			unread = error
+			break
+		}
 		nodes.push(...list(found.nodes))
 		const next = found.pageInfo?.endCursor
 		truncated = found.pageInfo?.hasNextPage === true
@@ -239,7 +252,7 @@ async function reviewThreads(
 			},
 		]
 	})
-	return { threads, truncated }
+	return { threads, truncated, ...(unread ? { unread } : {}) }
 }
 
 /**
@@ -290,6 +303,7 @@ export async function projectPrReview(
 		const read = await reviewThreads(run, cwd, url)
 		threads = read.threads
 		truncated ||= read.truncated
+		if (read.unread) commentsUnread = reasonFor(read.unread)
 	} catch (error) {
 		commentsUnread = reasonFor(error)
 	}

@@ -179,7 +179,12 @@ export function ComposerPrPanel({
 					</p>
 				)}
 				{review?.commentsUnread && (
-					<p>The comments on lines could not be read. {review.commentsUnread}</p>
+					<p>
+						{review.threads.some((thread) => thread.path)
+							? 'Not all comments on lines could be read.'
+							: 'The comments on lines could not be read.'}{' '}
+						{review.commentsUnread}
+					</p>
 				)}
 				{nothing && !review.commentsUnread && !review.truncated && (
 					<p>No failing checks and no unresolved review comments.</p>

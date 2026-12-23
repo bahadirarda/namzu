@@ -32,6 +32,18 @@ export function authoredText(message: string): string {
 	return previousEnd === message.length ? message.slice(0, start) : message
 }
 
+/**
+ * Two composed messages as one: the words of both first, then the blocks of both, so that each
+ * block still ends the message and reads as what it is.
+ */
+export function joinComposed(first: string, second: string): string {
+	const words = [first, second].map(authoredText)
+	const blocks = [first, second].map((message, at) =>
+		message.slice(words[at]?.length).replace(/^\n\n/, ''),
+	)
+	return [...words, ...blocks].filter(Boolean).join('\n\n')
+}
+
 export const markLines = (text: string) =>
 	text
 		.split('\n')

@@ -63,7 +63,7 @@ import {
 	readCommitOutcome,
 	readCommitPreview,
 } from '../shared/commit-protocol.js'
-import { authoredText, materialRanges } from '../shared/composed-message.js'
+import { authoredText, joinComposed, materialRanges } from '../shared/composed-message.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import {
 	ACTIVITY_NOTIFICATION,
@@ -15506,7 +15506,7 @@ export class Operator {
 		files: OwnedAttachment[],
 	): { text: string; attachments: AttachmentView[] } {
 		const session = this.session(sessionId)
-		const text = session.draft.trim() ? `${last.text}\n\n${session.draft}` : last.text
+		const text = session.draft.trim() ? joinComposed(last.text, session.draft) : last.text
 		this.saveDraft(sessionId, text)
 		for (const file of files) file.draft = true
 		this.persistDesktop()

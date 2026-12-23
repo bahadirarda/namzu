@@ -15,7 +15,7 @@ import {
 	commandKeyAllowed,
 	commandPressed,
 } from '../shared/commands.js'
-import { commandHead } from '../shared/composed-message.js'
+import { commandHead, joinComposed } from '../shared/composed-message.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import {
 	CONVERSATION_FILES_HEADING,
@@ -9084,7 +9084,7 @@ export function App({
 				// Not taken: back into the box, ahead of anything typed since.
 				const box = target
 				const since = draftsRef.current[box] ?? ''
-				const back = !since || since === prompt ? prompt : `${prompt}\n\n${since}`
+				const back = !since || since === prompt ? prompt : joinComposed(prompt, since)
 				draftsRef.current[box] = back
 				setDrafts((all) => ({ ...all, [box]: back }))
 				if (left.ranges && back === prompt) pasteRanges.current.set(box, left.ranges)
@@ -9179,7 +9179,7 @@ export function App({
 		const message = outgoingRef.current.find((item) => item.id === id)
 		if (!message) return
 		const now = draftsRef.current[message.owner] ?? ''
-		const value = now.trim() ? `${now}\n\n${message.text}` : message.text
+		const value = now.trim() ? joinComposed(now, message.text) : message.text
 		if (value.length > DRAFT_LIMIT) {
 			notify('The box is too full for this message. Make room, then try again.', {
 				tone: 'warning',

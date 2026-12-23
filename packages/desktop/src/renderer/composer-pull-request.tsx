@@ -47,10 +47,15 @@ export function ComposerPullRequest({
 	const said = pr
 		? [REVIEW_WORDS[pr.review], state.detail].filter((part) => part !== undefined).join(', ')
 		: ''
-	const [open, setOpen] = useState(false)
+	// The panel is open for one pull request on one branch: when either changes it closes, and the
+	// next opening reads again.
+	const identity = JSON.stringify([pr?.url, branch])
+	const [openFor, setOpenFor] = useState<string>()
+	if (openFor !== undefined && openFor !== identity) setOpenFor(undefined)
+	const open = openFor === identity
 	const panel = usePrReview(review, pr?.number)
 	const change = (next: boolean) => {
-		setOpen(next)
+		setOpenFor(next ? identity : undefined)
 		if (next) panel.load()
 	}
 	const chip = (
@@ -112,7 +117,7 @@ export function ComposerPullRequest({
 								onOpen={onOpen}
 								onFix={(own, material) => {
 									const added = onFix(own, material)
-									if (added) setOpen(false)
+									if (added) setOpenFor(undefined)
 									return added
 								}}
 							/>
