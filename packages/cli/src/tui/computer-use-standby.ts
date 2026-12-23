@@ -6,8 +6,8 @@
  * expected to have (`planComputerUseHost`) and stays the same for the whole conversation, so the
  * request's beginning does not change once the helper is up. The first call that needs the computer
  * starts it, once, and waits; what only the start can tell (a missing permission, an action this
- * computer lacks, why it could not start) is said in that call's result. A start that no call waits
- * for any more is given up.
+ * computer lacks, why it could not start) is said in that call's result. A start that no caller
+ * waits for any more is given up (`computer-use-live.ts`).
  */
 
 import type { ComputerUseHost, ComputerUseTool, ToolDefinition, ToolResult } from '@namzu/sdk'
@@ -65,11 +65,20 @@ function actionsOf(tool: ComputerUseTool): readonly string[] {
 }
 
 /** What the start told that the definition could not; undefined when there is nothing to add. */
-function startNote(planned: ComputerUseTool, real: StartedComputer): string | undefined {
+function startNote(
+	planned: ComputerUseTool,
+	plannedClicks: number,
+	real: StartedComputer,
+): string | undefined {
 	const has = new Set(actionsOf(real.tool))
 	const missing = actionsOf(planned).filter((action) => !has.has(action))
+	// The definition says how many clicks one `mouse_click` takes; the computer may take fewer.
+	const clicks = real.host.capabilities.maxClickCount ?? 1
 	const lines = [
 		...(missing.length > 0 ? [`Not available on this computer: ${missing.join(', ')}.`] : []),
+		...(has.has('mouse_click') && clicks < plannedClicks
+			? [`A mouse_click here takes a count of at most ${clicks}.`]
+			: []),
 		...(real.host.capabilities.unavailableReason ? [real.host.capabilities.unavailableReason] : []),
 		...(real.host.fallbackReason ? [real.host.fallbackReason] : []),
 	]
@@ -119,9 +128,12 @@ async function withActionDeadline(
 	}
 }
 
-/** The wait for `work`, given up when `signal` aborts. */
-async function untilAborted(work: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
-	if (!signal) return work
+/** The wait for `work`, given up when `signal` aborts; what it answers after that is dropped. */
+async function untilAborted<T>(
+	work: () => Promise<T>,
+	signal: AbortSignal | undefined,
+): Promise<T> {
+	if (!signal) return work()
 	signal.throwIfAborted()
 	let stop = () => {}
 	const stopped = new Promise<never>((_resolve, reject) => {
@@ -129,7 +141,7 @@ async function untilAborted(work: Promise<void>, signal: AbortSignal | undefined
 		signal.addEventListener('abort', stop, { once: true })
 	})
 	try {
-		await Promise.race([work, stopped])
+		return await Promise.race([work(), stopped])
 	} finally {
 		signal.removeEventListener('abort', stop)
 	}
@@ -151,7 +163,7 @@ export function createComputerUseStandby(options: ComputerUseStandbyOptions): Co
 	/** Starts the helper if nothing has, and waits for it. Never starts it while the switch is off. */
 	const start = async (signal: AbortSignal | undefined): Promise<StartedComputer | undefined> => {
 		// A host that is up is used only while the switch reads on.
-		if (live.state === 'ready') return live.ready() ? options.started() : undefined
+		if (live.state === 'ready') return live.allowed() ? options.started() : undefined
 		signal?.throwIfAborted()
 		if (waiting++ === 0)
 			timer = setTimeout(() => {
@@ -161,7 +173,8 @@ export function createComputerUseStandby(options: ComputerUseStandbyOptions): Co
 				options.onWaiting?.(true)
 			}, SHOW_START_AFTER_MS)
 		try {
-			await untilAborted(live.refresh(), signal)
+			await live.refresh(undefined, signal)
+			signal?.throwIfAborted()
 		} finally {
 			if (--waiting === 0) {
 				clearTimeout(timer)
@@ -169,8 +182,6 @@ export function createComputerUseStandby(options: ComputerUseStandbyOptions): Co
 					shown = false
 					options.onWaiting?.(false)
 				}
-				// The last call waiting stopped: nothing is left to start the helper for.
-				if (signal?.aborted) live.cancel()
 			}
 		}
 		// The switch may have changed while it started.
@@ -183,13 +194,17 @@ export function createComputerUseStandby(options: ComputerUseStandbyOptions): Co
 	const refused = (): ToolResult => ({
 		success: false,
 		output: '',
-		error: !live.wanted()
+		error: !live.allowed()
 			? 'computer_use failed: computer use is switched off. Nothing was done.'
 			: `computer_use failed: the computer helper could not start: ${live.failure?.message ?? 'unknown reason'} Nothing was done, and it is not tried again until computer use is switched off and on in settings. Do not retry; tell the user.`,
 	})
 
 	/** The started tool once there is one, else what can be said without it. */
 	const current = (): ComputerUseTool => started()?.tool ?? planned
+
+	/** The applications a call works on. The window list is waited for no longer than `signal`. */
+	const appsOf = (input: unknown, signal: AbortSignal | undefined): Promise<string[]> =>
+		untilAborted(async () => (await start(signal))?.tool.appsOf(input) ?? [], signal)
 
 	const tool: ComputerUseTool = {
 		...planned,
@@ -207,13 +222,13 @@ export function createComputerUseStandby(options: ComputerUseStandbyOptions): Co
 				: await real.tool.execute(input, context)
 			if (told) return result
 			told = true
-			const note = startNote(planned, real)
+			const note = startNote(planned, options.host.capabilities.maxClickCount ?? 1, real)
 			return note ? withNote(result, note) : result
 		},
 		presentCall: (input) => current().presentCall?.(input) ?? { kind: 'generic', label: '' },
 		// A review card names the application, which only the helper can tell.
-		appOf: async (input) => (await start(turnSignal))?.tool.appOf(input),
-		appsOf: async (input) => (await start(turnSignal))?.tool.appsOf(input) ?? [],
+		appOf: async (input) => (await appsOf(input, turnSignal))[0],
+		appsOf: (input) => appsOf(input, turnSignal),
 		looksBeyondWindows: (input) => current().looksBeyondWindows(input),
 		consequence: (input) => current().consequence(input),
 		describeUiRef: (ref) => current().describeUiRef(ref),
@@ -243,10 +258,7 @@ export function createComputerUseStandby(options: ComputerUseStandbyOptions): Co
 		lookingUp(signal) {
 			if (!signal) return tool
 			const either = () => (turnSignal ? AbortSignal.any([turnSignal, signal]) : signal)
-			return {
-				...tool,
-				appsOf: async (input) => (await start(either()))?.tool.appsOf(input) ?? [],
-			}
+			return { ...tool, appsOf: (input) => appsOf(input, either()) }
 		},
 		listed(copy) {
 			if (!listed.has(copy)) {

@@ -21,6 +21,7 @@ import { powerShellCapabilities } from './adapters/win32-powershell.js'
 import { findOnPath, resolveOcrEngine } from './grounding/engine.js'
 import type { HelperOcr } from './grounding/ocr.js'
 import { nativeHelperDisabled, resolveNativeHelper } from './native/env.js'
+import { nativeHelperAsset } from './native/provision.js'
 
 export interface PlanComputerUseHostOptions {
 	readonly env?: NodeJS.ProcessEnv
@@ -56,9 +57,13 @@ async function planned(
 			if (!/^(off|0|false|no|none)$/i.test(env.NAMZU_CUA_DRIVER?.trim() ?? ''))
 				return cuaDriverCapabilities(true)
 			const wsl = !!(env.WSL_DISTRO_NAME || env.WSL_INTEROP)
+			// The managed helper is there to be fetched only where a release pins one.
 			const native =
 				resolveNativeHelper(undefined, env) !== undefined ||
-				(!nativeHelperDisabled(env) && platform === 'win32' && !wsl)
+				(!nativeHelperDisabled(env) &&
+					platform === 'win32' &&
+					!wsl &&
+					nativeHelperAsset(process.arch) !== undefined)
 			return native ? nativeWin32Capabilities() : powerShellCapabilities()
 		}
 		case 'unknown':

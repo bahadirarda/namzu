@@ -33,6 +33,7 @@ export { planComputerUseHost, type PlanComputerUseHostOptions } from './plan.js'
 export {
 	ComputerUseOutcomeUnknownError,
 	ComputerUseLockedError,
+	ComputerUseOffError,
 	ComputerUseStoppedError,
 } from './errors.js'
 export type { SubprocessComputerUseHostForegroundOptions } from './SubprocessComputerUseHost.js'

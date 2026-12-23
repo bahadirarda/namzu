@@ -104,6 +104,8 @@ export interface ResolveNativeHelperOptions {
 	/** Download the pinned build when it is not cached. Default true. */
 	readonly download?: boolean
 	readonly downloadTimeoutMs?: number
+	/** Ends a download that is no longer wanted; the answer is then `none`. */
+	readonly signal?: AbortSignal
 	/** Told once, in plain words, before the download. */
 	readonly onDownload?: (notice: string) => void
 	/** For tests. */
@@ -152,10 +154,11 @@ export async function resolveManagedNativeHelper(
 		`Namzu is downloading its Windows helper (${release.version}, about ${Math.max(1, Math.round(asset.size / 1_000_000))} MB) once. It is checked before it is used.`,
 	)
 	let content: Buffer
+	const timeout = AbortSignal.timeout(options.downloadTimeoutMs ?? 120_000)
 	try {
 		const response = await (options.fetch ?? fetch)(url, {
 			redirect: 'follow',
-			signal: AbortSignal.timeout(options.downloadTimeoutMs ?? 120_000),
+			signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
 		})
 		if (!response.ok) return { kind: 'none', reason: `${url} answered HTTP ${response.status}` }
 		const announced = Number(response.headers.get('content-length'))
@@ -178,6 +181,8 @@ export async function resolveManagedNativeHelper(
 			reason: `${url} did not match its pinned SHA-256; nothing was installed`,
 		}
 	}
+	// Given up meanwhile: the signature check below starts a program.
+	if (options.signal?.aborted) return { kind: 'none', reason: 'the start was given up' }
 	await mkdir(dir, { recursive: true, mode: 0o700 })
 	const temporary = join(dir, `${EXE_NAME}.${process.pid}.${Date.now()}.partial`)
 	try {

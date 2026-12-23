@@ -50,7 +50,8 @@ import { execResultSubtype } from './exec-result-subtype.js'
 
 import { commandConfigOptions } from '../config/command-config-options.js'
 import { readFolderEntries, waitingEntriesMessage } from '../config/folder-entries.js'
-import { pendingProjectMcpServers, takeConfigWarnings } from '../config/load.js'
+import { followRevocations } from '../config/follow-revocations.js'
+import { loadConfig, pendingProjectMcpServers, takeConfigWarnings } from '../config/load.js'
 import { resolveTrustedProjectContext } from '../config/trusted-project-context.js'
 import { OPERATOR_SHELL_SOURCE } from '../context/runtime-message.js'
 import { EXIT_BAD_CONFIG, EXIT_HANDED_BACK, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
@@ -615,7 +616,12 @@ async function execPrint(
 		// What the person's settings turn on that a host decides: computer use when they turned
 		// it on (anything that needs a person is refused at once, nobody is here to answer),
 		// browser windows, the image-generation switch. `--bare` is the minimal run: none of it.
-		...(ctx.bare ? {} : capabilityOptionsFromConfig(ctx.config, HOSTS.exec)),
+		// Switched off, or an application put off limits, while this runs: that still applies.
+		...(ctx.bare
+			? {}
+			: followRevocations(capabilityOptionsFromConfig(ctx.config, HOSTS.exec), () =>
+					loadConfig({ ...commandConfigOptions(ctx), cwd }),
+				)),
 		// A run with no screen of ours still says that Namzu uses the computer, and why it waits.
 		...plainRunLines(
 			(line) => ctx.formatter.info(line),
