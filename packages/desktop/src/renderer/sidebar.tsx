@@ -1026,6 +1026,14 @@ function ProjectAttentionMark({
 	projectId,
 	attention,
 }: { projectId: string; attention: ProjectAttention }) {
+	const threadsRunning = useRunningThreads(projectId) > 0
+	// The row says once that it is running: the count of its threads says more than the badge does.
+	if (attention.kind === 'running' && threadsRunning)
+		return (
+			<span id={projectAttentionId(projectId)} className="sr-only">
+				{attention.label}
+			</span>
+		)
 	return (
 		<span className="sidebar-project-attention" data-kind={attention.kind} title={attention.label}>
 			{attention.kind === 'waiting' ? (

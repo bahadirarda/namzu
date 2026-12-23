@@ -12,7 +12,12 @@
 	margin-top: 0;
 }
 .normal-transcript .reply-column > .tool-list + .message-part,
-.normal-transcript .reply-column > .message-part + .tool-list {
+.normal-transcript .reply-column > .message-part + .tool-list,
+.normal-transcript
+	.reply-column
+	> :is(.thread-cards, .thread-suggestions)
+	+ :is(.message-part, .thread-cards, .thread-suggestions),
+.normal-transcript .reply-column > .message-part + :is(.thread-cards, .thread-suggestions) {
 	margin-top: var(--turn-paragraph-gap);
 }
 

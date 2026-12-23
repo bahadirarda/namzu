@@ -341,7 +341,7 @@ import {
 	filesInBox,
 	keepEarlier,
 	recordSent,
-	retireSent,
+	settleSent,
 	withOutgoing,
 	withSent,
 } from './outgoing-message.js'
@@ -3989,13 +3989,16 @@ export function App({
 				if (event.state === 'slow') {
 					// Quiet: nothing failed. Namzu is still waiting for its engine and carries on by itself.
 					// A message of this window on its way already says in its own row that it waits.
-					// Another conversation's message says nothing about the one on screen.
+					// Another conversation's or another project's says nothing about what is on screen.
 					const shownConversation = activeSession.current
+					const shownHere = catalogueRows.current.conversations.some(
+						(row) => row.id === shownConversation && row.projectId === event.projectId,
+					)
 					const sendingNow = outgoingRef.current.some(
 						(item) =>
 							item.state === 'sending' &&
 							(shownConversation
-								? item.owner === shownConversation
+								? shownHere && item.owner === shownConversation
 								: item.owner.startsWith(`project:${event.projectId}:`)),
 					)
 					if (!shown && !sendingNow && activeProjectId.current === event.projectId) {
@@ -4116,6 +4119,8 @@ export function App({
 			}
 			const id = event.kind === 'permission' ? event.request.sessionId : event.sessionId
 			if (removedConversations.current.has(id)) return
+			// Also for a conversation that is not on screen: its message may open a reply later.
+			settleSent(event)
 			// A server that came back, or another one missing, ends the outage that was dismissed.
 			if (event.kind === 'tool-servers')
 				setDismissedServers((dismissed) =>
@@ -8453,6 +8458,8 @@ export function App({
 						retryReply(message.text, {
 							command: message.command,
 							pasted: pastedWithin(message),
+							// The same message once more, so it keeps its row and its place.
+							id: message.messageId?.startsWith('live:') ? message.messageId.slice(5) : undefined,
 							// The failed words are back in the box of an edit: they still replace.
 							replaces:
 								sessionId && draftsRef.current[sessionId] === message.text
@@ -8762,7 +8769,7 @@ export function App({
 		sendingRef.current.add(owner)
 		setSending((all) => ({ ...all, [owner]: true }))
 		if (echo) {
-			recordSent(echo.id, echo.at, echo.replaces)
+			recordSent(echo.id, echo.at, { replaces: echo.replaces })
 			changeOutgoing((all) => [...all, echo])
 			pasteRanges.current.delete(owner)
 			// Only what is shown: the saved draft keeps the words until the engine has them.
@@ -8925,8 +8932,6 @@ export function App({
 			// A refusal before the conversation took the message: its words go back.
 			if (!echo) throw failure
 			if (arrived(echo, threadsRef.current[target])) {
-				if (threadsRef.current[target]?.queuedItems.some((item) => item.id === echo.id))
-					retireSent(echo.id)
 				// The conversation has it: its own copy stands, and nothing is still on its way.
 				attached.consume(target, attachmentIds)
 				dropOutgoing(echo.id)
@@ -8950,7 +8955,6 @@ export function App({
 	const giveBack = (id: string) => {
 		const message = outgoingRef.current.find((item) => item.id === id)
 		if (!message || message.state !== 'sending') return
-		retireSent(id)
 		const box = message.owner
 		// The app's main process may already have written these words back.
 		if (
@@ -9032,14 +9036,14 @@ export function App({
 		setSending((all) => ({ ...all, [target]: true }))
 		follow.current = true
 		transcriptScroll.pinNow()
-		// A new try: what was stopped or handed over the last time does not count.
+		// A new try: what was stopped or handed over the last time does not count, and its wait starts
+		// now, on the row as on the clock.
 		stoppedSends.current.delete(id)
-		recordSent(
-			id,
-			Date.now(),
-			message.replaces === lastPrompt?.messageId ? message.replaces : undefined,
-		)
-		update({ state: 'sending', handedOver: undefined })
+		const at = Date.now()
+		recordSent(id, at, {
+			replaces: message.replaces === lastPrompt?.messageId ? message.replaces : undefined,
+		})
+		update({ state: 'sending', handedOver: undefined, at })
 		try {
 			if (!thread.running) await applyRoute(target, { ...choice }, autoRouting.active)
 			// Stopped meanwhile: the Stop has already given the message back.
@@ -9065,7 +9069,6 @@ export function App({
 			window.setTimeout(() => dropOutgoing(id), 5_000)
 			attached.consume(target, attachmentIds)
 		} catch (failure) {
-			retireSent(id)
 			update({ state: 'not-sent' })
 			if (!stoppedSends.current.has(id)) throw failure
 		} finally {
@@ -9100,7 +9103,6 @@ export function App({
 				)
 		if (waiting) {
 			stoppedSends.current.add(waiting.id)
-			retireSent(waiting.id)
 			// Before the app's main process has it, nothing else knows of it: the words come back now.
 			if (!waiting.handedOver) {
 				giveBack(waiting.id)
@@ -9472,7 +9474,8 @@ export function App({
 	const retryable = retryableReply(thread)
 	/**
 	 * `command` says the message ran one; transcript text is never read as a new command. `pasted`
-	 * is what of it was pasted. `replaces` names the message an edited one takes the place of.
+	 * is what of it was pasted. `replaces` names the message an edited one takes the place of, and
+	 * `id` the unsent row that is sent once more.
 	 */
 	const retryReply = async (
 		prompt: string,
@@ -9480,7 +9483,13 @@ export function App({
 			command,
 			pasted,
 			replaces,
-		}: { command?: boolean; pasted?: { start: number; end: number }[]; replaces?: string } = {},
+			id,
+		}: {
+			command?: boolean
+			pasted?: { start: number; end: number }[]
+			replaces?: string
+			id?: string | undefined
+		} = {},
 	) => {
 		if (
 			context.current.frozen ||
@@ -9510,6 +9519,7 @@ export function App({
 		setSending((all) => ({ ...all, [target]: true }))
 		follow.current = true
 		transcriptScroll.pinNow()
+		if (id) recordSent(id, Date.now(), { replaces, drawn: true })
 		try {
 			await applyRoute(target, route, autoRouting.active)
 			draftAdmissions.current.set(target, admission)
@@ -9520,6 +9530,7 @@ export function App({
 				...(command ? { command: true } : {}),
 				...(pasted?.length ? { pasted } : {}),
 				...(replaces ? { replaces } : {}),
+				...(id ? { submissionId: id } : {}),
 			})
 			submitted = true
 			if (

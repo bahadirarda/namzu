@@ -78,7 +78,7 @@ export interface PaneSend {
 	sentAt: number
 	/** The rows already read at Enter: none of them can be this message. */
 	known: ReadonlySet<string>
-	/** The words a brief already carried at Enter. */
+	/** The words the brief carried at Enter, `''` for none; absent while it had not been read. */
 	carried?: string | undefined
 	/** The whole transcript had been read at Enter, so a new row without a time is newer than it. */
 	whole: boolean
@@ -103,7 +103,7 @@ export function paneSend(
 		text: text.trim().slice(0, ROW_TEXT_MAX),
 		sentAt,
 		known,
-		carried: pages.get(0)?.threadWords,
+		carried: pages.has(0) ? (pages.get(0)?.threadWords ?? '') : undefined,
 		whole: pages.has(0) && last !== undefined && last.nextCursor === undefined,
 		state: 'sending',
 	}
@@ -113,16 +113,25 @@ export function paneSend(
  * The messages whose row has not been read. Oldest first, each takes at most one row of the person's
  * that is new since its Enter, is exactly its words and is not another's, so an older page or a
  * longer line of someone else's clears nothing, and the same words sent twice need two rows. A
- * closed thread carries the words on in its new brief (`carried`), where they have no row.
+ * closed thread carries the words on in its new brief, where they have no row: that stands for one
+ * message, and only when the brief is new since its Enter (other words than were read then, or a run
+ * that began later), never for one an earlier brief merely happens to repeat.
  */
 export function unresolvedSends(
 	sends: readonly PaneSend[],
 	rows: readonly ChatMessage[],
-	carried?: string,
+	brief?: Pick<AgentTranscriptPage, 'threadWords' | 'startedAt' | 'runStartedAt'>,
 ): PaneSend[] {
+	const began = brief?.runStartedAt ?? brief?.startedAt
+	const inBrief = (send: PaneSend) =>
+		send.text === brief?.threadWords &&
+		((send.carried !== undefined && send.carried !== send.text) ||
+			(began !== undefined && began >= send.sentAt))
 	const taken = new Set<number>()
-	return sends.filter((send) => {
-		if (send.text === carried && send.carried !== carried) return false
+	const resolved = new Set<PaneSend>()
+	let told = false
+	// Those the brief cannot stand for choose their rows first.
+	for (const send of [...sends].sort((a, b) => Number(inBrief(a)) - Number(inBrief(b)))) {
 		const found = rows.findIndex(
 			(row, index) =>
 				!taken.has(index) &&
@@ -131,10 +140,12 @@ export function unresolvedSends(
 				row.text === send.text &&
 				(row.time ? row.time.at >= send.sentAt : send.whole),
 		)
-		if (found < 0) return true
-		taken.add(found)
-		return false
-	})
+		if (found >= 0) taken.add(found)
+		else if (!told && inBrief(send)) told = true
+		else continue
+		resolved.add(send)
+	}
+	return sends.filter((send) => !resolved.has(send))
 }
 
 /**

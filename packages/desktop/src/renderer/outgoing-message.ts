@@ -9,7 +9,7 @@ import {
 	replaceExchange,
 	withoutUnsent,
 } from '../shared/projection.js'
-import type { AttachmentView, ChatMessage } from '../shared/protocol.js'
+import type { AttachmentView, ChatMessage, DesktopEvent } from '../shared/protocol.js'
 import { type PasteRange, confirmedRanges } from './paste-ranges.js'
 import type { PendingMessages, PendingRow } from './pending-messages.js'
 import { NOT_SENT_NOTE, SENDING_MESSAGE_NOTE } from './pending-messages.js'
@@ -41,7 +41,10 @@ export interface OutgoingMessage {
 	handedOver?: true
 }
 
-/** What a send from this window left behind, so that its row settles once, wherever it is drawn. */
+/**
+ * What a send from this window left behind, so that its row settles once, wherever it is drawn. It
+ * speaks of one try: of a reply that the message opens straight from that press.
+ */
 export interface SentRecord {
 	/** When it was sent. */
 	at: number
@@ -49,7 +52,7 @@ export interface SentRecord {
 	started?: number
 	/** The message it takes the place of. */
 	replaces?: string
-	/** Stopped, refused or kept waiting: the reply's time no longer counts from this press. */
+	/** It went another way than straight into a reply of its own: no reply counts from this press. */
 	retired?: true
 }
 
@@ -59,22 +62,42 @@ export type SendRecord = Map<string, SentRecord>
 export const sentMessages: SendRecord = new Map()
 
 /**
- * Only a send just made is recorded: a retry, a saved history and a redraw move nothing. A record
- * stays as long as the window, so a time once shown does not change when more messages are sent.
+ * Only a press is recorded: a saved history and a redraw move nothing. A record stays as long as the
+ * window, so a time once shown does not change when more messages are sent. A row that has had its
+ * movement, or is `drawn` already, does not move again.
  */
 export function recordSent(
 	id: string,
 	at: number,
-	replaces?: string,
+	{ replaces, drawn }: { replaces?: string; drawn?: boolean } = {},
 	record: SendRecord = sentMessages,
 ): void {
-	record.set(`live:${id}`, { at, ...(replaces ? { replaces } : {}) })
+	const started = record.get(`live:${id}`)?.started ?? (drawn ? 0 : undefined)
+	record.set(`live:${id}`, {
+		at,
+		...(started === undefined ? {} : { started }),
+		...(replaces ? { replaces } : {}),
+	})
 }
 
-/** The wait since this press was not work: a later try counts from its own start. */
-export function retireSent(id: string, record: SendRecord = sentMessages): void {
-	const sent = record.get(`live:${id}`)
-	if (sent) sent.retired = true
+/**
+ * What the app says became of a message, the one place that ends a press: refused or stopped before
+ * it began, waiting in the list, or read into a running reply, its wait was not work. Should it open
+ * a reply later, that reply counts from its own start.
+ */
+export function settleSent(event: DesktopEvent, record: SendRecord = sentMessages): void {
+	const ids =
+		event.kind === 'prompt-unsent'
+			? [event.messageId]
+			: event.kind === 'live-input'
+				? [`live:${event.inputId}`]
+				: event.kind === 'state'
+					? (event.queuedItems ?? []).map((item) => `live:${item.id}`)
+					: []
+	for (const id of ids) {
+		const sent = record.get(id)
+		if (sent) sent.retired = true
+	}
 }
 
 /** The edit was cancelled: what was written as its replacement now only follows the message. */
@@ -118,30 +141,33 @@ function fromPress(thread: ThreadState, record: SendRecord): ThreadState {
 
 /**
  * An edited message stands where it will: the exchange it replaces is left out from Enter until the
- * app says it is gone, and is back should the message not be taken.
+ * app says it is gone, and is back should the message not be taken. One rule, whatever way the
+ * message went: only the one that opens the newest reply stands in for anything, and only for the
+ * message right before it. One read into a running reply, or sent after others, only follows.
  */
 function inPlaceOfReplaced(
 	view: ThreadState,
 	thread: ThreadState,
 	record: SendRecord,
 ): ThreadState {
-	let shown = view
-	for (const [named, { replaces }] of record) {
-		if (!replaces) continue
-		const index = shown.messages.findIndex((message) => message.messageId === named)
-		const own = shown.messages[index]
-		if (!own || own.unsent) continue
-		// Still on its way, or the reply to it is being written.
-		const turn = shown.timeline.find(
-			(entry) => entry.kind === 'message' && entry.index === index,
-		)?.turn
-		if (
-			own.sending ||
-			(thread.running && turn === thread.turn && !thread.turns[thread.turn]?.retried)
-		)
-			shown = replaceExchange(shown, replaces, named)
+	const newest = view.timeline.at(-1)?.turn
+	let own: ChatMessage | undefined
+	let before: ChatMessage | undefined
+	for (let index = view.timeline.length - 1; index >= 0 && !before; index--) {
+		const entry = view.timeline[index]
+		if (entry?.kind !== 'message') continue
+		const message = view.messages[entry.index]
+		if (message?.role !== 'user') continue
+		// The newest turn's first message of the person's is the one that opened it.
+		if (entry.turn === newest) own = message
+		else if (!message.unsent && !message.hidden) before = message
 	}
-	return shown
+	if (!own?.messageId || own.unsent || !before) return view
+	const replaces = record.get(own.messageId)?.replaces
+	if (!replaces || before.messageId !== replaces) return view
+	// Still on its way, or the reply to it is being written.
+	const written = thread.running && newest === thread.turn && !thread.turns[thread.turn]?.retried
+	return own.sending || written ? replaceExchange(view, replaces, own.messageId) : view
 }
 
 /** Whether the conversation itself shows this message now, sent or waiting. */

@@ -114,7 +114,10 @@ export function SubagentPane({
 				// A finished agent is looked at less often: the conversation's own agent may start it again.
 				timer = setTimeout(() => void refresh(), read_[0]?.running ? 1000 : 3000)
 			} catch {
-				if (!closed) setError(true)
+				if (closed) return
+				setError(true)
+				// One failed read must not leave the panel as it stood: it is asked again.
+				timer = setTimeout(() => void refresh(), 3000)
 			}
 		}
 		void refresh()
@@ -358,7 +361,7 @@ export function SubagentPaneView({
 	const unresolved = unresolvedSends(
 		sends,
 		held.flatMap(([, page]) => page.messages),
-		first?.threadWords,
+		first,
 	)
 	const pending = pendingRows(queued, unresolved)
 	const drawn = held.length === 0 && pending ? [[0, UNREAD_PAGE] as const] : held
