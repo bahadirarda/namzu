@@ -188,7 +188,7 @@
 	margin-block-start: 6px;
 }
 .usage-reading {
-	--usage-fill: var(--muted-foreground);
+	--usage-fill: var(--primary);
 	display: grid;
 	grid-template-columns: 196px minmax(0, 1fr) 72px;
 	grid-template-areas: "label detail percent";

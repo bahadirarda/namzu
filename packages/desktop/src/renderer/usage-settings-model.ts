@@ -128,8 +128,8 @@ export function readingFor(row: LimitRow, section: UsageSettingsSection) {
 	if (fraction !== undefined) {
 		value = usedPercent(fraction, partial)
 		if (fraction >= 1) warning = row.shape === 'spend' ? 'Budget reached' : 'Limit reached'
-		else if (row.tone === 'full') warning = 'Almost full'
-		else if (row.tone === 'high') warning = 'High usage'
+		else if (row.tone === 'full') warning = 'Almost used up'
+		else if (row.tone === 'high') warning = 'Getting close'
 	}
 	return { label, note, clock, value, warning, fraction, partial }
 }
