@@ -25,6 +25,11 @@ export function liveScale(width: number, height: number): number {
 	return Math.max(1, Math.max(width, height) / LIVE_EDGE, Math.sqrt((width * height) / LIVE_PIXELS))
 }
 
+/** How much the sender makes a sharper picture smaller: not at all up to its longest edge. */
+export function detailScale(width: number, height: number): number {
+	return Math.max(1, Math.max(width, height) / DETAIL_EDGE)
+}
+
 /** The cap at the live frame rate: four bits for each pixel sent, at least 500 kbit/s. */
 export function liveBitrate(width: number, height: number, scale: number): number {
 	return Math.max(500_000, Math.round((width / scale) * (height / scale) * 4))
@@ -318,7 +323,7 @@ export class ScreenVideoDetail {
 			if (normal === 1) return { normal, detail: 1 }
 			const { width = 0, height = 0 } = this.track.getSettings()
 			if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return
-			return { normal, detail: Math.max(1, Math.max(width, height) / DETAIL_EDGE) }
+			return { normal, detail: detailScale(width, height) }
 		} catch {
 			// Missing source dimensions or encoding controls leave the track alone.
 		}

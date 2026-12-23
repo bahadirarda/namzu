@@ -23,6 +23,7 @@ import {
 	PictureRecord,
 	SCREEN_MAX_FPS,
 	ScreenVideoDetail,
+	detailScale,
 	liveBitrate,
 	liveScale,
 	sentVideoEdge,
@@ -351,14 +352,15 @@ function packetCaptures(event: unknown): number[] {
 	})
 }
 
-/** Whether a sent frame has one of the two sizes this session sends: the captured one, or the live
- * one, made smaller by `scale` and rounded by the encoder. */
-function knownSize(sent: PictureSize, full: PictureSize, scale: number): boolean {
+/** Whether a sent frame has a size this session sends: the captured one, or that one made smaller
+ * for the live picture, by `live`, or for a sharper one, and rounded by the encoder. */
+function knownSize(sent: PictureSize, full: PictureSize, live: number): boolean {
 	if (sent.width === full.width && sent.height === full.height) return true
-	return (
-		scale > 1 &&
-		Math.abs(sent.width - full.width / scale) <= 2 &&
-		Math.abs(sent.height - full.height / scale) <= 2
+	return [live, detailScale(full.width, full.height)].some(
+		(by) =>
+			by > 1 &&
+			Math.abs(sent.width - full.width / by) <= 2 &&
+			Math.abs(sent.height - full.height / by) <= 2,
 	)
 }
 
@@ -1389,7 +1391,9 @@ export class PlanVoicePeer {
 				height === expected.height &&
 				encodings.length === 1 &&
 				encodings[0].active === true &&
-				(scale === 1 || Math.abs(scale - this.pictureScale(expected)) < 0.01)
+				[1, this.pictureScale(expected), detailScale(expected.width, expected.height)].some(
+					(by) => Math.abs(scale - by) < 0.01,
+				)
 			)
 		} catch {
 			return false

@@ -7,8 +7,9 @@
  *
  * The list is held and read again only when a file it comes from changes, so a share asks the
  * engine for nothing while nothing changed. While no application is known to be on it the screen is
- * not held back, whatever becomes of a later reading; a list that was never read and cannot be holds
- * it back until it is, since it may name what is showing.
+ * not held back by a later reading that fails, unless the files may have changed since it was read.
+ * A list that was never read, or changed, and cannot be holds the screen back until it is, since it
+ * may name what is showing.
  */
 
 import { type FSWatcher, readdirSync, statSync, watch } from 'node:fs'
@@ -70,6 +71,8 @@ export class ControlScreenDenied {
 	private failed = false
 	/** The list is to be read before the next answer. */
 	private stale = true
+	/** A file changed and the list has not been read since. */
+	private outdated = false
 	/** A share was answered that there is no list, so it is not asking any more. */
 	private open = false
 	/** A file changed under such a share, and what it holds now has not been read. */
@@ -124,8 +127,9 @@ export class ControlScreenDenied {
 			else await read
 		}
 		const names = this.names
-		// Never read, and reading it failed: there may be a list, and no screen is known to be free of it.
-		if (!names && this.failed) {
+		// Reading failed, and the list was never read or may be another one since: there may be a name
+		// on it, and no screen is known to be free of it. Without a watch any change may have gone by.
+		if (this.failed && (!names || (!names.length && (this.outdated || !this.unwatch)))) {
 			this.open = false
 			return { listed: true, unknown: true }
 		}
@@ -185,8 +189,13 @@ export class ControlScreenDenied {
 		this.failed = false
 		this.retries = 0
 		clearTimeout(this.retry)
+		// One written while it was being read is read again, and only that answers it.
+		if (!this.stale) this.outdated = false
 		this.unwatch ??= this.options.list.watch(
-			() => this.changed(),
+			() => {
+				this.outdated = true
+				this.changed()
+			},
 			since,
 			() => this.touched(),
 		)

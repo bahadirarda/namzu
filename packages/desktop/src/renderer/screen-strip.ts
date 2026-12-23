@@ -9,7 +9,7 @@
  */
 
 import type { ScreenDenied } from '../shared/control-bar-voice.js'
-import { gateScreen } from './screen-denied-gate.js'
+import { forgetPictures, gateScreen } from './screen-denied-gate.js'
 import { liveScale } from './screen-video-detail.js'
 
 /** A small picture and its margin, in pixels of the picture as it is sent. */
@@ -104,6 +104,10 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 	let cell = 0
 	let sent = -1
 	let stale = true
+	/** The size changed and no picture of the new one has gone out yet. */
+	let untold = false
+	/** The screen that is large on the canvas. */
+	let drawn: Source | undefined
 	/** The composite has been handed out: from then on its size is news. */
 	let ready = false
 	/** Waits for the next large picture. */
@@ -192,18 +196,23 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 			canvas.width = whole.width
 			canvas.height = whole.height
 			stale = true
+			untold = true
 		}
 		if (stale) drawStrip()
 		const paint = canvas.getContext('2d')
 		// A reader that has not taken the last picture yet is not given another.
 		if (paint && (writer.desiredSize ?? 1) > 0) {
 			paint.drawImage(frame, 0, 0, large.width, large.height)
+			drawn = active
 			if (cell) paint.drawImage(strip, column ? large.width : 0, column ? 0 : large.height)
 			sent = Math.max(frame.timestamp, sent + 1)
 			const out = new VideoFrame(canvas, { timestamp: sent })
 			void writer.write(out).catch(() => out.close())
 			settle(true)
-			if (reshaped && ready) options.reshaped()
+			if (untold) {
+				untold = false
+				if (ready) options.reshaped()
+			}
 		}
 		frame.close()
 	}
@@ -344,12 +353,27 @@ export async function composeScreens(options: ComposeOptions): Promise<ScreenCom
 			}
 			show(chosen)
 			// The others stop before anything more is drawn, also where no new picture follows.
-			if (only) for (const source of sources.filter((one) => one !== chosen)) drop(source)
-			const drawn = await next()
+			if (only) {
+				for (const source of sources.filter((one) => one !== chosen)) drop(source)
+				// A picture composed before now shows the screens turned off: none still on its way
+				// goes out.
+				forgetPictures(generator, sent)
+			}
+			const picture = next()
+			// A screen that stands still sends nothing new: where it was the large one already, it is
+			// cut out of the picture composed last.
+			if (only && drawn === chosen)
+				draw(
+					new VideoFrame(canvas, {
+						timestamp: sent,
+						visibleRect: { x: 0, y: 0, width: shape.width, height: shape.height },
+					}),
+				)
+			const written = await picture
 			// A later change has taken over: it says what is shown, and only it goes back.
 			if (over || mine !== turn) return false
-			if (!drawn && !only) {
-				if (sources.includes(shown)) show(shown)
+			if (!written) {
+				if (!only && sources.includes(shown)) show(shown)
 				return false
 			}
 			shown = chosen
