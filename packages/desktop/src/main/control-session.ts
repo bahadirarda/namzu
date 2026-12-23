@@ -682,7 +682,8 @@ export class ControlSession {
 					this.noteUnverified(cause)
 					if (deliveredCauses.has(cause)) outcome = 'delivered'
 					else if (heldBack) outcome = 'outdated'
-					else if (refusedCauses.has(cause)) outcome = 'refused'
+					// Asking which control was meant is shown, and nothing was clicked for it either.
+					else if (refusedCauses.has(cause) || cause === 'voiceWindowNoMatch') outcome = 'refused'
 				} else this.noteUnverified('voiceWindowUnverified')
 			}
 			this.finish(outcome)

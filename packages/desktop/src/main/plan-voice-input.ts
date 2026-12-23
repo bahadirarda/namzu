@@ -36,8 +36,11 @@ export class PlanVoiceInput {
 	/** The person muted, or no longer does. What they said up to here is not sent. A stop is. */
 	mute(muted: boolean) {
 		this.muted = muted
-		if (!muted) this.since = ''
-		else if (this.pending || this.waiting) this.cut = true
+		if (!muted) {
+			// What a mute cut is never offered: only what is said from here on can need a review.
+			this.since = ''
+			this.review = false
+		} else if (this.pending || this.waiting) this.cut = true
 	}
 	/** A finished sentence is held back before it is handed on, with or without words before it:
 	 * a mute meanwhile is a mute over it. */

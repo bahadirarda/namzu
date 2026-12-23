@@ -446,12 +446,22 @@ export class LiveScreenSession {
 		queueMicrotask(() => {
 			if (this.closed || this.next !== next) return
 			this.next = undefined
-			// Activation can change every pixel. A separately spoken request
-			// can resolve its target afresh, but never reuse an earlier point.
-			const completed =
+			// Activation can change every pixel, and a refused or outdated task did nothing that was
+			// asked. A separately spoken request that points at nothing resolves its target afresh.
+			const goesOn =
 				outcome === 'reported' ||
 				outcome === 'delivered' ||
-				(outcome === 'activated' && !path && !located && !next.point)
+				(!next.point &&
+					(outcome === 'refused' ||
+						outcome === 'outdated' ||
+						(outcome === 'activated' && !path && !located)))
+			// It never ran: what was planned on it having run, as words for a field it was to click, is
+			// not sent.
+			const abandon = () => {
+				this.host.missed?.(next.asked)
+				this.host.dropped?.(next.task)
+				this.host.expired()
+			}
 			// Stopped, as by Escape that the engine read first: nothing of what waited is asked for again.
 			if ((outcome === 'cancelled' || cancelled) && !next.replace) {
 				const queued = next.point
@@ -463,23 +473,20 @@ export class LiveScreenSession {
 			// The queued press depended on one that did not happen. It was never sent.
 			if (outcome === 'refused' && !next.replace) this.skipQueuedClick(next.point)
 			// It was asked for on its own: where it cannot go on, the person is told, not only the model.
-			if (next.replace ? outcome !== 'cancelled' : !completed) {
+			if (next.replace ? outcome !== 'cancelled' : !goesOn) {
 				if (next.command) this.never(next.command)
-				this.host.dropped?.(next.task)
-				return this.host.expired()
+				return abandon()
 			}
 			if (performance.now() >= next.deadline || (next.point && !selectionCurrent(next.point))) {
 				this.withdraw(next)
-				this.host.dropped?.(next.task)
-				return this.host.expired()
+				return abandon()
 			}
 			if (
 				(next.named && !this.host.navigation) ||
 				!this.submit(next.task, false, next.point, next.command, next.asked)
 			) {
 				if (next.command) this.never(next.command)
-				this.host.dropped?.(next.task)
-				this.host.expired()
+				abandon()
 			}
 		})
 	}

@@ -592,6 +592,8 @@ export class ScreenVoice {
 	private waitedOut = false
 	/** The key, hold, scroll or text just executed was held back only for the shortcut before it. */
 	private floorSkipped = false
+	/** The last shortcut to another desktop that surely did not change it. */
+	private shortcutStayed?: string
 	/** The key, hold or text just executed was held back only for a task that did not run. */
 	private missSkipped = false
 	/** When the last live click went out, in milliseconds of `performance.now`. */
@@ -3096,9 +3098,12 @@ export class ScreenVoice {
 		const askedAt = performance.now()
 		// The first command of its message that does not run also ends what later messages planned on it,
 		// and so does a click or drag that is not made (`aimed`), also where its run had already broken.
-		// `covered`: what was ended before it came already says so.
+		// `covered`: what was ended before it came already says so, except of where the keyboard is
+		// after a click or drag.
 		const breakRun = (covered = false, aimed = false) => {
-			if ((aimed || !run.broken) && !covered) this.events?.commandFailed(askedAt)
+			if (!covered) {
+				if (aimed || !run.broken) this.events?.commandFailed(askedAt)
+			} else if (aimed) this.events?.aimMissed()
 			run.broken = true
 		}
 		for (const [index, command] of commands.entries()) {
@@ -3106,7 +3111,8 @@ export class ScreenVoice {
 			if (refused) {
 				// In its turn, so that what came before it still runs.
 				this.nativeChain = this.nativeChain.then(() => {
-					breakRun()
+					// What interrupted it has ended what was planned: it ends nothing asked since.
+					breakRun(refused === 'user_input')
 					if (refused === 'stale_context') run.outdated = true
 				})
 				continue
@@ -3118,6 +3124,8 @@ export class ScreenVoice {
 			this.queuedNative.add(command.id)
 			this.nativeChain = this.nativeChain
 				.then(async () => {
+					// Before anything is decided of typing, so that it is judged by the picture it names.
+					if (command.typing) await this.pictureNamed(command.id, command.typing, stop)
 					this.queuedNative.delete(command.id)
 					// Asked before it is answered: what was ended before it came left nothing that rests on it.
 					const before =
@@ -3175,10 +3183,12 @@ export class ScreenVoice {
 					}
 					// What the model types after the system search opened goes into it. Another desktop shows other
 					// windows, and after a search that did not open its words would go to the app behind it.
-					// One that an interruption or the person kept from going out changed nothing, so what the next
-					// reply plans stays good.
-					const unsent = (stop.aborted || run.outdated) && this.shortcutSent !== command.id
-					if (type === 'computer.hotkey' && !(done && name === 'spotlight') && !unsent)
+					// One that an interruption or the person kept from going out changed nothing, nor did one
+					// after which the desktop is surely as it was: what the next reply plans stays good.
+					const unchanged =
+						this.shortcutStayed === command.id ||
+						((stop.aborted || run.outdated) && this.shortcutSent !== command.id)
+					if (type === 'computer.hotkey' && !(done && name === 'spotlight') && !unchanged)
 						this.events?.shortcutChanged()
 				})
 				.catch(() => {
@@ -3371,13 +3381,6 @@ export class ScreenVoice {
 			const refusal = nativeRefusal('typing')
 			return unsent(refusal.status, refusal.code, refusal.output)
 		}
-		// Words that have not said which picture they were planned on wait for their end after anything that
-		// outdates pictures: only then can that be told.
-		if (typing && this.events?.mayBeDatedEarlier(id)) {
-			await typing.ended(AbortSignal.any([signal, stop]))
-			if (this.closed) return false
-			if (interrupted() || signal.aborted) return stopped()
-		}
 		// Nothing planned before what was planned was last ended is sent, and nothing that arrived while
 		// there was no picture to plan it on. A move only places the session's pointer, but on a place that
 		// may be gone.
@@ -3565,6 +3568,17 @@ export class ScreenVoice {
 		).catch(() => undefined)
 	}
 
+	/** Waits for typing that has named no picture to end, as long as its picture can still tell that it
+	 * is old: it may name it only there. */
+	private async pictureNamed(id: string, typing: LiveTyping, signal: AbortSignal): Promise<void> {
+		const ms = this.events?.pictureWait(id) ?? 0
+		if (!ms) return
+		const enough = new AbortController()
+		const timer = setTimeout(() => enough.abort(), ms)
+		await typing.ended(AbortSignal.any([this.nativeStop.signal, signal, enough.signal]))
+		clearTimeout(timer)
+	}
+
 	/** Types where the keyboard is: no field is looked for or checked, and
 	 * the words go out while the model still writes them. After a click they go to the window it went to. */
 	private async typeText(
@@ -3593,7 +3607,7 @@ export class ScreenVoice {
 		const input = this.host.liveInput
 		const outdatedNow = () =>
 			this.events?.plannedBeforeShortcut(id) === true || this.events?.plannedBeforeEnd(id) === true
-		/** Planned for what a task that did not run was to focus. Words already going out go on. */
+		/** Planned for what a task that did not run was to focus. */
 		const missed = () => this.events?.plannedBeforeMiss(id) === true
 		if (outdated || (epoch === this.nativeEpoch && !waiting.aborted && outdatedNow())) {
 			this.waitedOut = true
@@ -3627,10 +3641,9 @@ export class ScreenVoice {
 			if (this.closed) return false
 			const stopped = epoch !== this.nativeEpoch || waiting.aborted
 			let piece = stopped ? DROPPED : await typing.next(sent, waiting)
-			// Words a missed task would hold back are judged once they have ended: only then is their
-			// picture surely known.
-			if (!sent && piece !== DROPPED && missed()) {
-				await typing.ended(waiting)
+			// The wait for a task can have outlasted what these words were planned before.
+			if (!sent && piece !== DROPPED) {
+				await this.pictureNamed(id, typing, waiting)
 				piece = await typing.next(sent, waiting)
 			}
 			if (piece === DONE) {
@@ -3657,13 +3670,11 @@ export class ScreenVoice {
 				return answer(status, code)
 			}
 			// A task that ran meanwhile changed the screen, or a later update shows that the words are older
-			// than they seemed.
-			const taskMissed = !sent && missed()
-			if (
-				scene !== this.sceneRevision ||
-				taskMissed ||
-				((this.events?.plannedAt(id) ?? dated) < dated && outdatedNow())
-			) {
+			// than they seemed. Words already going out go on after a task that did not run, unless their
+			// own picture says they were for it.
+			const redated = (this.events?.plannedAt(id) ?? dated) < dated
+			const taskMissed = (!sent || redated) && missed()
+			if (scene !== this.sceneRevision || taskMissed || (redated && outdatedNow())) {
 				note(sent ? 'Uncertain' : 'Unsent')
 				if (sent) return answer('interrupted', 'user_input', partial(sent))
 				this.waitedOut = true
@@ -3960,7 +3971,9 @@ export class ScreenVoice {
 			noted,
 			reply.status === 'sent' ? 'Sent' : reply.status === 'uncertain' ? 'Uncertain' : 'Refused',
 		)
-		if (reply.status !== 'refused') {
+		// Only a shortcut to another desktop says that nothing changed.
+		if (reply.status === 'uncertain' && reply.cause === 'unchanged') this.shortcutStayed = id
+		else if (reply.status !== 'refused') {
 			if (command.type === 'click') this.clickedAt = performance.now()
 			changed()
 		}

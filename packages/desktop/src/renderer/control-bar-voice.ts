@@ -955,6 +955,7 @@ export class ControlBarVoiceController {
 					},
 					(stage) => {
 						if (
+							stage === 'turnBegan' ||
 							stage === 'noiseAdapted' ||
 							stage === 'finishedReplaced' ||
 							stage === 'speechRetracted' ||

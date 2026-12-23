@@ -12,6 +12,8 @@ const FOREGROUND_LEVEL = 0.04
 const MAX_RESIDUAL_LEVEL = 0.024
 
 type TurnHealth =
+	// A new turn was counted, whatever the bar shows meanwhile.
+	| 'turnBegan'
 	| 'meterStale'
 	| 'speechActive'
 	| 'quietPending'
@@ -407,6 +409,7 @@ export class MicrophoneTurns {
 					: undefined
 			if (this.unread?.finished !== undefined) this.health?.('finishedReplaced')
 			this.serial++
+			this.health?.('turnBegan')
 			this.resumedFrames = undefined
 			this.finished = undefined
 		}

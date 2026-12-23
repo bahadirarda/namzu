@@ -776,14 +776,14 @@ export class ScreenVoiceEvents {
 		this.keysDoubtUntil = 0
 	}
 
-	/** Whether a later update could still date this command before what outdated the pictures: only in
-	 * a session that says picture times, and only until one from after that has come. */
-	mayBeDatedEarlier(id: string): boolean {
-		return (
-			!this.captured.has(id) &&
-			this.dated &&
-			this.newestCapture <= Math.max(this.ended, this.shortcutFloor)
-		)
+	/** For how long typing that names no picture is still worth waiting for: its picture can show that it
+	 * was planned after what ended the rest or missed, or before it. Never past DOUBT_MS after that, and
+	 * not once a command has named a picture from after it. */
+	pictureWait(id: string): number {
+		const ended = Math.max(this.ended, this.shortcutFloor, this.keysMissed)
+		return this.captured.has(id) || this.newestCapture > ended
+			? 0
+			: Math.max(0, ended + DOUBT_MS - Date.now())
 	}
 
 	/** The one boundary: nothing planned before `at` runs from here on. A stop sets it, and so does
@@ -830,9 +830,9 @@ export class ScreenVoiceEvents {
 
 	/** As `commandFailed`, for a task, which sent nothing: the screen is as it was. Only keys and text
 	 * were planned for what it was to focus, so only they fall; a click, a shortcut or another task
-	 * stands on its own. */
-	taskMissed(askedAt = performance.now()): void {
-		if (this.requestOrder > askedAt) {
+	 * stands on its own. `asked`: the person has begun a request since, as for `commandFailed`. */
+	taskMissed(askedAt = performance.now(), asked = this.requestOrder > askedAt): void {
+		if (asked) {
 			this.keysMissed = Math.max(this.keysMissed, this.requestAt - 1)
 			return
 		}
@@ -840,6 +840,13 @@ export class ScreenVoiceEvents {
 		this.keysMissed = Math.max(this.keysMissed, at)
 		this.keysDoubtUntil = at + DOUBT_MS
 		this.doubtFrom = Math.max(this.doubtFrom, askedAt)
+	}
+
+	/** A click or drag was not made, and what it was planned before had ended when its turn came. Keys and
+	 * words are still missed, or they reach what had the keyboard before it. The request that spares
+	 * them is one begun since that end. */
+	aimMissed(): void {
+		this.taskMissed(this.doubtFrom, this.requestAt >= this.ended)
 	}
 
 	/** Whether these keys or this text may have been planned for a task that did not run. */
