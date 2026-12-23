@@ -23,9 +23,6 @@ export const LIST_MAX_ENTRIES = 5_000
 export const INDEX_MAX_PATHS = 50_000
 export const INDEX_MAX_DEPTH = 24
 export const INDEX_BUDGET_MS = 3_000
-export const INDEX_CACHE_MS = 30_000
-/** A listing is reused for this many times what it took to make, and never past the line above. */
-const INDEX_REUSE_FACTOR = 10
 export const TEXT_MAX_BYTES = 2 * 1024 * 1024
 export const IMAGE_MAX_BYTES = 4 * 1024 * 1024
 export const LINK_MAX_REFS = 200
@@ -244,20 +241,16 @@ export interface ProjectFilesOptions {
 	respectGitignore?: () => boolean | Promise<boolean>
 }
 
-/** Every file of a project and every folder, as paths from its root, nearer ones first. */
+/** Every file of a folder and every folder in it, as paths from it, nearer ones first. */
 interface FileIndex {
+	/** The folder that was read. */
+	root: string
 	paths: string[]
 	folders: string[]
 	truncated: boolean
 }
 
-interface CachedIndex {
-	at: number
-	lasts: number
-	value: FileIndex
-}
-
-const cacheKey = (root: string, respect: boolean) => `${respect ? 'ignore' : 'all'}:${root}`
+const walkKey = (root: string, respect: boolean) => `${respect ? 'ignore' : 'all'}:${root}`
 
 export class ProjectFiles {
 	private readonly now: () => number
@@ -265,13 +258,12 @@ export class ProjectFiles {
 	private readonly maxPaths: number
 	private readonly maxDepth: number
 	private readonly respectGitignore: () => boolean | Promise<boolean>
-	private readonly cache = new Map<string, CachedIndex>()
-	/** Forget a project's cached index, for after the agent has written files. */
+	/** A walk begun before files were written is not handed to whoever asks afterwards. */
 	invalidate(root?: string): void {
-		if (root === undefined) this.cache.clear()
+		if (root === undefined) this.walking.clear()
 		else {
-			this.cache.delete(cacheKey(root, true))
-			this.cache.delete(cacheKey(root, false))
+			this.walking.delete(walkKey(root, true))
+			this.walking.delete(walkKey(root, false))
 		}
 	}
 
@@ -306,31 +298,19 @@ export class ProjectFiles {
 		return [...folders, ...plain].slice(0, LIST_MAX_ENTRIES)
 	}
 
+	/**
+	 * Read anew at every ask, so what was just made is in it; only asks that arrive while one
+	 * walk runs share it.
+	 */
 	async index(root: string): Promise<FileIndex> {
-		// The setting is part of the key: a listing made under the other choice is never reused.
+		// The setting is part of the key: a walk made under the other choice is never shared.
 		const respect = await this.respectGitignore()
-		const key = cacheKey(root, respect)
-		const cached = this.cache.get(key)
-		if (cached && this.now() - cached.at < cached.lasts) return cached.value
+		const key = walkKey(root, respect)
 		const running = this.walking.get(key)
 		if (running) return running
-		const started = this.now()
-		const walk = this.walk(root, respect).then(
-			(value) => {
-				// A small folder is read again almost at once, so what was just made is found.
-				const at = this.now()
-				const lasts = Math.min(INDEX_CACHE_MS, (at - started) * INDEX_REUSE_FACTOR)
-				this.cache.set(key, { at, lasts, value })
-				// Projects are few; this only stops a long session from collecting stale roots.
-				if (this.cache.size > 16) this.cache.delete(this.cache.keys().next().value as string)
-				this.walking.delete(key)
-				return value
-			},
-			(error) => {
-				this.walking.delete(key)
-				throw error
-			},
-		)
+		const walk: Promise<FileIndex> = this.walk(root, respect).finally(() => {
+			if (this.walking.get(key) === walk) this.walking.delete(key)
+		})
 		this.walking.set(key, walk)
 		return walk
 	}
@@ -384,7 +364,7 @@ export class ProjectFiles {
 				paths.push(path)
 			}
 		}
-		return { paths, folders, truncated }
+		return { root, paths, folders, truncated }
 	}
 
 	// Serialize saves from all windows so two requests cannot both replace the same revision.

@@ -13525,6 +13525,7 @@ export function App({
 												api.projectFileIndex?.(id) ?? Promise.reject(new Error('no file list'))
 										: undefined
 								}
+								filesId={conversationFiles ? filesProjectId : undefined}
 								toolServers={plusServers}
 								variant={pal ? 'pal' : 'default'}
 								suggestion={pal ? undefined : conversation?.promptSuggestion}

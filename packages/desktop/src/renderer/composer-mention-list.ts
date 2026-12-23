@@ -27,7 +27,7 @@ export type MentionList =
 	| { kind: 'loading' }
 	| { kind: 'rows'; rows: MentionRow[]; note?: string }
 
-/** The empty query lists this many paths from the front of the index. */
+/** The empty query lists this many paths. */
 export const MENTION_EMPTY_LIMIT = 8
 
 const TRUNCATED_NOTE = 'Showing part of a large project; type more to narrow'
@@ -56,13 +56,35 @@ export function mentionPaths(files: readonly string[], folders: readonly string[
 }
 
 /**
+ * What stands before anything is typed: the nearest folders and files, half the rows each, and one
+ * kind takes the rows the other leaves empty.
+ */
+function firstPaths(paths: readonly string[]): FileHit[] {
+	const folders: string[] = []
+	const files: string[] = []
+	for (const path of paths) {
+		const kind = path.endsWith('/') ? folders : files
+		if (kind.length < MENTION_EMPTY_LIMIT) kind.push(path)
+		if (folders.length === MENTION_EMPTY_LIMIT && files.length === MENTION_EMPTY_LIMIT) break
+	}
+	const kept = folders.slice(
+		0,
+		Math.max(MENTION_EMPTY_LIMIT / 2, MENTION_EMPTY_LIMIT - files.length),
+	)
+	return [...kept, ...files.slice(0, MENTION_EMPTY_LIMIT - kept.length)].map((path) => ({
+		path,
+		segments: [{ text: path, match: false }],
+	}))
+}
+
+/**
  * What the "@" menu shows. A failed read opens nothing, because a menu that only says it failed
  * offers no action, and a query that matches nothing closes it as well.
  */
 export function mentionList(index: MentionIndex, query: string): MentionList {
 	if (index.state === 'failed') return { kind: 'closed' }
 	if (index.state === 'loading') return { kind: 'loading' }
-	const hits = searchFiles(index.index, query, query.trim() ? 50 : MENTION_EMPTY_LIMIT)
+	const hits = query.trim() ? searchFiles(index.index, query) : firstPaths(index.index.paths)
 	if (hits.length === 0) return { kind: 'closed' }
 	return {
 		kind: 'rows',

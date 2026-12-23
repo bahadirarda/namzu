@@ -1799,10 +1799,13 @@ export interface DesktopApi {
 	pasteTerminal?(): Promise<void>
 	/** One directory of a project, ignored paths hidden; `dir` '' is the root. */
 	listProjectDirectory?(projectId: string, dir: string): Promise<ProjectFileEntry[]>
-	/** Every file path for quick open, and every folder; `truncated` when a cap was hit. */
+	/**
+	 * Every file path for quick open, and every folder; `truncated` when a cap was hit. `root` is
+	 * the folder that was read, which the paths are relative to.
+	 */
 	projectFileIndex?(
 		projectId: string,
-	): Promise<{ paths: string[]; folders?: string[]; truncated: boolean }>
+	): Promise<{ root?: string; paths: string[]; folders?: string[]; truncated: boolean }>
 	/** A project file as text, image or a size/binary verdict. */
 	readProjectFile?(projectId: string, path: string): Promise<ProjectFileContent>
 	/** A document (pdf, docx, xlsx, pptx, csv) of the project as bytes, or a plain reason it is not shown. */
