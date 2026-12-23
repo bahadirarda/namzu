@@ -586,7 +586,7 @@ function mcpOAuthUnauthorized(): MCPHttpStatusError {
 	return new MCPHttpStatusError(
 		'MCP OAuth',
 		401,
-		'authorization required; run `namzu mcp login <server>`',
+		'authorization required; run `/mcp login <server>` in a conversation, or `namzu mcp login <server>`',
 		'',
 	)
 }

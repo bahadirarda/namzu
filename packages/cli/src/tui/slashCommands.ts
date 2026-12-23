@@ -96,6 +96,7 @@ import { type ConfigDebugSnapshot, renderConfigDebug } from '../config/debug.js'
 import type { HooksSwitch } from '../config/hook-layers.js'
 import type { HooksConfig } from '../config/schema.js'
 import type { SandboxSummary } from '../context/sandbox.js'
+import { mcpNeedsSignIn } from '../integrations/mcp/sign-in-need.js'
 import type { HookActivity } from '../integrations/plugins/hook-activity.js'
 import { PERMISSION_MODE_NAMES } from '../permissions/mode-names.js'
 import {
@@ -125,6 +126,12 @@ import type { SlashArgumentSpec } from './slash-argument-completion.js'
 import { KEYWORD_COMMANDS, type ParsedSlash, findSlashCommand, parseSlash } from './slash-parse.js'
 import { THEME_USAGE, parseThemeArgument } from './theme-command.js'
 import { THEME_NAMES, type ThemeSetting } from './theme-palettes.js'
+import {
+	type McpControlVerb,
+	mcpControlUsage,
+	mcpControlVerb,
+	toolServerNextStep,
+} from './tool-server-rows.js'
 
 /** One row in the interactive `/help` command palette. */
 export interface CommandPickerEntry {
@@ -145,6 +152,8 @@ export type SlashAction =
 	| { kind: 'command-picker'; commands: readonly CommandPickerEntry[] }
 	/** User-selected MCP prompts/resources, resolved asynchronously by the session host. */
 	| { kind: 'mcp-person'; args: readonly string[] }
+	/** `/mcp reconnect|login|enable|disable`: fix a tool server from here. */
+	| { kind: 'mcp-control'; verb: McpControlVerb; target?: string }
 	| { kind: 'peers'; args: readonly string[] }
 	/** `/team`: the teammates and the team's tasks, or stop one. */
 	| { kind: 'team'; args: readonly string[] }
@@ -512,6 +521,8 @@ export interface SlashContext {
 		readonly waiting?: readonly string[]
 		/** Configured servers the person turned off; this session started without them. */
 		readonly off?: readonly string[]
+		/** Plugin servers that lack a setting, with what is missing. */
+		readonly unconfigured?: readonly { readonly name: string; readonly reason: string }[]
 		/** Tool servers still being reached. */
 		readonly pending?: readonly string[]
 	} | null
@@ -1045,6 +1056,11 @@ const onOffList = { choices: [...onOff.choices, 'list'] } satisfies SlashArgumen
 const themeArguments = { choices: ['auto', ...THEME_NAMES] } satisfies SlashArgumentSpec
 const permissionEffects = { choices: ['allow', 'ask', 'deny'] } satisfies SlashArgumentSpec
 const mcpServerArguments: SlashArgumentSpec = { choices: ({ servers }) => servers ?? [] }
+/** Every server of the conversation, connected or not; `all` where it means something. */
+const mcpAnyServer: SlashArgumentSpec = { choices: ({ toolServers }) => toolServers ?? [] }
+const mcpAnyServerOrAll: SlashArgumentSpec = {
+	choices: ({ toolServers }) => ['all', ...(toolServers ?? [])],
+}
 const goalOptions = {
 	'--confirmed-by': { values: ['record', 'model'], equals: true },
 	'--token-budget': { values: [], equals: true },
@@ -2275,37 +2291,72 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 	{
 		name: 'mcp',
 		argumentSpec: {
-			choices: ['tools', 'details', 'prompts', 'prompt', 'resources', 'resource'],
+			choices: [
+				'tools',
+				'details',
+				'reconnect',
+				'login',
+				'enable',
+				'disable',
+				'prompts',
+				'prompt',
+				'resources',
+				'resource',
+			],
 			after: {
+				reconnect: mcpAnyServerOrAll,
+				login: mcpAnyServer,
+				enable: mcpAnyServerOrAll,
+				disable: mcpAnyServerOrAll,
 				prompts: mcpServerArguments,
 				prompt: mcpServerArguments,
 				resources: mcpServerArguments,
 				resource: mcpServerArguments,
 			},
 		},
+		// A model may look and may ask for content with your yes; it never starts, stops or signs in.
 		modelRun: byForm('run', (args) =>
-			['prompts', 'prompt', 'resources', 'resource'].includes(args[0] ?? '') ? 'confirm' : 'run',
+			mcpControlVerb(args[0])
+				? 'never'
+				: ['prompts', 'prompt', 'resources', 'resource'].includes(args[0] ?? '')
+					? 'confirm'
+					: 'run',
 		),
-		immediate: (args) => !['prompts', 'prompt', 'resources', 'resource'].includes(args[0] ?? ''),
+		// Switching and reconnecting change the tools a reply holds, so they wait for it to end.
+		immediate: (args) =>
+			!['reconnect', 'enable', 'disable', 'prompts', 'prompt', 'resources', 'resource'].includes(
+				args[0] ?? '',
+			),
 		help: {
 			usage: [
 				'/mcp [tools|details]',
+				'/mcp reconnect <server|all>',
+				'/mcp login <server>',
+				'/mcp enable|disable <server|all>',
 				'/mcp prompts [server]',
 				'/mcp prompt <server> <name> [argument=value ...]',
 				'/mcp resources [server]',
 				'/mcp resource <server> <uri>',
 			],
 		},
-		description: 'Show tool servers, choose a prompt or attach a resource.',
-		action: (ctx, args) =>
-			['prompts', 'prompt', 'resources', 'resource'].includes(args[0] ?? '')
+		description: 'Show and fix tool servers, choose a prompt or attach a resource.',
+		action: (ctx, args) => {
+			const verb = mcpControlVerb(args[0])
+			if (verb) {
+				const target = args.slice(1).join(' ').trim()
+				if (!target && verb !== 'login')
+					return { kind: 'message', role: 'system', content: mcpControlUsage(verb) }
+				return { kind: 'mcp-control', verb, ...(target ? { target } : {}) }
+			}
+			return ['prompts', 'prompt', 'resources', 'resource'].includes(args[0] ?? '')
 				? { kind: 'mcp-person', args }
 				: reportCommand(
 						'mcp',
 						args,
 						(details) => renderMcp(ctx.mcp(), details, ctx.columns),
 						'tools',
-					),
+					)
+		},
 	},
 	{
 		name: 'diff',
@@ -3462,7 +3513,9 @@ export function renderMcp(
 	const pending = mcp.pending ?? []
 	const waiting = mcp.waiting ?? []
 	const off = mcp.off ?? []
+	const unconfigured = mcp.unconfigured ?? []
 	if (
+		unconfigured.length === 0 &&
 		off.length === 0 &&
 		mcp.connected.length === 0 &&
 		mcp.failed.length === 0 &&
@@ -3473,7 +3526,12 @@ export function renderMcp(
 	}
 	const names = [...mcp.connected, ...mcp.failed]
 		.map((server) => server.name)
-		.concat(pending, waiting, off)
+		.concat(
+			pending,
+			waiting,
+			off,
+			unconfigured.map((server) => server.name),
+		)
 	const nameWidth =
 		columns === undefined
 			? 0
@@ -3496,6 +3554,7 @@ export function renderMcp(
 			...(pending.length > 0 ? [`${pending.length} connecting`] : []),
 			...(waiting.length > 0 ? [`${waiting.length} waiting for approval`] : []),
 			...(off.length > 0 ? [`${off.length} turned off`] : []),
+			...(unconfigured.length > 0 ? [`${unconfigured.length} not set up`] : []),
 		].join(', ')}.`,
 	]
 	for (const server of mcp.connected) {
@@ -3530,6 +3589,11 @@ export function renderMcp(
 	for (const name of pending) lines.push(row(name, 'connecting…'))
 	for (const name of waiting) lines.push(row(name, 'waiting for your approval'))
 	for (const name of off) lines.push(row(name, TURNED_OFF_WORDS))
+	for (const server of unconfigured) lines.push(row(server.name, `needs setup — ${server.reason}`))
+	// Under the rows, so the status column stays one column.
+	const asking = mcp.failed.filter((server) => mcpNeedsSignIn(server.reason))
+	for (const server of asking) lines.push(toolServerNextStep(server.name, server.reason))
+	if (mcp.failed.length > asking.length) lines.push('/mcp reconnect <server|all> tries again.')
 	if (!details && mcp.connected.length > 0) lines.push('/mcp tools to list available tools.')
 	return lines.join('\n')
 }

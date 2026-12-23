@@ -31,8 +31,9 @@ import { approvalFolderKey } from './project-approval.js'
 
 const FILE_VERSION = 1
 
-/** What the terminal says of a server that is off: it has no switch of its own. */
-export const TURNED_OFF_WORDS = 'turned off. Turn it on in the desktop app, under Plugins.'
+/** What the terminal says of a server that is off, and where its switch is. */
+export const TURNED_OFF_WORDS =
+	'turned off. Turn it on with /mcp enable, namzu mcp enable or in the desktop app under Plugins.'
 
 export type McpSwitchScope =
 	| { readonly origin: 'your-config'; readonly profile?: string }

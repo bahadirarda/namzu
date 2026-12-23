@@ -35,6 +35,8 @@ import { isTrusted } from '../trust/store.js'
 import { fingerprintMcpServer, isPluginRemoteApproved } from './project-approval.js'
 import type { McpServerRow, McpServerState } from './server-listing.js'
 import {
+	type ConnectedMcpServer,
+	type FailedMcpServer,
 	type McpConnection,
 	type McpServerSpec,
 	type McpStartOptions,
@@ -381,6 +383,18 @@ export interface PluginRemoteHost {
 	 */
 	sync(): void
 	retryFailed(name: string): Promise<void>
+	/** Closes one server that is running or has failed and starts it anew; waits for its answer. */
+	restart(name: string): Promise<void>
+	/** The running and failed servers as a conversation's own are listed, under the names shown. */
+	current(): {
+		readonly connected: readonly ConnectedMcpServer[]
+		readonly failed: readonly FailedMcpServer[]
+		readonly pending: readonly string[]
+		/** Servers of a plugin that is on which nothing starts until the person approves them. */
+		readonly waiting: readonly string[]
+		/** Servers of a plugin that is on which lack a setting, with what is missing. */
+		readonly unconfigured: readonly FailedMcpServer[]
+	}
 	/**
 	 * Between replies: closes the servers switched off, turned off with their plugin or uninstalled,
 	 * and starts the ones that may run and are not started. Returns the names of the ones closed for
@@ -480,8 +494,40 @@ export function createPluginRemoteHost(options: {
 			}
 		}
 	}
+	const current = () => {
+		// A plugin removed or an approval changed on disk since the last sync stops showing as live.
+		reconcile(true)
+		const connected: ConnectedMcpServer[] = []
+		const failed: FailedMcpServer[] = []
+		const pending: string[] = []
+		const waiting: string[] = []
+		const unconfigured: FailedMcpServer[] = []
+		for (const slot of slots) {
+			const state = slot.connection?.current()
+			const name = slot.server.runtimeName
+			if (state === undefined) {
+				if (!options.isOn(slot.server.pluginId) || switchedOff(slot)) continue
+				if (slot.server.needsSetup !== undefined)
+					unconfigured.push({ name, reason: clipOneLine(slot.server.needsSetup, 300) })
+				else if (!pluginServerApproved(options.home, slot.server)) waiting.push(name)
+				continue
+			}
+			for (const item of state.connected) connected.push({ ...item, name })
+			for (const item of state.failed) failed.push({ name, reason: item.reason })
+			if (state.pending.length > 0) pending.push(name)
+		}
+		return { connected, failed, pending, waiting, unconfigured }
+	}
 	return {
 		toolsets,
+		current,
+		async restart(name) {
+			const slot = slots.find(({ server }) => server.runtimeName === name)
+			if (!slot || !wanted(slot)) return
+			await stop(slot)
+			reconcile(false)
+			await slot.connection?.ready
+		},
 		servers: () => options.servers,
 		sync: () => reconcile(false),
 		applySwitches() {
@@ -510,18 +556,11 @@ export function createPluginRemoteHost(options: {
 		},
 		settled: () => Promise.all(slots.map((slot) => slot.connection?.ready)),
 		status() {
-			// A plugin removed or an approval changed on disk since the last sync stops showing as live.
-			reconcile(true)
-			const connected: string[] = []
-			const failed: { name: string; reason: string }[] = []
-			for (const slot of slots) {
-				const state = slot.connection?.current()
-				if (state === undefined) continue
-				if (state.connected.length > 0) connected.push(slot.server.runtimeName)
-				for (const item of state.failed)
-					failed.push({ name: slot.server.runtimeName, reason: item.reason })
+			const live = current()
+			return {
+				connected: live.connected.map((item) => item.name),
+				failed: [...live.failed],
 			}
-			return { connected, failed }
 		},
 		async close() {
 			closed = true

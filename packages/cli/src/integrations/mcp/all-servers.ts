@@ -69,6 +69,8 @@ export async function switchListedMcpServer(options: {
 	readonly on: boolean
 	/** The row shown was the person's own entry, not what this folder uses under the name. */
 	readonly own?: boolean
+	/** How this launch reads the settings: its profile's servers are found by it. */
+	readonly configOptions?: LoadConfigOptions
 }): Promise<void> {
 	const { cwd, name, origin, on } = options
 	const gone = () => new Error('That connector is no longer set up there. Look at the list again.')
@@ -90,6 +92,7 @@ export async function switchListedMcpServer(options: {
 	}
 	const listing = await listAllMcpServers({
 		cwd,
+		...(options.configOptions ? { configOptions: options.configOptions } : {}),
 		live: { connected: [], failed: [] },
 		plugins: pluginConfigFor(cwd),
 	})
@@ -113,7 +116,7 @@ export async function switchListedMcpServer(options: {
 	const scope =
 		row.state === 'waiting'
 			? undefined
-			: loadConfigWithProvenance({ cwd }).toolServers?.scopes[name]
+			: loadConfigWithProvenance({ ...options.configOptions, cwd }).toolServers?.scopes[name]
 	setMcpServerSwitch(home, scope ?? { origin: 'project-file', folder: cwd }, name, on)
 }
 

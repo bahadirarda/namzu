@@ -18,6 +18,7 @@ import {
 } from '../config/setting-cli.js'
 import { userConfigPath } from '../config/user-config.js'
 import { EXIT_FAIL, EXIT_USAGE } from '../exit-codes.js'
+import { shellWord } from '../integrations/shell-word.js'
 import type { FormatName } from '../output/formatter.js'
 import { CONFIG_ACTIONS } from './actions/small.js'
 import type { CommandDef } from './types.js'
@@ -112,11 +113,6 @@ function askYesNo(question: string): Promise<boolean> {
 			resolve(/^y(es)?$/i.test(answer.trim()))
 		})
 	})
-}
-
-/** A value that a shell would split or expand is single-quoted, so the hint can be pasted. */
-export function shellWord(text: string): string {
-	return /^[A-Za-z0-9._-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`
 }
 
 async function change(
@@ -235,3 +231,5 @@ export const configCommand: CommandDef = {
 		}
 	},
 }
+
+export { shellWord }

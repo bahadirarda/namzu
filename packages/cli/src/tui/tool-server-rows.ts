@@ -8,8 +8,28 @@
  */
 
 import type { ConnectedMcpServer, FailedMcpServer } from '../integrations/mcp/servers.js'
+import { mcpNeedsSignIn } from '../integrations/mcp/sign-in-need.js'
 import { plural } from './person-terms.js'
 import { terminalDisplayText } from './terminal-display.js'
+
+/** What `/mcp` does to a server, besides showing it. */
+const CONTROL_VERBS = ['reconnect', 'login', 'enable', 'disable'] as const
+export type McpControlVerb = (typeof CONTROL_VERBS)[number]
+
+export function mcpControlVerb(word: string | undefined): McpControlVerb | undefined {
+	return CONTROL_VERBS.find((verb) => verb === word)
+}
+
+export function mcpControlUsage(verb: McpControlVerb): string {
+	return `Usage: /mcp ${verb} ${verb === 'login' ? '<server>' : '<server|all>'}`
+}
+
+/** What to do about one failed server, in one sentence. */
+export function toolServerNextStep(name: string, reason: string): string {
+	return mcpNeedsSignIn(reason)
+		? `Sign in with /mcp login ${name}.`
+		: `/mcp reconnect ${name} tries again.`
+}
 
 /** The reason a server is unavailable, as one plain sentence. */
 export function plainToolServerReason(reason: string): string {
@@ -48,7 +68,7 @@ export function toolServerRow(
 	if (failed) {
 		return {
 			level: 'warning',
-			text: `Tool server ${label} is not available. ${plainToolServerReason(failed.reason)}`,
+			text: `Tool server ${label} is not available. ${mcpNeedsSignIn(failed.reason) ? '' : `${plainToolServerReason(failed.reason)} `}${toolServerNextStep(label, failed.reason)}`,
 		}
 	}
 	return undefined

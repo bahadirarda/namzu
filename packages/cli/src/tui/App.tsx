@@ -1094,6 +1094,7 @@ import { EXIT_HINT_MS } from './exit-hint.js'
 import { useExtensionIndicators } from './extension-indicators.js'
 import { GENERATE_IMAGE_TOOL } from './generated-image-rows.js'
 import { mergeGroupRows } from './group-rows.js'
+import { runMcpControl, toolServerStatus } from './mcp-control.js'
 import { type MentionSources, NO_MENTION_SOURCES, loadMentionSources } from './mention-sources.js'
 import {
 	type ExpandedMessage,
@@ -1211,7 +1212,7 @@ import {
 import { theme, tokenColor } from './theme.js'
 import { useTitleFrame } from './title-frame.js'
 import { type ToolRow, formatToolCall, interruptedCallHeads, toolEndRows } from './tool-end-rows.js'
-import { toolServerRows } from './tool-server-rows.js'
+import { type McpControlVerb, toolServerRows } from './tool-server-rows.js'
 import {
 	PAUSED_TURN_LINES,
 	describeTurnStop,
@@ -7293,14 +7294,52 @@ function AppBody({
 		[ctx.cwd, clipboard, pushMessage, stableExportSource],
 	)
 
+	/** The names `/mcp reconnect|enable|…` completes, as of the last time the servers were read. */
+	const toolServerNamesRef = useRef<readonly string[]>([])
+	/** Every tool server as it stands for `/mcp` and the plugin screen. */
+	const toolServerView = (owner: AgentSession) => {
+		const current = toolServerStatus(owner)
+		if (ctx.strictMcpConfig || ctx.palId) return current
+		try {
+			const held = new Set([...current.connected, ...current.failed].map((item) => item.name))
+			const profile = ctx.configDebug?.selectedProfile?.name
+			const { toolServers } = loadConfigWithProvenance({
+				cwd: ctx.cwd,
+				...(profile ? { profile } : {}),
+			})
+			// Only the command line's own servers stand over a project's waiting one of the name.
+			const waiting = pendingProjectMcpServers({ cwd: ctx.cwd }).pending.filter(
+				(name) =>
+					waitsForApproval(toolServers, name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name),
+			)
+			const off = [...(toolServers?.off ?? []), ...(owner.pluginServersOff?.() ?? [])].filter(
+				(name) => !held.has(name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name),
+			)
+			toolServerNamesRef.current = off
+			return { ...current, waiting: [...waiting, ...current.waiting], off }
+		} catch {
+			// The configuration loader reports unreadable project files.
+			return current
+		}
+	}
+	const toolServerNames = (): readonly string[] => {
+		if (!session) return []
+		const status = toolServerStatus(session)
+		return [
+			...new Set([
+				...Object.keys(session.toolServerDefinitions?.() ?? {}),
+				...[...status.connected, ...status.failed].map((server) => server.name),
+				...toolServerNamesRef.current,
+			]),
+		]
+	}
+
+	/** The sign-ins waiting on a browser, by server name. */
+	const toolServerSignInsRef = useRef(new Map<string, AbortController>())
+
 	/** Everything the plugin screen shows, read from the session and the folder as they are now. */
 	const pluginScreenInputs = (owner: AgentSession | null | undefined): ScreenInputs => ({
-		mcp: owner
-			? (owner.mcpStatus?.() ?? {
-					connected: owner.mcpConnected ?? [],
-					failed: owner.mcpFailed ?? [],
-				})
-			: null,
+		mcp: owner ? toolServerView(owner) : null,
 		...(ctxRef.current.mcpServers ? { mcpServers: ctxRef.current.mcpServers } : {}),
 		plugins: owner?.plugins?.list() ?? [],
 		pluginsNote: noPluginsReason(ctxRef.current.plugins),
@@ -7314,6 +7353,15 @@ function AppBody({
 
 	/** The one thing a key on the plugin screen can ask the session for: turn a plugin on or off, or remember its state. */
 	const runPluginEffect = (screen: PluginScreenState, effect: ScreenEffect): void => {
+		// A server's action is the command of the same name, so it waits and reports as typed.
+		if (effect.kind === 'mcp') {
+			setPluginScreen(null)
+			setChoicePicker(null)
+			handleSubmitRef.current?.(`/mcp ${effect.verb} ${effect.name}`, undefined, 'submit', {
+				source: 'keybinding',
+			})
+			return
+		}
 		const owner = session
 		if (!owner?.plugins) return
 		if (state !== 'idle' || permission) {
@@ -10208,13 +10256,15 @@ function AppBody({
 	 * Between replies only.
 	 */
 	const takeToolServerSwitches = useCallback(
-		(owner: AgentSession | null): void => {
+		(owner: AgentSession | null, quiet = false): void => {
 			const now = ctxRef.current
 			if (!owner?.applyToolServerSwitches) return
 			const current = currentToolServers(now)
 			// Settings that cannot be read just now leave the conversation as it is.
 			if (!current) return
 			const { closed, started } = owner.applyToolServerSwitches({ servers: current.servers })
+			// `/mcp` says its own outcome.
+			if (quiet) return
 			if (closed.length > 0) {
 				// A damaged list closes them too, and then nobody turned them off.
 				const { problem } = readMcpSwitches(resolveNamzuHome())
@@ -10310,31 +10360,7 @@ function AppBody({
 		mcp: () => {
 			if (!session) return null
 			if (stateRef.current === 'idle' && !abortRef.current) takeToolServerSwitches(session)
-			const current = session.mcpStatus?.() ?? {
-				connected: session.mcpConnected,
-				failed: session.mcpFailed,
-			}
-			if (ctx.strictMcpConfig || ctx.palId) return current
-			try {
-				const held = new Set([...current.connected, ...current.failed].map((item) => item.name))
-				const profile = ctx.configDebug?.selectedProfile?.name
-				const { toolServers } = loadConfigWithProvenance({
-					cwd: ctx.cwd,
-					...(profile ? { profile } : {}),
-				})
-				// Only the command line's own servers stand over a project's waiting one of the name.
-				const waiting = pendingProjectMcpServers({ cwd: ctx.cwd }).pending.filter(
-					(name) =>
-						waitsForApproval(toolServers, name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name),
-				)
-				const off = [...(toolServers?.off ?? []), ...(session.pluginServersOff?.() ?? [])].filter(
-					(name) => !held.has(name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name),
-				)
-				return { ...current, waiting, off }
-			} catch {
-				// The configuration loader reports unreadable project files.
-				return current
-			}
+			return toolServerView(session)
 		},
 		providerSummary: session?.providerSummary ?? null,
 		modelSummary: session?.modelSummary ?? null,
@@ -10946,6 +10972,42 @@ function AppBody({
 		},
 		[pushMessage, pushSystem, terminalLimits],
 	)
+
+	/** `/mcp reconnect|login|enable|disable`. */
+	const controlToolServers = (verb: McpControlVerb, target: string | undefined): void => {
+		if (!session) {
+			pushMessage('system', 'Tool servers can be changed once the conversation starts.')
+			return
+		}
+		const now = ctxRef.current
+		const profile = now.configDebug?.selectedProfile?.name
+		// A sign-in takes a while: what follows it works on the session that is open then.
+		const owner = () => previousSessionRef.current ?? session
+		void runMcpControl(
+			{
+				cwd: now.cwd,
+				...(now.configOptions || profile
+					? { configOptions: { ...now.configOptions, ...(profile ? { profile } : {}) } }
+					: {}),
+				launched: now.launchMcpServers ?? {},
+				strict: now.strictMcpConfig === true,
+				get session() {
+					return owner()
+				},
+				say: (text) => pushMessage('system', text, false, '⎿'),
+				applySettings: () => takeToolServerSwitches(owner(), true),
+				busy: () => stateRef.current !== 'idle' || abortRef.current !== null,
+				later: (line) => enqueueQueued({ kind: 'human', text: line, command: true }),
+				openBrowser: (url) => openInBrowser(url),
+				signIns: toolServerSignInsRef.current,
+				signal: appLifetime.signal,
+			},
+			verb,
+			target,
+		).catch((error: unknown) =>
+			pushSystem('error', explainFailure(error, 'The tool server command did not finish.')),
+		)
+	}
 
 	/** `/keybindings`: make the file if it is missing, open it, and read it again when the editor closes. */
 	const openKeybindingsInSession = useCallback(async () => {
@@ -19349,6 +19411,11 @@ function AppBody({
 							})
 						return
 					}
+					case 'mcp-control': {
+						pushMessage('system', dispatch.trim(), false, '›', undefined, tokenColor('accent.user'))
+						controlToolServers(slash.verb, slash.target)
+						return
+					}
 					case 'mcp-person': {
 						if (mcpCommandInFlightRef.current || state !== 'idle' || abortRef.current) {
 							pushMessage(
@@ -24339,6 +24406,7 @@ function AppBody({
 										railFocused={railFocus !== null}
 										userCommands={userCommands}
 										slashServers={session?.mcpConnected.map(({ name }) => name) ?? []}
+										toolServerNames={toolServerNames}
 										scheduleJobNames={() => scheduleRef.current?.jobNames() ?? []}
 										loadModelArguments={loadModelArguments}
 										builtins={listedCommands(hostCommands, slashCtx).map((command) => ({

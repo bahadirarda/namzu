@@ -2275,9 +2275,18 @@ export interface AgentSession {
 	readonly pluginsSettled?: () => Promise<unknown>
 	/** Start or close the plugin remote servers to match what is on and approved now. */
 	readonly syncPluginServers?: () => void
-	readonly retryPluginMcpServer?: (name: string) => Promise<void>
+	/** `fresh` also starts a running one anew: the person asked for it between replies. */
+	readonly retryPluginMcpServer?: (name: string, fresh?: boolean) => Promise<void>
+	/** The plugins' remote servers with their tools, which `mcpStatus` does not hold. */
+	readonly pluginMcpStatus?: () => {
+		readonly connected: readonly ConnectedMcpServer[]
+		readonly failed: readonly FailedMcpServer[]
+		readonly pending: readonly string[]
+		readonly waiting: readonly string[]
+		readonly unconfigured: readonly FailedMcpServer[]
+	}
 	/** Connect a tool server that failed when the session started, so its tools join the next turn. */
-	readonly retryMcpServer?: (name: string, spec: McpServerSpec) => Promise<void>
+	readonly retryMcpServer?: (name: string, spec: McpServerSpec, fresh?: boolean) => Promise<void>
 	/**
 	 * The skills tool servers offer, for the `/` menu: each as `server:skill`
 	 * with its description. Empty until a server that was opted in answers.
@@ -9418,10 +9427,21 @@ export async function createAgentSession(
 				started: [...started, ...(plugins?.restarted ?? [])],
 			}
 		},
-		retryMcpServer: async (name, spec) => {
+		retryMcpServer: async (name, spec, fresh) => {
 			// A try asked for another definition than the one held would start the old program again.
 			const held = heldToolServers.get(name)
 			if (held && !isDeepStrictEqual(held, spec)) return
+			// Closed and taken up again, so one that restarted behind an open connection is met anew.
+			if (fresh) {
+				const entries = mcp.removeServer?.(name)
+				if (entries) {
+					for (const entry of entries) {
+						const at = toolsets.indexOf(entry)
+						if (at >= 0) toolsets.splice(at, 1)
+					}
+					heldToolServers.delete(name)
+				}
+			}
 			let settled!: () => void
 			const done = new Promise<void>((resolve) => {
 				settled = resolve
@@ -9430,6 +9450,12 @@ export async function createAgentSession(
 				if (settledName === name) settled()
 			})
 			try {
+				if (fresh && !heldToolServers.has(name)) {
+					holdToolServer(name, spec)
+					remountToolsets()
+					if (mcp.current().pending.includes(name)) await done
+					return
+				}
 				// One that dropped after it started is connected again in place, tools and all.
 				if (await mcp.reconnect?.(name, spec)) return
 				const additions = mcp.retryServer?.(name, spec)
@@ -9446,7 +9472,9 @@ export async function createAgentSession(
 					pluginRemoteStatus: () => pluginRemote.status(),
 					pluginsSettled: pluginRemote.settled,
 					syncPluginServers: () => pluginRemote.sync(),
-					retryPluginMcpServer: (name: string) => pluginRemote.retryFailed(name),
+					retryPluginMcpServer: (name: string, fresh?: boolean) =>
+						fresh ? pluginRemote.restart(name) : pluginRemote.retryFailed(name),
+					pluginMcpStatus: () => pluginRemote.current(),
 				}
 			: {}),
 		mcpActions: (review) =>
