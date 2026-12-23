@@ -18655,9 +18655,8 @@ function AppBody({
 							return
 						}
 						const generation = conversationGenRef.current
-						void (async () => {
-							// After a restart nothing has opened the saved threads yet.
-							await session
+						const open = () =>
+							session
 								?.openThreads?.({
 									permissionMode: permissionModeRef.current,
 									currentPermissionMode: () => permissionModeRef.current,
@@ -18670,6 +18669,13 @@ function AppBody({
 									},
 								})
 								.catch(() => false)
+						// Stopping or holding a thread must not be preceded by starting it, so those act on
+						// the saved threads first and open them after.
+						const first = asked.kind === 'stop' || asked.kind === 'pause'
+						void (async () => {
+							// After a restart nothing has opened the saved threads yet.
+							if (first) session?.threadsWithoutConversation?.()
+							else await open()
 							const controller = threadsControllerFor(project.id)
 							if (!controller) {
 								pushMessage(
@@ -18685,6 +18691,7 @@ function AppBody({
 									? `${thread.name}: ${{ stop: 'stopped', pause: 'paused', resume: 'carrying on', restart: 'starting over' }[asked.kind]}.`
 									: answer.error,
 							)
+							if (first) await open()
 						})()
 						return
 					}

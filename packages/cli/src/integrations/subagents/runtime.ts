@@ -173,6 +173,7 @@ import {
 import { isLimitFailure } from '../threads/limits.js'
 import { linkedThreadSession } from '../threads/link.js'
 import type { OverviewSource, ProjectRef } from '../threads/overview.js'
+import { ownedElsewhere, thisRun } from '../threads/owner.js'
 import { normalizeThreadPaths } from '../threads/paths.js'
 import { PERSON_TYPED, STARTED_AFRESH, withReport } from '../threads/person.js'
 import { threadBrief } from '../threads/prompt.js'
@@ -2548,7 +2549,11 @@ export async function createSubagentRuntime(
 						// A thread remembers its conversation as soon as it has one, so it can be read again
 						// after the app is relaunched, even when it was cut off before it finished.
 						if (hooks.teammate && event.type === 'turn_started') {
-							threadScheduler?.linked(hooks.teammate.name, String(event.sessionId))
+							threadScheduler?.linked(
+								hooks.teammate.name,
+								String(event.sessionId),
+								hooks.teammate.lead,
+							)
 							if (hooks.thread) threadSessions.add(String(event.sessionId))
 						}
 						const message =
@@ -5377,11 +5382,27 @@ export async function createSubagentRuntime(
 		if (entry.sessionId !== undefined || !opts.savedAgents) return
 		try {
 			const parent = await resolveParent(turnId)
-			const { agents } = await opts.savedAgents(parent.sessionId).list()
+			// Its conversation is kept under the one that started it, which need not be this one.
+			const lead = (entry.lead as SessionId | undefined) ?? parent.sessionId
+			const { agents } = await opts.savedAgents(lead).list()
 			const had = linkedThreadSession(agents, entry)
 			if (had !== undefined) threadScheduler?.linked(entry.name, had)
 		} catch {
 			// What cannot be read is not linked; the thread then says it began again.
+		}
+	}
+
+	/**
+	 * Whether the thread's saved conversation is kept under another conversation that is still
+	 * there, which is the only place it can be continued from.
+	 */
+	const keptUnderAnother = async (entry: ThreadEntry): Promise<boolean> => {
+		if (entry.lead === undefined || entry.lead === leadSession || !opts.savedAgents) return false
+		try {
+			const { agents } = await opts.savedAgents(entry.lead as SessionId).list()
+			return agents.some((agent) => String(agent.sessionId) === entry.sessionId)
+		} catch {
+			return false
 		}
 	}
 
@@ -5430,6 +5451,13 @@ export async function createSubagentRuntime(
 						held: true,
 						error:
 							'Its earlier conversation is still held by another run of Namzu, so nothing was sent. Try again in a few minutes.',
+					}
+				// The person is sent to where it began; starting it over here stays their choice.
+				if (await keptUnderAnother(entry))
+					return {
+						ok: false,
+						held: true,
+						error: `Thread "${name}" was started in another conversation, so nothing was sent. To keep what it remembers, open that conversation and try there (in the terminal: /resume in a new Namzu window), or start the thread over here (/overview restart ${name}).`,
 					}
 			}
 		}
@@ -5483,6 +5511,9 @@ export async function createSubagentRuntime(
 					: false,
 			heldElsewhere: async (entry) =>
 				entry.sessionId !== undefined && (await heldByAnother(entry.sessionId as SessionId)),
+			self: () => thisRun(),
+			ownedElsewhere: (owner) => ownedElsewhere(owner),
+			canStart: () => leadContext !== undefined && teamRunner !== undefined,
 			isGit: gitFolder,
 			now: () => Date.now(),
 			setTimer: (run, ms) => {
@@ -5503,6 +5534,7 @@ export async function createSubagentRuntime(
 		// A turned-off setting stops the threads the next moment, whether or not a tool is called.
 		settingWatch = setInterval(() => {
 			void settingOff()
+			void threadScheduler?.tick()
 		}, 2_000)
 		settingWatch.unref?.()
 		return threadScheduler
@@ -5633,7 +5665,12 @@ export async function createSubagentRuntime(
 	): Promise<boolean> => {
 		const project = opts.overview?.enabled() ? opts.overview.of() : undefined
 		if (!project || !ensureThreads()) return false
-		if (leadContext === undefined)
+		// A conversation opened since takes over, unless a thread still runs under the earlier one.
+		const running = threadScheduler?.all().some((entry) => {
+			const member = memberState(entry.name)
+			return member !== undefined && member.state !== 'stopped'
+		})
+		if (leadContext === undefined || (leadSession !== String(from.sessionId) && !running))
 			await captureLead(
 				{
 					...from,
@@ -6151,6 +6188,7 @@ export async function createSubagentRuntime(
 		stopThreadNamed: (name) => {
 			const entry = threadScheduler?.get(name)
 			if (!entry || !threadScheduler || !isActive(entry.status)) return false
+			if (threadScheduler.inAnotherRun(name)) return false
 			void threadScheduler.stop(name, undefined)
 			return true
 		},

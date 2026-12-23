@@ -1,5 +1,6 @@
 import { THREAD_COPIES_KEPT, type ThreadCopy } from './copies.js'
 import { clockText, isLimitFailure, limitResetAt } from './limits.js'
+import { IN_ANOTHER_RUN, OWNER_REFRESH_MS, type ThreadOwner } from './owner.js'
 import { pathsOverlap } from './paths.js'
 import { HAD_FINISHED, PERSON_WRITES, WAS_CUT_OFF } from './person.js'
 
@@ -62,6 +63,10 @@ export interface ThreadEntry {
 	 * before `updatedAt` moves so the conversation can still be told apart from a later one.
 	 */
 	linkBy?: number
+	/** The conversation that started the thread's saved one: only there can it be continued. */
+	lead?: string
+	/** The run of Namzu that has the thread in hand, while it works or waits to start. */
+	owner?: ThreadOwner
 	/** The Git worktrees this thread was given, oldest first; a thread that started over has several. */
 	copies?: readonly ThreadCopy[]
 	/** True once its conversation was started: a thread held before that goes back in line, not straight to work. */
@@ -90,6 +95,8 @@ export type SchedulerDone<T = unknown> =
 export interface ThreadStorePort {
 	load(): readonly ThreadEntry[]
 	save(entries: readonly ThreadEntry[]): void
+	/** A record just loaded was taken as it stands, so it is not this run's change to write. */
+	seen?(entry: ThreadEntry): void
 }
 
 export interface ThreadStart {
@@ -111,6 +118,15 @@ export interface SchedulerPorts {
 	isLive(name: string): boolean
 	/** True while another live writer holds the thread's saved conversation. */
 	heldElsewhere?(entry: ThreadEntry): Promise<boolean>
+	/** Who this run is, written on the threads it takes in hand. */
+	self?(): ThreadOwner
+	/** True when the run named is another one that is still alive. */
+	ownedElsewhere?(owner: ThreadOwner): boolean
+	/**
+	 * False while there is no conversation to start a thread under: the queue then stays as it is,
+	 * so a thread can be paused or stopped before anything starts.
+	 */
+	canStart?(): boolean
 	/** True while a turn of the thread is starting or going. */
 	busy?(name: string): boolean
 	/** Hand text to a live thread; it wakes if it was idle. */
@@ -156,6 +172,9 @@ const HOLDING: ReadonlySet<ThreadStatus> = new Set([
 ])
 
 export const isActive = (status: ThreadStatus): boolean => ACTIVE.has(status)
+
+/** The states a run acts on by itself, so no other run may while it is alive. */
+const IN_HAND: ReadonlySet<ThreadStatus> = new Set(['queued', 'running', 'waiting-limit'])
 
 /**
  * How a teammate's task ended, as the scheduler reads it. A turn the app's closing cut short (the approval
@@ -234,16 +253,13 @@ export class ThreadScheduler {
 	/**
 	 * Read the saved records after a restart. A thread that was running or waiting for a limit has no
 	 * conversation any more: it comes back as interrupted and waits for a Resume. Nothing restarts by
-	 * itself. Threads that never started stay queued and start when their wait is over.
+	 * itself. Threads that never started stay queued and start when their wait is over. A thread
+	 * another live run has in hand is read as it is, and left to that run.
 	 */
 	reload(): readonly ThreadEntry[] {
 		const restored: ThreadEntry[] = []
 		const now = this.ports.now()
-		for (const saved of this.ports.store.load()) {
-			if (this.ports.projectId !== undefined && saved.projectId !== this.ports.projectId) continue
-			const entry: ThreadEntry = { ...saved, waitingOn: [...saved.waitingOn] }
-			if (entry.sessionId === undefined && entry.status !== 'queued')
-				entry.linkBy ??= saved.updatedAt
+		for (const saved of this.savedEntries()) {
 			// A limit the threads were waiting for still holds: nothing is started into it.
 			if (
 				saved.status === 'waiting-limit' ||
@@ -253,25 +269,126 @@ export class ThreadScheduler {
 				else if (saved.resumeAt > now)
 					this.limitUntil = Math.max(this.limitUntil ?? 0, saved.resumeAt)
 			}
-			if (
-				entry.status === 'running' ||
-				entry.status === 'waiting-limit' ||
-				(entry.status === 'queued' && entry.waitReason === 'overview')
-			) {
-				entry.status = 'interrupted'
-				entry.resumeAt = undefined
-				entry.waitReason = undefined
-				entry.waitingOn = []
-				entry.result = CUT_OFF_RESULT
-				entry.updatedAt = this.ports.now()
-				restored.push(entry)
-			}
+			const entry = this.adopted(saved)
+			if (entry.status !== saved.status) restored.push(entry)
 			this.entries.set(entry.name, entry)
 		}
 		if (restored.length > 0) this.persist()
 		if (this.limitUntil !== undefined) this.limitUnknown = false
 		this.armLimitTimer()
 		return restored
+	}
+
+	private savedEntries(): readonly ThreadEntry[] {
+		const { projectId } = this.ports
+		return this.ports.store
+			.load()
+			.filter((saved) => projectId === undefined || saved.projectId === projectId)
+	}
+
+	/** A saved record as this run takes it: what nobody has any more is cut off, and says so. */
+	private adopted(saved: ThreadEntry): ThreadEntry {
+		const entry: ThreadEntry = { ...saved, waitingOn: [...saved.waitingOn] }
+		if (this.foreign(entry)) return entry
+		// The run that had it is gone.
+		if (
+			entry.owner !== undefined &&
+			entry.owner.pid !== this.ports.self?.().pid &&
+			this.ports.ownedElsewhere?.(entry.owner) === false
+		)
+			entry.owner = undefined
+		if (entry.sessionId === undefined && entry.status !== 'queued') entry.linkBy ??= saved.updatedAt
+		if (
+			entry.status === 'running' ||
+			entry.status === 'waiting-limit' ||
+			(entry.status === 'queued' && entry.waitReason === 'overview')
+		) {
+			entry.status = 'interrupted'
+			entry.resumeAt = undefined
+			entry.waitReason = undefined
+			entry.waitingOn = []
+			entry.result = CUT_OFF_RESULT
+			entry.updatedAt = this.ports.now()
+		}
+		return entry
+	}
+
+	/** Another live run has this thread in hand. */
+	private foreign(entry: ThreadEntry): boolean {
+		return (
+			IN_HAND.has(entry.status) &&
+			entry.owner !== undefined &&
+			this.ports.ownedElsewhere?.(entry.owner) === true
+		)
+	}
+
+	private claim(entry: ThreadEntry): void {
+		const me = this.ports.self?.()
+		if (me) entry.owner = me
+	}
+
+	/**
+	 * Take from the saved records what other runs did since this one read them. True when a thread
+	 * changed state.
+	 */
+	private sync(): boolean {
+		if (!this.ports.self) return false
+		const me = this.ports.self().pid
+		let saved: readonly ThreadEntry[]
+		try {
+			saved = this.savedEntries()
+		} catch {
+			return false
+		}
+		let changed = false
+		for (const row of saved) {
+			const held = this.entries.get(row.name)
+			if (!held || this.ports.isLive(row.name)) continue
+			const theirs = held.owner !== undefined && held.owner.pid !== me
+			if (!theirs && row.updatedAt <= held.updatedAt) continue
+			this.ports.store.seen?.(row)
+			const entry = this.adopted(row)
+			// A hold that ended is news too: a queued thread it covered may start now.
+			changed ||= entry.status !== held.status || (theirs && entry.owner === undefined)
+			this.entries.set(entry.name, entry)
+		}
+		return changed
+	}
+
+	/**
+	 * Called every little while: say again that this run has its threads, and notice what became of
+	 * the ones another run has, so a thread that waits for one of those is not left waiting.
+	 */
+	tick(): Promise<void> {
+		if (!this.ports.self) return Promise.resolve()
+		const me = this.ports.self()
+		// After a sleep every hold looks old until its run has said it again.
+		const slept = this.lastTick !== undefined && me.seenAt - this.lastTick > OWNER_REFRESH_MS
+		this.lastTick = me.seenAt
+		let said = false
+		let others = false
+		for (const entry of this.entries.values()) {
+			if (!entry.owner) continue
+			if (entry.owner.pid !== me.pid) others ||= IN_HAND.has(entry.status)
+			else if (IN_HAND.has(entry.status) && me.seenAt - entry.owner.seenAt >= OWNER_REFRESH_MS) {
+				entry.owner = me
+				said = true
+			}
+		}
+		if (said) this.persist()
+		if (slept || !others || this.closed) return Promise.resolve()
+		return this.serial(async () => {
+			if (this.sync()) await this.pump()
+		})
+	}
+
+	private lastTick: number | undefined
+
+	/** Whether another live run has this thread, so nothing said about it here would reach it. */
+	inAnotherRun(name: string): boolean {
+		this.sync()
+		const entry = this.entries.get(name)
+		return entry !== undefined && this.foreign(entry)
 	}
 
 	get(name: string): ThreadEntry | undefined {
@@ -318,6 +435,7 @@ export class ThreadScheduler {
 		if (!this.mayWake(name)) return { ok: false as const, error: `Thread "${name}" is held.` }
 		const before = entry.updatedAt
 		entry.status = 'running'
+		this.claim(entry)
 		this.touch(entry)
 		this.persist()
 		return {
@@ -354,7 +472,8 @@ export class ThreadScheduler {
 
 	private persist(): void {
 		try {
-			this.ports.store.save(this.all())
+			// Another run's threads are its own to write.
+			this.ports.store.save(this.all().filter((entry) => !this.foreign(entry)))
 		} catch {
 			// A record that cannot be written must not stop the work; the next change tries again.
 		}
@@ -407,6 +526,7 @@ export class ThreadScheduler {
 				usage: { tokens: 0, costUsd: 0, turns: 0 },
 				updatedAt: now,
 			}
+			this.claim(entry)
 			this.entries.set(entry.name, entry)
 			this.persist()
 			await this.pump()
@@ -427,10 +547,11 @@ export class ThreadScheduler {
 	/** Start whatever can start. Called after every change; safe to call again. */
 	private async pump(): Promise<void> {
 		if (this.closed) return
+		this.sync()
 		const now = this.ports.now()
 		if (this.limitUntil !== undefined && this.limitUntil <= now) this.limitUntil = undefined
 		for (const entry of this.all()) {
-			if (entry.status !== 'queued') continue
+			if (entry.status !== 'queued' || this.foreign(entry)) continue
 			// It waits for an Overview turn to start under, not for anything the pump decides.
 			if (entry.waitReason === 'overview') continue
 			// An input that failed or was stopped can never finish: the thread ends with the reason.
@@ -476,6 +597,11 @@ export class ThreadScheduler {
 				if (this.limitUntil !== undefined) entry.resumeAt = this.limitUntil
 				continue
 			}
+			if (this.ports.canStart?.() === false) {
+				entry.waitingOn = []
+				entry.waitReason = undefined
+				continue
+			}
 			await this.launch(entry, { worktree, resume: false })
 		}
 		this.persist()
@@ -513,6 +639,7 @@ export class ThreadScheduler {
 		entry.waitingOn = []
 		entry.waitReason = undefined
 		entry.resumeAt = undefined
+		this.claim(entry)
 		this.touch(entry)
 		this.persist()
 		let started: SchedulerDone
@@ -642,6 +769,7 @@ export class ThreadScheduler {
 		let next: number | undefined
 		for (const entry of this.entries.values())
 			if (
+				!this.foreign(entry) &&
 				(entry.status === 'waiting-limit' ||
 					(entry.status === 'queued' && entry.waitReason === 'limit')) &&
 				entry.resumeAt !== undefined
@@ -664,10 +792,12 @@ export class ThreadScheduler {
 			this.limitUntil = undefined
 			this.limitUnknown = false
 			this.told.delete('limit')
+			this.sync()
 			const now = this.ports.now()
 			let any = false
 			for (const entry of this.all()) {
 				if (
+					this.foreign(entry) ||
 					entry.status !== 'waiting-limit' ||
 					entry.resumeAt === undefined ||
 					entry.resumeAt > now
@@ -691,6 +821,12 @@ export class ThreadScheduler {
 	 * this record would begin the work a second time, or call it stopped while it goes on there.
 	 */
 	private async workedElsewhere(entry: ThreadEntry): Promise<SchedulerDone | undefined> {
+		if (this.foreign(entry))
+			return {
+				ok: false,
+				held: true,
+				error: `Thread "${entry.name}" belongs to another Namzu still open in this folder (process ${entry.owner?.pid}), so nothing was changed. Do this there, or close that one first.`,
+			}
 		if (this.ports.isLive(entry.name) || (this.expectedCancels.get(entry.name) ?? 0) > 0)
 			return undefined
 		if (!(await this.ports.heldElsewhere?.(entry))) return undefined
@@ -712,6 +848,7 @@ export class ThreadScheduler {
 		entry.resumeAt = undefined
 		entry.waitReason = undefined
 		entry.waitingOn = []
+		this.claim(entry)
 		this.touch(entry)
 		this.persist()
 		if (this.ports.isLive(entry.name)) {
@@ -744,6 +881,7 @@ export class ThreadScheduler {
 	 */
 	message(name: string, text: string): Promise<SchedulerDone> {
 		return this.serial(async () => {
+			this.sync()
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
 			const away = await this.workedElsewhere(entry)
@@ -810,6 +948,7 @@ export class ThreadScheduler {
 			if (entry.status === 'running') return { ok: true as const, restore: () => {} }
 			const before = { status: entry.status, updatedAt: entry.updatedAt }
 			entry.status = 'running'
+			this.claim(entry)
 			this.touch(entry)
 			this.persist()
 			return {
@@ -830,6 +969,7 @@ export class ThreadScheduler {
 	 */
 	personMessage(name: string, text: string): Promise<SchedulerDone> {
 		return this.serial(async () => {
+			this.sync()
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: 'This thread is no longer listed.' }
 			const refusal = this.personRefusal(entry)
@@ -869,6 +1009,7 @@ export class ThreadScheduler {
 	/** Continue a thread that was paused, interrupted or stopped on a limit. */
 	resume(name: string): Promise<SchedulerDone> {
 		return this.serial(async () => {
+			this.sync()
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
 			const away = await this.workedElsewhere(entry)
@@ -896,6 +1037,7 @@ export class ThreadScheduler {
 				entry.status = 'queued'
 				entry.waitReason = undefined
 				entry.waitingOn = []
+				this.claim(entry)
 				this.touch(entry)
 				this.persist()
 				await this.pump()
@@ -919,6 +1061,7 @@ export class ThreadScheduler {
 	/** Hold a thread: its turn is cut short and it does nothing until Resume. */
 	pause(name: string): Promise<SchedulerDone> {
 		return this.serial(async () => {
+			this.sync()
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
 			const away = await this.workedElsewhere(entry)
@@ -954,11 +1097,13 @@ export class ThreadScheduler {
 			if (entry.status === 'running' && this.cut(entry.name)) cut.add(entry.name)
 		return this.serial(async () => {
 			const paused: string[] = []
+			this.sync()
 			for (const entry of this.all()) {
 				if (
-					entry.status !== 'running' &&
-					entry.status !== 'queued' &&
-					entry.status !== 'waiting-limit'
+					this.foreign(entry) ||
+					(entry.status !== 'running' &&
+						entry.status !== 'queued' &&
+						entry.status !== 'waiting-limit')
 				)
 					continue
 				const wasRunning = entry.status === 'running'
@@ -983,6 +1128,7 @@ export class ThreadScheduler {
 	/** Start a thread over from its brief; what it already changed stays as it is. */
 	restart(name: string): Promise<SchedulerDone> {
 		return this.serial(async () => {
+			this.sync()
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
 			const away = await this.workedElsewhere(entry)
@@ -1011,6 +1157,7 @@ export class ThreadScheduler {
 	/** Stop a thread for good. Anything that waits for it never starts. */
 	stop(name: string, reason: string | undefined): Promise<SchedulerDone> {
 		return this.serial(async () => {
+			this.sync()
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
 			const away = await this.workedElsewhere(entry)
@@ -1038,8 +1185,9 @@ export class ThreadScheduler {
 	stopAll(reason: string, sentence: string): Promise<readonly string[]> {
 		return this.serial(async () => {
 			const stopped: string[] = []
+			this.sync()
 			for (const entry of this.all()) {
-				if (!ACTIVE.has(entry.status)) continue
+				if (!ACTIVE.has(entry.status) || this.foreign(entry)) continue
 				this.stopEntry(entry, reason)
 				stopped.push(entry.name)
 			}
@@ -1053,10 +1201,12 @@ export class ThreadScheduler {
 	}
 
 	/** Remember the conversation a thread works in, so its transcript can be read after a relaunch. */
-	linked(name: string, sessionId: string): void {
+	linked(name: string, sessionId: string, lead?: string): void {
 		const entry = this.entries.get(name)
-		if (!entry || entry.sessionId === sessionId) return
+		if (!entry || (entry.sessionId === sessionId && (lead === undefined || entry.lead === lead)))
+			return
 		entry.sessionId = sessionId
+		if (lead !== undefined) entry.lead = lead
 		this.persist()
 	}
 
@@ -1083,6 +1233,7 @@ export class ThreadScheduler {
 
 	/** The wait of a queued or limited thread, in words a row can carry. */
 	describe(entry: ThreadEntry): string | undefined {
+		if (this.foreign(entry)) return IN_ANOTHER_RUN
 		if (entry.status === 'queued') {
 			if (entry.waitReason === 'files')
 				return `Waiting for ${waitingWords(entry.waitingOn)}: the same files`
@@ -1092,6 +1243,7 @@ export class ThreadScheduler {
 				return entry.resumeAt !== undefined && this.autoContinues()
 					? `Waiting for the limit, continues at ${clockText(entry.resumeAt)}`
 					: 'Stopped on a usage limit. Continue starts it'
+			if (entry.waitReason === undefined && entry.waitingOn.length === 0) return 'Waiting to start'
 			return `Waiting for ${waitingWords(entry.waitingOn)} to finish`
 		}
 		if (entry.status === 'waiting-limit')
@@ -1107,5 +1259,14 @@ export class ThreadScheduler {
 		this.closed = true
 		if (this.limitTimer !== undefined) this.ports.clearTimer(this.limitTimer)
 		this.limitTimer = undefined
+		// Another run of Namzu need not wait for this one's hold to lapse.
+		const me = this.ports.self?.().pid
+		let released = false
+		for (const entry of this.entries.values())
+			if (entry.owner !== undefined && entry.owner.pid === me) {
+				entry.owner = undefined
+				released = true
+			}
+		if (released) this.persist()
 	}
 }

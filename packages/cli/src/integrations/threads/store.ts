@@ -4,6 +4,7 @@ import { isEntityId, resolveNamzuHome, slugForCwd } from '@namzu/sdk'
 import { withFileLock } from '../../terminal-setup/state.js'
 import { atomicWrite } from '../extensions/store.js'
 import { THREAD_COPIES_KEPT, type ThreadCopy, readThreadCopy } from './copies.js'
+import type { ThreadOwner } from './owner.js'
 import type { ThreadEntry, ThreadStatus, ThreadStorePort } from './scheduler.js'
 
 /**
@@ -36,6 +37,16 @@ const names = (value: unknown): string[] =>
 		? value.filter((item): item is string => typeof item === 'string' && item.length <= 200)
 		: []
 
+function readOwner(raw: unknown): ThreadOwner | undefined {
+	const row = raw as { pid?: unknown; seenAt?: unknown } | null | undefined
+	return typeof row?.pid === 'number' &&
+		Number.isSafeInteger(row.pid) &&
+		row.pid > 0 &&
+		typeof row.seenAt === 'number'
+		? { pid: row.pid, seenAt: row.seenAt }
+		: undefined
+}
+
 /** One record as read from disk, or undefined when it is not one: a damaged record never crashes a start. */
 export function readThreadEntry(raw: unknown): ThreadEntry | undefined {
 	if (typeof raw !== 'object' || raw === null) return undefined
@@ -56,6 +67,8 @@ export function readThreadEntry(raw: unknown): ThreadEntry | undefined {
 	const result = text(row.result, 100_000)
 	// A damaged value is dropped: the transcript is then found by the saved match, never by a guess.
 	const sessionId = isEntityId(row.sessionId, 'session') ? (row.sessionId as string) : undefined
+	const lead = isEntityId(row.lead, 'session') ? (row.lead as string) : undefined
+	const owner = readOwner(row.owner)
 	return {
 		name,
 		title,
@@ -71,6 +84,8 @@ export function readThreadEntry(raw: unknown): ThreadEntry | undefined {
 		...(text(row.helperKey, 500) ? { helperKey: text(row.helperKey, 500) as string } : {}),
 		...(sessionId ? { sessionId } : {}),
 		...(typeof row.linkBy === 'number' ? { linkBy: row.linkBy } : {}),
+		...(lead ? { lead } : {}),
+		...(owner ? { owner } : {}),
 		...(copies.length > 0 ? { copies } : {}),
 		...(row.launched === true ? { launched: true } : {}),
 		status: row.status as ThreadStatus,
@@ -126,6 +141,7 @@ function joinRows(own: Row, shared: Row): Row {
 			? { sessionId: older.sessionId }
 			: {}),
 		...(newer.linkBy === undefined && older.linkBy !== undefined ? { linkBy: older.linkBy } : {}),
+		...(newer.lead === undefined && older.lead !== undefined ? { lead: older.lead } : {}),
 		...(copies.length > 0 ? { copies } : {}),
 	}
 }
@@ -180,6 +196,9 @@ export function fileThreadStore(
 				if (!known.has(keyOf(entry))) known.set(keyOf(entry), JSON.stringify(entry))
 			}
 			return entries
+		},
+		seen(entry) {
+			known.set(keyOf(entry), JSON.stringify(entry))
 		},
 		save(entries) {
 			mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
