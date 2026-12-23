@@ -2,4 +2,4 @@
 "@namzu/desktop": patch
 ---
 
-On macOS, New conversation and Search now have separate rows when the sidebar is collapsed.
+If you build the app for macOS yourself: New conversation and Search now have separate rows when the sidebar is collapsed.

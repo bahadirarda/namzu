@@ -1,10 +1,13 @@
 ---
 '@namzu/cli': major
+'@namzu/desktop': patch
 ---
 
-A sign-in you make in Namzu is now the one Namzu uses.
+**What breaks:** a sign-in you made in Namzu is now the one Namzu uses, so if you also have one in Claude Code or Codex, the account in use can change when you upgrade. Before, the Claude or ChatGPT/Codex sign-in borrowed from Claude Code (file or macOS Keychain) or from Codex came first.
 
-**Changed default.** Before, a Claude or ChatGPT/Codex sign-in borrowed from Claude Code (file or macOS Keychain) or from Codex came first, and the one made in Namzu was used only when there was nothing to borrow. Now the sign-in stored by Namzu comes first, in the terminal and in Desktop, which share this rule. Two exceptions keep the borrowed one first: a stored sign-in that has ended and cannot be renewed (including one whose renewal the service has refused; that shows once, and the next start uses the other sign-in), and Namzu Desktop's sign-in read from a WSL terminal. If you have an old Namzu sign-in and want the other program's account, run `/logout claude` or `/logout codex` (or `namzu auth logout claude|codex`). A refused Namzu sign-in no longer moves to another Claude Code session by itself; sign in again, or log out.
+**To keep the borrowed account:** run `/logout claude` or `/logout codex` (or `namzu auth logout claude|codex`), which removes Namzu's own sign-in.
+
+The terminal and Desktop share this rule. Two exceptions keep the borrowed sign-in first: a Namzu sign-in that has ended and cannot be renewed (including one whose renewal the service has refused; that shows once, and the next start uses the other sign-in), and Namzu Desktop's sign-in read from a WSL terminal. A refused Namzu sign-in no longer moves to another Claude Code session by itself; sign in again, or log out. An older Namzu sharing the same home still takes the borrowed sign-in first.
 
 Also:
 

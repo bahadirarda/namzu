@@ -644,7 +644,9 @@ jobs:
 
       # The page people open to download the app must describe the version it carries. The previous
       # installer is read now, before this one is uploaded; the notes are built before anything is
-      # uploaded too, so a version missing from CHANGELOG.md stops the job with the feed untouched.
+      # uploaded too, so notes that cannot be made (a version missing from CHANGELOG.md, no entry that
+      # fits) stop the job with the feed untouched. The script itself keeps them under the length
+      # GitHub accepts for a release, so the release cannot be refused for it after the upload.
       - name: Find the previous installer on the feed
         run: |
           previous="$(gh release view "$FEED_TAG" --json assets --jq '.assets[].name' \

@@ -1,10 +1,13 @@
 ---
-'@namzu/sdk': minor
+'@namzu/sdk': major
 ---
 
-A schedule can be `manual` (`ScheduleManualSpec`): the job runs only when
-someone asks for it, and the time engine never finds an occurrence for it. In
-the `schedule` tool `when` is now optional on create; leaving it out, or
-`"manual"`, makes such a job. A host that switches over `ScheduleSpec` should
-handle the new kind in its `default` branch. `parseScheduleSpec` does not read
-the word `manual`.
+**What breaks:** the exported `ScheduleSpec` union has a new member, `manual`
+(`ScheduleManualSpec`), so a host that switches over every kind needs a case for
+it. And the `schedule` tool no longer refuses a create without `when`: leaving it
+out, or `"manual"`, asks your host for a job that runs only when someone asks for
+it. A host that wants every job to have a time refuses a draft whose `when` is
+`"manual"` in `ScheduleToolHost.preview`.
+
+The time engine never finds an occurrence for a manual job. `parseScheduleSpec`
+does not read the word `manual`.

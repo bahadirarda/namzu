@@ -1,5 +1,7 @@
 ---
 '@namzu/sdk': minor
+'@namzu/cli': minor
+'@namzu/desktop': patch
 ---
 
 A turn can take the place of the last user message. `QueryParams.replaceFrom`
@@ -18,3 +20,5 @@ earlier releases still read it. Also exported: `EDIT_COMPACTION_STRATEGY`,
 types
 `ReplacedUserMessage` and `AcpPromptReplaces`. Nothing changes for a caller
 that does not pass them.
+
+`ReplacedUserMessage.readThrough` (optional) also refuses the replacement when a turn or a shortening was written after the message was chosen. In Desktop, a very long message comes back whole when edited after a restart, or Edit says why it cannot, and sending an edited document never writes over a saved copy that was changed since.
