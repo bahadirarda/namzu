@@ -2479,6 +2479,7 @@ export class Operator {
 	async startProviderSignIn(
 		provider: unknown,
 		open: (url: string, attemptId: string) => Promise<void>,
+		options: { way?: unknown; onReturn?: () => void } = {},
 	) {
 		if (typeof provider !== 'string' || !provider.trim() || provider.length > 100)
 			throw new ExpectedHostAnswer('Choose a provider.')
@@ -2488,9 +2489,12 @@ export class Operator {
 		return this.signInAttempts.start(
 			provider.trim(),
 			{
-				start: async (providerId) => {
+				start: async (providerId, way) => {
 					try {
-						return await client.request('namzu/providers/signin/start', { providerId })
+						return await client.request('namzu/providers/signin/start', {
+							providerId,
+							...(way ? { way } : {}),
+						})
 					} catch {
 						throw new ExpectedHostAnswer('Could not start sign-in. Try again.')
 					}
@@ -2501,13 +2505,20 @@ export class Operator {
 				complete: (attemptId, code) =>
 					client.request('namzu/providers/signin/complete', { attemptId, code }),
 				refresh: async () => {
-					await client.request('namzu/providers/refresh')
-					await this.providersChanged(client)
+					// An engine is told that someone signed in: an open conversation may hold the
+					// account before, and is built again at its next message.
+					const signedIn = { signedIn: true }
+					await client.request('namzu/providers/refresh', signedIn)
+					await this.providersChanged(client, signedIn)
 				},
 				// The Microsoft sign-in lives in a window of Namzu's own; with no window there is no sign-in.
 				...(provider.trim() === 'm365copilot' ? { browserRequired: true } : {}),
 			},
 			open,
+			{
+				...(options.way === 'code' ? { way: 'code' as const } : {}),
+				...(options.onReturn ? { onReturn: options.onReturn } : {}),
+			},
 		)
 	}
 	/** Remove Namzu's own sign-in for a provider that has one to remove, then list the rows again. */
@@ -3432,7 +3443,10 @@ export class Operator {
 		return 'unchecked'
 	}
 	/** Every open project host and every window must see the new set of providers. */
-	private async providersChanged(registry: RuntimeClient): Promise<ProviderConnectionView[]> {
+	private async providersChanged(
+		registry: RuntimeClient,
+		change: { signedIn?: boolean } = {},
+	): Promise<ProviderConnectionView[]> {
 		const clients = new Set<RuntimeClient>()
 		for (const project of this.projects.values()) {
 			project.providers = undefined
@@ -3442,7 +3456,7 @@ export class Operator {
 		for (const session of this.conversations.values()) session.providers = undefined
 		clients.delete(registry)
 		await Promise.allSettled(
-			[...clients].map((client) => client.request('namzu/providers/refresh', {}, 10_000)),
+			[...clients].map((client) => client.request('namzu/providers/refresh', change, 10_000)),
 		)
 		this.emit({ kind: 'providers-changed' })
 		return this.readProviderRows(registry)

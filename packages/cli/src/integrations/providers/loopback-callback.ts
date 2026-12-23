@@ -45,7 +45,12 @@ export interface LoopbackCallbackOptions {
 	readonly cancelPath?: string
 	readonly signal: AbortSignal
 	readonly timeoutMs?: number
+	/** Where the page in the browser sends the person; the terminal unless the app says otherwise. */
+	readonly returnTo?: SignInSurface
 }
+
+/** The surface that started a browser sign-in and is waiting for it. */
+export type SignInSurface = 'terminal' | 'app'
 
 /** A login over SSH: a browser on the person's machine cannot reach a listener here. */
 export function isRemoteShell(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -87,6 +92,7 @@ export async function listenForCallback(
 	options: LoopbackCallbackOptions,
 ): Promise<LoopbackCallback | null> {
 	options.signal.throwIfAborted()
+	const home = options.returnTo === 'app' ? 'Namzu' : 'the terminal'
 	let settle: (answer: CallbackAnswer) => void = () => {}
 	const answer = new Promise<CallbackAnswer>((resolve) => {
 		settle = resolve
@@ -154,7 +160,7 @@ export async function listenForCallback(
 							: `The sign-in page reported a problem (${cause}). Nothing was stored.`,
 				},
 				response,
-				'The sign-in did not complete. Return to the terminal.',
+				`The sign-in did not complete. Return to ${home}.`,
 			)
 			return
 		}
@@ -166,7 +172,7 @@ export async function listenForCallback(
 		finish(
 			{ kind: 'code', code: codes[0] },
 			response,
-			'Namzu received the sign-in. Return to the terminal.',
+			`Namzu received the sign-in. Return to ${home}.`,
 		)
 	}
 

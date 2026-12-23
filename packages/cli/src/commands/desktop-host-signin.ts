@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { SIGN_IN_WAIT_MS } from '../integrations/providers/loopback-callback.js'
 import { SignInNotStartedError } from '../integrations/providers/store-failure.js'
-import { type ProviderSignInFlow, providerSignInDrivers, providerSignOutDrivers } from './login.js'
+import {
+	type ProviderSignInFlow,
+	type ProviderSignInWay,
+	providerSignInDrivers,
+	providerSignOutDrivers,
+} from './login.js'
 
 /**
  * Named at `initialize` by a Desktop that owns the Microsoft sign-in window (Desktop 0.8.94 and
@@ -9,6 +15,12 @@ import { type ProviderSignInFlow, providerSignInDrivers, providerSignOutDrivers 
  * would open the system browser and could not finish.
  */
 export const MICROSOFT_SIGN_IN_CAPABILITY = 'namzu/microsoft-sign-in'
+
+/**
+ * Named at `initialize` by a Desktop that shows a sign-in which returns from the browser by itself.
+ * An app that did not name it gets the code flows it knows.
+ */
+export const BROWSER_SIGN_IN_CAPABILITY = 'namzu/browser-sign-in'
 
 /** The providers whose sign-in needs an app capability, and the capability each needs. */
 export const PROVIDER_SIGN_IN_CAPABILITIES: Readonly<Record<string, string>> = {
@@ -20,7 +32,9 @@ export const UPDATE_DESKTOP_FOR_M365 =
 	'Update Namzu Desktop to sign in to Microsoft 365 Copilot. Until then, start a Microsoft 365 proxy on this computer or run namzu auth login m365 in a terminal.'
 
 type Status =
-	| { state: 'pending' | 'connected' }
+	// `finishing`: the browser has come back and the code is being exchanged.
+	| { state: 'pending'; finishing?: true }
+	| { state: 'connected' }
 	| { state: 'expired' | 'cancelled' | 'failed'; reason: string }
 
 interface Attempt {
@@ -62,7 +76,7 @@ function fields(params: Record<string, unknown>, ...keys: string[]): string[] {
 
 export function createProviderSignInMethods(
 	drivers: Readonly<
-		Record<string, (signal: AbortSignal) => Promise<ProviderSignInFlow>>
+		Record<string, (signal: AbortSignal, way: ProviderSignInWay) => Promise<ProviderSignInFlow>>
 	> = providerSignInDrivers,
 	signOuts: Readonly<Record<string, () => void>> = providerSignOutDrivers,
 	/** Whether the connected app named a capability at `initialize`; absent means it named none. */
@@ -124,7 +138,11 @@ export function createProviderSignInMethods(
 			return Object.keys(drivers).filter(usable)
 		},
 		'namzu/providers/signin/start': async (params: Record<string, unknown>) => {
-			const [provider] = fields(params, 'providerId')
+			// `way: 'code'` is the person asking for the code instead of the browser's return.
+			const code = params && typeof params === 'object' && Object.hasOwn(params, 'way')
+			const [provider, way] = fields(params, 'providerId', ...(code ? ['way'] : []))
+			if (code && way !== 'code')
+				throw new SignInError('invalid-signin-params', 'Invalid sign-in request.')
 			const driver = provider && Object.hasOwn(drivers, provider) ? drivers[provider] : undefined
 			if (!provider || !driver || !usable(provider))
 				throw new SignInError(
@@ -148,7 +166,9 @@ export function createProviderSignInMethods(
 			attempt.timer = setTimeout(() => expire(attempt), lifetime).unref()
 			let flow: ProviderSignInFlow
 			try {
-				flow = await driver(attempt.owner.signal)
+				flow = await driver(attempt.owner.signal, {
+					browser: !code && offers(BROWSER_SIGN_IN_CAPABILITY),
+				})
 				attempt.owner.signal.throwIfAborted()
 			} catch (error) {
 				// Namzu's own sentence about its store. A provider's error text stays out of here.
@@ -163,11 +183,24 @@ export function createProviderSignInMethods(
 			}
 			attempt.flow = flow
 			if (flow.kind === 'device-code') void finish(attempt, flow.wait)
+			if (flow.kind === 'return') {
+				// The browser is given as long here as in the terminal.
+				clearTimeout(attempt.timer)
+				attempt.expiresAt = Date.now() + SIGN_IN_WAIT_MS
+				attempt.timer = setTimeout(() => expire(attempt), SIGN_IN_WAIT_MS).unref()
+				void flow.received.then(() => {
+					if (attempt.status.state === 'pending')
+						attempt.status = { state: 'pending', finishing: true }
+				})
+				void finish(attempt, flow.wait, true)
+			}
 			return {
 				attemptId: attempt.id,
-				kind: flow.kind,
+				kind: flow.kind === 'return' ? 'url' : flow.kind,
 				url: flow.url,
+				...(flow.kind === 'return' ? { returns: true } : {}),
 				...(flow.kind === 'device-code' ? { code: flow.code } : {}),
+				...(flow.kind !== 'return' && flow.instead ? { instead: flow.instead } : {}),
 				expiresAt: attempt.expiresAt,
 			}
 		},
@@ -197,11 +230,19 @@ export function createProviderSignInMethods(
 			const [id, code] = fields(params, 'attemptId', 'code')
 			const attempt = owned(id)
 			const flow = attempt.flow
-			if (!code || flow?.kind !== 'url' || attempt.completing)
-				throw new SignInError(
-					'signin-code-unavailable',
-					'This sign-in is no longer waiting for a code.',
-				)
+			const waiting = () =>
+				new SignInError('signin-code-unavailable', 'This sign-in is no longer waiting for a code.')
+			if (code && flow?.kind === 'return') {
+				if (attempt.status.state !== 'pending') throw waiting()
+				// What cannot belong to this sign-in is refused and the wait goes on.
+				if (!flow.submit(code))
+					throw new SignInError(
+						'signin-code-mismatch',
+						'That address does not belong to this sign-in.',
+					)
+				return attempt.status
+			}
+			if (!code || flow?.kind !== 'url' || attempt.completing) throw waiting()
 			void finish(attempt, () => flow.complete(code), flow.plainReasons === true)
 			return attempt.status
 		},

@@ -44,6 +44,7 @@ import {
 import type { AgentOAuthCredential } from './keychain.js'
 import {
 	type BrowserAttempt,
+	type SignInSurface,
 	browserAttempt,
 	listenForCallback,
 	sameState,
@@ -91,6 +92,8 @@ export interface SubscriptionLoginOptions {
 	readonly loopback?: boolean
 	/** How long the listener waits; the default is ten minutes. */
 	readonly timeoutMs?: number
+	/** Who is waiting, so the page in the browser names where to return. */
+	readonly returnTo?: SignInSurface
 }
 
 /**
@@ -136,6 +139,7 @@ export async function beginSubscriptionLogin(
 				state,
 				signal: attemptSignal,
 				...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+				...(options.returnTo ? { returnTo: options.returnTo } : {}),
 			})
 		: null
 	const redirectUri = listener ? `http://localhost:${listener.port}/callback` : MANUAL_REDIRECT_URI

@@ -127,9 +127,29 @@
 .models-row-result[data-tone="bad"] {
 	color: var(--error, var(--destructive-foreground));
 }
+/* After a failed attempt its buttons start where the reason above them does. */
+.models-sign-in[data-active] > .models-row-actions {
+	justify-content: flex-start;
+}
 .models-sign-in-value {
 	min-width: 0;
 	overflow-wrap: anywhere;
+}
+.models-sign-in-link {
+	align-items: center;
+	flex-wrap: nowrap;
+}
+.models-sign-in-link .models-key-hint {
+	min-width: 0;
+}
+.models-sign-in-paste > summary {
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	cursor: pointer;
+}
+.models-sign-in-paste[open] > summary {
+	margin-bottom: 6px;
 }
 
 .custom-endpoint-fields {

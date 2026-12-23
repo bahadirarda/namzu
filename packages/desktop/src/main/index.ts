@@ -293,6 +293,7 @@ import { selectRendererPage } from './renderer-page.js'
 import {
 	DESKTOP_BROWSER_PANE_CAPABILITY,
 	DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
+	DESKTOP_BROWSER_SIGN_IN_CAPABILITY,
 	DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 	DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 	DESKTOP_PROJECT_THREADS_CAPABILITY,
@@ -1060,6 +1061,8 @@ const command: RuntimeCommand = {
 		DESKTOP_PROJECT_THREADS_CAPABILITY,
 		// This app owns the window Microsoft's sign-in ends in.
 		DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
+		// This app shows a sign-in that comes back from the browser by itself.
+		DESKTOP_BROWSER_SIGN_IN_CAPABILITY,
 		// This app draws a JPEG computer frame.
 		DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 		// This app names the tool servers a conversation is working without.
@@ -4255,7 +4258,7 @@ function register(): void {
 			operator.disablePalSubscription(sessionId, palId, input),
 	)
 	handle('palProviders', () => operator.palProviders())
-	handleWindow('startProviderSignIn', ({ window }, provider: unknown) =>
+	handleWindow('startProviderSignIn', ({ window }, provider: unknown, way: unknown) =>
 		operator.startProviderSignIn(
 			provider,
 			typeof provider === 'string' && provider.trim() === 'm365copilot'
@@ -4271,6 +4274,17 @@ function register(): void {
 						})
 					}
 				: openExternal,
+			{
+				way,
+				// The person approved in the browser: the window they started from comes back.
+				onReturn: () => {
+					if (window.isDestroyed()) return
+					if (window.isMinimized()) window.restore()
+					window.show()
+					if (process.platform === 'darwin') app.focus({ steal: true })
+					window.focus()
+				},
+			},
 		),
 	)
 	handle('providerSignInStatus', (attemptId: unknown) => operator.providerSignInStatus(attemptId))

@@ -782,6 +782,9 @@ export const logoutCommand: CommandDef = {
 	},
 }
 
+/** Why a sign-in that asked for the browser to return takes a code instead. */
+export type SignInCodeReason = 'not-listening' | 'no-return'
+
 export type ProviderSignInFlow =
 	| {
 			kind: 'url'
@@ -792,23 +795,67 @@ export type ProviderSignInFlow =
 			 * host may show them. Without this, a failure is reported in the host's own words.
 			 */
 			plainReasons?: true
+			instead?: SignInCodeReason
+	  }
+	| {
+			/** The browser returns to this computer; a pasted address finishes it too. */
+			kind: 'return'
+			url: string
+			/** Resolves when a code has arrived and is being exchanged; never if none does. */
+			received: Promise<void>
+			/** How it ended. Its reasons are fixed sentences that carry no credential. */
+			wait: () => Promise<{ ok: boolean; reason?: string }>
+			/** False when what was pasted cannot belong to this attempt, which goes on. */
+			submit: (input: string) => boolean
 	  }
 	| {
 			kind: 'device-code'
 			url: string
 			code: string
 			wait: () => Promise<Pick<LoginOutcome, 'ok'>>
+			instead?: SignInCodeReason
 	  }
+
+/** How the surface wants a sign-in; without it, the code way. */
+export interface ProviderSignInWay {
+	/** Ask the browser to return here by itself, where that can work. */
+	readonly browser?: boolean
+}
 
 const SUBSCRIPTION_ID = 'anthropic'
 const DEVICE_ID = 'codex'
 const M365_ID = 'm365copilot'
 
+function returnFlow(
+	url: string,
+	browser: BrowserAttempt<{ ok: boolean; reason?: string }>,
+): ProviderSignInFlow {
+	return {
+		kind: 'return',
+		url,
+		received: browser.received,
+		wait: () => browser.completion,
+		submit: browser.submit,
+	}
+}
+
 /** Account flows usable by a surface that owns browser launch and cancellation. */
 export const providerSignInDrivers = {
-	[SUBSCRIPTION_ID]: async (signal: AbortSignal): Promise<ProviderSignInFlow> => {
-		const login = await beginSubscriptionLogin({ signal })
-		return { kind: 'url', url: login.url, complete: login.completeWithPastedCode }
+	[SUBSCRIPTION_ID]: async (
+		signal: AbortSignal,
+		way: ProviderSignInWay = {},
+	): Promise<ProviderSignInFlow> => {
+		const local = way.browser === true && browserReturnsHere()
+		const login = await beginSubscriptionLogin({ signal, loopback: local, returnTo: 'app' })
+		if (login.browser) return returnFlow(login.url, login.browser)
+		// With no listener the module has already made this the code page.
+		return {
+			kind: 'url',
+			url: login.url,
+			complete: login.completeWithPastedCode,
+			plainReasons: true,
+			...(way.browser ? { instead: local ? 'not-listening' : 'no-return' } : {}),
+		}
 	},
 	[M365_ID]: async (signal: AbortSignal): Promise<ProviderSignInFlow> => {
 		const login = beginM365Login({ signal })
@@ -819,13 +866,28 @@ export const providerSignInDrivers = {
 			plainReasons: true,
 		}
 	},
-	[DEVICE_ID]: async (signal: AbortSignal): Promise<ProviderSignInFlow> => {
+	[DEVICE_ID]: async (
+		signal: AbortSignal,
+		way: ProviderSignInWay = {},
+	): Promise<ProviderSignInFlow> => {
+		let instead: SignInCodeReason | undefined
+		if (way.browser) {
+			if (!browserReturnsHere()) instead = 'no-return'
+			else {
+				const login = await beginCodexBrowserLogin({ signal, returnTo: 'app' })
+				if (login.browser.listening) return returnFlow(login.url, login.browser)
+				// Another program holds both ports: the one-time code is the way.
+				login.cancel()
+				instead = 'not-listening'
+			}
+		}
 		const login = await beginCodexDeviceLogin({ signal })
 		return {
 			kind: 'device-code',
 			url: login.url,
 			code: login.userCode,
 			wait: login.waitForCompletion,
+			...(instead ? { instead } : {}),
 		}
 	},
 }
