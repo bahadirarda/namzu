@@ -176,7 +176,7 @@ export function ComposerAddMenu({
 								{toolServers.view &&
 									toolServers.view.servers.length === 0 &&
 									!toolServers.view.error && (
-										<p className="composer-add-note">No connectors are set up for this project.</p>
+										<p className="composer-add-note">No connectors are set up.</p>
 									)}
 								{toolServers.view?.servers.map((server) => {
 									// One that wants something from the person opens its page; the others have
@@ -191,7 +191,13 @@ export function ComposerAddMenu({
 											checked={on}
 											closeOnClick={false}
 											disabled={switching}
-											title={server.detail}
+											title={
+												server.everywhere
+													? [server.detail, 'The switch applies to every project']
+															.filter(Boolean)
+															.join(' · ')
+													: server.detail
+											}
 											onCheckedChange={(next) => {
 												const change = toolServers.onSwitch?.(server, next)
 												if (!change) return

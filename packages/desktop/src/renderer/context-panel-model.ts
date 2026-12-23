@@ -61,7 +61,7 @@ const NAME: Record<string, string> = {
 const HINT: Record<string, string> = {
 	messages: 'What you and Namzu have said, and what tools returned.',
 	'system-tools': 'The definitions of the tools built into Namzu.',
-	'mcp-tools': 'The definitions of the tools your connected connectors offer.',
+	'mcp-tools': 'The definitions of the tools your connectors offer.',
 	'system-prompt': 'Namzu’s own standing instructions for this conversation.',
 	skills: 'The short descriptions of the skills Namzu can use.',
 	memory: 'Notes and instruction files from your project and your own folder.',

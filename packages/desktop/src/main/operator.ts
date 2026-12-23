@@ -1005,6 +1005,19 @@ function readSearchHits(value: unknown, projectId: string): ConversationSearchHi
 	return out
 }
 
+/** The person's own connectors as an answer to a read or a change, with what the engine can do. */
+function userServersView(client: RuntimeClient, answer: unknown): UserMcpServersView {
+	const view = readUserMcpServersView(answer)
+	return client.supportsMcpSwitch() ? { ...view, switchSupported: true } : view
+}
+
+function readTestOutcome(value: unknown): McpServersView['tested'] {
+	const { state, reason } = (value ?? {}) as { state?: unknown; reason?: unknown }
+	if (state !== 'connected' && state !== 'failed') return undefined
+	const why = typeof reason === 'string' ? withoutControls(reason).slice(0, 300) : ''
+	return { state, ...(why ? { reason: why } : {}) }
+}
+
 function readMcpServers(value: unknown): McpServersView | null {
 	if (!value || typeof value !== 'object') return null
 	const { servers, error } = value as { servers?: unknown; error?: unknown }
@@ -1024,7 +1037,8 @@ function readMcpServers(value: unknown): McpServersView | null {
 			typeof field === 'string' && field ? withoutControls(field).slice(0, max) : undefined
 		const reason = text(row.reason, 300)
 		const detail = text(row.detail, 200)
-		const plugin = row.origin === 'plugin' ? text(row.plugin, 64) : undefined
+		const origin = row.origin as McpServersView['servers'][number]['origin']
+		const plugin = origin === 'plugin' ? text(row.plugin, 64) : undefined
 		const fingerprint = text(row.fingerprint, 128)
 		// Names only: a value the engine should never have sent is not looked for.
 		const variables = Array.isArray(row.variables)
@@ -1033,11 +1047,21 @@ function readMcpServers(value: unknown): McpServersView | null {
 					.slice(0, 20)
 					.map((entry) => withoutControls(entry).slice(0, 64))
 			: []
+		// Only names of variables: what an approval says the connector will send.
+		const sends =
+			origin === 'plugin' && row.state === 'waiting' && Array.isArray(row.sends)
+				? row.sends
+						.filter(
+							(entry): entry is string =>
+								typeof entry === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(entry),
+						)
+						.slice(0, 20)
+				: []
 		rows.push({
 			name: row.name,
 			...(row.needsAuthorization === true ? { needsAuthorization: true } : {}),
 			...(row.hasSignIn === true ? { hasSignIn: true } : {}),
-			origin: row.origin as McpServersView['servers'][number]['origin'],
+			origin,
 			state: row.state as McpServersView['servers'][number]['state'],
 			...(reason ? { reason } : {}),
 			...(detail ? { detail } : {}),
@@ -1046,6 +1070,8 @@ function readMcpServers(value: unknown): McpServersView | null {
 			...(variables.length > 0 ? { variables } : {}),
 			...(row.off === true ? { off: true } : {}),
 			...(row.fixed === true ? { fixed: true } : {}),
+			...(sends.length > 0 ? { sends } : {}),
+			...(row.everywhere === true ? { everywhere: true } : {}),
 		})
 	}
 	const failed =
@@ -3299,8 +3325,7 @@ export class Operator {
 	/** The tool servers in the person's own config file, as the form edits them. */
 	async userMcpServers(): Promise<UserMcpServersView> {
 		const client = await this.userServersHost()
-		const view = readUserMcpServersView(await client.request('namzu/mcp/user-servers', {}))
-		return client.supportsMcpSwitch() ? { ...view, switchSupported: true } : view
+		return userServersView(client, await client.request('namzu/mcp/user-servers', {}))
 	}
 	/** One server of the user's file, whole, for its edit form. */
 	async userMcpServer(name: string): Promise<UserMcpServerView | undefined> {
@@ -3313,7 +3338,8 @@ export class Operator {
 		dryRun: boolean,
 	): Promise<UserMcpServersView> {
 		const client = await this.userServersHost()
-		return readUserMcpServersView(
+		return userServersView(
+			client,
 			await client.request('namzu/mcp/save-user-server', {
 				...change,
 				...(dryRun ? { dryRun } : {}),
@@ -3322,7 +3348,7 @@ export class Operator {
 	}
 	async removeUserMcpServer(name: string): Promise<UserMcpServersView> {
 		const client = await this.userServersHost()
-		return readUserMcpServersView(await client.request('namzu/mcp/remove-user-server', { name }))
+		return userServersView(client, await client.request('namzu/mcp/remove-user-server', { name }))
 	}
 	async setConfigSetting(path: string, value: unknown): Promise<ConfigSettingsView> {
 		const client = await this.providerHost()
@@ -7182,8 +7208,14 @@ export class Operator {
 		const client = this.mcpActionClient(projectId)
 		if (action !== 'test' && action !== 'logout')
 			throw new ExpectedHostAnswer('Choose a connector action.')
-		await client.request(`namzu/mcp/${action}`, { name: mcpServerActionName(raw) }, 120_000)
-		return this.mcpServers(projectId)
+		const result = await client.request(
+			`namzu/mcp/${action}`,
+			{ name: mcpServerActionName(raw) },
+			120_000,
+		)
+		const view = await this.mcpServers(projectId)
+		const tested = action === 'test' ? readTestOutcome(result) : undefined
+		return view && tested ? { ...view, tested } : view
 	}
 	/**
 	 * What runs by itself in the project's folder, from the engine that serves it, or in the person's

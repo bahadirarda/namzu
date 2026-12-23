@@ -286,7 +286,8 @@ export function CustomizePage({
 	const switchOf = (name: string): { origin: McpServerView['origin']; on: boolean } | undefined => {
 		if (!canSwitch) return undefined
 		const server = servers.view?.servers.find((item) => item.name === name)
-		const mine = servers.view ? undefined : own?.view?.servers.find((item) => item.name === name)
+		// One of the person's own that the project's list leaves out has its switch too.
+		const mine = server ? undefined : own?.view?.servers.find((item) => item.name === name)
 		if (server?.fixed || (!server && !mine)) return undefined
 		return {
 			origin: server?.origin ?? 'your-config',
@@ -296,23 +297,27 @@ export function CustomizePage({
 	const switchConnector = (name: string, on: boolean) => {
 		const target = switchOf(name)
 		if (!target || !api.setMcpServerEnabled) return
+		const server = servers.view?.servers.find((item) => item.name === name)
+		const reach = (server ? server.everywhere : true) ? ' in every project' : ''
+		const next = !on
+			? 'Conversations stop using it at their next message.'
+			: server?.state === 'waiting'
+				? 'It starts once you approve it.'
+				: !server && servers.view
+					? 'This project doesn’t use it.'
+					: 'Conversations use it from their next message.'
 		setSwitching({ name, on })
 		void api
 			.setMcpServerEnabled(projectId, name, target.origin, on)
 			.then(() => {
-				notify(
-					on
-						? `${name} is on. Conversations use it from their next message.`
-						: `${name} is off. Conversations stop using it at their next message.`,
-					{ tone: 'success' },
-				)
+				notify(`${name} is ${on ? 'on' : 'off'}${reach}. ${next}`, { tone: 'success' })
 			})
 			.catch((failure) =>
 				notify(plainErrorText(failure, 'change the connector'), { tone: 'error' }),
 			)
 			.finally(async () => {
-				servers.reload?.()
-				own?.reload?.()
+				// The switch holds what was asked until the lists that draw it have answered.
+				await Promise.all([servers.reload?.(), own?.reload?.()])
 				setSwitching(undefined)
 			})
 	}
@@ -320,7 +325,7 @@ export function CustomizePage({
 		void servers.rowActions
 			?.run(name, 'test')
 			.then((result) => {
-				const checked = result?.servers.find((server) => server.name === name)
+				const checked = result?.tested ?? result?.servers.find((server) => server.name === name)
 				const passed = checked?.state === 'connected'
 				notify(
 					passed
@@ -541,6 +546,7 @@ export function CustomizePage({
 					onSwitch={target ? (on) => switchConnector(connector.name, on) : undefined}
 					switchDisabled={switching !== undefined}
 					fixed={server?.fixed === true}
+					everywhere={server ? server.everywhere === true : true}
 					onBack={() => setConnectorName(undefined)}
 				/>
 			)
@@ -645,8 +651,17 @@ export function CustomizePage({
 					onChanged={own.clearError}
 					onSaved={(name) => {
 						setDialog(undefined)
-						notify(`Added ${name}. Conversations use it from their next message.`, {
-							tone: 'success',
+						// A project with its own connector table does not use the person's: said as it is.
+						void Promise.resolve(servers.reload?.()).then((read) => {
+							const view = read as typeof servers.view
+							const unused =
+								view && !view.error && !view.servers.some((server) => server.name === name)
+							notify(
+								unused
+									? `Added ${name}. This project’s own connectors replace yours, so it isn’t used here.`
+									: `Added ${name}. Conversations use it from their next message.`,
+								{ tone: 'success' },
+							)
 						})
 					}}
 				/>

@@ -203,9 +203,19 @@ export function toRows(source: RowSources): PluginRow[] {
 		const skills = plugin.skills ?? []
 		const servers = plugin.servers ?? []
 		const carried = plugin.extensions ?? []
+		// Its remote servers are listed as connectors, not among the ones its manifest starts.
+		const remote = (source.connectors ?? []).filter((item) => item.plugin === plugin.name)
+		const connectorNames = new Set([
+			...servers.map((item) => unprefixed(item.name, plugin.name)),
+			...remote.map((item) =>
+				item.name.startsWith(`${plugin.name}-`)
+					? item.name.slice(plugin.name.length + 1)
+					: item.name,
+			),
+		])
 		const ships: PluginShip[] = [
 			...(skills.length > 0 ? (['skills'] as const) : []),
-			...(servers.length > 0 ? (['connectors'] as const) : []),
+			...(connectorNames.size > 0 ? (['connectors'] as const) : []),
 			...(carried.length > 0 ? (['extensions'] as const) : []),
 		]
 		// A plugin that carries an extension which is not on yet asks for setup: the extension is
@@ -239,10 +249,7 @@ export function toRows(source: RowSources): PluginRow[] {
 					kind: 'skill' as const,
 					name: unprefixed(item.name, plugin.name),
 				})),
-				...servers.map((item) => ({
-					kind: 'connector' as const,
-					name: unprefixed(item.name, plugin.name),
-				})),
+				...[...connectorNames].map((name) => ({ kind: 'connector' as const, name })),
 				...carried.map((item) => ({
 					kind: 'extension' as const,
 					name: item.name,
@@ -274,8 +281,12 @@ export function toRows(source: RowSources): PluginRow[] {
 	}
 	for (const connector of source.connectors ?? []) {
 		// A plugin's connector is listed in that plugin's Included line. It gets a row of its own only
-		// while it wants something from the person, or they turned it off.
-		if (connector.plugin && ['connected', 'idle'].includes(connector.status.kind)) continue
+		// while it wants something from the person, they turned it off, or its plugin has no row here.
+		if (
+			['connected', 'idle'].includes(connector.status.kind) &&
+			source.plugins.some((plugin) => plugin.name === connector.plugin)
+		)
+			continue
 		const off = connector.status.kind === 'off'
 		rows.push({
 			key: `connector:${connector.name}`,
@@ -293,7 +304,9 @@ export function toRows(source: RowSources): PluginRow[] {
 				? connector.status.reason
 					? { note: connector.status.reason }
 					: {}
-				: {}),
+				: connector.status.kind === 'unused'
+					? { note: 'Not used in this project' }
+					: {}),
 			ships: ['connectors'],
 			origin: connector.source,
 			enabled: !off,

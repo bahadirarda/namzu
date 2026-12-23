@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import { NO_PROJECT_NAME } from '../shared/conversation-files.js'
 import { displayPath } from './path-display.js'
 import { plainError } from './plain-error.js'
 import { afterQuietPeriod } from './project-stage.js'
@@ -15,7 +14,7 @@ function useAfterQuietPeriod(): boolean {
 	return elapsed
 }
 
-export function ProjectConnecting({ name }: { name: string }) {
+export function ProjectConnecting({ name, noProject }: { name: string; noProject?: boolean }) {
 	const visible = useAfterQuietPeriod()
 	const stage = useRef<HTMLDivElement>(null)
 	useEffect(() => {
@@ -36,7 +35,7 @@ export function ProjectConnecting({ name }: { name: string }) {
 				{visible && (
 					<>
 						<span className="project-connecting-spinner" aria-hidden="true" />
-						Opening {name === NO_PROJECT_NAME ? 'the conversation' : name}…
+						Opening {noProject ? 'the conversation' : name}…
 					</>
 				)}
 			</output>

@@ -15,8 +15,14 @@ const WHERE: Record<McpServerView['origin'], string> = {
 	plugin: 'Plugin',
 }
 
+/** What a server with no switch is set by. */
+export const SET_OUTSIDE = 'Set by your organisation or this launch'
+
 /** Where a server is set, as the person would name it: a plugin's by its name. */
-export function serverSourceLabel(server: Pick<McpServerView, 'origin' | 'plugin'>): string {
+export function serverSourceLabel(
+	server: Pick<McpServerView, 'origin' | 'plugin' | 'fixed'>,
+): string {
+	if (server.fixed) return SET_OUTSIDE
 	return server.origin === 'plugin' && server.plugin
 		? `Plugin ${server.plugin}`
 		: WHERE[server.origin]

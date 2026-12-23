@@ -352,9 +352,10 @@ function ConnectionActions({
 	const perform = async (action: 'test' | 'logout') => {
 		setBusy(true)
 		setMessage(undefined)
+		signingIn.clear()
 		try {
 			const result = await bridge.run(row.name, action)
-			const checked = result?.servers.find((server) => server.name === row.name)
+			const checked = result?.tested ?? result?.servers.find((server) => server.name === row.name)
 			setMessage(outcomeText(action, row.off, checked))
 		} catch (error) {
 			setMessage(error instanceof Error ? error.message : 'The connector action failed. Try again.')
@@ -364,14 +365,21 @@ function ConnectionActions({
 		}
 	}
 	const { signIn, test, signOut } = row.actions
-	const said = signingIn.message ?? message
+	const said = signingIn.signedIn
+		? row.off
+			? 'Signed in. It stays off.'
+			: 'Signed in. Tools are available from the next turn.'
+		: (signingIn.message ?? message)
 	const waiting = signingIn.waitingFor !== undefined
 	if (!signIn && !test && !signOut && !waiting && !said) return null
 	return (
 		<div className="mcp-connector-actions">
 			{waiting ? (
 				<>
-					<output>Complete sign-in in your browser. Tools are available from the next turn.</output>
+					<output>
+						Complete sign-in in your browser.
+						{row.off ? '' : ' Tools are available from the next turn.'}
+					</output>
 					<Button
 						variant="outline"
 						size="sm"
@@ -388,7 +396,7 @@ function ConnectionActions({
 							variant="outline"
 							size="sm"
 							disabled={busy || signingIn.busy}
-							title="Tools are available from the next turn"
+							title={row.off ? 'It stays off' : 'Tools are available from the next turn'}
 							onClick={() => {
 								setMessage(undefined)
 								void signingIn.start(row.name)
@@ -504,11 +512,11 @@ export function McpServersRows({
 			<EditConfigButton edit={servers.editConfig} />
 		</span>
 	)
-	// Without a project there is only the person's own list to show.
-	if (!servers.supported)
+	// Without a project's list there is only the person's own list to show.
+	if (!servers.supported || (!servers.loading && !servers.view && !servers.error))
 		return (
 			<div className="mcp-servers">
-				<p className="settings-note">{OPEN_A_PROJECT_FOR_SERVERS}</p>
+				{!servers.supported && <p className="settings-note">{OPEN_A_PROJECT_FOR_SERVERS}</p>}
 				{own?.view && picked(own.view.servers).length > 0 && (
 					<ul className="mcp-server-list" aria-label="Your connectors">
 						{picked(own.view.servers).map((server) => (
@@ -539,6 +547,12 @@ export function McpServersRows({
 	// A broken settings file is said once, and this list waits for it.
 	const fileBroken = isSettingsFileError(servers.error) || isSettingsFileError(servers.view?.error)
 	const rows = picked(servers.view?.servers ?? []).map(mcpServerRowView)
+	// The person's own entry of this name, where the project's table replaces it.
+	// A project whose settings could not be read says nothing about what it uses.
+	const unread =
+		!servers.view || fileBroken || (!!servers.view.error && servers.view.servers.length === 0)
+	const mine = only === undefined || unread ? undefined : ownByName.get(only)
+	const replaced = mine && !rows.some((row) => row.origin === 'your-config') ? mine : undefined
 	return (
 		<div className="mcp-servers">
 			{servers.loading && !servers.view && <p className="settings-note">Reading the connectors…</p>}
@@ -581,6 +595,7 @@ export function McpServersRows({
 				</div>
 			)}
 			{rows.length === 0 &&
+				!replaced &&
 				!servers.loading &&
 				!servers.error &&
 				!servers.view?.error &&
@@ -636,6 +651,17 @@ export function McpServersRows({
 					</div>
 				</section>
 			))}
+			{replaced && (
+				<section className="mcp-connector" aria-label={`Your own ${replaced.name}`}>
+					<p className="settings-note">
+						{rows.length === 0
+							? 'Not used in this project: its own connectors replace yours here.'
+							: `Your own “${replaced.name}” isn’t used in this project: the one above replaces it.`}
+						{userServerDetail(replaced) ? ` Yours: ${userServerDetail(replaced)}` : ''}
+					</p>
+					<div className="settings-config-field">{actions(replaced.name)}</div>
+				</section>
+			)}
 			{ownProblem}
 			{form}
 			{(only === undefined || rows.length === 0) && editConfig}

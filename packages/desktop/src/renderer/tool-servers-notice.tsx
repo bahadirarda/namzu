@@ -65,8 +65,10 @@ export function ToolServersNotice({
 		for (const name of still) {
 			// A server that could not be tried is still missing.
 			const next = await onTest(name).catch(() => null)
-			if (next?.servers.some((server) => server.name === name && server.state === 'connected'))
-				found.push(name)
+			const connects = next?.tested
+				? next.tested.state === 'connected'
+				: next?.servers.some((server) => server.name === name && server.state === 'connected')
+			if (connects) found.push(name)
 		}
 		setConnected((before) => [...before, ...found])
 		setTried(true)

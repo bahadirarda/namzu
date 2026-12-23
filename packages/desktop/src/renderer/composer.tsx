@@ -210,6 +210,7 @@ export function Composer({
 	onStop,
 	stoppable = false,
 	projectName,
+	noProject,
 	starters = DEFAULT_STARTERS,
 	startersAfterGreeting = false,
 	projectId,
@@ -358,6 +359,8 @@ export function Composer({
 	/** A message is on its way: Stop is offered before its reply starts. */
 	stoppable?: boolean
 	projectName: string
+	/** The conversation belongs to no project: its name is not one to show as a project's. */
+	noProject?: boolean | undefined
 	/** The ideas under an empty conversation; a chat without a project gets ones that need no files. */
 	starters?: readonly [string, string, string]
 	/**
@@ -1271,6 +1274,7 @@ export function Composer({
 									count={permissions.length}
 									folder={projectPath}
 									projectName={projectName}
+									noProject={noProject}
 									// Only the Namzu engine keeps a "don't ask again", and a Pal asks its own way.
 									conversationAllowance={
 										!compact && (permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'

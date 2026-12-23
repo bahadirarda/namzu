@@ -32,8 +32,8 @@ export interface UserMcpServersControls {
 	/** One server whole (arguments and address), read only when its edit form opens. */
 	open: (name: string) => Promise<UserMcpServerView | undefined>
 	clearError: () => void
-	/** Reads the list again, for after a switch. */
-	reload?: () => void
+	/** Reads the list again, for after a switch; resolves once it is shown. */
+	reload?: () => unknown
 }
 
 /**
@@ -124,12 +124,14 @@ export function useUserMcpServers(
 			}, 'remove the connector'),
 		[apply, drop, changed],
 	)
-	const reload = useCallback(() => {
-		read?.().then(
-			(next) => live.current && setView(next),
-			(failure) => live.current && setError(plainErrorText(failure, 'read your connectors')),
-		)
-	}, [read])
+	const reload = useCallback(
+		() =>
+			read?.().then(
+				(next) => live.current && setView(next),
+				(failure) => live.current && setError(plainErrorText(failure, 'read your connectors')),
+			),
+		[read],
+	)
 	const open = useCallback(
 		async (name: string) => {
 			if (!one) return undefined

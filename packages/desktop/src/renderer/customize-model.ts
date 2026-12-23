@@ -1,6 +1,7 @@
 import type { InstalledSkillView } from '../shared/config-lists-protocol.js'
 import type { SkillCatalogEntryView, SkillCatalogState } from '../shared/customize-protocol.js'
 import type { McpServerView, McpServersView } from '../shared/protocol.js'
+import { SET_OUTSIDE } from './mcp-servers-model.js'
 import { foldedIncludes } from './text-fold.js'
 
 /**
@@ -277,6 +278,8 @@ export type ConnectorStatus =
 	| { kind: 'setup'; reason?: string }
 	| { kind: 'idle' }
 	| { kind: 'off' }
+	/** One of the person's own that this project's own table replaces. */
+	| { kind: 'unused' }
 
 export interface ConnectorRowModel {
 	name: string
@@ -316,8 +319,9 @@ export function connectorRow(server: McpServerView): ConnectorRowModel {
 	return {
 		name: server.name,
 		type: isAddress(server.detail) ? 'Remote' : 'Local',
-		source:
-			server.origin === 'plugin' && server.plugin
+		source: server.fixed
+			? SET_OUTSIDE
+			: server.origin === 'plugin' && server.plugin
 				? `Plugin ${server.plugin}`
 				: SOURCE[server.origin],
 		status,
@@ -329,19 +333,36 @@ export function connectorRow(server: McpServerView): ConnectorRowModel {
 	}
 }
 
-/** The table's rows: the open project's servers (which hold the person's own), else the person's own alone. */
+/**
+ * The table's rows: the open project's servers, then those of the person's own it does not use
+ * (a project's own table replaces theirs), so each can still be changed or removed.
+ */
 export function connectorRows(
 	view: McpServersView | undefined,
 	own: readonly { name: string; kind: string; off?: boolean }[] | undefined,
 ): ConnectorRowModel[] {
-	if (view) return view.servers.map(connectorRow)
-	return (own ?? []).map((server) => ({
-		name: server.name,
-		type: server.kind === 'address' ? ('Remote' as const) : ('Local' as const),
-		source: SOURCE['your-config'],
-		status: { kind: server.off ? ('off' as const) : ('idle' as const) },
-		title: server.name,
-	}))
+	const mine = (own ?? []).map((server): ConnectorRowModel => {
+		const status: ConnectorStatus = { kind: server.off ? 'off' : 'idle' }
+		return {
+			name: server.name,
+			type: server.kind === 'address' ? 'Remote' : 'Local',
+			source: SOURCE['your-config'],
+			status,
+			title: server.name,
+		}
+	})
+	// A project whose settings could not be read says nothing about what it uses.
+	if (!view || (view.error && view.servers.length === 0)) return mine
+	const listed = new Set(view.servers.map((server) => server.name))
+	return [
+		...view.servers.map(connectorRow),
+		...mine
+			.filter((row) => !listed.has(row.name))
+			.map(
+				(row): ConnectorRowModel =>
+					row.status.kind === 'off' ? row : { ...row, status: { kind: 'unused' } },
+			),
+	]
 }
 
 export const CONNECTOR_COLUMNS = ['Connector', 'Type', 'Source', 'Status'] as const

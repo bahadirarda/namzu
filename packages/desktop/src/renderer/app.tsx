@@ -2581,6 +2581,11 @@ export function App({
 		project && !palConversation && !project.isChat && project.trusted && project.status === 'ready'
 			? project.id
 			: undefined
+	// Where connectors can be read and acted on: a conversation without a project has a workspace too.
+	const connectorProjectId =
+		project && !palConversation && !project.palId && project.trusted && project.status === 'ready'
+			? project.id
+			: undefined
 	const openedAgent =
 		agentPane?.owner === sessionId && agentEngine === sessionId ? agentPane : undefined
 	// The chat shows one request at a time, the oldest, unless the person asked for a thread's own.
@@ -10717,7 +10722,7 @@ export function App({
 	const serversMissingShown = missingKey !== '' && dismissedServers !== missingKey
 	const missingRead = useMcpServers(
 		api,
-		serversMissingShown && railSection !== 'customize' ? gitProjectId : undefined,
+		serversMissingShown && railSection !== 'customize' ? connectorProjectId : undefined,
 	)
 	// One that was switched off since is not missing: the next message runs without it on purpose.
 	const stillMissing = missingServers?.filter(
@@ -10725,34 +10730,42 @@ export function App({
 	)
 	// The plus menu lists a project's tool servers; they are read the first time that menu opens.
 	const [toolServersWanted, setToolServersWanted] = useState(false)
+	// The side panel already reads a project's list while it is open.
+	const panelHasServers = sessionPanelActive && Boolean(gitProjectId)
 	const composerServers = useMcpServers(
 		api,
-		toolServersWanted && !sessionPanelActive && railSection !== 'customize'
-			? gitProjectId
+		toolServersWanted && !panelHasServers && railSection !== 'customize'
+			? connectorProjectId
 			: undefined,
 	)
+	const plusRead = panelHasServers ? mcp : composerServers
 	const [connectorFocus, setConnectorFocus] = useState<string>()
 	const openConnectors = (name?: string) => {
 		setConnectorFocus(name)
 		openCustomize('connectors')
 	}
 	const plusServers: AddMenuToolServers | undefined =
-		palConversation || !gitProjectId || externalHarness || !api.mcpServers
+		!connectorProjectId || externalHarness || !api.mcpServers
 			? undefined
 			: {
-					view: (sessionPanelActive ? mcp.view : composerServers.view) ?? undefined,
+					view: plusRead.view,
 					onOpen: () => setToolServersWanted(true),
 					onManage: openConnectors,
-					...(api.setMcpServerEnabled &&
-					(sessionPanelActive ? mcp.view : composerServers.view)?.switchSupported
+					...(api.setMcpServerEnabled && plusRead.view?.switchSupported
 						? {
 								onSwitch: async (server, on) => {
 									try {
-										await api.setMcpServerEnabled?.(gitProjectId, server.name, server.origin, on)
+										await api.setMcpServerEnabled?.(
+											connectorProjectId,
+											server.name,
+											server.origin,
+											on,
+										)
 									} catch (failure) {
 										showError(failure, 'change the connector')
 									}
-									;(sessionPanelActive ? mcp : composerServers).reload?.()
+									// The line about missing connectors reads apart, and goes by the switch too.
+									await Promise.all([plusRead.reload?.(), missingRead.reload?.()])
 								},
 							}
 						: {}),
@@ -12715,7 +12728,7 @@ export function App({
 						/>
 					</Empty>
 				) : stage === 'connecting' ? (
-					<ProjectConnecting key={project.id} name={project.name} />
+					<ProjectConnecting key={project.id} name={project.name} noProject={project.isChat} />
 				) : stage === 'error' && project.missing ? (
 					<ProjectFolderMissing
 						name={project.name}
@@ -13273,6 +13286,7 @@ export function App({
 									return delivered
 								}}
 								projectName={project.name}
+								noProject={project.isChat}
 								starters={
 									// An empty folder has nothing to explore or review yet.
 									overviewHere && (project.folderless || !project.emptyFolder)

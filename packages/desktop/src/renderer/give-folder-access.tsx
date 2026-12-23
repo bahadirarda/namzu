@@ -1,6 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { NO_PROJECT_NAME } from '../shared/conversation-files.js'
 import type { ProjectAccessView } from '../shared/project-usage-protocol.js'
 import { middleEllipsis, tildePath } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
@@ -16,12 +15,15 @@ import { Button } from './ui/button.js'
  */
 export function GrantFolderDialog({
 	projectName,
+	noProject,
 	path,
 	also,
 	onConfirm,
 	onCancel,
 }: {
 	projectName: string
+	/** Access for conversations without a project; a project may carry any name. */
+	noProject?: boolean | undefined
 	path: string
 	/** What confirming does besides giving the folder, when it was asked for by a waiting request. */
 	also?: string | undefined
@@ -76,7 +78,7 @@ export function GrantFolderDialog({
 						<ul className="grant-folder-terms" data-grant-folder-terms>
 							<li>
 								Conversations{' '}
-								{projectName === NO_PROJECT_NAME ? (
+								{noProject ? (
 									'without a project'
 								) : (
 									<>

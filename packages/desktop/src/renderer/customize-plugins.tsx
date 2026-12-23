@@ -279,6 +279,7 @@ const CONNECTOR_STATUS_WORDS: Record<ConnectorRowModel['status']['kind'], string
 	setup: 'Needs setup',
 	idle: 'Not connected right now',
 	off: 'Off',
+	unused: 'Not used in this project',
 }
 
 export function PluginDetail({

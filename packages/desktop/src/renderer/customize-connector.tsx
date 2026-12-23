@@ -19,6 +19,7 @@ export function ConnectorDetail({
 	onSwitch,
 	switchDisabled,
 	fixed,
+	everywhere,
 	onBack,
 }: {
 	connector: ConnectorRowModel
@@ -30,6 +31,8 @@ export function ConnectorDetail({
 	switchDisabled: boolean
 	/** Set outside the person's settings. */
 	fixed: boolean
+	/** Its switch is not one project's. */
+	everywhere: boolean
 	onBack: () => void
 }) {
 	const clearError = own?.clearError
@@ -47,8 +50,10 @@ export function ConnectorDetail({
 				fixed
 					? 'Set outside your settings, so it has no switch.'
 					: !on
-						? 'Turned off. Nothing starts it until you turn it on.'
-						: undefined
+						? `Turned off${everywhere ? ' in every project' : ''}. Nothing starts it until you turn it on.`
+						: everywhere && onSwitch
+							? 'Its switch applies to every project.'
+							: undefined
 			}
 			actions={
 				onSwitch && (

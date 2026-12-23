@@ -638,6 +638,8 @@ export interface McpServerView {
 	off?: boolean
 	/** Set outside the person's settings, so it has no switch. */
 	fixed?: boolean
+	/** Its switch is not one project's: turning it off turns it off in every project. */
+	everywhere?: boolean
 }
 export interface McpServersView {
 	actionsSupported?: boolean
@@ -646,6 +648,11 @@ export interface McpServersView {
 	servers: McpServerView[]
 	/** Set when the project's settings could not be read. */
 	error?: string
+	/**
+	 * Only on the answer to a Test: what that test found. An open conversation that still holds a
+	 * server of the same name can say otherwise in `servers`.
+	 */
+	tested?: { state: 'connected' | 'failed'; reason?: string }
 }
 /**
  * What runs by itself, as the engine reads it. `own` is true when no folder is open and the answer

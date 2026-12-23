@@ -32,8 +32,8 @@ export interface McpServersControls {
 	supported: boolean
 	/** Approves every waiting server as listed, or only the named one. */
 	approve: (only?: string) => Promise<void>
-	/** Reads the list again, for after the person's own servers change. */
-	reload?: () => void
+	/** Reads the list again, for after the person's own servers change; resolves with what it read. */
+	reload?: () => unknown
 	/** Opens one server's log; rejects with a sentence for the person when there is none. */
 	viewLogs?: (name: string) => Promise<void>
 	/** Shows the settings file in the file manager. */
@@ -68,7 +68,7 @@ export class McpServersReader {
 		private readonly read: (projectId: string) => Promise<McpServersView | null>,
 		private readonly publish: (read: McpServersRead) => void,
 	) {}
-	load(projectId: string): void {
+	load(projectId: string): Promise<McpServersView | undefined> {
 		const mine = ++this.latest
 		const same = this.current?.projectId === projectId
 		this.set({
@@ -76,13 +76,14 @@ export class McpServersReader {
 			loading: true,
 			...(same && this.current?.view ? { view: this.current.view } : {}),
 		})
-		this.read(projectId).then(
+		return this.read(projectId).then(
 			(next) => {
 				if (this.latest === mine)
 					this.set({ projectId, loading: false, ...(next ? { view: next } : {}) })
+				return next ?? undefined
 			},
 			(failure) => {
-				if (this.latest !== mine) return
+				if (this.latest !== mine) return undefined
 				const keep = same && this.current?.view ? { view: this.current.view } : {}
 				this.set({
 					projectId,
@@ -90,6 +91,7 @@ export class McpServersReader {
 					error: plainErrorText(failure, 'read the connectors'),
 					...keep,
 				})
+				return undefined
 			},
 		)
 	}
@@ -184,9 +186,7 @@ export function useMcpServers(
 		approving,
 		supported,
 		approve,
-		reload: () => {
-			if (reader && projectId) reader.load(projectId)
-		},
+		reload: () => (reader && projectId ? reader.load(projectId) : undefined),
 		...(api?.revealToolServerLog ? { viewLogs: api.revealToolServerLog } : {}),
 		...(api?.revealToolServerConfig ? { editConfig: api.revealToolServerConfig } : {}),
 	}

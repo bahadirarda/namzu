@@ -8,8 +8,12 @@ export interface ToolServerSignIn {
 	/** The server whose sign-in is open in the browser. */
 	waitingFor?: string
 	busy: boolean
-	/** What came of the last sign-in, in words. */
+	/** Why the last sign-in did not happen, in words. */
 	message?: string
+	/** The last sign-in went through. */
+	signedIn?: boolean
+	/** Forgets what came of it, once something else was asked of the server. */
+	clear: () => void
 	start: (name: string) => Promise<void>
 	cancel: () => Promise<void>
 }
@@ -25,6 +29,7 @@ export function useToolServerSignIn(
 	const [attempt, setAttempt] = useState<{ name: string; attemptId: string }>()
 	const [busy, setBusy] = useState(false)
 	const [message, setMessage] = useState<string>()
+	const [signedIn, setSignedIn] = useState(false)
 	const status = bridge?.status
 	const done = useRef(onSignedIn)
 	done.current = onSignedIn
@@ -45,14 +50,10 @@ export function useToolServerSignIn(
 				return
 			}
 			setAttempt(undefined)
-			if (next.state === 'connected') done.current?.(attempt.name)
-			setMessage(
-				next.state === 'connected'
-					? 'Signed in. Tools are available from the next turn.'
-					: 'reason' in next
-						? next.reason
-						: undefined,
-			)
+			if (next.state === 'connected') {
+				done.current?.(attempt.name)
+				setSignedIn(true)
+			} else setMessage('reason' in next ? next.reason : undefined)
 		}
 		timer = setTimeout(poll, POLL_MS)
 		return () => {
@@ -60,10 +61,14 @@ export function useToolServerSignIn(
 			clearTimeout(timer)
 		}
 	}, [attempt, status])
+	const clear = () => {
+		setMessage(undefined)
+		setSignedIn(false)
+	}
 	const start = async (name: string) => {
 		if (!bridge) return
 		setBusy(true)
-		setMessage(undefined)
+		clear()
 		try {
 			const { attemptId } = await bridge.start(name)
 			setAttempt({ name, attemptId })
@@ -84,5 +89,13 @@ export function useToolServerSignIn(
 			setBusy(false)
 		}
 	}
-	return { ...(attempt ? { waitingFor: attempt.name } : {}), busy, message, start, cancel }
+	return {
+		...(attempt ? { waitingFor: attempt.name } : {}),
+		busy,
+		message,
+		signedIn,
+		clear,
+		start,
+		cancel,
+	}
 }
