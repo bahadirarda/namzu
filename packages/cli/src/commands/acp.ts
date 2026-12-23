@@ -71,7 +71,7 @@ import { usesChatGPTService } from '../integrations/decision/subscription.js'
 import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
-import { readMcpSwitches } from '../integrations/mcp/switch.js'
+import { closeToolServersTurnedOff, readMcpSwitches } from '../integrations/mcp/switch.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
 import {
 	CodexSignInExpiredError,
@@ -543,6 +543,7 @@ type AcpLiveSession = Pick<
 	| 'retryPluginMcpServer'
 	| 'retryMcpServer'
 	| 'toolServerDefinitions'
+	| 'applyToolServerSwitches'
 	| 'pluginRemoteStatus'
 	| 'send'
 	| 'close'
@@ -2917,6 +2918,20 @@ export function createCliAcpRuntime(
 		)
 	}
 
+	/**
+	 * A conversation kept open past a change (a reply taken up again, or work still going) stops
+	 * using the tool servers turned off or removed since, before the model works again.
+	 */
+	const holdToToolServers = (record: AcpRuntimeRecord): void => {
+		if (record.ownedPal) return
+		try {
+			const refresh = deps.refreshProjectContext ?? deps.resolveProjectContext
+			closeToolServersTurnedOff(record.session, refresh(bootstrapCtx, record.cwd).config.mcpServers)
+		} catch {
+			// A config file that cannot be read just now leaves the conversation as it is.
+		}
+	}
+
 	/** The finished background commands of conversations closed to be built again, and what each
 	 * printed: the session built next never held them. */
 	const retiredJobs = new Map<
@@ -3332,6 +3347,7 @@ export function createCliAcpRuntime(
 			record.route = routedEvent
 			record.turnPolicy?.begin()
 			try {
+				holdToToolServers(record)
 				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
 					await retryPluginMcpServers(record)
 				// A plugin's server may still be answering: the reply says what is missing only once it has.
@@ -3889,6 +3905,7 @@ export function createCliAcpRuntime(
 					model: record.model,
 				})
 			try {
+				holdToToolServers(record)
 				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
 					await retryPluginMcpServers(record)
 				// As on a message: what is missing is said once a plugin's server has had its say.
