@@ -187,7 +187,7 @@ import { type ProjectGitState, capMarkdown, createProjectGit } from './desktop-h
 import { createDesktopMcpActions } from './desktop-host-mcp.js'
 import { createMemoryHost } from './desktop-host-memory.js'
 import { createDesktopPluginActions } from './desktop-host-plugins.js'
-import { projectBranchPr } from './desktop-host-pr.js'
+import { PR_REVIEW_METHOD, projectBranchPr, projectPrReview } from './desktop-host-pr.js'
 import { createDesktopScheduleActions } from './desktop-host-schedule-actions.js'
 import { createDesktopScheduleAsk } from './desktop-host-schedule-ask.js'
 import { createDesktopScheduleEdit } from './desktop-host-schedule-edit.js'
@@ -3809,6 +3809,18 @@ export function createDesktopHostExtensions(
 				cwd,
 				params as unknown as Parameters<typeof switchProjectBranch>[1],
 			)
+		},
+		/** The failing checks and unresolved review comments, read when the person asks. */
+		[PR_REVIEW_METHOD]: async (params: Record<string, unknown> = {}) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).length > 0
+			)
+				throw new Error('Invalid pull request review request.')
+			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
+			return projectPrReview(cwd)
 		},
 		'namzu/project/changes': async (params: Record<string, unknown> = {}) => {
 			if (

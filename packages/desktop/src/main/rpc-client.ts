@@ -443,6 +443,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsProjectStage(): boolean {
 		return this.projectStage
 	}
+	private projectPrReview = false
+	/** A host that predates the pull request panel reads no check names and no comments. */
+	supportsProjectPrReview(): boolean {
+		return this.projectPrReview
+	}
 	private projectBranches = false
 	/** A host that predates branch switching lists no branches and switches none. */
 	supportsProjectBranches(): boolean {
@@ -812,6 +817,7 @@ export class RuntimeClient extends EventEmitter {
 		this.projectChanges = offers('projectChanges')
 		this.projectStage = offers('projectStage')
 		this.projectBranches = offers('projectBranches')
+		this.projectPrReview = offers('projectPrReview')
 		this.turnRetry = offers('turnRetry')
 		this.retryLastTurn = offers('retryLastTurn')
 		this.abandonPaused = offers('abandonPaused')

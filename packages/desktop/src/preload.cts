@@ -436,6 +436,7 @@ const api: DesktopApi = {
 	approveMcpServers: (id, servers) => invoke('approveMcpServers', id, servers),
 	searchConversations: (query) => invoke('searchConversations', query),
 	projectPr: (id) => invoke('projectPr', id),
+	projectPrReview: (id) => invoke('projectPrReview', id),
 	projectBranches: (id) => invoke('projectBranches', id),
 	projectSwitchBranch: (id, request) => invoke('projectSwitchBranch', id, request),
 	projectChanges: (id) => invoke('projectChanges', id),

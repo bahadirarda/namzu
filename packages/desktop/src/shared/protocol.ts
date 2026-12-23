@@ -125,6 +125,7 @@ import type {
 	PalSubscriptionDisable,
 } from './pal-communication-protocol.js'
 import type { PalComputerSetupState } from './pal-computer-setup.js'
+import type { PrReviewView } from './pr-review-protocol.js'
 import type {
 	ArchiveProjectChatsOptions,
 	ArchiveProjectChatsResult,
@@ -2642,6 +2643,8 @@ export interface DesktopApi {
 	searchConversations?(query: string): Promise<ConversationSearchHit[]>
 	/** The project's branch and its pull request through `gh`; null when there is neither to show. */
 	projectPr?(projectId: string): Promise<ProjectBranchView | null>
+	/** The failing checks and review comments of the branch's pull request, read when asked. */
+	projectPrReview?(projectId: string): Promise<PrReviewView>
 	/** The local branches; null where the folder is not a repository. */
 	projectBranches?(projectId: string): Promise<ProjectBranchesView | null>
 	/** Switch to a branch, or create one and switch; a refusal is an answer with git's reason. */

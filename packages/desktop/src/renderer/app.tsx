@@ -13895,6 +13895,16 @@ export function App({
 																onReview: () => openPane('changes'),
 															}
 														: undefined,
+												review:
+													branchProject && api.projectPrReview
+														? {
+																read: () =>
+																	api.projectPrReview?.(branchProject) ??
+																	Promise.reject(new Error('Namzu cannot read it here.')),
+																openLink: (url) =>
+																	void act(() => api.openExternal?.(url) ?? Promise.resolve()),
+															}
+														: undefined,
 												onOpen: () => {
 													const url = pullRequest.pr?.url
 													if (url) void act(() => api.openExternal?.(url) ?? Promise.resolve())

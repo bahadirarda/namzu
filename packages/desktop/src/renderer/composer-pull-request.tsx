@@ -1,7 +1,10 @@
+import { useState } from 'react'
 import type { ProjectBranchView, ProjectPrView } from '../shared/protocol.js'
 import { type BranchControl, ComposerBranchMenu } from './composer-branch-menu.js'
+import { ComposerPrPanel, type PrPanelControl, usePrReview } from './composer-pr-panel.js'
 import { GitBranchIcon } from './icons.js'
 import { Button } from './ui/button.js'
+import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 import { pullRequestState } from './use-pull-request.js'
 
 const REVIEW_WORDS: Record<ProjectPrView['review'], string> = {
@@ -13,9 +16,9 @@ const REVIEW_WORDS: Record<ProjectPrView['review'], string> = {
 }
 
 /**
- * The project's branch under the box, which opens the branch menu, with its pull request and what
- * GitHub says about it. Fix only writes a request into the box: nothing is sent, changed or merged
- * from here.
+ * The project's branch under the box, which opens the branch menu, and its pull request, which opens
+ * what GitHub says about it. Fix only writes a request into the box: nothing is sent, changed or
+ * merged from here.
  */
 export function ComposerPullRequest({
 	found,
@@ -24,15 +27,19 @@ export function ComposerPullRequest({
 	onOpen,
 	onFix,
 	branches,
+	review,
 }: {
 	found: ProjectBranchView
-	/** Switching and creating branches; without it the branch is only named. */
-	branches?: BranchControl
 	running: boolean
 	/** The box cannot be written in just now. */
 	fixDisabled: boolean
 	onOpen: () => void
-	onFix: (request: string) => void
+	/** Adds a request to the box, with other people's words as pasted material; false when full. */
+	onFix: (request: string, material?: string) => boolean
+	/** Switching and creating branches; without it the branch is only named. */
+	branches?: BranchControl
+	/** Reading checks and comments; without it the number opens the browser. */
+	review?: PrPanelControl
 }) {
 	const { branch, pr } = found
 	const label = branch ?? (found.detached ? 'Detached HEAD' : undefined)
@@ -40,6 +47,32 @@ export function ComposerPullRequest({
 	const said = pr
 		? [REVIEW_WORDS[pr.review], state.detail].filter((part) => part !== undefined).join(', ')
 		: ''
+	const [open, setOpen] = useState(false)
+	const panel = usePrReview(review)
+	const change = (next: boolean) => {
+		setOpen(next)
+		if (next) panel.load()
+	}
+	const chip = (
+		<Button
+			variant="ghost-muted"
+			size="xs"
+			className="composer-footer-chip composer-pr"
+			data-composer-pr={pr?.number}
+			data-review={pr?.review}
+			title={said}
+		/>
+	)
+	const chipWords = pr && (
+		<>
+			PR #{pr.number}
+			{state.word && (
+				<span className="composer-pr-checks" data-tone={state.tone}>
+					{state.word}
+				</span>
+			)}
+		</>
+	)
 	return (
 		<div className="composer-branch">
 			{label &&
@@ -52,34 +85,66 @@ export function ComposerPullRequest({
 						<span className="composer-branch-text">{label}</span>
 					</span>
 				))}
-			{pr && (
-				<Button
-					variant="ghost-muted"
-					size="xs"
-					className="composer-footer-chip composer-pr"
-					data-composer-pr={pr.number}
-					data-review={pr.review}
-					aria-label={`Pull request ${pr.number}, ${said}. Open in browser`}
-					title={said}
-					onClick={onOpen}
-				>
-					PR #{pr.number}
-					{state.word && (
-						<span className="composer-pr-checks" data-tone={state.tone}>
-							{state.word}
-						</span>
-					)}
-				</Button>
-			)}
+			{pr &&
+				(review ? (
+					<Popover open={open} onOpenChange={change}>
+						<PopoverTrigger
+							render={chip}
+							aria-label={`Pull request ${pr.number}, ${said}. Show checks and comments`}
+						>
+							{chipWords}
+						</PopoverTrigger>
+						<PopoverPopup
+							side="top"
+							align="start"
+							padding="none"
+							aria-label={`Pull request ${pr.number}`}
+							className="composer-pr-popup"
+						>
+							<ComposerPrPanel
+								number={pr.number}
+								said={said}
+								branch={branch}
+								panel={panel}
+								control={review}
+								fallback={state.fix}
+								fixDisabled={fixDisabled}
+								onOpen={onOpen}
+								onFix={(own, material) => {
+									const added = onFix(own, material)
+									if (added) setOpen(false)
+									return added
+								}}
+							/>
+						</PopoverPopup>
+					</Popover>
+				) : (
+					<Button
+						variant="ghost-muted"
+						size="xs"
+						className="composer-footer-chip composer-pr"
+						data-composer-pr={pr.number}
+						data-review={pr.review}
+						aria-label={`Pull request ${pr.number}, ${said}. Open in browser`}
+						title={said}
+						onClick={onOpen}
+					>
+						{chipWords}
+					</Button>
+				))}
 			{state.fix && (
 				<Button
 					variant="ghost-muted"
 					size="xs"
 					className="composer-footer-chip composer-pr-fix"
 					disabled={fixDisabled}
-					aria-label="Fix: write a request in the message box"
-					title="Writes a request in the box. Nothing is sent."
-					onClick={() => onFix(state.fix as string)}
+					aria-label={
+						review ? 'Fix: show what is failing' : 'Fix: write a request in the message box'
+					}
+					title={
+						review ? 'Shows what is failing.' : 'Writes a request in the box. Nothing is sent.'
+					}
+					onClick={() => (review ? change(true) : onFix(state.fix as string))}
 				>
 					Fix
 				</Button>

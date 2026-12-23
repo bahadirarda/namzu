@@ -78,6 +78,7 @@ import {
 	type ComposerPluginInventory,
 	ComposerPlugins,
 } from './composer-plugins.js'
+import type { PrPanelControl } from './composer-pr-panel.js'
 import { ComposerProjectPicker } from './composer-project-picker.js'
 import { ComposerPullRequest } from './composer-pull-request.js'
 import { ComposerQuestion } from './composer-question.js'
@@ -361,7 +362,11 @@ export function Composer({
 	/** Lets the ring open the context panel; absent when the engine cannot say where the window goes. */
 	contextPanel?: ContextPanelSource
 	/** The project's branch and its pull request; absent when there is neither to show. */
-	pullRequest?: ProjectBranchView & { onOpen: () => void; branches?: BranchControl }
+	pullRequest?: ProjectBranchView & {
+		onOpen: () => void
+		branches?: BranchControl
+		review?: PrPanelControl
+	}
 	onSend: () => void
 	onQueue?: () => void
 	onStop: () => void
@@ -1972,14 +1977,23 @@ export function Composer({
 										<ComposerPullRequest
 											found={pullRequest}
 											branches={pullRequest.branches}
+											review={pullRequest.review}
 											running={running}
 											fixDisabled={sending || draftDisabled}
 											onOpen={pullRequest.onOpen}
-											onFix={(request) => {
+											onFix={(request, material) => {
 												// Added under what is written; nothing of the person's is replaced.
-												if (!draft.includes(request))
-													onDraftChange(draft.trim() ? `${draft.trimEnd()}\n\n${request}` : request)
+												if (!draft.includes(material ?? request)) {
+													const head = draft.trim() ? `${draft.trimEnd()}\n\n${request}` : request
+													const next = material ? `${head}\n\n${material}` : head
+													if (next.length > DRAFT_LIMIT) return false
+													// Other people's words go in as pasted material, not as the person's own.
+													if (material)
+														onMaterialPaste?.({ start: head.length + 2, text: material })
+													onDraftChange(next)
+												}
 												requestAnimationFrame(() => inputRef.current?.focus())
+												return true
 											}}
 										/>
 									)}

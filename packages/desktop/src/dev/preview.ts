@@ -55,6 +55,7 @@ import {
 	sampleBranches,
 	sampleIndexChanges,
 	sampleIndexDiff,
+	samplePrReview,
 	sampleProjectBranch,
 	sampleSwitchBranch,
 	sampleWorkingDiff,
@@ -1440,6 +1441,10 @@ const api: DesktopApi = {
 	projectPr: async (projectId) => {
 		project(projectId)
 		return sampleProjectBranch()
+	},
+	projectPrReview: async (projectId) => {
+		project(projectId)
+		return samplePrReview()
 	},
 	projectBranches: async (projectId) => {
 		project(projectId)

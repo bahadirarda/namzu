@@ -735,6 +735,103 @@
 	justify-content: flex-end;
 	gap: 6px;
 }
+/* The pull request panel: what is failing and what was said, each with a box to leave it out. */
+.composer-pr-popup {
+	width: 360px;
+	max-width: min(360px, var(--available-width), calc(100vw - 24px));
+	max-height: var(--available-height);
+	border-radius: var(--menu-radius);
+}
+.composer-pr-popup [data-slot="popover-viewport"] {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	max-height: var(--available-height);
+}
+.composer-pr-head,
+.composer-pr-foot {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 10px 12px;
+}
+.composer-pr-head p {
+	margin: 0;
+}
+.composer-pr-said,
+.composer-pr-foot > span {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.composer-pr-foot {
+	border-top: 1px solid var(--border);
+}
+.composer-pr-body {
+	flex: 1 1 auto;
+	min-height: 0;
+	max-height: 320px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding: 0 12px 8px;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	overflow-wrap: anywhere;
+}
+.composer-pr-body > output,
+.composer-pr-body > p {
+	display: block;
+	margin: 0 0 8px;
+	color: var(--muted-foreground);
+}
+.composer-pr-body > p[role="alert"] {
+	color: var(--error-foreground);
+}
+.composer-pr-body .composer-branch-refusal {
+	padding-inline: 0;
+}
+.composer-pr-body h3 {
+	margin: 8px 0 4px;
+	font-size: var(--text-small);
+	font-weight: var(--weight-strong);
+}
+.composer-pr-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.composer-pr-item {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 4px 0;
+}
+.composer-pr-item > input {
+	flex: none;
+	margin: 3px 0 0;
+	accent-color: var(--primary);
+}
+.composer-pr-item > label {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+}
+.composer-pr-item-detail {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.composer-pr-item-body {
+	display: -webkit-box;
+	overflow: hidden;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	color: var(--muted-foreground);
+	white-space: pre-wrap;
+}
 @media (pointer: coarse) {
 	.composer-project-row,
 	.composer-project-actions button {
@@ -795,9 +892,11 @@
 	gap: 2px;
 	min-width: 0;
 }
-.composer-branch-name {
+.composer-branch .composer-branch-name {
 	display: flex;
+	flex: 0 1 auto;
 	align-items: center;
+	justify-content: flex-start;
 	gap: 4px;
 	min-width: 0;
 	padding-inline: var(--row-control-padding);

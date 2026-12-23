@@ -153,7 +153,44 @@ let sampleBranch = 'feature/review-pane'
 const sampleBranchNames = ['feature/review-pane', 'main', 'fix/login-redirect', 'release/1.4']
 
 export function sampleProjectBranch() {
-	return { branch: sampleBranch }
+	return {
+		branch: sampleBranch,
+		...(sampleBranch === 'feature/review-pane'
+			? {
+					pr: {
+						number: 12,
+						url: 'https://example.test/sample/pull/12',
+						review: 'changes' as const,
+						checks: 'failing' as const,
+					},
+				}
+			: {}),
+	}
+}
+
+/** One failing check and two comments, for the pull request panel. */
+export function samplePrReview() {
+	return {
+		ok: true as const,
+		number: 12,
+		url: 'https://example.test/sample/pull/12',
+		failing: [{ name: 'test (linux)', workflow: 'CI', url: 'https://example.test/sample/runs/1' }],
+		running: 1,
+		threads: [
+			{
+				path: 'docs/README.md',
+				line: 5,
+				url: 'https://example.test/sample/pull/12#c1',
+				comments: [{ author: 'sam', body: 'This sentence says the opposite of the code.' }],
+			},
+			{
+				path: 'src/shell/old-name.ts',
+				line: 1,
+				outdated: true as const,
+				comments: [{ author: 'kim', body: 'Name this for what it does.' }],
+			},
+		],
+	}
 }
 
 export function sampleBranches() {

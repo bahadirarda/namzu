@@ -162,6 +162,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	projectUntrust: ['namzu/project/untrust'],
 	projectChanges: ['namzu/project/changes', 'namzu/project/diff'],
 	projectStage: ['namzu/project/index-changes', 'namzu/project/index-diff', 'namzu/project/change'],
+	projectPrReview: ['namzu/project/pr-review'],
 	projectBranches: ['namzu/project/branches', 'namzu/project/switch-branch'],
 	retryLastTurn: ['namzu/sessions/retry-last-turn'],
 	turnRetry: ['namzu/sessions/retry-status', 'namzu/sessions/retry'],

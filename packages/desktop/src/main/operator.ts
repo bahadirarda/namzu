@@ -244,6 +244,12 @@ import {
 	pausedLineText,
 	wasNotSent,
 } from '../shared/plain-error.js'
+import {
+	PR_REVIEW_METHOD,
+	PR_REVIEW_TIMEOUT_MS,
+	type PrReviewView,
+	readPrReview,
+} from '../shared/pr-review-protocol.js'
 import { PREFERENCE_NOTIFICATION, readPreferenceRequest } from '../shared/preference-protocol.js'
 import type {
 	ArchiveProjectChatsOptions,
@@ -8362,6 +8368,19 @@ export class Operator {
 		if (found) this.branchAnswers.set(client, found)
 		else this.branchAnswers.delete(client)
 		return found
+	}
+	/** The failing checks and unresolved review comments of the branch's pull request. */
+	async projectPrReview(projectId: string): Promise<PrReviewView> {
+		const project = this.project(projectId)
+		if (!project.view.trusted || project.view.palId)
+			throw new ExpectedHostAnswer('Trust this folder first.')
+		if (!project.client.supportsProjectPrReview())
+			throw new ExpectedHostAnswer('Update Namzu to a version that can read the pull request.')
+		const view = readPrReview(
+			await project.client.request(PR_REVIEW_METHOD, {}, PR_REVIEW_TIMEOUT_MS),
+		)
+		if (!view) throw new Error('Namzu returned an unreadable pull request.')
+		return view
 	}
 	/** What each engine last said of its project's branch and pull request. */
 	private readonly branchAnswers = new WeakMap<object, ProjectBranchView>()
