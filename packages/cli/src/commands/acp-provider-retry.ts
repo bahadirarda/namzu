@@ -136,11 +136,12 @@ function pidIsAlive(pid: number): boolean {
 }
 
 /**
- * Settle the active turn of a host that no longer exists: one that is not paused and never was (a
- * host that went away after writing the turn's start and the person's message, and before anything
- * that settles it). Closing it is one durable append, `turn_failed`, and the person's message
- * stays. A turn another host still runs is left alone, as is a paused one, which waits for a
- * person. Returns whether a turn was closed.
+ * Settle the active turn of a host that no longer exists: one that is not paused (a host that went
+ * away after writing the turn's start and before anything that settles it, whether the turn was
+ * running for the first time or had been continued). Closing it is one durable append,
+ * `turn_failed`, and what it recorded stays. A turn another host still runs is left alone, as is a
+ * paused one, which waits for a person, and a scheduled run's that was continued, which is its
+ * task's to settle. Returns whether a turn was closed.
  *
  * Two proofs that nobody runs the turn. The writer lease is gone (given back, or expired): a live
  * host renews it while it runs and gives it back only when the turn ends or the process is told to
@@ -162,9 +163,9 @@ export async function settleTurnOfGoneHost(
 		return false
 	}
 	if (!active || active.paused) return false
-	// A turn that was paused or resumed once has a checkpoint and a person's choice behind it; it is
-	// closed by that choice, never from here.
-	if (facts.latestPause(active.turnId) || facts.wasResumed(active.turnId)) return false
+	// A continued scheduled run has its task behind it. Any other turn that was continued and then
+	// cut is as stopped as a first one, and left open it would refuse every message for good.
+	if (facts.wasResumed(active.turnId) && activeRunOf(state.paths.home, id)) return false
 	const log = DiskSessionLog.at(state.paths, { sessionId: id })
 	const held = await log.lease()
 	// A lease that still reads as live, held by a process that is gone, is judged as of its expiry.
