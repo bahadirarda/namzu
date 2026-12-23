@@ -91,7 +91,6 @@ function FindBar({
 	onClose: () => void
 }) {
 	const input = useRef<HTMLInputElement>(null)
-	// biome-ignore lint/correctness/useExhaustiveDependencies: each ask is the trigger, not a value read.
 	useEffect(() => {
 		// Only when Find was asked for: a bar that comes back with its pane takes no keys.
 		if (!asked) return
