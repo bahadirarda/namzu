@@ -1562,6 +1562,7 @@ const sleepLookEveryMs = Math.max(
 /** Whether a project has a terminal tab; set once the terminals exist, which need the operator first. */
 let terminalTabsOpen: (projectId: string) => boolean = () => false
 let terminalTabsInUse: (projectId?: string) => boolean = () => false
+let terminalProjectsWorking: () => string[] = () => []
 
 /** Counts the writes of `projects.json`, so one made off the thread never replaces a later one. */
 let projectListWrites = 0
@@ -1710,6 +1711,7 @@ const operator = new Operator(
 		autoReconnect: true,
 		terminalsOpen: (projectId: string): boolean => terminalTabsOpen(projectId),
 		terminalsInUse: (projectId?: string): boolean => terminalTabsInUse(projectId),
+		terminalsWorking: (): string[] => terminalProjectsWorking(),
 		threadWorkChanged: () => sleepGuard.update(),
 		scheduledRunsWorking: () => scheduledRunsWorking,
 		threadNews: new ThreadNewsStore(join(app.getPath('userData'), 'thread-news.json'), (error) =>
@@ -2952,6 +2954,10 @@ const terminals = new TerminalHub({
 })
 terminalTabsOpen = (projectId) => terminals.list().some((tab) => tab.projectId === projectId)
 terminalTabsInUse = (projectId) => terminals.inUse(projectId)
+terminalProjectsWorking = () =>
+	terminals
+		.list()
+		.flatMap((tab) => (tab.kind === 'engine' && tab.activity === 'working' ? [tab.projectId] : []))
 const dataFolders = (): Record<DataFolderKind, string> => ({
 	app: app.getPath('userData'),
 	namzu: namzuHome(),

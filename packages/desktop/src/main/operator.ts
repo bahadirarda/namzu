@@ -1024,6 +1024,9 @@ function isEmptyProviderList(value: unknown): boolean {
 }
 
 /** Where the engine's history cuts a message. */
+/** Why a write on the folder's files or branch is refused while a reply is being written there. */
+const BUSY_FOLDER =
+	'A reply is being written in this folder, here or in a terminal. Wait for it to finish, or stop it.'
 const HISTORY_TEXT_LIMIT = 32_000
 
 /**
@@ -1544,6 +1547,8 @@ export class Operator {
 			terminalsOpen?: (projectId: string) => boolean
 			/** Whether a used terminal is running, in one project or anywhere: its engine is not restarted. */
 			terminalsInUse?: (projectId?: string) => boolean
+			/** The projects where an engine's own command line is writing just now. */
+			terminalsWorking?: () => readonly string[]
 			/** The number of threads at work in some project changed. */
 			threadWorkChanged?: () => void
 			/** A chat was saved for the first time, or one is no longer saved: the project list changed. */
@@ -7607,7 +7612,7 @@ export class Operator {
 		if (await this.replyRunningIn(project.view.path))
 			return {
 				ok: false,
-				reason: 'A reply is running in this folder. Wait for it to finish, or stop it.',
+				reason: BUSY_FOLDER,
 			}
 		this.commits += 1
 		const result = await project.client
@@ -8417,7 +8422,7 @@ export class Operator {
 		if (await this.replyRunningIn(project.view.path))
 			return {
 				ok: false,
-				reason: 'A reply is running in this folder. Wait for it to finish, or stop it.',
+				reason: BUSY_FOLDER,
 			}
 		// A checkout hook may take as long as a commit's: the engine is not ended meanwhile.
 		this.commits += 1
@@ -8524,8 +8529,9 @@ export class Operator {
 		return realpath(found).catch(() => found)
 	}
 	/**
-	 * A reply is being written somewhere in the same work tree as `folder`: its files and its
-	 * branch are not to be changed under it. Each linked work tree is its own.
+	 * A reply is being written somewhere in the same work tree as `folder`, here or by an engine in
+	 * a terminal: its files and its branch are not to be changed under it. Each linked work tree is
+	 * its own. A terminal is taken to be at work while it keeps printing.
 	 */
 	private async replyRunningIn(folder: string): Promise<boolean> {
 		const running = new Set<string>()
@@ -8533,6 +8539,10 @@ export class Operator {
 			if (!session.running && !session.admitting) continue
 			const project = this.projects.get(session.view.projectId)
 			if (project) running.add(this.conversationWorkFolder(session, project))
+		}
+		for (const projectId of this.options.terminalsWorking?.() ?? []) {
+			const project = this.projects.get(projectId)
+			if (project) running.add(project.view.path)
 		}
 		if (running.size === 0) return false
 		const target = await this.workTreeOf(folder)
@@ -8553,20 +8563,16 @@ export class Operator {
 			throw new ExpectedHostAnswer('Update Namzu to a version that can stage from here.')
 		return project
 	}
-	/** The staged or the unstaged changes; null where this folder or engine cannot tell them apart. */
+	/**
+	 * The staged or the unstaged changes; null where the folder is not a repository. An engine that
+	 * cannot tell them apart says so, so that its silence is never read as nothing staged.
+	 */
 	async projectIndexChanges(
 		projectId: string,
 		scope: ChangeScope,
 	): Promise<IndexChangesView | null> {
 		if (scope !== 'staged' && scope !== 'unstaged') throw new Error('Invalid changes request.')
-		const project = this.project(projectId)
-		if (
-			!project.view.trusted ||
-			project.view.isChat ||
-			project.view.palId ||
-			!project.client.supportsProjectStage()
-		)
-			return null
+		const project = this.stagingProject(projectId)
 		const client = project.client
 		const result = await client.request(INDEX_CHANGES_METHOD, { scope })
 		if (this.projects.get(projectId) !== project || project.client !== client) return null
@@ -8615,7 +8621,7 @@ export class Operator {
 		if (await this.replyRunningIn(project.view.path))
 			return {
 				ok: false,
-				reason: 'A reply is running in this folder. Wait for it to finish, or stop it.',
+				reason: BUSY_FOLDER,
 			}
 		const outcome = readChangeOutcome(
 			await project.client.request(

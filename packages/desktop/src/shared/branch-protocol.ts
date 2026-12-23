@@ -17,6 +17,8 @@ export interface ProjectBranchesView {
 	truncated: boolean
 	/** Files changed, staged or new and not ignored, in the whole work tree. */
 	uncommitted: number
+	/** Which files those are, as one value; an older engine sends none. */
+	changes?: string
 	/** With no branch checked out: commits here that no branch or tag holds. */
 	unreferenced?: number
 	/** Why no branch can be switched to or created just now. */
@@ -26,8 +28,8 @@ export interface ProjectBranchesView {
 export interface BranchSwitchRequestView {
 	branch: string
 	create: boolean
-	/** The branch and commit the list was made on; a repository that moved since is not switched. */
-	from: { branch: string | null; commit: string | null }
+	/** What the list was made on; a repository that moved or gained changes since is not switched. */
+	from: { branch: string | null; commit: string | null; changes?: string }
 }
 
 export type BranchSwitchOutcomeView =
@@ -70,6 +72,7 @@ export function readProjectBranches(value: unknown): ProjectBranchesView | null 
 		branches,
 		truncated: raw.truncated,
 		uncommitted: raw.uncommitted,
+		...(name(raw.changes) ? { changes: raw.changes } : {}),
 		...(raw.unreferenced === undefined ? {} : { unreferenced: raw.unreferenced as number }),
 		...(raw.blocked === undefined ? {} : { blocked: raw.blocked as string }),
 	}

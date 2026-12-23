@@ -2,12 +2,13 @@
  * The branches of the project's repository for Desktop's menu under the message box, and the two
  * writes it offers: switch to a branch, and create one from the current commit and switch to it.
  *
- * A write carries the branch and commit the list was made on, so a repository that moved since is
- * not switched. git does the switch itself with nothing forced: it refuses where a change not yet
+ * A write carries the branch, commit and changed files the list was made on, so a repository that
+ * moved since, or gained a change the person was not told of, is not switched. git does the switch itself with nothing forced: it refuses where a change not yet
  * committed or a file git does not track would be overwritten, and its reason is passed on. The
  * person's checkout hooks run; their global settings for guessing, tracking and submodules are held
  * off so the switch does only what was asked.
  */
+import { createHash } from 'node:crypto'
 import { access } from 'node:fs/promises'
 import { join } from 'node:path'
 import { IN_PROGRESS } from './desktop-commit.js'
@@ -29,6 +30,8 @@ export interface ProjectBranches {
 	truncated: boolean
 	/** Files changed, staged or new and not ignored, in the whole work tree. */
 	uncommitted: number
+	/** Which files those are, as one value; sent back with a switch. */
+	changes: string
 	/** With no branch checked out: commits here that no branch or tag holds. */
 	unreferenced?: number
 	/** Why no branch can be switched to or created just now. */
@@ -38,8 +41,8 @@ export interface ProjectBranches {
 export interface SwitchRequest {
 	branch: string
 	create: boolean
-	/** The branch and commit the person was shown. */
-	from: { branch: string | null; commit: string | null }
+	/** The branch, commit and changed files the person was shown. */
+	from: { branch: string | null; commit: string | null; changes?: string }
 }
 
 export type SwitchOutcome =
@@ -78,6 +81,31 @@ async function blockedBy(cwd: string): Promise<string | undefined> {
 	return undefined
 }
 
+/** Every file changed, staged or new and not ignored: how many, and which as one value. */
+async function changesOf(cwd: string): Promise<{ count: number; changes: string }> {
+	const { data } = await git(
+		[
+			'status',
+			'--porcelain=v1',
+			'-z',
+			'--no-renames',
+			'--untracked-files=all',
+			'--ignore-submodules=none',
+		],
+		cwd,
+	)
+	const paths = data
+		.toString('utf8')
+		.split('\0')
+		.filter(Boolean)
+		.map((entry) => entry.slice(3))
+		.sort()
+	return {
+		count: paths.length,
+		changes: createHash('sha256').update(paths.join('\0')).digest('hex'),
+	}
+}
+
 /** Null where the folder is not in a work tree. */
 export async function projectBranches(cwd: string): Promise<ProjectBranches | null> {
 	const inside = await read(['rev-parse', '--is-inside-work-tree'], cwd).catch(() => '')
@@ -94,17 +122,7 @@ export async function projectBranches(cwd: string): Promise<ProjectBranches | nu
 			],
 			cwd,
 		),
-		git(
-			[
-				'status',
-				'--porcelain=v1',
-				'-z',
-				'--no-renames',
-				'--untracked-files=all',
-				'--ignore-submodules=none',
-			],
-			cwd,
-		),
+		changesOf(cwd),
 		blockedBy(cwd),
 	])
 	const branches = listed
@@ -129,7 +147,8 @@ export async function projectBranches(cwd: string): Promise<ProjectBranches | nu
 		commit: head.commit,
 		branches: branches.slice(0, BRANCHES_MAX),
 		truncated: branches.length > BRANCHES_MAX,
-		uncommitted: status.data.toString('utf8').split('\0').filter(Boolean).length,
+		uncommitted: status.count,
+		changes: status.changes,
 		...(unreferenced > 0 ? { unreferenced } : {}),
 		...(blocked ? { blocked } : {}),
 	}
@@ -157,6 +176,9 @@ export async function switchProjectBranch(
 		return refused('The repository changed since this list was made. Look again.')
 	const blocked = await blockedBy(cwd)
 	if (blocked) return refused(blocked)
+	// An application that sends none is an older one, which was told a count only.
+	if (from.changes !== undefined && (await changesOf(cwd)).changes !== from.changes)
+		return refused('Files changed since this list was made. Look again.')
 	const names = (await read(['for-each-ref', '--format=%(refname)', 'refs/heads'], cwd))
 		.split('\n')
 		.map((ref) => ref.replace(/^refs\/heads\//u, ''))

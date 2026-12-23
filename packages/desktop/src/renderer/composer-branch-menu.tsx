@@ -99,7 +99,11 @@ export function ComposerBranchMenu({
 			const outcome = await control.switchTo({
 				branch,
 				create,
-				from: { branch: view.current, commit: view.commit },
+				from: {
+					branch: view.current,
+					commit: view.commit,
+					...(view.changes ? { changes: view.changes } : {}),
+				},
 			})
 			if (!outcome.ok) {
 				setRefusal(outcome.reason)

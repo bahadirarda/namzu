@@ -3802,7 +3802,8 @@ export function createDesktopHostExtensions(
 				typeof params.create !== 'boolean' ||
 				!from ||
 				!named(from.branch) ||
-				!named(from.commit)
+				!named(from.commit) ||
+				(from.changes !== undefined && typeof from.changes !== 'string')
 			)
 				throw new Error('Invalid switch request.')
 			if (!isTrusted(cwd)) return { ok: false, reason: 'Trust this folder first.' }
