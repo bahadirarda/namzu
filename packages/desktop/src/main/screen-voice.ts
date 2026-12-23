@@ -504,6 +504,8 @@ export class ScreenVoice {
 	/** When the last typed request went out, until something planned after it came back. */
 	private typedAt?: number
 	private lastTurn = 0
+	/** When the person's own input was last read, on `performance`'s clock. */
+	personAt = 0
 	/** The utterance whose action ran, while nothing has retired it since. */
 	private actedTurn = 0
 	/** The intents that ran on it, so a repeat of one of them is not run again, and the command that
@@ -650,6 +652,11 @@ export class ScreenVoice {
 					...(this.answeringSent ? { inputSent: true as const } : {}),
 				}
 			: undefined
+	}
+
+	/** The microphone turn of the request whose action is being taken. */
+	get takenTurn(): number {
+		return this.lastTurn
 	}
 
 	get automaticActions() {
@@ -973,10 +980,11 @@ export class ScreenVoice {
 
 	/** The person's next request is under way: they began to speak, or their typed words were taken.
 	 * Where their last request got no reply, what was planned before this one is not run against it: it
-	 * is answered as stale, so the model looks again, and nothing is asked of the person. */
+	 * is answered as stale, so the model looks again, and nothing is asked of the person. While a task
+	 * runs, the microphone's level alone does not do that: any noise raises it. */
 	requestBegan(heard = false) {
 		const waited = this.typedAt !== undefined && Date.now() - this.typedAt >= UNANSWERED_MS
-		if (this.unanswered || waited) {
+		if ((this.unanswered || waited) && !(heard && this.host.working?.())) {
 			this.unanswered = false
 			this.typedAt = undefined
 			if (this.automaticActions) {
@@ -1169,6 +1177,7 @@ export class ScreenVoice {
 	personBegan() {
 		if (this.closed || !this.events) return
 		this.personUsing = true
+		this.personAt = performance.now()
 		this.events.personActed()
 		this.loseSearch()
 		this.endNativeEpoch()
@@ -1207,6 +1216,7 @@ export class ScreenVoice {
 	/** Still going: a picture taken meanwhile no longer counts either. */
 	personContinues() {
 		if (this.closed || !this.events) return
+		this.personAt = performance.now()
 		this.events.personActed(true)
 	}
 	/** They are done. `use` names when the stretch began and last saw input, on the host's clock; it is

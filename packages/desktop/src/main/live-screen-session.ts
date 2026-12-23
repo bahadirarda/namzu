@@ -18,6 +18,10 @@ interface LiveHost {
 	/** A task sent nothing of what it was to do: what was planned on it having run is not sent.
 	 * `askedAt`: when it was accepted, on `performance`'s clock. */
 	missed?(askedAt: number): void
+	/** The microphone turn of the request now being taken. Typed words are a turn of their own. */
+	turn?(): number
+	/** When the person last used the computer, on `performance`'s clock. */
+	personAt?(): number
 	/** A request that waited for the task at hand is not going to run. */
 	dropped?(task: string): void
 	current(): boolean
@@ -37,6 +41,12 @@ interface LiveHost {
  */
 export type TextCommand = Pick<ScreenClickResult, 'sessionId' | 'commandId'> & {
 	readonly inputSent?: true
+}
+
+/** When a request was accepted, on `performance`'s clock, and on which microphone turn. */
+interface Asked {
+	readonly at: number
+	readonly turn?: number
 }
 
 /** The host's monotonic clock in seconds, the reference of `computer.wait`. */
@@ -158,8 +168,8 @@ export class LiveScreenSession {
 	private located = false
 	private click?: Pick<ScreenClickResult, 'sessionId' | 'commandId'>
 	private command?: TextCommand
-	/** When the task at hand was accepted, on `performance`'s clock. */
-	private askedAt = 0
+	/** Of the task at hand. */
+	private asked: Asked = { at: 0 }
 	private running = false
 	private closed = false
 	private revision = 0
@@ -171,7 +181,7 @@ export class LiveScreenSession {
 		replace: boolean
 		point?: LiveScreenPoint
 		command?: TextCommand
-		asked: number
+		asked: Asked
 	}
 
 	/** The engine cancelled the task at hand: nothing that waited for it goes on. */
@@ -205,8 +215,8 @@ export class LiveScreenSession {
 		replace = false,
 		point?: LiveScreenPoint,
 		command?: TextCommand,
-		/** When it was accepted: earlier than now for one that waited in the slot. */
-		asked = performance.now(),
+		/** Earlier than now for one that waited in the slot. */
+		asked = this.accepted(),
 	): boolean {
 		if (point && !selectionCurrent(point)) return false
 		if (this.closed || !this.host.current() || !this.host.sameTarget() || this.host.reviewing())
@@ -256,7 +266,7 @@ export class LiveScreenSession {
 		// The private session already paints dispatch errors. The synchronous
 		// return value confirms admission only, never execution.
 		const first = plan && this.host.navigation ? this.start(plan, command) : task
-		this.askedAt = asked
+		this.asked = asked
 		void this.begin(first, point, plan && this.host.navigation ? undefined : command).catch(
 			() => undefined,
 		)
@@ -283,9 +293,13 @@ export class LiveScreenSession {
 			if (command) this.never(command)
 			return false
 		}
-		this.askedAt = performance.now()
+		this.asked = this.accepted()
 		await this.begin(plan ? this.start(plan, command) : task, point, plan ? undefined : command)
 		return true
+	}
+
+	private accepted(): Asked {
+		return { at: performance.now(), turn: this.host.turn?.() }
 	}
 
 	/** Keep the later labels here and return only the first step. */
@@ -320,7 +334,7 @@ export class LiveScreenSession {
 			await (point ? this.host.run(task, point) : this.host.run(task))
 		} catch (error) {
 			if (this.revision === token) {
-				this.host.missed?.(this.askedAt)
+				this.host.missed?.(this.asked.at)
 				this.reset()
 			}
 			throw error
@@ -348,7 +362,8 @@ export class LiveScreenSession {
 				? { at: performance.now(), commandIds: this.unanswered(click, command) }
 				: undefined
 		// Said before whoever waits for this task is woken.
-		if (outcome === 'refused' || outcome === 'outdated') this.host.missed?.(this.askedAt)
+		const { asked } = this
+		if (outcome === 'refused' || outcome === 'outdated') this.host.missed?.(asked.at)
 		// The click's receipt goes out below, before anything waiting for idle runs.
 		queueMicrotask(() => this.wakeIdle())
 		const next = this.next
@@ -447,18 +462,20 @@ export class LiveScreenSession {
 			if (this.closed || this.next !== next) return
 			this.next = undefined
 			// Activation can change every pixel, and a refused or outdated task did nothing that was
-			// asked. A separately spoken request that points at nothing resolves its target afresh.
+			// asked. A separately spoken request that points at nothing resolves its target afresh. One
+			// of the same turn as a refused task was part of it, and the person's own input, which
+			// outdates a task, stops what was asked before it too.
 			const goesOn =
 				outcome === 'reported' ||
 				outcome === 'delivered' ||
 				(!next.point &&
-					(outcome === 'refused' ||
-						outcome === 'outdated' ||
+					((outcome === 'refused' && next.asked.turn !== asked.turn) ||
+						(outcome === 'outdated' && next.asked.at > (this.host.personAt?.() ?? 0)) ||
 						(outcome === 'activated' && !path && !located)))
 			// It never ran: what was planned on it having run, as words for a field it was to click, is
 			// not sent.
 			const abandon = () => {
-				this.host.missed?.(next.asked)
+				this.host.missed?.(next.asked.at)
 				this.host.dropped?.(next.task)
 				this.host.expired()
 			}
