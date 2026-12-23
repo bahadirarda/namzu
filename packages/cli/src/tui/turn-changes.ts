@@ -7,7 +7,10 @@
  * reply's.
  */
 
+import { once } from 'node:events'
 import { stat } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { Worker } from 'node:worker_threads'
 
 import { type Message, type SessionId, type SessionRecord, streamSessionLog } from '@namzu/sdk'
 import { structuredPatch } from 'diff'
@@ -31,6 +34,53 @@ import {
 /** Past this one file's comparison is given up, so the screen still opens. */
 const COMPARE_MS = 1000
 
+/** The thread that compares: a hard pair of files then never holds a key press. */
+const COMPARER = `
+const { parentPort, workerData } = require('node:worker_threads')
+const { structuredPatch } = require(workerData.library)
+parentPort.on('message', ([before, after]) => {
+	parentPort.postMessage(structuredPatch('', '', before, after, '', '', workerData.options))
+})
+`
+
+type Patch = ReturnType<typeof structuredPatch>
+
+interface Comparer {
+	compare(before: string, after: string): Promise<Patch | undefined>
+	close(): Promise<unknown>
+}
+
+/** One comparing thread for the files of one reply, started at the first that needs it. */
+function comparer(signal: AbortSignal | undefined): Comparer {
+	const options = { context: 3, timeout: COMPARE_MS }
+	let worker: Worker | undefined
+	return {
+		async compare(before, after) {
+			signal?.throwIfAborted()
+			try {
+				worker ??= new Worker(COMPARER, {
+					eval: true,
+					workerData: {
+						library: createRequire(import.meta.url).resolve('diff'),
+						options,
+					},
+				})
+				const reply = once(worker, 'message', signal ? { signal } : {})
+				worker.postMessage([before, after])
+				const [patch] = await reply
+				return patch as Patch | undefined
+			} catch {
+				signal?.throwIfAborted()
+				// No thread to be had: compared here, within the same time.
+				void worker?.terminate()
+				worker = undefined
+				return structuredPatch('', '', before, after, '', '', options)
+			}
+		},
+		close: async () => worker?.terminate(),
+	}
+}
+
 const SKIPPED: Readonly<Record<string, string>> = {
 	'too-large': 'too large to keep',
 	'outside-cwd': 'outside the project folder',
@@ -38,7 +88,11 @@ const SKIPPED: Readonly<Record<string, string>> = {
 	'snapshot-failed': 'could not be saved',
 }
 
-async function turnFile(file: LatestTurnFile, budget: ByteBudget): Promise<ChangedFile> {
+async function turnFile(
+	file: LatestTurnFile,
+	budget: ByteBudget,
+	comparing: Comparer,
+): Promise<ChangedFile> {
 	const { before, after } = file
 	const base = {
 		path: printablePath(file.rel),
@@ -81,10 +135,7 @@ async function turnFile(file: LatestTurnFile, budget: ByteBudget): Promise<Chang
 				notice: 'Only the line endings differ.',
 			}
 		}
-		const patch = structuredPatch('', '', oldText, newText, '', '', {
-			context: 3,
-			timeout: COMPARE_MS,
-		})
+		const patch = await comparing.compare(oldText, newText)
 		if (!patch) {
 			return { ...base, notice: 'The two versions differ too much to compare line by line.' }
 		}
@@ -163,6 +214,8 @@ export async function turnChanges(
 	store: FileCheckpointStore | undefined,
 	/** The latest reply's turn; without one the latest recorded change is shown. */
 	latestReply?: () => Promise<string | undefined>,
+	/** Aborts when nobody is waiting for the answer any more. */
+	signal?: AbortSignal,
 ): Promise<ChangeSet> {
 	if (!store) {
 		return {
@@ -204,7 +257,15 @@ export async function turnChanges(
 		if (turn.status === 'partially_undone') notes.push('Some of these changes were undone.')
 		const budget: ByteBudget = { left: DIFF_TOTAL_BYTES }
 		const files: ChangedFile[] = []
-		for (const file of turn.files) files.push(await turnFile(file, budget))
+		const comparing = comparer(signal)
+		try {
+			for (const file of turn.files) {
+				signal?.throwIfAborted()
+				files.push(await turnFile(file, budget, comparing))
+			}
+		} finally {
+			await comparing.close()
+		}
 		return {
 			kind: 'changes',
 			files,

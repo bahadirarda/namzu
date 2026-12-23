@@ -97,7 +97,11 @@ import {
 	createComputerUseEnableTool,
 } from './computer-use-enable-offer.js'
 import { type ComputerUseLive, createComputerUseLive } from './computer-use-live.js'
-import { type ComputerUseStandby, createComputerUseStandby } from './computer-use-standby.js'
+import {
+	type ComputerUseStandby,
+	createComputerUseStandby,
+	heldToSwitch,
+} from './computer-use-standby.js'
 import { connectorCallSummary } from './connector-label.js'
 import { conversationInUseSentence, minutesUntilFree } from './conversation-in-use.js'
 import { type ProposedChange, diffBodyFromFacts, proposedFromInput } from './diff-rows.js'
@@ -3533,6 +3537,8 @@ export interface AgentSessionOptions {
 	readonly computerFullAccess?: boolean
 	/** The session runs inside the desktop application, which shows written files in its Browser and Files panes. */
 	readonly desktop?: boolean
+	/** A Desktop chat that belongs to no project: it has no project page to send the person to. */
+	readonly desktopChat?: boolean
 	readonly hostName?: string
 	/**
 	 * Keep this conversation's failures and unrecovered stops as learning
@@ -5637,8 +5643,9 @@ export async function createAgentSession(
 						? { onObservation: (seen) => options.onComputerObservation?.(seen) }
 						: {}),
 				})
-				current = built
-				computerUseTool = computerUseStandby?.tool ?? built
+				// Every path to the computer runs this one: the conversation, the screen operator, the bar.
+				current = computerUseLive ? heldToSwitch(built, computerUseLive) : built
+				computerUseTool = computerUseStandby?.tool ?? current
 				computerUseHost = candidate
 				computerUseError = undefined
 			} catch (error) {
@@ -8378,6 +8385,7 @@ export async function createAgentSession(
 					boundary: boundaryFor(onPermission !== undefined),
 					...(wsl ? { wsl } : {}),
 					...(options.desktop ? { host: 'desktop' as const } : {}),
+					...(options.desktopChat ? { desktopChat: true } : {}),
 					...skillEnvironmentFacts(skillOffered),
 					monitorOff: waitForJobOnOffer && (options.monitorTool === false || !monitorOnOffer),
 					waitedAtEnd: options.waitsForJobsAtEnd === true,
@@ -10441,6 +10449,7 @@ export async function createAgentSession(
 								boundary: boundaryFor(opts?.onPermission !== undefined, undefined),
 								...(wsl ? { wsl } : {}),
 								...(options.desktop ? { host: 'desktop' as const } : {}),
+								...(options.desktopChat ? { desktopChat: true } : {}),
 								...skillEnvironmentFacts(skillOffered),
 								monitorOff: waitForJobOnOffer && (options.monitorTool === false || !monitorOnOffer),
 								waitedAtEnd: options.waitsForJobsAtEnd === true,

@@ -190,6 +190,8 @@ export interface ProbeDeps {
 	/** The providers this machine holds a credential for; defaults to discovery without network probes. */
 	readonly detect?: () => Promise<readonly DetectedProvider[]>
 	readonly signal?: AbortSignal
+	/** Asks about this provider alone; no other sign-in is read, renewed or asked. */
+	readonly provider?: string
 }
 
 async function probeClaude(
@@ -342,6 +344,7 @@ export async function probeAccounts(deps: ProbeDeps = {}): Promise<ProbedAccount
 	const keys: { provider: string; label: string }[] = []
 	for (const found of detected) {
 		if (found.customEndpoint) continue
+		if (deps.provider !== undefined && found.entry.id !== deps.provider) continue
 		const kind = automaticKind(found)
 		if (kind === 'key') keys.push({ provider: found.entry.id, label: found.entry.label })
 		if (kind !== 'sign-in') continue

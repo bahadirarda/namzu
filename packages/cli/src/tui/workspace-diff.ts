@@ -28,8 +28,11 @@ export const DIFF_FILE_BYTES = 4 * 1024 * 1024
 export const DIFF_TOTAL_BYTES = 32 * 1024 * 1024
 /** New files named before the list itself is cut. */
 const UNTRACKED_MAX = 20_000
-/** A single line past this is cut while it is read. */
-const LINE_MAX_CHARS = 1024 * 1024
+/**
+ * A single line past this is cut while it is read, and the cut is said on it. Half of what one file
+ * may keep, so the old and the new version of a one-line file both fit.
+ */
+const LINE_MAX_CHARS = DIFF_FILE_BYTES / 2
 /** Bytes of the patch printed where there is no screen to scroll: a command the model ran. */
 const PRINTED_PATCH_BYTES = 24_000
 /** Files named in such a printed answer. */
@@ -75,30 +78,29 @@ interface GitRead {
 	readonly warning?: string
 }
 
+/** Takes one record, and how many characters past the line bound were let go of it. */
+type OnRecord = (record: string, dropped: number) => void
+
 /** Splits a stream into records without ever holding more than one of them. */
 function records(
 	delimiter: string,
-	onRecord: (record: string) => void,
+	onRecord: OnRecord,
 ): { push(chunk: Buffer): void; end(): void } {
 	const decoder = new StringDecoder('utf8')
 	let pending = ''
-	let dropping = false
+	let dropped = 0
 	const take = (text: string) => {
 		let start = 0
 		for (;;) {
 			const at = text.indexOf(delimiter, start)
 			const piece = text.slice(start, at < 0 ? undefined : at)
-			if (!dropping) {
-				pending += piece
-				if (pending.length > LINE_MAX_CHARS) {
-					pending = pending.slice(0, LINE_MAX_CHARS)
-					dropping = true
-				}
-			}
+			const room = LINE_MAX_CHARS - pending.length
+			pending += piece.slice(0, room)
+			dropped += Math.max(0, piece.length - room)
 			if (at < 0) return
-			onRecord(pending)
+			onRecord(pending, dropped)
 			pending = ''
-			dropping = false
+			dropped = 0
 			start = at + delimiter.length
 		}
 	}
@@ -106,8 +108,9 @@ function records(
 		push: (chunk) => take(decoder.write(chunk)),
 		end: () => {
 			take(decoder.end())
-			if (pending.length > 0) onRecord(pending)
+			if (pending.length > 0) onRecord(pending, dropped)
 			pending = ''
+			dropped = 0
 		},
 	}
 }
@@ -115,7 +118,7 @@ function records(
 function git(
 	cwd: string,
 	args: readonly string[],
-	onRecord: (record: string) => void,
+	onRecord: OnRecord,
 	delimiter = '\n',
 ): Promise<GitRead> {
 	return new Promise((resolve) => {
@@ -234,7 +237,7 @@ function patchReader(fileBytes: number, budget: ByteBudget) {
 		hunk = undefined
 	}
 	return {
-		line(line: string): void {
+		line(line: string, dropped = 0): void {
 			if (line.startsWith('diff --git ')) {
 				close()
 				kept = 0
@@ -314,7 +317,9 @@ function patchReader(fileBytes: number, budget: ByteBudget) {
 			}
 			kept += size
 			budget.left -= size
-			hunk.lines.push(text)
+			hunk.lines.push(
+				dropped > 0 ? `${text} … [+${dropped.toLocaleString('en-US')} chars not read]` : text,
+			)
 		},
 		end(): FileDiff[] {
 			close()

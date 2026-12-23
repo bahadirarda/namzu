@@ -330,8 +330,9 @@ export class ThreadScheduler {
 	}
 
 	/**
-	 * Take from the saved records what other runs did since this one read them. True when a thread
-	 * changed state.
+	 * Take from the saved records what other runs did since this one read them, the threads they
+	 * started included: a name, a dependency or a file is theirs from then on. True when a thread
+	 * changed state or appeared.
 	 */
 	private sync(): boolean {
 		if (!this.ports.self) return false
@@ -345,13 +346,13 @@ export class ThreadScheduler {
 		let changed = false
 		for (const row of saved) {
 			const held = this.entries.get(row.name)
-			if (!held || this.ports.isLive(row.name)) continue
-			const theirs = held.owner !== undefined && held.owner.pid !== me
-			if (!theirs && row.updatedAt <= held.updatedAt) continue
+			if (this.ports.isLive(row.name)) continue
+			const theirs = held?.owner !== undefined && held.owner.pid !== me
+			if (held && !theirs && row.updatedAt <= held.updatedAt) continue
 			this.ports.store.seen?.(row)
 			const entry = this.adopted(row)
 			// A hold that ended is news too: a queued thread it covered may start now.
-			changed ||= entry.status !== held.status || (theirs && entry.owner === undefined)
+			changed ||= entry.status !== held?.status || (theirs && entry.owner === undefined)
 			this.entries.set(entry.name, entry)
 		}
 		return changed
@@ -431,6 +432,7 @@ export class ThreadScheduler {
 	 * has its files, and counts as working from here. `restore` takes that back when no turn started.
 	 */
 	admitWake(name: string): SchedulerDone<{ readonly restore: () => void }> {
+		this.sync()
 		const entry = this.entries.get(name)
 		const same = { ok: true as const, restore: () => {} }
 		if (!entry || entry.status === 'running') return same
@@ -497,6 +499,7 @@ export class ThreadScheduler {
 	submit(input: ThreadSubmission): Promise<SchedulerDone<{ entry: ThreadEntry }>> {
 		return this.serial(async () => {
 			if (this.closed) return { ok: false as const, error: 'Threads are shut down.' }
+			this.sync()
 			if (this.entries.has(input.name))
 				return { ok: false as const, error: `There is already a thread called "${input.name}".` }
 			const after = [...new Set(input.after)]

@@ -144,6 +144,7 @@ import {
 	resolveTrustedProjectContext,
 } from '../config/trusted-project-context.js'
 import { messageTimeNote, previousSentAt } from '../context/message-time.js'
+import { applyPromptSettings, promptSettingsFromOptions } from '../context/prompt-settings.js'
 import { DESKTOP_CONTRACT } from '../desktop-contract.js'
 import { accountForProvider } from '../integrations/accounts/binding.js'
 import { activeProductName } from '../integrations/brand/active.js'
@@ -2365,8 +2366,14 @@ export function createCliAcpRuntime(
 					runtimeOptions.clientOffers?.(THREADS_APART_CAPABILITY) &&
 						runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY),
 				)
+				// The whole set as the files have it now, absent keys included: a language or a time
+				// zone the person cleared stops being asked for. A session keeps what it is given only
+				// when that names something.
+				applyPromptSettings(promptSettingsFromOptions(projectCtx.config))
 				candidate = await deps.createSession(prefs, probe.detected, {
 					...(chatScope ? { memoryDirectory: chatScope.memoryDirectory } : {}),
+					// Said as a chat: what to suggest for reaching another folder has no project page.
+					...(!palBinding && (chatScope || isDesktopChatFolder(cwd)) ? { desktopChat: true } : {}),
 					// What the project's settings in the app say: the brief every request carries and
 					// the model of the agents this conversation starts. A Pal and a chat have no project.
 					...(runtimeOptions.projectContext && !palEnvironment && !chatScope

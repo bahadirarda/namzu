@@ -13,6 +13,25 @@
 import type { ComputerUseHost, ComputerUseTool, ToolDefinition, ToolResult } from '@namzu/sdk'
 import type { ComputerUseLive } from './computer-use-live.js'
 
+const SWITCHED_OFF = 'computer_use failed: computer use is switched off. Nothing was done.'
+
+/**
+ * The started tool, held to the person's switch. Every action reads the setting again, so a switch
+ * turned off anywhere (another window, another terminal, the settings file) also stops a task that
+ * is already acting.
+ */
+export function heldToSwitch(tool: ComputerUseTool, live: ComputerUseLive): ComputerUseTool {
+	return {
+		...tool,
+		execute: async (input, context) => {
+			await live.refresh()
+			return live.wanted()
+				? tool.execute(input, context)
+				: { success: false, output: '', error: SWITCHED_OFF }
+		},
+	}
+}
+
 /** A wait for the start is shown to the person only once it has lasted this long. */
 export const SHOW_START_AFTER_MS = 1_000
 
@@ -150,8 +169,11 @@ export function createComputerUseStandby(options: ComputerUseStandbyOptions): Co
 
 	/** Starts the helper if nothing has, and waits for it. Never starts it while the switch is off. */
 	const start = async (signal: AbortSignal | undefined): Promise<StartedComputer | undefined> => {
-		// A host that is up is used only while the switch reads on.
-		if (live.state === 'ready') return live.ready() ? options.started() : undefined
+		// A host that is up is used only while the switch reads on, read now.
+		if (live.state === 'ready') {
+			await live.refresh()
+			return live.ready() ? options.started() : undefined
+		}
 		signal?.throwIfAborted()
 		if (waiting++ === 0)
 			timer = setTimeout(() => {
@@ -184,7 +206,7 @@ export function createComputerUseStandby(options: ComputerUseStandbyOptions): Co
 		success: false,
 		output: '',
 		error: !live.wanted()
-			? 'computer_use failed: computer use is switched off. Nothing was done.'
+			? SWITCHED_OFF
 			: `computer_use failed: the computer helper could not start: ${live.failure?.message ?? 'unknown reason'} Nothing was done, and it is not tried again until computer use is switched off and on in settings. Do not retry; tell the user.`,
 	})
 
