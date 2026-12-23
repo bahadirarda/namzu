@@ -412,7 +412,7 @@ const on = { kind: 'toggle' } as const
 const WORKFLOWS_ON = { path: 'workflow.enabled', is: 'true' } as const
 const COMPUTER_MODEL_DISCLOSURE =
 	'In decision mode, your decision service or active ChatGPT plan gets only a brief task description, without screenshots. Screenshots go to the selected model. Namzu asks before sending them to another provider.'
-export const COMPUTER_USE_ENABLE_NOTICE = `Namzu can see your screen and use your mouse and keyboard. It asks before using an app, except in the Desktop control bar, which has Full access and acts without asking until you turn that off. ${COMPUTER_MODEL_DISCLOSURE}`
+export const COMPUTER_USE_ENABLE_NOTICE = `Namzu can see your screen and use your mouse and keyboard. It asks before using an app, except in the Computer Use bar, which has Full access and acts without asking until you turn that off. ${COMPUTER_MODEL_DISCLOSURE}`
 const COMPUTER_MODEL_SETTINGS = {
 	group: 'computer-use',
 	confirm: COMPUTER_MODEL_DISCLOSURE,

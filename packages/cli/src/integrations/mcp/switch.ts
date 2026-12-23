@@ -141,7 +141,7 @@ export function readMcpSwitches(namzuHome: string): McpSwitches {
 	const found = read(path)
 	if (found.state === 'unreadable')
 		return {
-			problem: `The list of connectors you turned off can't be read (${path}: ${found.reason}), so none starts. Fix the file, or delete it to turn them all on again.`,
+			problem: `The list of connectors you turned off can't be read (${path}: ${found.reason}), so none you can turn off starts. Fix the file, or delete it to turn them all on again.`,
 			isOff: () => true,
 			pluginStamp: 'unreadable',
 		}

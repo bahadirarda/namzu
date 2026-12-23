@@ -149,27 +149,43 @@ function listLines(previous, version, sections) {
 
 /**
  * The list for notes that would be too long: as many whole entries as fit in `room`, most noticed
- * first and newest first among equals, without the dependency lines, then the link to the rest.
+ * first and newest first among equals, without the dependency lines, then the link to the rest. One
+ * entry of `version` itself always goes in first, or the notes are not written: older entries must
+ * not take the place of the release the page is for.
  */
 function shortenedListLines(previous, version, sections, room, fullList) {
 	const entries = sections
-		.flatMap((s) => s.bullets)
-		.filter((b) => b.trim() !== '' && !DEPENDENCIES.test(b))
+		.flatMap((s) => s.bullets.map((text) => ({ version: s.version, text })))
+		.filter(({ text }) => text.trim() !== '' && !DEPENDENCIES.test(text))
 	// `sort` is stable, so entries of one rank keep the newest-first order of the sections.
-	const ranked = [...entries].sort((a, b) => rankOfEntry(a) - rankOfEntry(b))
+	const ranked = [...entries].sort((a, b) => rankOfEntry(a.text) - rankOfEntry(b.text))
 	const heading = previous ? `### What's new since ${previous}` : `### What's new in ${version}`
+	// Nothing is counted where only dependency lines were left out: they are not changes to count.
 	const closing = (left) =>
-		`This list is shortened. ${left} more ${left === 1 ? 'change is' : 'changes are'} in the [full list of changes](${fullList}).`
+		left === 0
+			? `This list is shortened. See the [full list of changes](${fullList}).`
+			: `This list is shortened. ${left} more ${left === 1 ? 'change is' : 'changes are'} in the [full list of changes](${fullList}).`
 	let used = [heading, '', '', closing(entries.length), ''].join('\n').length + 1
-	const picked = []
-	for (const entry of ranked) {
-		const cost = `- ${entry}\n`.length
-		if (used + cost > room) continue
-		used += cost
-		picked.push(`- ${entry}`)
+	const cost = (entry) => `- ${entry.text}\n`.length
+	const picked = new Set()
+	const pick = (entry) => {
+		picked.add(entry)
+		used += cost(entry)
 	}
-	if (picked.length === 0) fail(`no changelog entry of ${version} fits in the release notes`)
-	return [heading, '', ...picked, '', closing(entries.length - picked.length), '']
+	const fits = (entry) => used + cost(entry) <= room
+	const ofThisVersion = (entry) => entry.version === version
+	// A version whose own entries are all dependency lines has none to put first.
+	if (entries.some(ofThisVersion)) {
+		const own = ranked.find((entry) => ofThisVersion(entry) && fits(entry))
+		if (!own) fail(`no changelog entry of ${version} fits in the release notes`)
+		pick(own)
+	}
+	for (const entry of ranked) if (!picked.has(entry) && fits(entry)) pick(entry)
+	if (entries.length > 0 && picked.size === 0) {
+		fail(`no changelog entry up to ${version} fits in the release notes`)
+	}
+	const listed = ranked.filter((entry) => picked.has(entry)).map((entry) => `- ${entry.text}`)
+	return [heading, '', ...listed, '', closing(entries.length - picked.size), '']
 }
 
 export function buildNotes({

@@ -8,7 +8,7 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs'
-import { parse as yamlParse } from 'yaml'
+import { isMap, isScalar, parse as yamlParse } from 'yaml'
 import { ensureMachineName } from '../integrations/network/machine-name.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 
@@ -43,10 +43,15 @@ import {
 	type SettingDescriptor,
 	type SettingSection,
 } from './settings-descriptors.js'
-import { storedSettingPath } from './stored-computer-models.js'
+import {
+	STORED_COMPUTER_MODELS_KEY,
+	STORED_COMPUTER_MODEL_NAMES,
+	storedSettingPath,
+} from './stored-computer-models.js'
 import {
 	type UserConfigWriteOptions,
 	deleteUserConfigValue,
+	editUserConfigDocument,
 	setUserConfigValue,
 	userConfigPath,
 	withUserConfigLock,
@@ -734,6 +739,41 @@ function prepare(
 }
 
 /**
+ * Saves or clears one screen model, and moves both models a file still has under `computerUse` to
+ * `computerUseModels`: an older Namzu does not start on either name. The file is written once, so
+ * no model is lost when the write fails. A model already under `computerUseModels` wins over the
+ * one under `computerUse`, as it does when the file is read.
+ */
+function saveScreenModel(setting: string, value: unknown, opts: UserConfigWriteOptions): void {
+	editUserConfigDocument((doc) => {
+		const saved = doc.get(STORED_COMPUTER_MODELS_KEY, true)
+		if (saved !== undefined && !isMap(saved)) {
+			// A bare `computerUseModels:` holds nothing yet.
+			if (!isScalar(saved) || saved.value !== null)
+				throw new Error(
+					`${userConfigPath(opts)}: ${STORED_COMPUTER_MODELS_KEY} is not a mapping; fix it first`,
+				)
+			doc.delete(STORED_COMPUTER_MODELS_KEY)
+		}
+		for (const [key, name] of Object.entries(STORED_COMPUTER_MODEL_NAMES)) {
+			const own = ['computerUse', key]
+			const stored = [STORED_COMPUTER_MODELS_KEY, name]
+			if (setting === own.join('.')) {
+				if (value !== undefined) doc.setIn(stored, value)
+				else if (doc.hasIn(stored)) doc.deleteIn(stored)
+			} else if (!doc.hasIn(stored) && doc.getIn(own) != null)
+				doc.setIn(stored, doc.getIn(own, true))
+			if (doc.hasIn(own)) doc.deleteIn(own)
+		}
+		// A block left empty goes with its last key.
+		for (const block of ['computerUse', STORED_COMPUTER_MODELS_KEY]) {
+			const node = doc.get(block, true)
+			if (isMap(node) && node.items.length === 0) doc.delete(block)
+		}
+	}, opts)
+}
+
+/**
  * One lock across the whole save: the checks in `prepare` read the file, and the writes after them
  * must land on that same file, not on one another process changed in between.
  */
@@ -746,13 +786,8 @@ export function writeSetting(change: SettingChange, opts: UserConfigWriteOptions
 			if (typeof doc.learningGenerator === 'boolean')
 				setUserConfigValue(['learningGenerator'], { enabled: doc.learningGenerator }, opts)
 		}
-		const stored = storedSettingPath(path.join('.'))
-		if (stored) {
-			// The setting's own name is read too, and an older Namzu does not start on it.
-			deleteUserConfigValue(path, opts)
-			if (value === undefined) deleteUserConfigValue(stored, opts)
-			else setUserConfigValue(stored, value, opts)
-		} else if (value === undefined) deleteUserConfigValue(path, opts)
+		if (storedSettingPath(path.join('.'))) saveScreenModel(path.join('.'), value, opts)
+		else if (value === undefined) deleteUserConfigValue(path, opts)
 		else setUserConfigValue(path, value, opts)
 		// The old name would otherwise stay behind and be read again once the new key goes.
 		if (path.join('.') === WORKSPACES_PREFIX)
