@@ -539,7 +539,9 @@ export function ChangesReview({
 		setOpen(path, true)
 		setJump(path)
 	}
-	const referenceJump = useContext(LineFeedback)?.jump
+	const lineFeedback = useContext(LineFeedback)
+	const referenceJump = lineFeedback?.jump
+	const comments = lineFeedback?.comments
 	useEffect(() => {
 		const reference = referenceJump?.reference
 		if (!reference?.side) return
@@ -916,12 +918,24 @@ export function ChangesReview({
 									{group.files.map((file) => {
 										const index = ordered.indexOf(file)
 										const open = isOpen(file, index)
+										const commented = comments?.list.filter(
+											(item) => item.side && item.path === file.path,
+										)
+										// A comment made on another comparison is not on screen: go to it first.
+										const elsewhere = commented?.find(
+											(item) => item.comparison !== comparisonOf(used),
+										)
 										return (
 											<FileSection
 												key={file.path}
 												file={file}
 												body={open ? bodyOf(file) : undefined}
 												writes={writesFor(file)}
+												comments={commented?.length}
+												onShowComments={() => {
+													const first = elsewhere ?? commented?.[0]
+													if (first) comments?.open(first)
+												}}
 												open={open}
 												viewed={viewedOf(file)}
 												display={{

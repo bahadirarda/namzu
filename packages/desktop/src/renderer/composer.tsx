@@ -1421,6 +1421,12 @@ export function Composer({
 															words: true,
 															openable: false,
 														}
+													if (reference?.note !== undefined)
+														return {
+															note: `Comment: ${reference.note}`,
+															title: reference.note,
+															openable: true,
+														}
 													if (!reference?.live) return undefined
 													const { live, path } = reference
 													return {

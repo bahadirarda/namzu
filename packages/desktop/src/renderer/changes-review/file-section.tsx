@@ -180,7 +180,12 @@ export function FileSection({
 	onRead,
 	readVersion,
 	writes,
+	comments = 0,
+	onShowComments,
 }: {
+	/** How many comments on this file wait to be sent. */
+	comments?: number
+	onShowComments?: () => void
 	/** A staged or unstaged file: the writes offered on it, whole and block by block. */
 	writes?: BlockActions & { onFile: (action: 'stage' | 'unstage' | 'revert') => void }
 	file: ReviewFile
@@ -267,6 +272,16 @@ export function FileSection({
 					)}
 				</button>
 				<span className="changes-file-actions">
+					{comments > 0 && (
+						<button
+							type="button"
+							className="changes-gate-button"
+							aria-label={`Show ${comments === 1 ? 'the comment' : `${comments} comments`} on ${name}`}
+							onClick={onShowComments}
+						>
+							{comments === 1 ? '1 comment' : `${comments} comments`}
+						</button>
+					)}
 					{counted && (
 						<span className="changes-diff-counts">
 							{file.added > 0 && (

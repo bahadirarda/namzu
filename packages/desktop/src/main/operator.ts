@@ -63,7 +63,7 @@ import {
 	readCommitOutcome,
 	readCommitPreview,
 } from '../shared/commit-protocol.js'
-import { authoredText } from '../shared/composed-message.js'
+import { authoredText, materialRanges } from '../shared/composed-message.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import {
 	ACTIVITY_NOTIFICATION,
@@ -12143,6 +12143,7 @@ export class Operator {
 					// nor offers it as one that was not sent.
 					if (!(await this.keepAdmitted(session, prompt)))
 						throw new ExpectedHostAnswer(NOT_SENT_UNSAVED)
+					const material = materialRanges(prompt, prompt.length, receipt.pasted)
 					const reply = (await client.request(
 						'namzu/conversations/input',
 						{
@@ -12150,7 +12151,7 @@ export class Operator {
 							scopeId,
 							inputId,
 							prompt,
-							...(status.pasted && receipt.pasted?.length ? { pasted: receipt.pasted } : {}),
+							...(status.pasted && material.length ? { pasted: material } : {}),
 						},
 						8_000,
 					)) as Record<string, unknown>
@@ -14459,13 +14460,7 @@ export class Operator {
 			// a workflow's budget are never read from a quote, an excerpt or a file's name.
 			const authored = authoredText(prompt)
 			// Attached files and their names follow the prompt in `content`: material as well.
-			const material =
-				authored.length === content.length
-					? (pasted ?? [])
-					: [
-							...(pasted ?? []).filter((range) => range.end <= authored.length),
-							{ start: authored.length ? authored.length + 2 : 0, end: content.length },
-						].slice(-64)
+			const material = materialRanges(prompt, content.length, pasted)
 			if (!repeatFailed && !point) this.assertLiveFiles(session, prompt)
 			if (
 				point &&

@@ -1,5 +1,11 @@
 import type { SelectedLineRange } from '@pierre/diffs'
-import { QUOTE_HEADING, REFERENCE_BLOCK } from '../shared/composed-message.js'
+import {
+	COMMENT_HEADING,
+	QUOTE_HEADING,
+	REFERENCE_BLOCK,
+	markLines,
+	unmarkLines,
+} from '../shared/composed-message.js'
 import { LIVE_HEADINGS, type LiveKind, formatLiveFile } from '../shared/live-file-reference.js'
 
 export type LineReference = {
@@ -14,7 +20,13 @@ export type LineReference = {
 	live?: LiveKind
 	/** A passage of an earlier message (`excerpt`), quoted; it has no path and no lines. */
 	quote?: true
+	/** What the person wrote about these lines; it goes with them. */
+	note?: string
 }
+
+/** The most of one comment, and the most comments one message takes. */
+export const NOTE_LIMIT = 2_000
+export const COMMENT_LIMIT = 30
 
 /** The most of a selection one quote carries. */
 export const QUOTE_LIMIT = 2_000
@@ -100,20 +112,18 @@ export function referenceKey(reference: LineReference): string {
 }
 
 function formatReference(reference: LineReference) {
-	const { path, start, end, excerpt, side, comparison, edit, live, quote } = reference
+	const { path, start, end, excerpt, side, comparison, edit, live, quote, note } = reference
 	if (live) return formatLiveFile(live, path)
 	// Every line marked, so nothing in the passage reads as the person's own words or ends it.
-	if (quote)
-		return [QUOTE_HEADING, ...excerpt.split('\n').map((line) => (line ? `> ${line}` : '>'))].join(
-			'\n',
-		)
+	if (quote) return `${QUOTE_HEADING}\n${markLines(excerpt)}`
 	let longest = 2
 	for (const [run] of excerpt.matchAll(/`+/g)) longest = Math.max(longest, run.length)
 	const fence = '`'.repeat(longest + 1)
 	const title = side
 		? `Diff excerpt (${side}, ${comparison}${edit === undefined ? '' : `, edit ${edit + 1}`})`
 		: 'File excerpt'
-	return `${title}\n${path}:${start}-${end}\n${fence}\n${excerpt}\n${fence}`
+	const comment = note ? `\n${COMMENT_HEADING}\n${markLines(note)}` : ''
+	return `${title}\n${path}:${start}-${end}\n${fence}\n${excerpt}\n${fence}${comment}`
 }
 
 /** The stored draft is also the prompt, so queueing and restoring a send use the same text. */
@@ -130,13 +140,14 @@ export function readReferenceDraft(draft: string): { text: string; references: L
 			text = draft.slice(0, match.index)
 			references.length = 0
 		}
-		const [, side, comparison, edit, path, start, end, , excerpt, heading, livePath, quoted] = match
+		const [, side, comparison, edit, path, start, end, , excerpt, note, heading, livePath, quoted] =
+			match
 		if (quoted !== undefined) {
 			references.push({
 				path: '',
 				start: 0,
 				end: 0,
-				excerpt: quoted.replace(/^> ?/gm, ''),
+				excerpt: unmarkLines(quoted),
 				quote: true,
 			})
 			previousEnd = match.index + match[0].length
@@ -156,6 +167,7 @@ export function readReferenceDraft(draft: string): { text: string; references: L
 			excerpt,
 			...(side && { side: side === 'old' ? 'old' : 'new', comparison }),
 			...(edit && { edit: Number(edit) - 1 }),
+			...(note !== undefined && { note: unmarkLines(note) }),
 		})
 		previousEnd = match.index + match[0].length
 	}

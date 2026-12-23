@@ -5,8 +5,14 @@ import type { ChangeHunkView } from '../../shared/change-protocol.js'
 import { CUT_NOTE, formatLineCount } from '../changes-totals.js'
 import { useCodePrefs } from '../code-prefs.js'
 import { DIFF_VIEW_UNSAFE_CSS } from '../diff-theme.js'
+import { LineComment, shownComments } from '../line-comments.js'
 import { LineFeedback, revealLine, useLineFeedback } from '../line-feedback.js'
-import { lineReference, referenceRange } from '../line-reference.js'
+import {
+	type LineReference,
+	lineReference,
+	referenceKey,
+	referenceRange,
+} from '../line-reference.js'
 import { gateNotice, richDiffVerdict } from './diff-gate.js'
 import { type ReviewFile, unifiedDiff } from './model.js'
 
@@ -94,7 +100,8 @@ function SelectableDiff({
 	hunks?: readonly ChangeHunkView[]
 	blocks?: BlockActions
 }) {
-	const jump = useContext(LineFeedback)?.jump
+	const lineFeedback = useContext(LineFeedback)
+	const jump = lineFeedback?.jump
 	const target =
 		jump?.reference.path === path &&
 		jump.reference.comparison === comparison &&
@@ -105,18 +112,51 @@ function SelectableDiff({
 	const feedback = useLineFeedback(contents, target, true)
 	const requested = useMemo(() => (target ? referenceRange(target.reference) : null), [target])
 	const revealed = useRef<SelectedLineRange | null>(null)
-	// Each annotation carries its block's place in the list; the viewer types it as unknown.
-	const annotations: DiffLineAnnotation<unknown>[] | undefined = useMemo(
-		() =>
-			blocks && hunks?.length
+	const comments = shownComments(
+		lineFeedback?.comments,
+		(item) =>
+			item.path === path &&
+			item.side !== undefined &&
+			item.comparison === comparison &&
+			item.edit === edit,
+	)
+	const commentLines = comments.map((item) => `${item.side}:${item.end}`).join()
+	// Each annotation says what it is; the viewer types it as unknown.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the comments matter by their lines alone.
+	const annotations: DiffLineAnnotation<unknown>[] = useMemo(
+		() => [
+			...(blocks && hunks?.length
 				? hunks.map((hunk, index) => ({
 						side: hunk.side === 'old' ? ('deletions' as const) : ('additions' as const),
 						lineNumber: hunk.line,
 						metadata: index,
 					}))
-				: undefined,
-		[blocks, hunks],
+				: []),
+			...comments.map((item, index) => ({
+				side: item.side === 'old' ? ('deletions' as const) : ('additions' as const),
+				lineNumber: item.end,
+				metadata: { comment: index },
+			})),
+		],
+		[blocks, hunks, commentLines],
 	)
+	const annotation = (metadata: unknown) => {
+		if (typeof metadata === 'number')
+			return blocks ? (
+				<BlockButtons index={metadata} count={hunks?.length ?? 0} blocks={blocks} />
+			) : null
+		const comment: LineReference | undefined = comments[(metadata as { comment: number }).comment]
+		if (!comment) return null
+		const text = comment.side === 'old' ? before : after
+		const now = lineReference(path, text, referenceRange(comment), { comparison, edit })
+		return (
+			<LineComment
+				key={referenceKey(comment)}
+				reference={comment}
+				stale={now?.excerpt !== comment.excerpt}
+			/>
+		)
+	}
 	return (
 		<>
 			{feedback.action}
@@ -126,17 +166,7 @@ function SelectableDiff({
 				newFile={{ name: path, contents: after }}
 				selectedLines={feedback.range === undefined ? requested : feedback.range}
 				lineAnnotations={annotations}
-				renderAnnotation={
-					blocks
-						? (annotation) => (
-								<BlockButtons
-									index={annotation.metadata as number}
-									count={hunks?.length ?? 0}
-									blocks={blocks}
-								/>
-							)
-						: undefined
-				}
+				renderAnnotation={(item) => annotation(item.metadata)}
 				options={{
 					...options,
 					enableLineSelection: feedback.enabled,

@@ -278,6 +278,7 @@ import {
 	useWindowCover,
 } from './in-view.js'
 import { KeepAwakeItem } from './keep-awake.js'
+import { useLineComments } from './line-comments.js'
 import { LineFeedback, type ReferenceJump } from './line-feedback.js'
 import {
 	type LineReference,
@@ -3069,6 +3070,28 @@ export function App({
 			openPane('changes')
 		} else openProjectFile(reference.path, reference.start, reference)
 	}
+	const lineComments = useLineComments({
+		owner: draftOwner,
+		draft,
+		// The same moments at which "Add to message" adds nothing.
+		write: (next) => {
+			if (
+				!draftReadable ||
+				cliSurface ||
+				sendingRef.current.has(draftOwner) ||
+				editingQueue.current.has(draftOwner)
+			) {
+				announce('The message box can’t take a change right now.')
+				return false
+			}
+			const value = next(draftsRef.current[draftOwner] ?? '')
+			if (value === undefined) return false
+			changeDraft(draftOwner, value)
+			return true
+		},
+		open: openReference,
+		refuse: announce,
+	})
 	// Main answers a draft only for a project it has registered. A project the window is told about
 	// before main has reached it (the start opens them one at a time) is still `connecting`, and the
 	// pane shows the connecting stage instead of a composer: the draft is read once it has connected,
@@ -10503,6 +10526,11 @@ export function App({
 			return
 		const { text, references } = readReferenceDraft(draftsRef.current[draftOwner] ?? '')
 		const key = referenceKey(lineSelection.reference)
+		// Lines that already carry a comment are in the message, comment and all.
+		if (references.some((item) => referenceKey(item) === key && item.note !== undefined)) {
+			selectLine(lineSelection.id)
+			return
+		}
 		const value = formatReferenceDraft(text, [
 			...references.filter((reference) => referenceKey(reference) !== key),
 			lineSelection.reference,
@@ -10537,6 +10565,7 @@ export function App({
 					selection: lineSelection,
 					select: selectLine,
 					add: addLineReference,
+					comments: lineComments,
 					jump: referenceJump?.owner === sessionId ? referenceJump : undefined,
 				}
 			: null
