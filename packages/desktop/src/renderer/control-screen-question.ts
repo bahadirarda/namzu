@@ -6,7 +6,7 @@ import {
 import { SCREEN_CAPTURE, constrainScreenCapture, failureMessage } from './control-bar-voice.js'
 import { REQUEST_LIMIT } from './control-task-queue.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
-import { type ScreenHidden, gateScreen, watchDenied } from './screen-denied-gate.js'
+import { type ScreenHidden, gateScreen } from './screen-denied-gate.js'
 
 type QuestionPhase = 'starting' | 'sharing' | undefined
 interface Callbacks {
@@ -114,16 +114,17 @@ export class ScreenQuestionController {
 			let shared = screen
 			const check = this.api.screenDenied
 			if (check) {
+				// A list made while the question is answered ends it: the screen went out without one.
+				run.unwatch = this.api.onScreenDeniedListed?.(() =>
+					this.finish(run, true, messages.deniedChanged),
+				)
 				const { listed } = await check().catch(() => ({ listed: true }))
 				if (!this.active(run)) return
 				if (listed) {
+					run.unwatch?.()
 					shared = gateScreen(screen, check, (hidden) => this.callbacks.onHidden?.(hidden))
 					run.selecting = shared
-				} else
-					run.unwatch = watchDenied(check, () => {
-						this.finish(run, true, messages.deniedChanged)
-						return true
-					})
+				}
 			}
 			run.peer = new PlanVoicePeer({
 				screen: shared,

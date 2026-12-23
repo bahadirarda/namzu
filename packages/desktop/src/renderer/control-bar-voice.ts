@@ -13,7 +13,7 @@ import {
 } from './control-bar-turns.js'
 import { REQUEST_LIMIT } from './control-task-queue.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
-import { type ScreenHidden, gateScreen, watchDenied } from './screen-denied-gate.js'
+import { type ScreenHidden, gateScreen } from './screen-denied-gate.js'
 import { SCREEN_MAX_FPS } from './screen-video-detail.js'
 import {
 	type CaptureEnvironment,
@@ -183,6 +183,8 @@ export function constrainScreenCapture(
 
 const SCREEN_ENDED = 'Screen sharing ended. Start voice input again.'
 const MICROPHONE_START_MS = 3000
+/** How long until a share whose first connection still opens is given its gate. */
+const FIRST_CONNECTION_MS = 500
 const NO_INPUT = 'Could not start microphone input. Check your input device and try again.'
 /** A lost screen session is opened again after 1, 2, 4, 8, 10 and 10 seconds, then voice ends. */
 const RECONNECT_ATTEMPTS = 6
@@ -1131,26 +1133,45 @@ export class ControlBarVoiceController {
 	private async withoutDenied(run: CaptureRun, screen: MediaStream): Promise<MediaStream> {
 		const check = this.api.screenDenied
 		if (!check) return screen
-		const answer = await check().catch(() => ({ listed: true }))
-		if (this.current !== run) return screen
-		if (answer.listed) {
-			const gated = this.gate(run, screen)
-			run.selecting = gated
-			return gated
-		}
+		let later: ReturnType<typeof setTimeout> | undefined
+		let unlisted = false
+		let listed = false
 		// A list made during the share applies to it: a new connection takes the gated picture.
-		run.unwatch = watchDenied(check, () => {
-			if (this.current !== run) return true
-			if (!run.established && !run.attempts) return false
+		const take = () => {
+			if (this.current !== run || !unlisted || !listed) return
+			// The first connection is let finish before it is replaced.
+			if (!run.established && !run.attempts) {
+				later = setTimeout(take, FIRST_CONNECTION_MS)
+				return
+			}
+			unlisted = false
 			try {
 				run.screen = this.gate(run, screen)
 			} catch (error) {
 				this.fail(run, failureMessage(error, messages.screenUnavailable))
-				return true
+				return
 			}
 			if (run.peer && !run.waiting) this.lose(run)
-			return true
+		}
+		const unsubscribe = this.api.onScreenDeniedListed?.(() => {
+			listed = true
+			clearTimeout(later)
+			take()
 		})
+		run.unwatch = () => {
+			clearTimeout(later)
+			unsubscribe?.()
+		}
+		const answer = await check().catch(() => ({ listed: true }))
+		if (this.current !== run) return screen
+		if (answer.listed) {
+			run.unwatch()
+			const gated = this.gate(run, screen)
+			run.selecting = gated
+			return gated
+		}
+		unlisted = true
+		take()
 		return screen
 	}
 

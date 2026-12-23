@@ -13,8 +13,6 @@ const GONE_MS = 500
 /** The least time between two reads of the windows, and how long a held frame waits for the next. */
 const CHECK_SPACING_MS = 30
 const RECHECK_MS = 100
-/** How often a share without a list asks whether it has one now. */
-const WATCH_MS = 500
 
 type Check = () => Promise<ScreenDenied>
 
@@ -174,25 +172,4 @@ export function gateScreen(
 	})
 
 	return new MediaStream([gated])
-}
-
-/**
- * Asks, while a share has no list, whether it has one now. `listed` answers whether it has taken the
- * change over; if not, it is told again. Returns how to stop asking.
- */
-export function watchDenied(check: Check, listed: () => boolean): () => void {
-	let over = false
-	let timer: ReturnType<typeof setTimeout> | undefined
-	const ask = async () => {
-		// A question that fails is no answer that the list is empty.
-		const answer = await check().catch(() => ({ listed: true }))
-		if (over) return
-		if (answer.listed && listed()) return
-		timer = setTimeout(() => void ask(), WATCH_MS)
-	}
-	timer = setTimeout(() => void ask(), WATCH_MS)
-	return () => {
-		over = true
-		clearTimeout(timer)
-	}
 }

@@ -665,6 +665,7 @@ export class ControlBar {
 		})
 		call('screen-voice-prepare', (p) => {
 			const prepare = () => {
+				p.screenDenied?.begin()
 				if (!p.display?.prepare()) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.focus)
 				if (p.screenAccess?.blocked()) {
 					p.display.clear()
@@ -2712,9 +2713,12 @@ export class ControlBar {
 			)
 			partition.setDisplayMediaRequestHandler(panel.display.handle, { useSystemPicker: false })
 			panel.screenDenied = new ControlScreenDenied({
-				deniedApps: projectDeniedApps(this.options.operator, projectId),
+				list: projectDeniedApps(this.options.operator, projectId),
 				reader: () => createMacScreenAreaReader(),
 				shared: (bounds) => panel.display?.shows(bounds) ?? true,
+				listed: () => {
+					if (!win.isDestroyed()) win.webContents.send('control-bar:screen-denied-listed')
+				},
 			})
 		}
 		const allowDisplay = (
