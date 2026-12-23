@@ -14,6 +14,7 @@ import {
 	type ScreenInputKind,
 	unsupportedScreenCommand,
 } from '../shared/screen-command-types.js'
+import { heldPictures } from './screen-denied-gate.js'
 import {
 	type DetailOutcome,
 	PictureRecord,
@@ -509,6 +510,8 @@ export class PlanVoicePeer {
 	private picture?: PictureBinding
 	private pictureCheck?: ReturnType<typeof setTimeout>
 	private frameCheck?: ReturnType<typeof setInterval>
+	private videoTransceiver?: RTCRtpTransceiver
+	private sharpen?: (track: MediaStreamTrack) => ScreenVideoDetail
 
 	constructor(private readonly options: PlanVoiceOptions) {
 		this.screen = options.screen
@@ -793,6 +796,33 @@ export class PlanVoicePeer {
 		}
 	}
 
+	/** The same display through another track, on the same connection. The picture is bound and
+	 * watched again from what the sender reports of the new one. */
+	async replaceScreen(screen: MediaStream): Promise<void> {
+		const video = this.videoTransceiver
+		const track = screen.getVideoTracks()[0]
+		if (this.closed || !video || !track) return
+		this.discardPicture()
+		clearInterval(this.frameCheck)
+		this.detail?.close()
+		this.screen = screen
+		track.onended = () => this.broken()
+		track.onmute = () => {
+			this.suspendPicture()
+			this.detail?.interrupt()
+		}
+		await video.sender.replaceTrack(track)
+		const mic = this.capture?.getAudioTracks()[0]
+		if (this.closed || !mic) return
+		this.detail = this.sharpen?.(track)
+		this.detail?.start()
+		// Without reports of it the session goes on, and nothing is pointed at on this picture.
+		void this.waitForPicture(video, track, mic).then(
+			() => this.picture && this.schedulePictureCheck(this.picture),
+			() => undefined,
+		)
+	}
+
 	private takeScreenTrack(): MediaStreamTrack | undefined {
 		if (!this.screen) return undefined
 		const tracks = this.screen.getTracks()
@@ -851,19 +881,22 @@ export class PlanVoicePeer {
 		if (this.closed || !local) return
 		const { pc, audio, video, channel, opened, sdp } = local
 		if (video && videoTrack) {
-			this.detail = new ScreenVideoDetail(
-				video.sender,
-				videoTrack,
-				() => !this.closed && channel.readyState === 'open' && !this.screenUnavailable(pc),
-				(scale) => {
-					const source = this.liveSource
-					if (!source) return
-					const bitrate = liveBitrate(source.width, source.height, scale)
-					// A negotiated cap holds for the sharper picture too.
-					return Math.min(this.bitrateCeiling ?? bitrate, bitrate)
-				},
-				(step, expected) => this.picture?.record[step](Date.now(), expected),
-			)
+			this.videoTransceiver = video
+			this.sharpen = (track) =>
+				new ScreenVideoDetail(
+					video.sender,
+					track,
+					() => !this.closed && channel.readyState === 'open' && !this.screenUnavailable(pc),
+					(scale) => {
+						const source = this.liveSource
+						if (!source) return
+						const bitrate = liveBitrate(source.width, source.height, scale)
+						// A negotiated cap holds for the sharper picture too.
+						return Math.min(this.bitrateCeiling ?? bitrate, bitrate)
+					},
+					(step, expected) => this.picture?.record[step](Date.now(), expected),
+				)
+			this.detail = this.sharpen(videoTrack)
 		}
 		const answer = await this.options.signal(sdp)
 		if (this.closed) return
@@ -969,7 +1002,11 @@ export class PlanVoicePeer {
 		const pc = this.connection
 		if (!pc || this.channel?.readyState !== 'open' || this.screenUnavailable(pc))
 			throw new Error('The voice connection was interrupted. Try again.')
-		if (videoTrack.readyState !== 'live' || videoTrack.muted || !videoTrack.enabled)
+		if (
+			videoTrack.readyState !== 'live' ||
+			videoTrack.muted ||
+			(!videoTrack.enabled && !heldPictures.has(videoTrack))
+		)
 			throw screenEnded()
 		if (track && (track.readyState !== 'live' || track.muted))
 			throw new Error(captureMessage('missing'))
@@ -1341,14 +1378,19 @@ export class PlanVoicePeer {
 			this.capture?.getAudioTracks()[0] !== mic ||
 			// One this session silenced for a moment, to pause it, says nothing about the screen.
 			(!mic.enabled && this.silenced !== mic) ||
-			!track.enabled ||
+			(!track.enabled && !heldPictures.has(track)) ||
 			track.readyState !== 'live' ||
 			!this.samePictureSource(binding)
 		) {
 			this.discardPicture()
 			return false
 		}
-		if (track.muted || (mic.readyState !== 'ended' && mic.muted) || !this.connectedScreen()) {
+		if (
+			track.muted ||
+			heldPictures.has(track) ||
+			(mic.readyState !== 'ended' && mic.muted) ||
+			!this.connectedScreen()
+		) {
 			this.suspendPicture()
 			return false
 		}

@@ -9048,6 +9048,9 @@ export class Operator {
 	): Promise<ConversationView> {
 		return this.createConversation(projectId, options)
 	}
+	projectOfConversation(sessionId: string): string | undefined {
+		return this.conversations.get(sessionId)?.view.projectId
+	}
 	isComputerSession(sessionId: string): boolean {
 		return this.conversations.get(sessionId)?.computerSession === true
 	}

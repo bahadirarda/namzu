@@ -78,7 +78,13 @@ export type RecordingEventType =
 	| 'resumed'
 	| 'stop'
 
-export type RecordingPauseReason = 'user' | 'secure-field' | 'protected-screen' | 'lock' | 'sleep'
+export type RecordingPauseReason =
+	| 'user'
+	| 'secure-field'
+	| 'protected-screen'
+	| 'denied-app'
+	| 'lock'
+	| 'sleep'
 
 export type RecordingStopReason = 'done' | 'limit' | 'display-lost' | 'shortcut' | 'away'
 
@@ -219,6 +225,7 @@ export type PillNote =
 	| 'typing-not-recorded'
 	| 'screenshots-failing'
 	| 'secure-field'
+	| 'denied-app'
 	| 'no-microphone'
 	| 'limit'
 
@@ -291,6 +298,7 @@ export const RECORDING_WORDS = {
 	narrationDisconnected: 'Narration disconnected. Click to reconnect.',
 	typingNotRecorded: "Typing in this window isn't recorded.",
 	screenshotsFailing: 'Screenshots are failing.',
+	deniedApp: 'A denied app is showing: not recorded.',
 	listeningMissing: 'Download listening in Settings to use your voice.',
 	warning:
 		"Don't type passwords or secrets, and don't show private conversations or sensitive information while recording.",

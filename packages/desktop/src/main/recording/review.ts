@@ -49,6 +49,7 @@ export function stepLabel(event: RecordingEvent): string {
 		case 'pointer':
 			return 'Pointer rested here'
 		case 'paused':
+			if (event.reason === 'denied-app') return 'Paused: an app on your Denied apps list'
 			return event.reason === 'secure-field'
 				? 'Paused: a password field'
 				: event.reason === 'protected-screen'

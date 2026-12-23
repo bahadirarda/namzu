@@ -75,6 +75,7 @@
     ],
     "sideChat": ["namzu/side-chat/ask", "namzu/side-chat/cancel"],
     "computerSession": ["namzu/computer/session"],
+    "deniedApps": ["namzu/computer/denied-apps"],
     "promptSuggestion": ["namzu/prompt-suggestion/ask"],
     "projectFolders": ["namzu/project/folders"],
     "projectContext": ["namzu/project/context"],

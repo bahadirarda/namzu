@@ -383,8 +383,8 @@ export interface ControlBarVoiceApi {
 	screenVoicePrepare?(): Promise<void>
 	/** Read now: the windows are looked at after this is asked. */
 	screenDenied?(): Promise<ScreenDenied>
-	/** A share answered that there is no list now has one. */
-	onScreenDeniedListed?(listener: () => void): () => void
+	/** A share answered that there is no list has to ask again; its picture waits for the answer. */
+	onScreenDeniedChanged?(listener: () => void): () => void
 	screenVoiceStart?(offer: string): Promise<string>
 	screenVoiceReady?(): Promise<boolean>
 	/** The connection of the live screen session was lost and a new one is to take over. False when

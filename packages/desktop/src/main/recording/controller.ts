@@ -13,6 +13,7 @@ import {
 } from '../../shared/recording-protocol.js'
 import type { FrameSource } from './assembler.js'
 import { recordingAvailability } from './availability.js'
+import { type RecordingDenied, keepingOut } from './denied.js'
 import { composerText, frameName, recordingBlock, recordingChipName } from './message.js'
 import { RecordingNarration } from './narration.js'
 import type { NarrationService } from './narration.js'
@@ -75,6 +76,8 @@ export interface ControllerDeps {
 	listening: () => Promise<ListeningState>
 	displays: () => Promise<DisplaySource[]>
 	createWatch: () => WatchSource | undefined
+	/** The Denied apps list for a recording of this display, where one can be read. */
+	denied?: (displayId: string) => RecordingDenied | undefined
 	chooser: (init: ChooserInit) => Promise<ChooserAnswer>
 	pill: PillOutput
 	protection: ContentProtection
@@ -216,6 +219,7 @@ export class RecordingController {
 		microphone: string | undefined,
 	): RecordingSession {
 		const watch = this.deps.createWatch()
+		const denied = this.deps.denied?.(display.info.id)
 		let narrating = false
 		const noticeState = (state: SessionState) => {
 			if (microphone !== undefined) {
@@ -232,7 +236,8 @@ export class RecordingController {
 			clock: this.deps.clock,
 			wall: this.deps.wall,
 			scheduler: this.deps.scheduler,
-			frames: display.frames(),
+			frames: denied ? keepingOut(display.frames(), denied) : display.frames(),
+			...(denied ? { denied } : {}),
 			...(watch ? { watch } : {}),
 			cursor: display.cursor,
 			protection: this.deps.protection,

@@ -13,7 +13,7 @@ import {
 } from './control-bar-turns.js'
 import { REQUEST_LIMIT } from './control-task-queue.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
-import { type ScreenHidden, gateScreen } from './screen-denied-gate.js'
+import { type ScreenHidden, gateScreen, holdPicture } from './screen-denied-gate.js'
 import { SCREEN_MAX_FPS } from './screen-video-detail.js'
 import {
 	type CaptureEnvironment,
@@ -1134,44 +1134,69 @@ export class ControlBarVoiceController {
 		const check = this.api.screenDenied
 		if (!check) return screen
 		let later: ReturnType<typeof setTimeout> | undefined
-		let unlisted = false
-		let listed = false
-		// A list made during the share applies to it: a new connection takes the gated picture.
-		const take = () => {
-			if (this.current !== run || !unlisted || !listed) return
-			// The first connection is let finish before it is replaced.
-			if (!run.established && !run.attempts) {
-				later = setTimeout(take, FIRST_CONNECTION_MS)
+		let asking = false
+		/** A change that came while one was being asked about. */
+		let again = false
+		let gated: MediaStream | undefined
+		// The connection takes the gated picture in place of the capture. Nothing else of it changes.
+		const take = async () => {
+			if (this.current !== run || !gated) return
+			// A connection still being made is let finish first; its picture stays held.
+			if (run.peer && !run.waiting && !run.listening) {
+				later = setTimeout(() => void take(), FIRST_CONNECTION_MS)
 				return
 			}
-			unlisted = false
+			run.screen = gated
+			const peer = run.waiting ? undefined : run.peer
 			try {
-				run.screen = this.gate(run, screen)
+				await peer?.replaceScreen(gated)
+			} catch {
+				if (this.current === run && run.peer === peer) this.lose(run)
+			}
+			holdPicture(screen, false)
+		}
+		// The list may be another one now: the picture is held until it is read.
+		const review = async () => {
+			if (this.current !== run || gated) return
+			holdPicture(screen, true)
+			if (asking) {
+				again = true
+				return
+			}
+			asking = true
+			let listed: boolean
+			do {
+				again = false
+				listed = (await check().catch(() => ({ listed: true }))).listed
+				if (this.current !== run) return
+			} while (again && !listed)
+			asking = false
+			if (!listed) return holdPicture(screen, false)
+			try {
+				gated = this.gate(run, screen)
 			} catch (error) {
 				this.fail(run, failureMessage(error, messages.screenUnavailable))
 				return
 			}
-			if (run.peer && !run.waiting) this.lose(run)
+			await take()
 		}
-		const unsubscribe = this.api.onScreenDeniedListed?.(() => {
-			listed = true
-			clearTimeout(later)
-			take()
-		})
+		const unsubscribe = this.api.onScreenDeniedChanged?.(() => void review())
 		run.unwatch = () => {
 			clearTimeout(later)
 			unsubscribe?.()
 		}
+		asking = true
 		const answer = await check().catch(() => ({ listed: true }))
+		asking = false
 		if (this.current !== run) return screen
 		if (answer.listed) {
 			run.unwatch()
-			const gated = this.gate(run, screen)
-			run.selecting = gated
-			return gated
+			const first = this.gate(run, screen)
+			holdPicture(screen, false)
+			run.selecting = first
+			return first
 		}
-		unlisted = true
-		take()
+		if (again) void review()
 		return screen
 	}
 

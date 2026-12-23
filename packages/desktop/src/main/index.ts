@@ -143,6 +143,7 @@ import { type ComputerRun, computerStopItems } from './computer-stop-menu.js'
 import { ConfigSettings } from './config-settings.js'
 import { buildContextMenuTemplate } from './context-menu.js'
 import { ControlBar } from './control-bar-window.js'
+import { projectDeniedApps } from './control-screen-denied.js'
 import { CRASH_FOLDER, CRASH_LIMITS, CrashNotices, pruneCrashDumps } from './crash-capture.js'
 import {
 	DamagedFileError,
@@ -2825,6 +2826,19 @@ const recording = new RecordingHost({
 	},
 	openSettings: () => showMainWindow(),
 	fake: testProfile !== undefined && process.env.NAMZU_RECORDING_FAKE === '1',
+	// The list the project of the window's conversation reads; without one, any project's engine
+	// still reads the person's own and the computer's.
+	deniedList: (contents) => {
+		const [windowId] =
+			windows.entries().find(([, window]) => window.webContents.id === contents) ?? []
+		const shown = workspace.snapshot().windows.find((window) => window.id === windowId)
+		const projects = operator.listProjects().filter((project) => project.trusted && !project.palId)
+		const projectId =
+			workspaceGroups(shown?.root ?? null)
+				.map((group) => operator.projectOfConversation(group.activeTabId))
+				.find((id) => projects.some((project) => project.id === id)) ?? projects[0]?.id
+		return projectId ? projectDeniedApps(operator, projectId) : undefined
+	},
 })
 app.on('browser-window-created', (_event, window) => recording.watchWindow(window))
 /** `NAMZU_HOME`, default `~/.namzu`: where the command line keeps conversations and its trust list. */

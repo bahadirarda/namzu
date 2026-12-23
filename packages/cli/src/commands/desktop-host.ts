@@ -3888,6 +3888,11 @@ export function createDesktopHostExtensions(
 			// Only a read carries the merged list: it loads the settings files again.
 			return { ...hostSettings(), deniedComputerApps: deniedComputerApps() }
 		},
+		// The merged list alone, for an app that shares or records the screen.
+		'namzu/computer/denied-apps': () => {
+			if (pal()) throw new Error('Pals do not read the host settings.')
+			return { file: userConfigPath(), deniedComputerApps: deniedComputerApps() }
+		},
 		'namzu/config/set': (params: Record<string, unknown>) => {
 			if (pal()) throw new Error('Pals do not change the host settings.')
 			if (Object.keys(params).some((key) => !['path', 'value', 'dryRun'].includes(key)))

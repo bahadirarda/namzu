@@ -73,7 +73,7 @@ const panel: ControlBarApi = {
 					call<void>('screen-access-action', action),
 				screenVoicePrepare: () => call<void>('screen-voice-prepare'),
 				screenDenied: () => call<ScreenDenied>('screen-denied'),
-				onScreenDeniedListed: (listener) => listen('control-bar:screen-denied-listed', listener),
+				onScreenDeniedChanged: (listener) => listen('control-bar:screen-denied-changed', listener),
 				onScreenInspect: (listener) =>
 					listen<ScreenInspection>('control-bar:screen-inspect', listener),
 				onScreenClickResult: (listener) =>
