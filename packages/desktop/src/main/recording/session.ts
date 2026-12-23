@@ -16,6 +16,7 @@ import {
 	RecordingAssembler,
 	type WatchedEvent,
 } from './assembler.js'
+import type { RecordingDenied } from './denied.js'
 import type { ContentProtection } from './protection.js'
 import { ReviewDraft } from './review.js'
 
@@ -64,6 +65,8 @@ export interface SessionDeps {
 	/** Where the pointer is, in pixels of the chosen display. */
 	cursor: () => { x: number; y: number } | undefined
 	protection: ContentProtection
+	/** The Denied apps list this recording keeps to; `frames` already leaves its pictures out. */
+	denied?: RecordingDenied
 	pill: PillOutput
 	/** Opens narration; absent when listening is not installed. */
 	narration?: (hooks: {
@@ -138,6 +141,16 @@ export class RecordingSession {
 	/** Begins recording. `voice` asks for narration; it quietly stays off when it cannot run. */
 	async start(options: { voice: boolean }): Promise<void> {
 		if (this.busy) throw new ExpectedHostAnswer(RECORDING_WORDS.alreadyRunning)
+		try {
+			await this.open(options)
+		} catch (error) {
+			// Nothing else ends a recording that never began: its list reader would go on watching.
+			this.deps.denied?.close()
+			throw error
+		}
+	}
+
+	private async open(options: { voice: boolean }): Promise<void> {
 		// A recording left for review is replaced by the new one.
 		if (this.draft) this.closeReview('discarded')
 		try {
@@ -167,6 +180,7 @@ export class RecordingSession {
 			voice: this.voice,
 			id: deps.nextId(),
 			note: (note) => this.onAssemblerNote(note),
+			...(deps.denied ? { listed: (program) => deps.denied?.lists(program) ?? false } : {}),
 		})
 		this.startedWall = deps.wall()
 		try {
@@ -224,7 +238,7 @@ export class RecordingSession {
 	}
 
 	private onAssemblerNote(note: AssemblerNote): void {
-		this.showNote(note === 'secure-field' ? 'secure-field' : note)
+		this.showNote(note)
 	}
 
 	private showNote(note: PillNote): void {
@@ -422,7 +436,9 @@ export class RecordingSession {
 		this.deps.onReviewClosed?.(reason)
 	}
 
+	/** The pictures are over: the windows go back, and the Denied apps list is let go. */
 	private releaseProtection(): void {
+		this.deps.denied?.close()
 		if (!this.holdProtection) return
 		this.holdProtection = false
 		// A window that will not go back must not keep the pill up or the pictures in memory; the

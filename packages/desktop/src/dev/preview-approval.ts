@@ -18,6 +18,8 @@ export type ApprovalScenario =
 	| 'folder'
 	/** A thread's own question, while no reply is running. */
 	| 'asks'
+	/** The first action in an application, which may be allowed for every conversation. */
+	| 'app'
 
 const routes = `import { Router } from 'express'
 import { listUsers, createUser } from './users.js'
@@ -102,6 +104,13 @@ function call(scenario: ApprovalScenario): PermissionView['calls'][number] {
 				},
 				preview: { path: `${root}/src/server/routes.ts`, before: routes, after: routesAfter },
 			}
+		case 'app':
+			return {
+				id,
+				name: 'computer_use',
+				isDestructive: true,
+				input: { type: 'click', coordinate: [420, 260] },
+			}
 		case 'create':
 			return {
 				id,
@@ -168,6 +177,12 @@ export function createApprovalPreview(emit: (event: DesktopEvent) => void) {
 								sessionId: 'sample-thread-2',
 								detached: true as const,
 							},
+						}
+					: {}),
+				...(scenario === 'app'
+					? {
+							appRequest: { apps: ['Notes'] },
+							alwaysAllow: { apps: ['Notes'], look: true as const },
 						}
 					: {}),
 				...(scenario === 'folder'

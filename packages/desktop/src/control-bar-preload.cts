@@ -48,12 +48,19 @@ const panel: ControlBarApi = {
 	resize: (height) => ipcRenderer.send('control-bar:resize', height),
 	answer: (id, choice) => call('answer', id, choice),
 	settings: () => ipcRenderer.send('control-bar:settings'),
+	history: () => ipcRenderer.send('control-bar:history'),
+	voiceAskTaken: (id) => ipcRenderer.send('control-bar:voice-ask-taken', id),
+	voiceShareDeclined: () => ipcRenderer.send('control-bar:voice-share-declined'),
 	planVoiceStart: (offer, confirmed, language) =>
 		call('plan-voice-start', offer, confirmed, language),
 	onPlanProgress: (listener) => listen('control-bar:plan-progress', listener),
+	// A dropped subscription connection, with a shared screen or without one, on every system.
+	screenVoiceLost: () => call<boolean>('screen-voice-lost'),
+	onScreenVoiceLost: (listener) => listen('control-bar:screen-voice-lost', listener),
 	voiceStart: (continuous) => call('voice-start', continuous === true),
 	voiceAudio: (samples) => call('voice-audio', samples),
 	voiceStop: () => call('voice-stop'),
+	voiceDiscard: (muted) => call('voice-discard', muted),
 	voiceCancel: () => call('voice-cancel'),
 	onVoiceTranscript: (listener) =>
 		listen<{ text: string; dictation: number }>('control-bar:voice-transcript', (value) => {
@@ -73,7 +80,7 @@ const panel: ControlBarApi = {
 					call<void>('screen-access-action', action),
 				screenVoicePrepare: () => call<void>('screen-voice-prepare'),
 				screenDenied: () => call<ScreenDenied>('screen-denied'),
-				onScreenDeniedListed: (listener) => listen('control-bar:screen-denied-listed', listener),
+				onScreenDeniedChanged: (listener) => listen('control-bar:screen-denied-changed', listener),
 				onScreenInspect: (listener) =>
 					listen<ScreenInspection>('control-bar:screen-inspect', listener),
 				onScreenClickResult: (listener) =>
@@ -88,8 +95,6 @@ const panel: ControlBarApi = {
 					ipcRenderer.send('control-bar:screen-speech-settled', turn, size, sessionId),
 				screenVoiceStart: (offer: string) => call<string>('screen-voice-start', offer),
 				screenVoiceReady: () => call<boolean>('screen-voice-ready'),
-				screenVoiceLost: () => call<boolean>('screen-voice-lost'),
-				onScreenVoiceLost: (listener) => listen('control-bar:screen-voice-lost', listener),
 				screenVoiceAsk: (text: string) => call<ScreenInput>('screen-voice-ask', text),
 				screenVoiceType: (text: string) => call<ScreenInput>('screen-voice-type', text),
 				onScreenVoiceAnswer: (listener) =>

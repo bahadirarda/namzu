@@ -10,6 +10,8 @@ export interface MediaPermissionPolicy {
 	page(): string
 	/** The person accepted voice input. */
 	accepted(): boolean
+	/** The person asked, just now, for the microphones to be named: opening one does that. */
+	naming?(): boolean
 }
 
 interface RequestDetails {
@@ -40,7 +42,7 @@ function isAppPage(requesting: string | undefined, page: string): boolean {
 	}
 }
 
-/** Only an audio-only request from a window's own main frame, after consent. */
+/** Only an audio-only request from a window's own main frame, after consent or while naming. */
 export function mayUseMicrophone(
 	policy: MediaPermissionPolicy,
 	webContents: unknown,
@@ -49,7 +51,7 @@ export function mayUseMicrophone(
 ): boolean {
 	return (
 		audioOnly &&
-		policy.accepted() &&
+		(policy.accepted() || policy.naming?.() === true) &&
 		webContents !== null &&
 		webContents !== undefined &&
 		policy.isOwnWindow(webContents) &&

@@ -18,6 +18,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	palCommunication: PAL_COMMUNICATION_METHODS,
 	sideChat: ['namzu/side-chat/ask', 'namzu/side-chat/cancel'],
 	computerSession: ['namzu/computer/session'],
+	deniedApps: ['namzu/computer/denied-apps'],
 	promptSuggestion: ['namzu/prompt-suggestion/ask'],
 	conversationActions: [
 		'namzu/conversations/rename',

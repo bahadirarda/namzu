@@ -200,6 +200,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsComputerSession(): boolean {
 		return this.computerSession
 	}
+	private deniedApps = false
+	/** An older runtime sends the Denied apps list only with every other setting. */
+	supportsDeniedApps(): boolean {
+		return this.deniedApps
+	}
 	private conversationActions = false
 	supportsConversationActions(): boolean {
 		return this.conversationActions
@@ -738,6 +743,7 @@ export class RuntimeClient extends EventEmitter {
 		this.palCommunication = offers('palCommunication')
 		this.sideChat = offers('sideChat')
 		this.computerSession = offers('computerSession')
+		this.deniedApps = offers('deniedApps')
 		this.promptSuggestion = offers('promptSuggestion')
 		this.conversationActions = offers('conversationActions')
 		this.conversationMove = offers('conversationMove')

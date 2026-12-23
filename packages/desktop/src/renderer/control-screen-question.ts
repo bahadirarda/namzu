@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
 	type ControlBarVoiceApi,
+	isPlanAllowance,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
 import { SCREEN_CAPTURE, constrainScreenCapture, failureMessage } from './control-bar-voice.js'
 import { REQUEST_LIMIT } from './control-task-queue.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
-import { type ScreenHidden, gateScreen } from './screen-denied-gate.js'
+import { type ScreenHidden, gateScreen, holdPicture } from './screen-denied-gate.js'
 
 type QuestionPhase = 'starting' | 'sharing' | undefined
 interface Callbacks {
@@ -115,9 +116,16 @@ export class ScreenQuestionController {
 			const check = this.api.screenDenied
 			if (check) {
 				// A list made while the question is answered ends it: the screen went out without one.
-				run.unwatch = this.api.onScreenDeniedListed?.(() =>
-					this.finish(run, true, messages.deniedChanged),
-				)
+				run.unwatch = this.api.onScreenDeniedChanged?.(() => {
+					holdPicture(screen, true)
+					void check()
+						.catch(() => ({ listed: true }))
+						.then(({ listed }) => {
+							if (!this.active(run)) return
+							if (listed) return this.finish(run, true, messages.deniedChanged)
+							holdPicture(screen, false)
+						})
+				})
 				const { listed } = await check().catch(() => ({ listed: true }))
 				if (!this.active(run)) return
 				if (listed) {
@@ -131,11 +139,12 @@ export class ScreenQuestionController {
 				screenOnly: true,
 				signal: (sdp) => {
 					if (!this.active(run)) throw new DOMException('Cancelled', 'AbortError')
-					run.unsubscribe = onScreenQuestionEnded((success) => {
+					run.unsubscribe = onScreenQuestionEnded((result) => {
 						if (this.current !== run) return
 						// The host has already settled. Cancelling here would clear the reply.
-						this.finish(run, false, success ? undefined : retry)
-						if (success) this.callbacks.onAnswer(question)
+						const problem = typeof result === 'string' ? result : result ? undefined : retry
+						this.finish(run, false, problem)
+						if (!problem) this.callbacks.onAnswer(question)
 					})
 					return screenQuestionStart(sdp, question)
 				},
@@ -152,10 +161,11 @@ export class ScreenQuestionController {
 			await run.peer.start()
 			if (this.active(run)) this.callbacks.onPhase('sharing')
 		} catch (error) {
+			const known = failureMessage(error, '')
 			this.finish(
 				run,
 				true,
-				failureMessage(error) === messages.screenAccess ? messages.screenAccess : retry,
+				known === messages.screenAccess || isPlanAllowance(known) ? known : retry,
 			)
 		}
 	}

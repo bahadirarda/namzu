@@ -44,6 +44,25 @@ export interface ComputerAppsView {
 	granted: string[]
 	/** Used in this conversation, allowed or not (Full access lists them without a card). */
 	used: string[]
+	/** Those of `granted` allowed in every conversation: taking one back does so everywhere. */
+	always?: string[]
+}
+
+/** What "Always allow" gives, said beside it on every card that offers it: it reaches further than
+ * the card's own yes. */
+export function alwaysAllowNote(apps: readonly string[], browser = false): string {
+	const them = apps.join(' and ')
+	const gives = browser ? `see, click and type in every ${them} window` : `see and use ${them}`
+	return `Always allow lets Namzu ${gives} in every conversation, until you remove it in Settings, Computer use.`
+}
+
+/** An application the person chose "Always allow" for, and what that lets happen in it. */
+export interface ComputerAllowedApp {
+	name: string
+	/** Clicking and typing in it as a browser. */
+	browser?: true
+	/** Looking at its window as well as using it. */
+	look?: true
 }
 
 /** Browsers whose process name is not how a person says it: the name they know, by lower case process name. */

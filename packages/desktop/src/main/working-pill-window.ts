@@ -9,6 +9,7 @@ import { screenTaskTop } from './screen-task-placement.js'
 import {
 	PILL_APPROVAL_HEIGHT,
 	PILL_COLLAPSED_HEIGHT,
+	PILL_LASTING_HEIGHT,
 	PILL_WIDTH,
 	brandPillView,
 	pillPage,
@@ -17,7 +18,8 @@ import type { PillAction, PillSurface, PillView } from './working-pill.js'
 
 /** The height the pill needs for what it shows. */
 export function pillHeight(view: PillView): number {
-	return view.approval ? PILL_APPROVAL_HEIGHT : PILL_COLLAPSED_HEIGHT
+	if (!view.approval) return PILL_COLLAPSED_HEIGHT
+	return view.approval.choices.includes('always') ? PILL_LASTING_HEIGHT : PILL_APPROVAL_HEIGHT
 }
 
 /** Near the top centre of a display's work area. */
@@ -179,7 +181,10 @@ function readAction(value: unknown): PillAction | undefined {
 		raw.type === 'answer' &&
 		typeof raw.requestId === 'string' &&
 		raw.requestId.length <= 200 &&
-		(raw.choice === 'allow' || raw.choice === 'once' || raw.choice === 'deny')
+		(raw.choice === 'allow' ||
+			raw.choice === 'once' ||
+			raw.choice === 'deny' ||
+			raw.choice === 'always')
 	)
 		return { type: 'answer', requestId: raw.requestId, choice: raw.choice }
 	return undefined

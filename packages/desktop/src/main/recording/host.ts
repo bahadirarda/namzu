@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { createNativeScreenAreaReader } from '@namzu/computer-use'
 import { type BrowserWindow, Menu, Tray, globalShortcut, nativeImage, screen } from 'electron'
 import {
 	type ChooserMicrophone,
@@ -6,6 +7,7 @@ import {
 	type RecordingAvailability,
 	type RecordingNotice,
 } from '../../shared/recording-protocol.js'
+import { ControlScreenDenied, type DeniedList } from '../control-screen-denied.js'
 import { LISTENING_LANGUAGE } from '../local-listening-assets.js'
 import type { LocalListeningService } from '../local-listening.js'
 import {
@@ -14,6 +16,7 @@ import {
 	type ListeningState,
 	RecordingController,
 } from './controller.js'
+import type { RecordingDenied } from './denied.js'
 import { redDot } from './pixels.js'
 import { ContentProtection } from './protection.js'
 import {
@@ -49,12 +52,27 @@ export interface RecordingHostDeps {
 	/** A test profile started with `NAMZU_RECORDING_FAKE=1`: painted screen, scripted controls. */
 	fake?: boolean
 	cliVersion?: string
+	/** The Denied apps list for a recording started from the window with these contents. */
+	deniedList?: (contents: number | undefined) => DeniedList | undefined
 }
 
 /** The shortcut that ends a recording from anywhere. Ctrl+Shift+Esc is the system's own Task Manager. */
 export const END_SHORTCUT = 'CommandOrControl+Alt+Shift+R'
 const SHORTCUT_LABEL = process.platform === 'darwin' ? '⌘⌥⇧R' : 'Ctrl+Alt+Shift+R'
 const TRAY_SIZE = 16
+
+/** Whether a rectangle in the helper's physical pixels lies on the display. Unknown: it does. */
+function onDisplay(
+	displayId: string,
+	area: { x: number; y: number; width: number; height: number },
+): boolean {
+	const display = screen.getAllDisplays().find((one) => String(one.id) === displayId)
+	if (!display || process.platform !== 'win32') return true
+	const { x, y, width, height } = screen.dipToScreenRect(null, display.bounds)
+	return (
+		area.x < x + width && area.x + area.width > x && area.y < y + height && area.y + area.height > y
+	)
+}
 
 /** The language narration understands: the recognizer is configured for one, and says so. */
 export function narrationLanguageName(code: string): string {
@@ -69,6 +87,8 @@ export class RecordingHost {
 	private parent: BrowserWindow | undefined
 	/** The window that started the recording: the only one that opens the microphone. */
 	private narrator: number | undefined
+	/** The Denied apps list of where the recording was asked from. */
+	private list: DeniedList | undefined
 	private tray: Tray | undefined
 	private shortcutOn = false
 	private placed: Electron.Display | undefined
@@ -106,6 +126,7 @@ export class RecordingHost {
 				const path = helperPath()
 				return path ? nativeWatchSource(path, deps.cliVersion) : undefined
 			},
+			denied: (displayId) => this.deniedOn(displayId),
 			chooser: (init) =>
 				showChooser({
 					parent: this.parent,
@@ -124,6 +145,42 @@ export class RecordingHost {
 			nextId: () => randomUUID(),
 			openSettings: deps.openSettings,
 		})
+	}
+
+	/** As a shared screen keeps to the list: the same reading, over the display that is recorded. */
+	private deniedOn(displayId: string): RecordingDenied | undefined {
+		const list = this.list
+		if (!list) return
+		const kept = new ControlScreenDenied({
+			list,
+			reader: () => {
+				const executable = helperPath()
+				const cliVersion = this.deps.cliVersion
+				return executable
+					? createNativeScreenAreaReader({
+							executable,
+							...(cliVersion ? { cliVersion } : {}),
+						})
+					: undefined
+			},
+			shared: (bounds) => onDisplay(displayId, bounds),
+			sharing: () => true,
+			// Every picture asks, so a change of the list needs nothing more.
+			changed: () => {},
+			// A picture is kept, not only shown: it waits for every change to be read.
+			everyPicture: true,
+		})
+		kept.begin()
+		return {
+			hidden: async () => {
+				const answer = await kept.check()
+				// A list that was never read is no empty list: nothing is kept until it is.
+				if (kept.unreadable) return 'unread'
+				return answer.app !== undefined || answer.unknown === true
+			},
+			lists: (program) => (kept.unreadable ? 'unread' : kept.lists(program)),
+			close: () => kept.close(),
+		}
 	}
 
 	private async listeningState(): Promise<ListeningState> {
@@ -156,8 +213,14 @@ export class RecordingHost {
 		window: BrowserWindow | undefined,
 		options: { provider: string; microphones?: ChooserMicrophone[]; microphone?: string },
 	): Promise<BeginResult> {
-		this.parent = window
-		this.narrator = window && !window.isDestroyed() ? window.webContents.id : undefined
+		// A recording being chosen or running keeps the window, the narrator and the list it began
+		// with: the start that is refused below changes none of them.
+		if (!this.controller.occupied) {
+			this.parent = window
+			this.narrator = window && !window.isDestroyed() ? window.webContents.id : undefined
+			// Read now, before anything is waited for: the person may move on while the chooser is open.
+			this.list = this.deps.deniedList?.(this.narrator)
+		}
 		return this.controller.begin(options)
 	}
 

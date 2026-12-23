@@ -203,7 +203,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Draw attention when a conversation needs you',
 		description:
-			'Show a count on the icon and flash the taskbar when a conversation is waiting for you.',
+			'Show a count on the app icon and draw attention to it when a conversation is waiting for you.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -213,6 +213,8 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 			'badge',
 			'flash',
 			'taskbar',
+			'dock',
+			'bounce',
 			'dock',
 			'attention',
 			'approval',
@@ -674,6 +676,63 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		keywords: ['computer use', 'control bar', 'stop', 'hotkey', 'global', 'shortcut', 'keys'],
 	},
 	{
+		id: 'control-voice-shortcut',
+		key: 'controlVoiceShortcut',
+		owner: 'desktop',
+		label: 'Start talking shortcut',
+		description:
+			'Press it anywhere to open the Computer Use bar and start listening; press it again to end voice. It starts the microphone only: screen sharing, on macOS, starts when you press Share screen. Off until you set it.',
+		control: { kind: 'shortcut', placeholder: 'Off' },
+		default: '',
+		appliesWhen: 'now',
+		keywords: [
+			'computer use',
+			'control bar',
+			'voice',
+			'microphone',
+			'talk',
+			'speak',
+			'hotkey',
+			'global',
+			'shortcut',
+			'keys',
+		],
+	},
+	{
+		id: 'microphone',
+		key: 'microphone',
+		owner: 'desktop',
+		label: 'Microphone',
+		description:
+			'The microphone live voice and voice input listen with. When it is not connected, the system default is used.',
+		control: { kind: 'text', maxLength: 256 },
+		default: '',
+		appliesWhen: 'now',
+		keywords: ['voice', 'mic', 'headset', 'input device', 'audio', 'dictation'],
+	},
+	{
+		id: 'voice-history-recall',
+		key: 'voiceHistoryRecall',
+		owner: 'desktop',
+		label: 'Remember recent voice sessions',
+		description:
+			'When subscription voice starts, send ChatGPT a short summary of your recent voice sessions under the same sign-in: what you typed or said, tasks, answers and steps. Off, nothing from earlier sessions is sent. The history itself stays on this computer.',
+		control: toggle,
+		default: false,
+		appliesWhen: 'now',
+		keywords: ['voice', 'history', 'memory', 'remember', 'earlier sessions', 'computer use'],
+	},
+	{
+		id: 'computer-allowed-apps',
+		owner: 'view',
+		label: 'Always allowed apps',
+		description:
+			'Apps you chose Always allow for. Namzu uses them without asking first; it still asks before steps that close, delete, send or submit, and about your whole screen. Denied apps win.',
+		control: panel,
+		appliesWhen: 'now',
+		keywords: ['computer use', 'allowed apps', 'always allow', 'permissions', 'take back'],
+	},
+	{
 		id: 'voice-consent',
 		key: 'voiceInputAccepted',
 		owner: 'desktop',
@@ -764,7 +823,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Keep listening after each request',
 		description:
-			'Pausing sends your request. The microphone stays on until you mute it or close the bar.',
+			'Pausing sends your request. The microphone stays on until you mute it, end voice or close the bar.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -808,6 +867,19 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		appliesWhen: 'now',
 		hidden: true,
 		keywords: ['computer use', 'voice', 'microphone'],
+	},
+	{
+		id: 'screen-task-voice-shares',
+		key: 'screenTaskVoiceShares',
+		owner: 'desktop',
+		label: 'Share the screen with voice',
+		description:
+			'Subscription voice was last chosen with screen sharing, so the next start shares it too.',
+		control: toggle,
+		default: false,
+		appliesWhen: 'now',
+		hidden: true,
+		keywords: ['computer use', 'voice', 'screen sharing'],
 	},
 	{
 		id: 'screen-recording-voice',
@@ -1733,6 +1805,8 @@ export function catalogueAccepts(entry: CatalogueEntry, value: unknown): boolean
 				value === 'system' ||
 				storedFamily(value) !== undefined
 			)
+		// A device's own name, which may hold any mark; only control characters are refused.
+		if (entry.key === 'microphone') return !/\p{Cc}/u.test(value)
 		return value === '' || isSafeFontName(value)
 	}
 	return false

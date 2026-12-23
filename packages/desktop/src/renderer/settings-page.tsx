@@ -12,8 +12,9 @@ import {
 	Wrench,
 } from 'lucide-react'
 import { TimerOff } from 'lucide-react'
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { CODE_FONT_SIZE_DEFAULT, type CodeThemeKey } from '../shared/code-themes.js'
+import type { ComputerAllowedApp } from '../shared/computer-protocol.js'
 import { type OsState, meteredLine, trayName } from '../shared/os-state.js'
 import type { DesktopApi, ProjectView } from '../shared/protocol.js'
 import {
@@ -71,6 +72,7 @@ import { ExportDialog } from './export-dialog.js'
 import { EXPORT_COPY } from './export-model.js'
 import { ExtensionsSection } from './extensions-section.js'
 import { ADD_EXTENSION_EVENT, useExtensionsSnapshot } from './extensions-store.js'
+import { attentionCopy } from './first-run-extras.js'
 import { FontChoice } from './font-choice.js'
 import { HooksRows } from './hooks-section.js'
 import {
@@ -155,6 +157,7 @@ import { useSavedMemories, useStandingInstructions } from './use-memory-controls
 import { useOsState } from './use-os-state.js'
 import { useProviderConnections } from './use-provider-connections.js'
 import { useStorageUsage, useTrustedFolders } from './use-storage-views.js'
+import { listMicrophoneNames } from './voice-capture.js'
 import './settings-page.css'
 
 const SECTION_ICONS: Record<SettingsSection, IconComponent> = {
@@ -701,6 +704,7 @@ function SectionRows(props: SectionProps) {
 				},
 				{
 					heading: 'App permissions',
+					after: <AllowedAppsRow />,
 					before:
 						computerUseEnabled(config.view) && !config.confirmation ? (
 							<MacHelperCard
@@ -1071,6 +1075,7 @@ export function ScreenTaskRows({
 		['screen-task-full-access', 'screenTaskFullAccess'],
 		['screen-task-continuous-voice', 'screenTaskContinuousVoice'],
 		['screen-task-voice-sounds', 'screenTaskVoiceSounds'],
+		['voice-history-recall', 'voiceHistoryRecall'],
 	] as const
 	return (
 		<>
@@ -1124,6 +1129,7 @@ function CatalogueRow({
 	below,
 	children,
 	label,
+	description,
 	child,
 	note,
 }: {
@@ -1135,6 +1141,8 @@ function CatalogueRow({
 	children?: ReactNode
 	/** The name this system calls it, when it differs from the catalogue's. */
 	label?: string
+	/** What it does on this system, when the catalogue's words are for every system. */
+	description?: string
 	child?: boolean
 }) {
 	const entry = catalogueEntry(id)
@@ -1143,7 +1151,7 @@ function CatalogueRow({
 			id={id}
 			label={label ?? entry.label}
 			child={child}
-			description={entry.description}
+			description={description ?? entry.description}
 			helpOnDemand={optionalCatalogueHelp(entry)}
 			meta={[catalogueMeta(entry), note].filter(Boolean).join(' ')}
 			badge={
@@ -1215,7 +1223,7 @@ export function NotificationsSection({ settings }: { settings: DesktopSettingsCo
 	)
 	return (
 		<>
-			<CatalogueRow id="attention-signals">
+			<CatalogueRow id="attention-signals" description={attentionCopy(navigator.platform).does}>
 				<AppSwitch
 					settings={settings}
 					settingKey="attentionSignals"
@@ -1553,13 +1561,18 @@ export function GlobalShortcutRows({ settings, os }: Pick<SectionProps, 'setting
 					onChange={(value) => void settings.change({ voiceShortcut: value })}
 				/>
 			</CatalogueRow>
-			{(!os || os.platform === 'darwin') &&
-				(
-					[
-						['control-bar-shortcut', 'controlBarShortcut', 'controlBar'],
-						['control-stop-shortcut', 'controlStopShortcut', 'controlStop'],
-					] as const
-				).map(([id, key, slot]) => (
+			{(
+				[
+					['control-bar-shortcut', 'controlBarShortcut', 'controlBar'],
+					['control-voice-shortcut', 'controlVoiceShortcut', 'controlVoice'],
+					['control-stop-shortcut', 'controlStopShortcut', 'controlStop'],
+				] as const
+			)
+				.filter(
+					([, , slot]) =>
+						!os || os.platform === 'darwin' || (slot === 'controlVoice' && os.platform === 'win32'),
+				)
+				.map(([id, key, slot]) => (
 					<CatalogueRow
 						key={id}
 						id={id}
@@ -1778,6 +1791,73 @@ function StorageRow() {
 		<ManageRow id="storage" label="storage" available={!!bridge?.storageUsage}>
 			<StoragePanelContainer bridge={bridge} />
 		</ManageRow>
+	)
+}
+
+/** What a yes given for every conversation lets happen in one application. */
+function allowedWords(app: ComputerAllowedApp): string {
+	if (app.browser) return app.look ? 'See, click and type in it' : 'Click and type in it'
+	return app.look ? 'See and use it' : 'Use it'
+}
+
+/** The apps "Always allow" was chosen for, each with its way back. Only a card adds one. */
+function AllowedAppsRow() {
+	const bridge = typeof window === 'undefined' ? undefined : window.namzu
+	const [apps, setApps] = useState<ComputerAllowedApp[]>()
+	const [problem, setProblem] = useState<string>()
+	useEffect(() => {
+		let live = true
+		const read = () =>
+			void bridge?.computerAllowedApps?.().then(
+				(next) => live && setApps(next),
+				() => live && setProblem('The list could not be read.'),
+			)
+		read()
+		window.addEventListener('focus', read)
+		return () => {
+			live = false
+			window.removeEventListener('focus', read)
+		}
+	}, [bridge])
+	const remove = (name: string) => {
+		setProblem(undefined)
+		void bridge
+			?.removeComputerAllowedApp?.(name)
+			.then(setApps, () => setProblem(`${name} could not be removed. Try again.`))
+	}
+	return (
+		<CatalogueRow
+			id="computer-allowed-apps"
+			below={
+				<>
+					{apps?.length === 0 && (
+						<RowLine>None yet. Choose Always allow when Namzu asks to use an app.</RowLine>
+					)}
+					{!!apps?.length && (
+						<ul className="flex flex-col gap-1" aria-label="Always allowed apps">
+							{apps.map((app) => (
+								<li key={app.name} className="flex items-center justify-between gap-3">
+									<span className="min-w-0 break-words">
+										{app.name}
+										<span className="text-muted-foreground"> · {allowedWords(app)}</span>
+									</span>
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										aria-label={`Remove ${app.name}`}
+										onClick={() => remove(app.name)}
+									>
+										Remove
+									</Button>
+								</li>
+							))}
+						</ul>
+					)}
+					{problem && <RowLine>{problem}</RowLine>}
+				</>
+			}
+		/>
 	)
 }
 
@@ -2467,6 +2547,87 @@ function PrivacySection({ settings }: SettingsPageProps) {
 	)
 }
 
+/** Which microphone live voice and voice input listen with. The system says the devices' names only
+ * once Namzu may open a microphone, which the button here allows. */
+function MicrophoneRow({ settings }: Pick<SectionProps, 'settings'>) {
+	const saved = settings.settings
+	const chosen = saved?.microphone ?? ''
+	const allowed = saved?.voiceInputAccepted
+	const [found, setFound] = useState<{ names: string[]; unnamed: boolean }>()
+	const [refused, setRefused] = useState(false)
+	// Names read once stay, where the system stops saying them again.
+	const keep = useCallback(
+		(value: { names: string[]; unnamed: boolean }) =>
+			setFound((before) => (value.unnamed && before?.names.length ? before : value)),
+		[],
+	)
+	/** Opens a microphone only to learn the names: nothing is listened to, and no voice is accepted. */
+	const nameThem = async () => {
+		setRefused(false)
+		try {
+			await window.namzu?.setMicrophoneNaming?.(true)
+			const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+			try {
+				keep(await listMicrophoneNames())
+			} finally {
+				for (const track of stream.getTracks()) track.stop()
+			}
+		} catch {
+			setRefused(true)
+		} finally {
+			await window.namzu?.setMicrophoneNaming?.(false)
+		}
+	}
+	// biome-ignore lint/correctness/useExhaustiveDependencies: names appear once access is allowed.
+	useEffect(() => {
+		let live = true
+		const read = () => void listMicrophoneNames().then((value) => live && keep(value))
+		read()
+		globalThis.navigator?.mediaDevices?.addEventListener?.('devicechange', read)
+		return () => {
+			live = false
+			globalThis.navigator?.mediaDevices?.removeEventListener?.('devicechange', read)
+		}
+	}, [allowed])
+	const names = found?.names ?? []
+	return (
+		<CatalogueRow
+			id="microphone"
+			below={
+				found?.unnamed && saved && !allowed ? (
+					<RowLine>
+						{refused
+							? 'No microphone could be opened. Check microphone access in your system settings.'
+							: 'Allow microphone access to choose one by name.'}{' '}
+						<Button type="button" variant="outline" size="sm" onClick={() => void nameThem()}>
+							Allow microphone access
+						</Button>
+					</RowLine>
+				) : undefined
+			}
+		>
+			<SelectControl
+				label={labelOf('microphone')}
+				value={chosen}
+				disabled={!saved}
+				onChange={(value) => void settings.change({ microphone: value })}
+			>
+				<option value="">System default</option>
+				{names.map((name) => (
+					<option key={name} value={name}>
+						{name}
+					</option>
+				))}
+				{chosen && !names.includes(chosen) && (
+					<option value={chosen}>
+						{found && !found.unnamed ? `${chosen} (not connected)` : chosen}
+					</option>
+				)}
+			</SelectControl>
+		</CatalogueRow>
+	)
+}
+
 function SpeechSection({ speech, listening, settings, onSection }: SettingsPageProps) {
 	return (
 		<>
@@ -2486,6 +2647,11 @@ function SpeechSection({ speech, listening, settings, onSection }: SettingsPageP
 					)
 				}
 			/>
+			<div className="settings-speech-microphone">
+				<SettingsCard>
+					<MicrophoneRow settings={settings} />
+				</SettingsCard>
+			</div>
 			<div className="settings-speech">
 				<div id="setting-voice">
 					<LocalSpeechSettingsContent speech={speech} embedded />

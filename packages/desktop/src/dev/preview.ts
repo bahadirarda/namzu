@@ -908,7 +908,17 @@ const setSpeechState = (next: LocalSpeechState) => {
 	return clone(next)
 }
 
+let previewAllowedApps = [
+	{ name: 'Safari', browser: true as const },
+	{ name: 'Notes', look: true as const },
+]
+
 const api: DesktopApi = {
+	computerAllowedApps: async () => previewAllowedApps,
+	removeComputerAllowedApp: async (name) => {
+		previewAllowedApps = previewAllowedApps.filter((app) => app.name !== name)
+		return previewAllowedApps
+	},
 	settings: async () => ({ ...desktopSettingsValue }),
 	setSettings: async (patch, token) => {
 		const next = desktopSettingsPatch(patch)

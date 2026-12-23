@@ -4,6 +4,8 @@ import {
 	type ControlBarVoiceApi,
 	type MicrophoneTurn,
 	type ScreenVoiceHealthStage,
+	barVoiceMessage,
+	isPlanAllowance,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
 import {
@@ -13,7 +15,7 @@ import {
 } from './control-bar-turns.js'
 import { REQUEST_LIMIT } from './control-task-queue.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
-import { type ScreenHidden, gateScreen } from './screen-denied-gate.js'
+import { type ScreenHidden, gateScreen, holdPicture } from './screen-denied-gate.js'
 import { SCREEN_MAX_FPS } from './screen-video-detail.js'
 import {
 	type CaptureEnvironment,
@@ -35,18 +37,25 @@ interface VoiceCallbacks {
 	sounds?: boolean
 	/** The person is typing in the bar. */
 	typing?: boolean
+	/** The name of the chosen microphone; absent is the system default. */
+	microphone?: string
 	onActivity?(activity?: ScreenVoiceActivity): void
 	onLevel?(height: number): void
 	onTranscript(text: string, dictation?: number): void
 	onRepeat?(): void
+	/** Typed words the connection was lost over before it was known that they arrived. */
+	onUnconfirmed?(words: string): void
 	/** Why nothing of the shared screen goes out, or that it does again. */
 	onScreenHidden?(hidden: ScreenHidden): void
 	onScreenShare?(active: boolean): void
 	/** The microphone in use delivers nothing for a moment, or does again. */
 	onMicrophone?(away: boolean): void
+	/** The person muted the microphone, or no longer does. */
+	onMuted?(muted: boolean): void
 	/** Seconds until the next attempt to reconnect, 0 while one is under way, nothing once over. */
 	onReconnect?(seconds: number | undefined): void
-	onError(message: string, needsSetup: boolean): void
+	/** `muted`: the person had muted the voice that failed. */
+	onError(message: string, needsSetup: boolean, muted?: boolean): void
 }
 
 interface CaptureRun {
@@ -58,6 +67,8 @@ interface CaptureRun {
 	shareScreen: boolean
 	capture?: VoiceCapture
 	peer?: PlanVoicePeer
+	/** A subscription session's way to the service; a new connection goes the same way. */
+	signal?: (offer: string) => Promise<string>
 	screenEvents?: AbortController
 	feedback?: ScreenVoiceFeedback
 	hostStarted: boolean
@@ -88,6 +99,8 @@ interface CaptureRun {
 	heard?: boolean
 	/** The microphone delivers nothing for now. */
 	away?: boolean
+	/** The person's own mute. It lasts across reconnects, and only they lift it. */
+	muted?: boolean
 	/** The start sound is playing and the microphone is held back until it is over. */
 	cueing?: ReturnType<typeof setTimeout>
 	/** Counting down to the next attempt. */
@@ -191,13 +204,15 @@ const RECONNECT_ATTEMPTS = 6
 const RECONNECT_LONGEST_S = 10
 /** A connection that listened this long had recovered: its loss starts the waits over. */
 const RECONNECT_STEADY_MS = 30_000
-/** Another attempt cannot change these answers. */
+/** Another attempt cannot change these answers, nor a used-up allowance. */
 const FINAL_REFUSALS: readonly string[] = [
 	messages.planAccount,
-	messages.planAllowance,
+	messages.planSwitched,
 	messages.consent,
 	messages.setup,
 	messages.screenAccess,
+	messages.planCodex,
+	messages.planRefused,
 ]
 
 /** Why the shared display can no longer serve a new connection. A microphone that went away is
@@ -218,7 +233,7 @@ export function failureMessage(error: unknown, fallback: string = messages.ended
 		error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
 			? error.message
 			: ''
-	return Object.values(messages).find((message) => detail.endsWith(message)) ?? fallback
+	return barVoiceMessage(detail) ?? fallback
 }
 
 /** The size with the time the picture was last established again, when it was after a gap. */
@@ -242,7 +257,10 @@ export class ControlBarVoiceController {
 		private readonly callbacks: VoiceCallbacks & {
 			onPhase(phase: ControlBarVoicePhase): void
 		},
-		private readonly environment: () => CaptureEnvironment = browserEnvironment,
+		private readonly environment: (
+			deviceId?: string,
+			name?: string,
+		) => CaptureEnvironment = browserEnvironment,
 		private readonly play: (kind: 'start' | 'end') => boolean = playVoiceCue,
 	) {}
 
@@ -253,18 +271,55 @@ export class ControlBarVoiceController {
 		if (this.current) this.applyHold(this.current)
 	}
 
+	/** Another microphone was chosen while a live session listens. */
+	followMicrophone = (): void => {
+		const run = this.current
+		if (run?.capture && run.continuous && run.listening) void this.reopenCapture(run)
+		else run?.peer?.followMicrophone()
+	}
+
+	/** Local listening opens the chosen microphone anew: the one in use would go on being heard. */
+	private async reopenCapture(run: CaptureRun): Promise<void> {
+		const before = run.capture
+		const next: VoiceCapture = new VoiceCapture(
+			this.environment(undefined, this.callbacks.microphone),
+			(samples) => {
+				if (run.capture === next) this.send(run, samples)
+			},
+			(error) => {
+				if (run.capture === next) this.fail(run, failureMessage(error))
+			},
+			() => this.held(run),
+		)
+		run.capture = next
+		before?.stop()
+		try {
+			await next.start()
+		} catch (error) {
+			if (run.capture === next) this.fail(run, failureMessage(error))
+			return
+		}
+		// Ended, or chosen again, while it opened.
+		if (this.current !== run || run.capture !== next || !run.listening) next.stop()
+	}
+
 	/** Milliseconds the end sound still needs, for a window that is about to close. */
 	cueLeft = (): number => Math.max(0, Math.ceil(this.soundEnds - performance.now()))
 
 	private held(run: CaptureRun): boolean {
-		return this.typing || run.cueing !== undefined
+		return this.typing || !!run.muted || run.cueing !== undefined
+	}
+
+	/** Whether what was said and not yet used goes with the hold. */
+	private discards(run: CaptureRun): boolean {
+		return this.typing || !!run.muted
 	}
 
 	private applyHold(run: CaptureRun): void {
-		// What was said before the typing and not yet used goes with it.
-		run.peer?.hold(this.held(run), this.typing)
+		// What was said before the typing or the mute and not yet used goes with it.
+		run.peer?.hold(this.held(run), this.discards(run))
 		// A level, a wait or a counter from before says nothing about what is sent now.
-		if (this.typing) run.feedback?.reset()
+		if (this.discards(run)) run.feedback?.reset()
 		run.resetAudioCheck?.()
 	}
 
@@ -308,7 +363,7 @@ export class ControlBarVoiceController {
 			else if (this.current) this.fail(this.current, message, 'endHostFailure')
 		})
 		const unsubscribeLost = this.api.onScreenVoiceLost?.(() => {
-			if (this.current?.shareScreen) this.lose(this.current)
+			if (this.current) this.lose(this.current)
 		})
 		const unsubscribeProgress = this.api.onPlanProgress?.((final = false) => {
 			const run = this.current
@@ -321,6 +376,8 @@ export class ControlBarVoiceController {
 				!this.current?.continuous ||
 				!this.current.listening ||
 				this.current.shareScreen ||
+				// What was said just before the mute is not sent either.
+				this.current.muted ||
 				!text.trim()
 			)
 				return
@@ -379,6 +436,7 @@ export class ControlBarVoiceController {
 		// After the microphone is let go of, so that the sound is never sent.
 		this.hush(run)
 		this.microphoneAway(run, false)
+		if (run.muted) this.callbacks.onMuted?.(false)
 		if (run.attempts) this.callbacks.onReconnect?.(undefined)
 		if (run.shareScreen) this.callbacks.onScreenShare?.(false)
 		// An idle picker alone cannot tell us why a live share ended. Report
@@ -400,8 +458,12 @@ export class ControlBarVoiceController {
 		stage: 'endFailure' | 'endHostFailure' = 'endFailure',
 	): void {
 		if (run !== this.current) return
+		const { muted } = run
+		const words = run.peer?.unconfirmed?.()
 		this.end(stage)
-		this.callbacks.onError(message, message === messages.consent || message === messages.setup)
+		const needsSetup = message === messages.consent || message === messages.setup
+		this.callbacks.onError(message, needsSetup, ...(muted ? [true] : []))
+		if (words) this.callbacks.onUnconfirmed?.(words)
 	}
 
 	/** A typed question can use only the original, still-visible microphone and display peer. */
@@ -636,10 +698,10 @@ export class ControlBarVoiceController {
 		}
 	}
 
-	/** The connection of a live screen session was lost. The display and the microphone stay as the
+	/** The connection of a live session was lost. The microphone, and a shared display, stay as the
 	 * person chose them, nothing is sent from them, and a new session is opened after a wait. */
 	private lose(run: CaptureRun): void {
-		if (run !== this.current || !run.shareScreen || run.waiting) return
+		if (run !== this.current || !run.signal || run.waiting) return
 		if (!run.established && !run.attempts) {
 			this.fail(run, messages.planTransport)
 			return
@@ -658,8 +720,10 @@ export class ControlBarVoiceController {
 		run.waiting = true
 		run.screenEvents?.abort()
 		run.feedback?.reset()
+		const words = run.peer?.unconfirmed?.()
 		run.peer?.close()
 		run.peer = undefined
+		if (words) this.callbacks.onUnconfirmed?.(words)
 		run.listening = false
 		run.established = false
 		run.screenReady = false
@@ -697,7 +761,7 @@ export class ControlBarVoiceController {
 	}
 
 	private async reconnect(run: CaptureRun): Promise<void> {
-		const signal = this.api.screenVoiceStart
+		const signal = run.signal
 		if (run !== this.current || !signal) return
 		const gone = sourceLost(run)
 		if (gone) return this.fail(run, gone)
@@ -709,7 +773,8 @@ export class ControlBarVoiceController {
 		} catch (error) {
 			if (run !== this.current || run.generation !== generation) return
 			const message = failureMessage(error, '')
-			if (FINAL_REFUSALS.includes(message)) return this.fail(run, message)
+			if (FINAL_REFUSALS.includes(message) || isPlanAllowance(message))
+				return this.fail(run, message)
 			this.lose(run)
 		}
 	}
@@ -919,6 +984,7 @@ export class ControlBarVoiceController {
 			microphoneAway: (away) => {
 				if (this.current === run) this.microphoneAway(run, away)
 			},
+			microphoneName: () => this.callbacks.microphone,
 			signal: (offer) => {
 				run.hostStarted = true
 				return signal(offer)
@@ -1046,17 +1112,14 @@ export class ControlBarVoiceController {
 				if (turn) return screenEvent?.(event, turn)
 				return screenEvent?.(event)
 			},
-			...(screen
-				? {
-						retain: {
-							...(run.microphone ? { microphone: run.microphone } : {}),
-							captured: (microphone: MediaStream) => {
-								run.microphone = microphone
-							},
-						},
-					}
-				: {}),
+			retain: {
+				...(run.microphone ? { microphone: run.microphone } : {}),
+				captured: (microphone: MediaStream) => {
+					run.microphone = microphone
+				},
+			},
 			failed: (reason) => {
+				if (run.peer?.allowance) return this.fail(run, run.peer.allowance)
 				if (!reason && run.peer?.recoverable && (run.established || run.attempts))
 					return this.lose(run)
 				this.fail(
@@ -1071,7 +1134,7 @@ export class ControlBarVoiceController {
 				)
 			},
 		})
-		if (this.held(run)) run.peer.hold(true, this.typing)
+		if (this.held(run)) run.peer.hold(true, this.discards(run))
 		run.selecting = undefined
 		if (screen && run.screenEvents) {
 			const video = screen.getVideoTracks()[0]
@@ -1116,6 +1179,9 @@ export class ControlBarVoiceController {
 		if (this.current !== run || run.generation !== generation) return
 		run.listening = true
 		if (run.screenEvents) return await this.startScreenAudio(run, run.peer, run.screenEvents.signal)
+		run.established = true
+		run.listeningSince = performance.now()
+		if (run.attempts) this.callbacks.onReconnect?.(undefined)
 		this.listen(run)
 	}
 
@@ -1134,44 +1200,69 @@ export class ControlBarVoiceController {
 		const check = this.api.screenDenied
 		if (!check) return screen
 		let later: ReturnType<typeof setTimeout> | undefined
-		let unlisted = false
-		let listed = false
-		// A list made during the share applies to it: a new connection takes the gated picture.
-		const take = () => {
-			if (this.current !== run || !unlisted || !listed) return
-			// The first connection is let finish before it is replaced.
-			if (!run.established && !run.attempts) {
-				later = setTimeout(take, FIRST_CONNECTION_MS)
+		let asking = false
+		/** A change that came while one was being asked about. */
+		let again = false
+		let gated: MediaStream | undefined
+		// The connection takes the gated picture in place of the capture. Nothing else of it changes.
+		const take = async () => {
+			if (this.current !== run || !gated) return
+			// A connection still being made is let finish first; its picture stays held.
+			if (run.peer && !run.waiting && !run.listening) {
+				later = setTimeout(() => void take(), FIRST_CONNECTION_MS)
 				return
 			}
-			unlisted = false
+			run.screen = gated
+			const peer = run.waiting ? undefined : run.peer
 			try {
-				run.screen = this.gate(run, screen)
+				await peer?.replaceScreen(gated)
+			} catch {
+				if (this.current === run && run.peer === peer) this.lose(run)
+			}
+			holdPicture(screen, false)
+		}
+		// The list may be another one now: the picture is held until it is read.
+		const review = async () => {
+			if (this.current !== run || gated) return
+			holdPicture(screen, true)
+			if (asking) {
+				again = true
+				return
+			}
+			asking = true
+			let listed: boolean
+			do {
+				again = false
+				listed = (await check().catch(() => ({ listed: true }))).listed
+				if (this.current !== run) return
+			} while (again && !listed)
+			asking = false
+			if (!listed) return holdPicture(screen, false)
+			try {
+				gated = this.gate(run, screen)
 			} catch (error) {
 				this.fail(run, failureMessage(error, messages.screenUnavailable))
 				return
 			}
-			if (run.peer && !run.waiting) this.lose(run)
+			await take()
 		}
-		const unsubscribe = this.api.onScreenDeniedListed?.(() => {
-			listed = true
-			clearTimeout(later)
-			take()
-		})
+		const unsubscribe = this.api.onScreenDeniedChanged?.(() => void review())
 		run.unwatch = () => {
 			clearTimeout(later)
 			unsubscribe?.()
 		}
+		asking = true
 		const answer = await check().catch(() => ({ listed: true }))
+		asking = false
 		if (this.current !== run) return screen
 		if (answer.listed) {
 			run.unwatch()
-			const gated = this.gate(run, screen)
-			run.selecting = gated
-			return gated
+			const first = this.gate(run, screen)
+			holdPicture(screen, false)
+			run.selecting = first
+			return first
 		}
-		unlisted = true
-		take()
+		if (again) void review()
 		return screen
 	}
 
@@ -1179,8 +1270,10 @@ export class ControlBarVoiceController {
 		plan: boolean,
 		language: string | undefined,
 		shareScreen: boolean,
+		muted: boolean,
 	): Promise<void> {
 		const run: CaptureRun = {
+			...(muted ? { muted } : {}),
 			shareScreen: plan && shareScreen,
 			turnAccess: this.callbacks.fullAccess,
 			hostStarted: false,
@@ -1191,6 +1284,7 @@ export class ControlBarVoiceController {
 			attempts: 0,
 		}
 		this.current = run
+		if (muted) this.callbacks.onMuted?.(true)
 		this.callbacks.onPhase('starting')
 		try {
 			if (plan) {
@@ -1248,20 +1342,25 @@ export class ControlBarVoiceController {
 					if (this.current !== run) return
 				}
 				run.screen = screen
+				run.signal = signal
 				return await this.connectPeer(run, signal)
 			}
 			run.hostStarted = true
 			await this.api.voiceStart(run.continuous)
 			if (this.current !== run) return
+			const microphone = this.callbacks.microphone
 			run.capture = new VoiceCapture(
-				this.environment(),
+				this.environment(undefined, microphone),
 				(samples) => this.send(run, samples),
 				(error) => this.fail(run, failureMessage(error)),
+				() => this.held(run),
 			)
 			await run.capture.start()
 			if (this.current !== run) return
 			run.listening = true
 			this.listen(run)
+			// Chosen anew while it opened.
+			if (microphone !== this.callbacks.microphone) this.followMicrophone()
 		} catch (error) {
 			this.fail(
 				run,
@@ -1275,10 +1374,26 @@ export class ControlBarVoiceController {
 		}
 	}
 
-	toggle = async (plan = false, language?: string, shareScreen = false): Promise<void> => {
+	/** `muted`: the voice this one takes over from was muted, and only the person lifts that. */
+	toggle = async (
+		plan = false,
+		language?: string,
+		shareScreen = false,
+		muted = false,
+	): Promise<void> => {
 		const run = this.current
-		if (!run) return this.start(plan, language, shareScreen)
-		if (!run.listening || run.continuous) return this.end('endMicToggle')
+		if (!run) return this.start(plan, language, shareScreen, muted)
+		// A session that goes on is muted, not ended: the screen and running work stay.
+		if (run.continuous || run.shareScreen) {
+			run.muted = !run.muted
+			// The sentence under way is still to be written down: it goes too. A screen session's
+			// service is told by the hold itself.
+			if (!run.shareScreen) void this.api.voiceDiscard?.(run.muted).catch(() => {})
+			this.applyHold(run)
+			this.callbacks.onMuted?.(run.muted)
+			return
+		}
+		if (!run.listening) return this.end('endMicToggle')
 		run.listening = false
 		run.capture?.stop()
 		this.hush(run)
@@ -1302,6 +1417,7 @@ export class ControlBarVoiceController {
 export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCallbacks) {
 	const [phase, setPhase] = useState<ControlBarVoicePhase>('off')
 	const [sharingScreen, setSharingScreen] = useState(false)
+	const [muted, setMuted] = useState(false)
 	const [hidden, setHidden] = useState<ScreenHidden>()
 	const latest = useRef(callbacks)
 	latest.current = callbacks
@@ -1317,6 +1433,9 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 				get fullAccess() {
 					return latest.current.fullAccess
 				},
+				get microphone() {
+					return latest.current.microphone
+				},
 				get feedbackBlocked() {
 					return latest.current.feedbackBlocked
 				},
@@ -1326,13 +1445,15 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 				onActivity: (activity) => latest.current.onActivity?.(activity),
 				onReconnect: (seconds) => latest.current.onReconnect?.(seconds),
 				onMicrophone: (away) => latest.current.onMicrophone?.(away),
+				onMuted: setMuted,
 				onLevel: (height) => latest.current.onLevel?.(height),
 				onPhase: setPhase,
 				onScreenShare: setSharingScreen,
 				onScreenHidden: setHidden,
 				onTranscript: (text, dictation) => latest.current.onTranscript(text, dictation),
 				onRepeat: () => latest.current.onRepeat?.(),
-				onError: (message, setup) => latest.current.onError(message, setup),
+				onUnconfirmed: (words) => latest.current.onUnconfirmed?.(words),
+				onError: (message, setup, muted) => latest.current.onError(message, setup, muted),
 			}),
 		[api],
 	)
@@ -1352,6 +1473,8 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 	useEffect(() => {
 		voice.syncAccess(callbacks.fullAccess)
 	}, [voice, callbacks.fullAccess])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a changed choice is what asks again.
+	useEffect(() => voice.followMicrophone(), [voice, callbacks.microphone])
 	// Optional: a view that has no live session to type into has none of this.
 	const typing: { type?: (draft: string) => Promise<boolean>; cueLeft?: () => number } = {
 		type: voice.type,
@@ -1359,6 +1482,7 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 	}
 	return {
 		...(hidden ? { hidden } : {}),
+		...(muted ? { muted } : {}),
 		phase,
 		sharingScreen,
 		toggle: voice.toggle,

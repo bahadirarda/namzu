@@ -2,9 +2,9 @@ import type { ShortcutState } from '../shared/os-state.js'
 import { isAccelerator } from '../shared/shortcuts.js'
 
 /** The global shortcuts Namzu can hold. */
-export type ShortcutSlot = 'quickEntry' | 'voice' | 'controlBar' | 'controlStop'
+export type ShortcutSlot = 'quickEntry' | 'voice' | 'controlBar' | 'controlStop' | 'controlVoice'
 
-/** One value for each slot; the Computer Use bar's two may be left out. */
+/** One value for each slot; the Computer Use bar's own may be left out. */
 type PerSlot<T> = Record<'quickEntry' | 'voice', T> & Partial<Record<ShortcutSlot, T>>
 
 /** What the system offers for global keys. A fake stands in for it in tests. */
@@ -16,7 +16,13 @@ export interface ShortcutSystem {
 	reserved?(slot: ShortcutSlot, accelerator: string): string | undefined
 }
 
-const SLOTS: readonly ShortcutSlot[] = ['quickEntry', 'voice', 'controlBar', 'controlStop']
+const SLOTS: readonly ShortcutSlot[] = [
+	'quickEntry',
+	'voice',
+	'controlBar',
+	'controlStop',
+	'controlVoice',
+]
 
 /**
  * Holds the global shortcuts the person chose and says, for each, whether the system really gave
