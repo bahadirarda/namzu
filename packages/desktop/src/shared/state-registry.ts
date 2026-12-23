@@ -58,6 +58,13 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		restore: 'always',
 	},
 	{
+		id: 'ui.sidebar.width',
+		scope: 'app',
+		match: { exact: 'namzu.sidebar-width' },
+		maxBytes: 8,
+		restore: 'always',
+	},
+	{
 		id: 'ui.code.wrap',
 		scope: 'app',
 		match: { exact: 'namzu.code-wrap' },
