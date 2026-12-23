@@ -18,7 +18,7 @@ import { plannedWaylandCapabilities } from './adapters/linux-wayland.js'
 import { plannedX11Capabilities } from './adapters/linux-x11.js'
 import { nativeWin32Capabilities } from './adapters/win32-native.js'
 import { powerShellCapabilities } from './adapters/win32-powershell.js'
-import { resolveOcrEngine } from './grounding/engine.js'
+import { findOnPath, resolveOcrEngine } from './grounding/engine.js'
 import type { HelperOcr } from './grounding/ocr.js'
 import { nativeHelperDisabled, resolveNativeHelper } from './native/env.js'
 
@@ -41,13 +41,15 @@ async function planned(
 	platform: NodeJS.Platform,
 ): Promise<ComputerUseCapabilities | undefined> {
 	const controls = !a11yDisabledByEnv(env)
+	// PATH is read here and no program is run: an ordinary message waits for this.
+	const has = async (name: string) => (await findOnPath(name, env, platform)) !== undefined
 	switch (displayServer) {
 		case 'darwin':
-			return plannedDarwinCapabilities(controls)
+			return plannedDarwinCapabilities(controls, has)
 		case 'x11':
-			return plannedX11Capabilities(controls, env)
+			return plannedX11Capabilities(controls, env, has)
 		case 'wayland':
-			return plannedWaylandCapabilities(controls)
+			return plannedWaylandCapabilities(controls, has)
 		case 'win32': {
 			// The same order as `Win32Adapter.create`: the driver unless it is turned off, else the
 			// native helper where there is one to use, else PowerShell.

@@ -41,12 +41,12 @@ interface ProbeResult {
 	readonly hasWlCopy: boolean
 }
 
-async function probe(): Promise<ProbeResult> {
+async function probe(has = hasExecutable): Promise<ProbeResult> {
 	const [hasGrim, hasWtype, hasYdotool, hasWlCopy] = await Promise.all([
-		hasExecutable('grim'),
-		hasExecutable('wtype'),
-		hasExecutable('ydotool'),
-		hasExecutable('wl-copy'),
+		has('grim'),
+		has('wtype'),
+		has('ydotool'),
+		has('wl-copy'),
 	])
 	return { hasGrim, hasWtype, hasYdotool, hasWlCopy }
 }
@@ -76,8 +76,9 @@ function waylandCapabilities(probeResult: ProbeResult, hasAtspi: boolean): Compu
 /** The adapter's capabilities as far as they are known with nothing started. */
 export async function plannedWaylandCapabilities(
 	hasAtspi: boolean,
+	has: (name: string) => Promise<boolean>,
 ): Promise<ComputerUseCapabilities> {
-	return waylandCapabilities(await probe(), hasAtspi)
+	return waylandCapabilities(await probe(has), hasAtspi)
 }
 
 export interface LinuxWaylandAdapterOptions {

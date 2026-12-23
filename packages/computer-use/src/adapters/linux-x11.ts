@@ -43,13 +43,17 @@ interface ProbeResult {
 	readonly hasXclip: boolean
 }
 
-async function probe(options: LinuxX11AdapterOptions): Promise<ProbeResult> {
+async function probe(
+	options: LinuxX11AdapterOptions,
+	has = hasExecutable,
+	canCapture = canCaptureX11,
+): Promise<ProbeResult> {
 	const [hasXdotool, hasMaim, hasBuiltinCapture, hasXrandr, hasXclip] = await Promise.all([
-		hasExecutable('xdotool'),
-		hasExecutable('maim'),
-		options.capture ? Promise.resolve(true) : canCaptureX11(options.env),
-		hasExecutable('xrandr'),
-		hasExecutable('xclip'),
+		has('xdotool'),
+		has('maim'),
+		options.capture ? Promise.resolve(true) : canCapture(options.env),
+		has('xrandr'),
+		has('xclip'),
 	])
 	return { hasXdotool, hasMaim, hasBuiltinCapture, hasXrandr, hasXclip }
 }
@@ -81,12 +85,17 @@ function x11Capabilities(probeResult: ProbeResult, hasAtspi: boolean): ComputerU
 	})
 }
 
-/** The adapter's capabilities as far as they are known with nothing started. */
+/**
+ * The adapter's capabilities as far as they are known with nothing started. The display is not
+ * asked: one that is named is taken to give pictures, and the start says when it does not.
+ */
 export async function plannedX11Capabilities(
 	hasAtspi: boolean,
-	env?: NodeJS.ProcessEnv,
+	env: NodeJS.ProcessEnv,
+	has: (name: string) => Promise<boolean>,
 ): Promise<ComputerUseCapabilities> {
-	return x11Capabilities(await probe(env ? { env } : {}), hasAtspi)
+	const display = async () => !!env.DISPLAY
+	return x11Capabilities(await probe({ env }, has, display), hasAtspi)
 }
 
 export interface LinuxX11AdapterOptions {

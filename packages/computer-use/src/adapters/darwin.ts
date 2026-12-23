@@ -294,12 +294,12 @@ interface ProbeResult {
 	readonly hasCliclick: boolean
 }
 
-async function probe(): Promise<ProbeResult> {
+async function probe(has = hasExecutable): Promise<ProbeResult> {
 	const [hasScreencapture, hasOsascript, hasPbcopy, hasCliclick] = await Promise.all([
-		hasExecutable('screencapture'),
-		hasExecutable('osascript'),
-		hasExecutable('pbcopy'),
-		hasExecutable('cliclick'),
+		has('screencapture'),
+		has('osascript'),
+		has('pbcopy'),
+		has('cliclick'),
 	])
 	return { hasScreencapture, hasOsascript, hasPbcopy, hasCliclick }
 }
@@ -371,8 +371,11 @@ function darwinCapabilities(probeResult: ProbeResult, hasAx: boolean): ComputerU
 }
 
 /** {@link DarwinAdapter.create}'s capabilities as far as they are known with no helper started. */
-export async function plannedDarwinCapabilities(hasAx: boolean): Promise<ComputerUseCapabilities> {
-	return darwinCapabilities(await probe(), hasAx)
+export async function plannedDarwinCapabilities(
+	hasAx: boolean,
+	has: (name: string) => Promise<boolean>,
+): Promise<ComputerUseCapabilities> {
+	return darwinCapabilities(await probe(has), hasAx)
 }
 
 // ---------------------------------------------------------------------------
