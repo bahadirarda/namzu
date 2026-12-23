@@ -16,7 +16,12 @@ import {
 	type CodexDeviceLoginOutcome,
 	redeemCodexCode,
 } from './codex-device-login.js'
-import { type BrowserAttempt, browserAttempt, listenForCallback } from './loopback-callback.js'
+import {
+	type BrowserAttempt,
+	type SignInSurface,
+	browserAttempt,
+	listenForCallback,
+} from './loopback-callback.js'
 import { requireSignInStorage } from './store-failure.js'
 import { parsePastedInput } from './subscription-login.js'
 
@@ -39,6 +44,8 @@ export interface CodexBrowserLoginOptions {
 	readonly authOrigin?: string
 	/** How long the listener waits; the default is ten minutes. */
 	readonly timeoutMs?: number
+	/** Who is waiting, so the page in the browser names where to return. */
+	readonly returnTo?: SignInSurface
 }
 
 /** Throws `SignInNotStartedError` when the sign-in it would obtain could not be kept. */
@@ -59,6 +66,7 @@ export async function beginCodexBrowserLogin(
 		state,
 		signal,
 		...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+		...(options.returnTo ? { returnTo: options.returnTo } : {}),
 	})
 	const redirectUri = `http://127.0.0.1:${listener?.port ?? PORTS[0]}${CALLBACK_PATH}`
 	const query = new URLSearchParams({

@@ -24,6 +24,7 @@
         "namzu/workflows",
         "namzu/project-threads",
         "namzu/microsoft-sign-in",
+        "namzu/browser-sign-in",
         "namzu/computer-frame-jpeg",
         "namzu/tool-servers"
       ],
@@ -411,6 +412,10 @@
       "reason": "The line the person submitted to run one of their own commands, which the prompt starts with. Sent only to a host that announces promptCommands; without it a prompt that starts with / is ordinary text."
     },
     "about": "Optional fields the application adds to a request's parameters. A host that does not know one ignores it.",
+    "namzu/providers/signin/start": {
+      "optional": ["way"],
+      "reason": "`code` asks for the code instead of the browser's return. Sent only after a reply with `returns`, so a host that does not know it never receives it."
+    },
     "namzu/conversations/history": {
       "optional": ["before"],
       "reason": "Earlier messages are asked for by position. A newer host answers the page that ends before it and names where that page starts; an older one ignores it, sends no start, and the app offers no earlier page."
@@ -957,7 +962,9 @@
     "namzu/mcp/user-servers.servers[]": ["off"],
     "namzu/mcp/test": ["reason"],
     "namzu/plugins/set_enabled.plugins[]": ["loaded"],
-    "session/prompt": ["notSent"]
+    "session/prompt": ["notSent"],
+    "namzu/providers/signin/start": ["returns", "instead"],
+    "namzu/providers/signin/status": ["finishing"]
   },
   "enums": {
     "about": "Closed sets of string values that an engine reply or notification carries and a Desktop reader compares against a fixed list. `engine` names the source the members are read from (see src/__fixtures__/enum-members.ts for the notation); `members` is what that source holds now. Guarded by src/desktop-contract.test.ts (the engine list must equal `members`) and by packages/desktop/src/main/desktop-contract-enums.test.ts (the reader must handle every member, or it is listed under `tolerated` with the reason).",
