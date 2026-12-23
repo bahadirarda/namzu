@@ -46,6 +46,14 @@ export interface ComputerAppsView {
 	used: string[]
 }
 
+/** What "Always allow" gives, said beside it on every card that offers it: it reaches further than
+ * the card's own yes. */
+export function alwaysAllowNote(apps: readonly string[], browser = false): string {
+	const them = apps.join(' and ')
+	const gives = browser ? `see, click and type in every ${them} window` : `see and use ${them}`
+	return `Always allow lets Namzu ${gives} in every conversation, until you remove it in Settings, Computer use.`
+}
+
 /** An application the person chose "Always allow" for, and what that lets happen in it. */
 export interface ComputerAllowedApp {
 	name: string

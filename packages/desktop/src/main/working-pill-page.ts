@@ -8,6 +8,8 @@ import type { PillView } from './working-pill.js'
 export const PILL_WIDTH = 360
 export const PILL_COLLAPSED_HEIGHT = 102
 export const PILL_APPROVAL_HEIGHT = 252
+/** A card that offers "Always allow" says what that gives, and is taller so that it is read. */
+export const PILL_LASTING_HEIGHT = 320
 
 /** Text for a place in the page: markup-safe, and safe inside a single-quoted script string. */
 const forHtml = (text: string): string =>

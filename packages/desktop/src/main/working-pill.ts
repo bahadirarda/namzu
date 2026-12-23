@@ -3,6 +3,7 @@ import {
 	SCREEN_CONSENT_NOTE,
 	SCREEN_GOES_TO_PROVIDER,
 	WHOLE_SCREEN,
+	alwaysAllowNote,
 	appLabel,
 } from '../shared/computer-protocol.js'
 import type { DesktopEvent, PermissionResponse, PermissionView } from '../shared/protocol.js'
@@ -418,7 +419,16 @@ export class WorkingPill {
 		return named && named !== WHOLE_SCREEN ? appLabel(named) : YOUR_COMPUTER
 	}
 
+	/** The card, with what "Always allow" gives said on it, as a conversation's card says it. */
 	private approvalOf(request: PermissionView): PillApproval {
+		const card = this.cardOf(request)
+		const lasting = request.alwaysAllow
+		if (!lasting) return card
+		const note = alwaysAllowNote(lasting.apps, lasting.browser)
+		return { ...card, detail: [card.detail, note].filter(Boolean).join(' ') }
+	}
+
+	private cardOf(request: PermissionView): PillApproval {
 		const lasting = request.alwaysAllow ? (['always'] as const) : []
 		if (request.appRequest) {
 			const apps = request.appRequest.apps.map((app) =>

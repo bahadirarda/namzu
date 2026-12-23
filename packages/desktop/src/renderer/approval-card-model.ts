@@ -1,4 +1,4 @@
-import { SCREEN_GOES_TO_PROVIDER } from '../shared/computer-protocol.js'
+import { SCREEN_GOES_TO_PROVIDER, alwaysAllowNote } from '../shared/computer-protocol.js'
 import { riskyCommand } from '../shared/conversation-allows.js'
 import { PERMISSION_FEEDBACK_MAX } from '../shared/permission-protocol.js'
 import type {
@@ -257,6 +257,8 @@ function palMessageTitle(call: Call, palNames?: ReadonlyMap<string, string>): st
 	return name ? `Message to ${name}` : 'Message to a Pal'
 }
 
+export { alwaysAllowNote }
+
 /** What saying yes to an application lets happen, and for how long. */
 export function appAccessNote(apps: readonly string[], look = false): string {
 	const them = apps.join(' and ')
@@ -264,13 +266,6 @@ export function appAccessNote(apps: readonly string[], look = false): string {
 		? `Allow lets Namzu see ${them} and click, type and press keys there for the rest of this conversation without asking again. ${SCREEN_GOES_TO_PROVIDER} Your whole screen and your list of windows are asked about separately.`
 		: `Allow lets Namzu click, type and press keys in ${them} for the rest of this conversation without asking again.`
 	return `${lets} It still asks before steps it recognises as closing, deleting, sending or submitting, and is told to ask before it sends or deletes, but that is no guarantee. Access is to the whole application, every window in it. You can take it back from the conversation details.${look ? '' : ' Allow once covers this step only.'}`
-}
-
-/** What "Always allow" gives, said beside it: it reaches further than the card's own yes. */
-export function alwaysAllowNote(apps: readonly string[], browser = false): string {
-	const them = apps.join(' and ')
-	const gives = browser ? `see, click and type in every ${them} window` : `see and use ${them}`
-	return `Always allow lets Namzu ${gives} in every conversation, until you remove it in Settings, Computer use.`
 }
 
 export function buildApprovalCard(

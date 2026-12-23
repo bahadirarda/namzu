@@ -14,6 +14,7 @@ const FILE_VERSION = 1
 const MAX_FILE_BYTES = 256 * 1024
 const MAX_APPS = 200
 const MAX_NAME = 200
+const UNREAD = 'Namzu cannot read the list of allowed apps right now. Try again.'
 
 interface Options {
 	file: string
@@ -67,6 +68,8 @@ export class ComputerAllowedApps {
 
 	/** Keeps these applications, with what the card that was answered let happen. */
 	add(apps: readonly string[], given: { browser?: true; look?: true }): void {
+		// Built on a list that was not read, the new one would drop what was chosen before.
+		if (!this.readable()) throw new Error(UNREAD)
 		const next = this.list()
 		for (const app of apps) {
 			const name = appLabel(app).slice(0, MAX_NAME)
@@ -109,8 +112,7 @@ export class ComputerAllowedApps {
 	}
 
 	private save(apps: ComputerAllowedApp[]): void {
-		if (!this.readable())
-			throw new Error('Namzu cannot read the list of allowed apps right now. Try again.')
+		if (!this.readable()) throw new Error(UNREAD)
 		try {
 			mkdirSync(dirname(this.options.file), { recursive: true, mode: 0o700 })
 			const temporary = `${this.options.file}.${process.pid}.${randomUUID()}.tmp`

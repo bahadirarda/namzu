@@ -9,6 +9,7 @@ import { screenTaskTop } from './screen-task-placement.js'
 import {
 	PILL_APPROVAL_HEIGHT,
 	PILL_COLLAPSED_HEIGHT,
+	PILL_LASTING_HEIGHT,
 	PILL_WIDTH,
 	brandPillView,
 	pillPage,
@@ -17,7 +18,8 @@ import type { PillAction, PillSurface, PillView } from './working-pill.js'
 
 /** The height the pill needs for what it shows. */
 export function pillHeight(view: PillView): number {
-	return view.approval ? PILL_APPROVAL_HEIGHT : PILL_COLLAPSED_HEIGHT
+	if (!view.approval) return PILL_COLLAPSED_HEIGHT
+	return view.approval.choices.includes('always') ? PILL_LASTING_HEIGHT : PILL_APPROVAL_HEIGHT
 }
 
 /** Near the top centre of a display's work area. */
