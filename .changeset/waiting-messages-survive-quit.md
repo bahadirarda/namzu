@@ -10,4 +10,4 @@ Waiting messages now survive quitting or a crash. They come back marked "Paused"
 
 The messages are stored in a new file, `desktop-waiting-messages.json`, which an older Namzu ignores.
 
-A command you typed stays a command while its message waits, a restart for an update waits when a waiting message holds a file that could not be saved to disk, and ending the Windows session saves the words you typed last.
+A command you typed stays a command while its message waits, a restart for an update waits when a waiting message holds a file that could not be saved to disk, and ending the Windows session saves the words you typed last. A message removed or edited while "Send now" is still asking is not sent as it was, one the running reply turns out not to have received goes back to its place, and editing a queued message keeps its pasted stretches.
