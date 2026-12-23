@@ -1281,6 +1281,13 @@ const THIS_MACHINE = createHash('sha256')
 	.digest('hex')
 	.slice(0, 8)
 
+/** Windows and WSL open each other's files, and neither sees the other's process numbers. */
+function reachedByAnotherSystem(path: string): boolean {
+	if (platform() === 'win32') return true
+	if (platform() !== 'linux') return false
+	return Boolean(process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP || path.startsWith('/mnt/'))
+}
+
 type LockPublication =
 	| { readonly acquired: true }
 	| { readonly acquired: false; readonly error: unknown }
@@ -1303,7 +1310,8 @@ function acquireStoreLock(lockPath: string, token: string, mayRecover: boolean):
  * look and the removal, and recoverers are serialised: the removal is the SDK's own, which takes a
  * guard file and reads the lock again under it. A lock that names no process, or was made on another
  * machine, is left alone. So is one with this process's own number, unless it is older than the
- * process (the number was used before).
+ * process (the number was used before). And so is one that names no machine where Windows and WSL
+ * can reach the same file: an older Namzu writes such a lock, on either side.
  */
 function recoverAbandonedLock(lockPath: string): boolean {
 	let body: string
@@ -1313,7 +1321,8 @@ function recoverAbandonedLock(lockPath: string): boolean {
 		return (error as NodeJS.ErrnoException).code === 'ENOENT'
 	}
 	const [pid, takenAt, , machine] = body.split(':')
-	if (machine !== undefined && machine !== THIS_MACHINE) return false
+	if (machine === undefined ? reachedByAnotherSystem(lockPath) : machine !== THIS_MACHINE)
+		return false
 	const startedAt = Date.now() - process.uptime() * 1_000
 	if (Number(pid) === process.pid && !(Number(takenAt) < startedAt - 1_000)) return false
 	try {
