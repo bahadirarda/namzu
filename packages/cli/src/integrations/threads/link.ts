@@ -15,8 +15,15 @@ const START_SLACK_MS = 60_000
 
 export function linkedThreadSession(
 	agents: readonly SavedChildLike[],
-	thread: { readonly title: string; readonly startedAt: number; readonly updatedAt?: number },
+	thread: {
+		readonly title: string
+		readonly startedAt: number
+		readonly updatedAt?: number
+		readonly linkBy?: number
+	},
 ): string | undefined {
+	// `linkBy` is the record's time from before this Namzu changed it.
+	const until = thread.linkBy ?? thread.updatedAt
 	const named = agents.filter((agent) => {
 		const at = Date.parse(agent.spawnedAt)
 		return (
@@ -25,7 +32,7 @@ export function linkedThreadSession(
 			(!Number.isFinite(at) ||
 				(at >= thread.startedAt - START_SLACK_MS &&
 					// A conversation begun after the record last changed is another thread's.
-					(thread.updatedAt === undefined || at <= thread.updatedAt + START_SLACK_MS)))
+					(until === undefined || at <= until + START_SLACK_MS)))
 		)
 	})
 	return named.length === 1 ? named[0]?.sessionId : undefined

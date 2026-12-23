@@ -70,6 +70,7 @@ export function readThreadEntry(raw: unknown): ThreadEntry | undefined {
 		worktree: row.worktree === true,
 		...(text(row.helperKey, 500) ? { helperKey: text(row.helperKey, 500) as string } : {}),
 		...(sessionId ? { sessionId } : {}),
+		...(typeof row.linkBy === 'number' ? { linkBy: row.linkBy } : {}),
 		...(copies.length > 0 ? { copies } : {}),
 		...(row.launched === true ? { launched: true } : {}),
 		status: row.status as ThreadStatus,
@@ -124,6 +125,7 @@ function joinRows(own: Row, shared: Row): Row {
 		...(newer.sessionId === undefined && older.sessionId !== undefined
 			? { sessionId: older.sessionId }
 			: {}),
+		...(newer.linkBy === undefined && older.linkBy !== undefined ? { linkBy: older.linkBy } : {}),
 		...(copies.length > 0 ? { copies } : {}),
 	}
 }

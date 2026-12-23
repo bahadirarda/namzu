@@ -57,6 +57,11 @@ export interface ThreadEntry {
 	 * was relaunched reads its own transcript. Absent on a record saved before this was kept.
 	 */
 	sessionId?: string
+	/**
+	 * For a record saved without `sessionId`: the latest its conversation can have begun, kept
+	 * before `updatedAt` moves so the conversation can still be told apart from a later one.
+	 */
+	linkBy?: number
 	/** The Git worktrees this thread was given, oldest first; a thread that started over has several. */
 	copies?: readonly ThreadCopy[]
 	/** True once its conversation was started: a thread held before that goes back in line, not straight to work. */
@@ -104,6 +109,8 @@ export interface SchedulerPorts {
 	launch(entry: ThreadEntry, how: ThreadStart): Promise<SchedulerDone>
 	/** True while the thread's conversation exists in this process. */
 	isLive(name: string): boolean
+	/** True while another live writer holds the thread's saved conversation. */
+	heldElsewhere?(entry: ThreadEntry): Promise<boolean>
 	/** True while a turn of the thread is starting or going. */
 	busy?(name: string): boolean
 	/** Hand text to a live thread; it wakes if it was idle. */
@@ -231,9 +238,21 @@ export class ThreadScheduler {
 	 */
 	reload(): readonly ThreadEntry[] {
 		const restored: ThreadEntry[] = []
+		const now = this.ports.now()
 		for (const saved of this.ports.store.load()) {
 			if (this.ports.projectId !== undefined && saved.projectId !== this.ports.projectId) continue
 			const entry: ThreadEntry = { ...saved, waitingOn: [...saved.waitingOn] }
+			if (entry.sessionId === undefined && entry.status !== 'queued')
+				entry.linkBy ??= saved.updatedAt
+			// A limit the threads were waiting for still holds: nothing is started into it.
+			if (
+				saved.status === 'waiting-limit' ||
+				(saved.status === 'queued' && saved.waitReason === 'limit')
+			) {
+				if (saved.resumeAt === undefined) this.limitUnknown = true
+				else if (saved.resumeAt > now)
+					this.limitUntil = Math.max(this.limitUntil ?? 0, saved.resumeAt)
+			}
 			if (
 				entry.status === 'running' ||
 				entry.status === 'waiting-limit' ||
@@ -250,6 +269,8 @@ export class ThreadScheduler {
 			this.entries.set(entry.name, entry)
 		}
 		if (restored.length > 0) this.persist()
+		if (this.limitUntil !== undefined) this.limitUnknown = false
+		this.armLimitTimer()
 		return restored
 	}
 
@@ -665,6 +686,21 @@ export class ThreadScheduler {
 
 	// ─── what the person can do ──────────────────────────────────────────
 
+	/**
+	 * Why a thread is left as it is: another run of Namzu is working its conversation, so acting on
+	 * this record would begin the work a second time, or call it stopped while it goes on there.
+	 */
+	private async workedElsewhere(entry: ThreadEntry): Promise<SchedulerDone | undefined> {
+		if (this.ports.isLive(entry.name) || (this.expectedCancels.get(entry.name) ?? 0) > 0)
+			return undefined
+		if (!(await this.ports.heldElsewhere?.(entry))) return undefined
+		return {
+			ok: false,
+			held: true,
+			error: `Thread "${entry.name}" is being worked on by another run of Namzu, so nothing was changed. Do this there, or try again in a few minutes.`,
+		}
+	}
+
 	private async carryOn(
 		entry: ThreadEntry,
 		text: string,
@@ -710,6 +746,8 @@ export class ThreadScheduler {
 		return this.serial(async () => {
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			const away = await this.workedElsewhere(entry)
+			if (away) return away
 			if (entry.status === 'stopped' || entry.status === 'failed')
 				return {
 					ok: false as const,
@@ -796,6 +834,8 @@ export class ThreadScheduler {
 			if (!entry) return { ok: false as const, error: 'This thread is no longer listed.' }
 			const refusal = this.personRefusal(entry)
 			if (refusal !== undefined) return { ok: false as const, error: refusal }
+			const away = await this.workedElsewhere(entry)
+			if (away) return away
 			const stood = entry.status === 'done' ? HAD_FINISHED : WAS_CUT_OFF
 			const words = `${stood}\n\n${PERSON_WRITES}${text}`
 			const held = await this.carryOn(entry, words)
@@ -831,6 +871,8 @@ export class ThreadScheduler {
 		return this.serial(async () => {
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			const away = await this.workedElsewhere(entry)
+			if (away) return away
 			if (entry.status === 'queued' && entry.waitReason === 'limit') {
 				this.limitUntil = undefined
 				this.limitUnknown = false
@@ -867,7 +909,7 @@ export class ThreadScheduler {
 			const held = await this.carryOn(entry, RESUME_TEXT)
 			this.persist()
 			await this.pump()
-			if (held !== undefined) return { ok: false as const, error: held }
+			if (held !== undefined) return { ok: false as const, error: held, held: true as const }
 			return this.failed(entry)
 				? { ok: false as const, error: entry.result ?? 'It could not be resumed.' }
 				: { ok: true as const }
@@ -879,6 +921,8 @@ export class ThreadScheduler {
 		return this.serial(async () => {
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			const away = await this.workedElsewhere(entry)
+			if (away) return away
 			if (
 				entry.status !== 'running' &&
 				entry.status !== 'queued' &&
@@ -941,6 +985,8 @@ export class ThreadScheduler {
 		return this.serial(async () => {
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			const away = await this.workedElsewhere(entry)
+			if (away) return away
 			if (entry.status === 'queued')
 				return { ok: false as const, error: `"${name}" has not started yet.` }
 			// Only a thread still working or held has its files. One that ended, and one paused before
@@ -967,6 +1013,8 @@ export class ThreadScheduler {
 		return this.serial(async () => {
 			const entry = this.entries.get(name)
 			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			const away = await this.workedElsewhere(entry)
+			if (away) return away
 			if (!ACTIVE.has(entry.status))
 				return { ok: false as const, error: `Thread "${name}" has already ended.` }
 			this.stopEntry(entry, reason ?? 'The thread was stopped.')

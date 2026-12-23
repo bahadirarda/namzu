@@ -105,6 +105,7 @@ import {
 	asTurnId,
 	buildAskUserQuestionTool,
 	chatStreamForSideRequest,
+	claimSession,
 	collectChatCompletion,
 	createSystemMessage,
 	createUserMessage,
@@ -118,8 +119,10 @@ import {
 	hostGitEnv,
 	isTerminalAgentTaskState,
 	mcpJsonSchemaToZod,
+	openSessionIndex,
 	openSessionTokenBudget,
 	readOnlyDelegateToolset,
+	releaseSession,
 	requireOpenProject,
 	toolset,
 	wrapUntrusted,
@@ -1106,6 +1109,27 @@ const refuseUnownedChildReview: ResumeHandler = async () => ({
  */
 export function childJobOwner(viewId: string): string {
 	return `subagent:${viewId}`
+}
+
+/**
+ * Whether another live writer holds a saved conversation, asked by taking it for a moment and
+ * giving it back. A conversation that cannot be looked up is not held by anyone we can tell.
+ */
+async function heldByAnother(sessionId: SessionId): Promise<boolean> {
+	try {
+		const index = await openSessionIndex()
+		try {
+			const holder = `thread-check-${process.pid}-${randomUUID()}`
+			const lease = await claimSession(sessionId, { holder, ttlMs: 5_000, index })
+			if (lease === null) return true
+			await releaseSession(sessionId, lease, { index })
+			return false
+		} finally {
+			index.close()
+		}
+	} catch {
+		return false
+	}
 }
 
 /**
@@ -5457,6 +5481,8 @@ export async function createSubagentRuntime(
 				leadSession !== undefined && teamRunner
 					? teamRunner.stop(leadSession, name, reason)
 					: false,
+			heldElsewhere: async (entry) =>
+				entry.sessionId !== undefined && (await heldByAnother(entry.sessionId as SessionId)),
 			isGit: gitFolder,
 			now: () => Date.now(),
 			setTimer: (run, ms) => {
@@ -6146,9 +6172,16 @@ export async function createSubagentRuntime(
 				: conversations.get(viewId)?.teammate
 			const entry = teammate && threadScheduler?.all().find((item) => item.name === teammate.name)
 			if (!entry || !threadScheduler) return false
-			if (paused) return (await threadScheduler.pause(entry.name)).ok
+			if (paused) {
+				const done = await threadScheduler.pause(entry.name)
+				if (!done.ok && done.held) throw new Error(done.error)
+				return done.ok
+			}
 			if (threadsPaused) return false
-			return (await threadScheduler.resume(entry.name)).ok
+			const done = await threadScheduler.resume(entry.name)
+			// Why it could not carry on yet, and when to try again, are for the person to read.
+			if (!done.ok && done.held) throw new Error(done.error)
+			return done.ok
 		},
 		holdThreads: async () => {
 			const endJobs = () => Promise.all([...jobOwnedViews].map(endChildJobs))
