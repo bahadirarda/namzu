@@ -19,11 +19,11 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
-import { AccountLockError, withAccountLock } from '@namzu/sdk'
+import { AccountLockError } from '@namzu/sdk'
 
 import { trackRenewal, unsavedAnswers } from '../../renewal-state.js'
 import { namzuHomePath } from '../state/home.js'
-import { CredentialStoreError } from './credential-store.js'
+import { CredentialStoreError, tryStoreLock } from './credential-store.js'
 
 /** A renewal that was not made, in words for a person. The sign-in itself is not known to be bad. */
 export class SignInRenewalError extends Error {
@@ -129,22 +129,26 @@ export interface RenewalWork<T> {
 export function renewSignIn<T>({ lockPath, signal, stillUsable, run }: RenewalWork<T>): Promise<T> {
 	if (lockPath === undefined) return waitUnlessCancelled(run(), signal)
 	let started = false
-	const work = withAccountLock(
-		lockPath,
-		() => {
-			started = true
-			return run()
-		},
-		{
-			attempts: LOCK_ATTEMPTS,
+	const locked = async (): Promise<T> => {
+		for (let attempt = 0; ; attempt++) {
+			const release = tryStoreLock(lockPath)
+			if (release) {
+				started = true
+				try {
+					return await run()
+				} finally {
+					release()
+				}
+			}
+			if (attempt + 1 >= LOCK_ATTEMPTS)
+				throw new AccountLockError(lockPath, 'another owner holds the renewal lock')
+			if (attempt === LOCK_ATTEMPTS_WHILE_USABLE && stillUsable() !== undefined)
+				throw new AccountLockError(lockPath, 'not worth a longer wait')
 			// Nothing is spent while waiting for the lock, so a cancel ends that wait.
-			wait: async (attempt) => {
-				if (attempt === LOCK_ATTEMPTS_WHILE_USABLE && stillUsable() !== undefined)
-					throw new AccountLockError(lockPath, 'not worth a longer wait')
-				await pause(LOCK_PAUSE_MS, undefined, signal ? { signal } : {})
-			},
-		},
-	).catch((error: unknown) => {
+			await pause(LOCK_PAUSE_MS, undefined, signal ? { signal } : {})
+		}
+	}
+	const work = locked().catch((error: unknown) => {
 		if (started) throw error
 		signal?.throwIfAborted()
 		const usable = stillUsable()
