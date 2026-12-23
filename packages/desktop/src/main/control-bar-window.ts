@@ -23,7 +23,9 @@ import {
 	SCREEN_VOICE_HEALTH_STAGES,
 	type ScreenClickResult,
 	type ScreenInputNotice,
+	type ScreenSet,
 	type ScreenVoiceHealthStage,
+	type ScreensChoice,
 	barVoiceMessage,
 	isPlanAllowance,
 	liveTextWindow,
@@ -117,6 +119,15 @@ function untilAborted(done: Promise<void>, signal: AbortSignal | undefined): Pro
 /** When the renderer last established the picture again after a gap, sent with its size. */
 function pictureBoundary(size: unknown): unknown {
 	return size && typeof size === 'object' && 'since' in size ? size.since : undefined
+}
+
+/** A mark given in thousandths of the whole picture, on the screen sent large. */
+function largeMark(display: ControlDisplay, mark: ControlMark): ControlMark | undefined {
+	const at = display.large(mark)
+	const { x2, y2 } = mark
+	const end = x2 !== undefined && y2 !== undefined ? display.large({ x: x2, y: y2 }) : undefined
+	if (!at || (x2 !== undefined && !end)) return
+	return { ...mark, x: at.x, y: at.y, ...(end ? { x2: end.x, y2: end.y } : {}) }
 }
 
 /** A draft focus whose press may have reached the window. It keeps the helper's check word, if any. */
@@ -221,6 +232,10 @@ interface ControlOptions {
 	 * A start of the microphone alone says nothing about it. */
 	voiceShares?(): boolean
 	rememberVoiceShares?(shares: boolean): void
+	/** What the person said about their other screens, and where an answer is kept. Undefined until
+	 * they were asked: only the bar's screen is shared then. */
+	screensChoice?(): ScreensChoice | undefined
+	rememberScreensChoice?(choice: ScreensChoice): void
 	fullAccess?(): boolean
 	screenIssue?(code: string): void
 	voiceHealth?(
@@ -368,6 +383,10 @@ const TITLE_MAX_CHARS = 80
 /** The longest a new live session waits to hear whether Accessibility is on. Its click allows five
  * seconds for the display to be picked. */
 const HELPER_CHECK_MS = 2500
+/** How often the pointer's screen is read while several are shared. */
+const FOLLOW_SCREEN_MS = 300
+/** The page gives up on another screen's picture sooner than this: silence means it is stuck. */
+const SCREEN_VIEW_MS = 5000
 /** How long a press of the key that starts talking waits for a bar to open. */
 const VOICE_ASK_KEPT_MS = 15_000
 /** Issues that say macOS refused the helper: the bar reads the permissions again and shows them. */
@@ -414,6 +433,10 @@ interface Panel {
 	screenDenied?: ControlScreenDenied
 	screenAccess?: ControlScreenAccess
 	shared?: ScreenVoice
+	/** A change of the large screen that the page has not answered yet. */
+	view?: { request: number; done(shown: boolean): void }
+	/** Reads where the pointer is while several screens are shared. */
+	follow?: ReturnType<typeof setInterval>
 	/** Reads the keyboard's Escape count while a live voice session on the screen runs. */
 	escapes?: EscapeStop
 	/** That watch has read the keyboard's count. */
@@ -512,6 +535,7 @@ export class ControlBar {
 	private voiceEnds = 0
 	/** The last press of the key that starts talking, until the bar's page takes it. */
 	private voiceAsk?: { id: number; until: number; taken?: true }
+	private viewRequests = 0
 
 	constructor(private readonly options: ControlOptions) {
 		this.url = new URL('control-bar.html', options.page).href
@@ -617,14 +641,18 @@ export class ControlBar {
 				? { value: await denied.check() }
 				: { problem: 'Control panel is not available.' }
 		})
-		call('screen-voice-prepare', (p) => {
-			const prepare = () => {
+		// `others`: a live session, which may see the other screens. A typed question never does.
+		call('screen-voice-prepare', (p, others) => {
+			const prepare = (): ScreenSet | undefined => {
 				p.screenDenied?.begin()
-				if (!p.display?.prepare()) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.focus)
+				const all = others === true && this.options.screensChoice?.() === 'all'
+				if (!p.display?.prepare(all)) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.focus)
 				if (p.screenAccess?.blocked()) {
 					p.display.clear()
 					throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenAccess)
 				}
+				const { screens, sizes } = p.display
+				return screens && sizes ? { screens, sizes } : undefined
 			}
 			const ends = this.voiceEnds
 			// A session that clicks and types needs Accessibility too: said before it starts.
@@ -641,8 +669,20 @@ export class ControlBar {
 					this.needHelper(p)
 					throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.accessibility)
 				}
-				prepare()
+				return prepare()
 			})
+		})
+		on('screens-choice', (p, choice) => {
+			if (choice !== 'all' && choice !== 'one') return
+			this.options.rememberScreensChoice?.(choice)
+			// Turned off during a share: the other screens stop now, not at the next start.
+			const own = p.display?.own
+			if (choice === 'one' && own !== undefined && (p.display?.screens?.length ?? 0) > 1)
+				void this.showScreen(p, own, true)
+			this.showState(p, p.session.state)
+		})
+		on('screen-viewed', (p, request, shown) => {
+			if (p.view && p.view.request === request) p.view.done(shown === true)
 		})
 		call('screen-voice-start', (p, sdp) => {
 			options.rememberVoiceSource?.('plan')
@@ -1025,6 +1065,8 @@ export class ControlBar {
 		if (p.shared?.signaled) this.voiceOperation(p, 'voiceSessionClosed')
 		if (p.shared && this.panel === p) this.clearPresentation(p)
 		p.question?.finish()
+		clearInterval(p.follow)
+		p.view?.done(false)
 		p.display?.clear()
 		p.dictation.clear()
 		p.voice.cancel()
@@ -1535,14 +1577,15 @@ export class ControlBar {
 		let screenId: string | undefined
 		let draftsEnabled = false
 		const onTarget = (current: () => boolean) =>
-			current() &&
-			visible() &&
-			p.sharedTaskTarget?.current() === true &&
-			screen.getDisplayMatching(p.window.getBounds()).id === display.id
+			current() && visible() && p.sharedTaskTarget?.current() === true && !!display.shownDisplay()
+		/** Where drawings go: the screen sent large. Words may also be taken off it after it is gone. */
+		const drawnOn = () => display.shownDisplay() ?? screen.getDisplayMatching(p.window.getBounds())
 		const mark = (item: ControlMark | 'clear', current: () => boolean) => {
 			if (!onTarget(current)) return false
-			const target = screen.getDisplayMatching(p.window.getBounds())
-			if (item !== 'clear') return this.ink.show(target, [item], () => onTarget(current))
+			if (item !== 'clear') {
+				const placed = largeMark(display, item)
+				return !!placed && this.ink.show(drawnOn(), [placed], () => onTarget(current))
+			}
 			this.ink.clear()
 			this.board.clear()
 			return true
@@ -2059,7 +2102,7 @@ export class ControlBar {
 			mark,
 			draw: async (drawing, picture, current, takes) => {
 				if (!onTarget(current)) return false
-				const shownOn = screen.getDisplayMatching(p.window.getBounds())
+				const shownOn = drawnOn()
 				const still = () => onTarget(current)
 				return takes
 					? this.board.draw(shownOn, drawing, picture, still, takes)
@@ -2069,7 +2112,7 @@ export class ControlBar {
 				if (!label) return this.board.remove(key)
 				const still = () => p.shared === shared && onTarget(current ?? (() => true))
 				if (!still()) return
-				const shownOn = screen.getDisplayMatching(p.window.getBounds())
+				const shownOn = drawnOn()
 				void this.board.draw(shownOn, label.drawing, label.picture, still, key)
 			},
 			clearDrawings: () => {
@@ -2081,12 +2124,14 @@ export class ControlBar {
 				// Taking words back off the screen is right wherever the bar now is.
 				const still = ops.every((op) => op.kind === 'drop') ? current : () => onTarget(current)
 				if (!still()) return false
-				const shownOn = screen.getDisplayMatching(p.window.getBounds())
+				const shownOn = drawnOn()
 				return this.board.ink(shownOn, ops, still)
 			},
 			stopInk: () => {
 				if (p.shared === shared) this.board.stopInk()
 			},
+			showScreen: (number) =>
+				p.shared === shared && visible() ? this.showScreen(p, number) : Promise.resolve(false),
 			panelPress: (at, plain) => {
 				if (!visible() || p.shared !== shared) return
 				const control = display.controlPoint(at)
@@ -2147,6 +2192,7 @@ export class ControlBar {
 				throw new Error()
 			}
 			p.liveScreen = held
+			this.followScreens(p)
 			history?.account(answer.account)
 			p.sharedTaskTarget = {
 				sessionId: id,
@@ -2354,6 +2400,7 @@ export class ControlBar {
 			...(this.options.voiceSource?.() ? { voiceSource: this.options.voiceSource() } : {}),
 			...(this.options.voiceShares?.() ? { voiceShares: true as const } : {}),
 			shareScreenAvailable: this.canShare(p),
+			...this.screensState(p),
 			fullAccess: this.options.fullAccess?.() === true,
 			docked,
 			...(p.position.notch ? { notch: p.position.notch } : {}),
@@ -2628,6 +2675,71 @@ export class ControlBar {
 		p.status = view
 		this.showState(p, p.session.state)
 		return true
+	}
+
+	private screensState(p: Panel): Partial<ControlBarState> {
+		const screens = this.canShare(p) ? (screen.getAllDisplays?.().length ?? 1) : 1
+		if (screens < 2) return {}
+		const choice = this.options.screensChoice?.()
+		const shared = p.shared ? (p.display?.screens?.length ?? 1) : 1
+		return {
+			screens,
+			...(choice ? { shareScreens: choice } : {}),
+			...(shared > 1 ? { sharedScreens: shared } : {}),
+		}
+	}
+
+	private followScreens(p: Panel) {
+		clearInterval(p.follow)
+		if (!p.display?.screens) return
+		p.follow = setInterval(() => {
+			if (this.panel !== p || p.view || !p.shared?.signaled) return
+			const number = p.display?.followed()
+			if (number !== undefined) void this.showScreen(p, number)
+		}, FOLLOW_SCREEN_MS)
+	}
+
+	/**
+	 * Sends another shared screen large. The page takes the picture from it first and says when it
+	 * has; only then do points and drawings go to that screen, and nothing planned before counts.
+	 * `only`: the person turned the other screens off.
+	 */
+	private async showScreen(p: Panel, number: number, only = false): Promise<boolean> {
+		const display = p.display
+		const shared = p.shared
+		if (!display || !shared || p.window.isDestroyed() || !display.screens?.includes(number))
+			return false
+		if (display.viewed === number && !only) return true
+		p.view?.done(false)
+		shared.screenChanging()
+		const request = ++this.viewRequests
+		const shown = await new Promise<boolean>((resolve) => {
+			const done = (value: boolean) => {
+				clearTimeout(timer)
+				if (p.view?.request === request) p.view = undefined
+				resolve(value)
+			}
+			const timer = setTimeout(() => {
+				done(false)
+				// Which screen is being sent is no longer known, so nothing more may point at one.
+				this.interruptVoice()
+			}, SCREEN_VIEW_MS)
+			p.view = { request, done }
+			p.window.webContents.send('control-bar:screen-view', {
+				request,
+				number,
+				...(only ? { only } : {}),
+			})
+		})
+		if (shown && p.display === display) {
+			display.show(number)
+			if (only) display.onlyViewed()
+		}
+		if (p.shared === shared) {
+			shared.screenChanged(Date.now())
+			this.showState(p, p.session.state)
+		}
+		return shown
 	}
 
 	preferencesChanged() {
@@ -2957,7 +3069,12 @@ export class ControlBar {
 			if (this.panel === panel) this.preferencesChanged()
 		}
 		const displayRemoved = (_event: unknown, display: Electron.Display) => {
-			if (this.panel === panel && panel.display?.id === display.id) this.interruptVoice()
+			if (this.panel === panel) {
+				// Voice ends only with the last screen it shares.
+				const outcome = panel.display?.removed(display.id)
+				if (outcome === 'end') this.interruptVoice()
+				else if (outcome !== undefined) void this.showScreen(panel, outcome)
+			}
 			updatePosition()
 		}
 		const updateDisplayMetrics = (
@@ -2965,11 +3082,15 @@ export class ControlBar {
 			display: Electron.Display,
 			metrics: string[],
 		) => {
-			panel.display?.noteMetricsChanged(display.id, metrics)
+			if (panel.display?.noteMetricsChanged(display.id, metrics)) {
+				panel.shared?.screenChanging()
+				panel.shared?.screenChanged(Date.now())
+			}
 			updatePosition()
 		}
 		screen.on('display-metrics-changed', updateDisplayMetrics)
 		screen.on('display-removed', displayRemoved)
+		screen.on('display-added', updatePosition)
 		owner?.once('closed', ownerClosed)
 		win.once('closed', () => {
 			if (this.panel === panel) this.clearPresentation(panel)
@@ -2977,6 +3098,7 @@ export class ControlBar {
 			owner?.removeListener('closed', ownerClosed)
 			screen.removeListener('display-metrics-changed', updateDisplayMetrics)
 			screen.removeListener('display-removed', displayRemoved)
+			screen.removeListener('display-added', updatePosition)
 			if (this.panel === panel) {
 				this.panel = undefined
 				this.ink.clear()

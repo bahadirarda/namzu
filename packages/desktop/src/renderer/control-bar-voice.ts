@@ -3,6 +3,8 @@ import {
 	COMMAND_SETTLE_MS,
 	type ControlBarVoiceApi,
 	type MicrophoneTurn,
+	type ScreenSet,
+	type ScreenViewRequest,
 	type ScreenVoiceHealthStage,
 	barVoiceMessage,
 	isPlanAllowance,
@@ -16,6 +18,7 @@ import {
 import { REQUEST_LIMIT } from './control-task-queue.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
 import { type ScreenHidden, gateScreen, holdPicture } from './screen-denied-gate.js'
+import { type CapturedScreen, type ScreenComposite, composeScreens } from './screen-strip.js'
 import { SCREEN_MAX_FPS } from './screen-video-detail.js'
 import {
 	type CaptureEnvironment,
@@ -87,6 +90,8 @@ interface CaptureRun {
 	asking?: boolean
 	/** The shared display and the microphone of a screen session. A new connection takes them over. */
 	screen?: MediaStream
+	/** Set when `screen` is several screens in one picture. */
+	composite?: ScreenComposite
 	microphone?: MediaStream
 	/** Changes when a connection is given up, so that nothing still under way for it applies. */
 	generation: number
@@ -130,6 +135,8 @@ const QUESTION_FRAME_RATE = { ideal: 3, max: 5 }
 /** A live conversation follows the screen as it changes. The capture cannot be
  * raised later, so it is asked for at this rate from the start. */
 const LIVE_FRAME_RATE = { ideal: SCREEN_MAX_FPS, max: SCREEN_MAX_FPS }
+/** A screen that is only shown small needs a new picture now and then. */
+const IDLE_FRAME_RATE = { max: 1 }
 
 function displayRequest(frameRate: MediaTrackConstraints['frameRate']): DisplayMediaStreamOptions {
 	return {
@@ -156,7 +163,10 @@ export function screenCaptureSize(
 
 export function constrainScreenCapture(
 	screen: MediaStream,
-	mode?: 'voice',
+	/** `idle`: a screen of a share with several that is not the large one now. */
+	mode?: 'voice' | 'idle',
+	/** The display's own size, where the capture is not of the bar's display. */
+	known?: { readonly width: number; readonly height: number },
 ): Promise<void> | undefined {
 	const track = screen.getVideoTracks()[0]
 	const settings = track?.getSettings?.()
@@ -171,23 +181,24 @@ export function constrainScreenCapture(
 		display.height &&
 		display.width !== display.height
 	const size = screenCaptureSize(
-		(!placeholder && settings?.width) || (display?.width ?? 0) * ratio,
-		(!placeholder && settings?.height) || (display?.height ?? 0) * ratio,
+		known?.width || (!placeholder && settings?.width) || (display?.width ?? 0) * ratio,
+		known?.height || (!placeholder && settings?.height) || (display?.height ?? 0) * ratio,
 	)
 	if (!size || !track?.applyConstraints) return
 	const constraints = {
 		width: { ideal: size.width, max: size.width },
 		height: { ideal: size.height, max: size.height },
-		frameRate: mode === 'voice' ? LIVE_FRAME_RATE : QUESTION_FRAME_RATE,
+		frameRate:
+			mode === 'voice' ? LIVE_FRAME_RATE : mode === 'idle' ? IDLE_FRAME_RATE : QUESTION_FRAME_RATE,
 	}
 	const normal = () => track.applyConstraints(constraints).catch(() => {})
-	if (mode !== 'voice') return normal()
+	if (!mode) return normal()
 	// Only a live conversation needs new pictures while the display is still.
 	// A minimum is allowed on the granted track, never in the initial capture request.
 	return track
 		.applyConstraints({
 			...constraints,
-			frameRate: { ...LIVE_FRAME_RATE, min: 2 },
+			frameRate: { ...constraints.frameRate, min: mode === 'voice' ? 2 : 1 },
 		})
 		.catch(() => {
 			if (track.readyState !== 'ended') return normal()
@@ -234,6 +245,14 @@ export function failureMessage(error: unknown, fallback: string = messages.ended
 			? error.message
 			: ''
 	return barVoiceMessage(detail) ?? fallback
+}
+
+/** A sent picture's size as the host reads it: of the large screen, where it holds several. */
+function measured<Size extends { readonly width: number; readonly height: number }>(
+	composite: ScreenComposite | undefined,
+	size: Size | undefined,
+) {
+	return size && composite ? composite.measure(size) : size
 }
 
 /** The size with the time the picture was last established again, when it was after a gap. */
@@ -893,7 +912,10 @@ export class ControlBarVoiceController {
 			const recent = microphoneTurn?.('command')
 			const same = typeof recent === 'object' && recent.speaking === pending.turn
 			if (same && (!recent.tail || pending.reportedTail)) return
-			const size = withBoundary(peer, peer.pictureSize(undefined, pending.capture))
+			const size = withBoundary(
+				peer,
+				measured(run.composite, peer.pictureSize(undefined, pending.capture)),
+			)
 			// The synchronous picture measurement can itself report a gap.
 			if (boundary !== pending) return
 			if (same && pending.turn > Math.max(retiredTurn, retiredLive)) {
@@ -948,7 +970,7 @@ export class ControlBarVoiceController {
 			this.callbacks.onActivity?.('screenStalled')
 		}
 		run.peer = new PlanVoicePeer({
-			...(screen ? { screen } : {}),
+			...(screen ? { screen, screenArea: () => run.composite?.area() } : {}),
 			screenHealth: (stage) => {
 				if (this.current === run && run.shareScreen) this.api.screenVoiceHealth?.(stage)
 			},
@@ -1017,7 +1039,7 @@ export class ControlBarVoiceController {
 				// old utterance before binding a review to this packet.
 				const size =
 					run.listening && !run.screenStalled && !run.asking && commands
-						? withBoundary(run.peer, run.peer?.pictureSize?.(commands))
+						? withBoundary(run.peer, measured(run.composite, run.peer?.pictureSize?.(commands)))
 						: undefined
 				const textBatch =
 					run.screenReady &&
@@ -1148,6 +1170,9 @@ export class ControlBarVoiceController {
 			})
 			if (unsubscribe)
 				run.screenEvents.signal.addEventListener('abort', () => unsubscribe(), { once: true })
+			const unsubscribeView = this.api.onScreenView?.((view) => void this.showScreen(run, view))
+			if (unsubscribeView)
+				run.screenEvents.signal.addEventListener('abort', () => unsubscribeView(), { once: true })
 			// A result tells of something that already happened: only the session that
 			// asked for it limits where it goes, never a gap, a mute or a typed question.
 			const unsubscribeClick = this.api.onScreenClickResult?.((result) => {
@@ -1183,6 +1208,58 @@ export class ControlBarVoiceController {
 		run.listeningSince = performance.now()
 		if (run.attempts) this.callbacks.onReconnect?.(undefined)
 		this.listen(run)
+	}
+
+	/** Sends another of the shared screens large, and tells the host whether it now is. */
+	private async showScreen(run: CaptureRun, view: ScreenViewRequest) {
+		const shown =
+			this.current === run &&
+			!!run.composite &&
+			(await run.composite.view(view.number, view.only === true))
+		this.api.screenViewed?.(view.request, shown)
+	}
+
+	/** The captures of the other screens, asked for right after the bar's own. One that cannot be
+	 * had is left out. */
+	private async captureOthers(set: ScreenSet): Promise<CapturedScreen[]> {
+		const others: CapturedScreen[] = []
+		for (const number of set.screens.slice(1)) {
+			try {
+				const stream = await navigator.mediaDevices.getDisplayMedia(LIVE_SCREEN_CAPTURE)
+				others.push({ number, stream })
+			} catch {
+				// The share goes on without that screen.
+			}
+		}
+		return others
+	}
+
+	/** One picture of the bar's screen and the others. Where that cannot be made, the bar's own. */
+	private async withOthers(
+		run: CaptureRun,
+		screen: MediaStream,
+		set: ScreenSet,
+		others: CapturedScreen[],
+	): Promise<MediaStream> {
+		const sizes = new Map(set.screens.map((number, at) => [number, set.sizes[at]]))
+		const own = set.screens[0] as number
+		try {
+			const composite = await composeScreens({
+				screens: [{ number: own, stream: screen }, ...others],
+				denied: this.api.screenDenied,
+				rate: (number, stream, large) =>
+					constrainScreenCapture(stream, large ? 'voice' : 'idle', sizes.get(number)),
+				reshaped: () => {
+					if (this.current === run) void run.peer?.rebindScreen()
+				},
+			})
+			run.composite = composite
+			return composite.stream
+		} catch {
+			for (const { stream } of others) for (const track of stream.getTracks()) track.stop()
+			await constrainScreenCapture(screen, 'voice', sizes.get(own))
+			return screen
+		}
 	}
 
 	private hidden(run: CaptureRun, hidden: ScreenHidden) {
@@ -1304,9 +1381,10 @@ export class ControlBarVoiceController {
 					throw new Error(messages.plan)
 				let screen: MediaStream | undefined
 				if (run.shareScreen && prepareScreen) {
-					// The host arms one display request for this explicit Subscription click.
+					// The host arms one display request for this explicit Subscription click, and one more
+					// for each other screen the person shares.
 					run.hostStarted = true
-					await prepareScreen()
+					const set = (await prepareScreen(true)) as ScreenSet | undefined
 					if (this.current !== run) return
 					if (!canShare()) {
 						this.cancel()
@@ -1319,8 +1397,23 @@ export class ControlBarVoiceController {
 							return
 						}
 						run.selecting = screen
-						const sizing = constrainScreenCapture(screen, 'voice')
-						if (sizing) await sizing
+						const others = set && set.screens.length > 1 ? await this.captureOthers(set) : []
+						if (this.current !== run) {
+							for (const stream of [screen, ...others.map((other) => other.stream)])
+								for (const track of stream.getTracks()) track.stop()
+							return
+						}
+						if (set && others.length) {
+							screen = await this.withOthers(run, screen, set, others)
+							if (this.current !== run) {
+								for (const track of screen.getTracks()) track.stop()
+								return
+							}
+							run.selecting = screen
+						} else {
+							const sizing = constrainScreenCapture(screen, 'voice')
+							if (sizing) await sizing
+						}
 					} catch {
 						if (this.current !== run) return
 						// Electron can also reject on lost focus, an unplugged display or a stale gesture.

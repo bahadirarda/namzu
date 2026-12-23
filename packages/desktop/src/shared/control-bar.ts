@@ -31,6 +31,12 @@ export interface ControlBarState {
 	voiceSource?: 'plan' | 'local'
 	/** Subscription voice was last chosen with the screen, so the next start shares it too. */
 	voiceShares?: boolean
+	/** How many screens there are, where there is more than one and they can be shared. */
+	screens?: number
+	/** What the person said about sharing the other ones; absent until they were asked. */
+	shareScreens?: 'all' | 'one'
+	/** How many screens the live session is being sent now, where that is more than one. */
+	sharedScreens?: number
 	shareScreenAvailable?: boolean
 	docked?: boolean
 	/** Physical gap in the camera strip, in logical screen points. */

@@ -119,6 +119,8 @@ interface PlanVoiceOptions {
 	screen?: MediaStream
 	/** A typed request can share the selected display without opening a microphone. */
 	screenOnly?: boolean
+	/** The large screen in a picture of several, in its pixels. Undefined: the picture is one screen. */
+	screenArea?(): { readonly width: number; readonly height: number } | undefined
 	signal(offer: string): Promise<string>
 	event(event: unknown): undefined | Promise<boolean>
 	microphone?(track: MediaStreamTrack): void
@@ -538,6 +540,8 @@ export class PlanVoicePeer {
 	private frameCheck?: ReturnType<typeof setInterval>
 	private videoTransceiver?: RTCRtpTransceiver
 	private sharpen?: (track: MediaStreamTrack) => ScreenVideoDetail
+	/** The picture changed its size while the connection was still opening. */
+	private reshapedEarly = false
 
 	constructor(private readonly options: PlanVoiceOptions) {
 		this.screen = options.screen
@@ -568,6 +572,7 @@ export class PlanVoicePeer {
 			const mic = this.capture?.getAudioTracks()[0]
 			if (videoTrack) this.requireScreenReady(videoTrack, mic)
 			this.ready = true
+			if (this.reshapedEarly) void this.rebindScreen()
 			if (videoTrack) {
 				videoTrack.onmute = () => {
 					this.suspendPicture()
@@ -884,15 +889,7 @@ export class PlanVoicePeer {
 			this.detail?.interrupt()
 		}
 		await video.sender.replaceTrack(track)
-		const mic = this.capture?.getAudioTracks()[0]
-		if (this.closed || !mic) return
-		this.detail = this.sharpen?.(track)
-		this.detail?.start()
-		// Without reports of it the session goes on, and nothing is pointed at on this picture.
-		void this.waitForPicture(video, track, mic).then(
-			() => this.picture && this.schedulePictureCheck(this.picture),
-			() => undefined,
-		)
+		this.bindScreen(video, track)
 	}
 
 	private takeScreenTrack(): MediaStreamTrack | undefined {
@@ -1387,7 +1384,7 @@ export class PlanVoicePeer {
 				height === expected.height &&
 				encodings.length === 1 &&
 				encodings[0].active === true &&
-				(scale === 1 || Math.abs(scale - liveScale(expected.width, expected.height)) < 0.01)
+				(scale === 1 || Math.abs(scale - this.pictureScale(expected)) < 0.01)
 			)
 		} catch {
 			return false
@@ -1627,6 +1624,58 @@ export class PlanVoicePeer {
 		}
 	}
 
+	/** How much the sender makes this picture smaller. Several screens in one picture are scaled
+	 * as the large one of them alone would be, so that it is sent no less sharp. */
+	private pictureScale(picture: PictureSize): number {
+		const { width, height } = this.options.screenArea?.() ?? picture
+		return liveScale(width, height)
+	}
+
+	/** The picture changed its size on purpose, as when another screen is sent large: it is bound
+	 * and measured again, and scaled for what it holds now. */
+	async rebindScreen(): Promise<void> {
+		const video = this.videoTransceiver
+		const track = this.screen?.getVideoTracks()[0]
+		if (this.closed || !video || !track) return
+		if (!this.ready) {
+			this.reshapedEarly = true
+			return
+		}
+		this.discardPicture(true)
+		clearInterval(this.frameCheck)
+		this.detail?.close()
+		if (video.sender.getParameters && video.sender.setParameters) {
+			try {
+				const parameters = video.sender.getParameters()
+				const [encoding] = parameters.encodings
+				if (this.options.screenFlow && parameters.encodings.length === 1 && encoding) {
+					encoding.scaleResolutionDownBy = 1
+					encoding.maxBitrate = this.bitrateCeiling
+					this.limitPicture(encoding, track)
+					await video.sender.setParameters(parameters)
+				}
+			} catch {
+				// The sender goes on as it was, and the picture is measured as it is sent.
+			}
+		}
+		// A picture captured before now was not of this size.
+		this.attachedAt = Date.now()
+		this.bindScreen(video, track)
+	}
+
+	/** Watches the sender again for the picture of `track`. Without reports of it the session goes
+	 * on, and nothing is pointed at on this picture. */
+	private bindScreen(video: RTCRtpTransceiver, track: MediaStreamTrack) {
+		const mic = this.capture?.getAudioTracks()[0]
+		if (this.closed || !mic) return
+		this.detail = this.sharpen?.(track)
+		this.detail?.start()
+		void this.waitForPicture(video, track, mic).then(
+			() => this.picture && this.schedulePictureCheck(this.picture),
+			() => undefined,
+		)
+	}
+
 	private limitPicture(encoding: RTCRtpEncodingParameters, track: MediaStreamTrack) {
 		let width: number
 		let height: number
@@ -1636,7 +1685,10 @@ export class PlanVoicePeer {
 			return
 		}
 		if (width < 1 || height < 1) return
-		const scale = Math.max(encoding.scaleResolutionDownBy ?? 1, liveScale(width, height))
+		const scale = Math.max(
+			encoding.scaleResolutionDownBy ?? 1,
+			this.pictureScale({ width, height }),
+		)
 		if (scale > 1) encoding.scaleResolutionDownBy = scale
 		this.liveSource = { width, height }
 		const bitrate = liveBitrate(width, height, scale)

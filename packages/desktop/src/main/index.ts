@@ -3738,6 +3738,18 @@ function register(): void {
 				diagnostics.record('ipc_failed', { operation: 'voiceShares', error })
 			}
 		},
+		screensChoice: () => {
+			const choice = settingsStore.get().screenTaskVoiceScreens
+			return choice === 'all' || choice === 'one' ? choice : undefined
+		},
+		rememberScreensChoice: (choice) => {
+			try {
+				settingsStore.set({ screenTaskVoiceScreens: choice })
+			} catch (error) {
+				// Unsaved, the person is asked again.
+				diagnostics.record('ipc_failed', { operation: 'voiceScreens', error })
+			}
+		},
 		fullAccess: () => settingsStore.get().screenTaskFullAccess,
 		microphone: () => settingsStore.get().microphone || undefined,
 		screenIssue: (operation) => diagnostics.record('screen_voice_rejected', { operation }),

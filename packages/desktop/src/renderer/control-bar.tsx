@@ -221,6 +221,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		}
 	}, [])
 	const [chooseVoice, setChooseVoice] = useState(false)
+	/** A share was asked for and the other screens were never spoken of: the start waits. */
+	const [askScreens, setAskScreens] = useState<{
+		keepMuted: boolean
+		fromOffer: boolean
+	}>()
+	/** The answer just given, until the state says it too. */
+	const answeredScreens = useRef<'all' | 'one'>(undefined)
 	/** Voice was started by the key from anywhere, which cannot share the screen: the share that was
 	 * used last is offered with one press. */
 	const [offerShare, setOfferShare] = useState(false)
@@ -436,13 +443,40 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const source = state?.voiceSource
 	const chooseSource = liveChoice && !source
 	const sharesScreen = source === 'plan' && state?.voiceShares === true && shareScreenAvailable
-	const startVoice = (mode: 'plan' | 'local', withScreen = false, keepMuted = false) => {
+	const startVoice = (
+		mode: 'plan' | 'local',
+		withScreen = false,
+		keepMuted = false,
+		fromOffer = false,
+	) => {
 		setIssue(undefined)
 		setOfferShare(false)
 		sharingFromOffer.current = false
+		// Nothing of another screen goes out before the person has said so.
+		if (
+			withScreen &&
+			(state?.screens ?? 1) > 1 &&
+			!state?.shareScreens &&
+			!answeredScreens.current &&
+			api.chooseScreens
+		) {
+			setChooseVoice(false)
+			setAskScreens({ keepMuted, fromOffer })
+			return
+		}
+		setAskScreens(undefined)
 		lastVoice.current = { mode, withScreen }
 		setChooseVoice(false)
 		void voice.toggle(mode === 'plan', 'auto', withScreen, keepMuted)
+		sharingFromOffer.current = fromOffer
+	}
+	const chooseScreens = (choice: 'all' | 'one') => {
+		if (!askScreens) return
+		answeredScreens.current = choice
+		api.chooseScreens?.(choice)
+		// Voice without the screen may be on from the key: the share takes its place.
+		if (askScreens.fromOffer) voice.cancel()
+		startVoice('plan', true, askScreens.keepMuted, askScreens.fromOffer)
 	}
 	useEffect(() => {
 		if (!continuous) setChooseVoice(false)
@@ -553,6 +587,10 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				setChooseVoice(false)
 				return
 			}
+			if (askScreens) {
+				setAskScreens(undefined)
+				return
+			}
 			if (queueVisible && !busy) {
 				dispatch({ type: 'toggle' })
 				return
@@ -585,6 +623,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		cancelQuestion,
 		question.cancel,
 		chooseVoice,
+		askScreens,
 		queueVisible,
 		dispatch,
 		reconnecting,
@@ -661,6 +700,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const notchMeter = !!notch && showStatus && listening && status === 'Listening'
 	const detail = busy && preparing && !state?.approval ? step : status
 	const statusTitle = hiddenNote ?? (busy && state?.app ? `${state.app} · ${detail}` : detail)
+	/** What a share of the screen sends now, in words. */
+	const displayed = (state?.sharedScreens ?? 1) > 1 ? 'all your screens' : 'your entire display'
+	/** What the next one would send. */
+	const toShare =
+		(state?.screens ?? 1) > 1 && state?.shareScreens === 'all'
+			? 'all your screens'
+			: 'your entire display'
 	const sharing = hiddenNote
 		? hiddenNote
 		: question.phase
@@ -674,10 +720,10 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					: voice.phase === 'starting'
 						? 'Starting display and microphone sharing with ChatGPT…'
 						: paused
-							? `Sharing your entire display with ChatGPT. ${pausedLabel}.`
+							? `Sharing ${displayed} with ChatGPT. ${pausedLabel}.`
 							: muted
-								? 'Sharing your entire display with ChatGPT. Microphone muted.'
-								: 'Sharing your entire display and microphone with ChatGPT'
+								? `Sharing ${displayed} with ChatGPT. Microphone muted.`
+								: `Sharing ${displayed} and microphone with ChatGPT`
 				: undefined
 	const mic =
 		continuous || voice.sharingScreen
@@ -1002,7 +1048,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						<h2>Choose voice input</h2>
 						<p>
 							{shareScreenAvailable
-								? 'Subscription shares your entire display, including everything visible, and your microphone live with ChatGPT. Mute stops your voice; the display is shared until you end voice.'
+								? `Subscription shares ${toShare}, including everything visible, and your microphone live with ChatGPT. Mute stops your voice; the display is shared until you end voice.`
 								: 'Subscription sends microphone audio to ChatGPT.'}
 							{shareScreenAvailable &&
 								state?.fullAccess &&
@@ -1030,9 +1076,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					!reconnecting && (
 						<section className="control-note" aria-label="Screen sharing">
 							<p>
-								{
-									'Voice is on without your screen. Share screen sends your entire display to ChatGPT.'
-								}
+								{`Voice is on without your screen. Share screen sends ${toShare} to ChatGPT.`}
 								{state?.fullAccess && ' Full access is on. Spoken tasks can run immediately.'}
 							</p>
 							<div className="control-choices">
@@ -1048,11 +1092,12 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 								<button
 									type="button"
 									onClick={() => {
-										// Sharing opens a new voice; a muted microphone stays muted in it.
+										// Sharing opens a new voice; a muted microphone stays muted in it. Where
+										// the other screens are still to be spoken of, voice stays on until then.
 										const keepMuted = muted
-										voice.cancel()
-										startVoice('plan', true, keepMuted)
-										sharingFromOffer.current = true
+										const asked = (state?.screens ?? 1) > 1 && !state?.shareScreens
+										if (!asked || answeredScreens.current) voice.cancel()
+										startVoice('plan', true, keepMuted, true)
 									}}
 								>
 									Share screen
@@ -1060,27 +1105,80 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							</div>
 						</section>
 					)}
-				{!dictating && !chooseVoice && liveChoice && source && !asking && !reconnecting && (
-					<div className="control-source">
+				{askScreens && (
+					<section className="control-note" aria-label="Other screens">
+						<h2>Share your other screens too?</h2>
 						<p>
-							<span>
-								{source === 'local'
-									? 'On this device: microphone only, no live screen.'
-									: sharesScreen
-										? 'Subscription shares your entire display and microphone with ChatGPT.'
-										: 'Subscription sends your microphone to ChatGPT, not your screen.'}{' '}
-								Full access is {state?.fullAccess ? 'on' : 'off'}.
-							</span>
-							<button
-								type="button"
-								aria-label="Change voice input"
-								onClick={() => setChooseVoice(true)}
-							>
-								Change
-							</button>
+							You have {state?.screens} screens. With all of them shared, the one you are working on
+							is sent large and the others as small pictures, so your other screens are sent to
+							ChatGPT too.
 						</p>
-					</div>
+						<div className="control-choices">
+							<button type="button" onClick={() => setAskScreens(undefined)}>
+								Cancel
+							</button>
+							<button type="button" onClick={() => chooseScreens('one')}>
+								This screen only
+							</button>
+							<button type="button" onClick={() => chooseScreens('all')}>
+								All screens
+							</button>
+						</div>
+					</section>
 				)}
+				{voice.sharingScreen &&
+					voice.phase === 'listening' &&
+					(state?.screens ?? 1) > 1 &&
+					!!api.chooseScreens && (
+						<div className="control-source">
+							<p>
+								<span>
+									{(state?.sharedScreens ?? 1) > 1
+										? `Sharing all ${state?.sharedScreens} screens.`
+										: state?.shareScreens === 'all'
+											? 'Sharing this screen only. The others come with the next start.'
+											: 'Sharing this screen only.'}
+								</span>
+								<button
+									type="button"
+									onClick={() => {
+										const next = state?.shareScreens === 'all' ? 'one' : 'all'
+										answeredScreens.current = next
+										api.chooseScreens?.(next)
+									}}
+								>
+									{state?.shareScreens === 'all' ? 'This screen only' : 'Share all next time'}
+								</button>
+							</p>
+						</div>
+					)}
+				{!dictating &&
+					!chooseVoice &&
+					!askScreens &&
+					liveChoice &&
+					source &&
+					!asking &&
+					!reconnecting && (
+						<div className="control-source">
+							<p>
+								<span>
+									{source === 'local'
+										? 'On this device: microphone only, no live screen.'
+										: sharesScreen
+											? `Subscription shares ${toShare} and your microphone with ChatGPT.`
+											: 'Subscription sends your microphone to ChatGPT, not your screen.'}{' '}
+									Full access is {state?.fullAccess ? 'on' : 'off'}.
+								</span>
+								<button
+									type="button"
+									aria-label="Change voice input"
+									onClick={() => setChooseVoice(true)}
+								>
+									Change
+								</button>
+							</p>
+						</div>
+					)}
 				{state?.fullAccess && !(liveChoice && source) && !dictating && !chooseVoice && !busy && (
 					// Said before a task is given, also where no voice source line says it.
 					<div className="control-source">

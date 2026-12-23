@@ -377,10 +377,34 @@ export interface ScreenDenied {
 }
 
 /** The bar can dictate on demand or listen until muted. It has no access to conversations or voice settings. */
+/** What the person said about their other screens in a live session. */
+export type ScreensChoice = 'all' | 'one'
+
+/** The screens a share with others captures, by the numbers they are called by. In the order of
+ * capture: the one sent large first. */
+export interface ScreenSet {
+	readonly screens: readonly number[]
+	/** Each screen's size in its own pixels, in the same order. */
+	readonly sizes: readonly { readonly width: number; readonly height: number }[]
+}
+
+/** The screen of this number is to be sent large. `only`: and the others not at all. */
+export interface ScreenViewRequest {
+	readonly request: number
+	readonly number: number
+	readonly only?: true
+}
+
 export interface ControlBarVoiceApi {
 	screenAccess?(): Promise<{ appName: string; granted: boolean }>
 	screenAccessAction?(action: 'settings' | 'reveal' | 'drag'): Promise<void>
-	screenVoicePrepare?(): Promise<void>
+	/** `others`: a live session, which also sees the other screens where the person said so. */
+	// biome-ignore lint/suspicious/noConfusingVoidType: nothing comes back for one screen.
+	screenVoicePrepare?(others?: boolean): Promise<ScreenSet | void>
+	chooseScreens?(choice: ScreensChoice): void
+	onScreenView?(listener: (view: ScreenViewRequest) => void): () => void
+	/** The page's answer to a view request: whether the picture now shows that screen large. */
+	screenViewed?(request: number, shown: boolean): void
 	/** Read now: the windows are looked at after this is asked. */
 	screenDenied?(): Promise<ScreenDenied>
 	/** A share answered that there is no list has to ask again; its picture waits for the answer. */

@@ -73,6 +73,8 @@ export interface DesktopSettings {
 	screenTaskVoiceSource?: 'ask' | 'plan' | 'local'
 	/** Subscription voice was last chosen with screen sharing. Absent means the microphone alone. */
 	screenTaskVoiceShares?: boolean
+	/** Whether a live screen session is sent the other screens too; `ask` until the person said. */
+	screenTaskVoiceScreens?: 'ask' | 'all' | 'one'
 	/**
 	 * Draw windows with the graphics card. Turn it off when windows flicker, go blank or crash at
 	 * start; it is read once, before the app is ready, so a change applies on the next start.

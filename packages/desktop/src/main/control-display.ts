@@ -29,13 +29,34 @@ interface Selection {
 	id: number
 	expires: number
 	phase: 'prepared' | 'selecting' | 'selected'
+	/** Set when the person shares their other screens too. */
+	all?: Screens
 }
 
-/** One Subscription click, one display. Never follow the pointer onto another
- * monitor once the person has chosen to share this one. */
+/** Every screen of one share: the bar's own first, then the others. */
+interface Screens {
+	shared: number[]
+	/** The number each display is called by, counted left to right and then downwards. */
+	readonly numbers: ReadonlyMap<number, number>
+	/** The displays a capture is still to be asked for, in the order of `shared`. */
+	readonly queue: number[]
+	/** The display sent large. Points, clicks and drawings are on this one. */
+	view: number
+	/** The display the pointer was last seen to settle on, and one it may be moving to. */
+	pointer: number
+	arriving?: number
+}
+
+/**
+ * One Subscription click shares the bar's display, and with the person's word their other screens
+ * too. One of them is sent large and it is the only one anything points at: a point is never moved
+ * to a display that was not being sent large when it was planned.
+ */
 export class ControlDisplay {
 	private selection?: Selection
 	private targetRevision = 0
+	/** How many times larger the whole picture is than the large screen in it, each way. */
+	private whole = { x: 1, y: 1 }
 
 	constructor(
 		private readonly window: BrowserWindow,
@@ -43,26 +64,126 @@ export class ControlDisplay {
 		private readonly allowed: () => boolean,
 	) {}
 
+	/** The display sent large. */
 	get id() {
-		return this.selection?.id
+		return this.selection?.all?.view ?? this.selection?.id
 	}
 
 	get selected() {
 		return this.selection?.phase === 'selected'
 	}
 
-	/** Whether a rectangle in the Mac helper's units lies on the shared display. Unknown: it does. */
+	/** The numbers of the screens of a share with others, in the order they are captured. */
+	get screens(): number[] | undefined {
+		const all = this.selection?.all
+		return all?.shared.map((id) => all.numbers.get(id) as number)
+	}
+
+	/** Their sizes in their own pixels, in the same order. */
+	get sizes(): { width: number; height: number }[] | undefined {
+		const displays = screen.getAllDisplays()
+		return this.selection?.all?.shared.map((id) => {
+			const display = displays.find((one) => one.id === id)
+			const { width = 0, height = 0 } = display?.bounds ?? {}
+			const scale = display?.scaleFactor ?? 1
+			return { width: Math.round(width * scale), height: Math.round(height * scale) }
+		})
+	}
+
+	/** The number of the screen sent large, in a share with others. */
+	get viewed(): number | undefined {
+		const all = this.selection?.all
+		return all?.numbers.get(all.view)
+	}
+
+	/** The number of the bar's own screen, in a share with others. */
+	get own(): number | undefined {
+		const all = this.selection?.all
+		return this.selection && all?.numbers.get(this.selection.id)
+	}
+
+	/** The display sent large, where it is still there to point at. */
+	shownDisplay() {
+		const selection = this.selection
+		if (!selection || this.window.isDestroyed()) return
+		if (selection.all) {
+			return screen.getAllDisplays().find((one) => one.id === selection.all?.view)
+		}
+		const display = screen.getDisplayMatching(this.window.getBounds())
+		return display.id === selection.id ? display : undefined
+	}
+
+	/** Sends the screen of this number large, where it is one of the shared ones. */
+	show(number: number): boolean {
+		const all = this.selection?.all
+		const id = all?.shared.find((one) => all.numbers.get(one) === number)
+		if (!all || id === undefined) return false
+		all.view = id
+		return true
+	}
+
+	/** The person turned the other screens off: only the large one stays shared. */
+	onlyViewed() {
+		const all = this.selection?.all
+		if (!all) return
+		all.shared = [all.view]
+		all.queue.length = 0
+	}
+
+	/**
+	 * A display is gone. `end`: it was all that was shared. A number: it was the large one, and this
+	 * screen takes its place. Undefined: nothing the share shows has changed.
+	 */
+	removed(id: number): 'end' | number | undefined {
+		const selection = this.selection
+		if (!selection) return
+		const all = selection.all
+		if (!all) return selection.id === id ? 'end' : undefined
+		if (!all.shared.includes(id)) return
+		all.shared = all.shared.filter((one) => one !== id)
+		const next = all.shared[0]
+		if (next === undefined) return 'end'
+		if (all.view === id) return all.numbers.get(next)
+	}
+
+	/**
+	 * The screen to send large because the person's pointer went to it: asked now and again, and
+	 * answered once the pointer has stayed there from one question to the next. A screen the model
+	 * chose to look at stays until the pointer moves to another one.
+	 */
+	followed(): number | undefined {
+		const all = this.selection?.all
+		if (!all || !this.selected) return
+		const at = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id
+		if (at === all.pointer) {
+			all.arriving = undefined
+			return
+		}
+		if (at !== all.arriving) {
+			all.arriving = at
+			return
+		}
+		all.arriving = undefined
+		all.pointer = at
+		if (at !== all.view && all.shared.includes(at)) return all.numbers.get(at)
+	}
+
+	/** Whether a rectangle in the Mac helper's units lies on a shared display. Unknown: it does. */
 	shows(area: { x: number; y: number; width: number; height: number }): boolean {
-		const display = screen.getAllDisplays().find((one) => one.id === this.id)
+		const ids = this.selection?.all?.shared ?? [this.id]
+		const displays = screen.getAllDisplays()
 		const scale = screen.getPrimaryDisplay().scaleFactor
-		if (!display || !(scale > 0)) return true
-		const { x, y, width, height } = display.bounds
-		return (
-			area.x < (x + width) * scale &&
-			area.x + area.width > x * scale &&
-			area.y < (y + height) * scale &&
-			area.y + area.height > y * scale
-		)
+		return ids.some((id) => {
+			const display = displays.find((one) => one.id === id)
+			if (!display || !(scale > 0)) return true
+			const { x, y, width, height } = display.bounds
+			return (
+				area.x < (x + width) * scale &&
+				area.x + area.width > x * scale &&
+				area.y < (y + height) * scale &&
+				area.y + area.height > y * scale
+			)
+		})
 	}
 
 	/** A point in video pixels is useful only for an uncropped picture of the selected display. */
@@ -77,6 +198,7 @@ export class ControlDisplay {
 		)
 			return
 		const { width, height } = raw
+		const whole = 'whole' in raw ? (raw.whole as { width?: unknown; height?: unknown }) : undefined
 		if (
 			typeof width !== 'number' ||
 			typeof height !== 'number' ||
@@ -87,15 +209,31 @@ export class ControlDisplay {
 			Math.max(width, height) > 2720
 		)
 			return
-		const display = screen.getDisplayMatching(this.window.getBounds())
-		if (display.id !== this.id || !fitsDisplay(width, height, display.bounds)) return
+		const display = this.shownDisplay()
+		if (!display || !fitsDisplay(width, height, display.bounds)) return
+		// The large screen is at the top left of the whole picture, the small ones below or beside it.
+		const times = (all: unknown, part: number) =>
+			this.selection?.all && typeof all === 'number' && all >= part && all <= part * 2
+				? all / part
+				: 1
+		this.whole = { x: times(whole?.width, width), y: times(whole?.height, height) }
 		return { width, height }
+	}
+
+	/**
+	 * A place given in thousandths of the whole picture, in thousandths of the large screen.
+	 * Undefined for a place among the small screens, which nothing points at.
+	 */
+	large(at: { x: number; y: number }): { x: number; y: number } | undefined {
+		const x = at.x * this.whole.x
+		const y = at.y * this.whole.y
+		if (x <= 1000 && y <= 1000) return { x, y }
 	}
 
 	private mapping() {
 		if (process.platform !== 'darwin' || !this.selected || this.window.isDestroyed()) return
-		const display = screen.getDisplayMatching(this.window.getBounds())
-		if (display.id !== this.id) return
+		const display = this.shownDisplay()
+		if (!display) return
 		const { x, y, width, height } = display.bounds
 		const scale = screen.getPrimaryDisplay().scaleFactor
 		if (
@@ -127,9 +265,11 @@ export class ControlDisplay {
 				y: (y + (height * pixel.y) / pixel.height) * scale,
 			}
 		}
+		const large = this.large(at)
+		if (!large || large.x >= 1000 || large.y >= 1000) return
 		return {
-			x: (x + (width * at.x) / 1000) * scale,
-			y: (y + (height * at.y) / 1000) * scale,
+			x: (x + (width * large.x) / 1000) * scale,
+			y: (y + (height * large.y) / 1000) * scale,
 		}
 	}
 
@@ -146,6 +286,9 @@ export class ControlDisplay {
 	taskContext(): string | undefined {
 		const selection = this.selection
 		if (selection?.phase !== 'selected' || this.window.isDestroyed()) return
+		// With several screens the work goes on across them: what was planned on one view is ended
+		// when another takes its place, not by this.
+		if (selection.all) return [this.targetRevision, 'screens', selection.id].join(':')
 		const display = screen.getDisplayMatching(this.window.getBounds())
 		if (display.id !== selection.id) return
 		const { x, y, width, height } = display.bounds
@@ -161,16 +304,20 @@ export class ControlDisplay {
 		].join(':')
 	}
 
-	noteMetricsChanged(displayId: number, metrics: readonly string[]) {
-		if (this.selection?.id === displayId && metrics.some((metric) => metric !== 'workArea'))
-			this.targetRevision++
+	/** True when the large screen of a share with others changed its size or place. */
+	noteMetricsChanged(displayId: number, metrics: readonly string[]): boolean {
+		if (this.id !== displayId || !metrics.some((metric) => metric !== 'workArea')) return false
+		if (this.selection?.all) return true
+		this.targetRevision++
+		return false
 	}
 
 	clear() {
 		this.selection = undefined
+		this.whole = { x: 1, y: 1 }
 	}
 
-	prepare() {
+	prepare(others = false) {
 		if (!this.ready() || this.selection) return false
 		const bounds = this.window.getBounds()
 		const point = screen.getCursorScreenPoint()
@@ -184,8 +331,32 @@ export class ControlDisplay {
 		const display = overBar ? screen.getDisplayNearestPoint(point) : bar
 		if (display.id <= 0 || display.id !== bar.id) return false
 		this.targetRevision++
-		this.selection = { id: display.id, expires: performance.now() + 5000, phase: 'prepared' }
+		this.whole = { x: 1, y: 1 }
+		const all = others ? this.screensAround(display.id) : undefined
+		this.selection = {
+			id: display.id,
+			expires: performance.now() + 5000,
+			phase: 'prepared',
+			...(all ? { all } : {}),
+		}
 		return true
+	}
+
+	private screensAround(chosen: number): Screens | undefined {
+		const ids = screen
+			.getAllDisplays()
+			.filter((one) => one.id > 0)
+			.sort((a, b) => a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y)
+			.map((one) => one.id)
+		if (ids.length < 2 || !ids.includes(chosen)) return
+		const shared = [chosen, ...ids.filter((id) => id !== chosen)]
+		return {
+			shared,
+			numbers: new Map(ids.map((id, at) => [id, at + 1])),
+			queue: [...shared],
+			view: chosen,
+			pointer: chosen,
+		}
 	}
 
 	private ready() {
@@ -201,7 +372,9 @@ export class ControlDisplay {
 
 	canRequest() {
 		const selection = this.selection
-		return selection?.phase === 'prepared' && selection.expires > performance.now() && this.ready()
+		if (!selection || selection.expires <= performance.now()) return false
+		const more = selection.phase === 'selected' && !!selection.all?.queue.length
+		return (selection.phase === 'prepared' || more) && this.ready()
 	}
 
 	private async select(request: DisplayMediaRequestHandlerHandlerRequest): Promise<Streams | null> {
@@ -215,7 +388,9 @@ export class ControlDisplay {
 			request.frame !== this.window.webContents.mainFrame
 		)
 			return null
-		selection.phase = 'selecting'
+		if (selection.phase === 'prepared') selection.phase = 'selecting'
+		// One capture for each shared screen, asked for one after another: the large one first.
+		const target = selection.all ? selection.all.queue.shift() : selection.id
 		if (!canRecordScreen()) return null
 		const sources = await desktopCapturer.getSources({
 			types: ['screen'],
@@ -231,10 +406,12 @@ export class ControlDisplay {
 		)
 			return null
 		const matches = sources.filter(
-			(s) => s.id.startsWith('screen:') && s.display_id === String(selection.id),
+			(s) => s.id.startsWith('screen:') && s.display_id === String(target),
 		)
 		if (matches.length !== 1) return null
 		selection.phase = 'selected'
+		// The other screens' captures follow this one.
+		if (selection.all) selection.expires = performance.now() + 5000
 		return { video: matches[0] }
 	}
 
