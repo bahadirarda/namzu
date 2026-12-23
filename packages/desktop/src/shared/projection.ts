@@ -187,6 +187,11 @@ export interface ThreadState {
 	mediaNotice?: string
 	/** Set while the conversation is not reaching the disk, and after, until the next message. */
 	saving?: SavingState
+	/**
+	 * The first turn whose words may not all be on disk: what is drawn here is then the only copy.
+	 * A later message clears the notice, never this.
+	 */
+	unsavedSince?: number
 	/** A changed setting is waiting for this conversation's background work; cleared by the next message. */
 	settingsWaiting?: true
 	/** Per journal turn id; only ever written from the CLI's undo-status. */
@@ -1167,7 +1172,19 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		}
 		return { ...thread, undo }
 	}
-	if (event.kind === 'saving') return { ...thread, saving: event.saving }
+	if (event.kind === 'saving') {
+		const whole = event.saving.state === 'restored' && !event.saving.dropped
+		return {
+			...thread,
+			saving: event.saving,
+			// Only the turn that began to fail can be confirmed whole by this.
+			unsavedSince: !whole
+				? (thread.unsavedSince ?? thread.turn)
+				: thread.unsavedSince === thread.turn
+					? undefined
+					: thread.unsavedSince,
+		}
+	}
 	if (event.kind === 'model-refusal') {
 		const found = Object.entries(thread.turns).find(([, state]) => state.turnId === event.turnId)
 		const turn = event.turnId && found ? Number(found[0]) : thread.turn

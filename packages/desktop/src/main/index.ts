@@ -445,6 +445,7 @@ import {
 	WorkspaceWindows,
 	clampWorkspaceBounds,
 } from './workspace-windows.js'
+import { atomicWrite, atomicWriteLater } from './write-queue.js'
 
 // The schedule service's task starts this executable with a launcher switch. It runs before the
 // single-instance lock, a window, the tray or the updater: it starts the daemon hidden, waits and
@@ -1552,9 +1553,12 @@ const sleepLookEveryMs = Math.max(
 let terminalTabsOpen: (projectId: string) => boolean = () => false
 let terminalTabsInUse: (projectId?: string) => boolean = () => false
 
+/** Counts the writes of `projects.json`, so one made off the thread never replaces a later one. */
+let projectListWrites = 0
 /**
  * A chat saved for the first time goes into `projects.json` too, where an older Namzu looks for it.
- * It only adds: the whole list is written as projects change.
+ * It only adds: the whole list is written as projects change. It happens as a message is sent, so
+ * the write is off the main thread unless the app is on its way out.
  */
 function rememberChatFolders(): void {
 	try {
@@ -1572,9 +1576,13 @@ function rememberChatFolders(): void {
 			.map((chat) => chat.path)
 			.filter((path) => !(list as unknown[]).includes(path))
 		if (!added.length) return
-		const temporary = temporaryPathFor(file)
-		writeFileSync(temporary, JSON.stringify([...list, ...added]), { mode: 0o600 })
-		renameResilientSync(temporary, file, { cleanup: true })
+		const data = JSON.stringify([...list, ...added])
+		const write = ++projectListWrites
+		if (quitting) atomicWrite(file, data)
+		else
+			void atomicWriteLater(file, data, () => write === projectListWrites).catch((error: unknown) =>
+				diagnostics.record('ipc_failed', { operation: 'saveDraft', error }),
+			)
 	} catch (error) {
 		diagnostics.record('ipc_failed', { operation: 'saveDraft', error })
 	}
@@ -2003,6 +2011,7 @@ const projectPins = new ProjectPins({
 	onProblem: (error) => diagnostics.record('ipc_failed', { operation: 'setProjectPinned', error }),
 })
 function saveProjects(): void {
+	projectListWrites += 1
 	const file = join(app.getPath('userData'), 'projects.json')
 	const temporary = temporaryPathFor(file)
 	const listed = operator

@@ -834,6 +834,13 @@ const KEPT_SENT_MESSAGES = 8
 const KEPT_LOADED_CONVERSATIONS = 10
 const IDLE_RELEASE_MS = 3 * 60 * 60 * 1000
 interface Conversation extends ConversationRecord {
+	/**
+	 * Words handed over whose write to the waiting list has not succeeded yet. The drafts file
+	 * keeps them until it has.
+	 */
+	unkeptWords?: string
+	/** The network came back and this conversation has not asked for a reply since. */
+	networkReturned?: boolean
 	readonly turn: TurnLedger
 	readonly running: boolean
 	readonly admitting?: symbol
@@ -1814,6 +1821,8 @@ export class Operator {
 	/** The write typed words are waiting for, and when it can wait no longer. */
 	private draftWrite: { timer: ReturnType<typeof setTimeout>; due: number } | undefined
 	private draftWriteFailed = false
+	/** The drafts file as it was last read or written. */
+	private draftsOnDisk?: DesktopConversationSnapshot
 	/** Writes the drafts file once typing pauses, instead of writing it for every key. */
 	private persistDraftSoon(): void {
 		if (!this.desktopStore) return
@@ -1878,7 +1887,7 @@ export class Operator {
 							item.projection.messages.some(
 								(message) => message.role === 'user' && !message.unsent,
 							))),
-				draft: item.draft,
+				draft: item.draft || item.unkeptWords || '',
 				...(item.draftSettings ? { draftSettings: structuredClone(item.draftSettings) } : {}),
 				...(item.providerSelection ? { providerSelection: { ...item.providerSelection } } : {}),
 			})
@@ -1909,20 +1918,20 @@ export class Operator {
 		)
 		const failed = (error: unknown) =>
 			this.diagnostics?.record('ipc_failed', { operation: 'saveDraft', error })
+		const store = this.desktopStore
+		const written = () => {
+			this.draftWriteFailed = false
+			if (!store.readOnly) this.draftsOnDisk = snapshot
+		}
 		try {
 			if (now) {
-				this.desktopStore.write(snapshot)
-				this.draftWriteFailed = false
+				store.write(snapshot)
+				written()
 			} else
-				this.desktopStore.writeSoon(snapshot).then(
-					() => {
-						this.draftWriteFailed = false
-					},
-					(error: unknown) => {
-						failed(error)
-						this.saveFailed()
-					},
-				)
+				store.writeSoon(snapshot).then(written, (error: unknown) => {
+					failed(error)
+					this.saveFailed()
+				})
 			this.savedDesktop = snapshot
 			this.noteSavedChats(snapshot)
 			// Every draft is in what is being written.
@@ -4439,8 +4448,8 @@ export class Operator {
 	 */
 	private keepWaiting(session: Conversation): Promise<boolean> {
 		if (!this.waitingMessages || session.computerSession) return Promise.resolve(true)
-		const { starting, turn } = session
-		return this.waitingMessages.keep(session.view.id, [
+		const { starting, turn, unkeptWords } = session
+		const written = this.waitingMessages.keep(session.view.id, [
 			// Once asked of the engine it may already be there, so after a quit it is never sent again
 			// by itself.
 			...(starting && !turn.queue.some((row) => row.id === starting.id)
@@ -4462,6 +4471,23 @@ export class Operator {
 					uncertainLiveInput: true,
 				})),
 		])
+		void written.then((saved) => {
+			// Only a write asked for since the words were held has them.
+			if (unkeptWords === undefined || session.unkeptWords !== unkeptWords) return
+			if (!saved && !this.waitingMessages?.readOnly) return
+			session.unkeptWords = undefined
+			if (!this.closing) this.persistDesktop(true)
+		})
+		return written
+	}
+	/**
+	 * Puts a message the person just handed over on disk, and says whether its words may leave the
+	 * box for good. Until then the drafts file keeps them, so a failure or a kill loses neither.
+	 */
+	private async keepAdmitted(session: Conversation, words: string): Promise<boolean> {
+		session.unkeptWords = words
+		// A list this build may never write cannot be waited for.
+		return (await this.keepWaiting(session)) || this.waitingMessages?.readOnly === true
 	}
 	/** The message a reply is being started for is in the engine's hands, or back with the person. */
 	private started(session: Conversation, item: PendingMessage): void {
@@ -9647,6 +9673,8 @@ export class Operator {
 			!this.workEndedWhileBusy.has(view.id) &&
 			!(background?.state === 'known' && background.runningCount > 0) &&
 			!(view.overview && this.threadsAtWork(view.projectId) > 0) &&
+			// Words the disk refused are only here.
+			projection.unsavedSince === undefined &&
 			// An answer in it shows the engine has its journal; a message marked unsent is only here.
 			projection.messages.some((message) => message.role === 'assistant') &&
 			!projection.messages.some((message) => message.unsent)
@@ -11655,11 +11683,12 @@ export class Operator {
 				status: 'unknown',
 			})
 			let acceptedStatus = status.inputs.find((item) => item.id === inputId)?.status
-			// It is on disk before the engine can have it: a kill from here on neither loses it nor
-			// offers it as one that was not sent.
-			if (!acceptedStatus) await this.writes.settled()
 			try {
 				if (!acceptedStatus) {
+					// It is on disk before the engine can have it: a kill from here on neither loses it
+					// nor offers it as one that was not sent.
+					if (!(await this.keepAdmitted(session, prompt)))
+						throw new ExpectedHostAnswer(NOT_SENT_UNSAVED)
 					const reply = (await client.request(
 						'namzu/conversations/input',
 						{ sessionId: runtimeId, scopeId, inputId, prompt },
@@ -11850,13 +11879,21 @@ export class Operator {
 			session.draftRevision = (session.draftRevision ?? 0) + 1
 			captured.draftRevision = session.draftRevision
 			session.turn.enqueue(captured)
-			if (session.draft === prompt) {
-				session.draft = ''
-				// At once: the waiting list has the words already, and a crash must not bring back both.
-				this.persistDesktop(true)
-			}
+			if (session.draft === prompt) session.draft = ''
+			const kept = this.keepAdmitted(session, prompt)
 			this.state(session)
-			return
+			return kept.then((saved) => {
+				if (saved) return
+				// Not on disk: back to the box, unless it has started meanwhile and `run` looks again.
+				const index = session.queue.findIndex((item) => item.id === captured.id)
+				if (index < 0) return
+				for (const file of captured.files) file.draft = true
+				session.draft ||= prompt
+				session.turn.removeQueued(index)
+				this.persistDesktop(true)
+				this.state(session)
+				throw new ExpectedHostAnswer(NOT_QUEUED_UNSAVED)
+			})
 		}
 		if (!session.computerSession && session.client.supportsTurnRetry()) {
 			const admission = Symbol('prompt admission')
@@ -13810,7 +13847,7 @@ export class Operator {
 		if (!wake && !repeatFailed && !point && !session.computerSession) {
 			item.handing = undefined
 			session.starting = item
-			this.keepWaiting(session)
+			void this.keepAdmitted(session, prompt)
 		}
 		const hadPrompted =
 			session.hasPrompted &&
@@ -13997,8 +14034,10 @@ export class Operator {
 			// saved as sent as well: the engine may write the conversation from then on.
 			if (session.starting === item) {
 				item.handing = true
-				this.keepWaiting(session)
+				const kept = this.keepAdmitted(session, prompt)
 				if (item.first) this.persistDesktop(true)
+				if (!(await preparing.step(kept)))
+					throw Object.assign(new ExpectedHostAnswer(NOT_SENT_UNSAVED), { notSent: true })
 				await preparing.step(this.writes.settled())
 			}
 			// The last look before the engine is asked: after this line a Stop is the engine's to do.

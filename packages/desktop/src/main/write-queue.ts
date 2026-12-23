@@ -1,8 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, fsyncSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
-import { mkdir, open } from 'node:fs/promises'
+import {
+	closeSync,
+	fsyncSync,
+	mkdirSync,
+	openSync,
+	renameSync,
+	unlinkSync,
+	writeFileSync,
+} from 'node:fs'
+import { copyFile, mkdir, open, stat, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { renameResilientSync } from '@namzu/sdk'
+import { RENAME_BUDGET_MS, renameResilient, renameResilientSync } from '@namzu/sdk'
 import { mainActivity } from './main-activity.js'
 
 /** One change to a file: its whole new content, or its removal. */
@@ -48,7 +56,7 @@ export function atomicWrite(path: string, data: string | Buffer): void {
 }
 
 /** The same replacement off the main thread; `wanted` says whether it is still to take effect. */
-async function atomicWriteLater(
+export async function atomicWriteLater(
 	path: string,
 	data: string | Buffer,
 	wanted: () => boolean,
@@ -63,8 +71,22 @@ async function atomicWriteLater(
 		} finally {
 			await file.close()
 		}
-		// Asked and renamed with nothing in between: a save made meanwhile by `flush` stays.
-		if (wanted()) renameResilientSync(temporary, path, { cleanup: true })
+		// The waits for a held file are off the thread too. Each try asks and renames with nothing in
+		// between, so a save made meanwhile by `flush` stays.
+		await renameResilient(
+			temporary,
+			path,
+			{ budgetMs: RENAME_BUDGET_MS.hot },
+			{
+				rename: async (from, to) => {
+					if (wanted()) renameSync(from, to)
+				},
+				copyFile,
+				unlink,
+				isDirectory: async (target) => (await stat(target)).isDirectory(),
+				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+			},
+		)
 	} finally {
 		try {
 			unlinkSync(temporary)

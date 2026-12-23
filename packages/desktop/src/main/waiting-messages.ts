@@ -165,6 +165,11 @@ export class WaitingMessageStore {
 		return this.failed || this.incomplete.size > 0
 	}
 
+	/** A newer Namzu's file: nothing is written here, so there is no write to wait for. */
+	get readOnly(): boolean {
+		return this.frozen
+	}
+
 	/** Names of the files of waiting messages that no file keeps. */
 	get unkeptFiles(): string[] {
 		return [...this.incomplete.values()].flat()
