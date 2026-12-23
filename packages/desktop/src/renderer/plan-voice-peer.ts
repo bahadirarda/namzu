@@ -86,7 +86,8 @@ function wireResult({ commandId, status, code, timestamp }: ScreenClickResult, n
 
 /** Why a command failed where the host gave no sentence of its own. */
 const FAILURE_WORDS: Readonly<Record<string, string>> = {
-	execution_failed: 'The command did not run.',
+	// Also what answers an input that may have gone out, so it does not say that nothing did.
+	execution_failed: 'The command could not be confirmed. Check the next picture.',
 	invalid_command: 'Namzu could not run that command.',
 }
 /** The longest reason and command id a `client.error` takes limits them. */
