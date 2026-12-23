@@ -28,6 +28,7 @@ import {
 	type AssistantMessage,
 	DiskSessionGoalStore,
 	DiskSessionLog,
+	MESSAGES_WITHDRAWN_DETAIL,
 	type Message,
 	ProjectDocumentSchema,
 	type ProjectId,
@@ -41,8 +42,10 @@ import {
 	type SessionRecord,
 	type SessionRecordDraft,
 	type SessionStartedRecord,
+	type SpillRef,
 	type TenantId,
 	type TopicId,
+	type TurnId,
 	type UserMessage,
 	accountBoundPayload,
 	asSessionId,
@@ -56,22 +59,20 @@ import {
 	readSessionLog,
 	selectAssistantText,
 	slugForCwd,
+	streamSessionLog,
 	turnsReplacedByEdits,
 } from '@namzu/sdk'
 import { palAtWorkspace } from '../../pals/store.js'
 import { parseShellRecord } from '../../tui/shell-escape.js'
 import { isDefaultAccountId } from '../accounts/binding.js'
-import {
-	type PullRequestLink,
-	pullRequestOfRecords,
-	pullRequestRef,
-} from '../github/pull-request.js'
+import { type PullRequestLink, pullRequestRef } from '../github/pull-request.js'
 import { resolveNamzuHome } from '../state/home.js'
 import { loadIdentity, readIdentity } from '../state/identity.js'
 import { ensurePrivateStateDirectory } from '../state/private-directory.js'
 import { cliProjectRoot } from '../state/project.js'
 import {
 	type ConversationFacts,
+	ConversationFactsFold,
 	type ConversationRecords,
 	type SkillHooksFact,
 	conversationFactsOf,
@@ -851,7 +852,11 @@ export async function unarchiveConversation(s: CliSessions, sessionId: SessionId
 	await setConversationArchived(s, sessionId, false)
 }
 
-/** Remove an idle root conversation's journal and its private session data under the writer lease. */
+/**
+ * Remove a root conversation's journal and its private session data under the writer lease. The
+ * lease is what says nobody is writing: a turn the log still shows as open, because it was cut off
+ * or is parked, is deleted with the rest.
+ */
 export async function deleteIdleConversation(
 	s: CliSessions,
 	sessionId: SessionId,
@@ -873,8 +878,7 @@ export async function deleteIdleConversation(
 	const childLeases: { log: SessionLog; lease: SessionLease }[] = []
 	try {
 		const facts = await requireConversationInScope(s, sessionId, op)
-		if (facts.started.parent || facts.activeTurn)
-			throw new Error('Only idle root conversations can be deleted.')
+		if (facts.started.parent) throw new Error('Only a conversation of its own can be deleted.')
 		const children = (await s.index.listSessions({ slug: s.slug })).filter(
 			(row) => row.rootId === sessionId && row.id !== sessionId,
 		)
@@ -892,8 +896,6 @@ export async function deleteIdleConversation(
 			const held = await childLog.claim(claim)
 			if (!held) throw new Error('A child conversation still has a writer.')
 			childLeases.push({ log: childLog, lease: held })
-			if (await childLog.activeTurn())
-				throw new Error('A child conversation still has an open turn.')
 			assertJobsIdle(child.id)
 		}
 		await rm(journal)
@@ -1159,36 +1161,125 @@ export async function listConversationStamps(
 		.map((row) => ({ id: row.id, updatedAt: row.updatedAt }))
 }
 
+/** Characters of one conversation that are searched. */
+const SAID_MAX_CHARS = 2_000_000
+/** Records of a log read between two chances for the keyboard. */
+const SAID_RECORDS_AT_ONCE = 200
+/** Characters of a message past the search bound that a title and a preview still need. */
+const NAMING_CHARS = 600
+
+export interface SaidInConversation {
+	readonly row: RecentConversation
+	/** What either side said, a message after another, up to the search bound. */
+	readonly said: string
+	/** Not all of it: longer than is searched, or a part saved apart could not be read. */
+	readonly partial: boolean
+}
+
 /**
- * One conversation as its list row, with everything either side said in it:
- * from every message the log recorded, so what a compaction folded away is
- * still found. Tool calls and their results are not what was said. Null for a
- * log that is not this folder's, or that holds no message.
+ * One conversation as its list row, with what either side said in it: every
+ * message the log recorded, so what a compaction folded away is still found,
+ * without what the person took back. Tool calls and their results are not what
+ * was said, and are let go as they are read. Null for a log that is not this
+ * folder's, that holds no message, or when the search was dropped.
  */
 export async function readSaidInConversation(
 	s: CliSessions,
 	id: SessionId,
 	archived: boolean,
-): Promise<{ readonly row: RecentConversation; readonly said: string } | null> {
-	const facts = await readConversationRecords(s, id, 'tolerant')
+	signal?: AbortSignal,
+): Promise<SaidInConversation | null> {
+	const log = openConversationLog(s, id)
+	const facts = new ConversationFactsFold()
+	// What names the conversation and tells which turns were taken back.
+	const kept: SessionRecord[] = []
+	const spoken: { turnId?: TurnId; messageId?: string; text: string }[] = []
+	const replaced = new Map<string, Message['content']>()
+	let left = SAID_MAX_CHARS
+	let partial = false
+
+	/** A body saved apart from its record; the record's preview when it cannot be read. */
+	const saved = async <T>(ref: SpillRef, preview: T): Promise<T> => {
+		if (left <= 0) {
+			partial = true
+			return preview
+		}
+		try {
+			return JSON.parse(await log.readSpill(ref)) as T
+		} catch {
+			partial = true
+			return preview
+		}
+	}
+	const say = (message: Message, turnId?: TurnId, messageId?: string): Message => {
+		const { content } = message
+		if (message.role === 'tool' || typeof content !== 'string')
+			return { ...message, content: '' } as Message
+		const past = left <= 0
+		if (
+			(message.role === 'assistant' || (message.role === 'user' && message.source === undefined)) &&
+			content.trim().length > 0
+		) {
+			const text = content.slice(0, Math.max(0, left))
+			if (text.length < content.length) partial = true
+			left -= text.length
+			if (text) spoken.push({ turnId, messageId, text })
+		}
+		return past ? ({ ...message, content: content.slice(0, NAMING_CHARS) } as Message) : message
+	}
+
+	let read = 0
+	for await (const { record } of streamSessionLog(conversationLogPath(s, id), {
+		mode: 'tolerant',
+		sessionId: id,
+	})) {
+		facts.apply(record)
+		if (record.type === 'message') {
+			const message =
+				record.spill && record.content.role !== 'tool'
+					? await saved(record.spill, record.content)
+					: record.content
+			kept.push({ ...record, content: say(message, record.turnId, record.messageId) })
+		} else if (record.type === 'compaction') {
+			// A fork's history is in no message record of its own.
+			const summary =
+				record.strategy !== 'fork'
+					? []
+					: Array.isArray(record.summary)
+						? record.summary
+						: await saved<Message[]>(record.summary, [])
+			kept.push({ ...record, summary: summary.map((message) => say(message)) })
+		} else if (record.type === 'message_replaced' || record.type === 'message_edited') {
+			replaced.set(record.targetMessageId, record.content.content)
+		} else if (record.type === 'turn_started' || record.type === 'turn_failed') {
+			kept.push(record)
+		}
+		read += 1
+		if (read % SAID_RECORDS_AT_ONCE === 0) {
+			await new Promise((resolve) => setImmediate(resolve))
+			if (signal?.aborted) return null
+		}
+	}
+
+	const found = facts.facts(id)
 	if (
-		!facts ||
-		facts.archived !== archived ||
-		facts.started.projectId !== s.projectId ||
-		(facts.started.tenantId !== undefined && facts.started.tenantId !== s.tenantId)
+		!found ||
+		found.archived !== archived ||
+		found.started.projectId !== s.projectId ||
+		(found.started.tenantId !== undefined && found.started.tenantId !== s.tenantId)
 	)
 		return null
-	const messages = recordedMessages(facts.records)
-	const said = messages
-		.flatMap((message) =>
-			((message.role === 'user' && message.source === undefined) || message.role === 'assistant') &&
-			typeof message.content === 'string' &&
-			message.content.trim().length > 0
-				? [message.content]
-				: [],
-		)
+	const gone = withdrawnTurns(kept)
+	const said = spoken
+		.flatMap(({ turnId, messageId, text }) => {
+			if (turnId && gone.has(turnId)) return []
+			const now = messageId ? replaced.get(messageId) : undefined
+			return [typeof now === 'string' ? now : text]
+		})
 		.join('\n')
-	return said ? { row: recentRow(id, facts, messages), said } : null
+	if (!said) return null
+	const row = recentRow(id, { ...found, records: kept }, recordedMessages(kept))
+	return { row, said, partial }
 }
 
 /** A conversation that holds only commands goes by the first one, unless a person named it. */
@@ -1231,7 +1322,7 @@ function recentRow(
 		(message): message is UserMessage => message.role === 'user' && message.source === undefined,
 	)
 	const first = typed[0]?.content.trim().slice(0, 600)
-	const pr = pullRequestOfRecords(facts.records)
+	const pr = facts.pullRequest
 	return {
 		id,
 		...(pr ? { pr } : {}),
@@ -1733,6 +1824,22 @@ async function takenTitles(s: CliSessions): Promise<Record<string, string>> {
 }
 
 /**
+ * Turns whose messages the fold leaves out of the history: closed with `messagesWithdrawn`, or
+ * replaced by an edit of the last message.
+ */
+export function withdrawnTurns(records: readonly SessionRecord[]): ReadonlySet<string> {
+	const turns = new Set<string>(turnsReplacedByEdits(records))
+	for (const record of records)
+		if (
+			record.type === 'turn_failed' &&
+			record.failure?.code === 'abandoned' &&
+			record.failure.details?.[MESSAGES_WITHDRAWN_DETAIL] === true
+		)
+			turns.add(record.turnId)
+	return turns
+}
+
+/**
  * Every message the log ever recorded, in order: a fork's seeded history and
  * each `message` record, before any compaction or replacement folds them.
  *
@@ -1742,11 +1849,11 @@ async function takenTitles(s: CliSessions): Promise<Record<string, string>> {
  */
 function recordedMessages(records: readonly SessionRecord[]): Message[] {
 	const out: Message[] = []
-	// A message the person replaced no longer names the conversation.
-	const replaced = turnsReplacedByEdits(records)
+	// A message the person replaced or took back no longer names the conversation.
+	const gone = withdrawnTurns(records)
 	for (const record of records) {
 		if (record.type === 'message') {
-			if (!record.turnId || !replaced.has(record.turnId)) out.push(record.content)
+			if (!record.turnId || !gone.has(record.turnId)) out.push(record.content)
 		} else if (record.type === 'compaction' && Array.isArray(record.summary)) {
 			if (record.strategy === 'fork') out.push(...record.summary)
 		}

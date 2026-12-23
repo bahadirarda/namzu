@@ -17,13 +17,15 @@ import {
 	readSaidInConversation,
 } from './store.js'
 
-/** Characters of one conversation that are searched. */
-const SAID_MAX_CHARS = 2_000_000
 /** Characters kept over all conversations; past it, a log is read again when searched again. */
 const CACHE_MAX_CHARS = 32_000_000
 /** Characters of the matching line that are shown. */
 const LINE_CHARS = 100
 const LINE_LEAD = 30
+/** A line longer than this is folded in pieces, so no single fold holds the keyboard. */
+const PIECE_CHARS = 20_000
+/** Characters folded between two chances for the keyboard. */
+const FOLD_CHARS_AT_ONCE = 100_000
 
 export interface ConversationMatch {
 	readonly row: RecentConversation
@@ -41,33 +43,59 @@ export interface SearchProgress {
 interface Held {
 	readonly updatedAt: string
 	readonly row: RecentConversation
-	readonly said: string
+	readonly lines: readonly string[]
 	readonly folded: string
+	/** Where each line begins in {@link folded}. */
+	readonly starts: readonly number[]
 	readonly partial: boolean
 }
 
+const keyboardTurn = () => new Promise((resolve) => setImmediate(resolve))
+
+/** Lines, a very long one cut at a space so that no word is cut with it. */
+function pieces(said: string): string[] {
+	return said.split('\n').flatMap((line) => {
+		if (line.length <= PIECE_CHARS) return [line]
+		const out: string[] = []
+		let from = 0
+		while (line.length - from > PIECE_CHARS) {
+			const space = line.lastIndexOf(' ', from + PIECE_CHARS)
+			const to = space > from ? space : from + PIECE_CHARS
+			out.push(line.slice(from, to))
+			from = to
+		}
+		out.push(line.slice(from))
+		return out
+	})
+}
+
 /** The line holding `word`, cut to the part around it. */
-export function matchingLine(said: string, word: string): string {
-	for (const line of said.split('\n')) {
-		const folded = foldForSearch(line)
-		const at = folded.indexOf(word)
-		if (at < 0) continue
-		const from = Math.max(0, Math.min(at - LINE_LEAD, line.length - LINE_CHARS))
-		const part = line
-			.slice(from, from + LINE_CHARS)
-			.replace(/\s+/g, ' ')
-			.trim()
-		return `${from > 0 ? '…' : ''}${part}${from + LINE_CHARS < line.length ? '…' : ''}`
+function matchingLine(held: Held, word: string): string {
+	const at = held.folded.indexOf(word)
+	if (at < 0) return ''
+	let low = 0
+	let high = held.starts.length - 1
+	while (low < high) {
+		const middle = (low + high + 1) >> 1
+		if ((held.starts[middle] ?? 0) <= at) low = middle
+		else high = middle - 1
 	}
-	return ''
+	const line = held.lines[low] ?? ''
+	const column = at - (held.starts[low] ?? 0)
+	const from = Math.max(0, Math.min(column - LINE_LEAD, line.length - LINE_CHARS))
+	const part = line
+		.slice(from, from + LINE_CHARS)
+		.replace(/\s+/g, ' ')
+		.trim()
+	return `${from > 0 ? '…' : ''}${part}${from + LINE_CHARS < line.length ? '…' : ''}`
 }
 
 export function createConversationSearch() {
-	const cache = new Map<SessionId, Held | null>()
+	const cache = new Map<SessionId, Held>()
 	let chars = 0
 
 	const forget = (id: SessionId): void => {
-		chars -= cache.get(id)?.said.length ?? 0
+		chars -= cache.get(id)?.folded.length ?? 0
 		cache.delete(id)
 	}
 
@@ -76,23 +104,41 @@ export function createConversationSearch() {
 		id: SessionId,
 		updatedAt: string,
 		archived: boolean,
+		signal: AbortSignal,
 	): Promise<Held | null> => {
 		const held = cache.get(id)
 		if (held && held.updatedAt === updatedAt) return held
 		forget(id)
-		const found = await readSaidInConversation(s, id, archived)
+		const found = await readSaidInConversation(s, id, archived, signal)
 		if (!found) return null
-		const said = found.said.slice(0, SAID_MAX_CHARS)
+		const lines = pieces(found.said)
+		const folded: string[] = []
+		const starts: number[] = []
+		let at = 0
+		let since = 0
+		for (const line of lines) {
+			const part = foldForSearch(line)
+			starts.push(at)
+			folded.push(part)
+			at += part.length + 1
+			since += line.length
+			if (since >= FOLD_CHARS_AT_ONCE) {
+				since = 0
+				await keyboardTurn()
+				if (signal.aborted) return null
+			}
+		}
 		const next: Held = {
 			updatedAt,
 			row: found.row,
-			said,
-			folded: foldForSearch(said),
-			partial: found.said.length > said.length,
+			lines,
+			folded: folded.join('\n'),
+			starts,
+			partial: found.partial,
 		}
-		if (chars + said.length <= CACHE_MAX_CHARS) {
+		if (chars + next.folded.length <= CACHE_MAX_CHARS) {
 			cache.set(id, next)
-			chars += said.length
+			chars += next.folded.length
 		}
 		return next
 	}
@@ -121,20 +167,20 @@ export function createConversationSearch() {
 			for (const [index, stamp] of stamps.entries()) {
 				if (options.signal.aborted) return
 				try {
-					const held = await read(s, stamp.id, stamp.updatedAt, options.archived)
+					const held = await read(s, stamp.id, stamp.updatedAt, options.archived, options.signal)
 					if (held) {
 						if (held.partial) partial += 1
 						const title = foldForSearch(held.row.title ?? '')
 						if (words.every((word) => held.folded.includes(word) || title.includes(word))) {
 							const word = words.find((candidate) => held.folded.includes(candidate))
-							matches.push({ row: held.row, line: word ? matchingLine(held.said, word) : '' })
+							matches.push({ row: held.row, line: word ? matchingLine(held, word) : '' })
 						}
 					}
 				} catch {
 					partial += 1
 				}
 				// A cached log answers without waiting; let the keyboard in between.
-				if (index % 20 === 19) await new Promise((resolve) => setImmediate(resolve))
+				if (index % 20 === 19) await keyboardTurn()
 				if (Date.now() - told > 200 && !options.signal.aborted) {
 					told = Date.now()
 					options.onProgress([...matches], { searched: index + 1, total: stamps.length, partial })

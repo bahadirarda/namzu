@@ -347,7 +347,6 @@ import {
 } from '../integrations/providers/index.js'
 import { storageOffSentence } from '../integrations/providers/store-failure.js'
 import { createTitleAttempts, generateTitle } from '../integrations/sessions/ai-title.js'
-import { registeredOnScreen } from '../integrations/sessions/cleanup.js'
 import { conversationFactsOf } from '../integrations/sessions/conversation-facts.js'
 import { deleteConversationForGood } from '../integrations/sessions/delete.js'
 import {
@@ -406,6 +405,7 @@ import {
 	conversationMarkdown,
 	writeConversationExport,
 } from '../integrations/sessions/transcript-export.js'
+import { sayWorkingOn } from '../integrations/sessions/working.js'
 import type { SideModel } from '../integrations/small-model/side-model.js'
 import { readSessionTreeCost } from '../integrations/spend/session-cost.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
@@ -2963,13 +2963,39 @@ function AppBody({
 	const [shellLive, setShellLive] = useState<ShellRunningView | null>(null)
 	/** Which conversation was open when each background job appeared. */
 	const jobConversationRef = useRef(new Map<string, string | undefined>())
+	const saidWorkingRef = useRef('')
+	// Another Namzu learns from this that a conversation is still in use here. A turn that starts a
+	// job ends before the person can leave its conversation, so its end is where it is noticed.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `state` and the snapshot say when to look.
 	useEffect(() => {
-		for (const job of jobSnapshot.jobs) {
-			if (!jobConversationRef.current.has(job.id)) {
+		const running = new Set<string>()
+		for (const job of session?.jobs?.() ?? []) {
+			if (!jobConversationRef.current.has(job.id))
 				jobConversationRef.current.set(job.id, scopeRef.current?.sessionId)
-			}
+			const conversation = jobConversationRef.current.get(job.id)
+			if (job.status === 'running' && conversation) running.add(conversation)
 		}
-	}, [jobSnapshot.jobs])
+		const said = [...running].sort().join()
+		if (said === saidWorkingRef.current) return
+		try {
+			sayWorkingOn(namzuHomePath(), [...running])
+			saidWorkingRef.current = said
+		} catch {
+			// A record that cannot be written does not stop the work; the next change tries again.
+		}
+	}, [session, state, jobSnapshot])
+	useEffect(
+		() => () => {
+			if (!saidWorkingRef.current) return
+			saidWorkingRef.current = ''
+			try {
+				sayWorkingOn(namzuHomePath(), [])
+			} catch {
+				// Left behind, it is ignored once this process is gone.
+			}
+		},
+		[],
+	)
 	// Leaving the app ends the command with it.
 	useEffect(() => () => shellRunRef.current?.abort(), [])
 	const drainOperatorShell = (): string | undefined => {
@@ -11188,9 +11214,6 @@ function AppBody({
 			resumeCommittedRef.current = true
 			setResumeNotice('Deleting…')
 			try {
-				if (registeredOnScreen(namzuHomePath(), process.pid).has(target.id)) {
-					throw new Error('This conversation is open in another Namzu. Close it there first.')
-				}
 				await deleteConversationForGood(sessions, target.id, {
 					assertJobsIdle: (id) => {
 						const busy = (session?.jobs?.() ?? []).some(
@@ -24086,6 +24109,7 @@ function AppBody({
 							{...(resumeNotice !== undefined ? { notice: resumeNotice } : {})}
 							matches={resumeMatchLines}
 							{...(resumeSearch.status !== undefined ? { searching: resumeSearch.status } : {})}
+							pending={resumeSearch.pending}
 							confirmingDelete={
 								resumeDeleting !== null && resumeList[selectedResume]?.id === resumeDeleting
 							}

@@ -12,7 +12,6 @@ import {
 	type Citation,
 	DiskTaskStore,
 	EDIT_COMPACTION_STRATEGY,
-	MESSAGES_WITHDRAWN_DETAIL,
 	type MessageId,
 	type PalComputerInput,
 	SessionEvidenceOffsetError,
@@ -28,7 +27,6 @@ import {
 	selectAssistantText,
 	toAcpTurnFailure,
 	toolImageAt,
-	turnsReplacedByEdits,
 } from '@namzu/sdk'
 import { asTheDesktopReads } from '../config/conversation-stamp.js'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
@@ -97,6 +95,7 @@ import {
 	setTitle,
 	storedAssistantPhase,
 	unarchiveConversation,
+	withdrawnTurns,
 } from '../integrations/sessions/store.js'
 import {
 	historyUsage,
@@ -443,22 +442,6 @@ interface CancelledReply {
 	time?: { at: number; source: 'journal' }
 	/** The connection cut it, rather than the person stopping it. */
 	cutOff?: true
-}
-
-/**
- * Turns whose messages the fold leaves out of the history: closed with `messagesWithdrawn`, or
- * replaced by an edit of the last message.
- */
-function withdrawnTurns(records: readonly SessionRecord[]): ReadonlySet<string> {
-	const turns = new Set<string>(turnsReplacedByEdits(records))
-	for (const record of records)
-		if (
-			record.type === 'turn_failed' &&
-			record.failure?.code === 'abandoned' &&
-			record.failure.details?.[MESSAGES_WITHDRAWN_DETAIL] === true
-		)
-			turns.add(record.turnId)
-	return turns
 }
 
 /**

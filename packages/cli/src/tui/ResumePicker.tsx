@@ -34,8 +34,10 @@ export interface ResumePickerProps {
 	readonly notice?: string
 	/** By conversation id, the line in which the typed words were found. */
 	readonly matches?: ReadonlyMap<string, string>
-	/** Set while older conversations are still being read for the search. */
+	/** What the search is doing, or could not cover. */
 	readonly searching?: string
+	/** Matches may still arrive. */
+	readonly pending?: boolean
 	/** The selected conversation is about to be deleted and needs a second key. */
 	readonly confirmingDelete?: boolean
 }
@@ -50,6 +52,7 @@ export function ResumePicker({
 	notice,
 	matches,
 	searching,
+	pending = false,
 	confirmingDelete = false,
 }: ResumePickerProps) {
 	const { stdout } = useStdout()
@@ -89,8 +92,8 @@ export function ResumePicker({
 			{conversations.length === 0 && (
 				<Box paddingTop={1}>
 					<Text color={theme.text.secondary}>
-						{searching !== undefined
-							? 'Searching…'
+						{pending
+							? (searching ?? 'Searching…')
 							: query.length > 0
 								? 'No conversation matches.'
 								: 'No conversations to show.'}
@@ -163,14 +166,14 @@ export function ResumePicker({
 					</Text>
 				</Box>
 			)}
-			{searching !== undefined && conversations.length > 0 && (
+			{searching !== undefined && (conversations.length > 0 || !pending) && (
 				<Text color={theme.text.muted}>{searching}</Text>
 			)}
 			{confirmingDelete && conversations[selected] && (
 				<Text color={theme.status.warn} wrap="wrap">
 					Delete “{displayConversationTitle(conversations[selected]?.title ?? '')}” for good? Its
-					messages and saved file history are removed from this computer. Press ctrl+x again to
-					delete; any other key keeps it.
+					messages and saved file history, and those of its threads and agents, are removed from
+					this computer. Press ctrl+x again to delete; any other key keeps it.
 				</Text>
 			)}
 			{notice !== undefined && (

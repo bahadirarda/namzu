@@ -30,6 +30,8 @@ export function useResumeSearch(input: {
 	readonly matches: readonly ConversationMatch[]
 	/** What is still going on, or what the search could not cover. */
 	readonly status: string | undefined
+	/** Matches may still arrive. */
+	readonly pending: boolean
 	/** A conversation was renamed or deleted: read it again. */
 	readonly changed: (id: ConversationMatch['row']['id']) => void
 } {
@@ -41,6 +43,7 @@ export function useResumeSearch(input: {
 		readonly key: string
 		readonly matches: readonly ConversationMatch[]
 		readonly status: string | undefined
+		readonly pending?: boolean
 	} | null>(null)
 	const key = list !== null && query.trim() !== '' ? `${list}\n${query}` : null
 	const whereRef = useRef(where)
@@ -68,6 +71,7 @@ export function useResumeSearch(input: {
 						setFound({
 							key,
 							matches: matches.filter((match) => match.row.id !== at.current),
+							pending: !done,
 							status: !done
 								? `Searching older conversations… ${progress.searched}/${progress.total}`
 								: progress.partial > 0
@@ -102,6 +106,7 @@ export function useResumeSearch(input: {
 	return {
 		matches: current ? found.matches : NONE,
 		status: current ? found.status : key !== null ? 'Searching…' : undefined,
+		pending: current ? found.pending === true : key !== null,
 		changed,
 	}
 }
