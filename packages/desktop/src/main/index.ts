@@ -2739,6 +2739,10 @@ function syncShortcuts(): void {
 		if (!learned) return
 		syncShortcuts()
 		working.bar?.refresh()
+		// A page that says whether the keys are held reads that again.
+		windows.fanout({ kind: 'settings', settings: settingsStore.get() }, (error) =>
+			diagnostics.record('renderer_failed', { error }),
+		)
 	})
 }
 function controlStopKeys(): string | undefined {
@@ -3656,8 +3660,14 @@ function register(): void {
 	const helper =
 		process.platform === 'darwin'
 			? new MacHelperSetup({
-					read: () =>
-						readMacHelperPermissions({ env: { ...process.env, NAMZU_HOME: namzuHome() } }),
+					read: async () => {
+						const status = await readMacHelperPermissions({
+							env: { ...process.env, NAMZU_HOME: namzuHome() },
+						})
+						// The helper is built: keys that waited for its word on what macOS uses are taken.
+						syncShortcuts()
+						return status
+					},
 					icon: (bundle) => app.getFileIcon(bundle, { size: 'normal' }),
 					open: (url) => shell.openExternal(url),
 					reveal: (path) => shell.showItemInFolder(path),

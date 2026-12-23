@@ -8,6 +8,7 @@ import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { Button } from './ui/button.js'
 import { useConfigSettings } from './use-config-settings.js'
 import { useDesktopSettings } from './use-desktop-settings.js'
+import { useOsState } from './use-os-state.js'
 
 type Api = Pick<
 	DesktopApi,
@@ -21,6 +22,7 @@ type Api = Pick<
 	| 'setMicrophoneNaming'
 	| 'openChat'
 	| 'openControlBar'
+	| 'osState'
 >
 
 const COMPUTER_USE = 'computerUse.enabled'
@@ -50,10 +52,14 @@ export function attentionCopy(platform: string): { name: string; does: string } 
 function ComputerUseSteps({ api, settings }: { api: Api; settings?: DesktopSettings }) {
 	const [microphone, setMicrophone] = useState<'asking' | 'allowed' | 'refused'>()
 	const [problem, setProblem] = useState<string>()
+	const [opened, setOpened] = useState(false)
+	const os = useOsState(api)
 	const platform = typeof navigator === 'undefined' ? '' : navigator.platform
 	const mac = /Mac/.test(platform)
 	// The key that opens the bar is the Mac's; elsewhere the one that starts talking to it.
 	const keys = mac ? settings?.controlBarShortcut : settings?.controlVoiceShortcut
+	// Whether the system really holds that key now. Undefined until it has answered.
+	const held = os?.shortcuts?.[mac ? 'controlBar' : 'controlVoice']
 	/** Opens a microphone only so that the system asks now: nothing is listened to. */
 	const allow = async () => {
 		setMicrophone('asking')
@@ -73,7 +79,9 @@ function ComputerUseSteps({ api, settings }: { api: Api; settings?: DesktopSetti
 		setProblem(undefined)
 		try {
 			const chat = await api.openChat?.()
-			if (chat) await api.openControlBar?.(chat.id)
+			if (!chat) return
+			await api.openControlBar?.(chat.id)
+			setOpened(true)
 		} catch {
 			setProblem('Could not open the bar. Try again.')
 		}
@@ -104,13 +112,15 @@ function ComputerUseSteps({ api, settings }: { api: Api; settings?: DesktopSetti
 					)}
 				</div>
 			)}
-			{keys && (mac || /Win/.test(platform)) && (
+			{keys && held && (
 				<div className="first-run-row">
 					<span className="first-run-copy">
 						<span className="first-run-name">Shortcut</span>
-						<span className="first-run-detail">
-							{shortcutLabel(keys, mac)} {mac ? 'opens the bar' : 'starts talking to the bar'} from
-							anywhere. You can change it in Settings.
+						<span className="first-run-detail" aria-live="polite">
+							{held.registered
+								? `${shortcutLabel(keys, mac)} ${mac ? 'opens the bar' : 'starts talking to the bar'} from anywhere.`
+								: (held.problem ?? `${shortcutLabel(keys, mac)} is not registered.`)}{' '}
+							You can change it in Settings.
 						</span>
 					</span>
 				</div>
@@ -119,8 +129,10 @@ function ComputerUseSteps({ api, settings }: { api: Api; settings?: DesktopSetti
 				<div className="first-run-row">
 					<span className="first-run-copy">
 						<span className="first-run-name">Try it</span>
-						<span className="first-run-detail">
-							The bar offers a few things to ask. Nothing is sent until you send it.
+						<span className="first-run-detail" aria-live="polite">
+							{opened
+								? 'Press it again to hide the bar or to bring it back.'
+								: 'The bar offers a few things to ask. Nothing is sent until you send it.'}
 						</span>
 						{problem && (
 							<span className="first-run-problem" role="alert">
