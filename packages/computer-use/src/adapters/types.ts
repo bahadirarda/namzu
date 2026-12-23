@@ -5,6 +5,7 @@ import type {
 	DisplayGeometry,
 	FocusWindowResult,
 	Rect,
+	ScreenArea,
 	ScreenshotResult,
 	UiActResult,
 	UiElementAction,
@@ -45,6 +46,11 @@ export interface Adapter {
 	execute(action: ComputerUseAction): Promise<ComputerUseResult>
 	/** With `capabilities.windows`. */
 	listWindows?(): Promise<readonly WindowInfo[]>
+	/**
+	 * Every area a window takes up now, for leaving applications out of pictures. Without it the
+	 * host takes {@link Adapter.listWindows}, leaving minimised windows aside.
+	 */
+	listScreenAreas?(): Promise<readonly ScreenArea[]>
 	/** With `capabilities.windows`. */
 	focusWindow?(id: string): Promise<FocusWindowResult>
 	/** With `capabilities.windowCapture`. */

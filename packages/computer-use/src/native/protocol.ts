@@ -67,7 +67,12 @@ export type NativeOp =
 
 export type NativeRequest =
 	| { readonly op: 'hello'; readonly protocol: string; readonly cliVersion: string }
-	| { readonly op: 'windows'; readonly includeOwned?: boolean }
+	| {
+			readonly op: 'windows'
+			readonly includeOwned?: boolean
+			/** Read by the Mac helper only: every window on screen, whatever its layer. */
+			readonly surfaces?: boolean
+	  }
 	| { readonly op: 'displays' }
 	| {
 			readonly op: 'snapshot'

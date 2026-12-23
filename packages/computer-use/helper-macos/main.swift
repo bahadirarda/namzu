@@ -223,14 +223,22 @@ struct WindowEntry {
     let z: Int
 }
 
-func listWindowEntries() -> [WindowEntry] {
+/// Whether a window is in a picture of the screen for the purpose of leaving its application out: the windows
+/// people work in, and every menu, panel and floating window. A small item outside the work layer, as in the
+/// menu bar, is not: it stays on screen for as long as its program runs, and shows nothing of what is in it.
+func isScreenSurface(layer: Int, size: CGSize) -> Bool {
+    layer == 0 ? size.width >= 24 && size.height >= 24 : size.width >= 40 && size.height >= 40
+}
+
+/// The windows on screen, front to back: those people work in, or with `surfaces` every one that takes up room.
+func listWindowEntries(surfaces: Bool = false) -> [WindowEntry] {
     let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
     guard let raw = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else { return [] }
     var out: [WindowEntry] = []
     var z = 0
     for w in raw {
         let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
-        guard layer == 0 else { continue }
+        guard surfaces || layer == 0 else { continue }
         let alpha = (w[kCGWindowAlpha as String] as? Double) ?? 1
         if alpha <= 0.01 { continue }
         guard let id = w[kCGWindowNumber as String] as? Int,
@@ -238,7 +246,7 @@ func listWindowEntries() -> [WindowEntry] {
               let bd = w[kCGWindowBounds as String] as? [String: Any] else { continue }
         let rect = CGRect(
             x: num(bd["X"]), y: num(bd["Y"]), width: num(bd["Width"]), height: num(bd["Height"]))
-        if rect.width < 24 || rect.height < 24 { continue }
+        if !isScreenSurface(layer: layer, size: rect.size) { continue }
         out.append(WindowEntry(
             id: id, pid: pid_t(pid), owner: (w[kCGWindowOwnerName as String] as? String) ?? "",
             title: (w[kCGWindowName as String] as? String) ?? "", bounds: rect, layer: layer, z: z))
@@ -326,7 +334,7 @@ func focusedWindowId(pid: pid_t) -> Int? {
     return nil
 }
 
-func windowsReply() -> Json {
+func windowsReply(surfaces: Bool = false) -> Json {
     let scale = mainScale()
     let front = frontmostPid()
     var frontId: Int?
@@ -334,7 +342,7 @@ func windowsReply() -> Json {
     let me = ProcessInfo.processInfo.processIdentifier
     var list: [Json] = []
     var firstOfFront: Int?
-    let entries = listWindowEntries().filter { $0.pid != me }
+    let entries = listWindowEntries(surfaces: surfaces).filter { $0.pid != me }
     for e in entries where e.pid == front && firstOfFront == nil { firstOfFront = e.id }
     let focusedId = frontId ?? firstOfFront
     for e in entries {
@@ -8384,7 +8392,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "locate_app_icon": return try locateAppIconReply(req)
     case "press_app_icon": return try pressAppIconReply(req)
     case "permissions": return permissionsReply(prompt: (req["prompt"] as? Bool) == true)
-    case "windows": return windowsReply()
+    case "windows": return windowsReply(surfaces: (req["surfaces"] as? Bool) == true)
     case "displays": return displaysReply()
     case "presence": return presenceReply()
     case "answer_card": return answerCardReply(req)

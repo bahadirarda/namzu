@@ -13,6 +13,7 @@ import {
 } from './control-bar-turns.js'
 import { REQUEST_LIMIT } from './control-task-queue.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
+import { type ScreenHidden, gateScreen, watchDenied } from './screen-denied-gate.js'
 import { SCREEN_MAX_FPS } from './screen-video-detail.js'
 import {
 	type CaptureEnvironment,
@@ -38,6 +39,8 @@ interface VoiceCallbacks {
 	onLevel?(height: number): void
 	onTranscript(text: string, dictation?: number): void
 	onRepeat?(): void
+	/** Why nothing of the shared screen goes out, or that it does again. */
+	onScreenHidden?(hidden: ScreenHidden): void
 	onScreenShare?(active: boolean): void
 	/** The microphone in use delivers nothing for a moment, or does again. */
 	onMicrophone?(away: boolean): void
@@ -47,6 +50,8 @@ interface VoiceCallbacks {
 }
 
 interface CaptureRun {
+	/** Stops asking whether a share without a Denied apps list has one now. */
+	unwatch?: () => void
 	/** A selected stream is ours to release until ownership passes to PlanVoicePeer. */
 	selecting?: MediaStream
 	continuous: boolean
@@ -358,6 +363,8 @@ export class ControlBarVoiceController {
 		for (const track of run.selecting?.getTracks() ?? []) track.stop()
 		run.selecting = undefined
 		clearTimeout(run.retry)
+		run.unwatch?.()
+		this.callbacks.onScreenHidden?.(undefined)
 		run.peer?.close()
 		// A screen session's sources outlive its connections, so they are stopped here.
 		for (const stream of [run.screen, run.microphone])
@@ -1110,6 +1117,43 @@ export class ControlBarVoiceController {
 		this.listen(run)
 	}
 
+	private hidden(run: CaptureRun, hidden: ScreenHidden) {
+		if (this.current === run) this.callbacks.onScreenHidden?.(hidden)
+	}
+
+	private gate(run: CaptureRun, screen: MediaStream): MediaStream {
+		const check = this.api.screenDenied
+		if (!check) return screen
+		return gateScreen(screen, check, (hidden) => this.hidden(run, hidden))
+	}
+
+	/** The captured screen as it may be sent. Without a Denied apps list it is the capture itself. */
+	private async withoutDenied(run: CaptureRun, screen: MediaStream): Promise<MediaStream> {
+		const check = this.api.screenDenied
+		if (!check) return screen
+		const answer = await check().catch(() => ({ listed: true }))
+		if (this.current !== run) return screen
+		if (answer.listed) {
+			const gated = this.gate(run, screen)
+			run.selecting = gated
+			return gated
+		}
+		// A list made during the share applies to it: a new connection takes the gated picture.
+		run.unwatch = watchDenied(check, () => {
+			if (this.current !== run) return true
+			if (!run.established && !run.attempts) return false
+			try {
+				run.screen = this.gate(run, screen)
+			} catch (error) {
+				this.fail(run, failureMessage(error, messages.screenUnavailable))
+				return true
+			}
+			if (run.peer && !run.waiting) this.lose(run)
+			return true
+		})
+		return screen
+	}
+
 	private async start(
 		plan: boolean,
 		language: string | undefined,
@@ -1178,6 +1222,10 @@ export class ControlBarVoiceController {
 						return
 					}
 				}
+				if (screen && this.api.screenDenied) {
+					screen = await this.withoutDenied(run, screen)
+					if (this.current !== run) return
+				}
 				run.screen = screen
 				return await this.connectPeer(run, signal)
 			}
@@ -1233,6 +1281,7 @@ export class ControlBarVoiceController {
 export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCallbacks) {
 	const [phase, setPhase] = useState<ControlBarVoicePhase>('off')
 	const [sharingScreen, setSharingScreen] = useState(false)
+	const [hidden, setHidden] = useState<ScreenHidden>()
 	const latest = useRef(callbacks)
 	latest.current = callbacks
 	const voice = useMemo(
@@ -1259,6 +1308,7 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 				onLevel: (height) => latest.current.onLevel?.(height),
 				onPhase: setPhase,
 				onScreenShare: setSharingScreen,
+				onScreenHidden: setHidden,
 				onTranscript: (text, dictation) => latest.current.onTranscript(text, dictation),
 				onRepeat: () => latest.current.onRepeat?.(),
 				onError: (message, setup) => latest.current.onError(message, setup),
@@ -1287,6 +1337,7 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 		cueLeft: voice.cueLeft,
 	}
 	return {
+		...(hidden ? { hidden } : {}),
 		phase,
 		sharingScreen,
 		toggle: voice.toggle,

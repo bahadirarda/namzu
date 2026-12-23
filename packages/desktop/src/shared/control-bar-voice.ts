@@ -366,11 +366,23 @@ export const SCREEN_VOICE_HEALTH_STAGES = [
 ] as const
 export type ScreenVoiceHealthStage = (typeof SCREEN_VOICE_HEALTH_STAGES)[number]
 
+/** Whether the shared screen may be sent, for the Denied apps list. */
+export interface ScreenDenied {
+	/** The list names at least one application. */
+	readonly listed: boolean
+	/** An application on it that has a window on the shared display. */
+	readonly app?: string
+	/** The list or the windows cannot be read: nothing may be sent. */
+	readonly unknown?: true
+}
+
 /** The bar can dictate on demand or listen until muted. It has no access to conversations or voice settings. */
 export interface ControlBarVoiceApi {
 	screenAccess?(): Promise<{ appName: string; granted: boolean }>
 	screenAccessAction?(action: 'settings' | 'reveal' | 'drag'): Promise<void>
 	screenVoicePrepare?(): Promise<void>
+	/** Read now: the windows are looked at after this is asked. */
+	screenDenied?(): Promise<ScreenDenied>
 	screenVoiceStart?(offer: string): Promise<string>
 	screenVoiceReady?(): Promise<boolean>
 	/** The connection of the live screen session was lost and a new one is to take over. False when
@@ -434,6 +446,7 @@ export const BAR_VOICE_MESSAGES = {
 		'The voice service started a separate task. Listening stopped to avoid running it twice.',
 	consent: 'Set up voice input and allow microphone access in Settings → Desktop.',
 	setup: 'Download voice input in Settings → Desktop to use the microphone.',
+	deniedChanged: 'Your Denied apps list changed. Ask again.',
 	focus: 'Focus the control bar before speaking.',
 	busy: 'A voice request is already in progress.',
 	ended: 'Voice input has stopped. Try again.',

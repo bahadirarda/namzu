@@ -9,6 +9,7 @@ import type {
 	DisplayInfo,
 	Point,
 	Rect,
+	ScreenArea,
 	ScreenshotResult,
 } from '@namzu/sdk'
 import { type A11yDisplay, A11yError } from '../a11y/interface.js'
@@ -247,6 +248,14 @@ export class NativeWin32Adapter implements Adapter {
 			},
 			rect,
 		)
+	}
+
+	/** Read for pictures only: this adapter offers no window actions. */
+	async listScreenAreas(): Promise<readonly ScreenArea[]> {
+		const reply = await this.process.request({ op: 'windows', includeOwned: true }, REQUEST_MS)
+		return reply.windows
+			.filter((window) => !window.minimized)
+			.map((window) => ({ app: window.processName, bounds: window.bounds }))
 	}
 
 	private async absolute(p: Point): Promise<Point> {

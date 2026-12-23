@@ -10,6 +10,7 @@ import type {
 	DisplayInfo,
 	FocusWindowResult,
 	Point,
+	ScreenArea,
 	ScreenshotResult,
 	UiActResult,
 	UiElementAction,
@@ -511,6 +512,10 @@ export class DarwinAdapter implements Adapter {
 
 	async listWindows(): Promise<readonly WindowInfo[]> {
 		return this.requireAx().listWindows()
+	}
+
+	async listScreenAreas(): Promise<readonly ScreenArea[]> {
+		return this.requireAx().listScreenAreas()
 	}
 
 	async focusWindow(id: string): Promise<FocusWindowResult> {

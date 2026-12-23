@@ -81,6 +81,7 @@ export type {
 } from './presence/index.js'
 export { A11Y_ENV, A11yError } from './a11y/index.js'
 export {
+	createMacScreenAreaReader,
 	DRAFT_CHECKS,
 	DRAFT_OWNER_MISMATCH,
 	DRAFT_PRESS_UNCONFIRMED,
@@ -91,6 +92,7 @@ export {
 	readMacDraftBoundary,
 	readMacHelperPermissions,
 	readMacSystemShortcuts,
+	type MacA11yFactoryOptions,
 	type MacShortcut,
 } from './a11y/macos.js'
 export type {

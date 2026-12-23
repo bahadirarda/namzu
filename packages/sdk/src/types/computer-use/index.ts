@@ -160,6 +160,14 @@ export interface Rect {
 	readonly height: number
 }
 
+/** A part of the screen that one application's window takes up now. */
+export interface ScreenArea {
+	/** Application or process name, as {@link WindowInfo.app}. */
+	readonly app: string
+	/** Virtual-desktop physical pixels, as {@link WindowInfo.bounds}. */
+	readonly bounds: Rect
+}
+
 /** One top-level window, as {@link ComputerUseHost.listWindows} reports it. */
 export interface WindowInfo {
 	/** Opaque and host-defined (an HWND in hex, a CGWindowID, an X11 window id); valid for {@link ComputerUseHost.focusWindow}. */
@@ -487,7 +495,14 @@ export type ScrollDirection = 'up' | 'down' | 'left' | 'right'
 // ---------------------------------------------------------------------------
 
 export type ComputerUseAction =
-	| { readonly type: 'screenshot' }
+	| {
+			readonly type: 'screenshot'
+			/**
+			 * `false`: the screen shows an application the person put off limits, so a host that keeps
+			 * a record of what it did keeps no picture of this capture.
+			 */
+			readonly record?: false
+	  }
 	| { readonly type: 'cursor_position' }
 	| { readonly type: 'mouse_move'; readonly to: Point }
 	| {
@@ -678,6 +693,13 @@ export interface ComputerUseHost {
 	 * {@link ComputerUseCapabilities.regionCapture} is set.
 	 */
 	captureRegion?(rect: Rect, signal?: AbortSignal): Promise<ScreenshotResult>
+	/**
+	 * Every area of the screen a window takes up now, so that the applications the person put off
+	 * limits can be left out of pictures: dialogs, menus and floating panels too, covered windows
+	 * included, minimised ones not. A host without it is asked {@link ComputerUseHost.listWindows}.
+	 * Rejects where the places of windows cannot be read.
+	 */
+	listScreenAreas?(signal?: AbortSignal): Promise<readonly ScreenArea[]>
 	/**
 	 * The accessibility tree of one window, or of the focused window when
 	 * `windowId` is omitted. With `options.root` only that element's subtree is

@@ -6,10 +6,13 @@ import {
 import { SCREEN_CAPTURE, constrainScreenCapture, failureMessage } from './control-bar-voice.js'
 import { REQUEST_LIMIT } from './control-task-queue.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
+import { type ScreenHidden, gateScreen, watchDenied } from './screen-denied-gate.js'
 
 type QuestionPhase = 'starting' | 'sharing' | undefined
 interface Callbacks {
 	enabled: boolean
+	/** Why nothing of the shared screen goes out, or that it does again. */
+	onHidden?(hidden: ScreenHidden): void
 	onPhase(phase: QuestionPhase): void
 	onAnswer(question: string): void
 	onError(message: string): void
@@ -21,6 +24,7 @@ interface Question {
 	peer?: PlanVoicePeer
 	unsubscribe?: () => void
 	unsubscribeInspect?: () => void
+	unwatch?: () => void
 }
 
 const retry = 'Couldn’t answer from your screen. Try again.'
@@ -44,6 +48,8 @@ export class ScreenQuestionController {
 		clearTimeout(run.timer)
 		run.unsubscribe?.()
 		run.unsubscribeInspect?.()
+		run.unwatch?.()
+		this.callbacks.onHidden?.(undefined)
 		run.peer?.close()
 		for (const track of run.selecting?.getTracks() ?? []) track.stop()
 		if (cancelHost) void this.api.voiceCancel().catch(() => {})
@@ -105,8 +111,22 @@ export class ScreenQuestionController {
 			run.selecting = screen
 			await constrainScreenCapture(screen)
 			if (!this.active(run)) return
+			let shared = screen
+			const check = this.api.screenDenied
+			if (check) {
+				const { listed } = await check().catch(() => ({ listed: true }))
+				if (!this.active(run)) return
+				if (listed) {
+					shared = gateScreen(screen, check, (hidden) => this.callbacks.onHidden?.(hidden))
+					run.selecting = shared
+				} else
+					run.unwatch = watchDenied(check, () => {
+						this.finish(run, true, messages.deniedChanged)
+						return true
+					})
+			}
 			run.peer = new PlanVoicePeer({
-				screen,
+				screen: shared,
 				screenOnly: true,
 				signal: (sdp) => {
 					if (!this.active(run)) throw new DOMException('Cancelled', 'AbortError')
@@ -140,8 +160,12 @@ export class ScreenQuestionController {
 	}
 }
 
-export function useScreenQuestion(api: ControlBarVoiceApi, callbacks: Omit<Callbacks, 'onPhase'>) {
+export function useScreenQuestion(
+	api: ControlBarVoiceApi,
+	callbacks: Omit<Callbacks, 'onPhase' | 'onHidden'>,
+) {
 	const [phase, setPhase] = useState<QuestionPhase>()
+	const [hidden, setHidden] = useState<ScreenHidden>()
 	const latest = useRef(callbacks)
 	latest.current = callbacks
 	const controller = useMemo(
@@ -151,6 +175,7 @@ export function useScreenQuestion(api: ControlBarVoiceApi, callbacks: Omit<Callb
 					return latest.current.enabled
 				},
 				onPhase: setPhase,
+				onHidden: setHidden,
 				onAnswer: (question) => latest.current.onAnswer(question),
 				onError: (message) => latest.current.onError(message),
 			}),
@@ -160,5 +185,5 @@ export function useScreenQuestion(api: ControlBarVoiceApi, callbacks: Omit<Callb
 		if (!callbacks.enabled) controller.cancel()
 		return controller.cancel
 	}, [controller, callbacks.enabled])
-	return { phase, ask: controller.ask, cancel: controller.cancel }
+	return { ...(hidden ? { hidden } : {}), phase, ask: controller.ask, cancel: controller.cancel }
 }

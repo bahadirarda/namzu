@@ -278,6 +278,7 @@ export {
 	STANDARD_SCREENSHOT_LIMITS,
 	computerUseUnavailableReason,
 	createComputerUseTool,
+	deniedScreenAreas,
 	liveEditorMayHoldTerminal,
 	liveKeyAllowed,
 	liveShortcutAllowed,

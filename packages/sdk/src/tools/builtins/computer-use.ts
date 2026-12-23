@@ -16,6 +16,7 @@ import type {
 	MouseButton,
 	Point,
 	Rect,
+	ScreenArea,
 	ScreenshotResult,
 	UiActResult,
 	UiElement,
@@ -51,6 +52,7 @@ import {
 	STANDARD_SCREENSHOT_LIMITS,
 	type ScreenshotFormat,
 	type ScreenshotLimits,
+	blackOutPng,
 	compareThumbnails,
 	cropAndFitPng,
 	fitPng,
@@ -470,6 +472,22 @@ function deniedAppKey(app: string): string {
 		.toLowerCase()
 		.replace(/\.exe$/, '')
 }
+
+/**
+ * The areas among `areas` that belong to an application on the denied list, by the same name rule
+ * the tool refuses input with. Whatever shows the screen to a model leaves these out of it.
+ */
+export function deniedScreenAreas(
+	areas: readonly ScreenArea[],
+	deniedApps: readonly string[],
+): ScreenArea[] {
+	const denied = new Set(deniedApps.map(deniedAppKey).filter(Boolean))
+	return areas.filter((area) => denied.has(deniedAppKey(area.app)))
+}
+
+/** Said with a picture of the display that has an application on the denied list painted out. */
+const HIDDEN_AREAS_NOTE =
+	'Black areas hide windows of applications the person put off limits; there is nothing to read or click there.'
 
 /** What {@link ComputerUseToolOptions.onObservation} is told. */
 export interface ComputerUseObservation {
@@ -2629,6 +2647,79 @@ export function createComputerUseTool(
 			)
 		}
 	}
+	/**
+	 * Where the windows of denied applications are now. A picture is taken only where that can be
+	 * read: otherwise it could show what the person put off limits.
+	 */
+	const deniedAreas = async (): Promise<Rect[]> => {
+		const denied = [...deniedKeys()]
+		if (denied.length === 0) return []
+		try {
+			let areas: readonly ScreenArea[]
+			if (host.listScreenAreas) areas = await host.listScreenAreas(callSignal)
+			else if (host.listWindows)
+				areas = (await host.listWindows(callSignal)).filter((window) => !window.minimized)
+			else throw new Error('this computer does not list windows')
+			return deniedScreenAreas(areas, denied).map((area) => area.bounds)
+		} catch (error) {
+			if (callSignal?.aborted) throw error
+			const instead = windowCaptureAvailable(host, caps)
+				? ' Take a picture of one window instead (screenshot with window_id), or tell the person;'
+				: ' Tell the person;'
+			throw new StepFailure(
+				`Some applications are off limits and computer_use cannot read where their windows are (${errorText(error)}), so no picture of the screen was taken.${instead} they can change the list.`,
+			)
+		}
+	}
+
+	/**
+	 * A picture with the denied applications painted out. `area` is what it shows, in virtual-desktop
+	 * physical pixels, and `areas` is read before and after the capture, so that a window that
+	 * appears or moves meanwhile is covered in both places.
+	 */
+	const coverDenied = async (
+		picture: ScreenshotResult,
+		area: Rect,
+		before: readonly Rect[],
+	): Promise<{ shot: ScreenshotResult; hidden: boolean }> => {
+		const all = [...before, ...(await deniedAreas())]
+		if (all.length === 0) return { shot: picture, hidden: false }
+		const size = pngSize(picture.data)
+		const sx = size.width / area.width
+		const sy = size.height / area.height
+		const local = all
+			.map((rect) => ({
+				x: (rect.x - area.x) * sx,
+				y: (rect.y - area.y) * sy,
+				width: rect.width * sx,
+				height: rect.height * sy,
+			}))
+			.filter(
+				(rect) =>
+					rect.x < size.width &&
+					rect.y < size.height &&
+					rect.x + rect.width > 0 &&
+					rect.y + rect.height > 0,
+			)
+		if (local.length === 0) return { shot: picture, hidden: false }
+		return { shot: { ...picture, data: await blackOutPng(picture.data, local) }, hidden: true }
+	}
+
+	/** The one way a picture of the display is taken: what is off limits is not in it. */
+	const displayPicture = async (): Promise<{ shot: ScreenshotResult; hidden: boolean }> => {
+		const before = await deniedAreas()
+		const result = await host.execute(
+			{ type: 'screenshot', ...(before.length > 0 ? { record: false as const } : {}) },
+			callSignal,
+		)
+		if (result.type !== 'screenshot')
+			throw new Error(`computer_use: the host answered a screenshot with "${result.type}"`)
+		const shot = result.result
+		if (deniedKeys().size === 0) return { shot, hidden: false }
+		const display = shot.display ?? { x: 0, y: 0, ...pngSize(shot.data) }
+		return coverDenied(shot, display, before)
+	}
+
 	/** Capture the display or one explicitly named window, fit it, and number it. */
 	const capture = async (
 		windowId?: string,
@@ -2708,16 +2799,13 @@ export function createComputerUseTool(
 				'this host requires window_id for screenshots; no display screenshot was taken',
 			)
 		sampledWindowId = undefined
-		const result = await host.execute({ type: 'screenshot' }, callSignal)
+		const { shot, hidden } = await displayPicture()
 		usageCounts.displayScreenshots++
-		if (result.type !== 'screenshot')
-			throw new Error(`computer_use: the host answered a screenshot with "${result.type}"`)
-		const shot = result.result
 		const image = await measure('capture_encode', () =>
 			fitPng(shot.data, settings.limits(), settings.screenshotFormat()),
 		)
 		const display = shot.display ?? assumedDisplay(image.sourceWidth, image.sourceHeight)
-		const frame = frames.record(image, display)
+		const frame = frames.record(image, display, hidden)
 		noteDigest(frame, image)
 		return { frame, image }
 	}
@@ -2939,8 +3027,7 @@ export function createComputerUseTool(
 			rechecked = { frame, captureId: shot.captureId }
 			data = shot.data
 		} else if (hostActionAvailable(caps, 'screenshot')) {
-			const result = await readForCheck(() => host.execute({ type: 'screenshot' }, callSignal))
-			if (result.type === 'screenshot') data = result.result.data
+			data = (await readForCheck(displayPicture)).shot.data
 		}
 		return data
 			? {
@@ -4143,9 +4230,10 @@ export function createComputerUseTool(
 							: ''
 					}`
 				: ''
+		const hidden = frame.hiddenAreas ? ` ${HIDDEN_AREAS_NOTE}` : ''
 		return scaled
-			? `Screenshot ${frame.id}: ${frame.imageWidth}x${frame.imageHeight} pixels, showing the ${display.width}x${display.height} display. Send coordinates in this image's pixels (x 0–${frame.imageWidth - 1}, y 0–${frame.imageHeight - 1}); the tool maps them onto the display.${shrunkNote}`
-			: `Screenshot ${frame.id}: ${frame.imageWidth}x${frame.imageHeight} pixels, the display at full size. Send coordinates in this image's pixels (x 0–${frame.imageWidth - 1}, y 0–${frame.imageHeight - 1}).`
+			? `Screenshot ${frame.id}: ${frame.imageWidth}x${frame.imageHeight} pixels, showing the ${display.width}x${display.height} display. Send coordinates in this image's pixels (x 0–${frame.imageWidth - 1}, y 0–${frame.imageHeight - 1}); the tool maps them onto the display.${shrunkNote}${hidden}`
+			: `Screenshot ${frame.id}: ${frame.imageWidth}x${frame.imageHeight} pixels, the display at full size. Send coordinates in this image's pixels (x 0–${frame.imageWidth - 1}, y 0–${frame.imageHeight - 1}).${hidden}`
 	}
 
 	const frameData = (frame: ScreenshotFrame) => ({
@@ -4293,6 +4381,7 @@ export function createComputerUseTool(
 			)
 		const rect = toDisplayRect(frame, onImage) as Rect
 		let fitted: FittedImage
+		let hidden = false
 		if (frame.window) {
 			if (!frame.window.data)
 				throw new StepFailure(`window screenshot ${frame.id} is stale; capture the window again`)
@@ -4303,15 +4392,25 @@ export function createComputerUseTool(
 				settings.screenshotFormat(),
 			)
 		} else if (caps.regionCapture === true && typeof host.captureRegion === 'function') {
-			const piece = await host.captureRegion(rect, callSignal)
+			const before = await deniedAreas()
+			const taken = await host.captureRegion(rect, callSignal)
+			const covered =
+				deniedKeys().size === 0
+					? { shot: taken, hidden: false }
+					: await coverDenied(
+							taken,
+							{ ...rect, x: frame.display.x + rect.x, y: frame.display.y + rect.y },
+							before,
+						)
+			hidden = covered.hidden
+			const piece = covered.shot
 			fitted = await measure('capture_encode', () =>
 				fitPng(piece.data, settings.limits(), settings.screenshotFormat()),
 			)
 		} else {
-			const result = await host.execute({ type: 'screenshot' }, callSignal)
-			if (result.type !== 'screenshot')
-				throw new Error(`computer_use: the host answered a screenshot with "${result.type}"`)
-			const full: ScreenshotResult = result.result
+			const taken = await displayPicture()
+			hidden = taken.hidden
+			const full = taken.shot
 			const size = pngSize(full.data)
 			const display = full.display ?? assumedDisplay(size.width, size.height)
 			if (display.width !== frame.display.width || display.height !== frame.display.height)
@@ -4336,7 +4435,7 @@ export function createComputerUseTool(
 			)
 		}
 		const detail = fitted.width / onImage.width
-		const text = `Zoom of ${onImage.width}x${onImage.height} at ${pointLabel(onImage)} in ${frame.id}, shown at ${fitted.width}x${fitted.height} (${detail.toFixed(1)}x the detail of ${frame.id}). Coordinates for actions still refer to ${frame.id} (${frame.imageWidth}x${frame.imageHeight}), not to this image.`
+		const text = `Zoom of ${onImage.width}x${onImage.height} at ${pointLabel(onImage)} in ${frame.id}, shown at ${fitted.width}x${fitted.height} (${detail.toFixed(1)}x the detail of ${frame.id}). Coordinates for actions still refer to ${frame.id} (${frame.imageWidth}x${frame.imageHeight}), not to this image.${hidden ? ` ${HIDDEN_AREAS_NOTE}` : ''}`
 		return {
 			success: true,
 			output: `Zoomed into ${onImage.width}x${onImage.height} at ${pointLabel(onImage)} of ${frame.id} (shown at ${fitted.width}x${fitted.height}).`,

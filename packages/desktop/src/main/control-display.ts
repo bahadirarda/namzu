@@ -51,6 +51,20 @@ export class ControlDisplay {
 		return this.selection?.phase === 'selected'
 	}
 
+	/** Whether a rectangle in the Mac helper's units lies on the shared display. Unknown: it does. */
+	shows(area: { x: number; y: number; width: number; height: number }): boolean {
+		const display = screen.getAllDisplays().find((one) => one.id === this.id)
+		const scale = screen.getPrimaryDisplay().scaleFactor
+		if (!display || !(scale > 0)) return true
+		const { x, y, width, height } = display.bounds
+		return (
+			area.x < (x + width) * scale &&
+			area.x + area.width > x * scale &&
+			area.y < (y + height) * scale &&
+			area.y + area.height > y * scale
+		)
+	}
+
 	/** A point in video pixels is useful only for an uncropped picture of the selected display. */
 	pictureSize(raw: unknown) {
 		if (

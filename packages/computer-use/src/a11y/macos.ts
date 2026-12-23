@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { readFile, unlink } from 'node:fs/promises'
 import { posix, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import type { ScreenArea } from '@namzu/sdk'
 import { keyEventOf } from '../adapters/darwin.js'
 import type {
 	LiveButton,
@@ -698,6 +699,18 @@ export class MacA11yHost extends WindowsA11yHost {
 			...(typeof reply.expected === 'string' ? { expected: reply.expected } : {}),
 			...(typeof reply.verified === 'boolean' ? { verified: reply.verified } : {}),
 		}
+	}
+
+	/**
+	 * Every area a window takes up now, menus and floating panels included: what has to be left out
+	 * of a picture when its application is off limits. An installed helper older than this answers
+	 * with the ordinary window list.
+	 */
+	async listScreenAreas(signal?: AbortSignal): Promise<readonly ScreenArea[]> {
+		const windows = await this.listWindows({ includeOwned: true, surfaces: true }, signal)
+		return windows
+			.filter((window) => !window.minimized)
+			.map((window) => ({ app: window.processName, bounds: window.bounds }))
 	}
 
 	/**
@@ -2329,6 +2342,25 @@ export function createMacA11yHost(options: MacA11yFactoryOptions = {}): MacA11yH
 				}
 			}
 		},
+	}
+}
+
+/**
+ * Where the windows are, read by the Mac helper, for a shared screen that has to leave
+ * applications out. Undefined where there is no helper. Nothing is built or started until the
+ * first read; `close` lets the helper go.
+ */
+export function createMacScreenAreaReader(options: MacA11yFactoryOptions = {}):
+	| {
+			read(signal?: AbortSignal): Promise<readonly ScreenArea[]>
+			close(): Promise<void>
+	  }
+	| undefined {
+	const handle = createMacA11yHost(options)
+	if (!handle) return undefined
+	return {
+		read: (signal) => handle.host.listScreenAreas(signal),
+		close: () => handle.host.close(),
 	}
 }
 

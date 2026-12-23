@@ -6,6 +6,7 @@ import type {
 	ActionDelivery,
 	FocusWindowResult,
 	Rect,
+	ScreenArea,
 	UiActFailureCode,
 	UiActResult,
 	UiElement,
@@ -565,6 +566,11 @@ export class MacAxSurface {
 		const windows = (await this.host.listWindows({ includeOwned: true })).map(windowInfo)
 		for (const w of windows) this.apps.set(w.id, w.app)
 		return windows
+	}
+
+	/** Every window on screen, whatever its layer. */
+	async listScreenAreas(): Promise<readonly ScreenArea[]> {
+		return this.host.listScreenAreas()
 	}
 
 	async focusWindow(id: string | number): Promise<FocusWindowResult> {

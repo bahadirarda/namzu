@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createMacScreenAreaReader } from '@namzu/computer-use'
 import { panelActionWarning } from '@namzu/sdk'
 import {
 	BrowserWindow,
@@ -38,6 +39,7 @@ import { ControlInk, type ControlMark } from './control-ink.js'
 import { readControlNotch } from './control-notch.js'
 import { ControlPointer } from './control-pointer.js'
 import { ControlScreenAccess } from './control-screen-access.js'
+import { ControlScreenDenied, deniedAppsIn } from './control-screen-denied.js'
 import {
 	ControlSession,
 	type UnverifiedVoiceCause,
@@ -196,6 +198,7 @@ interface ControlOptions {
 		| 'takeLivePerson'
 		| 'computerLiveStop'
 		| 'computerLiveEnd'
+		| 'configSettings'
 	>
 	pill: WorkingPill
 	helper?: MacHelperSetup
@@ -390,6 +393,7 @@ interface Panel {
 	session: ControlSession
 	voice: ControlBarVoice
 	display?: ControlDisplay
+	screenDenied?: ControlScreenDenied
 	screenAccess?: ControlScreenAccess
 	shared?: ScreenVoice
 	/** Reads the keyboard's Escape count while a live voice session on the screen runs. */
@@ -650,6 +654,14 @@ export class ControlBar {
 			)
 				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.ended)
 			return p.screenAccess.act(action, (item) => p.window.webContents.startDrag(item))
+		})
+		// Asked for every frame while there is a list, so it is left out of `call`, which also
+		// reviews whether work is running.
+		ipcMain.handle('control-bar:screen-denied', async (event) => {
+			const denied = this.authorized(event)?.screenDenied
+			return denied
+				? { value: await denied.check() }
+				: { problem: 'Control panel is not available.' }
 		})
 		call('screen-voice-prepare', (p) => {
 			const prepare = () => {
@@ -2699,6 +2711,11 @@ export class ControlBar {
 					!task.state.approval,
 			)
 			partition.setDisplayMediaRequestHandler(panel.display.handle, { useSystemPicker: false })
+			panel.screenDenied = new ControlScreenDenied({
+				deniedApps: async () => deniedAppsIn(await this.options.operator.configSettings(projectId)),
+				reader: () => createMacScreenAreaReader(),
+				shared: (bounds) => panel.display?.shows(bounds) ?? true,
+			})
 		}
 		const allowDisplay = (
 			wc: unknown,
@@ -2831,6 +2848,7 @@ export class ControlBar {
 		if (!p) return
 		this.clearPresentation(p)
 		this.cancelVoice(p)
+		p.screenDenied?.close()
 		p.session.close()
 		if (!p.window.isDestroyed()) p.window.destroy()
 		this.noteRun()

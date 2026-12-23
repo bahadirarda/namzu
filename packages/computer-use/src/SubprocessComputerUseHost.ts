@@ -9,6 +9,7 @@ import type {
 	DisplayGeometry,
 	FocusWindowResult,
 	Rect,
+	ScreenArea,
 	ScreenshotResult,
 	UiActResult,
 	UiElementAction,
@@ -643,7 +644,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				this.trailRecorder?.screen(
 					action,
 					failed ? undefined : result,
-					result?.type === 'screenshot' ? result.result.data : undefined,
+					// The record keeps no picture that shows an application the person put off limits.
+					result?.type === 'screenshot' &&
+						!(action.type === 'screenshot' && action.record === false)
+						? result.result.data
+						: undefined,
 				),
 			() => this.executeUntrailed(adapter, action, read, signal),
 		)
@@ -729,6 +734,24 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			return timeStage('list_windows', () =>
 				(adapter.listWindows as NonNullable<Adapter['listWindows']>)(),
 			)
+		})
+	}
+
+	/** Where every window is now, so that applications can be left out of a picture. */
+	async listScreenAreas(signal?: AbortSignal): Promise<readonly ScreenArea[]> {
+		const adapter = this.requireAdapter()
+		const windows = adapter.listWindows?.bind(adapter)
+		const read =
+			adapter.listScreenAreas?.bind(adapter) ??
+			(windows &&
+				(async () =>
+					(await windows())
+						.filter((window) => !window.minimized)
+						.map(({ app, bounds }) => ({ app, bounds }))))
+		if (!read) throw unsupported('listScreenAreas', this._capabilities.displayServer)
+		return this.scoped(signal, async () => {
+			await this.refuseWhenLocked()
+			return timeStage('list_windows', read)
 		})
 	}
 

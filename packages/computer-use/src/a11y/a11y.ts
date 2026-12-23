@@ -184,12 +184,16 @@ export class WindowsA11yHost implements AccessibilityBackend {
 	}
 
 	async listWindows(
-		options: { readonly includeOwned?: boolean } = {},
+		/** `surfaces`, which the Mac helper alone answers: every layer, not only the windows one works in. */
+		options: { readonly includeOwned?: boolean; readonly surfaces?: boolean } = {},
 		signal?: AbortSignal,
 	): Promise<readonly A11yWindow[]> {
 		const reply = await this.request(
 			'windows',
-			options.includeOwned ? { includeOwned: true } : {},
+			{
+				...(options.includeOwned ? { includeOwned: true } : {}),
+				...(options.surfaces ? { surfaces: true } : {}),
+			},
 			DEFAULT_REQUEST_MS,
 			signal,
 		)
