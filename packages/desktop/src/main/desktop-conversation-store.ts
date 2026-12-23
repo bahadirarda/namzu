@@ -734,8 +734,8 @@ function together(
 	}
 }
 /**
- * Which projects the metadata file holds when not all fit: those with attached files, then those
- * with unsent words, pins or a Pal, then those with no chat (the person's folders), then the most
+ * Which projects the metadata file holds when not all fit: those with attached files (an older
+ * Namzu refuses the whole file when one has no owner in it), then those with unsent words, pins or a Pal, then those with no chat (the person's folders), then the most
  * recently used.
  */
 function mainProjects(snapshot: DesktopConversationSnapshot): ReadonlySet<string> {
@@ -754,10 +754,16 @@ function mainProjects(snapshot: DesktopConversationSnapshot): ReadonlySet<string
 			owners.has(view.id) ? 3 : draft || view.pinned || view.palId ? 2 : 0,
 			view.updatedAt,
 		)
-	for (const item of snapshot.archivedDrafts ?? []) mark(item.projectId, 2)
+	for (const item of snapshot.archivedDrafts ?? [])
+		mark(item.projectId, owners.has(item.sessionId) ? 3 : 2)
 	for (const item of snapshot.projectDrafts) {
 		const owner = projectDraftOwner(item.ownerId)
-		if (owner && item.draft) mark(owner.projectId, owners.has(item.ownerId) ? 3 : 2)
+		if (owner && item.draft) mark(owner.projectId, 2)
+	}
+	// A message box holding only a file may have no draft entry at all.
+	for (const ownerId of owners) {
+		const owner = projectDraftOwner(ownerId)
+		if (owner) mark(owner.projectId, 3)
 	}
 	const ordered = snapshot.projects
 		.map(({ id }) => ({ id, ...(rank.get(id) ?? { score: 1, updatedAt: '' }) }))
@@ -936,11 +942,13 @@ export class DesktopConversationStore {
 		const path = join(this.directory, METADATA_FILE)
 		let bytes: Buffer | undefined
 		let value: Record<string, unknown> | undefined
+		/** The metadata file is there and the system would not open it: it stays as it is. */
+		let held = false
 		try {
 			bytes = readBytes(path)
 			value = object(JSON.parse(bytes.toString('utf8')))
 		} catch (error) {
-			if (unopened(error)) return this.keepAsItIs('unreadable', nothingLost())
+			held = unopened(error)
 		}
 		let version = value?.version
 		const newer = typeof version === 'number' && version > NEWEST_VERSION
@@ -952,17 +960,17 @@ export class DesktopConversationStore {
 		)
 			value = undefined
 		// There is a file and nothing in it reads: it is moved aside before anything is written.
-		const gone = value === undefined && existsSync(path)
+		const gone = !held && value === undefined && existsSync(path)
 		if (gone) {
 			this.setAside(path)
 			if (this.frozen) return undefined
 			bytes = undefined
 		}
 		const lost = nothingLost()
-		if (gone) lost.uncounted = true
+		if (gone || held) lost.uncounted = true
 		const more = this.readMore(lost)
 		// A file that is there and cannot be opened stays as it is; what the others hold still comes back.
-		let unopenedFile = more.unopened === true
+		let unopenedFile = held || more.unopened === true
 		if (!value) {
 			if (!more.value) {
 				if (more.newer) return this.keepAsItIs('newer', lost)
@@ -1053,7 +1061,8 @@ export class DesktopConversationStore {
 			value = object(JSON.parse(bytes.toString('utf8')))
 		} catch (error) {
 			if (missing(error)) return { newer: false }
-			if (unopened(error)) {
+			// Not read at all, over the size limit included: no copy can be kept, so it is not replaced.
+			if (!bytes) {
 				lost.uncounted = true
 				return { newer: false, unopened: true }
 			}
