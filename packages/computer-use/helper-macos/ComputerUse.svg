@@ -1,74 +1,75 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
-     width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Namzu Computer Use">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Namzu Computer Use">
   <defs>
-    <path id="tile" d="M397 100 H627 C728 100 792 109 845 154 C905 205 924 268 924 397 V627 C924 756 905 819 845 870 C792 915 728 924 627 924 H397 C296 924 232 915 179 870 C119 819 100 756 100 627 V397 C100 268 119 205 179 154 C232 109 296 100 397 100Z"/>
-    <clipPath id="mask"><use xlink:href="#tile"/></clipPath>
-    <linearGradient id="sea" x2=".38" y2="1">
-      <stop stop-color="#cbfff1"/>
-      <stop offset=".26" stop-color="#72f8d1"/>
-      <stop offset=".63" stop-color="#20d8a3"/>
-      <stop offset="1" stop-color="#008d79"/>
+    <path id="seeTile" d="M397 100H627C728 100 792 109 845 154C905 205 924 268 924 397V627C924 756 905 819 845 870C792 915 728 924 627 924H397C296 924 232 915 179 870C119 819 100 756 100 627V397C100 268 119 205 179 154C232 109 296 100 397 100Z"/>
+    <path id="seeLens" d="M512 229C652 229 770 329 831 434Q876 512 831 590C770 695 652 795 512 795C372 795 254 695 193 590Q148 512 193 434C254 329 372 229 512 229Z"/>
+    <path id="seeCursor" d="M421 368L641 438A42 42 0 0 1 647 516Q559 559 516 647A42 42 0 0 1 438 641L368 421A42 42 0 0 1 421 368Z"/>
+    <clipPath id="seeInside"><use xlink:href="#seeLens"/></clipPath>
+    <clipPath id="seeInset"><use xlink:href="#seeTile"/></clipPath>
+    <linearGradient id="seeEdge" x2=".1" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".62" stop-color="#fcfffd"/>
+      <stop offset="1" stop-color="#f2faf7"/>
     </linearGradient>
-    <radialGradient id="spark" cx=".25" cy=".25" r=".61">
-      <stop stop-color="#e8fff0" stop-opacity=".92"/>
-      <stop offset=".58" stop-color="#72ffd1" stop-opacity=".4"/>
-      <stop offset="1" stop-color="#46eac3" stop-opacity="0"/>
+    <linearGradient id="seePorcelain" x1=".38" y1="0" x2=".6" y2="1">
+      <stop stop-color="#f2fdf4"/>
+      <stop offset=".48" stop-color="#e8f7ee"/>
+      <stop offset="1" stop-color="#d6e8e5"/>
+    </linearGradient>
+    <linearGradient id="seeGlass" x1=".41" y1="0" x2=".54" y2="1">
+      <stop stop-color="#b7ff9d"/>
+      <stop offset=".39" stop-color="#5fff5f"/>
+      <stop offset=".65" stop-color="#49e784"/>
+      <stop offset="1" stop-color="#009e78"/>
+    </linearGradient>
+    <radialGradient id="seeGlow" cx=".13" cy=".31" r=".84">
+      <stop stop-color="#ddffe6" stop-opacity=".83"/>
+      <stop offset=".47" stop-color="#b6ffb7" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#8affc4" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="light" x1=".85" y1="0" x2=".25" y2="1">
-      <stop stop-color="white" stop-opacity=".02"/>
-      <stop offset=".58" stop-color="white" stop-opacity=".22"/>
-      <stop offset="1" stop-color="#78ffd2" stop-opacity=".35"/>
+    <linearGradient id="seeContour" x1=".12" y1=".16" x2=".84" y2=".84">
+      <stop stop-color="#7fb299"/>
+      <stop offset=".35" stop-color="#9bd6b0"/>
+      <stop offset=".67" stop-color="#87d8a8"/>
+      <stop offset="1" stop-color="#50ac91"/>
     </linearGradient>
-    <radialGradient id="depth" cx=".86" cy=".87" r=".72">
-      <stop stop-color="#045566" stop-opacity=".72"/>
-      <stop offset=".7" stop-color="#058f80" stop-opacity=".08"/>
-      <stop offset="1" stop-color="#00ad97" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="aqua" cx=".19" cy="1.06" r=".74">
-      <stop stop-color="#abffbd"/>
-      <stop offset=".39" stop-color="#65ffd8" stop-opacity=".6"/>
-      <stop offset="1" stop-color="#37faea" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="rim" x2=".16" y2="1">
-      <stop stop-color="white" stop-opacity=".9"/>
-      <stop offset=".42" stop-color="#abffee" stop-opacity=".35"/>
-      <stop offset="1" stop-color="#00382e" stop-opacity=".6"/>
+    <linearGradient id="seeLight" x1=".26" y1=".02" x2=".66" y2=".91">
+      <stop stop-color="#fffffc"/>
+      <stop offset=".53" stop-color="#ebffee"/>
+      <stop offset="1" stop-color="#f3fffd"/>
     </linearGradient>
-    <linearGradient id="ink" x1=".25" y1="0" x2=".58" y2="1">
-      <stop stop-color="#34414a"/>
-      <stop offset=".55" stop-color="#142329"/>
-      <stop offset="1" stop-color="#071217"/>
+    <linearGradient id="seeInk" x1=".6" y1="0" x2=".34" y2="1">
+      <stop stop-color="#176b29"/>
+      <stop offset=".48" stop-color="#044f32"/>
+      <stop offset="1" stop-color="#01241e"/>
     </linearGradient>
-    <linearGradient id="edge" x1=".26" y1=".1" x2=".64" y2="1">
-      <stop stop-color="white"/>
-      <stop offset=".72" stop-color="#f3fffc"/>
-      <stop offset="1" stop-color="#d3fff8"/>
-    </linearGradient>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="15" stdDeviation="17" flood-color="#001719" flood-opacity=".23"/>
-      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#00101d" flood-opacity=".13"/>
+    <filter id="seeCast" x="-25%" y="-30%" width="150%" height="165%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="17"/>
     </filter>
-    <filter id="lift" x="-35%" y="-35%" width="175%" height="190%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="5" dy="26" stdDeviation="25" flood-color="#003b35" flood-opacity=".48"/>
-      <feDropShadow dx="1" dy="5" stdDeviation="5" flood-color="#001f20" flood-opacity=".35"/>
+    <filter id="seeDiffuse" x="-35%" y="-35%" width="170%" height="170%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="40"/>
     </filter>
-    <path id="arrow" d="M308 364 C295 324 324 295 364 308 L764 446 C806 461 807 503 767 521 L673 562 Q653 571 668 586 L767 685 Q788 706 767 727 L727 767 Q706 788 685 767 L586 668 Q571 653 562 673 L521 767 C503 807 461 806 446 764Z"/>
-    <path id="rays" d="M265 265 L220 220 M238 376 L178 390 M376 238 L390 178"/>
+    <filter id="seeSoft" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="8"/>
+    </filter>
   </defs>
-  <use xlink:href="#tile" fill="url(#sea)" filter="url(#shadow)"/>
-  <g clip-path="url(#mask)">
-    <use xlink:href="#tile" fill="url(#spark)"/>
-    <use xlink:href="#tile" fill="url(#depth)"/>
-    <path d="M73 56 H969 C754 328 446 508 73 561Z" fill="url(#light)"/>
-    <use xlink:href="#tile" fill="url(#aqua)"/>
-    <use xlink:href="#tile" fill="none" stroke="url(#rim)" stroke-width="15"/>
+  <use xlink:href="#seeTile" y="15" fill="#001719" opacity=".16" filter="url(#seeCast)"/>
+  <use xlink:href="#seeTile" y="9" fill="#001719" opacity=".08" filter="url(#seeSoft)"/>
+  <use xlink:href="#seeTile" fill="url(#seeEdge)"/>
+  <g clip-path="url(#seeInset)">
+    <use xlink:href="#seeTile" transform="translate(8 8) scale(.984375)" filter="url(#seeSoft)" fill="url(#seePorcelain)"/>
   </g>
-  <g fill="none" stroke-linecap="round">
-    <use xlink:href="#rays" transform="translate(0 5)" stroke="white" stroke-opacity=".65" stroke-width="44"/>
-    <use xlink:href="#rays" stroke="#19383e" stroke-width="44"/>
+  <g transform="translate(40.96 40.96) scale(.92)">
+    <use xlink:href="#seeLens" y="15" fill="#147459" opacity=".1" filter="url(#seeCast)"/>
+    <use xlink:href="#seeLens" fill="url(#seeGlass)" stroke="url(#seeContour)" stroke-width="12"/>
+    <use xlink:href="#seeLens" fill="url(#seeGlow)"/>
+    <g clip-path="url(#seeInside)" fill="none" stroke="url(#seeLight)">
+      <use xlink:href="#seeLens" stroke-width="104" filter="url(#seeDiffuse)"/>
+      <use xlink:href="#seeLens" stroke-width="78" filter="url(#seeCast)"/>
+      <use xlink:href="#seeLens" stroke-width="66" filter="url(#seeSoft)" opacity=".69"/>
+    </g>
+    <use xlink:href="#seeLens" fill="none" stroke="url(#seeContour)" stroke-width="20" filter="url(#seeSoft)" opacity=".48"/>
+    <use xlink:href="#seeLens" fill="none" stroke="url(#seeContour)" stroke-width="6" opacity=".53"/>
   </g>
-  <g filter="url(#lift)">
-    <use xlink:href="#arrow" transform="translate(0 8)" fill="#1d6966" stroke="#57a99d" stroke-width="32"/>
-    <use xlink:href="#arrow" fill="url(#ink)" stroke="url(#edge)" stroke-width="32"/>
-  </g>
+  <use xlink:href="#seeCursor" y="24" fill="#03795a" opacity=".24" filter="url(#seeDiffuse)"/>
+  <use xlink:href="#seeCursor" fill="url(#seeInk)"/>
 </svg>
