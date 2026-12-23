@@ -1336,16 +1336,19 @@ function refusesEagerInput(err: unknown): boolean {
 	)
 }
 
-/** A 400 about tool loading, for a request that asked for it. */
+/**
+ * A 400 about tool loading, or about a declaration that is only there because
+ * of it, for a request that asked for it. A held-back tool nobody has used must
+ * not fail a turn the ordinary form would answer.
+ */
 function refusesDeferredLoading(err: unknown, body: Record<string, unknown>): boolean {
 	const failure = err as { status?: unknown; message?: unknown } | null
 	const tools = body.tools as { defer_loading?: boolean }[] | undefined
-	return (
-		failure?.status === 400 &&
-		typeof failure.message === 'string' &&
-		/defer_loading|tool[_ ]reference/i.test(failure.message) &&
-		(tools?.some((tool) => tool.defer_loading) ?? false)
-	)
+	if (failure?.status !== 400 || typeof failure.message !== 'string') return false
+	if (!tools?.some((tool) => tool.defer_loading)) return false
+	if (/defer_loading|tool[_ ]reference/i.test(failure.message)) return true
+	const named = /\btools\.(\d+)\./.exec(failure.message)?.[1]
+	return named !== undefined && tools[Number(named)]?.defer_loading === true
 }
 
 /** The same request without the field, or `undefined` when no tool carried it. */
