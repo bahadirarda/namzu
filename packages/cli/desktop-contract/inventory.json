@@ -541,6 +541,10 @@
       {
         "name": "namzu/work/ended",
         "from": "cli WORK_ENDED_NOTIFICATION"
+      },
+      {
+        "name": "namzu/session/turn-notice",
+        "from": "cli TURN_NOTICE_NOTIFICATION"
       }
     ],
     "requestsFromHost": [
@@ -940,7 +944,9 @@
       "shortenings",
       "shortenings[].decisions",
       "decisions",
-      "tools[].asked"
+      "tools[].asked",
+      "turns[].refusals",
+      "turns[].failure.cutOff"
     ],
     "namzu/conversations/history": ["start"],
     "namzu/conversations/history.messages[]": [

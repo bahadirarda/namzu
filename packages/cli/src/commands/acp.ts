@@ -326,6 +326,7 @@ import {
 	missingToolServers,
 	missingToolServersNote,
 } from './desktop-tool-servers.js'
+import { TURN_NOTICE_NOTIFICATION, turnNoticeOf } from './desktop-turn-notices.js'
 import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
 import {
 	type DesktopWorkflowRun,
@@ -1711,6 +1712,8 @@ export function createCliAcpRuntime(
 	const observeActivity = (sessionId: string, event: SessionEvent) => {
 		// Only the conversation's own steps: a delegated agent's say nothing of what this reply does.
 		if (event.lineage) return
+		const notice = turnNoticeOf(event)
+		if (notice) runtimeOptions.announce?.(TURN_NOTICE_NOTIFICATION, { sessionId, ...notice })
 		if (event.type === 'message_started') announceActivity(sessionId, 'model')
 		if (event.type === 'message_completed') announceActivity(sessionId, 'preparing')
 		// Two ends of a thought that no session update carries: a tool call has begun to be

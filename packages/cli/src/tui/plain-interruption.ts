@@ -296,6 +296,15 @@ function copyFor(
 					next: 'Check the date on this computer and any proxy or custom certificate settings, then try again.',
 				}
 			}
+			// Part of the reply arrived, so the service was reached: the line broke under it.
+			if (event.providerError?.replayRisk === 'shown_text') {
+				return {
+					what: `The connection to ${name} was lost, so the reply did not finish.`,
+					next: localAt
+						? 'Check that it is still running, then try again.'
+						: 'Check your internet connection, then try again.',
+				}
+			}
 			return localAt
 				? {
 						what: `Namzu could not reach ${name} at ${localAt}.`,

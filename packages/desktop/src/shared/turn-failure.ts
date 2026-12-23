@@ -31,6 +31,7 @@ export function readTurnFailure(value: unknown): TurnFailure | undefined {
 		...(kind ? { kind } : {}),
 		...(providerId ? { providerId } : {}),
 		...(status ? { status } : {}),
+		...(source.cutOff === true ? { cutOff: true as const } : {}),
 		retryable: source.retryable === true,
 		...(retryAfterMs ? { retryAfterMs } : {}),
 	}

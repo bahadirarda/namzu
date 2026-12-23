@@ -384,6 +384,7 @@ import {
 	TOOL_SERVERS_NOTIFICATION,
 	readToolServersNotice,
 } from '../shared/tool-servers-protocol.js'
+import { readEngineTurnNotice } from '../shared/turn-notices.js'
 import { readUndoPreview, readUndoResult, readUndoStatus } from '../shared/undo-protocol.js'
 import type { UpdateBlocker } from '../shared/update-protocol.js'
 import { USAGE_NOTIFICATION, readUsageNotice } from '../shared/usage-protocol.js'
@@ -15238,6 +15239,21 @@ export class Operator {
 						? { line: pausedLineText(params.line) }
 						: {}),
 				})
+		} else if (frame.method === 'namzu/session/turn-notice') {
+			const notice = readEngineTurnNotice(frame.params)
+			const session = notice ? this.runtimeSession(project, notice.sessionId) : undefined
+			if (!notice || !session) return
+			const sessionId = session.view.id
+			this.emit(
+				notice.kind === 'saving'
+					? { kind: 'saving', sessionId, saving: notice.saving }
+					: {
+							kind: 'model-refusal',
+							sessionId,
+							step: notice.step,
+							...(notice.turnId ? { turnId: notice.turnId } : {}),
+						},
+			)
 		} else if (frame.method === TOOL_SERVERS_NOTIFICATION) {
 			const notice = readToolServersNotice(frame.params)
 			const session = notice ? this.runtimeSession(project, notice.sessionId) : undefined

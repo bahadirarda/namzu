@@ -499,6 +499,16 @@ export function describeFailure(
 					},
 					message,
 				)
+			// Part of the reply arrived, so the service was reached: the line broke under it.
+			if (cause.failure?.cutOff)
+				return withDetails(
+					{
+						kind: 'connection',
+						text: `The connection to ${name} was lost, so the reply did not finish. Try again.`,
+						actions: ['try-again'],
+					},
+					message,
+				)
 			if (status === 408 || /time[ds]? ?out/i.test(body))
 				return withDetails(
 					{

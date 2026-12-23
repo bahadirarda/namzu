@@ -20,6 +20,7 @@ import {
 	useSlowReply,
 	useTranscriptEntryMotion,
 } from './transcript-motion.js'
+import { refusalNote, savingNote } from './turn-note-text.js'
 import './pal-chat-transcript.css'
 
 export interface PalChatRow {
@@ -146,6 +147,7 @@ export function PalChatTranscript({
 			? elapsedLabel(total)
 			: undefined
 	const notice = !past && !thread.running && !sending ? turnNotice(thread) : undefined
+	const refusal = past ? undefined : refusalNote(thread.turns[thread.turn] ?? {}, thread.running)
 	const rows = palChatRows(thread)
 	const turnOf = (index: number) =>
 		thread.timeline.find((entry) => entry.kind === 'message' && entry.index === index)?.turn ?? 0
@@ -292,6 +294,8 @@ export function PalChatTranscript({
 					)}
 				</output>
 			)}
+			{refusal && <p className="pal-chat-notice">{refusal}</p>}
+			{thread.saving && <output className="pal-chat-notice">{savingNote(thread.saving)}</output>}
 			{notice && <p className="pal-chat-notice">{notice}</p>}
 		</div>
 	)

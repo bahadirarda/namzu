@@ -1416,6 +1416,13 @@ export type DesktopEvent = (
 	  }
 	/** The tool servers the conversation is working without, sent before each reply. */
 	| { kind: 'tool-servers'; sessionId: string; missing: string[] }
+	| {
+			kind: 'model-refusal'
+			sessionId: string
+			turnId?: string
+			step: import('./turn-notices.js').RefusalStep
+	  }
+	| { kind: 'saving'; sessionId: string; saving: import('./turn-notices.js').SavingState }
 	/** What the model saw after a computer action, small, with where a click landed. */
 	| { kind: 'computer-backend'; sessionId: string; backend: ComputerBackendView }
 	| { kind: 'computer-frame'; sessionId: string; frame: ComputerFrameView }

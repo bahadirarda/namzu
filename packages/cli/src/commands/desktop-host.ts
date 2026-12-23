@@ -601,6 +601,8 @@ interface HistoryTurnView {
 	thought?: true
 	/** What the turn changed and what checked it, from the kernel's record of it. */
 	outcome?: SavedTurnOutcome | undefined
+	/** Each time a model declined in this turn and what was done then, in order. */
+	refusals?: { outcome: string; model: string; fallbackModel?: string }[]
 }
 interface HistoryToolView {
 	outputClipped?: true
@@ -980,6 +982,15 @@ function historyWork(
 			if (record.type === 'turn_outcome_recorded') {
 				// A body that does not read leaves the turn with no outcome, never a guess.
 				turn.outcome = savedTurnOutcome(record.outcome)
+			} else if (record.type === 'model_refusal') {
+				turn.refusals = [
+					...(turn.refusals ?? []).slice(-7),
+					{
+						outcome: record.outcome,
+						model: record.model,
+						...(record.fallbackModel === undefined ? {} : { fallbackModel: record.fallbackModel }),
+					},
+				]
 			} else if (record.type === 'reasoning_completed') {
 				if (record.text?.trim()) turn.thought = true
 			} else if (record.type === 'turn_paused') {
@@ -997,8 +1008,15 @@ function historyWork(
 				turn.reason = 'interrupted'
 				turn.failure = undefined
 			} else if (record.type === 'turn_failed') {
-				turn.status = 'failed'
-				if (record.failure?.code === 'abandoned') {
+				// Only a turn that paused can be left behind by choice. One closed before it paused or
+				// ended lost the process that ran it.
+				const lost =
+					turn.status === 'interrupted' &&
+					(record.failure?.code === 'abandoned' || record.failure?.code === 'interrupted')
+				turn.status = lost ? 'interrupted' : 'failed'
+				if (lost) {
+					turn.reason = 'interrupted'
+				} else if (record.failure?.code === 'abandoned') {
 					turn.reason = 'abandoned'
 				} else {
 					turn.reason = 'error'

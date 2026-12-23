@@ -522,6 +522,8 @@ export interface AcpTurnFailure {
 	readonly retryable: boolean
 	/** How long after the failure the provider said to come back. */
 	readonly retryAfterMs?: number
+	/** Part of the reply had arrived when the connection was lost. */
+	readonly cutOff?: true
 }
 
 export interface AcpSessionUpdateNotification {
