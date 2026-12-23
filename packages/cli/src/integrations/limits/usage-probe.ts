@@ -192,7 +192,14 @@ export interface ProbeDeps {
 	readonly signal?: AbortSignal
 	/** Asks about this provider alone; no other sign-in is read, renewed or asked. */
 	readonly provider?: string
+	/** Subscriptions whose answer is already known or on its way: they are not asked. */
+	readonly skip?: readonly string[]
+	/** Told each subscription's answer as it arrives, before the slower ones. */
+	readonly onAccount?: (account: ProbedAccount) => void
 }
+
+/** What a question to the subscriptions may leave out, and hear early. */
+export type ProbeAsk = Pick<ProbeDeps, 'skip' | 'onAccount'>
 
 async function probeClaude(
 	found: DetectedProvider,
@@ -336,7 +343,11 @@ export async function probeAccounts(deps: ProbeDeps = {}): Promise<ProbedAccount
 	}
 	let detected: readonly DetectedProvider[]
 	try {
-		detected = await (deps.detect?.() ?? discoverProviders({ skipProbes: true }))
+		detected = await (deps.detect?.() ??
+			discoverProviders({
+				skipProbes: true,
+				...(deps.provider === undefined ? {} : { only: deps.provider }),
+			}))
 	} catch {
 		return { subscriptions: [], keys: [] }
 	}
@@ -347,9 +358,20 @@ export async function probeAccounts(deps: ProbeDeps = {}): Promise<ProbedAccount
 		if (deps.provider !== undefined && found.entry.id !== deps.provider) continue
 		const kind = automaticKind(found)
 		if (kind === 'key') keys.push({ provider: found.entry.id, label: found.entry.label })
-		if (kind !== 'sign-in') continue
-		if (found.entry.id === 'anthropic') jobs.push(probeClaude(found, resolved, found.entry.label))
-		else if (found.entry.id === 'codex') jobs.push(probeCodex(found, resolved, found.entry.label))
+		if (kind !== 'sign-in' || deps.skip?.includes(found.entry.id)) continue
+		const job =
+			found.entry.id === 'anthropic'
+				? probeClaude(found, resolved, found.entry.label)
+				: found.entry.id === 'codex'
+					? probeCodex(found, resolved, found.entry.label)
+					: undefined
+		if (!job) continue
+		jobs.push(
+			job.then((account) => {
+				deps.onAccount?.(account)
+				return account
+			}),
+		)
 	}
 	return { subscriptions: await Promise.all(jobs), keys }
 }

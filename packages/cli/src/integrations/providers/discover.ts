@@ -173,6 +173,8 @@ export interface DiscoverOptions {
 	readonly probeTimeoutMs?: number
 	/** Skip network probes entirely (tests, offline mode). */
 	readonly skipProbes?: boolean
+	/** A question about this provider alone: no other provider's sign-in is opened. */
+	readonly only?: string
 	/** Skip the macOS Keychain read (tests, non-darwin runs). */
 	readonly skipKeychain?: boolean
 	/** Skip Namzu-owned credential stores (test and embedding option). */
@@ -274,7 +276,11 @@ export async function discoverProviders(
 				? await startupTime('discovery.windows_home', () => windowsHomeForDiscovery(env))
 				: null
 	const credentialReadsAt = startupNow()
-	const geminiCredentials = readGeminiFileCredentialCandidates(opts.home, env, windowsHome)
+	const reads = (...ids: readonly string[]): boolean =>
+		opts.only === undefined || ids.includes(opts.only)
+	const geminiCredentials = reads('google')
+		? readGeminiFileCredentialCandidates(opts.home, env, windowsHome)
+		: []
 
 	// Read both credential sources once, up front, so the loop body stays
 	// uniform. Only anthropic consumes either.
@@ -302,12 +308,14 @@ export async function discoverProviders(
 	// A second lookup is not a gap to be closed; it is the only way to reach a
 	// credential namzu did not write. What must stay single is the store each
 	// credential is read from and written to, and that is `origin`'s job.
-	const storedCredential = opts.skipStored
-		? null
-		: readStoredSubscriptionCredential(...(opts.home === undefined ? [] : [opts.home]))
-	const storedCodexCredential = opts.skipStored
-		? null
-		: readStoredCodexCredential(...(opts.home === undefined ? [] : [opts.home]))
+	const storedCredential =
+		opts.skipStored || !reads('anthropic')
+			? null
+			: readStoredSubscriptionCredential(...(opts.home === undefined ? [] : [opts.home]))
+	const storedCodexCredential =
+		opts.skipStored || !reads('codex')
+			? null
+			: readStoredCodexCredential(...(opts.home === undefined ? [] : [opts.home]))
 	// A sign-in the person made in Namzu comes before one borrowed from Claude Code or Codex: it
 	// is the newer choice. Two exceptions keep the borrowed one first: a stored sign-in that has
 	// ended and cannot be renewed, and Namzu Desktop's sign-in on the Windows side, which this
@@ -322,21 +330,29 @@ export async function discoverProviders(
 	const storedApiKeys: Readonly<Record<string, string>> = opts.skipStored
 		? {}
 		: readStoredApiKeys(...(opts.home === undefined ? [] : [opts.home]))
-	const storedGeminiApiKey = opts.skipStored
-		? null
-		: readStoredGeminiApiKey(...(opts.home === undefined ? [] : [opts.home]))
+	const storedGeminiApiKey =
+		opts.skipStored || !reads('google')
+			? null
+			: readStoredGeminiApiKey(...(opts.home === undefined ? [] : [opts.home]))
 	// macOS-only: the OAuth credential a co-installed tool keeps in the login
 	// Keychain.
 	// A custom Claude profile has its own Keychain service. This reader only
 	// knows the default service, so it must not supply a different account.
 	const keychainCredential =
-		opts.skipKeychain || env.CLAUDE_CONFIG_DIR ? null : readAgentKeychainCredential()
-	const windowsClaude = readClaudeFileCredentialCandidates(opts.home, env, windowsHome)
-	const windowsCodex = readCodexFileCredentialCandidates(opts.home, env, windowsHome)
+		opts.skipKeychain || env.CLAUDE_CONFIG_DIR || !reads('anthropic')
+			? null
+			: readAgentKeychainCredential()
+	const windowsClaude = reads('anthropic')
+		? readClaudeFileCredentialCandidates(opts.home, env, windowsHome)
+		: []
+	const windowsCodex = reads('codex')
+		? readCodexFileCredentialCandidates(opts.home, env, windowsHome)
+		: []
 	// The Windows sign-in wins whenever it is usable; only a missing or blank one sends the search
 	// into the running WSL distributions (never a stopped one).
 	const wslHomes =
-		(windowsClaude.length === 0 || windowsCodex.length === 0) &&
+		((reads('anthropic') && windowsClaude.length === 0) ||
+			(reads('codex') && windowsCodex.length === 0)) &&
 		(opts.wslLookup || (opts.home === undefined && process.platform === 'win32'))
 			? await startupTime('discovery.wsl_homes', async () => {
 					try {
@@ -352,12 +368,14 @@ export async function discoverProviders(
 	}
 	const wslHomePaths = wslHomes.map((entry) => entry.home)
 	const claudeFileCredentials =
-		windowsClaude.length > 0
+		windowsClaude.length > 0 || !reads('anthropic')
 			? windowsClaude
 			: readClaudeFileCredentialCandidates(opts.home, env, windowsHome, wslHomePaths)
-	const openCodeCredentials = readOpenCodeApiCredentialCandidates(opts.home, env, windowsHome)
+	const openCodeCredentials = reads('zen', 'zen-go')
+		? readOpenCodeApiCredentialCandidates(opts.home, env, windowsHome)
+		: []
 	const codexFileCredentials = (
-		windowsCodex.length > 0
+		windowsCodex.length > 0 || !reads('codex')
 			? windowsCodex
 			: readCodexFileCredentialCandidates(opts.home, env, windowsHome, wslHomePaths)
 	).filter(
@@ -409,6 +427,7 @@ export async function discoverProviders(
 	}
 
 	for (const id of Object.keys(PROVIDER_REGISTRY) as readonly ProviderId[]) {
+		if (!reads(id)) continue
 		const entry = PROVIDER_REGISTRY[id]
 		const sources: DetectionSource[] = []
 		let apiKey: string | undefined

@@ -1,6 +1,7 @@
 import type { ProviderLimits } from '@namzu/sdk'
 import type { LimitsKind, LimitsSource } from '../integrations/limits/sources.js'
 import type {
+	ProbeAsk,
 	ProbedAccount,
 	ProbedAccounts,
 	UsageUnavailableReason,
@@ -80,7 +81,7 @@ export interface LimitsFeedOptions {
 	 * Asks each signed-in subscription for its current usage, or only the one `provider` names;
 	 * absent where the host does not ask.
 	 */
-	readonly probe?: (provider?: string) => Promise<ProbedAccounts>
+	readonly probe?: (provider?: string, ask?: ProbeAsk) => Promise<ProbedAccounts>
 }
 
 export interface LimitsFeed {
@@ -168,59 +169,106 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 	type Held = ProbedAccount & { readonly failedAt?: number }
 	/** The last answers from asking the subscriptions. */
 	let probed: (ProbedAccounts & { subscriptions: readonly Held[] }) | undefined
-	/** When each provider was last answered for; `''` is a question about all of them. */
+	/** When each subscription was last answered for; `''` is a question about all of them. */
 	const probedAt = new Map<string, number>()
-	let probing: { readonly provider: string; readonly done: Promise<void> } | undefined
+	/** The questions on their way, under the same names, so none is put twice. */
+	const flights = new Map<string, Promise<void>>()
+	/** Who waits for one subscription's answer out of a question about all of them. */
+	const arrivals = new Map<string, Set<() => void>>()
+
+	// An ask that could not reach the vendor keeps the account's last good reading, dated by its
+	// own asOf, and says why it is not a newer one.
+	const take = (account: ProbedAccount): void => {
+		const before = probed?.subscriptions ?? []
+		const reason = account.unavailable?.reason
+		const old = before.find((item) => item.provider === account.provider)
+		const held: Held =
+			(reason === 'offline' || reason === 'failed') && old?.windows && old.windows.length > 0
+				? { ...old, unavailable: { reason }, failedAt: account.asOf }
+				: account
+		probed = {
+			subscriptions: old ? before.map((item) => (item === old ? held : item)) : [...before, held],
+			keys: probed?.keys ?? [],
+		}
+		probedAt.set(account.provider, options.now())
+		for (const arrived of arrivals.get(account.provider) ?? []) arrived()
+	}
+
+	const ask = async (provider: string, skip: readonly string[]): Promise<void> => {
+		try {
+			const result = await options.probe?.(provider || undefined, {
+				onAccount: take,
+				...(skip.length > 0 ? { skip } : {}),
+			})
+			if (!result) return
+			for (const account of result.subscriptions) take(account)
+			const named = result.subscriptions.map((account) => account.provider)
+			const answered = new Set(named)
+			// Listed in the order the answer names them, not the order they arrived in.
+			const place = (item: Held): number =>
+				answered.has(item.provider) ? named.indexOf(item.provider) : named.length
+			// An answer about one says nothing about the others; one about all of them names every
+			// sign-in it asked, so another it does not name is gone.
+			const kept = (probed?.subscriptions ?? []).filter(
+				(item) =>
+					answered.has(item.provider) ||
+					(provider ? item.provider !== provider : skip.includes(item.provider)),
+			)
+			probed = {
+				subscriptions: provider ? kept : kept.sort((a, b) => place(a) - place(b)),
+				keys: [
+					...(provider ? (probed?.keys ?? []).filter((key) => key.provider !== provider) : []),
+					...result.keys,
+				],
+			}
+			probedAt.set(provider, options.now())
+		} catch {
+			/* A failed ask keeps the last answer; the page says nothing worse than before. */
+		}
+	}
+
+	/** Waits for one subscription's answer, or for the whole question to end without it. */
+	const arrivalOf = async (provider: string, whole: Promise<void>): Promise<void> => {
+		const waiting = arrivals.get(provider) ?? new Set()
+		arrivals.set(provider, waiting)
+		let arrived = () => {}
+		const one = new Promise<void>((resolve) => {
+			arrived = resolve
+			waiting.add(arrived)
+		})
+		await Promise.race([one, whole])
+		waiting.delete(arrived)
+	}
 
 	const readProbe = async (force: boolean, provider = ''): Promise<void> => {
 		if (!options.probe) return
-		// A question on its way is waited for; it answers this one too when it asks at least as much.
-		while (probing) {
-			const running = probing
-			await running.done
-			if (running.provider === '' || running.provider === provider) return
+		const floor = force ? FORCE_FLOOR_MS : minimum
+		const fresh = (name: string): boolean =>
+			options.now() -
+				Math.max(
+					probedAt.get('') ?? Number.NEGATIVE_INFINITY,
+					probedAt.get(name) ?? Number.NEGATIVE_INFINITY,
+				) <
+			floor
+		const running = flights.get(provider)
+		if (running) return running
+		if (fresh(provider)) return
+		const all = flights.get('')
+		if (provider && all) {
+			await arrivalOf(provider, all)
+			if (fresh(provider)) return
 		}
-		const at = Math.max(
-			probedAt.get('') ?? Number.NEGATIVE_INFINITY,
-			probedAt.get(provider) ?? Number.NEGATIVE_INFINITY,
-		)
-		if (options.now() - at < (force ? FORCE_FLOOR_MS : minimum)) return
-		const done = options
-			.probe(provider || undefined)
-			.then((result) => {
-				// An ask that could not reach the vendor keeps the account's last good reading, dated by its
-				// own asOf, and says why it is not a newer one.
-				const before = probed?.subscriptions ?? []
-				const subscriptions = result.subscriptions.map((account) => {
-					const reason = account.unavailable?.reason
-					if (reason !== 'offline' && reason !== 'failed') return account
-					const old = before.find((item) => item.provider === account.provider)
-					return old?.windows && old.windows.length > 0
-						? { ...old, unavailable: { reason }, failedAt: account.asOf }
-						: account
-				})
-				// An answer about one provider says nothing about the others.
-				const others = provider ? probed : undefined
-				probed = {
-					subscriptions: [
-						...(others?.subscriptions.filter((item) => item.provider !== provider) ?? []),
-						...subscriptions,
-					],
-					keys: [
-						...(others?.keys.filter((item) => item.provider !== provider) ?? []),
-						...result.keys,
-					],
-				}
-				probedAt.set(provider, options.now())
-			})
-			.catch(() => {
-				/* A failed ask keeps the last answer; the page says nothing worse than before. */
-			})
-			.finally(() => {
-				probing = undefined
-			})
-		probing = { provider, done }
-		await done
+		// A question about all of them leaves out the ones already answered or being asked.
+		const others = provider ? [] : [...flights]
+		const skip = provider
+			? []
+			: [
+					...others.map(([name]) => name),
+					...(probed?.subscriptions ?? []).map((item) => item.provider).filter(fresh),
+				]
+		const done = ask(provider, skip).finally(() => flights.delete(provider))
+		flights.set(provider, done)
+		await Promise.all([done, ...others.map(([, other]) => other)])
 	}
 
 	const build = async (): Promise<LimitsNotification> => {

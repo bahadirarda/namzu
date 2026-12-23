@@ -20,6 +20,7 @@ import { isDefaultAccountId } from '../integrations/accounts/binding.js'
 import { openCliAccounts } from '../integrations/accounts/open.js'
 import { limitsSignInKey, limitsSources } from '../integrations/limits/sources.js'
 import {
+	type ProbeAsk,
 	type ProbedAccount,
 	type ProbedAccounts,
 	type UsageUnavailableReason,
@@ -90,27 +91,38 @@ async function probeOwn(account: LimitsAccount): Promise<ProbedAccount | undefin
 async function probeFor(
 	account: LimitsAccount | undefined,
 	provider?: string,
+	ask: ProbeAsk = {},
 ): Promise<ProbedAccounts> {
 	if (provider !== undefined) {
-		if (account?.provider !== provider) return probeAccounts({ provider })
+		if (account?.provider !== provider) return probeAccounts({ ...ask, provider })
 		const own = await probeOwn(account)
 		return { subscriptions: own ? [own] : [], keys: [] }
 	}
-	if (!account) return probeAccounts()
-	const [usual, own] = await Promise.all([probeAccounts(), probeOwn(account)])
+	if (!account) return probeAccounts(ask)
+	const listedApart = (entry: ProbedAccount): ProbedAccount =>
+		entry.provider === account.provider
+			? {
+					...entry,
+					provider: `${entry.provider}:default`,
+					label: `${entry.label} · default sign-in`,
+				}
+			: entry
+	// Under the provider's own name the answer is the bound account's, so that is the one left out.
+	const skipped = ask.skip?.includes(account.provider) === true
+	const [usual, own] = await Promise.all([
+		probeAccounts({
+			skip: (ask.skip ?? []).filter((id) => id !== account.provider),
+			onAccount: (entry) => ask.onAccount?.(listedApart(entry)),
+		}),
+		skipped
+			? undefined
+			: probeOwn(account).then((read) => {
+					if (read) ask.onAccount?.(read)
+					return read
+				}),
+	])
 	return {
-		subscriptions: [
-			...usual.subscriptions.map((entry) =>
-				entry.provider === account.provider
-					? {
-							...entry,
-							provider: `${entry.provider}:default`,
-							label: `${entry.label} · default sign-in`,
-						}
-					: entry,
-			),
-			...(own ? [own] : []),
-		],
+		subscriptions: [...usual.subscriptions.map(listedApart), ...(own ? [own] : [])],
 		keys: usual.keys.filter((key) => key.provider !== account.provider),
 	}
 }
@@ -129,7 +141,7 @@ export function createTerminalLimits(
 		((account: LimitsAccount | undefined) =>
 			createLimitsFeed({
 				sources: limitsSources,
-				probe: (provider) => probeFor(account, provider),
+				probe: (provider, ask) => probeFor(account, provider, ask),
 				notify: () => {},
 				now: () => Date.now(),
 			}))

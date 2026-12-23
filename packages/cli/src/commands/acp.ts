@@ -5992,7 +5992,7 @@ export async function runAcpCommand(
 				sources: limitsSources,
 				spend: localSpendEstimate,
 				// Opening Settings, Usage asks each signed-in subscription for its current usage.
-				probe: () => probeAccounts(),
+				probe: (provider, ask) => probeAccounts({ ...ask, ...(provider ? { provider } : {}) }),
 				notify: announce,
 				now: () => Date.now(),
 			})
