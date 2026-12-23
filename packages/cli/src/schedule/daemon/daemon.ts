@@ -1634,12 +1634,17 @@ export class ScheduleDaemon {
 		if (!(await this.#stillOwner())) return current
 		// The result file still says how the first part ended; the resumed part writes its own.
 		const first = readRunResult(paths, job.id, run.runId)
-		writeRunResult(paths, {
-			...(first ?? this.#emptyResult(job, run)),
-			v: 1,
-			status: 'running',
-			exitCode: 0,
-		})
+		writeRunResult(
+			paths,
+			withoutUndefined({
+				...(first ?? this.#emptyResult(job, run)),
+				v: 1,
+				status: 'running',
+				exitCode: 0,
+				// The run has not ended: what delivery reads as its end time is the next one.
+				endedAt: undefined,
+			}),
+		)
 		const resumed: ActiveRun = withoutUndefined({
 			...run,
 			status: 'running' as const,

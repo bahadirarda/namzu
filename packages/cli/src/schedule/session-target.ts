@@ -16,7 +16,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { type PeerRecord, isPeerRecordLive, readPeerRecords } from '@namzu/sdk'
 import { sanitizeLine } from '../integrations/notifications/desktop/sanitize.js'
@@ -32,6 +32,8 @@ export type SessionDeliveryOutcome =
 	| { readonly kind: 'delivered'; readonly held?: true }
 	| { readonly kind: 'already-delivered' | 'quiet' }
 	| { readonly kind: 'rejected'; readonly reason: string }
+	/** Not settled now; the result stays pending and is looked at again. */
+	| { readonly kind: 'retry' }
 
 export interface SessionTargetOptions {
 	readonly home: string
@@ -228,6 +230,33 @@ export function setWaitingWordApart(
 	}
 }
 
+/** A file time can trail the clock that stamped a run's end by a little. */
+const MARKER_TIME_SLACK_MS = 2_000
+
+/**
+ * A marker under the result's name that was written before the run ended is about the word that it
+ * waits: an earlier version recorded that under this name, and it could not be moved then. It is
+ * moved now. `false` while it cannot be, so the result is neither taken as told nor sent.
+ */
+function earlierWordApart(paths: SchedulePaths, jobId: string, result: ScheduleRunResult): boolean {
+	const ended = Date.parse(result.endedAt ?? '')
+	if (!Number.isFinite(ended)) return true
+	for (const kind of [CLAIM_KIND, DONE_KIND]) {
+		const file = markerFile(paths, jobId, result.runId, kind)
+		try {
+			const written = statSync(file).mtimeMs
+			if (written + MARKER_TIME_SLACK_MS >= ended) continue
+			renameSync(
+				file,
+				markerFile(paths, jobId, result.runId, kind, new Date(written).toISOString()),
+			)
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+		}
+	}
+	return true
+}
+
 /** The run's words as one block the receiving model reads as quoted data. */
 export function sessionDeliveryText(note: NonNullable<ReturnType<typeof runNote>>): string {
 	const quote = (line: string) => `> ${line}`
@@ -259,6 +288,7 @@ export async function deliverRunToSession(
 		result.status === 'awaiting-approval' ? (result.endedAt ?? result.startedAt) : undefined
 	const claim = markerFile(paths, job.id, result.runId, CLAIM_KIND, waiting)
 	const done = markerFile(paths, job.id, result.runId, DONE_KIND, waiting)
+	if (waiting === undefined && !earlierWordApart(paths, job.id, result)) return { kind: 'retry' }
 	try {
 		if (readVersioned<Marker>(done, DONE_KIND, 1)) return { kind: 'already-delivered' }
 		if (readVersioned<Marker>(claim, CLAIM_KIND, 1))
