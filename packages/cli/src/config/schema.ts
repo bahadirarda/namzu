@@ -938,6 +938,10 @@ export interface NamzuCliConfig {
 	 *
 	 * Each entry names either a `command` to run or a `url` to reach. Absent
 	 * means no external servers, which is what it meant before this existed.
+	 *
+	 * The user's, `.mcp.json`'s, the project's and the local files' servers are
+	 * joined by name, the later file winning. A profile's table, a launch
+	 * layer's (`--settings`) and the managed file's replace the whole list.
 	 */
 	readonly mcpServers?: McpServersConfig
 	/** Executable extension bundles. Absent keeps discovery and imports off. */

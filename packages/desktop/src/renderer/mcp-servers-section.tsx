@@ -557,7 +557,7 @@ export function McpServersRows({
 	// A broken settings file is said once, and this list waits for it.
 	const fileBroken = isSettingsFileError(servers.error) || isSettingsFileError(servers.view?.error)
 	const rows = picked(servers.view?.servers ?? []).map(mcpServerRowView)
-	// The person's own entry of this name, where the project's table replaces it.
+	// The person's own entry of this name, where another definition is used instead of it.
 	// A project whose settings could not be read says nothing about what it uses.
 	const unread =
 		!servers.view || fileBroken || (!!servers.view.error && servers.view.servers.length === 0)
@@ -571,7 +571,7 @@ export function McpServersRows({
 	const fileEntry = (row: (typeof rows)[number]) =>
 		current && row.origin === 'your-config' && !row.profile
 	const replaced = mine && !rows.some(fileEntry) ? mine : undefined
-	// A profile's connectors replace the file's own, also the ones it does not name.
+	// A profile's connectors replace the files', also the ones it does not name.
 	const profile = servers.view?.servers.find((server) => server.profile)?.profile
 	return (
 		<div className="mcp-servers">
@@ -681,7 +681,7 @@ export function McpServersRows({
 								: rows.length === 0
 									? profile
 										? `Not used: your ${profile} profile’s connectors replace yours.`
-										: 'Not used in this project: its own connectors replace yours here.'
+										: 'Not used in this project.'
 									: profile
 										? `Your own “${replaced.name}” isn’t used: your ${profile} profile’s connectors replace yours.`
 										: `Your own “${replaced.name}” isn’t used in this project: the one above replaces it.`}

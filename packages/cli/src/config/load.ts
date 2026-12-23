@@ -536,13 +536,6 @@ function resolveConfigWithProvenance(
 			: [],
 	)
 	for (const { config } of folderCfgs) keepApprovedServers(config, settings.servers)
-	// Which servers each folder file names itself, before the shared file's are added to it.
-	const folderOwnServers = new Map(
-		folderCfgs.map(({ config, file }) => [
-			file.path,
-			new Set(Object.keys(config.mcpServers ?? {})),
-		]),
-	)
 	const approvedProfiles = profiles.map((layer): ConfigLayer => {
 		const source = layer.sourceFor('mcpServers')
 		if (source.kind !== 'profile' || !source.repository) return layer
@@ -553,9 +546,8 @@ function resolveConfigWithProvenance(
 
 	// `.mcp.json`: the project's shared tool servers. Read under the same trust
 	// as the project files, so a folder nobody has trusted starts none of
-	// them. A server a project file also names keeps that file's entry; the
-	// rest are added, to each project file that declares servers, so the
-	// later one does not drop them.
+	// them. It sits under the project's own files, so the entry one of those
+	// files gives a name is the one used.
 	// A server in it starts only once the person approved that server for this
 	// folder (and the entry still reads as it did then).
 	const sharedServers = mode.includeProject
@@ -565,17 +557,10 @@ function resolveConfigWithProvenance(
 				cwd,
 			)
 		: undefined
-	const projectDeclaresServers = projectCfgs.some(({ config }) => config.mcpServers !== undefined)
-	if (sharedServers) {
-		for (const { config } of projectCfgs) {
-			if (config.mcpServers !== undefined)
-				config.mcpServers = { ...sharedServers, ...config.mcpServers }
-		}
-	}
 	const folderLayers: readonly ConfigLayer[] = [
 		constantLayer(DEFAULT_CONFIG, { kind: 'default' }),
 		constantLayer(userCfg, { kind: 'user-file', path: userPath }),
-		...(sharedServers && !projectDeclaresServers
+		...(sharedServers
 			? [
 					constantLayer(
 						asConfigObject(sharedMcpPath, { mcpServers: sharedServers }, SHARED_MCP_LABEL),
@@ -590,15 +575,9 @@ function resolveConfigWithProvenance(
 			}),
 		),
 	]
-	const inheritedServers = [...folderLayers]
-		.reverse()
-		.find((layer) => layer.config.mcpServers !== undefined)
 	const localLayer =
 		localServers && Object.keys(localServers).length > 0
-			? constantLayer(
-					{ mcpServers: { ...inheritedServers?.config.mcpServers, ...localServers } },
-					{ kind: 'user-file', path: userPath },
-				)
+			? constantLayer({ mcpServers: localServers }, { kind: 'user-file', path: userPath })
 			: undefined
 	const layers: readonly ConfigLayer[] = [
 		...folderLayers,
@@ -642,8 +621,9 @@ function resolveConfigWithProvenance(
 	const effective = locked.includes('servers')
 		? layers.map((layer) => withoutOwnServers(layer, managedPath))
 		: layers
+	const cascade = mergeConfigs(strict, ...effective)
 	const merged = withAssembledHooks(
-		mergeConfigs(strict, ...effective),
+		cascade,
 		layers,
 		managedCfg,
 		managedPath,
@@ -664,12 +644,9 @@ function resolveConfigWithProvenance(
 		const file = folderCfgs.find((entry) => entry.file.path === path)?.file
 		return file?.layer === 'local' ? 'local' : file?.name
 	}
-	// Where the table that won came from, name by name: what a server's switch belongs to.
-	const scopeIn = (layer: ConfigLayer, name: string): McpSwitchScope | undefined => {
-		if (layer === localLayer)
-			return Object.hasOwn(localServers ?? {}, name) || !inheritedServers
-				? { origin: 'private', folder: cwd }
-				: scopeIn(inheritedServers, name)
+	// The layer each server came from: what its switch belongs to.
+	const scopeIn = (layer: ConfigLayer): McpSwitchScope | undefined => {
+		if (layer === localLayer) return { origin: 'private', folder: cwd }
 		const source = layer.sourceFor('mcpServers')
 		if (source.kind === 'user-file') return { origin: 'your-config' }
 		if (source.kind === 'profile') {
@@ -684,14 +661,14 @@ function resolveConfigWithProvenance(
 					}
 		}
 		if (source.kind !== 'project-file' && source.kind !== 'local-file') return undefined
-		return folderOwnServers.get(source.path)?.has(name)
-			? { origin: 'this-project', folder: cwd, file: settingsFileOf(source.path) }
-			: { origin: 'project-file', folder: cwd }
+		return source.path === sharedMcpPath
+			? { origin: 'project-file', folder: cwd }
+			: { origin: 'this-project', folder: cwd, file: settingsFileOf(source.path) }
 	}
-	const winner = [...effective].reverse().find((layer) => layer.config.mcpServers !== undefined)
-	return withToolServerSwitches(withGateOrigin(merged), namzuHome, (name) =>
-		winner ? scopeIn(winner, name) : undefined,
-	)
+	return withToolServerSwitches(withGateOrigin(merged), namzuHome, (name) => {
+		const layer = cascade.serverLayers.get(name)
+		return layer ? scopeIn(layer) : undefined
+	})
 }
 
 /** Leaves the switched-off tool servers out of the configuration, and says which they were. */
@@ -4728,8 +4705,11 @@ function mergeConfigs(
 ): {
 	config: NamzuCliConfig
 	provenance: ConfigProvenance
+	/** For each tool server's name, the layer whose entry is used. */
+	serverLayers: ReadonlyMap<string, ConfigLayer>
 } {
 	const out: MutableConfig = {}
+	const serverLayers = new Map<string, ConfigLayer>()
 	const provenance: { -readonly [K in keyof NamzuCliConfig]?: ConfigSource } = {}
 	const permissionTables: PermissionsConfig[] = []
 	const warn = (source: ConfigSource, key: string, message: string) => {
@@ -4912,6 +4892,21 @@ function mergeConfigs(
 				provenance[key] = layer.sourceFor(key)
 				continue
 			}
+			if (key === 'mcpServers') {
+				// A file adds its servers by name, the later file winning, so a project never
+				// hides the person's own. A profile, a launch layer and the managed file state
+				// the whole list.
+				const source = layer.sourceFor(key)
+				const adds =
+					source.kind === 'user-file' ||
+					source.kind === 'project-file' ||
+					source.kind === 'local-file'
+				if (!adds) serverLayers.clear()
+				for (const name of Object.keys(layer.config.mcpServers ?? {})) serverLayers.set(name, layer)
+				out.mcpServers = { ...(adds ? out.mcpServers : {}), ...layer.config.mcpServers }
+				provenance[key] = source
+				continue
+			}
 			if (key === 'permissions' && layer.config.permissions) {
 				// Joined, not replaced: a project's table must not erase a user's
 				// deny, nor a managed table the rules below it. See
@@ -5088,7 +5083,7 @@ function mergeConfigs(
 			provenance[key] = layer.sourceFor(key)
 		}
 	}
-	return { config: out, provenance }
+	return { config: out, provenance, serverLayers }
 }
 
 // ---------------------------------------------------------------------------
