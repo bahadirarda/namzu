@@ -58,7 +58,6 @@ export function ChatErrorBanner({
 		api: SignInBridge
 		/** The account that failed, signed in to here; the default account when none is named. */
 		account?: FailedAccount
-		openUrl?: (url: string) => void
 		/** Runs after the sign-in finished and "Signed in" was shown; re-reads and retries. */
 		onSignedIn: () => void | Promise<void>
 		onUseAnotherModel: () => void
@@ -172,7 +171,6 @@ export function ChatErrorBanner({
 								disabled={false}
 								connected={false}
 								autoStart
-								openUrl={accountSignIn.openUrl}
 								onConnected={finished}
 								onEnded={ended}
 							/>

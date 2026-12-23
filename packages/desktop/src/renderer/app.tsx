@@ -8268,7 +8268,6 @@ export function App({
 						completeProviderSignIn: api.completeProviderSignIn,
 					},
 					account: signInAccount,
-					openUrl: (url: string) => void api.openExternal?.(url).catch(() => {}),
 					onSignedIn: () =>
 						act(async () => {
 							await retryConversationSetup()

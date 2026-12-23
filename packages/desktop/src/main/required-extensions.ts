@@ -61,6 +61,12 @@ export const DESKTOP_PROJECT_THREADS_CAPABILITY = 'namzu/project-threads'
 export const DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY = 'namzu/microsoft-sign-in'
 
 /**
+ * Named at `initialize` by every app that shows a sign-in which returns from the browser by itself,
+ * with the code as a second way. An engine that does not see it offers the code flows only.
+ */
+export const DESKTOP_BROWSER_SIGN_IN_CAPABILITY = 'namzu/browser-sign-in'
+
+/**
  * Named at `initialize` by every app that can show a JPEG computer frame. An engine that does not
  * see it sends PNG frames only, so an older app is never handed a picture it cannot draw.
  */

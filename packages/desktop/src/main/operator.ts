@@ -2479,6 +2479,7 @@ export class Operator {
 	async startProviderSignIn(
 		provider: unknown,
 		open: (url: string, attemptId: string) => Promise<void>,
+		options: { way?: unknown; onReturn?: () => void } = {},
 	) {
 		if (typeof provider !== 'string' || !provider.trim() || provider.length > 100)
 			throw new ExpectedHostAnswer('Choose a provider.')
@@ -2488,9 +2489,12 @@ export class Operator {
 		return this.signInAttempts.start(
 			provider.trim(),
 			{
-				start: async (providerId) => {
+				start: async (providerId, way) => {
 					try {
-						return await client.request('namzu/providers/signin/start', { providerId })
+						return await client.request('namzu/providers/signin/start', {
+							providerId,
+							...(way ? { way } : {}),
+						})
 					} catch {
 						throw new ExpectedHostAnswer('Could not start sign-in. Try again.')
 					}
@@ -2508,6 +2512,10 @@ export class Operator {
 				...(provider.trim() === 'm365copilot' ? { browserRequired: true } : {}),
 			},
 			open,
+			{
+				...(options.way === 'code' ? { way: 'code' as const } : {}),
+				...(options.onReturn ? { onReturn: options.onReturn } : {}),
+			},
 		)
 	}
 	/** Remove Namzu's own sign-in for a provider that has one to remove, then list the rows again. */

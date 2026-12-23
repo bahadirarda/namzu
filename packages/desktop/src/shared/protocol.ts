@@ -165,7 +165,7 @@ import type {
 } from './settings-protocol.js'
 import type { SidebarFilter, SidebarSectionId, SidebarView } from './sidebar-sections.js'
 import type { SidebarSnapshot } from './sidebar-snapshot.js'
-import type { SignInStart, SignInStatus } from './sign-in-protocol.js'
+import type { SignInStart, SignInStatus, SignInWay } from './sign-in-protocol.js'
 import type { TerminalTabView } from './terminal-tabs.js'
 import type {
 	TerminalAttachOptions,
@@ -2249,7 +2249,7 @@ export interface DesktopApi {
 	setConversationUnread?(id: string, unread: boolean): Promise<ConversationUnreadView>
 	palProviders(): Promise<ProviderView>
 	/** Settings ▸ Models: every provider Namzu can use and how each is connected. */
-	startProviderSignIn?(provider: string): Promise<SignInStart>
+	startProviderSignIn?(provider: string, way?: SignInWay): Promise<SignInStart>
 	providerSignInStatus?(attemptId: string): Promise<SignInStatus>
 	cancelProviderSignIn?(attemptId: string): Promise<SignInStatus>
 	completeProviderSignIn?(attemptId: string, code: string): Promise<void>

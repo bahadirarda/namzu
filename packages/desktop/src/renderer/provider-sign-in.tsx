@@ -1,6 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { DesktopApi } from '../shared/protocol.js'
-import type { SignInStart, SignInStatus } from '../shared/sign-in-protocol.js'
+import type {
+	SignInCodeReason,
+	SignInStart,
+	SignInStatus,
+	SignInWay,
+} from '../shared/sign-in-protocol.js'
 import { CopyButton } from './copy-button.js'
 import { Button } from './ui/button.js'
 
@@ -26,6 +31,17 @@ export function providerSignInRow(
 	}
 }
 
+/** Why a code is shown where the browser would have come back by itself. */
+export const SIGN_IN_CODE_SENTENCES: Record<SignInCodeReason, string> = {
+	'not-listening': 'Namzu could not listen for the browser on this computer, so this uses a code.',
+	'no-return': 'The browser cannot come back to Namzu from here, so this uses a code.',
+	'no-browser': 'Namzu could not open your browser. Open the address yourself and use the code.',
+}
+
+/** Said beside ChatGPT's one-time code: many accounts have it switched off. */
+const CHATGPT_CODE_HINT =
+	'If ChatGPT refuses the code, switch on device code sign-in in your ChatGPT security settings.'
+
 type Bridge = Required<
 	Pick<
 		DesktopApi,
@@ -46,7 +62,6 @@ export function ProviderSignIn({
 	autoStart = false,
 	signInLabel,
 	windowed = false,
-	openUrl,
 	onConnected,
 	onEnded,
 }: {
@@ -58,8 +73,6 @@ export function ProviderSignIn({
 	windowed?: boolean
 	/** Start the sign-in as soon as this shows, instead of waiting for the button. */
 	autoStart?: boolean
-	/** Called with the sign-in address when an attempt starts, so the browser can open at once. */
-	openUrl?: (url: string) => void
 	/** Called once when the sign-in finishes. */
 	onConnected?: () => void
 	api: Bridge
@@ -88,8 +101,10 @@ export function ProviderSignIn({
 			try {
 				const next = await readStatus(attempt.attemptId)
 				if (!live) return
-				if (next.state === 'pending') timer = setTimeout(poll, 1_000)
-				else {
+				if (next.state === 'pending') {
+					if (next.finishing) setStatus(next)
+					timer = setTimeout(poll, 1_000)
+				} else {
 					setStatus(next)
 					if (next.state === 'connected') reload()
 				}
@@ -105,14 +120,18 @@ export function ProviderSignIn({
 		}
 	}, [readStatus, attempt, reload, status?.state])
 
-	const start = async () => {
+	const start = async (way?: SignInWay) => {
 		setBusy(true)
 		setError(undefined)
 		setSubmitted(false)
+		// The attempt being left is no longer watched: its end is not this sign-in's end.
+		if (way) setAttempt(undefined)
 		try {
-			const started = await api.startProviderSignIn(provider)
+			// Namzu opens the browser itself; this only shows what to do meanwhile.
+			const started = way
+				? await api.startProviderSignIn(provider, way)
+				: await api.startProviderSignIn(provider)
 			setAttempt(started)
-			if (started.kind === 'url') openUrl?.(started.url)
 			setNow(Date.now())
 			setStatus({ state: 'pending' })
 		} catch {
@@ -141,7 +160,11 @@ export function ProviderSignIn({
 			await api.completeProviderSignIn(id, code)
 			setSubmitted(true)
 		} catch {
-			setError('Could not send the sign-in code. Check the code or try again.')
+			setError(
+				attempt?.returns
+					? 'That address does not belong to this sign-in. Paste the whole address from the browser.'
+					: 'Could not send the sign-in code. Check the code or try again.',
+			)
 		} finally {
 			setBusy(false)
 		}
@@ -175,13 +198,52 @@ export function ProviderSignIn({
 	}, [status, onEnded])
 
 	if (row.action === 'done' || (row.action === 'start' && connected)) return null
+	const finishing = submitted || (status?.state === 'pending' && status.finishing === true)
+	const cancelButton = (id: string) => (
+		<Button size="sm" variant="outline" disabled={busy} onClick={() => void cancel(id)}>
+			Cancel sign-in
+		</Button>
+	)
+	const pasteForm = (id: string, label: string, disabled: boolean) => (
+		<form
+			className="models-key-form"
+			onSubmit={(event) => {
+				event.preventDefault()
+				const form = event.currentTarget
+				const code = new FormData(form).get('code')
+				form.reset()
+				if (typeof code === 'string') void complete(id, code)
+			}}
+		>
+			<label htmlFor={inputId} className="models-key-label">
+				{label}
+			</label>
+			<div className="models-key-controls">
+				<input
+					id={inputId}
+					className="models-key-input"
+					name="code"
+					type="password"
+					required
+					autoComplete="off"
+					maxLength={8192}
+					spellCheck={false}
+				/>
+				<Button size="sm" type="submit" disabled={disabled}>
+					Finish sign-in
+				</Button>
+			</div>
+		</form>
+	)
 	return (
 		<div
 			className="models-key-form models-sign-in"
 			data-active={row.action !== 'start' || undefined}
 		>
 			{row.action === 'retry' && <output className="models-key-problem">{row.reason}</output>}
-			{row.action === 'cancel' && attempt && windowed ? (
+			{row.action === 'cancel' && !attempt ? (
+				<output className="models-row-help">Getting a code…</output>
+			) : row.action === 'cancel' && attempt && windowed ? (
 				<>
 					<output className="models-row-help">
 						{submitted || status?.state !== 'pending'
@@ -190,18 +252,47 @@ export function ProviderSignIn({
 					</output>
 					<div className="models-key-controls">
 						<span className="models-key-hint">Expires in {row.seconds}s</span>
-						<Button
-							size="sm"
-							variant="outline"
-							disabled={busy}
-							onClick={() => void cancel(attempt.attemptId)}
-						>
-							Cancel
-						</Button>
+						{cancelButton(attempt.attemptId)}
+					</div>
+				</>
+			) : row.action === 'cancel' && attempt?.returns ? (
+				<>
+					<output className="models-row-help">
+						{finishing
+							? 'Finishing sign-in…'
+							: 'Approve the sign-in in your browser. Namzu continues by itself when the browser comes back.'}
+					</output>
+					{!finishing && (
+						<>
+							<div className="models-key-controls models-sign-in-link">
+								<span className="models-key-hint">Browser didn’t open? Copy the sign-in link.</span>
+								<CopyButton text={attempt.url} label="Copy sign-in link" />
+							</div>
+							<details className="models-sign-in-paste">
+								<summary>The page the browser ends on does not load?</summary>
+								{pasteForm(attempt.attemptId, 'Address of that page', busy)}
+							</details>
+						</>
+					)}
+					<div className="models-key-controls">
+						{!finishing && (
+							<Button
+								size="sm"
+								variant="outline"
+								disabled={busy}
+								onClick={() => void start('code')}
+							>
+								Use a code instead
+							</Button>
+						)}
+						{cancelButton(attempt.attemptId)}
 					</div>
 				</>
 			) : row.action === 'cancel' && attempt ? (
 				<>
+					{attempt.instead && (
+						<p className="models-row-help">{SIGN_IN_CODE_SENTENCES[attempt.instead]}</p>
+					)}
 					<output className="models-row-help">
 						{attempt.kind === 'device-code'
 							? 'Enter this code in your browser.'
@@ -217,47 +308,19 @@ export function ProviderSignIn({
 						/>
 						{attempt.code && <CopyButton text={attempt.url} label="Copy sign-in address" />}
 					</div>
-					{attempt.kind === 'url' && !submitted && (
-						<form
-							className="models-key-form"
-							onSubmit={(event) => {
-								event.preventDefault()
-								const form = event.currentTarget
-								const code = new FormData(form).get('code')
-								form.reset()
-								if (typeof code === 'string') void complete(attempt.attemptId, code)
-							}}
-						>
-							<label htmlFor={inputId} className="models-key-label">
-								Code or address from the browser
-							</label>
-							<div className="models-key-controls">
-								<input
-									id={inputId}
-									className="models-key-input"
-									name="code"
-									type="password"
-									required
-									autoComplete="off"
-									maxLength={8192}
-									spellCheck={false}
-								/>
-								<Button size="sm" type="submit" disabled={busy || row.seconds === 0}>
-									Finish sign-in
-								</Button>
-							</div>
-						</form>
+					{attempt.kind === 'device-code' && provider === 'codex' && (
+						<p className="models-row-help">{CHATGPT_CODE_HINT}</p>
 					)}
+					{attempt.kind === 'url' &&
+						!submitted &&
+						pasteForm(
+							attempt.attemptId,
+							'Code or address from the browser',
+							busy || row.seconds === 0,
+						)}
 					<div className="models-key-controls">
 						<span className="models-key-hint">Expires in {row.seconds}s</span>
-						<Button
-							size="sm"
-							variant="outline"
-							disabled={busy}
-							onClick={() => void cancel(attempt.attemptId)}
-						>
-							Cancel
-						</Button>
+						{cancelButton(attempt.attemptId)}
 					</div>
 				</>
 			) : (

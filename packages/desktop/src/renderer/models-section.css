@@ -131,6 +131,18 @@
 	min-width: 0;
 	overflow-wrap: anywhere;
 }
+.models-sign-in-link {
+	align-items: center;
+}
+.models-sign-in-paste > summary {
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	cursor: pointer;
+}
+.models-sign-in-paste[open] > summary {
+	margin-bottom: 6px;
+}
 
 .custom-endpoint-fields {
 	display: grid;
