@@ -1936,9 +1936,9 @@ export class AgentManager {
 		await closeTurnPausedOnFailure(log, id)
 		// A turn the dead or interrupting host left open would refuse the next one.
 		// The host vouches that nothing stopped this child, so it is closed here.
-		if (options.interrupted) {
+		if (options.interrupted || options.closeUnfinished) {
 			const open = await log.activeTurn()
-			if (open) {
+			if (open && (options.interrupted || open.state !== 'paused')) {
 				try {
 					await abandonTurn(id, open.turnId, 'The turn was interrupted before it ended.', { log })
 				} catch (error) {

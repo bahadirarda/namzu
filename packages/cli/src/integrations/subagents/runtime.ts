@@ -3761,6 +3761,8 @@ export async function createSubagentRuntime(
 			const restored = await gateway.restoreChild?.({
 				childSessionId: saved.sessionId,
 				workingDirectory: opts.cwd,
+				// One cut by a close or crash never recorded how it ended.
+				closeUnfinished: true,
 				agentFor: (profile) => {
 					const base = profile.agent
 					if (base === undefined || !agentTypeIds.includes(base)) return undefined

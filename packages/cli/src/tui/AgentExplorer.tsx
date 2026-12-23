@@ -1719,7 +1719,13 @@ export function agentDetailMeta(agent: SubagentActivity, columns: number, cells?
 			...(agent.waiting ? [WAITING_WORDS] : []),
 			...(agent.status === 'failed' ? [agent.paused !== undefined ? 'paused' : 'failed'] : []),
 			...(agent.status === 'cancelled'
-				? [agent.workflowRunId !== undefined ? 'skipped' : 'stopped']
+				? [
+						agent.workflowRunId !== undefined
+							? 'skipped'
+							: agent.interrupted && agent.replayed
+								? 'did not finish'
+								: 'stopped',
+					]
 				: []),
 		].join(' · ')
 	if (cells === undefined) return build(true, true)
@@ -2449,6 +2455,8 @@ export function AgentTranscript({
 							? WAITING_FOR_NETWORK
 							: agent.paused !== undefined
 								? 'Paused'
+								: agent.interrupted && agent.replayed
+									? 'Did not finish'
 									: statusLabel(agent.status)}
 						{terminalColumns >= 40 ? ` · ${elapsed}` : ''}
 					</Text>

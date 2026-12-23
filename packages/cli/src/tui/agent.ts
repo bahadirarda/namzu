@@ -9365,19 +9365,40 @@ export async function createAgentSession(
 							),
 						recoverUnfinished: async () => {
 							if (options.ephemeral) return []
-							return recoverUnfinishedWorkflows({
+							const runs = await recoverUnfinishedWorkflows({
 								runsDirectory: join(paths.sessionDir({ sessionId: scope.sessionId }), 'runs'),
 								liveRunIds: new Set(host.registry.list().map((view) => view.runId)),
 								...(workflowJournalKey(paths.home) !== undefined
 									? { key: workflowJournalKey(paths.home) as string }
 									: {}),
 							})
+							if (!conversationIndex) return runs
+							const { findCutAgents } = await import('../integrations/subagents/cut-agents.js')
+							return [
+								...runs,
+								...(await findCutAgents({
+									index: conversationIndex,
+									paths,
+									session: { sessionId: scope.sessionId },
+									log: cliLogger(),
+								})),
+							]
 						},
-						noticesDelivered: (runIds) =>
-							markOrphanNoticesDelivered(
+						noticesDelivered: async (ids) => {
+							await markOrphanNoticesDelivered(
 								join(paths.sessionDir({ sessionId: scope.sessionId }), 'runs'),
-								runIds,
-							),
+								ids.filter((id) => !id.startsWith('agents:')),
+							)
+							const agents = ids.filter((id) => id.startsWith('agents:'))
+							if (!conversationIndex || agents.length === 0) return
+							const { markCutAgentsDelivered } = await import(
+								'../integrations/subagents/cut-agents.js'
+							)
+							await markCutAgentsDelivered(
+								{ index: conversationIndex, paths, session: { sessionId: scope.sessionId } },
+								agents,
+							)
+						},
 						onEnd: (listener) => {
 							workflowEndListeners.add(listener)
 							return () => workflowEndListeners.delete(listener)

@@ -96,12 +96,15 @@ export function describePendingWorkflowNotices(
 ): string | undefined {
 	const ended: string[] = []
 	const progress: string[] = []
+	const parts: string[] = []
 	for (const [key, text] of pending) {
 		if (key.startsWith(PHASE_NOTE_KEY_PREFIX)) {
 			progress.push(text)
+		} else if (key.startsWith('orphan:agents:')) {
+			// Agents cut by a session's end say what they are themselves.
+			parts.push(text)
 		} else ended.push(text)
 	}
-	const parts: string[] = []
 	if (ended.length > 0)
 		parts.push(`Workflows that ended since your last turn:\n\n${ended.join('\n\n')}`)
 	if (progress.length > 0)

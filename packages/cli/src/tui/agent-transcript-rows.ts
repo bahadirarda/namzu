@@ -126,10 +126,13 @@ function endedWords(members: readonly SubagentActivity[]): string {
 	const count = (status: SubagentActivity['status']): number =>
 		members.filter((agent) => agent.status === status).length
 	if (count('completed') === members.length) return `${members.length} agents finished`
+	// Cut by a session's end, not stopped by anyone.
+	const cut = members.filter((agent) => agent.interrupted && agent.replayed).length
 	const parts = [
 		[count('completed'), 'finished'],
 		[count('failed'), 'failed'],
-		[count('cancelled'), 'stopped'],
+		[count('cancelled') - cut, 'stopped'],
+		[cut, 'did not finish'],
 	]
 		.filter(([n]) => (n as number) > 0)
 		.map(([n, word]) => `${n} ${word}`)
@@ -335,6 +338,9 @@ export function agentNotice(
 	const took = formatTook(Math.max(0, (agent.completedAt ?? now) - agent.startedAt))
 	if (agent.status === 'completed')
 		return { content: `Agent "${label}" finished · ${took}`, tone: 'ok' }
+	// Read back from a session that ended first: nobody stopped it.
+	if (agent.status === 'cancelled' && agent.interrupted && agent.replayed)
+		return { content: `Agent "${label}" did not finish`, tone: 'warn' }
 	if (agent.status === 'cancelled') {
 		const by =
 			agent.stoppedBy === 'user' ? ' by user' : agent.stoppedBy === 'parent' ? ' by Namzu' : ''

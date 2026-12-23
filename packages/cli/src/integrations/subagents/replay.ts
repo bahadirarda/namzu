@@ -2,6 +2,7 @@ import { access, readFile } from 'node:fs/promises'
 
 import {
 	type ChildSessionSummary,
+	DiskSessionLog,
 	type Logger,
 	SESSION_EVENT_TYPES,
 	type SessionEvent,
@@ -172,7 +173,9 @@ export async function replaySavedChildren(
 	for (const child of children) {
 		const evidence = await readChildLog(child, log)
 		const ended = child.endedAt !== undefined
-		const status = ended ? child.status : evidence.terminal?.status
+		const cut =
+			!ended && evidence.terminal === undefined && (await unfinishedTurn(child)) !== undefined
+		const status = ended ? child.status : cut ? 'cancelled' : evidence.terminal?.status
 		const tokens = ended ? child.tokens : evidence.terminal?.tokens
 		const completedAt = ended ? timeOf(child.endedAt) : evidence.terminal?.at
 		const startedAt = timeOf(child.spawnedAt)
@@ -200,11 +203,30 @@ export async function replaySavedChildren(
 				...(Number.isFinite(startedAt) ? { startedAt } : {}),
 				...(completedAt !== undefined && Number.isFinite(completedAt) ? { completedAt } : {}),
 				...(evidence.partial ? { partial: true } : {}),
+				...(cut ? { interrupted: true as const } : {}),
 			},
 			evidence.events,
 		)
 	}
 	return monitor.getSnapshot()
+}
+
+/**
+ * The turn a child's log holds open with nobody writing it: its process ended
+ * before it did. A turn that is running, or paused and waiting for an answer,
+ * is not one.
+ */
+export async function unfinishedTurn(child: SavedChild): Promise<string | undefined> {
+	try {
+		const open = await new DiskSessionLog({
+			sessionId: child.sessionId,
+			file: child.logPath,
+			sessionDir: child.logPath.replace(/\.jsonl$/, ''),
+		}).activeTurn()
+		return open?.state === 'interrupted' ? String(open.turnId) : undefined
+	} catch {
+		return undefined
+	}
 }
 
 /**

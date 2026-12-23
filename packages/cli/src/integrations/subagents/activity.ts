@@ -365,6 +365,8 @@ export interface ReplaySubagentInput {
 	readonly completedAt?: number
 	/** Some records in the saved transcript could not be read. */
 	readonly partial?: boolean
+	/** Its process ended before it did. */
+	readonly interrupted?: true
 }
 
 /** What {@link SubagentActivityMonitor.progressOf} reports about one child. */
@@ -685,6 +687,7 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 		}
 		if (input.tokens !== undefined) record.tokens = input.tokens
 		if (input.status) record.status = input.status
+		if (input.interrupted) record.interrupted = true
 		// Nothing is attached to a saved row, so it waits for nothing.
 		delete record.waiting
 		if (input.startedAt !== undefined) record.startedAt = input.startedAt
@@ -692,7 +695,8 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 		// The same label `settle()` writes for a live child, for the same
 		// reason: the last streamed activity line describes a moment that is
 		// over, and leaving it up reads as a child still doing that thing.
-		if (isTerminal(record.status)) record.latestActivity = terminalLabel(record.status)
+		if (isTerminal(record.status))
+			record.latestActivity = input.interrupted ? 'Interrupted' : terminalLabel(record.status)
 		if (input.partial) {
 			pushRow(record, {
 				id: `${record.viewId}:partial`,
