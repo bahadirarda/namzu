@@ -81,7 +81,8 @@ const METADATA_FILE = 'desktop-conversations.json'
  * too, into a file this one names: an older Namzu refuses a file whose owner it was not given.
  */
 const MORE_FILE = 'desktop-conversations-more.json'
-const MORE_VERSION = 1
+/** 2 when it names attached files of its own: an earlier build then leaves it as it is, not reading them. */
+const MORE_VERSION = 2
 /** What an older Namzu reads at most, and what is put in its file, leaving it room to add chats. */
 const OLDER_MAX_PROJECTS = 256
 const MAIN_PROJECTS = 200
@@ -680,39 +681,76 @@ function readable(
 		conversationTitles: version === 3 ? value.conversationTitles : undefined,
 	})
 }
-/** The two files' lists as one. What both hold is taken from the metadata file, which is newer. */
-function together(
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
+const field = (value: unknown, key: string): unknown => object(value)?.[key]
+
+/**
+ * A folder an older Namzu opened again has a new id in its file. The ids the second file still uses,
+ * each with the one that replaced it.
+ */
+function movedProjects(
 	main: Record<string, unknown>,
 	more: Record<string, unknown>,
-): Record<string, unknown> {
-	const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
-	const field = (value: unknown, key: string): unknown => object(value)?.[key]
-	const merged = (key: string, identity: (item: unknown) => unknown, added: unknown[]) => {
-		const own = list(main[key])
-		const held = new Set(own.map(identity))
-		return [...own, ...added.filter((item) => !held.has(identity(item)))]
-	}
-	// A folder an older Namzu opened again has a new id there: its chats follow that one.
+): ReadonlyMap<unknown, unknown> {
 	const byPath = new Map(
 		list(main.projects).map((item) => [field(item, 'path'), field(item, 'id')]),
 	)
 	const moved = new Map<unknown, unknown>()
 	for (const item of list(more.projects)) {
 		const id = byPath.get(field(item, 'path'))
-		if (id !== undefined) moved.set(field(item, 'id'), id)
+		if (id !== undefined && id !== field(item, 'id')) moved.set(field(item, 'id'), id)
+	}
+	return moved
+}
+
+/** A message box or attached file of a project's blank box, under the id its folder has now. */
+function renamedOwner(item: unknown, moved: ReadonlyMap<unknown, unknown>): unknown {
+	const owner = field(item, 'ownerId')
+	if (typeof owner !== 'string' || !owner.startsWith('project:')) return item
+	const rest = owner.slice('project:'.length)
+	const at = rest.indexOf(':workspace:')
+	const next = moved.get(at < 0 ? rest : rest.slice(0, at))
+	if (typeof next !== 'string') return item
+	return { ...object(item), ownerId: `project:${next}${at < 0 ? '' : rest.slice(at)}` }
+}
+
+/** The item under the project id its folder has now. */
+function renamedProject(item: unknown, moved: ReadonlyMap<unknown, unknown>): unknown {
+	const next = moved.get(field(item, 'projectId'))
+	return next === undefined ? item : { ...object(item), projectId: next }
+}
+
+/** The two files' lists as one. What both hold is taken from the metadata file, which is newer. */
+function together(
+	main: Record<string, unknown>,
+	more: Record<string, unknown>,
+	moved: ReadonlyMap<unknown, unknown>,
+	lost: SavedStateProblem['lost'],
+): Record<string, unknown> {
+	const merged = (key: string, identity: (item: unknown) => unknown, added: unknown[]) => {
+		const own = list(main[key])
+		const held = new Set(own.map(identity))
+		return [...own, ...added.filter((item) => !held.has(identity(item)))]
 	}
 	const conversations = list(more.conversations).map((item) => {
-		const view = object(field(item, 'view'))
-		const projectId = moved.get(view?.projectId)
-		return projectId === undefined
-			? item
-			: { ...object(item), view: { ...view, projectId: projectId } }
+		const view = field(item, 'view')
+		const next = renamedProject(view, moved)
+		return next === view ? item : { ...object(item), view: next }
 	})
 	const archivedDrafts = merged(
 		'archivedDrafts',
 		(item) => field(item, 'sessionId'),
-		list(more.archivedDrafts),
+		list(more.archivedDrafts).map((item) => renamedProject(item, moved)),
 	)
+	const projectDrafts = list(more.projectDrafts).map((item) => renamedOwner(item, moved))
+	// Two sets of words for one box: the newer stays, and the originals are kept aside.
+	const newer = new Map(
+		list(main.projectDrafts).map((item) => [field(item, 'ownerId'), field(item, 'draft')]),
+	)
+	lost.drafts += projectDrafts.filter((item) => {
+		const own = newer.get(field(item, 'ownerId'))
+		return own !== undefined && !!field(item, 'draft') && field(item, 'draft') !== own
+	}).length
 	const version = typeof main.version === 'number' ? main.version : 1
 	return {
 		...main,
@@ -727,11 +765,7 @@ function together(
 			(item) => field(field(item, 'view'), 'id'),
 			conversations,
 		),
-		projectDrafts: merged(
-			'projectDrafts',
-			(item) => field(item, 'ownerId'),
-			list(more.projectDrafts),
-		),
+		projectDrafts: merged('projectDrafts', (item) => field(item, 'ownerId'), projectDrafts),
 		archivedDrafts,
 	}
 }
@@ -1034,10 +1068,16 @@ export class DesktopConversationStore {
 			...(blob?.stored ?? []),
 			...(moreBlob?.stored.filter((item) => !inMain.has(fileId(item))) ?? []),
 		]
-		const saved = readable(more.value ? together(value, more.value) : value, lost)
+		const moved = more.value ? movedProjects(value, more.value) : new Map()
+		const saved = readable(more.value ? together(value, more.value, moved, lost) : value, lost)
 		const snapshot = {
 			...saved,
-			attachments: readableAttachments(stored, saved, version as number, lost),
+			attachments: readableAttachments(
+				stored.map((item) => renamedOwner(item, moved)),
+				saved,
+				version as number,
+				lost,
+			),
 		}
 		if (newer || newerFiles || unopenedFile) {
 			this.keepAsItIs(newer || newerFiles ? 'newer' : 'unreadable', lost)
@@ -1253,7 +1293,7 @@ export class DesktopConversationStore {
 		}
 		const attachmentFile = yield* this.blob(attachmentsOf(snapshot, projects))
 		const content = `${JSON.stringify({
-			version: MORE_VERSION,
+			version: attachmentFile ? MORE_VERSION : 1,
 			projects: held.projects,
 			conversations: held.conversations,
 			projectDrafts: held.projectDrafts,

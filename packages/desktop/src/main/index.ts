@@ -384,6 +384,7 @@ import {
 	readUpdateAttempt,
 	snapshotStateFiles,
 	sweepSurvivors,
+	windowsEndListed,
 	windowsKill,
 	windowsSurvivorList,
 	writeUpdateAttempt,
@@ -1514,8 +1515,8 @@ async function takeFoldersBack(
 }
 /**
  * The folder a conversation's next prompt is told to work in, when that is not the project's own
- * folder: the one it already has, else, for its first prompt, the one marked Default (in a project
- * with no folder of its own, the first folder given while none is marked). A conversation that began
+ * folder: the one it already has, else, for its first prompt, the one marked Default. In a project
+ * with no folder of its own nothing else is picked for it. A conversation that began
  * without one stays in the project's own files, which is also how the choice of those files was
  * saved. A folder that is no longer granted is not used.
  */
@@ -1532,12 +1533,10 @@ function conversationFolderForPrompt(
 	if (!first) return undefined
 	const start = startFolderOf(record)
 	if (start.kind !== 'folder' || start.path === own) return undefined
-	// A folder that is not on the disk now is not named; with no folder of its own to fall back to,
-	// the next one that is there is.
-	const there = projectAccess.directoriesFor(projectId)
-	const path = there.includes(start.path) ? start.path : own === undefined ? there[0] : undefined
-	if (path !== undefined) projectRecords.setConversationFolder(projectId, sessionId, path)
-	return path
+	// A folder that is not on the disk now is not named, and no other is picked in its place.
+	if (!projectAccess.directoriesFor(projectId).includes(start.path)) return undefined
+	projectRecords.setConversationFolder(projectId, sessionId, start.path)
+	return start.path
 }
 const projectPause = new ProjectPauseStore(
 	join(app.getPath('userData'), 'project-paused.json'),
@@ -1763,6 +1762,8 @@ const operator = new Operator(
 		conversationFolders: {
 			forPrompt: (projectId, sessionId, first) =>
 				conversationFolderForPrompt(projectId, sessionId, first),
+			forget: (projectId, sessionId) =>
+				projectRecords.setConversationFolder(projectId, sessionId, undefined),
 		},
 		projectContext: (projectId) => {
 			const settings = projectSettingsStore.get(projectId)
@@ -1942,14 +1943,20 @@ async function projectAtFolder(
 	path: string,
 ): Promise<{ id: string; row?: ProjectView } | undefined> {
 	const wanted = await canonicalFolderAsync(path)
-	for (const row of operator.projectsForWindow())
-		if (!row.palId && !row.isChat && (await sameExistingFolder(row.path, wanted)))
-			return { id: row.id, row }
-	for (const record of projectRecords.list()) {
-		const own = ownFolderOf(record)
-		if (own !== undefined && (await sameExistingFolder(own, wanted))) return { id: record.id }
-	}
-	return undefined
+	// Side by side, so one folder whose disk does not answer costs one wait and not one each.
+	const known = [
+		...operator
+			.projectsForWindow()
+			.filter((row) => !row.palId && !row.isChat)
+			.map((row) => ({ path: row.path, id: row.id, row })),
+		...projectRecords.list().flatMap((record) => {
+			const own = ownFolderOf(record)
+			return own === undefined ? [] : [{ path: own, id: record.id, row: undefined }]
+		}),
+	]
+	const same = await Promise.all(known.map((item) => sameExistingFolder(item.path, wanted)))
+	const found = known[same.indexOf(true)]
+	return found && { id: found.id, ...(found.row ? { row: found.row } : {}) }
 }
 
 /**
@@ -6106,6 +6113,7 @@ const updates: UpdateController = new UpdateController({
 			: (createRequire(import.meta.url)('electron-updater') as { autoUpdater: AutoUpdaterLike })
 					.autoUpdater,
 	layout: layoutRuntime !== undefined,
+	revoke: layoutRuntime ? (version) => layoutRuntime.updater.revoke(version) : undefined,
 	notice: () => layoutNotice,
 	// Nothing is checked unless a feed was named (environment) or the build itself declares one.
 	enabled: appCanUpdate,
@@ -6216,7 +6224,7 @@ const updates: UpdateController = new UpdateController({
 					root: layoutRuntime.layout.root,
 					ownPid: process.pid,
 					table: windowsProcessTable(),
-					kill: windowsKill,
+					kill: windowsEndListed,
 					sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
 					record: (line) => diagnostics.record('update_handover', { detail: line }),
 					closeCopies,

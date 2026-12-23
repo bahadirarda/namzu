@@ -257,7 +257,7 @@ export class ProjectAccess {
 		if (!record) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
 		if (record.computer === false)
 			throw new ExpectedHostAnswer('Turn on “Your computer” first, then give access to a folder.')
-		this.deps.records.checkFolder(id, path, this.insensitive)
+		this.deps.records.checkFolder(id, path, this.insensitive, this.canonical)
 		return path
 	}
 
@@ -316,7 +316,7 @@ export class ProjectAccess {
 		// The consent named this exact path; a folder that became a link since leads somewhere else.
 		if (options?.exact && path !== picked)
 			throw new ExpectedHostAnswer('That folder changed since you chose it. Choose it again.')
-		const next = this.deps.records.addFolder(id, path, this.insensitive)
+		const next = this.deps.records.addFolder(id, path, this.insensitive, this.canonical)
 		this.deps.mirror?.(next)
 		this.noteChanged(id)
 		return this.view(id)
@@ -336,7 +336,7 @@ export class ProjectAccess {
 	remove(projectId: unknown, path: unknown): ProjectAccessView {
 		const id = readProjectId(projectId)
 		if (typeof path !== 'string') throw new Error('Invalid folder.')
-		const next = this.deps.records.removeFolder(id, path)
+		const next = this.deps.records.removeFolder(id, path, this.canonical)
 		this.deps.mirror?.(next)
 		this.noteChanged(id)
 		return this.view(id)

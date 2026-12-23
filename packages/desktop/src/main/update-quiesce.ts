@@ -34,8 +34,6 @@ export interface Holder {
 	/** When it started, in milliseconds since 1970, and the program it runs. */
 	started?: number
 	image?: string
-	/** For one written down without them: a time it was already running. */
-	seenAt?: number
 	/** Set when ending it was tried and refused (another user, or higher rights): it is the person's to close. */
 	refused?: true
 }
@@ -73,13 +71,21 @@ export function isCountedImage(root: string, image: string): boolean {
 
 /**
  * Whether a process is the one the person was shown: the same number with the same start time and
- * program. One written down without them must have been running by the time it was written.
+ * program. One written down without them is never taken for it: the person is asked again, about
+ * what runs now.
  */
 function isShown(shown: Holder, now: Holder): boolean {
-	if (shown.pid !== now.pid || now.started === undefined) return false
-	if (shown.started === undefined) return shown.seenAt !== undefined && now.started <= shown.seenAt
-	return now.started === shown.started && fold(now.image ?? '') === fold(shown.image ?? '')
+	return (
+		shown.pid === now.pid &&
+		shown.started !== undefined &&
+		now.started === shown.started &&
+		fold(now.image ?? '') === fold(shown.image ?? '')
+	)
 }
+
+/** What tells a listed process from a later one given its number, when the list says. */
+const identityOf = (proc: ProcInfo): { started?: number; image?: string } =>
+	proc.started === undefined ? {} : { started: proc.started, image: proc.image }
 
 const isLauncherImage = (root: string, image: string): boolean =>
 	fold(image) === fold(win32.join(root, 'Namzu.exe'))
@@ -138,29 +144,25 @@ export function classify(
 			// process is gone is left over.
 			const parent = byPid.get(proc.parentPid)
 			if (descendant(proc.pid) || (parent && isCountedImage(root, parent.image))) continue
-			owned.push({ pid: proc.pid, role: 'app', kind: 'helper' })
+			owned.push({ pid: proc.pid, role: 'app', kind: 'helper', ...identityOf(proc) })
 			continue
 		}
 		const parent = byPid.get(proc.parentPid)
 		const service =
 			(parent !== undefined && isLauncherImage(root, parent.image)) ||
 			daemonMarkers.some((m) => proc.commandLine?.includes(m))
-		if (service) owned.push({ pid: proc.pid, role: 'service', kind: 'service' })
+		if (service)
+			owned.push({ pid: proc.pid, role: 'service', kind: 'service', ...identityOf(proc) })
 		else if (isHelperCommand(root, proc.commandLine))
 			owned.push({
 				pid: proc.pid,
 				role: 'app',
 				kind: proc.commandLine?.includes(runMarker) ? 'run' : 'helper',
+				...identityOf(proc),
 			})
 		else if (tracked.has(proc.pid) || descendant(proc.pid))
-			owned.push({ pid: proc.pid, role: 'app', kind: 'helper' })
-		else
-			foreign.push({
-				pid: proc.pid,
-				role: 'copy',
-				kind: 'copy',
-				...(proc.started === undefined ? {} : { started: proc.started, image: proc.image }),
-			})
+			owned.push({ pid: proc.pid, role: 'app', kind: 'helper', ...identityOf(proc) })
+		else foreign.push({ pid: proc.pid, role: 'copy', kind: 'copy', ...identityOf(proc) })
 	}
 	// What another copy that is still open started is that copy's: it ends with it, on the person's
 	// word, and never on its own.
@@ -184,8 +186,11 @@ export interface QuiesceDeps {
 	/** Pids the app started and tracks; descendants are found from the process list as well. */
 	tracked?: () => ReadonlySet<number>
 	table: () => Promise<ProcInfo[]>
-	/** Ends one process and its children. A refusal (another user, higher rights) rejects. */
-	kill: (pid: number) => Promise<void>
+	/**
+	 * Ends one process and its children, if it is still the one listed. A refusal (another user,
+	 * higher rights, or one that cannot be told apart) rejects.
+	 */
+	kill: (pid: number, listed: Holder) => Promise<void>
 	sleep: (ms: number) => Promise<void>
 	record?: (line: string) => void
 	/** How long what we own gets to end on its own. */
@@ -277,7 +282,7 @@ export async function quiesceInstall(deps: QuiesceDeps): Promise<QuiesceResult> 
 	if (toEnd.length > 0) {
 		for (const holder of toEnd) {
 			try {
-				await deps.kill(holder.pid)
+				await deps.kill(holder.pid, holder)
 				killed++
 				if (holder.kind === 'run') runsEnded++
 			} catch {
@@ -404,11 +409,9 @@ export function readBlockedNote(root: string, since: number): Holder[] {
 			return []
 		// The launcher cannot tell what holds it: everything it names that is not the service is
 		// an app program this install did not start, so it reads as a second copy.
-		return parseHolders(parsed.holders).map((h) => ({
-			...h,
-			...(h.role === 'app' ? { role: 'copy' as const } : {}),
-			seenAt: parsed.at as number,
-		}))
+		return parseHolders(parsed.holders).map((h) =>
+			h.role === 'app' ? { ...h, role: 'copy' as const } : h,
+		)
 	} catch {
 		return []
 	}

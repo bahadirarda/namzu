@@ -403,6 +403,7 @@ import {
 	type UsageReport,
 	readUsageReport,
 } from '../shared/usage-report-protocol.js'
+import { waitingCommand } from '../shared/waiting-command.js'
 import {
 	WORKFLOW_ENDED_NOTIFICATION,
 	WORKFLOW_WAKE_PREFIX,
@@ -800,6 +801,8 @@ interface ConversationRecord {
 	takingInCall?: Promise<boolean>
 	liveInputCalls?: Set<Promise<unknown>>
 	liveInputRead?: Promise<LiveInputStatus | undefined>
+	/** The reply, by its execution revision, that the engine took no message into after all. */
+	liveInputRefused?: number
 	liveInputReadOnNextUpdate?: boolean
 	draft: string
 	draftRevision?: number
@@ -1534,6 +1537,8 @@ export class Operator {
 			 */
 			conversationFolders?: {
 				forPrompt(projectId: string, sessionId: string, first: boolean): string | undefined
+				/** The conversation is gone for good: its folder is not kept any longer. */
+				forget?(projectId: string, sessionId: string): void
 			}
 			/**
 			 * What the project's settings say about its conversations: the brief the model reads and
@@ -1746,7 +1751,11 @@ export class Operator {
 			(this.waitingMessages?.holdsOnlyInMemory ?? false) ||
 			[...this.attachmentFiles.values()].some(
 				(item) =>
-					item.draft && !this.isComputerSession(item.ownerId) && !this.draftFileOnDisk(item),
+					item.draft &&
+					!this.isComputerSession(item.ownerId) &&
+					!this.draftFileOnDisk(item) &&
+					// A long paste is kept beside the waiting messages, once it is written there.
+					!this.waitingMessages?.wroteDraft(item.view.id),
 			)
 		)
 	}
@@ -6327,6 +6336,7 @@ export class Operator {
 			this.attentionChanged()
 			this.attachmentPreviews.forget(sessionId)
 			if (this.unreadConversations.forget([sessionId])) this.unreadChanged()
+			if (!archived) this.options.conversationFolders?.forget?.(view.projectId, sessionId)
 			if (!archived) this.dropArchivedDraft(sessionId)
 			else
 				for (const [attachmentId, file] of this.attachmentFiles)
@@ -8981,6 +8991,7 @@ export class Operator {
 			throw new Error('Permanent deletion was not confirmed.')
 		this.removedConversations.set(sessionId, false)
 		this.waitingMessages?.forget(sessionId)
+		this.options.conversationFolders?.forget?.(projectId, sessionId)
 		this.archivedOwners.delete(sessionId)
 		this.conversationTitles.delete(sessionId)
 		for (const [attachmentId, file] of this.attachmentFiles)
@@ -13775,6 +13786,7 @@ export class Operator {
 				!session.projection.stopReason &&
 				!session.view.palId &&
 				(!session.view.harness || session.view.harness === 'namzu') &&
+				session.liveInputRefused !== (session.executionRevision ?? 0) &&
 				session.client.supportsLiveInput(),
 			...(session.running &&
 			(!session.view.harness || session.view.harness === 'namzu') &&
@@ -14901,6 +14913,8 @@ export class Operator {
 		if (removed()) return
 		const chosen = () => this.sendNowChoice(session, itemId)
 		if (session.running) {
+			// Asked before the engine is: whether this press was offered as one that stops nothing.
+			const promised = this.offeredWithoutStopping(session, chosen())
 			const taking = this.takeIntoReply(session, halts, chosen()?.id)
 			session.takingInCall = taking
 			try {
@@ -14910,6 +14924,13 @@ export class Operator {
 			}
 			// A Stop, or a stop of all computer use, while this waited: the message stays queued.
 			if (session.turn.halts !== halts || removed()) return
+			// The engine took no message in after all, and stopping the reply would end its command.
+			// The message stays waiting; its button now says so, and the next press does it.
+			if (promised && session.running && this.offeredWithoutStopping(session, chosen())) {
+				session.liveInputRefused = session.executionRevision ?? 0
+				this.state(session)
+				return
+			}
 		}
 		if (!session.running) {
 			const next = chosen()
@@ -14928,6 +14949,26 @@ export class Operator {
 			session.turn.setSendNowRelease(false)
 			throw error
 		}
+	}
+	/**
+	 * Whether the window offers this waiting message as a plain "Send now" while a command runs that
+	 * stopping the reply would end: plain words, for a reply that takes messages in, on an engine that
+	 * cannot move a command to the background.
+	 */
+	private offeredWithoutStopping(session: Conversation, row: PendingMessage | undefined): boolean {
+		return (
+			!!row &&
+			!row.command &&
+			!row.files.length &&
+			!session.view.palId &&
+			(!session.view.harness || session.view.harness === 'namzu') &&
+			session.liveInputRefused !== (session.executionRevision ?? 0) &&
+			session.client.supportsLiveInput() &&
+			!session.client.supportsBackgroundCommands?.() &&
+			session.permissions.size === 0 &&
+			waitingCommand({ ...session.projection, running: session.running, permissions: [] }) !==
+				undefined
+		)
 	}
 	/** The queued message "Send now" means: the one named, or the oldest, a waiting one before a parked one. */
 	private sendNowChoice(session: Conversation, itemId?: string) {

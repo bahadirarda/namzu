@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { copyFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PASTE_FILE_NAME } from '../shared/attachment-limits.js'
@@ -5,6 +6,7 @@ import { isReviewModeId } from '../shared/review-modes.js'
 import { type AdmittedAttachment, admitAttachment } from './attachments.js'
 import { DamagedFileError, parseJsonShape, readStoredFile } from './damaged-files.js'
 import { parseSavedAttachment } from './desktop-conversation-store.js'
+import { projectDraftOwner } from './project-draft-owner.js'
 import type { MessageRoute, OwnedAttachment, PendingMessage } from './turn-ledger.js'
 import { WriteQueue } from './write-queue.js'
 
@@ -23,7 +25,10 @@ import { WriteQueue } from './write-queue.js'
  */
 
 const FILE = 'desktop-waiting-messages.json'
-/** The longest text that is read back, so the longest that is written. */
+/**
+ * The most bytes written. What is read back is held to as many characters, which a file written when
+ * the limit counted characters also keeps within.
+ */
 const MAX_FILE_BYTES = 48 * 1024 * 1024
 /** Left for what surrounds the rows: the keys, and the names of files that were not kept. */
 const WRAPPER_ROOM = 1024 * 1024
@@ -52,17 +57,73 @@ export type WaitingFileTrouble = 'damaged' | 'unread'
 /** A stored file with what every later step looks at; anything else is not one. */
 function savedFile(value: unknown): value is SavedFile {
 	const view = object(object(value)?.view)
-	return typeof view?.id === 'string' && typeof view.name === 'string'
+	const size = view?.size
+	return (
+		typeof view?.id === 'string' &&
+		typeof view.name === 'string' &&
+		typeof size === 'number' &&
+		Number.isInteger(size) &&
+		size >= 0 &&
+		size <= MAX_KEPT_BYTES
+	)
+}
+
+/** A paste's box: a conversation, or a project's blank one. A garbled name is neither. */
+function boxOwner(ownerId: unknown): boolean {
+	if (typeof ownerId !== 'string') return false
+	try {
+		projectDraftOwner(ownerId)
+		return true
+	} catch {
+		return false
+	}
 }
 
 const lengths = new WeakMap<object, number>()
-/** What a kept row or paste takes in the file. Neither is changed once made. */
+/**
+ * The bytes a kept row, file or paste takes in the file. None is changed once made. A file in base64
+ * is counted by its length, never written out again only to be measured.
+ */
 function writtenLength(value: object): number {
 	const known = lengths.get(value)
 	if (known !== undefined) return known
-	const length = JSON.stringify(value).length
+	const { document, files, ...rest } = value as { document?: unknown; files?: object[] }
+	let length = Buffer.byteLength(JSON.stringify(rest))
+	if (typeof document === 'string') length += document.length + ',"document":""'.length
+	if (files) {
+		length += ',"files":[]'.length
+		for (const file of files) length += writtenLength(file) + 1
+	}
 	lengths.set(value, length)
 	return length
+}
+
+const encodings = new WeakMap<Buffer, string>()
+/** A paste in base64, worked out once however often its message or box is saved. */
+function base64(bytes: Buffer): string {
+	let text = encodings.get(bytes)
+	if (text === undefined) {
+		text = bytes.toString('base64')
+		encodings.set(bytes, text)
+	}
+	return text
+}
+
+const entries = new WeakMap<OwnedAttachment, SavedFile>()
+/** An attached file as a waiting message keeps it: the same one for as long as the file is held. */
+function fileEntry(file: OwnedAttachment): SavedFile {
+	let entry = entries.get(file)
+	if (!entry) {
+		const { preview: _preview, ...view } = file.view
+		entry = {
+			view,
+			...(file.image ? { image: file.image } : {}),
+			...(file.text !== undefined ? { text: file.text } : {}),
+			...(file.document ? { document: base64(file.document) } : {}),
+		}
+		entries.set(file, entry)
+	}
+	return entry
 }
 
 /** What a long paste of this many bytes takes in the file, in base64. */
@@ -199,7 +260,12 @@ export class WaitingMessageStore {
 	/** What each conversation last held, so an unchanged queue is not written again. */
 	private readonly signatures = new Map<string, string>()
 	private drafts: SavedDraft[] = []
-	private draftSignature = ''
+	/** The list of pastes last asked to be written; undefined when that write did not get there. */
+	private draftSignature: string | undefined = ''
+	/** The pastes the file on disk holds. */
+	private pastesOnDisk = new Set<string>()
+	/** The most a write may take: more only while the file read was larger, counted in characters. */
+	private ceiling = MAX_FILE_BYTES
 	/** The file has not been read yet: nothing is written over it. */
 	private unread = true
 	/** Read after the start, so the running app never got them: they are written back as they were. */
@@ -251,6 +317,11 @@ export class WaitingMessageStore {
 		)
 	}
 
+	/** Whether the file on disk has this paste now, not only a write that has yet to happen. */
+	wroteDraft(attachmentId: string): boolean {
+		return this.pastesOnDisk.has(attachmentId)
+	}
+
 	constructor(
 		private readonly directory: string,
 		private readonly onError: (error: unknown, trouble?: WaitingFileTrouble) => void,
@@ -264,10 +335,24 @@ export class WaitingMessageStore {
 		if (!this.unread) return true
 		try {
 			let unreadable: unknown
+			const path = join(this.directory, FILE)
 			const value = readStoredFile({
-				file: join(this.directory, FILE),
-				parse: (text) => parseJsonShape(text, 'object', MAX_FILE_BYTES),
-				onDamaged: () => this.onError(new DamagedFileError(FILE), 'damaged'),
+				file: path,
+				parse: (text) => {
+					const value = parseJsonShape(text, 'object', MAX_FILE_BYTES)
+					this.ceiling = Math.max(MAX_FILE_BYTES, Buffer.byteLength(text))
+					return value
+				},
+				onDamaged: (movedAside) => {
+					// Still where a write would replace it: a copy under a name of its own comes first.
+					if (!movedAside)
+						try {
+							copyFileSync(path, `${path}.${randomUUID()}.bad`)
+						} catch {
+							this.frozen = true
+						}
+					this.onError(new DamagedFileError(FILE), this.frozen ? 'unread' : 'damaged')
+				},
 				onUnreadable: (error) => {
 					unreadable = error
 				},
@@ -292,7 +377,8 @@ export class WaitingMessageStore {
 					dropped = true
 					continue
 				}
-				const read = rows.slice(0, 40).flatMap((row) => message(row, spoiled) ?? [])
+				// Every row: one written is one restored, and the file's size bounds how many there are.
+				const read = rows.flatMap((row) => message(row, spoiled) ?? [])
 				dropped ||= read.length !== rows.length
 				if (!read.length || this.deleted.has(sessionId)) continue
 				if (starting) this.saved.set(sessionId, read)
@@ -306,12 +392,15 @@ export class WaitingMessageStore {
 				const whole = drafts.filter(
 					(file): file is SavedDraft =>
 						savedFile(file) &&
-						typeof (file as Partial<SavedDraft>).ownerId === 'string' &&
+						boxOwner((file as Partial<SavedDraft>).ownerId) &&
 						typeof file.document === 'string',
 				)
 				dropped ||= whole.length !== drafts.length
-				if (starting) this.drafts = whole
-				else this.lateDrafts = whole.filter((file) => !this.deleted.has(file.ownerId))
+				this.pastesOnDisk = new Set(whole.map((file) => String(file.view.id)))
+				if (starting) {
+					this.drafts = whole
+					this.draftSignature = pasteSignature(whole)
+				} else this.lateDrafts = whole.filter((file) => !this.deleted.has(file.ownerId))
 			}
 			// A newer Namzu's file is never written over, and one with a part that does not read is
 			// copied aside before the first write takes that part out of it.
@@ -387,11 +476,12 @@ export class WaitingMessageStore {
 			for (const row of rows)
 				for (const file of row.files ?? []) room -= Number(file.view.size) || 0
 		}
+		for (const file of this.lateDrafts) room -= Number(file.view.size) || 0
 		return room
 	}
 
 	/**
-	 * The same as the file is written: the characters left in what is read back, beside the rows of
+	 * The same as the file is written: the bytes left in what is read back, beside the rows of
 	 * every conversation but `except` and the pastes of message boxes that `drafts` counts.
 	 */
 	private spare(except?: string, drafts: (file: SavedDraft) => boolean = () => true): number {
@@ -424,6 +514,8 @@ export class WaitingMessageStore {
 	 */
 	canKeepPaste(file: AdmittedAttachment, attached: readonly OwnedAttachment[]): boolean {
 		if (!isPaste(file)) return true
+		// What a file that opens now already holds counts too.
+		this.read()
 		let room = this.room()
 		let spare = this.spare(undefined, () => false)
 		for (const held of attached)
@@ -436,12 +528,21 @@ export class WaitingMessageStore {
 
 	/** Replaces the long pastes the message boxes hold now, out of every attached file. */
 	keepDraftPastes(attached: readonly OwnedAttachment[]): void {
-		// Under the same ceiling as the rows: a file too large to be read back would lose both.
+		this.read()
+		// Under the same ceiling as the rows. A paste already kept is never taken out by an estimate:
+		// a file too large to be read back is refused whole when it is written.
+		const held = new Set(this.drafts.map((file) => String(file.view.id)))
+		const boxes = attached.filter((file) => file.draft && isPaste(file))
 		let room = this.room()
 		let spare = this.spare(undefined, () => false)
-		const pastes = attached.filter((file) => {
-			if (!file.draft || !isPaste(file) || file.view.size > room) return false
-			if (writtenPaste(file.view.size) > spare) return false
+		for (const file of boxes)
+			if (held.has(file.view.id)) {
+				room -= file.view.size
+				spare -= writtenPaste(file.view.size)
+			}
+		const pastes = boxes.filter((file) => {
+			if (held.has(file.view.id)) return true
+			if (file.view.size > room || writtenPaste(file.view.size) > spare) return false
 			room -= file.view.size
 			spare -= writtenPaste(file.view.size)
 			return true
@@ -451,11 +552,11 @@ export class WaitingMessageStore {
 		this.drafts = pastes.map((file) => ({
 			ownerId: file.ownerId,
 			view: { ...file.view },
-			document: (file.document as Buffer).toString('base64'),
+			document: base64(file.document as Buffer),
 		}))
 		this.draftSignature = signature
 		void this.write().then((written) => {
-			if (!written && this.draftSignature === signature) this.draftSignature = ''
+			if (!written && this.draftSignature === signature) this.draftSignature = undefined
 		})
 	}
 
@@ -487,7 +588,7 @@ export class WaitingMessageStore {
 		let spare = this.spare(sessionId, (file) => !moving.has(String(file.view.id)))
 		// The words come first: a file is left out before a message is.
 		for (const item of messages)
-			spare -= JSON.stringify([item.prompt, item.pasted, item.lost]).length + 1024
+			spare -= Buffer.byteLength(JSON.stringify([item.prompt, item.pasted, item.lost])) + 1024
 		const unkept: string[] = []
 		for (const file of this.drafts)
 			if (!moving.has(String(file.view.id))) room -= Number(file.view.size) || 0
@@ -504,17 +605,9 @@ export class WaitingMessageStore {
 						!file.images &&
 						(!file.image || file.image.data.length <= MAX_IMAGE_DATA) &&
 						file.view.size <= room
-					const { preview: _preview, ...view } = file.view
-					const entry = keepable
-						? {
-								view,
-								...(file.image ? { image: file.image } : {}),
-								...(file.text !== undefined ? { text: file.text } : {}),
-								...(file.document ? { document: file.document.toString('base64') } : {}),
-							}
-						: undefined
+					const entry = keepable ? fileEntry(file) : undefined
 					// Escaped, a text file can take several times its size.
-					const length = entry ? JSON.stringify(entry).length : 0
+					const length = entry ? writtenLength(entry) : 0
 					if (!entry || length > spare) {
 						unkept.push(file.view.name)
 						lost.push(file.view.name)
@@ -583,6 +676,11 @@ export class WaitingMessageStore {
 		const conversations = Object.fromEntries(this.saved)
 		for (const [id, rows] of this.late) conversations[id] = [...rows, ...(this.saved.get(id) ?? [])]
 		const drafts = this.lateDrafts.length ? [...this.lateDrafts, ...this.drafts] : this.drafts
+		const ceiling = this.ceiling
+		const landed = (bytes: number) => {
+			this.pastesOnDisk = new Set(drafts.map((file) => String(file.view.id)))
+			this.ceiling = Math.max(MAX_FILE_BYTES, bytes)
+		}
 		this.last = this.queue
 			.add(this, 'saveWaitingMessages', function* () {
 				const data = `${JSON.stringify({
@@ -591,9 +689,11 @@ export class WaitingMessageStore {
 					...(drafts.length ? { drafts } : {}),
 				})}\n`
 				// A file that would not be read back is not written: the one before it stays.
-				if (data.length > MAX_FILE_BYTES)
+				const bytes = Buffer.byteLength(data)
+				if (data.length > MAX_FILE_BYTES || bytes > ceiling)
 					throw new Error('The waiting messages are too large to save.')
 				yield { path, data }
+				landed(bytes)
 			})
 			.then(
 				() => {

@@ -100,6 +100,10 @@ impl Host for RealHost {
             .collect()
     }
 
+    fn identity(&self, pid: u32) -> Option<(u64, String)> {
+        platform::identity(pid)
+    }
+
     fn wait_exit(&mut self, pid: u32, max_ms: u64) -> bool {
         platform::wait_exit(pid, max_ms)
     }
@@ -195,13 +199,15 @@ impl InstallLock {
 mod platform {
     use std::os::windows::process::CommandExt;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+    };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
         QueryFullProcessImageNameW, WaitForSingleObject,
     };
 
@@ -225,17 +231,53 @@ mod platform {
     }
 
     fn image_path(pid: u32) -> Option<String> {
-        // SAFETY: the buffer length is passed in and updated by the call; the handle is closed.
+        // SAFETY: the handle is checked before use and closed.
         unsafe {
             let handle: HANDLE = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if handle.is_null() {
                 return None;
             }
-            let mut buf = vec![0u16; 32_768];
-            let mut len = buf.len() as u32;
-            let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+            let image = image_of(handle);
             CloseHandle(handle);
-            (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+            image
+        }
+    }
+
+    /// # Safety
+    /// `handle` is an open process handle that may query.
+    unsafe fn image_of(handle: HANDLE) -> Option<String> {
+        let mut buf = vec![0u16; 32_768];
+        let mut len = buf.len() as u32;
+        // SAFETY: the buffer length is passed in and updated by the call.
+        let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) };
+        (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    }
+
+    /// When a process started and its program, both read through one handle on it.
+    pub fn identity(pid: u32) -> Option<(u64, String)> {
+        // Between the Windows epoch (1601) and the Unix one, in milliseconds.
+        const EPOCH_GAP_MS: u64 = 11_644_473_600_000;
+        // SAFETY: the out parameters are zeroed structures of the right type; the handle is
+        // checked before use and closed.
+        unsafe {
+            let handle: HANDLE = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return None;
+            }
+            let mut created: FILETIME = std::mem::zeroed();
+            let mut exited: FILETIME = std::mem::zeroed();
+            let mut kernel: FILETIME = std::mem::zeroed();
+            let mut user: FILETIME = std::mem::zeroed();
+            let timed =
+                GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+            let image = image_of(handle);
+            CloseHandle(handle);
+            if !timed {
+                return None;
+            }
+            let ticks =
+                (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+            Some(((ticks / 10_000).checked_sub(EPOCH_GAP_MS)?, image?))
         }
     }
 
@@ -351,6 +393,10 @@ mod platform {
     /// Only the Windows launcher is shipped; off Windows nothing is listed.
     pub fn running_apps() -> Vec<super::RunningApp> {
         Vec::new()
+    }
+
+    pub fn identity(_pid: u32) -> Option<(u64, String)> {
+        None
     }
 
     pub fn wait_exit(pid: u32, max_ms: u64) -> bool {

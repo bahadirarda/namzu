@@ -350,6 +350,8 @@ export interface UpdateControllerOptions {
 	 * unusable hand-over never turns into a visible installer (Restart then only starts the app again).
 	 */
 	layout?: boolean
+	/** Takes back an unpacked version the feed withdrew, so that no later start switches to it. */
+	revoke?: (version: string) => Promise<void>
 	/** Read lazily so a test can move the guard; the real value is `handoverGuardMs`. */
 	handoverGuardMs?: number
 	/**
@@ -559,18 +561,7 @@ export class UpdateController {
 				this.downloading(0, 0, info?.version, this.asked || this.downloadFailed)
 			else this.offer(info?.version ?? 'new')
 		}) as never)
-		updater.on('update-not-available', () => {
-			this.checked()
-			if (this.fetching) this.withdrawn = true
-			try {
-				this.options.onUpToDate?.()
-			} catch {
-				// Housekeeping never disturbs the update state.
-			}
-			this.downloadFailed = false
-			if (this.current.status === 'checking' || this.current.status === 'error')
-				this.set({ status: 'idle' })
-		})
+		updater.on('update-not-available', () => this.noneOffered())
 		updater.on('download-progress', ((progress: {
 			percent?: number
 			bytesPerSecond?: number
@@ -666,6 +657,20 @@ export class UpdateController {
 			this.quiet = false
 			this.asked = false
 		}
+	}
+
+	/** The feed names nothing newer than what runs. */
+	private noneOffered(): void {
+		this.checked()
+		if (this.fetching) this.withdrawn = true
+		try {
+			this.options.onUpToDate?.()
+		} catch {
+			// Housekeeping never disturbs the update state.
+		}
+		this.downloadFailed = false
+		if (this.current.status === 'checking' || this.current.status === 'error')
+			this.set({ status: 'idle' })
 	}
 
 	private async look(): Promise<CheckReport> {
@@ -840,9 +845,17 @@ export class UpdateController {
 		this.downloading(0, 0, version, true)
 		updater.autoDownload = false
 		try {
-			await updater.checkForUpdates()
+			try {
+				await updater.checkForUpdates()
+			} catch (error) {
+				// A feed that may hold no release answers so once its only one is taken back.
+				if (!(this.options.feedMayHoldNoRelease && feedHasNoRelease(error))) throw error
+				this.noneOffered()
+			}
 			// Nothing is offered, so there is nothing to ask for and nothing to wait for.
 			if (this.withdrawn) {
+				// Before it is said to be gone: the launcher would otherwise start the unpacked copy.
+				await this.options.revoke?.(version)
 				this.needsFetch = false
 				this.downloadedFile = undefined
 				this.staged = false
@@ -862,6 +875,8 @@ export class UpdateController {
 			// again while the old attempt sat there): the copy that was just fetched is the one to
 			// switch to, not the version the failure record remembers.
 			const fetched = this.fetchedVersion ?? version
+			// The feed went back to an earlier one: the newer unpacked copy was taken back.
+			if ((compareVersions(fetched, version) ?? 0) < 0) await this.options.revoke?.(version)
 			this.set({ status: 'ready', version: fetched, staged: this.staged })
 			return fetched
 		} catch (error) {

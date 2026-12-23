@@ -53,7 +53,7 @@ export interface ProjectFolderGrant {
 	state: 'active' | 'revoked'
 }
 
-/** The most conversations whose chosen folder the record keeps; the oldest choices drop first. */
+/** @deprecated No longer a limit on the folders conversations keep; a test still names it. */
 export const CONVERSATION_FOLDERS_KEPT = 500
 export const MAX_GRANTED_FOLDERS = PROJECT_FOLDERS_LIMIT
 
@@ -78,8 +78,8 @@ export interface ProjectRecord {
 	computer?: false
 	/**
 	 * The folder marked Default: the path of an active one. Absent: a folder project starts in its
-	 * own folder; a project with no folder of its own starts in the first folder given. `ask` is
-	 * what an earlier version wrote when it asked for each conversation; it picks no folder.
+	 * own folder; a project with no folder of its own starts in its files area. `ask` is what an
+	 * earlier version wrote when it asked for each conversation; it picks no folder.
 	 */
 	startIn?: 'ask' | string
 	/** The folder each conversation was set to work in, by conversation id. */
@@ -131,16 +131,14 @@ export type StartFolder = { kind: 'files' } | { kind: 'folder'; path: string }
 
 /**
  * The folder new work goes into: the one marked Default when it is still usable, else the
- * project's own folder, else the first folder given that is active. A project with none of these
- * works in its files area, and so does one with no folder of its own where the person had asked
- * to be asked each time: no folder is picked for them until they mark one.
+ * project's own folder. A project with no folder of its own and no usable Default works in its
+ * files area: no folder is picked for the person until they mark one.
  */
 export function startFolderOf(record: ProjectRecord): StartFolder {
 	const own = ownFolderOf(record)
 	const usable = [...(own ? [own] : []), ...activeDirectories(record)]
 	const chosen = record.startIn
-	if (chosen === 'ask' && own === undefined) return { kind: 'files' }
-	const path = chosen !== undefined && usable.includes(chosen) ? chosen : usable[0]
+	const path = chosen !== undefined && usable.includes(chosen) ? chosen : own
 	return path === undefined ? { kind: 'files' } : { kind: 'folder', path }
 }
 
@@ -336,14 +334,26 @@ export class ProjectRecords {
 		return structuredClone(found)
 	}
 
-	/** Throws, in words, when this folder cannot be given to the project: the checks `addFolder` makes, without changing anything. */
-	checkFolder(id: string, path: string, caseInsensitive: boolean): void {
+	/**
+	 * Throws, in words, when this folder cannot be given to the project: the checks `addFolder`
+	 * makes, without changing anything. `spelled` gives a kept path the letter case the disk has for
+	 * it now, so a folder renamed in case alone is still the one listed.
+	 */
+	checkFolder(
+		id: string,
+		path: string,
+		caseInsensitive: boolean,
+		spelled: (path: string) => string = (kept) => kept,
+	): void {
 		const found = this.projects.find((item) => item.id === id)
 		if (!found) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
+		// Only a path that could be this one in another case is looked up.
+		const now = (kept: string) =>
+			folderInside(kept, path, true) || folderInside(path, kept, true) ? spelled(kept) : kept
 		const own = ownFolderOf(found)
-		if (own !== undefined && sameFolder(own, path, caseInsensitive))
+		if (own !== undefined && sameFolder(now(own), path, caseInsensitive))
 			throw new ExpectedHostAnswer('This project’s own folder is always available.')
-		const listed = found.folders.map((item) => item.path)
+		const listed = found.folders.map((item) => now(item.path))
 		const covering = listed.find((known) => folderInside(known, path, caseInsensitive))
 		if (covering !== undefined && !sameFolder(covering, path, caseInsensitive))
 			throw new ExpectedHostAnswer(
@@ -365,8 +375,13 @@ export class ProjectRecords {
 	 * grant covers the folders inside it), or the list is full. The first folder of a project with
 	 * none of its own becomes the one new conversations start in.
 	 */
-	addFolder(id: string, path: string, caseInsensitive: boolean): ProjectRecord {
-		this.checkFolder(id, path, caseInsensitive)
+	addFolder(
+		id: string,
+		path: string,
+		caseInsensitive: boolean,
+		spelled?: (path: string) => string,
+	): ProjectRecord {
+		this.checkFolder(id, path, caseInsensitive, spelled)
 		return this.mutate(id, (record) => {
 			const hadActive = activeDirectories(record).length > 0
 			record.folders = [...record.folders, { path, state: 'active' }]
@@ -374,8 +389,15 @@ export class ProjectRecords {
 		})
 	}
 
-	/** Takes a granted folder off the list. The project's own folder cannot be taken off. */
-	removeFolder(id: string, path: string): ProjectRecord {
+	/**
+	 * Takes a granted folder off the list, under every spelling in case the list has for it. The
+	 * project's own folder cannot be taken off.
+	 */
+	removeFolder(
+		id: string,
+		path: string,
+		spelled: (path: string) => string = (kept) => kept,
+	): ProjectRecord {
 		return this.mutate(id, (record) => {
 			if (path === ownFolderOf(record))
 				throw new ExpectedHostAnswer(
@@ -383,8 +405,12 @@ export class ProjectRecords {
 				)
 			if (!record.folders.some((item) => item.path === path))
 				throw new ExpectedHostAnswer('That folder is no longer on the list.')
-			record.folders = record.folders.filter((item) => item.path !== path)
-			if (record.startIn === path) delete record.startIn
+			const own = ownFolderOf(record)
+			const other = (kept: string) =>
+				kept !== own && sameFolder(kept, path, true) && spelled(kept) === spelled(path)
+			const gone = record.folders.filter((item) => item.path === path || other(item.path))
+			record.folders = record.folders.filter((item) => !gone.includes(item))
+			if (gone.some((item) => item.path === record.startIn)) delete record.startIn
 		})
 	}
 
@@ -456,15 +482,10 @@ export class ProjectRecords {
 	setConversationFolder(id: string, conversationId: string, path: string | undefined): void {
 		const found = this.projects.find((item) => item.id === id)
 		if (!found) return
+		// Kept for as long as the conversation is there: the caller lets one go when it is deleted.
 		const next = { ...(found.conversationFolders ?? {}) }
-		if (path === undefined) delete next[conversationId]
-		else {
-			delete next[conversationId]
-			next[conversationId] = path
-		}
-		const ids = Object.keys(next)
-		for (const old of ids.slice(0, Math.max(0, ids.length - CONVERSATION_FOLDERS_KEPT)))
-			delete next[old]
+		delete next[conversationId]
+		if (path !== undefined) next[conversationId] = path
 		if (JSON.stringify(next) === JSON.stringify(found.conversationFolders ?? {})) return
 		if (Object.keys(next).length === 0) delete found.conversationFolders
 		else found.conversationFolders = next
@@ -545,13 +566,27 @@ export class ProjectRecords {
 				projects: this.projects,
 				...(from ? { migrated: { at: new Date().toISOString(), from } } : {}),
 			}
+			let text = JSON.stringify(body)
+			// A larger record is not read back at all, so only then do the oldest choices give way.
+			while (Buffer.byteLength(text) > MAX_FILE_BYTES && dropOldestConversations(this.projects))
+				text = JSON.stringify(body)
 			const temporary = temporaryPathFor(this.options.file)
-			writeFileSync(temporary, JSON.stringify(body), { mode: 0o600 })
+			writeFileSync(temporary, text, { mode: 0o600 })
 			renameResilientSync(temporary, this.options.file, { cleanup: true })
 		} catch (error) {
 			this.options.onError?.(error, 'write')
 		}
 	}
+}
+
+/** Takes a tenth of the longest list of conversation folders, oldest first; false with none left. */
+function dropOldestConversations(projects: ProjectRecord[]): boolean {
+	const kept = (item: ProjectRecord) => Object.keys(item.conversationFolders ?? {})
+	const [longest] = [...projects].sort((a, b) => kept(b).length - kept(a).length)
+	const ids = longest ? kept(longest) : []
+	if (!longest?.conversationFolders || !ids.length) return false
+	for (const id of ids.slice(0, Math.ceil(ids.length / 10))) delete longest.conversationFolders[id]
+	return true
 }
 
 function readRecord(value: unknown): ProjectRecord | undefined {

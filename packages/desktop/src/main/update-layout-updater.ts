@@ -270,6 +270,15 @@ export class LayoutUpdater implements AutoUpdaterLike {
 		return { ok: true, code: 0 }
 	}
 
+	/**
+	 * Takes the whole mark off an unpacked version newer than the running one: the launcher switches
+	 * only to a marked one, and the helper marks it again if it is offered again.
+	 */
+	async revoke(version: string): Promise<void> {
+		if ((compareVersions(version, this.deps.layout.version) ?? 0) <= 0) return
+		await this.deps.download.fs.remove(readyPathOf(this.deps.layout.root, version))
+	}
+
 	/** True when `version` is unpacked, checked and marked whole beside the running one. */
 	isStaged(version: string): boolean {
 		return this.deps.exists(readyPathOf(this.deps.layout.root, version))
