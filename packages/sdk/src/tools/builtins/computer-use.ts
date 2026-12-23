@@ -4233,7 +4233,7 @@ export function createComputerUseTool(
 	 * the tool reads what is in front before typing, and refuses a terminal.
 	 * Without one it cannot tell, and the description's advice stands alone.
 	 */
-	const refuseTerminalInFront = async (): Promise<void> => {
+	const refuseTerminalInFront = async (input: Record<string, unknown>): Promise<void> => {
 		if (!available.has('list_windows') && caps.frontWindow !== true) return
 		let windows: readonly WindowInfo[]
 		try {
@@ -4246,12 +4246,19 @@ export function createComputerUseTool(
 			)
 		}
 		const front = windows.find((window) => window.focused)
-		if (!front && caps.frontWindow === true)
+		// Where the front window has to be read, one with no application named says nothing.
+		if (caps.frontWindow === true && !front?.app.trim())
 			throw new StepFailure(
 				'the window in front could not be read, so nothing was typed: click the window you mean and try again',
 			)
 		const judged = front ? judgedApp(front) : ''
-		if (front && appTier(judged) === 'view' && !browserActionsAllowed(front))
+		if (
+			front &&
+			appTier(judged) === 'view' &&
+			!browserActionsAllowed(front) &&
+			// Keys that only move a page are allowed in a window that may only be looked at.
+			!(input.type === 'key' && onlyScrollKeys(input.keys))
+		)
 			throw new StepFailure(
 				`The browser window in front (${front.app}, window ${front.id}) needs its own approval. Nothing was typed. Observe the intended window, then act on that window.`,
 			)
@@ -4891,7 +4898,7 @@ export function createComputerUseTool(
 						throw new StepFailure('The focused field is protected. Nothing was typed.')
 				}
 				if (keyboard && !actionFrame?.window && !frontChecked) {
-					await refuseTerminalInFront()
+					await refuseTerminalInFront(step.item)
 					frontChecked = true
 				}
 				if (step.item.type !== 'type_text') frontChecked = false
@@ -4904,6 +4911,20 @@ export function createComputerUseTool(
 						'This action was not sent.',
 					)
 					if (keptOut) throw new StepFailure(keptOut)
+				}
+				// An earlier step may have brought another window under these points of the display, so
+				// what takes them is judged again.
+				if (
+					changed &&
+					context &&
+					!actionFrame?.window &&
+					(step.item.type === 'mouse_click' || step.item.type === 'mouse_drag')
+				) {
+					const tiered = await appTierRefusal(
+						{ ...step.item, ...(actionFrame ? { screenshot_id: actionFrame.id } : {}) },
+						context,
+					)
+					if (tiered) throw new StepFailure(tiered)
 				}
 				const started = performance.now()
 				const ran = await step.run(signal, beforeLook?.rechecked)
@@ -5785,11 +5806,10 @@ export function createComputerUseTool(
 				(item.action === 'set_value' || typeof item.value === 'string')
 			if (!TYPING_ACTIONS.has(type) && !POINTING_ACTIONS.has(type)) continue
 			const placed = windowsKnown(withShot(item))
-			// A control whose window cannot be named is not acted on: nothing says what would take it.
+			// A control is driven only in an application that is known: nothing else says what would take it.
 			if (
-				placed.length === 0 &&
-				boundWindowId(item) !== undefined &&
-				typeof host.listWindows === 'function'
+				(type === 'ui_act' || type === 'ui_do') &&
+				(placed.length === 0 || placed.some((window) => !window.app.trim()))
 			)
 				return 'computer_use cannot tell which application that control belongs to. Nothing was done. Take a new ui_snapshot of the window and try again.'
 			for (const window of placed) {
