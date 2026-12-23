@@ -3,11 +3,13 @@ import type {
 	BrowserActAction,
 	BrowserCallOptions,
 	BrowserCapabilities,
+	BrowserConsoleEntry,
 	BrowserEffect,
 	BrowserHost,
 	BrowserObserveAction,
 	BrowserPageInfo,
 	BrowserRefDescription,
+	BrowserRequestEntry,
 	BrowserResult,
 	BrowserSessionInfo,
 	BrowserSnapshot,
@@ -189,6 +191,8 @@ interface Tab {
 	readonly inflight: Set<Request>
 	/** Requests the page started since an action began; undefined outside an action. */
 	sent?: { count: number; list: { method: string; url: string }[] }
+	/** Every request since the main document was last asked for, for `read_network`. */
+	readonly log: Map<Request, BrowserRequestEntry>
 	/** When a request of that kind last started or ended. */
 	lastNetworkAt: number
 	/** The whole-page tree the model was last shown for this tab, for `delta` and effects. */
@@ -254,6 +258,10 @@ const EFFECT_LINES_SHOWN = 10
 /** Smallest frame that can hold a CAPTCHA a person is meant to solve. */
 const CAPTCHA_FRAME_MIN_PX = 30
 const REMEMBERED_DOCUMENTS_MAX = 64
+/** Most requests kept per tab. The oldest that succeeded goes first. */
+const LOGGED_REQUESTS_MAX = 200
+/** Most characters of one console message or address the host passes on. */
+const LOG_TEXT_MAX = 2000
 
 /** Something the credential guards can ask about: a located element or a handle to one. */
 type Probe = Locator | ElementHandle
@@ -282,6 +290,53 @@ function withoutQuery(url: string): string {
 	} catch {
 		return url
 	}
+}
+
+/** Whether a request starts the document a tab is about to show (not a redirect on the way). */
+function startsDocument(page: Page, request: Request): boolean {
+	try {
+		return (
+			request.isNavigationRequest() &&
+			request.frame() === page.mainFrame() &&
+			!request.redirectedFrom()
+		)
+	} catch {
+		// A request without a frame (a service worker's) replaces no document.
+		return false
+	}
+}
+
+function logRequest(tab: Tab, request: Request, entry: BrowserRequestEntry): void {
+	tab.log.set(request, entry)
+	if (tab.log.size <= LOGGED_REQUESTS_MAX) return
+	for (const [old, seen] of tab.log) {
+		if (seen.failure === undefined && (seen.status ?? 0) < 400) {
+			tab.log.delete(old)
+			return
+		}
+	}
+	const oldest = tab.log.keys().next().value
+	if (oldest !== undefined) tab.log.delete(oldest)
+}
+
+/** What the page wrote since it loaded; uncaught errors first. The engine keeps the last 200 of each. */
+async function consoleEntries(page: Page): Promise<BrowserConsoleEntry[]> {
+	const errors = await page.pageErrors({ filter: 'since-navigation' })
+	const messages = await page.consoleMessages({ filter: 'since-navigation' })
+	return [
+		...errors.map((error) => ({
+			level: 'error',
+			text: `Uncaught ${error.stack || `${error.name}: ${error.message}`}`.slice(0, LOG_TEXT_MAX),
+		})),
+		...messages.map((message) => {
+			const { url, lineNumber } = message.location()
+			return {
+				level: message.type(),
+				text: message.text().slice(0, LOG_TEXT_MAX),
+				...(url ? { source: url.slice(0, LOG_TEXT_MAX), line: lineNumber } : {}),
+			}
+		}),
+	]
 }
 
 function pngSize(data: Uint8Array): { width: number; height: number } {
@@ -387,6 +442,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			headless: this.plan.headless,
 			screenshot: true,
 			upload: true,
+			pageLog: true,
 			snapshotMaxChars: pageChars,
 			// With a preferred provider the plan's browser is only the way back: a machine that has
 			// none can still use the pane, and the refusal comes when both are out.
@@ -611,6 +667,7 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			mainDocumentResponses: 0,
 			responsesByLoader: new Map(),
 			inflight: new Set(),
+			log: new Map(),
 			lastNetworkAt: Date.now(),
 		}
 		this.tabs.set(tab.id, tab)
@@ -628,6 +685,8 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			}
 		})
 		page.on('response', (response) => {
+			const logged = tab.log.get(response.request())
+			if (logged) tab.log.set(response.request(), { ...logged, status: response.status() })
 			try {
 				if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
 					const headers = response.headers()
@@ -648,6 +707,12 @@ export class PlaywrightBrowserHost implements BrowserHost {
 					tab.sent.list.push({ method: request.method(), url: request.url() })
 				}
 			}
+			if (startsDocument(page, request)) tab.log.clear()
+			logRequest(tab, request, {
+				method: request.method(),
+				url: request.url().slice(0, LOG_TEXT_MAX),
+				kind: request.resourceType(),
+			})
 			if (!kind(request)) return
 			tab.inflight.add(request)
 			tab.lastNetworkAt = Date.now()
@@ -656,7 +721,12 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			if (tab.inflight.delete(request)) tab.lastNetworkAt = Date.now()
 		}
 		page.on('requestfinished', ended)
-		page.on('requestfailed', ended)
+		page.on('requestfailed', (request) => {
+			ended(request)
+			const logged = tab.log.get(request)
+			const failure = request.failure()?.errorText
+			if (logged && failure) tab.log.set(request, { ...logged, failure })
+		})
 		page.on('dialog', (dialog) => this.onDialog(tab, dialog))
 		page.on('download', (download) => {
 			const name = download.suggestedFilename()
@@ -731,6 +801,8 @@ export class PlaywrightBrowserHost implements BrowserHost {
 			const note = `Tab ${tab.id} ended up on ${verdict.origin}: ${verdict.reason}. It was cleared to about:blank.`
 			if (!this.notes.includes(note)) this.notes.push(note)
 		}
+		// What a refused site loaded is not the tool's to read either.
+		if (!url.startsWith('chrome-error:')) tab.log.clear()
 		const blank = tab.page
 			.goto('about:blank')
 			.catch(() => undefined)
@@ -1115,6 +1187,16 @@ export class PlaywrightBrowserHost implements BrowserHost {
 				return this.tabsCall(action)
 			case 'value':
 				return this.readValue(action.ref)
+			case 'read_console':
+			case 'read_network': {
+				// What the page already said: nothing is asked of it, so a paused or broken page answers too.
+				const tab = await this.activeTab()
+				const log =
+					action.action === 'read_console'
+						? { console: await consoleEntries(tab.page) }
+						: { network: [...tab.log.values()] }
+				return this.result({ page: await this.pageInfo(tab), ...log })
+			}
 		}
 	}
 
