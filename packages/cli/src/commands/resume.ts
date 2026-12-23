@@ -41,8 +41,7 @@ import {
 import {
 	type StoredShellRecord,
 	passedShellRecordsNote,
-	readShellRecords,
-	setAsidePassedShellRecords,
+	sortShellRecords,
 } from '../integrations/sessions/pending-shell.js'
 import {
 	type CliSessions,
@@ -139,6 +138,8 @@ export async function resolveResume(
 	sessions: CliSessions | null,
 	request: ResumeRequest,
 	cwd: string,
+	/** `opening`: the answer only names the conversation to open. */
+	options: { readonly opening?: boolean } = {},
 ): Promise<ResumeOutcome> {
 	if (!request.continueLast && !request.sessionId) return { kind: 'fresh' }
 	if (request.continueLast && request.sessionId) {
@@ -179,7 +180,7 @@ export async function resolveResume(
 				message: `no previous conversation in ${cwd} — run without --continue to start one, or pass --cwd if you meant a different directory`,
 			}
 		}
-		return await load(sessions, latest.id, cwd)
+		return await load(sessions, latest.id, cwd, options)
 	}
 
 	let wanted = request.sessionId as string
@@ -207,10 +208,15 @@ export async function resolveResume(
 	// An exact id is not a request for a row in the recent picker. The previous
 	// implementation searched a 50-row list, so the 51st valid conversation was
 	// reported missing even though its durable record was intact.
-	return await load(sessions, wanted, cwd)
+	return await load(sessions, wanted, cwd, options)
 }
 
-async function load(sessions: CliSessions, sessionId: string, cwd: string): Promise<ResumeOutcome> {
+async function load(
+	sessions: CliSessions,
+	sessionId: string,
+	cwd: string,
+	options: { readonly opening?: boolean },
+): Promise<ResumeOutcome> {
 	if (!isEntityId(sessionId, 'session')) {
 		return {
 			kind: 'error',
@@ -233,9 +239,16 @@ async function load(sessions: CliSessions, sessionId: string, cwd: string): Prom
 		}
 	}
 	// A conversation that holds only `!` commands is resumable: their output still waits there.
+	// Nothing is moved here: a run that only reads the conversation must leave it as it is, and
+	// whoever goes on with it sorts the records then. The interactive launch needs them only to
+	// decide that an empty conversation can be opened; the opening reads them.
 	const dir = conversationDir(sessions, sessionId)
-	const passed = setAsidePassedShellRecords(dir, messages)
-	const shell = readShellRecords(dir)
+	const sorted =
+		options.opening && messages.length > 0
+			? undefined
+			: sortShellRecords(dir, messages, { move: false })
+	const shell = sorted?.waiting ?? []
+	const passed = sorted?.passed ?? 0
 	if (messages.length === 0 && shell.length === 0) {
 		return {
 			kind: 'error',
@@ -316,7 +329,9 @@ export async function resolveTuiResume(
 				return { kind: 'error', message: (error as Error).message }
 			}
 		}
-		const outcome = await resolveResume(sessions, { continueLast, sessionId }, cwd)
+		const outcome = await resolveResume(sessions, { continueLast, sessionId }, cwd, {
+			opening: true,
+		})
 		if (outcome.kind === 'resumed') return { kind: 'open', sessionId: outcome.sessionId }
 		if (outcome.kind === 'error') return outcome
 		return { kind: 'fresh' }

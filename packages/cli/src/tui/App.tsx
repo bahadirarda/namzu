@@ -360,11 +360,13 @@ import { journalOf } from '../integrations/sessions/journal-trail.js'
 import {
 	claimShellRecord,
 	keepShellRecordWaiting,
+	lastSentAt,
 	newShellRecordId,
 	passedShellRecordsNote,
-	readShellRecords,
-	setAsidePassedShellRecords,
+	settleShellRecord,
+	shellRecordPassed,
 	shellRecordWaits,
+	sortShellRecords,
 	writeShellRecord,
 } from '../integrations/sessions/pending-shell.js'
 import { generatePromptSuggestion } from '../integrations/sessions/prompt-suggestion.js'
@@ -1793,10 +1795,18 @@ interface ShellRecord {
 	readonly id: string
 	/** Written to the conversation's folder, where another terminal may take it. */
 	readonly stored?: boolean
+	/** That folder: where it was written, and where it is claimed from. */
+	readonly dir?: string
 	readonly owner: SessionId | undefined
 	/** For a conversation that has no id to go by: how many switches ago it was on screen. */
 	readonly generation: number
 	readonly text: string
+}
+
+/** A turn holds these records' text, so their files have nothing left to keep. */
+function settleShellRecords(records: readonly ShellRecord[]): void {
+	for (const record of records)
+		if (record.stored && record.dir) settleShellRecord(record.dir, record.id)
 }
 
 type StreamState = {
@@ -2905,8 +2915,12 @@ function AppBody({
 	const keepShellRecords = useCallback(
 		(records: readonly ShellRecord[], first = false): readonly ShellRecord[] => {
 			const kept = records.map((record) => {
-				const dir = shellRecordDir(record.owner)
-				return { ...record, stored: dir !== undefined && writeShellRecord(dir, record) }
+				const dir = record.dir ?? shellRecordDir(record.owner)
+				return {
+					...record,
+					...(dir === undefined ? {} : { dir }),
+					stored: dir !== undefined && writeShellRecord(dir, record),
+				}
 			})
 			const held = shellRecordsRef.current
 			shellRecordsRef.current = first ? [...kept, ...held] : [...held, ...kept]
@@ -2924,13 +2938,14 @@ function AppBody({
 				(record) => isThisConversation(record) && (before === undefined || record.id < before),
 			)
 			if (taken.length === 0) return taken
-			// One whose file could not be removed is not sent now: it waits for the next message.
+			// One whose file could not be moved is not sent now: it waits for the next message.
 			const held: ShellRecord[] = []
 			// Another terminal on this conversation may have sent one already: it is not sent twice.
 			const claimed = taken.filter((record) => {
-				const dir = record.stored ? shellRecordDir(record.owner) : undefined
-				if (dir === undefined || claimShellRecord(dir, record.id)) return true
-				if (shellRecordWaits(dir, record.id)) held.push(record)
+				// Only one that never reached the disk is sent without being claimed.
+				if (!record.stored || record.dir === undefined) return true
+				if (claimShellRecord(record.dir, record.id)) return true
+				if (shellRecordWaits(record.dir, record.id)) held.push(record)
 				return false
 			})
 			shellRecordsRef.current = shellRecordsRef.current.filter(
@@ -2938,16 +2953,35 @@ function AppBody({
 			)
 			return claimed
 		},
-		[isThisConversation, shellRecordDir],
+		[isThisConversation],
 	)
 	/** A turn of the program's own leaves them waiting: they still belong to what comes next. */
 	const leaveShellRecordsWaiting = useCallback(() => {
 		for (const record of shellRecordsRef.current) {
-			const dir =
-				record.stored && isThisConversation(record) ? shellRecordDir(record.owner) : undefined
-			if (dir) keepShellRecordWaiting(dir, record.id)
+			if (record.stored && record.dir && isThisConversation(record))
+				keepShellRecordWaiting(record.dir, record.id)
 		}
-	}, [isThisConversation, shellRecordDir])
+	}, [isThisConversation])
+	/**
+	 * Set aside what `history` shows the conversation has gone on without: in its folder and
+	 * here. Answers what to tell the person, if anything was set aside.
+	 */
+	const setAsideShellRecordsGoneOn = useCallback(
+		(owner: SessionId, history: readonly Message[], from?: CliSessions): string | undefined => {
+			const dir = shellRecordDir(owner, from)
+			if (!dir) return undefined
+			const sent = lastSentAt(history)
+			// Before the files are renamed: a record's file says how long it has waited.
+			shellRecordsRef.current = shellRecordsRef.current.filter(
+				(record) =>
+					record.owner !== owner ||
+					!shellRecordPassed(record.stored ? record.dir : undefined, record.id, sent),
+			)
+			const { passed } = sortShellRecords(dir, history, { move: true })
+			return passed > 0 ? passedShellRecordsNote(dir, passed) : undefined
+		},
+		[shellRecordDir],
+	)
 	/**
 	 * The unsent records of a conversation being opened, as messages, and what to say about ones
 	 * set aside because `history` shows the conversation went on without them.
@@ -2959,17 +2993,18 @@ function AppBody({
 			from?: CliSessions,
 		): { readonly messages: Message[]; readonly note?: string } => {
 			const dir = shellRecordDir(owner, from)
-			let passed = 0
+			let note: string | undefined
 			if (dir) {
 				const generation = conversationGenRef.current
-				passed = setAsidePassedShellRecords(dir, history)
+				note = setAsideShellRecordsGoneOn(owner, history, from)
 				// The folder says what still waits: another terminal may have added or sent some.
 				shellRecordsRef.current = [
 					...shellRecordsRef.current.filter((record) => record.owner !== owner || !record.stored),
-					...readShellRecords(dir).map((record) => ({
+					...sortShellRecords(dir, history, { move: true }).waiting.map((record) => ({
 						...record,
 						owner,
 						generation,
+						dir,
 						stored: true,
 					})),
 				]
@@ -2978,10 +3013,10 @@ function AppBody({
 				messages: shellRecordsRef.current
 					.filter((record) => record.owner === owner)
 					.map((record) => createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE)),
-				...(dir && passed > 0 ? { note: passedShellRecordsNote(dir, passed) } : {}),
+				...(note ? { note } : {}),
 			}
 		},
-		[shellRecordDir],
+		[shellRecordDir, setAsideShellRecordsGoneOn],
 	)
 	// The `!` command that is running, if any. It runs beside a reply, one at a
 	// time; Esc and Ctrl+C stop it once no reply is left to stop.
@@ -15422,6 +15457,20 @@ function AppBody({
 			if (turnSessions && destination) {
 				try {
 					await requireWritableConversation(turnSessions, destination, 'start conversation turn')
+					// Another app or terminal may have gone on with this conversation since a `!`
+					// command's output began to wait here. Read only when some is waiting.
+					if (
+						prompt.kind === 'human' &&
+						!prompt.automatic &&
+						shellRecordsRef.current.some((record) => record.owner === destination)
+					) {
+						const gone = setAsideShellRecordsGoneOn(
+							destination,
+							await loadConversation(turnSessions, destination),
+							turnSessions,
+						)
+						if (gone) pushSystem('notice', gone)
+					}
 				} catch (err) {
 					// Taken back meanwhile: the slot is no longer this prompt's.
 					if (admissionRef.current !== admission) return
@@ -15862,6 +15911,8 @@ function AppBody({
 			}
 			let inboxOpen = true
 			const inboxEntries: LiveInput[] = []
+			// Records that went in during the reply, with the messages they went ahead of.
+			const drainedShellRecords: ShellRecord[] = []
 			// When each message sent during the reply was accepted, as a shell record id.
 			const inboxSentAt = new WeakMap<LiveInput, string>()
 			const inputWaiters = new Set<() => void>()
@@ -15948,9 +15999,10 @@ function AppBody({
 					const messages = delivered.flatMap((input) => [
 						...(input.prompt.automatic
 							? []
-							: takeShellRecords(inboxSentAt.get(input)).map((record) =>
-									createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE),
-								)),
+							: takeShellRecords(inboxSentAt.get(input)).map((record) => {
+									drainedShellRecords.push(record)
+									return createUserMessage(record.text, undefined, OPERATOR_SHELL_SOURCE)
+								})),
 						input.message,
 					])
 					if (delivered.some((input) => input.prompt.automatic)) leaveShellRecordsWaiting()
@@ -16058,6 +16110,8 @@ function AppBody({
 					`Goal round ${goalRound.round} was not started because this conversation is not durable. Automatic continuation is disarmed; /goal resume retries explicitly.`,
 				)
 			}
+			// Until the session has the messages, nothing can have recorded them.
+			let handedToSession = false
 			let wakeSnapshot: WakeSnapshot = EMPTY_WAKE_SNAPSHOT
 			let monitorSnapshot: {
 				readonly ids: readonly string[]
@@ -16107,8 +16161,9 @@ function AppBody({
 						}
 					}
 					const typedInput = planHandover ? undefined : typedInputOf(prompt)
-					const sendOnce = (prior: readonly Message[]) =>
-						session.send(prior, {
+					const sendOnce = (prior: readonly Message[]) => {
+						handedToSession = true
+						return session.send(prior, {
 							signal: ac.signal,
 							turnId,
 							origin: {
@@ -16117,6 +16172,7 @@ function AppBody({
 							},
 							onTurnRecord: (recorded) => {
 								st.recorded = recorded
+								if (recorded) settleShellRecords(carriedShellRecords)
 							},
 							// Only the person's own words can set a token target.
 							...(typedInput !== undefined ? { typedInput } : {}),
@@ -16266,6 +16322,7 @@ function AppBody({
 								st.conversationMessages = messages
 							},
 						})
+					}
 					for await (const event of sendWithRebuiltHistory(sendOnce, {
 						history: historyBeforeTurn,
 						tail: priorForSdk.slice(historyBeforeTurn.length),
@@ -16377,17 +16434,25 @@ function AppBody({
 				// in-memory context the next send starts from.
 				const began = admitted && st.refused !== true && st.recorded !== false
 				const takenBack = takenBackTurnRef.current === turnToken
-				const fallbackTurn: Message[] = began
-					? [...shellMessages, userMessage, ...(fileMessage ? [fileMessage] : [])]
-					: []
 				// Records that went nowhere wait for the message after this one. A turn taken
 				// back after it was recorded keeps them in the conversation, so they are not
-				// held a second time.
-				if (!began || (takenBack && st.recorded !== true)) {
+				// held a second time. A failure before the send leaves them unsent too.
+				const nothingKept = !began || (takenBack && st.recorded !== true)
+				const shellUnsent = nothingKept || !handedToSession
+				const fallbackTurn: Message[] = began
+					? [
+							...(shellUnsent ? [] : shellMessages),
+							userMessage,
+							...(fileMessage ? [fileMessage] : []),
+						]
+					: []
+				settleShellRecords(drainedShellRecords)
+				if (!shellUnsent) settleShellRecords(carriedShellRecords)
+				else {
 					keepShellRecords(
 						[
 							...carriedShellRecords,
-							...(prompt.kind === 'human' && prompt.shell
+							...(nothingKept && prompt.kind === 'human' && prompt.shell
 								? [
 										{
 											id: newShellRecordId(),

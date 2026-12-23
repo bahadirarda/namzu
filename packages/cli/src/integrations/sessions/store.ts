@@ -80,7 +80,7 @@ import {
 } from './conversation-facts.js'
 import { titleFromMessages } from './display-title.js'
 import { rememberJournal } from './journal-trail.js'
-import { type StoredShellRecord, readShellRecords } from './pending-shell.js'
+import { type StoredShellRecord, sortShellRecords } from './pending-shell.js'
 import { wordsOf } from './person-words.js'
 
 /**
@@ -1129,7 +1129,8 @@ async function listConversations(
 			continue
 		}
 		// A `!` command run before anything was sent: its output waits for the first message.
-		if (messages.length === 0) unsent = readShellRecords(conversationDir(s, row.id))
+		if (messages.length === 0)
+			unsent = sortShellRecords(conversationDir(s, row.id), messages, { move: false }).waiting
 		if (!includeEmpty && messages.length === 0 && unsent.length === 0) continue
 		if (skipped < boundedOffset) {
 			skipped++
