@@ -10,6 +10,7 @@ import { bothFilesNotes, presentFolderFiles } from '../config/project-files.js'
 import { findSetting, unknownSettingMessage } from '../config/setting-cli.js'
 import { SETTING_DESCRIPTORS } from '../config/settings-descriptors.js'
 import { installationRows } from '../installation.js'
+import { TURNED_OFF_WORDS } from '../integrations/mcp/switch.js'
 import type { PluginHookProblem } from '../integrations/plugins/hook-entries.js'
 import { sourcePolicyOf } from '../integrations/plugins/installed-source.js'
 import { readKnownMarketplaces } from '../integrations/plugins/records.js'
@@ -505,6 +506,8 @@ export interface SlashContext {
 		}[]
 		/** Shared servers awaiting the person's approval. */
 		readonly waiting?: readonly string[]
+		/** Configured servers the person turned off; this session started without them. */
+		readonly off?: readonly string[]
 		/** Tool servers still being reached. */
 		readonly pending?: readonly string[]
 	} | null
@@ -1197,10 +1200,10 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		help: {
 			usage: ['/btw [question]'],
 			details: [
-				'Opens a temporary chat with the small model while the main work goes on. Ask follow-up questions in the panel. Esc closes it and discards its messages.',
+				'Opens a temporary side conversation with the small model while the main work goes on. Ask follow-up questions in the panel. Esc closes it and discards its messages.',
 			],
 		},
-		description: 'Open a temporary side chat.',
+		description: 'Open a temporary side conversation.',
 		action: (_ctx, args) => ({ kind: 'side-question', question: args.join(' ') }),
 	},
 	{
@@ -1928,7 +1931,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		modelRun: 'confirm',
 		// Changes which conversation is open, so it never runs over a reply: it is
 		// kept as typed and runs, with its guards met, when the reply has ended.
-		help: { usage: ['/resume', '/resume <session id or search words>'] },
+		help: { usage: ['/resume', '/resume <conversation id or search words>'] },
 		description: 'Continue a paused reply, or resume a past conversation.',
 		action: (_ctx, args) => {
 			const joined = args.join(' ').trim()
@@ -3411,7 +3414,9 @@ export function renderMcp(
 	if (mcp === null) return 'Not connected yet. Tool servers have not been checked.'
 	const pending = mcp.pending ?? []
 	const waiting = mcp.waiting ?? []
+	const off = mcp.off ?? []
 	if (
+		off.length === 0 &&
 		mcp.connected.length === 0 &&
 		mcp.failed.length === 0 &&
 		pending.length === 0 &&
@@ -3421,7 +3426,7 @@ export function renderMcp(
 	}
 	const names = [...mcp.connected, ...mcp.failed]
 		.map((server) => server.name)
-		.concat(pending, waiting)
+		.concat(pending, waiting, off)
 	const nameWidth =
 		columns === undefined
 			? 0
@@ -3443,6 +3448,7 @@ export function renderMcp(
 			...(mcp.failed.length > 0 ? [`${mcp.failed.length} unavailable`] : []),
 			...(pending.length > 0 ? [`${pending.length} connecting`] : []),
 			...(waiting.length > 0 ? [`${waiting.length} waiting for approval`] : []),
+			...(off.length > 0 ? [`${off.length} turned off`] : []),
 		].join(', ')}.`,
 	]
 	for (const server of mcp.connected) {
@@ -3476,6 +3482,7 @@ export function renderMcp(
 	}
 	for (const name of pending) lines.push(row(name, 'connecting…'))
 	for (const name of waiting) lines.push(row(name, 'waiting for your approval'))
+	for (const name of off) lines.push(row(name, TURNED_OFF_WORDS))
 	if (!details && mcp.connected.length > 0) lines.push('/mcp tools to list available tools.')
 	return lines.join('\n')
 }

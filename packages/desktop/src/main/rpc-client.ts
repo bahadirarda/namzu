@@ -264,6 +264,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsUserMcpServers(): boolean {
 		return this.userMcpServers
 	}
+	private mcpSwitch = false
+	/** A host that predates the tool server switch does not list `namzu/mcp/set-enabled`. */
+	supportsMcpSwitch(): boolean {
+		return this.mcpSwitch
+	}
 	private skillsList = false
 	/** A host that predates the skills list does not list `namzu/skills/list`. */
 	supportsSkillsList(): boolean {
@@ -726,6 +731,7 @@ export class RuntimeClient extends EventEmitter {
 		this.mcpActions = offers('mcpActions')
 		this.mcpServers = offers('mcpServers')
 		this.userMcpServers = offers('userMcpServers')
+		this.mcpSwitch = offers('mcpSwitch')
 		this.skillsList = offers('skillsList')
 		this.skillsCatalog = offers('skillsCatalog')
 		this.skillsManage = offers('skillsManage')

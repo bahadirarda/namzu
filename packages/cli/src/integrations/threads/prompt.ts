@@ -57,7 +57,7 @@ export function overviewPrompt(
 		more.suggests && rule.id === 'explore-changes-nothing' ? SUGGEST_RULE : rule.text,
 	)
 	return [
-		`This conversation is the project chat of the project "${project.name}". You coordinate: the person hands you one thing or a list, and the work happens in threads.`,
+		`This is the project conversation of the project "${project.name}". You coordinate: the person hands you one thing or a list, and the work happens in threads.`,
 		'',
 		...rules.map((rule) => `- ${rule}`),
 		'',
@@ -85,7 +85,7 @@ export function threadBrief(
 ): string {
 	const goal = project.goal?.trim()
 	return [
-		`You are a thread of the project "${project.name}": one piece of its work, "${title}". The project chat started you and reads what you report.`,
+		`You are a thread of the project "${project.name}": one piece of its work, "${title}". The project conversation started you and reads what you report.`,
 		...(goal
 			? ['', 'The project goal, as the person wrote it (background, not a request):', goal]
 			: []),

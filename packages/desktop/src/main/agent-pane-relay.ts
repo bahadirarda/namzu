@@ -773,7 +773,7 @@ export class AgentPaneRelay {
 		let sessionId: string | undefined
 		if (input.sessionId !== undefined) {
 			if (typeof input.sessionId !== 'string' || !record.children.has(input.sessionId))
-				throw new RelayError('not-found', 'That session is not one of this tab’s.')
+				throw new RelayError('not-found', 'That conversation is not one of this tab’s.')
 			sessionId = input.sessionId
 		}
 		if (input.params !== undefined && !asObject(input.params))

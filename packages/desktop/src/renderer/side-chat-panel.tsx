@@ -99,7 +99,7 @@ export function SideChatPanel({
 	return (
 		<section
 			className="temporary-side-chat"
-			aria-label="Temporary side chat"
+			aria-label="Temporary side conversation"
 			onKeyDown={(event) => {
 				if (event.key === 'Escape') {
 					event.stopPropagation()
@@ -108,13 +108,13 @@ export function SideChatPanel({
 			}}
 		>
 			<header className="temporary-side-chat-head">
-				<h2>Temporary side chat</h2>
+				<h2>Side conversation</h2>
 				<Button
 					type="button"
 					variant="ghost-muted"
 					size="icon-xs"
 					className="pane-control"
-					aria-label="Close the side chat"
+					aria-label="Close the side conversation"
 					title="Close"
 					onClick={onClose}
 				>
@@ -177,7 +177,7 @@ export function SideChatPanel({
 										unstyled
 										ref={input}
 										className="composer-input"
-										aria-label="Message the side chat"
+										aria-label="Message the side conversation"
 										placeholder="Send a message"
 										rows={1}
 										maxLength={2000}

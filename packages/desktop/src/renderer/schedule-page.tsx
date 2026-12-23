@@ -1615,7 +1615,7 @@ function DetailPage({
 													last.sessionId && onOpenSession(last.sessionId, last.folder ?? job.folder)
 												}
 											>
-												Open session
+												Open conversation
 											</button>
 										)}
 									</div>

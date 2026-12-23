@@ -86,7 +86,7 @@ import {
 	liveWindowIds,
 } from '../shared/control-bar-voice.js'
 import { type ConversationAllow, allowKey, allowOffer } from '../shared/conversation-allows.js'
-import { conversationOfFilesId } from '../shared/conversation-files.js'
+import { NO_PROJECT_NAME, conversationOfFilesId } from '../shared/conversation-files.js'
 import { QUESTION_TOOL } from '../shared/conversation-status.js'
 import type {
 	CustomEndpointAction,
@@ -1012,6 +1012,19 @@ function readSearchHits(value: unknown, projectId: string): ConversationSearchHi
 	return out
 }
 
+/** The person's own connectors as an answer to a read or a change, with what the engine can do. */
+function userServersView(client: RuntimeClient, answer: unknown): UserMcpServersView {
+	const view = readUserMcpServersView(answer)
+	return client.supportsMcpSwitch() ? { ...view, switchSupported: true } : view
+}
+
+function readTestOutcome(value: unknown): McpServersView['tested'] {
+	const { state, reason } = (value ?? {}) as { state?: unknown; reason?: unknown }
+	if (state !== 'connected' && state !== 'failed') return undefined
+	const why = typeof reason === 'string' ? withoutControls(reason).slice(0, 300) : ''
+	return { state, ...(why ? { reason: why } : {}) }
+}
+
 function readMcpServers(value: unknown): McpServersView | null {
 	if (!value || typeof value !== 'object') return null
 	const { servers, error } = value as { servers?: unknown; error?: unknown }
@@ -1031,7 +1044,9 @@ function readMcpServers(value: unknown): McpServersView | null {
 			typeof field === 'string' && field ? withoutControls(field).slice(0, max) : undefined
 		const reason = text(row.reason, 300)
 		const detail = text(row.detail, 200)
-		const plugin = row.origin === 'plugin' ? text(row.plugin, 64) : undefined
+		const origin = row.origin as McpServersView['servers'][number]['origin']
+		const plugin = origin === 'plugin' ? text(row.plugin, 64) : undefined
+		const profile = origin === 'your-config' ? text(row.profile, 64) : undefined
 		const fingerprint = text(row.fingerprint, 128)
 		// Names only: a value the engine should never have sent is not looked for.
 		const variables = Array.isArray(row.variables)
@@ -1040,17 +1055,32 @@ function readMcpServers(value: unknown): McpServersView | null {
 					.slice(0, 20)
 					.map((entry) => withoutControls(entry).slice(0, 64))
 			: []
+		// Only names of variables: what an approval says the connector will send.
+		const sends =
+			origin === 'plugin' && row.state === 'waiting' && Array.isArray(row.sends)
+				? row.sends
+						.filter(
+							(entry): entry is string =>
+								typeof entry === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(entry),
+						)
+						.slice(0, 20)
+				: []
 		rows.push({
 			name: row.name,
 			...(row.needsAuthorization === true ? { needsAuthorization: true } : {}),
 			...(row.hasSignIn === true ? { hasSignIn: true } : {}),
-			origin: row.origin as McpServersView['servers'][number]['origin'],
+			origin,
 			state: row.state as McpServersView['servers'][number]['state'],
 			...(reason ? { reason } : {}),
 			...(detail ? { detail } : {}),
 			...(plugin ? { plugin } : {}),
+			...(profile ? { profile } : {}),
 			...(fingerprint && row.state === 'waiting' ? { fingerprint } : {}),
 			...(variables.length > 0 ? { variables } : {}),
+			...(row.off === true ? { off: true } : {}),
+			...(row.fixed === true ? { fixed: true } : {}),
+			...(sends.length > 0 ? { sends } : {}),
+			...(row.everywhere === true ? { everywhere: true } : {}),
 		})
 	}
 	const failed =
@@ -2256,7 +2286,9 @@ export class Operator {
 	/** The name of the project a conversation belongs to, for a notification title. */
 	projectNameOf(conversationId: string): string | undefined {
 		const projectId = this.conversations.get(conversationId)?.view.projectId
-		return projectId ? this.projects.get(projectId)?.view.name : undefined
+		const view = projectId ? this.projects.get(projectId)?.view : undefined
+		// A conversation without a project has none to name: the notice keeps its own title.
+		return view?.isChat ? undefined : view?.name
 	}
 	/** Which suggestion request is the newest for each conversation; an older answer is dropped. */
 	private readonly promptSuggestionRequests = new Map<string, number>()
@@ -3329,13 +3361,13 @@ export class Operator {
 	private async userServersHost(): Promise<RuntimeClient> {
 		const client = await this.registry(false)
 		if (!client.supportsUserMcpServers())
-			throw new ExpectedHostAnswer('Update Namzu to a version that can change tool servers here.')
+			throw new ExpectedHostAnswer('Update Namzu to a version that can change connectors here.')
 		return client
 	}
 	/** The tool servers in the person's own config file, as the form edits them. */
 	async userMcpServers(): Promise<UserMcpServersView> {
 		const client = await this.userServersHost()
-		return readUserMcpServersView(await client.request('namzu/mcp/user-servers', {}))
+		return userServersView(client, await client.request('namzu/mcp/user-servers', {}))
 	}
 	/** One server of the user's file, whole, for its edit form. */
 	async userMcpServer(name: string): Promise<UserMcpServerView | undefined> {
@@ -3348,7 +3380,8 @@ export class Operator {
 		dryRun: boolean,
 	): Promise<UserMcpServersView> {
 		const client = await this.userServersHost()
-		return readUserMcpServersView(
+		return userServersView(
+			client,
 			await client.request('namzu/mcp/save-user-server', {
 				...change,
 				...(dryRun ? { dryRun } : {}),
@@ -3357,7 +3390,7 @@ export class Operator {
 	}
 	async removeUserMcpServer(name: string): Promise<UserMcpServersView> {
 		const client = await this.userServersHost()
-		return readUserMcpServersView(await client.request('namzu/mcp/remove-user-server', { name }))
+		return userServersView(client, await client.request('namzu/mcp/remove-user-server', { name }))
 	}
 	async setConfigSetting(path: string, value: unknown): Promise<ConfigSettingsView> {
 		const client = await this.providerHost()
@@ -4419,7 +4452,7 @@ export class Operator {
 			this.expectedProjects.set(path, {
 				id: saved.id,
 				path,
-				name: scratch ? 'Chat' : (this.options.projectNames?.get(path) ?? basename(path)),
+				name: scratch ? NO_PROJECT_NAME : (this.options.projectNames?.get(path) ?? basename(path)),
 				...(scratch ? { isChat: true as const, scratch: true as const } : {}),
 				...(this.options.projectRecords?.folderlessAt(path) ? { folderless: true as const } : {}),
 				...projectKindField(this.options.projectRecords?.folderlessAt(path)),
@@ -4588,7 +4621,7 @@ export class Operator {
 	 */
 	private asChatWhenScratch(view: ProjectView): ProjectView {
 		if (view.isChat || view.palId || !isScratchPath(view.path, this.registryDirectory)) return view
-		return { ...view, name: 'Chat', isChat: true, scratch: true }
+		return { ...view, name: NO_PROJECT_NAME, isChat: true, scratch: true }
 	}
 	/** Saved views of the given conversations (open tabs), for the pre-paint snapshot. */
 	savedConversationViews(ids: readonly string[]): ConversationView[] {
@@ -4604,7 +4637,9 @@ export class Operator {
 	async openChat(): Promise<ProjectView> {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		if (!this.registryDirectory)
-			throw new ExpectedHostAnswer('The native chat workspace is unavailable.')
+			throw new ExpectedHostAnswer(
+				'Namzu’s folder for conversations without a project is unavailable.',
+			)
 		if (this.chatStarting) return this.chatStarting
 		const operation = (async () => {
 			// A chat that has not been written in yet keeps its folder, so opening "New chat" over and
@@ -4925,7 +4960,7 @@ export class Operator {
 				this.savedDesktop?.projects.find((item) => item.path === cwd)?.id ??
 				randomUUID(),
 			path: cwd,
-			name: isChat ? 'Chat' : (this.options.projectNames?.get(cwd) ?? basename(cwd)),
+			name: isChat ? NO_PROJECT_NAME : (this.options.projectNames?.get(cwd) ?? basename(cwd)),
 			...(isChat ? { isChat: true } : {}),
 			...(isScratch ? { scratch: true } : {}),
 			...(this.options.projectRecords?.folderlessAt(cwd) ? { folderless: true as const } : {}),
@@ -5695,7 +5730,7 @@ export class Operator {
 					if (this.isProjectChat(id))
 						await this.stopThreads(
 							project,
-							'The project chat was archived, so this thread was stopped.',
+							'The project conversation was archived, so this thread was stopped.',
 						)
 				},
 				archive: async (id) => ({ archived: (await this.removeConversation(id)).archived }),
@@ -5788,7 +5823,7 @@ export class Operator {
 		// Archiving the project chat would leave its threads working with nowhere to report.
 		if (this.isProjectChat(sessionId) && (await this.threadsNow(project)) > 0)
 			throw new ExpectedHostAnswer(
-				'Threads of this project are still working. Stop or pause them, then archive the project chat.',
+				'Threads of this project are still working. Stop or pause them, then archive the project conversation.',
 			)
 		assertIdle()
 		this.archivingConversations.add(sessionId)
@@ -5928,7 +5963,8 @@ export class Operator {
 			[...this.expectedProjects.values()].find((item) => item.id === projectId)
 		if (!known) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
 		if (known.palId) throw new Error('A Pal’s name is changed on the Pal.')
-		if (known.isChat) throw new Error('The chat workspace cannot be renamed.')
+		if (known.isChat)
+			throw new Error('Conversations without a project share a folder that cannot be renamed.')
 		const store = this.options.projectNames
 		if (!store) throw new Error('Renaming a project is unavailable.')
 		const trimmed = name.trim()
@@ -6267,7 +6303,8 @@ export class Operator {
 		if (!project) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
 		const { view } = project
 		if (view.palId) throw new Error('A Pal’s workspace is removed by deleting the Pal.')
-		if (view.isChat) throw new Error('The chat workspace cannot be removed.')
+		if (view.isChat)
+			throw new Error('Conversations without a project share a folder that cannot be removed.')
 		// A connection still starting would report itself back into the list after it was removed.
 		if (view.status === 'connecting')
 			throw new ExpectedHostAnswer(
@@ -6570,11 +6607,11 @@ export class Operator {
 		sessionId: string,
 		request: import('../shared/protocol.js').SideChatRequest,
 	): Promise<string | null> {
-		const session = this.namzuConversation(sessionId, 'open a side chat')
+		const session = this.namzuConversation(sessionId, 'open a side conversation')
 		const project = this.project(session.view.projectId)
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
 		if (!project.client.supportsSideChat())
-			throw new ExpectedHostAnswer('Update Namzu to use temporary side chats.')
+			throw new ExpectedHostAnswer('Update Namzu to use temporary side conversations.')
 		const { id } = project.view
 		this.askingSide.set(id, (this.askingSide.get(id) ?? 0) + 1)
 		try {
@@ -6837,7 +6874,7 @@ export class Operator {
 			throw new MoveRefusedRunning(MOVE_RUNNING_REASON)
 		if (session.view.overview && (await this.threadsNow(source)) > 0)
 			throw new ExpectedHostAnswer(
-				'Threads of this project are still working. Stop or pause them, then move the project chat.',
+				'Threads of this project are still working. Stop or pause them, then move the project conversation.',
 			)
 		if (!session.hasPrompted && !session.needsHistory)
 			throw new ExpectedHostAnswer(
@@ -7156,13 +7193,40 @@ export class Operator {
 		}
 		if (this.projects.get(projectId) !== project || project.client !== client) return null
 		const view = readMcpServers(result)
-		return view && client.supportsMcpActions() ? { ...view, actionsSupported: true } : view
+		if (!view) return view
+		return {
+			...view,
+			...(client.supportsMcpActions() ? { actionsSupported: true } : {}),
+			...(client.supportsMcpSwitch() ? { switchSupported: true } : {}),
+		}
+	}
+
+	/**
+	 * Saves one tool server's switch, through the project's engine or, without a trusted project,
+	 * the person's own. Nothing is started or contacted; an open conversation takes it up at its
+	 * next message.
+	 */
+	async setMcpServerEnabled(
+		projectId: unknown,
+		name: unknown,
+		origin: unknown,
+		enabled: unknown,
+	): Promise<void> {
+		if (typeof enabled !== 'boolean' || !MCP_ORIGINS.includes(origin as string))
+			throw new ExpectedHostAnswer('Choose the connector to turn on or off.')
+		const server = mcpServerActionName(name)
+		const project = typeof projectId === 'string' ? this.project(projectId) : undefined
+		const client =
+			project?.view.trusted && !project.view.palId ? project.client : await this.registry(false)
+		if (!client.supportsMcpSwitch())
+			throw new ExpectedHostAnswer('Update Namzu to a version that can turn connectors off.')
+		await client.request('namzu/mcp/set-enabled', { name: server, origin, enabled })
 	}
 
 	private mcpActionClient(projectId: string) {
 		const project = this.project(projectId)
 		if (!project.view.trusted || project.view.palId || !project.client.supportsMcpActions())
-			throw new ExpectedHostAnswer('This engine does not offer tool server actions here.')
+			throw new ExpectedHostAnswer('This engine does not offer connector actions here.')
 		return project.client
 	}
 
@@ -7185,9 +7249,15 @@ export class Operator {
 	async mcpServerAction(projectId: string, raw: unknown, action: unknown) {
 		const client = this.mcpActionClient(projectId)
 		if (action !== 'test' && action !== 'logout')
-			throw new ExpectedHostAnswer('Choose a tool server action.')
-		await client.request(`namzu/mcp/${action}`, { name: mcpServerActionName(raw) }, 120_000)
-		return this.mcpServers(projectId)
+			throw new ExpectedHostAnswer('Choose a connector action.')
+		const result = await client.request(
+			`namzu/mcp/${action}`,
+			{ name: mcpServerActionName(raw) },
+			120_000,
+		)
+		const view = await this.mcpServers(projectId)
+		const tested = action === 'test' ? readTestOutcome(result) : undefined
+		return view && tested ? { ...view, tested } : view
 	}
 	/**
 	 * What runs by itself in the project's folder, from the engine that serves it, or in the person's
@@ -7561,9 +7631,9 @@ export class Operator {
 	async approveMcpServers(projectId: string, servers: unknown): Promise<McpServersView | null> {
 		const project = this.project(projectId)
 		if (!project.view.trusted || project.view.palId || !project.client.supportsMcpServers())
-			throw new ExpectedHostAnswer('This project’s tool servers cannot be approved from here.')
+			throw new ExpectedHostAnswer('This project’s connectors cannot be approved from here.')
 		if (!Array.isArray(servers) || servers.length === 0 || servers.length > 64)
-			throw new Error('Choose the tool servers to approve.')
+			throw new Error('Choose the connectors to approve.')
 		const shown = servers.map((item) => {
 			const { name, fingerprint } = (item ?? {}) as Record<string, unknown>
 			if (
@@ -7574,7 +7644,7 @@ export class Operator {
 				!fingerprint ||
 				fingerprint.length > 128
 			)
-				throw new Error('Choose the tool servers to approve.')
+				throw new Error('Choose the connectors to approve.')
 			return { name, fingerprint }
 		})
 		const client = project.client
@@ -10017,7 +10087,7 @@ export class Operator {
 		)
 			found.push('background work')
 		if (this.threadsAtWorkTotal() > 0) found.push('threads of a project')
-		if (this.askingSide.size > 0) found.push('a side chat')
+		if (this.askingSide.size > 0) found.push('a side conversation')
 		if (this.commitUnderWay) found.push('a commit')
 		if (this.options.terminalsInUse?.()) found.push('a terminal you used')
 		for (const name of await this.runningScheduledTasks())

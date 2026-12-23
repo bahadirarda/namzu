@@ -96,7 +96,6 @@ import {
 import { LocalListeningSettingsContent } from './local-listening-settings.js'
 import { LocalSpeechSettingsContent } from './local-speech-settings.js'
 import { MacHelperCard } from './mac-helper-card.js'
-import { McpServersRows } from './mcp-servers-section.js'
 import { MemoryRows } from './memory-section.js'
 import { ModelLibrary } from './model-library.js'
 import { ModelsSection } from './models-section.js'
@@ -152,12 +151,10 @@ import { useEngineUpdates } from './use-engine-updates.js'
 import { useHooksView } from './use-hooks-view.js'
 import type { LocalListeningControls } from './use-local-listening.js'
 import type { LocalSpeechControls } from './use-local-speech.js'
-import { useMcpServers } from './use-mcp-servers.js'
 import { useSavedMemories, useStandingInstructions } from './use-memory-controls.js'
 import { useOsState } from './use-os-state.js'
 import { useProviderConnections } from './use-provider-connections.js'
 import { useStorageUsage, useTrustedFolders } from './use-storage-views.js'
-import { useUserMcpServers } from './use-user-mcp-servers.js'
 import './settings-page.css'
 
 const SECTION_ICONS: Record<SettingsSection, IconComponent> = {
@@ -873,36 +870,25 @@ function YourNamzuRows(props: SectionProps) {
 }
 
 /**
- * Plugins: only the plugin settings. The list of what you have plugged in is the Plugins page
- * (the sidebar), so here one line and a button open it; connectors' tool servers and a program's
- * own screen still open here, because they hold settings.
+ * Plugins: only the plugin settings. The list of what you have plugged in, connectors included, is
+ * the Plugins page (the sidebar), so here one line and a button open it; a program's own screen
+ * still opens here, because it holds settings.
  */
 function PluginsPage(props: SectionProps) {
 	const snap = useExtensionsSnapshot()
-	const [managing, setManaging] = useState(props.focusId === 'mcpServers')
 	const onOpen = props.onOpenPlugins
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new ask to open Settings is the trigger.
 	useEffect(() => {
-		if (props.focusId === 'mcpServers') setManaging(true)
-		// A link or a search result for Extensions is the Extensions chip of the Plugins page.
-		if (props.focusId === 'plugins-extensions') {
-			setManaging(false)
-			onOpen?.('extensions')
-		}
+		// A link or a search result for connectors or extensions is that chip of the Plugins page.
+		if (props.focusId === 'mcpServers') onOpen?.('connectors')
+		if (props.focusId === 'plugins-extensions') onOpen?.('extensions')
 	}, [props.focusId, props.request])
 	const hooks: PageRows[] = [{ heading: 'Hooks', before: <HooksContainer {...props} /> }]
 	const bridge = typeof window === 'undefined' ? undefined : window.namzu
-	const top = managing ? (
-		<>
-			<button type="button" className="customize-back" onClick={() => setManaging(false)}>
-				<span aria-hidden="true">←</span>
-				Back to plugin settings
-			</button>
-			<McpServersContainer {...props} />
-		</>
-	) : (
+	const top = (
 		<div id="setting-plugins-manage" className="plugins-settings-intro">
 			<div id="setting-plugins-extensions" />
+			<div id="setting-mcpServers" />
 			<div className="plugins-settings-actions">
 				{onOpen && (
 					<Button variant="outline" size="sm" onClick={() => onOpen()}>
@@ -924,7 +910,7 @@ function PluginsPage(props: SectionProps) {
 	return (
 		<>
 			{snap.selected === undefined && top}
-			{snap.selected === undefined && !managing && (
+			{snap.selected === undefined && (
 				<ConfigSettingsGroup
 					section="plugins"
 					config={props.config}
@@ -1006,20 +992,6 @@ function BuiltInBrowserRows({ settings }: SectionProps) {
 			</CatalogueRow>
 			<ConnectedBrowsersRow bridge={bridge} />
 		</>
-	)
-}
-
-function McpServersContainer({ engineTarget, projects }: SectionProps) {
-	const bridge = typeof window === 'undefined' ? undefined : window.namzu
-	const projectId = engineTarget?.projectId
-	const servers = useMcpServers(bridge, projectId)
-	const own = useUserMcpServers(bridge, servers.reload)
-	return (
-		<McpServersRows
-			servers={servers}
-			own={own}
-			projectName={projects.find((project) => project.id === projectId)?.name}
-		/>
 	)
 }
 

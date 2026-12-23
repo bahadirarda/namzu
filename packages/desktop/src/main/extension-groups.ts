@@ -78,6 +78,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 		'namzu/mcp/save-user-server',
 		'namzu/mcp/remove-user-server',
 	],
+	mcpSwitch: ['namzu/mcp/set-enabled'],
 	skillsList: ['namzu/skills/list'],
 	commandList: ['namzu/commands/list'],
 	conversationCompaction: ['namzu/conversations/compact'],

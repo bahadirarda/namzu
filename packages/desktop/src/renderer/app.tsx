@@ -279,7 +279,6 @@ import {
 import { LinkRoutedToasts } from './link-route.js'
 import { LocalSpeechReadAloud } from './local-speech-settings.js'
 import { MacHelperCard, macHelperNeedsCheck } from './mac-helper-card.js'
-import { requestAddConnector } from './mcp-servers-model.js'
 import {
 	EditMessageAction,
 	ForkMessageAction,
@@ -2582,6 +2581,11 @@ export function App({
 		project && !palConversation && !project.isChat && project.trusted && project.status === 'ready'
 			? project.id
 			: undefined
+	// Where connectors can be read and acted on: a conversation without a project has a workspace too.
+	const connectorProjectId =
+		project && !palConversation && !project.palId && project.trusted && project.status === 'ready'
+			? project.id
+			: undefined
 	const openedAgent =
 		agentPane?.owner === sessionId && agentEngine === sessionId ? agentPane : undefined
 	// The chat shows one request at a time, the oldest, unless the person asked for a thread's own.
@@ -2654,7 +2658,11 @@ export function App({
 	)
 	const sessionPanelActive =
 		sessionPanelOpen && !palConversation && Boolean(sessionId) && !panesNeedSession
-	const mcp = useMcpServers(api, sessionPanelActive ? gitProjectId : undefined)
+	// Read again on the way back from the Plugins page, where a connector may have been switched.
+	const mcp = useMcpServers(
+		api,
+		sessionPanelActive && railSection !== 'customize' ? gitProjectId : undefined,
+	)
 	const sessionServers: SessionServers =
 		!project || project.isChat || externalHarness || !api.mcpServers
 			? { state: 'hidden' }
@@ -5981,7 +5989,7 @@ export function App({
 		askThreadWork(value.id)
 	}
 	const archiveProjectChats = async (value: ProjectView, running: number) => {
-		if (!api.archiveProjectChats) throw new Error('Archiving chats is unavailable.')
+		if (!api.archiveProjectChats) throw new Error('Archiving conversations is unavailable.')
 		const result = await api.archiveProjectChats(value.id, {
 			stopRunning: running > 0 || workingThreadsIn(value.id) > 0,
 		})
@@ -7947,8 +7955,8 @@ export function App({
 		const owned = project && !project.isChat && !project.palId ? project.id : undefined
 		const said =
 			outsideFolders.length === 1
-				? `“${first}” is a folder outside this ${owned ? 'project' : 'chat'}, so it wasn’t attached.`
-				: `${outsideFolders.length} folders outside this ${owned ? 'project' : 'chat'} weren’t attached.`
+				? `“${first}” is a folder outside this ${owned ? 'project' : 'conversation'}, so it wasn’t attached.`
+				: `${outsideFolders.length} folders outside this ${owned ? 'project' : 'conversation'} weren’t attached.`
 		notify(
 			owned
 				? `${said} Add it to the project to let Namzu read it.`
@@ -9458,7 +9466,7 @@ export function App({
 		if (!thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused'))
 			throw new Error('The last reply stopped early. Finish or close it first, then press Start.')
 		if (context.current.frozen || loading || restoringTabs || !sessionId)
-			throw new Error('This chat is not ready yet. Press Start again in a moment.')
+			throw new Error('This conversation is not ready yet. Press Start again in a moment.')
 		if (!project?.trusted || project.status !== 'ready')
 			throw new Error('This project is not ready. Open it again, then press Start.')
 		if (!choice.provider || !providerReady)
@@ -10741,20 +10749,55 @@ export function App({
 	const missingServers = thread.missingToolServers
 	const missingKey = missingServers ? `${sessionId}\n${missingServers.join('\n')}` : ''
 	const serversMissingShown = missingKey !== '' && dismissedServers !== missingKey
-	const missingRead = useMcpServers(api, serversMissingShown ? gitProjectId : undefined)
+	const missingRead = useMcpServers(
+		api,
+		serversMissingShown && railSection !== 'customize' ? connectorProjectId : undefined,
+	)
+	// One that was switched off since is not missing: the next message runs without it on purpose.
+	const stillMissing = missingServers?.filter(
+		(name) => !missingRead.view?.servers.some((server) => server.name === name && server.off),
+	)
 	// The plus menu lists a project's tool servers; they are read the first time that menu opens.
 	const [toolServersWanted, setToolServersWanted] = useState(false)
+	// The side panel already reads a project's list while it is open.
+	const panelHasServers = sessionPanelActive && Boolean(gitProjectId)
 	const composerServers = useMcpServers(
 		api,
-		toolServersWanted && !sessionPanelActive ? gitProjectId : undefined,
+		toolServersWanted && !panelHasServers && railSection !== 'customize'
+			? connectorProjectId
+			: undefined,
 	)
+	const plusRead = panelHasServers ? mcp : composerServers
+	const [connectorFocus, setConnectorFocus] = useState<string>()
+	const openConnectors = (name?: string) => {
+		setConnectorFocus(name)
+		openCustomize('connectors')
+	}
 	const plusServers: AddMenuToolServers | undefined =
-		palConversation || !gitProjectId || externalHarness || !api.mcpServers
+		!connectorProjectId || externalHarness || !api.mcpServers
 			? undefined
 			: {
-					view: (sessionPanelActive ? mcp.view : composerServers.view) ?? undefined,
+					view: plusRead.view,
 					onOpen: () => setToolServersWanted(true),
-					onManage: () => openCustomize('connectors'),
+					onManage: openConnectors,
+					...(api.setMcpServerEnabled && plusRead.view?.switchSupported
+						? {
+								onSwitch: async (server, on) => {
+									try {
+										await api.setMcpServerEnabled?.(
+											connectorProjectId,
+											server.name,
+											server.origin,
+											on,
+										)
+									} catch (failure) {
+										showError(failure, 'change the connector')
+									}
+									// The line about missing connectors reads apart, and goes by the switch too.
+									await Promise.all([plusRead.reload?.(), missingRead.reload?.()])
+								},
+							}
+						: {}),
 				}
 
 	// A pane is open while the panes are showing and the layout holds it; the Session pane is its own flag.
@@ -11667,7 +11710,7 @@ export function App({
 									workingThreadsIn(archivingChats.project.id),
 									olderProjects.has(archivingChats.project.id),
 								)}
-								failureAction="archive these chats"
+								failureAction="archive these conversations"
 								tone={
 									archivingChats.running > 0 || workingThreadsIn(archivingChats.project.id) > 0
 										? 'destructive'
@@ -12281,7 +12324,9 @@ export function App({
 							variant="glass"
 							size="icon-sm"
 							className="computer-chat-launcher"
-							aria-label={floatingChatMinimized ? 'Restore chat' : 'Open floating chat'}
+							aria-label={
+								floatingChatMinimized ? 'Restore conversation' : 'Open floating conversation'
+							}
 							onClick={() => {
 								setComputerChat('floating')
 								setFloatingChatMinimized(false)
@@ -12378,6 +12423,8 @@ export function App({
 				{railSection === 'customize' && (
 					<CustomizePage
 						api={api}
+						connectorFocus={connectorFocus}
+						onConnectorFocused={() => setConnectorFocus(undefined)}
 						projectId={project?.trusted && project.status === 'ready' ? projectId : undefined}
 						filter={pluginFilter}
 						onFilterChange={setPluginFilter}
@@ -12391,11 +12438,6 @@ export function App({
 						onChooseSpace={showSpaces}
 						onCreateSkill={() => window.dispatchEvent(new Event(NEW_SKILL_EVENT))}
 						onTryInChat={(name, description) => void act(() => tryInChat(name, description))}
-						onOpenConnector={() => openSettings('plugins', 'mcpServers')}
-						onAddConnector={() => {
-							requestAddConnector()
-							openSettings('plugins', 'mcpServers')
-						}}
 						onOpenExtension={() => {
 							// The extension's screen opens in Settings.
 							openSettings('plugins')
@@ -12491,19 +12533,20 @@ export function App({
 						onSwitch={() => setModelMenuRequest((count) => count + 1)}
 					/>
 				)}
-				{serversMissingShown && missingServers && !pal && (
+				{serversMissingShown && stillMissing && stillMissing.length > 0 && !pal && (
 					<ToolServersNotice
 						// What Retry found holds until the next message, which reports the servers again.
 						key={`${missingKey}\n${thread.turn}`}
-						missing={missingServers}
+						missing={stillMissing}
 						view={missingRead.view}
+						signIn={missingRead.rowActions}
 						{...(missingRead.rowActions
 							? {
 									onTest: (name: string) =>
 										missingRead.rowActions?.run(name, 'test') ?? Promise.resolve(null),
 								}
 							: {})}
-						onManage={() => openCustomize('connectors')}
+						onManage={openConnectors}
 						onDismiss={() => setDismissedServers(missingKey)}
 					/>
 				)}
@@ -12714,7 +12757,7 @@ export function App({
 						/>
 					</Empty>
 				) : stage === 'connecting' ? (
-					<ProjectConnecting key={project.id} name={project.name} />
+					<ProjectConnecting key={project.id} name={project.name} noProject={project.isChat} />
 				) : stage === 'error' && project.missing ? (
 					<ProjectFolderMissing
 						name={project.name}
@@ -12809,16 +12852,16 @@ export function App({
 								<Button
 									variant="ghost-muted"
 									size="icon-xs"
-									aria-label="Minimize chat"
+									aria-label="Minimize conversation"
 									onClick={() => setFloatingChatMinimized(true)}
 								>
 									<Minus aria-hidden="true" />
 								</Button>
-								<span>Chat</span>
+								<span>Conversation</span>
 								<Button
 									variant="ghost-muted"
 									size="icon-xs"
-									aria-label="Dock chat panel"
+									aria-label="Dock conversation panel"
 									onClick={() => {
 										setComputerChat('split')
 										setFloatingChatMinimized(false)
@@ -13272,6 +13315,7 @@ export function App({
 									return delivered
 								}}
 								projectName={project.name}
+								noProject={project.isChat}
 								starters={
 									// An empty folder has nothing to explore or review yet.
 									overviewHere && (project.folderless || !project.emptyFolder)

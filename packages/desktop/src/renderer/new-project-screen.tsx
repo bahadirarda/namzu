@@ -21,7 +21,7 @@ import { Button } from './ui/button.js'
 import { useUnsavedWork } from './unsaved-work.js'
 
 export const NEW_PROJECT_TIP =
-	'A project keeps chats, files and instructions for one piece of work in one place. Use it for ongoing work, or just to keep things tidy.'
+	'A project keeps conversations, files and instructions for one piece of work in one place. Use it for ongoing work, or just to keep things tidy.'
 
 /** What the screen needs from the app: the two calls it makes and the way back. */
 export interface NewProjectScreenProps {

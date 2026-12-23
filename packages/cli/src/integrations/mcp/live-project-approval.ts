@@ -23,6 +23,7 @@ import {
 	mcpApprovalsPath,
 } from './project-approval.js'
 import type { McpServerSpec } from './servers.js'
+import { readMcpSwitches } from './switch.js'
 
 export const PROJECT_MCP_QUESTION_ID = 'project-mcp-approval'
 
@@ -182,6 +183,8 @@ export function projectMcpReview(options: ProjectMcpReviewOptions) {
 					continue
 				}
 				if (Object.hasOwn(config.mcpServers ?? {}, name) || options.isShadowed?.(name)) continue
+				// A server the person switched off is not asked about; its row still offers the approval.
+				if (readMcpSwitches(home).isOff({ origin: 'project-file', folder: cwd }, name)) continue
 				const command = spec.command
 					? [spec.command, ...(Array.isArray(spec.args) ? spec.args : [])]
 							.map((arg) => JSON.stringify(arg))

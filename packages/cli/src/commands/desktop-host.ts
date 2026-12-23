@@ -41,8 +41,11 @@ import {
 	approveListedAnyMcpServers,
 	listAllMcpServers,
 	pluginConfigFor,
+	switchListedMcpServer,
 } from '../integrations/mcp/all-servers.js'
+import { readMcpSwitches } from '../integrations/mcp/switch.js'
 import {
+	addressWithoutSecrets,
 	checkUserMcpServerSave,
 	listEntryForUserMcpServer,
 	readUserMcpServerForms,
@@ -233,14 +236,20 @@ const DRAWN_EVIDENCE: ReadonlySet<string> = new Set([
 /** The user file's tool servers as the Settings form reads them: the file and the entries, no secrets. */
 function userServersAnswer(name?: string) {
 	const forms = readUserMcpServerForms()
+	const switches = readMcpSwitches(resolveNamzuHome())
 	return {
 		file: userConfigPath(),
 		// The list carries no arguments and no address path (either may hold a key); the one entry
 		// being edited is read whole, by name.
 		servers:
 			name === undefined
-				? forms.map(listEntryForUserMcpServer)
-				: forms.filter((f) => f.name === name),
+				? forms.map((form) => ({
+						...listEntryForUserMcpServer(form),
+						...(switches.isOff({ origin: 'your-config' }, form.name) ? { off: true } : {}),
+					}))
+				: forms
+						.filter((f) => f.name === name)
+						.map((f) => (f.url ? { ...f, url: addressWithoutSecrets(f.url) } : f)),
 	}
 }
 
@@ -3039,7 +3048,7 @@ export function createDesktopHostExtensions(
 						const turns = sideChatTurns(params.turns)
 						const history = sideChatTurns(params.history)
 						const key = JSON.stringify([id, requestId])
-						if (sideChats.has(key)) throw new Error('This side-chat request is already running.')
+						if (sideChats.has(key)) throw new Error('This side conversation is already answering.')
 						const controller = new AbortController()
 						sideChats.set(key, controller)
 						try {
@@ -3271,7 +3280,7 @@ export function createDesktopHostExtensions(
 				Array.isArray(params) ||
 				Object.keys(params).length > 0
 			)
-				throw new Error('Invalid tool servers request.')
+				throw new Error('Invalid connectors request.')
 			// A folder nobody trusted reads none of its own files.
 			if (!isTrusted(cwd) || pal()) return { servers: [] }
 			return listAllMcpServers({
@@ -3280,6 +3289,33 @@ export function createDesktopHostExtensions(
 				plugins: pluginConfigFor(cwd),
 				decorate: mcpActions.row,
 			})
+		},
+		/**
+		 * The person's switch for one listed server. It writes the list of switched-off servers and
+		 * nothing else: no server is started or contacted. An open conversation is built again for it
+		 * at its next message, once it has no background work.
+		 */
+		'namzu/mcp/set-enabled': async (params: Record<string, unknown>) => {
+			if (pal()) throw new Error('Pals do not change the host settings.')
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Object.keys(params).some((key) => !['name', 'origin', 'enabled'].includes(key)) ||
+				typeof params.enabled !== 'boolean'
+			)
+				throw new Error('Choose the connector to turn on or off.')
+			const origin = (['your-config', 'this-project', 'project-file', 'plugin'] as const).find(
+				(item) => item === params.origin,
+			)
+			if (!origin) throw new Error('Choose the connector to turn on or off.')
+			await switchListedMcpServer({
+				// A folder nobody trusted reads none of its own files.
+				cwd: isTrusted(cwd) ? cwd : undefined,
+				name: text(params, 'name', 64),
+				origin,
+				on: params.enabled,
+			})
+			return { saved: true }
 		},
 		/** Which browser the engine would drive here, for the Connected browsers table; launches nothing. */
 		'namzu/browser/status': async (params: Record<string, unknown> = {}) => {
@@ -3406,7 +3442,7 @@ export function createDesktopHostExtensions(
 				(params.name !== undefined &&
 					(typeof params.name !== 'string' || params.name.length === 0 || params.name.length > 64))
 			)
-				throw new Error('Invalid tool servers request.')
+				throw new Error('Invalid connectors request.')
 			if (pal()) throw new Error('Pals do not read the host settings.')
 			return userServersAnswer(params.name as string | undefined)
 		},
@@ -3420,9 +3456,9 @@ export function createDesktopHostExtensions(
 					(key) => !['mode', 'name', 'command', 'args', 'url', 'headers', 'dryRun'].includes(key),
 				)
 			)
-				throw new Error('Saving a tool server names only the server and what it runs or reaches.')
+				throw new Error('Saving a connector names only the connector and what it runs or reaches.')
 			if (params.mode !== 'add' && params.mode !== 'edit')
-				throw new Error('Choose to add or to edit a tool server.')
+				throw new Error('Choose to add or to edit a connector.')
 			const args = params.args
 			if (
 				args !== undefined &&
@@ -3460,7 +3496,7 @@ export function createDesktopHostExtensions(
 				typeof params !== 'object' ||
 				Object.keys(params).some((key) => key !== 'name')
 			)
-				throw new Error('Removing a tool server names only the server.')
+				throw new Error('Removing a connector names only the connector.')
 			removeUserMcpServer(text(params, 'name', 64))
 			return userServersAnswer()
 		},
@@ -3501,11 +3537,11 @@ export function createDesktopHostExtensions(
 				typeof params !== 'object' ||
 				Object.keys(params).some((key) => key !== 'servers')
 			)
-				throw new Error('Approving tool servers names only the servers.')
+				throw new Error('Approving connectors names only the connectors.')
 			if (!isTrusted(cwd) || pal()) throw new Error('Trust this folder first.')
 			const shown = params.servers
 			if (!Array.isArray(shown) || shown.length === 0 || shown.length > 64)
-				throw new Error('Choose the tool servers to approve.')
+				throw new Error('Choose the connectors to approve.')
 			const checked = shown.map((item) => {
 				const row = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
 				return { name: text(row, 'name', 64), fingerprint: text(row, 'fingerprint', 128) }

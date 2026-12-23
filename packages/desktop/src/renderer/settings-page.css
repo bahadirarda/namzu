@@ -1349,11 +1349,6 @@ input.settings-config-number {
 	min-width: 0;
 	gap: 2px;
 }
-/* The state sits beside the actions at the line's end, so it lines up from one server to the next. */
-.mcp-server > .settings-badge {
-	flex: none;
-	align-self: center;
-}
 .mcp-server-name {
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
@@ -1395,6 +1390,25 @@ input.settings-config-number {
 	gap: 12px;
 	width: 100%;
 	min-width: 0;
+}
+.mcp-connector,
+.mcp-connector-actions {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 10px;
+	min-width: 0;
+}
+.mcp-connector > .customize-info {
+	width: 100%;
+}
+.mcp-connector dd .mcp-server-reason {
+	display: block;
+}
+.mcp-connector-actions output {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
 }
 .hooks-view {
 	display: flex;
@@ -1522,6 +1536,12 @@ input.settings-config-number {
 	flex-direction: column;
 	gap: 4px;
 	font-size: var(--text-small);
+}
+.mcp-form-header {
+	margin: 0;
+	padding: 0;
+	border: 0;
+	min-width: 0;
 }
 
 /* Two to four short choices as one control: a faint track with the chosen item lifted onto its own

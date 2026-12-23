@@ -42,7 +42,7 @@ export function KeepAwakeItem({
 		>
 			<span className="keep-awake-text">
 				<span className="conversation-actions-label">Keep computer awake</span>
-				<small>Only for this session</small>
+				<small>Only for this conversation</small>
 			</span>
 			<i className="keep-awake-switch" data-on={on || undefined} />
 		</Menu.CheckboxItem>

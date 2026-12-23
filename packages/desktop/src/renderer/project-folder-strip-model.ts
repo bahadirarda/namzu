@@ -6,7 +6,7 @@ import type { ProjectView } from '../shared/protocol.js'
 // stay only until the test that reads them is rewritten.
 export const NO_FOLDER_LABEL = 'No folder yet'
 export const NO_FOLDER_CARD_TEXT =
-	'Chat, research, web and documents work now, kept in this project’s own files. Give access to a folder when conversations should change code.'
+	'Conversations, research, web and documents work now, kept in this project’s own files. Give access to a folder when conversations should change code.'
 
 /** The words of the consent a person reads before a folder is given. */
 export const GRANT_CONSENT = {

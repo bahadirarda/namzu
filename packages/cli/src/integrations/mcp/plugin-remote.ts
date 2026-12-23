@@ -38,11 +38,14 @@ import {
 	type McpStartOptions,
 	startMcpServers,
 } from './servers.js'
+import { pluginSwitchOf, readMcpSwitches } from './switch.js'
 
 /** One remote server of one installed plugin. */
 export interface PluginRemoteServer {
 	/** `<plugin>@<marketplace>`. */
 	readonly pluginId: string
+	/** The folder the plugin is installed for; absent for one installed for the person. */
+	readonly folder?: string
 	readonly pluginName: string
 	/** The server's own name in the plugin. */
 	readonly server: string
@@ -110,7 +113,7 @@ function setupReason(finding: NeedsSetupFinding): string {
  * never start).
  */
 export function remoteServersOfPlugin(
-	plugin: { readonly id: string; readonly name: string },
+	plugin: { readonly id: string; readonly name: string; readonly folder?: string },
 	manifest: Pick<PluginManifest, 'remoteMcpServers'> | undefined,
 	findings: readonly NeedsSetupFinding[],
 ): readonly PluginRemoteServer[] {
@@ -120,7 +123,13 @@ export function remoteServersOfPlugin(
 		const runtimeName = pluginServerRuntimeName(plugin.name, item.server)
 		if (taken.has(runtimeName)) return
 		taken.add(runtimeName)
-		out.push({ pluginId: plugin.id, pluginName: plugin.name, runtimeName, ...item })
+		out.push({
+			pluginId: plugin.id,
+			pluginName: plugin.name,
+			runtimeName,
+			...(plugin.folder ? { folder: plugin.folder } : {}),
+			...item,
+		})
 	}
 	for (const server of manifest?.remoteMcpServers ?? []) {
 		const origin = originOf(server.url)
@@ -198,7 +207,12 @@ async function readOne(
 	const where = { home: options.home, cwd: options.cwd, installedNames: names }
 	const read = await readInstalledManifest(candidate, where)
 	const manifest = read.manifest ?? (await loadInstalledManifest(candidate, where))
-	return remoteServersOfPlugin({ id: candidate.id, name: candidate.name }, manifest, read.findings)
+	const folder = candidate.record.scope === 'user' ? undefined : options.cwd
+	return remoteServersOfPlugin(
+		{ id: candidate.id, name: candidate.name, ...(folder ? { folder } : {}) },
+		manifest,
+		read.findings,
+	)
 }
 
 /**
@@ -328,6 +342,11 @@ export interface PluginRemoteHost {
 	 */
 	sync(): void
 	retryFailed(name: string): Promise<void>
+	/**
+	 * Closes the connections of servers switched off since they started, and starts again the ones
+	 * closed that way and turned back on. Returns their names.
+	 */
+	applySwitches(): { readonly closed: readonly string[]; readonly restarted: readonly string[] }
 	/** Resolves once every server now starting has answered or failed. */
 	settled(): Promise<unknown>
 	status(): PluginRemoteLive
@@ -339,6 +358,8 @@ export interface PluginRemoteHost {
 interface Slot {
 	readonly server: PluginRemoteServer
 	connection: McpConnection | undefined
+	/** The switch closed it, so turning it on starts it again. */
+	closedBySwitch?: boolean
 	unsubscribe: Array<() => void>
 	readonly listeners: Set<() => void>
 }
@@ -399,11 +420,14 @@ export function createPluginRemoteHost(options: {
 		slot.server.spec !== undefined &&
 		options.isOn(slot.server.pluginId) &&
 		pluginServerApproved(options.home, slot.server)
+	// Asked to start one, and between replies: a switch never closes a connection a reply holds.
+	const switchedOff = (slot: Slot): boolean =>
+		readMcpSwitches(options.home).isOff(...pluginSwitchOf(slot.server))
 	const reconcile = (closeOnly: boolean): void => {
 		if (closed) return
 		for (const slot of slots) {
 			const want = wanted(slot)
-			if (want && slot.connection === undefined && !closeOnly) {
+			if (want && slot.connection === undefined && !closeOnly && !switchedOff(slot)) {
 				const connection = startMcpServers(
 					{ [slot.server.runtimeName]: slot.server.spec as McpServerSpec },
 					options.start,
@@ -422,6 +446,24 @@ export function createPluginRemoteHost(options: {
 		toolsets,
 		servers: () => options.servers,
 		sync: () => reconcile(false),
+		applySwitches() {
+			const closing: string[] = []
+			const restarted: string[] = []
+			for (const slot of slots) {
+				if (closed) break
+				const off = switchedOff(slot)
+				if (off && slot.connection !== undefined) {
+					slot.closedBySwitch = true
+					closing.push(slot.server.runtimeName)
+					void stop(slot)
+				} else if (!off && slot.closedBySwitch) {
+					slot.closedBySwitch = false
+					if (wanted(slot)) restarted.push(slot.server.runtimeName)
+				}
+			}
+			if (restarted.length > 0) reconcile(false)
+			return { closed: closing, restarted }
+		},
 		async retryFailed(name) {
 			const slot = slots.find(({ server }) => server.runtimeName === name)
 			if (!slot || !wanted(slot) || !slot.connection?.current().failed.length) return

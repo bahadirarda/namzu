@@ -221,7 +221,7 @@ export function ComputerWorkspaceControls({
 					<Button
 						variant="ghost-muted"
 						size="icon-sm"
-						aria-label={chatOpen ? 'Hide chat panel' : 'Show chat panel'}
+						aria-label={chatOpen ? 'Hide conversation panel' : 'Show conversation panel'}
 						aria-pressed={chatOpen}
 						disabled={disabled || !onToggleChat}
 						onClick={onToggleChat}
@@ -231,7 +231,7 @@ export function ComputerWorkspaceControls({
 					<Button
 						variant="ghost-muted"
 						size="icon-sm"
-						aria-label={floating ? 'Dock chat panel' : 'Show floating chat'}
+						aria-label={floating ? 'Dock conversation panel' : 'Show floating conversation'}
 						aria-pressed={floating}
 						disabled={disabled || !onToggleFloating}
 						onClick={onToggleFloating}

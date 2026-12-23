@@ -315,6 +315,7 @@ export function ComposerApproval({
 	count,
 	folder,
 	projectName,
+	noProject,
 	conversationAllowance,
 	onAllowEdits,
 	ruleSaving,
@@ -334,6 +335,8 @@ export function ComposerApproval({
 	folder?: string | undefined
 	/** The project's name, which a command's approval gives as the place it runs. */
 	projectName?: string | undefined
+	/** The conversation belongs to no project, whatever the name above says. */
+	noProject?: boolean | undefined
 	/**
 	 * Whether this conversation can keep a narrow "don't ask again". What the card offers is what
 	 * the engine said would cover the request, and nothing where it said nothing.
@@ -536,7 +539,7 @@ export function ComposerApproval({
 	}
 
 	const flags = approvalFlags(model, permission, folder)
-	const foot = approvalConsequence(model, folder, projectName)
+	const foot = approvalConsequence(model, folder, projectName, noProject)
 	const footTitle = approvalConsequenceTitle(model, folder)
 	const hasDiff = Boolean(model.diff) && !model.unchanged
 	const screenMoment = model.screenMoment
@@ -826,6 +829,7 @@ export function ComposerApproval({
 				{folderOffer && givingFolder && (
 					<GrantFolderDialog
 						projectName={projectName?.trim() || 'this project'}
+						noProject={noProject}
 						path={folderOffer.path}
 						also="The request on this card is then allowed."
 						onCancel={() => setGivingFolder(false)}

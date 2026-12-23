@@ -720,9 +720,11 @@ export function approvalConsequence(
 	model: ApprovalCardModel,
 	folder?: string,
 	projectName?: string,
+	noProject?: boolean,
 ): string | undefined {
 	if (model.kind !== 'command') return undefined
 	// The project's name when there is one; its folder, shortened, when there is not.
+	if (noProject) return 'Runs in this conversation’s folder.'
 	const where = projectName?.trim() || (folder?.trim() ? displayPath(folder) : undefined)
 	return where ? `Runs in ${where}.` : 'Runs on your computer.'
 }

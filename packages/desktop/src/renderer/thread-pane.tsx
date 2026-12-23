@@ -28,15 +28,15 @@ export function threadComposer(row: ThreadRow): { open: boolean; note?: string }
 	}
 	const note =
 		row.status === 'stopped' && !row.interrupted
-			? 'This thread was stopped. Ask the project chat to start a new one.'
+			? 'This thread was stopped. Ask the project conversation to start a new one.'
 			: row.status === 'failed'
-				? 'This thread failed. Ask the project chat to start a new one.'
+				? 'This thread failed. Ask the project conversation to start a new one.'
 				: row.status === 'queued'
 					? 'This thread has not started yet.'
 					: row.status === 'waiting-limit'
 						? 'Waiting for the provider’s limit. You can write once it carries on.'
 						: row.worktree && row.status === 'done'
-							? 'This thread worked in its own copy of the folder, which is closed now. Ask the project chat to start a new thread.'
+							? 'This thread worked in its own copy of the folder, which is closed now. Ask the project conversation to start a new thread.'
 							: row.status === 'paused' || row.interrupted
 								? 'This thread is held. Resume it in the Threads list, then write to it.'
 								: undefined

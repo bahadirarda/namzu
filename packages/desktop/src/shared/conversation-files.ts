@@ -6,6 +6,12 @@
 
 const SCRATCH_FOLDER = /^(.*?[\\/]scratch-\d{4}-\d{2}-\d{2}-[0-9a-f]{6})(?:[\\/](.*))?$/
 
+/**
+ * What stands where a project's name would, for a conversation that has none. The list and the
+ * message box already say this; the host gives that folder the same name.
+ */
+export const NO_PROJECT_NAME = 'No project'
+
 /** The label a conversation's own folder goes by in a row. */
 export const SCRATCH_LABEL = 'scratch'
 

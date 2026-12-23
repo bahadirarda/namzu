@@ -5,7 +5,11 @@ import {
 	readFolderEntries,
 	waitingEntriesMessage,
 } from '../config/folder-entries.js'
-import { ConfigLoadError, pendingProjectMcpServers } from '../config/load.js'
+import {
+	ConfigLoadError,
+	loadConfigWithProvenance,
+	pendingProjectMcpServers,
+} from '../config/load.js'
 import { DEFAULT_SHOW_TURN_DURATION } from '../config/turn-duration-default.js'
 import { type TurnGuardKey, type TurnGuards, resolveTurnGuards } from '../config/turn-guards.js'
 import { TURN_LIMIT_FIELDS, turnLimitCommands } from './turn-limits-settings.js'
@@ -276,6 +280,7 @@ import {
 	approveShownMcpServers,
 	pendingServersMessage,
 } from '../integrations/mcp/project-approval.js'
+import { TURNED_OFF_WORDS, readMcpSwitches } from '../integrations/mcp/switch.js'
 import { mergeOrigins } from '../integrations/monitors/inbox.js'
 import { playMoment, soundFor } from '../integrations/notifications/sound.js'
 import {
@@ -10026,6 +10031,44 @@ function AppBody({
 	// disagree the moment a capability added a command.
 	const hostCommands = mergeHostCommands(kernelCommandDescriptors())
 
+	/**
+	 * A tool server switched off is no longer used from the next message, also by the conversation
+	 * that was open when it was switched off; one turned back on returns to it. Between replies only.
+	 */
+	const takeToolServerSwitches = useCallback(
+		(owner: AgentSession | null): void => {
+			const now = ctxRef.current
+			if (!owner?.applyToolServerSwitches || now.strictMcpConfig || now.palId) return
+			const profile = now.configDebug?.selectedProfile?.name
+			let loaded: ReturnType<typeof loadConfigWithProvenance>
+			try {
+				loaded = loadConfigWithProvenance({
+					...now.configOptions,
+					cwd: now.cwd,
+					...(profile ? { profile } : {}),
+				})
+			} catch {
+				// Settings that cannot be read just now leave the conversation as it is.
+				return
+			}
+			const { closed, restarted } = owner.applyToolServerSwitches({
+				off: loaded.toolServers?.off ?? [],
+				servers: loaded.config.mcpServers ?? {},
+			})
+			if (closed.length > 0) {
+				// A damaged list closes them too, and then nobody turned them off.
+				const { problem } = readMcpSwitches(resolveNamzuHome())
+				pushMessage(
+					'system',
+					`This conversation no longer uses ${closed.join(', ')}: ${problem ?? TURNED_OFF_WORDS}`,
+				)
+			}
+			if (restarted.length > 0)
+				pushMessage('system', `Turned on again and connecting: ${restarted.join(', ')}.`)
+		},
+		[pushMessage],
+	)
+
 	const slashCtx: SlashContext = {
 		cwd: ctx.cwd,
 		speedTiers: () => speedView.tiers,
@@ -10098,6 +10141,7 @@ function AppBody({
 		sandbox: session?.sandbox ?? null,
 		mcp: () => {
 			if (!session) return null
+			if (stateRef.current === 'idle' && !abortRef.current) takeToolServerSwitches(session)
 			const current = session.mcpStatus?.() ?? {
 				connected: session.mcpConnected,
 				failed: session.mcpFailed,
@@ -10107,7 +10151,13 @@ function AppBody({
 				const waiting = pendingProjectMcpServers({ cwd: ctx.cwd }).pending.filter(
 					(name) => !Object.hasOwn(ctx.mcpServers ?? {}, name),
 				)
-				return { ...current, waiting }
+				const held = new Set([...current.connected, ...current.failed].map((item) => item.name))
+				const profile = ctx.configDebug?.selectedProfile?.name
+				const off = (
+					loadConfigWithProvenance({ cwd: ctx.cwd, ...(profile ? { profile } : {}) }).toolServers
+						?.off ?? []
+				).filter((name) => !held.has(name))
+				return { ...current, waiting, off }
 			} catch {
 				// The configuration loader reports unreadable project files.
 				return current
@@ -11626,7 +11676,7 @@ function AppBody({
 				if (handoverPrompt) {
 					pushMessage(
 						'system',
-						`Started a new session with the approved plan · ${permissionModeLabel(permissionModeRef.current)}`,
+						`Started a new conversation with the approved plan · ${permissionModeLabel(permissionModeRef.current)}`,
 					)
 					replaceQueued([{ kind: 'human', text: handoverPrompt, planHandover: true }])
 				} else
@@ -14684,6 +14734,7 @@ function AppBody({
 				pushMessage('system', session?.errorHint ?? 'Agent is not ready yet — give it a moment.')
 				return
 			}
+			takeToolServerSwitches(session)
 			if (prompt.kind === 'peer' && prompt.generation !== conversationGenRef.current) {
 				pushMessage('system', 'Peer message was not delivered because the conversation changed.')
 				return
@@ -15950,6 +16001,7 @@ function AppBody({
 			sendTerminalNotification,
 			session,
 			setQueuePause,
+			takeToolServerSwitches,
 			triggerContextNow,
 			wakeGoalDriver,
 		],
@@ -17166,7 +17218,7 @@ function AppBody({
 			const sideModel = idleStateRef.current.session?.sideModel
 			const sessionId = scopeRef.current?.sessionId
 			if (!sideModel || !sessionId) {
-				pushSystem('warning', "Couldn't open a side chat: no model is connected yet.")
+				pushSystem('warning', "Couldn't open a side conversation: no model is connected yet.")
 				return
 			}
 			closeSideChat()
@@ -17328,7 +17380,7 @@ function AppBody({
 				const parsed = parseSlash(value)
 				if (parsed?.name === 'btw' && hostCommands.some((command) => command.name === 'btw')) {
 					if (attachments?.length) {
-						pushSystem('warning', 'The side chat takes text only.')
+						pushSystem('warning', 'A side conversation takes text only.')
 						return
 					}
 					openSideChat(parsed.args.join(' '))
@@ -17440,7 +17492,7 @@ function AppBody({
 				if (palDefinitionRef.current) {
 					pushMessage(
 						'system',
-						'Shell shortcuts are unavailable in Pal chat. Ask the Pal to run the command on its own computer.',
+						'Shell shortcuts are unavailable in a Pal conversation. Ask the Pal to run the command on its own computer.',
 					)
 					return
 				}
@@ -17599,7 +17651,7 @@ function AppBody({
 			if (palHostCommand) {
 				pushMessage(
 					'system',
-					'This command is not available in Pal chat. Pal tools use its own computer; workspace and extension commands remain in ordinary conversations.',
+					'This command is not available in a Pal conversation. Pal tools use its own computer; workspace and extension commands remain in ordinary conversations.',
 				)
 				return
 			}
@@ -19028,6 +19080,7 @@ function AppBody({
 							)
 							return
 						}
+						takeToolServerSwitches(session)
 						const generation = conversationGenRef.current
 						mcpCommandInFlightRef.current = true
 						setState('thinking')
@@ -19954,6 +20007,7 @@ function AppBody({
 			stableExportSource,
 			startFreshConversation,
 			state,
+			takeToolServerSwitches,
 			terminal.rows,
 			userCommands,
 			attachSkillHooks,

@@ -476,6 +476,7 @@ import {
 	connectMcpServers,
 	startMcpServers,
 } from '../integrations/mcp/servers.js'
+import { pluginSwitchOf, readMcpSwitches } from '../integrations/mcp/switch.js'
 import { type MonitorInbox, createMonitorInbox } from '../integrations/monitors/inbox.js'
 import { MONITOR_WEB_ACCESS_HINT } from '../integrations/monitors/web-access-hint.js'
 import { collectOutstanding } from '../integrations/outstanding/collect.js'
@@ -2244,6 +2245,15 @@ export interface AgentSession {
 	readonly mcpFailed: readonly FailedMcpServer[]
 	/** One coherent present-tense view for operator surfaces such as `/mcp`. */
 	readonly startApprovedProjectServer?: (name: string, spec: McpServerSpec) => void
+	/**
+	 * Between replies, for a host that keeps its session: closes the tool servers named in `off`
+	 * and takes their tools away, and starts again from `servers` the ones closed this way that are
+	 * on again. Returns the names of both.
+	 */
+	readonly applyToolServerSwitches?: (now: {
+		readonly off: readonly string[]
+		readonly servers: McpServersConfig
+	}) => { readonly closed: readonly string[]; readonly restarted: readonly string[] }
 	readonly mcpStatus?: () => {
 		readonly connected: readonly ConnectedMcpServer[]
 		readonly failed: readonly FailedMcpServer[]
@@ -7494,11 +7504,17 @@ export async function createAgentSession(
 	if (pluginRuntime) toolsets.push(...pluginRuntime.manager.toolsets)
 	// Remote tool servers of installed plugins: in the roster from the start, connected only
 	// while their plugin is on and the person approved them (`mcp-approvals.json`, `plugins`).
+	// A server the person switched off is not part of the session at all. Read once, when the
+	// session is built, so a switch never reaches into a reply that is running.
+	const remoteSwitches = readMcpSwitches(resolveNamzuHome())
+	const remoteServers = (pluginRuntime?.remoteServers() ?? []).filter(
+		(server) => !remoteSwitches.isOff(...pluginSwitchOf(server)),
+	)
 	const pluginRemote =
-		pluginRuntime && pluginRuntime.remoteServers().length > 0
+		pluginRuntime && remoteServers.length > 0
 			? createPluginRemoteHost({
 					home: resolveNamzuHome(),
-					servers: pluginRuntime.remoteServers(),
+					servers: remoteServers,
 					isOn: (installId) => pluginRuntime.isInstalledOn(installId),
 					start: mcpStart,
 				})
@@ -7616,6 +7632,18 @@ export async function createAgentSession(
 			messages: () => [],
 		})
 	let manager = makeManager()
+	/** Reads the roster again after a tool server's entries joined or left it. */
+	const remountToolsets = (): void => {
+		sessionToolsets = sessionToolsetsWith(
+			eagerToolsWithDelegation(eagerToolNames, delegationOffered),
+		)
+		busySessionToolsets = undefined
+		const previous = manager
+		manager = makeManager()
+		previous.dispose()
+	}
+	// The servers a switch closed while this session was open.
+	const switchedOffServers = new Set<string>()
 	// Read per turn: computer use can be switched on after the session starts, and the host is
 	// only there from then.
 	const browserDesktopRouting = (): string | undefined =>
@@ -9339,13 +9367,34 @@ export async function createAgentSession(
 			const additions = mcp.addServer?.(name, spec)
 			if (!additions?.length) return
 			toolsets.push(...additions)
-			sessionToolsets = sessionToolsetsWith(
-				eagerToolsWithDelegation(eagerToolNames, delegationOffered),
-			)
-			busySessionToolsets = undefined
-			const previous = manager
-			manager = makeManager()
-			previous.dispose()
+			remountToolsets()
+		},
+		applyToolServerSwitches: ({ off, servers }) => {
+			const closed: string[] = []
+			const restarted: string[] = []
+			for (const name of off) {
+				const held = mcp.removeServer?.(name)
+				if (!held) continue
+				for (const entry of held) {
+					const at = toolsets.indexOf(entry)
+					if (at >= 0) toolsets.splice(at, 1)
+				}
+				switchedOffServers.add(name)
+				closed.push(name)
+			}
+			for (const name of switchedOffServers) {
+				const spec = servers[name]
+				if (!spec) continue
+				switchedOffServers.delete(name)
+				toolsets.push(...(mcp.addServer?.(name, spec) ?? []))
+				restarted.push(name)
+			}
+			if (closed.length > 0 || restarted.length > 0) remountToolsets()
+			const plugins = pluginRemote?.applySwitches()
+			return {
+				closed: [...closed, ...(plugins?.closed ?? [])],
+				restarted: [...restarted, ...(plugins?.restarted ?? [])],
+			}
 		},
 		retryMcpServer: async (name, spec) => {
 			let settled!: () => void
@@ -9361,13 +9410,7 @@ export async function createAgentSession(
 				const additions = mcp.retryServer?.(name, spec)
 				if (!additions?.length) return
 				toolsets.push(...additions)
-				sessionToolsets = sessionToolsetsWith(
-					eagerToolsWithDelegation(eagerToolNames, delegationOffered),
-				)
-				busySessionToolsets = undefined
-				const previous = manager
-				manager = makeManager()
-				previous.dispose()
+				remountToolsets()
 				await done
 			} finally {
 				stop()

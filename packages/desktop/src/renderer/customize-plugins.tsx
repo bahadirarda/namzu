@@ -6,6 +6,7 @@ import {
 	type usePluginInventory,
 } from './composer-plugins.js'
 import {
+	type ConnectorRowModel,
 	NO_PLUGINS,
 	NO_PLUGINS_NOTE,
 	USE_SKILLS_NOTE,
@@ -30,7 +31,7 @@ import {
 	noUpdateReason,
 	updateWords,
 } from './customize-plugins-model.js'
-import { LoaderCircleIcon, PuzzleIcon } from './icons.js'
+import { LoaderCircleIcon, PlugIcon, PuzzleIcon } from './icons.js'
 import { Switch } from './settings-row.js'
 import { Button } from './ui/button.js'
 import type { PluginActions } from './use-plugin-actions.js'
@@ -271,6 +272,16 @@ function pluginStatus(plugin: ComposerPlugin, live: boolean): string {
 	)
 }
 
+const CONNECTOR_STATUS_WORDS: Record<ConnectorRowModel['status']['kind'], string> = {
+	connected: 'Connected',
+	approve: 'Waiting for your approval',
+	failed: 'Failed',
+	setup: 'Needs setup',
+	idle: 'Not connected right now',
+	off: 'Off',
+	unused: 'Not used in this project',
+}
+
 export function PluginDetail({
 	plugin,
 	view,
@@ -280,6 +291,8 @@ export function PluginDetail({
 	onTab,
 	onBack,
 	row,
+	connectors = [],
+	onOpenConnector,
 }: {
 	plugin: ComposerPlugin
 	view: ComposerPluginInventory
@@ -289,10 +302,20 @@ export function PluginDetail({
 	onTab: (tab: PluginDetailTab) => void
 	onBack: () => void
 	row?: PluginRowActions
+	/** The connectors of this plugin that can be opened: their state, sign-in and switch. */
+	connectors?: readonly ConnectorRowModel[]
+	onOpenConnector?: (name: string) => void
 }) {
 	const off = pluginIsOff(plugin, view.live)
 	const skills = plugin.skills ?? []
-	const servers = plugin.servers ?? []
+	// A server with a connector of its own is listed as that; the rest start with the plugin.
+	const servers = (plugin.servers ?? []).filter(
+		(server) =>
+			!connectors.some(
+				(item) => item.name === server.name || item.name.endsWith(`-${server.name}`),
+			),
+	)
+	const connectorCount = connectors.length + servers.length
 	const changing = inventory.changing === `${plugin.scope}:${plugin.name}`
 	const updated = longUpdated(plugin.updatedAt, now)
 	const notice = pluginChangeNotice(view)
@@ -354,7 +377,7 @@ export function PluginDetail({
 					tabs={[
 						{ id: 'overview', label: 'Overview' },
 						{ id: 'skills', label: 'Skills', count: skills.length },
-						{ id: 'connectors', label: 'Connectors', count: servers.length },
+						{ id: 'connectors', label: 'Connectors', count: connectorCount },
 					]}
 				/>
 				<Tabs.Panel value="overview" className="customize-panel">
@@ -427,10 +450,30 @@ export function PluginDetail({
 					)}
 				</Tabs.Panel>
 				<Tabs.Panel value="connectors" className="customize-panel">
-					{servers.length === 0 ? (
+					{connectorCount === 0 ? (
 						<p className="customize-muted">This plugin brings no connectors.</p>
 					) : (
 						<ul className="customize-list">
+							{connectors.map((item) => (
+								<li key={item.name} className="customize-row">
+									<button
+										type="button"
+										className="customize-row-main"
+										aria-label={`Open ${item.name}`}
+										onClick={() => onOpenConnector?.(item.name)}
+									>
+										<Tile icon={PlugIcon} />
+										<span className="customize-row-copy">
+											<span className="customize-row-title">
+												<span className="customize-name">{item.name}</span>
+											</span>
+											<span className="customize-row-sub">
+												{CONNECTOR_STATUS_WORDS[item.status.kind]}
+											</span>
+										</span>
+									</button>
+								</li>
+							))}
 							{servers.map((server) => (
 								<li key={server.name} className="customize-row customize-row-static">
 									<span className="customize-row-main">

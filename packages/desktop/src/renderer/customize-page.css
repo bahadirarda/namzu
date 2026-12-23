@@ -1113,11 +1113,6 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 }
-.customize-header-pair {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-	gap: 8px;
-}
 .customize-dialog-actions {
 	align-items: center;
 	margin-top: 4px;
@@ -1128,9 +1123,6 @@
 @media (max-width: 640px) {
 	.customize-stage {
 		flex-wrap: wrap;
-	}
-	.customize-header-pair {
-		grid-template-columns: minmax(0, 1fr);
 	}
 }
 

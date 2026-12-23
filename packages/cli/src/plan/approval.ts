@@ -93,7 +93,7 @@ export function planApprovalRows(
 		},
 		{ id: 'keep-planning', label: 'No, keep planning' },
 		...(newSessionAvailable
-			? [{ id: 'new-session', label: 'Start a new session with this plan' } as const]
+			? [{ id: 'new-session', label: 'Start a new conversation with this plan' } as const]
 			: []),
 	]
 }

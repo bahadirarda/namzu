@@ -15,12 +15,15 @@ import { Button } from './ui/button.js'
  */
 export function GrantFolderDialog({
 	projectName,
+	noProject,
 	path,
 	also,
 	onConfirm,
 	onCancel,
 }: {
 	projectName: string
+	/** Access for conversations without a project; a project may carry any name. */
+	noProject?: boolean | undefined
 	path: string
 	/** What confirming does besides giving the folder, when it was asked for by a waiting request. */
 	also?: string | undefined
@@ -74,8 +77,15 @@ export function GrantFolderDialog({
 						</Dialog.Description>
 						<ul className="grant-folder-terms" data-grant-folder-terms>
 							<li>
-								Conversations in <strong>{projectName}</strong> can read and edit files here and run
-								commands, including in folders inside it.
+								Conversations{' '}
+								{noProject ? (
+									'without a project'
+								) : (
+									<>
+										in <strong>{projectName}</strong>
+									</>
+								)}{' '}
+								can read and edit files here and run commands, including in folders inside it.
 							</li>
 							<li>
 								Your permission mode still decides each edit and command. In the default mode,

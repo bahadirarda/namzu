@@ -43,6 +43,7 @@ import {
 import { readSwitch } from '../integrations/auto-update/policy.js'
 import { parseAutoCompactPercent } from '../integrations/compaction/auto-compact-switch.js'
 import { resolveDecisionShorthand } from '../integrations/decision/connection.js'
+import { type McpSwitchScope, readMcpSwitches } from '../integrations/mcp/switch.js'
 import { LOCAL_MCP_KEY } from '../integrations/mcp/user-config.js'
 import { type PolicyEntry, policyEntryProblem } from '../integrations/plugins/fetch/policy.js'
 import { ALL_PROVIDER_IDS } from '../integrations/providers/registry.js'
@@ -355,10 +356,7 @@ export type ConfigProvenance = {
  * to reason about, not two copies of the same precedence logic kept in sync
  * by hand.
  */
-export function loadConfigWithProvenance(opts: LoadConfigOptions = {}): {
-	config: NamzuCliConfig
-	provenance: ConfigProvenance
-} {
+export function loadConfigWithProvenance(opts: LoadConfigOptions = {}): LoadedConfig {
 	return resolveConfigWithProvenance(opts, {
 		includeProject: true,
 		deferUnknownProfile: false,
@@ -372,14 +370,33 @@ export function loadConfigWithProvenance(opts: LoadConfigOptions = {}): {
  * selected profile may be declared by the project layer, so an otherwise
  * unknown profile is deferred until the trusted, full resolution pass.
  */
-export function loadBootstrapConfigWithProvenance(opts: LoadConfigOptions = {}): {
-	config: NamzuCliConfig
-	provenance: ConfigProvenance
-} {
+export function loadBootstrapConfigWithProvenance(opts: LoadConfigOptions = {}): LoadedConfig {
 	return resolveConfigWithProvenance(opts, {
 		includeProject: false,
 		deferUnknownProfile: true,
 	})
+}
+
+/** Where a configured tool server is defined; `fixed` is one the person cannot switch. */
+export type ToolServerOrigin = 'your-config' | 'this-project' | 'project-file' | 'fixed'
+
+export interface ConfigToolServers {
+	/** Every server the files define for this folder, the switched-off ones included. */
+	readonly declared: McpServersConfig
+	/** The names the person turned off; `config.mcpServers` leaves them out. */
+	readonly off: readonly string[]
+	readonly origins: Readonly<Record<string, ToolServerOrigin>>
+	/** Where each one's switch is kept; absent for a `fixed` one. */
+	readonly scopes: Readonly<Record<string, McpSwitchScope>>
+	/** Set when the list of switches cannot be read; every server is then off. */
+	readonly problem?: string
+}
+
+export interface LoadedConfig {
+	config: NamzuCliConfig
+	provenance: ConfigProvenance
+	/** Present when any tool server is configured. */
+	toolServers?: ConfigToolServers
 }
 
 function resolveConfigWithProvenance(
@@ -388,10 +405,7 @@ function resolveConfigWithProvenance(
 		readonly includeProject: boolean
 		readonly deferUnknownProfile: boolean
 	},
-): {
-	config: NamzuCliConfig
-	provenance: ConfigProvenance
-} {
+): LoadedConfig {
 	const cwd = opts.cwd ?? process.cwd()
 	const env = opts.env ?? process.env
 
@@ -522,6 +536,13 @@ function resolveConfigWithProvenance(
 			: [],
 	)
 	for (const { config } of folderCfgs) keepApprovedServers(config, settings.servers)
+	// Which servers each folder file names itself, before the shared file's are added to it.
+	const folderOwnServers = new Map(
+		folderCfgs.map(({ config, file }) => [
+			file.path,
+			new Set(Object.keys(config.mcpServers ?? {})),
+		]),
+	)
 	const approvedProfiles = profiles.map((layer): ConfigLayer => {
 		const source = layer.sourceFor('mcpServers')
 		if (source.kind !== 'profile' || !source.repository) return layer
@@ -572,16 +593,16 @@ function resolveConfigWithProvenance(
 	const inheritedServers = [...folderLayers]
 		.reverse()
 		.find((layer) => layer.config.mcpServers !== undefined)
+	const localLayer =
+		localServers && Object.keys(localServers).length > 0
+			? constantLayer(
+					{ mcpServers: { ...inheritedServers?.config.mcpServers, ...localServers } },
+					{ kind: 'user-file', path: userPath },
+				)
+			: undefined
 	const layers: readonly ConfigLayer[] = [
 		...folderLayers,
-		...(localServers && Object.keys(localServers).length > 0
-			? [
-					constantLayer(
-						{ mcpServers: { ...inheritedServers?.config.mcpServers, ...localServers } },
-						{ kind: 'user-file', path: userPath },
-					),
-				]
-			: []),
+		...(localLayer ? [localLayer] : []),
 		// After both files and before the environment. A profile is a
 		// deliberate choice about a set of settings, so it beats the ambient
 		// values in the file it came from; a variable is a statement about this
@@ -638,7 +659,68 @@ function resolveConfigWithProvenance(
 		merged.config = { ...merged.config, plugins: { ...merged.config.plugins, enabled: true } }
 		if (provenance.plugins === undefined) provenance.plugins = { kind: 'default' }
 	}
-	return withGateOrigin(merged)
+	// Where the table that won came from, name by name: what a server's switch belongs to.
+	const scopeIn = (layer: ConfigLayer, name: string): McpSwitchScope | undefined => {
+		if (layer === localLayer)
+			return Object.hasOwn(localServers ?? {}, name) || !inheritedServers
+				? { origin: 'private', folder: cwd }
+				: scopeIn(inheritedServers, name)
+		const source = layer.sourceFor('mcpServers')
+		if (source.kind === 'user-file') return { origin: 'your-config' }
+		if (source.kind === 'profile') {
+			if (source.path === managedPath) return undefined
+			return source.path === userPath
+				? { origin: 'your-config', profile: source.name }
+				: { origin: 'this-project', folder: cwd }
+		}
+		if (source.kind !== 'project-file' && source.kind !== 'local-file') return undefined
+		const own = folderOwnServers.get(source.path)?.has(name)
+		return { origin: own ? 'this-project' : 'project-file', folder: cwd }
+	}
+	const winner = [...effective].reverse().find((layer) => layer.config.mcpServers !== undefined)
+	return withToolServerSwitches(withGateOrigin(merged), namzuHome, (name) =>
+		winner ? scopeIn(winner, name) : undefined,
+	)
+}
+
+/** Leaves the switched-off tool servers out of the configuration, and says which they were. */
+function withToolServerSwitches(
+	loaded: { config: NamzuCliConfig; provenance: ConfigProvenance },
+	namzuHome: string,
+	scopeOf: (name: string) => McpSwitchScope | undefined,
+): LoadedConfig {
+	const declared = loaded.config.mcpServers
+	if (!declared || Object.keys(declared).length === 0) return loaded
+	const switches = readMcpSwitches(namzuHome)
+	if (switches.problem) configWarnings.add(switches.problem)
+	const origins: Record<string, ToolServerOrigin> = Object.create(null)
+	const scopes: Record<string, McpSwitchScope> = Object.create(null)
+	const off: string[] = []
+	for (const name of Object.keys(declared)) {
+		const scope = scopeOf(name)
+		// What the organisation sets is not the person's to switch.
+		if (!scope || scope.origin === 'plugin') {
+			origins[name] = 'fixed'
+			continue
+		}
+		origins[name] = scope.origin === 'private' ? 'this-project' : scope.origin
+		scopes[name] = scope
+		if (switches.isOff(scope, name)) off.push(name)
+	}
+	const toolServers: ConfigToolServers = {
+		declared,
+		off,
+		origins,
+		scopes,
+		...(switches.problem ? { problem: switches.problem } : {}),
+	}
+	if (off.length === 0) return { ...loaded, toolServers }
+	const on = Object.fromEntries(Object.entries(declared).filter(([name]) => !off.includes(name)))
+	return {
+		...loaded,
+		config: { ...loaded.config, mcpServers: on as McpServersConfig },
+		toolServers,
+	}
 }
 
 /**

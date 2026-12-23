@@ -14,6 +14,7 @@ import {
 } from '../../config/user-config.js'
 import { canonicalProjectPath } from '../../permissions/canonical-project.js'
 import type { McpServerSpec } from './servers.js'
+import { forgetMcpServerSwitch } from './switch.js'
 
 export const LOCAL_MCP_KEY = 'localMcpServers'
 
@@ -75,8 +76,21 @@ export function addUserMcpServer(
 		if (readUserMcpServers(opts).some((entry) => entry.name === name)) {
 			throw new Error(`server "${name}" already exists in ${userConfigPath(opts)}`)
 		}
+		// A server added now starts on, also under a name that was switched off before.
+		forgetSwitch(name, opts)
 		return setUserConfigValue([...serverPath(opts), name], spec, opts)
 	}, opts)
+}
+
+/** Drops the switch of a server of the user's own file, or of their private ones for a project. */
+function forgetSwitch(name: string, opts: McpConfigOptions): void {
+	forgetMcpServerSwitch(
+		dirname(userConfigPath(opts)),
+		opts.project === undefined
+			? { origin: 'your-config' }
+			: { origin: 'private', folder: opts.project },
+		name,
+	)
 }
 
 /**
@@ -88,10 +102,12 @@ export function removeUserMcpServer(name: string, opts: McpConfigOptions = {}): 
 	return withUserConfigLock(() => {
 		const path = serverPath(opts)
 		const removed = deleteUserConfigValue([...path, name], opts)
-		if (removed)
+		if (removed) {
+			forgetSwitch(name, opts)
 			rewriteStateFileBackups(dirname(file), 'config.yaml', (text) =>
 				withoutServer(text, path, name),
 			)
+		}
 		return removed
 	}, opts)
 }
@@ -216,6 +232,27 @@ export const MCP_NAME_RULE =
 const isLocalHost = (hostname: string): boolean =>
 	['localhost', '127.0.0.1', '[::1]'].includes(hostname)
 
+/** A query parameter whose name says its value is a secret: `api_key`, `accessToken`, `sig`. */
+function isCredentialParameter(name: string): boolean {
+	const words = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+	return /(^|[_.-])(api_?key|key|token|secret|pass(word|wd)?|pwd|auth|authorization|credentials?|signature|sig)($|[_.-])/.test(
+		words,
+	)
+}
+
+/** An address as the edit form may show it: the values of keys and tokens in it are not. */
+export function addressWithoutSecrets(url: string): string {
+	try {
+		const parsed = new URL(url)
+		const secret = [...parsed.searchParams.keys()].filter(isCredentialParameter)
+		if (secret.length === 0) return url
+		for (const name of secret) parsed.searchParams.set(name, 'hidden')
+		return parsed.href
+	} catch {
+		return url
+	}
+}
+
 /** Why an address cannot be a tool server's, in plain words; absent when it can. */
 export function mcpAddressProblem(url: string): string | undefined {
 	let parsed: URL
@@ -249,6 +286,11 @@ export function checkUserMcpServerInput(input: UserMcpServerInput): UserMcpServe
 		if (url.length > 2000) throw new Error('That address is too long.')
 		const problem = mcpAddressProblem(url)
 		if (problem) throw new Error(problem)
+		// The form keeps no secret: what it saves is written to the file and shown again when edited.
+		if ([...new URL(url).searchParams.keys()].some(isCredentialParameter))
+			throw new Error(
+				'Do not put a key or token in the address. Add it as a header that reads an environment variable.',
+			)
 		const headers =
 			input.headers !== undefined && Object.keys(input.headers).length > 0
 				? checkUserMcpHeaders(input.headers)

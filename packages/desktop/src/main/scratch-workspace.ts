@@ -119,7 +119,7 @@ export async function createScratchWorkspace(
 		})
 		return directory
 	}
-	throw new Error('Namzu could not make a folder for this chat. Try again.')
+	throw new Error('Namzu could not make a folder for this conversation. Try again.')
 }
 
 /** Only a direct child of the scratch folder that carries a valid marker earns implicit trust. */

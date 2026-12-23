@@ -2,7 +2,7 @@ import { Menu } from '@base-ui/react/menu'
 import { type ReactNode, type RefObject, useRef, useState } from 'react'
 import { ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
 import { commandAria, commandHint } from '../shared/commands.js'
-import type { McpServerState, McpServersView } from '../shared/protocol.js'
+import type { McpServerState, McpServerView, McpServersView } from '../shared/protocol.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import {
 	type ComposerPlugin,
@@ -50,8 +50,10 @@ export interface AddMenuToolServers {
 	view: McpServersView | undefined
 	/** Reads the list; called each time the menu opens. */
 	onOpen: () => void
-	/** Opens Settings, on the page that explains a server; a server's name goes to its row. */
+	/** Opens the Plugins page on its connectors; a server's name opens that one. */
 	onManage: (server?: string) => void
+	/** Saves a server's switch; absent where the engine has none. */
+	onSwitch?: (server: McpServerView, on: boolean) => Promise<void>
 }
 
 const noop = async () => {}
@@ -93,6 +95,7 @@ export function ComposerAddMenu({
 		onSetEnabled: plugins?.onSetEnabled ?? noop,
 	})
 	const trigger = useTriggerOffset(open, hostRef)
+	const [switching, setSwitching] = useState(false)
 	const shortcuts = useCommandShortcuts()
 	const attachKeys = commandHint('attach-files', mac, shortcuts)
 	return (
@@ -157,14 +160,14 @@ export function ComposerAddMenu({
 							</Menu.Item>
 						)}
 						{toolServers && (
-							<SubmenuRow icon={<BlocksIcon aria-hidden="true" />} label="Tool servers">
+							<SubmenuRow icon={<BlocksIcon aria-hidden="true" />} label="Connectors">
 								<Menu.Item className="menu-item" onClick={() => toolServers.onManage()}>
-									<span className="menu-label">Manage tool servers</span>
+									<span className="menu-label">Manage connectors</span>
 								</Menu.Item>
 								<Menu.Separator className="menu-separator" />
 								{toolServers.view === undefined && (
 									<p className="composer-add-note">
-										<LoaderCircleIcon className="size-3.5 animate-spin" /> Reading tool servers…
+										<LoaderCircleIcon className="size-3.5 animate-spin" /> Reading connectors…
 									</p>
 								)}
 								{toolServers.view?.error && (
@@ -173,23 +176,52 @@ export function ComposerAddMenu({
 								{toolServers.view &&
 									toolServers.view.servers.length === 0 &&
 									!toolServers.view.error && (
-										<p className="composer-add-note">
-											No tool servers are set up for this project.
-										</p>
+										<p className="composer-add-note">No connectors are set up.</p>
 									)}
-								{toolServers.view?.servers.map((server) => (
-									<Menu.Item
-										key={server.name}
-										className="menu-item"
-										title={server.reason ?? server.detail}
-										onClick={() => toolServers.onManage(server.name)}
-									>
-										<span className="menu-label">{server.name}</span>
-										<span className="composer-add-hint">
-											{TOOL_SERVER_STATE_WORDS[server.state]}
-										</span>
-									</Menu.Item>
-								))}
+								{toolServers.view?.servers.map((server) => {
+									// One that wants something from the person opens its page; the others have
+									// the switch plugins have.
+									const attention =
+										!server.off && ['waiting', 'failed', 'needs-setup'].includes(server.state)
+									const on = !server.off
+									return toolServers.onSwitch && !server.fixed && !attention ? (
+										<Menu.CheckboxItem
+											key={server.name}
+											className="menu-item"
+											checked={on}
+											closeOnClick={false}
+											disabled={switching}
+											title={
+												server.everywhere
+													? [server.detail, 'The switch applies to every project']
+															.filter(Boolean)
+															.join(' · ')
+													: server.detail
+											}
+											onCheckedChange={(next) => {
+												const change = toolServers.onSwitch?.(server, next)
+												if (!change) return
+												setSwitching(true)
+												void change.finally(() => setSwitching(false))
+											}}
+										>
+											<span className="menu-label">{server.name}</span>
+											<SwitchMark on={on} />
+										</Menu.CheckboxItem>
+									) : (
+										<Menu.Item
+											key={server.name}
+											className="menu-item"
+											title={server.reason ?? server.detail}
+											onClick={() => toolServers.onManage(server.name)}
+										>
+											<span className="menu-label">{server.name}</span>
+											<span className="composer-add-hint">
+												{server.off ? 'Off' : TOOL_SERVER_STATE_WORDS[server.state]}
+											</span>
+										</Menu.Item>
+									)
+								})}
 							</SubmenuRow>
 						)}
 						{plugins && (

@@ -250,7 +250,7 @@ export function paneShortcut(
 }
 
 const PANE_WORD: Record<PaneKind, string> = {
-	session: 'session panel',
+	session: 'details panel',
 	terminal: 'terminal',
 	changes: 'changes',
 	browser: 'browser',
@@ -510,7 +510,7 @@ export interface ViewOptionsProps {
 	children?: ReactNode
 }
 
-/** "…" at the end of the pane buttons: a small card with Side chat and the switches for this session. */
+/** "…" at the end of the pane buttons: a small card with Side conversation and the switches for this one. */
 function ViewOptionsMenu({
 	onSideChat,
 	sideChatReason,
@@ -563,7 +563,7 @@ function ViewOptionsMenu({
 								onClick={onSideChat}
 							>
 								<SideChatIcon aria-hidden="true" />
-								<span className="conversation-actions-label">Side chat</span>
+								<span className="conversation-actions-label">Side conversation</span>
 								{sideChatHint && <kbd className="conversation-actions-keys">{sideChatHint}</kbd>}
 							</Menu.Item>
 						)}

@@ -44,9 +44,9 @@ export type OverviewGate =
 export const OVERVIEW_OFF_TEXT =
 	'The project overview is off. Turn on "Project overview and threads" in Settings, under Projects, to use threads.'
 export const NOT_AN_OVERVIEW_TEXT =
-	'Threads are started and managed from a project’s chat, and this conversation is not one. Do the work yourself, or ask the person to open the project chat.'
+	'Threads are started and managed from a project’s conversation, and this is not one. Do the work yourself, or ask the person to open the project conversation.'
 export const UNKNOWN_PROJECT_TEXT =
-	'This project chat does not belong to a project Namzu knows, so a thread has nowhere to belong. Ask the person to open the project chat from the project again.'
+	'This project conversation does not belong to a project Namzu knows, so a thread has nowhere to belong. Ask the person to open the project conversation from the project again.'
 
 /** The one question every thread tool asks before it does anything. */
 export function overviewGate(source: OverviewSource): OverviewGate {

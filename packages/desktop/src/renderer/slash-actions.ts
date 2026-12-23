@@ -50,7 +50,7 @@ const def = (
 
 /** In the order the menu lists them: the conversation first, then panes, then settings, then housekeeping. */
 export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
-	def('btw', 'Open a temporary side chat', true, {
+	def('btw', 'Open a temporary side conversation', true, {
 		aliases: ['side'],
 		argHint: '[question]',
 	}),
@@ -58,7 +58,7 @@ export const SLASH_DEFINITIONS: readonly SlashDefinition[] = [
 	def('compact', 'Summarise the conversation so far to make room', true, {
 		argHint: '[what to keep]',
 	}),
-	def('mcp', "See this project's tool servers", false, { aliases: ['tools'] }),
+	def('mcp', "See this project's connectors", false, { aliases: ['tools'] }),
 	def('plugins', 'See and switch plugins', false),
 	def('model', 'Choose the model for the next message', false),
 	def('effort', 'Choose how long the model thinks', false, {

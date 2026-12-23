@@ -45,7 +45,7 @@ export const SETTINGS_SECTION_SUBTITLES: Record<SettingsSection, string> = {
 	'computer-use': 'Choose how Namzu sees and controls your screen.',
 	notifications: 'Alerts when Namzu is in the background.',
 	privacy: 'Screen recording, history and data sharing.',
-	plugins: 'Extensions, skills, tool servers and hooks.',
+	plugins: 'Extensions, skills, connectors and hooks.',
 	projects: 'Project folders and trust.',
 	terminal: 'The terminal tabs in this app.',
 	keyboard: 'App and system shortcuts.',

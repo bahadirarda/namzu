@@ -1,10 +1,8 @@
-import { Plus } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import type { UserMcpServerView } from '../shared/config-lists-protocol.js'
-import type { SignInStatus } from '../shared/sign-in-protocol.js'
 import { ListEditor } from './config-settings-lists.js'
+import { CONNECTOR_NOTICE } from './customize-actions-model.js'
 import {
-	ADD_CONNECTOR_EVENT,
 	CONFIG_NOT_OPENED,
 	EDIT_CONFIG,
 	LOG_NOT_OPENED,
@@ -16,12 +14,10 @@ import {
 	changeFromDraft,
 	draftFor,
 	draftMissing,
-	emptyDraft,
+	headerProblem,
 	mcpServerRowView,
-	mcpServersNote,
 	pluginWaitingNotes,
 	serverConfirmationCopy,
-	takeAddConnector,
 	userServerDetail,
 	variablesNote,
 	waitingServers,
@@ -30,19 +26,20 @@ import type { McpServerRowView } from './mcp-servers-model.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { SettingsDialog } from './settings-dialog.js'
 import { SHOWN_WHEN_READABLE, isSettingsFileError } from './settings-file-error.js'
-import { Row, SegmentedControl } from './settings-row.js'
+import { SegmentedControl } from './settings-row.js'
 import { Button } from './ui/button.js'
 import type { McpRowActions, McpServersControls } from './use-mcp-servers.js'
+import { useToolServerSignIn } from './use-tool-server-sign-in.js'
 import type { UserMcpServersControls } from './use-user-mcp-servers.js'
 
 /** The words of a server dialog: its title and its main button. */
 export function serverDialogCopy(draft: ServerDraft): { title: string; submit: string } {
 	return draft.mode === 'add'
-		? { title: 'Add a tool server', submit: 'Add server' }
-		: { title: `Change ${draft.name}`, submit: 'Save server' }
+		? { title: 'Add a connector', submit: 'Add connector' }
+		: { title: `Change ${draft.name}`, submit: 'Save connector' }
 }
 
-/** The fields for one server: its name, then a command with arguments or an address. */
+/** The fields for one connector: its name, then a command with arguments or an address. */
 export function ServerFields({
 	draft,
 	file,
@@ -71,7 +68,7 @@ export function ServerFields({
 				/>
 			</label>
 			<SegmentedControl<'command' | 'address'>
-				label="What the server is"
+				label="What the connector is"
 				value={draft.kind}
 				options={[
 					{ value: 'command', label: 'A program to run' },
@@ -109,24 +106,77 @@ export function ServerFields({
 					</div>
 				</>
 			) : (
-				<label className="mcp-form-field">
-					<span>Address</span>
-					<input
-						type="text"
-						className="settings-config-input settings-config-wide"
-						value={draft.url}
-						placeholder="https://example.com/mcp"
-						spellCheck={false}
-						onChange={(event) => onChange({ ...draft, url: event.target.value })}
-					/>
-				</label>
+				<>
+					<label className="mcp-form-field">
+						<span>Address</span>
+						<input
+							type="text"
+							className="settings-config-input settings-config-wide"
+							value={draft.url}
+							placeholder="https://example.com/mcp"
+							spellCheck={false}
+							onChange={(event) => onChange({ ...draft, url: event.target.value })}
+						/>
+					</label>
+					{draft.mode === 'add' && <HeaderFields draft={draft} onChange={onChange} />}
+				</>
 			)}
-			<p className="settings-note">{variablesNote(file)}</p>
-			{missing && draft.kind === 'command' && missing.startsWith('Add the argument') && (
+			<p className="settings-note">
+				{draft.mode === 'add' && draft.kind === 'address'
+					? 'A header value names an environment variable, so no secret is stored here.'
+					: variablesNote(file)}
+			</p>
+			{draft.mode === 'add' && <p className="settings-note">{CONNECTOR_NOTICE}</p>}
+			{missing && (missing.startsWith('Add the argument') || missing === headerHint(draft)) && (
 				<p className="settings-note">{missing}</p>
 			)}
 		</div>
 	)
+}
+
+/** The optional header of an address: left empty, nothing is sent and sign-in is asked for later. */
+function HeaderFields({
+	draft,
+	onChange,
+}: { draft: ServerDraft; onChange: (next: ServerDraft) => void }) {
+	const header = draft.header ?? { name: '', value: '' }
+	return (
+		<fieldset className="mcp-form-field mcp-form-header">
+			<legend>Header (optional)</legend>
+			<input
+				type="text"
+				className="settings-config-input settings-config-wide"
+				aria-label="Header name"
+				placeholder="Authorization"
+				value={header.name}
+				autoComplete="off"
+				spellCheck={false}
+				onChange={(event) =>
+					onChange({ ...draft, header: { ...header, name: event.target.value } })
+				}
+			/>
+			<input
+				type="text"
+				className="settings-config-input settings-config-wide"
+				aria-label="Header value"
+				placeholder="Bearer ${EXAMPLE_TOKEN}"
+				value={header.value}
+				autoComplete="off"
+				spellCheck={false}
+				onChange={(event) =>
+					onChange({ ...draft, header: { ...header, value: event.target.value } })
+				}
+			/>
+		</fieldset>
+	)
+}
+
+/** The header's own problem, shown under the fields once something is typed there. */
+function headerHint(draft: ServerDraft): string | undefined {
+	const header = draft.header
+	if (draft.kind !== 'address' || !header || (!header.name.trim() && !header.value.trim()))
+		return undefined
+	return headerProblem(header)
 }
 
 /** Adding or changing one server, in a dialog: the fields, the refusal, Cancel and the main button. */
@@ -160,7 +210,7 @@ export function ServerDialog({
 		<SettingsDialog
 			name="server"
 			title={copy.title}
-			description="A tool server gives Namzu more tools: a program it starts, or a web address it connects to."
+			description="A connector gives Namzu more tools: a program it starts, or a web address it connects to."
 			submitLabel={copy.submit}
 			busy={busy ?? false}
 			canSubmit={missing === undefined}
@@ -277,104 +327,64 @@ function OwnActions({
 	)
 }
 
-/**
- * The tool servers: the project's, read from the engine (where each is defined and where it
- * stands, with Approve for the ones a project's `.mcp.json` asks to start), and the ones in the
- * person's own settings, which can be added, changed and removed here. Variables and headers are
- * never read into this window.
- */
+/** What a test or a sign-out came to, in words. */
+function outcomeText(
+	action: 'test' | 'logout',
+	off: boolean | undefined,
+	checked: { state: string; reason?: string } | undefined,
+): string {
+	if (action === 'logout') return 'Signed out. Saved authorization is removed now.'
+	if (checked?.state !== 'connected') return checked?.reason ?? 'The server did not connect.'
+	return off
+		? 'The connection test passed. It stays off.'
+		: 'The connection test passed. Tools are available from the next turn.'
+}
+
+/** Sign in, Test and Sign out for one server, with what came of the last of them. */
 function ConnectionActions({
 	row,
 	bridge,
 	reload,
 }: { row: McpServerRowView; bridge: McpRowActions; reload?: () => void }) {
-	const [attempt, setAttempt] = useState<{ attemptId: string; expiresAt: number }>()
 	const [busy, setBusy] = useState(false)
 	const [message, setMessage] = useState<string>()
-	const status = bridge.status
-	const refresh = useRef(reload)
-	refresh.current = reload
-	useEffect(() => {
-		if (!attempt) return
-		let active = true
-		let timer: ReturnType<typeof setTimeout>
-		const poll = async () => {
-			let next: SignInStatus
-			try {
-				next = await status(attempt.attemptId)
-			} catch {
-				next = { state: 'failed', reason: 'Lost contact with the sign-in service. Try again.' }
-			}
-			if (!active) return
-			if (next.state === 'pending') {
-				timer = setTimeout(poll, 500)
-				return
-			}
-			setAttempt(undefined)
-			if (next.state === 'connected') refresh.current?.()
-			setMessage(
-				next.state === 'connected'
-					? 'Signed in. Tools are available from the next turn.'
-					: 'reason' in next
-						? next.reason
-						: undefined,
-			)
-		}
-		timer = setTimeout(poll, 500)
-		return () => {
-			active = false
-			clearTimeout(timer)
-		}
-	}, [attempt, status])
-	const perform = async (action: 'login' | 'test' | 'retry' | 'logout') => {
+	const signingIn = useToolServerSignIn(bridge, () => reload?.())
+	const perform = async (action: 'test' | 'logout') => {
 		setBusy(true)
 		setMessage(undefined)
+		signingIn.clear()
 		try {
-			if (action === 'login') setAttempt(await bridge.start(row.name))
-			else {
-				const result = await bridge.run(row.name, action === 'logout' ? 'logout' : 'test')
-				const checked = result?.servers.find((server) => server.name === row.name)
-				setMessage(
-					action === 'logout'
-						? 'Signed out. Saved authorization is removed now.'
-						: checked?.state === 'connected'
-							? action === 'retry'
-								? 'Connected. Tools are available from the next turn.'
-								: 'The connection test passed.'
-							: (checked?.reason ?? 'The server did not connect.'),
-				)
-				reload?.()
-			}
+			const result = await bridge.run(row.name, action)
+			const checked = result?.tested ?? result?.servers.find((server) => server.name === row.name)
+			setMessage(outcomeText(action, row.off, checked))
 		} catch (error) {
-			setMessage(
-				error instanceof Error ? error.message : 'The tool server action failed. Try again.',
-			)
-			reload?.()
+			setMessage(error instanceof Error ? error.message : 'The connector action failed. Try again.')
 		} finally {
+			reload?.()
 			setBusy(false)
 		}
 	}
-	const { signIn, test, retry, signOut } = row.actions
-	if (!signIn && !test && !retry && !signOut && !attempt && !message) return null
+	const { signIn, test, signOut } = row.actions
+	const said = signingIn.signedIn
+		? row.off
+			? 'Signed in. It stays off.'
+			: 'Signed in. Tools are available from the next turn.'
+		: (signingIn.message ?? message)
+	const waiting = signingIn.waitingFor !== undefined
+	if (!signIn && !test && !signOut && !waiting && !said) return null
 	return (
-		<div className="mcp-server-main">
-			{attempt ? (
+		<div className="mcp-connector-actions">
+			{waiting ? (
 				<>
-					<output>Complete sign-in in your browser. Tools are available from the next turn.</output>
+					<output>
+						Complete sign-in in your browser.
+						{row.off ? '' : ' Tools are available from the next turn.'}
+					</output>
 					<Button
 						variant="outline"
 						size="sm"
-						disabled={busy}
-						onClick={async () => {
-							setBusy(true)
-							try {
-								await bridge.cancel(attempt.attemptId)
-							} catch {
-								setMessage('Could not cancel sign-in. Try again.')
-							} finally {
-								setBusy(false)
-							}
-						}}
+						disabled={signingIn.busy}
+						onClick={() => void signingIn.cancel()}
 					>
 						Cancel sign-in
 					</Button>
@@ -385,9 +395,12 @@ function ConnectionActions({
 						<Button
 							variant="outline"
 							size="sm"
-							disabled={busy}
-							title="Tools are available from the next turn"
-							onClick={() => void perform('login')}
+							disabled={busy || signingIn.busy}
+							title={row.off ? 'It stays off' : 'Tools are available from the next turn'}
+							onClick={() => {
+								setMessage(undefined)
+								void signingIn.start(row.name)
+							}}
 						>
 							Sign in
 						</Button>
@@ -396,29 +409,18 @@ function ConnectionActions({
 						<Button
 							variant="outline"
 							size="sm"
-							disabled={busy}
+							disabled={busy || signingIn.busy}
 							title="Check the connection now"
 							onClick={() => void perform('test')}
 						>
-							Test
-						</Button>
-					)}
-					{retry && (
-						<Button
-							variant="outline"
-							size="sm"
-							disabled={busy}
-							title="Try connecting now. Tools are available from the next turn"
-							onClick={() => void perform('retry')}
-						>
-							Retry
+							{busy ? 'Testing…' : 'Test'}
 						</Button>
 					)}
 					{signOut && (
 						<Button
 							variant="outline"
 							size="sm"
-							disabled={busy}
+							disabled={busy || signingIn.busy}
 							title="Remove saved authorization now"
 							onClick={() => void perform('logout')}
 						>
@@ -427,34 +429,31 @@ function ConnectionActions({
 					)}
 				</div>
 			)}
-			{message && <output>{message}</output>}
+			{said && <output>{said}</output>}
 		</div>
 	)
 }
 
+/**
+ * What the Plugins page shows of one connector (`only`), or of all of them: where each is defined
+ * and where it stands, approval for the ones a project's `.mcp.json` or a plugin asks to start,
+ * test and sign-in, and Edit and Remove for the ones in the person's own settings. Variables and
+ * headers are never read into this window.
+ */
 export function McpServersRows({
 	servers,
 	own,
-	projectName,
+	only,
 }: {
 	servers: McpServersControls
 	own?: UserMcpServersControls
 	projectName?: string
+	only?: string
 }) {
 	const [draft, setDraft] = useState<ServerDraft>()
 	const [removing, setRemoving] = useState<string>()
-	const opener = useRef<HTMLButtonElement>(null)
-	const canAdd = Boolean(own)
-	// Customize's "Add custom connector" lands here with the form open.
-	useEffect(() => {
-		if (!canAdd) return
-		const open = () => {
-			if (takeAddConnector()) setDraft(emptyDraft())
-		}
-		open()
-		window.addEventListener(ADD_CONNECTOR_EVENT, open)
-		return () => window.removeEventListener(ADD_CONNECTOR_EVENT, open)
-	}, [canAdd])
+	const picked = <T extends { name: string }>(list: readonly T[]) =>
+		only === undefined ? list : list.filter((item) => item.name === only)
 	const ownByName = new Map((own?.view?.servers ?? []).map((server) => [server.name, server]))
 	const file = own?.view?.file
 	const dialog = own?.confirmation && (
@@ -483,20 +482,7 @@ export function McpServersRows({
 				own.clearError()
 				setDraft(undefined)
 			}}
-			{...(draft.mode === 'add' ? { returnFocus: () => opener.current } : {})}
 		/>
-	)
-	const addButton = own && (
-		<Button
-			ref={opener}
-			variant="outline"
-			size="sm"
-			disabled={own.busy}
-			onClick={() => setDraft(emptyDraft())}
-		>
-			<Plus aria-hidden="true" />
-			Add server
-		</Button>
 	)
 	const actions = (name: string) => {
 		const held = ownByName.get(name)
@@ -516,158 +502,180 @@ export function McpServersRows({
 		) : null
 	}
 	const ownError = own?.error && !draft ? own.error : undefined
-	const editConfig = servers.editConfig
-	const rowAction =
-		addButton || editConfig ? (
-			<span className="settings-config-field">
-				{editConfig && <EditConfigButton edit={editConfig} />}
-				{addButton}
-			</span>
-		) : undefined
-	// The row stays when no project is open, and says why it has nothing to show of the project's.
-	if (!servers.supported)
+	const ownProblem = ownError && (
+		<p role="alert" className="settings-error">
+			{ownError}
+		</p>
+	)
+	const editConfig = servers.editConfig && (
+		<span className="settings-config-field">
+			<EditConfigButton edit={servers.editConfig} />
+		</span>
+	)
+	// Without a project's list there is only the person's own list to show.
+	if (!servers.supported || (!servers.loading && !servers.view && !servers.error))
 		return (
-			<Row
-				id="mcpServers"
-				label="Tool servers"
-				description={mcpServersNote(projectName)}
-				action={rowAction}
-				stacked
-			>
-				<div className="mcp-servers">
-					<p className="settings-note">{OPEN_A_PROJECT_FOR_SERVERS}</p>
-					{own?.view && own.view.servers.length > 0 && (
-						<ul className="mcp-server-list" aria-label="Your tool servers">
-							{own.view.servers.map((server) => (
-								<li key={server.name} className="mcp-server">
-									<div className="mcp-server-main">
-										<span className="mcp-server-name">{server.name}</span>
-										<span className="mcp-server-where">
-											Your own settings
-											{userServerDetail(server) ? ` · ${userServerDetail(server)}` : ''}
-										</span>
-									</div>
-									{actions(server.name)}
-								</li>
-							))}
-						</ul>
-					)}
-					{ownError && (
-						<p role="alert" className="settings-error">
-							{ownError}
-						</p>
-					)}
-					{form}
-					{own && <p className="settings-note">{variablesNote(file)}</p>}
-					{dialog}
-				</div>
-			</Row>
-		)
-	const waiting = waitingServers(servers.view)
-	const pluginNotes = pluginWaitingNotes(servers.view)
-	// A broken settings file is said once, at the top of the page; this list waits for it.
-	const fileBroken = isSettingsFileError(servers.error) || isSettingsFileError(servers.view?.error)
-	const rows = (servers.view?.servers ?? []).map(mcpServerRowView)
-	return (
-		<Row
-			id="mcpServers"
-			label="Tool servers"
-			description={mcpServersNote(projectName)}
-			action={rowAction}
-			stacked
-		>
 			<div className="mcp-servers">
-				{servers.loading && !servers.view && (
-					<p className="settings-note">Reading the tool servers…</p>
-				)}
-				{fileBroken && <p className="settings-note">{SHOWN_WHEN_READABLE}</p>}
-				{servers.error && !fileBroken && (
-					<p role="alert" className="settings-error">
-						{servers.error}
-					</p>
-				)}
-				{servers.view?.error && !fileBroken && (
-					<p role="alert" className="settings-error">
-						{servers.view.error}
-					</p>
-				)}
-				{waiting.length > 0 && (
-					<div className="mcp-waiting">
-						<p>
-							{waiting.length === 1
-								? 'A tool server from this project’s .mcp.json or from an installed plugin is waiting for your approval and has not started.'
-								: `${waiting.length} tool servers from this project’s .mcp.json or from installed plugins are waiting for your approval and have not started.`}{' '}
-							Approving lets project servers run the programs listed below on your computer.
-							{pluginNotes.length > 0 &&
-								' A plugin’s remote server only connects to the address named here.'}
-						</p>
-						{pluginNotes.length > 0 && (
-							<ul className="settings-note">
-								{pluginNotes.map((note) => (
-									<li key={note}>{note}</li>
-								))}
-							</ul>
-						)}
-						<Button
-							variant="outline"
-							size="sm"
-							disabled={servers.approving}
-							onClick={() => void servers.approve()}
-						>
-							{approveLabel(waiting.length)}
-						</Button>
-					</div>
-				)}
-				{rows.length === 0 &&
-					!servers.loading &&
-					!servers.error &&
-					!servers.view?.error &&
-					!fileBroken && (
-						<p className="settings-note">
-							{NO_TOOL_SERVERS}. Add a tool server, or open the settings file to write one.
-						</p>
-					)}
-				{rows.length > 0 && (
-					<ul className="mcp-server-list" aria-label="Tool server list">
-						{rows.map((row) => (
-							<li key={row.name} className="mcp-server" data-state={row.state}>
+				{!servers.supported && <p className="settings-note">{OPEN_A_PROJECT_FOR_SERVERS}</p>}
+				{own?.view && picked(own.view.servers).length > 0 && (
+					<ul className="mcp-server-list" aria-label="Your connectors">
+						{picked(own.view.servers).map((server) => (
+							<li key={server.name} className="mcp-server">
 								<div className="mcp-server-main">
-									<span className="mcp-server-name">{row.name}</span>
+									<span className="mcp-server-name">{server.name}</span>
 									<span className="mcp-server-where">
-										{row.where}
-										{row.detail ? ` · ${row.detail}` : ''}
+										Your own settings
+										{userServerDetail(server) ? ` · ${userServerDetail(server)}` : ''}
+										{server.off ? ' · Off' : ''}
 									</span>
-									{row.reason && <span className="mcp-server-reason">{row.reason}</span>}
-									{row.variables && (
-										<span className="mcp-server-where">Variables: {row.variables}</span>
-									)}
-									{servers.viewLogs && <ViewLogsButton name={row.name} open={servers.viewLogs} />}
-									{servers.rowActions && (
-										<ConnectionActions
-											key={servers.rowActions.projectId}
-											row={row}
-											bridge={servers.rowActions}
-											reload={servers.reload}
-										/>
-									)}
 								</div>
-								<span className="settings-badge" data-tone={row.state}>
-									{row.stateLabel}
-								</span>
-								{row.origin === 'your-config' && actions(row.name)}
+								{actions(server.name)}
 							</li>
 						))}
 					</ul>
 				)}
-				{ownError && (
-					<p role="alert" className="settings-error">
-						{ownError}
-					</p>
-				)}
+				{ownProblem}
 				{form}
-				{own && <p className="settings-note">{variablesNote(file)}</p>}
+				{editConfig}
 				{dialog}
 			</div>
-		</Row>
+		)
+	const waiting = picked(waitingServers(servers.view))
+	const pluginNotes = pluginWaitingNotes(servers.view).filter(
+		(note) => only === undefined || note.startsWith(`${only} (`),
+	)
+	// A broken settings file is said once, and this list waits for it.
+	const fileBroken = isSettingsFileError(servers.error) || isSettingsFileError(servers.view?.error)
+	const rows = picked(servers.view?.servers ?? []).map(mcpServerRowView)
+	// The person's own entry of this name, where the project's table replaces it.
+	// A project whose settings could not be read says nothing about what it uses.
+	const unread =
+		!servers.view || fileBroken || (!!servers.view.error && servers.view.servers.length === 0)
+	const mine = only === undefined || unread ? undefined : ownByName.get(only)
+	// Edit and Remove change the file's own entries, so they go with those rows only: a profile's
+	// server of the same name is another definition.
+	const fileEntry = (row: (typeof rows)[number]) => row.origin === 'your-config' && !row.profile
+	const replaced = mine && !rows.some(fileEntry) ? mine : undefined
+	// A profile's connectors replace the file's own, also the ones it does not name.
+	const profile = servers.view?.servers.find((server) => server.profile)?.profile
+	return (
+		<div className="mcp-servers">
+			{servers.loading && !servers.view && <p className="settings-note">Reading the connectors…</p>}
+			{fileBroken && <p className="settings-note">{SHOWN_WHEN_READABLE}</p>}
+			{servers.error && !fileBroken && (
+				<p role="alert" className="settings-error">
+					{servers.error}
+				</p>
+			)}
+			{servers.view?.error && !fileBroken && (
+				<p role="alert" className="settings-error">
+					{servers.view.error}
+				</p>
+			)}
+			{waiting.length > 0 && (
+				<div className="mcp-waiting">
+					<p>
+						{waiting.length === 1
+							? 'A connector from this project’s .mcp.json or from an installed plugin is waiting for your approval and has not started.'
+							: `${waiting.length} connectors from this project’s .mcp.json or from installed plugins are waiting for your approval and have not started.`}{' '}
+						Approving lets project connectors run the programs listed below on your computer.
+						{pluginNotes.length > 0 &&
+							' A plugin’s remote server only connects to the address named here.'}
+					</p>
+					{pluginNotes.length > 0 && (
+						<ul className="settings-note">
+							{pluginNotes.map((note) => (
+								<li key={note}>{note}</li>
+							))}
+						</ul>
+					)}
+					<Button
+						variant="outline"
+						size="sm"
+						disabled={servers.approving}
+						onClick={() => void servers.approve(only)}
+					>
+						{approveLabel(waiting.length)}
+					</Button>
+				</div>
+			)}
+			{rows.length === 0 &&
+				!replaced &&
+				!servers.loading &&
+				!servers.error &&
+				!servers.view?.error &&
+				!fileBroken && <p className="settings-note">{NO_TOOL_SERVERS}.</p>}
+			{rows.map((row) => (
+				<section
+					key={row.name}
+					className="mcp-connector"
+					data-state={row.state}
+					aria-label={row.name}
+				>
+					{only === undefined && <h3 className="customize-label">{row.name}</h3>}
+					<dl className="customize-info">
+						<div>
+							<dt>Status</dt>
+							<dd>
+								{row.stateLabel}
+								{row.reason && <span className="mcp-server-reason">{row.reason}</span>}
+							</dd>
+						</div>
+						{/* One connector's own page says where it is set under its name. */}
+						{only === undefined && (
+							<div>
+								<dt>Set in</dt>
+								<dd>{row.where}</dd>
+							</div>
+						)}
+						{row.detail && (
+							<div>
+								<dt>{row.detail.includes('://') ? 'Address' : 'Command'}</dt>
+								<dd>{row.detail}</dd>
+							</div>
+						)}
+						{row.variables && (
+							<div>
+								<dt>Variables</dt>
+								<dd>{row.variables}</dd>
+							</div>
+						)}
+					</dl>
+					{servers.rowActions && (
+						<ConnectionActions
+							key={`${servers.rowActions.projectId}\n${row.name}`}
+							row={row}
+							bridge={servers.rowActions}
+							reload={servers.reload}
+						/>
+					)}
+					<div className="settings-config-field">
+						{servers.viewLogs && <ViewLogsButton name={row.name} open={servers.viewLogs} />}
+						{fileEntry(row) && actions(row.name)}
+						{only !== undefined && editConfig}
+					</div>
+				</section>
+			))}
+			{replaced && (
+				<section className="mcp-connector" aria-label={`Your own ${replaced.name}`}>
+					<p className="settings-note">
+						{rows.length === 0
+							? profile
+								? `Not used: your ${profile} profile’s connectors replace yours.`
+								: 'Not used in this project: its own connectors replace yours here.'
+							: profile
+								? `Your own “${replaced.name}” isn’t used: your ${profile} profile’s connectors replace yours.`
+								: `Your own “${replaced.name}” isn’t used in this project: the one above replaces it.`}
+						{userServerDetail(replaced) ? ` Yours: ${userServerDetail(replaced)}` : ''}
+					</p>
+					<div className="settings-config-field">{actions(replaced.name)}</div>
+				</section>
+			)}
+			{ownProblem}
+			{form}
+			{(only === undefined || rows.length === 0) && editConfig}
+			{own && <p className="settings-note">{variablesNote(file)}</p>}
+			{dialog}
+		</div>
 	)
 }

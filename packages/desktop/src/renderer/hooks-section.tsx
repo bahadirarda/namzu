@@ -247,8 +247,8 @@ export function HooksRows({
 							</section>
 						))}
 						{servers.length > 0 && (
-							<section className="hook-group" aria-label="Tool servers">
-								<h4 className="hook-when">Tool servers from this folder’s settings</h4>
+							<section className="hook-group" aria-label="Connectors">
+								<h4 className="hook-when">Connectors from this folder’s settings</h4>
 								<ul className="hook-list">
 									{servers.map((server) => (
 										<li key={server.name} className="hook" data-state={server.state}>

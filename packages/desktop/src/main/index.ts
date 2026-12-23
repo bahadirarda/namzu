@@ -3999,6 +3999,11 @@ function register(): void {
 		userMcpServers.save(id, change, token),
 	)
 	handle('removeUserMcpServer', (name: unknown) => userMcpServers.remove(name))
+	handle(
+		'setMcpServerEnabled',
+		(projectId: unknown, name: unknown, origin: unknown, enabled: unknown) =>
+			operator.setMcpServerEnabled(projectId, name, origin, enabled),
+	)
 	handle('desktopInfo', () => desktopInfo())
 	handle('openDataFolder', (kind: unknown) => openDataFolder(kind))
 	handle('openPalFolder', async (id: unknown) => {

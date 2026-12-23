@@ -4354,7 +4354,7 @@ export async function createSubagentRuntime(
 				const state = (owned.gateway.getTask(owned.task.taskId) ?? owned.task).state
 				if (owned.workspace !== 'shared' && isTerminalAgentTaskState(state))
 					throw new Error(
-						'This thread worked in its own copy of the folder, which is closed now. Ask the project chat to start a new thread.',
+						'This thread worked in its own copy of the folder, which is closed now. Ask the project conversation to start a new thread.',
 					)
 				const admission = await threadScheduler.admitPerson(owned.teammate.name)
 				if (!admission.ok) throw new Error(admission.error)

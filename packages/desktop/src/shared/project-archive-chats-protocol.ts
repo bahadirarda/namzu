@@ -1,5 +1,5 @@
 import { threadsStillWorking } from './thread-work.js'
-/** What "Archive chats" on a project asks the host to do, and what it answers. */
+/** What "Archive conversations" on a project asks the host to do, and what it answers. */
 export interface ArchiveProjectChatsOptions {
 	/** Stop a conversation that is still working before archiving it; otherwise it is left as it is. */
 	stopRunning: boolean
@@ -37,29 +37,32 @@ export function isArchiveProjectChatsResult(value: unknown): value is ArchivePro
 
 /** The notice after archiving: plain words, with what stayed said once. */
 export function archiveProjectChatsNotice(name: string, result: ArchiveProjectChatsResult): string {
-	const noun = (n: number) => (n === 1 ? '1 chat' : `${n} chats`)
-	if (result.archived === 0 && result.skipped === 0) return `${name} has no chats to archive.`
+	const noun = (n: number) => (n === 1 ? '1 conversation' : `${n} conversations`)
+	if (result.archived === 0 && result.skipped === 0)
+		return `${name} has no conversations to archive.`
 	if (result.skipped === 0) return `Archived ${noun(result.archived)} in ${name}.`
 	return `Archived ${noun(result.archived)} in ${name}. ${noun(result.skipped)} stayed because ${result.skipped === 1 ? 'it is' : 'they are'} busy.`
 }
 
-/** The confirmation's words, from how many chats there are and how many are working. */
+/** The confirmation's words, from how many conversations there are and how many are working. */
 export function archiveProjectChatsCopy(
 	name: string,
 	total: number,
 	running: number,
-	/** Threads of the project that are working or waiting; archiving its chat stops them. */
+	/** Threads of the project that are working or waiting; archiving its conversation stops them. */
 	workingThreads = 0,
 	/** Older conversations exist beyond `total`; they are archived too. */
 	more = false,
 ): { title: string; description: string; actionLabel: string; pendingLabel: string } {
-	const chats = more ? 'all chats' : total === 1 ? '1 chat' : `${total} chats`
-	const base = `This will archive the chats in ${name}. You can find them later in your archived chats.`
+	const all = more ? 'all conversations' : total === 1 ? '1 conversation' : `${total} conversations`
+	const base = `This will archive the conversations in ${name}. You can find them later in your archived conversations.`
 	if (workingThreads > 0) {
 		const replies =
-			running > 0 ? ` ${running === 1 ? '1 chat is' : `${running} chats are`} still working.` : ''
+			running > 0
+				? ` ${running === 1 ? '1 conversation is' : `${running} conversations are`} still working.`
+				: ''
 		return {
-			title: `Archive ${chats}?`,
+			title: `Archive ${all}?`,
 			description: `${base}${replies} ${threadsStillWorking(workingThreads)}: archiving will stop any ongoing work.`,
 			actionLabel: 'Stop and archive',
 			pendingLabel: 'Archiving…',
@@ -67,13 +70,13 @@ export function archiveProjectChatsCopy(
 	}
 	return running > 0
 		? {
-				title: `Archive ${chats}?`,
-				description: `${base} ${running === 1 ? '1 chat is' : `${running} chats are`} still working: archiving will stop any ongoing work.`,
+				title: `Archive ${all}?`,
+				description: `${base} ${running === 1 ? '1 conversation is' : `${running} conversations are`} still working: archiving will stop any ongoing work.`,
 				actionLabel: 'Stop and archive',
 				pendingLabel: 'Archiving…',
 			}
 		: {
-				title: `Archive ${chats}?`,
+				title: `Archive ${all}?`,
 				description: base,
 				actionLabel: 'Archive all',
 				pendingLabel: 'Archiving…',

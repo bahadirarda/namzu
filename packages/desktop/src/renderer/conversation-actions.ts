@@ -182,7 +182,7 @@ export function conversationActionGroups(
 		if (namzu && input.can.sideChat)
 			sideActions.push({
 				id: 'side-chat',
-				label: 'New side chat',
+				label: 'New side conversation',
 				icon: 'side-chat',
 				...(input.loaded === false ? { reason: OPEN_FIRST } : {}),
 			})

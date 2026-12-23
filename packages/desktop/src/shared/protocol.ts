@@ -622,6 +622,8 @@ export interface McpServerView {
 	name: string
 	origin: McpServerOrigin
 	state: McpServerState
+	/** Only on `your-config`: the person's profile that defines it, not their file's own entry. */
+	profile?: string
 	/** The plugin it comes from; only on origin `plugin`. */
 	plugin?: string
 	/** Why it failed or needs setup; only on `failed` and `needs-setup`. */
@@ -634,12 +636,25 @@ export interface McpServerView {
 	sends?: string[]
 	/** The names of the variables or headers it is given; never their values. */
 	variables?: string[]
+	/** The person turned it off: nothing starts it until they turn it on. */
+	off?: boolean
+	/** Set outside the person's settings, so it has no switch. */
+	fixed?: boolean
+	/** Its switch is not one project's: turning it off turns it off in every project. */
+	everywhere?: boolean
 }
 export interface McpServersView {
 	actionsSupported?: boolean
+	/** The engine can turn a server off and on again. */
+	switchSupported?: boolean
 	servers: McpServerView[]
 	/** Set when the project's settings could not be read. */
 	error?: string
+	/**
+	 * Only on the answer to a Test: what that test found. An open conversation that still holds a
+	 * server of the same name can say otherwise in `servers`.
+	 */
+	tested?: { state: 'connected' | 'failed'; reason?: string }
 }
 /**
  * What runs by itself, as the engine reads it. `own` is true when no folder is open and the answer
@@ -2188,6 +2203,16 @@ export interface DesktopApi {
 	/** Adds or edits one; a server that runs a command is answered with a question first. */
 	saveUserMcpServer?(change: UserMcpServerChange, token?: string): Promise<UserMcpServerResult>
 	removeUserMcpServer?(name: string): Promise<UserMcpServersView>
+	/**
+	 * Turns one tool server off or on, where it is defined. Saves only: nothing is started or
+	 * contacted. Without a project only the person's own servers can be switched.
+	 */
+	setMcpServerEnabled?(
+		projectId: string | undefined,
+		name: string,
+		origin: McpServerOrigin,
+		enabled: boolean,
+	): Promise<void>
 	desktopInfo?(): Promise<DesktopInfo>
 	/** Opens one of the app's own data folders in the file manager. */
 	openDataFolder?(kind: DataFolderKind): Promise<void>
