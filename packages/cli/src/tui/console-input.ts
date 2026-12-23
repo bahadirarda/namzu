@@ -68,7 +68,13 @@ export const MAX_PIPED_BYTES = 10 * 1024 * 1024
  */
 const WINDOWS_FIRST_BYTE_MS = 5_000
 
-export type PipedInput = { readonly text: string } | { readonly error: string }
+export type PipedInput =
+	| {
+			readonly text: string
+			/** Windows: the pipe was given up on before it said anything; it may have had more. */
+			readonly late?: true
+	  }
+	| { readonly error: string }
 
 /** A plain line for the person while their piped input is read, before the screen is up. */
 function say(line: string): void {
@@ -79,9 +85,8 @@ function say(line: string): void {
  * `git diff | namzu`: reads what was piped in, then makes the terminal the
  * process's standard input again, so the screen can read keys and a program
  * started from it (an editor) gets the terminal and not the spent pipe. On
- * Windows the console takes the place of `process.stdin` once something was
- * piped; a program started by Namzu still inherits the spent pipe there. With
- * nothing piped the screen opens the console itself (`openConsoleInput`).
+ * Windows the console takes the place of `process.stdin`, whatever the pipe
+ * held; a program started by Namzu still inherits the spent pipe there.
  */
 export async function takePipedInput(
 	platform: NodeJS.Platform = process.platform,
@@ -132,29 +137,25 @@ export async function takePipedInput(
 			error:
 				'The piped input is not text, so it was not used. Save it to a file and mention it with @ instead.',
 		}
-	// A pipe given up on is let go, so it cannot hold the process open or take keys.
-	if (platform === 'win32' && !ends && text === '' && !pipe.readableEnded) {
-		say('Nothing arrived on the piped input, so it was not used.')
-		pipe.destroy()
-	}
-	if (platform !== 'win32' || text !== '') {
-		// A file stream would close descriptor 0 later, under the terminal; it holds nothing open.
-		if (platform === 'win32' || kind?.isFIFO() || kind?.isSocket()) pipe.destroy()
-		if (platform !== 'win32') {
-			try {
-				closeSync(0)
-			} catch {
-				// Already closed: the next open takes its place all the same.
-			}
+	const late = platform === 'win32' && !ends && text === '' && !pipe.readableEnded
+	if (late) say('Nothing arrived on the piped input, so it was not used.')
+	// A file stream would close descriptor 0 later, under the terminal; it holds nothing open.
+	// On Windows the pipe is let go whatever it held, so it cannot hold the process open or take keys.
+	if (platform === 'win32' || kind?.isFIFO() || kind?.isSocket()) pipe.destroy()
+	if (platform !== 'win32') {
+		try {
+			closeSync(0)
+		} catch {
+			// Already closed: the next open takes its place all the same.
 		}
-		// The lowest free descriptor is the one just closed, so the terminal is descriptor 0.
-		// Windows keeps descriptor 0 (closing it is ignored there) and only the stream changes.
-		const stream = new ReadStream(openSync(terminal, 'r+'))
-		Object.defineProperty(process, 'stdin', {
-			configurable: true,
-			enumerable: true,
-			get: () => stream,
-		})
 	}
-	return { text }
+	// The lowest free descriptor is the one just closed, so the terminal is descriptor 0.
+	// Windows keeps descriptor 0 (closing it is ignored there) and only the stream changes.
+	const stream = new ReadStream(openSync(terminal, 'r+'))
+	Object.defineProperty(process, 'stdin', {
+		configurable: true,
+		enumerable: true,
+		get: () => stream,
+	})
+	return { text, ...(late ? { late: true } : {}) }
 }

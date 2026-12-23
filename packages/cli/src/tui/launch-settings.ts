@@ -36,6 +36,8 @@ export interface TuiLaunchSettings {
 	readonly message?: string
 	/** What was piped into this launch (`git diff | namzu`); it goes after the message. */
 	readonly piped?: string
+	/** Piped input was given up on before it arrived, so the message is not sent by itself. */
+	readonly pipedLate?: boolean
 	/** `--name`: the name this launch's conversation is listed under, applied once the composer is ready. */
 	readonly name?: string
 }

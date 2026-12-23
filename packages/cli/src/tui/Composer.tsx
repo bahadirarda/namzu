@@ -466,6 +466,8 @@ export type SubmitMeta =
 			 * typed here: it is text, not a command.
 			 */
 			readonly literal?: true
+			/** The message is the launch's own, sent from the box: `!` and `/` are words in it. */
+			readonly words?: true
 	  }
 	| {
 			readonly source: 'keybinding'
@@ -495,7 +497,12 @@ export interface ComposerDraft {
 	readonly shell?: boolean
 	/** Stretches of `text` that were pasted: each goes back behind a chip, as it was held. */
 	readonly pasted?: readonly { readonly start: number; readonly end: number }[]
+	/** `text` came with the launch, not from the box: it starts no `!` or `/` command. */
+	readonly words?: boolean
 }
+
+/** The first word of a message, by which a launch message is known again. */
+const headOf = (text: string): string => text.trimStart().split(/\s/u, 1)[0] ?? ''
 
 const MIN_SUGGESTIONS = 6
 const MAX_SUGGESTIONS = 12
@@ -1035,6 +1042,47 @@ export function Composer({
 	// The highest number given out here or named by the conversation so far.
 	const attachmentHighRef = useRef(attachmentFloor)
 	const attachmentFloorRef = useRef(attachmentFloor)
+	/** `text` with each of its pasted stretches held behind a chip again. */
+	const holdPasted = useCallback((text: string, pasted: ComposerDraft['pasted']): string => {
+		let held = text
+		// From the last one back, so the ones before keep their places.
+		for (const { start, end } of [...(pasted ?? [])].sort((a, b) => b.start - a.start)) {
+			const body = text.slice(start, end)
+			if (!body) continue
+			const id = nextPasteIdRef.current
+			nextPasteIdRef.current += 1
+			pasteStoreRef.current.set(id, body)
+			held = `${held.slice(0, start)}${pasteChip(id, body)}${held.slice(end)}`
+		}
+		return held
+	}, [])
+	/** First words of the launch messages that were put in the box: see `holdsWords`. */
+	const wordsHeadsRef = useRef(new Set<string>())
+	const startsUntyped = (): boolean => {
+		const first = valueRef.current.search(/\S/u)
+		return spansRef.current.some(([from, to]) => from <= first && first < to)
+	}
+	/**
+	 * The box starts with a launch message, which is never a command however it was set aside,
+	 * cleared or recalled since. Typing in front of it, or typing anew, makes a command again.
+	 */
+	const holdsWords = (): boolean =>
+		wordsHeadsRef.current.size > 0 &&
+		!shellRef.current &&
+		startsUntyped() &&
+		wordsHeadsRef.current.has(headOf(expandChips(valueRef.current, pasteStoreRef.current)))
+	/** The draft as it can be put back: its text, and which parts of it were held as pastes. */
+	const keptDraft = (): Omit<ComposerDraft, 'token'> => {
+		const { text, ranges } = expandChipsWithRanges(valueRef.current, pasteStoreRef.current)
+		return {
+			text,
+			...(ranges.length > 0 ? { pasted: ranges } : {}),
+			...(attachmentsRef.current.length ? { attachments: attachmentsRef.current } : {}),
+			...(shellRef.current ? { shell: true } : {}),
+			...(holdsWords() ? { words: true } : {}),
+		}
+	}
+
 	const idFor = useCallback((attachment: MessageAttachment): number => {
 		let id = attachmentIdsRef.current.get(attachment)
 		if (id === undefined) {
@@ -1149,7 +1197,9 @@ export function Composer({
 	// unreachable no matter how many times the operator pressed Down.
 	const menuClosed = menuClosedFor === value
 	const commandSuggestions =
-		plainText || shellMode || menuClosed ? [] : matchSlashCommands(value, userCommands, builtins)
+		plainText || shellMode || menuClosed || holdsWords()
+			? []
+			: matchSlashCommands(value, userCommands, builtins)
 	const argumentHint = plainText || shellMode ? undefined : argumentHintFor(value, userCommands)
 	const activeMention = activeFileMention(value, cursor)
 	const mentionSuggestions =
@@ -1419,20 +1469,30 @@ export function Composer({
 	const recallEntry = (entry: string): void => {
 		const shellLine = !plainText && entry.length > 1 && entry.startsWith('!')
 		setShellMode(shellLine)
-		setBuffer(shellLine ? entry.slice(1) : entry, undefined, 'recalled')
-		const held = clearedAttachmentsRef.current.get(entry)
-		if (held) replaceAttachments([...held])
+		const held = clearedDraftsRef.current.get(entry)
+		const line = holdPasted(entry, held?.pasted)
+		setBuffer(shellLine ? line.slice(1) : line, undefined, 'recalled')
+		if (held?.attachments.length) replaceAttachments([...held.attachments])
 	}
 
-	/** Images and documents of cleared drafts, so recalling the line brings them back. */
-	const clearedAttachmentsRef = useRef<Map<string, readonly MessageAttachment[]>>(new Map())
+	/** What a cleared draft held beside its text, so recalling the line brings it back. */
+	const clearedDraftsRef = useRef(
+		new Map<
+			string,
+			{ attachments: readonly MessageAttachment[]; pasted: NonNullable<ComposerDraft['pasted']> }
+		>(),
+	)
 	/** Empty the box and keep what was there one Up away. */
 	const clearToHistory = (): void => {
-		const typed = expandChips(valueRef.current, pasteStoreRef.current)
+		const { text: typed, ranges } = expandChipsWithRanges(valueRef.current, pasteStoreRef.current)
 		if (typed.trim().length > 0) {
 			const entry = shellRef.current ? `!${typed}` : proseHistoryLine(typed)
-			const held = attachmentsRef.current
-			if (held.length > 0) clearedAttachmentsRef.current.set(entry, held)
+			// The pasted stretches stand where the entry has them, after what was put in front.
+			const lead = entry.length - typed.length
+			const attachments = attachmentsRef.current
+			const pasted = ranges.map(({ start, end }) => ({ start: start + lead, end: end + lead }))
+			if (attachments.length > 0 || pasted.length > 0)
+				clearedDraftsRef.current.set(entry, { attachments, pasted })
 			onClearedDraft?.(entry)
 		}
 		reset()
@@ -1490,20 +1550,13 @@ export function Composer({
 			const missing = restoredAttachments
 				.map((attachment) => chipFor(attachment, idFor(attachment)))
 				.filter((chip) => !restoredText.includes(chip))
-			if (missing.length > 0)
-				restoredText = `${missing.join(' ')}${restoredText ? ' ' : ''}${restoredText}`
 			if (!draft.ahead) clearPastes()
 			// A pasted stretch is held again, so what it quotes is not read as typed: an `@name`
-			// in it stays words. From the last one back, so the ones before keep their places.
-			const lead = restoredText.length - draft.text.length
-			for (const { start, end } of [...(draft.pasted ?? [])].sort((a, b) => b.start - a.start)) {
-				const body = draft.text.slice(start, end)
-				if (!body) continue
-				const id = nextPasteIdRef.current
-				nextPasteIdRef.current += 1
-				pasteStoreRef.current.set(id, body)
-				restoredText = `${restoredText.slice(0, lead + start)}${pasteChip(id, body)}${restoredText.slice(lead + end)}`
-			}
+			// in it stays words.
+			restoredText = holdPasted(draft.text, draft.pasted)
+			if (missing.length > 0)
+				restoredText = `${missing.join(' ')}${restoredText ? ' ' : ''}${restoredText}`
+			if (draft.words) wordsHeadsRef.current.add(headOf(draft.text))
 			const boxText = typedText ? `${restoredText}\n${typedText}` : restoredText
 			// A message put back in the box is a fresh prompt: vim starts it in INSERT.
 			if (vimOnRef.current && vimRef.current.mode !== 'INSERT') {
@@ -1534,6 +1587,7 @@ export function Composer({
 		[
 			idFor,
 			clearPastes,
+			holdPasted,
 			publishVim,
 			replaceAttachments,
 			setBuffer,
@@ -2031,7 +2085,7 @@ export function Composer({
 			}
 			const liveMenuClosed = menuClosedForRef.current === valueRef.current
 			const liveCommandSuggestions =
-				plainText || shellRef.current || liveMenuClosed
+				plainText || shellRef.current || liveMenuClosed || holdsWords()
 					? []
 					: matchSlashCommands(valueRef.current, userCommands, builtins)
 			const liveMention = liveMenuClosed
@@ -2203,12 +2257,15 @@ export function Composer({
 				if (typedMessage.length === 0 && currentAttachments.length === 0) return false
 				// A `!` line is a command only when the person made it one: in shell mode,
 				// or with the `!` itself typed here.
-				const first = valueRef.current.search(/\S/u)
-				const literal =
-					!shell &&
-					message.startsWith('!') &&
-					spansRef.current.some(([from, to]) => from <= first && first < to)
-				if (commandRunning && !literal && !plainText && shellEscapeCommand(message) !== null) {
+				const words = holdsWords()
+				const literal = !shell && message.startsWith('!') && startsUntyped()
+				if (
+					commandRunning &&
+					!literal &&
+					!words &&
+					!plainText &&
+					shellEscapeCommand(message) !== null
+				) {
 					onNotice?.(SHELL_BUSY_NOTICE)
 					return false
 				}
@@ -2246,13 +2303,14 @@ export function Composer({
 					...(pastedRanges.length > 0 ? { pasted: pastedRanges } : {}),
 					...(notTyped.length > 0 ? { notTyped } : {}),
 					...(literal ? { literal: true } : {}),
+					...(words ? { words: true } : {}),
 				})
 				reset()
 				// The box is empty because of Enter: a `←` typed ahead of the reply must not leave it.
 				leftGestureRef.current.noteSent()
 				// A draft set aside comes back once the message in its place is sent.
 				const stashed = stashRef.current
-				if (stashed && parseSlash(message) === null) {
+				if (stashed && (words || parseSlash(message) === null)) {
 					stashRef.current = null
 					restoreDraft(stashed)
 					onFooterNotice?.({
@@ -2270,7 +2328,7 @@ export function Composer({
 				// A slash or `!` line is a command, not a message: it runs on its own
 				// and leaves the reply alone.
 				const typed = valueRef.current.trim()
-				const isCommand = shellRef.current || parseSlash(typed) !== null
+				const isCommand = shellRef.current || (!holdsWords() && parseSlash(typed) !== null)
 				if (turnActive) submit('submit')
 				if (!(turnActive && isCommand)) onSendNow()
 				return
@@ -2290,13 +2348,9 @@ export function Composer({
 			// A key that opens a chooser keeps what was typed: the draft goes to the
 			// host with the request and comes back when the chooser closes.
 			const typedDraft = (): Omit<ComposerDraft, 'token'> | undefined => {
-				const text = expandChips(valueRef.current, pasteStoreRef.current)
-				if (text.trim().length === 0 && attachmentsRef.current.length === 0) return undefined
-				return {
-					text,
-					...(attachmentsRef.current.length ? { attachments: attachmentsRef.current } : {}),
-					...(shellRef.current ? { shell: true } : {}),
-				}
+				const draft = keptDraft()
+				if (draft.text.trim().length === 0 && attachmentsRef.current.length === 0) return undefined
+				return draft
 			}
 			if (isAction('chat:modelPicker', input, key) && !plainText) {
 				const draft = typedDraft()
@@ -2320,15 +2374,10 @@ export function Composer({
 					restoreDraft(stashed)
 					return
 				}
-				const draft = expandChips(valueRef.current, pasteStoreRef.current)
 				// A draft already set aside is not overwritten: the two trade places,
 				// and the same key swaps them back.
 				const earlier = stashRef.current
-				stashRef.current = {
-					text: draft,
-					...(attachmentsRef.current.length ? { attachments: attachmentsRef.current } : {}),
-					...(shellRef.current ? { shell: true } : {}),
-				}
+				stashRef.current = keptDraft()
 				reset()
 				if (earlier) restoreDraft(earlier)
 				onFooterNotice?.({

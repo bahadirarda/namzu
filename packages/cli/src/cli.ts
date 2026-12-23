@@ -986,6 +986,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 	let launchPrompt: string | undefined
 	/** What was piped into the interactive launch; it goes with the first message. */
 	let pipedInput: string | undefined
+	/** The pipe said nothing in time: a message about it waits for the person. */
+	let pipedLate = false
 	/**
 	 * `--worktree [name]`: make or reuse the managed worktree, start the session with it as the
 	 * working folder (as `namzu worktree resume` does) and say where it stayed. Only a terminal
@@ -1006,6 +1008,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 				return
 			}
 			pipedInput = piped.text
+			pipedLate = piped.late === true
 		}
 		const requested = program.opts<{ worktree?: string | boolean }>().worktree
 		if (requested === undefined || !process.stdout.isTTY) {
@@ -1280,6 +1283,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					: {}),
 				...(launchPrompt?.trim() ? { message: launchPrompt } : {}),
 				...(pipedInput?.trim() ? { piped: pipedInput } : {}),
+				...(pipedLate ? { pipedLate: true } : {}),
 				...(launchOpts.name?.trim() ? { name: launchOpts.name.trim() } : {}),
 				...(launchOpts.fallbackModel?.length ? { fallbackModels: launchOpts.fallbackModel } : {}),
 			}

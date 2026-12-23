@@ -1925,10 +1925,15 @@ function firstTypedPrompt(messages: readonly Message[]): string | undefined {
 }
 
 /** A line handed back to the box: a `!` command returns in shell mode, its `!` left off. */
-function boxLine(value: string, meta: SubmitMeta): { text: string; shell?: true } {
-	return shellEscapeCommand(value) !== null && !(meta.source === 'composer' && meta.literal)
+function boxLine(value: string, meta: SubmitMeta): Omit<ComposerDraft, 'token'> {
+	const sent = meta.source === 'composer' ? meta : undefined
+	return shellEscapeCommand(value) !== null && !sent?.literal && !sent?.words
 		? { text: value.slice(1), shell: true }
-		: { text: value }
+		: {
+				text: value,
+				...(sent?.pasted ? { pasted: sent.pasted } : {}),
+				...(sent?.words ? { words: true } : {}),
+			}
 }
 
 /** Exact operator-authored prompts that belong in terminal input history. */
@@ -5880,6 +5885,7 @@ function AppBody({
 				...(attachments.length > 0 ? { attachments } : {}),
 				...(triggers.length > 0 ? { triggers } : {}),
 				...(pasted.length > 0 ? { pasted } : {}),
+				...(taken[0]?.words ? { words: true } : {}),
 			}
 		},
 		[replaceQueued, setQueuePause],
@@ -11236,6 +11242,7 @@ function AppBody({
 				? { triggers: held.prompt.triggers }
 				: {}),
 			...(held.prompt.pasted ? { pasted: held.prompt.pasted } : {}),
+			...(held.prompt.words ? { words: true } : {}),
 		})
 	}, [])
 	/**
@@ -15996,6 +16003,7 @@ function AppBody({
 								...(prompt.attachments ? { attachments: [...prompt.attachments] } : {}),
 								...(prompt.triggers ? { triggers: prompt.triggers } : {}),
 								...(prompt.pasted ? { pasted: prompt.pasted } : {}),
+								...(prompt.words ? { words: true } : {}),
 							})
 							pushSystem('notice', 'Your message was not sent. It is back in the box.')
 						} else pushSystem('notice', 'Your message was not sent. Up brings it back.')
@@ -17477,6 +17485,9 @@ function AppBody({
 				pushMessage('system', text)
 				return
 			}
+			// The launch's message is words, never a command, sent by itself or from the box.
+			const words =
+				meta.source === 'launch-message' || (meta.source === 'composer' && meta.words === true)
 			// An agent is on screen: what is typed goes to it, not to the conversation.
 			const viewedId = viewingAgentRef.current
 			if (
@@ -17492,14 +17503,10 @@ function AppBody({
 					const kept = meta.source === 'keybinding' ? (meta.draft ?? { text: '' }) : undefined
 					setComposerDraft({
 						token: composerDraftTokenRef.current,
-						text: kept ? kept.text : value,
-						...(kept
-							? kept.attachments?.length
-								? { attachments: [...kept.attachments] }
-								: {}
-							: attachments && attachments.length > 0
-								? { attachments: [...attachments] }
-								: {}),
+						...(kept ?? {
+							...boxLine(value, meta),
+							...(attachments && attachments.length > 0 ? { attachments: [...attachments] } : {}),
+						}),
 					})
 				}
 				const text = value.trim()
@@ -17508,7 +17515,7 @@ function AppBody({
 				// `/model` is refused. Other `/` text is for the agent.
 				const confirmed = mainCommandConfirmedRef.current === value
 				if (confirmed) mainCommandConfirmedRef.current = null
-				const parsed = confirmed ? null : parseSlash(text)
+				const parsed = confirmed || words ? null : parseSlash(text)
 				const builtin = parsed
 					? resolveSlashCommand(parsed.name, hostCommands, userCommands).builtin
 					: undefined
@@ -17551,7 +17558,7 @@ function AppBody({
 				setViewNotice(undefined)
 			}
 			// A temporary question must bypass the persistent prompt history.
-			if (meta.source !== 'model-loop' && meta.source !== 'launch-message') {
+			if (meta.source !== 'model-loop' && !words) {
 				const parsed = parseSlash(value)
 				if (parsed?.name === 'btw' && hostCommands.some((command) => command.name === 'btw')) {
 					if (attachments?.length) {
@@ -17568,11 +17575,11 @@ function AppBody({
 			const rememberSent = (): void => {
 				// What was piped in is not a line to bring back with Up; what was typed with it is.
 				const typed =
-					meta.source === 'launch-message' && meta.pasted?.length
+					words && 'pasted' in meta && meta.pasted?.length
 						? value.slice(0, meta.pasted[0]?.start).trim()
 						: value
 				if (!typed) return
-				const line = literal ? proseHistoryLine(typed) : typed
+				const line = literal || words ? proseHistoryLine(typed) : typed
 				const shift = line.length - typed.length
 				setHistory((prev) => [...prev, line])
 				// Only what the person sent from the box is kept across conversations.
@@ -17605,9 +17612,9 @@ function AppBody({
 				!parkedForPerson.spentAllowance &&
 				meta.source === 'composer' &&
 				!attachments?.length &&
-				parseSlash(value) === null &&
-				// A `!` line is the operator acting directly, not an answer.
-				(literal || shellEscapeCommand(value) === null) &&
+				// A command, or a `!` line, is the operator acting directly, not an answer.
+				(words ||
+					(parseSlash(value) === null && (literal || shellEscapeCommand(value) === null))) &&
 				phase === 'ready' &&
 				state === 'idle' &&
 				!abortRef.current
@@ -17630,7 +17637,7 @@ function AppBody({
 				}
 			}
 			// The operator moved on; a parked turn is still there for /resume.
-			if (!(handoffParkRef.current && parseSlash(value) !== null)) setHandoffPark(null)
+			if (!(handoffParkRef.current && !words && parseSlash(value) !== null)) setHandoffPark(null)
 			autoResumeAttemptRef.current = 0
 			signInAutoResumesRef.current = 0
 			selfMendingPauseRowRef.current.forget()
@@ -17648,7 +17655,7 @@ function AppBody({
 			// after one review of its creation — so its text must not reach the
 			// host-side meanings of `/` or `!`: `!` runs on the host outside the
 			// sandbox with no review. It is sent as the prompt it looks like.
-			const operatorText = meta.source !== 'model-loop' && meta.source !== 'launch-message'
+			const operatorText = meta.source !== 'model-loop' && !words
 			const selectionIntent =
 				operatorText && !attachments?.length ? parseModelSelectionIntent(value) : undefined
 			if (selectionIntent) {
@@ -20125,6 +20132,7 @@ function AppBody({
 				...(skillFlow ? { skillFlow: true as const } : {}),
 				...(armedTriggers.length > 0 && !skillFlow ? { triggers: armedTriggers } : {}),
 				...(pastedSpans ? { pasted: pastedSpans } : {}),
+				...(words ? { words: true as const } : {}),
 				...(meta.source === 'composer' && !skillFlow && outgoing === value
 					? {
 							typed: true as const,
@@ -20575,20 +20583,24 @@ function AppBody({
 		)
 			return
 		launchMessageRef.current = undefined
-		// The picker was left without a conversation: the message, which may be all there is of
-		// what was piped in, waits in the box.
-		if (launchAwaitsChoiceRef.current) {
+		// The picker was left without a conversation, or the piped input the message is about
+		// never arrived: the message, which may be all there is of it, waits in the box.
+		const late = initialCtx.launchSettings?.pipedLate === true
+		if (launchAwaitsChoiceRef.current || late) {
 			launchAwaitsChoiceRef.current = false
 			composerDraftTokenRef.current += 1
 			setComposerDraft({
 				token: composerDraftTokenRef.current,
 				ahead: true,
+				words: true,
 				text: message.text,
 				...(message.pasted ? { pasted: message.pasted } : {}),
 			})
 			pushMessage(
 				'system',
-				'No conversation was chosen, so your launch message is in the box, not sent. Press Enter to send it here.',
+				late
+					? 'The piped input did not arrive in time, so your launch message is in the box, not sent. Press Enter to send it without the input, or run the command again.'
+					: 'No conversation was chosen, so your launch message is in the box, not sent. Press Enter to send it here.',
 			)
 			return
 		}
