@@ -12,6 +12,8 @@ import {
 	type AcpAgentGateway,
 	type AcpHostKernelFacts,
 	type AcpPermissionAsker,
+	type BackgroundJob,
+	type BackgroundJobOutput,
 	CompactionRefusedError,
 	type ComputerUseObservation,
 	DiskSessionLog,
@@ -1222,7 +1224,7 @@ export interface CliAcpRuntime {
 		childSessionId: string,
 		message: string,
 	): Promise<{ kind: 'queued' | 'started' }>
-	jobs(sessionId: string): readonly import('@namzu/sdk').BackgroundJob[]
+	jobs(sessionId: string): readonly BackgroundJob[]
 	readJob(sessionId: string, jobId: string): unknown
 	stopJob(sessionId: string, jobId: string): Promise<unknown>
 	/** Moves the commands a conversation is waiting on to the background; how many moved. */
@@ -1590,8 +1592,11 @@ export function createCliAcpRuntime(
 			]
 		})
 	}
-	/** Whether the conversation's project has a thread at work or waiting to go on: closing the engine cuts it short. */
-	const workingThreadsOf = (session: {
+	/**
+	 * Whether the conversation has an agent at work, a project's thread or not, or a thread waiting
+	 * to go on: closing the engine cuts it short.
+	 */
+	const workingAgentsOf = (session: {
 		subagents?: { getSnapshot(): readonly { viewId: string; status: string; replayed?: boolean }[] }
 		threadFields?(viewId: string): ThreadRowFields | undefined
 		threadsWithoutConversation?(): readonly { status: string; threadFields: ThreadRowFields }[]
@@ -1599,10 +1604,10 @@ export function createCliAcpRuntime(
 		(session.subagents?.getSnapshot() ?? []).some((child) => {
 			if (child.replayed) return false
 			const thread = session.threadFields?.(child.viewId)
-			if (!thread || thread.paused) return false
+			if (thread?.paused) return false
 			// One that waits for a limit has no turn going, and continues by itself.
 			return (
-				thread.waitingForLimit === true ||
+				thread?.waitingForLimit === true ||
 				child.status === 'starting' ||
 				child.status === 'queued' ||
 				child.status === 'working'
@@ -2863,9 +2868,25 @@ export function createCliAcpRuntime(
 		)
 	}
 
+	/** The finished background commands of conversations closed to be built again, and what each
+	 * printed: the session built next never held them. */
+	const retiredJobs = new Map<
+		string,
+		Map<string, { job: BackgroundJob; output: BackgroundJobOutput }>
+	>()
+
+	const keepFinishedJobs = (sessionId: string, session: AcpLiveSession): void => {
+		for (const job of session.jobs?.() ?? []) {
+			if (job.status === 'running' || !session.readJob) continue
+			const kept = retiredJobs.get(sessionId) ?? new Map()
+			retiredJobs.set(sessionId, kept.set(job.id, { job, output: session.readJob(job.id) }))
+		}
+	}
+
 	/** Close an idle conversation; its next message builds it again. */
 	const retireRecord = async (sessionId: string, record: AcpRuntimeRecord): Promise<void> => {
 		if (record.retrySettings) retryCarry.set(sessionId, record.retrySettings)
+		keepFinishedJobs(sessionId, record.session)
 		records.delete(sessionId)
 		contextReads.delete(sessionId)
 		contextTracker.forget(sessionId)
@@ -2889,7 +2910,7 @@ export function createCliAcpRuntime(
 			(record.session.workflows?.runs().some((run) => run.status === 'running') ?? false) ||
 			(record.workflowNews?.size ?? 0) > 0 ||
 			(record.orphanNotices?.length ?? 0) > 0 ||
-			workingThreadsOf(record.session)
+			workingAgentsOf(record.session)
 		)
 	}
 
@@ -5340,9 +5361,9 @@ export function createCliAcpRuntime(
 				const existing = records.get(sessionId)
 				if (existing?.route || existing?.session.jobs?.().some((job) => job.status === 'running'))
 					throw new Error('Stop this conversation’s active work before changing its model.')
-				if (existing && workingThreadsOf(existing.session))
+				if (existing && workingAgentsOf(existing.session))
 					throw new Error(
-						'This project has threads at work. Pause or stop them before changing the model: closing the engine would cut them short.',
+						'This conversation has agents at work. Stop or pause them before changing the model: closing the engine would cut them short.',
 					)
 				if (existing) await retireRecord(sessionId, existing)
 				if (closed) throw new Error('The connection is closed.')
@@ -5387,9 +5408,9 @@ export function createCliAcpRuntime(
 				if (autoIsActive(sessionId, bootstrapCtx.config, false)) return
 				if (existing?.route || existing?.session.jobs?.().some((job) => job.status === 'running'))
 					throw new Error('Stop this conversation’s active work before changing its model.')
-				if (existing && workingThreadsOf(existing.session))
+				if (existing && workingAgentsOf(existing.session))
 					throw new Error(
-						'This project has threads at work. Pause or stop them before changing the model: closing the engine would cut them short.',
+						'This conversation has agents at work. Stop or pause them before changing the model: closing the engine would cut them short.',
 					)
 				if (existing) await retireRecord(sessionId, existing)
 				autoChoices.set(sessionId, true)
@@ -5613,8 +5634,13 @@ export function createCliAcpRuntime(
 			})
 			return { kind: receipt.kind }
 		},
-		jobs: (sessionId) => records.get(sessionId)?.session.jobs?.() ?? [],
+		jobs: (sessionId) => [
+			...Array.from(retiredJobs.get(sessionId)?.values() ?? [], (kept) => kept.job),
+			...(records.get(sessionId)?.session.jobs?.() ?? []),
+		],
 		readJob: (sessionId, jobId) => {
+			const kept = retiredJobs.get(sessionId)?.get(jobId)
+			if (kept) return kept.output
 			const session = records.get(sessionId)?.session
 			if (!session?.readJob) throw new Error('This conversation has no background shell.')
 			return session.readJob(jobId)
