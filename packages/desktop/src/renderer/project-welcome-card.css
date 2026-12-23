@@ -2,6 +2,10 @@
 .project-welcome {
 	margin-bottom: 8px;
 }
+/* Written text that is there from the start: it does not arrive again each time the chat is opened. */
+.message.project-welcome {
+	animation: none;
+}
 .project-welcome .message-body p {
 	margin: 0 0 8px;
 }
