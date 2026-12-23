@@ -31,7 +31,9 @@ export function isMaterialPaste(text: string): boolean {
  * change stay, stretches after it move by the change's length, and a stretch
  * the change touches is dropped, since part of it is no longer what was pasted.
  * `from` is where the change is known to begin. Without it, words put in front
- * of a paste that starts the same way read as a change inside the paste.
+ * of a paste that starts the same way read as a change inside the paste, so the
+ * two ends are matched each on its own: a stretch stays if its text still
+ * stands where it was, or as far from the end as it was.
  */
 export function trackEdit(
 	ranges: readonly PasteRange[],
@@ -44,9 +46,10 @@ export function trackEdit(
 	const same = Math.min(shortest, from ?? shortest)
 	let prefix = 0
 	while (prefix < same && previous.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix += 1
+	const counted = from === undefined ? 0 : prefix
 	let suffix = 0
 	while (
-		suffix < shortest - prefix &&
+		suffix < shortest - counted &&
 		previous.charCodeAt(previous.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)
 	)
 		suffix += 1
