@@ -3,6 +3,8 @@ import type { LimitsNotification } from '../shared/limits-protocol.js'
 import type { ThreadUsage } from '../shared/projection.js'
 import type { UsageGroupBy, UsageReport } from '../shared/usage-report-protocol.js'
 import { type ContextRingModel, contextRingModel, piePath } from './context-ring.js'
+import { ChevronRightIcon, TriangleAlertIcon } from './icons.js'
+import { ProviderMark } from './selected-model-icon.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 import {
 	type LimitRow,
@@ -44,6 +46,89 @@ export function Bar({ fraction, tone }: { fraction: number; tone: LimitTone }) {
 	)
 }
 
+/** A tone is always said as well as coloured. */
+function toneWord(
+	tone: LimitTone,
+	reached: string | undefined,
+	nearlyFull = 'Almost used up',
+): string | undefined {
+	if (reached) return reached
+	if (tone === 'full') return nearlyFull
+	return tone === 'high' ? 'Getting close' : undefined
+}
+
+function Share({ percent }: { percent: string }) {
+	return (
+		<span className="limits-percent">
+			{percent}
+			<span className="limits-unit"> used</span>
+		</span>
+	)
+}
+
+/**
+ * The line under a bar: the tone in words first, then when the window starts anew and how old the
+ * reading is. A long line breaks between those, never inside one.
+ */
+function Foot({
+	tone,
+	word,
+	reset,
+	asOf,
+}: {
+	tone: LimitTone
+	word: string | undefined
+	reset?: string | undefined
+	asOf?: string | undefined
+}) {
+	if (!word && !reset && !asOf) return null
+	return (
+		<span className="limits-note">
+			{word && (
+				<span className="limits-state" data-tone={tone}>
+					<TriangleAlertIcon />
+					{word}
+				</span>
+			)}
+			{word && reset ? ' · ' : ''}
+			{reset && <span className="limits-part">{reset}</span>}
+			{(word || reset) && asOf ? ' · ' : ''}
+			{asOf && <span className="limits-part">{asOf}</span>}
+		</span>
+	)
+}
+
+function PopoverRow({ row }: { row: LimitRow }) {
+	if (row.shape === 'window') {
+		const word = toneWord(row.tone, row.state === 'Limit reached' ? row.state : undefined)
+		return (
+			<div className="limits-row" data-row="window" data-tone={row.tone} data-variant="popover">
+				<div className="limits-line">
+					<span className="limits-label">{row.label}</span>
+					<Share percent={row.percent} />
+				</div>
+				<Bar fraction={row.fraction} tone={row.tone} />
+				<Foot tone={row.tone} word={word} reset={row.reset} asOf={row.asOf} />
+			</div>
+		)
+	}
+	const full = row.fraction !== undefined && row.fraction >= 1
+	const word = toneWord(
+		row.tone,
+		full ? (row.shape === 'spend' ? 'Budget reached' : 'Limit reached') : undefined,
+	)
+	return (
+		<div className="limits-row" data-row={row.shape} data-tone={row.tone}>
+			<div className="limits-line">
+				<span className="limits-label">{row.text}</span>
+				{row.fraction !== undefined && <Share percent={`${Math.round(row.fraction * 100)}%`} />}
+			</div>
+			{row.fraction !== undefined && <Bar fraction={row.fraction} tone={row.tone} />}
+			<Foot tone={row.tone} word={word} />
+		</div>
+	)
+}
+
 /** One limit row: a window with its percent, reset or start line and bar, or a credit or spend line. */
 export function LimitRowView({
 	row,
@@ -53,22 +138,14 @@ export function LimitRowView({
 	/** `settings` reads "30% used" and is laid out as one line by the Settings page's CSS. */
 	variant?: 'popover' | 'settings'
 }) {
+	if (variant === 'popover') return <PopoverRow row={row} />
 	if (row.shape === 'window') {
-		const note = [
-			variant === 'settings' ? (row.resetIn ?? row.reset) : row.reset,
-			row.state,
-			row.asOf,
-		]
-			.filter(Boolean)
-			.join(' · ')
+		const note = [row.resetIn ?? row.reset, row.state, row.asOf].filter(Boolean).join(' · ')
 		return (
 			<div className="limits-row" data-row="window" data-tone={row.tone} data-variant={variant}>
 				<div className="limits-line">
 					<span className="limits-label">{row.label}</span>
-					<span className="limits-percent">
-						{row.percent}
-						{variant === 'settings' ? ' used' : ''}
-					</span>
+					<span className="limits-percent">{row.percent} used</span>
 				</div>
 				{note && (
 					<span className="limits-note" data-tone={row.tone}>
@@ -98,26 +175,39 @@ export function UsageLimitsPanel({
 	context: ContextRingModel | undefined
 	control: UsageLimitsControl
 }) {
-	// One provider: its plan goes in the title, as "Your usage limits · Team". Several: each is named.
-	const only = model.sections.length === 1 ? model.sections[0] : undefined
 	return (
 		<div className="limits-panel" data-testid="usage-limits">
 			{model.sections.length > 0 && (
 				<>
 					<div className="limits-heading">
-						<h2 className="limits-title">
-							Your usage limits
-							{only?.plan ? <span className="limits-plan"> · {only.plan}</span> : null}
-						</h2>
+						<h2 className="limits-title">Your usage limits</h2>
 						{control.onSeeAll && (
 							<button type="button" className="limits-link" onClick={control.onSeeAll}>
-								See all <span aria-hidden="true">→</span>
+								See all
+								<ChevronRightIcon />
 							</button>
 						)}
 					</div>
-					{model.sections.map((section) => (
-						<section key={section.provider} className="limits-section" aria-label={section.title}>
-							{model.sections.length > 1 && <h3 className="limits-provider">{section.title}</h3>}
+					{model.sections.map((section, index) => (
+						<section
+							key={section.provider}
+							className="limits-section"
+							data-divided={index > 0 || undefined}
+							aria-label={section.title}
+						>
+							<h3 className="limits-account">
+								<ProviderMark provider={section.provider} className="limits-mark" />
+								<span className="limits-name">
+									{section.label}
+									{section.plan && (
+										<>
+											<span className="sr-only"> ·</span>
+											<span className="limits-gap"> </span>
+											<span className="limits-plan">{section.plan}</span>
+										</>
+									)}
+								</span>
+							</h3>
 							{section.rows.map((row) => (
 								<LimitRowView key={row.key} row={row} />
 							))}
@@ -134,14 +224,16 @@ export function UsageLimitsPanel({
 					<div className="limits-row" data-row="context" data-tone={context.tone}>
 						<div className="limits-line">
 							<span className="limits-label">Context</span>
-							<span className="limits-percent">{context.percent}%</span>
 							{control.onDetails && (
 								<button type="button" className="limits-link" onClick={control.onDetails}>
 									Details
+									<ChevronRightIcon />
 								</button>
 							)}
+							<Share percent={`${context.percent}%`} />
 						</div>
 						<Bar fraction={context.fraction} tone={context.tone} />
+						<Foot tone={context.tone} word={toneWord(context.tone, undefined, 'Almost full')} />
 					</div>
 				</section>
 			)}

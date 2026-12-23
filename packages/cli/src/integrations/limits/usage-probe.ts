@@ -140,10 +140,18 @@ export function parseCodexUsage(
 	return { windows: out, ...(plan ? { plan } : {}) }
 }
 
-/** `pro` to `Pro`, `plus` to `Plus`: how a plan reads on the page. */
+/** Names a service writes as two words and sends as one. */
+const PLAN_NAMES: ReadonlyMap<string, string> = new Map([
+	['promax', 'Pro Max'],
+	['prolite', 'Pro Lite'],
+])
+
+/** `pro` to `Pro`, `promax` to `Pro Max`: how a plan reads on the page. */
 export function planName(plan: string): string {
 	const clean = plan.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 30)
-	return clean === '' ? '' : clean.charAt(0).toUpperCase() + clean.slice(1)
+	if (clean === '') return ''
+	const known = PLAN_NAMES.get(clean.replaceAll(' ', '').toLowerCase())
+	return known ?? clean.charAt(0).toUpperCase() + clean.slice(1)
 }
 
 class Refused extends Error {
