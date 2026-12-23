@@ -42,6 +42,8 @@ export function useProviderConnections(
 	const [error, setError] = useState<string>()
 	const [busy, setBusy] = useState<string>()
 	const live = useRef(true)
+	// Two reads can answer out of order: only the one asked last says what the rows are.
+	const asked = useRef(0)
 	const supported = Boolean(api?.providerConnections && api.saveProviderKey)
 	useEffect(() => {
 		live.current = true
@@ -52,15 +54,16 @@ export function useProviderConnections(
 	const load = useCallback(() => {
 		if (!api?.providerConnections) return
 		setLoading(true)
+		const read = ++asked.current
 		api.providerConnections().then(
 			(list) => {
-				if (!live.current) return
+				if (!live.current || read !== asked.current) return
 				setRows(list)
 				setError(undefined)
 				setLoading(false)
 			},
 			(failure) => {
-				if (!live.current) return
+				if (!live.current || read !== asked.current) return
 				setError(plainFailure(failure))
 				setLoading(false)
 			},

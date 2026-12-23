@@ -5909,6 +5909,7 @@ const updates: UpdateController = new UpdateController({
 		return restartHolds({
 			engine: operator.updateBlockers(),
 			commitUnderWay: operator.commitUnderWay,
+			signInWaiting: operator.signInWaiting,
 			terminalInUse: terminals.inUse(),
 			programUpdating: engineUpdates.busy,
 			scheduledRunWaiting: waitingRuns.length > 0,

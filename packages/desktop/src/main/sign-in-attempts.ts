@@ -236,6 +236,14 @@ export class SignInAttempts {
 		return attempt
 	}
 
+	/** A sign-in is starting, waits for the person or is being finished: closing now would end it. */
+	get waiting(): boolean {
+		return (
+			this.starting.size > 0 ||
+			[...this.attempts.values()].some((attempt) => attempt.status.state === 'pending')
+		)
+	}
+
 	status(id: unknown): SignInStatus {
 		return this.owned(id).status
 	}

@@ -9,6 +9,8 @@ export interface RestartFacts {
 	/** Replies, questions, background work, threads and scheduled runs, as the engines say. */
 	engine: readonly UpdateBlocker[]
 	commitUnderWay: boolean
+	/** An account's or a connector's sign-in waits for the person, and would not survive. */
+	signInWaiting: boolean
 	terminalInUse: boolean
 	programUpdating: boolean
 	/** A scheduled run waits for an answer: its card holds what is written on it. */
@@ -27,6 +29,7 @@ export interface RestartFacts {
 
 const holdsAs: Record<Exclude<keyof RestartFacts, 'engine'>, UpdateBlocker> = {
 	commitUnderWay: 'commit-running',
+	signInWaiting: 'sign-in-waiting',
 	terminalInUse: 'terminal-open',
 	programUpdating: 'program-update',
 	scheduledRunWaiting: 'permission-pending',

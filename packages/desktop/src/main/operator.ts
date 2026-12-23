@@ -2535,6 +2535,10 @@ export class Operator {
 		}
 		return this.providersChanged(client)
 	}
+	/** An account's or a connector's sign-in is under way. */
+	get signInWaiting(): boolean {
+		return this.signInAttempts.waiting
+	}
 	providerSignInStatus(attemptId: unknown) {
 		return this.signInAttempts.status(attemptId)
 	}

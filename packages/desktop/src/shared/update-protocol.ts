@@ -6,6 +6,8 @@ export type UpdateBlocker =
 	| 'thread-working'
 	| 'scheduled-run-working'
 	| 'commit-running'
+	/** An account's or a connector's sign-in is not finished. */
+	| 'sign-in-waiting'
 	| 'dialog-open'
 	| 'typing-unsaved'
 	| 'computer-session'
@@ -108,6 +110,7 @@ export const updateBlockerText: Record<UpdateBlocker, string> = {
 	'thread-working': 'A project’s thread is still working',
 	'scheduled-run-working': 'A scheduled task is still running',
 	'commit-running': 'A commit is still running',
+	'sign-in-waiting': 'A sign-in is not finished',
 	'dialog-open': 'A dialog is open',
 	'typing-unsaved': 'You are typing',
 	'computer-session': 'A Pal’s computer is open',
