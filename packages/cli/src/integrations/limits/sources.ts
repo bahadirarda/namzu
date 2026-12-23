@@ -7,6 +7,8 @@ export interface LimitsSource {
 	readonly id: string
 	readonly label: string
 	readonly kind: LimitsKind
+	/** Set for an account other than the usual sign-in. */
+	readonly account?: string
 }
 
 interface Held extends LimitsSource {
@@ -27,10 +29,12 @@ export function rememberLimitsSource(
 	provider: Pick<LLMProvider, 'readLimits'>,
 ): void {
 	const known = held.get(source.id)
-	const providers = [
-		provider,
-		...(known?.providers ?? []).filter((item) => item !== provider),
-	].slice(0, MAX_PER_PROVIDER)
+	// What one account's replies said is not another's: a change of account starts over.
+	const same = known && known.account === source.account ? known.providers : []
+	const providers = [provider, ...same.filter((item) => item !== provider)].slice(
+		0,
+		MAX_PER_PROVIDER,
+	)
 	held.set(source.id, { ...source, providers })
 }
 

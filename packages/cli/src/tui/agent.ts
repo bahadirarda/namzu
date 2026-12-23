@@ -4224,6 +4224,7 @@ export async function createAgentSession(
 			{
 				entry,
 				source: { kind: 'session' },
+				account: found.id,
 				apiKey: resolved.accessToken,
 				...(resolved.baseUrl !== undefined ? { baseUrl: resolved.baseUrl } : {}),
 				...(primary.id === 'codex' && resolved.accountId !== undefined
@@ -11168,7 +11169,13 @@ export function constructProvider(
 		constructBareProvider(id, det, stripModelWindowSuffix(model), context),
 	)
 	const kind = limitsKindOf(id, det)
-	if (kind) rememberLimitsSource({ id, label: PROVIDER_REGISTRY[id]?.label ?? id, kind }, provider)
+	if (kind) {
+		const account = det?.account
+		rememberLimitsSource(
+			{ id, label: PROVIDER_REGISTRY[id]?.label ?? id, kind, ...(account ? { account } : {}) },
+			provider,
+		)
+	}
 	return provider
 }
 

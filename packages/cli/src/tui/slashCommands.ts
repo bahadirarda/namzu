@@ -2104,7 +2104,8 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		name: 'usage',
 		yields: true,
 		argumentSpec: {},
-		modelRun: 'run',
+		// An account's plan and limits are the person's: the model is not given them.
+		modelRun: 'never',
 		immediate: true,
 		help: {
 			usage: ['/usage'],

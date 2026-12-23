@@ -3,10 +3,11 @@
  * `/status` and the `rate_limits` a status line command reads.
  *
  * The readings come from the same feed the app's Usage page uses, so both say one thing. They are
- * held in memory only. Asking a vendor happens when the person asks (`/usage`, `/status`), and for a
+ * held in memory only, for the account the conversation is bound to. Asking a vendor happens when the person asks (`/usage`, `/status`), and for a
  * status line command whose provider reports nothing with its replies, rarely.
  */
 
+import { CredentialWithdrawnError } from '@namzu/sdk'
 import {
 	type LimitsFeed,
 	type LimitsNotification,
@@ -15,8 +16,16 @@ import {
 	createLimitsFeed,
 } from '../commands/desktop-limits-feed.js'
 import { configuredTimeZone, promptSettings } from '../context/prompt-settings.js'
+import { isDefaultAccountId } from '../integrations/accounts/binding.js'
+import { openCliAccounts } from '../integrations/accounts/open.js'
 import { limitsSources } from '../integrations/limits/sources.js'
-import { type UsageUnavailableReason, probeAccounts } from '../integrations/limits/usage-probe.js'
+import {
+	type ProbedAccount,
+	type ProbedAccounts,
+	type UsageUnavailableReason,
+	probeAccounts,
+	probeBoundAccount,
+} from '../integrations/limits/usage-probe.js'
 import { doneClock } from './agent-transcript-rows.js'
 import { timeLeft } from './background-view.js'
 
@@ -39,42 +48,127 @@ export interface TerminalLimits {
 	forStatusLine(providerId: string, replied: boolean): Promise<LimitsProviderNotice | undefined>
 }
 
+/** The account a conversation runs on, when it is not the usual sign-in. */
+export interface LimitsAccount {
+	readonly id: string
+	readonly label: string
+	readonly provider: string
+}
+
+/** What the bound account's own sign-in says, with its token renewed as a turn renews it. */
+async function probeOwn(account: LimitsAccount): Promise<ProbedAccount | undefined> {
+	const label = `${account.provider === 'codex' ? 'ChatGPT' : 'Claude'} · ${account.label}`
+	try {
+		const signal = AbortSignal.timeout(30_000)
+		const credential = await openCliAccounts().registry.resolve(account.id, signal)
+		return await probeBoundAccount({
+			provider: account.provider,
+			label,
+			accessToken: credential.accessToken,
+			...(credential.accountId === undefined ? {} : { accountId: credential.accountId }),
+		})
+	} catch (error) {
+		const withdrawn = error instanceof CredentialWithdrawnError
+		return {
+			provider: account.provider,
+			label,
+			kind: 'sign-in',
+			asOf: Date.now(),
+			unavailable: { reason: withdrawn ? 'expired' : 'failed' },
+		}
+	}
+}
+
+/**
+ * Every signed-in subscription. For a bound account the provider's entry is that account's, and the
+ * usual sign-in of the same provider is listed apart under a name of its own.
+ */
+async function probeFor(account: LimitsAccount | undefined): Promise<ProbedAccounts> {
+	if (!account) return probeAccounts()
+	const [usual, own] = await Promise.all([probeAccounts(), probeOwn(account)])
+	return {
+		subscriptions: [
+			...usual.subscriptions.map((entry) =>
+				entry.provider === account.provider
+					? {
+							...entry,
+							provider: `${entry.provider}:default`,
+							label: `${entry.label} · default sign-in`,
+						}
+					: entry,
+			),
+			...(own ? [own] : []),
+		],
+		keys: usual.keys.filter((key) => key.provider !== account.provider),
+	}
+}
+
 export function createTerminalLimits(
-	feed: Pick<LimitsFeed, 'refresh' | 'peek'> = createLimitsFeed({
-		sources: limitsSources,
-		probe: () => probeAccounts(),
-		notify: () => {},
-		now: () => Date.now(),
-	}),
+	options: {
+		/** The open conversation's account; undefined for the usual sign-in. Read at every use. */
+		readonly account?: () => LimitsAccount | undefined
+		/** A question a status line started has been answered. */
+		readonly onRead?: () => void
+		readonly feed?: (account: LimitsAccount | undefined) => Pick<LimitsFeed, 'refresh' | 'peek'>
+	} = {},
 ): TerminalLimits {
-	let asked: { readonly at: number; readonly view: LimitsNotification } | undefined
-	let askedAt = Number.NEGATIVE_INFINITY
+	const makeFeed =
+		options.feed ??
+		((account: LimitsAccount | undefined) =>
+			createLimitsFeed({
+				sources: limitsSources,
+				probe: () => probeFor(account),
+				notify: () => {},
+				now: () => Date.now(),
+			}))
+	interface Held {
+		readonly key: string
+		readonly feed: Pick<LimitsFeed, 'refresh' | 'peek'>
+		asked?: { readonly at: number; readonly view: LimitsNotification }
+		askedAt: number
+	}
+	let held: Held | undefined
+	/** The readings of the account in use; another account starts with none. */
+	const current = (): Held => {
+		const bound = options.account?.()
+		const account = bound && !isDefaultAccountId(bound.id) ? bound : undefined
+		const key = account?.id ?? ''
+		if (held?.key !== key)
+			held = { key, feed: makeFeed(account), askedAt: Number.NEGATIVE_INFINITY }
+		return held
+	}
 	const find = (view: LimitsNotification, providerId: string) =>
 		view.providers.find((entry) => entry.provider === providerId)
-	const refresh = async (): Promise<LimitsNotification> => {
-		askedAt = Date.now()
-		const view = await feed.refresh({ force: true })
-		asked = { at: Date.now(), view }
+	const refresh = async (of: Held = current()): Promise<LimitsNotification> => {
+		of.askedAt = Date.now()
+		const view = await of.feed.refresh({ force: true })
+		of.asked = { at: Date.now(), view }
 		return view
 	}
+	const signedIn = (providerId: string | undefined): boolean =>
+		limitsSources().some((source) => source.id === providerId && source.kind === 'sign-in')
 	return {
-		refresh,
-		peek: () => feed.peek(),
+		refresh: () => refresh(),
+		peek: () => current().feed.peek(),
 		recent(providerId) {
+			const { asked } = current()
 			return asked && Date.now() - asked.at < FRESH_MS ? find(asked.view, providerId) : undefined
 		},
-		signedIn(providerId) {
-			return limitsSources().some((source) => source.id === providerId && source.kind === 'sign-in')
-		},
+		signedIn,
 		async forStatusLine(providerId, replied) {
-			const known = find(await feed.peek(), providerId)
+			const of = current()
+			const known = find(await of.feed.peek(), providerId)
 			if (
 				replied &&
 				(!known?.windows || Date.now() - (known.asOf ?? 0) >= STATUS_LINE_ASK_MS) &&
-				this.signedIn(providerId) &&
-				Date.now() - askedAt >= STATUS_LINE_ASK_MS
+				signedIn(providerId) &&
+				Date.now() - of.askedAt >= STATUS_LINE_ASK_MS
 			) {
-				void refresh().catch(() => {})
+				// The line is drawn now with what is known, and again when the answer is in.
+				void refresh(of).then(
+					() => options.onRead?.(),
+					() => {},
+				)
 			}
 			return known
 		},
@@ -123,7 +217,7 @@ function windowWords(window: LimitsWindowNotice, now: number): string {
 
 /** The date of a reading that is not from just now, such as one kept while offline. */
 function readWhen(entry: LimitsProviderNotice, now: number): string | undefined {
-	return entry.asOf !== undefined && now - entry.asOf > 2 * FRESH_MS
+	return entry.asOf !== undefined && (entry.unavailable || now - entry.asOf > 2 * FRESH_MS)
 		? `Read ${moment(entry.asOf, now)}.`
 		: undefined
 }
@@ -148,8 +242,12 @@ function providerLines(entry: LimitsProviderNotice, now: number): string[] {
 			lines.push('  No usage limits are reported for an API key. /cost shows the spend.')
 		else lines.push('  Runs on this computer; there is no usage limit.')
 	}
-	const when = windows.length > 0 ? readWhen(entry, now) : undefined
-	if (when) lines.push(`  ${when}`)
+	if (windows.length > 0) {
+		// Numbers kept from before a failed read say both: why, and how old they are.
+		if (entry.unavailable) lines.push(`  ${UNREAD[entry.unavailable.reason]}`)
+		const when = readWhen(entry, now)
+		if (when) lines.push(`  ${when}`)
+	}
 	return lines
 }
 
@@ -187,6 +285,10 @@ export function usageRows(
 		if (WEEK_WINDOW.has(window.label)) return ['Weekly limit', windowWords(window, now)]
 		return ['Limit', `${window.label}: ${windowWords(window, now)}`]
 	})
+	if (rows.length > 0 && entry.unavailable) {
+		const when = readWhen(entry, now)
+		rows.push(['Limits', `${UNREAD[entry.unavailable.reason]}${when ? ` ${when}` : ''}`])
+	}
 	if (rows.length > 0) return rows
 	return [
 		[

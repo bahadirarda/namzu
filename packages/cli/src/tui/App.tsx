@@ -10094,7 +10094,17 @@ function AppBody({
 		if (height > 0 && height !== composerBoxRows) setComposerBoxRows(height)
 	})
 	// What the providers say about the account's limits, for `/usage`, `/status` and the status line.
-	const terminalLimits = useMemo(() => createTerminalLimits(), [])
+	const limitsAccountRef = useRef<AgentSession['account']>(undefined)
+	limitsAccountRef.current = session?.account
+	const [limitsReadings, setLimitsReadings] = useState(0)
+	const terminalLimits = useMemo(
+		() =>
+			createTerminalLimits({
+				account: () => limitsAccountRef.current,
+				onRead: () => setLimitsReadings((count) => count + 1),
+			}),
+		[],
+	)
 	const statusLineText = useStatusLine({
 		config: ctx.statusLine,
 		enabled: stdout.isTTY === true && phase !== 'trust' && phase !== 'review',
@@ -10148,6 +10158,8 @@ function AppBody({
 			session?.modelSummary,
 			reasoningEffort,
 			prStatus.kind === 'pr' ? `${prStatus.number}:${prStatus.review}` : prStatus.kind,
+			limitsReadings,
+			session?.account?.id,
 			finalized.length,
 		],
 	})
@@ -11068,9 +11080,19 @@ function AppBody({
 	const showUsageLimits = useCallback(
 		(providerId: string | undefined, which: 'all' | 'own' = 'own') => {
 			const generation = conversationGenRef.current
-			const progressId = pushMessage('system', 'Reading usage limits…')
+			// An account report is for the person: a command the model runs meanwhile never gets it.
+			const show = (...row: Parameters<typeof pushMessage>) => {
+				const capture = commandCaptureRef.current
+				commandCaptureRef.current = null
+				try {
+					return pushMessage(...row)
+				} finally {
+					commandCaptureRef.current = capture
+				}
+			}
+			const progressId = show('system', 'Reading usage limits…')
 			const done = () => setMessages((rows) => rows.filter((row) => row.id !== progressId))
-			const settled = terminalLimits.refresh().then(
+			void terminalLimits.refresh().then(
 				(view) => {
 					done()
 					if (generation !== conversationGenRef.current) return
@@ -11078,16 +11100,15 @@ function AppBody({
 						which === 'all'
 							? view.providers
 							: view.providers.filter((entry) => entry.provider === providerId)
-					pushMessage('system', usageReport({ providers }, providerId), false, '⎿')
+					show('system', usageReport({ providers }, providerId), false, '⎿')
 				},
 				(err) => {
 					done()
-					pushSystem('error', explainFailure(err, 'Could not read the usage limits.'))
+					show('system', explainFailure(err, 'Could not read the usage limits.'))
 				},
 			)
-			if (commandCaptureRef.current) hostCommandSettledRef.current = settled
 		},
-		[pushMessage, pushSystem, terminalLimits],
+		[pushMessage, terminalLimits],
 	)
 
 	/** `/mcp reconnect|login|enable|disable`. */
@@ -18219,8 +18240,11 @@ function AppBody({
 			}
 			// `/status` says the limits of the subscription in use: at once when they were just
 			// read, else in a line that follows, so the panel itself never waits for a vendor.
+			// A command the model runs is given no account readings.
 			const limitsProvider =
-				operatorText && /^\/status(?:\s+details)?\s*$/i.test(dispatch.trim())
+				operatorText &&
+				commandCaptureRef.current === null &&
+				/^\/status(?:\s+details)?\s*$/i.test(dispatch.trim())
 					? session?.providerId
 					: undefined
 			const limitsKnown = limitsProvider ? terminalLimits.recent(limitsProvider) : undefined
