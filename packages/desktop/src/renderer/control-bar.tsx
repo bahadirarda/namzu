@@ -376,13 +376,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			void send(text, { dictation })
 		},
 		microphone: state?.microphone,
-		onError: (message, setup) => {
+		onError: (message, setup, muted) => {
 			if (!sharingFromOffer.current) return setIssue({ message, setup, voice: true })
 			// The screen could not be shared: the microphone that was on goes on without it.
 			sharingFromOffer.current = false
 			setIssue({ message, setup })
 			setOfferShare(true)
-			void voice.toggle(true, 'auto', false)
+			void voice.toggle(true, 'auto', false, muted)
 		},
 	})
 	useEffect(() => {
@@ -426,13 +426,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const source = state?.voiceSource
 	const chooseSource = liveChoice && !source
 	const sharesScreen = source === 'plan' && shareScreenAvailable
-	const startVoice = (mode: 'plan' | 'local', withScreen = false) => {
+	const startVoice = (mode: 'plan' | 'local', withScreen = false, keepMuted = false) => {
 		setIssue(undefined)
 		setOfferShare(false)
 		sharingFromOffer.current = false
 		lastVoice.current = { mode, withScreen }
 		setChooseVoice(false)
-		void voice.toggle(mode === 'plan', 'auto', withScreen)
+		void voice.toggle(mode === 'plan', 'auto', withScreen, keepMuted)
 	}
 	useEffect(() => {
 		if (!continuous) setChooseVoice(false)
@@ -1030,8 +1030,10 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 								<button
 									type="button"
 									onClick={() => {
+										// Sharing opens a new voice; a muted microphone stays muted in it.
+										const keepMuted = muted
 										voice.cancel()
-										startVoice('plan', true)
+										startVoice('plan', true, keepMuted)
 										sharingFromOffer.current = true
 									}}
 								>

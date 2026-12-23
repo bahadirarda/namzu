@@ -28,6 +28,8 @@ interface Dictation {
 	samples: number
 	busyThrough: number
 	taskStart: number
+	/** Speech that began before this sample was muted by the person before it was heard out. */
+	discardBefore: number
 	rate: VoiceChunkRateLimit
 	abort: AbortController
 	finishing: boolean
@@ -68,6 +70,7 @@ export class ControlBarVoice {
 			samples: 0,
 			busyThrough: 0,
 			taskStart: 0,
+			discardBefore: 0,
 			rate: new VoiceChunkRateLimit(),
 			abort: new AbortController(),
 			finishing: false,
@@ -158,12 +161,13 @@ export class ControlBarVoice {
 				const review = this.taskRunning || firstSample < run.busyThrough
 				const duringThisTask =
 					this.taskRunning && Number.isFinite(firstSample) && firstSample >= run.taskStart
+				const muted = firstSample < run.discardBefore
 				firstSample = Number.POSITIVE_INFINITY
 				if (this.options.stopTask && isControlStop(text)) {
 					if (duringThisTask) this.options.stopTask()
 					return
 				}
-				this.options.transcript?.(text, review)
+				if (!muted) this.options.transcript?.(text, review)
 			},
 		})
 	}
@@ -189,6 +193,11 @@ export class ControlBarVoice {
 		}
 		this.cancel()
 		throw new ExpectedHostAnswer(messages.audio)
+	}
+
+	/** The person muted: a sentence still being heard or written down is not sent. A stop is. */
+	discard(): void {
+		if (this.current) this.current.discardBefore = this.current.samples
 	}
 
 	async stop(): Promise<string> {

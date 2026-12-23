@@ -52,7 +52,8 @@ interface VoiceCallbacks {
 	onMuted?(muted: boolean): void
 	/** Seconds until the next attempt to reconnect, 0 while one is under way, nothing once over. */
 	onReconnect?(seconds: number | undefined): void
-	onError(message: string, needsSetup: boolean): void
+	/** `muted`: the person had muted the voice that failed. */
+	onError(message: string, needsSetup: boolean, muted?: boolean): void
 }
 
 interface CaptureRun {
@@ -342,6 +343,8 @@ export class ControlBarVoiceController {
 				!this.current?.continuous ||
 				!this.current.listening ||
 				this.current.shareScreen ||
+				// What was said just before the mute is not sent either.
+				this.current.muted ||
 				!text.trim()
 			)
 				return
@@ -422,8 +425,13 @@ export class ControlBarVoiceController {
 		stage: 'endFailure' | 'endHostFailure' = 'endFailure',
 	): void {
 		if (run !== this.current) return
+		const { muted } = run
 		this.end(stage)
-		this.callbacks.onError(message, message === messages.consent || message === messages.setup)
+		this.callbacks.onError(
+			message,
+			message === messages.consent || message === messages.setup,
+			muted,
+		)
 	}
 
 	/** A typed question can use only the original, still-visible microphone and display peer. */
@@ -1227,8 +1235,10 @@ export class ControlBarVoiceController {
 		plan: boolean,
 		language: string | undefined,
 		shareScreen: boolean,
+		muted: boolean,
 	): Promise<void> {
 		const run: CaptureRun = {
+			...(muted ? { muted } : {}),
 			shareScreen: plan && shareScreen,
 			turnAccess: this.callbacks.fullAccess,
 			hostStarted: false,
@@ -1239,6 +1249,7 @@ export class ControlBarVoiceController {
 			attempts: 0,
 		}
 		this.current = run
+		if (muted) this.callbacks.onMuted?.(true)
 		this.callbacks.onPhase('starting')
 		try {
 			if (plan) {
@@ -1324,12 +1335,20 @@ export class ControlBarVoiceController {
 		}
 	}
 
-	toggle = async (plan = false, language?: string, shareScreen = false): Promise<void> => {
+	/** `muted`: the voice this one takes over from was muted, and only the person lifts that. */
+	toggle = async (
+		plan = false,
+		language?: string,
+		shareScreen = false,
+		muted = false,
+	): Promise<void> => {
 		const run = this.current
-		if (!run) return this.start(plan, language, shareScreen)
+		if (!run) return this.start(plan, language, shareScreen, muted)
 		// A session that goes on is muted, not ended: the screen and running work stay.
 		if (run.continuous || run.shareScreen) {
 			run.muted = !run.muted
+			// On this computer the sentence under way is still to be written down: it goes too.
+			if (run.muted && !run.signal) void this.api.voiceDiscard?.().catch(() => {})
 			this.applyHold(run)
 			this.callbacks.onMuted?.(run.muted)
 			return
@@ -1393,7 +1412,7 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 				onScreenHidden: setHidden,
 				onTranscript: (text, dictation) => latest.current.onTranscript(text, dictation),
 				onRepeat: () => latest.current.onRepeat?.(),
-				onError: (message, setup) => latest.current.onError(message, setup),
+				onError: (message, setup, muted) => latest.current.onError(message, setup, muted),
 			}),
 		[api],
 	)

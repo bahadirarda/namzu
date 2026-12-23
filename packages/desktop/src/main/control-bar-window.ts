@@ -828,6 +828,7 @@ export class ControlBar {
 			if (this.voiceAsk && this.voiceAsk.id === id) this.voiceAsk.taken = true
 		})
 		call('voice-stop', (p) => p.voice.stop())
+		call('voice-discard', (p) => p.voice.discard())
 		call('voice-cancel', (p) => this.cancelVoice(p))
 		const helper = options.helper
 		if (helper) {

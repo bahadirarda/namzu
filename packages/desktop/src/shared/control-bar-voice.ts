@@ -429,6 +429,8 @@ export interface ControlBarVoiceApi {
 	voiceStart(continuous?: boolean): Promise<void>
 	voiceAudio(samples: Float32Array): Promise<void>
 	voiceStop(): Promise<string>
+	/** The person muted: what the computer's own speech model has not written down yet is dropped. */
+	voiceDiscard?(): Promise<void>
 	voiceCancel(): Promise<void>
 	onVoiceTranscript?(listener: (text: string, dictation?: number) => void): () => void
 	onVoiceFailed(listener: (message: string) => void): () => void
