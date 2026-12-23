@@ -676,6 +676,7 @@ import {
 	type AgentEvent,
 	type AgentSession,
 	type PermissionDecision,
+	type PermissionFn,
 	type PermissionRequest,
 	type QuestionAnswer,
 	type QuestionFn,
@@ -4901,18 +4902,29 @@ function AppBody({
 		attachments: readonly MessageAttachment[]
 		triggers: readonly string[]
 	} | null>(null)
-	const boxContentRef = useRef<{ text: string; attachments: readonly MessageAttachment[] }>({
+	const boxContentRef = useRef<{
+		text: string
+		attachments: readonly MessageAttachment[]
+		aside?: { readonly text: string; readonly attachments?: readonly MessageAttachment[] }
+	}>({
 		text: '',
 		attachments: [],
 	})
 	const currentHeld = useCallback((): HeldInput | undefined => {
 		const held = heldInputRef.current
 		if (!held) return undefined
-		const box = held.phase === 'live' ? boxContentRef.current : held
-		return { text: box.text, attachments: box.attachments, triggers: held.triggers }
+		if (held.phase !== 'live')
+			return { text: held.text, attachments: held.attachments, triggers: held.triggers }
+		// A draft set aside with Ctrl+S is still the person's to send: it is kept with the box.
+		const { aside, text, attachments } = boxContentRef.current
+		return {
+			text: [aside?.text, text].filter(Boolean).join('\n'),
+			attachments: [...(aside?.attachments ?? []), ...attachments],
+			triggers: held.triggers,
+		}
 	}, [])
 	const onDraftContent = useCallback(
-		(content: { text: string; attachments: readonly MessageAttachment[] }) => {
+		(content: typeof boxContentRef.current) => {
 			boxContentRef.current = content
 			const held = heldInputRef.current
 			if (!held) return
@@ -4920,7 +4932,7 @@ function AppBody({
 			if (held.phase === 'pending') {
 				if (empty) return
 				held.phase = 'live'
-			} else if (empty) {
+			} else if (empty && !content.aside) {
 				heldInputRef.current = null
 			}
 			pendingInputStoreRef.current.sync(pendingInputFile(), waitingMessages(), currentHeld())
@@ -8436,6 +8448,28 @@ function AppBody({
 		}
 	}, [finalizeMessage, flushStream])
 
+	/** Say that the opened conversation's last reply did not finish, and offer Enter for it. */
+	const offerUnfinishedReply = useCallback(
+		async (
+			sessions: CliSessions,
+			sessionId: SessionId,
+			records?: Parameters<typeof conversationFactsOf>[1],
+			restoredToBox?: boolean,
+		) => {
+			const generation = conversationGenRef.current
+			const box = boxContentRef.current
+			// Enter is the box's while it holds anything: the line then says the other way.
+			const holdsDraft = restoredToBox || box.text.trim() !== '' || box.attachments.length > 0
+			const found = await import('./unfinished-reply.js')
+				.then((m) => m.unfinishedReply(sessions, sessionId, records, holdsDraft))
+				.catch(() => undefined)
+			if (!found || conversationGenRef.current !== generation) return
+			pushSystem('warning', found.line)
+			if (found.turnId) setHandoffPark({ turnId: found.turnId, reopened: true })
+		},
+		[pushSystem, setHandoffPark],
+	)
+
 	// Open the SDK session store and select the durable conversation once.
 	// This is an admission gate for every startup, not optional persistence: a
 	// corrupt or split estate must not silently widen into cwd-local state and
@@ -8534,6 +8568,7 @@ function AppBody({
 						]
 					: []),
 			])
+			await offerUnfinishedReply(sessions, sessionId, journalOf(restored), !!restoredWaiting)
 			setHistory(promptHistoryFromConversation([...restored, ...unsentShell]))
 			const persistedOutput = latestAssistantOutput(restored)
 			lastCompletedOutputRef.current = persistedOutput
@@ -8586,7 +8621,7 @@ function AppBody({
 			})()
 		}
 		return scopeRef.current
-	}, [nextId, restoreShellRecords, restoreWaitingMessages])
+	}, [nextId, offerUnfinishedReply, restoreShellRecords, restoreWaitingMessages])
 
 	/** Publish the provisional conversation exactly once, at first durable use. */
 	const materializeConversation = useCallback(async (): Promise<SessionScope | undefined> => {
@@ -10214,7 +10249,9 @@ function AppBody({
 			prompt.kind === 'goal'
 				? 'Automatic goal continuation'
 				: prompt.kind === 'notice'
-					? 'Something finished in the background'
+					? prompt.continuesCutReply
+						? 'Continuing the last reply'
+						: 'Something finished in the background'
 					: prompt.kind === 'peer'
 						? peerMailLabel(prompt.mail)
 						: humanPromptLabel(prompt),
@@ -10623,6 +10660,50 @@ function AppBody({
 		  ) => Promise<PlanApprovalAnswer>)
 		| null
 	>(null)
+	/** Its permission and question screens, defined further down the same way. */
+	const turnAsksRef = useRef<{
+		readonly permission: (stillHere: () => boolean, signal: AbortSignal) => PermissionFn
+		readonly question: QuestionFn
+	} | null>(null)
+	/** The conversation moved on elsewhere: draw it as it is now, with nothing continued. */
+	const showConversationAsItIs = useCallback(
+		async (sessions: CliSessions, sessionId: SessionId, stillHere: () => boolean) => {
+			try {
+				const messages = await loadConversation(sessions, sessionId)
+				if (!stillHere() || abortRef.current) return
+				modelHistoryRef.current = messages
+				// `/copy` answers from what is on screen now.
+				const output = latestAssistantOutput(messages)
+				lastCompletedOutputRef.current = output ? { text: output, provenance: 'persisted' } : null
+				await printLiveRowsBeforeClear()
+				settleAllRef.current = false
+				resetTranscript()
+				setMessages(
+					projectConversation(messages, nextId, [], {
+						trail: trailFromRecords(journalOf(messages)),
+						cwd: ctxRef.current.cwd,
+						attachmentDir: attachmentDirOf(sessions, sessionId),
+						showTurnDuration: showTurnDurationRef.current,
+					}),
+				)
+				pushMessage(
+					'system',
+					'That reply is no longer the last one here, so nothing was continued. The conversation is shown as it is now.',
+				)
+				await offerUnfinishedReply(sessions, sessionId, journalOf(messages))
+			} catch (err) {
+				pushSystem('error', explainFailure(err, 'Couldn’t read this conversation again.'))
+			}
+		},
+		[
+			nextId,
+			offerUnfinishedReply,
+			printLiveRowsBeforeClear,
+			pushMessage,
+			pushSystem,
+			resetTranscript,
+		],
+	)
 	const resumeActiveTurn = useCallback(
 		async (resume?: {
 			/** Continuing a turn a tool paused for a person: what the tool asked for. */
@@ -10643,16 +10724,21 @@ function AppBody({
 					pushMessage('system', 'Nothing to continue here: this conversation has no reply yet.')
 				return false
 			}
+			// What was offered, or paused on screen, is the only reply that answer is about. Read
+			// before anything is waited for: a message sent meanwhile takes it off the screen.
+			const offered = resume?.park ?? handoffParkRef.current
 			// A tool server being changed is changed before the reply goes on, so it runs without what
 			// was turned off. The conversation and its pause are read again after the wait.
 			if (toolChangesRef.current > 0) {
 				const generation = conversationGenRef.current
-				const park = resume?.park ?? handoffParkRef.current
 				resumeWaitingRef.current += 1
 				try {
 					await new Promise<void>((resolve) => toolChangeWaitersRef.current.push(resolve))
 					if (generation !== conversationGenRef.current) return true
-					return await resumeActiveTurnRef.current({ ...resume, ...(park ? { park } : {}) })
+					return await resumeActiveTurnRef.current({
+						...resume,
+						...(offered ? { park: offered } : {}),
+					})
 				} finally {
 					resumeWaitingRef.current -= 1
 					setQueueSettleVersion((version) => version + 1)
@@ -10664,6 +10750,13 @@ function AppBody({
 			const generation = conversationGenRef.current
 			const stillHere = (): boolean => conversationGenRef.current === generation
 			const active = await activeConversationTurn(sessions, resumedSessionId).catch(() => undefined)
+			// With nothing active, only an offer made at opening can be older than the screen.
+			const stale = active ? offered?.turnId !== active.turnId : offered?.reopened === true
+			if (offered && stale && !abortRef.current) {
+				setHandoffPark(null)
+				await showConversationAsItIs(sessions, resumedSessionId, stillHere)
+				return true
+			}
 			if (!active) {
 				if (resume?.explain) pushMessage('system', 'Nothing to continue here: no reply is paused.')
 				return false
@@ -10693,9 +10786,38 @@ function AppBody({
 				}
 				return true
 			}
-			if (!stillHere()) return true
-			const park = resume?.park ?? handoffParkRef.current
-			const cutReply = park?.turnId === active.turnId && park.cutReply === true
+			// A reply whose process is gone, or one that was told something after its saved step,
+			// goes on in a new turn that reads the whole conversation (`unfinished-reply.ts`).
+			const cut = await import('./unfinished-reply.js')
+			const way = await cut.continuationOf(sessions, resumedSessionId, active)
+			// Reading takes a moment: a reply sent meanwhile has the screen.
+			if (!stillHere() || abortRef.current) return true
+			if (way.from === 'nowhere') {
+				pushMessage('system', way.why)
+				return true
+			}
+			// A bare `/resume` then opens the list, as with no reply to continue.
+			if (way.from === 'nothing-saved') {
+				if (resume?.explain) pushMessage('system', 'Nothing to continue here: send a message.')
+				return false
+			}
+			if (way.from === 'whole-conversation') {
+				setHandoffPark(null)
+				pausedTurnMayBeWaitingRef.current = false
+				if (!resume?.automatic) pushMessage('system', PAUSED_TURN_LINES.resuming)
+				replaceQueued([
+					{
+						kind: 'notice',
+						text: cut.CUT_REPLY_CONTINUATION,
+						generation,
+						continuesCutReply: active.turnId,
+					},
+					...roundQueueRef.current.items(),
+				])
+				advanceQueueContinuation()
+				return true
+			}
+			const cutReply = offered?.turnId === active.turnId && offered.cutReply === true
 			setHandoffPark(null)
 			pausedTurnMayBeWaitingRef.current = false
 			const ac = new AbortController()
@@ -10781,6 +10903,9 @@ function AppBody({
 								bypassAvailable: () => bypassAvailableRef.current,
 								// The skills the operator has on, as a new turn carries them.
 								extraSystem: composeSkillsPrompt(activeSkills) || undefined,
+								// The screens a new turn asks on: with none, the kernel approves by itself.
+								onPermission: turnAsksRef.current?.permission(stillHere, ac.signal),
+								onQuestion: turnAsksRef.current?.question,
 								...(resume?.handoffReason
 									? {
 											systemNote: handoffContinuationNote(
@@ -10847,6 +10972,8 @@ function AppBody({
 			state,
 			pushSystem,
 			takeToolServerSwitches,
+			replaceQueued,
+			showConversationAsItIs,
 		],
 	)
 
@@ -11022,7 +11149,8 @@ function AppBody({
 				pushMessage('system', 'Conversation history is unavailable in this folder.')
 				return
 			}
-			if (await resumeActiveTurn()) return
+			// Only a bare `/resume` continues the reply here: one that names something opens that.
+			if (!query?.trim() && !pr && (await resumeActiveTurn())) return
 			// The list is read from the session logs the first time anything asks for it;
 			// say so while a person waits, and take the line away when it is read.
 			const loadingId =
@@ -11954,6 +12082,7 @@ function AppBody({
 			)
 			const restoredWaiting = restoreWaitingMessages(conv.id)
 			if (restoredWaiting) pushMessage('system', restoredWaiting)
+			await offerUnfinishedReply(sessions, conv.id, journalOf(msgs), !!restoredWaiting)
 			if (discardedQueued > 0) {
 				pushMessage(
 					'system',
@@ -11988,6 +12117,7 @@ function AppBody({
 			hasUnsettledTurn,
 			hydrateSession,
 			detected,
+			offerUnfinishedReply,
 			appLifetime.signal,
 			resetSubagentActivity,
 			session,
@@ -14009,6 +14139,37 @@ function AppBody({
 	)
 
 	/**
+	 * The permission screen of one turn, new or continued. A background agent the turn launched
+	 * outlives it and keeps asking through this same callback, so a turn that has merely ended (or
+	 * been followed by another) still answers: only a stopped turn, another conversation or a
+	 * closing app refuse.
+	 */
+	const turnPermission = useCallback(
+		(stillHere: () => boolean, signal: AbortSignal) =>
+			async (req: PermissionRequest): Promise<PermissionDecision> => {
+				if (!stillHere() || signal.aborted || appLifetime.signal.aborted) {
+					return { kind: 'reject', feedback: 'Turn is no longer active.' }
+				}
+				const decision = await onPermission(req)
+				// An agent can ask after its turn has ended. Answering puts the screen
+				// in the working state for the resumed provider call, and no turn is
+				// left whose end would put the input back: with none running, hand the
+				// conversation back so the agent's finish can wake it.
+				if (
+					stillHere() &&
+					!appLifetime.signal.aborted &&
+					activeTurnTokenRef.current === null &&
+					!abortRef.current &&
+					!permissionResolveRef.current
+				) {
+					setState('idle')
+				}
+				return decision
+			},
+		[appLifetime.signal, onPermission],
+	)
+
+	/**
 	 * `ask_user_question`, on screen, as the question card: the model's options,
 	 * then "Other" when it allowed free text, and "Chat about this" for a single
 	 * choice. The tool's promise waits on the card's answer. One question
@@ -14065,6 +14226,7 @@ function AppBody({
 			}),
 		[closeLiveReply, announceApproval, setQuestionDialog, setJobSurface, resolveQuestion],
 	)
+	turnAsksRef.current = { permission: turnPermission, question: askQuestion }
 	useEffect(() => {
 		const start = session?.startApprovedProjectServer
 		if (!start || phase !== 'ready' || !stdout.isTTY || ctx.strictMcpConfig || ctx.palId) return
@@ -15457,6 +15619,32 @@ function AppBody({
 					return
 				}
 			}
+			// A cut reply is closed here, under the writer lease, and only the one that was offered.
+			let continued: { readonly results: Message[]; readonly limits?: TurnGuards } | undefined
+			if (prompt.kind === 'notice' && prompt.continuesCutReply) {
+				try {
+					const cut = await import('./unfinished-reply.js')
+					if (turnSessions && destination) {
+						continued = await cut.closeCutReply(turnSessions, destination, prompt.continuesCutReply)
+						if (!continued && admissionRef.current === admission)
+							await showConversationAsItIs(
+								turnSessions,
+								destination,
+								() => admissionRef.current === admission,
+							)
+					}
+				} catch (err) {
+					pushSystem('error', explainFailure(err, 'Couldn’t continue this reply.'))
+				}
+				if (!continued) {
+					if (admissionRef.current !== admission) return
+					admissionRef.current = null
+					// What waited behind this reply was not asked to go out without it.
+					if (roundQueueRef.current.items().length > 0) setQueuePause({ outcome: 'stopped' })
+					setState('idle')
+					return
+				}
+			}
 			// Interrupted, or the conversation changed, while this prompt waited at
 			// the boundary. Whoever took the slot back already freed it and said
 			// so, and a turn of the new conversation may hold it now; this prompt
@@ -15475,7 +15663,9 @@ function AppBody({
 			let noticeKind: RuntimeContextMessageKind = 'task-completion'
 			// Which background jobs a wake turn's message speaks for, recorded beside its text.
 			let noticeOrigins: RuntimeContextOrigin[] = []
-			if (prompt.kind === 'notice') {
+			if (prompt.kind === 'notice' && prompt.continuesCutReply) {
+				noticeKind = 'reminder'
+			} else if (prompt.kind === 'notice') {
 				const { ended, jobLines, workflowIds } = wakeLedgerRef.current.takeForWake(session)
 				markOrphanNoticesDelivered(workflowIds)
 				if (jobLines.length > 0) wakeBudgetRef.current.recordWake()
@@ -15618,6 +15808,8 @@ function AppBody({
 			)
 			const priorForSdk: Message[] = [
 				...historyBeforeTurn,
+				// What the cut reply's calls answered before it could write their messages.
+				...(continued?.results ?? []),
 				...shellMessages,
 				userMessage,
 				...(fileMessage ? [fileMessage] : []),
@@ -16042,35 +16234,13 @@ function AppBody({
 			const turnReasoningEffort = reasoningEffortRef.current
 			const turnHypermode = hypermodeRef.current
 			const turnFast = fastModeRef.current
-			const turnLimits = resolveTurnGuards(ctxRef.current.limits, turnLimitsOverrideRef.current)
+			// A continued reply keeps what is left of its own limits.
+			const turnLimits =
+				continued?.limits ?? resolveTurnGuards(ctxRef.current.limits, turnLimitsOverrideRef.current)
 			// Always carry the guarded callback. `auto` and `strict` decide before
 			// calling it in makeResumeHandler; retaining it is what lets a session
 			// launched with --dangerously-skip-permissions later return to prompt mode truthfully.
-			//
-			// A background agent this turn launched outlives it and keeps asking
-			// through this same callback, so a turn that has merely ended (or been
-			// followed by another) still answers: only a stopped turn, another
-			// conversation or a closing app refuse.
-			const askPermission = async (req: PermissionRequest): Promise<PermissionDecision> => {
-				if (!stillHere() || ac.signal.aborted || appLifetime.signal.aborted) {
-					return { kind: 'reject', feedback: 'Turn is no longer active.' }
-				}
-				const decision = await onPermission(req)
-				// An agent can ask after its turn has ended. Answering puts the screen
-				// in the working state for the resumed provider call, and no turn is
-				// left whose end would put the input back: with none running, hand the
-				// conversation back so the agent's finish can wake it.
-				if (
-					stillHere() &&
-					!appLifetime.signal.aborted &&
-					activeTurnTokenRef.current === null &&
-					!abortRef.current &&
-					!permissionResolveRef.current
-				) {
-					setState('idle')
-				}
-				return decision
-			}
+			const askPermission = turnPermission(stillHere, ac.signal)
 			// A goal round is a turn of a durable conversation: its round is recorded
 			// on the turn (`origin.kind: 'goal-round'`), and a conversation that is
 			// not in a log has nowhere to record it.
@@ -16117,7 +16287,8 @@ function AppBody({
 					// message closes it and runs on the model chosen now, whichever
 					// model began it. A pause that waits for a decision or a handoff
 					// is left alone and still refuses the message.
-					await closeStoppedReply()
+					// A continued reply's turn is already closed, and no other one is to be.
+					if (!continued) await closeStoppedReply()
 					if (prompt.kind === 'human' && destination) {
 						recapTurnRef.current = { sessionId: destination, turnId }
 						// The name comes from what the person typed; a paste only names the
@@ -16159,7 +16330,8 @@ function AppBody({
 							})(),
 							// The TUI never resumes a turn whose process is gone; the next
 							// prompt closes it. A paused turn is never closed this way.
-							abandonInterrupted: true,
+							// A continuation closed the one it goes on from, and closes no other.
+							abandonInterrupted: !continued,
 							// A redrawing screen can take back a reply a dropped connection cut short.
 							restartableOutput: true,
 							permissionMode: turnPermissionMode,
@@ -18125,6 +18297,7 @@ function AppBody({
 						handoffReason: parkedForPerson.reason,
 						operatorNote: answer,
 						explain: true,
+						park: parkedForPerson,
 					})
 					return
 				}
@@ -23643,7 +23816,10 @@ function AppBody({
 				state === 'idle' &&
 				!abortRef.current &&
 				// The Esc that leaves vim's INSERT or VISUAL mode is the message box's, not the turn's.
-				((key.return && !composerHasDraft) || (key.escape && !vimOwnsEscapeRef.current))
+				((key.return && !composerHasDraft) ||
+					(key.escape &&
+						!vimOwnsEscapeRef.current &&
+						!(composerHasDraft && handoffParkRef.current.reopened)))
 			) {
 				const parked = handoffParkRef.current
 				setHandoffPark(null)
@@ -23659,7 +23835,8 @@ function AppBody({
 					autoResumeAttemptRef.current = 0
 					selfMendingPauseRowRef.current.forget()
 					void resumeActiveTurn({ handoffReason: parked.reason, explain: true, park: parked })
-				} else void abandonActiveTurn('The operator stopped the turn a tool paused for them.')
+				} else if (!parked.reopened)
+					void abandonActiveTurn('The operator stopped the turn a tool paused for them.')
 				return
 			}
 			// No park is on screen but the conversation's turn is paused (the park
@@ -23988,7 +24165,9 @@ function AppBody({
 											? CONTINUE_WITH_ANOTHER_ACCOUNT
 											: handoffPark.autoResume
 												? `trying again in ${formatSpan(Math.max(0, handoffPark.autoResume.at - Date.now()))} · enter try now · esc stop`
-												: 'enter continue · or type a message · esc stop'
+												: handoffPark.reopened
+													? 'enter continue · or type a message · esc dismiss'
+													: 'enter continue · or type a message · esc stop'
 										: goalStatus && phase === 'ready' && state === 'idle'
 											? undefined
 											: hintForPhase(phase, state, composerHasDraft, startStage, startupWaiting)

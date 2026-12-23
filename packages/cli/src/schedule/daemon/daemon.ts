@@ -1543,7 +1543,33 @@ export class ScheduleDaemon {
 		}
 		const active = facts.activeTurn
 		if (active && active.turnId === run.turnId) {
-			if (!active.paused) return state // someone resumed it; wait for it to settle
+			if (!active.paused) {
+				// Someone continued it: theirs while their writer is there. Gone, nobody ends it.
+				if (await sessionLeaseLive(ref, now)) return state
+				await this.#ensureOwner()
+				try {
+					await abandonParkedTurn(
+						ref,
+						active.turnId,
+						'Scheduled run: the program that continued it stopped',
+					)
+				} catch {
+					// Taken or settled meanwhile: the next look says which.
+					return state
+				}
+				await this.#ensureOwner()
+				return this.#finalize(
+					job,
+					run,
+					{
+						...this.#emptyResult(job, run),
+						status: 'interrupted',
+						exitCode: 1,
+						reason: RUN_STOPPED_WORKING,
+					},
+					now,
+				)
+			}
 			return this.#settleWait(job, state, run, ref, lastActivity(facts.records), now)
 		}
 		if (active) return state

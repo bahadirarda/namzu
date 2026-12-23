@@ -86,6 +86,11 @@ export type QueuedPrompt<Trigger extends string = string> =
 			readonly kind: 'notice'
 			readonly text: string
 			readonly generation: number
+			/**
+			 * The cut turn this goes on from, in a new one: `text` is sent as it is, for the
+			 * model alone, and what waits to be told of ended work waits for its own turn.
+			 */
+			readonly continuesCutReply?: string
 	  }
 	| {
 			readonly kind: 'goal'
@@ -183,6 +188,11 @@ export interface HandoffPark<Trigger extends string = string> {
 	readonly autoResume?: { readonly attempt: number; readonly at: number }
 	/** Part of the cut reply is on screen: continuing writes it again, and says so first. */
 	readonly cutReply?: true
+	/**
+	 * Offered when the conversation was opened, for a reply that did not finish: Esc only takes
+	 * the offer away and leaves the reply as it was.
+	 */
+	readonly reopened?: true
 }
 
 export interface QueuePause {

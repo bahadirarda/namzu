@@ -3,12 +3,18 @@ import { join } from 'node:path'
 import type { SessionLeaseDocument } from '../../types/session/records.js'
 import { RENAME_BUDGET_MS } from '../../utils/resilient-rename.js'
 import { durableReplaceFile } from './spill.js'
+import { holderProcessIsGone } from './turn-holder.js'
 
 /**
  * The writer lease of one session: who may append, under which fence, until
  * when.
  *
  * ## The fence
+ *
+ * A lease is live until it expires, is released, or, for a turn's holder written
+ * in this place, its process no longer exists (a process that was killed gave
+ * nothing back). Whoever takes it then mints a higher fence, so a writer that
+ * was wrongly judged gone is still refused at its next append.
  *
  * A fence is a number that only grows. Every new holding of a session mints a
  * fence above every earlier one, and every record carries the fence of the
@@ -119,9 +125,21 @@ export interface SessionLeaseStore {
 	fence(): Promise<number>
 }
 
-/** Whether `lease` is live at `now`: not expired, and not a release tombstone. */
-export function isLeaseLive(lease: SessionLease | null, now: number): boolean {
-	return lease !== null && lease.holder !== '' && now < lease.expiresAt
+/**
+ * Whether `lease` is live at `now`: not expired, not a release tombstone, and not left by a
+ * process of this place that no longer exists. `processExists` replaces the process probe.
+ */
+export function isLeaseLive(
+	lease: Pick<SessionLease, 'holder' | 'expiresAt'> | null,
+	now: number,
+	processExists?: (pid: number) => boolean,
+): boolean {
+	return (
+		lease !== null &&
+		lease.holder !== '' &&
+		now < lease.expiresAt &&
+		!holderProcessIsGone(lease.holder, processExists)
+	)
 }
 
 type ClaimDecision =
