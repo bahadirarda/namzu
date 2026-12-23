@@ -326,16 +326,20 @@ export function createLimitsRefresher<T>(options: {
 	request: () => Promise<T>
 	now: () => number
 	minMs?: number
-}): { refresh(): Promise<T> | undefined } {
+}): { refresh(): Promise<T> | undefined; latest(): Promise<T> | undefined } {
 	const minimum = options.minMs ?? LIMITS_REFRESH_MS
 	let last: number | undefined
+	let asked: Promise<T> | undefined
 	return {
 		refresh() {
 			const now = options.now()
 			if (last !== undefined && now - last < minimum) return undefined
 			last = now
-			return options.request()
+			asked = options.request()
+			return asked
 		},
+		/** The last request made, still in flight or answered. */
+		latest: () => asked,
 	}
 }
 

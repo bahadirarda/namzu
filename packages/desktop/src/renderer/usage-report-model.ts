@@ -62,14 +62,15 @@ export function metricCell(figures: UsageFigures, metric: UsageMetric): string {
 	return metric === 'cost' ? costCell(figures) : formatTokens(figures.tokens)
 }
 
-/** The share of the known total a row holds, as a percent; null when nothing is known to share. */
+/** The host can limit a list of groups. Use the report total even when only some rows are visible. */
 export function shareOf(
 	figures: UsageFigures,
-	all: readonly UsageFigures[],
+	all: readonly UsageFigures[] | number,
 	metric: UsageMetric,
 ): number | null {
 	if (metric === 'cost' && figures.costUsd === null) return null
-	const total = all.reduce((sum, row) => sum + measure(row, metric), 0)
+	const total =
+		typeof all === 'number' ? all : all.reduce((sum, row) => sum + measure(row, metric), 0)
 	if (total <= 0) return null
 	return (measure(figures, metric) / total) * 100
 }
@@ -92,7 +93,7 @@ export function periodSentence(days: number): string {
 
 // --- the chart -------------------------------------------------------------------------------
 
-/** How many provider colours the chart carries before the rest share one. */
+/** How many providers to name separately in the detail for a day. */
 export const PROVIDER_SLOTS = 5
 
 export interface ChartSegment {
@@ -100,6 +101,7 @@ export interface ChartSegment {
 	/** 1 to PROVIDER_SLOTS, or PROVIDER_SLOTS + 1 for every provider beyond them. */
 	slot: number
 	value: number
+	partial: boolean
 }
 
 export interface ChartBar {
@@ -144,6 +146,13 @@ function shortDay(day: string): string {
 	return `${MONTHS[m - 1]} ${d}`
 }
 
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+/** A day in the breakdown, said as the chart says it; a day of an earlier year carries its year. */
+export function dayLabel(day: string, to: string): string {
+	return `${shortDay(day)}${day.slice(0, 4) === to.slice(0, 4) ? '' : ` '${day.slice(2, 4)}`}`
+}
+
 function monthKey(day: string): string {
 	return day.slice(0, 7)
 }
@@ -158,10 +167,12 @@ export function niceTicks(max: number): { top: number; ticks: number[] } {
 	const rough = max / 3
 	const power = 10 ** Math.floor(Math.log10(rough))
 	const step = [1, 2, 5, 10].map((m) => m * power).find((s) => s >= rough) ?? 10 * power
-	const top = Math.ceil(max / step) * step
-	const ticks: number[] = []
-	for (let v = top; v >= 0; v -= step) ticks.push(Number(v.toPrecision(12)))
-	if (ticks[ticks.length - 1] !== 0) ticks.push(0)
+	// Multiples of the step avoid a second near-zero tick after repeated subtraction.
+	const intervals = Math.ceil(max / step)
+	const top = intervals * step
+	const ticks = Array.from({ length: intervals + 1 }, (_, i) =>
+		Number(((intervals - i) * step).toPrecision(12)),
+	)
 	return { top, ticks }
 }
 
@@ -174,7 +185,7 @@ export function chartModel(report: UsageReport, metric: UsageMetric): ChartModel
 	const byDate = new Map<string, UsageDay>(report.days.map((d) => [d.date, d]))
 	const first = dayNumber(report.window.from)
 	const last = dayNumber(report.window.to)
-	// Which providers hold the most, so the colours are given to the ones a person is looking for.
+	// Keep the provider order stable when moving between dates.
 	const weight = new Map<string | null, number>()
 	for (const day of report.days)
 		for (const p of day.providers)
@@ -228,13 +239,15 @@ export function chartModel(report: UsageReport, metric: UsageMetric): ChartModel
 					provider: slot > PROVIDER_SLOTS ? null : p.provider,
 					slot,
 					value: 0,
+					partial: false,
 				}
 				segment.value += measure(p, metric)
+				if (metric === 'cost' && p.unpricedTokens > 0) segment.partial = true
 				slots.set(slot, segment)
 			}
 		}
 		const segments = [...slots.values()].filter((s) => s.value > 0).sort((a, b) => a.slot - b.slot)
-		const total = segments.reduce((sum, s) => sum + s.value, 0)
+		const total = measure(figures, metric)
 		const start = key.length === 7 ? `${key}-01` : key
 		// A year-long window holds the same month twice (Dec, then Dec a year on), so the older one carries its year.
 		const label =
@@ -265,7 +278,36 @@ export function chartModel(report: UsageReport, metric: UsageMetric): ChartModel
 	}))
 	if (order.length > PROVIDER_SLOTS)
 		named.push({ provider: null, slot: PROVIDER_SLOTS + 1, name: 'Other' })
-	return { bars, max: top, ticks, legend: named, bucket }
+	return {
+		bars,
+		max: top,
+		ticks: metric === 'tokens' ? ticks.filter(Number.isInteger) : ticks,
+		legend: named,
+		bucket,
+	}
+}
+
+/**
+ * What to write under each bar, in bar order. Months and a week of days are all named; a longer run
+ * of days or weeks gets about five evenly spaced dates.
+ */
+export function axisLabels(bars: ChartBar[], bucket: ChartModel['bucket']): (string | undefined)[] {
+	const every = bucket === 'month' || bars.length <= 7
+	const marks = new Set(
+		Array.from({ length: 5 }, (_, i) => Math.round((i * (bars.length - 1)) / 4)),
+	)
+	return bars.map((bar, index) => {
+		if (!every) return marks.has(index) ? bar.label : undefined
+		return bucket === 'day' ? WEEKDAYS[new Date(bar.date).getUTCDay()] : bar.label
+	})
+}
+
+/** A single reading, an empty series or a flat line adds nothing to the total. */
+export function chartPeak(bars: ChartBar[]): ChartBar | undefined {
+	const active = bars.filter((bar) => bar.figures.tokens > 0)
+	if (active.length < 2) return undefined
+	const peak = active.reduce((best, bar) => (bar.total > best.total ? bar : best))
+	return peak.total > 0 && bars.some((bar) => bar.total !== peak.total) ? peak : undefined
 }
 
 /** An axis label; when any line carries cents every line does, so the column reads evenly. */

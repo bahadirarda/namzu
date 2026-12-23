@@ -20,8 +20,11 @@ export interface UsageLimitsControl {
 	currentProvider?: string | undefined
 	budgets: Readonly<Record<string, number>>
 	onBudget: (provider: string, usd: number | undefined) => void
-	/** Called when the popover opens; the host asks a vendor at most once a minute. */
-	onOpen: () => void
+	/**
+	 * Called when the popover or Settings, Usage opens; the host asks a vendor at most once a minute.
+	 * Settings waits for what it returns before saying there is nothing to show.
+	 */
+	onOpen: () => unknown
 	/** Settings, Usage: asks every account again now; resolves when the answer is in. */
 	onRefresh?: () => Promise<void>
 	/** Settings, Usage: opens where a sign-in is made again; absent when it cannot. */
