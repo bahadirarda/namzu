@@ -87,10 +87,10 @@ export type QueuedPrompt<Trigger extends string = string> =
 			readonly text: string
 			readonly generation: number
 			/**
-			 * Continue a reply whose process is gone: `text` is sent as it is, for the model
-			 * alone, and what waits to be told of ended work waits for its own turn.
+			 * The cut turn this goes on from, in a new one: `text` is sent as it is, for the
+			 * model alone, and what waits to be told of ended work waits for its own turn.
 			 */
-			readonly continuesCutReply?: true
+			readonly continuesCutReply?: string
 	  }
 	| {
 			readonly kind: 'goal'

@@ -11,12 +11,19 @@
  */
 
 import {
+	DiskSessionLog,
+	type Message,
 	type SessionId,
 	type SessionRecord,
+	type TurnId,
+	abandonTurn,
+	createToolMessage,
 	isLeaseLive,
 	parseTurnHolder,
 	readSessionLease,
+	turnHolder,
 } from '@namzu/sdk'
+import { type TurnGuards, resolveTurnGuards } from '../config/turn-guards.js'
 import { conversationFactsOf } from '../integrations/sessions/conversation-facts.js'
 import { type CliSessions, readConversationRecords } from '../integrations/sessions/store.js'
 import { activeRunOf } from '../schedule/park.js'
@@ -27,6 +34,10 @@ const UNFINISHED_REPLY_LINE =
 	'The last reply did not finish. Press Enter, or type /resume, to go on from where it stopped.'
 const UNSAVED_REPLY_LINE =
 	'The last reply did not finish, and nothing of it was saved. Send a message to go on.'
+const SCHEDULED_REPLY_LINE =
+	'This reply belongs to a scheduled run, so it is left to its task. /schedule shows it.'
+const SPENT_REPLY_LINE =
+	'The last reply had used up its limits, so it was not continued. Send a message to start a new one.'
 /** With something in the box, Enter is the box's: say what each way does. */
 const lineBesideDraft = (): string =>
 	`The last reply did not finish. Sending what is in the box starts a new reply. To go on with the last one first, set the box aside with ${primaryKeyLabel('chat:stash')}, then press Enter.`
@@ -81,13 +92,184 @@ export async function unfinishedReply(
 	}
 }
 
-/** The sentence that says another window has this conversation now, or `undefined` when none has. */
-export async function heldElsewhere(
+/**
+ * How the active turn goes on when the person asks for it: from its saved step, as a pause does; in
+ * a new reply that reads the whole conversation; or not from here, with why.
+ */
+export type Continuation =
+	| { readonly from: 'saved-step' | 'whole-conversation' | 'nothing-saved' }
+	| { readonly from: 'nowhere'; readonly why: string }
+
+export async function continuationOf(
 	sessions: CliSessions,
 	sessionId: SessionId,
-): Promise<string | undefined> {
+	turn: { readonly turnId: string; readonly paused: boolean },
+): Promise<Continuation> {
+	const records = (await readConversationRecords(sessions, sessionId, 'tolerant'))?.records ?? []
+	// A pause goes on from its saved step, unless what was said to the reply came after that step:
+	// going on from there would take it out of the conversation.
+	if (turn.paused && !saidSinceSavedStep(sessionId, records, turn.turnId))
+		return { from: 'saved-step' }
 	const minutes = minutesUntilFree(await leaseOf(sessions, sessionId), Date.now())
-	return minutes === undefined ? undefined : conversationInUseSentence(minutes)
+	if (minutes !== undefined) return { from: 'nowhere', why: conversationInUseSentence(minutes) }
+	if (activeRunOf(sessions.root, sessionId))
+		return turn.paused ? { from: 'saved-step' } : { from: 'nowhere', why: SCHEDULED_REPLY_LINE }
+	if (!records.some((record) => record.type === 'message' && record.turnId === turn.turnId))
+		return { from: 'nothing-saved' }
+	if (limitsLeft(records, turn.turnId) === 'spent')
+		return { from: 'nowhere', why: SPENT_REPLY_LINE }
+	return { from: 'whole-conversation' }
+}
+
+/**
+ * Close the cut turn that is about to be continued, holding the writer lease, and only if it is
+ * still the conversation's active turn. Returns what the new reply starts with: the results its
+ * calls recorded that no message holds yet, and what is left of its limits. `undefined` when
+ * something else has happened to the conversation meanwhile: nothing is written then.
+ */
+export async function closeCutReply(
+	sessions: CliSessions,
+	sessionId: SessionId,
+	turnId: string,
+): Promise<{ readonly results: Message[]; readonly limits?: TurnGuards } | undefined> {
+	const log = DiskSessionLog.at(sessions.paths, { sessionId })
+	const lease = await log.claim({ holder: turnHolder(sessionId), ttlMs: 30_000 })
+	if (!lease) return undefined
+	try {
+		const read = await readConversationRecords(sessions, sessionId, 'tolerant')
+		if (read?.activeTurn?.turnId !== turnId) return undefined
+		const limits = limitsLeft(read.records, turnId)
+		if (limits === 'spent') return undefined
+		await abandonTurn(
+			sessionId,
+			turnId as TurnId,
+			'This reply was cut off; it goes on in a new one.',
+			{ log, lease },
+		)
+		return { results: recordedResults(read.records, turnId), ...(limits ? { limits } : {}) }
+	} finally {
+		await log.release(lease).catch(() => undefined)
+	}
+}
+
+/** Whether a message to the model was recorded after the step a provider pause would resume from. */
+function saidSinceSavedStep(
+	sessionId: SessionId,
+	records: readonly SessionRecord[],
+	turnId: string,
+): boolean {
+	const facts = conversationFactsOf(sessionId, records)
+	const pause = facts?.latestPause(turnId)
+	if (!pause?.providerError || pause.handoff || facts?.pendingDecisions(turnId).size) return false
+	const saved = records.findIndex(
+		(record) => record.type === 'checkpoint_written' && record.checkpointId === pause.checkpointId,
+	)
+	return (
+		saved >= 0 &&
+		records.slice(saved + 1).some((record) => {
+			if (record.type !== 'message' || record.turnId !== turnId || record.role !== 'user')
+				return false
+			const { source } = record.content as Extract<Message, { role: 'user' }>
+			// The runtime's own reminders are written again by the run that goes on.
+			return source?.type !== 'runtime-context' || source.kind !== 'reminder'
+		})
+	)
+}
+
+/**
+ * Results the last batch of calls recorded before the process ended, for which no message was
+ * written yet: a batch's messages are written together, once all of its calls are done.
+ */
+function recordedResults(records: readonly SessionRecord[], turnId: string): Message[] {
+	const open = new Map<string, { name: string; result?: { text: string; isError: boolean } }>()
+	for (const record of records) {
+		if (!('turnId' in record) || record.turnId !== turnId) continue
+		if (record.type === 'message') {
+			const content = record.content as Message
+			if (content.role === 'tool') open.delete(content.toolCallId)
+			if (content.role !== 'assistant' || !content.toolCalls?.length) continue
+			open.clear()
+			for (const call of content.toolCalls) open.set(call.id, { name: call.function.name })
+			continue
+		}
+		const event = record as SessionRecord & {
+			toolUseId?: string
+			toolName?: string
+			result?: unknown
+			isError?: unknown
+		}
+		const call = event.toolUseId ? open.get(event.toolUseId) : undefined
+		if (!call || call.name !== event.toolName) continue
+		// A later start makes an earlier result old.
+		if (record.type === 'tool_executing') call.result = undefined
+		else if (record.type === 'tool_completed' && typeof event.result === 'string')
+			call.result = { text: event.result, isError: event.isError === true }
+	}
+	return [...open].flatMap(([id, { result }]) =>
+		result ? [createToolMessage(result.text, id, result.isError)] : [],
+	)
+}
+
+/**
+ * What is left of the limits a cut reply started with: what it used stays used, and only a new
+ * message gets a whole allowance. A limit of 0 is no limit.
+ */
+function limitsLeft(
+	records: readonly SessionRecord[],
+	turnId: string,
+): TurnGuards | 'spent' | undefined {
+	let stored: TurnGuards | undefined
+	let calls = 0
+	let tokens = 0
+	let cost = 0
+	// Time counts while a process ran the turn, not while it was paused or closed.
+	let ran = 0
+	let from: number | undefined
+	let last = 0
+	for (const record of records) {
+		if (!('turnId' in record) || record.turnId !== turnId) continue
+		const at = Date.parse(record.ts)
+		if (record.type === 'turn_started' || record.type === 'turn_resuming') {
+			if (from !== undefined) ran += last - from
+			from = at
+		}
+		last = at
+		if (record.type === 'turn_started') {
+			const { tokenBudget, maxIterations, timeoutMs, costLimitUsd } = record.config
+			stored = resolveTurnGuards({ tokenBudget, maxIterations, timeoutMs, costLimitUsd })
+		}
+		if (record.type === 'message' && record.role === 'assistant') calls += 1
+		if (record.type === 'token_usage_updated') {
+			const {
+				budget,
+				usage,
+				cost: spent,
+			} = record as unknown as {
+				budget?: { treeTokens: number; treeCost?: { totalCost: number } }
+				usage: { totalTokens: number }
+				cost: { totalCost: number }
+			}
+			tokens = budget?.treeTokens ?? usage.totalTokens
+			cost = budget?.treeCost?.totalCost ?? spent.totalCost
+		}
+	}
+	if (!stored) return undefined
+	ran += from === undefined ? 0 : last - from
+	const { tokenBudget, maxIterations, timeoutMs, costLimitUsd } = stored
+	if (
+		(tokenBudget > 0 && tokens >= tokenBudget) ||
+		(maxIterations > 0 && calls >= maxIterations) ||
+		(timeoutMs > 0 && ran >= timeoutMs) ||
+		(costLimitUsd !== undefined && cost >= costLimitUsd)
+	)
+		return 'spent'
+	return {
+		...stored,
+		tokenBudget: tokenBudget && tokenBudget - tokens,
+		maxIterations: maxIterations && maxIterations - calls,
+		timeoutMs: timeoutMs && timeoutMs - ran,
+		...(costLimitUsd !== undefined ? { costLimitUsd: costLimitUsd - cost } : {}),
+	}
 }
 
 function leaseOf(sessions: CliSessions, sessionId: SessionId) {

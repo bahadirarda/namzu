@@ -4902,18 +4902,29 @@ function AppBody({
 		attachments: readonly MessageAttachment[]
 		triggers: readonly string[]
 	} | null>(null)
-	const boxContentRef = useRef<{ text: string; attachments: readonly MessageAttachment[] }>({
+	const boxContentRef = useRef<{
+		text: string
+		attachments: readonly MessageAttachment[]
+		aside?: { readonly text: string; readonly attachments?: readonly MessageAttachment[] }
+	}>({
 		text: '',
 		attachments: [],
 	})
 	const currentHeld = useCallback((): HeldInput | undefined => {
 		const held = heldInputRef.current
 		if (!held) return undefined
-		const box = held.phase === 'live' ? boxContentRef.current : held
-		return { text: box.text, attachments: box.attachments, triggers: held.triggers }
+		if (held.phase !== 'live')
+			return { text: held.text, attachments: held.attachments, triggers: held.triggers }
+		// A draft set aside with Ctrl+S is still the person's to send: it is kept with the box.
+		const { aside, text, attachments } = boxContentRef.current
+		return {
+			text: [aside?.text, text].filter(Boolean).join('\n'),
+			attachments: [...(aside?.attachments ?? []), ...attachments],
+			triggers: held.triggers,
+		}
 	}, [])
 	const onDraftContent = useCallback(
-		(content: { text: string; attachments: readonly MessageAttachment[] }) => {
+		(content: typeof boxContentRef.current) => {
 			boxContentRef.current = content
 			const held = heldInputRef.current
 			if (!held) return
@@ -4921,7 +4932,7 @@ function AppBody({
 			if (held.phase === 'pending') {
 				if (empty) return
 				held.phase = 'live'
-			} else if (empty) {
+			} else if (empty && !content.aside) {
 				heldInputRef.current = null
 			}
 			pendingInputStoreRef.current.sync(pendingInputFile(), waitingMessages(), currentHeld())
@@ -10654,6 +10665,45 @@ function AppBody({
 		readonly permission: (stillHere: () => boolean, signal: AbortSignal) => PermissionFn
 		readonly question: QuestionFn
 	} | null>(null)
+	/** The conversation moved on elsewhere: draw it as it is now, with nothing continued. */
+	const showConversationAsItIs = useCallback(
+		async (sessions: CliSessions, sessionId: SessionId, stillHere: () => boolean) => {
+			try {
+				const messages = await loadConversation(sessions, sessionId)
+				if (!stillHere() || abortRef.current) return
+				modelHistoryRef.current = messages
+				// `/copy` answers from what is on screen now.
+				const output = latestAssistantOutput(messages)
+				lastCompletedOutputRef.current = output ? { text: output, provenance: 'persisted' } : null
+				await printLiveRowsBeforeClear()
+				settleAllRef.current = false
+				resetTranscript()
+				setMessages(
+					projectConversation(messages, nextId, [], {
+						trail: trailFromRecords(journalOf(messages)),
+						cwd: ctxRef.current.cwd,
+						attachmentDir: attachmentDirOf(sessions, sessionId),
+						showTurnDuration: showTurnDurationRef.current,
+					}),
+				)
+				pushMessage(
+					'system',
+					'That reply is no longer the last one here, so nothing was continued. The conversation is shown as it is now.',
+				)
+				await offerUnfinishedReply(sessions, sessionId, journalOf(messages))
+			} catch (err) {
+				pushSystem('error', explainFailure(err, 'Couldn’t read this conversation again.'))
+			}
+		},
+		[
+			nextId,
+			offerUnfinishedReply,
+			printLiveRowsBeforeClear,
+			pushMessage,
+			pushSystem,
+			resetTranscript,
+		],
+	)
 	const resumeActiveTurn = useCallback(
 		async (resume?: {
 			/** Continuing a turn a tool paused for a person: what the tool asked for. */
@@ -10674,16 +10724,21 @@ function AppBody({
 					pushMessage('system', 'Nothing to continue here: this conversation has no reply yet.')
 				return false
 			}
+			// What was offered, or paused on screen, is the only reply that answer is about. Read
+			// before anything is waited for: a message sent meanwhile takes it off the screen.
+			const offered = resume?.park ?? handoffParkRef.current
 			// A tool server being changed is changed before the reply goes on, so it runs without what
 			// was turned off. The conversation and its pause are read again after the wait.
 			if (toolChangesRef.current > 0) {
 				const generation = conversationGenRef.current
-				const park = resume?.park ?? handoffParkRef.current
 				resumeWaitingRef.current += 1
 				try {
 					await new Promise<void>((resolve) => toolChangeWaitersRef.current.push(resolve))
 					if (generation !== conversationGenRef.current) return true
-					return await resumeActiveTurnRef.current({ ...resume, ...(park ? { park } : {}) })
+					return await resumeActiveTurnRef.current({
+						...resume,
+						...(offered ? { park: offered } : {}),
+					})
 				} finally {
 					resumeWaitingRef.current -= 1
 					setQueueSettleVersion((version) => version + 1)
@@ -10695,35 +10750,11 @@ function AppBody({
 			const generation = conversationGenRef.current
 			const stillHere = (): boolean => conversationGenRef.current === generation
 			const active = await activeConversationTurn(sessions, resumedSessionId).catch(() => undefined)
-			// What was offered, or paused on screen, is the only reply that answer is about.
-			const offered = resume?.park ?? handoffParkRef.current
 			// With nothing active, only an offer made at opening can be older than the screen.
 			const stale = active ? offered?.turnId !== active.turnId : offered?.reopened === true
 			if (offered && stale && !abortRef.current) {
 				setHandoffPark(null)
-				try {
-					const messages = await loadConversation(sessions, resumedSessionId)
-					if (!stillHere() || abortRef.current) return true
-					modelHistoryRef.current = messages
-					await printLiveRowsBeforeClear()
-					settleAllRef.current = false
-					resetTranscript()
-					setMessages(
-						projectConversation(messages, nextId, [], {
-							trail: trailFromRecords(journalOf(messages)),
-							cwd: ctxRef.current.cwd,
-							attachmentDir: attachmentDirOf(sessions, resumedSessionId),
-							showTurnDuration: showTurnDurationRef.current,
-						}),
-					)
-					pushMessage(
-						'system',
-						'That reply is no longer the last one here, so nothing was continued. The conversation is shown as it is now.',
-					)
-					await offerUnfinishedReply(sessions, resumedSessionId, journalOf(messages))
-				} catch (err) {
-					pushSystem('error', explainFailure(err, 'Couldn’t read this conversation again.'))
-				}
+				await showConversationAsItIs(sessions, resumedSessionId, stillHere)
 				return true
 			}
 			if (!active) {
@@ -10755,24 +10786,35 @@ function AppBody({
 				}
 				return true
 			}
-			// A reply whose process is gone goes on in a new turn that reads the whole conversation
-			// (`unfinished-reply.ts` says why); that turn closes this one, as a typed message would.
-			if (!active.paused) {
-				const cut = await import('./unfinished-reply.js')
-				const held = await cut.heldElsewhere(sessions, resumedSessionId)
-				// Reading takes a moment: a reply sent meanwhile has the screen.
-				if (!stillHere() || abortRef.current) return true
-				if (held) {
-					pushMessage('system', held)
-					return true
-				}
+			// A reply whose process is gone, or one that was told something after its saved step,
+			// goes on in a new turn that reads the whole conversation (`unfinished-reply.ts`).
+			const cut = await import('./unfinished-reply.js')
+			const way = await cut.continuationOf(sessions, resumedSessionId, active)
+			// Reading takes a moment: a reply sent meanwhile has the screen.
+			if (!stillHere() || abortRef.current) return true
+			if (way.from === 'nowhere') {
+				pushMessage('system', way.why)
+				return true
+			}
+			// A bare `/resume` then opens the list, as with no reply to continue.
+			if (way.from === 'nothing-saved') {
+				if (resume?.explain) pushMessage('system', 'Nothing to continue here: send a message.')
+				return false
+			}
+			if (way.from === 'whole-conversation') {
 				setHandoffPark(null)
 				pausedTurnMayBeWaitingRef.current = false
-				pushMessage('system', PAUSED_TURN_LINES.resuming)
+				if (!resume?.automatic) pushMessage('system', PAUSED_TURN_LINES.resuming)
 				replaceQueued([
-					{ kind: 'notice', text: cut.CUT_REPLY_CONTINUATION, generation, continuesCutReply: true },
+					{
+						kind: 'notice',
+						text: cut.CUT_REPLY_CONTINUATION,
+						generation,
+						continuesCutReply: active.turnId,
+					},
 					...roundQueueRef.current.items(),
 				])
+				advanceQueueContinuation()
 				return true
 			}
 			const cutReply = offered?.turnId === active.turnId && offered.cutReply === true
@@ -10930,11 +10972,8 @@ function AppBody({
 			state,
 			pushSystem,
 			takeToolServerSwitches,
-			nextId,
-			offerUnfinishedReply,
-			printLiveRowsBeforeClear,
 			replaceQueued,
-			resetTranscript,
+			showConversationAsItIs,
 		],
 	)
 
@@ -15580,6 +15619,32 @@ function AppBody({
 					return
 				}
 			}
+			// A cut reply is closed here, under the writer lease, and only the one that was offered.
+			let continued: { readonly results: Message[]; readonly limits?: TurnGuards } | undefined
+			if (prompt.kind === 'notice' && prompt.continuesCutReply) {
+				try {
+					const cut = await import('./unfinished-reply.js')
+					if (turnSessions && destination) {
+						continued = await cut.closeCutReply(turnSessions, destination, prompt.continuesCutReply)
+						if (!continued && admissionRef.current === admission)
+							await showConversationAsItIs(
+								turnSessions,
+								destination,
+								() => admissionRef.current === admission,
+							)
+					}
+				} catch (err) {
+					pushSystem('error', explainFailure(err, 'Couldn’t continue this reply.'))
+				}
+				if (!continued) {
+					if (admissionRef.current !== admission) return
+					admissionRef.current = null
+					// What waited behind this reply was not asked to go out without it.
+					if (roundQueueRef.current.items().length > 0) setQueuePause({ outcome: 'stopped' })
+					setState('idle')
+					return
+				}
+			}
 			// Interrupted, or the conversation changed, while this prompt waited at
 			// the boundary. Whoever took the slot back already freed it and said
 			// so, and a turn of the new conversation may hold it now; this prompt
@@ -15743,6 +15808,8 @@ function AppBody({
 			)
 			const priorForSdk: Message[] = [
 				...historyBeforeTurn,
+				// What the cut reply's calls answered before it could write their messages.
+				...(continued?.results ?? []),
 				...shellMessages,
 				userMessage,
 				...(fileMessage ? [fileMessage] : []),
@@ -16167,7 +16234,10 @@ function AppBody({
 			const turnReasoningEffort = reasoningEffortRef.current
 			const turnHypermode = hypermodeRef.current
 			const turnFast = fastModeRef.current
-			const turnLimits = resolveTurnGuards(ctxRef.current.limits, turnLimitsOverrideRef.current)
+			// A continued reply keeps what is left of its own limits.
+			const turnLimits =
+				continued?.limits ??
+				resolveTurnGuards(ctxRef.current.limits, turnLimitsOverrideRef.current)
 			// Always carry the guarded callback. `auto` and `strict` decide before
 			// calling it in makeResumeHandler; retaining it is what lets a session
 			// launched with --dangerously-skip-permissions later return to prompt mode truthfully.
@@ -16218,7 +16288,8 @@ function AppBody({
 					// message closes it and runs on the model chosen now, whichever
 					// model began it. A pause that waits for a decision or a handoff
 					// is left alone and still refuses the message.
-					await closeStoppedReply()
+					// A continued reply's turn is already closed, and no other one is to be.
+					if (!continued) await closeStoppedReply()
 					if (prompt.kind === 'human' && destination) {
 						recapTurnRef.current = { sessionId: destination, turnId }
 						// The name comes from what the person typed; a paste only names the
@@ -16260,7 +16331,8 @@ function AppBody({
 							})(),
 							// The TUI never resumes a turn whose process is gone; the next
 							// prompt closes it. A paused turn is never closed this way.
-							abandonInterrupted: true,
+							// A continuation closed the one it goes on from, and closes no other.
+							abandonInterrupted: !continued,
 							// A redrawing screen can take back a reply a dropped connection cut short.
 							restartableOutput: true,
 							permissionMode: turnPermissionMode,
@@ -18226,6 +18298,7 @@ function AppBody({
 						handoffReason: parkedForPerson.reason,
 						operatorNote: answer,
 						explain: true,
+						park: parkedForPerson,
 					})
 					return
 				}

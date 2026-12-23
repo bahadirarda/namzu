@@ -297,11 +297,12 @@ export interface ComposerProps {
 	/**
 	 * The box's text and attachments after every change. The host keeps them in a
 	 * ref (no render), so what a resume put back in the box can be kept on disk
-	 * until it is sent or deleted.
+	 * until it is sent or deleted. `aside` is a draft set aside, which is not sent or deleted either.
 	 */
 	readonly onDraftContent?: (content: {
 		readonly text: string
 		readonly attachments: readonly MessageAttachment[]
+		readonly aside?: Omit<ComposerDraft, 'token'>
 	}) => void
 	/** True while a history search owns Ctrl+C (it cancels the search, not the turn). */
 	readonly onHistorySearchChange?: (searching: boolean) => void
@@ -1185,7 +1186,8 @@ export function Composer({
 	}, [onHistorySearchChange, searching])
 
 	useEffect(() => {
-		onDraftContent?.({ text: value, attachments })
+		const aside = stashRef.current
+		onDraftContent?.({ text: value, attachments, ...(aside ? { aside } : {}) })
 	}, [attachments, onDraftContent, value])
 
 	useEffect(() => {
