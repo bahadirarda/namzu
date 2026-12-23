@@ -181,6 +181,8 @@ export interface Rect {
 export interface ScreenArea {
 	/** Application or process name, as {@link WindowInfo.app}. */
 	readonly app: string
+	/** As {@link WindowInfo.bundleName}: a rule about an application may name either. */
+	readonly bundleName?: string
 	/** Virtual-desktop physical pixels, as {@link WindowInfo.bounds}. */
 	readonly bounds: Rect
 }

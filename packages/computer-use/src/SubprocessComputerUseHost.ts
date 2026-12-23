@@ -747,9 +747,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	async listDisplays(signal?: AbortSignal): Promise<readonly DisplayInfo[]> {
 		const adapter = this.requireAdapter()
 		if (!adapter.listDisplays) throw unsupported('listDisplays', this._capabilities.displayServer)
-		return this.scoped(signal, () =>
-			(adapter.listDisplays as NonNullable<Adapter['listDisplays']>)(),
-		)
+		// Not a look and not an input: what the displays are called costs no reading of the person's
+		// own use, which every scoped call takes while a turn is watched.
+		signal?.throwIfAborted()
+		return adapter.listDisplays()
 	}
 
 	/** Where every window is now, so that applications can be left out of a picture. */
@@ -762,7 +763,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				(async () =>
 					(await windows())
 						.filter((window) => !window.minimized)
-						.map(({ app, bounds }) => ({ app, bounds }))))
+						.map(({ app, bundleName, bounds }) => ({
+							app,
+							...(bundleName ? { bundleName } : {}),
+							bounds,
+						}))))
 		if (!read) throw unsupported('listScreenAreas', this._capabilities.displayServer)
 		return this.scoped(signal, async () => {
 			await this.refuseWhenLocked()

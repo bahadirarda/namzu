@@ -491,7 +491,21 @@ export function deniedScreenAreas(
 	deniedApps: readonly string[],
 ): ScreenArea[] {
 	const denied = new Set(deniedApps.map(deniedAppKey).filter(Boolean))
-	return areas.filter((area) => denied.has(deniedAppKey(area.app)))
+	return areas.filter((area) => isDenied(area, denied))
+}
+
+/**
+ * Whether a window's application is on the denied list, by the name it is shown under or by its
+ * file name where that one is a translation.
+ */
+function isDenied(
+	window: { readonly app: string; readonly bundleName?: string },
+	denied: ReadonlySet<string>,
+): boolean {
+	return (
+		denied.has(deniedAppKey(window.app)) ||
+		(window.bundleName !== undefined && denied.has(deniedAppKey(window.bundleName)))
+	)
 }
 
 /** Where the windows were, so that two readings can be told apart. */
@@ -2864,11 +2878,19 @@ export function createComputerUseTool(
 			throw new StepFailure(
 				'computer_use cannot tell which application that window belongs to, and some applications are off limits. No picture was taken.',
 			)
-		if (denied.has(deniedAppKey(window.app)))
-			throw new StepFailure(
-				`computer_use does not look at ${applicationName(window.app)}: the person put it off limits. No picture was taken.`,
-			)
+		refusePictureOf(window, denied, 'No picture was taken.')
 		return unrecorded(denied)
+	}
+
+	const refusePictureOf = (
+		window: WindowInfo,
+		denied: ReadonlySet<string>,
+		nothing: string,
+	): void => {
+		if (isDenied(window, denied))
+			throw new StepFailure(
+				`computer_use does not look at ${applicationName(window.app)}: the person put it off limits. ${nothing}`,
+			)
 	}
 
 	/** Capture the display or one explicitly named window, fit it, and number it. */
@@ -2942,6 +2964,8 @@ export function createComputerUseTool(
 			// same document still has focus before publishing this activation.
 			if (verifyFocus) await requireFocusedWindow(windowId, shot.window)
 			requireCurrentRevision(revision)
+			// The list may have gained its application while it was taken.
+			refusePictureOf(shot.window, deniedKeys(), 'The picture was discarded.')
 			const frame = frames.recordWindow(image, shot)
 			noteDigest(frame, image, receivedAt)
 			return { frame, image }
@@ -4923,13 +4947,16 @@ export function createComputerUseTool(
 				// of the display, so what takes them is judged again.
 				if (
 					changed &&
-					deniedKeys().size > 0 &&
 					context &&
 					!actionFrame?.window &&
-					(step.item.type === 'mouse_click' || step.item.type === 'mouse_drag')
+					(step.item.type === 'mouse_click' || step.item.type === 'mouse_drag') &&
+					deniedKeys().size > 0
 				) {
 					const tiered = await appTierRefusal(
-						{ ...step.item, ...(actionFrame ? { screenshot_id: actionFrame.id } : {}) },
+						{
+							...step.item,
+							...(actionFrame ? { screenshot_id: actionFrame.id } : {}),
+						},
 						context,
 					)
 					if (tiered) throw new StepFailure(tiered)
@@ -5009,13 +5036,13 @@ export function createComputerUseTool(
 		// The screen after the batch: after anything that may have changed it,
 		// and after a wait, whose whole point is to look again.
 		// A window whose application was put off limits meanwhile is not pictured or read either.
-		const postApp =
+		const postTarget =
 			postWindowId === undefined
 				? undefined
-				: (knownWindows.find((window) => windowKey(window.id) === windowKey(postWindowId))?.app ??
-					actionFrame?.window?.window.app)
+				: (knownWindows.find((window) => windowKey(window.id) === windowKey(postWindowId)) ??
+					actionFrame?.window?.window)
 		const looks =
-			!(postApp !== undefined && deniedKeys().has(deniedAppKey(postApp))) &&
+			!(postTarget !== undefined && isDenied(postTarget, deniedKeys())) &&
 			!(
 				options.requireFocusedWindow &&
 				failure &&
@@ -5086,11 +5113,12 @@ export function createComputerUseTool(
 				if (windowsBefore.length > 0 && typeof host.listWindows === 'function') {
 					try {
 						const listed = rememberWindows(await host.listWindows(callSignal))
-						const opened = listed.filter(
-							(window) =>
-								!windowsBefore.some((old) => old.id === window.id) &&
-								!deniedKeys().has(deniedAppKey(window.app)),
+						const unseen = listed.filter(
+							(window) => !windowsBefore.some((old) => old.id === window.id),
 						)
+						// The list is read once for them all, and not where nothing opened.
+						const off = unseen.length > 0 ? deniedKeys() : undefined
+						const opened = unseen.filter((window) => off === undefined || !isDenied(window, off))
 						const workedIn = windowsBefore.find(
 							(window) => windowKey(window.id) === windowKey(postWindowId ?? ''),
 						)
@@ -5722,7 +5750,7 @@ export function createComputerUseTool(
 			if (!placeable || (stale && (id !== undefined || readsFrontWindow(item))))
 				return `computer_use cannot tell which application that window belongs to, and some applications are off limits. ${nothing}`
 		}
-		const app = appsKnown(input, readOnly).find((name) => denied.has(deniedAppKey(name)))
+		const app = windowsKnown(input, readOnly).find((window) => isDenied(window, denied))?.app
 		if (app === undefined) return undefined
 		return `computer_use does not act in ${applicationName(app)}: the person put it off limits. ${nothing} Use another application, or tell the person you need it and let them change the list.`
 	}

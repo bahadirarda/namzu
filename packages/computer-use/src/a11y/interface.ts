@@ -43,7 +43,10 @@ export interface A11yWindow {
  * an application's window.
  */
 export function screenAreasOf(
-	windows: readonly Pick<A11yWindow, 'processName' | 'title' | 'bounds' | 'minimized'>[],
+	windows: readonly Pick<
+		A11yWindow,
+		'processName' | 'bundleName' | 'title' | 'bounds' | 'minimized'
+	>[],
 ): ScreenArea[] {
 	return windows
 		.filter((window) => {
@@ -51,7 +54,11 @@ export function screenAreasOf(
 			if (window.minimized || name === 'cua-driver.exe') return false
 			return !(/^explorer(\.exe)?$/.test(name) && window.title === 'Program Manager')
 		})
-		.map((window) => ({ app: window.processName, bounds: window.bounds }))
+		.map((window) => ({
+			app: window.processName,
+			...(window.bundleName ? { bundleName: window.bundleName } : {}),
+			bounds: window.bounds,
+		}))
 }
 
 export interface A11yDisplay {
