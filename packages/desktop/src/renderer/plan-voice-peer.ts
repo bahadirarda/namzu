@@ -24,7 +24,13 @@ import {
 	liveScale,
 	sentVideoEdge,
 } from './screen-video-detail.js'
-import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
+import {
+	CAPTURE_CONSTRAINTS,
+	captureMessage,
+	deviceConstraints,
+	namedMicrophone,
+	openMicrophoneNamed,
+} from './voice-capture.js'
 
 type PlanVoiceFailure = 'no-transcript' | 'microphone-muted' | 'microphone-lost'
 type ScreenHealth =
@@ -113,6 +119,8 @@ interface PlanVoiceOptions {
 	signal(offer: string): Promise<string>
 	event(event: unknown): undefined | Promise<boolean>
 	microphone?(track: MediaStreamTrack): void
+	/** The name of the microphone the person chose, read at each open. */
+	microphoneName?(): string | undefined
 	/** The microphone ended or stopped delivering sound, or is back. Nothing of it is sent while
 	 * away. */
 	microphoneAway?(away: boolean): void
@@ -192,8 +200,10 @@ function microphoneError(error: unknown): Error {
 	return new Error(captureMessage(name === 'NotReadableError' ? 'busy' : 'unavailable'))
 }
 
-interface DefaultMicrophone {
-	/** Tells one default input from another. */
+interface WantedMicrophone {
+	/** The person's own choice, not the system's default. */
+	readonly chosen?: true
+	/** Tells one input from another. */
 	readonly key: string
 	/** The device itself, to open it rather than a default already open. */
 	readonly deviceId?: string
@@ -201,15 +211,24 @@ interface DefaultMicrophone {
 	readonly group?: string
 }
 
-/** The default input each open microphone was opened on, so that a stream taken over later is
+/** The wanted input each open microphone was opened on, so that a stream taken over later is
  * compared with what it really records. */
 const openedOn = new WeakMap<MediaStream, string>()
 
-/** The system's default input, or nothing where the browser doesn't name it. */
-async function defaultMicrophone(): Promise<DefaultMicrophone | undefined> {
+/** The input to record: the one of this name while it is there, else the system's default, or
+ * nothing where the browser doesn't name it. */
+async function wantedMicrophone(name?: string): Promise<WantedMicrophone | undefined> {
 	try {
 		const devices = await navigator.mediaDevices.enumerateDevices()
 		const inputs = devices.filter((device) => device.kind === 'audioinput')
+		const named = name ? namedMicrophone(inputs, name) : undefined
+		if (named)
+			return {
+				chosen: true,
+				key: JSON.stringify([named.groupId, named.label]),
+				deviceId: named.deviceId,
+				...(named.groupId ? { group: named.groupId } : {}),
+			}
 		const chosen = inputs.find((device) => device.deviceId === 'default')
 		if (!chosen || (!chosen.groupId && !chosen.label)) return
 		const real = inputs.find(
@@ -604,13 +623,23 @@ export class PlanVoicePeer {
 		}
 	}
 
-	/** Follows the system's default input, also while the microphone in use still works. */
+	private wantedMicrophone() {
+		return wantedMicrophone(this.options.microphoneName?.())
+	}
+
+	/** Another microphone was chosen: it takes the place of the one in use. */
+	followMicrophone(): void {
+		this.followDefault?.()
+	}
+
+	/** Follows the chosen microphone or the system's default input, also while the one in use still
+	 * works. */
 	private watchDevices(withScreen: boolean) {
 		const devices = navigator.mediaDevices
 		const stream = this.capture
 		if (!stream || !devices?.addEventListener) return
 		const changed = () => {
-			void defaultMicrophone().then((current) => {
+			void this.wantedMicrophone().then((current) => {
 				if (this.closed || !current) return
 				// Looked at again once the replacement under way is over.
 				if (this.replacement) {
@@ -678,7 +707,7 @@ export class PlanVoicePeer {
 			clearTimeout(wait.next)
 			wait.next = setTimeout(() => void this.checkMicrophone(withScreen), after)
 		}
-		const current = await defaultMicrophone()
+		const current = await this.wantedMicrophone()
 		if (this.closed || this.replacement !== wait) return
 		const track = this.capture?.getAudioTracks()[0]
 		const before = this.capture && openedOn.get(this.capture)
@@ -698,12 +727,18 @@ export class PlanVoicePeer {
 			// While the old one still works, the new default is opened by its own name: asking for
 			// the default again could hand back the capture that is already open.
 			stream = await navigator.mediaDevices.getUserMedia(
-				!ended && current?.deviceId
-					? { audio: { ...CAPTURE_CONSTRAINTS.audio, deviceId: { exact: current.deviceId } } }
+				current?.deviceId && (current.chosen || !ended)
+					? deviceConstraints(CAPTURE_CONSTRAINTS, current.deviceId)
 					: CAPTURE_CONSTRAINTS,
 			)
 		} catch {
-			return again(MICROPHONE_RETRY_MS)
+			// A chosen microphone that is listed and cannot be opened does not end voice: the default
+			// takes its place.
+			const fallback = current?.chosen
+				? await navigator.mediaDevices.getUserMedia(CAPTURE_CONSTRAINTS).catch(() => undefined)
+				: undefined
+			if (!fallback) return again(MICROPHONE_RETRY_MS)
+			stream = fallback
 		}
 		const next = stream.getAudioTracks()[0]
 		if (this.closed || this.replacement !== wait || next?.readyState !== 'live' || next.muted) {
@@ -711,7 +746,7 @@ export class PlanVoicePeer {
 			return again(MICROPHONE_RETRY_MS)
 		}
 		// The default can change again while this one opens, and that change is not waited for twice.
-		const latest = current && (await defaultMicrophone())
+		const latest = current && (await this.wantedMicrophone())
 		if (this.closed || this.replacement !== wait) return release(stream)
 		if (current && latest && latest.key !== current.key) {
 			release(stream)
@@ -947,7 +982,7 @@ export class PlanVoicePeer {
 		if (stream?.getAudioTracks()[0]?.readyState === 'ended') stream = undefined
 		if (!stream) {
 			try {
-				stream = await navigator.mediaDevices.getUserMedia(CAPTURE_CONSTRAINTS)
+				stream = await openMicrophoneNamed(this.options.microphoneName?.(), CAPTURE_CONSTRAINTS)
 			} catch (error) {
 				throw microphoneError(error)
 			}
@@ -960,7 +995,7 @@ export class PlanVoicePeer {
 			const opened = stream
 			const recording = opened.getAudioTracks()[0]
 			const captured = recording && settingsOf(recording)
-			void defaultMicrophone().then((current) => {
+			void this.wantedMicrophone().then((current) => {
 				if (!current || openedOn.has(opened)) return
 				// The default can change while the microphone opens: what was captured says which it is.
 				const device =

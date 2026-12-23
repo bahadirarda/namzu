@@ -77,13 +77,18 @@ export class VoiceInputController {
 	private sessionId: string | undefined
 	private active: { sessionId: string; capture?: VoiceCapture } | undefined
 	private reported: VoiceInputPhase = 'listening'
+	/** The name of the chosen microphone; empty or absent is the system default. */
+	private microphone: string | undefined
 	private generation = 0
 	private starting = false
 
 	constructor(
 		private readonly api: VoiceInputRendererApi,
 		private readonly callbacks: VoiceInputCallbacks = {},
-		private readonly environment: () => CaptureEnvironment = browserEnvironment,
+		private readonly environment: (
+			deviceId?: string,
+			name?: string,
+		) => CaptureEnvironment = browserEnvironment,
 	) {
 		this.snapshot = {
 			supported: !!(
@@ -113,13 +118,19 @@ export class VoiceInputController {
 		const events = this.api.onVoiceInputEvent?.((event) => live() && this.event(event))
 		if (events) stops.push(events)
 		const settings = this.api.onEvent?.((event) => {
-			if (live() && event.kind === 'settings')
+			if (live() && event.kind === 'settings') {
+				this.microphone = event.settings.microphone
 				this.update({ accepted: event.settings.voiceInputAccepted })
+			}
 		})
 		if (settings) stops.push(settings)
 		void this.api
 			.settings?.()
-			.then((value) => live() && this.update({ accepted: value.voiceInputAccepted }))
+			.then((value) => {
+				if (!live()) return
+				this.microphone = value.microphone
+				this.update({ accepted: value.voiceInputAccepted })
+			})
 			.catch(() => undefined)
 		this.unsubscribe = stops
 		return () => {
@@ -192,7 +203,7 @@ export class VoiceInputController {
 				return
 			}
 			const capture = new VoiceCapture(
-				this.environment(),
+				this.environment(undefined, this.microphone),
 				(samples) => {
 					if (this.active !== active) return
 					// Main rejects once it has stopped; its own `ended` event says why.

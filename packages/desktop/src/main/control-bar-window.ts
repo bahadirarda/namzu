@@ -210,6 +210,8 @@ interface ControlOptions {
 	voiceSounds?(): boolean
 	/** The voice source the person started last, and where a start keeps it. */
 	voiceSource?(): 'plan' | 'local' | undefined
+	/** The name of the microphone the person chose; undefined is the system default. */
+	microphone?(): string | undefined
 	rememberVoiceSource?(source: 'plan' | 'local'): void
 	fullAccess?(): boolean
 	screenIssue?(code: string): void
@@ -352,6 +354,8 @@ const TITLE_MAX_CHARS = 80
 /** The longest a new live session waits to hear whether Accessibility is on. Its click allows five
  * seconds for the display to be picked. */
 const HELPER_CHECK_MS = 2500
+/** How long a press of the key that starts talking waits for a bar to open. */
+const VOICE_ASK_KEPT_MS = 15_000
 /** Issues that say macOS refused the helper: the bar reads the permissions again and shows them. */
 const HELPER_PERMISSION_ISSUES = new Set(['voiceNativePermission', 'voiceDraftPermissions'])
 
@@ -483,6 +487,8 @@ export class ControlBar {
 	private last?: { owner: BrowserWindow; projectId: string; source?: string }
 	/** Counts each end of voice, so that a session still being set up does not go on after one. */
 	private voiceEnds = 0
+	/** The last press of the key that starts talking, until the bar's page takes it. */
+	private voiceAsk?: { id: number; until: number; taken?: true }
 
 	constructor(private readonly options: ControlOptions) {
 		this.url = new URL('control-bar.html', options.page).href
@@ -885,6 +891,9 @@ export class ControlBar {
 			})
 		})
 		call('voice-audio', (p, data) => p.voice.push(data))
+		on('voice-ask-taken', (_p, id) => {
+			if (this.voiceAsk && this.voiceAsk.id === id) this.voiceAsk.taken = true
+		})
 		call('voice-stop', (p) => p.voice.stop())
 		call('voice-cancel', (p) => this.cancelVoice(p))
 		const helper = options.helper
@@ -2218,6 +2227,9 @@ export class ControlBar {
 			...(this.drafts.has(p.projectId) ? { draft: this.drafts.get(p.projectId) } : {}),
 			...(p.helperNeeded ? { helperNeeded: p.helperNeeded } : {}),
 			...(this.options.stopKeys?.() ? { stopKeys: this.options.stopKeys() } : {}),
+			// Not before the page can be shown and focused: voice starts only from such a bar.
+			...(p.ready && this.askingVoice() ? { voiceAsked: this.voiceAsk?.id } : {}),
+			...(this.options.microphone?.() ? { microphone: this.options.microphone() } : {}),
 			...(p.shared && p.escapeWatched ? { escapeWatched: true as const } : {}),
 			...(status
 				? {
@@ -2226,6 +2238,11 @@ export class ControlBar {
 					}
 				: {}),
 		}
+	}
+
+	/** The key that starts talking was pressed and the bar's page has not acted on it yet. */
+	private askingVoice() {
+		return !!this.voiceAsk && !this.voiceAsk.taken && Date.now() < this.voiceAsk.until
 	}
 
 	private clearPresentation(p: Panel, next?: 'live') {
@@ -2393,6 +2410,21 @@ export class ControlBar {
 	refresh() {
 		const p = this.panel
 		if (p) this.showState(p, p.session.state)
+	}
+
+	/** The key that starts talking from anywhere: the bar shows, takes the keyboard and listens, or
+	 * ends the voice that is on. Its page starts it, the way a press of the microphone does, so it
+	 * never starts a screen share. False when there is no bar; the request is then kept for the one
+	 * that opens next. */
+	talk(): boolean {
+		this.voiceAsk = { id: (this.voiceAsk?.id ?? 0) + 1, until: Date.now() + VOICE_ASK_KEPT_MS }
+		if (!this.show()) return false
+		const p = this.panel
+		if (p?.ready && !p.window.isDestroyed()) {
+			p.window.focus()
+			this.showState(p, p.session.state)
+		}
+		return true
 	}
 
 	/** The key that opens the bar from anywhere. During a live session it ends it;
@@ -2841,6 +2873,10 @@ export class ControlBar {
 			if (panel.visible) {
 				if (process.platform === 'darwin') win.showInactive()
 				else win.show()
+				if (this.askingVoice()) {
+					win.focus()
+					this.showState(panel, task.state)
+				}
 			}
 		} catch {
 			if (this.panel !== panel) return

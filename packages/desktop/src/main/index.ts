@@ -2134,7 +2134,8 @@ const settingsStore = new DesktopSettingsStore({
 			working.bar?.preferencesChanged()
 		if (
 			settings.screenTaskVoiceSounds !== previous.screenTaskVoiceSounds ||
-			settings.screenTaskVoiceSource !== previous.screenTaskVoiceSource
+			settings.screenTaskVoiceSource !== previous.screenTaskVoiceSource ||
+			settings.microphone !== previous.microphone
 		)
 			working.bar?.refresh()
 		if (previous.voiceInputAccepted && !settings.voiceInputAccepted) working.bar?.interruptVoice()
@@ -2444,7 +2445,8 @@ function osRowsChanged(settings: DesktopSettings, previous: DesktopSettings): vo
 		settings.quickEntryShortcut !== previous.quickEntryShortcut ||
 		settings.voiceShortcut !== previous.voiceShortcut ||
 		settings.controlBarShortcut !== previous.controlBarShortcut ||
-		settings.controlStopShortcut !== previous.controlStopShortcut
+		settings.controlStopShortcut !== previous.controlStopShortcut ||
+		settings.controlVoiceShortcut !== previous.controlVoiceShortcut
 	)
 		syncShortcuts()
 	sleepGuard.update()
@@ -2621,7 +2623,7 @@ const shortcuts = new ShortcutController(
 		register: (accelerator, run) => globalShortcut.register(accelerator, run),
 		unregister: (accelerator) => globalShortcut.unregister(accelerator),
 		reserved: (slot, accelerator) =>
-			slot === 'controlBar' || slot === 'controlStop'
+			slot === 'controlBar' || slot === 'controlStop' || slot === 'controlVoice'
 				? macSystemShortcuts.reserved(accelerator)
 				: undefined,
 	},
@@ -2640,6 +2642,12 @@ const shortcuts = new ShortcutController(
 		controlStop: () => {
 			working.bar?.stopAll()
 			working.pill?.stopRuns()
+		},
+		controlVoice: () => {
+			if (working.bar?.talk()) return
+			// The bar keeps the request; the app window opens one for the project it shows.
+			pendingEntries.addComputerUse()
+			deliverPending()
 		},
 	},
 )
@@ -2694,16 +2702,18 @@ function syncShortcuts(): void {
 	const mac = process.platform === 'darwin'
 	const controlBar = (mac && settings.controlBarShortcut) || ''
 	const controlStop = (mac && settings.controlStopShortcut) || ''
+	const controlVoice = (mac && settings.controlVoiceShortcut) || ''
 	const apply = () =>
 		shortcuts.sync({
 			quickEntry: settings.quickEntryShortcut,
 			voice: settings.voiceShortcut,
 			controlBar,
 			controlStop: controlBarRunning || computerRuns.length > 0 ? controlStop : '',
+			controlVoice,
 		})
 	apply()
 	// What macOS uses itself is read once for each choice, and the keys are taken after that.
-	void macSystemShortcuts.check([controlBar, controlStop]).then((learned) => {
+	void macSystemShortcuts.check([controlBar, controlStop, controlVoice]).then((learned) => {
 		if (!learned) return
 		syncShortcuts()
 		working.bar?.refresh()
@@ -2768,6 +2778,7 @@ async function osState(): Promise<OsState> {
 				? {
 						controlBar: shortcuts.state('controlBar'),
 						controlStop: shortcuts.state('controlStop'),
+						controlVoice: shortcuts.state('controlVoice'),
 					}
 				: {}),
 		},
@@ -3646,6 +3657,7 @@ function register(): void {
 			}
 		},
 		fullAccess: () => settingsStore.get().screenTaskFullAccess,
+		microphone: () => settingsStore.get().microphone || undefined,
 		screenIssue: (operation) => diagnostics.record('screen_voice_rejected', { operation }),
 		voiceHealth: (operation, detail) => {
 			if (!app.isPackaged && process.env.NAMZU_VOICE_CHECK === '1')

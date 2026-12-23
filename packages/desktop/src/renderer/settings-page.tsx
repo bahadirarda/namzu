@@ -156,6 +156,7 @@ import { useSavedMemories, useStandingInstructions } from './use-memory-controls
 import { useOsState } from './use-os-state.js'
 import { useProviderConnections } from './use-provider-connections.js'
 import { useStorageUsage, useTrustedFolders } from './use-storage-views.js'
+import { listMicrophoneNames } from './voice-capture.js'
 import './settings-page.css'
 
 const SECTION_ICONS: Record<SettingsSection, IconComponent> = {
@@ -1561,6 +1562,7 @@ export function GlobalShortcutRows({ settings, os }: Pick<SectionProps, 'setting
 				(
 					[
 						['control-bar-shortcut', 'controlBarShortcut', 'controlBar'],
+						['control-voice-shortcut', 'controlVoiceShortcut', 'controlVoice'],
 						['control-stop-shortcut', 'controlStopShortcut', 'controlStop'],
 					] as const
 				).map(([id, key, slot]) => (
@@ -2471,6 +2473,66 @@ function PrivacySection({ settings }: SettingsPageProps) {
 	)
 }
 
+/** Which microphone live voice and voice input listen with. The system says the devices' names only
+ * once Namzu may open a microphone, which the button here allows. */
+function MicrophoneRow({ settings }: Pick<SectionProps, 'settings'>) {
+	const saved = settings.settings
+	const chosen = saved?.microphone ?? ''
+	const allowed = saved?.voiceInputAccepted
+	const [found, setFound] = useState<{ names: string[]; unnamed: boolean }>()
+	// biome-ignore lint/correctness/useExhaustiveDependencies: names appear once access is allowed.
+	useEffect(() => {
+		let live = true
+		const read = () => void listMicrophoneNames().then((value) => live && setFound(value))
+		read()
+		globalThis.navigator?.mediaDevices?.addEventListener?.('devicechange', read)
+		return () => {
+			live = false
+			globalThis.navigator?.mediaDevices?.removeEventListener?.('devicechange', read)
+		}
+	}, [allowed])
+	const names = found?.names ?? []
+	return (
+		<CatalogueRow
+			id="microphone"
+			below={
+				found?.unnamed && saved && !allowed ? (
+					<RowLine>
+						Allow microphone access to choose one by name.{' '}
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							onClick={() => void settings.change({ voiceInputAccepted: true })}
+						>
+							Allow microphone access
+						</Button>
+					</RowLine>
+				) : undefined
+			}
+		>
+			<SelectControl
+				label={labelOf('microphone')}
+				value={chosen}
+				disabled={!saved}
+				onChange={(value) => void settings.change({ microphone: value })}
+			>
+				<option value="">System default</option>
+				{names.map((name) => (
+					<option key={name} value={name}>
+						{name}
+					</option>
+				))}
+				{chosen && !names.includes(chosen) && (
+					<option value={chosen}>
+						{found && !found.unnamed ? `${chosen} (not connected)` : chosen}
+					</option>
+				)}
+			</SelectControl>
+		</CatalogueRow>
+	)
+}
+
 function SpeechSection({ speech, listening, settings, onSection }: SettingsPageProps) {
 	return (
 		<>
@@ -2490,6 +2552,11 @@ function SpeechSection({ speech, listening, settings, onSection }: SettingsPageP
 					)
 				}
 			/>
+			<div className="settings-speech-microphone">
+				<SettingsCard>
+					<MicrophoneRow settings={settings} />
+				</SettingsCard>
+			</div>
 			<div className="settings-speech">
 				<div id="setting-voice">
 					<LocalSpeechSettingsContent speech={speech} embedded />

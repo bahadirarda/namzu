@@ -42,6 +42,10 @@ export interface ControlBarState {
 	helperNeeded?: number
 	/** The keys that stop from anywhere, while they are registered. */
 	stopKeys?: string
+	/** The person pressed the key that starts talking; taken once by its number. */
+	voiceAsked?: number
+	/** The name of the microphone to listen with; absent is the system default. */
+	microphone?: string
 	/** The live session's watch reads Escape from anywhere, the bar included: one press interrupts and
 	 * two end the session, so the bar leaves the key to it. */
 	escapeWatched?: true
@@ -86,6 +90,8 @@ export interface ControlBarApi
 	position?: ControlBarPositionApi
 	answer(id: string, choice: 'allow' | 'once' | 'deny'): Promise<void>
 	settings(): void
+	/** The `voiceAsked` request is being acted on. */
+	voiceAskTaken?(id: number): void
 }
 
 declare global {

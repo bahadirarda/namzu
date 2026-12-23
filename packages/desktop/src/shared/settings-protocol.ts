@@ -143,6 +143,10 @@ export interface DesktopSettings {
 	controlBarShortcut?: string
 	/** Global keys that stop what the bar runs, held only while it runs something; empty is off. */
 	controlStopShortcut?: string
+	/** Global keys that open the Computer Use bar listening, or end its voice; empty is off. macOS. */
+	controlVoiceShortcut?: string
+	/** The name of the microphone voice listens with; empty is the system default. */
+	microphone?: string
 	/** Open a page or picture a turn writes in the built-in browser, and a document in Files, as it is written. */
 	autoOpenFiles: boolean
 	/**

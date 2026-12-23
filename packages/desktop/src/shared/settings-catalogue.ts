@@ -676,6 +676,41 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		keywords: ['computer use', 'control bar', 'stop', 'hotkey', 'global', 'shortcut', 'keys'],
 	},
 	{
+		id: 'control-voice-shortcut',
+		key: 'controlVoiceShortcut',
+		owner: 'desktop',
+		label: 'Start talking shortcut',
+		description:
+			'On macOS, press it anywhere to open the Computer Use bar and start listening; press it again to end voice. It starts the microphone only: screen sharing starts when you press Share screen. Off until you set it.',
+		control: { kind: 'shortcut', placeholder: 'Off' },
+		default: '',
+		appliesWhen: 'now',
+		keywords: [
+			'computer use',
+			'control bar',
+			'voice',
+			'microphone',
+			'talk',
+			'speak',
+			'hotkey',
+			'global',
+			'shortcut',
+			'keys',
+		],
+	},
+	{
+		id: 'microphone',
+		key: 'microphone',
+		owner: 'desktop',
+		label: 'Microphone',
+		description:
+			'The microphone live voice and voice input listen with. When it is not connected, the system default is used.',
+		control: { kind: 'text', maxLength: 256 },
+		default: '',
+		appliesWhen: 'now',
+		keywords: ['voice', 'mic', 'headset', 'input device', 'audio', 'dictation'],
+	},
+	{
 		id: 'voice-consent',
 		key: 'voiceInputAccepted',
 		owner: 'desktop',
@@ -1735,6 +1770,8 @@ export function catalogueAccepts(entry: CatalogueEntry, value: unknown): boolean
 				value === 'system' ||
 				storedFamily(value) !== undefined
 			)
+		// A device's own name, which may hold any mark; only control characters are refused.
+		if (entry.key === 'microphone') return !/\p{Cc}/u.test(value)
 		return value === '' || isSafeFontName(value)
 	}
 	return false

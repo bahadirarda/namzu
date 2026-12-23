@@ -35,6 +35,8 @@ interface VoiceCallbacks {
 	sounds?: boolean
 	/** The person is typing in the bar. */
 	typing?: boolean
+	/** The name of the chosen microphone; absent is the system default. */
+	microphone?: string
 	onActivity?(activity?: ScreenVoiceActivity): void
 	onLevel?(height: number): void
 	onTranscript(text: string, dictation?: number): void
@@ -249,7 +251,10 @@ export class ControlBarVoiceController {
 		private readonly callbacks: VoiceCallbacks & {
 			onPhase(phase: ControlBarVoicePhase): void
 		},
-		private readonly environment: () => CaptureEnvironment = browserEnvironment,
+		private readonly environment: (
+			deviceId?: string,
+			name?: string,
+		) => CaptureEnvironment = browserEnvironment,
 		private readonly play: (kind: 'start' | 'end') => boolean = playVoiceCue,
 	) {}
 
@@ -259,6 +264,9 @@ export class ControlBarVoiceController {
 		this.typing = typing
 		if (this.current) this.applyHold(this.current)
 	}
+
+	/** Another microphone was chosen while a live session listens. */
+	followMicrophone = (): void => this.current?.peer?.followMicrophone()
 
 	/** Milliseconds the end sound still needs, for a window that is about to close. */
 	cueLeft = (): number => Math.max(0, Math.ceil(this.soundEnds - performance.now()))
@@ -932,6 +940,7 @@ export class ControlBarVoiceController {
 			microphoneAway: (away) => {
 				if (this.current === run) this.microphoneAway(run, away)
 			},
+			microphoneName: () => this.callbacks.microphone,
 			signal: (offer) => {
 				run.hostStarted = true
 				return signal(offer)
@@ -1292,7 +1301,7 @@ export class ControlBarVoiceController {
 			await this.api.voiceStart(run.continuous)
 			if (this.current !== run) return
 			run.capture = new VoiceCapture(
-				this.environment(),
+				this.environment(undefined, this.callbacks.microphone),
 				(samples) => this.send(run, samples),
 				(error) => this.fail(run, failureMessage(error)),
 			)
@@ -1363,6 +1372,9 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 				get fullAccess() {
 					return latest.current.fullAccess
 				},
+				get microphone() {
+					return latest.current.microphone
+				},
 				get feedbackBlocked() {
 					return latest.current.feedbackBlocked
 				},
@@ -1399,6 +1411,8 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 	useEffect(() => {
 		voice.syncAccess(callbacks.fullAccess)
 	}, [voice, callbacks.fullAccess])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a changed choice is what asks again.
+	useEffect(() => voice.followMicrophone(), [voice, callbacks.microphone])
 	// Optional: a view that has no live session to type into has none of this.
 	const typing: { type?: (draft: string) => Promise<boolean>; cueLeft?: () => number } = {
 		type: voice.type,

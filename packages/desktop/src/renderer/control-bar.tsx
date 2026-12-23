@@ -211,6 +211,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		}
 	}, [])
 	const [chooseVoice, setChooseVoice] = useState(false)
+	/** Voice was started by the key from anywhere, which cannot share the screen: the share that was
+	 * used last is offered with one press. */
+	const [offerShare, setOfferShare] = useState(false)
+	/** A share begun from that offer: if it cannot start, voice goes on without it. */
+	const sharingFromOffer = useRef(false)
 	const [sending, setSending] = useState(false)
 	const [activity, setActivity] = useState<ScreenVoiceActivity>()
 	/** The shared picture has been gone long enough to say so. */
@@ -360,10 +365,19 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			}
 			void send(text, { dictation })
 		},
+		microphone: state?.microphone,
 		onError: (message, setup) => {
-			setIssue({ message, setup, voice: true })
+			if (!sharingFromOffer.current) return setIssue({ message, setup, voice: true })
+			// The screen could not be shared: the microphone that was on goes on without it.
+			sharingFromOffer.current = false
+			setIssue({ message, setup })
+			setOfferShare(true)
+			void voice.toggle(true, 'auto', false)
 		},
 	})
+	useEffect(() => {
+		if (voice.phase === 'listening') sharingFromOffer.current = false
+	}, [voice.phase])
 	const dictating = voice.phase !== 'off'
 	const muted = voice.muted && dictating
 	// Nothing of the microphone is sent while the person types, or while it delivers nothing.
@@ -404,6 +418,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const sharesScreen = source === 'plan' && shareScreenAvailable
 	const startVoice = (mode: 'plan' | 'local', withScreen = false) => {
 		setIssue(undefined)
+		setOfferShare(false)
+		sharingFromOffer.current = false
 		lastVoice.current = { mode, withScreen }
 		setChooseVoice(false)
 		void voice.toggle(mode === 'plan', 'auto', withScreen)
@@ -411,6 +427,25 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	useEffect(() => {
 		if (!continuous) setChooseVoice(false)
 	}, [continuous])
+	/** The key that starts talking from anywhere was pressed. */
+	const talk = useRef<() => void>(() => undefined)
+	talk.current = () => {
+		// The same key ends the voice that is on; a dictation that sends once is finished instead.
+		if (reconnecting) return voice.cancel()
+		if (dictating) return continuous ? voice.cancel() : void voice.toggle()
+		// Which voice it is stays the person's own choice, made once.
+		if (chooseSource) return setChooseVoice(true)
+		startVoice(liveChoice && source === 'plan' ? 'plan' : 'local')
+		setOfferShare(sharesScreen)
+	}
+	const voiceAsked = state?.voiceAsked
+	const talked = useRef(0)
+	useEffect(() => {
+		if (!voiceAsked || talked.current === voiceAsked) return
+		talked.current = voiceAsked
+		api.voiceAskTaken?.(voiceAsked)
+		talk.current()
+	}, [api, voiceAsked])
 	const canSend =
 		canType &&
 		!!draft.trim() &&
@@ -956,6 +991,34 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						</div>
 					</section>
 				)}
+				{offerShare &&
+					dictating &&
+					!voice.sharingScreen &&
+					shareScreenAvailable &&
+					!busy &&
+					!reconnecting && (
+						<section className="control-note" aria-label="Screen sharing">
+							<p>
+								Voice is on without your screen. Share screen sends your entire display to ChatGPT.
+								{state?.fullAccess && ' Full access is on. Spoken tasks can run immediately.'}
+							</p>
+							<div className="control-choices">
+								<button type="button" onClick={() => setOfferShare(false)}>
+									Not now
+								</button>
+								<button
+									type="button"
+									onClick={() => {
+										voice.cancel()
+										startVoice('plan', true)
+										sharingFromOffer.current = true
+									}}
+								>
+									Share screen
+								</button>
+							</div>
+						</section>
+					)}
 				{!dictating && !chooseVoice && liveChoice && source && !asking && !reconnecting && (
 					<div className="control-source">
 						<p>
