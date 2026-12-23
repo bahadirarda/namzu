@@ -26,6 +26,7 @@ import { fullscreenFromEnv } from '../tui/fullscreen/mode.js'
 import { MANAGED_CONFIG_PATH, projectLayerHolds } from './load.js'
 import { positiveTokenCount } from './model-environment.js'
 import { localConfigFiles, projectConfigFiles } from './project-files.js'
+import { storedSettingPath } from './stored-computer-models.js'
 
 export type EffectiveLayer = 'project' | 'local' | 'managed' | 'env'
 
@@ -189,11 +190,14 @@ export function layerReader(opts: LayerOptions): (path: string) => LayerAnswer |
 	const managed = readJson(opts.managedPath ?? MANAGED_CONFIG_PATH)
 	return (path) => {
 		const segments = path.split('.')
+		const stored = storedSettingPath(path)
+		const read = (doc: unknown) =>
+			(stored ? lookup(doc, stored) : undefined) ?? lookup(doc, segments)
 		const binding = ENVIRONMENT_BINDINGS[path]
 		const raw = binding ? opts.env[binding.variable] : undefined
 		// The terminal app reads NAMZU_FULLSCREEN before any config value, whichever file it came from.
 		const envFirst = path === 'tui.fullscreen' && binding && raw !== undefined
-		const fromManaged = envFirst ? undefined : lookup(managed, segments)
+		const fromManaged = envFirst ? undefined : read(managed)
 		if (fromManaged !== undefined) return { layer: 'managed', effective: fromManaged }
 		// With the update check switched off nothing in updates.auto can take effect.
 		const checkOff =
@@ -216,7 +220,7 @@ export function layerReader(opts: LayerOptions): (path: string) => LayerAnswer |
 		const held = (docs: readonly Record<string, unknown>[], dropped: readonly string[]) => {
 			if (dropped.some((key) => path === key || path.startsWith(`${key}.`))) return undefined
 			for (const doc of docs) {
-				const value = lookup(doc, segments)
+				const value = read(doc)
 				if (value !== undefined && projectLayerHolds(path, value)) return value
 			}
 			return undefined

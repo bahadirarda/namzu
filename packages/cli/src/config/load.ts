@@ -181,6 +181,10 @@ import {
 } from './schema.js'
 import { envEntryProblem, mergeEnvLayer } from './settings-env.js'
 import {
+	STORED_COMPUTER_MODELS_KEY,
+	STORED_COMPUTER_MODEL_NAMES,
+} from './stored-computer-models.js'
+import {
 	TOOL_RESULT_SCREEN_NAMES,
 	TOOL_RESULT_SCREEN_OPTION_KEYS,
 	type ToolResultScreenConfig,
@@ -4335,7 +4339,11 @@ export const CONFIG_KEYS: readonly string[] = Object.keys(CONFIG_READERS)
 export const PLUGIN_RECORD_KEYS: readonly string[] = ['enabledPlugins', 'extraKnownMarketplaces']
 
 /** Every top-level key a settings file may carry: the settings, and the plugin records. */
-export const KNOWN_FILE_KEYS: readonly string[] = [...CONFIG_KEYS, ...PLUGIN_RECORD_KEYS]
+export const KNOWN_FILE_KEYS: readonly string[] = [
+	...CONFIG_KEYS,
+	...PLUGIN_RECORD_KEYS,
+	STORED_COMPUTER_MODELS_KEY,
+]
 
 /**
  * Run the loader's own reader for one top-level key. Throws `ConfigValueError`
@@ -4389,6 +4397,11 @@ function sanitize(
 		// result: the key/reader pairing is what `ConfigReaders` proves.
 		;(out as Record<string, unknown>)[key] = parsed
 	}
+	const stored = readStoredComputerModels(v[STORED_COMPUTER_MODELS_KEY], {
+		source,
+		path: [...prefix, STORED_COMPUTER_MODELS_KEY],
+	})
+	if (stored) out.computerUse = { ...out.computerUse, ...stored }
 	return out
 }
 
@@ -5583,6 +5596,29 @@ const BROWSER_WINDOWS_RANK = { look: 0, ask: 1, act: 2 } as const
 /** Tightest last: a project file may only move toward `never`. */
 const FOREGROUND_RANK = { allow: 0, ask: 1, never: 2 } as const
 
+function readScreenModel(value: unknown, context: ConfigReaderContext, key: string): string {
+	const id = typeof value === 'string' ? value.trim() : ''
+	if (!/^[^\s/]+(?:\/[^\s/]+)*$/u.test(id) || ['decision', 'auto', 'same'].includes(id))
+		return invalidConfigValue(context, [key], 'must be a model ID or provider/model')
+	return id
+}
+
+/** The screen models a file keeps under `computerUseModels`, as the `computerUse` keys they are. */
+function readStoredComputerModels(
+	value: unknown,
+	context: ConfigReaderContext,
+): Pick<ComputerUseConfig, 'fastModel' | 'reasoningModel'> | undefined {
+	if (value === undefined || value === null) return undefined
+	if (!isConfigMapping(value)) return invalidConfigValue(context, [], 'must be a mapping')
+	rejectUnknownKeys(value, context, Object.values(STORED_COMPUTER_MODEL_NAMES))
+	const models: { fastModel?: string; reasoningModel?: string } = {}
+	for (const key of ['fastModel', 'reasoningModel'] as const) {
+		const name = STORED_COMPUTER_MODEL_NAMES[key]
+		if (value[name] !== undefined) models[key] = readScreenModel(value[name], context, name)
+	}
+	return models
+}
+
 function readComputerUseConfig(v: unknown, context: ConfigReaderContext): ComputerUseConfig {
 	if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
 	for (const key of Object.keys(v)) {
@@ -5607,12 +5643,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 		return invalidConfigValue(context, ['model'], 'must be decision, auto, same, or a model ID')
 	const models: { fastModel?: string; reasoningModel?: string } = {}
 	for (const key of ['fastModel', 'reasoningModel'] as const) {
-		const value = raw[key]
-		if (value === undefined) continue
-		const id = typeof value === 'string' ? value.trim() : ''
-		if (!/^[^\s/]+(?:\/[^\s/]+)*$/u.test(id) || ['decision', 'auto', 'same'].includes(id))
-			return invalidConfigValue(context, [key], 'must be a model ID or provider/model')
-		models[key] = id
+		if (raw[key] !== undefined) models[key] = readScreenModel(raw[key], context, key)
 	}
 	if (raw.offerLocalDecision !== undefined && typeof raw.offerLocalDecision !== 'boolean')
 		return invalidConfigValue(context, ['offerLocalDecision'], 'must be true or false')

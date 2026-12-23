@@ -43,6 +43,7 @@ import {
 	type SettingDescriptor,
 	type SettingSection,
 } from './settings-descriptors.js'
+import { storedSettingPath } from './stored-computer-models.js'
 import {
 	type UserConfigWriteOptions,
 	deleteUserConfigValue,
@@ -200,7 +201,8 @@ export function readSettings(opts: ReadSettingsOptions = {}): SettingsSnapshot {
 		...(opts.managedPath ? { managedPath: opts.managedPath } : {}),
 	})
 	const settings = SETTING_DESCRIPTORS.map((entry): SettingState => {
-		let value = lookup(doc, entry.path.split('.'))
+		const stored = storedSettingPath(entry.path)
+		let value = (stored ? lookup(doc, stored) : undefined) ?? lookup(doc, entry.path.split('.'))
 		// The key from before the rename is read by the loader while the new one is absent.
 		if (value === undefined && entry.path === WORKSPACES_PREFIX)
 			value = lookup(doc, LEGACY_SPACES_PREFIX.split('.'))
@@ -744,7 +746,13 @@ export function writeSetting(change: SettingChange, opts: UserConfigWriteOptions
 			if (typeof doc.learningGenerator === 'boolean')
 				setUserConfigValue(['learningGenerator'], { enabled: doc.learningGenerator }, opts)
 		}
-		if (value === undefined) deleteUserConfigValue(path, opts)
+		const stored = storedSettingPath(path.join('.'))
+		if (stored) {
+			// The setting's own name is read too, and an older Namzu does not start on it.
+			deleteUserConfigValue(path, opts)
+			if (value === undefined) deleteUserConfigValue(stored, opts)
+			else setUserConfigValue(stored, value, opts)
+		} else if (value === undefined) deleteUserConfigValue(path, opts)
 		else setUserConfigValue(path, value, opts)
 		// The old name would otherwise stay behind and be read again once the new key goes.
 		if (path.join('.') === WORKSPACES_PREFIX)
