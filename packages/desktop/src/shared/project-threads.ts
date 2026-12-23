@@ -82,7 +82,10 @@ function statusOf(row: LiveAgentActivity): ThreadStatus {
 /** The engine's bare status words say nothing the tag does not: only a real line about the work is a step. */
 function plainActivity(text: string | undefined): string | undefined {
 	const line = text?.trim()
-	if (!line || /^(starting|queued|working|completed|failed|cancelled|stopped|done)\.?$/i.test(line))
+	if (
+		!line ||
+		/^(starting|queued|working|thinking|completed|failed|cancelled|stopped|done)\.?$/i.test(line)
+	)
 		return undefined
 	return line
 }

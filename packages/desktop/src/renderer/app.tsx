@@ -49,7 +49,12 @@ import {
 	archiveProjectChatsCopy,
 	archiveProjectChatsNotice,
 } from '../shared/project-archive-chats-protocol.js'
-import { overviewClick, overviewNotReadyText, overviewStarters } from '../shared/project-threads.js'
+import {
+	type ThreadRow,
+	overviewClick,
+	overviewNotReadyText,
+	overviewStarters,
+} from '../shared/project-threads.js'
 import {
 	type ThreadState,
 	applyEvent,
@@ -508,6 +513,7 @@ import {
 } from './terminal-request.js'
 import { foldedIncludes } from './text-fold.js'
 import type { ThreadRowActions } from './thread-card.js'
+import { AwaitStartedThread } from './thread-cards.js'
 import { ThreadPane } from './thread-pane.js'
 import { ToolServersNotice } from './tool-servers-notice.js'
 import { isWorkflowTool } from './tool-transcript-presentation.js'
@@ -2620,7 +2626,30 @@ export function App({
 		)
 	}, [])
 	// The Start of a suggested thread sends the person's go; what it sends through is read at the press.
-	const startThreadsRef = useRef<(message: string) => Promise<void>>(async () => {})
+	const startThreadsRef = useRef<ThreadCardActions['start']>(async () => {})
+	// The one thread the person started with a button, until its pane has opened or must not.
+	const [awaitedThread, setAwaitedThread] = useState<{
+		owner: string
+		messageId: string
+		generation: number
+		stops: number
+		panes: string
+	}>()
+	// What is open beside the conversation: after any change to it, nothing opens by itself.
+	const openPanes = [
+		agentPane?.child,
+		sideChat?.key,
+		paneLayout.sessionWanted,
+		detailsOpen,
+		paneLayout.maximised,
+		...openKinds(paneLayout),
+	].join('|')
+	useEffect(() => {
+		setAwaitedThread((request) => (request?.panes === openPanes ? request : undefined))
+	}, [openPanes])
+	useEffect(() => {
+		setAwaitedThread((request) => (request?.owner === sessionId ? request : undefined))
+	}, [sessionId])
 	// In a project chat every thread a request started has its card under it.
 	const cardsProject = project?.id
 	const threadCards = useMemo<ThreadCardActions | null>(
@@ -2638,7 +2667,7 @@ export function App({
 								...(row.name ? { thread: row.name } : {}),
 							}),
 						answer: answerThread,
-						start: (message) => startThreadsRef.current(message),
+						start: (message, one) => startThreadsRef.current(message, one),
 					}
 				: null,
 		[overviewHere, cardsProject, sessionId, api, answerThread],
@@ -9487,7 +9516,7 @@ export function App({
 		}
 	}
 
-	startThreadsRef.current = async (message: string) => {
+	startThreadsRef.current = async (message, one) => {
 		// Every way this can not be sent is said: a press must not do nothing.
 		if (thread.running) throw new Error('Wait for the reply to finish.')
 		if (!thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused'))
@@ -9503,12 +9532,72 @@ export function App({
 		// Named here, so the sentence settles in the transcript like any message the person sends.
 		const submissionId = crypto.randomUUID()
 		recordSent(submissionId, Date.now())
-		await applyRoute(sessionId, { ...choice }, autoRouting.active)
-		await api.send(sessionId, message, {
-			...settings,
-			effort: effortToSend(capabilities, settings.effort),
-			attachmentIds: [],
-			submissionId,
+		const messageId = `live:${submissionId}`
+		setAwaitedThread(
+			one
+				? {
+						owner: sessionId,
+						messageId,
+						generation: navigation.current,
+						stops: stopCounts.current.get(sessionId) ?? 0,
+						panes: openPanes,
+					}
+				: undefined,
+		)
+		try {
+			await applyRoute(sessionId, { ...choice }, autoRouting.active)
+			await api.send(sessionId, message, {
+				...settings,
+				effort: effortToSend(capabilities, settings.effort),
+				attachmentIds: [],
+				submissionId,
+			})
+		} catch (failure) {
+			setAwaitedThread((request) => (request?.messageId === messageId ? undefined : request))
+			throw failure
+		}
+	}
+
+	/**
+	 * Opens the thread the person just started beside the chat, once, and only where that takes
+	 * nothing from what they are doing or reading. Otherwise it is forgotten: its card opens it.
+	 */
+	const openStartedThread = (row: ThreadRow | undefined) => {
+		const request = awaitedThread
+		setAwaitedThread(undefined)
+		if (!row || !request || request.owner !== sessionId) return
+		if (
+			request.generation !== navigation.current ||
+			request.stops !== (stopCounts.current.get(sessionId) ?? 0)
+		)
+			return
+		if (!headerActionsVisible || !follow.current || openedAgent) return
+		if (sideChat?.sessionId === sessionId) return
+		if (
+			document.querySelector('[role="dialog"]:not(.toast-root), [role="alertdialog"], dialog[open]')
+		)
+			return
+		if (
+			draftsRef.current[sessionId]?.trim() ||
+			filesInBox(attached.get(sessionId), outgoingRef.current, sessionId).length > 0
+		)
+			return
+		// It opens beside the chat or not at all: never over it, and no open pane gives way to it.
+		const room = paneRoot.current?.clientWidth ?? 0
+		const fitted = fitPanes(
+			{
+				...(detailsOpen ? paneLayout : { ...paneLayout, columns: [], maximised: undefined }),
+				sessionWanted: true,
+			},
+			room,
+			paneRoot.current?.clientHeight ?? window.innerHeight,
+		)
+		if (columnCapacity(room) === 0 || fitted.yielded || fitted.session.mode !== 'dock') return
+		setAgentPane({
+			owner: sessionId,
+			child: row.id,
+			label: row.title,
+			...(row.name ? { thread: row.name } : {}),
 		})
 	}
 
@@ -13596,6 +13685,16 @@ export function App({
 							)}
 						</div>
 					</div>
+				)}
+				{awaitedThread?.owner === sessionId && threadCards && (
+					<AwaitStartedThread
+						api={api}
+						owner={sessionId}
+						projectId={threadCards.projectId}
+						thread={thread}
+						messageId={awaitedThread.messageId}
+						onSettled={openStartedThread}
+					/>
 				)}
 				{commitFor && commitFor.sessionId === sessionId && api.commitPreview && api.commit && (
 					<CommitDialog

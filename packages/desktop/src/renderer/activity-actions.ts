@@ -63,8 +63,8 @@ export interface ThreadCardActions {
 	open: (row: ThreadRow) => void
 	/** A thread waits for the person: its request is in this chat, which this brings into view. */
 	answer: (child: string) => void
-	/** Sends the person's go for suggested threads as their own message. */
-	start: (message: string) => Promise<void>
+	/** Sends the person's go for suggested threads as their own message; `one` when exactly one was pressed. */
+	start: (message: string, one?: boolean) => Promise<void>
 }
 
 /** Absent outside a project chat, where a thread's call stays an ordinary row. */

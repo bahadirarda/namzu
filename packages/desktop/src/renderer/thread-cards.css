@@ -11,6 +11,29 @@
 .thread-card .thread-row-main {
 	padding-bottom: 10px;
 }
+/* A thread at work breathes. */
+.thread-card[data-at-work] .thread-row-dot {
+	animation: thread-at-work 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+@keyframes thread-at-work {
+	50% {
+		opacity: 0.5;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .thread-card[data-at-work] .thread-row-dot {
+		animation: none;
+	}
+}
+/* Under a request a card says what stands whole; only a thread at work is held to one line. */
+.thread-card .thread-row-step {
+	display: block;
+}
+.thread-card[data-one-line] .thread-row-step {
+	min-height: 1lh;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
 /* The thread's name gets the width: where its own copy is gives way first, and its state stays. */
 .thread-card .thread-row-top .thread-row-title {
 	flex: 1 1 auto;

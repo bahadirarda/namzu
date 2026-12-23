@@ -79,10 +79,10 @@ export function ThreadSuggestions({ id, items }: Pick<Suggestion, 'id' | 'items'
 		setSending(true)
 		const quoted = titles.map((title) => `“${title}”`).join(', ')
 		try {
+			const one = titles.length === 1
 			await actions.start(
-				titles.length === 1
-					? `Start the suggested thread ${quoted}.`
-					: `Start these suggested threads: ${quoted}.`,
+				one ? `Start the suggested thread ${quoted}.` : `Start these suggested threads: ${quoted}.`,
+				one,
 			)
 		} catch (error) {
 			setAsked([])

@@ -38,6 +38,65 @@ export function startedThreads(
 	return found
 }
 
+/**
+ * The one thread the turn of this message started, by its name: undefined while that is not known
+ * yet, null when there is none to open (two or more, a stopped turn, or one that ended without).
+ */
+export function threadStartedBy(
+	thread: Pick<ThreadState, 'messages' | 'timeline' | 'tools' | 'turns' | 'turn'>,
+	messageId: string,
+): string | null | undefined {
+	const asked = thread.timeline.find(
+		(entry) => entry.kind === 'message' && thread.messages[entry.index]?.messageId === messageId,
+	)
+	if (!asked) return undefined
+	const names = new Set(
+		startedThreads(
+			thread.timeline.filter((entry) => entry.turn === asked.turn),
+			thread,
+		).map((started) => started.name),
+	)
+	const end = thread.turns[asked.turn]?.stopReason
+	if (names.size > 1 || end === 'cancelled') return null
+	const [name] = names
+	if (name !== undefined) return name
+	return end !== undefined || thread.turn > asked.turn ? null : undefined
+}
+
+/**
+ * Watches for the thread a press of Start asked for, and says once when its card can be opened, or
+ * with nothing that there is none to open. It draws nothing.
+ */
+export function AwaitStartedThread({
+	api,
+	owner,
+	projectId,
+	thread,
+	messageId,
+	onSettled,
+}: {
+	api: ThreadCardActions['api']
+	owner: string
+	projectId: string
+	thread: Parameters<typeof threadStartedBy>[0]
+	/** The message the press sent. */
+	messageId: string
+	onSettled: (row: ThreadRow | undefined) => void
+}) {
+	const { rows, refresh } = useThreadRows(api, owner, projectId)
+	const name = threadStartedBy(thread, messageId)
+	const row = name ? threadNamed(rows, name) : undefined
+	useEffect(() => {
+		if (name) void refresh()
+	}, [name, refresh])
+	useEffect(() => {
+		// A thread that needs the person is answered in the chat: its card says so.
+		if (name === null || row?.status === 'needs-you') onSettled(undefined)
+		else if (row?.openable) onSettled(row)
+	})
+	return null
+}
+
 /** The words on a thread's state mark, the same on its card and in the Threads tab. */
 export function threadStateWords(row: ThreadRow): string {
 	if (row.status === 'waiting-limit') return limitWords(row)
@@ -93,6 +152,7 @@ function Cards({
 							key={started.name}
 							started={started}
 							row={row}
+							known={known}
 							missing={readFor === count && known && failure === undefined}
 							unread={row !== undefined && threadUnread(row, marks)}
 							resolved={row !== undefined && threadResolved(row, marks)}
@@ -116,6 +176,7 @@ function Cards({
 function Card({
 	started,
 	row,
+	known,
 	missing,
 	unread,
 	resolved,
@@ -124,6 +185,8 @@ function Card({
 }: {
 	started: StartedThread
 	row: ThreadRow | undefined
+	/** The threads have been read at least once. */
+	known: boolean
 	/** The list was read and this thread is not in it. */
 	missing: boolean
 	/** It finished since the person last looked. */
@@ -143,12 +206,22 @@ function Card({
 				? 'No longer listed'
 				: undefined
 	const step = resolved ? undefined : row?.step
+	// A thread at work is told by its dot and by what it does, not by a word for it.
+	const shownState =
+		state === STATUS_WORDS.working || state === STATUS_WORDS.queued ? undefined : state
+	const atWork =
+		!resolved && (row?.status === 'working' || (row?.status === 'queued' && !row.waiting))
+	// At work, and just started and not read yet, the card keeps one line for the step from the
+	// start, so it does not change height as the steps come.
+	const oneLine = atWork || (!resolved && !row && known && !missing)
 	return (
 		<li
 			className="thread-row thread-card"
 			data-thread-status={row?.status}
 			data-unread={unread || undefined}
 			data-resolved={resolved || undefined}
+			data-at-work={atWork || undefined}
+			data-one-line={oneLine || undefined}
 			data-thread-card
 		>
 			<button
@@ -183,13 +256,13 @@ function Card({
 							own copy · {middleEllipsis(row.branch, 24)}
 						</span>
 					)}
-					{state && (
+					{shownState && (
 						<span className="thread-row-tag" data-tag="state">
-							{state}
+							{shownState}
 						</span>
 					)}
 				</span>
-				{step && <span className="thread-row-step">{step}</span>}
+				{(step || oneLine) && <span className="thread-row-step">{step}</span>}
 			</button>
 			{resolved && (
 				<Button
