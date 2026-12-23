@@ -24,6 +24,8 @@ export interface PendingRow {
 	shows?: true
 	/** It waits behind a command that can be moved to the background. */
 	movable?: true
+	/** Sending it now ends the running command: this engine cannot keep one. */
+	endsCommand?: true
 	/** Held back until the person runs it. */
 	paused?: true
 	/** It cannot be sent as it is: its words can go back into the box. */
@@ -82,7 +84,13 @@ export function pendingMessages(
 		Partial<
 			Pick<
 				ThreadState,
-				'messages' | 'permissions' | 'replyModel' | 'tools' | 'activeToolIds' | 'commandsMovable'
+				| 'messages'
+				| 'permissions'
+				| 'replyModel'
+				| 'tools'
+				| 'activeToolIds'
+				| 'commandsMovable'
+				| 'liveInputSupported'
 			>
 		>,
 ): PendingMessages {
@@ -148,8 +156,17 @@ export function pendingMessages(
 					...(thread.commandsMovable ? { movable: true as const } : {}),
 				}
 			: row
+	// Plain words go into the reply, which leaves the command alone. Anything else stops the reply,
+	// and only an engine that can move a command to the background keeps it running through that.
+	const sendNow = (row: PendingRow): PendingRow =>
+		command &&
+		!thread.commandsMovable &&
+		row.kind === 'queued' &&
+		!(thread.liveInputSupported && !row.command && !row.attachments?.length)
+			? { ...row, endsCommand: true as const }
+			: row
 	return {
-		rows: [...steers, ...queued].map(behindCommand),
+		rows: [...steers, ...queued].map(behindCommand).map(sendNow),
 		...(paused ? { hold: holdText(thread), resumable: true as const } : {}),
 	}
 }

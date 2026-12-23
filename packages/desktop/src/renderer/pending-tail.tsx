@@ -194,11 +194,11 @@ export function PendingTail({
 									<Button
 										variant="ghost-muted"
 										size="xs"
-										aria-label={`Send now: ${row.text.slice(0, 40)}`}
+										aria-label={`${row.endsCommand ? 'Stop the command and send now' : 'Send now'}: ${row.text.slice(0, 40)}`}
 										disabled={actions.disabled}
 										onClick={() => actions.onSendNow(row.id)}
 									>
-										Send now
+										{row.endsCommand ? 'Stop command and send now' : 'Send now'}
 									</Button>
 								)}
 								{notSent && actions.onSendAgain && (
