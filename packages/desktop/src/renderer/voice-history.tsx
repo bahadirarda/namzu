@@ -15,6 +15,7 @@ const LABELS: Record<VoiceHistoryKind, string> = {
 	task: 'Task, as the voice model worded it',
 	answer: 'Answer',
 	done: 'Done',
+	sent: 'Sent, not checked',
 	unsure: 'Not confirmed',
 }
 
@@ -122,7 +123,12 @@ export function VoiceHistoryPage({ api }: { api: VoiceHistoryApi }) {
 								? 'A short summary of recent voice sessions is sent to ChatGPT when subscription voice starts.'
 								: 'Nothing from earlier sessions is sent when voice starts.'}
 						</span>
-						<Button variant="link" size="micro" className="underline" onClick={() => api.settings()}>
+						<Button
+							variant="link"
+							size="micro"
+							className="underline"
+							onClick={() => api.settings()}
+						>
 							Change in Settings
 						</Button>
 					</p>

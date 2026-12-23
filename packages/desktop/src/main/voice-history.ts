@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { redactSecrets, renameResilientSync } from '@namzu/sdk'
+import { redactSecrets, renameResilient, renameResilientSync } from '@namzu/sdk'
 import type {
 	VoiceHistoryEntry,
 	VoiceHistoryKind,
@@ -16,7 +17,7 @@ const KEPT_SESSIONS = 30
 const KEPT_ENTRIES = 80
 const KEPT_TEXT = 600
 const WRITE_AFTER_MS = 500
-/** A request written down twice, as speech that waited in the queue is, counts once. */
+/** Speech that waited in the queue is written down again when it is sent: within this it counts once. */
 const SAME_REQUEST_MS = 60_000
 
 const RECALL_SESSIONS = 5
@@ -26,7 +27,15 @@ const RECALL_LINE = 200
 const RECALL_CHARS = 2600
 const RECALL_ACCOUNTS = 3
 
-const KINDS: readonly VoiceHistoryKind[] = ['said', 'typed', 'task', 'answer', 'done', 'unsure']
+const KINDS: readonly VoiceHistoryKind[] = [
+	'said',
+	'typed',
+	'task',
+	'answer',
+	'done',
+	'sent',
+	'unsure',
+]
 const MODES: readonly VoiceHistoryMode[] = ['shared', 'plan', 'local']
 
 /** What the model is told about the record, whichever way the session was opened. */
@@ -39,6 +48,7 @@ const RECALL_LABELS: Record<VoiceHistoryKind, string> = {
 	task: 'Task, in the voice model’s words, not theirs',
 	answer: 'Answer they were given',
 	done: 'Done',
+	sent: 'Sent to the computer; its effect was not checked',
 	unsure: 'May or may not have happened',
 }
 
@@ -117,19 +127,21 @@ export interface VoiceHistoryOptions {
  */
 export class VoiceHistory {
 	/** Oldest first. The open session is in it once it holds something. */
-	private sessions: Stored[]
+	private sessions: Stored[] = []
+	/** The file is there but could not be read: it is not replaced until it was. */
+	private unread = true
 	private open?: Stored
 	private timer?: ReturnType<typeof setTimeout>
 	private readonly listeners = new Set<() => void>()
+	/** Something is not on disk yet. */
+	private dirty = false
+	/** Background writes go one after another. */
+	private writing: Promise<void> = Promise.resolve()
+	/** Counts the writes and clears asked for: an older write under way is not the last word. */
+	private version = 0
 
 	constructor(private readonly options: VoiceHistoryOptions) {
-		this.sessions = readSessions(
-			readStoredFile({
-				file: options.file,
-				parse: (text) => parseJsonShape(text, 'object', MAX_FILE_BYTES),
-				onUnreadable: (error) => options.onError?.(error, 'read'),
-			}),
-		)
+		this.readable()
 	}
 
 	onChange(listener: () => void): () => void {
@@ -143,14 +155,14 @@ export class VoiceHistory {
 		this.current().voice = mode
 	}
 
-	/** The sign-in the open session's voice runs under. */
+	/** The sign-in the open session's voice runs under, or undefined where it cannot be told. */
 	account(account: string | undefined): void {
-		if (!account) return
 		if (this.open?.account && this.open.account !== account) {
 			const mode = this.open.voice
 			this.open = undefined
 			this.current().voice = mode
 		}
+		if (!account) return
 		this.current().account = account
 		if (this.open?.entries.length) this.changed()
 	}
@@ -161,11 +173,14 @@ export class VoiceHistory {
 		if (!text) return () => {}
 		const session = this.current()
 		const at = this.now()
-		if (kind === 'said' || kind === 'typed') {
+		// Only speech is written down a second time, as typed, when it is sent from the queue. The
+		// same words asked again are another request.
+		if (kind === 'typed') {
 			const last = session.entries
 				.filter((entry) => entry.kind === 'said' || entry.kind === 'typed')
 				.at(-1)
-			if (last?.text === text && at - last.at < SAME_REQUEST_MS) return () => {}
+			if (last?.kind === 'said' && last.text === text && at - last.at < SAME_REQUEST_MS)
+				return () => {}
 		}
 		const previous = session.entries.at(-1)
 		if (previous && previous.kind === kind && previous.text === text && kind === 'done') {
@@ -198,6 +213,7 @@ export class VoiceHistory {
 
 	/** Newest first, without the sign-in names. */
 	list(): VoiceHistorySession[] {
+		this.readable()
 		return this.sessions
 			.map(({ account: _account, entries, ...session }) => ({
 				...session,
@@ -218,6 +234,9 @@ export class VoiceHistory {
 		}
 		const mode = this.open?.voice
 		const account = this.open?.account
+		this.version++
+		this.dirty = false
+		this.unread = false
 		this.sessions = []
 		this.open = undefined
 		if (mode) Object.assign(this.current(), { voice: mode, ...(account ? { account } : {}) })
@@ -237,9 +256,15 @@ export class VoiceHistory {
 			if (!found.has(account) && found.size >= RECALL_ACCOUNTS) continue
 			const count = counted.get(account) ?? 0
 			if (count >= RECALL_SESSIONS || full.has(account)) continue
+			const recent = session.entries.slice(-RECALL_LINES)
+			// A long piece of work must not push out what was asked: without it the steps say little.
+			const asked = session.entries
+				.filter((entry) => entry.kind === 'said' || entry.kind === 'typed')
+				.at(-1)
+			if (asked && !recent.includes(asked)) recent.splice(0, 1, asked)
 			const block = [
 				`Session of ${when(session.at)}${session.voice === 'shared' ? ', with the screen shared; their spoken words were not written down' : ''}:`,
-				...session.entries.slice(-RECALL_LINES).map((entry) => {
+				...recent.map((entry) => {
 					const times = entry.times ? ` (${entry.times} times)` : ''
 					return `- ${RECALL_LABELS[entry.kind]}: ${JSON.stringify([...entry.text].slice(0, RECALL_LINE).join(''))}${times}`
 				}),
@@ -259,21 +284,73 @@ export class VoiceHistory {
 		}))
 	}
 
-	/** Writes what waits to be written. */
+	/** Writes what waits to be written, now: for the end of a voice session and of the app. */
 	flush(): void {
-		if (this.timer === undefined) return
 		clearTimeout(this.timer)
 		this.timer = undefined
+		if (!this.dirty || !this.readable()) return
+		this.version++
 		try {
 			mkdirSync(dirname(this.options.file), { recursive: true, mode: 0o700 })
-			const temporary = `${this.options.file}.${process.pid}.${randomUUID()}.tmp`
-			writeFileSync(temporary, JSON.stringify({ version: FILE_VERSION, sessions: this.sessions }), {
-				mode: 0o600,
-			})
+			const temporary = this.temporary()
+			writeFileSync(temporary, this.body(), { mode: 0o600 })
 			renameResilientSync(temporary, this.options.file, { cleanup: true })
+			this.dirty = false
 		} catch (error) {
 			this.options.onError?.(error, 'write')
 		}
+	}
+
+	/** As `flush`, without holding up the app: a file another program holds is waited for elsewhere. */
+	private save(): void {
+		this.timer = undefined
+		if (!this.readable()) return
+		const version = ++this.version
+		const body = this.body()
+		this.writing = this.writing.then(async () => {
+			if (version !== this.version) return
+			const temporary = this.temporary()
+			try {
+				await mkdir(dirname(this.options.file), { recursive: true, mode: 0o700 })
+				await writeFile(temporary, body, { mode: 0o600 })
+				if (version !== this.version) return await rm(temporary, { force: true })
+				await renameResilient(temporary, this.options.file, { cleanup: true })
+				// Cleared or written while this waited: what is held now goes over it.
+				if (version !== this.version) this.changed()
+				else this.dirty = false
+			} catch (error) {
+				this.options.onError?.(error, 'write')
+			}
+		})
+	}
+
+	private temporary(): string {
+		return `${this.options.file}.${process.pid}.${randomUUID()}.tmp`
+	}
+
+	private body(): string {
+		return JSON.stringify({ version: FILE_VERSION, sessions: this.sessions })
+	}
+
+	/** Reads the file, once: what it holds goes before what was added meanwhile. False while it is
+	 * there and cannot be opened, as when another program holds it. */
+	private readable(): boolean {
+		if (!this.unread) return true
+		let failed = false
+		const stored = readSessions(
+			readStoredFile({
+				file: this.options.file,
+				parse: (text) => parseJsonShape(text, 'object', MAX_FILE_BYTES),
+				onUnreadable: (error) => {
+					failed = true
+					this.options.onError?.(error, 'read')
+				},
+			}),
+		)
+		if (failed) return false
+		this.unread = false
+		this.sessions = [...stored, ...this.sessions].slice(-KEPT_SESSIONS)
+		return true
 	}
 
 	private current(): Stored {
@@ -282,8 +359,9 @@ export class VoiceHistory {
 	}
 
 	private changed(): void {
+		this.dirty = true
 		if (this.timer === undefined) {
-			this.timer = setTimeout(() => this.flush(), WRITE_AFTER_MS)
+			this.timer = setTimeout(() => this.save(), WRITE_AFTER_MS)
 			this.timer.unref?.()
 		}
 		for (const listener of this.listeners) listener()

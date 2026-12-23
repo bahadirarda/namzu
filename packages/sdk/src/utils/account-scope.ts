@@ -5,11 +5,19 @@ const PERSONAL_PLANS = new Set(['free', 'go', 'plus', 'pro', 'prolite', 'promax'
 
 /**
  * Names a ChatGPT sign-in without holding its address, so that what was kept under one account is
- * not handed to another. A person's own plan and a workspace under the same address are two names.
- * The engine and an application reach the same name from what each is told of the sign-in.
+ * not handed to another. A person's own plan and each workspace under the same address are names of
+ * their own. A workspace takes the account id too; without it there is no name, since two
+ * workspaces under one address could not be told apart. The engine and an application reach the
+ * same name from what each is told of the sign-in.
  */
-export function chatGptAccountScope(email: string, planType: string): string {
-	const kind = PERSONAL_PLANS.has(planType.toLowerCase()) ? 'personal' : 'workspace'
+export function chatGptAccountScope(
+	email: string,
+	planType: string,
+	accountId?: string,
+): string | undefined {
+	const personal = PERSONAL_PLANS.has(planType.toLowerCase())
+	if (!personal && !accountId) return undefined
+	const kind = personal ? 'personal' : `workspace\n${accountId}`
 	return createHash('sha256')
 		.update(`chatgpt\n${email.trim().toLowerCase()}\n${kind}`)
 		.digest('hex')

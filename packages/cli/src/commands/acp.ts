@@ -4615,7 +4615,7 @@ export function createCliAcpRuntime(
 				if (!['open', 'full'].includes(computerSessions.get(sessionId) ?? '')) return
 				const terminalDraft = question === undefined && canPreviewDraft(sessionId)
 				const email = codexAccountEmail(credential.accessToken)
-				const account = email ? chatGptAccountScope(email, plan) : undefined
+				const account = email ? chatGptAccountScope(email, plan, credential.accountId) : undefined
 				const recalled = earlier?.find((record) => record.account === account)?.text
 				let standing: string | undefined
 				try {

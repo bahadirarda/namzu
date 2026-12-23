@@ -7,6 +7,8 @@ export type VoiceHistoryKind =
 	| 'task'
 	| 'answer'
 	| 'done'
+	/** Input that went to the computer and whose effect nothing checked. */
+	| 'sent'
 	/** Something that was under way and may or may not have happened. */
 	| 'unsure'
 

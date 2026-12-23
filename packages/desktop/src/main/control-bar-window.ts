@@ -427,7 +427,7 @@ interface Panel {
 	sharedReady?: ScreenVoice
 	/** A live session was lost and its successor is not listening yet. `plan` is a subscription voice
 	 * without a screen, with what was said in it. */
-	reconnect?: { sessionId?: string; plan?: { said: string[] } }
+	reconnect?: { sessionId?: string; plan?: { said: string[]; account?: string } }
 	/** The screen the engine holds for the live session, until it is told that the session ended. */
 	liveScreen?: { readonly sessionId: string; readonly screenId: string }
 	/** What a successor is told about the sessions before it. */
@@ -453,6 +453,8 @@ interface Panel {
 		connected: boolean
 		/** The last things said, for a successor when the connection is lost. */
 		said: string[]
+		/** The sign-in they were said under, which a successor has to run under too. */
+		account?: string
 	}
 	projectId: string
 	source?: string
@@ -1057,7 +1059,7 @@ export class ControlBar {
 	private suspendPlan(p: Panel) {
 		const plan = p.plan
 		if (!plan) return
-		p.reconnect = { plan: { said: plan.said } }
+		p.reconnect = { plan: { said: plan.said, account: plan.account } }
 		p.plan = undefined
 		plan.replies.close()
 		plan.server.close()
@@ -2217,9 +2219,12 @@ export class ControlBar {
 				return history?.recall().find((item) => item.account === account)?.text
 			},
 		})
-		p.plan = { input, server, replies, connected: false, said }
+		p.plan = { input, server, replies, connected: false, said, account: lost?.account }
 		try {
-			const answer = await server.start(sdp, language, said)
+			// A successor runs under the sign-in of the voice it goes on from, or not at all.
+			const answer = lost
+				? await server.start(sdp, language, said, lost.account ?? '')
+				: await server.start(sdp, language, said)
 			if (
 				this.panel !== p ||
 				p.plan?.server !== server ||
@@ -2230,6 +2235,7 @@ export class ControlBar {
 			)
 				throw new Error()
 			p.plan.connected = true
+			p.plan.account = server.identity
 			p.reconnect = undefined
 			p.session.prepare()
 			return answer
@@ -2242,6 +2248,7 @@ export class ControlBar {
 				// An attempt to reconnect may be followed by another; a refusal ends voice.
 				const refused =
 					known === BAR_VOICE_MESSAGES.planAccount ||
+					known === BAR_VOICE_MESSAGES.planSwitched ||
 					known === BAR_VOICE_MESSAGES.planCodex ||
 					(known !== undefined && isPlanAllowance(known))
 				if (p.reconnect && !refused) this.suspendPlan(p)

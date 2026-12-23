@@ -359,7 +359,7 @@ export class ControlSession {
 			// A look changes nothing and is no step of the work.
 			if (event.sessionId === id && verdict !== 'looked')
 				this.host.kept?.(
-					verdict === 'confirmed' || verdict === 'sent' ? 'done' : 'unsure',
+					verdict === 'confirmed' ? 'done' : verdict === 'sent' ? 'sent' : 'unsure',
 					`${action}${control ? ` “${control}”` : ''}${app ? ` in ${app}` : ''}${verdict === 'not_sent' || verdict === 'failed' ? ' (did not happen)' : ''}`,
 				)
 			return

@@ -157,7 +157,7 @@ export class LiveRecap {
 			this.keep(status === 'sent' ? this.done : this.unsure, step)
 			// What was typed for them stays out of what is kept: it can be anything a field takes.
 			this.kept?.(
-				status === 'sent' ? 'done' : 'unsure',
+				status === 'sent' ? 'sent' : 'unsure',
 				input.kind === 'text' ? 'typed text' : step.what,
 			)
 		}

@@ -205,6 +205,7 @@ const RECONNECT_STEADY_MS = 30_000
 /** Another attempt cannot change these answers, nor a used-up allowance. */
 const FINAL_REFUSALS: readonly string[] = [
 	messages.planAccount,
+	messages.planSwitched,
 	messages.consent,
 	messages.setup,
 	messages.screenAccess,

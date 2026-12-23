@@ -104,11 +104,19 @@ function isSdp(value: unknown): value is string {
 /** Owns the private app-server connection. No project or caller options cross this boundary. */
 export class PlanVoiceServer {
 	private current?: Run
+	/** The sign-in the last start ran under, where one could be told. */
+	identity?: string
 
 	constructor(private readonly host: Host) {}
 
-	/** `earlier`: what was said before the connection of this voice was lost. */
-	async start(sdp: string, language?: string, earlier: readonly string[] = []): Promise<string> {
+	/** `earlier`: what was said before the connection of this voice was lost. `from`: the sign-in
+	 * that voice ran under, which this one has to run under too. */
+	async start(
+		sdp: string,
+		language?: string,
+		earlier: readonly string[] = [],
+		from?: string,
+	): Promise<string> {
 		if (this.current) throw new PlanVoiceError(messages.busy)
 		if (!isSdp(sdp)) throw new PlanVoiceError(messages.plan)
 		const deps = defaultTerminalEnvDeps()
@@ -195,23 +203,28 @@ export class PlanVoiceServer {
 				capabilities: { experimentalApi: true },
 			})
 			this.write(run, { method: 'initialized' })
-			const account = object(
-				object(
-					await this.request(run, 'account/read', {
-						refreshToken: false,
-					}),
-				)?.account,
+			const signedIn = object(
+				await this.request(run, 'account/read', {
+					refreshToken: false,
+				}),
 			)
+			const account = object(signedIn?.account)
 			if (
 				account?.type !== 'chatgpt' ||
 				typeof account.planType !== 'string' ||
 				!PAID_PLANS.has(account.planType)
 			)
 				throw run.error ?? new PlanVoiceError(messages.planAccount)
+			const email = typeof account.email === 'string' ? account.email : ''
+			const routing = object(signedIn?.workspaceRouting)?.chatgptAccountId
+			const accountId = typeof routing === 'string' ? routing : ''
+			this.identity =
+				email || accountId ? JSON.stringify([email, account.planType, accountId]) : undefined
+			// What was said under one sign-in is not handed to another, nor is the microphone.
+			if (from !== undefined && this.identity !== from)
+				throw new PlanVoiceError(messages.planSwitched)
 			const recalled = this.host.recall?.(
-				typeof account.email === 'string' && account.email
-					? chatGptAccountScope(account.email, account.planType)
-					: undefined,
+				email ? chatGptAccountScope(email, account.planType, accountId || undefined) : undefined,
 			)
 			const started = object(
 				await this.request(run, 'thread/start', {
