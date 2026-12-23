@@ -86,6 +86,8 @@ interface Tab {
 	revealed?: { count: number; bounds: Rectangle }
 	/** The page size the person asked for, when not the pane's own. */
 	device?: BrowserDevice
+	/** The view's rectangle from before a size was chosen. */
+	unsized?: Rectangle
 	/** What the person is looking for in the page, and where the search stands. */
 	find?: { text: string; count: number; at: number }
 }
@@ -758,9 +760,22 @@ export class BrowserPaneHost {
 
 	/** Lays the tab out as `device`, or at the pane's own size again. */
 	private size(tab: Tab, device: Tab['device']): void {
+		// The view takes the chosen size's shape from here on: what it had before is kept to go back to.
+		if (device && !tab.device) tab.unsized = tab.view.getBounds()
 		tab.device = device
 		if (device) this.emulate(tab)
 		else if (!tab.view.webContents.isDestroyed()) tab.view.webContents.disableDeviceEmulation()
+	}
+
+	/**
+	 * Gives the view back the rectangle it had before a size was chosen, without waiting for the
+	 * renderer, which places it again once it has drawn the pane.
+	 */
+	private unshape(tab: Tab): void {
+		const bounds = tab.unsized
+		if (!bounds || tab.view.webContents.isDestroyed()) return
+		tab.view.setBounds(bounds)
+		if (this.attached?.tab === tab && this.placed) this.placed = { ...this.placed, bounds }
 	}
 
 	private zoom(sessionId: string, tab: Tab, step: 'in' | 'out' | 'reset'): void {
@@ -959,7 +974,10 @@ export class BrowserPaneHost {
 		if (tab.control !== control) {
 			tab.control = control
 			// Namzu drives its page at its own size again before it is told it may.
-			if (control === 'agent' && tab.device) this.size(tab, undefined)
+			if (control === 'agent' && tab.device) {
+				this.size(tab, undefined)
+				this.unshape(tab)
+			}
 			void this.tell({ kind: 'control', sessionId, tabId, control })
 			this.emit(sessionId)
 		}
