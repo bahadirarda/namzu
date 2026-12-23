@@ -69,18 +69,21 @@ const probe=document.body.appendChild(document.createElement('i'))
 probe.style.colorScheme='light dark'
 const paint=(color)=>{probe.style.color='';probe.style.color=color;return getComputedStyle(probe).color}
 const at=(p)=>[p[0]*innerWidth,p[1]*innerHeight]
-// Rectangles are left, top, right and bottom, in points. A drawing is {id,box,parts}; one that changes is
-// replaced, never written into, so that a copy of the list stays what it was.
+// Rectangles are left, top, right and bottom, in points. A drawing is {id,box,parts}. A long stroke adds
+// part after part to one, so it is written into; a copy of the list that has to stay copies each.
 let areas=[],drawn=0
 // The commands whose ink the person erased, and the command an operation draws for.
 const erased=new Set(),commandOf=(op)=>op.draft??op.finishes
 const meets=(a,b,gap)=>a[0]<=b[2]+gap&&b[0]<=a[2]+gap&&a[1]<=b[3]+gap&&b[1]<=a[3]+gap
 const span=(a,b)=>a?[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[2],b[2]),Math.max(a[3],b[3])]:b
 const around=(points,by)=>points.reduce((box,[x,y])=>span(box,[x-by,y-by,x+by,y+by]),undefined)
-const near=(a,part,gap)=>meets(a.box,part,gap)&&a.parts.some((p)=>meets(p,part,gap))
+// The latest parts are looked at first: a stroke goes on from where it was.
+const near=(a,part,gap)=>meets(a.box,part,gap)&&a.parts.findLast((p)=>meets(p,part,gap))!==undefined
 const claim=(part)=>{const joined=areas.filter((a)=>near(a,part,${INK_JOIN}))
-areas=areas.filter((a)=>!joined.includes(a))
-areas.push({id:joined.length?Math.min(...joined.map((a)=>a.id)):++drawn,box:joined.reduce((box,a)=>span(box,a.box),part),parts:joined.flatMap((a)=>a.parts).concat([part])})}
+const into=joined.reduce((a,b)=>b.parts.length>a.parts.length?b:a,joined[0])??{id:++drawn,box:part,parts:[]}
+for(const a of joined)if(a!==into){into.id=Math.min(into.id,a.id);into.box=span(into.box,a.box);for(const p of a.parts)into.parts.push(p)}
+into.box=span(into.box,part);into.parts.push(part)
+areas=areas.filter((a)=>!joined.includes(a));areas.push(into)}
 const report=()=>areas.map((a)=>[a.id,...a.box,a.parts])
 // The pixels of a rectangle, on a canvas whose own units are points.
 const dots=(a)=>{const r=window.devicePixelRatio||1,x=Math.max(0,Math.floor(a[0]*r)),y=Math.max(0,Math.floor(a[1]*r))
@@ -170,7 +173,7 @@ write(sheet('live'),op)}
 let kept
 const keep=(key)=>{
 if(kept?.key===key)return
-kept={key,areas:areas.slice(),copies:['marker','ink'].map((id)=>{const from=sheet(id).canvas,copy=document.createElement('canvas')
+kept={key,areas:areas.map((a)=>({...a,parts:a.parts.slice()})),copies:['marker','ink'].map((id)=>{const from=sheet(id).canvas,copy=document.createElement('canvas')
 copy.width=from.width;copy.height=from.height
 copy.getContext('2d').drawImage(from,0,0)
 return [id,copy]})}}
