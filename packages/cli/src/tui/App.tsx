@@ -8436,6 +8436,24 @@ function AppBody({
 		}
 	}, [finalizeMessage, flushStream])
 
+	/** Say that the opened conversation's last reply did not finish, and offer Enter for it. */
+	const offerUnfinishedReply = useCallback(
+		async (
+			sessions: CliSessions,
+			sessionId: SessionId,
+			records?: Parameters<typeof conversationFactsOf>[1],
+		) => {
+			const generation = conversationGenRef.current
+			const found = await import('./unfinished-reply.js')
+				.then((m) => m.unfinishedReply(sessions, sessionId, records))
+				.catch(() => undefined)
+			if (!found || conversationGenRef.current !== generation) return
+			pushSystem('warning', found.line)
+			if (found.turnId) setHandoffPark({ turnId: found.turnId, reopened: true })
+		},
+		[pushSystem, setHandoffPark],
+	)
+
 	// Open the SDK session store and select the durable conversation once.
 	// This is an admission gate for every startup, not optional persistence: a
 	// corrupt or split estate must not silently widen into cwd-local state and
@@ -8534,6 +8552,7 @@ function AppBody({
 						]
 					: []),
 			])
+			await offerUnfinishedReply(sessions, sessionId, journalOf(restored))
 			setHistory(promptHistoryFromConversation([...restored, ...unsentShell]))
 			const persistedOutput = latestAssistantOutput(restored)
 			lastCompletedOutputRef.current = persistedOutput
@@ -8586,7 +8605,7 @@ function AppBody({
 			})()
 		}
 		return scopeRef.current
-	}, [nextId, restoreShellRecords, restoreWaitingMessages])
+	}, [nextId, offerUnfinishedReply, restoreShellRecords, restoreWaitingMessages])
 
 	/** Publish the provisional conversation exactly once, at first durable use. */
 	const materializeConversation = useCallback(async (): Promise<SessionScope | undefined> => {
@@ -10693,7 +10712,18 @@ function AppBody({
 				}
 				return true
 			}
-			if (!stillHere()) return true
+			// The continued reply reads the conversation as of its last saved step: with none there
+			// is nothing to continue, and the calls made after it are told to the model.
+			const cut = await import('./unfinished-reply.js')
+				.then((m) => m.cutStep(sessions, resumedSessionId, active.turnId))
+				.catch(() => undefined)
+			if (cut && !cut.saved && !active.paused) {
+				if (resume?.explain)
+					pushMessage('system', 'No step of that reply was saved. Send a message to go on.')
+				return false
+			}
+			// Reading a long log takes a moment: a reply sent meanwhile has the screen.
+			if (!stillHere() || abortRef.current) return true
 			const park = resume?.park ?? handoffParkRef.current
 			const cutReply = park?.turnId === active.turnId && park.cutReply === true
 			setHandoffPark(null)
@@ -10790,7 +10820,9 @@ function AppBody({
 												resume.operatorNote,
 											),
 										}
-									: {}),
+									: cut?.note
+										? { systemNote: cut.note }
+										: {}),
 							}),
 				})) {
 					if (scheduledRun && event.kind === 'tool-end') scheduledCalls.push(event)
@@ -11952,6 +11984,7 @@ function AppBody({
 				'system',
 				`Resumed: ${displayConversationTitle(displayTitleFor(conv.title, msgs))}`,
 			)
+			await offerUnfinishedReply(sessions, conv.id, journalOf(msgs))
 			const restoredWaiting = restoreWaitingMessages(conv.id)
 			if (restoredWaiting) pushMessage('system', restoredWaiting)
 			if (discardedQueued > 0) {
@@ -11988,6 +12021,7 @@ function AppBody({
 			hasUnsettledTurn,
 			hydrateSession,
 			detected,
+			offerUnfinishedReply,
 			appLifetime.signal,
 			resetSubagentActivity,
 			session,
@@ -23659,7 +23693,8 @@ function AppBody({
 					autoResumeAttemptRef.current = 0
 					selfMendingPauseRowRef.current.forget()
 					void resumeActiveTurn({ handoffReason: parked.reason, explain: true, park: parked })
-				} else void abandonActiveTurn('The operator stopped the turn a tool paused for them.')
+				} else if (!parked.reopened)
+					void abandonActiveTurn('The operator stopped the turn a tool paused for them.')
 				return
 			}
 			// No park is on screen but the conversation's turn is paused (the park
@@ -23988,7 +24023,9 @@ function AppBody({
 											? CONTINUE_WITH_ANOTHER_ACCOUNT
 											: handoffPark.autoResume
 												? `trying again in ${formatSpan(Math.max(0, handoffPark.autoResume.at - Date.now()))} · enter try now · esc stop`
-												: 'enter continue · or type a message · esc stop'
+												: handoffPark.reopened
+													? 'enter continue · or type a message · esc dismiss'
+													: 'enter continue · or type a message · esc stop'
 										: goalStatus && phase === 'ready' && state === 'idle'
 											? undefined
 											: hintForPhase(phase, state, composerHasDraft, startStage, startupWaiting)

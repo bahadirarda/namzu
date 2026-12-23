@@ -183,6 +183,11 @@ export interface HandoffPark<Trigger extends string = string> {
 	readonly autoResume?: { readonly attempt: number; readonly at: number }
 	/** Part of the cut reply is on screen: continuing writes it again, and says so first. */
 	readonly cutReply?: true
+	/**
+	 * Offered when the conversation was opened, for a reply that did not finish: Esc only takes
+	 * the offer away and leaves the reply as it was.
+	 */
+	readonly reopened?: true
 }
 
 export interface QueuePause {
