@@ -16236,8 +16236,7 @@ function AppBody({
 			const turnFast = fastModeRef.current
 			// A continued reply keeps what is left of its own limits.
 			const turnLimits =
-				continued?.limits ??
-				resolveTurnGuards(ctxRef.current.limits, turnLimitsOverrideRef.current)
+				continued?.limits ?? resolveTurnGuards(ctxRef.current.limits, turnLimitsOverrideRef.current)
 			// Always carry the guarded callback. `auto` and `strict` decide before
 			// calling it in makeResumeHandler; retaining it is what lets a session
 			// launched with --dangerously-skip-permissions later return to prompt mode truthfully.
