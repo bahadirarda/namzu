@@ -24,10 +24,16 @@ export type HolderRole = 'service' | 'app' | 'copy'
 /** What a process is, for the log: counts by kind, never a command line. */
 export type HolderKind = 'helper' | 'run' | 'service' | 'copy'
 
-/** One process that is keeping the switch from happening. A number and a role, never a command line. */
+/**
+ * One process that is keeping the switch from happening. A number, a role, and what tells it from a
+ * later process given the same number; never a command line.
+ */
 export interface Holder {
 	pid: number
 	role: HolderRole
+	/** When it started, in milliseconds since 1970, and the program it runs. */
+	started?: number
+	image?: string
 	/** Set when ending it was tried and refused (another user, or higher rights): it is the person's to close. */
 	refused?: true
 }
@@ -38,6 +44,7 @@ export interface ProcInfo {
 	parentPid: number
 	image: string
 	commandLine?: string
+	started?: number
 }
 
 export interface ClassifiedHolder extends Holder {
@@ -61,6 +68,24 @@ export function isCountedImage(root: string, image: string): boolean {
 	const parts = i.slice(r.length + 1).split('\\')
 	return parts.length === 2 && /^app-\d/.test(parts[0] ?? '') && parts[1] === 'namzu-app.exe'
 }
+
+/**
+ * Whether a process is the one the person was shown: the same number with the same start time and
+ * program. One written down without them is never taken for it: the person is asked again, about
+ * what runs now.
+ */
+function isShown(shown: Holder, now: Holder): boolean {
+	return (
+		shown.pid === now.pid &&
+		shown.started !== undefined &&
+		now.started === shown.started &&
+		fold(now.image ?? '') === fold(shown.image ?? '')
+	)
+}
+
+/** What tells a listed process from a later one given its number, when the list says. */
+const identityOf = (proc: ProcInfo): { started?: number; image?: string } =>
+	proc.started === undefined ? {} : { started: proc.started, image: proc.image }
 
 const isLauncherImage = (root: string, image: string): boolean =>
 	fold(image) === fold(win32.join(root, 'Namzu.exe'))
@@ -119,23 +144,25 @@ export function classify(
 			// process is gone is left over.
 			const parent = byPid.get(proc.parentPid)
 			if (descendant(proc.pid) || (parent && isCountedImage(root, parent.image))) continue
-			owned.push({ pid: proc.pid, role: 'app', kind: 'helper' })
+			owned.push({ pid: proc.pid, role: 'app', kind: 'helper', ...identityOf(proc) })
 			continue
 		}
 		const parent = byPid.get(proc.parentPid)
 		const service =
 			(parent !== undefined && isLauncherImage(root, parent.image)) ||
 			daemonMarkers.some((m) => proc.commandLine?.includes(m))
-		if (service) owned.push({ pid: proc.pid, role: 'service', kind: 'service' })
+		if (service)
+			owned.push({ pid: proc.pid, role: 'service', kind: 'service', ...identityOf(proc) })
 		else if (isHelperCommand(root, proc.commandLine))
 			owned.push({
 				pid: proc.pid,
 				role: 'app',
 				kind: proc.commandLine?.includes(runMarker) ? 'run' : 'helper',
+				...identityOf(proc),
 			})
 		else if (tracked.has(proc.pid) || descendant(proc.pid))
-			owned.push({ pid: proc.pid, role: 'app', kind: 'helper' })
-		else foreign.push({ pid: proc.pid, role: 'copy', kind: 'copy' })
+			owned.push({ pid: proc.pid, role: 'app', kind: 'helper', ...identityOf(proc) })
+		else foreign.push({ pid: proc.pid, role: 'copy', kind: 'copy', ...identityOf(proc) })
 	}
 	// What another copy that is still open started is that copy's: it ends with it, on the person's
 	// word, and never on its own.
@@ -159,8 +186,11 @@ export interface QuiesceDeps {
 	/** Pids the app started and tracks; descendants are found from the process list as well. */
 	tracked?: () => ReadonlySet<number>
 	table: () => Promise<ProcInfo[]>
-	/** Ends one process and its children. A refusal (another user, higher rights) rejects. */
-	kill: (pid: number) => Promise<void>
+	/**
+	 * Ends one process and its children, if it is still the one listed. A refusal (another user,
+	 * higher rights, or one that cannot be told apart) rejects.
+	 */
+	kill: (pid: number, listed: Holder) => Promise<void>
 	sleep: (ms: number) => Promise<void>
 	record?: (line: string) => void
 	/** How long what we own gets to end on its own. */
@@ -173,7 +203,7 @@ export interface QuiesceDeps {
 	/** The person chose to close a second copy: it is ended with the rest. */
 	closeCopies?: boolean
 	/** The copies that choice was about; one opened since is left running and named. */
-	covered?: ReadonlySet<number>
+	covered?: readonly Holder[]
 }
 
 export interface QuiesceResult {
@@ -231,7 +261,10 @@ export async function quiesceInstall(deps: QuiesceDeps): Promise<QuiesceResult> 
 	// What this step ends: ours, and a second copy only on the person's word.
 	const targets = (): ClassifiedHolder[] =>
 		deps.closeCopies
-			? [...now.owned, ...now.foreign.filter((h) => deps.covered?.has(h.pid) ?? true)]
+			? [
+					...now.owned,
+					...now.foreign.filter((h) => deps.covered?.some((shown) => isShown(shown, h)) ?? true),
+				]
 			: now.owned
 	const wait = async (limit: number, among: () => ClassifiedHolder[]): Promise<void> => {
 		let spent = 0
@@ -249,7 +282,7 @@ export async function quiesceInstall(deps: QuiesceDeps): Promise<QuiesceResult> 
 	if (toEnd.length > 0) {
 		for (const holder of toEnd) {
 			try {
-				await deps.kill(holder.pid)
+				await deps.kill(holder.pid, holder)
 				killed++
 				if (holder.kind === 'run') runsEnded++
 			} catch {
@@ -259,10 +292,9 @@ export async function quiesceInstall(deps: QuiesceDeps): Promise<QuiesceResult> 
 		deps.record?.(`ended ${killed} of ${toEnd.length} processes of this install`)
 		await wait(deps.forceMs ?? quiesceForceMs, targets)
 	}
-	const left: Holder[] = [...now.owned, ...now.foreign].map(({ pid, role }) => ({
-		pid,
-		role,
-		...(refused.has(pid) ? { refused: true as const } : {}),
+	const left: Holder[] = [...now.owned, ...now.foreign].map(({ kind: _kind, ...holder }) => ({
+		...holder,
+		...(refused.has(holder.pid) ? { refused: true as const } : {}),
 	}))
 	return {
 		holders: left,
@@ -378,7 +410,7 @@ export function readBlockedNote(root: string, since: number): Holder[] {
 		// The launcher cannot tell what holds it: everything it names that is not the service is
 		// an app program this install did not start, so it reads as a second copy.
 		return parseHolders(parsed.holders).map((h) =>
-			h.role === 'app' ? { pid: h.pid, role: 'copy' as const } : h,
+			h.role === 'app' ? { ...h, role: 'copy' as const } : h,
 		)
 	} catch {
 		return []
@@ -389,13 +421,16 @@ export function parseHolders(value: unknown): Holder[] {
 	if (!Array.isArray(value)) return []
 	const found: Holder[] = []
 	for (const item of value.slice(0, 16)) {
-		const h = item as { pid?: unknown; role?: unknown }
+		const h = item as { pid?: unknown; role?: unknown; started?: unknown; image?: unknown }
 		if (typeof h.pid === 'number' && Number.isInteger(h.pid) && h.pid > 0)
 			if (h.role === 'service' || h.role === 'app' || h.role === 'copy')
 				found.push({
 					pid: h.pid,
 					role: h.role,
 					...((item as { refused?: unknown }).refused === true ? { refused: true as const } : {}),
+					...(typeof h.started === 'number' && typeof h.image === 'string'
+						? { started: h.started, image: h.image }
+						: {}),
 				})
 	}
 	return found
@@ -403,7 +438,7 @@ export function parseHolders(value: unknown): Holder[] {
 
 /** UTF-8 first: the console's own code page would turn a path with Turkish letters into one that matches nothing. */
 export const processTableScript =
-	'[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)`t$($_.CommandLine)" }'
+	'[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId):$(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().Ticks })`t$($_.ParentProcessId)`t$($_.ExecutablePath)`t$($_.CommandLine)" }'
 
 /** Windows: every process with its parent and program, read once. Anything else answers nothing. */
 export function windowsProcessTable(): () => Promise<ProcInfo[]> {
@@ -445,9 +480,14 @@ export function parseProcessTable(text: string): ProcInfo[] {
 	const rows: ProcInfo[] = []
 	for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
 		const [pid, ppid, image, ...rest] = line.split('\t')
-		const id = Number.parseInt(pid ?? '', 10)
+		const [number, ticks] = (pid ?? '').split(':')
+		const id = Number.parseInt(number ?? '', 10)
 		if (!Number.isInteger(id) || id <= 0 || !image) continue
 		rows.push({
+			// Ticks of 100 ns since year 1, as the system counts them.
+			...(Number(ticks) > 0
+				? { started: Math.floor(Number(ticks) / 10_000) - 62135596800000 }
+				: {}),
 			pid: id,
 			parentPid: Number.parseInt(ppid ?? '', 10) || 0,
 			image,

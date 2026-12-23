@@ -31,10 +31,14 @@ pub trait Host {
         true
     }
     /// Who keeps the install busy: one entry per running app of this install, by process number and
-    /// role only (never a command line or a path). Read when the idle wait ran out, for the note
-    /// the app shows. A host that cannot tell answers nothing.
+    /// role (never a command line). Read when the idle wait ran out, for the note the app shows. A host that cannot tell answers nothing.
     fn holders(&self, _install: &str) -> Vec<Holder> {
         Vec::new()
+    }
+    /// When a holder started (milliseconds since the Unix epoch) and the program it runs: what
+    /// tells it from a later process given the same number. `None` when the host cannot tell.
+    fn identity(&self, _pid: u32) -> Option<(u64, String)> {
+        None
     }
     /// Starts a program detached, with this working folder and these arguments.
     fn spawn(&mut self, exe: &str, cwd: &str, args: &[String]) -> Result<(), String>;
@@ -67,6 +71,9 @@ pub struct Holder {
     pub pid: u32,
     pub role: HolderRole,
 }
+
+/// A holder, with what `Host::identity` read of it while it was seen.
+type SeenHolder = (Holder, Option<(u64, String)>);
 
 /// The note the app reads to say who kept the switch from happening, under the install's `logs`.
 pub const BLOCKED_NAME: &str = "update-blocked.json";
@@ -202,14 +209,21 @@ pub fn run(
     pass: &[String],
     policy: &Policy,
 ) -> Outcome {
-    let mut blocked: Option<Vec<Holder>> = None;
+    let mut blocked: Option<Vec<SeenHolder>> = None;
     if let Some(pid) = wait_pid {
         let gone = host.wait_exit(pid, WAIT_MS);
         event(host, "waited", json!({ "pid": pid, "gone": gone }));
         let idle = host.wait_idle(install, WAIT_MS);
         event(host, "idle", json!({ "idle": idle }));
         if !idle {
-            blocked = Some(host.holders(install));
+            // Read now, while they are seen: by the time the note is written a number may have
+            // passed to another process.
+            blocked = Some(
+                host.holders(install)
+                    .into_iter()
+                    .map(|h| (h, host.identity(h.pid)))
+                    .collect(),
+            );
         } else {
             // Nothing keeps the switch from happening: an earlier note is out of date.
             let _ = fs.remove_file(&blocked_path(install));
@@ -338,11 +352,19 @@ fn write_blocked(
     install: &str,
     at: u64,
     staged: Option<&str>,
-    holders: &[Holder],
+    holders: &[SeenHolder],
 ) {
     let list: Vec<Value> = holders
         .iter()
-        .map(|h| json!({ "pid": h.pid, "role": h.role.word() }))
+        .map(|(h, identity)| match identity {
+            Some((started, image)) => json!({
+                "pid": h.pid,
+                "role": h.role.word(),
+                "started": started,
+                "image": image,
+            }),
+            None => json!({ "pid": h.pid, "role": h.role.word() }),
+        })
         .collect();
     let note = json!({ "version": staged, "at": at, "holders": list });
     let _ = fs.create_dir_all(&join(install, "logs"));

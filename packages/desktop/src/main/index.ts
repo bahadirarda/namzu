@@ -191,6 +191,7 @@ import {
 	canonicalFolder,
 	canonicalFolderAsync,
 	classifyBroadFolder,
+	sameExistingFolder,
 } from './folder-access.js'
 import { FolderAccess } from './folder-access.js'
 import { createFolderHooksReader, inspectFolderWithHooks } from './folder-hooks.js'
@@ -384,6 +385,7 @@ import {
 	readUpdateAttempt,
 	snapshotStateFiles,
 	sweepSurvivors,
+	windowsEndListed,
 	windowsKill,
 	windowsSurvivorList,
 	writeUpdateAttempt,
@@ -1514,11 +1516,10 @@ async function takeFoldersBack(
 }
 /**
  * The folder a conversation's next prompt is told to work in, when that is not the project's own
- * folder: the one it already has, else the one marked Default (in a project with no folder of its
- * own, the first folder given while none is marked). A project with no folder of its own is looked
- * at before every prompt, so a long conversation learns of a folder given after it began; in a
- * folder project a new Default reaches new conversations only. A folder that is no longer granted
- * is not used.
+ * folder: the one it already has, else, for its first prompt, the one marked Default. In a project
+ * with no folder of its own nothing else is picked for it. A conversation that began
+ * without one stays in the project's own files, which is also how the choice of those files was
+ * saved. A folder that is no longer granted is not used.
  */
 function conversationFolderForPrompt(
 	projectId: string,
@@ -1530,15 +1531,13 @@ function conversationFolderForPrompt(
 	const own = ownFolderOf(record)
 	const chosen = record.conversationFolders?.[sessionId]
 	if (chosen && activeDirectories(record).includes(chosen)) return chosen
-	if (own !== undefined && !first) return undefined
+	if (!first) return undefined
 	const start = startFolderOf(record)
 	if (start.kind !== 'folder' || start.path === own) return undefined
-	// A folder that is not on the disk now is not named; with no folder of its own to fall back to,
-	// the next one that is there is.
-	const there = projectAccess.directoriesFor(projectId)
-	const path = there.includes(start.path) ? start.path : own === undefined ? there[0] : undefined
-	if (path !== undefined) projectRecords.setConversationFolder(projectId, sessionId, path)
-	return path
+	// A folder that is not on the disk now is not named, and no other is picked in its place.
+	if (!projectAccess.directoriesFor(projectId).includes(start.path)) return undefined
+	projectRecords.setConversationFolder(projectId, sessionId, start.path)
+	return start.path
 }
 const projectPause = new ProjectPauseStore(
 	join(app.getPath('userData'), 'project-paused.json'),
@@ -1766,6 +1765,8 @@ const operator = new Operator(
 		conversationFolders: {
 			forPrompt: (projectId, sessionId, first) =>
 				conversationFolderForPrompt(projectId, sessionId, first),
+			forget: (projectId, sessionId) =>
+				projectRecords.setConversationFolder(projectId, sessionId, undefined),
 		},
 		projectContext: (projectId) => {
 			const settings = projectSettingsStore.get(projectId)
@@ -1944,18 +1945,21 @@ const markBroad = async (folder: ProjectFolderChoice): Promise<ProjectFolderChoi
 async function projectAtFolder(
 	path: string,
 ): Promise<{ id: string; row?: ProjectView } | undefined> {
-	const insensitive = process.platform === 'win32' || process.platform === 'darwin'
-	const key = (value: string) => (insensitive ? value.toLowerCase() : value)
-	const wanted = key(await canonicalFolderAsync(path))
-	const row = operator
-		.projectsForWindow()
-		.find((item) => !item.palId && !item.isChat && key(item.path) === wanted)
-	if (row) return { id: row.id, row }
-	const record = projectRecords.list().find((item) => {
-		const own = ownFolderOf(item)
-		return own !== undefined && key(own) === wanted
-	})
-	return record ? { id: record.id } : undefined
+	const wanted = await canonicalFolderAsync(path)
+	// Side by side, so one folder whose disk does not answer costs one wait and not one each.
+	const known = [
+		...operator
+			.projectsForWindow()
+			.filter((row) => !row.palId && !row.isChat)
+			.map((row) => ({ path: row.path, id: row.id, row })),
+		...projectRecords.list().flatMap((record) => {
+			const own = ownFolderOf(record)
+			return own === undefined ? [] : [{ path: own, id: record.id, row: undefined }]
+		}),
+	]
+	const same = await Promise.all(known.map((item) => sameExistingFolder(item.path, wanted)))
+	const found = known[same.indexOf(true)]
+	return found && { id: found.id, ...(found.row ? { row: found.row } : {}) }
 }
 
 /**
@@ -5050,7 +5054,8 @@ function register(): void {
 			folders: await furtherProjectFolders(chosen, {
 				canonical: canonicalFolderAsync,
 				broad: broadProjectFolder,
-				caseInsensitive: process.platform === 'win32' || process.platform === 'darwin',
+				// Canonical paths carry the letter case the disk has, so they are compared as they are.
+				caseInsensitive: false,
 			}),
 		}
 		// The chosen folders are kept until a project exists for them: after a refusal or a
@@ -6127,6 +6132,7 @@ const updates: UpdateController = new UpdateController({
 			: (createRequire(import.meta.url)('electron-updater') as { autoUpdater: AutoUpdaterLike })
 					.autoUpdater,
 	layout: layoutRuntime !== undefined,
+	revoke: layoutRuntime ? (version) => layoutRuntime.updater.revoke(version) : undefined,
 	notice: () => layoutNotice,
 	// Nothing is checked unless a feed was named (environment) or the build itself declares one.
 	enabled: appCanUpdate,
@@ -6140,6 +6146,8 @@ const updates: UpdateController = new UpdateController({
 	currentVersion: app.getVersion(),
 	// electron-updater leaves each installed update's installer (about 500 MB) in its cache.
 	onUpToDate: () => {
+		// An update that failed and is no longer offered is not said again at the next start.
+		if (lastUpdateOutcome === 'failed') clearUpdateAttempt(updateAttemptDir)
 		if (layoutRuntime || process.platform !== 'win32' || !process.env.LOCALAPPDATA) return
 		const removed = clearInstalledPending(
 			join(process.env.LOCALAPPDATA, 'namzu-updater'),
@@ -6216,9 +6224,7 @@ const updates: UpdateController = new UpdateController({
 									...(canCloseCopies(lastHolders)
 										? {
 												closable: true,
-												copies: lastHolders
-													.filter((holder) => holder.role === 'copy')
-													.map((holder) => holder.pid),
+												copies: lastHolders.filter((holder) => holder.role === 'copy'),
 											}
 										: {}),
 								}
@@ -6237,11 +6243,11 @@ const updates: UpdateController = new UpdateController({
 					root: layoutRuntime.layout.root,
 					ownPid: process.pid,
 					table: windowsProcessTable(),
-					kill: windowsKill,
+					kill: windowsEndListed,
 					sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
 					record: (line) => diagnostics.record('update_handover', { detail: line }),
 					closeCopies,
-					...(covered ? { covered: new Set(covered) } : {}),
+					...(covered ? { covered } : {}),
 					// Before anything is ended: an app ended mid-step must still leave a note that
 					// says the service was on.
 					onServiceSeen: () =>

@@ -148,7 +148,7 @@ export interface ProjectAccessDeps {
 	canonical?: (path: string) => string
 	env?: BroadFolderEnv
 	isFolder?: (path: string) => boolean
-	/** Folder names compare without regard to case (Windows, macOS). */
+	/** Folder names compare without regard to case. */
 	caseInsensitive?: boolean
 	/** The older files, written in step with the record after every change. */
 	mirror?: (record: ProjectRecord) => void
@@ -171,8 +171,8 @@ export class ProjectAccess {
 	private readonly started = new Set<string>()
 	constructor(private readonly deps: ProjectAccessDeps) {
 		this.canonical = deps.canonical ?? canonicalFolder
-		this.insensitive =
-			deps.caseInsensitive ?? (process.platform === 'win32' || process.platform === 'darwin')
+		// Canonical paths carry the letter case the disk has: two that differ are two folders.
+		this.insensitive = deps.caseInsensitive ?? false
 		this.isFolder =
 			deps.isFolder ??
 			((path) => {
@@ -257,7 +257,7 @@ export class ProjectAccess {
 		if (!record) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
 		if (record.computer === false)
 			throw new ExpectedHostAnswer('Turn on “Your computer” first, then give access to a folder.')
-		this.deps.records.checkFolder(id, path, this.insensitive)
+		this.deps.records.checkFolder(id, path, this.insensitive, this.canonical)
 		return path
 	}
 
@@ -316,7 +316,7 @@ export class ProjectAccess {
 		// The consent named this exact path; a folder that became a link since leads somewhere else.
 		if (options?.exact && path !== picked)
 			throw new ExpectedHostAnswer('That folder changed since you chose it. Choose it again.')
-		const next = this.deps.records.addFolder(id, path, this.insensitive)
+		const next = this.deps.records.addFolder(id, path, this.insensitive, this.canonical)
 		this.deps.mirror?.(next)
 		this.noteChanged(id)
 		return this.view(id)
@@ -336,7 +336,7 @@ export class ProjectAccess {
 	remove(projectId: unknown, path: unknown): ProjectAccessView {
 		const id = readProjectId(projectId)
 		if (typeof path !== 'string') throw new Error('Invalid folder.')
-		const next = this.deps.records.removeFolder(id, path)
+		const next = this.deps.records.removeFolder(id, path, this.canonical)
 		this.deps.mirror?.(next)
 		this.noteChanged(id)
 		return this.view(id)
