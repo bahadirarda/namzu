@@ -15,8 +15,9 @@ export interface ScreenInspection {
 	readonly captureNtp: number
 }
 
-/** Whether the host ran the command, routed only to the original live display peer. It carries no
- * words: the model reads the status and the code. */
+/** Whether the host ran the command, routed only to the original live display peer. The result the
+ * service gets carries no words, only the status and the code: why a command failed is told beside
+ * it, from `reason`. */
 export type ScreenClickResult = {
 	readonly sessionId: string
 	readonly commandId: string
@@ -24,8 +25,11 @@ export type ScreenClickResult = {
 	/** the live service's reason for anything but success: `invalid_command`, `execution_failed`, `user_input`…
 	 * A click's receipt has none; the peer gives it the one its status calls for. */
 	readonly code?: ScreenResultCode
-	/** Why it did not run, in one plain sentence, where the host refused the input itself. */
+	/** What the host has to say of the command: notes of what the person did to drawings and panels,
+	 * then why it did not run. It stays in the app. */
 	readonly output?: string
+	/** Why a failed command did not run, in one plain sentence without any note. */
+	readonly reason?: string
 	/** Modifier keys still held after a native command, by the live service's names. Only a native command's
 	 * result has it, also when it is empty. */
 	readonly held?: readonly string[]
@@ -298,6 +302,8 @@ export const SCREEN_VOICE_HEALTH_STAGES = [
 	'noiseSuppressionOn',
 	'noiseSuppressionOff',
 	'noiseSuppressionUnknown',
+	'commandErrorSent',
+	'commandErrorFailed',
 	'foregroundDrop',
 	'liveInput',
 	'commandBeginMissing',

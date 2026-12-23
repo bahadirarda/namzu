@@ -1535,7 +1535,8 @@ export class ScreenVoice {
 
 	/**
 	 * Every answer of this session goes out here, once for each command: one already answered by any
-	 * path is never answered again. Only a command that succeeded has a clock, and no answer has words.
+	 * path is never answered again. Only a command that succeeded has a clock, and no result sent to
+	 * the service has words.
 	 */
 	private sendAnswer(result: ScreenClickResult) {
 		// However a command ends, its preview goes. A label that was drawn has taken its place by now.
@@ -1608,7 +1609,7 @@ export class ScreenVoice {
 	}
 
 	/** The person cleared the drawings, or closed or moved a panel. It is noted on the next result,
-	 * which starts no reply of its own; the peer does not send a result's words to the model yet. */
+	 * which starts no reply of its own; the peer does not send these notes to the model yet. */
 	drawingChanged(change: PanelChange | { readonly kind: 'cleared' }) {
 		if (this.closed) return
 		if (change.kind === 'cleared') {
@@ -2988,6 +2989,8 @@ export class ScreenVoice {
 				? { timestamp: monotonicSeconds() }
 				: { code: code ?? 'execution_failed' }),
 			...(told ? { output: told } : {}),
+			// The sentence alone: a note names places on the screen and is not a reason.
+			...(status === 'failed' && output ? { reason: output } : {}),
 			held: this.keyboard.names(),
 		})
 		return status === 'succeeded'
@@ -3990,7 +3993,7 @@ function refusalSentence(cause: string): string {
 		case 'busy':
 			return 'A task or a drag is using the screen. Wait for it to end, then look again.'
 		case 'owner':
-			return 'The window meant for this is covered, gone or without the keyboard. Look at a new picture.'
+			return 'The window meant for this could not take the input. Look at a new picture.'
 		case 'path':
 			return 'Another window covers part of that path, or it leaves its window. Look at a new picture.'
 		case 'app':
