@@ -348,13 +348,17 @@ func windowsReply(surfaces: Bool = false) -> Json {
     let entries = listWindowEntries(surfaces: surfaces).filter { $0.pid != me }
     for e in entries where e.pid == front && firstOfFront == nil { firstOfFront = e.id }
     let focusedId = frontId ?? firstOfFront
+    var fileNames: [pid_t: String?] = [:]
     for e in entries {
-        list.append([
+        var window: Json = [
             "hwnd": e.id, "pid": Int(e.pid), "process": e.owner, "title": e.title,
             "x": Int((e.bounds.origin.x * scale).rounded()), "y": Int((e.bounds.origin.y * scale).rounded()),
             "width": Int((e.bounds.width * scale).rounded()), "height": Int((e.bounds.height * scale).rounded()),
             "minimized": false, "focused": e.id == focusedId, "z": e.z,
-        ])
+        ]
+        if fileNames[e.pid] == nil { fileNames[e.pid] = .some(fileName(of: e.pid, besides: e.owner)) }
+        if let bundle = fileNames[e.pid] ?? nil { window["bundle"] = bundle }
+        list.append(window)
     }
     return ["windows": list]
 }
@@ -969,17 +973,22 @@ func presenceReply() -> Json {
         "inputRevision": physicalInputRevision(), "actionRevision": personActionRevision(),
     ]
     let front = frontmostPid()
-    if let pid = front {
+    func named(_ pid: pid_t, window: Int?) -> Json {
         let name = onMain { NSRunningApplication(processIdentifier: pid)?.localizedName ?? "" }
+        var app: Json = ["pid": Int(pid), "app": name]
+        if let window { app["windowId"] = window }
+        if let bundle = fileName(of: pid, besides: name) { app["bundle"] = bundle }
+        return app
+    }
+    if let pid = front {
         if let id = focusedWindowId(pid: pid) {
-            out["front"] = ["windowId": id, "pid": Int(pid), "app": name] as Json
+            out["front"] = named(pid, window: id)
         } else {
-            out["windowless"] = ["pid": Int(pid), "app": name] as Json
+            out["windowless"] = named(pid, window: nil)
         }
     }
     if let pid = keyboardPid(), pid != front, front.map({ runsPart(of: $0, pid) }) != true, let id = panelWindowIds(pid).first {
-        let name = onMain { NSRunningApplication(processIdentifier: pid)?.localizedName ?? "" }
-        out["keyboard"] = ["windowId": id, "pid": Int(pid), "app": name] as Json
+        out["keyboard"] = named(pid, window: id)
     }
     if let here = CGEvent(source: nil)?.location {
         let scale = mainScale()
@@ -2693,13 +2702,16 @@ private func liveTargetReply(_ req: Json) throws -> Json {
     }
     let point = CGPoint(x: x / scale, y: y / scale)
     guard let entry = pressWindow(at: point, passing: exclude) else { return ["window": NSNull()] }
-    var window: Json = ["hwnd": entry.id, "pid": Int(entry.pid), "apps": [entry.owner], "surface": entry.layer != 0]
+    var window: Json = ["hwnd": entry.id, "pid": Int(entry.pid), "surface": entry.layer != 0]
+    var apps = [entry.owner]
     if entry.layer != 0 {
         try requireAccessibility()
         let (names, pid) = try surfaceApps(at: point, in: entry)
-        window["apps"] = names
+        apps = names
         if let pid { window["appPid"] = Int(pid) }
     }
+    if let bundle = fileName(of: entry.pid, besides: entry.owner) { apps.append(bundle) }
+    window["apps"] = apps
     return ["window": window]
 }
 
@@ -3331,6 +3343,15 @@ func liveDragCovers(_ points: [CGPoint], in entry: WindowEntry,
 
 private func bundleOf(_ pid: pid_t) -> String? {
     onMain { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier }
+}
+
+/// The application's file name where `shown`, the name the system gives it, is another one: a system set to
+/// another language translates the names of its own apps, and a rule about an app may name either.
+private func fileName(of pid: pid_t, besides shown: String) -> String? {
+    let name = onMain {
+        NSRunningApplication(processIdentifier: pid)?.bundleURL?.deletingPathExtension().lastPathComponent
+    }
+    return name.flatMap { $0.isEmpty || $0 == shown ? nil : $0 }
 }
 
 /// The process that holds macOS's secure keyboard input, as an app does while a password field has the keyboard.

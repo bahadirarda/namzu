@@ -26,6 +26,8 @@ export interface A11yWindow {
 	readonly processId: number
 	/** The program's file name (`app.exe` on Windows); empty when it cannot be read. */
 	readonly processName: string
+	/** macOS: the application's file name, where {@link processName} is a translation of it. */
+	readonly bundleName?: string
 	readonly title: string
 	readonly bounds: A11yRect
 	readonly minimized: boolean

@@ -337,6 +337,11 @@ interface LiveMemory {
 	search?: { readonly pid: number; readonly windowId: string } | undefined
 }
 
+/** Every name an application is known by. A rule about any of them applies. */
+function appNames({ app, bundle }: { readonly app: string; readonly bundle?: string }): string[] {
+	return bundle ? [app, bundle] : [app]
+}
+
 /**
  * Subprocess-backed ComputerUseHost. Delegates platform-specific work to
  * adapters that spawn system CLIs (`screencapture`, `osascript`, `xdotool`,
@@ -1013,7 +1018,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				  }
 				| undefined = meant
 				? search && front && front.pid === search.pid && had === search.windowId
-					? { windowId: search.windowId, pid: search.pid, apps: [front.app] }
+					? { windowId: search.windowId, pid: search.pid, apps: appNames(front) }
 					: undefined
 				: clicked &&
 						clicked.actions === seen.actionRevision &&
@@ -1030,11 +1035,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						? {
 								windowId: String(front.windowId),
 								pid: front.pid,
-								apps: [front.app],
+								apps: appNames(front),
 								...(seen.keyboard && front !== seen.keyboard ? { take: true } : {}),
 							}
 						: bare && bare.pid > 0
-							? { pid: bare.pid, apps: [bare.app] }
+							? { pid: bare.pid, apps: appNames(bare) }
 							: undefined
 			const terminal = 'mayHoldTerminal' in input ? input.mayHoldTerminal : undefined
 			if (
@@ -1101,7 +1106,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				// that app is asked about, and the shortcut goes out only while it still has the keyboard.
 				const has = keyboardOf(seen) ?? seen.windowless
 				if (!has || has.pid <= 0 || exclude.includes(has.pid)) return refused('owner')
-				if (input.refuseApp?.(has.app) !== false) return refused('app')
+				if (appNames(has).some((app) => input.refuseApp?.(app) !== false)) return refused('app')
 				const windowId = 'windowId' in has ? String(has.windowId) : undefined
 				if (name === 'spotlight') live.search = undefined
 				took(
@@ -1253,7 +1258,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				const [start] = path
 				const target = start && seenAt(start)
 				if (!target || input.exclude.includes(target.processId)) return refused('owner')
-				if (input.refuseApp?.(target.processName) !== false) return refused('app')
+				const names = [target.processName, target.bundleName].filter((name) => name !== undefined)
+				if (names.some((app) => input.refuseApp?.(app) !== false)) return refused('app')
 				// The whole drag stays in that one window, which nothing else covers at any of its points.
 				if (path.some((point) => seenAt(point)?.windowId !== target.windowId))
 					return refused('path')

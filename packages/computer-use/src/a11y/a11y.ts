@@ -201,6 +201,7 @@ export class WindowsA11yHost implements AccessibilityBackend {
 			windowId: windowIdOf(num(w.hwnd)),
 			processId: num(w.pid),
 			processName: str(w.process),
+			...(typeof w.bundle === 'string' && w.bundle ? { bundleName: w.bundle } : {}),
 			title: str(w.title),
 			bounds: { x: num(w.x), y: num(w.y), width: num(w.width), height: num(w.height) },
 			minimized: w.minimized === true,

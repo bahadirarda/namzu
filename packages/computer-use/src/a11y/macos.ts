@@ -373,28 +373,36 @@ export interface MacLiveTarget {
 	readonly surface: boolean
 }
 
+/** An application as {@link MacPresence} names it. */
+export interface MacPresenceApp {
+	readonly pid: number
+	readonly app: string
+	/** Its file name, where {@link app} is a translation of it. */
+	readonly bundle?: string
+}
+
 export interface MacPresence {
 	readonly inputRevision?: number
 	/** The same counter without plain pointer movement. */
 	readonly actionRevision?: number
 	readonly idleMs: number
 	readonly escapes: number
-	readonly front: {
-		readonly windowId: number
-		readonly pid: number
-		readonly app: string
-	} | null
+	readonly front: (MacPresenceApp & { readonly windowId: number }) | null
 	/** The app in front when it has no window, as on an empty desktop. `front` is then null. */
-	readonly windowless?: { readonly pid: number; readonly app: string }
+	readonly windowless?: MacPresenceApp
 	/** The panel that has the keyboard while another app stays in front, such as Spotlight. Absent when
 	 * the app in front has it, or a process that only runs a part of that app's window, as an open or save
 	 * dialog. */
-	readonly keyboard?: {
-		readonly windowId: number
-		readonly pid: number
-		readonly app: string
-	}
+	readonly keyboard?: MacPresenceApp & { readonly windowId: number }
 	readonly cursor?: { readonly x: number; readonly y: number }
+}
+
+function presenceApp(value: Record<string, unknown>): MacPresenceApp {
+	return {
+		pid: num(value.pid),
+		app: str(value.app),
+		...(typeof value.bundle === 'string' && value.bundle ? { bundle: value.bundle } : {}),
+	}
 }
 
 /** What the helper says a lease holds, or nothing where it says something else. */
@@ -809,15 +817,11 @@ export class MacA11yHost extends WindowsA11yHost {
 		const windowless = reply.windowless as Record<string, unknown> | null | undefined
 		return {
 			...(windowless && typeof windowless === 'object'
-				? { windowless: { pid: num(windowless.pid), app: str(windowless.app) } }
+				? { windowless: presenceApp(windowless) }
 				: {}),
 			...(keyboard && typeof keyboard === 'object'
 				? {
-						keyboard: {
-							windowId: num(keyboard.windowId),
-							pid: num(keyboard.pid),
-							app: str(keyboard.app),
-						},
+						keyboard: { windowId: num(keyboard.windowId), ...presenceApp(keyboard) },
 					}
 				: {}),
 			idleMs: num(reply.idleMs, Number.MAX_SAFE_INTEGER),
@@ -830,11 +834,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			escapes: num(reply.escapes),
 			front:
 				front && typeof front === 'object' && num(front.windowId) > 0
-					? {
-							windowId: num(front.windowId),
-							pid: num(front.pid),
-							app: str(front.app),
-						}
+					? { windowId: num(front.windowId), ...presenceApp(front) }
 					: null,
 			...(cursor && typeof cursor === 'object'
 				? { cursor: { x: num(cursor.x), y: num(cursor.y) } }

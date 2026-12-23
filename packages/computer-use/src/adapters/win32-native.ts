@@ -11,6 +11,7 @@ import type {
 	Rect,
 	ScreenArea,
 	ScreenshotResult,
+	WindowInfo,
 } from '@namzu/sdk'
 import { type A11yDisplay, A11yError, screenAreasOf } from '../a11y/interface.js'
 import type { NativeWinProcessOptions } from '../native/process.js'
@@ -112,6 +113,8 @@ export class NativeWin32Adapter implements Adapter {
 			maxClickCount: 3,
 			regionCapture: true,
 			displays: true,
+			// The windows are listed and the one in front is named; none can be switched to.
+			frontWindow: true,
 		})
 	}
 
@@ -262,7 +265,21 @@ export class NativeWin32Adapter implements Adapter {
 		)
 	}
 
-	/** Read for pictures only: this adapter offers no window actions. */
+	/** Read only, for the rules about applications: this adapter offers no window actions. */
+	async listWindows(): Promise<readonly WindowInfo[]> {
+		const reply = await this.process.request({ op: 'windows', includeOwned: true }, REQUEST_MS)
+		return reply.windows.map((window) => ({
+			id: window.windowId,
+			title: window.title,
+			app: window.processName.replace(/\.exe$/i, ''),
+			pid: window.processId,
+			bounds: window.bounds,
+			focused: window.focused,
+			minimized: window.minimized,
+		}))
+	}
+
+	/** Read for pictures only. */
 	async listScreenAreas(): Promise<readonly ScreenArea[]> {
 		const reply = await this.process.request(
 			{ op: 'windows', includeOwned: true, surfaces: true },

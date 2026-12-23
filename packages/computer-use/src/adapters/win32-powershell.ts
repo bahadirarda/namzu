@@ -8,6 +8,7 @@ import type {
 	Point,
 	ScreenArea,
 	ScrollDirection,
+	WindowInfo,
 } from '@namzu/sdk'
 import { screenAreasOf } from '../a11y/interface.js'
 import { hasExecutable, runCommandOrThrow } from '../util/spawn.js'
@@ -18,8 +19,8 @@ import { type WslProbes, isWsl, realWslProbes, wslChildEnv, wslPowerShellPath } 
  * The Windows fallback: one `powershell.exe` per action, as this package has
  * always done. It is used when cua-driver cannot be (see `./win32.ts`), so it
  * keeps the host contract — physical pixels, the captured display described
- * — and nothing more: no window list, and a new process (about 0.3–0.8 s)
- * for every action.
+ * — and nothing more: windows are listed but not acted on, and a new process
+ * (about 0.3–0.8 s) starts for every action.
  */
 
 // ---------------------------------------------------------------------------
@@ -488,6 +489,8 @@ export class Win32PowerShellAdapter implements Adapter {
 			cursorPosition: true,
 			clipboard: true,
 			displays: true,
+			// The windows are listed and the one in front is named; none can be switched to.
+			frontWindow: true,
 			supportedActions: Object.freeze([
 				'screenshot' as const,
 				'cursor_position' as const,
@@ -547,6 +550,19 @@ export class Win32PowerShellAdapter implements Adapter {
 		const output = await this.run(windowsScript(surfaces))
 		const reply = JSON.parse(output.toString('utf8')) as { windows?: ListedWindow[] }
 		return [reply.windows ?? []].flat()
+	}
+
+	/** Read only, for the rules about applications: this adapter offers no window actions. */
+	async listWindows(): Promise<readonly WindowInfo[]> {
+		return (await this.windows(false)).map((window) => ({
+			id: window.id,
+			title: window.title,
+			app: window.app,
+			pid: window.pid,
+			bounds: { x: window.x, y: window.y, width: window.width, height: window.height },
+			focused: window.focused,
+			minimized: window.minimized,
+		}))
 	}
 
 	/** Where every window is, for leaving applications out of a picture. */

@@ -961,13 +961,13 @@ const FIELD_NAVIGATION_KEYS = /^\s*(tab|shift\+tab|esc(ape)?)\s*$/i
  * through the browser tool.
  */
 const BROWSER_APPS =
-	/^(chrome|google-chrome(-stable|-beta|-unstable|-canary|-dev)?|chromium(-browser)?|msedge|microsoft-edge(-stable|-beta|-dev)?|firefox(-esr|-bin)?|brave(-browser)?|opera|vivaldi(-stable)?|arc-browser|safari|librewolf|waterfox|zen-browser|navigator|tor browser|iexplore|duckduckgo|yandex-?browser|thorium|zen|comet|chatgpt-atlas|sigmaos)$/i
+	/^(chrome|google-chrome(-stable|-beta|-unstable|-canary|-dev)?|chromium(-browser)?|msedge|microsoft-edge(-stable|-beta|-dev)?|firefox(-esr|-bin)?|brave(-browser)?|opera|vivaldi(-stable)?|arc-browser|safari|librewolf|waterfox|zen-browser|navigator|tor browser|iexplore|duckduckgo|yandex-?browser|thorium|zen|comet|chatgpt-atlas|sigmaos|dia|atlas|orion)$/i
 
 /**
- * Browsers named by an ordinary word, matched only as a host displays them: as a lower-case process
- * name each is too generic.
+ * A browser named by an ordinary word, matched only as a host displays it: as a lower-case process
+ * name it is too generic.
  */
-const BROWSER_DISPLAY_NAMES = /^(Arc|Dia|Atlas|Orion)$/
+const BROWSER_DISPLAY_NAMES = /^Arc$/
 
 /**
  * Editors, development environments and programs that run scripts, by process name. Like a terminal,
@@ -999,6 +999,18 @@ export function appTier(app: string): AppTier {
 	if (appIs(BROWSER_APPS, app) || appIs(BROWSER_DISPLAY_NAMES, app)) return 'view'
 	if (appIs(TERMINAL_APPS, app) || appIs(IDE_APPS, app)) return 'click'
 	return 'full'
+}
+
+/**
+ * The name a window's application is judged by: the one it is shown under, or its file name where
+ * the shown one is a translation the families do not know.
+ */
+function judgedApp(window: WindowInfo): string {
+	return window.bundleName &&
+		appTier(window.app) === 'full' &&
+		!appIs(REMOTE_DESKTOP_APPS, window.app)
+		? window.bundleName
+		: window.app
 }
 
 /**
@@ -2530,6 +2542,8 @@ export function createComputerUseTool(
 	const uiRefByHost = new Map<string, string>()
 	// The refs the latest reading of each window showed, so an advisor is asked about what is there now.
 	const shownRefs = new Map<string, Set<string>>()
+	/** The application each window's latest snapshot named. */
+	const snapshotApps = new Map<string, string>()
 	// The last whole-window read of each window, for showing only what changed next time.
 	const uiSnapshotMemory = new Map<
 		string,
@@ -3418,7 +3432,7 @@ export function createComputerUseTool(
 				const frame = frameFor(frameId)
 				if (item.delivery_mode && !frame.window)
 					throw new StepFailure('type_text delivery_mode requires a window screenshot')
-				if (frame.window && appIs(TERMINAL_APPS, frame.window.window.app))
+				if (frame.window && appIs(TERMINAL_APPS, judgedApp(frame.window.window)))
 					throw new StepFailure(
 						options.requireFocusedWindow
 							? 'computer_use never types into a terminal window. Stop and explain the keyboard restriction.'
@@ -3452,7 +3466,7 @@ export function createComputerUseTool(
 					throw new StepFailure(
 						'key delivery_mode requires a window screenshot; take one with screenshot {window_id}',
 					)
-				if (frame.window && appIs(TERMINAL_APPS, frame.window.window.app))
+				if (frame.window && appIs(TERMINAL_APPS, judgedApp(frame.window.window)))
 					throw new StepFailure(
 						options.requireFocusedWindow
 							? 'computer_use never sends keys to a terminal window. Stop and explain the keyboard restriction.'
@@ -3907,6 +3921,8 @@ export function createComputerUseTool(
 			}
 		}
 		uiSnapshotWindowId = snapshot.windowId ?? requestedWindowId
+		if (snapshot.app !== undefined && uiSnapshotWindowId !== undefined)
+			snapshotApps.set(windowKey(uiSnapshotWindowId), snapshot.app)
 		{
 			const key = windowKey(uiSnapshotWindowId)
 			const now = new Set(refs.keys())
@@ -4216,7 +4232,7 @@ export function createComputerUseTool(
 	 * Without one it cannot tell, and the description's advice stands alone.
 	 */
 	const refuseTerminalInFront = async (): Promise<void> => {
-		if (!available.has('list_windows')) return
+		if (!available.has('list_windows') && caps.frontWindow !== true) return
 		let windows: readonly WindowInfo[]
 		try {
 			windows = rememberWindows(
@@ -4228,15 +4244,20 @@ export function createComputerUseTool(
 			)
 		}
 		const front = windows.find((window) => window.focused)
-		if (front && appTier(front.app) === 'view' && !browserActionsAllowed(front))
+		if (!front && caps.frontWindow === true)
+			throw new StepFailure(
+				'the window in front could not be read, so nothing was typed: click the window you mean and try again',
+			)
+		const judged = front ? judgedApp(front) : ''
+		if (front && appTier(judged) === 'view' && !browserActionsAllowed(front))
 			throw new StepFailure(
 				`The browser window in front (${front.app}, window ${front.id}) needs its own approval. Nothing was typed. Observe the intended window, then act on that window.`,
 			)
-		if (front && appIs(IDE_APPS, front.app))
+		if (front && appIs(IDE_APPS, judged))
 			throw new StepFailure(
 				`an editor is in front (${front.app}, window ${front.id}), so nothing was typed: computer_use clicks in an editor but does not type there. Use the edit tools for a file and the shell tool for a command, or bring the window you mean to the front (focus_window, or click it) and try again`,
 			)
-		if (front && appIs(TERMINAL_APPS, front.app))
+		if (front && appIs(TERMINAL_APPS, judged))
 			throw new StepFailure(
 				`a terminal is in front (${front.app}, window ${front.id}), so nothing was typed: computer_use never sends keys or text to a terminal. Bring the window you mean to the front (focus_window, or click it) and try again; for a command, use a shell tool instead`,
 			)
@@ -4495,7 +4516,7 @@ export function createComputerUseTool(
 			!shot.frame.window ||
 			// A visual terminal click needs no transcript. Keep the normal first control
 			// read for editable applications, including their protected-field checks.
-			(options.requireFocusedWindow && appIs(TERMINAL_APPS, shot.frame.window.window.app)) ||
+			(options.requireFocusedWindow && appIs(TERMINAL_APPS, judgedApp(shot.frame.window.window))) ||
 			windowId === undefined ||
 			!available.has('ui_snapshot') ||
 			uiSnapshotMemory.has(windowKey(windowId))
@@ -5407,6 +5428,21 @@ export function createComputerUseTool(
 		if (item.type === 'ui_do') return uiSnapshotWindowId
 		return undefined
 	}
+	/** A window the list does not hold, as the snapshot that read it named its application. */
+	const unlistedWindow = (id: string): WindowInfo | undefined => {
+		const app = snapshotApps.get(windowKey(id))
+		return app === undefined
+			? undefined
+			: {
+					id,
+					app,
+					title: '',
+					pid: 0,
+					bounds: { x: 0, y: 0, width: 0, height: 0 },
+					focused: false,
+					minimized: false,
+				}
+	}
 	const windowsKnown = (input: unknown, namedOnly = false): WindowInfo[] => {
 		const found: WindowInfo[] = []
 		const add = (window: WindowInfo | undefined): void => {
@@ -5422,7 +5458,10 @@ export function createComputerUseTool(
 			}
 			const bound = boundWindowId(item)
 			if (bound !== undefined) {
-				add(knownWindows.find((window) => windowKey(window.id) === windowKey(bound)))
+				add(
+					knownWindows.find((window) => windowKey(window.id) === windowKey(bound)) ??
+						unlistedWindow(bound),
+				)
 				continue
 			}
 			if (readsFrontWindow(item)) {
@@ -5443,9 +5482,9 @@ export function createComputerUseTool(
 			// A look at the whole display names no application.
 			if (namedOnly) continue
 			const listed = knownWindows.filter((window) => !window.minimized)
-			const at = isRecord(item.at) ? item.at : undefined
-			if (frame && at && typeof at.x === 'number' && typeof at.y === 'number') {
-				const point = toDisplayPoint(frame, { x: at.x, y: at.y })
+			const under = (spot: Record<string, unknown>): WindowInfo | undefined => {
+				if (!frame || typeof spot.x !== 'number' || typeof spot.y !== 'number') return
+				const point = toDisplayPoint(frame, { x: spot.x, y: spot.y })
 				const x = frame.display.x + point.x
 				const y = frame.display.y + point.y
 				const hit = listed.filter(
@@ -5455,13 +5494,14 @@ export function createComputerUseTool(
 						x < window.bounds.x + window.bounds.width &&
 						y < window.bounds.y + window.bounds.height,
 				)
-				const best = hit.find((window) => window.focused) ?? hit[0]
-				if (best) {
-					add(best)
-					continue
-				}
+				return hit.find((window) => window.focused) ?? hit[0]
 			}
-			add(listed.find((window) => window.focused))
+			// A drag works at both of its ends, so both are placed.
+			const spots = [item.at, item.from, item.to].filter(isRecord)
+			const hits = spots.map(under)
+			for (const window of hits) add(window)
+			if (hits.length === 0 || hits.some((window) => !window))
+				add(listed.find((window) => window.focused))
 		}
 		return found
 	}
@@ -5713,23 +5753,18 @@ export function createComputerUseTool(
 			isRecord(loose0) && typeof loose0.screenshot_id === 'string'
 				? loose0.screenshot_id
 				: undefined
-		const unbound = (batchActions(input) ?? [input]).some((item) => {
-			if (!isRecord(item) || boundWindowId(item) !== undefined) return false
+		const unplaced = (batchActions(input) ?? [input]).some((item) => {
+			if (!isRecord(item)) return false
 			if (!TYPING_ACTIONS.has(String(item.type)) && !POINTING_ACTIONS.has(String(item.type)))
 				return false
+			const bound = boundWindowId(item)
+			if (bound !== undefined)
+				return !knownWindows.some((window) => windowKey(window.id) === windowKey(bound))
 			const id = typeof item.screenshot_id === 'string' ? item.screenshot_id : shot0
 			const frame = id ? frames.get(id) : frames.latest()
 			return !frame?.window
 		})
-		const visibleControlNeedsWindow =
-			options.requireFocusedWindow === true &&
-			options.allowVisibleControlPress === true &&
-			typeof host.invokeVisible === 'function' &&
-			input.type === 'ui_act' &&
-			input.action === 'invoke' &&
-			input.value === undefined &&
-			!knownWindows.some((window) => window.id === uiRefs.get(input.ref)?.windowId)
-		if ((unbound || visibleControlNeedsWindow) && typeof host.listWindows === 'function') {
+		if (unplaced && typeof host.listWindows === 'function') {
 			try {
 				rememberWindows(await host.listWindows(context.abortSignal))
 			} catch {
@@ -5749,10 +5784,17 @@ export function createComputerUseTool(
 				(item.action === 'set_value' || typeof item.value === 'string')
 			if (!TYPING_ACTIONS.has(type) && !POINTING_ACTIONS.has(type)) continue
 			const placed = windowsKnown(withShot(item))
+			// A control whose window cannot be named is not acted on: nothing says what would take it.
+			if (
+				placed.length === 0 &&
+				boundWindowId(item) !== undefined &&
+				typeof host.listWindows === 'function'
+			)
+				return 'computer_use cannot tell which application that control belongs to. Nothing was done. Take a new ui_snapshot of the window and try again.'
 			for (const window of placed) {
-				const { app } = window
+				const app = judgedApp(window)
 				const tier = appTier(app)
-				const name = applicationName(app)
+				const name = applicationName(window.app)
 				if (tier === 'view' && type === 'key' && onlyScrollKeys(item.keys)) continue
 				if (TYPING_ACTIONS.has(type) && appIs(REMOTE_DESKTOP_APPS, app))
 					return `computer_use does not type or press keys in ${name}: they would go to another computer this tool cannot see. Nothing was done. Ask the person to do this step in that window themselves.`

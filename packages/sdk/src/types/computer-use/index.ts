@@ -57,6 +57,11 @@ export interface ComputerUseCapabilities {
 	 */
 	readonly windows?: boolean
 	/**
+	 * {@link ComputerUseHost.listWindows} says which window is in front, though windows cannot be
+	 * switched: what is typed is checked against it, and nothing is typed where it cannot be said.
+	 */
+	readonly frontWindow?: boolean
+	/**
 	 * The host can capture and act on one named window without sharing the
 	 * whole desktop. Requires `captureWindow` and `executeWindow`.
 	 */
@@ -187,6 +192,11 @@ export interface WindowInfo {
 	readonly title: string
 	/** Application or process name, e.g. `msedge`, `Teams`, `Code`. */
 	readonly app: string
+	/**
+	 * The application's file name, where a system shows a translated name in {@link app}. What
+	 * computer use does in a window is decided by either.
+	 */
+	readonly bundleName?: string
 	readonly pid: number
 	/** Virtual-desktop physical pixels — not display-relative. */
 	readonly bounds: Rect

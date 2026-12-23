@@ -231,6 +231,7 @@ function windowInfo(w: A11yWindow): WindowInfo {
 		id: String(cgWindowId(w.windowId)),
 		title: w.title,
 		app: w.processName,
+		...(w.bundleName ? { bundleName: w.bundleName } : {}),
 		pid: w.processId,
 		bounds: w.bounds,
 		focused: w.focused,
