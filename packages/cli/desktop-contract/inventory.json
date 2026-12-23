@@ -429,6 +429,10 @@
       "optional": ["before"],
       "reason": "Earlier messages are asked for by position. A newer host answers the page that ends before it and names where that page starts; an older one ignores it, sends no start, and the app offers no earlier page."
     },
+    "namzu/sessions/retry": {
+      "optional": ["afterOutage"],
+      "reason": "Marks a try the app starts because the network is back, which the host allows once and not after a Stop. Sent only for a reply the host marked awaitsNetwork, so a host that does not know the field never receives it."
+    },
     "namzu/conversations/list": {
       "optional": ["limit", "moreRow"],
       "reason": "Older conversations are listed when asked for. A newer host answers up to limit rows and, with moreRow, adds a marker row when older ones exist; an older host ignores both and lists 100."

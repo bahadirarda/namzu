@@ -122,8 +122,8 @@ export function TurnRecovery({
 			))}
 			{canRetry && retry?.awaitsNetwork && !local && (
 				<p className="turn-recovery-text" data-awaits-network>
-					Waiting for the network. Namzu continues this reply when the connection is back or this
-					computer wakes.
+					Waiting for the network. If this computer was offline, Namzu continues this reply when it
+					reconnects or wakes. Otherwise press {retryText}.
 				</p>
 			)}
 			{networkFailure && !canRetry && !(retrySavedMessage && !retryUnavailable) && (

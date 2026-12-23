@@ -10124,34 +10124,47 @@ export class Operator {
 	}
 
 	/**
-	 * A reply an outage stopped goes on, once, as its Try again button would send it. Which replies
-	 * those are is the engine's to say.
+	 * The network is back. A reply still being closed, or whose status is not read yet, is looked at
+	 * again once it is, so the return is remembered and not only acted on.
 	 */
 	private continueAfterOutage(): void {
 		if (this.closing) return
 		for (const session of this.conversations.values()) {
-			const retry = session.projection.retry
-			if (
-				!retry?.awaitsNetwork ||
-				session.running ||
-				session.admitting ||
-				this.projects.get(session.view.projectId)?.view.status !== 'ready'
-			)
-				continue
-			const mode = this.draftSettings(session.view.id).options?.permissionMode
-			void this.retryTurn(
-				session.view.id,
-				retry.turnId,
-				retry.checkpointId,
-				mode ? { permissionMode: mode } : undefined,
-			).catch((error: unknown) => {
-				try {
-					this.diagnostics?.record('cli_notice', { operation: 'continueAfterOutage', error })
-				} catch {
-					/* The card and its button are still there. */
-				}
-			})
+			session.networkReturned = true
+			this.continueWaiting(session)
 		}
+	}
+	/**
+	 * A reply an outage stopped goes on, once, as its Try again button would send it. Which replies
+	 * those are is the engine's to say.
+	 */
+	private continueWaiting(session: Conversation): void {
+		const retry = session.projection.retry
+		if (
+			this.closing ||
+			!session.networkReturned ||
+			!retry?.awaitsNetwork ||
+			session.running ||
+			session.admitting ||
+			this.conversations.get(session.view.id) !== session ||
+			this.projects.get(session.view.projectId)?.view.status !== 'ready'
+		)
+			return
+		session.networkReturned = false
+		const mode = this.draftSettings(session.view.id).options?.permissionMode
+		void this.retryTurn(
+			session.view.id,
+			retry.turnId,
+			retry.checkpointId,
+			mode ? { permissionMode: mode } : undefined,
+			true,
+		).catch((error: unknown) => {
+			try {
+				this.diagnostics?.record('cli_notice', { operation: 'continueAfterOutage', error })
+			} catch {
+				/* The card and its button are still there. */
+			}
+		})
 	}
 
 	private async reconnectAfterLoss(projectId: string): Promise<void> {
@@ -12176,6 +12189,8 @@ export class Operator {
 				...(closable ? { closable } : {}),
 				...(unknownUsage ? { unknownUsage } : {}),
 			})
+		// Read after the network came back: a reply found waiting for it goes on now.
+		queueMicrotask(() => this.continueWaiting(session))
 		return {
 			...(retry ? { retry } : {}),
 			...(handoff ? { handoff } : {}),
@@ -12301,6 +12316,8 @@ export class Operator {
 		turnId: string,
 		checkpointId: string,
 		options?: Omit<DesktopSendOptions, 'attachmentIds'>,
+		/** The network came back: tried only if the engine still says the reply waits for it. */
+		afterOutage = false,
 	): Promise<void> {
 		const session = this.session(sessionId)
 		if (session.running || session.admitting || this.changingPlugins.has(sessionId))
@@ -12338,6 +12355,7 @@ export class Operator {
 				this.changingPlugins.has(sessionId)
 			)
 				throw new ExpectedHostAnswer('This conversation’s settings changed during retry admission.')
+			if (afterOutage && !status.retry?.awaitsNetwork) return
 			// A turn a tool paused for the person continues from the same checkpoint as a repeat does.
 			const resumable = status.retry ?? status.handoff
 			if (resumable?.turnId !== turnId || resumable.checkpointId !== checkpointId)
@@ -12347,11 +12365,12 @@ export class Operator {
 				)
 			this.assertPalAdmission(session.view.palId, true)
 			session.turn.submit()
+			session.networkReturned = false
 			session.executionRevision = (session.executionRevision ?? 0) + 1
 			// The retry is asked for at once from here, so a Stop is the engine's to do.
 			session.preparing = undefined
 			preparing.sent()
-			const running = this.runRetry(session, turnId, checkpointId, options)
+			const running = this.runRetry(session, turnId, checkpointId, options, afterOutage)
 			session.runSettled = running
 			const clear = () => {
 				if (session.runSettled === running) session.runSettled = undefined
@@ -13040,6 +13059,7 @@ export class Operator {
 		turnId: string,
 		checkpointId: string,
 		options?: Omit<DesktopSendOptions, 'attachmentIds'>,
+		afterOutage = false,
 	): Promise<void> {
 		this.emit({ kind: 'retry', sessionId: session.view.id, turnId, at: Date.now() })
 		this.state(session)
@@ -13052,6 +13072,7 @@ export class Operator {
 					turnId,
 					checkpointId,
 					...(options ? { options } : {}),
+					...(afterOutage ? { afterOutage: true as const } : {}),
 				},
 				0,
 			)) as AcpSessionPromptResult
@@ -13888,6 +13909,7 @@ export class Operator {
 			(!session.view.palId ||
 				session.projection.messages.some((message) => message.role === 'user' && !message.unsent))
 		session.turn.submit()
+		session.networkReturned = false
 		if (!wake) session.view.updatedAt = new Date().toISOString()
 		if (!wake && session.view.title === 'New conversation') {
 			session.view.title = (
@@ -14534,6 +14556,8 @@ export class Operator {
 				}
 			}
 		}
+		// The network may have come back while this reply was being closed.
+		this.continueWaiting(session)
 	}
 	/** What a spoken message must know first: is a reply running, and is a question waiting on the person. */
 	voiceActivity(sessionId: string): { running: boolean; waitingOnPerson: boolean } {
@@ -14611,6 +14635,7 @@ export class Operator {
 		// A Stop pressed after "Send now" wins: the message it was to start stays waiting.
 		if (!options?.keepCommands) session.turn.setSendNowRelease(false)
 		session.turn.noteStopRequest()
+		session.networkReturned = false
 		// Fence admission and close approval cards before awaiting the engine.
 		this.withdrawPermissions(session)
 		const preparing = session.preparing

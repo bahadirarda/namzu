@@ -2016,6 +2016,7 @@ export function createDesktopHostExtensions(
 	const turnUndo = runtime.turnUndo
 	const retryStatus = runtime.providerRetryStatus?.bind(runtime)
 	const abandonPaused = runtime.abandonPausedTurn?.bind(runtime)
+	const claimOutageRetry = runtime.claimOutageRetry?.bind(runtime)
 	const liveInputStatus = runtime.liveInputStatus?.bind(runtime)
 	const liveInput = runtime.liveInput?.bind(runtime)
 	const computerSession = runtime.computerSession?.bind(runtime)
@@ -2443,8 +2444,10 @@ export function createDesktopHostExtensions(
 					'namzu/sessions/retry': async (params: Record<string, unknown>) => {
 						if (
 							Object.keys(params).some(
-								(key) => !['sessionId', 'turnId', 'checkpointId', 'options'].includes(key),
-							)
+								(key) =>
+									!['sessionId', 'turnId', 'checkpointId', 'options', 'afterOutage'].includes(key),
+							) ||
+							(params.afterOutage !== undefined && params.afterOutage !== true)
 						)
 							throw new Error(
 								'Retry accepts only the original turn, checkpoint and explicit settings; send a new message after the turn settles.',
@@ -2454,6 +2457,9 @@ export function createDesktopHostExtensions(
 						const checkpointId = text(params, 'checkpointId')
 						if (!isEntityId(turnId, 'turn') || !isEntityId(checkpointId, 'checkpoint'))
 							throw new Error('Invalid retry turn or checkpoint.')
+						// Asked for by the network coming back, not by the person.
+						if (params.afterOutage && !claimOutageRetry?.(id, turnId))
+							return { stopReason: 'cancelled' as const, reason: 'paused' }
 						return retrySession(
 							id,
 							turnId,

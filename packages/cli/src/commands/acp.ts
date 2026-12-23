@@ -1061,6 +1061,11 @@ export interface CliAcpRuntime {
 		/** Why an unchecked key learned nothing, when the provider's answer says. */
 		cause?: 'quota' | 'busy' | 'down' | 'no-answer'
 	}>
+	/**
+	 * Whether this turn still waits for the network, taking it off the list: a continuation the app
+	 * starts on its own happens at most once, and never after a Stop or anything else the person did.
+	 */
+	claimOutageRetry?(sessionId: string, turnId: string): boolean
 	/** The optional scope is a host-authenticated handoff, never a wire-supplied ownership claim. */
 	providerRetryStatus?(
 		sessionId: string,
@@ -4015,9 +4020,12 @@ export function createCliAcpRuntime(
 		awaitingNetwork.delete(sessionId)
 		for (const wake of [...(personWatchers.get(sessionId) ?? [])]) wake()
 	}
-	const onOutageOf = (sessionId: string) => (turnId: string) => {
-		if (runtimeOptions.projectContext?.().autoContinue !== false)
-			awaitingNetwork.set(sessionId, turnId)
+	// A Stop takes it off as well, also one that lands after the pause was reported and while the
+	// request is still finishing, or after it has.
+	const onOutageOf = (sessionId: string, signal: AbortSignal) => (turnId: string) => {
+		if (runtimeOptions.projectContext?.().autoContinue === false) return
+		awaitingNetwork.set(sessionId, turnId)
+		signal.addEventListener('abort', () => awaitingNetwork.delete(sessionId), { once: true })
 	}
 	const gateway: AcpAgentGateway = {
 		...singleRun,
@@ -4027,7 +4035,7 @@ export function createCliAcpRuntime(
 			personModes.delete(request.sessionId)
 			return runWithAutoResume({
 				onPersonAction: watchPerson(request.sessionId),
-				onOutage: onOutageOf(request.sessionId),
+				onOutage: onOutageOf(request.sessionId, request.signal),
 				run: (onEvent) => prompts.run({ ...request, onEvent }),
 				resume: (target, onEvent) =>
 					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
@@ -4041,7 +4049,7 @@ export function createCliAcpRuntime(
 			personModes.delete(request.sessionId)
 			return runWithAutoResume({
 				onPersonAction: watchPerson(request.sessionId),
-				onOutage: onOutageOf(request.sessionId),
+				onOutage: onOutageOf(request.sessionId, request.signal),
 				run: async (onEvent) => {
 					// Tried again by the person: a changed setting or key is taken up first.
 					await takeChangedSettings(request.sessionId)
@@ -4815,6 +4823,8 @@ export function createCliAcpRuntime(
 			assertLiveOwner(sessionId, inbox, scope)
 			return inbox.accept(input)
 		},
+		claimOutageRetry: (sessionId, turnId) =>
+			awaitingNetwork.get(sessionId) === turnId && awaitingNetwork.delete(sessionId),
 		providerRetryStatus: async (sessionId, requestedCwd, authenticatedScope) => {
 			if (closed) throw new Error('The connection is closed.')
 			const root = authenticatedScope?.root ?? resolveNamzuHome()
