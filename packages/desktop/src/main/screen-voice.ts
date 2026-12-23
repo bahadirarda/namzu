@@ -3414,8 +3414,8 @@ export class ScreenVoice {
 					'failed',
 					'execution_failed',
 					control === 'changed'
-						? 'That panel changed. Look at a new picture before you click.'
-						: 'Only a plain left click closes a panel, and nothing passes through it.',
+						? 'A panel or drawing changed there. Look at a new picture before you click.'
+						: 'Only a plain left click closes a panel or erases a drawing, and nothing passes through that button.',
 				)
 		}
 		const reply = await this.sendNative(id, parsed, pointer, epoch, stop, signal, packet.scene)
