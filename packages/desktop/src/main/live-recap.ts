@@ -67,7 +67,12 @@ export class LiveRecap {
 	private lastTask?: string
 	private question?: string
 	/** Typed words the bar has still to send, by their event. */
-	private readonly staged = new Map<string, { readonly text: string; readonly question?: true }>()
+	private readonly staged = new Map<
+		string,
+		{ readonly text: string; readonly question?: true; readonly since?: number }
+	>()
+	/** How often the record had been cleared when the task that runs began. */
+	private taskSince?: number
 	/** A task of the live session that runs now. */
 	private task?: string
 	/** Inputs handed on that have no answer yet. */
@@ -78,10 +83,12 @@ export class LiveRecap {
 	private resumedAt?: number
 	private unfinished = false
 
-	/** `kept` is told what is worth reading afterwards, as it happens. */
+	/** `kept` is told what is worth reading afterwards, as it happens. `cleared` counts how often the
+	 * person cleared that record: what was said before a clear is not put back into it. */
 	constructor(
 		private readonly now: () => number = () => performance.now(),
 		private readonly kept?: (kind: VoiceHistoryKind, text: string) => void,
+		private readonly cleared?: () => number,
 	) {}
 
 	/** The title the live model gave the work it is on. */
@@ -90,21 +97,21 @@ export class LiveRecap {
 	}
 
 	/** A typed question the session has not answered yet. */
-	asked(question: string): void {
+	asked(question: string, record = true): void {
 		this.question = line(question, MAX_TYPED)
-		if (this.question) this.kept?.('typed', this.question)
+		if (this.question && record) this.kept?.('typed', this.question)
 	}
 
 	/** Words the person typed for the live work. */
-	requested(text: string): void {
+	requested(text: string, record = true): void {
 		this.request = line(text, MAX_TYPED)
-		if (this.request) this.kept?.('typed', this.request)
+		if (this.request && record) this.kept?.('typed', this.request)
 		this.touch()
 	}
 
 	/** Typed words the bar is to send. Until it has, they are nothing a successor goes on with. */
 	typing(eventId: string, text: string, question?: true): void {
-		this.staged.set(eventId, { text, ...(question ? { question } : {}) })
+		this.staged.set(eventId, { text, since: this.cleared?.(), ...(question ? { question } : {}) })
 	}
 
 	/** The service took them. Words the person has stopped meanwhile stay stopped. */
@@ -112,8 +119,9 @@ export class LiveRecap {
 		const input = this.staged.get(eventId)
 		if (!input) return
 		this.staged.delete(eventId)
-		if (input.question) this.asked(input.text)
-		else this.requested(input.text)
+		const record = input.since === this.cleared?.()
+		if (input.question) this.asked(input.text, record)
+		else this.requested(input.text, record)
 	}
 
 	/** A typed question was answered, refused or ran out of time. */
@@ -125,6 +133,7 @@ export class LiveRecap {
 	taskStarted(task: string): void {
 		this.task = line(task)
 		this.lastTask = this.task ?? this.lastTask
+		this.taskSince = this.cleared?.()
 		if (this.task) this.kept?.('task', this.task)
 		this.touch()
 	}
@@ -138,7 +147,7 @@ export class LiveRecap {
 			this.keep(this.done, step)
 		else if (outcome !== 'refused' && outcome !== 'outdated') {
 			this.keep(this.unsure, step)
-			this.kept?.('unsure', task)
+			if (this.taskSince === this.cleared?.()) this.kept?.('unsure', task)
 		}
 	}
 

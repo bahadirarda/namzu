@@ -137,6 +137,8 @@ export class VoiceHistory {
 	private writing: Promise<void> = Promise.resolve()
 	/** Speech handed back to the person to send themselves: sent, it is the same request. */
 	private readonly unsent = new Set<VoiceHistoryEntry>()
+	/** Counts the clears asked for: what began before one of them is not written down after it. */
+	private cleared = 0
 
 	constructor(private readonly options: VoiceHistoryOptions) {
 		this.readable()
@@ -145,6 +147,16 @@ export class VoiceHistory {
 	onChange(listener: () => void): () => void {
 		this.listeners.add(listener)
 		return () => this.listeners.delete(listener)
+	}
+
+	/** Changes with each clear. */
+	get generation(): number {
+		return this.cleared
+	}
+
+	/** Speech handed back to the person was given up: the same words typed later are a new request. */
+	abandoned(): void {
+		this.unsent.clear()
 	}
 
 	/** Voice of this kind is starting: what follows belongs to it. */
@@ -158,6 +170,7 @@ export class VoiceHistory {
 		if (this.open?.account && this.open.account !== account) {
 			const mode = this.open.voice
 			this.open = undefined
+			this.unsent.clear()
 			this.current().voice = mode
 		}
 		if (!account) return
@@ -207,6 +220,7 @@ export class VoiceHistory {
 	/** The open session is over. */
 	end(): void {
 		this.open = undefined
+		this.unsent.clear()
 		void this.save()
 	}
 
@@ -221,31 +235,46 @@ export class VoiceHistory {
 			.reverse()
 	}
 
-	/** Forgets everything. Resolves once the file is gone, after any write that was under way. */
+	/**
+	 * Forgets everything kept until now, at once: what is kept from here on stays. Resolves once the
+	 * old file is gone, after any write that was under way. Where it cannot be removed, what it holds
+	 * is brought back.
+	 */
 	clear(): Promise<void> {
-		const cleared = this.writing.then(async () => {
+		const before = { sessions: this.sessions, open: this.open, unread: this.unread }
+		const mode = this.open?.voice
+		const account = this.open?.account
+		this.cleared++
+		this.sessions = []
+		this.unsent.clear()
+		this.open = undefined
+		this.unread = false
+		if (mode) Object.assign(this.current(), { voice: mode, ...(account ? { account } : {}) })
+		for (const listener of this.listeners) listener()
+		const done = this.writing.then(async () => {
 			try {
 				await rm(this.options.file, { force: true })
 			} catch (error) {
 				this.options.onError?.(error, 'write')
+				const added = this.sessions.filter((session) => session !== before.open)
+				this.sessions = [...before.sessions, ...added].slice(-KEPT_SESSIONS)
+				this.open ??= before.open
+				this.unread = before.unread
+				this.changed()
 				throw new Error(
 					'Namzu could not clear the history. Check that its data folder is writable.',
 				)
 			}
-			clearTimeout(this.timer)
-			this.timer = undefined
-			const mode = this.open?.voice
-			const account = this.open?.account
-			this.saved = this.revision
-			this.unread = false
-			this.sessions = []
-			this.unsent.clear()
-			this.open = undefined
-			if (mode) Object.assign(this.current(), { voice: mode, ...(account ? { account } : {}) })
-			for (const listener of this.listeners) listener()
+			// What was kept since is in no file any more, also where a write under way held it.
+			if (this.sessions.length) this.changed()
+			else {
+				clearTimeout(this.timer)
+				this.timer = undefined
+				this.saved = this.revision
+			}
 		})
-		this.writing = cleared.catch(() => undefined)
-		return cleared
+		this.writing = done.catch(() => undefined)
+		return done
 	}
 
 	/** A short record of the recent sessions before the open one, one for each sign-in. */
