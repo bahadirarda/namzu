@@ -3389,6 +3389,9 @@ function AppBody({
 	const slashWhileReplyRef = useRef(false)
 	/** What was queued behind a command that waited for the reply, while that command starts. */
 	const resumeOpeningRef = useRef(false)
+	const resumeSwitchingRef = useRef(false)
+	/** A launch that asked for the picker: its message is for the conversation chosen there. */
+	const launchAwaitsChoiceRef = useRef(initialCtx.openResumePicker !== undefined)
 	const queuedBehindCommandRef = useRef<ReturnType<typeof roundQueue.items> | null>(null)
 	const retireAtTurnEndRef = useRef<ChoicePickerState | null>(null)
 	const setChoicePicker = useCallback((next: ChoicePickerState | null) => {
@@ -11343,7 +11346,7 @@ function AppBody({
 	 * addressed it to. The screen should not accept input for a conversation that
 	 * is not decided yet, and a read is usually too fast to see.
 	 */
-	const resumeConversation = useCallback(
+	const switchConversation = useCallback(
 		async (conv: RecentConversation) => {
 			const sessions = sessionsRef.current
 			const scope = scopeRef.current
@@ -11393,6 +11396,7 @@ function AppBody({
 				return
 			}
 			resumeCommittedRef.current = false
+			launchAwaitsChoiceRef.current = false
 			setPhase('ready')
 			const restored = projectConversation(msgs, nextId, [], {
 				trail: trailFromRecords(journalOf(msgs)),
@@ -11583,6 +11587,19 @@ function AppBody({
 			wakeGoalDriver,
 			pushSystem,
 		],
+	)
+	/** While a switch is under way nothing held for the chosen conversation is sent. */
+	const resumeConversation = useCallback(
+		async (conv: RecentConversation) => {
+			resumeSwitchingRef.current = true
+			try {
+				await switchConversation(conv)
+			} finally {
+				resumeSwitchingRef.current = false
+				setQueueSettleVersion((version) => version + 1)
+			}
+		},
+		[switchConversation],
 	)
 	openConversationRef.current = resumeConversation
 
@@ -20510,6 +20527,7 @@ function AppBody({
 	// `--message`: the launch's first message, sent once the session can take it. The ref is
 	// spent before the call, so neither a re-render, a resume nor a reload can send it twice.
 	const launchMessageRef = useRef(launchMessageOf(initialCtx.launchSettings))
+	// biome-ignore lint/correctness/useExhaustiveDependencies: queueSettleVersion runs this again when a resume has settled.
 	useEffect(() => {
 		const message = launchMessageRef.current
 		if (message === undefined) return
@@ -20519,10 +20537,30 @@ function AppBody({
 			!session?.hasProvider ||
 			permission !== null ||
 			textPrompt !== null ||
-			choicePicker !== null
+			choicePicker !== null ||
+			launchResumePickerRef.current !== undefined ||
+			resumeOpeningRef.current ||
+			resumeSwitchingRef.current
 		)
 			return
 		launchMessageRef.current = undefined
+		// The picker was left without a conversation: the message, which may be all there is of
+		// what was piped in, waits in the box.
+		if (launchAwaitsChoiceRef.current) {
+			launchAwaitsChoiceRef.current = false
+			composerDraftTokenRef.current += 1
+			setComposerDraft({
+				token: composerDraftTokenRef.current,
+				ahead: true,
+				text: message.text,
+				...(message.pasted ? { pasted: message.pasted } : {}),
+			})
+			pushMessage(
+				'system',
+				'No conversation was chosen, so your launch message is in the box, not sent. Press Enter to send it here.',
+			)
+			return
+		}
 		handleSubmit(message.text, undefined, 'submit', {
 			source: 'launch-message',
 			...(message.pasted ? { pasted: message.pasted } : {}),

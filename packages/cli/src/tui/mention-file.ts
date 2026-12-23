@@ -33,6 +33,11 @@ function mediaOf(head: Buffer): MentionMedia['media'] | undefined {
 	return head.subarray(0, 5).toString('latin1') === '%PDF-' ? 'pdf' : undefined
 }
 
+/** Text has none of the control bytes below a space but the ones that lay it out, and ESC for colour. */
+function isBinary(chunk: Buffer): boolean {
+	return chunk.some((byte) => byte < 0x20 && !(byte >= 0x07 && byte <= 0x0d) && byte !== 0x1b)
+}
+
 /** `~` and `~/…` as the person's home folder, as their shell reads them. */
 export function expandHome(path: string): string {
 	return path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(2)) : path
@@ -170,7 +175,7 @@ export function readMentionFile(
 					chunk = chunk.subarray(2)
 				}
 			}
-			if (!wide && chunk.includes(0)) return { media: 'binary' }
+			if (!wide && isBinary(chunk)) return { media: 'binary' }
 			consume(decoder.write(chunk))
 		}
 		if (!done) consume(decoder.end())

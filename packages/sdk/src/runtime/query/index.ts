@@ -1480,7 +1480,25 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 		// reply would say the same thing again about something the person did once.
 		// Strict mode is a refusal, not a warning, so it keeps looking at the whole
 		// history: a picture the driver would drop anywhere in it still throws.
-		const latestUser = [...params.messages].reverse().find((m) => m.role === 'user')
+		// A host may put context of its own after that message (the text of files it
+		// named): the message answered is the one before.
+		let answered = params.messages.length - 1
+		while (answered > 0) {
+			const after = params.messages[answered]
+			if (
+				after?.role !== 'user' ||
+				after.attachments?.length ||
+				after.source?.type !== 'runtime-context' ||
+				after.source.kind !== 'host-observation' ||
+				params.messages[answered - 1]?.role !== 'user'
+			)
+				break
+			answered -= 1
+		}
+		const latestUser = params.messages
+			.slice(0, answered + 1)
+			.reverse()
+			.find((m) => m.role === 'user')
 		const countCarrying = (kind: 'image' | 'document'): number =>
 			params.strictCapabilities
 				? params.messages.filter((m) => carries(m, kind)).length
@@ -1527,7 +1545,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 		if (
 			textOnlyModel &&
 			latestUser !== undefined &&
-			latestUser === params.messages[params.messages.length - 1] &&
+			latestUser === params.messages[answered] &&
 			carries(latestUser, 'image')
 		) {
 			const alternative = params.provider.imageModelFor?.(turnConfig.model)

@@ -33,6 +33,8 @@ const FIRST_BYTE_DEADLINE_MS = 250
 export async function readStdin(
 	opts: {
 		readonly deadline?: boolean
+		/** How long the deadline waits for that first byte, when not the default. */
+		readonly firstByteMs?: number
 		/** Stop reading once more than this many bytes arrived; the caller sees the length. */
 		readonly limit?: number
 	} = {},
@@ -63,7 +65,7 @@ export async function readStdin(
 		// its modules), and timers run before the poll phase that reads the
 		// pipe. Settling at once would call input that is already in the pipe
 		// "silence"; one turn of the loop lets it be read first.
-		timer = setTimeout(() => setImmediate(resolve), FIRST_BYTE_DEADLINE_MS)
+		timer = setTimeout(() => setImmediate(resolve), opts.firstByteMs ?? FIRST_BYTE_DEADLINE_MS)
 		input.once('readable', settleFirstByte)
 		input.once('end', settleFirstByte)
 	})

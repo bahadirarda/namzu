@@ -62,14 +62,21 @@ export function openConsoleInput(
 /** Piped text past this size is refused: a file that large is better mentioned with `@`. */
 export const MAX_PIPED_BYTES = 10 * 1024 * 1024
 
+/**
+ * How long Windows input that says nothing is waited for. A pipeline and an inherited pipe nobody
+ * writes to look the same there, so a producer gets this long to say its first word.
+ */
+const WINDOWS_FIRST_BYTE_MS = 5_000
+
 export type PipedInput = { readonly text: string } | { readonly error: string }
 
 /**
  * `git diff | namzu`: reads what was piped in, then makes the terminal the
  * process's standard input again, so the screen can read keys and a program
  * started from it (an editor) gets the terminal and not the spent pipe. On
- * Windows the screen opens the console itself (`openConsoleInput`), so only the
- * reading happens here.
+ * Windows the console takes the place of `process.stdin` once something was
+ * piped; a program started by Namzu still inherits the spent pipe there. With
+ * nothing piped the screen opens the console itself (`openConsoleInput`).
  */
 export async function takePipedInput(
 	platform: NodeJS.Platform = process.platform,
@@ -93,13 +100,17 @@ export async function takePipedInput(
 	}
 	// A pipeline or `< file` ends by itself, however slow its producer is. Anything
 	// else (an inherited socket nobody writes to) is only given a moment.
-	const ends = platform === 'win32' || kind?.isFIFO() === true || kind?.isFile() === true
+	const ends = kind?.isFile() === true || (platform !== 'win32' && kind?.isFIFO() === true)
 	const slow = setTimeout(() => {
 		process.stderr.write('Reading the piped input. Press Ctrl-C to stop.\n')
 	}, 500)
 	let text: string
 	try {
-		text = await readStdin({ deadline: !ends, limit: MAX_PIPED_BYTES })
+		text = await readStdin({
+			deadline: !ends,
+			limit: MAX_PIPED_BYTES,
+			...(platform === 'win32' ? { firstByteMs: WINDOWS_FIRST_BYTE_MS } : {}),
+		})
 	} catch (error) {
 		return {
 			error: `The piped input could not be read: ${error instanceof Error ? error.message : String(error)}`,
@@ -116,15 +127,23 @@ export async function takePipedInput(
 			error:
 				'The piped input is not text, so it was not used. Save it to a file and mention it with @ instead.',
 		}
-	if (platform !== 'win32') {
+	// A pipe given up on is let go, so it cannot hold the process open or take keys.
+	if (platform === 'win32' && !ends && text === '' && !pipe.readableEnded) {
+		process.stderr.write('Nothing arrived on the piped input, so it was not used.\n')
+		pipe.destroy()
+	}
+	if (platform !== 'win32' || text !== '') {
 		// A file stream would close descriptor 0 later, under the terminal; it holds nothing open.
-		if (kind?.isFIFO() || kind?.isSocket()) pipe.destroy()
-		try {
-			closeSync(0)
-		} catch {
-			// Already closed: the next open takes its place all the same.
+		if (platform === 'win32' || kind?.isFIFO() || kind?.isSocket()) pipe.destroy()
+		if (platform !== 'win32') {
+			try {
+				closeSync(0)
+			} catch {
+				// Already closed: the next open takes its place all the same.
+			}
 		}
 		// The lowest free descriptor is the one just closed, so the terminal is descriptor 0.
+		// Windows keeps descriptor 0 (closing it is ignored there) and only the stream changes.
 		const stream = new ReadStream(openSync(terminal, 'r+'))
 		Object.defineProperty(process, 'stdin', {
 			configurable: true,
