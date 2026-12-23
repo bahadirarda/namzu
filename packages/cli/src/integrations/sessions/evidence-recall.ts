@@ -102,6 +102,8 @@ export function createConversationEvidenceRecall(
 	resolveQuery = false,
 	record = false,
 	resolveQueryModel?: (signal: AbortSignal) => Promise<string | undefined> | string | undefined,
+	/** Search only once the conversation has lost content; what an agent session asks for. */
+	onlyAfterLoss = false,
 ): PrepareStep {
 	const scope = { tenantId: sessions.tenantId, projectId: sessions.projectId, sessionId }
 	return createEvidenceRecallStep({
@@ -109,6 +111,7 @@ export function createConversationEvidenceRecall(
 		resolveQuery,
 		...(resolveQueryModel ? { resolveQueryModel } : {}),
 		record,
+		onlyAfterLoss,
 		// Why a lookup did not run goes to the operator's log; the model reads a fixed note.
 		log: cliLogger(),
 		async retrieve(request: ConversationRecallRequest): Promise<ConversationRecallBatch> {

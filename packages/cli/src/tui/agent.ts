@@ -6141,6 +6141,9 @@ export async function createAgentSession(
 						sideModel?.routeIfReady?.(sessionId),
 						turnRouteTarget?.provider ?? primary.id,
 					),
+				// While the whole conversation is in the request there is nothing to
+				// find, and no lookup plan for the answer to wait on.
+				true,
 			)
 			evidenceRecallSteps.set(sessionId, step)
 		}
