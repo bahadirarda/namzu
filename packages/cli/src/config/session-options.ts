@@ -493,11 +493,14 @@ export function computerScreenshotFormat(
  * - Image generation: a host that lives past one turn reads its switch live.
  *
  * `readConfig` is how a long-lived host re-reads its files; absent, the loaded configuration stands.
+ * `readDeniedApps` reads the Denied apps list by itself, for a host whose `readConfig` reads the
+ * files once for each setting: the list is asked for at every action and picture.
  */
 export function capabilityOptionsFromConfig(
 	config: CapabilityConfig,
 	host: HostDescriptor,
 	readConfig?: () => CapabilityConfig,
+	readDeniedApps: () => readonly string[] = () => readConfig?.().computerUse?.deniedApps ?? [],
 ): HostCapabilityOptions {
 	// A Pal drives its own computer, never this one: nothing of the person's settings reaches it.
 	if (host.isPal) return {}
@@ -507,7 +510,7 @@ export function capabilityOptionsFromConfig(
 	const denied = new Set(config.computerUse?.deniedApps ?? [])
 	const readDenied = (): readonly string[] => {
 		try {
-			for (const app of read().computerUse?.deniedApps ?? []) denied.add(app)
+			for (const app of readDeniedApps()) denied.add(app)
 		} catch {
 			// The names already known stay.
 		}

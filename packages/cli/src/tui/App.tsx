@@ -8519,9 +8519,6 @@ function AppBody({
 										...(activeCtx.readForegroundPolicy
 											? { foreground: activeCtx.readForegroundPolicy() }
 											: {}),
-										...(activeCtx.readDeniedComputerApps
-											? { deniedApps: activeCtx.readDeniedComputerApps() }
-											: {}),
 										...(activeCtx.readComputerScreenSignal
 											? { screenSignal: activeCtx.readComputerScreenSignal() }
 											: {}),
@@ -8552,6 +8549,8 @@ function AppBody({
 											? { imageGeneration: activeCtx.imageGeneration }
 											: {}),
 								}),
+								// By itself: the reader above reads the files once for each setting.
+								activeCtx.readDeniedComputerApps,
 							),
 							// The working row says "Using your computer" for the whole run.
 							onComputerRunState: (runSessionId: string, state: ComputerRunState) => {
