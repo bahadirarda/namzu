@@ -14731,9 +14731,12 @@ export class Operator {
 			),
 		}
 	}
-	/** A spoken "stop" while no reply runs: a message still on its way is not sent. */
+	/** A spoken "stop" while no reply runs: a message still on its way is not sent, also one that
+	 * waits for the conversation to be restored or checked. */
 	dropSpoken(sessionId: string): void {
-		this.session(sessionId).turn.noteStopRequest()
+		const session = this.session(sessionId)
+		session.turn.noteStopRequest()
+		session.preparing?.stop()
 	}
 	/**
 	 * Sends spoken text exactly as the composer sends typed text with nothing attached: the saved

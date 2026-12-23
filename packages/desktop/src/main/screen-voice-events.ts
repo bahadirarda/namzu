@@ -767,12 +767,16 @@ export class ScreenVoiceEvents {
 	}
 
 	/** A command did not run. What was planned before now was planned on it having run, so it does not
-	 * run either, in whatever message it comes; a command that says no picture time is doubted as after a
-	 * stop. It is no stop: the pointer stays where the last move left it. */
+	 * run either, in whatever message it comes. Where commands say their picture, one that says none
+	 * stays in doubt however late it comes, until one says a picture from after or the person's next
+	 * request is under way; in a session that says none, only as after a stop. It is no stop: the
+	 * pointer stays where the last move left it. */
 	commandFailed(): void {
 		const at = Date.now()
 		this.ended = Math.max(this.ended, at)
-		this.doubtUntil = Math.max(this.doubtUntil, at + DOUBT_MS)
+		this.doubtUntil = this.dated
+			? Number.POSITIVE_INFINITY
+			: Math.max(this.doubtUntil, at + DOUBT_MS)
 	}
 
 	/** Whether this command is known to be of after what was last ended: its picture is from later, or,
