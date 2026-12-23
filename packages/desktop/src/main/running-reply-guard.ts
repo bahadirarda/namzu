@@ -24,6 +24,8 @@ export interface HeldWork {
 	unsaved?: readonly UnsavedItem[]
 	/** A window did not say what it holds. */
 	unanswered?: boolean
+	/** Voice input is on: what was said has not all become text yet. */
+	voice?: boolean
 }
 
 export interface ShutdownWork extends HeldWork {
@@ -42,6 +44,8 @@ export interface ShutdownWork extends HeldWork {
 	waitingWithoutFiles?: boolean
 	/** Attached files that no file of the app keeps. */
 	files?: readonly string[]
+	/** Message boxes whose words could not be saved to disk. */
+	drafts?: number
 	/** A Quick Entry message that was not sent. */
 	quickEntry?: boolean
 	/** Words or requests the screen control bar has not sent. */
@@ -69,6 +73,13 @@ export interface StopQuestion {
 /** One line for each thing only memory holds, in the words the question names it by. */
 function lost(work: Partial<ShutdownWork>): string[] {
 	const lines = (work.unsaved ?? []).map((item) => item.what)
+	if (work.drafts)
+		lines.push(
+			work.drafts === 1
+				? 'Words in a message box that couldn’t be saved'
+				: `Words in ${work.drafts} message boxes that couldn’t be saved`,
+		)
+	if (work.voice) lines.push('What voice input hasn’t turned into text yet')
 	if (work.quickEntry) lines.push('A Quick Entry message that hasn’t been sent')
 	if (work.controlBar) lines.push('Words in the screen control bar that haven’t been sent')
 	if (work.recording)
@@ -84,12 +95,14 @@ const list = (items: readonly string[]): string => items.map((item) => `• ${it
 /** The buttons of a question about something that would be lost: Stay, and what leaving can do. */
 function leaving(
 	work: HeldWork,
+	/** How many things the question names. */
+	named: number,
 	saveAndGo: string,
 	go: string,
 ): Pick<StopQuestion, 'buttons' | 'goId' | 'saveId'> {
-	// Saving is offered only when it leaves nothing of the windows behind.
-	const savable =
-		!work.unanswered && work.unsaved?.length && work.unsaved.every((item) => item.savable)
+	// Saving is offered only when it leaves nothing behind: anything else needs the person to say
+	// it may go.
+	const savable = work.unsaved?.length === named && work.unsaved.every((item) => item.savable)
 	return savable
 		? { buttons: ['Stay', saveAndGo, go], saveId: 1, goId: 2 }
 		: { buttons: ['Stay', go], goId: 1 }
@@ -155,7 +168,7 @@ export function stopQuestion(work: ShutdownWork): StopQuestion {
 			.join(' '),
 		detail: [list(items), effects].filter(Boolean).join('\n\n'),
 		...(items.length
-			? leaving(work, 'Save and quit', 'Quit and discard')
+			? leaving(work, items.length, 'Save and quit', 'Quit and discard')
 			: { buttons: ['Keep working', 'Quit and stop'], goId: QUIT_AND_STOP }),
 		defaultId: KEEP_WORKING,
 		cancelId: KEEP_WORKING,
@@ -165,12 +178,13 @@ export function stopQuestion(work: ShutdownWork): StopQuestion {
 
 /** The question a window asks before it closes on work only it holds; the app stays open. */
 export function closeQuestion(work: HeldWork): StopQuestion {
+	const items = lost({ unsaved: work.unsaved, unanswered: work.unanswered, voice: work.voice })
 	return {
 		type: 'warning',
 		title: 'This window has unsaved work',
 		message: 'Closing this window loses work that isn’t saved.',
-		detail: list(lost({ unsaved: work.unsaved, unanswered: work.unanswered })),
-		...leaving(work, 'Save and close', 'Close and discard'),
+		detail: list(items),
+		...leaving(work, items.length, 'Save and close', 'Close and discard'),
 		defaultId: KEEP_WORKING,
 		cancelId: KEEP_WORKING,
 		noLink: true,

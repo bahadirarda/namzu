@@ -6494,7 +6494,7 @@ async function whatQuittingLoses(): Promise<ShutdownWork> {
 		!box.webContents.isLoading() &&
 		(await askPage(box, 'window.holdsNothing()', false)) !== true
 	const { replies, backgroundJobs, threads, waiting } = operator.shutdownActivity()
-	const { files, waitingUnsaved, waitingWithoutFiles } = operator.lostByQuitting()
+	const { files, drafts, waitingUnsaved, waitingWithoutFiles } = operator.lostByQuitting()
 	// A scheduled run is a process of its own and goes on after a quit, except on Windows when the
 	// app's own scheduler started it: it ends with the engine that did.
 	const scheduled = process.platform === 'win32' && scheduledRunsOwn ? scheduledRunsWorking : 0
@@ -6503,6 +6503,7 @@ async function whatQuittingLoses(): Promise<ShutdownWork> {
 			...(operator.commitUnderWay ? ['A commit is still being made.'] : []),
 			...(engineUpdates.busy ? ['An engine program is still updating.'] : []),
 			...(operator.signInWaiting ? ['A sign-in is still waiting.'] : []),
+			...(controlBarRunning ? ['The screen control bar is still listening or working.'] : []),
 		],
 		replies,
 		jobs: backgroundJobs,
@@ -6512,6 +6513,8 @@ async function whatQuittingLoses(): Promise<ShutdownWork> {
 		unsaved: pages.flatMap((page) => page ?? []),
 		unanswered: pages.includes(undefined),
 		files,
+		drafts,
+		voice: windows.entries().some(([id]) => voiceInput.has(id)),
 		waitingUnsaved,
 		waitingWithoutFiles,
 		quickEntry: boxHolds || pendingEntries.holdsQuickEntry,
@@ -6540,10 +6543,12 @@ function mayQuit(): Promise<boolean> {
 /** Whether a window may close while the app stays: its tabs move on, what only its page holds does not. */
 async function mayCloseWindow(window: BrowserWindow): Promise<boolean> {
 	const unsaved = await unsavedIn(window)
-	if (unsaved && !unsaved.length) return true
+	const voice = windows.entries().some(([id, open]) => open === window && voiceInput.has(id))
+	if (unsaved && !unsaved.length && !voice) return true
 	const { goId, saveId, ...question } = closeQuestion({
 		unsaved: unsaved ?? [],
 		unanswered: !unsaved,
+		voice,
 	})
 	const { response } = await dialog.showMessageBox(window, question)
 	return response === goId || (response === saveId && (await saveUnsaved([window])))
@@ -6640,6 +6645,12 @@ function shutdown(forUpdate = false): Promise<void> {
 }
 function restartWithoutExtensions(): void {
 	if (quitting || stopped) return
+	// Another window may hold work: the same question a quit asks comes first.
+	void mayQuit().then((go) => {
+		if (go && !quitting && !stopped) restartSafely()
+	})
+}
+function restartSafely(): void {
 	void shutdown()
 		.then(() => {
 			app.relaunch({ args: [...normalLaunchArgs, SAFE_START_FLAG] })
@@ -6647,6 +6658,7 @@ function restartWithoutExtensions(): void {
 			app.exit(0)
 		})
 		.catch((error: unknown) => {
+			replyGuard.takeBack()
 			diagnostics.record('shutdown_failed', { error })
 			dialog.showErrorBox(brandWords('Namzu couldn’t restart'), nativeFailureBody(error, 'stop'))
 		})

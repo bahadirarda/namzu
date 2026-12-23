@@ -1626,6 +1626,7 @@ export class Operator {
 			this.unreadConversations = new ConversationUnread(readUnreadFile(registryDirectory))
 			try {
 				this.savedDesktop = this.desktopStore.read()
+				this.draftsOnDisk = this.savedDesktop
 				for (const [id, title] of Object.entries(this.savedDesktop?.conversationTitles ?? {}))
 					this.conversationTitles.set(id, title)
 				for (const item of this.savedDesktop?.archivedDrafts ?? [])
@@ -1670,29 +1671,62 @@ export class Operator {
 	get savedStateProblem(): SavedStateProblem | undefined {
 		return this.desktopStore?.problem
 	}
+	/** The drafts file does not take what is saved now: a newer Namzu's, unopened, or a full disk. */
+	private get draftsNotSaved(): boolean {
+		return this.desktopStore?.readOnly === true || this.draftWriteFailed
+	}
+	/** While it does not, the message boxes holding words or files that are not on disk. */
+	private unsavedBoxes(): number {
+		if (!this.draftsNotSaved) return 0
+		const disk = this.draftsOnDisk
+		const kept = new Map([
+			...(disk?.conversations ?? []).map((item) => [item.view.id, item.draft] as const),
+			...(disk?.projectDrafts ?? []).map((item) => [item.ownerId, item.draft] as const),
+		])
+		return [
+			...[...this.conversations.values()]
+				.filter((item) => !item.computerSession)
+				.map((item) => [item.view.id, item.draft] as const),
+			...[...this.projectDrafts].map(([ownerId, item]) => [ownerId, item.draft] as const),
+		].filter(([id, draft]) => draft.trim() && draft !== kept.get(id)).length
+	}
+	/** Whether this file of a message box is in the drafts file on disk. */
+	private draftFileOnDisk(item: OwnedAttachment): boolean {
+		if (!keptInDrafts(item)) return false
+		if (!this.draftsNotSaved) return true
+		return this.draftsOnDisk?.attachments.some((file) => file.view.id === item.view.id) === true
+	}
 	/** A waiting message, or a file in a message box, is not whole on disk: a restart would lose it. */
 	get waitingOnlyInMemory(): boolean {
 		return (
+			this.unsavedBoxes() > 0 ||
 			(this.waitingMessages?.holdsOnlyInMemory ?? false) ||
 			[...this.attachmentFiles.values()].some(
-				(item) => item.draft && !this.isComputerSession(item.ownerId) && !keptInDrafts(item),
+				(item) =>
+					item.draft && !this.isComputerSession(item.ownerId) && !this.draftFileOnDisk(item),
 			)
 		)
 	}
 	/** What a quit would lose of attached files and waiting messages: files by name. */
-	lostByQuitting(): { files: string[]; waitingUnsaved: boolean; waitingWithoutFiles: boolean } {
+	lostByQuitting(): {
+		files: string[]
+		drafts: number
+		waitingUnsaved: boolean
+		waitingWithoutFiles: boolean
+	} {
 		const boxes = [...this.attachmentFiles.values()]
 			.filter(
 				(item) =>
 					item.draft &&
 					!this.isComputerSession(item.ownerId) &&
-					!keptInDrafts(item) &&
+					!this.draftFileOnDisk(item) &&
 					!this.waitingMessages?.keepsDraft(item.view.id),
 			)
 			.map((item) => item.view.name)
 		const waiting = this.waitingMessages?.unkeptFiles ?? []
 		return {
 			files: [...boxes, ...waiting],
+			drafts: this.unsavedBoxes(),
 			waitingWithoutFiles: waiting.length > 0,
 			waitingUnsaved: this.waitingMessages?.unsaved ?? false,
 		}
