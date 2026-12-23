@@ -799,13 +799,13 @@ function LiveStatus({
 	thread,
 	animate,
 	now,
-	visuallyHidden,
+	headerEntries,
 }: {
 	thread: ThreadState
 	animate: boolean
 	now: number
-	/** A work header above already names the step. */
-	visuallyHidden: boolean
+	/** The work a header above names the step of; this row then only says it to a screen reader. */
+	headerEntries: TimelineEntry[] | undefined
 }) {
 	const provider = useContext(ProviderNameContext)
 	const slow = useContext(SlowReplyContext)
@@ -813,19 +813,26 @@ function LiveStatus({
 	const sentAt = sendingSince(thread)
 	const waiting = phase !== 'idle' && thread.providerWait !== undefined
 	// A wait for the provider is never hidden behind a step's name.
-	const hidden = visuallyHidden && !waiting
+	const hidden = headerEntries !== undefined && !waiting
 	// The running action is named here even under a work header: the header is silent to a screen
-	// reader, so this row says its words, out of sight.
+	// reader, so this row says its words, out of sight. Under one it looks where the header looks,
+	// which also names a subagent still at work after its call is done.
 	const step =
-		phase === 'tools'
+		headerEntries || phase === 'tools'
 			? liveStep(
 					thread,
-					thread.timeline.filter((entry) => entry.turn === thread.turn),
+					headerEntries ?? thread.timeline.filter((entry) => entry.turn === thread.turn),
 				)
 			: undefined
 	const stage = hidden ? liveStatus(thread).stage?.text : undefined
 	const indicator = liveIndicator(thread, { step, stage, slow, now, provider })
-	const words = useStepDwell(indicator.words, indicator.step === true, `${thread.turn}`)
+	// A new work header starts with its own step, so this row does not hold the one before.
+	const first = headerEntries?.[0]
+	const words = useStepDwell(
+		indicator.words,
+		indicator.step === true,
+		`${thread.turn}:${first ? entryKey(first) : ''}`,
+	)
 	const total =
 		sentAt !== undefined ? Math.max(0, now - sentAt) : turnActiveMs(thread, thread.turn, now)
 	const elapsed =
@@ -1619,20 +1626,23 @@ export function Transcript({
 	// The status line below is the one place the live step is said, unless a work line already says it.
 	const threadCards = useContext(ThreadCardsContext) !== null
 	const working = thread.running && thread.stopReason === undefined
-	const headerSaysStep =
-		working &&
-		groups.some((group) => {
-			// Only the group that holds the running turn is looked at: the others are many and done.
-			if (group.lastTurn < thread.turn) return false
-			const runs = turnRuns(group, thread, threadCards)
-			return group.segments.some(
-				(segment, index) =>
-					runs.folded[index] &&
-					runs.turnOf(segment) === thread.turn &&
-					runs.summarises(index) &&
-					!runs.answeredAfter(index),
-			)
-		})
+	// The entries of the work line that names the running step, when one is drawn.
+	let headerEntries: TimelineEntry[] | undefined
+	for (const group of working ? groups : []) {
+		// Only the group that holds the running turn is looked at: the others are many and done.
+		if (group.lastTurn < thread.turn) continue
+		const runs = turnRuns(group, thread, threadCards)
+		headerEntries ??=
+			runs.works[
+				group.segments.findIndex(
+					(segment, index) =>
+						runs.folded[index] &&
+						runs.turnOf(segment) === thread.turn &&
+						runs.summarises(index) &&
+						!runs.answeredAfter(index),
+				)
+			]?.entries
+	}
 	const slow = useSlowReply(thread, !past && requestObserved)
 	const [now, setNow] = useState(Date.now)
 	const start = thread.turns[thread.turn]?.startedAt
@@ -1792,7 +1802,7 @@ export function Transcript({
 								thread={thread}
 								animate={animate}
 								now={now}
-								visuallyHidden={headerSaysStep}
+								headerEntries={headerEntries}
 							/>
 							<FailureAnnouncement thread={thread} />
 						</>

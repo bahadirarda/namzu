@@ -114,7 +114,10 @@ export function SubagentPane({
 				// A finished agent is looked at less often: the conversation's own agent may start it again.
 				timer = setTimeout(() => void refresh(), read_[0]?.running ? 1000 : 3000)
 			} catch {
-				if (!closed) setError(true)
+				if (closed) return
+				setError(true)
+				// One failed read must not leave the panel as it stood: it is asked again.
+				timer = setTimeout(() => void refresh(), 3000)
 			}
 		}
 		void refresh()
@@ -358,7 +361,7 @@ export function SubagentPaneView({
 	const unresolved = unresolvedSends(
 		sends,
 		held.flatMap(([, page]) => page.messages),
-		first?.threadWords,
+		first,
 	)
 	const pending = pendingRows(queued, unresolved)
 	const drawn = held.length === 0 && pending ? [[0, UNREAD_PAGE] as const] : held
@@ -386,10 +389,25 @@ export function SubagentPaneView({
 		sought.current = next
 		setCursor(next)
 	}, [next, cursor, setCursor])
+	// A page the person opened is read from where they are; one sought for their message is followed.
+	const drawnOffset = useRef(lastOffset)
 	useLayoutEffect(() => {
-		const node = body.current
-		if (node && atEnd.current && lastOffset === sought.current) node.scrollTop = node.scrollHeight
+		if (drawnOffset.current !== undefined && lastOffset !== drawnOffset.current)
+			atEnd.current &&= lastOffset === sought.current
+		drawnOffset.current = lastOffset
 	}, [lastOffset])
+	// Whatever grows or shrinks, a reader at the end stays there; it is set before the frame is painted.
+	const content = useRef<HTMLDivElement>(null)
+	useEffect(() => {
+		const node = body.current
+		if (!node || !content.current || typeof ResizeObserver === 'undefined') return
+		const observer = new ResizeObserver(() => {
+			if (atEnd.current) node.scrollTop = node.scrollHeight
+		})
+		observer.observe(node)
+		observer.observe(content.current)
+		return () => observer.disconnect()
+	}, [])
 
 	return (
 		<section className="subagent-pane" aria-label="Subagent" data-expanded={expanded || undefined}>
@@ -479,46 +497,48 @@ export function SubagentPaneView({
 					atEnd.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24
 				}}
 			>
-				{error && <p role="alert">Could not read this subagent’s work.</p>}
-				{pages.size === 0 && !error && <p>Loading…</p>}
-				{first?.task && (
-					<TaskBubble
-						task={first.task}
-						threadTask={first.threadTask}
-						ofThread={ofThread || thread !== undefined || first.threadTask !== undefined}
-					/>
-				)}
-				{first?.threadWords && (
-					<Message from="user">
-						<MessageContent text={first.threadWords} />
-					</Message>
-				)}
-				{first?.model && (
-					<p className="subagent-pane-model">
-						<span>Model</span> {first.model}
-					</p>
-				)}
-				{first?.copies && <ThreadCopies copies={first.copies} running={running} />}
-				{drawn.map(([offset, page]) => (
-					<PageTranscript
-						key={offset}
-						page={page}
-						offset={offset}
-						working={running && offset === lastOffset}
-						pending={offset === lastOffset ? pending : undefined}
-					/>
-				))}
-				{last?.nextCursor !== undefined && last.nextCursor !== cursor && (
-					<button type="button" onClick={() => setCursor(last.nextCursor ?? cursor)}>
-						More messages
-					</button>
-				)}
-				{shownStats && (
-					<p className="subagent-pane-footer">
-						{stopped && <strong>{stopped} · </strong>}
-						{footerText(shownStats)}
-					</p>
-				)}
+				<div ref={content}>
+					{error && <p role="alert">Could not read this subagent’s work.</p>}
+					{pages.size === 0 && !error && <p>Loading…</p>}
+					{first?.task && (
+						<TaskBubble
+							task={first.task}
+							threadTask={first.threadTask}
+							ofThread={ofThread || thread !== undefined || first.threadTask !== undefined}
+						/>
+					)}
+					{first?.threadWords && (
+						<Message from="user">
+							<MessageContent text={first.threadWords} />
+						</Message>
+					)}
+					{first?.model && (
+						<p className="subagent-pane-model">
+							<span>Model</span> {first.model}
+						</p>
+					)}
+					{first?.copies && <ThreadCopies copies={first.copies} running={running} />}
+					{drawn.map(([offset, page]) => (
+						<PageTranscript
+							key={offset}
+							page={page}
+							offset={offset}
+							working={running && offset === lastOffset}
+							pending={offset === lastOffset ? pending : undefined}
+						/>
+					))}
+					{last?.nextCursor !== undefined && last.nextCursor !== cursor && (
+						<button type="button" onClick={() => setCursor(last.nextCursor ?? cursor)}>
+							More messages
+						</button>
+					)}
+					{shownStats && (
+						<p className="subagent-pane-footer">
+							{stopped && <strong>{stopped} · </strong>}
+							{footerText(shownStats)}
+						</p>
+					)}
+				</div>
 			</div>
 			{thread ? (
 				thread.open && canSend ? (

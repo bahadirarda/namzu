@@ -595,7 +595,10 @@ export function Sidebar({
 							>
 								<span className="sidebar-project-name">{project.name}</span>
 								{card.pinned && <PinIcon className="sidebar-project-pin" aria-hidden="true" />}
-								<ProjectThreadMark projectId={project.id} />
+								<ProjectThreadMark
+									projectId={project.id}
+									besideChats={attention?.kind === 'running' && attention.count > 1}
+								/>
 								{attention && <ProjectAttentionMark projectId={project.id} attention={attention} />}
 							</ProjectRowWithCard>
 						</>
@@ -1026,18 +1029,29 @@ function ProjectAttentionMark({
 	projectId,
 	attention,
 }: { projectId: string; attention: ProjectAttention }) {
+	const threads = useRunningThreads(projectId)
+	const both = attention.kind === 'running' && threads > 0
+	const threadWords = threads === 1 ? 'A thread is running' : `${threads} threads are running`
+	const label = both ? `${attention.label}. ${threadWords}` : attention.label
+	// One chat and its threads are one thing to say; more chats are a count of their own.
+	if (both && attention.count === 1)
+		return (
+			<span id={projectAttentionId(projectId)} className="sr-only">
+				{label}
+			</span>
+		)
 	return (
-		<span className="sidebar-project-attention" data-kind={attention.kind} title={attention.label}>
+		<span className="sidebar-project-attention" data-kind={attention.kind} title={label}>
 			{attention.kind === 'waiting' ? (
 				<ShieldQuestionIcon aria-hidden="true" />
 			) : attention.kind === 'running' ? (
 				<LoaderCircleIcon className="thread-running-indicator" aria-hidden="true" />
 			) : null}
 			<span className="sidebar-project-attention-text" aria-hidden="true">
-				{attention.text}
+				{both ? `${attention.count} chats` : attention.text}
 			</span>
 			<span id={projectAttentionId(projectId)} className="sr-only">
-				{attention.label}
+				{label}
 			</span>
 		</span>
 	)
@@ -1161,9 +1175,19 @@ function ProjectHeading({
 	)
 }
 
-/** How many of a project's threads run now, said at the end of its row. Nothing when none does. */
-function ProjectThreadMark({ projectId }: { projectId: string }) {
-	const words = runningLabel(useRunningThreads(projectId))
+/**
+ * How many of a project's threads run now, said at the end of its row. Nothing when none does.
+ * `besideChats` when the row counts running chats too, so this count names what it counts.
+ */
+function ProjectThreadMark({
+	projectId,
+	besideChats,
+}: { projectId: string; besideChats: boolean }) {
+	const threads = useRunningThreads(projectId)
+	const words =
+		besideChats && threads > 0
+			? `${threads} ${threads === 1 ? 'thread' : 'threads'}`
+			: runningLabel(threads)
 	const waiting = useNeedsYouThreads(projectId)
 	if (!words && waiting === 0) return null
 	return (

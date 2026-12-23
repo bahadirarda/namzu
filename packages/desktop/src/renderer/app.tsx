@@ -341,7 +341,7 @@ import {
 	filesInBox,
 	keepEarlier,
 	recordSent,
-	retireSent,
+	settleSent,
 	withOutgoing,
 	withSent,
 } from './outgoing-message.js'
@@ -3989,13 +3989,16 @@ export function App({
 				if (event.state === 'slow') {
 					// Quiet: nothing failed. Namzu is still waiting for its engine and carries on by itself.
 					// A message of this window on its way already says in its own row that it waits.
-					// Another conversation's message says nothing about the one on screen.
+					// Another conversation's or another project's says nothing about what is on screen.
 					const shownConversation = activeSession.current
+					const shownHere = catalogueRows.current.conversations.some(
+						(row) => row.id === shownConversation && row.projectId === event.projectId,
+					)
 					const sendingNow = outgoingRef.current.some(
 						(item) =>
 							item.state === 'sending' &&
 							(shownConversation
-								? item.owner === shownConversation
+								? shownHere && item.owner === shownConversation
 								: item.owner.startsWith(`project:${event.projectId}:`)),
 					)
 					if (!shown && !sendingNow && activeProjectId.current === event.projectId) {
@@ -4116,6 +4119,8 @@ export function App({
 			}
 			const id = event.kind === 'permission' ? event.request.sessionId : event.sessionId
 			if (removedConversations.current.has(id)) return
+			// Also for a conversation that is not on screen: its message may open a reply later.
+			settleSent(event)
 			// A server that came back, or another one missing, ends the outage that was dismissed.
 			if (event.kind === 'tool-servers')
 				setDismissedServers((dismissed) =>
@@ -8435,36 +8440,35 @@ export function App({
 		} else notify('What is in the box stays. Sending it adds a new message.')
 		requestAnimationFrame(() => input.current?.focus())
 	}
-	// One that waits in the list is sent from its row, not as a second copy from here.
-	const renderUnsentAction = (message: ChatMessage) =>
-		thread.queuedItems.some((item) => `live:${item.id}` === message.messageId) ? null : (
-			<MessageActionButton
-				label="Send again"
-				description="Sends this message again."
-				reason={
-					message.attachments?.length
-						? 'Attach the files again from the message box, then send.'
-						: thread.running || loading || restoringTabs || frozen || project?.status !== 'ready'
-							? 'Wait for this conversation’s active work to finish.'
-							: undefined
-				}
-				onClick={() =>
-					void act(() =>
-						retryReply(message.text, {
-							command: message.command,
-							pasted: pastedWithin(message),
-							// The failed words are back in the box of an edit: they still replace.
-							replaces:
-								sessionId && draftsRef.current[sessionId] === message.text
-									? editActive?.messageId
-									: undefined,
-						}),
-					)
-				}
-			>
-				<RefreshIcon aria-hidden="true" />
-			</MessageActionButton>
-		)
+	const renderUnsentAction = (message: ChatMessage) => (
+		<MessageActionButton
+			label="Send again"
+			description="Sends this message again."
+			reason={
+				message.attachments?.length
+					? 'Attach the files again from the message box, then send.'
+					: thread.running || loading || restoringTabs || frozen || project?.status !== 'ready'
+						? 'Wait for this conversation’s active work to finish.'
+						: undefined
+			}
+			onClick={() =>
+				void act(() =>
+					retryReply(message.text, {
+						command: message.command,
+						pasted: pastedWithin(message),
+						again: true,
+						// The failed words are back in the box of an edit: they still replace.
+						replaces:
+							sessionId && draftsRef.current[sessionId] === message.text
+								? editActive?.messageId
+								: undefined,
+					}),
+				)
+			}
+		>
+			<RefreshIcon aria-hidden="true" />
+		</MessageActionButton>
+	)
 	const renderPromptAction = canForkHere
 		? (message: ChatMessage, userOrdinal: number) => {
 				const { messageId } = message
@@ -8762,7 +8766,7 @@ export function App({
 		sendingRef.current.add(owner)
 		setSending((all) => ({ ...all, [owner]: true }))
 		if (echo) {
-			recordSent(echo.id, echo.at, echo.replaces)
+			recordSent(echo.id, echo.at, { replaces: echo.replaces })
 			changeOutgoing((all) => [...all, echo])
 			pasteRanges.current.delete(owner)
 			// Only what is shown: the saved draft keeps the words until the engine has them.
@@ -8925,8 +8929,6 @@ export function App({
 			// A refusal before the conversation took the message: its words go back.
 			if (!echo) throw failure
 			if (arrived(echo, threadsRef.current[target])) {
-				if (threadsRef.current[target]?.queuedItems.some((item) => item.id === echo.id))
-					retireSent(echo.id)
 				// The conversation has it: its own copy stands, and nothing is still on its way.
 				attached.consume(target, attachmentIds)
 				dropOutgoing(echo.id)
@@ -8950,8 +8952,16 @@ export function App({
 	const giveBack = (id: string) => {
 		const message = outgoingRef.current.find((item) => item.id === id)
 		if (!message || message.state !== 'sending') return
-		retireSent(id)
 		const box = message.owner
+		// Its unsent copy is still in the conversation: only the box is put back as it was.
+		if (message.again) {
+			if (message.again.box && !draftsRef.current[box]) {
+				draftsRef.current[box] = message.text
+				setDrafts((all) => ({ ...all, [box]: message.text }))
+			}
+			dropOutgoing(id)
+			return
+		}
 		// The app's main process may already have written these words back.
 		if (
 			(!draftsRef.current[box] || draftsRef.current[box] === message.text) &&
@@ -9032,14 +9042,14 @@ export function App({
 		setSending((all) => ({ ...all, [target]: true }))
 		follow.current = true
 		transcriptScroll.pinNow()
-		// A new try: what was stopped or handed over the last time does not count.
+		// A new try: what was stopped or handed over the last time does not count, and its wait starts
+		// now, on the row as on the clock.
 		stoppedSends.current.delete(id)
-		recordSent(
-			id,
-			Date.now(),
-			message.replaces === lastPrompt?.messageId ? message.replaces : undefined,
-		)
-		update({ state: 'sending', handedOver: undefined })
+		const at = Date.now()
+		recordSent(id, at, {
+			replaces: message.replaces === lastPrompt?.messageId ? message.replaces : undefined,
+		})
+		update({ state: 'sending', handedOver: undefined, at })
 		try {
 			if (!thread.running) await applyRoute(target, { ...choice }, autoRouting.active)
 			// Stopped meanwhile: the Stop has already given the message back.
@@ -9065,7 +9075,6 @@ export function App({
 			window.setTimeout(() => dropOutgoing(id), 5_000)
 			attached.consume(target, attachmentIds)
 		} catch (failure) {
-			retireSent(id)
 			update({ state: 'not-sent' })
 			if (!stoppedSends.current.has(id)) throw failure
 		} finally {
@@ -9100,7 +9109,6 @@ export function App({
 				)
 		if (waiting) {
 			stoppedSends.current.add(waiting.id)
-			retireSent(waiting.id)
 			// Before the app's main process has it, nothing else knows of it: the words come back now.
 			if (!waiting.handedOver) {
 				giveBack(waiting.id)
@@ -9473,6 +9481,7 @@ export function App({
 	/**
 	 * `command` says the message ran one; transcript text is never read as a new command. `pasted`
 	 * is what of it was pasted. `replaces` names the message an edited one takes the place of.
+	 * `again` sends an unsent message once more: from the press it is drawn where it will stand.
 	 */
 	const retryReply = async (
 		prompt: string,
@@ -9480,7 +9489,13 @@ export function App({
 			command,
 			pasted,
 			replaces,
-		}: { command?: boolean; pasted?: { start: number; end: number }[]; replaces?: string } = {},
+			again,
+		}: {
+			command?: boolean
+			pasted?: { start: number; end: number }[]
+			replaces?: string
+			again?: boolean
+		} = {},
 	) => {
 		if (
 			context.current.frozen ||
@@ -9510,9 +9525,46 @@ export function App({
 		setSending((all) => ({ ...all, [target]: true }))
 		follow.current = true
 		transcriptScroll.pinNow()
+		const echo: OutgoingMessage | undefined = again
+			? {
+					id: crypto.randomUUID(),
+					owner: target,
+					text: prompt,
+					at: Date.now(),
+					attachments: [],
+					...(pasted?.length
+						? {
+								pasted: pasted.map((range) => ({
+									...range,
+									text: prompt.slice(range.start, range.end),
+								})),
+							}
+						: {}),
+					...(command ? { command: true as const } : {}),
+					...(replaces ? { replaces } : {}),
+					state: 'sending',
+					again: { box: draftsRef.current[target] === prompt },
+				}
+			: undefined
+		if (echo) {
+			// Its row is on screen already: it changes place without a second entrance.
+			recordSent(echo.id, echo.at, { replaces, drawn: true })
+			changeOutgoing((all) => [...all, echo])
+			if (echo.again?.box) {
+				// Only what is shown: the saved draft keeps the words until the engine has them.
+				draftsRef.current[target] = ''
+				setDrafts((all) => ({ ...all, [target]: '' }))
+			}
+		}
 		try {
 			await applyRoute(target, route, autoRouting.active)
+			// Stopped meanwhile: the Stop has already given the message back.
+			if (echo && stoppedSends.current.has(echo.id)) return
 			draftAdmissions.current.set(target, admission)
+			if (echo)
+				changeOutgoing((all) =>
+					all.map((item) => (item.id === echo.id ? { ...item, handedOver: true } : item)),
+				)
 			await api.send(target, prompt, {
 				...settings,
 				effort: effortToSend(capabilities, settings.effort),
@@ -9520,8 +9572,10 @@ export function App({
 				...(command ? { command: true } : {}),
 				...(pasted?.length ? { pasted } : {}),
 				...(replaces ? { replaces } : {}),
+				...(echo ? { submissionId: echo.id } : {}),
 			})
 			submitted = true
+			if (echo) window.setTimeout(() => dropOutgoing(echo.id), 5_000)
 			if (
 				draftsRef.current[target] === prompt &&
 				!admission.restored &&
@@ -9530,6 +9584,10 @@ export function App({
 				draftsRef.current[target] = ''
 				setDrafts((all) => ({ ...all, [target]: '' }))
 			}
+		} catch (failure) {
+			if (!echo) throw failure
+			giveBack(echo.id)
+			if (!stoppedSends.current.has(echo.id)) throw failure
 		} finally {
 			if (!submitted) draftAdmissions.current.delete(target)
 			sendingRef.current.delete(target)
