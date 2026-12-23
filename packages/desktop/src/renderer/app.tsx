@@ -1490,19 +1490,19 @@ export function App({
 	// A click on a notice shows the conversation: a pane that covers it steps back.
 	useEffect(() => {
 		if (!revealConversation || revealConversation !== sessionId || loading) return
+		// A maximised pane only steps back. The request is kept until the layout that follows is drawn,
+		// which may still cover the conversation.
+		if (paneLayout.maximised) {
+			updatePaneLayout((value) => setMaximised(value, undefined))
+			return
+		}
 		setRevealConversation(null)
-		// A maximised pane only steps back; one that has the whole width closes.
-		if (paneLayout.maximised) updatePaneLayout((value) => setMaximised(value, undefined))
-		else if (paneHidesChat) closeDetails()
-	}, [
-		revealConversation,
-		sessionId,
-		loading,
-		paneLayout.maximised,
-		paneHidesChat,
-		updatePaneLayout,
-		closeDetails,
-	])
+		// Read from the grid as drawn: `paneHidesChat` is a render behind it. A thread or a pane that
+		// has the whole width closes.
+		const drawn = paneRoot.current?.dataset
+		if (drawn?.sessionFill !== undefined) setAgentPane(undefined)
+		if (drawn?.paneMode === 'overlay') closeDetails()
+	}, [revealConversation, sessionId, loading, paneLayout.maximised, updatePaneLayout, closeDetails])
 	// A pane's close hands the keyboard back to the button that opened it.
 	const focusPaneButton = useCallback((kind: PaneKind) => {
 		requestAnimationFrame(() =>
@@ -3307,7 +3307,8 @@ export function App({
 		})
 	})
 	const headerActionsVisibleRef = useRef(false)
-	const openEngineTerminal = async (prompt = '') => {
+	/** `revision` is the draft's when `prompt` was read: words typed after that stay in the box. */
+	const openEngineTerminal = async (prompt = '', revision = 0) => {
 		if (context.current.frozen || !project || !terminalReady || !window.namzu.openTerminal) return
 		const engine = surfaceEngine
 		const request = engineTerminalRequest({
@@ -3322,7 +3323,12 @@ export function App({
 			draft: prompt,
 		})
 		const result = await window.namzu.openTerminal(request)
-		if (request.kind === 'engine' && request.prompt && !result.omitted.includes(PROMPT_NOT_PASSED))
+		if (
+			request.kind === 'engine' &&
+			request.prompt &&
+			!result.omitted.includes(PROMPT_NOT_PASSED) &&
+			(draftEditRevisions.current.get(draftOwner) ?? 0) === revision
+		)
 			changeDraft(draftOwner, '')
 		if (result.omitted.length > 0) {
 			const kept = result.omitted.includes(PROMPT_NOT_PASSED)
@@ -3696,6 +3702,8 @@ export function App({
 			toldRunNotices.current.add(event.key)
 			// One pane says it for the window, and not about a conversation any pane has in front.
 			if (event.bannered || !context.current.focused) return
+			// A pane or window opened in the next minute is not handed this one again.
+			void api.takeScheduledRunNotices?.(event.key).catch(() => undefined)
 			const shown = scheduledRunNoticeFor(event, {
 				focused: true,
 				activeSession:
@@ -8538,7 +8546,28 @@ export function App({
 		// A terminal takes only words: a message with files goes from here, so none is left behind.
 		const insteadOfTerminal = cliSurface && attached.get(draftOwner).length > 0
 		if (cliSurface && !insteadOfTerminal) {
-			await openEngineTerminal(draft)
+			// The same lock as a message sent from here: a second Enter starts no second terminal. A file
+			// still on its way is waited for, or the words would go without it.
+			const owner = draftOwner
+			const wait = sendingRef.current.has(owner)
+				? 'Your last message is still being sent. Press Enter again in a moment.'
+				: attached.isBusy(owner)
+					? 'Files are still being added. Press Enter again in a moment.'
+					: draft.trim() && !attached.loaded
+						? 'Still getting ready. Press Enter again in a moment.'
+						: undefined
+			if (wait) {
+				notify(wait, { tone: 'warning' })
+				return
+			}
+			sendingRef.current.add(owner)
+			setSending((all) => ({ ...all, [owner]: true }))
+			try {
+				await openEngineTerminal(draft, draftEditRevisions.current.get(owner) ?? 0)
+			} finally {
+				sendingRef.current.delete(owner)
+				setSending((all) => ({ ...all, [owner]: false }))
+			}
 			return
 		}
 		if (!thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused'))

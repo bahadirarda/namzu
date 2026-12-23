@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AttachmentInput, AttachmentView, DesktopApi } from '../shared/protocol.js'
 import { type PreparedAttachments, prepareAttachments } from './prepare-attachments.js'
+import { registerUnsavedWork } from './unsaved-work.js'
 
 /** What an add found besides the files it copied, for the draft's owner. */
 export interface FoundFiles {
@@ -190,11 +191,15 @@ export function useAttachments(
 			put(target, files)
 			for (const tell of changed) tell(target, scope)
 		}
+		// Until it is handed over, the change is only this window's: a restart waits for it, also while
+		// the system's file chooser is open.
+		const release = registerUnsavedWork()
 		const mine = run()
 		scope.tails.set(target, mine)
 		try {
 			await mine
 		} finally {
+			release()
 			const left = (scope.queued.get(target) ?? 1) - 1
 			if (left > 0) scope.queued.set(target, left)
 			else {

@@ -144,7 +144,7 @@ interface Entry {
 	viewers: Map<string, string>
 	/** Set for a command terminal whose owner wants to be told how it ended. */
 	watched?: { tail: string }
-	/** The person pressed Enter here, or Namzu started work here: ending it could lose that. */
+	/** The person typed here, or Namzu started work here: ending it could lose that. */
 	used?: boolean
 	/** Gives back the engine folder this tab's program runs from; called once. */
 	release?: () => void
@@ -205,8 +205,8 @@ export class TerminalHub {
 
 	/**
 	 * A running terminal that a restart would cut off in the middle of something: one the person
-	 * sent Enter to, or one Namzu started with a command, a message or a sign-in. A shell nobody has
-	 * typed a line into is not one. Busy and idle cannot be told apart, so a used terminal counts
+	 * typed or pasted into, or one Namzu started with a command, a message or a sign-in. A shell
+	 * nobody has typed into is not one. Busy and idle cannot be told apart, so a used terminal counts
 	 * either way. `projectId` asks about one project's.
 	 */
 	inUse(projectId?: string): boolean {
@@ -539,7 +539,9 @@ export class TerminalHub {
 			throw new Error('Invalid terminal input.')
 		if (!entry.client || !entry.hostId) throw new ExpectedHostAnswer(ENDED_TERMINAL)
 		entry.lastInputAt = this.options.clock.now()
-		if (data.includes('\r') || data.includes('\n')) entry.used = true
+		// An unfinished line counts too. The emulator's own replies to the program begin with Escape;
+		// a bracketed paste does as well, and is the person's.
+		if (!data.startsWith('\u001b') || data.startsWith('\u001b[200~')) entry.used = true
 		await entry.client.write(entry.hostId, id, data)
 	}
 

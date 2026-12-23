@@ -322,6 +322,10 @@ export class PendingRunNotices<T extends { key: string }> {
 	add(event: T, now: number): void {
 		this.items.push({ event, at: now })
 	}
+	/** A pane got this one as it happened: none that opens later says it again. */
+	drop(key: string): void {
+		this.items = this.items.filter((item) => item.event.key !== key)
+	}
 	take(now: number): T[] {
 		const fresh = this.items.filter((item) => now - item.at <= PENDING_FOR_MS)
 		this.items = []

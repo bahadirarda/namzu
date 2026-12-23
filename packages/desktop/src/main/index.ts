@@ -3390,7 +3390,11 @@ function register(): void {
 		historyStates.set(id, { back: back === true, forward: forward === true })
 		applyHistoryMenu()
 	})
-	handle('takeScheduledRunNotices', () => pendingRunNotices.take(Date.now()))
+	handle('takeScheduledRunNotices', (handled: unknown) => {
+		if (typeof handled !== 'string') return pendingRunNotices.take(Date.now())
+		pendingRunNotices.drop(handled)
+		return []
+	})
 	ipcMain.handle(QUICK_ENTRY_SUBMIT, (event, value: unknown) => {
 		if (!quickEntryWindow || event.sender !== quickEntryWindow.webContents)
 			return { problem: 'This box is no longer in use. Open Quick Entry again.' }
@@ -4194,6 +4198,8 @@ function register(): void {
 		if (!conversationsShown.report(id, paneId, shown)) return
 		attention.refresh()
 		notices.viewed()
+		// An update answer held back for a question may have its window free now.
+		wakeUpdateAsker?.()
 	})
 	handle('windowMenuModel', () => windowMenuModel(Menu.getApplicationMenu()))
 	handleWindow('runWindowMenuItem', ({ window }, id: unknown) => {

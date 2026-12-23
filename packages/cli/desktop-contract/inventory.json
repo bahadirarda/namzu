@@ -433,6 +433,7 @@
     "about": "Methods the application calls without probing for them first; a host that lacks one answers an error to that one call.",
     "methods": [
       "namzu/computer/screen_voice",
+      "namzu/computer/answered",
       "namzu/computer/live-select",
       "namzu/computer/live-input",
       "namzu/computer/live-escapes",

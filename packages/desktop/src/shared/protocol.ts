@@ -2871,8 +2871,14 @@ export interface DesktopApi {
 	setHistoryState?(back: boolean, forward: boolean): Promise<void>
 	/** Where a new conversation from here would be, for Quick Entry to show: a project, or none. */
 	setQuickEntryDestination?(projectId: string | null): Promise<void>
-	/** Scheduled-run notices sent while the window was still opening; each is handed out once, and only for a minute. */
-	takeScheduledRunNotices?(): Promise<Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>[]>
+	/**
+	 * Scheduled-run notices sent while the window was still opening; each is handed out once, and only for
+	 * a minute. With `handled`, the key of one a pane got as it happened, that one is taken off the list
+	 * and nothing is handed out.
+	 */
+	takeScheduledRunNotices?(
+		handled?: string,
+	): Promise<Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>[]>
 	terminalShells?(): Promise<TerminalShellChoice[]>
 	/** Start a terminal in a project and open it as a tab in the given pane. */
 	openTerminal?(request: TerminalOpenRequest): Promise<TerminalOpenResult>
