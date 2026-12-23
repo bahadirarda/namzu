@@ -584,11 +584,10 @@ export class DarwinAdapter implements Adapter {
 
 	/** The main display in physical pixels (the capture's), with pixels per point. */
 	async getDisplayGeometry(): Promise<DisplayGeometry> {
-		const main = await this.readGeometry()
+		const now = await this.mainNow()
+		const main = now ?? (await this.readGeometry())
 		const { logical } = main
-		const scaleFactor = this.displayHost
-			? main.scaleFactor
-			: (this.pixelsPerPoint ?? main.scaleFactor)
+		const scaleFactor = now?.scaleFactor ?? this.pixelsPerPoint ?? main.scaleFactor
 		return {
 			width: Math.round(logical.width * scaleFactor),
 			height: Math.round(logical.height * scaleFactor),
@@ -637,12 +636,10 @@ export class DarwinAdapter implements Adapter {
 	}
 
 	/**
-	 * The main display in pixels and in points. Without the helper the system's report is slow, so it
-	 * is read once; a failed read is retried next time.
+	 * The main display as the system reports it, for where the helper does not answer. The report is
+	 * slow, so it is read once; a failed read is retried next time.
 	 */
-	private async readGeometry(): Promise<MainDisplay> {
-		const now = await this.mainNow()
-		if (now) return now
+	private readGeometry(): Promise<MainDisplay> {
 		if (!this.geometry) {
 			this.geometry = readMainDisplay().catch((error: unknown) => {
 				this.geometry = undefined
@@ -654,8 +651,7 @@ export class DarwinAdapter implements Adapter {
 
 	private async scale(): Promise<number> {
 		const now = await this.mainNow()
-		if (now) return now.scaleFactor
-		return this.pixelsPerPoint ?? (await this.readGeometry()).scaleFactor
+		return now?.scaleFactor ?? this.pixelsPerPoint ?? (await this.readGeometry()).scaleFactor
 	}
 
 	private async toPoints(pixels: Point): Promise<Point> {
@@ -759,7 +755,7 @@ export class DarwinAdapter implements Adapter {
 		}
 		const dims = decodePngDims(data)
 		if (other) return { data, mimeType: 'image/png', ...dims, display: other }
-		const main = await this.readGeometry().catch(() => undefined)
+		const main = (await this.mainNow()) ?? (await this.readGeometry().catch(() => undefined))
 		const ratio = main && main.logical.width > 0 ? dims.width / main.logical.width : 1
 		const scaleFactor = Number.isFinite(ratio) && ratio > 0 ? ratio : 1
 		if (main) this.pixelsPerPoint = scaleFactor
