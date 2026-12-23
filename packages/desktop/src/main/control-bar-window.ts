@@ -1284,8 +1284,9 @@ export class ControlBar {
 			!this.options.continuous()
 		)
 			return
-		this.options.history?.add('said', text)
 		const correction = p.session.state.running && isControlCorrection(text)
+		// A correction is put in the person's box, to be sent once the work has stopped.
+		this.options.history?.add('said', text, correction)
 		if (correction) p.session.stop()
 		const dictation = correction
 			? -1

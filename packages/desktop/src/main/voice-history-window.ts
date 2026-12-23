@@ -31,10 +31,10 @@ export class VoiceHistoryWindow {
 	constructor(private readonly options: Options) {
 		this.url = new URL('voice-history.html', options.page).href
 		const handle = (name: string, act: () => unknown) =>
-			ipcMain.handle(`voice-history:${name}`, (event) => {
+			ipcMain.handle(`voice-history:${name}`, async (event) => {
 				if (!this.authorized(event)) return { problem: 'This window is not available.' }
 				try {
-					return { value: act() }
+					return { value: await act() }
 				} catch (error) {
 					return { problem: error instanceof Error ? error.message : 'This could not finish.' }
 				}

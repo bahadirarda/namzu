@@ -154,7 +154,8 @@ export class LiveRecap {
 		return (status) => {
 			// Already settled as unsure when the session was lost.
 			if (!this.pending.delete(step) || status === 'refused') return
-			this.keep(status === 'sent' ? this.done : this.unsure, step)
+			// Delivered is not done: nobody looked whether the window took it.
+			this.keep(this.unsure, step)
 			// What was typed for them stays out of what is kept: it can be anything a field takes.
 			this.kept?.(
 				status === 'sent' ? 'sent' : 'unsure',

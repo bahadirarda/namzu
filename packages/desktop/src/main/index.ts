@@ -6700,7 +6700,8 @@ function shutdown(forUpdate = false): Promise<void> {
 	shortcuts.dispose()
 	working.replies?.close()
 	working.bar?.close()
-	working.history?.store.flush()
+	// Ending the bar's voice asked for a save too: this one is queued behind it and waited for below.
+	const historySaved = working.history?.store.save()
 	working.history?.window.close()
 	working.pill?.close()
 	computerGlow.close()
@@ -6721,6 +6722,7 @@ function shutdown(forUpdate = false): Promise<void> {
 		closeRuntimes: async () => {
 			await operator.close()
 			await engineStop
+			await historySaved
 		},
 		disposeSpeech: () => localSpeech.dispose(),
 		disposeListening: () => localListening.dispose(),

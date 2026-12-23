@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { redactSecrets, renameResilient, renameResilientSync } from '@namzu/sdk'
+import { redactSecrets, renameResilient } from '@namzu/sdk'
 import type {
 	VoiceHistoryEntry,
 	VoiceHistoryKind,
@@ -17,8 +16,6 @@ const KEPT_SESSIONS = 30
 const KEPT_ENTRIES = 80
 const KEPT_TEXT = 600
 const WRITE_AFTER_MS = 500
-/** Speech that waited in the queue is written down again when it is sent: within this it counts once. */
-const SAME_REQUEST_MS = 60_000
 
 const RECALL_SESSIONS = 5
 const RECALL_AGE_MS = 14 * 24 * 60 * 60 * 1000
@@ -133,12 +130,13 @@ export class VoiceHistory {
 	private open?: Stored
 	private timer?: ReturnType<typeof setTimeout>
 	private readonly listeners = new Set<() => void>()
-	/** Something is not on disk yet. */
-	private dirty = false
-	/** Background writes go one after another. */
+	/** Counts the changes. `saved` is the count the file on disk holds. */
+	private revision = 0
+	private saved = 0
+	/** Writes and clears go one after another, so that an older write never lands after a later one. */
 	private writing: Promise<void> = Promise.resolve()
-	/** Counts the writes and clears asked for: an older write under way is not the last word. */
-	private version = 0
+	/** Speech handed back to the person to send themselves: sent, it is the same request. */
+	private readonly unsent = new Set<VoiceHistoryEntry>()
 
 	constructor(private readonly options: VoiceHistoryOptions) {
 		this.readable()
@@ -167,28 +165,29 @@ export class VoiceHistory {
 		if (this.open?.entries.length) this.changed()
 	}
 
-	/** Keeps one line. Returns what takes it back, for a request that did not go through. */
-	add(kind: VoiceHistoryKind, value: string): () => void {
+	/** Keeps one line. Returns what takes it back, for a request that did not go through.
+	 * `handedBack`: speech put in the person's box, which is not written down again when sent. */
+	add(kind: VoiceHistoryKind, value: string, handedBack?: boolean): () => void {
 		const text = keptWords(value)
 		if (!text) return () => {}
 		const session = this.current()
 		const at = this.now()
-		// Only speech is written down a second time, as typed, when it is sent from the queue. The
-		// same words asked again are another request.
+		// The same words asked again are another request: only what was handed back counts once.
 		if (kind === 'typed') {
-			const last = session.entries
-				.filter((entry) => entry.kind === 'said' || entry.kind === 'typed')
-				.at(-1)
-			if (last?.kind === 'said' && last.text === text && at - last.at < SAME_REQUEST_MS)
-				return () => {}
+			const sent = [...this.unsent].some((entry) => entry.text === text)
+			this.unsent.clear()
+			if (sent) return () => {}
 		}
+		// Steps that repeat, as the pieces of typed text do, are one line with a count, so that they
+		// do not push out what was asked.
 		const previous = session.entries.at(-1)
-		if (previous && previous.kind === kind && previous.text === text && kind === 'done') {
+		if (previous?.kind === kind && previous.text === text && (kind === 'done' || kind === 'sent')) {
 			previous.times = (previous.times ?? 1) + 1
 			this.changed()
 			return () => {}
 		}
 		const entry: VoiceHistoryEntry = { at, kind, text }
+		if (handedBack) this.unsent.add(entry)
 		session.entries.push(entry)
 		if (session.entries.length > KEPT_ENTRIES) session.entries.shift()
 		if (!this.sessions.includes(session)) {
@@ -208,7 +207,7 @@ export class VoiceHistory {
 	/** The open session is over. */
 	end(): void {
 		this.open = undefined
-		this.flush()
+		void this.save()
 	}
 
 	/** Newest first, without the sign-in names. */
@@ -222,25 +221,31 @@ export class VoiceHistory {
 			.reverse()
 	}
 
-	/** Forgets everything, on disk at once. */
-	clear(): void {
-		clearTimeout(this.timer)
-		this.timer = undefined
-		try {
-			rmSync(this.options.file, { force: true })
-		} catch (error) {
-			this.options.onError?.(error, 'write')
-			throw new Error('Namzu could not clear the history. Check that its data folder is writable.')
-		}
-		const mode = this.open?.voice
-		const account = this.open?.account
-		this.version++
-		this.dirty = false
-		this.unread = false
-		this.sessions = []
-		this.open = undefined
-		if (mode) Object.assign(this.current(), { voice: mode, ...(account ? { account } : {}) })
-		for (const listener of this.listeners) listener()
+	/** Forgets everything. Resolves once the file is gone, after any write that was under way. */
+	clear(): Promise<void> {
+		const cleared = this.writing.then(async () => {
+			try {
+				await rm(this.options.file, { force: true })
+			} catch (error) {
+				this.options.onError?.(error, 'write')
+				throw new Error(
+					'Namzu could not clear the history. Check that its data folder is writable.',
+				)
+			}
+			clearTimeout(this.timer)
+			this.timer = undefined
+			const mode = this.open?.voice
+			const account = this.open?.account
+			this.saved = this.revision
+			this.unread = false
+			this.sessions = []
+			this.unsent.clear()
+			this.open = undefined
+			if (mode) Object.assign(this.current(), { voice: mode, ...(account ? { account } : {}) })
+			for (const listener of this.listeners) listener()
+		})
+		this.writing = cleared.catch(() => undefined)
+		return cleared
 	}
 
 	/** A short record of the recent sessions before the open one, one for each sign-in. */
@@ -258,10 +263,18 @@ export class VoiceHistory {
 			if (count >= RECALL_SESSIONS || full.has(account)) continue
 			const recent = session.entries.slice(-RECALL_LINES)
 			// A long piece of work must not push out what was asked: without it the steps say little.
-			const asked = session.entries
-				.filter((entry) => entry.kind === 'said' || entry.kind === 'typed')
-				.at(-1)
-			if (asked && !recent.includes(asked)) recent.splice(0, 1, asked)
+			// Where the latest request was spoken and not written down, the task says what it was.
+			const latest = (...kinds: VoiceHistoryKind[]) =>
+				session.entries.map((entry) => kinds.includes(entry.kind)).lastIndexOf(true)
+			const asked = latest('said', 'typed')
+			const task = latest('task')
+			const pushedOut = [asked, session.voice === 'shared' && task > asked ? task : -1].flatMap(
+				(index) => {
+					const entry = session.entries[index]
+					return entry && !recent.includes(entry) ? [entry] : []
+				},
+			)
+			recent.splice(0, pushedOut.length, ...pushedOut)
 			const block = [
 				`Session of ${when(session.at)}${session.voice === 'shared' ? ', with the screen shared; their spoken words were not written down' : ''}:`,
 				...recent.map((entry) => {
@@ -284,44 +297,26 @@ export class VoiceHistory {
 		}))
 	}
 
-	/** Writes what waits to be written, now: for the end of a voice session and of the app. */
-	flush(): void {
+	/** Writes what waits to be written, without holding up the app: a file another program holds is
+	 * waited for elsewhere. Resolves once it is on disk, or could not be written. */
+	save(): Promise<void> {
 		clearTimeout(this.timer)
 		this.timer = undefined
-		if (!this.dirty || !this.readable()) return
-		this.version++
-		try {
-			mkdirSync(dirname(this.options.file), { recursive: true, mode: 0o700 })
-			const temporary = this.temporary()
-			writeFileSync(temporary, this.body(), { mode: 0o600 })
-			renameResilientSync(temporary, this.options.file, { cleanup: true })
-			this.dirty = false
-		} catch (error) {
-			this.options.onError?.(error, 'write')
-		}
-	}
-
-	/** As `flush`, without holding up the app: a file another program holds is waited for elsewhere. */
-	private save(): void {
-		this.timer = undefined
-		if (!this.readable()) return
-		const version = ++this.version
-		const body = this.body()
 		this.writing = this.writing.then(async () => {
-			if (version !== this.version) return
+			if (!this.readable() || this.saved === this.revision) return
+			const revision = this.revision
 			const temporary = this.temporary()
 			try {
+				const body = this.body()
 				await mkdir(dirname(this.options.file), { recursive: true, mode: 0o700 })
 				await writeFile(temporary, body, { mode: 0o600 })
-				if (version !== this.version) return await rm(temporary, { force: true })
 				await renameResilient(temporary, this.options.file, { cleanup: true })
-				// Cleared or written while this waited: what is held now goes over it.
-				if (version !== this.version) this.changed()
-				else this.dirty = false
+				this.saved = revision
 			} catch (error) {
 				this.options.onError?.(error, 'write')
 			}
 		})
+		return this.writing
 	}
 
 	private temporary(): string {
@@ -359,9 +354,9 @@ export class VoiceHistory {
 	}
 
 	private changed(): void {
-		this.dirty = true
+		this.revision++
 		if (this.timer === undefined) {
-			this.timer = setTimeout(() => this.save(), WRITE_AFTER_MS)
+			this.timer = setTimeout(() => void this.save(), WRITE_AFTER_MS)
 			this.timer.unref?.()
 		}
 		for (const listener of this.listeners) listener()
