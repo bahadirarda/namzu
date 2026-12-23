@@ -9,6 +9,7 @@ import {
 	ConfigLoadError,
 	loadConfigWithProvenance,
 	pendingProjectMcpServers,
+	waitsForApproval,
 } from '../config/load.js'
 import { DEFAULT_SHOW_TURN_DURATION } from '../config/turn-duration-default.js'
 import { type TurnGuardKey, type TurnGuards, resolveTurnGuards } from '../config/turn-guards.js'
@@ -10302,16 +10303,20 @@ function AppBody({
 			}
 			if (ctx.strictMcpConfig || ctx.palId) return current
 			try {
-				const waiting = pendingProjectMcpServers({ cwd: ctx.cwd }).pending.filter(
-					(name) => !Object.hasOwn(ctx.mcpServers ?? {}, name),
-				)
 				const held = new Set([...current.connected, ...current.failed].map((item) => item.name))
 				const profile = ctx.configDebug?.selectedProfile?.name
-				const off = [
-					...(loadConfigWithProvenance({ cwd: ctx.cwd, ...(profile ? { profile } : {}) })
-						.toolServers?.off ?? []),
-					...(session.pluginServersOff?.() ?? []),
-				].filter((name) => !held.has(name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name))
+				const { toolServers } = loadConfigWithProvenance({
+					cwd: ctx.cwd,
+					...(profile ? { profile } : {}),
+				})
+				// Only the command line's own servers stand over a project's waiting one of the name.
+				const waiting = pendingProjectMcpServers({ cwd: ctx.cwd }).pending.filter(
+					(name) =>
+						waitsForApproval(toolServers, name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name),
+				)
+				const off = [...(toolServers?.off ?? []), ...(session.pluginServersOff?.() ?? [])].filter(
+					(name) => !held.has(name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name),
+				)
 				return { ...current, waiting, off }
 			} catch {
 				// The configuration loader reports unreadable project files.
@@ -13684,7 +13689,7 @@ function AppBody({
 			cwd: ctx.cwd,
 			profile: ctx.configDebug?.selectedProfile?.name,
 			ask: askQuestion,
-			isShadowed: (name) => Object.hasOwn(ctx.mcpServers ?? {}, name),
+			isShadowed: (name) => Object.hasOwn(ctx.launchMcpServers ?? {}, name),
 			asked: entriesAskedRef.current,
 			canAsk: () =>
 				stateRef.current === 'idle' &&
@@ -13699,7 +13704,7 @@ function AppBody({
 		askQuestion,
 		ctx.cwd,
 		ctx.configDebug?.selectedProfile?.name,
-		ctx.mcpServers,
+		ctx.launchMcpServers,
 		ctx.palId,
 		ctx.strictMcpConfig,
 		phase,

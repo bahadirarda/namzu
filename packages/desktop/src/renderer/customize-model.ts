@@ -345,6 +345,19 @@ export function addedConnectorNotice(name: string, view: McpServersView | undefi
 }
 
 /**
+ * The definition each name's row stands for, which its switch and menu act on. A project's server
+ * may wait beside the person's own of that name, which is used meanwhile; the row then asks for the
+ * approval.
+ */
+export function shownServers(view: McpServersView | undefined): ReadonlyMap<string, McpServerView> {
+	const shown = new Map<string, McpServerView>()
+	for (const server of view?.servers ?? [])
+		if (!shown.has(server.name) || (server.state === 'waiting' && !server.off))
+			shown.set(server.name, server)
+	return shown
+}
+
+/**
  * The table's rows: the open project's servers, then those of the person's own it does not use
  * (a profile's or the organization's list leaves theirs out), so each can still be changed or removed.
  */
@@ -364,12 +377,7 @@ export function connectorRows(
 	})
 	// A project whose settings could not be read says nothing about what it uses.
 	if (!view || (view.error && view.servers.length === 0)) return mine
-	// One row a name. A project's server may wait beside the person's own of that name, which is
-	// used meanwhile; the row then asks for the approval.
-	const listed = new Map<string, McpServerView>()
-	for (const server of view.servers)
-		if (!listed.has(server.name) || (server.state === 'waiting' && !server.off))
-			listed.set(server.name, server)
+	const listed = shownServers(view)
 	return [
 		...[...listed.values()].map(connectorRow),
 		...mine
