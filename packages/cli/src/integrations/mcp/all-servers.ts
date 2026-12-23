@@ -35,11 +35,7 @@ export async function listAllMcpServers(options: {
 		connected: options.live.connected,
 		failed: options.live.failed.map(({ name, reason }) => ({ name, reason })),
 	}
-	// A name the person's own settings use is theirs; the plugin's server of that name is not listed.
-	const taken = new Set(base.servers.map((row) => row.name))
-	const rows = pluginRemoteRows(resolveNamzuHome(), remote.servers, live).filter(
-		(row) => !taken.has(row.name),
-	)
+	const rows = pluginRemoteRows(resolveNamzuHome(), remote.servers, live)
 	const byName = new Map(remote.servers.map((server) => [server.runtimeName, server]))
 	const switches = readMcpSwitches(resolveNamzuHome())
 	return {
@@ -71,6 +67,8 @@ export async function switchListedMcpServer(options: {
 	readonly name: string
 	readonly origin: McpServerRow['origin']
 	readonly on: boolean
+	/** The row shown was the person's own entry, not what this folder uses under the name. */
+	readonly own?: boolean
 }): Promise<void> {
 	const { cwd, name, origin, on } = options
 	const gone = () => new Error('That connector is no longer set up there. Look at the list again.')
@@ -81,6 +79,10 @@ export async function switchListedMcpServer(options: {
 			return false
 		setMcpServerSwitch(home, { origin }, name, on)
 		return true
+	}
+	if (options.own) {
+		if (switchOwn()) return
+		throw gone()
 	}
 	if (cwd === undefined) {
 		if (switchOwn()) return
@@ -122,15 +124,7 @@ export async function approveListedAnyMcpServers(options: {
 	readonly shown: readonly { readonly name: string; readonly fingerprint: string }[]
 }): Promise<readonly string[]> {
 	const read = await readFolderRemoteServers({ cwd: options.cwd, plugins: options.plugins })
-	// A name the person's own settings or the project use is theirs, as in the list: a row of that
-	// name is a project row, never the plugin's.
-	const owned = new Set(
-		listMcpServers({ cwd: options.cwd, live: { connected: [], failed: [] } }).servers.map(
-			(row) => row.name,
-		),
-	)
-	const servers = read.servers.filter((server) => !owned.has(server.runtimeName))
-	const byName = new Map(servers.map((server) => [server.runtimeName, server]))
+	const byName = new Map(read.servers.map((server) => [server.runtimeName, server]))
 	const projectRows = options.shown.filter((row) => !byName.has(row.name))
 	const pluginRows = options.shown.flatMap((row) => {
 		const server = byName.get(row.name)

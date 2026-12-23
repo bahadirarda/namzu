@@ -659,6 +659,11 @@ function resolveConfigWithProvenance(
 		merged.config = { ...merged.config, plugins: { ...merged.config.plugins, enabled: true } }
 		if (provenance.plugins === undefined) provenance.plugins = { kind: 'default' }
 	}
+	// The folder file a definition is in, as its switch names it: the local file has had two names.
+	const settingsFileOf = (path: string): string | undefined => {
+		const file = folderCfgs.find((entry) => entry.file.path === path)?.file
+		return file?.layer === 'local' ? 'local' : file?.name
+	}
 	// Where the table that won came from, name by name: what a server's switch belongs to.
 	const scopeIn = (layer: ConfigLayer, name: string): McpSwitchScope | undefined => {
 		if (layer === localLayer)
@@ -671,11 +676,17 @@ function resolveConfigWithProvenance(
 			if (source.path === managedPath) return undefined
 			return source.path === userPath
 				? { origin: 'your-config', profile: source.name }
-				: { origin: 'this-project', folder: cwd }
+				: {
+						origin: 'this-project',
+						folder: cwd,
+						file: settingsFileOf(source.path),
+						profile: source.name,
+					}
 		}
 		if (source.kind !== 'project-file' && source.kind !== 'local-file') return undefined
-		const own = folderOwnServers.get(source.path)?.has(name)
-		return { origin: own ? 'this-project' : 'project-file', folder: cwd }
+		return folderOwnServers.get(source.path)?.has(name)
+			? { origin: 'this-project', folder: cwd, file: settingsFileOf(source.path) }
+			: { origin: 'project-file', folder: cwd }
 	}
 	const winner = [...effective].reverse().find((layer) => layer.config.mcpServers !== undefined)
 	return withToolServerSwitches(withGateOrigin(merged), namzuHome, (name) =>

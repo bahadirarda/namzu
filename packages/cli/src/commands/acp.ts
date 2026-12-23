@@ -111,6 +111,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import {
 	HOSTS,
 	advertisedPromptModes,
@@ -518,6 +519,7 @@ type AcpLiveSession = Pick<
 	| 'syncPluginServers'
 	| 'retryPluginMcpServer'
 	| 'retryMcpServer'
+	| 'toolServerDefinitions'
 	| 'pluginRemoteStatus'
 	| 'send'
 	| 'close'
@@ -1078,6 +1080,8 @@ export interface CliAcpRuntime {
 	 */
 	mcpStatus?(cwd: string): {
 		readonly connected: readonly string[]
+		/** The definition each connected server was started from, one entry per open conversation. */
+		readonly connectedAs?: readonly { readonly name: string; readonly spec: McpServerSpec }[]
 		readonly failed: readonly {
 			readonly name: string
 			readonly reason: string
@@ -2909,9 +2913,6 @@ export function createCliAcpRuntime(
 					bootstrapCtx,
 					record.cwd,
 				).config
-				// A try queued before a server was turned off or removed is not made.
-				for (const name of record.mcpRetries?.keys() ?? [])
-					if (!Object.hasOwn(config.mcpServers ?? {}, name)) record.mcpRetries?.delete(name)
 				if (builtFrom(config) === record.settingsStamp && !holdsRemovedServer(record, config)) {
 					// A plugin's server can be left closed with everything saved as it was: its switch and
 					// then its plugin turned off and on again between two messages.
@@ -3003,9 +3004,22 @@ export function createCliAcpRuntime(
 		const own = record.mcpRetries
 		record.pluginMcpRetries = undefined
 		record.mcpRetries = undefined
+		// A try was queued for a definition; one turned off, removed or changed since is not made. Asked
+		// here, where every reply takes them up, a report of finished work included.
+		let now: CommandContext['config']['mcpServers']
+		if (own) {
+			try {
+				now = (deps.refreshProjectContext ?? deps.resolveProjectContext)(bootstrapCtx, record.cwd)
+					.config.mcpServers
+			} catch {
+				// Settings that cannot be read start nothing.
+			}
+		}
 		await Promise.all([
 			...[...(pending ?? [])].map((name) => record.session.retryPluginMcpServer?.(name)),
-			...[...(own ?? [])].map(([name, spec]) => record.session.retryMcpServer?.(name, spec)),
+			...[...(own ?? [])]
+				.filter(([name, spec]) => isDeepStrictEqual(now?.[name], spec))
+				.map(([name, spec]) => record.session.retryMcpServer?.(name, spec)),
 		])
 	}
 
@@ -5047,11 +5061,16 @@ export function createCliAcpRuntime(
 			const key = mcpKey(requestedCwd)
 			const pluginFailed = new Map<string, string>()
 			const ownFailed = new Map<string, string>()
+			const connectedAs: { name: string; spec: McpServerSpec }[] = []
 			for (const record of records.values()) {
 				if (mcpKey(record.cwd) !== key) continue
 				for (const item of record.session.mcpFailed) ownFailed.set(item.name, item.reason)
-				for (const server of record.session.mcpStatus?.().connected ?? [])
+				const definitions = record.session.toolServerDefinitions?.()
+				for (const server of record.session.mcpStatus?.().connected ?? []) {
 					connected.add(server.name)
+					const spec = definitions?.[server.name]
+					if (spec) connectedAs.push({ name: server.name, spec })
+				}
 				// A plugin's remote server that did not answer: shown as failed, and it never
 				// refuses the conversation (it is not in `mcpFailed`).
 				const remote = record.session.pluginRemoteStatus?.()
@@ -5060,6 +5079,7 @@ export function createCliAcpRuntime(
 			}
 			return {
 				connected: [...connected],
+				...(connectedAs.length > 0 ? { connectedAs } : {}),
 				failed: [
 					...(mcpFailures.get(key) ?? []),
 					...[...ownFailed]

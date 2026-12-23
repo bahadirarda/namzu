@@ -2216,6 +2216,28 @@ const defaultExternalEditor: ExternalEditorAdapter = async ({
  * and the epoch it hands down is what makes a memoised row repaint.
  */
 
+/**
+ * The tool servers a conversation runs now: what the files and the switches say, under the ones this
+ * launch named. Undefined where the launch's table is the only one, or the settings do not read.
+ */
+function currentToolServers(now: TuiContext) {
+	if (now.strictMcpConfig || now.palId || !now.configOptions) return undefined
+	const profile = now.configDebug?.selectedProfile?.name
+	try {
+		const loaded = loadConfigWithProvenance({
+			...now.configOptions,
+			cwd: now.cwd,
+			...(profile ? { profile } : {}),
+		})
+		return {
+			off: loaded.toolServers?.off ?? [],
+			servers: { ...loaded.config.mcpServers, ...now.launchMcpServers },
+		}
+	} catch {
+		return undefined
+	}
+}
+
 /** The terminal's own progress indicator, written straight to the terminal (see the effect in App). */
 function writeProgressSequence(sequence: string): void {
 	try {
@@ -8411,6 +8433,8 @@ function AppBody({
 			requireSessionOptions(activeCtx)
 			const { codeAnalysis: _resolverCodeAnalysis, ...resolvedOptions } =
 				activeCtx.sessionOptions ?? {}
+			// The servers as they are now, not as they were at launch: one switched off since stays off.
+			const toolServersNow = palEnvironment ? undefined : currentToolServers(activeCtx)
 			const sessionBuildStartedAt = startupNow()
 			const s = await createAgentSession(sessionPrefs, detectedNow, {
 				scope,
@@ -8442,6 +8466,7 @@ function AppBody({
 							// other host reads (`sessionOptionsFromConfig`, run at launch); what
 							// follows is only what the terminal adds or decides on its own.
 							...resolvedOptions,
+							...(toolServersNow ? { mcpServers: toolServersNow.servers } : {}),
 							extraTools: [
 								...peerTools,
 								...(scheduleRef.current?.tools() ?? []),
@@ -10032,39 +10057,36 @@ function AppBody({
 	const hostCommands = mergeHostCommands(kernelCommandDescriptors())
 
 	/**
-	 * A tool server switched off is no longer used from the next message, also by the conversation
-	 * that was open when it was switched off; one turned back on returns to it. Between replies only.
+	 * A tool server switched off, removed or changed is no longer used as it was from the next
+	 * message, also by the conversation that was open then; one turned on or set up joins it.
+	 * Between replies only.
 	 */
 	const takeToolServerSwitches = useCallback(
 		(owner: AgentSession | null): void => {
 			const now = ctxRef.current
-			if (!owner?.applyToolServerSwitches || now.strictMcpConfig || now.palId) return
-			const profile = now.configDebug?.selectedProfile?.name
-			let loaded: ReturnType<typeof loadConfigWithProvenance>
-			try {
-				loaded = loadConfigWithProvenance({
-					...now.configOptions,
-					cwd: now.cwd,
-					...(profile ? { profile } : {}),
-				})
-			} catch {
-				// Settings that cannot be read just now leave the conversation as it is.
-				return
-			}
-			const { closed, restarted } = owner.applyToolServerSwitches({
-				off: loaded.toolServers?.off ?? [],
-				servers: loaded.config.mcpServers ?? {},
-			})
+			if (!owner?.applyToolServerSwitches) return
+			const current = currentToolServers(now)
+			// Settings that cannot be read just now leave the conversation as it is.
+			if (!current) return
+			const { closed, started } = owner.applyToolServerSwitches({ servers: current.servers })
 			if (closed.length > 0) {
 				// A damaged list closes them too, and then nobody turned them off.
 				const { problem } = readMcpSwitches(resolveNamzuHome())
-				pushMessage(
-					'system',
-					`This conversation no longer uses ${closed.join(', ')}: ${problem ?? TURNED_OFF_WORDS}`,
-				)
+				const off = new Set([...current.off, ...(owner.pluginServersOff?.() ?? [])])
+				const switched = closed.filter((name) => off.has(name))
+				const gone = closed.filter((name) => !off.has(name))
+				if (switched.length > 0)
+					pushMessage(
+						'system',
+						`This conversation no longer uses ${switched.join(', ')}: ${problem ?? TURNED_OFF_WORDS}`,
+					)
+				if (gone.length > 0)
+					pushMessage(
+						'system',
+						`This conversation no longer uses ${gone.join(', ')}: no longer set up.`,
+					)
 			}
-			if (restarted.length > 0)
-				pushMessage('system', `Turned on again and connecting: ${restarted.join(', ')}.`)
+			if (started.length > 0) pushMessage('system', `Now connecting: ${started.join(', ')}.`)
 		},
 		[pushMessage],
 	)
@@ -10157,7 +10179,7 @@ function AppBody({
 					...(loadConfigWithProvenance({ cwd: ctx.cwd, ...(profile ? { profile } : {}) })
 						.toolServers?.off ?? []),
 					...(session.pluginServersOff?.() ?? []),
-				].filter((name) => !held.has(name))
+				].filter((name) => !held.has(name) && !Object.hasOwn(ctx.launchMcpServers ?? {}, name))
 				return { ...current, waiting, off }
 			} catch {
 				// The configuration loader reports unreadable project files.

@@ -29,6 +29,8 @@ export type WatchOpen =
 	| { readonly ok: false; readonly reason: string }
 
 export interface WatchConnector {
+	/** Why the job's server may not be listened to now; undefined while it may. */
+	refused?(job: ScheduleJob): string | undefined
 	open(
 		job: ScheduleJob,
 		hooks: { readonly onUpdate: () => void; readonly onLost: (reason: string) => void },
@@ -107,6 +109,14 @@ export class WatchHub {
 	/** The job ids with a live subscription. */
 	get open(): readonly string[] {
 		return [...this.#entries.values()].filter((e) => e.handle && !e.closed).map((e) => e.jobId)
+	}
+
+	/**
+	 * Why nothing this job's watch saw may be run now, whether or not a subscription is open:
+	 * an update already kept or queued waits while its server is off, gone or changed.
+	 */
+	refusal(job: ScheduleJob): string | undefined {
+		return this.#o.connector.refused?.(job)
 	}
 
 	/**

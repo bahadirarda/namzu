@@ -79,7 +79,12 @@ export function createDesktopMcpActions(
 			throw new Error('The connector’s settings could not be read.')
 		})
 		checkTrust()
-		if (!customisationLocked('servers') && pendingProjectMcpServers({ cwd }).pending.includes(name))
+		// A definition in use is not the project file's waiting one of the same name.
+		if (
+			!spec &&
+			!customisationLocked('servers') &&
+			pendingProjectMcpServers({ cwd }).pending.includes(name)
+		)
 			throw new Error(mcpApprovalReason('this project’s .mcp.json', name))
 		if (fromPlugin && !pluginServerApproved(resolveNamzuHome(), fromPlugin))
 			throw new Error(mcpApprovalReason('an installed plugin', name))

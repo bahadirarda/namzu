@@ -345,6 +345,7 @@ import { randomBytes } from 'node:crypto'
 import { appendFile, mkdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, parse, resolve, sep } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import {
 	type BrowserControl,
 	type BrowserSessionOptions,
@@ -2246,14 +2247,16 @@ export interface AgentSession {
 	/** One coherent present-tense view for operator surfaces such as `/mcp`. */
 	readonly startApprovedProjectServer?: (name: string, spec: McpServerSpec) => void
 	/**
-	 * Between replies, for a host that keeps its session: closes the tool servers named in `off`
-	 * and takes their tools away, and starts again from `servers` the ones closed this way that are
-	 * on again. Returns the names of both.
+	 * Between replies, for a host that keeps its session: brings the tool servers it holds in line
+	 * with `servers`, the table a new session would get. One that is missing from it or defined
+	 * differently is closed and its tools taken away; one the session does not hold is started. So
+	 * are plugins' servers, by their switch, plugin and approval. Returns the names closed and started.
 	 */
 	readonly applyToolServerSwitches?: (now: {
-		readonly off: readonly string[]
 		readonly servers: McpServersConfig
-	}) => { readonly closed: readonly string[]; readonly restarted: readonly string[] }
+	}) => { readonly closed: readonly string[]; readonly started: readonly string[] }
+	/** The definition each tool server it holds was started from. */
+	readonly toolServerDefinitions?: () => McpServersConfig
 	/** The names of plugins' tool servers that are switched off; absent without plugins. */
 	readonly pluginServersOff?: () => readonly string[]
 	readonly mcpStatus?: () => {
@@ -7505,13 +7508,9 @@ export async function createAgentSession(
 	})
 	if (pluginRuntime) toolsets.push(...pluginRuntime.manager.toolsets)
 	// Remote tool servers of installed plugins: in the roster from the start, connected only
-	// while their plugin is on and the person approved them (`mcp-approvals.json`, `plugins`).
-	// A server the person switched off is not part of the session at all. Read once, when the
-	// session is built, so a switch never reaches into a reply that is running.
-	const remoteSwitches = readMcpSwitches(resolveNamzuHome())
-	const remoteServers = (pluginRuntime?.remoteServers() ?? []).filter(
-		(server) => !remoteSwitches.isOff(...pluginSwitchOf(server)),
-	)
+	// while their plugin is on, the person approved them (`mcp-approvals.json`, `plugins`) and
+	// has not switched them off.
+	const remoteServers = pluginRuntime?.remoteServers() ?? []
 	const pluginRemote =
 		pluginRuntime && remoteServers.length > 0
 			? createPluginRemoteHost({
@@ -7644,8 +7643,15 @@ export async function createAgentSession(
 		manager = makeManager()
 		previous.dispose()
 	}
-	// The servers a switch closed while this session was open.
-	const switchedOffServers = new Set<string>()
+	// The definition each tool server of this session was started from.
+	const heldToolServers = new Map<string, McpServerSpec>(Object.entries(options.mcpServers ?? {}))
+	/** Takes up a server the session does not hold; returns the roster entries it adds. */
+	const holdToolServer = (name: string, spec: McpServerSpec): boolean => {
+		if (heldToolServers.has(name)) return false
+		heldToolServers.set(name, spec)
+		toolsets.push(...(mcp.addServer?.(name, spec) ?? []))
+		return true
+	}
 	// Read per turn: computer use can be switched on after the session starts, and the host is
 	// only there from then.
 	const browserDesktopRouting = (): string | undefined =>
@@ -9365,6 +9371,7 @@ export async function createAgentSession(
 			return mcp.failed
 		},
 		mcpStatus: () => mcp.current(),
+		toolServerDefinitions: () => Object.fromEntries(heldToolServers),
 		...(pluginRuntime
 			? {
 					// Read from the switches as they are: a server off since the start was never held.
@@ -9382,39 +9389,39 @@ export async function createAgentSession(
 				}
 			: {}),
 		startApprovedProjectServer: (name, spec) => {
-			const additions = mcp.addServer?.(name, spec)
-			if (!additions?.length) return
-			toolsets.push(...additions)
-			remountToolsets()
+			if (holdToolServer(name, spec)) remountToolsets()
 		},
-		applyToolServerSwitches: ({ off, servers }) => {
+		applyToolServerSwitches: ({ servers }) => {
 			const closed: string[] = []
-			const restarted: string[] = []
-			for (const name of off) {
-				const held = mcp.removeServer?.(name)
-				if (!held) continue
-				for (const entry of held) {
+			const started: string[] = []
+			let changed = false
+			for (const [name, held] of heldToolServers) {
+				const wanted = servers[name]
+				if (wanted && isDeepStrictEqual(wanted, held)) continue
+				const entries = mcp.removeServer?.(name)
+				if (!entries) continue
+				for (const entry of entries) {
 					const at = toolsets.indexOf(entry)
 					if (at >= 0) toolsets.splice(at, 1)
 				}
-				switchedOffServers.add(name)
-				closed.push(name)
+				heldToolServers.delete(name)
+				changed = true
+				// A changed one is started again below; it is not reported as gone.
+				if (!wanted) closed.push(name)
 			}
-			for (const name of switchedOffServers) {
-				const spec = servers[name]
-				if (!spec) continue
-				switchedOffServers.delete(name)
-				toolsets.push(...(mcp.addServer?.(name, spec) ?? []))
-				restarted.push(name)
-			}
-			if (closed.length > 0 || restarted.length > 0) remountToolsets()
+			for (const [name, spec] of Object.entries(servers))
+				if (holdToolServer(name, spec)) started.push(name)
+			if (changed || started.length > 0) remountToolsets()
 			const plugins = pluginRemote?.applySwitches()
 			return {
 				closed: [...closed, ...(plugins?.closed ?? [])],
-				restarted: [...restarted, ...(plugins?.restarted ?? [])],
+				started: [...started, ...(plugins?.restarted ?? [])],
 			}
 		},
 		retryMcpServer: async (name, spec) => {
+			// A try asked for another definition than the one held would start the old program again.
+			const held = heldToolServers.get(name)
+			if (held && !isDeepStrictEqual(held, spec)) return
 			let settled!: () => void
 			const done = new Promise<void>((resolve) => {
 				settled = resolve
@@ -10445,7 +10452,7 @@ export async function createAgentSession(
 						const planInReminders = planPath !== undefined
 						// The servers that opted in to being heard, as connected right now.
 						const mcpInstructionServers = () =>
-							Object.entries(options.mcpServers ?? {}).flatMap(([name, spec]) => {
+							[...heldToolServers].flatMap(([name, spec]) => {
 								if (spec?.instructions !== true) return []
 								const text = mcp
 									.current()

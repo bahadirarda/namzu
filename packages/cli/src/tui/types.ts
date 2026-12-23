@@ -277,6 +277,8 @@ export interface TuiContext {
 	 * they declared has to be there whichever way they started namzu.
 	 */
 	readonly mcpServers?: McpServersConfig
+	/** The servers `--mcp-config` named: they stand over the files and switches all launch long. */
+	readonly launchMcpServers?: McpServersConfig
 	/** Project tools are excluded by --strict-mcp-config. */
 	readonly strictMcpConfig?: boolean
 	/** Executable plugins from the trusted, project-aware config. */

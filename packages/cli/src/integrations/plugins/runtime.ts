@@ -21,7 +21,12 @@ import {
 import type { HooksSwitch } from '../../config/hook-layers.js'
 import type { HookEntry, HooksConfig, PluginConfig, PluginScope } from '../../config/schema.js'
 import { cliLogger } from '../../logging.js'
-import { type PluginRemoteServer, remoteServersOfPlugin } from '../mcp/plugin-remote.js'
+import {
+	type PluginRemoteServer,
+	configuredToolServerNames,
+	remoteServersOfPlugin,
+	uniqueRuntimeNames,
+} from '../mcp/plugin-remote.js'
 import { resolveNamzuHome } from '../state/home.js'
 import { isTrusted } from '../trust/store.js'
 import { readRecordLayer, recordLayerPath, setEnabledPlugin } from './enabled-records.js'
@@ -35,12 +40,13 @@ import {
 } from './hook-entries.js'
 import { createHookPathFilter } from './hook-path-filter.js'
 import {
+	applicableRecord,
 	currentEnabledAnswer,
 	planInstalledPlugins,
 	readInstalledManifest,
 	sourcePolicyOf,
 } from './installed-source.js'
-import { isReservedPluginDir } from './records.js'
+import { isReservedPluginDir, readInstalledPlugins, samePath } from './records.js'
 import { PluginSettingsStore } from './settings.js'
 
 /**
@@ -447,7 +453,10 @@ export async function createCliPluginRuntime(
 		return false
 	})
 	const installed: Awaited<ReturnType<PluginLifecycleManager['install']>>[] = []
-	const installedInfo = new Map<string, { id: string; scope: 'user' | 'project' | 'local' }>()
+	const installedInfo = new Map<
+		string,
+		{ id: string; scope: 'user' | 'project' | 'local'; recordedOn: boolean }
+	>()
 	const installedSkipped: { id: string | undefined; message: string }[] = []
 	const remoteServers: PluginRemoteServer[] = []
 	const enabledListeners = new Set<() => void>()
@@ -539,7 +548,9 @@ export async function createCliPluginRuntime(
 						{
 							id: candidate.id,
 							name: candidate.name,
-							...(candidate.record.scope === 'user' ? {} : { folder: cwd }),
+							...(candidate.record.scope === 'user'
+								? {}
+								: { folder: cwd, record: candidate.record.scope }),
 						},
 						plugin.manifest,
 						findings,
@@ -551,7 +562,11 @@ export async function createCliPluginRuntime(
 				continue
 			}
 			installed.push(plugin)
-			installedInfo.set(plugin.id, { id: candidate.id, scope: candidate.record.scope })
+			installedInfo.set(plugin.id, {
+				id: candidate.id,
+				scope: candidate.record.scope,
+				recordedOn: candidate.answer.on,
+			})
 			noteLayoutFindings(plugin)
 			if (candidate.answer.on) {
 				try {
@@ -620,6 +635,30 @@ export async function createCliPluginRuntime(
 		throw new Error(`Plugin runtime could not start: ${message(error)}.${cleanupSuffix}`, {
 			cause: error,
 		})
+	}
+
+	const namedRemoteServers =
+		remoteServers.length > 0
+			? uniqueRuntimeNames(remoteServers, configuredToolServerNames(cwd))
+			: remoteServers
+
+	/** Whether the records still hold the installation this session loaded, and have not turned it off. */
+	const stillInstalled = (
+		rootDir: string,
+		info: { id: string; scope: 'user' | 'project' | 'local'; recordedOn: boolean },
+	): boolean => {
+		const read = readInstalledPlugins(userRoot)
+		if (read.state === 'unreadable') return false
+		const projectTrusted = folderIsTrusted()
+		const record = applicableRecord(read.plugins.get(info.id) ?? [], {
+			cwd,
+			projectTrusted,
+			allowedScopes,
+		})
+		if (record?.scope !== info.scope || !samePath(record.installPath, rootDir)) return false
+		return (
+			!info.recordedOn || currentEnabledAnswer({ home: userRoot, cwd, projectTrusted }, info.id).on
+		)
 	}
 
 	let closePromise: Promise<void> | undefined
@@ -754,12 +793,17 @@ export async function createCliPluginRuntime(
 			} finally {
 				mutation = undefined
 			}
+			// What the person says for this conversation stands over what was recorded when it began.
+			const info = installedInfo.get(plugin.id)
+			if (info) info.recordedOn = false
 			for (const listener of [...enabledListeners]) listener()
 		},
-		remoteServers: () => remoteServers,
+		remoteServers: () => namedRemoteServers,
 		isInstalledOn(installId) {
 			for (const plugin of plugins.getAll()) {
-				if (installedInfo.get(plugin.id)?.id === installId) return plugin.status === 'enabled'
+				const info = installedInfo.get(plugin.id)
+				if (info?.id === installId)
+					return plugin.status === 'enabled' && stillInstalled(plugin.rootDir, info)
 			}
 			return false
 		},

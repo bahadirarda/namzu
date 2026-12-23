@@ -741,22 +741,19 @@ async function testMcpServer(
 				waiting = 'this project’s .mcp.json'
 			} else {
 				const source = provenance.mcpServers
-				if (
-					source?.kind === 'project-file' &&
-					basename(source.path) === '.mcp.json' &&
-					readUserMcpServers().some((server) => server.name === name)
-				) {
-					hidden = true
-				} else {
-					const { servers } = await readFolderRemoteServers({
-						cwd: trust.cwd,
-						plugins: config.plugins,
-					})
-					const server = servers.find((entry) => entry.runtimeName === name && entry.entry)
-					if (server && !pluginServerApproved(resolveNamzuHome(), server))
-						waiting = `plugin ${oneLine(server.pluginId)}`
-					else selected = server?.spec
-				}
+				const { servers } = await readFolderRemoteServers({
+					cwd: trust.cwd,
+					plugins: config.plugins,
+				})
+				const server = servers.find((entry) => entry.runtimeName === name && entry.entry)
+				if (server && !pluginServerApproved(resolveNamzuHome(), server))
+					waiting = `plugin ${oneLine(server.pluginId)}`
+				else if (server) selected = server.spec
+				else
+					hidden =
+						source?.kind === 'project-file' &&
+						basename(source.path) === '.mcp.json' &&
+						readUserMcpServers().some((entry) => entry.name === name)
 			}
 		}
 	} catch {

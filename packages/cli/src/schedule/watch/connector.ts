@@ -61,37 +61,45 @@ export function movedWatchPin(
 
 export function mcpWatchConnector(deps: McpWatchConnectorDependencies = {}): WatchConnector {
 	const servers = deps.servers ?? folderMcpServers
+	/** The server this job may listen to as things stand, or why it may not. */
+	const allowedFor = (job: ScheduleJob): { definition: McpServerSpec } | { reason: string } => {
+		const spec = job.schedule.kind === 'watch' ? job.schedule : undefined
+		const confirmed = job.watch
+		if (!spec || !confirmed) return { reason: 'the job is not a watch' }
+		let definition: McpServerSpec | undefined
+		try {
+			definition = servers(job.folder.canonical)?.[spec.server]
+		} catch (error) {
+			return {
+				reason: `the folder's configuration could not be read: ${error instanceof Error ? error.message : String(error)}`,
+			}
+		}
+		if (!definition) {
+			return {
+				reason:
+					!deps.servers && switchedOff(job.folder.canonical, spec.server)
+						? `the tool server "${spec.server}" is turned off; turn it on to watch it again`
+						: `the tool server "${spec.server}" is no longer configured for ${job.folder.canonical}`,
+			}
+		}
+		if (serverSpecDigest(definition) !== confirmed.serverDigest) {
+			return {
+				reason: `the tool server "${spec.server}" is not the one that was confirmed (its definition changed); run namzu schedule confirm ${job.name} to confirm it again`,
+			}
+		}
+		return { definition }
+	}
+	const refusedFor = (job: ScheduleJob): string | undefined => {
+		const now = allowedFor(job)
+		return 'reason' in now ? now.reason : undefined
+	}
 	return {
+		refused: refusedFor,
 		async open(job: ScheduleJob, hooks) {
 			const spec = job.schedule.kind === 'watch' ? job.schedule : undefined
-			const confirmed = job.watch
-			if (!spec || !confirmed) return { ok: false, reason: 'the job is not a watch' }
-			/** The server this job may listen to as things stand, or why it may not. */
-			const allowed = (): { definition: McpServerSpec } | { reason: string } => {
-				let definition: McpServerSpec | undefined
-				try {
-					definition = servers(job.folder.canonical)?.[spec.server]
-				} catch (error) {
-					return {
-						reason: `the folder's configuration could not be read: ${error instanceof Error ? error.message : String(error)}`,
-					}
-				}
-				if (!definition) {
-					return {
-						reason:
-							!deps.servers && switchedOff(job.folder.canonical, spec.server)
-								? `the tool server "${spec.server}" is turned off; turn it on to watch it again`
-								: `the tool server "${spec.server}" is no longer configured for ${job.folder.canonical}`,
-					}
-				}
-				if (serverSpecDigest(definition) !== confirmed.serverDigest) {
-					return {
-						reason: `the tool server "${spec.server}" is not the one that was confirmed (its definition changed); run namzu schedule confirm ${job.name} to confirm it again`,
-					}
-				}
-				return { definition }
-			}
-			const now = allowed()
+			if (!spec || !job.watch) return { ok: false, reason: 'the job is not a watch' }
+			const refused = () => refusedFor(job)
+			const now = allowedFor(job)
 			if ('reason' in now) return { ok: false, reason: now.reason }
 			const { definition } = now
 			// Loaded when a watch opens, not when the command line starts.
@@ -106,13 +114,15 @@ export function mcpWatchConnector(deps: McpWatchConnectorDependencies = {}): Wat
 					reason: `the tool server "${spec.server}" is unavailable: ${failed.reason}`,
 				}
 			}
-			// Switched off, removed or changed while it was being reached: nothing is subscribed.
-			const still = allowed()
-			if ('reason' in still) {
-				await connection.close().catch(() => {})
-				return { ok: false, reason: still.reason }
-			}
-			const watching = await connection.watchResource(spec.server, spec.uri, hooks)
+			// Switched off, removed or changed while it was being reached, or while its resources were
+			// being listed: nothing is subscribed.
+			const watching = await connection.watchResource(
+				spec.server,
+				spec.uri,
+				hooks,
+				undefined,
+				refused,
+			)
 			if (!watching.ok) {
 				await connection.close().catch(() => {})
 				return { ok: false, reason: watching.reason }
@@ -120,10 +130,7 @@ export function mcpWatchConnector(deps: McpWatchConnectorDependencies = {}): Wat
 			return {
 				ok: true,
 				handle: {
-					refused: () => {
-						const still = allowed()
-						return 'reason' in still ? still.reason : undefined
-					},
+					refused,
 					read: async () => {
 						try {
 							// A server that never answers must not hold the watch: a read has a deadline.
@@ -131,6 +138,7 @@ export function mcpWatchConnector(deps: McpWatchConnectorDependencies = {}): Wat
 								spec.server,
 								spec.uri,
 								AbortSignal.timeout(WATCH_READ_TIMEOUT_MS),
+								refused,
 							)
 						} catch {
 							return null

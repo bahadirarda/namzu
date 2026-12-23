@@ -604,7 +604,8 @@ export class ScheduleDaemon {
 				if (retryAt !== undefined && retryAt > this.#now())
 					soonest = Math.min(soonest, retryAt + 50)
 				const due = watchPromotionDue(job, state)
-				if (due !== undefined) soonest = Math.min(soonest, due + 50)
+				// As above: a held watch's update is past due for as long as it is held.
+				if (due !== undefined && due > this.#now()) soonest = Math.min(soonest, due + 50)
 			} catch {}
 		}
 		const read = this.#hub?.nextReadDue()
@@ -1126,7 +1127,9 @@ export class ScheduleDaemon {
 			}
 		}
 		if (job.schedule.kind === 'watch') {
-			next = promoteWatchRun(paths, job, next, now, next.queuedNext !== undefined)
+			// What was seen is kept, not run, while the watch's server may not be listened to.
+			const held = next.watch?.pending !== undefined && this.#hub?.refusal(job) !== undefined
+			next = promoteWatchRun(paths, job, next, now, held || next.queuedNext !== undefined)
 		}
 		const owed = next.retry
 		if (owed) {
@@ -2170,6 +2173,8 @@ export class ScheduleDaemon {
 				drop()
 				continue
 			}
+			// An update queued before its server was switched off, removed or changed waits for it.
+			if (queued.trigger === 'event' && this.#hub?.refusal(latest) !== undefined) continue
 			// A try owed for the task as it was before an edit is not owed for what it is now.
 			if (queued.retryRevision !== undefined && latest.revision !== queued.retryRevision) {
 				drop()

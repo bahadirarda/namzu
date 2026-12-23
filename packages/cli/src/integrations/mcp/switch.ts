@@ -7,9 +7,11 @@
  *
  * A switch belongs to where the server is defined, never to its name alone: `your-config` (or
  * `profile:<name>` for one of your profiles), `private:<folder>` (yours, for that folder only),
- * `this-project:<folder>`, `project-file:<folder>`, `plugin:<plugin id>` for a plugin installed for
- * you, or `plugin:<plugin id>@<folder>` for one installed for a folder. Switching off one project's
- * `files` leaves every other `files` as it was. A plugin's server is listed under the name the
+ * `this-project:<folder>#<settings file>` (with `#profile:<name>` for a profile of that file; `local`
+ * stands for the folder's local file, under either of its names), `project-file:<folder>`,
+ * `plugin:<plugin id>` for a plugin installed for you, or `plugin:<plugin id>@<folder>#<record>` for
+ * one installed for a folder (`project` or `local`). Switching off one project's `files` leaves every
+ * other `files` as it was. A plugin's server is listed under the name the
  * plugin declares, not the name shown, which can change when another plugin comes or goes.
  *
  * A list that exists and does not read starts nothing that could be on it: a server the person
@@ -34,12 +36,21 @@ export const TURNED_OFF_WORDS = 'turned off. Turn it on in the desktop app, unde
 
 export type McpSwitchScope =
 	| { readonly origin: 'your-config'; readonly profile?: string }
-	| { readonly origin: 'private' | 'this-project' | 'project-file'; readonly folder: string }
+	| { readonly origin: 'private' | 'project-file'; readonly folder: string }
+	| {
+			readonly origin: 'this-project'
+			readonly folder: string
+			/** The settings file that defines it, and the profile of that file when one does. */
+			readonly file?: string
+			readonly profile?: string
+	  }
 	| {
 			readonly origin: 'plugin'
 			readonly pluginId: string
 			/** The folder it is installed for; absent for one installed for the person. */
 			readonly folder?: string
+			/** Which of the folder's installation records applies. */
+			readonly record?: 'project' | 'local'
 	  }
 
 export interface McpSwitches {
@@ -59,9 +70,13 @@ export function pluginSwitchOf(server: {
 	readonly pluginId: string
 	readonly server: string
 	readonly folder?: string
+	readonly record?: 'project' | 'local'
 }): readonly [McpSwitchScope, string] {
-	const { pluginId, folder } = server
-	return [{ origin: 'plugin', pluginId, ...(folder ? { folder } : {}) }, server.server]
+	const { pluginId, folder, record } = server
+	return [
+		{ origin: 'plugin', pluginId, ...(folder ? { folder } : {}), ...(record ? { record } : {}) },
+		server.server,
+	]
 }
 
 function scopeKey(scope: McpSwitchScope): string {
@@ -70,8 +85,11 @@ function scopeKey(scope: McpSwitchScope): string {
 	if (scope.origin === 'plugin')
 		return scope.folder === undefined
 			? `plugin:${scope.pluginId}`
-			: `plugin:${scope.pluginId}@${approvalFolderKey(scope.folder)}`
-	return `${scope.origin}:${approvalFolderKey(scope.folder)}`
+			: `plugin:${scope.pluginId}@${approvalFolderKey(scope.folder)}${scope.record ? `#${scope.record}` : ''}`
+	const folder = `${scope.origin}:${approvalFolderKey(scope.folder)}`
+	if (scope.origin !== 'this-project') return folder
+	const file = scope.file ? `#${scope.file}` : ''
+	return `${folder}${file}${scope.profile === undefined ? '' : `#profile:${scope.profile}`}`
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

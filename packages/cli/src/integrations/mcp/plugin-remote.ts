@@ -19,6 +19,8 @@
 import type { PluginManifest, PluginRemoteMCPServerConfig, Toolset } from '@namzu/sdk'
 import { deferred } from '@namzu/sdk'
 
+import { customisationLocked } from '../../config/customisation-lock.js'
+import { loadConfigWithProvenance, pendingProjectMcpServers } from '../../config/load.js'
 import type { PluginConfig, PluginScope } from '../../config/schema.js'
 import type { SourcePolicy } from '../plugins/fetch/policy.js'
 import {
@@ -46,6 +48,8 @@ export interface PluginRemoteServer {
 	readonly pluginId: string
 	/** The folder the plugin is installed for; absent for one installed for the person. */
 	readonly folder?: string
+	/** Which of the folder's records installed it; absent with `folder`. */
+	readonly record?: 'project' | 'local'
 	readonly pluginName: string
 	/** The server's own name in the plugin. */
 	readonly server: string
@@ -113,7 +117,12 @@ function setupReason(finding: NeedsSetupFinding): string {
  * never start).
  */
 export function remoteServersOfPlugin(
-	plugin: { readonly id: string; readonly name: string; readonly folder?: string },
+	plugin: {
+		readonly id: string
+		readonly name: string
+		readonly folder?: string
+		readonly record?: 'project' | 'local'
+	},
 	manifest: Pick<PluginManifest, 'remoteMcpServers'> | undefined,
 	findings: readonly NeedsSetupFinding[],
 ): readonly PluginRemoteServer[] {
@@ -128,6 +137,7 @@ export function remoteServersOfPlugin(
 			pluginName: plugin.name,
 			runtimeName,
 			...(plugin.folder ? { folder: plugin.folder } : {}),
+			...(plugin.record ? { record: plugin.record } : {}),
 			...item,
 		})
 	}
@@ -164,30 +174,54 @@ export async function readInstalledRemoteServers(options: {
 	readonly projectTrusted: boolean
 	readonly allowedScopes: readonly PluginScope[]
 	readonly policy?: SourcePolicy
+	/** Names the settings files use: a plugin's server takes none of them. */
+	readonly reserved?: Iterable<string>
 }): Promise<InstalledRemoteRead> {
 	const plan = planInstalledPlugins(options)
 	const servers: PluginRemoteServer[] = []
 	const problems: string[] = []
+	const off = new Set<string>()
 	const names = new Set(plan.candidates.map((candidate) => candidate.name))
+	// The ones that are off are read too: a session holds their names, so they count here as well.
 	for (const candidate of plan.candidates) {
-		if (!candidate.answer.on) continue
+		if (!candidate.answer.on) off.add(candidate.id)
 		try {
 			servers.push(...(await readOne(candidate, options, names)))
 		} catch (error) {
+			if (!candidate.answer.on) continue
 			problems.push(`${candidate.id}: ${error instanceof Error ? error.message : String(error)}`)
 		}
 	}
-	return { servers: uniqueRuntimeNames(servers), problems }
+	return {
+		servers: uniqueRuntimeNames(servers, options.reserved).filter(
+			(server) => !off.has(server.pluginId),
+		),
+		problems,
+	}
+}
+
+/** The names the settings files use in this folder, the ones waiting for a yes included. */
+export function configuredToolServerNames(cwd: string): readonly string[] {
+	try {
+		const declared = loadConfigWithProvenance({ cwd }).toolServers?.declared ?? {}
+		const pending = customisationLocked('servers') ? [] : pendingProjectMcpServers({ cwd }).pending
+		return [...Object.keys(declared), ...pending]
+	} catch {
+		return []
+	}
 }
 
 /**
- * Two plugins can build the same runtime name (`a-b` + `c`, and `a` + `b-c`). The later one gets
- * a counter, so rows, approvals, status and tool roster ids each name one server.
+ * The one way a plugin's server gets its name, for listings and sessions alike. A configured name
+ * is the person's or the project's, and two plugins can build the same one (`a-b` + `c`, and `a` +
+ * `b-c`): the later one gets a counter, so rows, approvals, status and tool roster ids each name
+ * one server.
  */
 export function uniqueRuntimeNames(
 	servers: readonly PluginRemoteServer[],
+	reserved: Iterable<string> = [],
 ): readonly PluginRemoteServer[] {
-	const taken = new Set<string>()
+	const taken = new Set<string>(reserved)
 	return servers.map((server) => {
 		let name = server.runtimeName
 		for (let n = 2; taken.has(name); n++) {
@@ -207,9 +241,13 @@ async function readOne(
 	const where = { home: options.home, cwd: options.cwd, installedNames: names }
 	const read = await readInstalledManifest(candidate, where)
 	const manifest = read.manifest ?? (await loadInstalledManifest(candidate, where))
-	const folder = candidate.record.scope === 'user' ? undefined : options.cwd
+	const { scope } = candidate.record
 	return remoteServersOfPlugin(
-		{ id: candidate.id, name: candidate.name, ...(folder ? { folder } : {}) },
+		{
+			id: candidate.id,
+			name: candidate.name,
+			...(scope === 'user' ? {} : { folder: options.cwd, record: scope }),
+		},
 		manifest,
 		read.findings,
 	)
@@ -238,6 +276,7 @@ export async function readFolderRemoteServers(options: {
 		projectTrusted: trusted,
 		allowedScopes: options.plugins.allowedScopes ?? ['project', 'user'],
 		policy: sourcePolicyOf(options.plugins),
+		reserved: configuredToolServerNames(options.cwd),
 	})
 }
 
@@ -343,8 +382,9 @@ export interface PluginRemoteHost {
 	sync(): void
 	retryFailed(name: string): Promise<void>
 	/**
-	 * Closes the connections of servers switched off since they started, and starts again the ones
-	 * closed that way and turned back on. Returns their names.
+	 * Between replies: closes the servers switched off, turned off with their plugin or uninstalled,
+	 * and starts the ones that may run and are not started. Returns the names of the ones closed for
+	 * their switch and of the ones started.
 	 */
 	applySwitches(): { readonly closed: readonly string[]; readonly restarted: readonly string[] }
 	/** Resolves once every server now starting has answered or failed. */
@@ -358,8 +398,6 @@ export interface PluginRemoteHost {
 interface Slot {
 	readonly server: PluginRemoteServer
 	connection: McpConnection | undefined
-	/** The switch closed it, so turning it on starts it again. */
-	closedBySwitch?: boolean
 	unsubscribe: Array<() => void>
 	readonly listeners: Set<() => void>
 }
@@ -452,13 +490,12 @@ export function createPluginRemoteHost(options: {
 			for (const slot of slots) {
 				if (closed) break
 				const off = switchedOff(slot)
-				if (off && slot.connection !== undefined) {
-					slot.closedBySwitch = true
-					closing.push(slot.server.runtimeName)
+				const want = wanted(slot)
+				if (slot.connection === undefined) {
+					if (want && !off) restarted.push(slot.server.runtimeName)
+				} else if (off || !want) {
+					if (off) closing.push(slot.server.runtimeName)
 					void stop(slot)
-				} else if (!off && slot.closedBySwitch) {
-					slot.closedBySwitch = false
-					if (wanted(slot)) restarted.push(slot.server.runtimeName)
 				}
 			}
 			if (restarted.length > 0) reconcile(false)

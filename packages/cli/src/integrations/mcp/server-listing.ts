@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+
 import { customisationLocked } from '../../config/customisation-lock.js'
 import {
 	type ConfigToolServers,
@@ -63,6 +65,11 @@ export interface McpServerListing {
 export interface LiveMcpStatus {
 	readonly connected: readonly string[]
 	/**
+	 * The definition each connected server was started from. A server every conversation holds
+	 * under other settings than the ones now is not shown connected: that says nothing of these.
+	 */
+	readonly connectedAs?: readonly { readonly name: string; readonly spec: McpServerSpec }[]
+	/**
 	 * `config` is the server's settings as they were when it failed. A failure whose settings have
 	 * since changed is not shown: it says nothing about the new settings.
 	 */
@@ -124,6 +131,11 @@ export function listMcpServers(options: {
 		failures.set(item.name, item.reason)
 	}
 	const connected = new Set(live.connected)
+	for (const [name, spec] of Object.entries(effective)) {
+		const held = live.connectedAs?.filter((entry) => entry.name === name) ?? []
+		if (held.length > 0 && !held.some((entry) => isDeepStrictEqual(entry.spec, spec)))
+			connected.delete(name)
+	}
 	const turnedOff = new Set(servers?.off)
 	const rows: McpServerRow[] = []
 	for (const [name, spec] of Object.entries(effective)) {

@@ -3300,8 +3300,9 @@ export function createDesktopHostExtensions(
 			if (
 				!params ||
 				typeof params !== 'object' ||
-				Object.keys(params).some((key) => !['name', 'origin', 'enabled'].includes(key)) ||
-				typeof params.enabled !== 'boolean'
+				Object.keys(params).some((key) => !['name', 'origin', 'enabled', 'own'].includes(key)) ||
+				typeof params.enabled !== 'boolean' ||
+				(params.own !== undefined && typeof params.own !== 'boolean')
 			)
 				throw new Error('Choose the connector to turn on or off.')
 			const origin = (['your-config', 'this-project', 'project-file', 'plugin'] as const).find(
@@ -3314,6 +3315,7 @@ export function createDesktopHostExtensions(
 				name: text(params, 'name', 64),
 				origin,
 				on: params.enabled,
+				...(params.own === true ? { own: true } : {}),
 			})
 			return { saved: true }
 		},

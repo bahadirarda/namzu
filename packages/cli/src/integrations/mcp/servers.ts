@@ -388,8 +388,15 @@ export interface McpConnection {
 	/**
 	 * The text of one resource that {@link listResources} would list, or null
 	 * when the server is not connected, does not list it, or it holds no text.
+	 * `refused` is asked after the listing, so that a caller who may no longer use
+	 * the server sends no request for its contents.
 	 */
-	readResource(server: string, uri: string, signal?: AbortSignal): Promise<string | null>
+	readResource(
+		server: string,
+		uri: string,
+		signal?: AbortSignal,
+		refused?: () => string | undefined,
+	): Promise<string | null>
 	/**
 	 * Calls one tool on one connected server, by the name that server itself
 	 * reports (no `mcp__` prefix), and returns the text of its answer.
@@ -420,6 +427,8 @@ export interface McpConnection {
 			readonly onLost?: (reason: string) => void
 		},
 		signal?: AbortSignal,
+		/** Asked after the listing: with a reason, nothing is subscribed. */
+		refused?: () => string | undefined,
 	): Promise<{ readonly ok: true; stop(): Promise<void> } | { readonly ok: false; reason: string }>
 	/**
 	 * The skills the servers that were opted in (`skills: true`) offer, named
@@ -1086,7 +1095,11 @@ type LiveServer = {
 	readonly prompts?: ReturnType<typeof promptsOf>
 	readonly resources?: {
 		list(signal?: AbortSignal): Promise<readonly McpResourceListing[]>
-		read(uri: string, signal?: AbortSignal): Promise<string | null>
+		read(
+			uri: string,
+			signal?: AbortSignal,
+			refused?: () => string | undefined,
+		): Promise<string | null>
 	}
 	readonly admittedTools: ReadonlySet<string>
 	readonly nameWarnings: readonly string[]
@@ -1131,8 +1144,9 @@ function resourcesOf(
 	}
 	return {
 		list,
-		read: async (uri, signal) => {
+		read: async (uri, signal, refused) => {
 			if (!(await list(signal)).some((resource) => resource.uri === uri)) return null
+			if (refused?.() !== undefined) return null
 			try {
 				const blocks = await client.readResource(uri, signal ? { signal } : undefined)
 				// A server answers `resources/read` with plain resource contents
@@ -1802,11 +1816,11 @@ export function startMcpServers(
 			)
 			return lists.flat()
 		},
-		readResource: async (server, uri, signal) => {
+		readResource: async (server, uri, signal, refused) => {
 			const found = closed ? undefined : live.find((entry) => entry?.name === server)
-			return found?.resources ? found.resources.read(uri, signal) : null
+			return found?.resources ? found.resources.read(uri, signal, refused) : null
 		},
-		watchResource: async (server, uri, listener, signal) => {
+		watchResource: async (server, uri, listener, signal, refused) => {
 			const found = closed ? undefined : live.find((entry) => entry?.name === server)
 			if (!found)
 				return {
@@ -1831,6 +1845,8 @@ export function startMcpServers(
 					reason: `the tool server "${server}" does not list the resource ${uri}`,
 				}
 			}
+			const stopped = refused?.()
+			if (stopped !== undefined) return { ok: false as const, reason: stopped }
 			const client = found.client
 			let live_ = true
 			const offNotification = client.onNotification((method, params) => {

@@ -181,6 +181,24 @@ export function admissionScope(scope: RecordScope): PluginScope {
 
 const SPECIFICITY: Readonly<Record<RecordScope, number>> = { local: 3, project: 2, user: 1 }
 
+/** The one record of a plugin that applies in this folder: the most specific one allowed here. */
+export function applicableRecord(
+	records: readonly InstallRecord[],
+	options: Pick<PlanInstalledOptions, 'cwd' | 'projectTrusted' | 'allowedScopes'>,
+): InstallRecord | undefined {
+	return records
+		.filter((record) => {
+			if (!options.allowedScopes.includes(admissionScope(record.scope))) return false
+			if (record.scope === 'user') return true
+			return (
+				options.projectTrusted &&
+				record.projectPath !== undefined &&
+				samePath(record.projectPath, options.cwd)
+			)
+		})
+		.sort((a, b) => SPECIFICITY[b.scope] - SPECIFICITY[a.scope])[0]
+}
+
 /** The layers a plan reads: the user's always, the folder's two only in a trusted folder. */
 export function readLayers(home: string, cwd: string, projectTrusted: boolean): LayerReads {
 	const layers: Partial<Record<RecordLayer, ReturnType<typeof readRecordLayer>>> = {
@@ -230,13 +248,7 @@ export function planInstalledPlugins(options: PlanInstalledOptions): InstalledPl
 	const known = policyActive ? readKnownMarketplaces(home) : undefined
 	const candidates: InstalledCandidate[] = []
 	for (const [id, records] of [...read.plugins.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-		const applicable = records.filter((record) => {
-			if (!options.allowedScopes.includes(admissionScope(record.scope))) return false
-			if (record.scope === 'user') return true
-			return projectTrusted && record.projectPath !== undefined && samePath(record.projectPath, cwd)
-		})
-		if (applicable.length === 0) continue
-		const chosen = [...applicable].sort((a, b) => SPECIFICITY[b.scope] - SPECIFICITY[a.scope])[0]
+		const chosen = applicableRecord(records, options)
 		if (chosen === undefined) continue
 		if (policy !== undefined && known !== undefined) {
 			const refusal =

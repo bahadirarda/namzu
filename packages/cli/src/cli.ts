@@ -1301,6 +1301,14 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					resolvedCtx.config.plugins?.disableLaunchSources === true,
 				)
 				if ('error' in launchMcp) throw new Error(launchMcp.error)
+				// The files named on this command line alone, without the configured servers under them.
+				const launchOnly = runtime().launchMcpServers(
+					undefined,
+					launchOpts.mcpConfig ?? [],
+					launchOpts.strictMcpConfig === true,
+					resolvedCtx.config.plugins?.disableLaunchSources === true,
+				)
+				if ('error' in launchOnly) throw new Error(launchOnly.error)
 				runtime().warnLegacyMcpPermissionNames(resolvedCtx.config.permissions)
 				runtime().warnBroadAllowRules(cwd, runtime().cliLogger())
 				const permissions = runtime().compilePermissionLayers(
@@ -1380,6 +1388,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					...(conversationId ? { initialConversationId: conversationId } : {}),
 					...(openResumePicker ? { openResumePicker } : {}),
 					...(launchMcp.servers ? { mcpServers: launchMcp.servers } : {}),
+					...(launchOnly.servers ? { launchMcpServers: launchOnly.servers } : {}),
 					...(launchOpts.strictMcpConfig ? { strictMcpConfig: true } : {}),
 					...(resolvedCtx.config.disableMcpSkills === true ? { disableMcpSkills: true } : {}),
 					...(resolvedCtx.config.plugins ? { plugins: resolvedCtx.config.plugins } : {}),
