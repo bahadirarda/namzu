@@ -39,6 +39,7 @@ import { DiffWriter } from '../terminal/host/writer.js'
 import type { HostPtyModule } from '../terminal/pty.js'
 import type { HeadlessScreen } from '../terminal/screen.js'
 import { motionAllowed } from '../tui/motion.js'
+import { createSuspend, stripSuspendKeys } from '../tui/suspend.js'
 import { activeThemeName } from '../tui/theme.js'
 import { GitCache, type GitLookup, gitLookup } from './git.js'
 import { type GotoRow, currentRow, filterGoto, gotoRows } from './goto.js'
@@ -228,6 +229,11 @@ export interface LocalPane {
 }
 
 export interface WorkspacesHostOptions {
+	/**
+	 * `input` is the terminal itself and a shell started the host, so Ctrl+Z is answered here.
+	 * Not set where the screen is inside a conversation, which answers it.
+	 */
+	readonly suspendKey?: boolean
 	readonly input: HostInput
 	readonly output: HostOutput
 	readonly binding: HostPtyModule
@@ -507,8 +513,36 @@ export class WorkspacesHost {
 		return this.options.agentsScreen !== false
 	}
 
-	private readonly onData = (chunk: string | Buffer): void =>
-		this.handleInput(typeof chunk === 'string' ? chunk : chunk.toString('utf8'))
+	private readonly onData = (chunk: string | Buffer): void => {
+		let text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+		if (this.options.suspendKey) {
+			const read = stripSuspendKeys(text, this.pasting)
+			this.pasting = read.pasting
+			text = read.text
+			// After the keys read with it have been handled.
+			if (read.pressed) setImmediate(this.suspend)
+			if (text === '') return
+		}
+		this.handleInput(text)
+	}
+	/** Whether the input read so far ends inside a paste, whose Ctrl+Z is text. */
+	private pasting = false
+	private takeScreenBack: (() => void) | null = null
+	private readonly suspend = createSuspend({
+		leave: () => {
+			this.takeScreenBack = this.suspendScreen()
+			this.options.input.setRawMode?.(false)
+		},
+		say: (line) => this.options.output.write(`${line}\n`),
+		enter: () => {
+			// Continued in the background, this stops the process again until `fg`.
+			this.options.input.setRawMode?.(true)
+			this.takeScreenBack?.()
+			this.takeScreenBack = null
+			// The window may have been resized while away.
+			this.relayout()
+		},
+	})
 	private readonly onResize = (): void => {
 		// Some terminals forget the pointer modes when they are resized.
 		if (!this.hidden && !this.closed) this.options.output.write(mouseOn(this.mouseMode))
