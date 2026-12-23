@@ -8772,48 +8772,69 @@ function AppBody({
 										: {}),
 								},
 								HOSTS.terminal,
+								// Each setting is read from the files only when it is asked for, so one check
+								// of the switch reads them once.
 								() => ({
 									computerUse: {
 										...activeCtx.computerUse,
-										enabled: (
-											activeCtx.readComputerUseEnabled ??
-											(() => activeCtx.computerUse?.enabled === true)
-										)(),
-										...(activeCtx.readBrowserWindows
-											? { browserWindows: activeCtx.readBrowserWindows() }
-											: {}),
-										...(activeCtx.readForegroundPolicy
-											? { foreground: activeCtx.readForegroundPolicy() }
-											: {}),
-										...(activeCtx.readComputerScreenSignal
-											? { screenSignal: activeCtx.readComputerScreenSignal() }
-											: {}),
-										...(activeCtx.readComputerTrail
-											? { trail: activeCtx.readComputerTrail() }
-											: {}),
-										...(activeCtx.readComputerModel
-											? { model: activeCtx.readComputerModel() }
-											: {}),
-										...(activeCtx.readComputerFastModel
-											? { fastModel: activeCtx.readComputerFastModel() }
-											: {}),
-										...(activeCtx.readComputerReasoningModel
-											? { reasoningModel: activeCtx.readComputerReasoningModel() }
-											: {}),
-										...(activeCtx.readSuggestFastModel
-											? { suggestFastModel: activeCtx.readSuggestFastModel() }
-											: {}),
+										get enabled() {
+											return activeCtx.readComputerUseEnabled
+												? activeCtx.readComputerUseEnabled()
+												: activeCtx.computerUse?.enabled === true
+										},
+										get browserWindows() {
+											return activeCtx.readBrowserWindows
+												? activeCtx.readBrowserWindows()
+												: activeCtx.computerUse?.browserWindows
+										},
+										get foreground() {
+											return activeCtx.readForegroundPolicy
+												? activeCtx.readForegroundPolicy()
+												: activeCtx.computerUse?.foreground
+										},
+										get screenSignal() {
+											return activeCtx.readComputerScreenSignal
+												? activeCtx.readComputerScreenSignal()
+												: activeCtx.computerUse?.screenSignal
+										},
+										get trail() {
+											return activeCtx.readComputerTrail
+												? activeCtx.readComputerTrail()
+												: activeCtx.computerUse?.trail
+										},
+										get model() {
+											return activeCtx.readComputerModel
+												? activeCtx.readComputerModel()
+												: activeCtx.computerUse?.model
+										},
+										get fastModel() {
+											return activeCtx.readComputerFastModel
+												? activeCtx.readComputerFastModel()
+												: activeCtx.computerUse?.fastModel
+										},
+										get reasoningModel() {
+											return activeCtx.readComputerReasoningModel
+												? activeCtx.readComputerReasoningModel()
+												: activeCtx.computerUse?.reasoningModel
+										},
+										get suggestFastModel() {
+											return activeCtx.readSuggestFastModel
+												? activeCtx.readSuggestFastModel()
+												: activeCtx.computerUse?.suggestFastModel
+										},
 									},
-									...(activeCtx.readImageGenerationEnabled
+									...(activeCtx.readImageGenerationEnabled || activeCtx.imageGeneration
 										? {
 												imageGeneration: {
 													...activeCtx.imageGeneration,
-													enabled: activeCtx.readImageGenerationEnabled(),
+													get enabled() {
+														return activeCtx.readImageGenerationEnabled
+															? activeCtx.readImageGenerationEnabled()
+															: activeCtx.imageGeneration?.enabled
+													},
 												},
 											}
-										: activeCtx.imageGeneration
-											? { imageGeneration: activeCtx.imageGeneration }
-											: {}),
+										: {}),
 								}),
 								// By itself: the reader above reads the files once for each setting.
 								activeCtx.readDeniedComputerApps,
