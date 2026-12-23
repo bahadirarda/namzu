@@ -650,7 +650,11 @@ export function readLiveInputReply(reply: unknown, kind: LiveInputRequest['kind'
 		}
 		const cause =
 			typeof row.cause === 'string' && /^[a-z_]{1,32}$/u.test(row.cause) ? row.cause : ''
-		if (row.status === 'refused' && cause) return { status: 'refused', cause }
+		if (row.status === 'refused' && cause) {
+			const check =
+				typeof row.check === 'string' && /^[a-z_]{1,32}$/u.test(row.check) ? row.check : ''
+			return { status: 'refused', cause, ...(check ? { check } : {}) }
+		}
 		// What stopped a drag partway, a fixed code word, or nothing.
 		if (row.status === 'uncertain' && cause) return { status: 'uncertain', cause }
 		const typed = row.typed

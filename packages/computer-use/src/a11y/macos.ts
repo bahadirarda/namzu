@@ -1283,8 +1283,9 @@ export class MacA11yHost extends WindowsA11yHost {
 
 	/**
 	 * One click at a point, physical pixels of the window list, for the window seen there: the left
-	 * button unless another is named, with the modifiers in `flags` held for it. Resolves with the window
-	 * it went to, and that window's process when the helper names it.
+	 * button unless another is named, with the modifiers in `flags` held for it. With `owner`, that
+	 * window's process, the helper looks again when the window moved before anything was posted. Resolves
+	 * with the window it went to, and that window's process when the helper names it.
 	 */
 	async liveClick(
 		request: {
@@ -1298,6 +1299,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly flags?: readonly LiveModifier[]
 			/** The visible name of the control, where one is known. In a dialog the control must fit it. */
 			readonly label?: string
+			/** The process of the window, for a click on an ordinary window that names no control. */
+			readonly owner?: number
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
 		},

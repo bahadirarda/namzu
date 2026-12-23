@@ -2222,6 +2222,8 @@ private struct PointNode: Equatable {
     var actions: [String]? = []
     var bounds: CGRect? = nil
     var owned = true
+    /// Which way it is not the window's own, as a fixed word. Nil where it is.
+    var foreign: String? = nil
 
     /// The window's default button can confirm something other than the visible label.
     var isDefault = false
@@ -2258,8 +2260,10 @@ private struct PointNode: Equatable {
 /// judgment belongs to whoever sees the screen.
 /// Returns the index of the control, or nil for a surface without one.
 private func choosePointTarget(_ chain: [PointNode], name: String, strict: Bool = false) throws -> Int? {
-    guard chain.allSatisfy(\.owned) else { throw visualFailure("visual_owner") }
-    guard chain.allSatisfy(\.safe) else { throw visualFailure("visual_surface") }
+    if let stranger = chain.first(where: { !$0.owned }) {
+        throw visualFailure("visual_owner").because(stranger.foreign ?? "element_other_window")
+    }
+    guard chain.allSatisfy(\.safe) else { throw visualFailure("visual_surface").because("element_protected") }
     let index = chain.firstIndex(where: \.isControl)
     guard strict || chain.contains(where: \.careful) else { return index }
     if let index {
@@ -2279,8 +2283,12 @@ private struct PointTarget {
     let node: PointNode?
     let control: Bool
 
-    func matches(_ other: PointTarget) -> Bool {
-        guard control == other.control, node == other.node else { return false }
+    /// Two reads of one target. For a spoken click the same element of the same kind is enough: its text and its
+    /// bounds may change while it is read, as a clock or a moving row does.
+    func matches(_ other: PointTarget, spoken: Bool = false) -> Bool {
+        guard control == other.control else { return false }
+        guard spoken ? node?.role == other.node?.role && node?.subrole == other.node?.subrole : node == other.node
+        else { return false }
         guard let element, let same = other.element else { return element == nil && other.element == nil }
         return CFEqual(element, same)
     }
@@ -2302,16 +2310,19 @@ private func readPointNode(_ element: AXUIElement, in entry: WindowEntry) throws
                                     "AXWindow", "AXParent", "AXTopLevelUIElement"], fallback: true)
     let role = cfString(v[0]) ?? ""
     guard !role.isEmpty || answered(element, "AXRole"), v[13] != nil || answered(element, "AXParent") else {
-        throw visualFailure("visual_surface")
+        throw visualFailure("visual_surface").because("no_answer")
     }
     var raw: CFArray?
     let status = AXUIElementCopyActionNames(element, &raw)
     var bounds: CGRect?
     if let origin = axPoint(v[10]), let size = axSize(v[11]) { bounds = CGRect(origin: origin, size: size) }
     var pid: pid_t = 0
-    let owned = AXUIElementGetPid(element, &pid) == .success &&
+    let read = AXUIElementGetPid(element, &pid) == .success
+    let owned = read &&
         ownsPoint(direct: nativeWindowId(element), top: nativeWindowId(v[14]), window: nativeWindowId(v[12]),
                   expected: entry.id, samePid: pid == entry.pid)
+    let foreign = owned ? nil : !read ? "element_unreadable"
+        : pid != entry.pid ? "element_other_process" : "element_other_window"
     let node = PointNode(
         role: role, subrole: cfString(v[1]) ?? "",
         // Read a value only from static text, never from an editable field.
@@ -2321,7 +2332,7 @@ private func readPointNode(_ element: AXUIElement, in entry: WindowEntry) throws
         identifier: cfString(v[4]) ?? "", enabled: cfBool(v[5]), hidden: cfBool(v[6]), protected: cfBool(v[7]),
         modal: cfBool(v[8]), popup: cfBool(v[9]),
         actions: status == .success ? raw as? [String] : (status == .noValue ? [] : nil),
-        bounds: bounds, owned: owned)
+        bounds: bounds, owned: owned, foreign: foreign)
     guard let parent = v[13], CFGetTypeID(parent) == AXUIElementGetTypeID() else { return (node, nil) }
     return (node, (parent as! AXUIElement))
 }
@@ -2354,9 +2365,24 @@ private func isDefaultButton(_ element: AXUIElement) -> Bool {
     return CFEqual(button, element)
 }
 
-/// Ask the app itself, so that an overlay above its window is not the answer.
+/// Whether the element or one of its first parents is a popover. Only asked of an element that was already refused,
+/// for the word that says so.
+private func inPopover(_ element: AXUIElement, deadline: TimeInterval) -> Bool {
+    var element = element
+    for _ in 0..<16 {
+        guard ProcessInfo.processInfo.systemUptime < deadline else { return false }
+        if cfString(attr(element, "AXRole")) == "AXPopover" { return true }
+        guard let parent = attr(element, "AXParent"), CFGetTypeID(parent) == AXUIElementGetTypeID() else { return false }
+        element = parent as! AXUIElement
+    }
+    return false
+}
+
+/// Ask the app itself, so that an overlay above its window is not the answer. Where the app answers a spoken click
+/// with an element that is not the window's own, the system is asked once more, and its answer counts only if all of
+/// it is the window's own.
 private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String, strict: Bool,
-                         deadline: TimeInterval) throws -> PointTarget {
+                         deadline: TimeInterval, spoken: Bool = false) throws -> PointTarget {
     // Set on the system-wide element, the limit covers every element that this process reads.
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.2)
     let app = AXUIElementCreateApplication(entry.pid)
@@ -2365,27 +2391,50 @@ private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String,
     var status = AXError.cannotComplete
     // A web view can be busy building its tree. Nothing was sent yet, so asking again is safe.
     while status == .cannotComplete {
-        guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_surface") }
+        guard ProcessInfo.processInfo.systemUptime < deadline else {
+            throw visualFailure("visual_surface").because("no_answer")
+        }
         status = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
     }
-    guard status == .success, var element = hit else {
+    guard status == .success, let element = hit else {
         guard [.success, .noValue, .notImplemented, .attributeUnsupported].contains(status) else {
-            throw visualFailure("visual_surface")
+            throw visualFailure("visual_surface").because("no_answer")
         }
         // Without any name an old picture cannot be checked against the screen.
         if strict { throw visualFailure("visual_label") }
         return PointTarget(element: nil, node: nil, control: false)
     }
-    var chain: [(element: AXUIElement, node: PointNode)] = []
-    for _ in 0..<128 {
-        guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
-        let (node, parent) = try readPointNode(element, in: entry)
-        chain.append((element, node))
-        guard node.owned, !node.isTop, let parent, !CFEqual(parent, element) else { break }
-        element = parent
+    /// The element and its parents, up to its window or the first one that is not the window's own.
+    func walk(from start: AXUIElement) throws -> [(element: AXUIElement, node: PointNode)] {
+        var element = start, chain: [(element: AXUIElement, node: PointNode)] = []
+        for _ in 0..<128 {
+            guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
+            let (node, parent) = try readPointNode(element, in: entry)
+            chain.append((element, node))
+            guard node.owned, !node.isTop, let parent, !CFEqual(parent, element) else { break }
+            element = parent
+        }
+        return chain
     }
+    /// What the system's hit test finds, where that is the window's process and every element is the window's own.
+    func ownedBySystemTest() -> [(element: AXUIElement, node: PointNode)]? {
+        var other: AXUIElement?
+        var pid: pid_t = 0
+        guard ProcessInfo.processInfo.systemUptime < deadline,
+              AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y),
+                                               &other) == .success,
+              let other, AXUIElementGetPid(other, &pid) == .success, pid == entry.pid,
+              let chain = try? walk(from: other), chain.allSatisfy({ $0.node.owned }) else { return nil }
+        return chain
+    }
+    var chain = try walk(from: element)
+    if spoken, !chain.allSatisfy({ $0.node.owned }), let owned = ownedBySystemTest() { chain = owned }
     if let index = chain.firstIndex(where: { $0.node.isControl }) {
         chain[index].node.isDefault = isDefaultButton(chain[index].element)
+    }
+    // The walk ends at the first element that is not the window's own.
+    if let last = chain.last, last.node.foreign == "element_other_window", inPopover(last.element, deadline: deadline) {
+        chain[chain.count - 1].node.foreign = "element_popover"
     }
     let index = try choosePointTarget(chain.map { $0.node }, name: name, strict: strict)
     let chosen = chain[index ?? 0]
@@ -2433,15 +2482,17 @@ private func prepareWindowForPress(_ entry: WindowEntry) {
 @discardableResult
 private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String, strict: Bool, scale: Double,
                              deadline: TimeInterval, button: LiveButton = .left, flags: CGEventFlags = [],
-                             clickCount: Int = 1, needsDetail: Bool = true,
+                             clickCount: Int = 1, needsDetail: Bool = true, spoken: Bool = false,
                              check: () throws -> Void) throws -> TimeInterval {
     let owner = onMain({ NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier })
-    guard !protectedPointOwners.contains(owner ?? "") else { throw visualFailure("visual_surface") }
+    guard !protectedPointOwners.contains(owner ?? "") else {
+        throw visualFailure("visual_surface").because("app_protected")
+    }
     // A window that already has its app's focus is pressed at once, without a wait, so a second click
     // of a double-click lands while the first still counts.
     prepareWindowForPress(entry)
     func read() throws -> PointTarget {
-        try pointTarget(at: point, in: entry, name: name, strict: strict, deadline: deadline)
+        try pointTarget(at: point, in: entry, name: name, strict: strict, deadline: deadline, spoken: spoken)
     }
     var target = try read()
     // AX can expose a control late. Reading it again is safe: nothing was sent yet.
@@ -2461,7 +2512,7 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
         }
         let latest = try read()
         try check()
-        guard latest.matches(target) else { target = latest; continue }
+        guard latest.matches(target, spoken: spoken) else { target = latest; continue }
         snapshots.invalidate(entry.id)
         guard inputOwner.down(events[0], release: events[1], to: entry.pid) else { throw visualFailure("visual_event") }
         usleep(28_000)
@@ -2469,7 +2520,7 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
         inputOwner.up(events[1])
         return ProcessInfo.processInfo.systemUptime
     }
-    throw visualFailure("visual_surface")
+    throw visualFailure("visual_surface").because("element_changing")
 }
 
 // MARK: - Menus, the menu bar, the Dock and floating panels
@@ -2519,18 +2570,23 @@ private func surfaceTarget(at point: CGPoint, in entry: WindowEntry, deadline: T
     var status = AXError.cannotComplete
     // Nothing was sent yet, so asking a busy app again is safe.
     while status == .cannotComplete {
-        guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_surface") }
+        guard ProcessInfo.processInfo.systemUptime < deadline else {
+            throw visualFailure("visual_surface").because("no_answer")
+        }
         status = AXUIElementCopyElementAtPosition(desktop, Float(point.x), Float(point.y), &hit)
     }
     guard status == .success, var element = hit else { return SurfaceTarget(elements: [], nodes: [], pid: nil) }
     var pid: pid_t = 0
-    guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else { throw visualFailure("visual_surface") }
+    guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else {
+        throw visualFailure("visual_surface").because("no_answer")
+    }
     var elements: [AXUIElement] = [], nodes: [PointNode] = []
     for _ in 0..<128 {
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
         var (node, parent) = try readPointNode(element, in: entry)
         // The window server already said which window this is.
         node.owned = true
+        node.foreign = nil
         node.onSurface = true
         elements.append(element)
         nodes.append(node)
@@ -2571,25 +2627,31 @@ private func pressSurfacePoint(in entry: WindowEntry, point: CGPoint, name: Stri
         try check()
         guard latest.matches(target) else { target = latest; continue }
         if let pid = latest.pid {
-            guard pid != getpid(), !excluded.contains(pid) else { throw visualFailure("visual_owner") }
-            guard !protectedPointOwners.contains(bundleOf(pid) ?? "") else { throw visualFailure("visual_surface") }
+            guard pid != getpid(), !excluded.contains(pid) else {
+                throw visualFailure("visual_owner").because("surface_own_process")
+            }
+            guard !protectedPointOwners.contains(bundleOf(pid) ?? "") else {
+                throw visualFailure("visual_surface").because("surface_protected_app")
+            }
         }
         _ = try choosePointTarget(latest.nodes, name: name)
         if let index = pointerFollowingControl(latest.nodes) {
             guard let action = pointerFollowingAction(button, flags: flags, actions: latest.nodes[index].actions ?? [])
-            else { throw visualFailure("visual_surface") }
+            else { throw visualFailure("visual_surface").because("surface_press") }
             let control = latest.elements[index]
             AXUIElementSetMessagingTimeout(control, 0.5)
             snapshots.invalidate(entry.id)
             switch try perform(control, action) {
             case .success, .cannotComplete: return ProcessInfo.processInfo.systemUptime
             case .actionUnsupported, .invalidUIElement, .notImplemented, .illegalArgument, .apiDisabled:
-                throw visualFailure("visual_surface")
+                throw visualFailure("visual_surface").because("surface_press")
             default: throw HelperError(code: "pointer_delivery_unknown", message: "The press may have gone out.")
             }
         }
         // The window server draws the menu bar itself and takes no events posted to it.
-        guard onMain({ NSRunningApplication(processIdentifier: entry.pid) }) != nil else { throw visualFailure("visual_surface") }
+        guard onMain({ NSRunningApplication(processIdentifier: entry.pid) }) != nil else {
+            throw visualFailure("visual_surface").because("surface_press")
+        }
         let events: [CGEvent]
         do { events = try windowEvents(point, in: entry, button: button, flags: flags, clickCount: clickCount) }
         catch { throw visualFailure("visual_event") }
@@ -2601,7 +2663,7 @@ private func pressSurfacePoint(in entry: WindowEntry, point: CGPoint, name: Stri
         inputOwner.up(events[1])
         return ProcessInfo.processInfo.systemUptime
     }
-    throw visualFailure("visual_surface")
+    throw visualFailure("visual_surface").because("surface_changing")
 }
 
 /// Which window a press at a point would go to, in physical pixels like every live point, and whose it is. Only
@@ -2949,6 +3011,9 @@ struct LiveInputRequest: Equatable {
     /// The person's actions as of when the host chose the window of a key or text, where it did so from an earlier
     /// click: once they act, nothing of it is done.
     var chosen: UInt64? = nil
+    /// For a click on an ordinary window without a name: its process. The window is then looked at again where it
+    /// moved before anything was posted.
+    var owner: pid_t? = nil
 }
 
 /// The visible name of a control as a live session gives it: one line, not blank, without padding.
@@ -2996,9 +3061,14 @@ private func liveInputShape(_ req: Json, wheel: Bool, click: Bool) -> LiveInputR
                 guard let name = raw as? String, visibleName(name) else { return nil }
                 label = name
             }
+            var owner: pid_t?
+            if let raw = req["owner"] {
+                guard let pid = integer(raw).flatMap({ pid_t(exactly: $0) }), pid > 0 else { return nil }
+                owner = pid
+            }
             return LiveInputRequest(expires: expires, flags: flags, code: nil, dy: 0, dx: 0,
                                     point: CGPoint(x: x / scale, y: y / scale), scale: scale, hwnd: hwnd, pid: nil,
-                                    exclude: exclude, button: button, label: label)
+                                    exclude: exclude, button: button, label: label, owner: owner)
         }
         guard let dy = integer(req["dy"]), let dx = integer(req["dx"]), abs(dy) <= 10_000, abs(dx) <= 10_000,
               dy != 0 || dx != 0 else { return nil }
@@ -3801,35 +3871,66 @@ private func liveClickReply(_ req: Json) throws -> Json {
             throw HelperError(code: "bad_request", message: "A point, its window and a deadline are required.")
         }
         let inputs = try liveInputGuard(request)
-        // The window the host named must still be the one that takes a press at the point.
-        guard let entry = pressWindow(at: point, passing: request.exclude), entry.id == id else {
-            throw visualFailure("visual_owner")
-        }
-        let deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 2)
-        func check() throws {
-            guard entry.pid != getpid(), !request.exclude.contains(entry.pid), mainScale() == scale,
-                  takesPress(point, entry, passing: request.exclude) else { throw visualFailure("visual_owner") }
-            guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else { throw visualFailure("visual_surface") }
+        // As long as `inputs` allows.
+        let deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 1)
+        // A window that moved before anything was posted is looked at again. Only for a click that names the
+        // window's process.
+        var looks = request.owner == nil ? 1 : 3
+        while true {
+            // The person comes first: what they did may be what moved the window.
             try inputs()
+            // The window the host named must take a press at the point: another one, of the same app too, is not
+            // what was looked at. Where its process is named, it is still that process's ordinary window.
+            guard let entry = pressWindow(at: point, passing: request.exclude) else {
+                throw visualFailure("visual_owner").because("no_window")
+            }
+            guard entry.id == id, request.owner.map({ entry.pid == $0 && entry.layer == 0 }) ?? true else {
+                throw visualFailure("visual_owner").because("window_differs")
+            }
+            func check() throws {
+                guard entry.pid != getpid(), !request.exclude.contains(entry.pid) else {
+                    throw visualFailure("visual_owner").because("own_process")
+                }
+                // Another display scale makes the point's picture an old one.
+                guard mainScale() == scale else { throw visualFailure("visual_frame") }
+                guard takesPress(point, entry, passing: request.exclude) else {
+                    throw visualFailure("visual_owner").because("window_moved")
+                }
+                guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else {
+                    throw visualFailure("visual_surface").because("app_protected")
+                }
+                // Last: the lookups above can wait, past the request's time too.
+                try inputs()
+            }
+            do {
+                try check()
+                let interval = onMain { NSEvent.doubleClickInterval }
+                let count = liveClicks.count(since: turn) { last in
+                    liveClickCount(after: last, window: entry.id, pid: entry.pid, bounds: entry.bounds, point: point,
+                                   button: request.button, arrival: arrival, interval: interval, actions: actions,
+                                   escapes: escapes)
+                }
+                let flags = inputModifiers(request.flags), name = request.label ?? ""
+                let up = entry.layer == 0
+                    ? try pressExactPoint(in: entry, point: point, name: name, strict: false, scale: scale,
+                                          deadline: deadline, button: request.button, flags: flags, clickCount: count,
+                                          needsDetail: false, spoken: request.owner != nil, check: check)
+                    : try pressSurfacePoint(in: entry, point: point, name: name, deadline: deadline,
+                                            button: request.button, flags: flags, clickCount: count,
+                                            excluded: request.exclude, check: check)
+                liveClicks.record(LiveClick(window: entry.id, pid: entry.pid, bounds: entry.bounds, point: point,
+                                            button: request.button, up: up, count: count, actions: actions,
+                                            escapes: escapes), since: turn)
+                // Text can be meant for an ordinary window that was clicked. A menu or a panel passes the keyboard
+                // on by its own rules, so its click names no process.
+                return entry.layer == 0 ? ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
+                    : ["done": true, "hwnd": entry.id]
+            } catch let error as HelperError where error.check == "window_moved" && looks > 1 {
+                // Only `check` says this, and it runs before anything goes out.
+                looks -= 1
+                usleep(60_000)
+            }
         }
-        try check()
-        let interval = onMain { NSEvent.doubleClickInterval }
-        let count = liveClicks.count(since: turn) { last in
-            liveClickCount(after: last, window: entry.id, pid: entry.pid, bounds: entry.bounds, point: point,
-                           button: request.button, arrival: arrival, interval: interval, actions: actions, escapes: escapes)
-        }
-        let flags = inputModifiers(request.flags), name = request.label ?? ""
-        let up = entry.layer == 0
-            ? try pressExactPoint(in: entry, point: point, name: name, strict: false, scale: scale, deadline: deadline,
-                                  button: request.button, flags: flags, clickCount: count, needsDetail: false, check: check)
-            : try pressSurfacePoint(in: entry, point: point, name: name, deadline: deadline, button: request.button,
-                                    flags: flags, clickCount: count, excluded: request.exclude, check: check)
-        liveClicks.record(LiveClick(window: entry.id, pid: entry.pid, bounds: entry.bounds, point: point,
-                                    button: request.button, up: up, count: count, actions: actions, escapes: escapes),
-                          since: turn)
-        // Text can be meant for an ordinary window that was clicked. A menu or a panel passes the keyboard on by its
-        // own rules, so its click names no process.
-        return entry.layer == 0 ? ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)] : ["done": true, "hwnd": entry.id]
     } catch {
         // Nothing went out, and the next click starts a new run.
         liveClicks.reset()

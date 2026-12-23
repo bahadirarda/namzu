@@ -15,8 +15,9 @@ export interface ScreenInspection {
 	readonly captureNtp: number
 }
 
-/** Whether the host ran the command, routed only to the original live display peer. It carries no
- * words: the model reads the status and the code. */
+/** Whether the host ran the command, routed only to the original live display peer. The result the
+ * service gets carries no words, only the status and the code: why a command failed is told beside
+ * it, from `reason`. */
 export type ScreenClickResult = {
 	readonly sessionId: string
 	readonly commandId: string
@@ -24,8 +25,11 @@ export type ScreenClickResult = {
 	/** the live service's reason for anything but success: `invalid_command`, `execution_failed`, `user_input`…
 	 * A click's receipt has none; the peer gives it the one its status calls for. */
 	readonly code?: ScreenResultCode
-	/** Why it did not run, in one plain sentence, where the host refused the input itself. */
+	/** What the host has to say of the command: notes of what the person did to drawings and panels,
+	 * then why it did not run. It stays in the app. */
 	readonly output?: string
+	/** Why a failed command did not run, in one plain sentence without any note. */
+	readonly reason?: string
 	/** Modifier keys still held after a native command, by the live service's names. Only a native command's
 	 * result has it, also when it is empty. */
 	readonly held?: readonly string[]
@@ -177,6 +181,33 @@ export interface LiveHeld {
  * engine stopped partway, its `cause` says what stopped it (`drag_input` for the person's own input
  * or Escape, `drag_stopped` for a stop the session asked for, `drag_cut`, `drag_system`), and the
  * button was let go before the answer. */
+/** The words by which the engine says which check refused an input, each counted in the log as it is. */
+export const LIVE_REFUSAL_CHECKS = [
+	// Before the helper was asked.
+	'host_no_window',
+	'host_own_window',
+	// The window at the point.
+	'no_window',
+	'window_differs',
+	'window_moved',
+	'own_process',
+	'app_protected',
+	// The element at the point.
+	'element_unreadable',
+	'element_other_process',
+	'element_popover',
+	'element_other_window',
+	'element_protected',
+	'element_changing',
+	'no_answer',
+	// A menu bar item, the Dock, an open menu or a panel.
+	'surface_own_process',
+	'surface_protected_app',
+	'surface_press',
+	'surface_changing',
+] as const
+export type LiveRefusalCheck = (typeof LIVE_REFUSAL_CHECKS)[number]
+
 export type LiveInputReply =
 	| {
 			readonly status: 'sent'
@@ -190,7 +221,12 @@ export type LiveInputReply =
 			/** For a release: all is up, and something was let go before, or not where asked. Why. */
 			readonly lost?: string
 	  }
-	| { readonly status: 'refused'; readonly cause: string }
+	| {
+			readonly status: 'refused'
+			readonly cause: string
+			/** A fixed code word for the check that refused, where the engine names one. */
+			readonly check?: string
+	  }
 	| {
 			readonly status: 'uncertain'
 			readonly cause?: string
@@ -298,6 +334,8 @@ export const SCREEN_VOICE_HEALTH_STAGES = [
 	'noiseSuppressionOn',
 	'noiseSuppressionOff',
 	'noiseSuppressionUnknown',
+	'commandErrorSent',
+	'commandErrorFailed',
 	'foregroundDrop',
 	'liveInput',
 	'commandBeginMissing',

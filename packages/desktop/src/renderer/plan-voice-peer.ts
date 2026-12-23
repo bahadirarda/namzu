@@ -42,6 +42,8 @@ type ScreenHealth =
 	| 'inputNoticeSent'
 	| 'toolCallRefused'
 	| 'inspectUnconfirmed'
+	| 'commandErrorSent'
+	| 'commandErrorFailed'
 
 /** the live service's codes for a result that did not succeed. */
 const RESULT_CODES: ReadonlySet<string> = new Set([
@@ -59,7 +61,8 @@ const RESULT_CODES: ReadonlySet<string> = new Set([
  */
 function wireResult({ commandId, status, code, timestamp }: ScreenClickResult, native: boolean) {
 	// `ScreenClickResult.output` stays in the app: the service answered `invalid_event` and the
-	// session ended both times a result carried it as `output`. Which shape it takes is not known.
+	// session ended both times a result carried words as `output`. Why a command failed goes in a
+	// `client.error` of its own sends it.
 	if (status === 'succeeded')
 		return {
 			command_id: commandId,
@@ -80,6 +83,18 @@ function wireResult({ commandId, status, code, timestamp }: ScreenClickResult, n
 		code: native && code && RESULT_CODES.has(code) ? code : fallback,
 	}
 }
+
+/** Why a command failed where the host gave no sentence of its own. */
+const FAILURE_WORDS: Readonly<Record<string, string>> = {
+	// Also what answers an input that may have gone out, so it does not say that nothing did.
+	execution_failed: 'The command could not be confirmed. Check the next picture.',
+	invalid_command: 'Namzu could not run that command.',
+}
+/** The longest reason and command id a `client.error` takes limits them. */
+const MAX_ERROR_MESSAGE_CHARS = 1024
+const MAX_ERROR_COMMAND_ID_LENGTH = 128
+/** Seconds between the start of NTP time and of Unix time, in milliseconds. */
+const NTP_EPOCH_OFFSET_MS = 2_208_988_800_000
 
 /** What the peer remembers of an input it sent, to read an error that names it. Never its body. */
 interface SentInput {
@@ -1700,6 +1715,8 @@ export class PlanVoicePeer {
 				!this.sendResults(
 					{ command_id: id, status: 'failed', code: 'invalid_command' },
 					'unsupported',
+					undefined,
+					'Namzu does not run this command.',
 				)
 			)
 				return
@@ -1708,17 +1725,20 @@ export class PlanVoicePeer {
 
 	/**
 	 * Sends one command's result, once: a command already answered is never answered again, whichever
-	 * path asks. The event is remembered by its id, and pending when the result did not succeed, until
-	 * the service accepts it. False when the channel failed.
+	 * path asks. A command that failed is told why just before. The event is remembered by its id, and
+	 * pending when the result did not succeed, until the service accepts it. False when the channel
+	 * failed.
 	 */
 	private sendResults(
 		result: { readonly command_id: string; readonly status: string; readonly code?: string },
 		label: ScreenClickResult['status'] | 'unsupported' | 'inspect',
 		held?: readonly string[],
+		reason?: string,
 	): boolean {
 		const answered = this.answered
 		const channel = this.channel
 		if (!answered || !channel || answered.has(result.command_id)) return true
+		if (result.status === 'failed') this.sendCommandError(result, reason)
 		const eventId = crypto.randomUUID()
 		try {
 			channel.send(
@@ -1755,6 +1775,34 @@ export class PlanVoicePeer {
 		if ('output' in result) this.screenHealth('resultHasOutput')
 		if ('timestamp' in result) this.screenHealth('resultHasTimestamp')
 		return true
+	}
+
+	/** Tells the service why a command failed, in the live service's `client.error`: a result has no words.
+	 * Best effort: it is not waited for or remembered, so an error that names it is read as one of an
+	 * input nobody waits for, and a failure to send it never holds back the result. */
+	private sendCommandError(
+		{ command_id: commandId, code }: { readonly command_id: string; readonly code?: string },
+		reason: string | undefined,
+	) {
+		const fallback = code ? FAILURE_WORDS[code] : undefined
+		if (!fallback) return
+		try {
+			this.channel?.send(
+				JSON.stringify({
+					type: 'client.error',
+					event_id: crypto.randomUUID(),
+					observed_at_ntp_ms: Date.now() + NTP_EPOCH_OFFSET_MS,
+					code: 'command_failed',
+					...(commandId.length <= MAX_ERROR_COMMAND_ID_LENGTH ? { command_id: commandId } : {}),
+					message: Array.from(reason || fallback)
+						.slice(0, MAX_ERROR_MESSAGE_CHARS)
+						.join(''),
+				}),
+			)
+			this.screenHealth('commandErrorSent')
+		} catch {
+			this.screenHealth('commandErrorFailed')
+		}
 	}
 
 	/** Remembers one input by its event id, the oldest going first once there are too many. */
@@ -1883,6 +1931,7 @@ export class PlanVoicePeer {
 			wireResult(result, native),
 			result.status,
 			native && Array.isArray(result.held) ? result.held : undefined,
+			result.reason,
 		)
 	}
 
