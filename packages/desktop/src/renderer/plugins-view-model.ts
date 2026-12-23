@@ -77,6 +77,8 @@ export interface PluginRow {
 	origin: string
 	enabled: boolean
 	included: IncludedItem[]
+	/** Other names a search finds the row by. */
+	aliases?: readonly string[]
 	/** How often this machine used it in the last seven days; only skills know. */
 	usage?: number
 	/** Why a connector failed or needs setup, for the badge's tooltip. */
@@ -239,6 +241,10 @@ export function toRows(source: RowSources): PluginRow[] {
 			...(setup ? { note: 'Its extension is added and waits for you to read its notice.' } : {}),
 			ships,
 			...(plugin.author ? { author: plugin.author } : {}),
+			// The names its connectors are shown under elsewhere, so a search for one finds the plugin.
+			...(servers.length + remote.length > 0
+				? { aliases: [...servers, ...remote].map((item) => item.name) }
+				: {}),
 			origin: local ? 'Installed locally' : (plugin.marketplace ?? ''),
 			enabled: !off,
 			...(plugin.id && source.updateText?.get(plugin.id)
@@ -381,6 +387,7 @@ export function matchesQuery(row: PluginRow, query: string): boolean {
 		KIND_WORDS[row.kind],
 		row.note ?? '',
 		row.included.map((item) => item.name).join(' '),
+		(row.aliases ?? []).join(' '),
 	].join(' ')
 	return foldedIncludes(text, term)
 }

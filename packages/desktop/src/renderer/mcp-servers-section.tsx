@@ -28,6 +28,7 @@ import { SettingsDialog } from './settings-dialog.js'
 import { SHOWN_WHEN_READABLE, isSettingsFileError } from './settings-file-error.js'
 import { SegmentedControl } from './settings-row.js'
 import { Button } from './ui/button.js'
+import { useUnsavedWork } from './unsaved-work.js'
 import type { McpRowActions, McpServersControls } from './use-mcp-servers.js'
 import { useToolServerSignIn } from './use-tool-server-sign-in.js'
 import type { UserMcpServersControls } from './use-user-mcp-servers.js'
@@ -200,6 +201,9 @@ export function ServerDialog({
 	returnFocus?: () => HTMLElement | null
 }) {
 	const [pending, setPending] = useState('')
+	// A form that was written in lives only here: a restart for an update waits for it.
+	const [opened] = useState(() => JSON.stringify(draft))
+	useUnsavedWork(pending.trim() !== '' || JSON.stringify(draft) !== opened)
 	const missing =
 		draftMissing(draft) ??
 		(draft.kind === 'command' && pending.trim() !== ''
@@ -467,6 +471,8 @@ export function McpServersRows({
 	)
 	const form = own && draft && (
 		<ServerDialog
+			// The same form in either of the two layouts below, so what it holds is not dropped.
+			key="server-form"
 			draft={draft}
 			file={file}
 			busy={own.busy}
@@ -551,7 +557,8 @@ export function McpServersRows({
 	// A project whose settings could not be read says nothing about what it uses.
 	const unread =
 		!servers.view || fileBroken || (!!servers.view.error && servers.view.servers.length === 0)
-	const mine = only === undefined || unread ? undefined : ownByName.get(only)
+	// The person's own entry stays theirs to change where the project's list cannot be read.
+	const mine = only === undefined ? undefined : ownByName.get(only)
 	// Edit and Remove change the file's own entries, so they go with those rows only: a profile's
 	// server of the same name is another definition.
 	const fileEntry = (row: (typeof rows)[number]) => row.origin === 'your-config' && !row.profile
@@ -659,13 +666,15 @@ export function McpServersRows({
 			{replaced && (
 				<section className="mcp-connector" aria-label={`Your own ${replaced.name}`}>
 					<p className="settings-note">
-						{rows.length === 0
-							? profile
-								? `Not used: your ${profile} profile’s connectors replace yours.`
-								: 'Not used in this project: its own connectors replace yours here.'
-							: profile
-								? `Your own “${replaced.name}” isn’t used: your ${profile} profile’s connectors replace yours.`
-								: `Your own “${replaced.name}” isn’t used in this project: the one above replaces it.`}
+						{unread
+							? `Your own “${replaced.name}”. Whether this project uses it can’t be read.`
+							: rows.length === 0
+								? profile
+									? `Not used: your ${profile} profile’s connectors replace yours.`
+									: 'Not used in this project: its own connectors replace yours here.'
+								: profile
+									? `Your own “${replaced.name}” isn’t used: your ${profile} profile’s connectors replace yours.`
+									: `Your own “${replaced.name}” isn’t used in this project: the one above replaces it.`}
 						{userServerDetail(replaced) ? ` Yours: ${userServerDetail(replaced)}` : ''}
 					</p>
 					<div className="settings-config-field">{actions(replaced.name)}</div>

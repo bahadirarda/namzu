@@ -7257,7 +7257,8 @@ export class Operator {
 		)
 		const view = await this.mcpServers(projectId)
 		const tested = action === 'test' ? readTestOutcome(result) : undefined
-		return view && tested ? { ...view, tested } : view
+		// What the test found is said also where the list could not be read again.
+		return tested ? { ...(view ?? { servers: [] }), tested } : view
 	}
 	/**
 	 * What runs by itself in the project's folder, from the engine that serves it, or in the person's

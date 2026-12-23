@@ -16,7 +16,12 @@ import {
 	UploadSkillPage,
 } from './customize-actions.js'
 import { ConnectorDetail } from './customize-connector.js'
-import { type SkillRowModel, connectorRows, withSwitchLocks } from './customize-model.js'
+import {
+	type SkillRowModel,
+	addedConnectorNotice,
+	connectorRows,
+	withSwitchLocks,
+} from './customize-model.js'
 import { EmptyState, type MenuEntry } from './customize-parts.js'
 import {
 	AddMarketplaceDialog,
@@ -428,11 +433,13 @@ export function CustomizePage({
 			const target = switchOf(name)
 			const server = servers.view?.servers.find((item) => item.name === name)
 			const testable = server && server.state !== 'waiting' && server.state !== 'needs-setup'
+			// A switch that is not one project's says so before it is pressed.
+			const reach = (server ? server.everywhere : true) ? ' in every project' : ''
 			return [
 				...(target
 					? [
 							{
-								label: target.on ? 'Turn off' : 'Turn on',
+								label: target.on ? `Turn off${reach}` : 'Turn on',
 								disabled: switching !== undefined,
 								onSelect: () => switchConnector(name, !target.on),
 							},
@@ -653,15 +660,7 @@ export function CustomizePage({
 						setDialog(undefined)
 						// A project with its own connector table does not use the person's: said as it is.
 						void Promise.resolve(servers.reload?.()).then((read) => {
-							const view = read as typeof servers.view
-							const unused =
-								view && !view.error && !view.servers.some((server) => server.name === name)
-							notify(
-								unused
-									? `Added ${name}. This project’s own connectors replace yours, so it isn’t used here.`
-									: `Added ${name}. Conversations use it from their next message.`,
-								{ tone: 'success' },
-							)
+							notify(addedConnectorNotice(name, read as typeof servers.view), { tone: 'success' })
 						})
 					}}
 				/>

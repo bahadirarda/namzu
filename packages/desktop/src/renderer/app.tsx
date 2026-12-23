@@ -395,7 +395,7 @@ import { type PasteRange, addPaste, confirmedRanges, trackEdit } from './paste-r
 import { pendingMessages } from './pending-messages.js'
 import type { PendingActions } from './pending-tail.js'
 import { plainError, plainErrorText } from './plain-error.js'
-import { NEW_PLUGIN_EVENT, NEW_PLUGIN_PROMPT } from './plugin-create.js'
+import { NEW_PLUGIN_EVENT, NEW_PLUGIN_PROMPT, PLUGINS_CHANGED_EVENT } from './plugin-create.js'
 import type { PluginFilter } from './plugins-view-model.js'
 import { overviewPanelFits } from './project-chat-layout.js'
 import {
@@ -3412,10 +3412,12 @@ export function App({
 			)
 			if (!saved) throw new Error('Update Namzu to change plugins from here.')
 			await loadPlugins()
+			window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT))
 			return
 		}
 		const value = await api.setPluginEnabled(sessionId, plugin.name, enabled)
 		setPluginStates((all) => ({ ...all, [key]: { loading: false, value } }))
+		window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT))
 	}
 	useEffect(() => {
 		if (!projectId || !providerReady || !choice.provider || !modelId || modelSettingsBusy) return

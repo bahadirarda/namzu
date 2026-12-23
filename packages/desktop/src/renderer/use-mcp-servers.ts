@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DesktopApi, McpServersView } from '../shared/protocol.js'
 import { waitingServers } from './mcp-servers-model.js'
 import { plainErrorText } from './plain-error.js'
+import { PLUGINS_CHANGED_EVENT } from './plugin-create.js'
 
 type Bridge = Pick<
 	DesktopApi,
@@ -136,8 +137,11 @@ export function useMcpServers(
 		reader.load(projectId)
 		const refresh = () => reader.load(projectId)
 		window.addEventListener('focus', refresh)
+		// A plugin turned on, off or removed brings or takes its connectors.
+		window.addEventListener(PLUGINS_CHANGED_EVENT, refresh)
 		return () => {
 			window.removeEventListener('focus', refresh)
+			window.removeEventListener(PLUGINS_CHANGED_EVENT, refresh)
 			reader.stop()
 		}
 	}, [reader, projectId])

@@ -329,6 +329,21 @@ export function connectorRow(server: McpServerView): ConnectorRowModel {
 	}
 }
 
+/** What is said once a connector of the person's own is saved: whether this project uses it. */
+export function addedConnectorNotice(name: string, view: McpServersView | undefined): string {
+	const used = `Added ${name}. Conversations use it from their next message.`
+	if (!view || view.error) return used
+	const listed = view.servers.find((server) => server.name === name)
+	// The row of this name has to be the one just saved, not another definition of the same name.
+	if (listed?.origin === 'your-config' && !listed.profile) return used
+	const profile = view.servers.find((server) => server.profile)?.profile
+	if (profile)
+		return `Added ${name}. Your ${profile} profile’s connectors replace yours, so it isn’t used.`
+	return listed
+		? `Added ${name}. This project has its own connector of that name, so yours isn’t used here.`
+		: `Added ${name}. This project’s own connectors replace yours, so it isn’t used here.`
+}
+
 /**
  * The table's rows: the open project's servers, then those of the person's own it does not use
  * (a project's own table replaces theirs), so each can still be changed or removed.
