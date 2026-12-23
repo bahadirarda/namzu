@@ -16,6 +16,7 @@ import {
 	updatedText,
 } from './project-settings-model.js'
 import type { ProjectSectionProps } from './project-settings-sections.js'
+import { saveUnchangedInstructions } from './save-instructions.js'
 import { Button } from './ui/button.js'
 import { useUnsavedWork } from './unsaved-work.js'
 import { useSavedMemories } from './use-memory-controls.js'
@@ -30,10 +31,21 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 	const [instructions, setInstructions] = useState<ProjectInstructionsView>()
 	const [draft, setDraft] = useState<string>()
 	const [problem, setProblem] = useState<string>()
+	/** The file as it is now, when it changed under what is being written here. */
+	const [changed, setChanged] = useState<ProjectInstructionsView>()
 	const [saved, setSaved] = useState(false)
 	const [ask, setAsk] = useState('')
 	const [asking, setAsking] = useState(false)
-	useUnsavedWork(draft !== undefined && draft !== instructions?.text)
+	useUnsavedWork(
+		draft !== undefined && draft !== instructions?.text,
+		'Unsaved project instructions',
+		async () => {
+			if (!api || !instructions || draft === undefined) return
+			await saveUnchangedInstructions(api, projectId, draft, instructions.revision)
+			setInstructions(await api.projectInstructions?.(projectId))
+			setDraft(undefined)
+		},
+	)
 	const now = useRef(Date.now())
 
 	useEffect(() => {
@@ -52,23 +64,28 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 	}, [api, projectId])
 
 	const shown = draft ?? instructions?.text ?? ''
-	const saveInstructions = async () => {
-		if (!api?.saveProjectInstructions || !instructions || draft === undefined) return
-		if (draft === instructions.text) return setDraft(undefined)
+	const saveInstructions = async (over?: string) => {
+		const submitted = draft
+		if (!api?.saveProjectInstructions || !instructions || submitted === undefined) return
+		// A changed file is decided with the buttons, not by leaving the field.
+		if (changed && over === undefined) return
+		if (submitted === instructions.text && !changed) return setDraft(undefined)
 		// Kept on screen until it fits; the line under the field says so.
-		if (draft.length > PROJECT_INSTRUCTIONS_LIMIT) return
+		if (submitted.length > PROJECT_INSTRUCTIONS_LIMIT) return
 		try {
-			const outcome = await api.saveProjectInstructions(projectId, draft, instructions.revision)
+			const outcome = await api.saveProjectInstructions(
+				projectId,
+				submitted,
+				over ?? instructions.revision,
+			)
 			const fresh = await api.projectInstructions?.(projectId)
+			setProblem(undefined)
+			setSaved(outcome === 'saved')
+			if (outcome === 'changed') return setChanged(fresh)
 			if (fresh) setInstructions(fresh)
-			if (outcome === 'changed') {
-				setProblem('The instructions file changed on disk. The current text is shown.')
-				setSaved(false)
-			} else {
-				setProblem(undefined)
-				setSaved(true)
-			}
-			setDraft(undefined)
+			setChanged(undefined)
+			// What was typed while this was saving is still to be saved.
+			setDraft((now) => (now === submitted ? undefined : now))
 		} catch (error) {
 			setProblem(plainErrorText(error, 'save the project instructions'))
 		}
@@ -123,6 +140,42 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 				)}
 				{instructions?.locked && (
 					<p>The instructions file is a link or a folder, so it can only be changed by hand.</p>
+				)}
+				{changed && (
+					<>
+						<p role="alert">
+							The instructions file changed while you were writing. Your text is still here.
+						</p>
+						<textarea
+							className="settings-config-input project-settings-field"
+							aria-label="Text now in the file"
+							value={changed.text}
+							placeholder="The file is now empty or gone."
+							readOnly
+						/>
+						<div className="project-settings-line">
+							<Button
+								type="button"
+								size="sm"
+								disabled={draft === undefined || draft.length > PROJECT_INSTRUCTIONS_LIMIT}
+								onClick={() => void saveInstructions(changed.revision)}
+							>
+								Save over it
+							</Button>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onClick={() => {
+									setInstructions(changed)
+									setChanged(undefined)
+									setDraft(undefined)
+								}}
+							>
+								Discard mine
+							</Button>
+						</div>
+					</>
 				)}
 				<output aria-live="polite">{saved ? 'Saved' : ''}</output>
 			</ProjectGroup>

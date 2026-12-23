@@ -1,13 +1,12 @@
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { renameResilientSync } from '@namzu/sdk'
 import { PASTE_FILE_NAME } from '../shared/attachment-limits.js'
 import { isReviewModeId } from '../shared/review-modes.js'
 import { type AdmittedAttachment, admitAttachment } from './attachments.js'
 import { DamagedFileError, parseJsonShape, readStoredFile } from './damaged-files.js'
 import { parseSavedAttachment } from './desktop-conversation-store.js'
 import type { MessageRoute, OwnedAttachment, PendingMessage } from './turn-ledger.js'
+import { WriteQueue } from './write-queue.js'
 
 /**
  * The messages of each conversation that have not reached the engine, kept on disk so that quitting
@@ -15,6 +14,9 @@ import type { MessageRoute, OwnedAttachment, PendingMessage } from './turn-ledge
  * file with a field it does not know. What is read back is parked; nothing here sends anything.
  *
  * It also holds the long pastes of message boxes, which the drafts file cannot carry.
+ *
+ * Writes happen off the main thread, in the order asked. Whoever has to know a message is on disk
+ * waits for the answer of `keep`.
  */
 
 const FILE = 'desktop-waiting-messages.json'
@@ -149,17 +151,48 @@ export class WaitingMessageStore {
 	private readonly signatures = new Map<string, string>()
 	private drafts: (SavedFile & { ownerId: string })[] = []
 	private draftSignature = ''
-	/** Conversations with a waiting message that is not whole on disk. */
-	private readonly incomplete = new Set<string>()
+	/** Conversations with a waiting message that is not whole on disk, and the files of it that are not. */
+	private readonly incomplete = new Map<string, string[]>()
+	/** The file holds what this build cannot write back: it is left as it is. */
+	private frozen = false
+	/** The last write did not reach the disk. */
+	private failed = false
+	/** Whether the last write asked for reached the disk. */
+	private last: Promise<boolean> = Promise.resolve(true)
 
 	/** A quit now would lose a waiting message, or a file of one. */
 	get holdsOnlyInMemory(): boolean {
-		return this.incomplete.size > 0
+		return this.failed || this.incomplete.size > 0
+	}
+
+	/** A newer Namzu's file: nothing is written here, so there is no write to wait for. */
+	get readOnly(): boolean {
+		return this.frozen
+	}
+
+	/** Names of the files of waiting messages that no file keeps. */
+	get unkeptFiles(): string[] {
+		return [...this.incomplete.values()].flat()
+	}
+
+	/** The waiting messages on disk are not the ones waiting now. */
+	get unsaved(): boolean {
+		return this.failed || (this.frozen && this.incomplete.size > 0)
+	}
+
+	/** Whether this file of a message box is kept here: a long paste that had room and was written. */
+	keepsDraft(attachmentId: string): boolean {
+		return (
+			!this.failed &&
+			!this.frozen &&
+			this.drafts.some((file) => String(file.view.id) === attachmentId)
+		)
 	}
 
 	constructor(
 		private readonly directory: string,
 		private readonly onError: (error: unknown) => void,
+		private readonly queue = new WriteQueue(),
 	) {
 		try {
 			const value = readStoredFile({
@@ -168,11 +201,29 @@ export class WaitingMessageStore {
 				onDamaged: () => onError(new DamagedFileError(FILE)),
 				onUnreadable: onError,
 			})
+			const version = object(value)?.version
+			const newer = typeof version === 'number' && version > 1
 			const conversations = object(object(value)?.conversations)
+			let dropped = false
 			for (const [sessionId, rows] of Object.entries(conversations ?? {})) {
-				if (!Array.isArray(rows)) continue
+				if (!Array.isArray(rows)) {
+					dropped = true
+					continue
+				}
 				const read = rows.slice(0, 40).flatMap((row) => message(row) ?? [])
+				dropped ||= read.length !== rows.length
 				if (read.length) this.saved.set(sessionId, read)
+			}
+			// A newer Namzu's file is never written over, and one with a row that does not read is
+			// copied aside before the first write takes that row out of it.
+			if (newer) this.frozen = true
+			else if (dropped) {
+				try {
+					copyFileSync(join(directory, FILE), join(directory, `${FILE}.bad`))
+				} catch (error) {
+					this.frozen = true
+					onError(error)
+				}
 			}
 			const drafts = object(value)?.drafts
 			if (Array.isArray(drafts))
@@ -269,14 +320,17 @@ export class WaitingMessageStore {
 			view: { ...file.view },
 			document: (file.document as Buffer).toString('base64'),
 		}))
-		this.draftSignature = this.write() ? signature : ''
+		this.draftSignature = signature
+		void this.write().then((written) => {
+			if (!written && this.draftSignature === signature) this.draftSignature = ''
+		})
 	}
 
 	/**
-	 * Replaces what one conversation has waiting. Throws nothing: a failed write is reported, and the
+	 * Replaces what one conversation has waiting. Rejects nothing: a failed write is reported, and the
 	 * answer is then false.
 	 */
-	keep(sessionId: string, messages: readonly PendingMessage[]): boolean {
+	keep(sessionId: string, messages: readonly PendingMessage[]): Promise<boolean> {
 		if (!messages.length) return this.forget(sessionId)
 		const signature = JSON.stringify(
 			messages.map((item) => [
@@ -290,13 +344,14 @@ export class WaitingMessageStore {
 				item.lost,
 			]),
 		)
-		if (this.signatures.get(sessionId) === signature) return true
+		if (this.signatures.get(sessionId) === signature)
+			return this.frozen ? Promise.resolve(false) : this.last
 		// A paste leaving its message box for a message is the same bytes: they are counted once, and
 		// one write takes it from the box's list to the message.
 		const moving = new Set(messages.flatMap((item) => item.files.map((file) => file.view.id)))
 		const moved = new Set<string>()
 		let room = this.room(sessionId)
-		let whole = true
+		const unkept: string[] = []
 		for (const file of this.drafts)
 			if (!moving.has(String(file.view.id))) room -= Number(file.view.size) || 0
 		this.saved.set(
@@ -313,7 +368,7 @@ export class WaitingMessageStore {
 						(!file.image || file.image.data.length <= MAX_IMAGE_DATA) &&
 						file.view.size <= room
 					if (!keepable) {
-						whole = false
+						unkept.push(file.view.name)
 						lost.push(file.view.name)
 						continue
 					}
@@ -345,44 +400,52 @@ export class WaitingMessageStore {
 			this.drafts = this.drafts.filter((file) => !moved.has(String(file.view.id)))
 			this.draftSignature = pasteSignature(this.drafts)
 		}
+		this.signatures.set(sessionId, signature)
+		if (!unkept.length && !this.frozen) this.incomplete.delete(sessionId)
+		else this.incomplete.set(sessionId, unkept)
 		const written = this.write()
-		if (written) this.signatures.set(sessionId, signature)
-		else this.signatures.delete(sessionId)
-		if (written && whole) this.incomplete.delete(sessionId)
-		else this.incomplete.add(sessionId)
+		void written.then((done) => {
+			if (!done && this.signatures.get(sessionId) === signature) this.signatures.delete(sessionId)
+		})
 		return written
 	}
 
 	/** The conversation has nothing waiting any more, or is gone for good. */
-	forget(sessionId: string): boolean {
+	forget(sessionId: string): Promise<boolean> {
 		this.signatures.delete(sessionId)
 		this.incomplete.delete(sessionId)
-		return !this.saved.delete(sessionId) || this.write()
+		return this.saved.delete(sessionId) ? this.write() : this.last
 	}
 
-	private write(): boolean {
+	private write(): Promise<boolean> {
+		if (this.frozen) return Promise.resolve(false)
 		const path = join(this.directory, FILE)
-		const temporary = `${path}.${randomUUID()}.tmp`
-		try {
-			mkdirSync(this.directory, { recursive: true, mode: 0o700 })
-			writeFileSync(
-				temporary,
-				`${JSON.stringify({
-					version: 1,
-					conversations: Object.fromEntries(this.saved),
-					...(this.drafts.length ? { drafts: this.drafts } : {}),
-				})}\n`,
-				{ mode: 0o600, flush: true },
+		// What is kept now, whatever has changed by the time the write has its turn. A list is
+		// replaced and never changed, so these copies stay as they are.
+		const conversations = Object.fromEntries(this.saved)
+		const drafts = this.drafts
+		this.last = this.queue
+			.add(this, 'saveWaitingMessages', function* () {
+				yield {
+					path,
+					data: `${JSON.stringify({
+						version: 1,
+						conversations,
+						...(drafts.length ? { drafts } : {}),
+					})}\n`,
+				}
+			})
+			.then(
+				() => {
+					this.failed = false
+					return true
+				},
+				(error: unknown) => {
+					this.failed = true
+					this.onError(error)
+					return false
+				},
 			)
-			renameResilientSync(temporary, path, { cleanup: true })
-			return true
-		} catch (error) {
-			this.onError(error)
-			return false
-		} finally {
-			try {
-				unlinkSync(temporary)
-			} catch {}
-		}
+		return this.last
 	}
 }

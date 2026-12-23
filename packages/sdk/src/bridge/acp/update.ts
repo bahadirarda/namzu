@@ -424,6 +424,10 @@ export function toAcpTurnFailure(source: {
 		...(provider ? { kind: provider.kind as ProviderErrorKind } : {}),
 		...(typeof providerId === 'string' ? { providerId } : {}),
 		...(typeof status === 'number' ? { status } : {}),
+		// The service was reached and had begun to answer: what broke is the line, part way.
+		...(provider?.kind === 'network' && (provider.textShown || provider.replayRisk === 'shown_text')
+			? { cutOff: true as const }
+			: {}),
 		retryable: source.failure?.retryable === true,
 		...(typeof retryAfterMs === 'number' &&
 		retryAfterMs > 0 &&

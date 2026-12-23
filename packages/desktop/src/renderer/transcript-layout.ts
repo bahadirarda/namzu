@@ -541,6 +541,8 @@ export function turnNotice(thread: ThreadState, closedWhileRunning = false): str
 	// A turn waiting for the person has its card above the box saying what to do; a "Paused." line
 	// under it would only repeat that less clearly.
 	if (thread.handoff && transcriptOutcome(reason) === 'paused') return undefined
+	// The turn's own line already says which model declined; no action was.
+	if (reason === 'refused' && thread.turns[thread.turn]?.refusal?.declined) return undefined
 	// The window closed under a running reply: that, not the person, is why it stopped. The engine
 	// may have written the stop itself ("cancelled"), or, when the host went away before it could,
 	// the next start closes the turn as failed ("error"), or the history shows a turn with no end
@@ -568,6 +570,17 @@ export function turnNotice(thread: ThreadState, closedWhileRunning = false): str
 		return `${notice} ${only ? `The ${only}s` : 'The actions'} waiting for your answer were not run.`
 	if (only === 'change') return `${notice} The change waiting for your answer was not made.`
 	return `${notice} The ${only ?? 'action'} waiting for your answer was not run.`
+}
+
+/**
+ * The line that stays under an earlier turn with no whole reply: the person went on without it, or
+ * the process that was running it was lost. The latest turn says so under the transcript instead.
+ */
+export function leftNote(thread: ThreadState, turn: number): string | undefined {
+	const reason = thread.turns[turn]?.reason
+	return turn !== thread.turn && (reason === 'abandoned' || reason === 'interrupted')
+		? terminalNotice(reason)
+		: undefined
 }
 
 /** What Continue sends after the window was closed on a running reply: a new message, not a resume. */
@@ -638,6 +651,7 @@ export function terminalNotice(reason?: string, explained = false): string | und
 	if (reason === 'structured_output_failed')
 		return 'The response did not match the required format.'
 	if (reason === 'abandoned') return 'You continued without this reply.'
+	if (reason === 'interrupted') return 'This reply was interrupted before it finished.'
 	return 'This reply could not finish.'
 }
 

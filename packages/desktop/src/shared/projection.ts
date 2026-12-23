@@ -25,6 +25,7 @@ import type {
 } from './protocol.js'
 import type { AskedQuestion } from './tool-facts.js'
 import { type TurnFailure, readTurnFailure } from './turn-failure.js'
+import { type SavingState, type TurnRefusal, foldRefusal } from './turn-notices.js'
 
 type TranscriptTime = NonNullable<ChatMessage['time']>
 
@@ -85,6 +86,8 @@ export interface TurnState {
 	resumedAt?: number
 	/** The turn was tried again: its clock runs from the retry, not from the first message. */
 	retried?: true
+	/** A model declined in this turn, and what was done about it. */
+	refusal?: TurnRefusal
 }
 /**
  * A finished edit reports a sentence for the model; the change itself is what the call carried.
@@ -182,6 +185,15 @@ export interface ThreadState {
 	 * Stays until the next message is sent.
 	 */
 	mediaNotice?: string
+	/** Set while the conversation is not reaching the disk, and after, until the next message. */
+	saving?: SavingState
+	/**
+	 * The first turn whose words may not all be on disk: what is drawn here is then the only copy.
+	 * A later message clears the notice, never this.
+	 */
+	unsavedSince?: number
+	/** How many parts of this conversation the disk never got. */
+	lostParts?: number
 	/** A changed setting is waiting for this conversation's background work; cleared by the next message. */
 	settingsWaiting?: true
 	/** Per journal turn id; only ever written from the CLI's undo-status. */
@@ -814,6 +826,17 @@ function abandonedAttempt(thread: ThreadState, resumed: boolean): ThreadState {
 		? next
 		: replaceMessage(next, cut, { ...message, cutOff: true })
 }
+function markCutReply(thread: ThreadState, turn: number): ThreadState {
+	for (let at = thread.timeline.length - 1; at >= 0; at--) {
+		const entry = thread.timeline[at]
+		if (entry?.turn !== turn || entry.kind !== 'message') continue
+		const message = thread.messages[entry.index]
+		return message?.role === 'assistant' && message.stopReason === 'refusal'
+			? replaceMessage(thread, entry.index, { ...message, cutOff: true })
+			: thread
+	}
+	return thread
+}
 function settledAnswer(
 	thread: ThreadState,
 	turn: number,
@@ -918,8 +941,8 @@ export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadSt
 	}
 	const core = applyEventCore(previous, event)
 	const next =
-		event.kind === 'prompt' && (core.mediaNotice || core.settingsWaiting)
-			? { ...core, mediaNotice: undefined, settingsWaiting: undefined }
+		event.kind === 'prompt' && (core.mediaNotice || core.settingsWaiting || core.saving)
+			? { ...core, mediaNotice: undefined, settingsWaiting: undefined, saving: undefined }
 			: core
 	if (!next.compaction) return next
 	// Compaction runs inside a turn: it ends with the turn, and a finished note lasts until the turn goes on.
@@ -1151,6 +1174,43 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		}
 		return { ...thread, undo }
 	}
+	if (event.kind === 'saving') {
+		const restored = event.saving.state === 'restored'
+		// What was dropped once stays lost, however often saving works again afterwards.
+		const lost =
+			(thread.lostParts ?? 0) +
+			(event.saving.state === 'restored' ? (event.saving.dropped ?? 0) : 0)
+		const whole = restored && !lost
+		return {
+			...thread,
+			saving:
+				event.saving.state === 'restored' && lost
+					? { ...event.saving, dropped: lost }
+					: event.saving,
+			...(lost ? { lostParts: lost } : {}),
+			// Only the turn that began to fail can be confirmed whole by this.
+			unsavedSince: !whole
+				? (thread.unsavedSince ?? thread.turn)
+				: thread.unsavedSince === thread.turn
+					? undefined
+					: thread.unsavedSince,
+		}
+	}
+	if (event.kind === 'model-refusal') {
+		const found = Object.entries(thread.turns).find(([, state]) => state.turnId === event.turnId)
+		const turn = event.turnId && found ? Number(found[0]) : thread.turn
+		const state = thread.turns[turn]
+		return {
+			...thread,
+			turns: {
+				...thread.turns,
+				[turn]: {
+					...state,
+					refusal: event.step && foldRefusal(state?.refusal, event.step),
+				},
+			},
+		}
+	}
 	if (event.kind === 'tool-servers')
 		return { ...thread, missingToolServers: event.missing.length ? event.missing : undefined }
 	if (event.kind === 'retry-status')
@@ -1200,6 +1260,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 					stopReason: undefined,
 					reason: undefined,
 					result: undefined,
+					refusal: undefined,
 					// A new attempt: its clock starts here, with none of the earlier waits in it.
 					...(at === undefined
 						? {}
@@ -1542,6 +1603,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		thread = settledAnswer(thread, turn, update.result, update.messageId, observedTime(event.at))
 	const at = timestamp(event.at)
 	const failure = readTurnFailure(update.failure)
+	// The reply the connection cut says so under itself, as it does when read back.
+	if (failure?.cutOff) thread = markCutReply(thread, turn)
 	return {
 		...thread,
 		turns: {

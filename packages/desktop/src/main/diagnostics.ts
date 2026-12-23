@@ -26,6 +26,7 @@ import {
 	serverCodeWord,
 } from '../shared/screen-command-types.js'
 import { ExpectedRuntimeCloseError } from './expected-close.js'
+import { type MainActivity, mainActivity } from './main-activity.js'
 import { SupersededConversationSettingsError } from './superseded-settings.js'
 
 const LIMIT = 512 * 1024
@@ -108,6 +109,10 @@ export interface DesktopDiagnosticContext {
 	elapsedMs?: number
 	/** engine_resolve: milliseconds the choice took, the files in the engine, how they were checked, which engine, and for the background pass whether it ended well. */
 	durationMs?: number
+	/** ui_stalled: the processor time this process used meanwhile, how long the computer slept, and the calls not answered yet. */
+	cpuMs?: number
+	asleepMs?: number
+	during?: readonly string[]
 	/** folder_picker_opened: milliseconds from the request to the call that opens the chooser, and from that call until the person answered. folder_picked_ready: milliseconds from the answer until the folder was ready; with `.dialog` on the operation, until the trust dialog had its folder to show, and with `.row`, from the trust click until the project row was on screen. */
 	beforeDialogMs?: number
 	dialogMs?: number
@@ -193,6 +198,10 @@ const OS_CODES = new Set([
 	'ERR_MODULE_NOT_FOUND',
 ])
 const OPERATIONS = new Set([
+	'saveDrafts',
+	'saveWaitingMessages',
+	'engineMessage',
+	'releaseHistory',
 	'screenEnvelope',
 	'screenSequence',
 	'screenFrameMissing',
@@ -1015,6 +1024,10 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 						? context.operation
 						: 'unknown'
 			}
+			if (context.during) {
+				const named = context.during.filter((name) => OPERATIONS.has(name)).slice(0, 4)
+				if (named.length) attributes['namzu.desktop.during'] = named.join(' ')
+			}
 			if (context.connection && /^[0-9a-f-]{36}$/.test(context.connection))
 				attributes['namzu.desktop.connection'] = context.connection
 			for (const key of [
@@ -1031,6 +1044,8 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				'survivors',
 				'killed',
 				'durationMs',
+				'cpuMs',
+				'asleepMs',
 				'beforeDialogMs',
 				'dialogMs',
 				'readyMs',
@@ -1183,25 +1198,59 @@ export const UI_STALL_MS = 250
 
 /**
  * Says so in the log when the main process cannot run its timers for a while. A timer that fires
- * late measures exactly the time nothing else could run, whatever caused it.
+ * late measures exactly the time nothing else could run, whatever caused it. The line says how much
+ * of it this process spent on the processor, what it was doing, and how long the computer slept: a
+ * sleep is not a freeze, and a stall without processor time waited on something outside.
  */
 export function watchEventLoop(
 	sink: DesktopDiagnosticSink,
-	options: { intervalMs?: number; now?: () => number } = {},
+	options: {
+		intervalMs?: number
+		now?: () => number
+		/** A clock that stands still while the computer sleeps, where the system has one. */
+		awake?: () => number
+		/** Whether the system said it went to sleep since the last look. */
+		slept?: () => boolean
+		/** The processor time this process has used, in milliseconds. */
+		cpu?: () => number
+		activity?: MainActivity
+	} = {},
 ): () => void {
 	const interval = options.intervalMs ?? 100
 	const now = options.now ?? (() => Date.now())
+	const awake = options.awake ?? options.now ?? (() => performance.now())
+	const cpu =
+		options.cpu ??
+		(() => {
+			const used = process.cpuUsage()
+			return (used.user + used.system) / 1000
+		})
+	const activity = options.activity ?? mainActivity
 	let last = now()
+	let lastAwake = awake()
+	let lastCpu = cpu()
 	const timer = setInterval(() => {
 		const current = now()
+		const currentAwake = awake()
+		const currentCpu = cpu()
 		const late = current - last - interval
+		const asleep = current - last - (currentAwake - lastAwake)
+		const busy = currentCpu - lastCpu
 		last = current
-		if (late >= UI_STALL_MS)
-			sink.record('ui_stalled', {
-				operation: 'eventLoop',
-				durationMs: Math.round(late),
-				severity: 'warn',
-			})
+		lastAwake = currentAwake
+		lastCpu = currentCpu
+		const slept = options.slept?.() === true
+		const { operation, during } = activity.take(late)
+		if (late < UI_STALL_MS) return
+		const asleepMs = asleep >= 1000 ? Math.round(asleep) : slept ? Math.round(late) : 0
+		sink.record('ui_stalled', {
+			operation: operation ?? 'eventLoop',
+			durationMs: Math.round(late),
+			cpuMs: Math.round(busy),
+			...(during.length ? { during } : {}),
+			...(asleepMs ? { asleepMs } : {}),
+			severity: late - asleepMs < UI_STALL_MS ? 'info' : 'warn',
+		})
 	}, interval)
 	timer.unref?.()
 	return () => clearInterval(timer)
@@ -1215,8 +1264,9 @@ export async function observeDesktopIpc<T>(
 	request: number,
 ): Promise<T> {
 	const began = performance.now()
+	let answered: (() => void) | undefined
 	try {
-		const result = action()
+		const result = mainActivity.run(operation, action)
 		// A call that answers without waiting held the main process for all of its time.
 		if (!(result instanceof Promise)) {
 			const took = performance.now() - began
@@ -1229,6 +1279,7 @@ export async function observeDesktopIpc<T>(
 				})
 			return result
 		}
+		answered = mainActivity.begin(operation)
 		return await result
 	} catch (error) {
 		if (error instanceof ExpectedRuntimeCloseError) throw error
@@ -1247,6 +1298,8 @@ export async function observeDesktopIpc<T>(
 			/* Preserve the original operation failure. */
 		}
 		throw error
+	} finally {
+		answered?.()
 	}
 }
 

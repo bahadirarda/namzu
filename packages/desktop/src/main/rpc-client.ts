@@ -18,6 +18,7 @@ import { ExpectedRuntimeCloseError } from './expected-close.js'
 import { OPTIONAL_EXTENSION_GROUPS, type OptionalExtensionGroup } from './extension-groups.js'
 import type { HostLauncher, HostRun } from './host-launcher.js'
 import { scrub } from './kernel/log.js'
+import { mainActivity } from './main-activity.js'
 import { REQUIRED_EXTENSIONS, desktopInitializeParams } from './required-extensions.js'
 
 const MAX_FRAME = 8 * 1024 * 1024
@@ -417,6 +418,16 @@ export class RuntimeClient extends EventEmitter {
 	supportsExtensions(): boolean {
 		return this.extensions
 	}
+	private savedFolders = false
+	/** The engine searches and exports the saved chats of folders it was not started in. */
+	supportsSavedFolders(): boolean {
+		return this.savedFolders
+	}
+	private folderDates = false
+	/** The engine says when the chats of other folders were last used. */
+	supportsFolderDates(): boolean {
+		return this.folderDates
+	}
 	private conversationSearch = false
 	supportsConversationSearch(): boolean {
 		return this.conversationSearch
@@ -669,7 +680,8 @@ export class RuntimeClient extends EventEmitter {
 		this.report('cli_started')
 		const decoder = new StringDecoder('utf8')
 		child.stdout.on('data', (chunk: Buffer) => {
-			if (generation === this.generation) this.consume(decoder.write(chunk))
+			if (generation === this.generation)
+				mainActivity.run('engineMessage', () => this.consume(decoder.write(chunk)))
 		})
 		const stderrDecoder = new StringDecoder('utf8')
 		child.stderr.on('data', (chunk: Buffer) => {
@@ -778,6 +790,8 @@ export class RuntimeClient extends EventEmitter {
 		this.contextPanel = offers('contextPanel')
 		this.extensions = offers('extensions')
 		this.conversationSearch = offers('conversationSearch')
+		this.savedFolders = offers('savedFolders')
+		this.folderDates = offers('folderDates')
 		this.projectUntrust = offers('projectUntrust')
 		this.projectChanges = offers('projectChanges')
 		this.turnRetry = offers('turnRetry')
@@ -814,6 +828,23 @@ export class RuntimeClient extends EventEmitter {
 				'Update Namzu to a version that supports the desktop application.',
 			)
 		}
+	}
+	private unstarted = false
+	/**
+	 * Takes this connection without starting its engine: asleep from the start, so the first request
+	 * starts it. Until then nothing is known of what the engine can do.
+	 */
+	startAsleep(): void {
+		this.sleeping = true
+		this.unstarted = true
+	}
+	/** Never started. `ready()` before asking what the engine supports. */
+	isDormant(): boolean {
+		return this.unstarted
+	}
+	/** Resolves once the engine is up, starting it when it sleeps. */
+	ready(): Promise<void> {
+		return this.sleeping || this.wakeRun ? (this.wakeRun ?? this.wake()) : Promise.resolve()
 	}
 	/** What to do right after a woken engine has initialised, before the request that woke it goes out. */
 	onWake(waker: () => Promise<void>): void {
@@ -881,6 +912,7 @@ export class RuntimeClient extends EventEmitter {
 				this.sleeping = false
 				this.activityAt = Date.now()
 				await this.waker?.()
+				this.unstarted = false
 			} catch (error) {
 				const failure = error instanceof Error ? error : new Error(String(error))
 				const retired = !this.sleeping
@@ -1110,11 +1142,12 @@ export class RuntimeClient extends EventEmitter {
 		}
 	}
 	close(): Promise<void> {
-		if (this.sleeping && this.shutdown && !this.wakeRun) {
+		if (this.sleeping && !this.wakeRun && (this.shutdown || !this.child)) {
 			// Closed for good while asleep: it stays down, and nothing wakes it again.
 			this.sleeping = false
 			this.expectedClose = true
-			return this.shutdown
+			if (!this.shutdown) this.closed = true
+			return this.shutdown ?? Promise.resolve()
 		}
 		if (this.shutdown) return this.shutdown
 		if (!this.closed) this.expectedClose = true

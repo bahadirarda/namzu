@@ -280,6 +280,11 @@
     "conversationSearch": [
       "namzu/conversations/search"
     ],
+    "folderDates": ["namzu/folders/dates"],
+    "savedFolders": [
+      "namzu/folders/search",
+      "namzu/folders/markdown"
+    ],
     "projectUntrust": [
       "namzu/project/untrust"
     ],
@@ -424,6 +429,10 @@
       "optional": ["before"],
       "reason": "Earlier messages are asked for by position. A newer host answers the page that ends before it and names where that page starts; an older one ignores it, sends no start, and the app offers no earlier page."
     },
+    "namzu/sessions/retry": {
+      "optional": ["afterOutage"],
+      "reason": "Marks a try the app starts because the network is back, which the host allows once and not after a Stop. Sent only for a reply the host marked awaitsNetwork, so a host that does not know the field never receives it."
+    },
     "namzu/conversations/list": {
       "optional": ["limit", "moreRow"],
       "reason": "Older conversations are listed when asked for. A newer host answers up to limit rows and, with moreRow, adds a marker row when older ones exist; an older host ignores both and lists 100."
@@ -537,6 +546,10 @@
       {
         "name": "namzu/work/ended",
         "from": "cli WORK_ENDED_NOTIFICATION"
+      },
+      {
+        "name": "namzu/session/turn-notice",
+        "from": "cli TURN_NOTICE_NOTIFICATION"
       }
     ],
     "requestsFromHost": [
@@ -930,13 +943,16 @@
     "namzu/agents/list.live[]": ["threadName", "takesMessages", "branch"],
     "namzu/project/threads/list.threads[]": ["waitingOn"],
     "namzu/project/folders": ["whole"],
+    "namzu/sessions/retry-status": ["retry.awaitsNetwork"],
     "namzu/agents/read": ["copies"],
     "namzu/session/question": ["teammate"],
     "namzu/conversations/history.work": [
       "shortenings",
       "shortenings[].decisions",
       "decisions",
-      "tools[].asked"
+      "tools[].asked",
+      "turns[].refusals",
+      "turns[].failure.cutOff"
     ],
     "namzu/conversations/history": ["start"],
     "namzu/conversations/history.messages[]": [

@@ -33,7 +33,7 @@ export function CompactComposer({
 	const [pending, setPending] = useState(false)
 	const sending = useRef(false)
 	// What is written here lives only in this box, until the message is taken.
-	useUnsavedWork(pending || draft.trim() !== '')
+	useUnsavedWork(pending || draft.trim() !== '', 'A message being written to an agent')
 	const send = async () => {
 		const text = draft.trim()
 		if (!text || disabled || sending.current) return

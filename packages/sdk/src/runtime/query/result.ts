@@ -140,6 +140,7 @@ export class ResultAssembler {
 					...(err.retryAfterMs !== undefined ? { retryAfterMs: err.retryAfterMs } : {}),
 					...(err.detail !== undefined ? { detail: err.detail } : {}),
 					...(err.replayRisk !== undefined ? { replayRisk: err.replayRisk } : {}),
+					...(err.textShown ? { textShown: err.textShown } : {}),
 				}
 			: undefined
 		const explanation = explainError(err) ?? undefined

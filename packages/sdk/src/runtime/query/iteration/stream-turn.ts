@@ -1230,6 +1230,7 @@ export async function* streamProviderTurn(
 		if (isProviderRequestError(streamCause)) {
 			const replayRisk = hostedToolRan ? 'hosted_tool' : text.text ? 'shown_text' : undefined
 			if (replayRisk) streamCause.replayRisk = replayRisk
+			if (text.text) streamCause.textShown = true
 			throw streamCause
 		}
 

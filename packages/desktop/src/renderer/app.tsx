@@ -625,6 +625,15 @@ function conversationOfProject(
 	const known = rows.find((item) => item.id === conversationId)
 	return !known || known.projectId === projectId
 }
+/**
+ * The project Home stands on when none is chosen. Home reads its services, which starts its
+ * engine: a chat listed without one stays asleep while there is a folder to stand on instead.
+ */
+function homeProjectId(projects: readonly ProjectView[]): string {
+	const own = projects.filter((item) => !item.palId)
+	return (own.find((item) => !item.isChat) ?? own[0])?.id ?? ''
+}
+
 export function App({
 	group,
 	terminals: terminalGroup,
@@ -993,7 +1002,7 @@ export function App({
 		const tabbed = startAtHome
 			? undefined
 			: sidebarStart?.tabs.find((view) => view.id === group.activeTabId)?.projectId
-		return listed.find((item) => item.id === tabbed)?.id ?? listed[0]?.id ?? ''
+		return listed.find((item) => item.id === tabbed)?.id ?? homeProjectId(listed)
 	})
 	const [initialExpanded] = useState(() => {
 		const listed = new Set((sidebarStart?.projects ?? []).map((item) => item.id))
@@ -1078,8 +1087,8 @@ export function App({
 
 	useEffect(() => {
 		if (projectId) return
-		const first = projects.find((item) => !item.palId)
-		if (first) setProjectId(first.id)
+		const first = homeProjectId(projects)
+		if (first) setProjectId(first)
 	}, [projects, projectId])
 	const [, setOpenTabIds] = useState<string[]>([])
 	const [loading, setLoading] = useState(false)
@@ -4119,6 +4128,20 @@ export function App({
 			}
 			const id = event.kind === 'permission' ? event.request.sessionId : event.sessionId
 			if (removedConversations.current.has(id)) return
+			if (event.kind === 'conversation-released') {
+				// One in front here keeps its copy; any other is read again when it is shown.
+				if (
+					activeSession.current === id ||
+					context.current.group.activeTabId === id ||
+					openFlights.current.has(id)
+				)
+					return
+				loadedHistory.current.delete(id)
+				warmSessions.current.forget(id)
+				if (hydratedSession.current === id) hydratedSession.current = null
+				setThreads((all) => omitRecords(all, new Set([id])))
+				return
+			}
 			// Also for a conversation that is not on screen: its message may open a reply later.
 			settleSent(event)
 			// A server that came back, or another one missing, ends the outage that was dismissed.
@@ -5432,7 +5455,7 @@ export function App({
 				if (!current) return
 				setProjects(items)
 				setProjectsLoaded(true)
-				setProjectId((previous) => previous || items.find((item) => !item.palId)?.id || '')
+				setProjectId((previous) => previous || homeProjectId(items))
 			})
 			.catch((failure) => {
 				if (!current) return
@@ -8765,6 +8788,8 @@ export function App({
 			echo
 				? stoppedSends.current.has(echo.id)
 				: (stopCounts.current.get(owner) ?? 0) !== stopsBefore
+		/** What a message for a running reply took out of the box, to put back if it isn't taken. */
+		let left: { ranges?: ReturnType<typeof pasteRanges.current.get> } | undefined
 		sendingRef.current.add(owner)
 		setSending((all) => ({ ...all, [owner]: true }))
 		if (echo) {
@@ -8888,6 +8913,13 @@ export function App({
 				changeOutgoing((all) =>
 					all.map((item) => (item.id === echo.id ? { ...item, handedOver: true } : item)),
 				)
+			// It leaves the box at once: the write it waits for must not collect what is typed next.
+			if (!echo && draftsRef.current[target] === prompt) {
+				left = { ranges: pasteRanges.current.get(target) }
+				pasteRanges.current.delete(target)
+				draftsRef.current[target] = ''
+				setDrafts((all) => ({ ...all, [target]: '' }))
+			}
 			if (usingCurrent && currentSender) {
 				const result = await currentSender(target, prompt, sent)
 				if (result === 'queued') draftAdmissions.current.delete(target)
@@ -8897,7 +8929,9 @@ export function App({
 					...(echo ? { submissionId: echo.id } : {}),
 				})
 			submitted = true
-			if (!echo) pasteRanges.current.delete(owner)
+			if (!echo) {
+				if (!left) pasteRanges.current.delete(owner)
+			}
 			// The conversation's own copy takes the drawn one's place as it arrives; this covers an
 			// engine or a preview that answers without one.
 			else window.setTimeout(() => dropOutgoing(echo.id), 5_000)
@@ -8919,16 +8953,17 @@ export function App({
 				)
 					showError(failure, 'load the attached files')
 			})
-			if (
-				!echo &&
-				draftsRef.current[target] === prompt &&
-				!admission.restored &&
-				admission.editRevision === (draftEditRevisions.current.get(target) ?? 0)
-			) {
-				draftsRef.current[target] = ''
-				setDrafts((all) => ({ ...all, [target]: '' }))
-			}
 		} catch (failure) {
+			if (left && target) {
+				// Not taken: back into the box, ahead of anything typed since.
+				const box = target
+				const since = draftsRef.current[box] ?? ''
+				const back = !since || since === prompt ? prompt : `${prompt}\n\n${since}`
+				draftsRef.current[box] = back
+				setDrafts((all) => ({ ...all, [box]: back }))
+				if (left.ranges && back === prompt) pasteRanges.current.set(box, left.ranges)
+				void api.saveDraft(box, back).catch((error) => showError(error, 'save your draft'))
+			}
 			// A refusal before the conversation took the message: its words go back.
 			if (!echo) throw failure
 			if (arrived(echo, threadsRef.current[target])) {
@@ -9170,12 +9205,15 @@ export function App({
 	)
 	// A message promised for when the connection is back, still being handed over, or drawn and not yet
 	// kept by the app, is not anyone's but this window's. Emptying its box takes a promise back.
+	useUnsavedWork(editUnderWay, 'An edit of your last message')
 	useUnsavedWork(
-		editUnderWay ||
-			Object.values(sending).some(Boolean) ||
-			outgoing.length > 0 ||
-			(heldSend !== undefined &&
-				(Boolean(drafts[heldSend.owner]?.trim()) || attached.get(heldSend.owner).length > 0)),
+		Object.values(sending).some(Boolean) || outgoing.length > 0,
+		'A message that hasn’t been handed over yet',
+	)
+	useUnsavedWork(
+		heldSend !== undefined &&
+			(Boolean(drafts[heldSend.owner]?.trim()) || attached.get(heldSend.owner).length > 0),
+		'A message set to send after the reply, which won’t be sent by itself',
 	)
 	// A message held behind a reply outlives that reply only when it ends well: after a Stop or a
 	// failure nothing goes out by itself. Files still being read say nothing yet.
@@ -13376,6 +13414,7 @@ export function App({
 										<TurnRecovery
 											key={recoveryKey(sessionId, replyFailures)}
 											retry={thread.retry}
+											local={failedProvider?.via === 'local'}
 											retrySavedMessage={retrySavedMessage}
 											retryUnavailable={retryUnavailable}
 											model={retryModel}

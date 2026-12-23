@@ -326,6 +326,7 @@ import {
 	missingToolServers,
 	missingToolServersNote,
 } from './desktop-tool-servers.js'
+import { TURN_NOTICE_NOTIFICATION, turnNoticeOf } from './desktop-turn-notices.js'
 import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
 import {
 	type DesktopWorkflowRun,
@@ -1060,6 +1061,11 @@ export interface CliAcpRuntime {
 		/** Why an unchecked key learned nothing, when the provider's answer says. */
 		cause?: 'quota' | 'busy' | 'down' | 'no-answer'
 	}>
+	/**
+	 * Whether this turn still waits for the network, taking it off the list: a continuation the app
+	 * starts on its own happens at most once, and never after a Stop or anything else the person did.
+	 */
+	claimOutageRetry?(sessionId: string, turnId: string): boolean
 	/** The optional scope is a host-authenticated handoff, never a wire-supplied ownership claim. */
 	providerRetryStatus?(
 		sessionId: string,
@@ -1711,6 +1717,8 @@ export function createCliAcpRuntime(
 	const observeActivity = (sessionId: string, event: SessionEvent) => {
 		// Only the conversation's own steps: a delegated agent's say nothing of what this reply does.
 		if (event.lineage) return
+		const notice = turnNoticeOf(event)
+		if (notice) runtimeOptions.announce?.(TURN_NOTICE_NOTIFICATION, { sessionId, ...notice })
 		if (event.type === 'message_started') announceActivity(sessionId, 'model')
 		if (event.type === 'message_completed') announceActivity(sessionId, 'preparing')
 		// Two ends of a thought that no session update carries: a tool call has begun to be
@@ -4005,8 +4013,19 @@ export function createCliAcpRuntime(
 			if (set.size === 0) personWatchers.delete(sessionId)
 		}
 	}
+	// The replies an outage stopped for good, by conversation: the app is told, and tries them again
+	// when the network is back. Anything the person does in the conversation takes it off the list.
+	const awaitingNetwork = new Map<string, string>()
 	const personActed = (sessionId: string): void => {
+		awaitingNetwork.delete(sessionId)
 		for (const wake of [...(personWatchers.get(sessionId) ?? [])]) wake()
+	}
+	// A Stop takes it off as well, also one that lands after the pause was reported and while the
+	// request is still finishing, or after it has.
+	const onOutageOf = (sessionId: string, signal: AbortSignal) => (turnId: string) => {
+		if (runtimeOptions.projectContext?.().autoContinue === false) return
+		awaitingNetwork.set(sessionId, turnId)
+		signal.addEventListener('abort', () => awaitingNetwork.delete(sessionId), { once: true })
 	}
 	const gateway: AcpAgentGateway = {
 		...singleRun,
@@ -4016,6 +4035,7 @@ export function createCliAcpRuntime(
 			personModes.delete(request.sessionId)
 			return runWithAutoResume({
 				onPersonAction: watchPerson(request.sessionId),
+				onOutage: onOutageOf(request.sessionId, request.signal),
 				run: (onEvent) => prompts.run({ ...request, onEvent }),
 				resume: (target, onEvent) =>
 					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
@@ -4029,6 +4049,7 @@ export function createCliAcpRuntime(
 			personModes.delete(request.sessionId)
 			return runWithAutoResume({
 				onPersonAction: watchPerson(request.sessionId),
+				onOutage: onOutageOf(request.sessionId, request.signal),
 				run: async (onEvent) => {
 					// Tried again by the person: a changed setting or key is taken up first.
 					await takeChangedSettings(request.sessionId)
@@ -4802,6 +4823,8 @@ export function createCliAcpRuntime(
 			assertLiveOwner(sessionId, inbox, scope)
 			return inbox.accept(input)
 		},
+		claimOutageRetry: (sessionId, turnId) =>
+			awaitingNetwork.get(sessionId) === turnId && awaitingNetwork.delete(sessionId),
 		providerRetryStatus: async (sessionId, requestedCwd, authenticatedScope) => {
 			if (closed) throw new Error('The connection is closed.')
 			const root = authenticatedScope?.root ?? resolveNamzuHome()
@@ -4899,9 +4922,16 @@ export function createCliAcpRuntime(
 					)
 				// A turn already retried stopped again on the model it was retried on.
 				const lastRun = retriedOn.get(status.retry.turnId)
-				return lastRun && !status.retry.original
-					? { ...status, retry: { ...status.retry, original: lastRun } }
-					: status
+				return {
+					...status,
+					retry: {
+						...status.retry,
+						...(lastRun && !status.retry.original ? { original: lastRun } : {}),
+						...(awaitingNetwork.get(sessionId) === status.retry.turnId
+							? { awaitsNetwork: true as const }
+							: {}),
+					},
+				}
 			} finally {
 				reading.close()
 			}

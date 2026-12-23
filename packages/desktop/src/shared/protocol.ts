@@ -1235,6 +1235,8 @@ export interface DesktopTurnRetry {
 	checkpointId: string
 	/** The provider and model the turn stopped on; Try again runs on the model selected now. */
 	original?: { provider: string; model: string }
+	/** An outage stopped it: Namzu tries again by itself when the network is back. */
+	awaitsNetwork?: true
 }
 /**
  * A turn a tool paused because it needs the person (a sign-in, a check on a page, a second factor).
@@ -1416,6 +1418,14 @@ export type DesktopEvent = (
 	  }
 	/** The tool servers the conversation is working without, sent before each reply. */
 	| { kind: 'tool-servers'; sessionId: string; missing: string[] }
+	| {
+			kind: 'model-refusal'
+			sessionId: string
+			turnId?: string
+			/** Absent when the turn is asked again: the refusals of the attempt before are dropped. */
+			step?: import('./turn-notices.js').RefusalStep
+	  }
+	| { kind: 'saving'; sessionId: string; saving: import('./turn-notices.js').SavingState }
 	/** What the model saw after a computer action, small, with where a click landed. */
 	| { kind: 'computer-backend'; sessionId: string; backend: ComputerBackendView }
 	| { kind: 'computer-frame'; sessionId: string; frame: ComputerFrameView }
@@ -1433,6 +1443,8 @@ export type DesktopEvent = (
 	| { kind: 'permission-cleared'; sessionId: string; requestId?: string }
 	/** The prompt with this id failed before its turn started: the engine holds no record of it. */
 	| { kind: 'prompt-unsent'; sessionId: string; messageId: string }
+	/** An idle conversation's history was let go; a window drops its copy and reads it on open. */
+	| { kind: 'conversation-released'; sessionId: string }
 	/** Display-only retirement; admitted, queued and retry file bytes are unchanged. */
 	| {
 			kind: 'attachment-previews-evicted'

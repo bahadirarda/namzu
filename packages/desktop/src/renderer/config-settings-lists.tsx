@@ -915,7 +915,7 @@ export function ModelSetting({
 }) {
 	const saved = typeof value === 'string' ? value : ''
 	const [draft, setDraft] = useState<string>()
-	useUnsavedWork(draft !== undefined && draft.trim() !== saved)
+	useUnsavedWork(draft !== undefined && draft.trim() !== saved, 'An unsaved setting')
 	const commit = async () => {
 		if (draft === undefined || draft.trim() === saved) return setDraft(undefined)
 		const ok = await config.change(descriptor.path, draft.trim() === '' ? undefined : draft.trim())
@@ -979,7 +979,7 @@ export function RoutingEditor({
 	const [local, setLocal] = useState('')
 	const form = draft ?? saved
 	const dirty = draft !== undefined && JSON.stringify(draft) !== JSON.stringify(saved)
-	useUnsavedWork(dirty)
+	useUnsavedWork(dirty, 'An unsaved setting')
 	const edit = (patch: Partial<RoutingForm>) => setDraft({ ...form, ...patch })
 	const save = async () => {
 		const built = routingValue(form, value)
@@ -1090,7 +1090,7 @@ export function AutoModeEditor({
 }) {
 	const savedModel = autoModeModel(value)
 	const [model, setModel] = useState<string>()
-	useUnsavedWork(model !== undefined && model.trim() !== savedModel)
+	useUnsavedWork(model !== undefined && model.trim() !== savedModel, 'An unsaved setting')
 	const save = (next: Record<string, unknown> | undefined) =>
 		next === undefined ? config.change(descriptor.path) : config.change(descriptor.path, next)
 	const commitModel = async () => {

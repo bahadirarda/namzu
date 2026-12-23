@@ -13,6 +13,7 @@ import {
 import type { ChatMessage } from './protocol.js'
 import { type AskedQuestion, publicAsked, publicFacts } from './tool-facts.js'
 import { type TurnFailure, readTurnFailure } from './turn-failure.js'
+import { type RefusalStep, type TurnRefusal, foldRefusal, readRefusalStep } from './turn-notices.js'
 
 /** Public display metadata from the same owned, strict journal snapshot as its messages. */
 export interface HistoryMessageAnchor {
@@ -42,6 +43,8 @@ export interface HistoryTurn {
 	thought?: true
 	/** What the turn changed and what checked it, from the kernel's record of it. */
 	outcome?: TurnOutcomeSummary
+	/** Each time a model declined in this turn and what was done then, in order. */
+	refusals?: RefusalStep[]
 }
 export interface HistoryTool {
 	outputClipped?: true
@@ -571,6 +574,11 @@ export function restoreHistoryWork(
 							: saved.reason && reasons.has(saved.reason)
 								? saved.reason
 								: undefined
+		let refusal: TurnRefusal | undefined
+		for (const value of Array.isArray(saved.refusals) ? saved.refusals : []) {
+			const step = readRefusalStep(value)
+			if (step) refusal = foldRefusal(refusal, step)
+		}
 		const outcome = readOutcomeSummary(saved.outcome)
 		const error =
 			(saved.status === 'failed' || saved.status === 'paused') && typeof saved.error === 'string'
@@ -586,6 +594,7 @@ export function restoreHistoryWork(
 			...(error || saved.status === 'failed' ? { error: error || unfinishedReply } : {}),
 			...(failure ? { failure } : {}),
 			...(outcome ? { outcome } : {}),
+			...(refusal ? { refusal } : {}),
 			...(wakeTurns.has(turnId) ? { wake: true as const } : {}),
 			...(count(saved.durationMs) ? { recordedDurationMs: saved.durationMs } : {}),
 			...(journalTime(saved.startedAt) ? { startedTime: journalTime(saved.startedAt) } : {}),

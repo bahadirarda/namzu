@@ -294,7 +294,6 @@ export const RECORDING_WORDS = {
 	listeningMissing: 'Download listening in Settings to use your voice.',
 	warning:
 		"Don't type passwords or secrets, and don't show private conversations or sensitive information while recording.",
-	quitWarning: 'A screen recording is waiting. Quitting loses it.',
 } as const
 
 /** `Namzu records pictures ...` as the chooser says it, with the provider and model filled in. */

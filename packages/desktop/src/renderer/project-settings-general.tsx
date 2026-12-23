@@ -111,6 +111,7 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 	const shownBrief = brief ?? settings.brief ?? ''
 	useUnsavedWork(
 		name.trim() !== savedName || (brief !== undefined && brief !== (settings.brief ?? '')),
+		'An unsaved project name or description',
 	)
 	const saveName = async () => {
 		const next = name.trim()

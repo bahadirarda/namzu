@@ -95,6 +95,8 @@ export class ProviderRequestError extends Error {
 	public readonly transport?: TransportCause
 	/** Set by the runtime, which is what saw the attempt's output; see {@link ProviderErrorInfo.replayRisk}. */
 	public replayRisk?: ProviderErrorInfo['replayRisk']
+	/** Set by the runtime as well; see {@link ProviderErrorInfo.textShown}. */
+	public textShown?: ProviderErrorInfo['textShown']
 
 	constructor(init: ProviderRequestErrorInit) {
 		super(buildProviderErrorMessage(init))

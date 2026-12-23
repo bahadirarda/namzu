@@ -81,6 +81,7 @@ h3.context-card-title {
 }
 .pf-actions {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 6px;
 }
 .pf-search {

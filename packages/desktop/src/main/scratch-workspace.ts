@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
@@ -122,6 +122,25 @@ export async function createScratchWorkspace(
 	throw new Error('Namzu could not make a folder for this conversation. Try again.')
 }
 
+/**
+ * Makes a chat's own folder again after it went, so its conversation, which is kept elsewhere,
+ * opens. Only ever a folder this app names; anything already there is left as it is.
+ */
+export function remakeScratchWorkspace(path: string, userData: string, now = new Date()): void {
+	if (!isScratchPath(path, userData) || existsSync(path)) return
+	mkdirSync(path, { recursive: true, mode: 0o700 })
+	const marker: ScratchMarker = {
+		version: 1,
+		kind: 'namzu-desktop-scratch',
+		id: basename(path),
+		createdAt: now.toISOString(),
+	}
+	writeFileSync(join(path, SCRATCH_MARKER_FILE), `${JSON.stringify(marker)}\n`, {
+		flag: 'wx',
+		mode: 0o600,
+	})
+}
+
 /** Only a direct child of the scratch folder that carries a valid marker earns implicit trust. */
 export async function isScratchWorkspace(path: string, userData?: string): Promise<boolean> {
 	if (!userData) return false
@@ -133,6 +152,9 @@ export async function isScratchWorkspace(path: string, userData?: string): Promi
 	}
 }
 
+/** The scratch folder under each data folder's real path. */
+const resolvedRoots = new Map<string, string>()
+
 /**
  * Whether a saved path is shaped like one of this app's chat folders: a direct child of the
  * scratch folder under the app's data folder, named as `scratchFolderName` names them. It reads
@@ -142,11 +164,16 @@ export async function isScratchWorkspace(path: string, userData?: string): Promi
 export function isScratchPath(path: string, userData?: string): boolean {
 	if (!userData || !NAME.test(basename(path))) return false
 	const parent = dirname(path)
-	const roots = [join(userData, SCRATCH_DIRECTORY)]
-	try {
-		roots.push(join(realpathSync(userData), SCRATCH_DIRECTORY))
-	} catch {
-		// The data folder is not there yet: only its own spelling counts.
-	}
-	return roots.some((root) => samePath(parent, root))
+	let resolved = resolvedRoots.get(userData)
+	if (resolved === undefined)
+		try {
+			resolved = join(realpathSync(userData), SCRATCH_DIRECTORY)
+			// A start asks this once for every saved chat: the answer is read from disk once.
+			resolvedRoots.set(userData, resolved)
+		} catch {
+			// The data folder is not there yet: only its own spelling counts.
+		}
+	return [join(userData, SCRATCH_DIRECTORY), resolved].some(
+		(root) => root !== undefined && samePath(parent, root),
+	)
 }

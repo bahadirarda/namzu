@@ -168,6 +168,11 @@ export interface OpenSessionsOptions {
 	 * whole history just to open the store.
 	 */
 	readonly syncOnDemand?: boolean
+	/**
+	 * The installation index a caller already holds, for one read over many folders: it is then
+	 * caught up once instead of once a folder. The caller closes it.
+	 */
+	readonly index?: CliSessions['index']
 }
 
 /** Who created a conversation, as its `session_started.agent` records it. */
@@ -301,16 +306,18 @@ export async function openSessions(
 	options: OpenSessionsOptions = {},
 ): Promise<CliSessions> {
 	const scope = await openSessionScope(cwd, options)
-	const index = await openSessionIndex({
-		home: scope.root,
-		...(options.readOnly
-			? { backend: 'scan' as const }
-			: options.indexBackend
-				? { backend: options.indexBackend }
-				: {}),
-		...(options.syncInBackground ? { syncInBackground: true } : {}),
-		...(options.syncOnDemand !== false ? { syncOnDemand: true } : {}),
-	})
+	const index =
+		options.index ??
+		(await openSessionIndex({
+			home: scope.root,
+			...(options.readOnly
+				? { backend: 'scan' as const }
+				: options.indexBackend
+					? { backend: options.indexBackend }
+					: {}),
+			...(options.syncInBackground ? { syncInBackground: true } : {}),
+			...(options.syncOnDemand !== false ? { syncOnDemand: true } : {}),
+		}))
 	return {
 		...scope,
 		index,

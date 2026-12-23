@@ -13,7 +13,7 @@ import {
 	writeFile,
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type {
 	AcpRequestPermissionParams,
 	AcpSessionPromptResult,
@@ -384,6 +384,7 @@ import {
 	TOOL_SERVERS_NOTIFICATION,
 	readToolServersNotice,
 } from '../shared/tool-servers-protocol.js'
+import { readEngineTurnNotice } from '../shared/turn-notices.js'
 import { readUndoPreview, readUndoResult, readUndoStatus } from '../shared/undo-protocol.js'
 import type { UpdateBlocker } from '../shared/update-protocol.js'
 import { USAGE_NOTIFICATION, readUsageNotice } from '../shared/usage-protocol.js'
@@ -433,7 +434,9 @@ import {
 	type DesktopConversationSnapshot,
 	DesktopConversationStore,
 	type SavedArchivedDraft,
+	type SavedDesktopConversation,
 	type SavedLastModel,
+	type SavedStateProblem,
 } from './desktop-conversation-store.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { readDocumentAt, readProjectDocument } from './document-preview.js'
@@ -445,6 +448,7 @@ import { scrub } from './kernel/log.js'
 import { locateFile, stillReachable } from './live-files.js'
 import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { type MadeFile, madeSince, reportedCandidates, scanFolder } from './made-files.js'
+import { mainActivity } from './main-activity.js'
 import { ModelListStore, type StoredModelList, modelListKey } from './model-list-store.js'
 import { ModelMemoryStore } from './model-memory-store.js'
 import { isNormalChatWorkspace } from './normal-chat-workspace.js'
@@ -519,6 +523,7 @@ import { readUnreadFile, writeUnreadFile } from './unread-file.js'
 import { mcpServerActionName } from './user-mcp-servers.js'
 import { WaitingMessageStore } from './waiting-messages.js'
 import { isWorkflowRunId, workflowJobRows } from './workflow-rows.js'
+import { WriteQueue } from './write-queue.js'
 
 /** The engine's answer to a load of a conversation it already holds on this connection. */
 const ENGINE_ALREADY_OPEN = 'is already open or being loaded on this connection'
@@ -825,7 +830,18 @@ interface Replacing {
 }
 /** Sent messages whose files are kept, so that editing one can bring them back. */
 const KEPT_SENT_MESSAGES = 8
+/** Loaded histories kept for conversations nobody has on screen, and for how long one is kept. */
+const KEPT_LOADED_CONVERSATIONS = 10
+const IDLE_RELEASE_MS = 3 * 60 * 60 * 1000
 interface Conversation extends ConversationRecord {
+	/**
+	 * Words handed over whose write to the waiting list has not succeeded yet, and the files sent
+	 * with them. The drafts file keeps both until it has, or until they are back in the box.
+	 */
+	unkeptWords?: string
+	unkeptFiles?: readonly string[]
+	/** The network came back and this conversation has not asked for a reply since. */
+	networkReturned?: boolean
 	readonly turn: TurnLedger
 	readonly running: boolean
 	readonly admitting?: symbol
@@ -1128,6 +1144,14 @@ function validHandoff(value: unknown): value is DesktopTurnHandoff {
  * never ends a reply silently: "Stopped." is for a stop the person (or their message, or their voice)
  * made, so a stop nobody made is said to be a failure, with the saved conversation and a way forward.
  */
+/** Engines started side by side by a search when none can read another folder. */
+const SEARCH_ENGINES_AT_ONCE = 3
+const NOT_SENT_UNSAVED =
+	'Namzu couldn’t save your message to disk, so it wasn’t sent. Check that the disk has free space, then send it again.'
+const NOT_QUEUED_UNSAVED =
+	'Namzu couldn’t save your message to disk, so it wasn’t queued. It’s still in the box; check that the disk has free space.'
+const WAITING_LIST_READ_ONLY =
+	'Namzu can’t change the file that holds waiting messages (a newer Namzu wrote it, or it is damaged and couldn’t be copied), so your message wasn’t queued. It’s still in the box: send it when this reply ends.'
 const STOPPED_BY_ITSELF_TEXT =
 	'Namzu stopped this reply by itself; nothing you did caused it. Your conversation is saved. Try sending it again.'
 
@@ -1411,6 +1435,8 @@ export class Operator {
 	/** Conversations closing a paused turn: the one admission that may put its message back. */
 	private readonly continuing = new Set<string>()
 	private readonly backgroundWork: BackgroundWorkStatusTracker
+	/** Both files of saved state are written through this, so they land in the order asked. */
+	private readonly writes = new WriteQueue()
 	private readonly desktopStore?: DesktopConversationStore
 	private readonly waitingMessages?: WaitingMessageStore
 	private waitingWriteFailed = false
@@ -1455,6 +1481,8 @@ export class Operator {
 			terminalsInUse?: (projectId?: string) => boolean
 			/** The number of threads at work in some project changed. */
 			threadWorkChanged?: () => void
+			/** A chat was saved for the first time, or one is no longer saved: the project list changed. */
+			savedChatsChanged?: () => void
 			/** Scheduled runs at work now; they run in their own processes, so no conversation has them. */
 			scheduledRunsWorking?: () => number
 			/** Where the lines about threads are kept; absent, they last as long as the app. */
@@ -1505,6 +1533,8 @@ export class Operator {
 			}
 			/** The conversations some open window is showing right now. */
 			viewedConversations?: () => ReadonlySet<string>
+			/** The conversations some window has in front, hidden and minimized windows included. */
+			conversationsOpen?: () => ReadonlySet<string>
 			openConversationTabs?: () => ReadonlySet<string>
 			/** The conversations that need the person changed; called with every one that does. */
 			attentionChanged?: (
@@ -1578,23 +1608,28 @@ export class Operator {
 			this.modelLists = new ModelListStore(registryDirectory, {
 				onError: (error) => diagnostics?.record('ipc_failed', { operation: 'models', error }),
 			})
-			this.desktopStore = new DesktopConversationStore(registryDirectory)
-			this.waitingMessages = new WaitingMessageStore(registryDirectory, (error) => {
-				this.diagnostics?.record('ipc_failed', { operation: 'saveDraft', error })
-				if (this.waitingWriteFailed) return
-				this.waitingWriteFailed = true
-				// Said after start-up too: the window may not be listening yet.
-				setTimeout(() => {
-					if (!this.closing)
-						this.emit({
-							kind: 'home-notice',
-							text: 'Namzu couldn’t save your waiting messages. They stay here until you quit; check that the disk has free space.',
-						})
-				}, 0).unref?.()
-			})
+			this.desktopStore = new DesktopConversationStore(registryDirectory, this.writes)
+			this.waitingMessages = new WaitingMessageStore(
+				registryDirectory,
+				(error) => {
+					this.diagnostics?.record('ipc_failed', { operation: 'saveDraft', error })
+					if (this.waitingWriteFailed) return
+					this.waitingWriteFailed = true
+					// Said after start-up too: the window may not be listening yet.
+					setTimeout(() => {
+						if (!this.closing)
+							this.emit({
+								kind: 'home-notice',
+								text: 'Namzu couldn’t save your waiting messages. They stay here until you quit; check that the disk has free space.',
+							})
+					}, 0).unref?.()
+				},
+				this.writes,
+			)
 			this.unreadConversations = new ConversationUnread(readUnreadFile(registryDirectory))
 			try {
 				this.savedDesktop = this.desktopStore.read()
+				this.draftsOnDisk = this.savedDesktop
 				for (const [id, title] of Object.entries(this.savedDesktop?.conversationTitles ?? {}))
 					this.conversationTitles.set(id, title)
 				for (const item of this.savedDesktop?.archivedDrafts ?? [])
@@ -1635,14 +1670,88 @@ export class Operator {
 		if ((this.options.scheduledRunsWorking?.() ?? 0) > 0) found.add('scheduled-run-working')
 		return [...found]
 	}
+	/** What this start could not read back from the saved drafts file, if anything. */
+	get savedStateProblem(): SavedStateProblem | undefined {
+		return this.desktopStore?.problem
+	}
+	/** The drafts file does not take what is saved now: a newer Namzu's, unopened, or a full disk. */
+	private get draftsNotSaved(): boolean {
+		return this.desktopStore?.readOnly === true || this.draftWriteFailed
+	}
+	/** While it does not, the message boxes holding words or files that are not on disk. */
+	private unsavedBoxes(): number {
+		if (!this.draftsNotSaved) return 0
+		const disk = this.draftsOnDisk
+		// An archived conversation keeps its words under the same id.
+		const kept = new Map([
+			...(disk?.archivedDrafts ?? []).map((item) => [item.sessionId, item.draft] as const),
+			...(disk?.conversations ?? []).map((item) => [item.view.id, item.draft] as const),
+			...(disk?.projectDrafts ?? []).map((item) => [item.ownerId, item.draft] as const),
+		])
+		const now = new Map([
+			...[...this.archivedDrafts].map(([id, item]) => [id, item.draft] as const),
+			...[...this.conversations.values()]
+				.filter((item) => !item.computerSession)
+				.map((item) => [item.view.id, item.draft] as const),
+			...[...this.projectDrafts].map(([ownerId, item]) => [ownerId, item.draft] as const),
+		])
+		return [...now].filter(([id, draft]) => draft.trim() && draft !== kept.get(id)).length
+	}
+	/** Whether this file of a message box is in the drafts file on disk. */
+	private draftFileOnDisk(item: OwnedAttachment): boolean {
+		if (!keptInDrafts(item)) return false
+		if (!this.draftsNotSaved) return true
+		return this.draftsOnDisk?.attachments.some((file) => file.view.id === item.view.id) === true
+	}
+	/**
+	 * A message waits in a conversation the drafts file does not name, and takes no new name: it
+	 * may be on disk, and nothing would find it.
+	 */
+	private get waitingWithoutOwner(): boolean {
+		if (!this.draftsNotSaved) return false
+		const named = new Set(this.draftsOnDisk?.conversations.map((item) => item.view.id))
+		return [...this.conversations.values()].some(
+			(item) =>
+				!item.computerSession &&
+				!named.has(item.view.id) &&
+				(item.queue.length > 0 || item.turn.liveInputs.size > 0),
+		)
+	}
 	/** A waiting message, or a file in a message box, is not whole on disk: a restart would lose it. */
 	get waitingOnlyInMemory(): boolean {
 		return (
+			this.unsavedBoxes() > 0 ||
+			this.waitingWithoutOwner ||
 			(this.waitingMessages?.holdsOnlyInMemory ?? false) ||
 			[...this.attachmentFiles.values()].some(
-				(item) => item.draft && !this.isComputerSession(item.ownerId) && !keptInDrafts(item),
+				(item) =>
+					item.draft && !this.isComputerSession(item.ownerId) && !this.draftFileOnDisk(item),
 			)
 		)
+	}
+	/** What a quit would lose of attached files and waiting messages: files by name. */
+	lostByQuitting(): {
+		files: string[]
+		drafts: number
+		waitingUnsaved: boolean
+		waitingWithoutFiles: boolean
+	} {
+		const boxes = [...this.attachmentFiles.values()]
+			.filter(
+				(item) =>
+					item.draft &&
+					!this.isComputerSession(item.ownerId) &&
+					!this.draftFileOnDisk(item) &&
+					!this.waitingMessages?.keepsDraft(item.view.id),
+			)
+			.map((item) => item.view.name)
+		const waiting = this.waitingMessages?.unkeptFiles ?? []
+		return {
+			files: [...boxes, ...waiting],
+			drafts: this.unsavedBoxes(),
+			waitingWithoutFiles: waiting.length > 0,
+			waitingUnsaved: (this.waitingMessages?.unsaved ?? false) || this.waitingWithoutOwner,
+		}
 	}
 	/** Whether a conversation on this engine has a reply running, queued, or a permission waiting. */
 	engineBusy(engine: 'codex-cli' | 'claude-code'): boolean {
@@ -1661,7 +1770,9 @@ export class Operator {
 	async releaseEngine(engine: 'codex-cli' | 'claude-code'): Promise<void> {
 		await Promise.all(
 			[...this.projects.values()].map(async (project) => {
+				// A sleeping engine holds no program of its own, and must not be woken to say so.
 				if (project.view.status !== 'ready' || project.view.palId) return
+				if (project.client.isSleeping?.()) return
 				try {
 					await project.client.request('namzu/harnesses/release', { engine })
 				} catch (error) {
@@ -1766,36 +1877,48 @@ export class Operator {
 	/** The write typed words are waiting for, and when it can wait no longer. */
 	private draftWrite: { timer: ReturnType<typeof setTimeout>; due: number } | undefined
 	private draftWriteFailed = false
-	/** Writes the drafts file once typing pauses, instead of blocking on the disk for every key. */
+	/** The drafts file as it was last read or written. */
+	private draftsOnDisk?: DesktopConversationSnapshot
+	/** Writes the drafts file once typing pauses, instead of writing it for every key. */
 	private persistDraftSoon(): void {
 		if (!this.desktopStore) return
 		const due = this.draftWrite?.due ?? Date.now() + DRAFT_WRITE_MAX_MS
 		if (this.draftWrite) clearTimeout(this.draftWrite.timer)
 		const timer = setTimeout(
-			() => this.flushDrafts(),
+			() => this.persistDesktop(true),
 			Math.max(0, Math.min(DRAFT_WRITE_PAUSE_MS, due - Date.now())),
 		)
 		timer.unref?.()
 		this.draftWrite = { timer, due }
 	}
-	/** Writes any draft still waiting. A failure is said, once until a write succeeds again. */
+	/** Writes everything still waiting before it returns: for a quit and the end of a session. */
 	flushDrafts(): void {
-		if (!this.draftWrite) return
-		clearTimeout(this.draftWrite.timer)
-		this.draftWrite = undefined
-		try {
-			this.persistDesktop()
-		} catch {
-			if (this.draftWriteFailed) return
-			this.draftWriteFailed = true
-			this.emit({
-				kind: 'home-notice',
-				text: 'Namzu couldn’t save your draft. Your words are still in the box; check that the disk has free space.',
-			})
+		if (this.draftWrite) {
+			clearTimeout(this.draftWrite.timer)
+			this.draftWrite = undefined
+			try {
+				this.persistDesktop(false, true)
+			} catch {
+				this.saveFailed()
+			}
 		}
+		this.writes.flush()
 	}
-	/** Private desktop metadata restores view/draft identities; submitted prompts are never replayed. */
-	private persistDesktop(reportOnly = false): void {
+	/** A failed save is said, once until a write succeeds again. */
+	private saveFailed(): void {
+		if (this.draftWriteFailed || this.closing) return
+		this.draftWriteFailed = true
+		this.emit({
+			kind: 'home-notice',
+			text: 'Namzu couldn’t save your draft. Your words are still in the box; check that the disk has free space.',
+		})
+	}
+	/**
+	 * Private desktop metadata restores view/draft identities; submitted prompts are never replayed.
+	 * The file is written off the main thread; `now` writes it before returning, for a change that is
+	 * taken back when it cannot be saved, and for the way out.
+	 */
+	private persistDesktop(reportOnly = false, now = false): Promise<void> | undefined {
 		if (!this.desktopStore) return
 		const projects = new Map((this.savedDesktop?.projects ?? []).map((item) => [item.id, item]))
 		for (const { view } of this.projects.values())
@@ -1803,8 +1926,16 @@ export class Operator {
 		const conversations = new Map(
 			(this.savedDesktop?.conversations ?? []).map((item) => [item.view.id, item]),
 		)
+		// Files of a message no other file keeps yet. Not beside new ones in the same box, which
+		// together could be more than one message may carry.
+		const held = new Set<string>()
+		const boxes = new Set(
+			[...this.attachmentFiles.values()].filter((item) => item.draft).map((item) => item.ownerId),
+		)
 		for (const item of this.conversations.values()) {
 			if (item.computerSession) continue
+			if (item.unkeptWords !== undefined && !boxes.has(item.view.id))
+				for (const id of item.unkeptFiles ?? []) held.add(id)
 			// Thread lines and `scheduled` are shown, never saved here: an older Namzu refuses a saved
 			// file with a field it does not know.
 			const { threadNews: _shown, scheduled: _scheduled, ...stored } = item.view
@@ -1815,19 +1946,19 @@ export class Operator {
 					!!item.needsHistory ||
 					(item.hasPrompted &&
 						// Saved while the first message is still on its way: there is no journal yet.
-						!(item.starting?.first && !item.starting.sent) &&
+						!(item.starting?.first && !item.starting.sent && !item.starting.handing) &&
 						(!item.view.palId ||
 							item.projection.messages.some(
 								(message) => message.role === 'user' && !message.unsent,
 							))),
-				draft: item.draft,
+				draft: item.draft || item.unkeptWords || '',
 				...(item.draftSettings ? { draftSettings: structuredClone(item.draftSettings) } : {}),
 				...(item.providerSelection ? { providerSelection: { ...item.providerSelection } } : {}),
 			})
 		}
 		const snapshot: DesktopConversationSnapshot = {
 			version: 1,
-			projects: [...projects.values()],
+			projects: this.keptProjects(projects.values(), conversations.values()),
 			conversations: [...conversations.values()],
 			archivedDrafts: [...this.archivedDrafts.values()],
 			conversationTitles: Object.fromEntries(this.conversationTitles),
@@ -1843,24 +1974,133 @@ export class Operator {
 				? { collapsedSections: collapsedSectionsFrom([...this.collapsedSections]) }
 				: {}),
 			attachments: [...this.attachmentFiles.values()]
-				.filter((item) => item.draft && !this.isComputerSession(item.ownerId) && keptInDrafts(item))
+				.filter(
+					(item) =>
+						(item.draft || held.has(item.view.id)) &&
+						!this.isComputerSession(item.ownerId) &&
+						keptInDrafts(item),
+				)
 				.map((item) => ({ ...item, draft: true as const })),
 		}
 		this.waitingMessages?.keepDraftPastes(
 			[...this.attachmentFiles.values()].filter((item) => !this.isComputerSession(item.ownerId)),
 		)
+		const failed = (error: unknown) =>
+			this.diagnostics?.record('ipc_failed', { operation: 'saveDraft', error })
+		const store = this.desktopStore
+		const written = () => {
+			this.draftWriteFailed = false
+			if (!store.readOnly) this.draftsOnDisk = snapshot
+		}
 		try {
-			this.desktopStore.write(snapshot)
+			let done: Promise<void> | undefined
+			if (now) {
+				store.write(snapshot)
+				written()
+			} else
+				done = store.writeSoon(snapshot).then(written, (error: unknown) => {
+					failed(error)
+					this.saveFailed()
+				})
 			this.savedDesktop = snapshot
-			// Every draft is in what was just written.
+			this.noteSavedChats(snapshot)
+			// Every draft is in what is being written.
 			clearTimeout(this.draftWrite?.timer)
 			this.draftWrite = undefined
-			this.draftWriteFailed = false
+			return done
 		} catch (error) {
-			this.diagnostics?.record('ipc_failed', { operation: 'saveDraft', error })
+			failed(error)
 			if (reportOnly) return
 			throw new Error('Namzu could not save desktop drafts. Check diagnostic storage and retry.')
 		}
+	}
+	/**
+	 * The projects worth saving. A chat's own folder is one only while something belongs to it: a
+	 * chat, words or files waiting in it, or a terminal. Kept beyond that, every "New chat" ever
+	 * opened would stay in the list.
+	 */
+	private keptProjects(
+		projects: Iterable<{ id: string; path: string }>,
+		conversations: Iterable<SavedDesktopConversation>,
+	): { id: string; path: string }[] {
+		const owners = new Set<string>()
+		for (const item of conversations) owners.add(item.view.projectId)
+		for (const item of this.archivedDrafts.values()) owners.add(item.projectId)
+		for (const ownerId of [
+			...this.projectDrafts.keys(),
+			...[...this.attachmentFiles.values()].map((file) => file.ownerId),
+		]) {
+			const owner = ownerId.startsWith('project:') ? projectDraftOwner(ownerId) : null
+			if (owner) owners.add(owner.projectId)
+		}
+		return [...projects].filter(
+			(project) =>
+				owners.has(project.id) ||
+				!isScratchPath(project.path, this.registryDirectory) ||
+				this.options.terminalsOpen?.(project.id),
+		)
+	}
+	private savedChatKey = ''
+	/** Tells the app when a chat was saved for the first time, or the last trace of one went. */
+	private noteSavedChats(snapshot: DesktopConversationSnapshot): void {
+		const owners = new Set(snapshot.conversations.map((item) => item.view.projectId))
+		const key = snapshot.projects
+			.filter((item) => owners.has(item.id) && isScratchPath(item.path, this.registryDirectory))
+			.map((item) => item.id)
+			.join()
+		if (key === this.savedChatKey) return
+		this.savedChatKey = key
+		this.options.savedChatsChanged?.()
+	}
+	/**
+	 * The folders of the chats this app holds something of, whatever `projects.json` says. A chat
+	 * the person removed has nothing here any more. `own` is true for a chat that has a folder of
+	 * its own, which needs no engine until somebody looks at it.
+	 */
+	savedChatFolders(): { path: string; own: boolean }[] {
+		const saved = this.savedDesktop
+		if (!saved || !this.registryDirectory) return []
+		const byProject = new Map<string, SavedDesktopConversation[]>()
+		for (const item of saved.conversations)
+			if (!item.view.palId)
+				byProject.set(item.view.projectId, [...(byProject.get(item.view.projectId) ?? []), item])
+		return saved.projects.flatMap((project) => {
+			const chats = byProject.get(project.id)
+			if (!chats) return []
+			const own = isScratchPath(project.path, this.registryDirectory)
+			// Besides a chat's own folder, only the one folder older chats shared, not any of that name.
+			if (!own && resolve(project.path) !== join(this.registryDirectory as string, 'chats'))
+				return []
+			return [{ path: project.path, own }]
+		})
+	}
+	/** Lists a saved chat without starting its engine; the first thing that needs the engine does. */
+	async restoreChat(path: string): Promise<void> {
+		await this.openProjectDirectory(path, false, undefined, true)
+	}
+	/** The listed chats among these project or conversation ids whose engine never started. */
+	dormantAmong(ids: readonly unknown[]): string[] {
+		const found = new Set<string>()
+		for (const id of ids) {
+			if (typeof id !== 'string') continue
+			const projectId = this.conversations.get(id)?.view.projectId ?? id
+			if (this.projects.get(projectId)?.client.isDormant?.()) found.add(projectId)
+		}
+		return [...found]
+	}
+	/**
+	 * Starts the engines of these listed chats. What it can do is unknown before that, so this comes
+	 * before anything that asks. A failure is reported by the connection itself.
+	 */
+	async awaken(projectIds: readonly string[]): Promise<void> {
+		await Promise.all(
+			projectIds.map((id) =>
+				this.projects
+					.get(id)
+					?.client.ready()
+					.catch(() => undefined),
+			),
+		)
 	}
 	restoredProjectPaths(
 		tabIds: readonly string[],
@@ -2405,6 +2645,7 @@ export class Operator {
 	reconcileViewedConversations(): void {
 		const viewed = this.options.viewedConversations?.()
 		if (viewed && this.unreadConversations.reconcile(viewed).length > 0) this.unreadChanged()
+		this.releaseIdleHistory()
 	}
 	private unreadChanged(): void {
 		if (this.registryDirectory) {
@@ -4257,6 +4498,8 @@ export class Operator {
 			...(kept.length
 				? { projection: { ...record.projection, ...this.queueView(ledger.queue) } }
 				: {}),
+			// A kill between the two files can leave a message in both: the waiting list has it.
+			...(kept.some((message) => message.prompt === record.draft) ? { draft: '' } : {}),
 			turn: ledger,
 			get running() {
 				return ledger.running
@@ -4272,15 +4515,18 @@ export class Operator {
 			},
 		}
 	}
-	/** Puts what has not reached the engine on disk, so a quit or a crash loses none of it. */
-	private keepWaiting(session: Conversation): boolean {
-		if (!this.waitingMessages || session.computerSession) return true
-		const { starting, turn } = session
-		return this.waitingMessages.keep(session.view.id, [
+	/**
+	 * Puts what has not reached the engine on disk, so a quit or a crash loses none of it. The answer
+	 * says whether it got there.
+	 */
+	private keepWaiting(session: Conversation): Promise<boolean> {
+		if (!this.waitingMessages || session.computerSession) return Promise.resolve(true)
+		const { starting, turn, unkeptWords } = session
+		const written = this.waitingMessages.keep(session.view.id, [
 			// Once asked of the engine it may already be there, so after a quit it is never sent again
 			// by itself.
 			...(starting && !turn.queue.some((row) => row.id === starting.id)
-				? [starting.sent ? { ...starting, uncertainLiveInput: true } : starting]
+				? [starting.sent || starting.handing ? { ...starting, uncertainLiveInput: true } : starting]
 				: []),
 			...turn.queue,
 			// Sent into the reply and not read yet: after a quit nobody can say whether it arrived.
@@ -4298,6 +4544,34 @@ export class Operator {
 					uncertainLiveInput: true,
 				})),
 		])
+		void written.then((saved) => {
+			// Only a write asked for since the words were held has them.
+			if (!saved || unkeptWords === undefined || session.unkeptWords !== unkeptWords) return
+			this.released(session)
+			if (!this.closing) this.persistDesktop(true)
+		})
+		return written
+	}
+	/**
+	 * Puts a message the person just handed over on disk, and says whether its words may leave the
+	 * box for good. Until then the drafts file keeps them and its files, so a failure or a kill
+	 * loses neither.
+	 */
+	private async keepAdmitted(
+		session: Conversation,
+		words: string,
+		files: readonly OwnedAttachment[] = [],
+	): Promise<boolean> {
+		session.unkeptWords = words
+		session.unkeptFiles = files.map((file) => file.view.id)
+		// A list this build may never write cannot be waited for. What goes to the engine now is
+		// the engine's to keep; nothing is queued behind such a list.
+		return (await this.keepWaiting(session)) || this.waitingMessages?.readOnly === true
+	}
+	/** The words are somewhere else now: in the waiting list, with the engine or back in the box. */
+	private released(session: Conversation): void {
+		session.unkeptWords = undefined
+		session.unkeptFiles = undefined
 	}
 	/** The message a reply is being started for is in the engine's hands, or back with the person. */
 	private started(session: Conversation, item: PendingMessage): void {
@@ -4394,6 +4668,9 @@ export class Operator {
 					this.beginMadeScan(session)
 				}
 				if (wasRunning && !session.projection.running) {
+					this.usedAt.set(session, Date.now())
+					// After this event is out: letting a history go says so to the window.
+					queueMicrotask(() => this.releaseIdleHistory())
 					this.noticeTurnEnded(session)
 					this.endMadeScan(session)
 					this.suggestNextPrompt(session)
@@ -4713,6 +4990,7 @@ export class Operator {
 		let target = [...this.projects.values()]
 			.map(({ view }) => view)
 			.find((view) => !view.palId && normalizeFolder(view.path) === same)
+		if (target) await this.awaken(this.dormantAmong([target.id]))
 		if (!target) {
 			if (!this.registryDirectory || !isScratchPath(path, this.registryDirectory)) {
 				const there = await stat(path).then(
@@ -4893,6 +5171,7 @@ export class Operator {
 		path: string,
 		ownedPalWorkspace = false,
 		created?: CreatedProjectStart,
+		dormant = false,
 	): Promise<ProjectView> {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		const canonical = await this.reachableFolder(() => realpath(path))
@@ -4931,7 +5210,12 @@ export class Operator {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		const pending = this.projectStarting.get(cwd)
 		if (pending) return pending
-		const operation = this.connectProject(cwd, ownedPalWorkspace ? canonical : undefined, created)
+		const operation = this.connectProject(
+			cwd,
+			ownedPalWorkspace ? canonical : undefined,
+			created,
+			dormant,
+		)
 		this.projectStarting.set(cwd, operation)
 		try {
 			return await operation
@@ -4943,6 +5227,7 @@ export class Operator {
 		cwd: string,
 		ownedPalCanonical?: string,
 		created?: CreatedProjectStart,
+		dormant = false,
 	): Promise<ProjectView> {
 		const existing = [...this.projects.values()].find(
 			({ view }) =>
@@ -5007,7 +5292,7 @@ export class Operator {
 				return false
 			}
 		})
-		this.options.environment?.engineStarted(view.id)
+		if (!dormant) this.options.environment?.engineStarted(view.id)
 		const client = new RuntimeClient(
 			cwd,
 			folders.length > 0
@@ -5021,8 +5306,25 @@ export class Operator {
 		this.ownedClients.add(client)
 		const project = { view, client }
 		// A woken engine starts empty: what the engine keeps in memory for this project is told again.
+		let unread = dormant
 		client.onWake?.(async () => {
 			if (this.closing || this.projects.get(view.id) !== project) return
+			if (unread) {
+				// The first start of a chat listed without one: everything a connection reads is read now.
+				this.options.environment?.engineStarted(view.id)
+				await this.readProjectStatus(project)
+				unread = false
+				this.emit({ kind: 'connection', project: { ...view } })
+				// The rows drawn so far are what was saved: the engine's own names replace a placeholder.
+				// Not waited for: what woke the engine goes first.
+				void this.listConversations(view.id)
+					.then((rows) => {
+						for (const row of rows)
+							this.emit({ kind: 'conversation-updated', sessionId: row.id, view: row })
+					})
+					.catch(() => undefined)
+				return
+			}
 			if (view.trusted && !view.palId) {
 				await this.sendProjectFolders(client, cwd).catch(() => undefined)
 				await this.sendProjectContext(client, view.id).catch(() => undefined)
@@ -5125,51 +5427,26 @@ export class Operator {
 			this.emit({ kind: 'connection', project: { ...view } })
 			created.registered(view)
 		}
+		if (dormant) {
+			client.startAsleep()
+			// Listed from what was saved: a chat's own folder is trusted by the mark this app put in it.
+			view.trusted = true
+			view.status = 'ready'
+			Object.assign(project, {
+				conversationCatalogue: new Map(
+					(this.savedDesktop?.conversations ?? []).flatMap((item) =>
+						item.view.projectId === view.id ? [[item.view.id, { ...item.view }] as const] : [],
+					),
+				),
+			})
+			this.emit({ kind: 'connection', project: { ...view } })
+			return { ...view }
+		}
 		try {
 			if (created) await created.before.catch(() => undefined)
 			await client.start()
 			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
-			const status = (await client.request('namzu/project/status')) as {
-				trusted: boolean
-				pal?: PalView
-			}
-			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
-			view.trusted = status.trusted === true
-			// A folder Namzu just renamed was trusted under its old name, and one Namzu just made was
-			// created by the person's own click: either way the creation is the consent, and asking now,
-			// before the first event, keeps the window from reading it twice.
-			if (!view.trusted && !status.pal && (created || this.trustOnConnect.has(cwd))) {
-				await client.request('namzu/project/trust', {
-					cwd,
-					confirmed: true,
-					...(created?.approve ? { approve: created.approve } : {}),
-				})
-				view.trusted = true
-				await this.recordTrustedSettings(cwd)
-				if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
-			}
-			if (view.trusted && !status.pal) {
-				// The host says trusted, but the folder's automatic settings may have changed since
-				// this app trusted it: until the person confirms again it behaves as untrusted.
-				const changed = await this.settingsChangedSinceTrust(cwd)
-				if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
-				if (changed.length > 0) {
-					view.trusted = false
-					view.settingsChanged = changed
-				}
-			}
-			if (view.trusted && !status.pal) {
-				await this.sendProjectFolders(client, cwd).catch(() => undefined)
-				await this.sendProjectContext(client, view.id).catch(() => undefined)
-			}
-			if (status.pal) {
-				view.palId = status.pal.id
-				view.name = status.pal.name
-				this.palRecords.set(status.pal.id, status.pal)
-			}
-			// The review modes the engine lets this project use: the composer offers no others.
-			const permissionModes = client.promptPermissionModes?.()
-			if (permissionModes) view.permissionModes = [...permissionModes]
+			await this.readProjectStatus(project, created)
 			view.status = 'ready'
 		} catch (error) {
 			view.status = 'error'
@@ -5186,6 +5463,52 @@ export class Operator {
 		}
 		this.persistDesktop()
 		return { ...view }
+	}
+	/** What a started engine says of its project: trust, Pal and the review modes it offers. */
+	private async readProjectStatus(project: Project, created?: CreatedProjectStart): Promise<void> {
+		const { view, client } = project
+		const cwd = view.path
+		const status = (await client.request('namzu/project/status')) as {
+			trusted: boolean
+			pal?: PalView
+		}
+		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
+		view.trusted = status.trusted === true
+		// A folder Namzu just renamed was trusted under its old name, and one Namzu just made was
+		// created by the person's own click: either way the creation is the consent, and asking now,
+		// before the first event, keeps the window from reading it twice.
+		if (!view.trusted && !status.pal && (created || this.trustOnConnect.has(cwd))) {
+			await client.request('namzu/project/trust', {
+				cwd,
+				confirmed: true,
+				...(created?.approve ? { approve: created.approve } : {}),
+			})
+			view.trusted = true
+			await this.recordTrustedSettings(cwd)
+			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
+		}
+		if (view.trusted && !status.pal) {
+			// The host says trusted, but the folder's automatic settings may have changed since
+			// this app trusted it: until the person confirms again it behaves as untrusted.
+			const changed = await this.settingsChangedSinceTrust(cwd)
+			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
+			if (changed.length > 0) {
+				view.trusted = false
+				view.settingsChanged = changed
+			}
+		}
+		if (view.trusted && !status.pal) {
+			await this.sendProjectFolders(client, cwd).catch(() => undefined)
+			await this.sendProjectContext(client, view.id).catch(() => undefined)
+		}
+		if (status.pal) {
+			view.palId = status.pal.id
+			view.name = status.pal.name
+			this.palRecords.set(status.pal.id, status.pal)
+		}
+		// The review modes the engine lets this project use: the composer offers no others.
+		const permissionModes = client.promptPermissionModes?.()
+		if (permissionModes) view.permissionModes = [...permissionModes]
 	}
 	private project(id: unknown): Project {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
@@ -5691,10 +6014,21 @@ export class Operator {
 				views.unshift({ ...session.view })
 		}
 		project.conversationCatalogue = new Map(views.map((view) => [view.id, { ...view }]))
+		let renamed = false
 		for (const view of views) {
 			const session = this.conversations.get(view.id)
-			if (session && view.harness && view.harness !== 'namzu') session.view.title = view.title
+			if (!session) continue
+			if (view.harness && view.harness !== 'namzu') session.view.title = view.title
+			// The name and date a chat is listed by are saved with it, so it can be listed next time
+			// without its engine.
+			const title = session.view.title === 'New conversation' && view.title !== session.view.title
+			if (title) session.view.title = view.title
+			if (title || session.view.updatedAt !== view.updatedAt) {
+				session.view.updatedAt = view.updatedAt
+				renamed = true
+			}
 		}
+		if (renamed) this.persistDesktopSoon()
 		return views.map((view) => this.displayConversation(view))
 	}
 	/**
@@ -6196,7 +6530,7 @@ export class Operator {
 						names.set(newPath, trimmed)
 						folders.moved(oldPath, newPath)
 						folders.saveList()
-						this.persistDesktop(false)
+						this.persistDesktop(false, true)
 					} catch (error) {
 						restorePaths()
 						throw error
@@ -7027,6 +7361,23 @@ export class Operator {
 				otherEngine: Boolean(session.view.harness && session.view.harness !== 'namzu'),
 			})
 		}
+		// A saved chat whose folder could not be restored cannot be read: it is named as left out
+		// instead of being missing without a word.
+		for (const { view, runtimeSessionId } of this.savedDesktop?.conversations ?? []) {
+			if (view.palId || this.conversations.has(view.id) || this.removedConversations.has(view.id))
+				continue
+			if (this.projects.has(view.projectId)) continue
+			const updatedAt = Date.parse(view.updatedAt)
+			out.push({
+				id: view.id,
+				runtimeSessionId,
+				projectId: view.projectId,
+				title: view.title,
+				updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
+				pinned: view.pinned === true,
+				otherEngine: Boolean(view.harness && view.harness !== 'namzu'),
+			})
+		}
 		return out
 	}
 	/** The projects Export your data lists (paths only): the person's own, not chats or Pals. */
@@ -7042,10 +7393,19 @@ export class Operator {
 	async conversationMarkdown(sessionId: string): Promise<{ markdown: string; truncated: boolean }> {
 		const session = this.namzuConversation(sessionId, 'be exported')
 		const project = this.project(session.view.projectId)
-		const client = this.conversationActionsClient(project)
-		const result = (await client.request('namzu/conversations/markdown', {
-			sessionId: session.runtimeSessionId,
-		})) as { markdown?: unknown; truncated?: unknown }
+		const reader = project.client.isDormant?.() ? await this.folderReader() : undefined
+		if (!reader) await this.awaken(this.dormantAmong([project.view.id]))
+		const result = (
+			reader
+				? await reader.request(
+						'namzu/folders/markdown',
+						{ folder: project.view.path, sessionId: session.runtimeSessionId },
+						60_000,
+					)
+				: await this.conversationActionsClient(project).request('namzu/conversations/markdown', {
+						sessionId: session.runtimeSessionId,
+					})
+		) as { markdown?: unknown; truncated?: unknown }
 		if (
 			typeof result?.markdown !== 'string' ||
 			typeof result.truncated !== 'boolean' ||
@@ -7679,19 +8039,47 @@ export class Operator {
 		await client.request('namzu/mcp/approve', { servers: shown })
 		return this.mcpServers(projectId)
 	}
+	/** What each window asked to search for last. */
+	private readonly latestSearch = new Map<string, symbol>()
+	/** Engines a search of an older engine holds now, across every search, and who waits for one. */
+	private searchEngines = 0
+	private readonly searchWaiting: (() => void)[] = []
+	private async searchTurn(work: () => Promise<void>): Promise<void> {
+		while (this.searchEngines >= SEARCH_ENGINES_AT_ONCE)
+			await new Promise<void>((resolve) => this.searchWaiting.push(resolve))
+		this.searchEngines += 1
+		try {
+			await work()
+		} finally {
+			this.searchEngines -= 1
+			this.searchWaiting.shift()?.()
+		}
+	}
 	/**
 	 * Conversations whose replies or tool output contain `query`, from every ready project the engine
 	 * can search. The text and the excerpts only pass through; nothing here records them.
 	 */
-	async searchConversations(query: unknown): Promise<ConversationSearchHit[]> {
+	async searchConversations(query: unknown, by = ''): Promise<ConversationSearchHit[]> {
 		if (typeof query !== 'string') throw new Error('Search for some text.')
+		// The window that asks again no longer reads the answer to what it asked before.
+		const asking = Symbol('search')
+		this.latestSearch.set(by, asking)
 		const text = query.trim()
 		if (text.length < 2 || text.length > 200) return []
 		const searchable = [...this.projects.values()].filter(
 			(project) => project.view.trusted && !project.view.palId,
 		)
+		// A search starts no engine that sleeps: one that is up reads those folders from disk.
+		const elsewhere = await this.searchFolders(
+			searchable.filter((project) => project.client.isSleeping?.()),
+			text,
+			() => this.latestSearch.get(by) !== asking,
+		)
 		const searched = searchable.filter(
-			(project) => project.view.status === 'ready' && project.client.supportsConversationSearch(),
+			(project) =>
+				!elsewhere.asked.has(project.view.id) &&
+				project.view.status === 'ready' &&
+				project.client.supportsConversationSearch(),
 		)
 		const found = await Promise.allSettled(
 			searched.map(async (project) => {
@@ -7709,6 +8097,7 @@ export class Operator {
 		)
 		const hits = found
 			.flatMap((outcome) => (outcome.status === 'fulfilled' ? outcome.value : []))
+			.concat(elsewhere.hits)
 			.filter((hit) => this.removedConversations.get(hit.conversationId) !== false)
 			.slice(0, CONVERSATION_SEARCH_LIMIT * 2)
 		for (const hit of hits) {
@@ -7728,6 +8117,7 @@ export class Operator {
 		// A project whose search failed is named, so the box does not claim there is no match.
 		const failed = searchable
 			.filter((project) => {
+				if (elsewhere.asked.has(project.view.id)) return elsewhere.failed.has(project.view.id)
 				const index = searched.indexOf(project)
 				return index < 0 ? project.view.status !== 'ready' : found[index]?.status === 'rejected'
 			})
@@ -7740,6 +8130,128 @@ export class Operator {
 				}),
 			)
 		return [...hits, ...failed]
+	}
+	/**
+	 * The day each chat listed without an engine was last used, read by one engine that is up. An app
+	 * from before this kept only the day a chat was made in what it saved.
+	 */
+	async refreshDormantDates(): Promise<void> {
+		const dormant = [...this.projects.values()].filter(
+			(project) => project.view.trusted && project.client.isDormant?.(),
+		)
+		if (!dormant.length || this.closing) return
+		const reader = await this.folderReader()
+		if (!reader?.supportsFolderDates?.()) return
+		const byPath = new Map(dormant.map((project) => [project.view.path, project]))
+		const result = (await reader.request(
+			'namzu/folders/dates',
+			{ folders: [...byPath.keys()] },
+			60_000,
+		)) as {
+			folders?: { folder?: unknown; rows?: { id?: unknown; updatedAt?: unknown }[] }[]
+		} | null
+		let changed = false
+		for (const group of result?.folders ?? []) {
+			const project = byPath.get(String(group?.folder))
+			if (!project || this.projects.get(project.view.id) !== project) continue
+			for (const row of group.rows ?? []) {
+				const session = this.runtimeSession(project, String(row?.id))
+				const at = row?.updatedAt
+				if (!session || typeof at !== 'string' || !(at > session.view.updatedAt)) continue
+				session.view.updatedAt = at
+				const listed = project.conversationCatalogue?.get(session.view.id)
+				if (listed) listed.updatedAt = at
+				changed = true
+				// The window holds the list it drew already: each row that moved is told to it.
+				this.emit({
+					kind: 'conversation-updated',
+					sessionId: session.view.id,
+					view: this.displayConversation(session.view),
+				})
+			}
+		}
+		if (changed) this.persistDesktopSoon()
+	}
+	/** An engine that is up and reads any folder's saved chats; the app-wide one when none is awake. */
+	private async folderReader(): Promise<RuntimeClient | undefined> {
+		for (const { view, client } of this.projects.values())
+			if (view.status === 'ready' && !client.isSleeping?.() && client.supportsSavedFolders?.())
+				return client
+		const host = await this.startRegistry().catch(() => undefined)
+		return host?.supportsSavedFolders?.() ? host : undefined
+	}
+	/**
+	 * Searches the chats listed without an engine. `asked` names those answered for here; an engine
+	 * too old to read other folders starts theirs instead, and they are searched like the rest.
+	 */
+	private async searchFolders(
+		projects: Project[],
+		query: string,
+		superseded: () => boolean,
+	): Promise<{ asked: Set<string>; failed: Set<string>; hits: ConversationSearchHit[] }> {
+		const nothing = { asked: new Set<string>(), failed: new Set<string>(), hits: [] }
+		if (!projects.length) return nothing
+		const reader = await this.folderReader()
+		if (!reader) return this.searchInTurns(projects, query, superseded)
+		const byPath = new Map(projects.map((project) => [project.view.path, project.view.id]))
+		const asked = new Set(byPath.values())
+		try {
+			const result = (await reader.request(
+				'namzu/folders/search',
+				{ query, limit: CONVERSATION_SEARCH_LIMIT, archived: 'both', folders: [...byPath.keys()] },
+				60_000,
+			)) as { folders?: { folder?: unknown; hits?: unknown }[]; failed?: unknown[] } | null
+			return {
+				asked,
+				failed: new Set((result?.failed ?? []).flatMap((path) => byPath.get(String(path)) ?? [])),
+				hits: (result?.folders ?? []).flatMap((group) => {
+					const projectId = byPath.get(String(group?.folder))
+					return projectId ? readSearchHits(group, projectId) : []
+				}),
+			}
+		} catch {
+			return { asked, failed: asked, hits: [] }
+		}
+	}
+	/**
+	 * For an engine that reads only its own folder: a few are started at a time, searched and put
+	 * back to sleep, so a search never has one running for every chat at once.
+	 */
+	private async searchInTurns(
+		projects: Project[],
+		query: string,
+		superseded: () => boolean,
+	): Promise<{ asked: Set<string>; failed: Set<string>; hits: ConversationSearchHit[] }> {
+		const asked = new Set<string>()
+		const failed = new Set<string>()
+		const hits: ConversationSearchHit[] = []
+		await Promise.all(
+			projects.map(({ view, client }) => {
+				// Named as asked at once: a search that no longer matters starts nothing for it.
+				asked.add(view.id)
+				return this.searchTurn(async () => {
+					if (this.closing || superseded()) return
+					try {
+						await this.awaken([view.id])
+						if (view.status !== 'ready') failed.add(view.id)
+						else if (client.supportsConversationSearch()) {
+							const result = await client.request('namzu/conversations/search', {
+								query,
+								limit: CONVERSATION_SEARCH_LIMIT,
+								...(client.supportsArchiveManagement() ? { archived: 'both' } : {}),
+							})
+							hits.push(...readSearchHits(result, view.id))
+						}
+					} catch {
+						failed.add(view.id)
+					} finally {
+						// Refused while anything is at work in it.
+						await this.sleepProject(view.id, 'restored').catch(() => false)
+					}
+				})
+			}),
+		)
+		return { asked, failed, hits }
 	}
 	async projectPr(projectId: string): Promise<ProjectBranchView | null> {
 		const project = this.project(projectId)
@@ -9043,6 +9555,9 @@ export class Operator {
 		thread?: ThreadState
 	}> {
 		const opened = await this.readConversation(projectId, sessionId)
+		const session = this.conversations.get(sessionId)
+		if (session) this.usedAt.set(session, Date.now())
+		this.releaseIdleHistory()
 		// A projection built again from history holds neither; what is still in force is listed.
 		const allows = this.conversationAllows.get(sessionId)
 		const apps = this.computerGrants.get(sessionId)?.view()
@@ -9068,7 +9583,11 @@ export class Operator {
 		const existing = this.conversations.get(sessionId)
 		if (existing && existing.view.projectId !== projectId)
 			throw new ExpectedHostAnswer('This conversation belongs to another project.')
-		if (existing && this.projects.get(projectId)?.view.status === 'error') {
+		if (
+			existing &&
+			!existing.needsHistory &&
+			this.projects.get(projectId)?.view.status === 'error'
+		) {
 			this.attachmentPreviews.touch(sessionId)
 			return {
 				messages: existing.projection.messages,
@@ -9219,8 +9738,121 @@ export class Operator {
 			thread: { ...session.projection, turnLedger: session.turn.snapshot() },
 		}
 	}
-	/** Durable display does not require a provider context. Share the exact owned read with admission. */
-	private async restoreConversationHistory(session: Conversation): Promise<void> {
+	/** When each loaded conversation was last on screen or at work. */
+	private readonly usedAt = new WeakMap<Conversation, number>()
+	/** What was on screen at the last look: it was in use until then. */
+	private shownBefore: ReadonlySet<string> = new Set()
+	private releaseTimer: ReturnType<typeof setTimeout> | undefined
+	/**
+	 * Lets go of the history of conversations nobody has on screen and nothing is happening in: those
+	 * beyond the newest few, and any left alone for hours. It is read again when the conversation is
+	 * opened or goes on, as after a restart.
+	 */
+	private releaseIdleHistory(): void {
+		clearTimeout(this.releaseTimer)
+		this.releaseTimer = undefined
+		if (this.closing) return
+		const now = Date.now()
+		const shown = new Set([
+			...(this.options.viewedConversations?.() ?? []),
+			...(this.options.conversationsOpen?.() ?? []),
+		])
+		const idle: { session: Conversation; since: number }[] = []
+		for (const [id, session] of this.conversations) {
+			const inUse = shown.has(id) || !this.mayRelease(session)
+			if (inUse || this.shownBefore.has(id) || !this.usedAt.has(session))
+				this.usedAt.set(session, now)
+			if (!inUse) idle.push({ session, since: this.usedAt.get(session) as number })
+		}
+		this.shownBefore = shown
+		idle.sort((a, b) => a.since - b.since)
+		let next: number | undefined
+		for (const [at, { session, since }] of idle.entries()) {
+			if (at < idle.length - KEPT_LOADED_CONVERSATIONS || now - since >= IDLE_RELEASE_MS)
+				mainActivity.run('releaseHistory', () => this.releaseHistory(session))
+			else next ??= since + IDLE_RELEASE_MS
+		}
+		if (next === undefined) return
+		this.releaseTimer = setTimeout(() => this.releaseIdleHistory(), next - now)
+		this.releaseTimer.unref?.()
+	}
+	/** Loaded, saved by the engine, and nothing of it exists only here. */
+	private mayRelease(session: Conversation): boolean {
+		const { view, projection, turn } = session
+		const project = this.projects.get(view.projectId)
+		const background = this.backgroundWork.snapshot()[view.id]
+		return (
+			!session.computerSession &&
+			!view.palId &&
+			session.hasPrompted &&
+			!session.needsHistory &&
+			project?.view.status === 'ready' &&
+			!session.running &&
+			!session.admitting &&
+			!session.preparing &&
+			!session.starting &&
+			!session.reattaching &&
+			!session.historyRead &&
+			!session.selectionPending &&
+			!session.takingInCall &&
+			!session.liveInputCalls?.size &&
+			!session.queue.length &&
+			!session.permissions.size &&
+			!projection.retry?.awaitsNetwork &&
+			// The sidebar marks a failed reply from the loaded history.
+			!projection.error &&
+			!turn.liveInputs.size &&
+			!projection.running &&
+			!projection.permissions.length &&
+			!this.changingPlugins.has(view.id) &&
+			!this.heldThreadNews.has(view.id) &&
+			!this.workflowEndedWhileBusy.has(view.id) &&
+			!this.workEndedWhileBusy.has(view.id) &&
+			!(background?.state === 'known' && background.runningCount > 0) &&
+			!(view.overview && this.threadsAtWork(view.projectId) > 0) &&
+			// Words the disk refused are only here.
+			projection.unsavedSince === undefined &&
+			// An answer in it shows the engine has its journal; a message marked unsent is only here.
+			projection.messages.some((message) => message.role === 'assistant') &&
+			!projection.messages.some((message) => message.unsent)
+		)
+	}
+	private releaseHistory(session: Conversation): void {
+		const empty = emptyThread()
+		session.projection = {
+			...session.projection,
+			messages: empty.messages,
+			timeline: empty.timeline,
+			turn: empty.turn,
+			turns: empty.turns,
+			tools: empty.tools,
+			activeToolIds: empty.activeToolIds,
+			liveInputs: empty.liveInputs,
+			reasoning: empty.reasoning,
+			responding: empty.responding,
+			asked: undefined,
+			activeReasoningId: undefined,
+			priorThoughtId: undefined,
+			computerFrames: undefined,
+			computerSteps: undefined,
+			unanswered: undefined,
+			unplacedOutcomes: undefined,
+			compaction: undefined,
+			activity: undefined,
+			providerWait: undefined,
+			partial: undefined,
+			historyStart: undefined,
+			historyWorkPartial: undefined,
+		}
+		session.needsHistory = true
+		this.attachmentPreviews.forget(session.view.id)
+		this.publish({ kind: 'conversation-released', sessionId: session.view.id })
+	}
+	/**
+	 * Durable display does not require a provider context. Share the exact owned read with admission.
+	 * `starting`: the reply about to be drawn on this history is what asks for it.
+	 */
+	private async restoreConversationHistory(session: Conversation, starting = false): Promise<void> {
 		if (!session.needsHistory) return
 		const project = this.project(session.view.projectId)
 		const assertCurrent = this.metadataRead(project, session, Boolean(session.selectionPending))
@@ -9271,7 +9903,7 @@ export class Operator {
 			if (
 				this.conversations.get(session.view.id) !== session ||
 				(session.executionRevision ?? 0) !== executionRevision ||
-				session.running
+				(session.running && !starting)
 			)
 				throw new ExpectedHostAnswer('This conversation changed while opening. Open it again.')
 			const attachmentIds = this.attachmentPreviews.forget(session.view.id)
@@ -9591,6 +10223,53 @@ export class Operator {
 			lost.map((project) => this.reconnectAfterLoss(project.view.id).catch(() => undefined)),
 		)
 		if (!this.closing) this.emit({ kind: 'providers-changed' })
+		this.continueAfterOutage()
+	}
+
+	/**
+	 * The network is back. A reply still being closed, or whose status is not read yet, is looked at
+	 * again once it is, so the return is remembered and not only acted on.
+	 */
+	private continueAfterOutage(): void {
+		if (this.closing) return
+		for (const session of this.conversations.values()) {
+			// A reply still going has met no outage yet: a return before one says nothing about it.
+			if (session.running && !session.projection.stopReason) continue
+			session.networkReturned = true
+			this.continueWaiting(session)
+		}
+	}
+	/**
+	 * A reply an outage stopped goes on, once, as its Try again button would send it. Which replies
+	 * those are is the engine's to say.
+	 */
+	private continueWaiting(session: Conversation): void {
+		const retry = session.projection.retry
+		if (
+			this.closing ||
+			!session.networkReturned ||
+			!retry?.awaitsNetwork ||
+			session.running ||
+			session.admitting ||
+			this.conversations.get(session.view.id) !== session ||
+			this.projects.get(session.view.projectId)?.view.status !== 'ready'
+		)
+			return
+		session.networkReturned = false
+		const mode = this.draftSettings(session.view.id).options?.permissionMode
+		void this.retryTurn(
+			session.view.id,
+			retry.turnId,
+			retry.checkpointId,
+			mode ? { permissionMode: mode } : undefined,
+			true,
+		).catch((error: unknown) => {
+			try {
+				this.diagnostics?.record('cli_notice', { operation: 'continueAfterOutage', error })
+			} catch {
+				/* The card and its button are still there. */
+			}
+		})
 	}
 
 	private async reconnectAfterLoss(projectId: string): Promise<void> {
@@ -9717,6 +10396,8 @@ export class Operator {
 		if (sessions.some((s) => s.computerSession && !s.needsLoad)) return 'computer'
 		if (projectBusyReason(project.view.name, sessions, this.changingPlugins) !== undefined)
 			return 'reply'
+		// The engine remembers which replies wait for the network.
+		if (sessions.some((s) => s.projection.retry?.awaitsNetwork)) return 'network'
 		if (this.threadsAtWork(id) > 0) return 'threads'
 		for (const s of sessions)
 			if (
@@ -11156,6 +11837,10 @@ export class Operator {
 			let acceptedStatus = status.inputs.find((item) => item.id === inputId)?.status
 			try {
 				if (!acceptedStatus) {
+					// It is on disk before the engine can have it: a kill from here on neither loses it
+					// nor offers it as one that was not sent.
+					if (!(await this.keepAdmitted(session, prompt)))
+						throw new ExpectedHostAnswer(NOT_SENT_UNSAVED)
 					const reply = (await client.request(
 						'namzu/conversations/input',
 						{ sessionId: runtimeId, scopeId, inputId, prompt },
@@ -11187,6 +11872,7 @@ export class Operator {
 						session.turn.requeueSteer(receipt, false)
 						this.state(session)
 					} else session.turn.removeReceipt(inputId)
+					this.released(session)
 					session.turn.clearSteerAttempt()
 					this.emit({
 						kind: 'live-input',
@@ -11209,6 +11895,7 @@ export class Operator {
 				)
 			session.turn.confirmReceipt(receipt, acceptedStatus ?? 'pending')
 			session.turn.clearSteerAttempt()
+			if (this.waitingMessages?.readOnly) this.released(session)
 			if (session.draft === prompt && session.draftRevision === draftRevision) {
 				session.draft = ''
 				this.persistDesktop()
@@ -11333,6 +12020,8 @@ export class Operator {
 		}
 		const captured = this.capturedMessage(session, prompt, files, pasted, options)
 		if (session.running) {
+			if (this.waitingMessages?.readOnly && !session.computerSession)
+				throw new ExpectedHostAnswer(WAITING_LIST_READ_ONLY)
 			if (session.queue.length >= 20)
 				throw new ExpectedHostAnswer(
 					'The message queue is full. Send or remove a waiting message first.',
@@ -11346,13 +12035,22 @@ export class Operator {
 			session.draftRevision = (session.draftRevision ?? 0) + 1
 			captured.draftRevision = session.draftRevision
 			session.turn.enqueue(captured)
-			if (session.draft === prompt) {
-				session.draft = ''
-				// At once: the waiting list has the words already, and a crash must not bring back both.
-				this.persistDesktop(true)
-			}
+			if (session.draft === prompt) session.draft = ''
+			const kept = this.keepAdmitted(session, prompt, files)
 			this.state(session)
-			return
+			return kept.then((saved) => {
+				if (saved) return
+				// Not on disk: back to the box, unless it has started meanwhile and `run` looks again.
+				const index = session.queue.findIndex((item) => item.id === captured.id)
+				if (index < 0) return
+				for (const file of captured.files) file.draft = true
+				session.draft ||= prompt
+				session.turn.removeQueued(index)
+				this.released(session)
+				this.persistDesktop(true)
+				this.state(session)
+				throw new ExpectedHostAnswer(NOT_QUEUED_UNSAVED)
+			})
 		}
 		if (!session.computerSession && session.client.supportsTurnRetry()) {
 			const admission = Symbol('prompt admission')
@@ -11472,7 +12170,11 @@ export class Operator {
 	 * Keeps a message the window could not send. It asks nothing of the engine, the model choice or
 	 * an admission, any of which may still be busy with the very send that was stopped.
 	 */
-	private holdMessage(session: Conversation, prompt: string, options: DesktopSendOptions): void {
+	private holdMessage(
+		session: Conversation,
+		prompt: string,
+		options: DesktopSendOptions,
+	): Promise<void> {
 		const files = this.draftFiles(session, options.attachmentIds ?? [])
 		assertSendValues(options)
 		if (typeof prompt !== 'string' || (!prompt.trim() && !files.length) || prompt.length > 50_000)
@@ -11493,10 +12195,12 @@ export class Operator {
 		this.persistDesktop(true)
 		const kept = this.keepWaiting(session)
 		this.state(session)
-		if (!kept)
-			throw new ExpectedHostAnswer(
-				'Your message is in the waiting list, but it couldn’t be saved to disk. Copy it before you quit Namzu.',
-			)
+		return kept.then((saved) => {
+			if (!saved)
+				throw new ExpectedHostAnswer(
+					'Your message is in the waiting list, but it couldn’t be saved to disk. Copy it before you quit Namzu.',
+				)
+		})
 	}
 	/** The person cancelled an edit: what waits from it is an ordinary message now. */
 	dropReplacement(sessionId: string, messageId: string): void {
@@ -11595,6 +12299,8 @@ export class Operator {
 				...(closable ? { closable } : {}),
 				...(unknownUsage ? { unknownUsage } : {}),
 			})
+		// Read after the network came back: a reply found waiting for it goes on now.
+		queueMicrotask(() => this.continueWaiting(session))
 		return {
 			...(retry ? { retry } : {}),
 			...(handoff ? { handoff } : {}),
@@ -11720,6 +12426,8 @@ export class Operator {
 		turnId: string,
 		checkpointId: string,
 		options?: Omit<DesktopSendOptions, 'attachmentIds'>,
+		/** The network came back: tried only if the engine still says the reply waits for it. */
+		afterOutage = false,
 	): Promise<void> {
 		const session = this.session(sessionId)
 		if (session.running || session.admitting || this.changingPlugins.has(sessionId))
@@ -11757,6 +12465,7 @@ export class Operator {
 				this.changingPlugins.has(sessionId)
 			)
 				throw new ExpectedHostAnswer('This conversation’s settings changed during retry admission.')
+			if (afterOutage && !status.retry?.awaitsNetwork) return
 			// A turn a tool paused for the person continues from the same checkpoint as a repeat does.
 			const resumable = status.retry ?? status.handoff
 			if (resumable?.turnId !== turnId || resumable.checkpointId !== checkpointId)
@@ -11766,11 +12475,12 @@ export class Operator {
 				)
 			this.assertPalAdmission(session.view.palId, true)
 			session.turn.submit()
+			session.networkReturned = false
 			session.executionRevision = (session.executionRevision ?? 0) + 1
 			// The retry is asked for at once from here, so a Stop is the engine's to do.
 			session.preparing = undefined
 			preparing.sent()
-			const running = this.runRetry(session, turnId, checkpointId, options)
+			const running = this.runRetry(session, turnId, checkpointId, options, afterOutage)
 			session.runSettled = running
 			const clear = () => {
 				if (session.runSettled === running) session.runSettled = undefined
@@ -12459,6 +13169,7 @@ export class Operator {
 		turnId: string,
 		checkpointId: string,
 		options?: Omit<DesktopSendOptions, 'attachmentIds'>,
+		afterOutage = false,
 	): Promise<void> {
 		this.emit({ kind: 'retry', sessionId: session.view.id, turnId, at: Date.now() })
 		this.state(session)
@@ -12471,6 +13182,7 @@ export class Operator {
 					turnId,
 					checkpointId,
 					...(options ? { options } : {}),
+					...(afterOutage ? { afterOutage: true as const } : {}),
 				},
 				0,
 			)) as AcpSessionPromptResult
@@ -13298,14 +14010,17 @@ export class Operator {
 		session.replyRoute = wake || point ? undefined : (item.route ?? this.chosenRoute(session))
 		// Kept until the engine is asked: a quit while the reply is being made ready loses nothing.
 		if (!wake && !repeatFailed && !point && !session.computerSession) {
+			item.handing = undefined
 			session.starting = item
-			this.keepWaiting(session)
+			void this.keepAdmitted(session, prompt, files)
 		}
 		const hadPrompted =
 			session.hasPrompted &&
 			(!session.view.palId ||
 				session.projection.messages.some((message) => message.role === 'user' && !message.unsent))
 		session.turn.submit()
+		session.networkReturned = false
+		if (!wake) session.view.updatedAt = new Date().toISOString()
 		if (!wake && session.view.title === 'New conversation') {
 			session.view.title = (
 				withShortFileNames(prompt).trim() || files.map((file) => file.view.name).join(', ')
@@ -13315,6 +14030,10 @@ export class Operator {
 		const messageId = `live:${item.id}`
 		const preparing = new SendPreparation()
 		session.preparing = preparing
+		// A history that was let go, or not read since a restart, is read before this reply is drawn on
+		// it. A read that fails leaves the reply to say what is wrong.
+		if (session.needsHistory)
+			await preparing.step(this.restoreConversationHistory(session, true)).catch(() => undefined)
 		// The failure a "Try again" answers, as it stood: a Stop before the engine is asked puts it back.
 		const failure = repeatFailed
 			? {
@@ -13476,6 +14195,16 @@ export class Operator {
 					...(id ? { durableId: id } : {}),
 				}
 			}
+			// Before the engine is asked, the disk says the message may have reached it, so a kill from
+			// here on never offers it as one that was not sent. The first message of a conversation is
+			// saved as sent as well: the engine may write the conversation from then on.
+			if (session.starting === item) {
+				item.handing = true
+				if (!(await preparing.step(this.keepAdmitted(session, prompt, files))))
+					throw Object.assign(new ExpectedHostAnswer(NOT_SENT_UNSAVED), { notSent: true })
+				// Its own write only: what is asked for later does not hold this message back.
+				if (item.first) await preparing.step(Promise.resolve(this.persistDesktop(true)))
+			}
 			// The last look before the engine is asked: after this line a Stop is the engine's to do.
 			preparing.check()
 			if (session.turn.stopRequested) throw new StoppedBeforeSend()
@@ -13534,11 +14263,10 @@ export class Operator {
 			// Kept, now as not to be repeated, until the engine shows that it has the message.
 			if (session.starting === item) {
 				item.sent = true
+				// With no list to write, nothing else would take the words out of the drafts file.
+				if (this.waitingMessages?.readOnly) this.released(session)
 				this.keepWaiting(session)
 			}
-			// The engine may write the conversation from here on: after a crash it is looked for there
-			// before a new engine session takes its place.
-			if (item.first) this.persistDesktop(true)
 			const result = (await request) as AcpSessionPromptResult
 			// Stopped while the engine was still making ready: the conversation never saw it.
 			if (wasNotSent(result) && !repeatFailed) {
@@ -13633,6 +14361,12 @@ export class Operator {
 		} finally {
 			if (session.preparing === preparing) session.preparing = undefined
 			preparing.close()
+			// Not asked after all: the disk no longer says the message may have arrived.
+			if (item.handing && !dispatched) {
+				item.handing = undefined
+				if (session.starting === item) this.keepWaiting(session)
+				if (item.first && !this.closing) this.persistDesktop(true)
+			}
 			const holdable = !point && !session.computerSession && !wake && !repeatFailed
 			// The engine went away without a word of this reply: nobody can say whether it has it.
 			const unconfirmed =
@@ -13731,6 +14465,7 @@ export class Operator {
 					file.ownerId = session.view.id
 				}
 			}
+			if (restoredDraft !== undefined) this.released(session)
 			// Let an admitted current-turn submission finish its exact-scope ACK
 			// reconciliation before deciding whether its text was delivered.
 			await Promise.allSettled([
@@ -13933,6 +14668,8 @@ export class Operator {
 				}
 			}
 		}
+		// The network may have come back while this reply was being closed.
+		this.continueWaiting(session)
 	}
 	/** What a spoken message must know first: is a reply running, and is a question waiting on the person. */
 	voiceActivity(sessionId: string): { running: boolean; waitingOnPerson: boolean } {
@@ -14010,6 +14747,7 @@ export class Operator {
 		// A Stop pressed after "Send now" wins: the message it was to start stays waiting.
 		if (!options?.keepCommands) session.turn.setSendNowRelease(false)
 		session.turn.noteStopRequest()
+		session.networkReturned = false
 		// Fence admission and close approval cards before awaiting the engine.
 		this.withdrawPermissions(session)
 		const preparing = session.preparing
@@ -14820,6 +15558,21 @@ export class Operator {
 						? { line: pausedLineText(params.line) }
 						: {}),
 				})
+		} else if (frame.method === 'namzu/session/turn-notice') {
+			const notice = readEngineTurnNotice(frame.params)
+			const session = notice ? this.runtimeSession(project, notice.sessionId) : undefined
+			if (!notice || !session) return
+			const sessionId = session.view.id
+			this.emit(
+				notice.kind === 'saving'
+					? { kind: 'saving', sessionId, saving: notice.saving }
+					: {
+							kind: 'model-refusal',
+							sessionId,
+							...(notice.kind === 'refusal' ? { step: notice.step } : {}),
+							...(notice.turnId ? { turnId: notice.turnId } : {}),
+						},
+			)
 		} else if (frame.method === TOOL_SERVERS_NOTIFICATION) {
 			const notice = readToolServersNotice(frame.params)
 			const session = notice ? this.runtimeSession(project, notice.sessionId) : undefined
@@ -15524,6 +16277,7 @@ export class Operator {
 		// Before anything that may fail or hang: what was typed is on disk.
 		this.flushDrafts()
 		this.closing = true
+		clearTimeout(this.releaseTimer)
 		for (const [id, held] of this.heldThreadNews) this.threadLines().add(id, held)
 		this.heldThreadNews.clear()
 		clearTimeout(this.persistSoon)
@@ -15558,7 +16312,7 @@ export class Operator {
 			)
 		}
 		this.registryClient = undefined
-		this.persistDesktop()
+		this.persistDesktop(false, true)
 		this.projects.clear()
 		this.conversations.clear()
 		this.attachmentFiles.clear()

@@ -601,6 +601,8 @@ interface HistoryTurnView {
 	thought?: true
 	/** What the turn changed and what checked it, from the kernel's record of it. */
 	outcome?: SavedTurnOutcome | undefined
+	/** Each time a model declined in this turn and what was done then, in order. */
+	refusals?: { outcome: string; model: string; fallbackModel?: string }[]
 }
 interface HistoryToolView {
 	outputClipped?: true
@@ -980,6 +982,15 @@ function historyWork(
 			if (record.type === 'turn_outcome_recorded') {
 				// A body that does not read leaves the turn with no outcome, never a guess.
 				turn.outcome = savedTurnOutcome(record.outcome)
+			} else if (record.type === 'model_refusal') {
+				turn.refusals = [
+					...(turn.refusals ?? []).slice(-7),
+					{
+						outcome: record.outcome,
+						model: record.model,
+						...(record.fallbackModel === undefined ? {} : { fallbackModel: record.fallbackModel }),
+					},
+				]
 			} else if (record.type === 'reasoning_completed') {
 				if (record.text?.trim()) turn.thought = true
 			} else if (record.type === 'turn_paused') {
@@ -996,9 +1007,18 @@ function historyWork(
 				turn.status = 'interrupted'
 				turn.reason = 'interrupted'
 				turn.failure = undefined
+				// A new attempt: a refusal in the one before says nothing about who answers this one.
+				turn.refusals = undefined
 			} else if (record.type === 'turn_failed') {
-				turn.status = 'failed'
-				if (record.failure?.code === 'abandoned') {
+				// Only a turn that paused can be left behind by choice. One closed before it paused or
+				// ended lost the process that ran it.
+				const lost =
+					turn.status === 'interrupted' &&
+					(record.failure?.code === 'abandoned' || record.failure?.code === 'interrupted')
+				turn.status = lost ? 'interrupted' : 'failed'
+				if (lost) {
+					turn.reason = 'interrupted'
+				} else if (record.failure?.code === 'abandoned') {
 					turn.reason = 'abandoned'
 				} else {
 					turn.reason = 'error'
@@ -1397,6 +1417,9 @@ function workflowRunId(params: Record<string, unknown>): string {
 	return id
 }
 
+/** Folders of saved chats read side by side for one request. */
+const FOLDERS_AT_ONCE = 8
+
 export function createDesktopHostExtensions(
 	runtime: CliAcpRuntime,
 	directory: string,
@@ -1531,6 +1554,171 @@ export function createDesktopHostExtensions(
 		} finally {
 			closeSessions(state)
 		}
+	}
+	/** Reads another folder's saved conversations, under that folder's own trust. */
+	const openFolder = async (
+		folder: string,
+		index?: Parameters<typeof closeSessions>[0]['index'],
+	) => {
+		const directory = canonicalProjectPath(folder)
+		if (palAtWorkspace(directory) || !isTrusted(directory))
+			throw new Error('Trust this folder before opening its conversations.')
+		return openSessions(directory, index ? { index } : {})
+	}
+	const withFolder = async <T>(
+		folder: string,
+		run: (state: Awaited<ReturnType<typeof openSessions>>) => Promise<T>,
+	): Promise<T> => {
+		const state = await openFolder(folder)
+		try {
+			return await run(state)
+		} finally {
+			closeSessions(state)
+		}
+	}
+	/**
+	 * The same read over many folders, a few at a time and answered in the order asked. One that
+	 * cannot be read is named.
+	 */
+	const inFolders = async <T>(
+		folders: readonly string[],
+		run: (state: Awaited<ReturnType<typeof openSessions>>) => Promise<T>,
+	): Promise<{ read: { folder: string; value: T }[]; failed: string[] }> => {
+		const answers: ({ value: T } | undefined)[] = []
+		let next = 0
+		// One installation index serves every folder: it reads the logs once for the whole batch.
+		let shared: Awaited<ReturnType<typeof openSessions>> | undefined
+		const readNext = async () => {
+			const at = next++
+			try {
+				const state = await openFolder(folders[at] as string, shared?.index)
+				shared ??= state
+				answers[at] = { value: await run(state) }
+			} catch {
+				answers[at] = undefined
+			}
+		}
+		const one = async () => {
+			while (next < folders.length) await readNext()
+		}
+		try {
+			// The first folder that opens brings the index; the others wait for it, not open their own.
+			while (!shared && next < folders.length) await readNext()
+			await Promise.all(Array.from({ length: Math.min(FOLDERS_AT_ONCE, folders.length) }, one))
+		} finally {
+			if (shared) closeSessions(shared)
+		}
+		const read: { folder: string; value: T }[] = []
+		const failed: string[] = []
+		folders.forEach((folder, at) => {
+			const answer = answers[at]
+			if (answer) read.push({ folder, value: answer.value })
+			else failed.push(folder)
+		})
+		return { read, failed }
+	}
+	const searchRequest = (params: Record<string, unknown>, keys: readonly string[]) => {
+		if (
+			!params ||
+			typeof params !== 'object' ||
+			Array.isArray(params) ||
+			Object.keys(params).some((key) => !keys.includes(key))
+		)
+			throw new Error('Invalid conversation search request.')
+		const query = text(params, 'query', SEARCH_QUERY_MAX).trim()
+		const limit = params.limit === undefined ? 20 : params.limit
+		if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50)
+			throw new Error('A search returns between 1 and 50 conversations.')
+		const offset = pageOffset(params)
+		const archived = params.archived === undefined ? false : params.archived
+		if (archived !== true && archived !== false && archived !== 'both')
+			throw new Error('Invalid archive filter.')
+		return { query, limit, offset, archived: archived as boolean | 'both' }
+	}
+	/** Search names, the person's own words and indexed evidence of one project's conversations. */
+	const searchSaved = async (
+		state: Awaited<ReturnType<typeof openSessions>>,
+		{ query, limit, offset, archived }: ReturnType<typeof searchRequest>,
+	) => {
+		const rows = await state.index.listSessions({ slug: state.slug, rootsOnly: true })
+		rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
+		const folded = foldSearchText(query)
+		const includes = (value: string | undefined) =>
+			value !== undefined && foldSearchText(value.replace(/\s+/g, ' ')).includes(folded)
+		const hits: {
+			sessionId: string
+			excerpt: string
+			archived: boolean
+			title: string
+			updatedAt: string
+			/** Whether the words are in a message the conversation draws, so find can reach them. */
+			findable: boolean
+		}[] = []
+		let skipped = 0
+		for (const row of rows) {
+			if (row.projectId !== state.projectId || (archived !== 'both' && row.archived !== archived))
+				continue
+			// The person's own words first: they remember what they asked, and it is what they
+			// recognise in the list. Then what the engine indexed, then the name.
+			const said = await readPersonWords(row.logPath, row.headSha256)
+			const own = said.words.find(includes)
+			// A match in a message is preferred to one in a tool's output, which find cannot show.
+			// The index keeps what the conversation no longer shows, so those turns are dropped.
+			type Sought = Omit<Parameters<typeof state.index.searchEvidence>[0], 'sessionId' | 'limit'>
+			const search = async (options: Sought) =>
+				(await state.index.searchEvidence({ ...options, sessionId: row.id, limit: 8 })).filter(
+					(hit) => !hit.turnId || !said.gone?.has(hit.turnId),
+				)
+			const indexed = own ? [] : await search({ query, caseSensitive: false })
+			let drawn = indexed.find((hit) => DRAWN_EVIDENCE.has(hit.source))
+			// What the conversation draws is matched as find matches it, accents and all. The index
+			// cannot narrow that, so only its replies are read again.
+			if (!own && !drawn)
+				drawn = (
+					await search({
+						query,
+						caseSensitive: false,
+						foldText: true,
+						sources: [...DRAWN_EVIDENCE],
+					})
+				)[0]
+			const evidence = drawn ?? indexed[0]
+			const titleOf = (stored: string | undefined, named: boolean) =>
+				stored && (named || stored !== 'Conversation')
+					? stored
+					: said.first
+						? titleFromMessages([said.first], true)
+						: 'Conversation'
+			if (!own && !evidence && !includes(titleOf(row.title, false))) continue
+			const facts = await readConversationFacts(state, row.id, 'tolerant').catch(() => null)
+			if (
+				!facts ||
+				facts.started.projectId !== state.projectId ||
+				(facts.started.tenantId !== undefined && facts.started.tenantId !== state.tenantId) ||
+				(archived !== 'both' && facts.archived !== archived)
+			)
+				continue
+			const title = titleOf(facts.title, facts.named)
+			if (!own && !evidence && !includes(title)) continue
+			if (skipped < offset) {
+				skipped++
+				continue
+			}
+			hits.push({
+				sessionId: row.id,
+				excerpt: own
+					? searchExcerpt(own, query)
+					: evidence
+						? searchHitExcerpt(evidence, query)
+						: title.slice(0, 240),
+				archived: facts.archived,
+				title: title.slice(0, 240),
+				updatedAt: facts.updatedAt,
+				findable: own ? !said.undrawn?.has(own) : drawn !== undefined,
+			})
+			if (hits.length >= limit) break
+		}
+		return { hits }
 	}
 	const savedHarness = (engine: string | undefined) =>
 		engine === 'codex' ? 'codex-cli' : engine === 'claude' ? 'claude-code' : undefined
@@ -1847,6 +2035,7 @@ export function createDesktopHostExtensions(
 	const turnUndo = runtime.turnUndo
 	const retryStatus = runtime.providerRetryStatus?.bind(runtime)
 	const abandonPaused = runtime.abandonPausedTurn?.bind(runtime)
+	const claimOutageRetry = runtime.claimOutageRetry?.bind(runtime)
 	const liveInputStatus = runtime.liveInputStatus?.bind(runtime)
 	const liveInput = runtime.liveInput?.bind(runtime)
 	const computerSession = runtime.computerSession?.bind(runtime)
@@ -2274,8 +2463,10 @@ export function createDesktopHostExtensions(
 					'namzu/sessions/retry': async (params: Record<string, unknown>) => {
 						if (
 							Object.keys(params).some(
-								(key) => !['sessionId', 'turnId', 'checkpointId', 'options'].includes(key),
-							)
+								(key) =>
+									!['sessionId', 'turnId', 'checkpointId', 'options', 'afterOutage'].includes(key),
+							) ||
+							(params.afterOutage !== undefined && params.afterOutage !== true)
 						)
 							throw new Error(
 								'Retry accepts only the original turn, checkpoint and explicit settings; send a new message after the turn settles.',
@@ -2285,6 +2476,9 @@ export function createDesktopHostExtensions(
 						const checkpointId = text(params, 'checkpointId')
 						if (!isEntityId(turnId, 'turn') || !isEntityId(checkpointId, 'checkpoint'))
 							throw new Error('Invalid retry turn or checkpoint.')
+						// Asked for by the network coming back, not by the person.
+						if (params.afterOutage && !claimOutageRetry?.(id, turnId))
+							return { stopReason: 'cancelled' as const, reason: 'paused' }
 						return retrySession(
 							id,
 							turnId,
@@ -2551,109 +2745,65 @@ export function createDesktopHostExtensions(
 			}),
 		/** Search names, the person's own words and indexed evidence. Queries and excerpts never enter logs. */
 		'namzu/conversations/search': async (params: Record<string, unknown> = {}) => {
+			const asked = searchRequest(params, ['query', 'limit', 'offset', 'archived'])
+			if (asked.query.length < SEARCH_QUERY_MIN) return { hits: [] }
+			return withState(async (state) => (pal() ? { hits: [] } : searchSaved(state, asked)))
+		},
+		/**
+		 * The same search over the saved chats of other folders, for an application that lists a
+		 * chat without starting an engine in its folder. Each folder answers under the same trust
+		 * rule as its own engine would; one that cannot is named as failed.
+		 */
+		'namzu/folders/search': async (params: Record<string, unknown> = {}) => {
+			const asked = searchRequest(params, ['query', 'limit', 'archived', 'folders'])
+			const { folders } = params
+			if (
+				!Array.isArray(folders) ||
+				folders.length > 16_384 ||
+				folders.some((folder) => typeof folder !== 'string' || !folder || folder.length > 8_192)
+			)
+				throw new Error('Name the folders to search.')
+			if (asked.query.length < SEARCH_QUERY_MIN) return { folders: [], failed: [] }
+			const { read, failed } = await inFolders(folders as string[], (state) =>
+				searchSaved(state, asked),
+			)
+			return {
+				folders: read.flatMap(({ folder, value }) =>
+					value.hits.length ? [{ folder, hits: value.hits }] : [],
+				),
+				failed,
+			}
+		},
+		/** When the saved chats of other folders were last used, for a list drawn without them. */
+		'namzu/folders/dates': async (params: Record<string, unknown> = {}) => {
+			const folders = params?.folders
+			if (
+				Object.keys(params ?? {}).some((key) => key !== 'folders') ||
+				!Array.isArray(folders) ||
+				folders.length > 16_384 ||
+				folders.some((folder) => typeof folder !== 'string' || !folder || folder.length > 8_192)
+			)
+				throw new Error('Name the folders to read.')
+			const { read } = await inFolders(folders as string[], async (state) =>
+				(await state.index.listSessions({ slug: state.slug, rootsOnly: true }))
+					.filter((row) => row.projectId === state.projectId)
+					.map((row) => ({ id: row.id, updatedAt: row.updatedAt })),
+			)
+			return { folders: read.map(({ folder, value }) => ({ folder, rows: value })) }
+		},
+		'namzu/folders/markdown': async (params: Record<string, unknown>) => {
 			if (
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).some((key) => !['query', 'limit', 'offset', 'archived'].includes(key))
+				Object.keys(params).some((key) => key !== 'folder' && key !== 'sessionId')
 			)
-				throw new Error('Invalid conversation search request.')
-			const query = text(params, 'query', SEARCH_QUERY_MAX).trim()
-			const limit = params.limit === undefined ? 20 : params.limit
-			if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50)
-				throw new Error('A search returns between 1 and 50 conversations.')
-			const offset = pageOffset(params)
-			const archived = params.archived === undefined ? false : params.archived
-			if (archived !== true && archived !== false && archived !== 'both')
-				throw new Error('Invalid archive filter.')
-			if (query.length < SEARCH_QUERY_MIN) return { hits: [] }
-			return withState(async (state) => {
-				if (pal()) return { hits: [] }
-				const rows = await state.index.listSessions({ slug: state.slug, rootsOnly: true })
-				rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
-				const folded = foldSearchText(query)
-				const includes = (value: string | undefined) =>
-					value !== undefined && foldSearchText(value.replace(/\s+/g, ' ')).includes(folded)
-				const hits: {
-					sessionId: string
-					excerpt: string
-					archived: boolean
-					title: string
-					updatedAt: string
-					/** Whether the words are in a message the conversation draws, so find can reach them. */
-					findable: boolean
-				}[] = []
-				let skipped = 0
-				for (const row of rows) {
-					if (
-						row.projectId !== state.projectId ||
-						(archived !== 'both' && row.archived !== archived)
-					)
-						continue
-					// The person's own words first: they remember what they asked, and it is what they
-					// recognise in the list. Then what the engine indexed, then the name.
-					const said = await readPersonWords(row.logPath, row.headSha256)
-					const own = said.words.find(includes)
-					// A match in a message is preferred to one in a tool's output, which find cannot show.
-					// The index keeps what the conversation no longer shows, so those turns are dropped.
-					type Sought = Omit<
-						Parameters<typeof state.index.searchEvidence>[0],
-						'sessionId' | 'limit'
-					>
-					const search = async (options: Sought) =>
-						(await state.index.searchEvidence({ ...options, sessionId: row.id, limit: 8 })).filter(
-							(hit) => !hit.turnId || !said.gone?.has(hit.turnId),
-						)
-					const indexed = own ? [] : await search({ query, caseSensitive: false })
-					let drawn = indexed.find((hit) => DRAWN_EVIDENCE.has(hit.source))
-					// What the conversation draws is matched as find matches it, accents and all. The index
-					// cannot narrow that, so only its replies are read again.
-					if (!own && !drawn)
-						drawn = (
-							await search({
-								query,
-								caseSensitive: false,
-								foldText: true,
-								sources: [...DRAWN_EVIDENCE],
-							})
-						)[0]
-					const evidence = drawn ?? indexed[0]
-					const titleOf = (stored: string | undefined, named: boolean) =>
-						stored && (named || stored !== 'Conversation')
-							? stored
-							: said.first
-								? titleFromMessages([said.first], true)
-								: 'Conversation'
-					if (!own && !evidence && !includes(titleOf(row.title, false))) continue
-					const facts = await readConversationFacts(state, row.id, 'tolerant').catch(() => null)
-					if (
-						!facts ||
-						facts.started.projectId !== state.projectId ||
-						(facts.started.tenantId !== undefined && facts.started.tenantId !== state.tenantId) ||
-						(archived !== 'both' && facts.archived !== archived)
-					)
-						continue
-					const title = titleOf(facts.title, facts.named)
-					if (!own && !evidence && !includes(title)) continue
-					if (skipped < offset) {
-						skipped++
-						continue
-					}
-					hits.push({
-						sessionId: row.id,
-						excerpt: own
-							? searchExcerpt(own, query)
-							: evidence
-								? searchHitExcerpt(evidence, query)
-								: title.slice(0, 240),
-						archived: facts.archived,
-						title: title.slice(0, 240),
-						updatedAt: facts.updatedAt,
-						findable: own ? !said.undrawn?.has(own) : drawn !== undefined,
-					})
-					if (hits.length >= limit) break
-				}
-				return { hits }
+				throw new Error('Invalid conversation markdown request.')
+			return withFolder(text(params, 'folder', 8_192), async (state) => {
+				const id = asSessionId(session(params))
+				if (!(await state.store.getSession(id, state.tenantId)))
+					throw new Error('This conversation does not belong to this project.')
+				return capMarkdown((await conversationMarkdown(state, id)).markdown)
 			})
 		},
 		'namzu/conversations/archived': async (params: Record<string, unknown> = {}) => {

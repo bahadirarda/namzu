@@ -38,6 +38,8 @@ export interface PendingMessage {
 	first?: boolean
 	/** Asked of the engine, which has not yet shown that it holds it. */
 	sent?: boolean
+	/** About to be asked of the engine: the disk already says it may have arrived. */
+	handing?: boolean
 }
 
 /** The model a waiting message starts on: Auto, or one picked by hand. */

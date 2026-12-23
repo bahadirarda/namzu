@@ -101,6 +101,7 @@ export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectS
 			folders.added.length > 0 ||
 			folders.asking.length > 0 ||
 			icon !== undefined,
+		'A new project that hasn’t been created',
 	)
 	const field = useRef<HTMLInputElement>(null)
 	const inFlight = useRef(false)
