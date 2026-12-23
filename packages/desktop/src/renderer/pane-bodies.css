@@ -42,12 +42,29 @@
 	line-height: var(--leading-small);
 }
 .browser-page {
+	container-type: size;
 	position: relative;
 	display: flex;
 	flex: 1;
 	flex-direction: column;
 	min-height: 0;
 	overflow: hidden;
+}
+/* The rectangle the host lays the page into: the whole area, or one of a chosen page size. */
+.browser-frame {
+	position: absolute;
+	inset: 0;
+}
+.browser-frame[data-device] {
+	inset: 0 auto auto 50%;
+	translate: -50% 0;
+	width: min(
+		calc(var(--device-width) * 1px),
+		100cqw,
+		calc(100cqh * var(--device-width) / var(--device-height))
+	);
+	aspect-ratio: var(--device-width) / var(--device-height);
+	box-shadow: 0 0 0 1px var(--border);
 }
 .browser-still {
 	position: absolute;
@@ -57,6 +74,78 @@
 	object-fit: fill;
 	pointer-events: none;
 	user-select: none;
+}
+.browser-find,
+.browser-size {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	padding: 4px 8px;
+	border-bottom: 1px solid var(--border);
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+.browser-find input,
+.browser-size input {
+	height: 28px;
+	min-width: 0;
+	padding: 0 10px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: var(--foreground);
+	font-size: var(--text-small);
+}
+.browser-find input {
+	flex: 1;
+}
+.browser-size input {
+	width: 6.5rem;
+}
+.browser-size input[aria-invalid] {
+	border-color: var(--error);
+}
+.browser-find-count {
+	min-width: 4.5rem;
+	font-variant-numeric: tabular-nums;
+	text-align: end;
+	white-space: nowrap;
+}
+.browser-options-popup {
+	width: min(16rem, calc(100vw - 1rem));
+}
+.browser-options {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	min-width: 0;
+	outline: none;
+}
+.browser-options-row {
+	width: 100%;
+	padding-inline-end: var(--menu-check-reserve);
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: var(--text-interface);
+	text-align: start;
+	cursor: default;
+}
+.browser-options-row:hover:not(:disabled),
+.browser-options-row:focus-visible {
+	background: var(--menu-highlight);
+}
+.browser-options-row:disabled {
+	color: var(--muted-foreground);
+}
+.browser-options-note {
+	margin: 0;
+	padding: 4px var(--menu-text-inset);
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
 }
 .browser-notice {
 	display: block;

@@ -27,6 +27,31 @@ export const PANE_FOCUS_ACTIONS = [
 
 export type PaneFocusAction = (typeof PANE_FOCUS_ACTIONS)[number]['id']
 export const BROWSER_PANE_FOCUS_EVENT = 'namzu-browser-pane-focus'
+/** Find in the Browser pane's page: open the bar, or move to the next or previous place. */
+export const BROWSER_PANE_FIND_EVENT = 'namzu-browser-pane-find'
+export type BrowserFindCommand = 'open' | 'next' | 'previous'
+
+const FIND_COMMANDS = [
+	['open', 'find-in-conversation'],
+	['next', 'find-next'],
+	['previous', 'find-previous'],
+] as const
+
+/** A find or zoom chord pressed while a page of the Browser pane has the keyboard. */
+export function pageChord(
+	event: PaneKeyEvent,
+	mac: boolean,
+): { find: BrowserFindCommand } | { zoom: 'in' | 'out' | 'reset' } | undefined {
+	const find = FIND_COMMANDS.find(([, id]) => commandPressed(id, event, mac))?.[0]
+	if (find) return { find }
+	const primary = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+	if (!primary || event.altKey || event.getModifierState?.('AltGraph')) return undefined
+	// The character the layout types, so it works wherever these keys sit.
+	if (event.key === '+' || event.key === '=') return { zoom: 'in' }
+	if (event.key === '-') return { zoom: 'out' }
+	if (event.key === '0') return { zoom: 'reset' }
+	return undefined
+}
 
 export function paneFocusChord(event: PaneKeyEvent, mac: boolean): PaneFocusAction | undefined {
 	const primary = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey

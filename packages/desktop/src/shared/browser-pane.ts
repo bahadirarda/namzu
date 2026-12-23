@@ -12,6 +12,32 @@ export type BrowserTabOwner = 'person' | 'agent'
 /** Who holds an agent's tab right now: the agent, or the person who took it over. */
 export type BrowserTabControl = 'agent' | 'person'
 
+/** A page width to lay a tab out as, whatever the pane's own width is. */
+export interface BrowserDevice {
+	width: number
+	height: number
+	/** Laid out as a touch device's browser does: the page's own viewport settings are honoured. */
+	mobile: boolean
+}
+
+export const BROWSER_DEVICES: readonly (BrowserDevice & { id: string; label: string })[] = [
+	{ id: 'phone', label: 'Phone', width: 390, height: 844, mobile: true },
+	{ id: 'tablet', label: 'Tablet', width: 820, height: 1180, mobile: true },
+	{ id: 'laptop', label: 'Laptop', width: 1280, height: 800, mobile: false },
+]
+
+/** The bounds of a custom size, in CSS pixels. */
+export const BROWSER_DEVICE_MIN = 200
+export const BROWSER_DEVICE_MAX = 4000
+
+/** The zoom steps, as the factors a browser offers. */
+export const BROWSER_ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+
+/** Whether zoom and page sizes apply to a tab: one the person opened, never one Namzu drives. */
+export function tabTakesViewSize(tab: { owner: BrowserTabOwner; agentRules?: boolean }): boolean {
+	return tab.owner === 'person' && !tab.agentRules
+}
+
 export interface BrowserTabView {
 	id: string
 	/** The page's title, or its address while it has none. */
@@ -29,6 +55,14 @@ export interface BrowserTabView {
 	control?: BrowserTabControl
 	/** Only on an agent's tab: true while the agent has a call on the page, so the strip can say so. */
 	working?: boolean
+	/** A person's tab in the space Namzu's pages use: opened by one of them, so it keeps their size. */
+	agentRules?: boolean
+	/** The page's zoom in percent, when it is not 100. */
+	zoom?: number
+	/** The page size the tab is laid out as, when not the pane's own. */
+	device?: BrowserDevice
+	/** While something is looked for: the words, how many places hold them and which one is shown. */
+	found?: { text: string; count: number; at: number }
 }
 
 export interface BrowserPaneState {
@@ -66,6 +100,11 @@ export type BrowserPaneRequest =
 	| { kind: 'forward' }
 	| { kind: 'reload' }
 	| { kind: 'state' }
+	| { kind: 'zoom'; step: 'in' | 'out' | 'reset' }
+	/** Look for words in the active page; the same words again move on, an empty text ends it. */
+	| { kind: 'find'; text: string; back?: boolean }
+	/** Lay the active page out at a size of its own; null gives it the pane's again. */
+	| { kind: 'device'; device: BrowserDevice | null }
 	/** Where the active page is laid in the window, in CSS pixels; null takes it off the screen. */
 	| { kind: 'place'; bounds: BrowserBounds | null }
 	/** Something lies over the pane: take a picture of the page, then take the page off the screen. */
@@ -101,6 +140,39 @@ export function readBrowserRequest(value: unknown): BrowserPaneRequest {
 		case 'state':
 		case 'freeze':
 			return { kind: request.kind }
+		case 'zoom': {
+			if (request.step !== 'in' && request.step !== 'out' && request.step !== 'reset')
+				throw new Error('Invalid browser request.')
+			return { kind: 'zoom', step: request.step }
+		}
+		case 'find':
+			return {
+				kind: 'find',
+				text: text(request.text, 500),
+				...(request.back === true ? { back: true } : {}),
+			}
+		case 'device': {
+			if (request.device === null) return { kind: 'device', device: null }
+			const device = request.device as Record<string, unknown> | undefined
+			const side = (value: unknown): number => {
+				if (
+					typeof value !== 'number' ||
+					!Number.isInteger(value) ||
+					value < BROWSER_DEVICE_MIN ||
+					value > BROWSER_DEVICE_MAX
+				)
+					throw new Error('Invalid browser request.')
+				return value
+			}
+			return {
+				kind: 'device',
+				device: {
+					width: side(device?.width),
+					height: side(device?.height),
+					mobile: device?.mobile === true,
+				},
+			}
+		}
 		case 'place': {
 			if (request.bounds === null) return { kind: 'place', bounds: null }
 			const bounds = request.bounds as Record<string, unknown> | undefined

@@ -1,6 +1,7 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { BrowserPaneRequest, BrowserPaneState } from '../shared/browser-pane.js'
 import type { DesktopApi } from '../shared/protocol.js'
+import { BrowserPageOptions, CustomSizeBar, useBrowserFind } from './browser-view-tools.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
 import { syncOverflow } from './file-panel/panel-tabs.js'
 import { ArrowLeftIcon, ArrowRightIcon, GlobeIcon, PlusIcon, RefreshIcon, XIcon } from './icons.js'
@@ -261,6 +262,9 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 	const input = useRef<HTMLInputElement>(null)
 	const [draft, setDraft] = useState<string>()
 	const act = browser?.act
+	const find = useBrowserFind(tab, act)
+	const [sizing, setSizing] = useState<string>()
+	const device = tab && !tab.dormant ? tab.device : undefined
 	// Place the page where this rectangle is, and keep doing it: a pane moves without being resized.
 	const hasPage = Boolean(tab && !tab.dormant)
 	useEffect(() => {
@@ -354,7 +358,45 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 						}
 					}}
 				/>
+				{tab?.zoom !== undefined && (
+					<Button
+						type="button"
+						size="xs"
+						variant="ghost-muted"
+						title="Actual size"
+						aria-label={`Zoom ${tab.zoom}%. Back to actual size`}
+						onClick={() => act?.({ kind: 'zoom', step: 'reset' })}
+					>
+						{tab.zoom}%
+					</Button>
+				)}
+				{device && (
+					<Button
+						type="button"
+						size="xs"
+						variant="ghost-muted"
+						title="Fit the pane"
+						aria-label={`Page size ${device.width} by ${device.height}. Fit the pane`}
+						onClick={() => act?.({ kind: 'device', device: null })}
+					>
+						{device.width} × {device.height}
+					</Button>
+				)}
+				<BrowserPageOptions
+					tab={tab}
+					act={act}
+					onFind={find.open}
+					onCustom={() => setSizing(tab?.id)}
+				/>
 			</div>
+			{sizing !== undefined && sizing === tab?.id && (
+				<CustomSizeBar
+					start={device}
+					onApply={(next) => act?.({ kind: 'device', device: next })}
+					onClose={() => setSizing(undefined)}
+				/>
+			)}
+			{find.bar}
 			{tab?.owner === 'agent' && (
 				<div
 					className="browser-agent-bar"
@@ -397,10 +439,24 @@ export function BrowserBody({ browser }: { browser: BrowserPane | undefined }) {
 				</div>
 			)}
 			{notice && <output className="browser-notice">{notice}</output>}
-			<div className="browser-page" ref={page} data-loading={tab?.loading || undefined}>
-				{state?.still && (
-					<img className="browser-still" src={state.still} alt="" draggable={false} />
-				)}
+			<div className="browser-page" data-loading={tab?.loading || undefined}>
+				<div
+					className="browser-frame"
+					ref={page}
+					data-device={device ? true : undefined}
+					style={
+						device
+							? ({
+									'--device-width': device.width,
+									'--device-height': device.height,
+								} as CSSProperties)
+							: undefined
+					}
+				>
+					{state?.still && (
+						<img className="browser-still" src={state.still} alt="" draggable={false} />
+					)}
+				</div>
 				{tab?.dormant && (
 					<div className="browser-empty">
 						<Button type="button" onClick={() => act?.({ kind: 'select', tabId: tab.id })}>
