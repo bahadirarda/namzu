@@ -3244,7 +3244,13 @@ function register(): void {
 							if (writeIndex !== undefined) workspace.assertOwner(context.id, owner)
 							else if (readIndex !== undefined) workspace.assertReadable(context.id, owner)
 						}
-						if (name === 'moveAttachments') workspace.assertOwner(context.id, args[1])
+						if (name === 'moveAttachments') {
+							const target = projectDraftOwner(args[1])
+							if (!target?.workspace) workspace.assertOwner(context.id, args[1] as string)
+							else if (target.workspace.windowId !== context.id)
+								throw new ExpectedHostAnswer('This draft belongs to another window.')
+							else workspace.assertProjectDraft(context.id, target.workspace.groupId, true)
+						}
 						// A chat listed without an engine gets one before anything is asked of it.
 						const asleep = listingActions.has(name) ? [] : operator.dormantAmong(args.flat())
 						if (asleep.length) return operator.awaken(asleep).then(() => action(context, args))
@@ -4498,6 +4504,7 @@ function register(): void {
 			operator.disablePalSubscription(sessionId, palId, input),
 	)
 	handle('palProviders', () => operator.palProviders())
+	handle('homeProviders', () => operator.homeProviders())
 	handleWindow('startProviderSignIn', ({ window }, provider: unknown, way: unknown) =>
 		operator.startProviderSignIn(
 			provider,

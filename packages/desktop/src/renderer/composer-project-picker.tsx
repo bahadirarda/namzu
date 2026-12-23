@@ -27,6 +27,7 @@ export function ComposerProjectPicker({
 	onOpenProject,
 	onCreateProject,
 	onLeaveProject,
+	noFolderProjects = false,
 }: {
 	/** Where the work runs. There is one computer to choose, so the menu shows it as the one choice. */
 	computerLabel?: string
@@ -38,6 +39,8 @@ export function ComposerProjectPicker({
 	onOpenProject: () => void
 	onCreateProject?: () => void
 	onLeaveProject?: () => void
+	/** There is no folder project to choose from: the chip only adds the first one. */
+	noFolderProjects?: boolean
 }) {
 	const [open, setOpen] = useState(false)
 	const [query, setQuery] = useState('')
@@ -53,13 +56,13 @@ export function ComposerProjectPicker({
 		(project) =>
 			!project.isChat && (!search || foldedIncludes(`${project.name} ${project.path}`, search)),
 	)
+	// No project: a chat's own folder, or nothing made for it yet.
+	const none = !projectId || choices.find((project) => project.id === projectId)?.isChat === true
 	const label = (
 		<>
 			<FolderIcon className="size-3.5" />
 			<span className="composer-project-text">
-				<span className="composer-project-title truncate">
-					{choices.find((project) => project.id === projectId)?.isChat ? 'No project' : projectName}
-				</span>
+				<span className="composer-project-title truncate">{none ? 'No project' : projectName}</span>
 				<span className="composer-project-place">
 					{' · '}
 					{computerLabel}
@@ -67,6 +70,23 @@ export function ComposerProjectPicker({
 			</span>
 		</>
 	)
+	if (noFolderProjects && onCreateProject)
+		return (
+			<AddProjectMenu
+				trigger={
+					<ComposerControl
+						size="xs"
+						aria-label={ADD_PROJECT_LABEL}
+						className="composer-project-control"
+					>
+						<FolderPlusIcon className="size-3.5" />
+						<span className="composer-project-title truncate">{ADD_PROJECT_LABEL}</span>
+					</ComposerControl>
+				}
+				onCreate={onCreateProject}
+				onOpen={onOpenProject}
+			/>
+		)
 	const control = (
 		<ComposerControl
 			size="xs"
@@ -135,7 +155,7 @@ export function ComposerProjectPicker({
 					<button
 						type="button"
 						className="composer-project-row composer-project-none"
-						aria-pressed={choices.find((project) => project.id === projectId)?.isChat === true}
+						aria-pressed={none}
 						onClick={() => {
 							setOpen(false)
 							setQuery('')
@@ -146,7 +166,7 @@ export function ComposerProjectPicker({
 						<span className="composer-project-name">
 							<span>Don’t work in a project</span>
 						</span>
-						{choices.find((project) => project.id === projectId)?.isChat ? (
+						{none ? (
 							<span className="composer-project-selection" aria-hidden="true">
 								<CheckIcon />
 							</span>

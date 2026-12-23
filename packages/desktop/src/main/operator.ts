@@ -225,6 +225,7 @@ import {
 	movedView,
 } from '../shared/move-conversation.js'
 import { signInFailure } from '../shared/named-failures.js'
+import { NO_PROJECT_DRAFT } from '../shared/no-project.js'
 import { OUTCOME_NOTIFICATION, readOutcomeNotice } from '../shared/outcome-protocol.js'
 import { inTemporaryFolder, isMadeFileKind, mayOpenWithSystem } from '../shared/output-files.js'
 import type {
@@ -2788,6 +2789,22 @@ export class Operator {
 		if (!pal || pal.id !== id) throw new ExpectedHostAnswer('This Pal is unavailable.')
 		return palFolderToReveal(pal.workspace)
 	}
+	/**
+	 * The models of a new conversation that has no project, read by the background host: no folder
+	 * and no project engine is needed for it.
+	 */
+	async homeProviders(): Promise<ProviderView> {
+		const client = await this.registry(false)
+		const view = (await client.request('namzu/providers/status')) as ProviderView
+		const observer = this.providerObserver
+		const present = new Set(view.available?.map((row) => row.id) ?? [])
+		// Kept for the next start, unless it would hide a provider that a project's read has to name.
+		if (present.size && (observer?.last()?.available ?? []).every((row) => present.has(row.id))) {
+			const { checking: _checking, dropped: _dropped, ...plain } = view
+			observer?.remember(plain)
+		}
+		return view
+	}
 	async palProviders(): Promise<ProviderView> {
 		return (await (await this.registry()).request('namzu/providers/status')) as ProviderView
 	}
@@ -5059,13 +5076,11 @@ export class Operator {
 			)
 		if (this.chatStarting) return this.chatStarting
 		const operation = (async () => {
-			// A chat that has not been written in yet keeps its folder, so opening "New chat" over and
-			// over does not leave a folder (and an engine) behind for each click.
+			// A chat that nothing was ever sent in keeps its folder, also once it has its untouched
+			// conversation, so "New" over and over does not leave a folder (and an engine) each time.
 			const idle = [...this.projects.values()].find(
 				({ view }) =>
-					view.scratch === true &&
-					view.status === 'ready' &&
-					!this.projectHasConversations(view.id),
+					view.scratch === true && view.status === 'ready' && !this.chatWasSentIn(view.id),
 			)
 			const path =
 				idle?.view.path ?? (await createScratchWorkspace(this.registryDirectory as string))
@@ -5224,6 +5239,26 @@ export class Operator {
 		const view = await this.scheduleJobs()
 		if (!view) throw new Error('The schedule cannot be read by this engine.')
 		return view.jobs.flatMap((job) => (job.folder ? [job.folder] : []))
+	}
+	/** True when something was ever sent in this chat, open, saved or archived. */
+	private chatWasSentIn(projectId: string): boolean {
+		return (
+			[...this.conversations.values()].some(
+				(item) =>
+					!item.computerSession &&
+					item.view.projectId === projectId &&
+					Boolean(
+						item.hasPrompted ||
+							item.needsHistory ||
+							item.starting ||
+							item.projection.messages.length,
+					),
+			) ||
+			(this.savedDesktop?.conversations ?? []).some(
+				(item) => item.view.projectId === projectId && item.hasPrompted,
+			) ||
+			[...this.archivedDrafts.values()].some((item) => item.projectId === projectId)
+		)
 	}
 	/** True when any conversation, open or saved, belongs to this project. */
 	projectHasConversations(projectId: string): boolean {
@@ -11777,7 +11812,7 @@ export class Operator {
 	}
 	addAttachments(ownerId: string, input: AttachmentInput[]): AttachmentView[] {
 		const projectId = this.attachmentProject(ownerId)
-		if (!this.project(projectId).view.trusted)
+		if (!this.filesAdmitted(projectId))
 			throw new ExpectedHostAnswer('Trust this folder before attaching files.')
 		if (!Array.isArray(input)) throw new ExpectedHostAnswer('Choose an image or a text file.')
 		const existing = [...this.attachmentFiles.values()].filter(
@@ -11848,8 +11883,14 @@ export class Operator {
 		this.attachmentFiles.set(incoming.view.id, { ...incoming, ownerId, draft: true })
 		return this.attachments(ownerId)
 	}
+	/** A box with no project only holds copies of files; a project's needs its folder trusted. */
+	private filesAdmitted(projectId: string): boolean {
+		return projectId === NO_PROJECT_DRAFT || this.project(projectId).view.trusted
+	}
 	/** The folders a draft's conversation reaches: its own, then those added to the project. */
 	private reachableRoots(projectId: string, ownerId?: string): string[] {
+		// No project, no folder: every file is taken as a copy.
+		if (projectId === NO_PROJECT_DRAFT) return []
 		const project = this.project(projectId)
 		const { view, client } = project
 		if (view.palId || client?.noHostFiles) return []
@@ -11866,7 +11907,7 @@ export class Operator {
 	}
 	/** The same question before there is a conversation: what a project's new one reaches. */
 	locateInProject(projectId: string, paths: unknown, ownerId?: string): LocatedFile[] {
-		if (!this.project(projectId).view.trusted)
+		if (!this.filesAdmitted(projectId))
 			throw new ExpectedHostAnswer('Trust this folder before attaching files.')
 		if (!Array.isArray(paths)) throw new ExpectedHostAnswer('Choose an image or a text file.')
 		const roots = this.reachableRoots(projectId, ownerId)
@@ -11896,7 +11937,7 @@ export class Operator {
 	}
 	async readChosenFiles(ownerId: string, paths: string[]): Promise<AttachmentInput[]> {
 		const projectId = this.attachmentProject(ownerId)
-		if (!this.project(projectId).view.trusted)
+		if (!this.filesAdmitted(projectId))
 			throw new ExpectedHostAnswer('Trust this folder before attaching files.')
 		if (!Array.isArray(paths)) throw new ExpectedHostAnswer('Choose an image or a text file.')
 		const files: AttachmentInput[] = []
@@ -11941,11 +11982,11 @@ export class Operator {
 		this.attachmentFiles.delete(id)
 		this.persistDesktop()
 	}
-	moveAttachments(fromOwner: string, toSessionId: string): AttachmentView[] {
+	moveAttachments(fromOwner: string, toOwner: string): AttachmentView[] {
 		const projectId = this.attachmentProject(fromOwner)
-		const target = this.draftSession(toSessionId)
-		if (target.view.projectId !== projectId)
-			throw new ExpectedHostAnswer('This conversation belongs to another project.')
+		const targetProject = this.attachmentProject(toOwner)
+		if (targetProject !== projectId) this.assertBoxMayMove(fromOwner, toOwner)
+		const toSessionId = toOwner
 		const files = [...this.attachmentFiles.values()].filter(
 			(file) => file.ownerId === fromOwner && file.draft,
 		)
@@ -11956,6 +11997,22 @@ export class Operator {
 		for (const file of files) file.ownerId = toSessionId
 		this.persistDesktop()
 		return this.attachments(toSessionId)
+	}
+	/**
+	 * The files of a box follow the person's choice of place only while nothing was sent from either
+	 * side, never into or out of a Pal, and only into a folder that is trusted.
+	 */
+	private assertBoxMayMove(fromOwner: string, toOwner: string): void {
+		const unsent = (ownerId: string) => {
+			const session = this.conversations.get(ownerId)
+			const projectId = this.attachmentProject(ownerId)
+			if (session?.hasPrompted || session?.view.palId) return false
+			return projectId === NO_PROJECT_DRAFT || !this.projects.get(projectId)?.view.palId
+		}
+		if (!unsent(fromOwner) || !unsent(toOwner))
+			throw new ExpectedHostAnswer('This conversation belongs to another project.')
+		if (!this.filesAdmitted(this.attachmentProject(toOwner)))
+			throw new ExpectedHostAnswer('Trust this folder before attaching files.')
 	}
 	private assertPalAdmission(palId?: string, computerWork = false): void {
 		if (!palId) return
@@ -13617,6 +13674,7 @@ export class Operator {
 		const projectOwner = projectDraftOwner(ownerId)
 		if (!projectOwner) return this.draftSession(ownerId)
 		if (
+			projectOwner.projectId !== NO_PROJECT_DRAFT &&
 			!this.projects.has(projectOwner.projectId) &&
 			!this.unconnectedProject(projectOwner.projectId)
 		)
@@ -13640,7 +13698,9 @@ export class Operator {
 		const projectOwner = projectDraftOwner(ownerId)
 		if (!projectOwner) return !this.conversations.has(ownerId)
 		return (
-			!this.projects.has(projectOwner.projectId) && !this.unconnectedProject(projectOwner.projectId)
+			projectOwner.projectId !== NO_PROJECT_DRAFT &&
+			!this.projects.has(projectOwner.projectId) &&
+			!this.unconnectedProject(projectOwner.projectId)
 		)
 	}
 	draft(sessionId: string): string {
@@ -13660,6 +13720,8 @@ export class Operator {
 		ownerId: string,
 		unavailableFixed?: string,
 	): DraftSettings | undefined {
+		if (projectDraftOwner(ownerId)?.projectId === NO_PROJECT_DRAFT)
+			return this.startingSettingsWithoutProject(unavailableFixed)
 		const context = this.startingDraftContext(ownerId)
 		if (!context) return undefined
 		const { project, session, engine } = context
@@ -13699,6 +13761,26 @@ export class Operator {
 				: {}),
 		}
 	}
+	/** The box with no project starts on the model a new conversation would: nothing is read for it. */
+	private startingSettingsWithoutProject(unavailableFixed?: string): DraftSettings | undefined {
+		const fixed = this.options.newConversationModel?.(undefined)
+		if (fixed?.engine === 'namzu' && modelIdentityKey(fixed) !== unavailableFixed) {
+			const { provider, model, label } = fixed
+			return {
+				choice: { provider, model, ...(label === undefined ? {} : { label }) },
+				autoRouting: false,
+			}
+		}
+		const last = this.lastModels.get('namzu')
+		if (!last) return undefined
+		const { effort, ...choice } = last
+		return {
+			choice,
+			...(effort !== undefined
+				? { options: { effort: effort as NonNullable<DraftSettings['options']>['effort'] } }
+				: {}),
+		}
+	}
 	/**
 	 * A new conversation starts in the mode last picked for its project, where its assistant and the
 	 * engine's settings still offer it. Work already waiting, scheduled runs and Pals never read this.
@@ -13721,7 +13803,9 @@ export class Operator {
 		const projectOwner = projectDraftOwner(ownerId)
 		const session = projectOwner ? undefined : this.conversations.get(ownerId)
 		const project = this.projects.get(projectOwner?.projectId ?? session?.view.projectId ?? '')
-		if (!project || project.view.palId || session?.view.palId) return
+		if (projectOwner?.projectId !== NO_PROJECT_DRAFT) {
+			if (!project || project.view.palId || session?.view.palId) return
+		}
 		const engine = session?.view.harness ?? 'namzu'
 		const last = this.lastModels.get(engine)
 		const choice = next.choice ?? this.draftSettings(ownerId).choice
@@ -13735,7 +13819,9 @@ export class Operator {
 		const projectOwner = projectDraftOwner(ownerId)
 		const session = projectOwner ? undefined : this.conversations.get(ownerId)
 		const project = this.projects.get(projectOwner?.projectId ?? session?.view.projectId ?? '')
-		if (!project || project.view.palId || session?.view.palId) return
+		if (projectOwner?.projectId !== NO_PROJECT_DRAFT) {
+			if (!project || project.view.palId || session?.view.palId) return
+		}
 		const engine = session?.view.harness ?? 'namzu'
 		this.modelMemory.remember({
 			engine,

@@ -305,6 +305,7 @@ const api: DesktopApi = {
 	conversationUnread: () => invoke('conversationUnread'),
 	setConversationUnread: (id, unread) => invoke('setConversationUnread', id, unread),
 	palProviders: () => invoke('palProviders'),
+	homeProviders: () => invoke('homeProviders'),
 	startProviderSignIn: (provider, way) => invoke('startProviderSignIn', provider, way),
 	providerSignInStatus: (id) => invoke('providerSignInStatus', id),
 	cancelProviderSignIn: (id) => invoke('cancelProviderSignIn', id),

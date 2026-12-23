@@ -1,0 +1,149 @@
+/*
+ * A new conversation: the heading, the box, its row and the ideas are one group in the page's flow.
+ * The part above the box takes the share of the pane that puts the box's top just above the middle;
+ * it gives way first when the box grows or the pane is short. Plain first measures.
+ */
+.composer-wrap[data-home] {
+	container: home-pane / size;
+	justify-content: flex-start;
+}
+.home-above {
+	flex: 0 1 max(84px, min(38cqh, 100cqh - 132px));
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	justify-content: flex-end;
+	align-items: center;
+	padding: 0 var(--frame-column-side) 24px;
+}
+.home-heading {
+	max-width: var(--chat-max-width);
+	margin: 0;
+	min-height: 36px;
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	flex: none;
+	pointer-events: auto;
+	text-align: center;
+	color: var(--foreground);
+	font-size: var(--text-display);
+	font-weight: 400;
+	line-height: 36px;
+}
+.composer-wrap[data-home] > [data-composer-dock] {
+	flex: 0 0 auto;
+}
+.home-below {
+	flex: 1 1 0;
+	min-height: 0;
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	padding: 8px var(--frame-column-side) 0;
+}
+.starter-actions.starter-actions-strip.home-ideas {
+	flex: none;
+	margin: 0;
+}
+.home-below .provider-auto-note {
+	margin-top: 8px;
+}
+.home-leaving {
+	position: absolute;
+	left: 0;
+	right: 0;
+	pointer-events: none;
+}
+.home-notice {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 4px 8px;
+	margin-bottom: 8px;
+	pointer-events: auto;
+	text-align: center;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.home-notice button {
+	color: var(--foreground);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	cursor: pointer;
+}
+/* Above the box of a new conversation the offline line is one more notice, in the flow. */
+.composer-wrap[data-home] .composer-offline {
+	position: static;
+	margin-bottom: 8px;
+}
+.home-model-opening {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: var(--frame-below-height);
+	padding-inline: 8px;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+}
+@container home-pane (min-height: 864px) {
+	.home-above {
+		flex-basis: 42cqh;
+	}
+}
+@container home-pane (max-height: 359.98px) {
+	.home-above {
+		padding-bottom: 16px;
+	}
+	.home-heading {
+		min-height: 28px;
+		font-size: var(--text-title);
+		line-height: 28px;
+	}
+}
+@container home-pane (max-height: 319.98px) {
+	.home-ideas {
+		display: none !important;
+	}
+}
+/* No room for words: the heading stays for a screen reader only. */
+@container home-pane (max-height: 199.98px) {
+	.home-above {
+		flex-basis: 8px;
+		padding-bottom: 8px;
+	}
+	.home-heading {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		min-height: 0;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+}
+/* The one place the display face is used here: the project's name in the heading, at the display
+   size. A name the face cannot draw whole keeps the interface face (data-face="interface"). A very
+   long name ends in an ellipsis. */
+[data-composer-heading] .home-heading-name {
+	display: inline-block;
+	max-width: min(100%, 40ch);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	vertical-align: bottom;
+}
+[data-composer-heading] .home-heading-name[data-face="display"] {
+	font-family: var(--font-display);
+}
+/* The pixel letters are drawn untracked. With "Your device's" the name is in the platform sans and
+   keeps the heading's own tracking, like the sentence beside it. */
+:root:not([data-interface-font="system"])
+	[data-composer-heading]
+	.home-heading-name[data-face="display"] {
+	letter-spacing: 0;
+}

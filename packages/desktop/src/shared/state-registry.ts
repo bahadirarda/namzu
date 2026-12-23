@@ -51,6 +51,14 @@ export const browserTabsKey = (conversationId: string): string =>
 
 export const STATE_KEYS: readonly StateKeyDef[] = [
 	{
+		// The place the person used last: a project's id, or `none` for no project.
+		id: 'ui.home.place',
+		scope: 'app',
+		match: { exact: 'namzu.home-place' },
+		maxBytes: 512,
+		restore: 'always',
+	},
+	{
 		id: 'ui.sidebar.collapsed',
 		scope: 'app',
 		match: { exact: 'namzu.sidebar-collapsed' },

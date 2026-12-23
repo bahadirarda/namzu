@@ -2328,6 +2328,8 @@ export interface DesktopApi {
 	/** Mark one conversation unread (menu) or read. Every window follows through an `unread` event. */
 	setConversationUnread?(id: string, unread: boolean): Promise<ConversationUnreadView>
 	palProviders(): Promise<ProviderView>
+	/** The models of a new conversation with no project; needs no folder. */
+	homeProviders?(): Promise<ProviderView>
 	/** Settings ▸ Models: every provider Namzu can use and how each is connected. */
 	startProviderSignIn?(provider: string, way?: SignInWay): Promise<SignInStart>
 	providerSignInStatus?(attemptId: string): Promise<SignInStatus>
@@ -2690,7 +2692,8 @@ export interface DesktopApi {
 	/** Whether a tab this window is closing holds anything unsent; `gone` when the window no longer has it. */
 	unsentOfTab?(tabId: string): Promise<'gone' | 'empty' | 'unsent'>
 	removeAttachment(ownerId: string, id: string): Promise<void>
-	moveAttachments(fromOwner: string, toSessionId: string): Promise<AttachmentView[]>
+	/** `toOwner` is a conversation, or the box of a pane that has none yet. */
+	moveAttachments(fromOwner: string, toOwner: string): Promise<AttachmentView[]>
 	send(sessionId: string, prompt: string, options?: DesktopSendOptions): Promise<void>
 	/** Text-only current-turn input when supported; otherwise uses the normal next-turn queue. */
 	sendCurrent?(

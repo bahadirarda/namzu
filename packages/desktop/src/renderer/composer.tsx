@@ -4,6 +4,7 @@ import {
 	type RefObject,
 	useCallback,
 	useEffect,
+	useId,
 	useLayoutEffect,
 	useMemo,
 	useRef,
@@ -95,7 +96,7 @@ import { listingAge } from './file-listing.js'
 import { prepareIndex } from './file-panel/file-search.js'
 import { automaticChoiceNote } from './first-open-note.js'
 import { type EngineSurfaceControl, engineLabel } from './harness-picker.js'
-import { HomeHeadingName } from './home-heading-name.js'
+import { HomeBelow, HomeHeading, useHomeTravel } from './home-screen.js'
 import {
 	FileDiffIcon,
 	ListPlusIcon,
@@ -126,6 +127,7 @@ import { isMaterialPaste } from './paste-ranges.js'
 import type { PendingMessages } from './pending-messages.js'
 import { usePresence } from './presence.js'
 import { DEFAULT_HOME_HEADING } from './project-home.js'
+import { afterQuietPeriod } from './project-stage.js'
 import {
 	type OwnSlashRow,
 	type SlashHandlers,
@@ -240,6 +242,9 @@ export function Composer({
 	onCreateProject,
 	emptyHeading = DEFAULT_HOME_HEADING,
 	emptyHeadingParts,
+	starterText = starterDraft,
+	opening = false,
+	noFolderProjects = false,
 	empty,
 	permissions,
 	palNames,
@@ -407,6 +412,12 @@ export function Composer({
 	emptyHeading?: string
 	/** The heading in parts, when it names a project: the name is drawn in the display face. */
 	emptyHeadingParts?: { before: string; name: string; after: string }
+	/** What an idea of the new conversation puts in the box. */
+	starterText?: (label: string) => string
+	/** The project of this new conversation is still connecting; the model's place says so. */
+	opening?: boolean
+	/** No folder project exists yet: the project chip only adds one. */
+	noFolderProjects?: boolean
 	empty: boolean
 	permissions: PermissionView[]
 	/** Pal names by ID, for an approval that names a Pal only by ID. */
@@ -1224,6 +1235,14 @@ export function Composer({
 			if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
 		}
 	}, [])
+	const headingId = useId()
+	useHomeTravel(centered, sending || running, overlay, dock)
+	// A quick open shows nothing; a slow one says it is opening where the model will be.
+	const [openingSaid, setOpeningSaid] = useState(false)
+	useEffect(() => {
+		if (!opening) return setOpeningSaid(false)
+		return afterQuietPeriod(() => setOpeningSaid(true))
+	}, [opening])
 	const startersShown = empty && !compact && !noProvider && providers.available.length > 0
 	// Once something is typed the starters step out of sight but keep their room, so the heading stays put.
 	const startersQuiet = storedDraft.length > 0 || attachments.length > 0
@@ -1236,8 +1255,13 @@ export function Composer({
 				type="button"
 				key={label}
 				onClick={() => {
-					onDraftChange(starterDraft(label), REPLACED)
+					const words = starterText(label)
+					onDraftChange(words, REPLACED)
 					inputRef.current?.focus()
+					// The caret goes after the words, to be written on.
+					requestAnimationFrame(() =>
+						inputRef.current?.setSelectionRange(words.length, words.length),
+					)
 				}}
 			>
 				<Icon aria-hidden="true" />
@@ -1250,42 +1274,10 @@ export function Composer({
 			ref={overlay}
 			data-chat-composer-overlay
 			data-composer-variant={variant}
+			data-home={centered || undefined}
 			className="composer-wrap pointer-events-none absolute inset-0 z-20 flex flex-col justify-end"
 		>
-			{centered && (
-				<div className="composer-home" data-composer-home>
-					<div className="composer-home-block">
-						<h1
-							data-composer-heading
-							className="text-center text-2xl font-normal tracking-tight text-foreground sm:text-3xl"
-						>
-							{emptyHeadingParts ? (
-								<>
-									{emptyHeadingParts.before}
-									<HomeHeadingName name={emptyHeadingParts.name} />
-									{emptyHeadingParts.after}
-								</>
-							) : (
-								emptyHeading
-							)}
-						</h1>
-						{startersShown && (
-							<div
-								className="starter-actions"
-								aria-label="Ideas to get started"
-								data-quiet={startersQuiet || undefined}
-							>
-								{starterButtons}
-							</div>
-						)}
-						{automaticNote && (
-							<p className="provider-auto-note" data-slot="provider-auto-note">
-								{automaticNote}
-							</p>
-						)}
-					</div>
-				</div>
-			)}
+			{centered && <HomeHeading id={headingId} text={emptyHeading} parts={emptyHeadingParts} />}
 			<div ref={dock} data-composer-dock className="w-full shrink-0">
 				{startersStrip && (
 					<div
@@ -1577,6 +1569,7 @@ export function Composer({
 											}}
 											className="composer-input"
 											aria-label="Message Namzu"
+											aria-describedby={centered ? headingId : undefined}
 											ref={inputRef}
 											value={draft}
 											maxLength={DRAFT_LIMIT}
@@ -1999,6 +1992,7 @@ export function Composer({
 												onSelectProject={onSelectProject}
 												onOpenProject={onOpenProject}
 												onCreateProject={onCreateProject}
+												noFolderProjects={noFolderProjects}
 											/>
 										</div>
 									)}
@@ -2046,7 +2040,16 @@ export function Composer({
 									)}
 								</div>
 								<div className="composer-row-end">
-									<div className="composer-selected-model">{modelControl}</div>
+									<div className="composer-selected-model">
+										{openingSaid ? (
+											<output className="home-model-opening">
+												<LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />
+												Opening…
+											</output>
+										) : (
+											modelControl
+										)}
+									</div>
 									{limits ? (
 										<UsageIndicator usage={usage} control={limits} variant="readout" />
 									) : (
@@ -2102,6 +2105,13 @@ export function Composer({
 					<div aria-hidden className="composer-dock-foot" />
 				</div>
 			</div>
+			{centered && (
+				<HomeBelow
+					ideas={startersShown ? starterButtons : undefined}
+					quiet={startersQuiet}
+					note={automaticNote}
+				/>
+			)}
 		</div>
 	)
 }
