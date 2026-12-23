@@ -98,6 +98,8 @@ export type DetectionSource =
 export interface DetectedProvider {
 	readonly entry: ProviderRegistryEntry
 	readonly customEndpoint?: CustomEndpoint
+	/** The account a session is bound to, when it is not the usual sign-in. */
+	readonly account?: string
 	/** First positive source (used by default). */
 	readonly source: DetectionSource
 	/** Resolved API key, if the source carried one. */

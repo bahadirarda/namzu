@@ -62,9 +62,6 @@ export async function preparePlanHandover(
 	signal?.throwIfAborted()
 
 	const planPath = sessions.paths.planFile({ sessionId: target })
-	await atomicWriteFile(request.planPath, request.plan, {
-		refuseLinksBelow: sessions.paths.sessionDir({ sessionId }),
-	})
 	await atomicWriteFile(planPath, request.plan, {
 		mode: 0o600,
 		refuseLinksBelow: sessions.paths.sessionDir({ sessionId: target }),

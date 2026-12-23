@@ -1,6 +1,10 @@
 import type { ProviderLimits } from '@namzu/sdk'
 import type { LimitsKind, LimitsSource } from '../integrations/limits/sources.js'
-import type { ProbedAccounts, UsageUnavailableReason } from '../integrations/limits/usage-probe.js'
+import type {
+	ProbedAccount,
+	ProbedAccounts,
+	UsageUnavailableReason,
+} from '../integrations/limits/usage-probe.js'
 
 /**
  * The desktop's view of what each provider in use says about the account behind it: usage windows,
@@ -84,6 +88,8 @@ export interface LimitsFeed {
 	refresh(options?: { readonly force?: boolean }): Promise<LimitsNotification>
 	/** After a turn: the readings that cost no request are re-read, and said if they changed. */
 	noteTurnEnd(): Promise<void>
+	/** What is known now, asking nobody: only the readings that cost no request are re-read. */
+	peek(): Promise<LimitsNotification>
 }
 
 const finite = (value: unknown): value is number =>
@@ -151,8 +157,12 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 		})
 	}
 
+	/** An answer as it is held: numbers kept through a failed ask also say when that ask was. */
+	type Held = ProbedAccount & { readonly failedAt?: number }
 	/** The last answer from asking the subscriptions, and when it was asked. */
-	let probed: { at: number; result: ProbedAccounts } | undefined
+	let probed:
+		| { at: number; result: ProbedAccounts & { subscriptions: readonly Held[] } }
+		| undefined
 	let probing: Promise<void> | undefined
 
 	const readProbe = async (force: boolean): Promise<void> => {
@@ -163,14 +173,16 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 			const asked = options.probe
 			probing = asked()
 				.then((result) => {
-					// An ask that could not reach the vendor keeps the account's last good reading (offline, the
-					// page still shows what it last knew, dated by its own asOf).
+					// An ask that could not reach the vendor keeps the account's last good reading, dated by its
+					// own asOf, and says why it is not a newer one.
 					const before = probed?.result.subscriptions ?? []
 					const subscriptions = result.subscriptions.map((account) => {
 						const reason = account.unavailable?.reason
 						if (reason !== 'offline' && reason !== 'failed') return account
 						const old = before.find((item) => item.provider === account.provider)
-						return old?.windows && old.windows.length > 0 ? old : account
+						return old?.windows && old.windows.length > 0
+							? { ...old, unavailable: { reason }, failedAt: account.asOf }
+							: account
 					})
 					probed = { at: options.now(), result: { ...result, subscriptions } }
 				})
@@ -197,21 +209,30 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 				}
 				entries.push(entry)
 			}
-			if (account.windows && account.windows.length > 0) {
-				// What the vendor says now replaces what the last replies carried.
-				const { unavailable: _cleared, ...kept } = entry.notice
-				entry.notice = {
-					...kept,
-					windows: account.windows.map((window) => ({ ...window })),
-					...(account.plan ? { plan: account.plan } : {}),
-					asOf: account.asOf,
-				}
-			} else if (account.unavailable && !entry.notice.windows) {
-				entry.notice = {
-					...entry.notice,
-					unavailable: account.unavailable,
-					...(account.plan ? { plan: account.plan } : {}),
-				}
+			const newer =
+				(entry.notice.windows?.length ?? 0) > 0 && (entry.notice.asOf ?? 0) > account.asOf
+			// A reply that came after the question says more than the answer to it.
+			if (newer) {
+				// A later ask that failed is still said, until a reading newer than it arrives.
+				const { failedAt, unavailable } = account
+				if (failedAt !== undefined && unavailable && (entry.notice.asOf ?? 0) <= failedAt)
+					entry.notice = { ...entry.notice, unavailable }
+				continue
+			}
+			// What the vendor says now replaces what the earlier replies carried.
+			const { unavailable: _cleared, ...kept } = entry.notice
+			const windows = account.windows?.length ? account.windows : undefined
+			const failed =
+				account.unavailable?.reason === 'unsupported' && kept.windows
+					? undefined
+					: account.unavailable
+			entry.notice = {
+				...kept,
+				...(windows
+					? { windows: windows.map((window) => ({ ...window })), asOf: account.asOf }
+					: {}),
+				...(account.plan ? { plan: account.plan } : {}),
+				...(failed ? { unavailable: failed } : {}),
 			}
 		}
 		for (const account of probed?.result.keys ?? []) {
@@ -245,6 +266,11 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 	}
 
 	return {
+		async peek() {
+			const sources = options.sources().filter((source) => PASSIVE.has(source.id))
+			await Promise.all(sources.map((source) => readOne(source, false)))
+			return build()
+		},
 		async refresh(request = {}) {
 			const sources = options.sources()
 			await Promise.all([

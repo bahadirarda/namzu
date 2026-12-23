@@ -55,7 +55,11 @@ import {
 	prepareGeneratedImagesDirectory,
 } from '../integrations/images/generate-image.js'
 import { createImageAccess } from '../integrations/images/image-access.js'
-import { type LimitsKind, rememberLimitsSource } from '../integrations/limits/sources.js'
+import {
+	type LimitsKind,
+	noteLimitsSignIn,
+	rememberLimitsSource,
+} from '../integrations/limits/sources.js'
 import { changeDetectorFor } from '../integrations/outcome/change-detector.js'
 import { createCurrentCredentialReader } from '../integrations/providers/current-credential.js'
 import {
@@ -467,7 +471,11 @@ import {
 	mcpPersonActions,
 	readMentionedMcpResource,
 } from '../integrations/mcp/person-session.js'
-import { type PluginRemoteLive, createPluginRemoteHost } from '../integrations/mcp/plugin-remote.js'
+import {
+	type PluginRemoteLive,
+	type PluginSessionServer,
+	createPluginRemoteHost,
+} from '../integrations/mcp/plugin-remote.js'
 import {
 	type ConnectedMcpServer,
 	type FailedMcpServer,
@@ -598,12 +606,15 @@ import { buildPastConversationSearchTool } from '../integrations/sessions/past-c
 import {
 	type ConversationContext,
 	conversationLogPath,
+	displayTitleOf,
 	ensureSessionStarted,
 	readConversationFacts,
+	readConversationRecords,
 	recordAccountBound,
 } from '../integrations/sessions/store.js'
 import { createTaskContextStep } from '../integrations/sessions/task-context.js'
 import { closeTurnWithoutCheckpoint } from '../integrations/sessions/uncheckpointed-turn.js'
+import { holdWhileJobsRun } from '../integrations/sessions/working.js'
 import { type SideModelTarget, parseSmallModel } from '../integrations/small-model/route.js'
 import {
 	type SideModel,
@@ -2276,6 +2287,8 @@ export interface AgentSession {
 	readonly toolServerDefinitions?: () => McpServersConfig
 	/** The names of plugins' tool servers that are switched off; absent without plugins. */
 	readonly pluginServersOff?: () => readonly string[]
+	/** The servers of the plugins on in this conversation, for acting on them as it has them. */
+	readonly pluginToolServers?: () => readonly PluginSessionServer[]
 	readonly mcpStatus?: () => {
 		readonly connected: readonly ConnectedMcpServer[]
 		readonly failed: readonly FailedMcpServer[]
@@ -2292,9 +2305,18 @@ export interface AgentSession {
 	readonly pluginsSettled?: () => Promise<unknown>
 	/** Start or close the plugin remote servers to match what is on and approved now. */
 	readonly syncPluginServers?: () => void
-	readonly retryPluginMcpServer?: (name: string) => Promise<void>
+	/** `fresh` also starts a running one anew: the person asked for it between replies. */
+	readonly retryPluginMcpServer?: (name: string, fresh?: boolean) => Promise<void>
+	/** The plugins' remote servers with their tools, which `mcpStatus` does not hold. */
+	readonly pluginMcpStatus?: () => {
+		readonly connected: readonly ConnectedMcpServer[]
+		readonly failed: readonly FailedMcpServer[]
+		readonly pending: readonly string[]
+		readonly waiting: readonly string[]
+		readonly unconfigured: readonly FailedMcpServer[]
+	}
 	/** Connect a tool server that failed when the session started, so its tools join the next turn. */
-	readonly retryMcpServer?: (name: string, spec: McpServerSpec) => Promise<void>
+	readonly retryMcpServer?: (name: string, spec: McpServerSpec, fresh?: boolean) => Promise<void>
 	/**
 	 * The skills tool servers offer, for the `/` menu: each as `server:skill`
 	 * with its description. Empty until a server that was opted in answers.
@@ -4230,6 +4252,7 @@ export async function createAgentSession(
 			{
 				entry,
 				source: { kind: 'session' },
+				account: found.id,
 				apiKey: resolved.accessToken,
 				...(resolved.baseUrl !== undefined ? { baseUrl: resolved.baseUrl } : {}),
 				...(primary.id === 'codex' && resolved.accountId !== undefined
@@ -4511,6 +4534,8 @@ export async function createAgentSession(
 			sourcePath: credentialPath,
 		}
 		if (credential.accessToken !== currentToken) {
+			// The file may now hold another account's sign-in, which the token does not say.
+			noteLimitsSignIn('anthropic')
 			provider = constructProvider(
 				'anthropic',
 				{ ...(det as DetectedProvider), apiKey: credential.accessToken, oauth },
@@ -4814,6 +4839,8 @@ export async function createAgentSession(
 	// Withheld under a sandbox for the reason the kernel gives: the registry
 	// runs on the host and must not sit beside a sandbox in one tool context.
 	const jobRegistry = backgroundJobs ? new BackgroundJobRegistry() : undefined
+	// Another Namzu learns from this that a conversation is still in use here.
+	if (jobRegistry) holdWhileJobsRun(jobRegistry, resolveNamzuHome(), () => String(scope.sessionId))
 	/** Told when a job of this session or a workflow run ends; agents offer no such event. */
 	const workEndListeners = new Set<() => void>()
 	const notifyWorkEnd = () => {
@@ -6374,6 +6401,10 @@ export async function createAgentSession(
 								session: { sessionId },
 								log: cliLogger(),
 							}),
+						conversationTitle: async (sessionId: SessionId) => {
+							const facts = await readConversationRecords({ paths }, sessionId, 'tolerant')
+							return facts ? displayTitleOf(facts) : undefined
+						},
 					}
 				: {}),
 			resolveParent: async (turnId) => {
@@ -9435,10 +9466,21 @@ export async function createAgentSession(
 				started: [...started, ...(plugins?.restarted ?? [])],
 			}
 		},
-		retryMcpServer: async (name, spec) => {
+		retryMcpServer: async (name, spec, fresh) => {
 			// A try asked for another definition than the one held would start the old program again.
 			const held = heldToolServers.get(name)
 			if (held && !isDeepStrictEqual(held, spec)) return
+			// Closed and taken up again, so one that restarted behind an open connection is met anew.
+			if (fresh) {
+				const entries = mcp.removeServer?.(name)
+				if (entries) {
+					for (const entry of entries) {
+						const at = toolsets.indexOf(entry)
+						if (at >= 0) toolsets.splice(at, 1)
+					}
+					heldToolServers.delete(name)
+				}
+			}
 			let settled!: () => void
 			const done = new Promise<void>((resolve) => {
 				settled = resolve
@@ -9447,6 +9489,12 @@ export async function createAgentSession(
 				if (settledName === name) settled()
 			})
 			try {
+				if (fresh && !heldToolServers.has(name)) {
+					holdToolServer(name, spec)
+					remountToolsets()
+					if (mcp.current().pending.includes(name)) await done
+					return
+				}
 				// One that dropped after it started is connected again in place, tools and all.
 				if (await mcp.reconnect?.(name, spec)) return
 				const additions = mcp.retryServer?.(name, spec)
@@ -9460,10 +9508,13 @@ export async function createAgentSession(
 		},
 		...(pluginRemote
 			? {
+					pluginToolServers: () => pluginRemote.definitions(),
 					pluginRemoteStatus: () => pluginRemote.status(),
 					pluginsSettled: pluginRemote.settled,
 					syncPluginServers: () => pluginRemote.sync(),
-					retryPluginMcpServer: (name: string) => pluginRemote.retryFailed(name),
+					retryPluginMcpServer: (name: string, fresh?: boolean) =>
+						fresh ? pluginRemote.restart(name) : pluginRemote.retryFailed(name),
+					pluginMcpStatus: () => pluginRemote.current(),
 				}
 			: {}),
 		mcpActions: (review) =>
@@ -11152,7 +11203,13 @@ export function constructProvider(
 		constructBareProvider(id, det, stripModelWindowSuffix(model), context),
 	)
 	const kind = limitsKindOf(id, det)
-	if (kind) rememberLimitsSource({ id, label: PROVIDER_REGISTRY[id]?.label ?? id, kind }, provider)
+	if (kind) {
+		const account = det?.account ?? det?.codex?.accountId
+		rememberLimitsSource(
+			{ id, label: PROVIDER_REGISTRY[id]?.label ?? id, kind, ...(account ? { account } : {}) },
+			provider,
+		)
+	}
 	return provider
 }
 

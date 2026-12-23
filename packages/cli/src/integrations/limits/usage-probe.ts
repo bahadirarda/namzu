@@ -280,6 +280,43 @@ async function probeCodex(
 	}
 }
 
+/** An account other than the usual sign-in, as the registry resolves it. */
+export interface BoundCredential {
+	readonly provider: string
+	readonly label: string
+	readonly accessToken: string
+	/** ChatGPT accounts name the account beside the token. */
+	readonly accountId?: string
+}
+
+/**
+ * Asks about one account a conversation is bound to; undefined for a key, which has no
+ * subscription limits. The registry has already renewed the token, so nothing is renewed here.
+ */
+export async function probeBoundAccount(
+	account: BoundCredential,
+	deps: ProbeDeps = {},
+): Promise<ProbedAccount | undefined> {
+	const resolved = {
+		fetch: deps.fetch ?? fetch,
+		env: deps.env ?? process.env,
+		now: deps.now ?? (() => Date.now()),
+		...(deps.signal ? { signal: deps.signal } : {}),
+	}
+	const found = { apiKey: account.accessToken } as DetectedProvider
+	if (account.provider === 'anthropic' && isAnthropicOAuthToken(account.accessToken))
+		return probeClaude(found, resolved, account.label)
+	if (account.provider !== 'codex') return undefined
+	return probeCodex(
+		{
+			...found,
+			codex: { accountId: account.accountId ?? '', origin: 'codex-file' },
+		},
+		resolved,
+		account.label,
+	)
+}
+
 export interface ProbedAccounts {
 	/** One entry per subscription signed in on this machine; one that cannot be read carries the reason. */
 	readonly subscriptions: readonly ProbedAccount[]

@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { IN_ANOTHER_RUN, ownedElsewhere } from './owner.js'
 import type { ThreadEntry, ThreadStatus } from './scheduler.js'
 
 /**
@@ -129,19 +130,26 @@ export function savedThreadViews(
 ): readonly ThreadView[] {
 	return entries
 		.filter((entry) => entry.projectId === projectId)
-		.map((entry) =>
-			viewOf(
+		.map((entry) => {
+			const inHand =
+				entry.status === 'running' || entry.status === 'waiting-limit' || entry.status === 'queued'
+			// Another run that is still alive has it: it reads as it stands, not as cut off.
+			if (inHand && entry.owner !== undefined && ownedElsewhere(entry.owner))
+				return viewOf(
+					entry,
+					entry.status === 'running' ? 'working' : (entry.status as ThreadView['state']),
+					IN_ANOTHER_RUN,
+				)
+			return viewOf(
 				entry,
 				entry.status === 'running' ||
 					entry.status === 'waiting-limit' ||
 					(entry.status === 'queued' && entry.waitReason === 'overview')
 					? 'interrupted'
-					: entry.status === 'queued'
-						? 'queued'
-						: entry.status,
+					: entry.status,
 				undefined,
-			),
-		)
+			)
+		})
 }
 
 /**

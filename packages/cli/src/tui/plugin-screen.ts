@@ -16,6 +16,7 @@
  */
 
 import type { McpServersConfig } from '../integrations/mcp/servers.js'
+import { mcpNeedsSignIn } from '../integrations/mcp/sign-in-need.js'
 import type { CliPluginInfo } from '../integrations/plugins/runtime.js'
 import {
 	type SkillState,
@@ -59,6 +60,12 @@ export interface McpInput {
 	}[]
 	readonly failed: readonly { readonly name: string; readonly reason: string }[]
 	readonly pending?: readonly string[]
+	/** Waiting for the person's approval. */
+	readonly waiting?: readonly string[]
+	/** Turned off by the person. */
+	readonly off?: readonly string[]
+	/** Lacking a setting, with what is missing. */
+	readonly unconfigured?: readonly { readonly name: string; readonly reason: string }[]
 }
 
 /** Everything the screen shows, as the host read it when the screen opened or changed. */
@@ -80,7 +87,7 @@ export interface ScreenInputs {
 
 export type ItemKind = 'mcp' | 'plugin' | 'skill'
 
-export type McpStatus = 'connected' | 'connecting' | 'failed'
+export type McpStatus = 'connected' | 'connecting' | 'failed' | 'off' | 'waiting' | 'needs setup'
 
 export interface McpItem {
 	readonly kind: 'mcp'
@@ -172,6 +179,32 @@ function mcpItems(inputs: ScreenInputs): readonly McpItem[] {
 			...(where ? { where } : {}),
 		})
 	}
+	for (const [status, names] of [
+		['off', mcp.off ?? []],
+		['waiting', mcp.waiting ?? []],
+	] as const) {
+		for (const name of names) {
+			if (items.some((item) => item.name === name)) continue
+			const where = spec(name)
+			items.push({
+				kind: 'mcp',
+				id: `mcp:${name}`,
+				name,
+				status,
+				tools: [],
+				...(where ? { where } : {}),
+			})
+		}
+	}
+	for (const server of mcp.unconfigured ?? [])
+		items.push({
+			kind: 'mcp',
+			id: `mcp:${server.name}`,
+			name: server.name,
+			status: 'needs setup',
+			reason: server.reason,
+			tools: [],
+		})
 	return items.sort((a, b) => a.name.localeCompare(b.name))
 }
 
@@ -330,7 +363,14 @@ export function detailItem(state: PluginScreenState): ScreenItem | undefined {
 // detail views
 // ---------------------------------------------------------------------------
 
-export type DetailAction = 'view-tools' | 'enable' | 'disable' | 'remember' | 'back'
+export type DetailAction =
+	| 'view-tools'
+	| 'reconnect'
+	| 'login'
+	| 'enable'
+	| 'disable'
+	| 'remember'
+	| 'back'
 
 export interface DetailActionRow {
 	readonly id: DetailAction
@@ -341,9 +381,16 @@ export interface DetailActionRow {
 export function detailActions(item: ScreenItem, toolsOpen: boolean): readonly DetailActionRow[] {
 	const back: DetailActionRow = { id: 'back', label: 'Back' }
 	if (item.kind === 'mcp') {
-		return item.tools.length > 0
-			? [{ id: 'view-tools', label: toolsOpen ? 'Hide tools' : 'View tools' }, back]
-			: [back]
+		if (item.status === 'off') return [{ id: 'enable', label: 'Turn on' }, back]
+		const actions: DetailActionRow[] = []
+		if (item.tools.length > 0)
+			actions.push({ id: 'view-tools', label: toolsOpen ? 'Hide tools' : 'View tools' })
+		if (item.status === 'failed' && mcpNeedsSignIn(item.reason ?? ''))
+			actions.push({ id: 'login', label: 'Sign in' })
+		if (item.status === 'connected' || item.status === 'failed')
+			actions.push({ id: 'reconnect', label: 'Reconnect' })
+		actions.push({ id: 'disable', label: 'Turn off' })
+		return [...actions, back]
 	}
 	if (item.kind === 'plugin') {
 		const enabled = item.plugin.status === 'enabled'
@@ -373,7 +420,13 @@ export function detailLines(item: ScreenItem, toolsOpen: boolean, now: number): 
 				? '✓ connected'
 				: item.status === 'connecting'
 					? 'connecting'
-					: `failed${item.reason ? `: ${item.reason}` : ''}`
+					: item.status === 'off'
+						? 'turned off'
+						: item.status === 'waiting'
+							? `waiting for your approval: namzu mcp approve ${item.name}`
+							: item.status === 'needs setup'
+								? `needs setup: ${item.reason ?? ''}`
+								: `failed${item.reason ? `: ${item.reason}` : ''}`
 		return [
 			item.name,
 			'MCP server',
@@ -447,7 +500,9 @@ export function errorEntries(inputs: ScreenInputs): readonly ErrorEntry[] {
 		entries.push({
 			title: `MCP server ${server.name}`,
 			message: server.reason,
-			guidance: 'Check its command or address in your configuration, then restart.',
+			guidance: mcpNeedsSignIn(server.reason)
+				? `/mcp login ${server.name} signs in.`
+				: `Check its command or address in your configuration, then /mcp reconnect ${server.name}.`,
 		})
 	}
 	for (const skill of inputs.skills) {
@@ -547,6 +602,11 @@ export interface ScreenKey {
 export type ScreenEffect =
 	| { readonly kind: 'plugin-enable'; readonly name: string; readonly enabled: boolean }
 	| { readonly kind: 'plugin-remember'; readonly name: string }
+	| {
+			readonly kind: 'mcp'
+			readonly verb: 'reconnect' | 'login' | 'enable' | 'disable'
+			readonly name: string
+	  }
 
 export interface ScreenStep {
 	readonly state: PluginScreenState
@@ -566,13 +626,6 @@ function select(state: PluginScreenState, index: number): PluginScreenState {
 	const visible = visibleItems(state)
 	const item = visible[Math.max(0, Math.min(index, visible.length - 1))]
 	return { ...state, selected: item?.id, notice: undefined }
-}
-
-/** The line a Space on a row that cannot be switched here explains. */
-function cannotSwitch(item: ScreenItem): string {
-	return item.kind === 'skill'
-		? 'Change how a skill is offered with /skills.'
-		: 'Tool servers are set in your configuration; see /mcp.'
 }
 
 /** One key on the screen. `maxScroll` is how far Errors or Stats can scroll; the component knows its height. */
@@ -620,8 +673,23 @@ export function step(state: PluginScreenState, key: ScreenKey, maxScroll = 0): S
 					})
 				case 'view-tools':
 					return stay({ ...state, toolsOpen: !state.toolsOpen, notice: undefined })
+				case 'reconnect':
+				case 'login':
+					return open.kind === 'mcp'
+						? {
+								state: { ...state, notice: undefined },
+								close: false,
+								effect: { kind: 'mcp', verb: chosen.id, name: open.name },
+							}
+						: stay(state)
 				case 'enable':
 				case 'disable':
+					if (open.kind === 'mcp')
+						return {
+							state: { ...state, notice: undefined },
+							close: false,
+							effect: { kind: 'mcp', verb: chosen.id, name: open.name },
+						}
 					return open.kind === 'plugin'
 						? {
 								state: { ...state, notice: undefined },
@@ -692,7 +760,14 @@ export function step(state: PluginScreenState, key: ScreenKey, maxScroll = 0): S
 				effect: { kind: 'plugin-enable', name: item.name, enabled: !enabled },
 			}
 		}
-		return stay({ ...state, notice: cannotSwitch(item) })
+		// A server's switch is kept for later conversations too, so it is chosen, never a stray Space.
+		return stay({
+			...state,
+			notice:
+				item.kind === 'skill'
+					? 'Change how a skill is offered with /skills.'
+					: 'Press Enter to reconnect, sign in or turn it on or off; /mcp does the same.',
+		})
 	}
 	if (key.ctrl || key.meta) return stay(state)
 	if (key.input === '/') return stay({ ...state, searching: true, notice: undefined })
@@ -725,6 +800,7 @@ const KIND_WIDTH = 6
 /** The mark before a row: a tick when it is on, a ring when it is off, `!` when it failed, `·` while it connects. */
 export function markOf(item: ScreenItem): string {
 	if (item.kind === 'mcp') {
+		if (item.status === 'off') return '◯'
 		return item.status === 'connected' ? '✓' : item.status === 'failed' ? '!' : '·'
 	}
 	if (item.kind === 'plugin') return item.plugin.status === 'enabled' ? '✓' : '◯'

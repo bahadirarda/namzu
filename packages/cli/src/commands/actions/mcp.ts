@@ -68,6 +68,18 @@ export const MCP_ACTIONS: readonly ActionHelp[] = [
 		example: 'namzu mcp approve files',
 	},
 	{
+		path: ['enable'],
+		operands: '<name>',
+		summary: 'Turn a tool server on again.',
+		example: 'namzu mcp enable files',
+	},
+	{
+		path: ['disable'],
+		operands: '<name>',
+		summary: 'Turn a tool server off and keep its settings.',
+		example: 'namzu mcp disable files',
+	},
+	{
 		path: ['test'],
 		operands: '<name>',
 		summary: 'Check the effective server and list its tools.',

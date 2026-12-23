@@ -33,12 +33,20 @@ export function approvedPlanText(
 	plan: string,
 	planPath: string,
 	answer: Extract<PlanApprovalAnswer, { kind: 'approve' }>,
+	/** The text approved is not the one the model presented. */
+	changed = false,
 ): string {
 	return [
 		`The user approved your plan and moved this session to "${permissionModeLabel(answer.mode)}". You can start the work now; if a task list fits it, open one first.`,
 		'',
 		`The plan is saved at ${planPath} if you need to refer back to it.`,
 		...(answer.feedback ? ['', `The user added: ${answer.feedback}`] : []),
+		...(changed
+			? [
+					'',
+					'The plan was edited before the user approved it. Follow the text below, not the version you presented.',
+				]
+			: []),
 		'',
 		'## Approved plan',
 		plan,
@@ -152,12 +160,14 @@ export function buildExitPlanModeTool(host: ExitPlanModeHost): ToolDefinition {
 				answer = { kind: 'keep-planning', undecided: true }
 			}
 			context.abortSignal?.throwIfAborted()
+			// What the person decided on, which is not the text read above once they edited it.
+			const shown = answer.plan ?? plan
 			if (answer.kind === 'approve') {
 				return {
 					success: true,
-					output: approvedPlanText(answer.plan ?? plan, planPath, answer),
+					output: approvedPlanText(shown, planPath, answer, shown !== plan),
 					data: { outcome: 'approved', mode: answer.mode },
-					...planReceipt(answer.plan ?? plan, answer),
+					...planReceipt(shown, answer),
 				}
 			}
 			if (answer.kind === 'new-session') {
@@ -166,17 +176,21 @@ export function buildExitPlanModeTool(host: ExitPlanModeHost): ToolDefinition {
 					output:
 						'The user approved the plan for a separate conversation. End this reply without starting implementation here.',
 					data: { outcome: 'handed-over' },
-					...planReceipt(plan, answer),
+					...planReceipt(shown, answer),
 				}
 			}
+			const reason = answer.feedback
+				? `The user did not approve the plan and wants you to keep planning. What they said: ${answer.feedback}`
+				: 'The user did not approve the plan yet and has not said what to change. Stay in plan mode and ask what they want different, or refine the plan.'
 			return {
 				success: false,
 				output: '',
-				error: answer.feedback
-					? `The user did not approve the plan and wants you to keep planning. What they said: ${answer.feedback}`
-					: 'The user did not approve the plan yet and has not said what to change. Stay in plan mode and ask what they want different, or refine the plan.',
+				error:
+					shown === plan
+						? reason
+						: `${reason} The plan file no longer holds the text you presented: read it before you change it.`,
 				data: { outcome: 'keep-planning' },
-				...planReceipt(answer.plan ?? plan, answer),
+				...planReceipt(shown, answer),
 			}
 		},
 	})
