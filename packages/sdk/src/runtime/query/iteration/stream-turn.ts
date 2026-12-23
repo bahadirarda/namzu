@@ -846,7 +846,10 @@ export async function* streamProviderTurn(
 				// and announces it first. The close's own id was used here
 				// before: an empty one completed a call that was not yet
 				// announced, under an id no other event of the call carried.
-				if (bucket?.started && !bucket.completed) {
+				// A close with no argument bytes does not say the call takes none: an
+				// output limit closes the block it cut before its first byte too. What it
+				// was is settled below, once it is known how the response ended.
+				if (bucket?.started && !bucket.completed && bucket.argsBuf) {
 					bucket.completed = true
 					// An interleaved call is never taken at its buffer's word: it
 					// may hold another call's spliced-in fragments, or be missing
@@ -1011,7 +1014,8 @@ export async function* streamProviderTurn(
 	//
 	//   1. No `toolCallEnd` came for the call — a driver that never emits one
 	//      (every call then settles here), or a stream that stopped before
-	//      the block closed. A buffer that parses is kept.
+	//      the block closed — or it came for a call with no argument bytes.
+	//      A buffer that parses is kept.
 	//   2. `toolCallEnd` came and the buffer did not parse. Its completion was
 	//      held back until now, because what it is depends on how the
 	//      response ended.
@@ -1035,8 +1039,8 @@ export async function* streamProviderTurn(
 			if (!bucket.started || bucket.completed) continue
 			bucket.completed = true
 			// An empty buffer reads as a call with no arguments. When the stream
-			// broke while the model was on this call and nothing closed it, the
-			// arguments may simply not have arrived.
+			// broke while the model was on this call, the arguments may simply not
+			// have arrived, whether or not the block was closed.
 			// The same when an output limit or a content filter stopped the response there.
 			const cutBeforeArguments =
 				((streamError !== undefined && !reportedFinishReason) ||

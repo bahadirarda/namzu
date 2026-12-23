@@ -255,6 +255,7 @@ export class RouterAgent extends AbstractAgent<RouterAgentConfig, RouterAgentRes
 			config.budget ? withTokenBudget(config.provider, config.budget) : config.provider,
 			{
 				idleTimeoutMs: streamIdleTimeoutMs,
+				countServiceEvents: config.streamIdleCountsServiceEvents,
 				log,
 			},
 		)

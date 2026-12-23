@@ -847,6 +847,24 @@ export class HttpProvider implements LLMProvider {
 		}
 	}
 
+	/**
+	 * {@link readStream}, where a reply that already said why it stopped is over when the connection
+	 * fails: only the stream's terminator is missing, and asking again would pay for the answer twice.
+	 */
+	private async readRest(
+		reader: ReadableStreamDefaultReader<Uint8Array>,
+		timeout: ReturnType<typeof createStreamRequestTimeout>,
+		finished: boolean,
+		signal?: AbortSignal,
+	) {
+		try {
+			return await this.readStream(reader, timeout, signal)
+		} catch (err) {
+			if (!finished || signal?.aborted) throw err
+			return { done: true as const, value: undefined }
+		}
+	}
+
 	private async *streamOpenAI(
 		body: ReadableStream<Uint8Array>,
 		url: string,
@@ -877,7 +895,7 @@ export class HttpProvider implements LLMProvider {
 
 		try {
 			while (true) {
-				const { done, value } = await this.readStream(reader, timeout, signal)
+				const { done, value } = await this.readRest(reader, timeout, finished, signal)
 				if (done) {
 					if (!finished) throw streamCutShort()
 					break
@@ -1022,15 +1040,20 @@ export class HttpProvider implements LLMProvider {
 		let skipLeadingLF = false
 		let messageId = ''
 		let firstFrame = true
+		// Whether the stop reason arrived: the reply is then whole without `message_stop`.
+		let finished = false
 
 		// Track active tool-use blocks by content_block index.
 		const activeTools = new Map<number, { id: string; name: string }>()
 
 		try {
 			while (true) {
-				const { done, value } = await this.readStream(reader, timeout, signal)
-				// The loop returns at `message_stop`; a close without it cut the response.
-				if (done) throw streamCutShort()
+				const { done, value } = await this.readRest(reader, timeout, finished, signal)
+				// The loop returns at `message_stop`; a close before the stop reason cut the response.
+				if (done) {
+					if (!finished) throw streamCutShort()
+					return
+				}
 
 				let text = decoder.decode(value, { stream: true })
 				if (text === '') continue
@@ -1150,6 +1173,7 @@ export class HttpProvider implements LLMProvider {
 						}
 						case 'message_delta': {
 							if (event.delta?.stop_reason) {
+								finished = true
 								yield {
 									id: messageId,
 									delta: {},
